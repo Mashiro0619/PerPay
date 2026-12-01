@@ -10,6 +10,7 @@ import { QueryView } from "@/components/request-state";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/admin-empty";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { ButtonGroup } from "@/components/ui/button-group";
 import { Badge } from "@/components/ui/badge";
 import { MaintenanceConfirmation } from "@/components/maintenance-operation";
 
@@ -50,14 +51,14 @@ export function BackupFiles({ blocked }: { blocked: boolean }) {
   }
   const fileColumns: BusinessColumn<ManagedBackupFile>[] = [...columns, {
     id: "actions", label: "操作", layout: "actions", hideable: false,
-    cell: file => <div className="flex flex-wrap gap-2">
+    cell: file => <ButtonGroup aria-label={file.name + " 操作"}>
       <Button variant="outline" size="sm" aria-label={"恢复 " + file.name} disabled={blocked || operation.pending || operation.unknown || !file.sha256} onClick={() => choose(file, "RESTORE")}>
         <RotateCcw data-icon="inline-start" />恢复
       </Button>
       <Button variant="outline" size="sm" aria-label={"永久删除 " + file.name} disabled={blocked || operation.pending || operation.unknown || !file.sha256} onClick={() => choose(file, "DELETE_BACKUP")}>
         <Trash2 data-icon="inline-start" />永久删除
       </Button>
-    </div>,
+    </ButtonGroup>,
   }];
   return <><Card size="sm" data-backup-files>
     <CardHeader>

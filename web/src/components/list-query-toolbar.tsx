@@ -36,6 +36,7 @@ import {
 } from "@/components/list-filter-sheet";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetFooter, SheetClose } from "@/components/ui/sheet";
 import { Separator } from "@/components/ui/separator";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 export type { ListFilter, ListFilterDraftControl } from "@/components/list-filter-sheet";
 
 function filterControls(children: ReactNode, prefix: string): ReactNode[] {
@@ -232,25 +233,33 @@ export function ListQueryToolbar({
                 <InputGroupAddon align="inline-start">
                   {lookup ? (
                     <DropdownMenu>
-                      <DropdownMenuTrigger
-                        render={
-                          <InputGroupButton
-                            size="xs"
-                            disabled={busy}
-                          />
-                        }
-                        aria-label={
-                          "查询方式：" + (selectedMode?.label ?? "关键词")
-                        }
-                        title={"查询方式：" + (selectedMode?.label ?? "关键词")}
-                      >
-                        {compact ? (
-                          <Search data-icon="inline-start" aria-hidden="true" />
-                        ) : (
-                          (selectedMode?.label ?? "关键词")
-                        )}
-                        <ChevronDown data-icon="inline-end" aria-hidden="true" />
-                      </DropdownMenuTrigger>
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <DropdownMenuTrigger
+                              render={
+                                <InputGroupButton
+                                  size="xs"
+                                  disabled={busy}
+                                />
+                              }
+                              aria-label={
+                                "查询方式：" + (selectedMode?.label ?? "关键词")
+                              }
+                            />
+                          }
+                        >
+                          {compact ? (
+                            <Search data-icon="inline-start" aria-hidden="true" />
+                          ) : (
+                            (selectedMode?.label ?? "关键词")
+                          )}
+                          <ChevronDown data-icon="inline-end" aria-hidden="true" />
+                        </TooltipTrigger>
+                        <TooltipContent>
+                          {"查询方式：" + (selectedMode?.label ?? "关键词")}
+                        </TooltipContent>
+                      </Tooltip>
                       <DropdownMenuContent align="start" className="w-max max-w-[calc(100dvw-2rem)]">
                         <DropdownMenuGroup>
                           <DropdownMenuRadioGroup
@@ -312,15 +321,23 @@ export function ListQueryToolbar({
                 />
                 {(selectedMode ? lookupDraft : draft || control.query.q) && (
                   <InputGroupAddon align="inline-end">
-                    <InputGroupButton
-                      size="icon-xs"
-                      aria-label={selectedMode ? "清除查询编号" : "清除搜索"}
-                      title={selectedMode ? "清除查询编号" : "清除搜索"}
-                      disabled={busy}
-                      onClick={clearSearch}
-                    >
-                      <X aria-hidden="true" />
-                    </InputGroupButton>
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <InputGroupButton
+                            size="icon-xs"
+                            aria-label={selectedMode ? "清除查询编号" : "清除搜索"}
+                            disabled={busy}
+                            onClick={clearSearch}
+                          />
+                        }
+                      >
+                        <X aria-hidden="true" />
+                      </TooltipTrigger>
+                      <TooltipContent>
+                        {selectedMode ? "清除查询编号" : "清除搜索"}
+                      </TooltipContent>
+                    </Tooltip>
                   </InputGroupAddon>
                 )}
               </InputGroup>

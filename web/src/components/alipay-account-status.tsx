@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { ArrowRight } from "lucide-react";
 import {
@@ -17,6 +17,8 @@ import { ListDateTime } from "@/components/list-primitives";
 import { ErrorNotice } from "@/components/request-state";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/admin-empty";
+import { Item, ItemActions, ItemContent, ItemGroup, ItemSeparator } from "@/components/ui/item";
 import { Spinner } from "@/components/ui/spinner";
 import {
   Card,
@@ -50,42 +52,50 @@ export function AlipayAccountStatus({
         </CardAction>
       </CardHeader>
       <CardContent>
-        <div className="flex flex-col divide-y">
-          {accounts.map((account) => {
-            const healthy = !account.health?.last_error_code && Boolean(account.health?.last_success_at);
-            const receiving = account.environment === "PRODUCTION" && account.configured && account.enabled;
-            return (
-              <div
-                key={account.id}
-                className="account-runtime-row flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2.5 py-3.5 first:pt-0 last:pb-0"
-                data-account-runtime={account.id}
-              >
-                <div className="flex min-w-0 flex-1 basis-56 flex-col gap-1">
-                  <div className="flex min-w-0 flex-wrap items-center gap-2" data-account-runtime-heading>
-                    <AlipayAccountIdentity id={account.id} name={account.name} />
-                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                      <Badge variant={receiving ? "secondary" : "outline"}>{accountState(account)}</Badge>
-                      <Badge variant={account.health?.last_error_code ? "destructive" : healthy ? "success" : "outline"}>
-                        {accountHealth(account)}
-                      </Badge>
-                    </div>
-                  </div>
-                  <p className="text-xs text-muted-foreground tabular-nums" data-account-runtime-time>
-                    {account.health?.last_success_at
-                      ? <>最近成功查账：<ListDateTime value={account.health.last_success_at} inline /></>
-                      : "尚无成功查账记录"}
-                  </p>
-                </div>
-                <AccountScan key={source + ":" + account.revision} account={account} snapshotUpdatedAt={snapshotUpdatedAt} />
-              </div>
-            );
-          })}
-          {accounts.length === 0 && (
-            <p className="text-sm text-muted-foreground">
-              尚未添加支付宝账号。
-            </p>
-          )}
-        </div>
+        {accounts.length > 0 ? (
+          <ItemGroup className="gap-0">
+            {accounts.map((account, index) => {
+              const healthy = !account.health?.last_error_code && Boolean(account.health?.last_success_at);
+              const receiving = account.environment === "PRODUCTION" && account.configured && account.enabled;
+              return (
+                <Fragment key={account.id}>
+                  {index > 0 && <ItemSeparator className="my-0" />}
+                  <Item
+                    size="sm"
+                    className="account-runtime-row justify-between gap-x-4 gap-y-2.5 rounded-none border-0 px-0 py-3.5 first:pt-0 last:pb-0"
+                    data-account-runtime={account.id}
+                  >
+                    <ItemContent className="min-w-0 flex-1 basis-56 gap-1">
+                      <div className="flex min-w-0 flex-wrap items-center gap-2" data-account-runtime-heading>
+                        <AlipayAccountIdentity id={account.id} name={account.name} />
+                        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                          <Badge variant={receiving ? "secondary" : "outline"}>{accountState(account)}</Badge>
+                          <Badge variant={account.health?.last_error_code ? "destructive" : healthy ? "success" : "outline"}>
+                            {accountHealth(account)}
+                          </Badge>
+                        </div>
+                      </div>
+                      <p className="text-xs text-muted-foreground tabular-nums" data-account-runtime-time>
+                        {account.health?.last_success_at
+                          ? <>最近成功查账：<ListDateTime value={account.health.last_success_at} inline /></>
+                          : "尚无成功查账记录"}
+                      </p>
+                    </ItemContent>
+                    <ItemActions>
+                      <AccountScan key={source + ":" + account.revision} account={account} snapshotUpdatedAt={snapshotUpdatedAt} />
+                    </ItemActions>
+                  </Item>
+                </Fragment>
+              );
+            })}
+          </ItemGroup>
+        ) : (
+          <Empty className="border-0 p-4">
+            <EmptyHeader>
+              <EmptyTitle>尚未添加支付宝账号。</EmptyTitle>
+            </EmptyHeader>
+          </Empty>
+        )}
       </CardContent>
     </Card>
   );

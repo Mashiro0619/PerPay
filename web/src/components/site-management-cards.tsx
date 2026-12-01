@@ -16,6 +16,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 type SiteOverview = ListSiteOverviewResponse["data"][number];
 
@@ -34,8 +35,13 @@ export function SiteManagementCards() {
     { id: "received", label: "近 " + range + " 天实收", layout: "amount", summaryDefault: true, summaryLabel: true, cell: site => money(site.confirmed_amount_cents) },
     { id: "work", label: "待处理", layout: "number", summaryDefault: true, summaryLabel: true, cell: site => site.work_items ? <Badge variant="warning">{count(site.work_items)}</Badge> : "0" },
     { id: "actions", label: "操作", layout: "actions", hideable: false, cell: site => <div className="flex items-center justify-end gap-1">
-      <Link to={"/sites/" + encodeURIComponent(site.client_id) + "/settings/basic"} className={buttonVariants({ variant: "ghost", size: "icon-sm" })} aria-label={"网站设置：" + site.name} title="网站设置"><Settings2 /></Link>
-      <Link to={"/sites/" + encodeURIComponent(site.client_id) + "?range=" + range} className={buttonVariants({ variant: "outline", size: "sm", className: "h-auto min-h-8 whitespace-normal" })}>查看网站总览<ArrowRight data-icon="inline-end" /></Link>
+      <Tooltip>
+        <TooltipTrigger render={<Link to={"/sites/" + encodeURIComponent(site.client_id) + "/settings/basic"} className={buttonVariants({ variant: "ghost", size: "icon-sm" })} aria-label={"网站设置：" + site.name} />}>
+          <Settings2 aria-hidden="true" />
+        </TooltipTrigger>
+        <TooltipContent>网站设置</TooltipContent>
+      </Tooltip>
+      <Link to={"/sites/" + encodeURIComponent(site.client_id) + "?range=" + range} className={buttonVariants({ variant: "outline", className: "h-auto whitespace-normal" })}>查看网站总览<ArrowRight data-icon="inline-end" /></Link>
     </div> },
   ];
   return (

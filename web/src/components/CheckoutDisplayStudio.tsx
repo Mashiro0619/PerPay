@@ -610,7 +610,7 @@ export function CheckoutDisplayStudio({
                     if (item.previewViewport) setViewport(item.previewViewport);
                   }}
                 >
-                  <Plus className="size-3" aria-hidden="true" />
+                  <Plus data-icon="inline-start" aria-hidden="true" />
                   <span>{item.shortLabel}</span>
                 </Button>
               ))}
@@ -1010,7 +1010,7 @@ export function CheckoutDisplayStudio({
                                   }
                                 }}
                               >
-                                <Plus className="size-3" aria-hidden="true" />
+                                <Plus data-icon="inline-start" aria-hidden="true" />
                                 <span>{item.token.label}</span>
                               </Button>
                             </div>

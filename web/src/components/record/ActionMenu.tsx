@@ -64,7 +64,7 @@ export function ActionMenu({ actions, label, text, extra, triggerRef, align = "e
     <DropdownMenuContent align={align}>
       {actions.length > 0 && <DropdownMenuGroup>
         {actions.map(action => <DropdownMenuItem key={action.label} variant={action.danger ? "destructive" : "default"} disabled={action.disabled}
-          render={destination(action)} onClick={() => action.onSelect?.(trigger.current)}>
+          render={action.disabled ? undefined : destination(action)} onClick={() => action.onSelect?.(trigger.current)}>
           {action.label}{action.href && <ExternalLink aria-hidden="true" />}
         </DropdownMenuItem>)}
       </DropdownMenuGroup>}

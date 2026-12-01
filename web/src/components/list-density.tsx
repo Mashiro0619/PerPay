@@ -52,7 +52,7 @@ export function ListDensityControl({ compact }: { compact: boolean }) {
     <Tooltip>
       <TooltipTrigger render={
         <DropdownMenuTrigger aria-label="列表密度" render={<Button variant={compact ? "ghost" : "outline"} size="icon-sm" />}>
-          <Rows3 data-icon="inline-start" aria-hidden="true" />
+          <Rows3 aria-hidden="true" />
         </DropdownMenuTrigger>
       } />
       <TooltipContent>列表密度</TooltipContent>

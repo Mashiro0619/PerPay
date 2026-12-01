@@ -45,6 +45,7 @@ import { Toaster } from "@/components/ui/toast";
 import {
   Empty,
   EmptyHeader,
+  EmptyTitle,
   EmptyDescription,
   EmptyContent,
 } from "@/components/ui/empty";
@@ -455,8 +456,10 @@ export const appRoutes = createRoutesFromElements(
       id="not-found"
       element={
         <Empty>
-          <PageHeading title="找不到这个页面" />
           <EmptyHeader>
+            <EmptyTitle>
+              <PageHeading title="找不到这个页面" />
+            </EmptyTitle>
             <EmptyDescription>地址可能已变更。</EmptyDescription>
           </EmptyHeader>
           <EmptyContent>
@@ -475,9 +478,11 @@ function AppFailure() {
     <main className="flex min-h-svh items-center justify-center p-6">
       <Empty>
         <EmptyHeader>
-          <h1 className="text-lg font-medium tracking-tight">
-            页面加载失败
-          </h1>
+          <EmptyTitle>
+            <h1 className="text-lg font-medium tracking-tight">
+              页面加载失败
+            </h1>
+          </EmptyTitle>
           <EmptyDescription>重新加载会丢失未保存内容。</EmptyDescription>
         </EmptyHeader>
         <EmptyContent>

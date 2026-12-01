@@ -34,7 +34,7 @@ export function PageActions({ overview, busy }: { overview: boolean; busy: boole
   return <div className="flex min-w-0 flex-wrap items-center gap-2 empty:hidden" inert={busy}>
     {overview && <>
       <RefreshButton disabled={fetching || busy} onClick={() => void refreshOperationalData()} busy={fetching} />
-      <TestPaymentButton size="sm" title="测试收款">测试收款</TestPaymentButton>
+      <TestPaymentButton size="sm">测试收款</TestPaymentButton>
     </>}
     <PageHeaderActionsSlot className="flex-wrap" />
   </div>;

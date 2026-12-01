@@ -54,8 +54,19 @@ import { mergeSiteConfiguration, resolveSiteConflicts, type SiteConflictChoices 
 import { latestEditorSnapshot, siteEditorKey, siteEditorQueryOptions } from "@/lib/site-editor-query";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { ButtonGroup } from "@/components/ui/button-group";
 import { Badge } from "@/components/ui/badge";
+import {
+  Item,
+  ItemActions,
+  ItemContent,
+  ItemDescription,
+  ItemGroup,
+  ItemSeparator,
+  ItemTitle,
+} from "@/components/ui/item";
 import { Separator } from "@/components/ui/separator";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Spinner } from "@/components/ui/spinner";
 import {
@@ -170,7 +181,7 @@ export function SiteSettingsPage() {
                   return (
                     <TabsTrigger key={item.value} value={item.value} className="settings-rail-item">
                       <SelectionMotionIndicator active={section === item.value} variant="underline" />
-                      <Icon />
+                      <Icon data-icon="inline-start" aria-hidden="true" />
                       <span>{item.label}</span>
                     </TabsTrigger>
                   );
@@ -226,7 +237,14 @@ export function SiteSummaryOverlay() {
         {/* The placeholder keeps the height of the amount, so the fixed area does not move when it arrives. */}
         <RecordSummary label="网站概况" size={period ? "amount" : "phrase"}
           value={period ? money(period.confirmations.amount_cents)
-            : <span className="inline-flex min-h-9 items-center max-md:min-h-8">{analytics.isPending ? "正在读取…" : "暂不可用"}</span>}
+            : <span className="inline-flex min-h-9 items-center max-md:min-h-8">
+              {analytics.isPending ? (
+                <>
+                  <Skeleton className="h-7 w-28" aria-hidden="true" />
+                  <span className="sr-only">正在读取…</span>
+                </>
+              ) : "暂不可用"}
+            </span>}
           status={<Badge variant={current.configuration.accepting_orders ? "success" : "warning"}>{current.configuration.accepting_orders ? "接单中" : "暂停接单"}</Badge>}
           meta={[conclusion]} />
       </OverlaySummary>
@@ -711,9 +729,9 @@ function SiteEditor({
   const formActions = (
     <Field orientation="horizontal" data-settings-actions className="w-full flex-wrap items-center justify-end gap-2">
       {dirty && (
-        <span className="settings-dirty-pill mr-auto" role="status">
+        <Badge variant="warning" role="status" className="mr-auto">
           未保存
-        </span>
+        </Badge>
       )}
       {dirty && (
         <Button type="button" variant="outline" size="sm" disabled={busy} onClick={resetDraft}>
@@ -736,43 +754,9 @@ function SiteEditor({
   const generatingSecret = isSecretConfirmation && secretConfigured(confirmation) === false;
   const secretActionName = (purpose: "api" | "webhook") =>
     (secretConfigured(purpose) === false ? "生成" : "更换") + (purpose === "api" ? " API 密钥" : "通知签名密钥");
-  return (
-    <div className={embedded ? "flex min-w-0 flex-col gap-5" : "admin-settings-layout flex min-w-0 flex-col gap-5"}>
-      {!embedded && (
-        <>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <PageHeading title={selectedSectionMeta?.label ?? "网站设置"} />
-            <Link to="/sites" className={buttonVariants({ variant: "outline", size: "sm" })}>
-              返回网站列表
-            </Link>
-          </div>
-          {saved && (
-            <Tabs
-              value={section}
-              onValueChange={(value) => {
-                if (value) void navigate("/sites/" + saved.client_id + "/settings/" + value);
-              }}
-            >
-              <ScrollingTabs selection={{
-                items: sections,
-                value: section,
-                onValueChange: value => {
-                  void navigate("/sites/" + saved.client_id + "/settings/" + value);
-                },
-                label: "网站设置分组",
-              }}>
-                <TabsList className="min-w-max" aria-label="网站设置分组" activateOnFocus={false}>
-                  {sections.map((item) => (
-                    <TabsTrigger value={item.value} key={item.value}>
-                      {item.label}
-                    </TabsTrigger>
-                  ))}
-                </TabsList>
-              </ScrollingTabs>
-            </Tabs>
-          )}
-        </>
-      )}
+  const standaloneTabs = !embedded && Boolean(saved);
+  const editorMainContent = (
+    <>
       <ErrorNotice error={save.error || (action.variables === "delete" || !visible("integration") ? action.error : null)} />
       <ErrorNotice error={reload.error} />
       {requiresReview && (
@@ -824,7 +808,7 @@ function SiteEditor({
           else save.mutate();
         }}
       >
-        <FieldSet disabled={busy || !!review}>
+        <FieldSet disabled={busy || requiresReview}>
           <FieldLegend className="sr-only">网站配置</FieldLegend>
           <Card size="sm" data-site-editor-card={section}>
             <CardHeader>
@@ -849,7 +833,7 @@ function SiteEditor({
                         })
                       }
                     />
-                    <Field orientation="horizontal" className="settings-toggle-card">
+                    <Field orientation="horizontal" className="settings-toggle-card" data-disabled={busy || requiresReview || undefined}>
                       <FieldContent>
                         <FieldLabel htmlFor="site-accepting">
                           允许新订单
@@ -876,12 +860,14 @@ function SiteEditor({
                             <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
                               <span className="settings-metric-label">网站 ID</span>
                               <Button
-                                ref={changeClientIdTrigger}
                                 type="button"
                                 variant="outline"
                                 size="xs"
                                 disabled={busy || dirty || requiresReview}
-                                onClick={() => setChangingClientId(true)}
+                                onClick={(event) => {
+                                  changeClientIdTrigger.current = event.currentTarget;
+                                  setChangingClientId(true);
+                                }}
                               >
                                 更换网站 ID
                               </Button>
@@ -904,7 +890,7 @@ function SiteEditor({
                 )}
                 {visible("integration") && (
                   <>
-                    <Field orientation="horizontal" className="settings-toggle-card">
+                    <Field orientation="horizontal" className="settings-toggle-card" data-disabled={busy || requiresReview || !saved || undefined}>
                       <FieldContent>
                         <FieldLabel htmlFor="site-notifications">
                           开启通知
@@ -1020,12 +1006,14 @@ function SiteEditor({
               <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
                 <span className="settings-metric-label">网站 ID（client_id）</span>
                 <Button
-                  ref={changeClientIdTrigger}
                   type="button"
                   variant="outline"
                   size="xs"
                   disabled={busy || dirty || requiresReview}
-                  onClick={() => setChangingClientId(true)}
+                  onClick={(event) => {
+                    changeClientIdTrigger.current = event.currentTarget;
+                    setChangingClientId(true);
+                  }}
                 >
                   更换网站 ID
                 </Button>
@@ -1047,62 +1035,71 @@ function SiteEditor({
                 </AlertDescription>
               </Alert>
             )}
-            <div className="settings-key-list">
-              <div role="group" aria-labelledby={formId + "-api-key-label"} className="settings-key-row">
-                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                  <span id={formId + "-api-key-label"} className="text-sm font-medium leading-snug">API 密钥</span>
-                  <div className="flex shrink-0 flex-wrap gap-2">
-                    {secretConfigured("api") === true && (
+            <ItemGroup className="gap-0 overflow-hidden rounded-lg border bg-muted/15">
+              <div role="listitem" className="min-w-0">
+                <Item role="group" aria-labelledby={formId + "-api-key-label"} size="sm" className="rounded-none border-0">
+                  <ItemContent>
+                    <ItemTitle id={formId + "-api-key-label"}>API 密钥</ItemTitle>
+                    <ItemDescription className="text-xs">用于服务端原生 API 下单、查单与关单请求签名。</ItemDescription>
+                  </ItemContent>
+                  <ItemActions>
+                    <ButtonGroup aria-label="API 密钥操作">
+                      {secretConfigured("api") === true && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          aria-label="查看 API 密钥"
+                          disabled={busy}
+                          onClick={event => { void readSecret("api", event.currentTarget); }}
+                        >
+                          查看
+                        </Button>
+                      )}
                       <Button
                         variant="outline"
                         size="sm"
-                        aria-label="查看 API 密钥"
-                        disabled={busy}
-                        onClick={event => { void readSecret("api", event.currentTarget); }}
+                        disabled={busy || requiresReview || secretConfigured("api") === undefined}
+                        onClick={event => { secretOrigin.current = event.currentTarget; action.reset(); setConfirmation("api"); }}
                       >
-                        查看
+                        {secretActionName("api")}
                       </Button>
-                    )}
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={busy || requiresReview || secretConfigured("api") === undefined}
-                      onClick={event => { secretOrigin.current = event.currentTarget; action.reset(); setConfirmation("api"); }}
-                    >
-                      {secretActionName("api")}
-                    </Button>
-                  </div>
-                </div>
-                <FieldDescription>用于服务端原生 API 下单、查单与关单请求签名。</FieldDescription>
+                    </ButtonGroup>
+                  </ItemActions>
+                </Item>
               </div>
-              <div role="group" aria-labelledby={formId + "-webhook-key-label"} className="settings-key-row">
-                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                  <span id={formId + "-webhook-key-label"} className="text-sm font-medium leading-snug">通知签名密钥</span>
-                  <div className="flex shrink-0 flex-wrap gap-2">
-                    {secretConfigured("webhook") === true && (
+              <ItemSeparator className="my-0" />
+              <div role="listitem" className="min-w-0">
+                <Item role="group" aria-labelledby={formId + "-webhook-key-label"} size="sm" className="rounded-none border-0">
+                  <ItemContent>
+                    <ItemTitle id={formId + "-webhook-key-label"}>通知签名密钥</ItemTitle>
+                    <ItemDescription className="text-xs">用于业务网站校验 PerPay 异步付款通知签名。</ItemDescription>
+                  </ItemContent>
+                  <ItemActions>
+                    <ButtonGroup aria-label="通知签名密钥操作">
+                      {secretConfigured("webhook") === true && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          aria-label="查看通知签名密钥"
+                          disabled={busy}
+                          onClick={event => { void readSecret("webhook", event.currentTarget); }}
+                        >
+                          查看
+                        </Button>
+                      )}
                       <Button
                         variant="outline"
                         size="sm"
-                        aria-label="查看通知签名密钥"
-                        disabled={busy}
-                        onClick={event => { void readSecret("webhook", event.currentTarget); }}
+                        disabled={busy || requiresReview || secretConfigured("webhook") === undefined}
+                        onClick={event => { secretOrigin.current = event.currentTarget; action.reset(); setConfirmation("webhook"); }}
                       >
-                        查看
+                        {secretActionName("webhook")}
                       </Button>
-                    )}
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={busy || requiresReview || secretConfigured("webhook") === undefined}
-                      onClick={event => { secretOrigin.current = event.currentTarget; action.reset(); setConfirmation("webhook"); }}
-                    >
-                      {secretActionName("webhook")}
-                    </Button>
-                  </div>
-                </div>
-                <FieldDescription>用于业务网站校验 PerPay 异步付款通知签名。</FieldDescription>
+                    </ButtonGroup>
+                  </ItemActions>
+                </Item>
               </div>
-            </div>
+            </ItemGroup>
           </CardContent>
         </Card>
       )}
@@ -1137,6 +1134,47 @@ function SiteEditor({
           </CardHeader>
         </Card>
       )}
+    </>
+  );
+  return (
+    <div className={embedded ? "flex min-w-0 flex-col gap-5" : "admin-settings-layout flex min-w-0 flex-col gap-5"}>
+      {!embedded && (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <PageHeading title={selectedSectionMeta?.label ?? "网站设置"} />
+          <Link to="/sites" className={buttonVariants({ variant: "outline", size: "sm" })}>
+            返回网站列表
+          </Link>
+        </div>
+      )}
+      {standaloneTabs && saved ? (
+        <Tabs
+          value={section}
+          onValueChange={(value) => {
+            if (value) void navigate("/sites/" + saved.client_id + "/settings/" + value);
+          }}
+          className="gap-5"
+        >
+          <ScrollingTabs selection={{
+            items: sections,
+            value: section,
+            onValueChange: value => {
+              void navigate("/sites/" + saved.client_id + "/settings/" + value);
+            },
+            label: "网站设置分组",
+          }}>
+            <TabsList className="min-w-max" aria-label="网站设置分组" activateOnFocus={false}>
+              {sections.map((item) => (
+                <TabsTrigger value={item.value} key={item.value}>
+                  {item.label}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </ScrollingTabs>
+          <TabsContent value={section} className="flex min-w-0 flex-col gap-5">
+            {editorMainContent}
+          </TabsContent>
+        </Tabs>
+      ) : editorMainContent}
       <SecretViewDialog open={secretDialog !== null} title={secretDialog === "api" ? "API 密钥" : "通知签名密钥"}
         values={revealed ? [{ label: revealed.label, value: revealed.value }] : []}
         pending={secretReadPending} error={secretReadError} onClose={hideSecret}

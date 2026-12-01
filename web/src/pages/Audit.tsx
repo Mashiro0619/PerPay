@@ -22,7 +22,9 @@ import { AuditActor, AuditCaptureNotice, AuditResult, AuditSite, AuditTime } fro
 import { CreatedDateFilter } from "@/components/created-date-filter";
 import { QueryView, ErrorNotice } from "@/components/request-state";
 import { RefreshButton } from "@/components/refresh-button";
+import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { buttonVariants } from "@/components/ui/button";
 import { Empty, EmptyHeader, EmptyTitle, EmptyDescription } from "@/components/admin-empty";
 
@@ -33,7 +35,18 @@ const rowId = (event: AuditEventItem) => `${event.source}:${event.event_id}`;
 function EventLink({ event }: { event: AuditEventItem }) {
   return <div className="audit-event-title">
     <Link global data-row-link className="list-primary-link" to={auditEventHref(event)} title={event.action}>{auditActionLabel(event.action)}</Link>
-    {event.is_aggregate && <span className="audit-aggregate-count" title="同类合并">{event.event_count.toLocaleString("zh-CN")} 次</span>}
+    {event.is_aggregate && (
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Badge variant="secondary" tabIndex={0} className="shrink-0 tabular-nums" />
+          }
+        >
+          {event.event_count.toLocaleString("zh-CN")} 次
+        </TooltipTrigger>
+        <TooltipContent>同类合并</TooltipContent>
+      </Tooltip>
+    )}
   </div>;
 }
 

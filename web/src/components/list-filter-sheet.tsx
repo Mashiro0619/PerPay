@@ -136,7 +136,7 @@ export function ListFilterSheet({
         aria-label={count ? panelTitle + "，已选 " + count + " 项" : panelTitle}
         data-list-filter-trigger
       >
-        <SlidersHorizontal data-icon="inline-start" />
+        <SlidersHorizontal data-icon={compact ? undefined : "inline-start"} aria-hidden="true" />
         {!compact && (
           <>
             {panelTitle}{count > 0 && <Badge variant="secondary">{count}</Badge>}

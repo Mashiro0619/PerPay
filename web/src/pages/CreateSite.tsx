@@ -21,6 +21,7 @@ import { ErrorNotice, QueryView } from "@/components/request-state";
 import { OperationRecoveryNotice } from "@/components/operation-recovery-notice";
 import { OperationNavigationDialog } from "@/components/operation-navigation-dialog";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
@@ -215,7 +216,9 @@ function CreateSiteForm({ policy, accounts, onCreated, onRefreshLockChange }: Cr
               type="submit"
               form={formId}
               disabled={create.isPending || create.conflict}
+              aria-busy={create.isPending || undefined}
             >
+              {create.isPending && <Spinner aria-hidden="true" data-icon="inline-start" />}
               {create.isPending
                 ? "正在创建…"
                 : create.recovery

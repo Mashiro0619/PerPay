@@ -67,6 +67,7 @@ export function ReasonDialog<Output>({
   const reasonField = useRef<HTMLTextAreaElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const hintId = useId();
+  const reasonId = useId();
   const operationKey = useOperationKey();
   const mutation = useFixedOperation({
     execute: (input: { reason: string; operationId: string }, signal) =>
@@ -144,11 +145,11 @@ export function ReasonDialog<Output>({
               />
             )}
             {snapshot.children}
-            <Field data-invalid={!!validation}>
-              <FieldLabel htmlFor="operation-reason">操作理由</FieldLabel>
+            <Field data-invalid={!!validation} data-disabled={mutation.isPending || undefined}>
+              <FieldLabel htmlFor={reasonId}>操作理由</FieldLabel>
               <Textarea
                 ref={reasonField}
-                id="operation-reason"
+                id={reasonId}
                 name="reason"
                 required
                 maxLength={500}

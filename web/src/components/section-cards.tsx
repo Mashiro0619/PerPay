@@ -114,7 +114,7 @@ export function SectionCards({
                 {card.description ? <span className="truncate">{card.title}</span> : card.title}
                 {card.description && (
                   <Popover>
-                    <PopoverTrigger render={<Button variant="ghost" size="icon-sm" className="overview-kpi-info-trigger" aria-label={card.title + "统计口径"} />}>
+                    <PopoverTrigger render={<Button variant="ghost" size="icon-xs" className="overview-kpi-info-trigger" aria-label={card.title + "统计口径"} />}>
                       <Info aria-hidden="true" />
                     </PopoverTrigger>
                     <PopoverContent align="start" aria-label={card.title + "统计口径"}>

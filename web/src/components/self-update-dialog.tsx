@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Check, CheckCircle2, ChevronDown, Circle, CircleAlert, RotateCcw, ShieldCheck } from "lucide-react";
 import { ApiError } from "@/api/client";
 import { getMaintenanceJob, startMaintenance, type MaintenanceJob } from "@/api/maintenance";
@@ -24,12 +24,20 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/admin-dialog";
-import { CopyValue } from "@/components/copy-value";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import {
+  CodeBlock,
+  CodeBlockActions,
+  CodeBlockContent,
+  CodeBlockCopyButton,
+  CodeBlockHeader,
+  CodeBlockTitle,
+} from "@/components/ui/code-block";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { Label } from "@/components/ui/label";
+import { Field, FieldContent, FieldDescription, FieldLabel, FieldTitle } from "@/components/ui/field";
 import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
 
@@ -131,6 +139,7 @@ export function SelfUpdateDialog({
   pollIntervalMs = 2_000,
   onReload,
 }: SelfUpdateDialogProps) {
+  const backupCheckboxId = useId();
   const [phase, setPhase] = useState<DialogPhase>("loading");
   const [status, setStatus] = useState<SelfUpdateStatus | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -501,9 +510,10 @@ export function SelfUpdateDialog({
           )}
 
           {phase === "load_error" && (
-            <div className="flex flex-col gap-3 rounded-lg border border-border bg-muted/30 p-3 text-sm">
-              <p role="alert" className="text-destructive">{loadError}</p>
-            </div>
+            <Alert variant="destructive">
+              <CircleAlert aria-hidden="true" />
+              <AlertDescription>{loadError}</AlertDescription>
+            </Alert>
           )}
 
           {phase === "confirm" && (
@@ -532,36 +542,41 @@ export function SelfUpdateDialog({
                 </div>
               </dl>
 
-              <Label
-                htmlFor="self-update-create-backup"
-                className="flex w-full cursor-pointer items-start gap-3 rounded-lg border border-border bg-card p-3 font-normal"
-              >
-                <Checkbox
-                  id="self-update-create-backup"
-                  className="mt-0.5"
-                  checked={Boolean(status?.can_backup && createBackup)}
-                  disabled={!status?.can_backup || submitting}
-                  onCheckedChange={(checked) => setCreateBackup(checked === true)}
-                />
-                <span className="flex min-w-0 flex-col gap-1">
-                  <span className="text-sm font-medium text-foreground">更新前自动备份数据库（推荐）</span>
-                  <span className="text-xs text-muted-foreground">
-                    {status?.can_backup
-                      ? "先执行一次在线数据库备份；若备份失败将立即中止更新，当前收款服务不受影响。"
-                      : "当前运行环境未启用在线维护服务，将跳过自动备份并直接执行镜像更新。"}
-                  </span>
-                </span>
-              </Label>
+              <FieldLabel htmlFor={backupCheckboxId}>
+                <Field
+                  orientation="horizontal"
+                  data-disabled={!status?.can_backup || submitting || undefined}
+                >
+                  <Checkbox
+                    id={backupCheckboxId}
+                    className="mt-0.5"
+                    checked={Boolean(status?.can_backup && createBackup)}
+                    disabled={!status?.can_backup || submitting}
+                    onCheckedChange={(checked) => setCreateBackup(checked === true)}
+                  />
+                  <FieldContent>
+                    <FieldTitle>更新前自动备份数据库（推荐）</FieldTitle>
+                    <FieldDescription className="text-xs">
+                      {status?.can_backup
+                        ? "先执行一次在线数据库备份；若备份失败将立即中止更新，当前收款服务不受影响。"
+                        : "当前运行环境未启用在线维护服务，将跳过自动备份并直接执行镜像更新。"}
+                    </FieldDescription>
+                  </FieldContent>
+                </Field>
+              </FieldLabel>
 
-              <div className="flex items-start gap-2 rounded-lg border border-border bg-muted/20 p-3 text-xs text-muted-foreground">
-                <ShieldCheck className="mt-0.5 size-4 shrink-0 text-foreground" aria-hidden="true" />
-                <p>
+              <Alert>
+                <ShieldCheck aria-hidden="true" />
+                <AlertDescription className="text-xs">
                   切换容器期间收银台与后台将短暂中断约 10–30 秒。若新版本启动失败或未通过健康检查，伴生更新器将自动回滚至原容器。
-                </p>
-              </div>
+                </AlertDescription>
+              </Alert>
 
               {applyError && (
-                <p role="alert" className="text-sm text-destructive">{applyError}</p>
+                <Alert variant="destructive">
+                  <CircleAlert aria-hidden="true" />
+                  <AlertDescription>{applyError}</AlertDescription>
+                </Alert>
               )}
             </div>
           )}
@@ -585,71 +600,74 @@ export function SelfUpdateDialog({
                 ))}
               </ol>
 
-              <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-muted/30 p-3 text-sm">
-                <div className="flex items-center gap-2 font-medium text-foreground" role="status">
-                  <Spinner aria-hidden="true" />
-                  <span>
-                    {reconnecting
-                      ? "服务正在重启，等待新版本恢复连接…"
-                      : trackedJob?.message ?? "正在准备更新…"}
-                  </span>
-                </div>
-                {reconnecting && (
-                  <p role="timer" aria-live="off" className="text-xs text-muted-foreground">
-                    容器切换期间页面会自动重连（已等待 {reconnectSeconds} 秒），无需手动刷新。
-                  </p>
+              <Alert role="status">
+                <Spinner aria-hidden="true" />
+                <AlertTitle>
+                  {reconnecting
+                    ? "服务正在重启，等待新版本恢复连接…"
+                    : trackedJob?.message ?? "正在准备更新…"}
+                </AlertTitle>
+                {(reconnecting || trackedJob?.backup_name) && (
+                  <AlertDescription className="text-xs">
+                    {reconnecting && (
+                      <p role="timer" aria-live="off">
+                        容器切换期间页面会自动重连（已等待 {reconnectSeconds} 秒），无需手动刷新。
+                      </p>
+                    )}
+                    {trackedJob?.backup_name && (
+                      <p className="break-all font-mono">
+                        更新前备份：{trackedJob.backup_name}
+                      </p>
+                    )}
+                  </AlertDescription>
                 )}
-                {trackedJob?.backup_name && (
-                  <p className="break-all font-mono text-xs text-muted-foreground">
-                    更新前备份：{trackedJob.backup_name}
-                  </p>
-                )}
-              </div>
+              </Alert>
 
               {pollWarning && (
-                <p role="alert" className="text-xs text-destructive">{pollWarning}</p>
+                <Alert variant="destructive">
+                  <CircleAlert aria-hidden="true" />
+                  <AlertDescription className="text-xs">{pollWarning}</AlertDescription>
+                </Alert>
               )}
             </div>
           )}
 
           {phase === "completed" && (
-            <div className="flex flex-col gap-3 rounded-lg border border-border bg-muted/30 p-4 text-sm">
-              <div className="flex items-center gap-2 font-medium text-foreground">
-                <CheckCircle2 className="size-4 shrink-0 text-foreground" aria-hidden="true" />
-                <span>已成功更新至 v{effectiveTarget}</span>
-              </div>
-              <p className="text-xs text-muted-foreground">
-                新版本服务已就绪，请刷新页面以加载新版管理界面资源。
-              </p>
-              {trackedJob?.backup_name && (
-                <p className="break-all font-mono text-xs text-muted-foreground">
-                  更新前备份：{trackedJob.backup_name}
-                </p>
-              )}
-            </div>
+            <Alert variant="success">
+              <CheckCircle2 aria-hidden="true" />
+              <AlertTitle>已成功更新至 v{effectiveTarget}</AlertTitle>
+              <AlertDescription className="text-xs">
+                <p>新版本服务已就绪，请刷新页面以加载新版管理界面资源。</p>
+                {trackedJob?.backup_name && (
+                  <p className="break-all font-mono">
+                    更新前备份：{trackedJob.backup_name}
+                  </p>
+                )}
+              </AlertDescription>
+            </Alert>
           )}
 
           {phase === "failed" && (
-            <div className="flex flex-col gap-3 rounded-lg border border-destructive/40 bg-card p-4 text-sm">
-              <div className="flex items-start gap-2 font-medium text-foreground">
-                <CircleAlert className="mt-0.5 size-4 shrink-0 text-destructive" aria-hidden="true" />
-                <span>
-                  {trackedJob?.rolled_back
-                    ? `新版本启动异常，已自动回滚至 v${trackedJob.previous_version}`
-                    : effectiveCurrent === effectiveTarget
-                      ? `核心服务已切换至 v${effectiveTarget}，但备份服务更新未完成`
-                      : "更新未完成，当前服务运行正常"}
-                </span>
-              </div>
-              <p role="alert" className="break-words text-xs text-destructive">
-                {trackedJob?.error ?? trackedJob?.message ?? "伴生更新器报告任务失败。"}
-              </p>
-              {trackedJob?.backup_name && (
-                <p className="break-all font-mono text-xs text-muted-foreground">
-                  更新前备份已保留：{trackedJob.backup_name}
+            <Alert variant="destructive">
+              <CircleAlert aria-hidden="true" />
+              <AlertTitle>
+                {trackedJob?.rolled_back
+                  ? `新版本启动异常，已自动回滚至 v${trackedJob.previous_version}`
+                  : effectiveCurrent === effectiveTarget
+                    ? `核心服务已切换至 v${effectiveTarget}，但备份服务更新未完成`
+                    : "更新未完成，当前服务运行正常"}
+              </AlertTitle>
+              <AlertDescription className="text-xs">
+                <p className="break-words">
+                  {trackedJob?.error ?? trackedJob?.message ?? "伴生更新器报告任务失败。"}
                 </p>
-              )}
-            </div>
+                {trackedJob?.backup_name && (
+                  <p className="break-all font-mono text-muted-foreground">
+                    更新前备份已保留：{trackedJob.backup_name}
+                  </p>
+                )}
+              </AlertDescription>
+            </Alert>
           )}
 
           {phase === "assistant" && (
@@ -697,19 +715,27 @@ export function SelfUpdateDialog({
 
               <div className="flex flex-col gap-2.5 rounded-lg border border-border bg-card p-3">
                 <span className="text-sm font-medium text-foreground">第 2 步：在宿主机一键更新容器</span>
-                <div className="flex min-w-0 flex-col gap-1 text-xs">
-                  <span className="text-muted-foreground">目标镜像</span>
-                  <div className="rounded-md border border-border bg-muted/30 px-2.5 py-1.5 font-mono">
-                    <CopyValue value={`ghcr.io/mashiro0619/perpay:${effectiveTarget}`} label="复制目标镜像" />
-                  </div>
-                </div>
+                <CodeBlock size="sm">
+                  <CodeBlockHeader>
+                    <CodeBlockTitle>目标镜像</CodeBlockTitle>
+                    <CodeBlockActions>
+                      <CodeBlockCopyButton value={`ghcr.io/mashiro0619/perpay:${effectiveTarget}`} label="复制目标镜像" />
+                    </CodeBlockActions>
+                  </CodeBlockHeader>
+                  <CodeBlockContent wrap>
+                    {`ghcr.io/mashiro0619/perpay:${effectiveTarget}`}
+                  </CodeBlockContent>
+                </CodeBlock>
                 {oneLineCommand && (
-                  <div className="flex min-w-0 flex-col gap-1 text-xs">
-                    <span className="text-muted-foreground">单行升级命令（在 docker-compose.yml 所在目录执行）</span>
-                    <div className="rounded-md border border-border bg-muted/30 px-2.5 py-1.5 font-mono">
-                      <CopyValue value={oneLineCommand} label="复制升级命令" />
-                    </div>
-                  </div>
+                  <CodeBlock size="sm">
+                    <CodeBlockHeader>
+                      <CodeBlockTitle>单行升级命令（在 docker-compose.yml 所在目录执行）</CodeBlockTitle>
+                      <CodeBlockActions>
+                        <CodeBlockCopyButton value={oneLineCommand} label="复制升级命令" />
+                      </CodeBlockActions>
+                    </CodeBlockHeader>
+                    <CodeBlockContent wrap>{oneLineCommand}</CodeBlockContent>
+                  </CodeBlock>
                 )}
               </div>
 
@@ -720,20 +746,26 @@ export function SelfUpdateDialog({
                       type="button"
                       variant="ghost"
                       size="sm"
-                      className="h-auto w-full justify-between px-0 py-0 text-xs font-medium text-foreground hover:bg-transparent aria-expanded:bg-transparent dark:hover:bg-transparent"
+                      className="h-auto w-full justify-between px-0 py-0 text-xs font-medium text-foreground hover:bg-transparent aria-expanded:bg-transparent"
                     />
                   }
                 >
                   <span>如何启用后台一键更新？</span>
-                  <ChevronDown aria-hidden="true" className="size-3.5 text-muted-foreground transition-transform motion-reduce:transition-none [[data-panel-open]_&]:rotate-180" />
+                  <ChevronDown data-icon="inline-end" aria-hidden="true" className="text-muted-foreground transition-transform motion-reduce:transition-none [[data-panel-open]_&]:rotate-180" />
                 </CollapsibleTrigger>
                 <CollapsibleContent className="mt-2.5 flex flex-col gap-2 text-muted-foreground">
                   <p>
                     如需以后直接在网页后台一键完成更新，可在宿主机合并启动可选伴生更新器（主容器仍保持只读与非 root，不挂载 docker.sock）：
                   </p>
-                  <div className="rounded-md border border-border bg-card px-2.5 py-1.5 font-mono text-foreground">
-                    <CopyValue value={UPDATER_ENABLE_COMMAND} label="复制启用伴生更新器命令" />
-                  </div>
+                  <CodeBlock size="sm" className="bg-card">
+                    <CodeBlockHeader>
+                      <CodeBlockTitle>启用伴生更新器命令</CodeBlockTitle>
+                      <CodeBlockActions>
+                        <CodeBlockCopyButton value={UPDATER_ENABLE_COMMAND} label="复制启用伴生更新器命令" />
+                      </CodeBlockActions>
+                    </CodeBlockHeader>
+                    <CodeBlockContent wrap>{UPDATER_ENABLE_COMMAND}</CodeBlockContent>
+                  </CodeBlock>
                   <div>
                     <a
                       data-external-link

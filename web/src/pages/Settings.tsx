@@ -119,15 +119,16 @@ export default function Settings() {
   return (
     <div className="admin-settings-layout @container/settings flex w-full min-w-0 flex-col gap-4" data-settings-section={requestedSection}>
       <PageHeaderActions>
-        <PageHeaderActionLink><Link
-          className={buttonVariants({ variant: "ghost", size: "sm" })}
-          to="/settings/onboarding"
-          aria-label="配置向导"
-          title="配置向导"
-        >
-          <Settings2 data-icon="inline-start" />
-          <span className="hidden sm:inline">配置向导</span>
-        </Link></PageHeaderActionLink>
+        <PageHeaderActionLink tooltip="配置向导">
+          <Link
+            className={buttonVariants({ variant: "ghost", size: "sm" })}
+            to="/settings/onboarding"
+            aria-label="配置向导"
+          >
+            <Settings2 data-icon="inline-start" aria-hidden="true" />
+            <span className="hidden sm:inline">配置向导</span>
+          </Link>
+        </PageHeaderActionLink>
         <RefreshButton disabled={settings.isFetching || refreshing} onClick={refresh} busy={settings.isFetching || refreshing} />
       </PageHeaderActions>
       <PageHeading title="系统设置" />
@@ -259,7 +260,7 @@ export default function Settings() {
                               className="settings-rail-item"
                             >
                               <SelectionMotionIndicator active={section === value} variant="underline" />
-                              <Icon />
+                              <Icon data-icon="inline-start" aria-hidden="true" />
                               <span>{title}</span>
                             </TabsTrigger>
                           );

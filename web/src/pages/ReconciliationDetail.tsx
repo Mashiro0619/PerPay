@@ -26,12 +26,13 @@ import {
   DetailPage,
   useDetailFetching,
 } from "@/components/detail/DetailPrimitives";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { buttonVariants } from "@/components/ui/button";
 import { Empty, EmptyHeader, EmptyTitle, EmptyDescription, EmptyContent, EmptyMedia } from "@/components/admin-empty";
 export default function EvidenceDetail() {
   const { clientId } = useWorkspace();
   const { kind = "", resourceId = "" } = useParams();
-  if (clientId && kind === "conflicts") return <p>账本冲突不属于单个网站，请回到<Link global to="/work-items">「待处理（全部网站）」</Link>查看。</p>;
+  if (clientId && kind === "conflicts") return <Alert><AlertDescription>账本冲突不属于单个网站，请回到<Link global to="/work-items">「待处理（全部网站）」</Link>查看。</AlertDescription></Alert>;
   if (kind === "conflicts")
     return <ConflictDetail key={resourceId} resourceId={resourceId} />;
   if (kind === "matches")

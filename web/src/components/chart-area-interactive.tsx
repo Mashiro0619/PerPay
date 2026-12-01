@@ -131,7 +131,7 @@ export function ChartAreaInteractive({
                 render={
                   <Button
                     variant="ghost"
-                    size="icon-sm"
+                    size="icon-xs"
                     className="overview-kpi-info-trigger"
                     aria-label="统计口径"
                   />

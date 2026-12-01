@@ -892,9 +892,9 @@ export function SettingsEditor({
       />
       <Field orientation="horizontal" data-settings-actions className="w-full flex-wrap items-center justify-end gap-2">
         {draft.dirty && (
-          <span className="settings-dirty-pill mr-auto" role="status">
+          <Badge variant="warning" role="status" className="mr-auto">
             未保存
-          </span>
+          </Badge>
         )}
         {!overlay && draft.dirty && (
           <Button type="button" variant="outline" size="sm" disabled={save.isPending} onClick={resetDraft}>

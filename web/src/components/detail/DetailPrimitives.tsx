@@ -10,6 +10,14 @@ import { FieldList } from "@/components/record/FieldList";
 import { useOverlayContext } from "@/lib/overlay-context";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
+  CodeBlock,
+  CodeBlockActions,
+  CodeBlockContent,
+  CodeBlockCopyButton,
+  CodeBlockHeader,
+  CodeBlockTitle,
+} from "@/components/ui/code-block";
+import {
   Dialog,
   DialogContent,
   DialogHeader,
@@ -67,7 +75,7 @@ export function TechnicalDetails({ data, identifiers = [], title = "技术信息
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   return <div className="flex min-w-0" data-technical-information>
-    <Button ref={trigger} variant="ghost" size="sm" className="h-auto min-h-8 max-w-full whitespace-normal" aria-haspopup="dialog" onClick={() => setOpen(true)}>
+    <Button ref={trigger} variant="ghost" className="h-auto max-w-full whitespace-normal" aria-haspopup="dialog" onClick={() => setOpen(true)}>
       {title}
       <Code aria-hidden="true" data-icon="inline-end" />
     </Button>
@@ -92,6 +100,7 @@ export function TechnicalDetailsDialog({
   children?: ReactNode;
 }) {
   const title = useRef<HTMLHeadingElement>(null);
+  const formatted = JSON.stringify(data, null, 2);
   return (
     <Dialog presentation="dialog" open={open} onOpenChange={onOpenChange}>
       <DialogContent
@@ -125,14 +134,17 @@ export function TechnicalDetailsDialog({
                 }))}
             />
           )}
-          <pre
-            tabIndex={0}
-            aria-label={titleText}
-            role="region"
-            className="shrink-0 rounded-md bg-muted p-4 text-xs whitespace-pre-wrap break-all"
-          >
-            <code>{JSON.stringify(data, null, 2)}</code>
-          </pre>
+          <CodeBlock size="sm" className="shrink-0">
+            <CodeBlockHeader>
+              <CodeBlockTitle>JSON</CodeBlockTitle>
+              <CodeBlockActions>
+                <CodeBlockCopyButton value={formatted} label={"复制" + titleText} />
+              </CodeBlockActions>
+            </CodeBlockHeader>
+            <CodeBlockContent wrap aria-label={titleText} role="region">
+              {formatted}
+            </CodeBlockContent>
+          </CodeBlock>
         </DialogBody>
         <DialogFooter className="shrink-0">
           <DialogClose render={<Button variant="outline" />}>关闭</DialogClose>

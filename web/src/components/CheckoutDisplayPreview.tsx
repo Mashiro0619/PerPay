@@ -22,6 +22,7 @@ import { AlipayLogo } from "@/checkout/AlipayLogo";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { cn } from "@/lib/utils";
 import {
   DEFAULT_CHECKOUT_COPY,
@@ -125,7 +126,7 @@ function PreviewHotspot({
       type="button"
       variant="ghost"
       className={cn(
-        "checkout-preview-hotspot h-auto justify-start whitespace-normal p-0 font-normal hover:bg-transparent dark:hover:bg-transparent",
+        "checkout-preview-hotspot h-auto justify-start whitespace-normal p-0 font-normal hover:bg-transparent!",
         className,
       )}
       data-preview-target={target}
@@ -391,7 +392,7 @@ export function CheckoutDisplayPreview({
             aria-label="启用并编辑付款成功说明（可选，默认关闭无文案）"
             onClick={() => onSelectTarget?.("checkout_confirmed_detail")}
           >
-            <Plus className="size-3.5 shrink-0" aria-hidden="true" />
+            <Plus data-icon="inline-start" aria-hidden="true" />
             <span>付款成功说明（默认关闭）</span>
           </Button>
         )}
@@ -419,8 +420,8 @@ export function CheckoutDisplayPreview({
               <span
                 className={buttonVariants({
                   variant: "default",
-                  size: "sm",
-                  className: "pointer-events-none h-9 w-full",
+                  size: "lg",
+                  className: "pointer-events-none w-full",
                 })}
               >
                 <ExternalLink aria-hidden="true" data-icon="inline-start" />
@@ -430,8 +431,8 @@ export function CheckoutDisplayPreview({
             <span
               className={buttonVariants({
                 variant: "outline",
-                size: "sm",
-                className: "pointer-events-none h-9 min-w-0 flex-[1_1_8.5rem]",
+                size: "lg",
+                className: "pointer-events-none min-w-0 flex-[1_1_8.5rem]",
               })}
             >
               <RefreshCw aria-hidden="true" data-icon="inline-start" />
@@ -442,8 +443,8 @@ export function CheckoutDisplayPreview({
           <span
             className={buttonVariants({
               variant: "default",
-              size: "sm",
-              className: "pointer-events-none h-9 w-full",
+              size: "lg",
+              className: "pointer-events-none w-full",
             })}
           >
             <RefreshCw aria-hidden="true" data-icon="inline-start" />
@@ -460,8 +461,8 @@ export function CheckoutDisplayPreview({
           <span
             className={buttonVariants({
               variant: "default",
-              size: "sm",
-              className: "pointer-events-none h-9 w-full",
+              size: "lg",
+              className: "pointer-events-none w-full",
             })}
           >
             <ArrowLeft aria-hidden="true" data-icon="inline-start" />
@@ -471,8 +472,8 @@ export function CheckoutDisplayPreview({
             <span
               className={buttonVariants({
                 variant: "outline",
-                size: "sm",
-                className: "pointer-events-none h-9 w-full",
+                size: "lg",
+                className: "pointer-events-none w-full",
               })}
             >
               <RefreshCw aria-hidden="true" data-icon="inline-start" />
@@ -642,59 +643,49 @@ export function CheckoutDisplayPreview({
       data-preview-viewport={viewport}
     >
       <div className="checkout-preview-toolbar flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/35 px-3 py-2">
-        <div
-          className="checkout-preview-segmented flex flex-wrap items-center gap-1"
-          role="group"
+        <ToggleGroup
+          value={[previewState]}
+          onValueChange={(values) => {
+            const next = values[0] as CheckoutPreviewState | undefined;
+            if (next) onPreviewStateChange(next);
+          }}
+          variant="outline"
+          size="sm"
+          spacing={0}
           aria-label="预览订单状态"
+          className="min-w-0 max-w-full overflow-x-auto"
         >
-          {CHECKOUT_PREVIEW_STATES.map((item) => {
-            const selected = previewState === item.value;
-            return (
-              <Button
-                key={item.value}
-                type="button"
-                variant="ghost"
-                size="xs"
-                aria-pressed={selected}
-                data-active={selected || undefined}
-                className="checkout-preview-segment-btn h-auto"
-                onClick={() => onPreviewStateChange(item.value)}
-              >
-                {item.label}
-              </Button>
-            );
-          })}
-        </div>
-        <div
-          className="checkout-preview-segmented inline-flex shrink-0 items-center gap-1"
-          role="group"
+          {CHECKOUT_PREVIEW_STATES.map((item) => (
+            <ToggleGroupItem
+              key={item.value}
+              value={item.value}
+              className="shrink-0 whitespace-nowrap"
+            >
+              {item.label}
+            </ToggleGroupItem>
+          ))}
+        </ToggleGroup>
+        <ToggleGroup
+          value={[viewport]}
+          onValueChange={(values) => {
+            const next = values[0] as CheckoutPreviewViewport | undefined;
+            if (next) onViewportChange(next);
+          }}
+          variant="outline"
+          size="sm"
+          spacing={0}
           aria-label="预览设备尺寸"
+          className="shrink-0"
         >
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            aria-pressed={viewport === "desktop"}
-            data-active={viewport === "desktop" || undefined}
-            className="checkout-preview-segment-btn h-auto"
-            onClick={() => onViewportChange("desktop")}
-          >
-            <Monitor className="size-3.5" aria-hidden="true" />
+          <ToggleGroupItem value="desktop" className="shrink-0 whitespace-nowrap">
+            <Monitor data-icon="inline-start" aria-hidden="true" />
             <span>桌面</span>
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            aria-pressed={viewport === "mobile"}
-            data-active={viewport === "mobile" || undefined}
-            className="checkout-preview-segment-btn h-auto"
-            onClick={() => onViewportChange("mobile")}
-          >
-            <Smartphone className="size-3.5" aria-hidden="true" />
+          </ToggleGroupItem>
+          <ToggleGroupItem value="mobile" className="shrink-0 whitespace-nowrap">
+            <Smartphone data-icon="inline-start" aria-hidden="true" />
             <span>手机</span>
-          </Button>
-        </div>
+          </ToggleGroupItem>
+        </ToggleGroup>
       </div>
 
       <div
@@ -828,12 +819,13 @@ export function CheckoutDisplayPreview({
                     onSelectTarget={onSelectTarget}
                     className="max-w-full rounded-full"
                   >
-                    <span
-                      className="checkout-preview-offset-pill block"
+                    <Badge
+                      variant="warning"
+                      className="h-auto max-w-full whitespace-normal px-2.5 py-0.5 text-center leading-snug"
                       data-preview-adjustment-hint
                     >
                       {customAdjustmentHint}
-                    </span>
+                    </Badge>
                   </PreviewHotspot>
                 )}
               </div>

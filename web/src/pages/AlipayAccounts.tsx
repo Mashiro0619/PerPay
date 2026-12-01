@@ -27,6 +27,7 @@ import { OverlayActions } from "@/components/overlay-actions";
 import { ScrollingTabs } from "@/components/scrolling-tabs";
 import { useOverlayCloseGuard, useOverlayContext } from "@/lib/overlay-context";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { CollectionCodeField } from "@/components/CollectionCodeField";
 import { CopyValue } from "@/components/copy-value";
 import { SitePicker } from "@/components/site-picker";
@@ -114,7 +115,7 @@ export default function AlipayAccountsPage() {
 export function AlipayAccountList({ onSelect }: { onSelect?: (id: string) => void }) {
   const accounts = useQuery(alipayAccountsQuery);
   const titleId = useId();
-  const addClassName = "h-auto min-h-8 max-w-full whitespace-normal py-1.5";
+  const addClassName = "h-auto max-w-full whitespace-normal py-1.5";
   const columns: BusinessColumn<AlipayAccount>[] = [
     { id: "name", label: "账号", layout: "identity", hideable: false, cell: account => onSelect
       ? <Button variant="link" className="h-auto justify-start p-0" onClick={() => onSelect(account.id)}>{account.name}</Button>
@@ -125,7 +126,14 @@ export function AlipayAccountList({ onSelect }: { onSelect?: (id: string) => voi
       return <Badge variant={account.health?.collection_ready ? "secondary" : "outline"}>{label}</Badge>;
     } },
     { id: "app", label: "App ID", cell: account => account.app_id ? <span className="font-mono text-xs">{account.app_id}</span> : <span className="text-muted-foreground">未配置</span> },
-    { id: "sites", label: "关联网站", layout: "number", cell: account => account.sites.length ? <Badge variant="secondary" className="tabular-nums" title={account.sites.map(site => site.name).join("、")}>{account.sites.length} 个网站</Badge> : <span className="text-muted-foreground">未分配</span> },
+    { id: "sites", label: "关联网站", layout: "number", cell: account => account.sites.length ? (
+      <Tooltip>
+        <TooltipTrigger render={<Badge variant="secondary" tabIndex={0} className="tabular-nums" />}>
+          {account.sites.length} 个网站
+        </TooltipTrigger>
+        <TooltipContent>{account.sites.map(site => site.name).join("、")}</TooltipContent>
+      </Tooltip>
+    ) : <span className="text-muted-foreground">未分配</span> },
     { id: "actions", label: "操作", layout: "actions", hideable: false, cell: account => onSelect
       ? <Button variant="outline" size="sm" aria-label={"配置" + account.name} onClick={() => onSelect(account.id)}>配置</Button>
       : <Link to={"/settings/accounts/" + encodeURIComponent(account.id)} className={buttonVariants({ variant: "outline", size: "sm" })} aria-label={"配置" + account.name}>配置</Link> },
@@ -135,7 +143,7 @@ export function AlipayAccountList({ onSelect }: { onSelect?: (id: string) => voi
       <CardTitle id={titleId} role="heading" aria-level={2}>支付宝账号</CardTitle>
       <CardDescription>每个账号分别保存收款码和开放平台应用信息，再分配给业务网站。</CardDescription>
       <CardAction className="max-w-full">
-        {onSelect ? <Button size="sm" className={addClassName} onClick={() => onSelect("new")}><Plus data-icon="inline-start" /><span className="min-w-0">添加支付宝账号</span></Button> : <Link to="/settings/accounts/new" className={cn(buttonVariants({ size: "sm" }), addClassName)}><Plus data-icon="inline-start" /><span className="min-w-0">添加支付宝账号</span></Link>}
+        {onSelect ? <Button className={addClassName} onClick={() => onSelect("new")}><Plus data-icon="inline-start" /><span className="min-w-0">添加支付宝账号</span></Button> : <Link to="/settings/accounts/new" className={cn(buttonVariants(), addClassName)}><Plus data-icon="inline-start" /><span className="min-w-0">添加支付宝账号</span></Link>}
       </CardAction>
     </CardHeader>
     <CardContent>
@@ -250,7 +258,7 @@ function AccountPublicKeyField({ value, title = "应用公钥", copyLabel = "复
     <InputGroup>
       <InputGroupTextarea id={id} value={value} readOnly rows={3} className="settings-long-text min-w-0 resize-y" spellCheck={false} />
       <InputGroupAddon align="block-end" className="justify-end">
-        <CopyValue value={value} label={copyLabel} buttonOnly />
+        <CopyValue value={value} label={copyLabel} buttonOnly inputGroup tooltip />
       </InputGroupAddon>
     </InputGroup>
     <FieldDescription>上传到对应的支付宝应用，再将支付宝提供的公钥填入下方。</FieldDescription>
@@ -709,9 +717,8 @@ export function AlipayAccountEditor({
   const showSetupNotice = !historical && (!saved || setupGaps.length > 0 || (saved.enabled && !collectionReady));
   const setupStatus = !saved ? "先创建支付宝账号" : setupGaps.length ? "待补充：" + setupGaps.map(gap => gap.label).join("、")
     : "暂不可收款";
-  return (
-    <div className="flex min-w-0 flex-col gap-4" data-alipay-account-editor>
-      <Tabs value={panel} onValueChange={value => { if (value) setPanel(value); }} className="min-w-0 gap-4">
+  const editorBody = (
+    <>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-lg font-medium">
           {saved?.name ?? "添加支付宝账号"}
@@ -874,7 +881,7 @@ export function AlipayAccountEditor({
               <FieldGroup>
                 <AccountPanel tabbed={tabbed} value="basic">
                 <FieldGroup>
-                <Field data-invalid={!!errors.name}>
+                <Field data-invalid={!!errors.name} data-disabled={editingBlocked || historical || undefined}>
                   <FieldLabel htmlFor="alipay-name">账号名称</FieldLabel>
                   <Input
                     id="alipay-name"
@@ -891,7 +898,7 @@ export function AlipayAccountEditor({
                   />
                   {errors.name && <FieldError id="alipay-name-error">{errors.name}</FieldError>}
                 </Field>
-                <Field orientation="horizontal">
+                <Field orientation="horizontal" data-disabled={editingBlocked || historical || undefined}>
                   <FieldContent className="min-w-0">
                     <FieldLabel htmlFor="alipay-enabled">接收新订单</FieldLabel>
                     <FieldDescription>
@@ -912,7 +919,7 @@ export function AlipayAccountEditor({
                   <FieldDescription>
                     请使用状态为“已上线”的支付宝应用；“开发中”的应用无法查账。
                   </FieldDescription>
-                  <Field data-invalid={!!errors.app_id}>
+                  <Field data-invalid={!!errors.app_id} data-disabled={editingBlocked || historical || !!pending || undefined}>
                     <FieldLabel htmlFor="alipay-app-id">
                       App ID
                     </FieldLabel>
@@ -950,15 +957,15 @@ export function AlipayAccountEditor({
                     </Field>
                   )}
                   {!historical && <div className="flex min-w-0 flex-wrap items-center gap-2" data-account-key-actions>
-                    {!pending && !privateKey.trim() && <Button type="button" variant="outline" size="sm"
-                      className="h-auto min-h-8 max-w-full whitespace-normal py-1.5" disabled={editingBlocked || !saved}
+                    {!pending && !privateKey.trim() && <Button type="button" variant="outline"
+                      className="h-auto max-w-full whitespace-normal py-1.5" disabled={editingBlocked || !saved}
                       onClick={() => saved?.application_public_key ? setConfirmation("regenerate") : key.mutate("generate")}>
                       <KeyRound data-icon="inline-start" />{dirty ? "保存并" : ""}{saved?.application_public_key ? "更换应用密钥" : "生成应用密钥"}
                     </Button>}
                     {saved && <a data-external-link href={alipayApplicationUrl(draft.app_id)} target="_blank" rel="noopener noreferrer"
-                      className={cn(buttonVariants({ variant: "outline", size: "sm" }), "h-auto min-h-8 max-w-full whitespace-normal py-1.5")}>打开支付宝应用管理</a>}
+                      className={cn(buttonVariants({ variant: "outline" }), "h-auto max-w-full whitespace-normal py-1.5")}>打开支付宝应用管理</a>}
                   </div>}
-                  <Field data-invalid={!!platformKeyError}>
+                  <Field data-invalid={!!platformKeyError} data-disabled={editingBlocked || historical || undefined}>
                     <FieldLabel htmlFor={pending ? "alipay-activation-key" : "alipay-platform-key"}>
                       {pending ? "新的支付宝公钥" : "支付宝公钥"}
                     </FieldLabel>
@@ -1001,14 +1008,14 @@ export function AlipayAccountEditor({
                 </FieldSet>
                 {!pending && <Collapsible open={privateKeyOpen} onOpenChange={setPrivateKeyOpen} className="flex min-w-0 flex-col gap-2">
                   <CollapsibleTrigger
-                    render={<Button type="button" variant="outline" size="sm" className="h-auto min-h-8 max-w-full justify-between whitespace-normal py-1.5" />}
+                    render={<Button type="button" variant="outline" className="h-auto max-w-full justify-between whitespace-normal py-1.5" />}
                   >
                     <span className="min-w-0">导入已有应用私钥（可选）</span>
                     <ChevronDown aria-hidden="true" data-icon="inline-end" className={cn("transition-transform motion-reduce:transition-none", privateKeyOpen && "rotate-180")} />
                   </CollapsibleTrigger>
                   <FieldDescription>推荐由系统生成应用密钥；仅使用自己已有的密钥时才需要导入。</FieldDescription>
                   <CollapsibleContent>
-                    <Field className="pt-4" data-invalid={!!errors.private_key}>
+                    <Field className="pt-4" data-invalid={!!errors.private_key} data-disabled={editingBlocked || historical || undefined}>
                       <FieldLabel htmlFor="alipay-private-key">
                         应用私钥（可选）
                       </FieldLabel>
@@ -1137,10 +1144,10 @@ export function AlipayAccountEditor({
       {saved && (
         <AccountPanel tabbed={tabbed} value="usage">
         <Card data-account-usage-card>
-          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+          <CardHeader>
             <CardTitle>使用情况</CardTitle>
             {!historical && <CardAction className="max-w-full">
-              <Link to="/system" className={cn(buttonVariants({ variant: "outline", size: "sm" }), "h-auto min-h-8 max-w-full whitespace-normal py-1.5")}>查看运行状态</Link>
+              <Link to="/system" className={cn(buttonVariants({ variant: "outline" }), "h-auto max-w-full whitespace-normal py-1.5")}>查看运行状态</Link>
             </CardAction>}
           </CardHeader>
           <CardContent className="flex min-w-0 flex-col gap-4">
@@ -1167,7 +1174,7 @@ export function AlipayAccountEditor({
                   <Link
                     key={site.client_id}
                     to={"/sites/" + site.client_id + "/settings/collection"}
-                    className={cn(buttonVariants({ variant: "outline", size: "sm" }), "h-auto min-h-8 max-w-full whitespace-normal py-1.5")}
+                    className={cn(buttonVariants({ variant: "outline" }), "h-auto max-w-full whitespace-normal py-1.5")}
                   >
                     {site.name}
                   </Link>
@@ -1229,18 +1236,28 @@ export function AlipayAccountEditor({
             <AlertDialogCancel disabled={busy}>取消</AlertDialogCancel>
             <AlertDialogAction
               disabled={editingBlocked}
+              aria-busy={busy || undefined}
               onClick={(event) => {
                 event.preventDefault();
                 if (confirmation === "delete") remove.mutate();
                 else if (confirmation) key.mutate(confirmation);
               }}
             >
+              {busy && <Spinner aria-hidden="true" data-icon="inline-start" />}
               {busy ? "处理中…" : "确认"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-      </Tabs>
+    </>
+  );
+  return (
+    <div className="flex min-w-0 flex-col gap-4" data-alipay-account-editor>
+      {tabbed ? (
+        <Tabs value={panel} onValueChange={value => { if (value) setPanel(value); }} className="min-w-0 gap-4">
+          {editorBody}
+        </Tabs>
+      ) : editorBody}
     </div>
   );
 }

@@ -20,7 +20,7 @@ import {
   CardContent,
   CardFooter,
 } from "@/components/ui/card";
-import { DialogFooter } from "@/components/ui/dialog";
+import { DialogBody, DialogFooter } from "@/components/admin-dialog";
 import { Spinner } from "@/components/ui/spinner";
 
 // Mount this observer inside the popup: closing it stops polling and aborts unfinished reads.
@@ -252,7 +252,7 @@ export function TestPaymentResult({
   </>;
   return onClose ? (
     <>
-      <div className="-mx-4 min-h-0 overflow-auto px-4 pb-1">{content}</div>
+      <DialogBody>{content}</DialogBody>
       <DialogFooter>
         <Button variant="outline" onClick={onClose}>
           关闭

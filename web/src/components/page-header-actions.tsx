@@ -17,6 +17,7 @@ import { createPortal } from "react-dom";
 import { useLocation } from "react-router";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ThemeControl } from "@/theme";
 import { useWorkspaceSwitching } from "@/lib/workspace-navigation-state";
 import { cn } from "@/lib/utils";
@@ -106,9 +107,29 @@ export function PageHeaderMenuContent({ children, busy = false }: { children?: R
   </DropdownMenuContent>;
 }
 
-export function PageHeaderActionLink({ children }: { children: ReactElement<ComponentProps<"a">> }) {
+export function PageHeaderActionLink({
+  children,
+  tooltip,
+}: {
+  children: ReactElement<ComponentProps<"a">>;
+  tooltip?: string;
+}) {
   const menu = usePageActionMenu();
-  return menu
-    ? <DropdownMenuItem render={cloneElement(children, { className: undefined })} nativeButton={false}>{children.props.children}</DropdownMenuItem>
-    : children;
+  if (menu) {
+    return (
+      <DropdownMenuItem
+        render={cloneElement(children, { className: undefined })}
+        nativeButton={false}
+      >
+        {children.props.children}
+      </DropdownMenuItem>
+    );
+  }
+  if (!tooltip) return children;
+  return (
+    <Tooltip>
+      <TooltipTrigger render={children} />
+      <TooltipContent>{tooltip}</TooltipContent>
+    </Tooltip>
+  );
 }

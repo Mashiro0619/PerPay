@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Navigate, useParams } from "react-router";
 import { api, queryClient, result } from "@/api/client";
@@ -21,6 +21,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { Item, ItemActions, ItemContent, ItemGroup, ItemSeparator, ItemTitle } from "@/components/ui/item";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 
@@ -205,39 +206,38 @@ export function AccountOnboarding({
                       />
                     ) : (
                       <>
-                        <div className="flex flex-col divide-y rounded-lg border">
-                          {sites.data.data.map((site) => (
-                            <div
-                              key={site.client_id}
-                              className="flex min-w-0 flex-wrap items-center gap-3 px-3 py-2.5"
-                            >
-                              <div className="min-w-0 flex-1">
-                                <p className="font-medium">
-                                  {site.configuration.name}
-                                </p>
-                                <Badge variant="outline">
-                                  {site.configuration.collection?.accounts
-                                    .length
-                                    ? "已选择收款账号"
-                                    : "待选择收款账号"}
-                                </Badge>
-                              </div>
-                              <Link
-                                to={
-                                  "/sites/" +
-                                  site.client_id +
-                                  (site.configuration.collection?.accounts.length ? "/settings/integration" : "/settings/collection")
-                                }
-                                className={buttonVariants({
-                                  variant: "outline",
-                                  size: "sm",
-                                })}
-                              >
-                                {site.configuration.collection?.accounts.length ? "接入业务网站" : "配置收款账号"}
-                              </Link>
-                            </div>
+                        <ItemGroup className="gap-0 overflow-hidden rounded-lg border">
+                          {sites.data.data.map((site, index) => (
+                            <Fragment key={site.client_id}>
+                              {index > 0 && <ItemSeparator className="my-0" />}
+                              <Item size="sm" className="rounded-none border-0">
+                                <ItemContent>
+                                  <ItemTitle>{site.configuration.name}</ItemTitle>
+                                  <Badge variant="outline" className="w-fit">
+                                    {site.configuration.collection?.accounts.length
+                                      ? "已选择收款账号"
+                                      : "待选择收款账号"}
+                                  </Badge>
+                                </ItemContent>
+                                <ItemActions>
+                                  <Link
+                                    to={
+                                      "/sites/" +
+                                      site.client_id +
+                                      (site.configuration.collection?.accounts.length ? "/settings/integration" : "/settings/collection")
+                                    }
+                                    className={buttonVariants({
+                                      variant: "outline",
+                                      size: "sm",
+                                    })}
+                                  >
+                                    {site.configuration.collection?.accounts.length ? "接入业务网站" : "配置收款账号"}
+                                  </Link>
+                                </ItemActions>
+                              </Item>
+                            </Fragment>
                           ))}
-                        </div>
+                        </ItemGroup>
                         <Button
                           variant="outline"
                           className="self-start"

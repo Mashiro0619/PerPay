@@ -66,18 +66,19 @@ export default function Onboarding() {
       data-onboarding-workspace
     >
       <PageHeaderActions>
-        <PageHeaderActionLink><a
-          data-external-link
-          className={buttonVariants({ variant: "ghost", size: "sm" })}
-          href="https://github.com/Mashiro0619/PerPay/blob/main/docs/alipay-setup.md"
-          target="_blank"
-          rel="noreferrer"
-          aria-label="图文教程"
-          title="图文教程"
-        >
-          <BookOpen data-icon="inline-start" />
-          <span className="hidden sm:inline">图文教程</span>
-        </a></PageHeaderActionLink>
+        <PageHeaderActionLink tooltip="图文教程">
+          <a
+            data-external-link
+            className={buttonVariants({ variant: "ghost", size: "sm" })}
+            href="https://github.com/Mashiro0619/PerPay/blob/main/docs/alipay-setup.md"
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="图文教程"
+          >
+            <BookOpen data-icon="inline-start" aria-hidden="true" />
+            <span className="hidden sm:inline">图文教程</span>
+          </a>
+        </PageHeaderActionLink>
         <RefreshButton disabled={
             refreshing ||
             settings.isFetching ||

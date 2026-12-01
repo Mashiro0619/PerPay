@@ -20,6 +20,16 @@ import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Field, FieldLabel, FieldLegend, FieldDescription, FieldError, FieldSet, FieldGroup } from "@/components/ui/field";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
+import {
+  Item,
+  ItemActions,
+  ItemContent,
+  ItemDescription,
+  ItemGroup,
+  ItemMedia,
+  ItemSeparator,
+  ItemTitle,
+} from "@/components/ui/item";
 
 export function SecuritySettings({ settings }: { settings: RuntimeSettings }) {
   const linkId = useId();
@@ -48,41 +58,88 @@ export function SecuritySettings({ settings }: { settings: RuntimeSettings }) {
         <CardDescription>接口密钥按业务网站独立管理，支付宝应用密钥在对应收款账号中维护。</CardDescription>
       </CardHeader>
       <CardContent>
-        <div className="settings-link-list">
-          <Link to="/sites" data-settings-link-row className="settings-link-row" aria-labelledby={linkId + "-sites-title"} aria-describedby={linkId + "-sites-desc"}>
-            <span className="settings-link-icon" aria-hidden="true"><Globe className="size-4" /></span>
-            <span className="settings-link-copy">
-              <span id={linkId + "-sites-title"} className="settings-link-title">业务网站密钥与网站 ID</span>
-              <span id={linkId + "-sites-desc"} className="settings-link-desc">查看或轮换各网站的原生 API、通知与易支付密钥</span>
-            </span>
-            <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-          </Link>
-          <Link to="/settings/accounts" data-settings-link-row className="settings-link-row" aria-labelledby={linkId + "-accounts-title"} aria-describedby={linkId + "-accounts-desc"}>
-            <span className="settings-link-icon" aria-hidden="true"><KeyRound className="size-4" /></span>
-            <span className="settings-link-copy">
-              <span id={linkId + "-accounts-title"} className="settings-link-title">在支付宝账号中管理应用密钥</span>
-              <span id={linkId + "-accounts-desc"} className="settings-link-desc">生成、更换或核对开放平台应用公钥与支付宝公钥</span>
-            </span>
-            <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-          </Link>
-          <a
-            data-external-link
-            data-settings-link-row
-            href="https://github.com/Mashiro0619/PerPay/blob/main/USAGE.md"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="settings-link-row"
-            aria-labelledby={linkId + "-docs-title"}
-            aria-describedby={linkId + "-docs-desc"}
-          >
-            <span className="settings-link-icon" aria-hidden="true"><BookOpen className="size-4" /></span>
-            <span className="settings-link-copy">
-              <span id={linkId + "-docs-title"} className="settings-link-title">接入文档</span>
-              <span id={linkId + "-docs-desc"} className="settings-link-desc">阅读原生 API 签名规范、回调验证与易支付接入指南</span>
-            </span>
-            <ExternalLink className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-          </a>
-        </div>
+        <ItemGroup className="gap-0 overflow-hidden rounded-lg border">
+          <div role="listitem" className="min-w-0">
+            <Item
+              size="sm"
+              className="rounded-none border-0"
+              render={
+                <Link
+                  to="/sites"
+                  data-settings-link-row
+                  aria-labelledby={linkId + "-sites-title"}
+                  aria-describedby={linkId + "-sites-desc"}
+                />
+              }
+            >
+              <ItemMedia variant="icon" className="size-8 rounded-md border bg-muted/35 text-muted-foreground" aria-hidden="true">
+                <Globe />
+              </ItemMedia>
+              <ItemContent>
+                <ItemTitle id={linkId + "-sites-title"}>业务网站密钥与网站 ID</ItemTitle>
+                <ItemDescription id={linkId + "-sites-desc"} className="text-xs">查看或轮换各网站的原生 API、通知与易支付密钥</ItemDescription>
+              </ItemContent>
+              <ItemActions>
+                <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              </ItemActions>
+            </Item>
+          </div>
+          <ItemSeparator className="my-0" />
+          <div role="listitem" className="min-w-0">
+            <Item
+              size="sm"
+              className="rounded-none border-0"
+              render={
+                <Link
+                  to="/settings/accounts"
+                  data-settings-link-row
+                  aria-labelledby={linkId + "-accounts-title"}
+                  aria-describedby={linkId + "-accounts-desc"}
+                />
+              }
+            >
+              <ItemMedia variant="icon" className="size-8 rounded-md border bg-muted/35 text-muted-foreground" aria-hidden="true">
+                <KeyRound />
+              </ItemMedia>
+              <ItemContent>
+                <ItemTitle id={linkId + "-accounts-title"}>在支付宝账号中管理应用密钥</ItemTitle>
+                <ItemDescription id={linkId + "-accounts-desc"} className="text-xs">生成、更换或核对开放平台应用公钥与支付宝公钥</ItemDescription>
+              </ItemContent>
+              <ItemActions>
+                <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              </ItemActions>
+            </Item>
+          </div>
+          <ItemSeparator className="my-0" />
+          <div role="listitem" className="min-w-0">
+            <Item
+              size="sm"
+              className="rounded-none border-0"
+              render={
+                <a
+                  data-external-link
+                  data-settings-link-row
+                  href="https://github.com/Mashiro0619/PerPay/blob/main/USAGE.md"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-labelledby={linkId + "-docs-title"}
+                  aria-describedby={linkId + "-docs-desc"}
+                />
+              }
+            >
+              <ItemMedia variant="icon" className="size-8 rounded-md border bg-muted/35 text-muted-foreground" aria-hidden="true">
+                <BookOpen />
+              </ItemMedia>
+              <ItemContent>
+                <ItemTitle id={linkId + "-docs-title"}>接入文档</ItemTitle>
+                <ItemDescription id={linkId + "-docs-desc"} className="text-xs">阅读原生 API 签名规范、回调验证与易支付接入指南</ItemDescription>
+              </ItemContent>
+              <ItemActions>
+                <ExternalLink className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              </ItemActions>
+            </Item>
+          </div>
+        </ItemGroup>
       </CardContent>
     </Card>
     <AdministratorSessions />
@@ -197,7 +254,7 @@ function PasswordForm() {
             <FieldLegend className="sr-only">修改管理员密码</FieldLegend>
             <FieldGroup>
               <FieldGroup className="settings-fields">
-                <Field data-invalid={currentInvalid}>
+                <Field data-invalid={currentInvalid} data-disabled={change.isPending || resultUnknown || undefined}>
                   <FieldLabel htmlFor="current-password">当前密码</FieldLabel>
                   <InputGroup>
                     <InputGroupInput
@@ -219,7 +276,7 @@ function PasswordForm() {
                       aria-invalid={currentInvalid}
                       aria-describedby={currentInvalid ? "current-password-error" : undefined}
                     />
-                    <InputGroupAddon align="inline-end" className="pr-1.5">
+                    <InputGroupAddon align="inline-end">
                       <InputGroupButton
                         size="icon-xs"
                         type="button"
@@ -238,7 +295,7 @@ function PasswordForm() {
                     </FieldError>
                   )}
                 </Field>
-                <Field data-invalid={invalidField === "password"}>
+                <Field data-invalid={invalidField === "password"} data-disabled={change.isPending || resultUnknown || undefined}>
                   <FieldLabel htmlFor="new-password">新密码</FieldLabel>
                   <Input
                     id="new-password"
@@ -279,7 +336,7 @@ function PasswordForm() {
                     </FieldError>
                   )}
                 </Field>
-                <Field data-invalid={invalidField === "confirmation"}>
+                <Field data-invalid={invalidField === "confirmation"} data-disabled={change.isPending || resultUnknown || undefined}>
                   <FieldLabel htmlFor="confirm-password">
                     再次输入新密码
                   </FieldLabel>

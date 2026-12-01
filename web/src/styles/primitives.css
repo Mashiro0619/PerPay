@@ -319,10 +319,7 @@ a:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
     border: 1px solid Highlight;
   }
 
-  :where(
-    .daily-cal-cell[data-selected="true"],
-    .checkout-preview-segment-btn[aria-pressed="true"]
-  ) {
+  .daily-cal-cell[data-selected="true"] {
     border: 2px solid Highlight;
   }
 

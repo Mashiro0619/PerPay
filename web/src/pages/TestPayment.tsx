@@ -122,7 +122,7 @@ function TestPaymentForm({ dialog, overlay = false }: { dialog?: TestPaymentDial
             </AlertDescription>
           </Alert>
         )}
-        <Field data-invalid={!!validation}>
+        <Field data-invalid={!!validation} data-disabled={create.isPending || undefined}>
           <FieldLabel htmlFor="test-payment-amount">测试金额（元）</FieldLabel>
           <InputGroup>
             <InputGroupAddon align="inline-start">

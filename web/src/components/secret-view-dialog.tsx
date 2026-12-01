@@ -47,7 +47,7 @@ export function SecretViewDialog({ open, title, values = [], pending = false, er
                     className="max-h-[min(16rem,40dvh)] overflow-y-auto" spellCheck={false} autoComplete="off" />
                   : <InputGroupInput id={inputId} readOnly value={field.value} spellCheck={false} autoComplete="off" />}
                 <InputGroupAddon align={multiline ? "block-end" : "inline-end"} className={multiline ? "justify-end" : undefined}>
-                  <CopyValue value={field.value} label={"复制" + field.label} buttonOnly />
+                  <CopyValue value={field.value} label={"复制" + field.label} buttonOnly inputGroup tooltip />
                 </InputGroupAddon>
               </InputGroup>
             </Field>;

@@ -15,8 +15,11 @@ import { SecretViewDialog } from "@/components/secret-view-dialog";
 import { ErrorNotice, Loading } from "@/components/request-state";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { ButtonGroup } from "@/components/ui/button-group";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Field, FieldDescription, FieldGroup, FieldLabel, FieldTitle } from "@/components/ui/field";
+import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemSeparator, ItemTitle } from "@/components/ui/item";
+import { Separator } from "@/components/ui/separator";
 import { Switch } from "@/components/ui/switch";
 import { Spinner } from "@/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
@@ -299,23 +302,27 @@ function IntegrationContent({ site, siteDirty = false, disabled = false, showCli
           : "本系统服务端签名密钥；更换后需同步更新业务网站中配置的平台公钥。";
     const rotationLabel = (keyReady(purpose) ? "更换" : "生成") + label;
     const labelId = id + "-" + purpose + (publicOnly ? "-public" : "");
-    return <Field key={labelId} aria-labelledby={labelId} className="settings-key-row">
-      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-        <FieldTitle id={labelId}>{label}</FieldTitle>
-        <div className="flex shrink-0 gap-2">
-          <Button type="button" variant="outline" size="sm" aria-label={"查看" + label}
-            disabled={blocked} onClick={event => { viewTrigger.current = event.currentTarget; void read(purpose, publicOnly); }}>
-            查看
-          </Button>
-          {!publicOnly && <Button type="button" variant="outline" size="sm" aria-label={rotationLabel}
-            disabled={blocked || needsRefresh} onClick={event => {
-              rotationTrigger.current = event.currentTarget;
-              persist.reset(); setError(null); setRotation(purpose);
-            }}>{keyReady(purpose) ? "更换" : "生成"}</Button>}
-        </div>
-      </div>
-      <FieldDescription>{hint}</FieldDescription>
-    </Field>;
+    return <div key={labelId} role="listitem" className="min-w-0">
+      <Item role="group" aria-labelledby={labelId} size="sm" className="rounded-none border-0">
+        <ItemContent>
+          <ItemTitle id={labelId}>{label}</ItemTitle>
+          <ItemDescription className="text-xs">{hint}</ItemDescription>
+        </ItemContent>
+        <ItemActions>
+          <ButtonGroup aria-label={label + "操作"}>
+            <Button type="button" variant="outline" size="sm" aria-label={"查看" + label}
+              disabled={blocked} onClick={event => { viewTrigger.current = event.currentTarget; void read(purpose, publicOnly); }}>
+              查看
+            </Button>
+            {!publicOnly && <Button type="button" variant="outline" size="sm" aria-label={rotationLabel}
+              disabled={blocked || needsRefresh} onClick={event => {
+                rotationTrigger.current = event.currentTarget;
+                persist.reset(); setError(null); setRotation(purpose);
+              }}>{keyReady(purpose) ? "更换" : "生成"}</Button>}
+          </ButtonGroup>
+        </ItemActions>
+      </Item>
+    </div>;
   }
   return <Card size="sm" data-site-integration>
     <CardHeader>
@@ -374,11 +381,17 @@ function IntegrationContent({ site, siteDirty = false, disabled = false, showCli
       </FieldGroup>
       {protocol === "native"
         ? showClientId && showKeyManagementLink && <Link to={sitePath + "/settings/integration"} className={buttonVariants({ variant: "outline", size: "sm", className: "self-start" })}>管理 API 与通知密钥</Link>
-        : <div className="settings-key-list">
+        : <ItemGroup className="gap-0 overflow-hidden rounded-lg border bg-muted/15">
           {credential(protocol === "epay_v1" ? "epay_v1" : "epay_merchant")}
-          {protocol === "epay_v2" && <>{credential("epay_platform", true)}{credential("epay_platform")}</>}
-        </div>}
-      <div className="flex min-w-0 flex-wrap gap-2 border-t border-border/70 pt-4">
+          {protocol === "epay_v2" && <>
+            <ItemSeparator className="my-0" />
+            {credential("epay_platform", true)}
+            <ItemSeparator className="my-0" />
+            {credential("epay_platform")}
+          </>}
+        </ItemGroup>}
+      <Separator />
+      <div className="flex min-w-0 flex-wrap gap-2">
         <a data-external-link href={documentation} target="_blank" rel="noopener noreferrer"
           className={buttonVariants({ variant: "outline", size: "sm" })}><ExternalLink data-icon="inline-start" />接入文档</a>
         <Link to={sitePath + "/orders"} className={buttonVariants({ variant: "outline", size: "sm" })}>查看网站订单</Link>

@@ -2,6 +2,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { InputGroupButton } from "@/components/ui/input-group";
 import { Textarea } from "@/components/ui/textarea";
 export function CopyValue({
   value,
@@ -9,6 +10,7 @@ export function CopyValue({
   secret = false,
   tooltip = false,
   buttonOnly = false,
+  inputGroup = false,
   size = "icon-sm",
 }: {
   value: string;
@@ -16,6 +18,7 @@ export function CopyValue({
   secret?: boolean;
   tooltip?: boolean;
   buttonOnly?: boolean;
+  inputGroup?: boolean;
   size?: "icon-sm" | "icon-xs";
 }) {
   const [state, setState] = useState<"idle" | "success" | "error">("idle");
@@ -64,7 +67,18 @@ export function CopyValue({
     : copied
       ? `已复制${repeatSuffix}`
       : "";
-  const button = (
+  const button = inputGroup ? (
+    <InputGroupButton
+      size={size === "icon-sm" ? "icon-xs" : size}
+      type="button"
+      data-copy-state={state}
+      aria-label={label ?? "复制内容"}
+      title={tooltip ? undefined : label ?? "复制内容"}
+      onClick={copy}
+    >
+      {copied ? <Check data-copy-feedback aria-hidden="true" /> : <Copy aria-hidden="true" />}
+    </InputGroupButton>
+  ) : (
     <Button
       variant="ghost"
       size={size}

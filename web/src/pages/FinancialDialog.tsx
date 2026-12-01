@@ -366,7 +366,7 @@ export function FinancialDialog({
                     </AlertDescription>
                   </Alert>
                 )}
-                <Field data-invalid={!!validation}>
+                <Field data-invalid={!!validation} data-disabled={busy || undefined}>
                   <FieldLabel htmlFor="financial-reason">{disputed ? "核对理由" : "操作理由（可选）"}</FieldLabel>
                   <Textarea
                     ref={reasonField}

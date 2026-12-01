@@ -207,7 +207,7 @@ export function AdminAccessSettings({
               </FieldGroup>
             </AlertDescription>
           </Alert>}
-          <Field orientation="horizontal">
+          <Field orientation="horizontal" data-disabled={busy || requiresReview || undefined}>
             <Switch
               id="admin-access-enabled"
               name="enabled"
@@ -219,7 +219,7 @@ export function AdminAccessSettings({
               启用 IP 白名单
             </FieldLabel>
           </Field>
-          <Field data-invalid={Boolean(fieldError)}>
+          <Field data-invalid={Boolean(fieldError)} data-disabled={busy || requiresReview || undefined}>
             <FieldLabel htmlFor="admin-access-cidrs">
               允许的 IP / 网段
             </FieldLabel>

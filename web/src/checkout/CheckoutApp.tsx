@@ -784,12 +784,13 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
                     )}
                   </div>
                   {customAdjustmentHint && (
-                    <p
-                      className="checkout-offset-pill"
+                    <Badge
+                      variant="warning"
+                      className="h-auto max-w-full whitespace-normal px-3 py-1 text-center leading-snug"
                       data-checkout-amount-hint
                     >
                       {customAdjustmentHint}
-                    </p>
+                    </Badge>
                   )}
                 </div>
                 {canPay && (

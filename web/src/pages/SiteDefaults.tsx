@@ -203,11 +203,10 @@ function DefaultsEditor({ initial }: { initial: DefaultsSnapshot }) {
           <TabsList variant="line" className="min-w-max border-b border-border/70 pb-1" aria-label="默认设置分组" activateOnFocus={false}>
             {sections.map(item => {
               const Icon = item.icon;
-              return <TabsTrigger key={item.value} value={item.value}><Icon />{item.label}</TabsTrigger>;
+              return <TabsTrigger key={item.value} value={item.value}><Icon data-icon="inline-start" aria-hidden="true" />{item.label}</TabsTrigger>;
             })}
           </TabsList>
         </ScrollingTabs>
-        <TabsContent value={section} className="flex min-w-0 flex-col gap-5">
       {timeoutError && section !== "integration" && (
         <Alert variant="destructive">
           <AlertTitle>通知超时填写有误，暂时无法保存</AlertTitle>
@@ -249,41 +248,60 @@ function DefaultsEditor({ initial }: { initial: DefaultsSnapshot }) {
           saveLabel="保存默认设置"
         />
       )}
-      <form id={formId} ref={formRef} className="settings-form-surface" onSubmit={event => {
-        event.preventDefault();
-        if (busy || requiresReview) return;
-        if (timeoutError) {
-          setTimeoutSubmitted(true);
-          if (section !== "integration") setSection("integration");
-          requestAnimationFrame(() => {
-            formRef.current
-              ?.querySelector<HTMLElement>("[data-site-timeout-input]")
-              ?.focus();
-          });
-          return;
-        }
-        save.mutate();
-      }}>
+      <form
+        id={formId}
+        ref={formRef}
+        className="settings-form-surface"
+        onInvalidCapture={event => {
+          if (!(event.target instanceof HTMLElement)) return;
+          const nextSection = event.target.closest<HTMLElement>("[data-site-defaults-panel]")?.dataset.siteDefaultsPanel;
+          if (nextSection && nextSection !== section) {
+            event.preventDefault();
+            setSection(nextSection);
+            const field = event.target;
+            requestAnimationFrame(() => { if (field.isConnected) field.focus(); });
+          }
+        }}
+        onSubmit={event => {
+          event.preventDefault();
+          if (busy || requiresReview) return;
+          if (timeoutError) {
+            setTimeoutSubmitted(true);
+            if (section !== "integration") setSection("integration");
+            requestAnimationFrame(() => {
+              formRef.current
+                ?.querySelector<HTMLElement>("[data-site-timeout-input]")
+                ?.focus();
+            });
+            return;
+          }
+          save.mutate();
+        }}
+      >
         <FieldSet disabled={busy || requiresReview}>
           <FieldLegend className="sr-only">网站默认设置</FieldLegend>
-          <SitePolicyFields
-            section={section}
-            expandedNotificationPolicy
-            disabled={busy || requiresReview}
-            value={draft}
-            secondsDraft={timeoutRaw}
-            onSecondsDraftChange={(raw) => {
-              setTimeoutRaw(raw);
-              if (!siteTimeoutError(raw)) setTimeoutSubmitted(false);
-            }}
-            timeoutSubmitted={timeoutSubmitted}
-            errors={save.error instanceof ApiError ? save.error.fields : {}}
-            onChange={policy => {
-              setDraft(policy);
-              setFeedback("");
-              save.reset();
-            }}
-          />
+          {sections.map(item => (
+            <TabsContent key={item.value} value={item.value} keepMounted data-site-defaults-panel={item.value} className="flex min-w-0 flex-col gap-5">
+              <SitePolicyFields
+                section={item.value}
+                expandedNotificationPolicy
+                disabled={busy || requiresReview}
+                value={draft}
+                secondsDraft={timeoutRaw}
+                onSecondsDraftChange={(raw) => {
+                  setTimeoutRaw(raw);
+                  if (!siteTimeoutError(raw)) setTimeoutSubmitted(false);
+                }}
+                timeoutSubmitted={timeoutSubmitted}
+                errors={save.error instanceof ApiError ? save.error.fields : {}}
+                onChange={policy => {
+                  setDraft(policy);
+                  setFeedback("");
+                  save.reset();
+                }}
+              />
+            </TabsContent>
+          ))}
           <OverlayActions>
             {overlay && <Button type="button" variant="outline" disabled={busy} onClick={() => overlay.requestClose()}>关闭</Button>}
             <Button form={formId} type="submit" disabled={busy || requiresReview}>
@@ -293,7 +311,6 @@ function DefaultsEditor({ initial }: { initial: DefaultsSnapshot }) {
           </OverlayActions>
         </FieldSet>
       </form>
-        </TabsContent>
       </Tabs>
     </div>
   );

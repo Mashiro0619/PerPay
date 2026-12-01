@@ -117,7 +117,6 @@ export function AppSidebar({
               <WalletCards className="size-5!" />
               <span
                 className="min-w-0 truncate text-base font-semibold group-data-[collapsible=icon]:hidden"
-                title={systemName}
               >
                 {systemName}
               </span>

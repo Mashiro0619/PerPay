@@ -35,7 +35,14 @@ import { TechnicalDetailsDialog } from "@/components/detail/DetailPrimitives";
 import { FieldList } from "@/components/record/FieldList";
 import { Dialog, DialogBody, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/admin-dialog";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { CopyValue } from "@/components/copy-value";
+import {
+  CodeBlock,
+  CodeBlockActions,
+  CodeBlockContent,
+  CodeBlockCopyButton,
+  CodeBlockHeader,
+  CodeBlockTitle,
+} from "@/components/ui/code-block";
 import { accountHealth, accountState } from "@/lib/alipay-accounts";
 import { OfficialUpdatePanel } from "@/updates";
 import { useManualLedgerScan } from "@/features/manual-ledger-scan";
@@ -278,14 +285,20 @@ function SystemHealthBanner({
               </Alert>
             )}
             {unexplainedWarning && (
-              <p role="status" className="text-sm text-muted-foreground">
-                服务报告运行异常，请查看运行诊断。
-              </p>
+              <Alert role="status" variant="warning">
+                <AlertTriangle aria-hidden="true" />
+                <AlertDescription>
+                  服务报告运行异常，请查看运行诊断。
+                </AlertDescription>
+              </Alert>
             )}
             {data.work_items === null && (
-              <p role="status" className="text-sm text-muted-foreground">
-                提醒统计暂不可用，请刷新重试。
-              </p>
+              <Alert role="status" variant="warning">
+                <AlertTriangle aria-hidden="true" />
+                <AlertDescription>
+                  提醒统计暂不可用，请刷新重试。
+                </AlertDescription>
+              </Alert>
             )}
           </CardContent>
         )}
@@ -322,9 +335,9 @@ function RuntimeServicesCard({
         <CardTitle role="heading" aria-level={2}>核心运行环节</CardTitle>
         <CardDescription>异常环节会自动置顶，便于优先排查。</CardDescription>
         <CardAction>
-          <span className="text-xs font-medium text-muted-foreground tabular-nums">
+          <Badge variant="secondary" className="tabular-nums">
             {healthyCount} / {serviceHealth.length} 正常
-          </span>
+          </Badge>
         </CardAction>
       </CardHeader>
       <CardContent className="runtime-services-content">
@@ -621,8 +634,17 @@ function LedgerDiagnosis({ data, open, onOpenChange, finalFocus }: { data: Syste
         <Collapsible>
           <CollapsibleTrigger render={<Button variant="ghost" size="sm" />}>技术数据<ChevronDown data-icon="inline-end" /></CollapsibleTrigger>
           <CollapsibleContent className="flex min-w-0 flex-col gap-2">
-            <CopyValue value={technical} label="复制查账技术数据" buttonOnly />
-            <pre tabIndex={0} role="region" aria-label="查账技术数据" className="rounded-md bg-muted p-3 text-xs whitespace-pre-wrap wrap-anywhere"><code>{technical}</code></pre>
+            <CodeBlock size="sm">
+              <CodeBlockHeader>
+                <CodeBlockTitle>JSON</CodeBlockTitle>
+                <CodeBlockActions>
+                  <CodeBlockCopyButton value={technical} label="复制查账技术数据" />
+                </CodeBlockActions>
+              </CodeBlockHeader>
+              <CodeBlockContent wrap role="region" aria-label="查账技术数据">
+                {technical}
+              </CodeBlockContent>
+            </CodeBlock>
           </CollapsibleContent>
         </Collapsible>
       </DialogBody>
@@ -747,7 +769,7 @@ function RuntimeService({
                   onClick={() => setExpanded((value) => !value)}
                 >
                   备份详情
-                  <ChevronDown data-icon="inline-end" />
+                  <ChevronDown data-disclosure-chevron aria-hidden="true" data-icon="inline-end" />
                 </Button>
               )}
             </div>

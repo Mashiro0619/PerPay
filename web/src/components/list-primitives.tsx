@@ -161,7 +161,6 @@ export function ListSummaryDetails({ children }: { children?: ReactNode }) {
           render={<TooltipTrigger render={<Button type="button" variant="ghost" size="icon-sm" className="list-summary-toggle" />} />}
         >
           <ChevronDown
-            data-icon="inline-end"
             aria-hidden="true"
             className={cn("transition-transform duration-[var(--console-motion,200ms)] ease-[var(--console-ease,cubic-bezier(0.22,1,0.36,1))] motion-reduce:transition-none", expanded && "rotate-180")}
           />

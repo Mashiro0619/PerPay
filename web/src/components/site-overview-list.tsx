@@ -201,7 +201,7 @@ export function SiteOverviewList({ range }: { range: 7 | 30 | 90 }) {
                   render={
                     <Button
                       variant="ghost"
-                      size="icon-sm"
+                      size="icon-xs"
                       className="overview-kpi-info-trigger"
                       aria-label="网站指标说明"
                     />

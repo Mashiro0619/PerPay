@@ -17,6 +17,7 @@ const SelfUpdateDialog = lazy(() =>
     default: module.SelfUpdateDialog,
   })),
 );
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -373,49 +374,51 @@ function UpdatePanel({ currentVersion }: { currentVersion?: string | undefined }
         </CardHeader>
         <CardContent className="system-update-body">
           {hasNotice && (
-            <div className="system-update-notice" data-highlight={hasUpdate ? "true" : undefined}>
-              {status && (
-                <p className="system-update-status">
-                  <span role="status" aria-label="更新状态">{status}</span>
-                </p>
-              )}
-              {activeHint && (
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="text-foreground">正在后台更新至 v{activeHint.target_version}</span>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={(event) => openSelfUpdate({
-                      latest_version: activeHint.target_version,
-                      current_version: activeHint.previous_version,
-                    }, event.currentTarget)}
-                  >
-                    查看更新进度
-                  </Button>
-                </div>
-              )}
-              {hasUpdate && (
-                <div className="flex min-w-0 flex-col gap-2 text-xs">
-                  <div className="flex min-w-0 flex-col gap-1">
-                    <span className="font-medium text-foreground">目标镜像</span>
-                    <CopyValue value={"ghcr.io/mashiro0619/perpay:" + data.latest_version} label="复制目标镜像" />
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
+            <Alert variant={hasUpdate ? "warning" : "default"} data-highlight={hasUpdate ? "true" : undefined}>
+              <AlertDescription className={hasUpdate ? "flex min-w-0 flex-col gap-2.5 [&>p:not(:last-child)]:mb-0" : "flex min-w-0 flex-col gap-2.5 text-foreground [&>p:not(:last-child)]:mb-0"}>
+                {status && (
+                  <p className="system-update-status">
+                    <span role="status" aria-label="更新状态">{status}</span>
+                  </p>
+                )}
+                {activeHint && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span>正在后台更新至 v{activeHint.target_version}</span>
                     <Button
                       type="button"
+                      variant="outline"
                       size="sm"
-                      onClick={(event) => openSelfUpdate(data, event.currentTarget)}
+                      onClick={(event) => openSelfUpdate({
+                        latest_version: activeHint.target_version,
+                        current_version: activeHint.previous_version,
+                      }, event.currentTarget)}
                     >
-                      立即更新
+                      查看更新进度
                     </Button>
-                    <span className="text-muted-foreground">
-                      在线一键更新或使用升级助手。
-                    </span>
                   </div>
-                </div>
-              )}
-            </div>
+                )}
+                {hasUpdate && (
+                  <div className="flex min-w-0 flex-col gap-2 text-xs">
+                    <div className="flex min-w-0 flex-col gap-1">
+                      <span className="font-medium">目标镜像</span>
+                      <CopyValue value={"ghcr.io/mashiro0619/perpay:" + data.latest_version} label="复制目标镜像" />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={(event) => openSelfUpdate(data, event.currentTarget)}
+                      >
+                        立即更新
+                      </Button>
+                      <span className="text-warning-foreground/85">
+                        在线一键更新或使用升级助手。
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </AlertDescription>
+            </Alert>
           )}
           {hasNotice && <Separator />}
           <FieldGroup className="system-update-preferences" role="group" aria-label="更新检查设置">

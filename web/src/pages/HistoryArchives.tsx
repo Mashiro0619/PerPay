@@ -33,6 +33,7 @@ import {
 } from "@/components/admin-dialog";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import { ButtonGroup } from "@/components/ui/button-group";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
@@ -264,10 +265,10 @@ function ArchiveActions({ archive }: { archive: HistoryArchiveSummary }) {
     void navigate("/settings/archives");
   }
   return <>
-    <div className="flex flex-wrap items-center gap-2">
+    <ButtonGroup aria-label="归档操作">
       <Button variant="outline" disabled={downloading || remove.isPending} onClick={() => { void downloadFile(); }}>{downloading ? <Spinner data-icon="inline-start" /> : <Download data-icon="inline-start" />}下载归档</Button>
       <Button ref={deleteTrigger} variant="outline" disabled={downloading || remove.isPending} onClick={() => { if (!unknown) remove.reset(); setConfirmationText(""); setConfirmation(archive); }}><Trash2 data-icon="inline-start" />永久删除</Button>
-    </div>
+    </ButtonGroup>
     <ErrorNotice error={downloadError} />
     <AlertDialog open={confirmation !== null} onOpenChange={(open, event) => { if (!open && remove.isPending) event.cancel(); else if (!open) setConfirmation(null); }}>
       <AlertDialogContent finalFocus={() => deleteTrigger.current}>

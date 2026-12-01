@@ -15,9 +15,10 @@ import { ErrorNotice, Loading } from "@/components/request-state";
 import { RequestNoticeProvider } from "@/lib/request-notices";
 import { RequestNoticeBanner } from "@/components/request-notice-banner";
 import { Button } from "@/components/ui/button";
+import { ButtonGroup } from "@/components/ui/button-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/admin-empty";
 import { useToastFooterDock } from "@/lib/toast-layout";
 
 type RootPosition = { trigger: HTMLElement | null; triggerId: string | null; y: number; canReturn: boolean; background: Path; stepped?: boolean };
@@ -538,7 +539,7 @@ export function OverlayHost({ routes }: { routes?: ReactNode }) {
                   </div>}
                   <DialogTitle className="min-w-0" render={<div ref={title} tabIndex={-1} data-overlay-heading />}><PageHeadingSlot title={definition?.title ?? "无法打开详情"} /></DialogTitle>
                   <div className="col-start-2 flex items-center justify-end gap-1">
-                    {pagerActive && pager && <div data-overlay-record-pager aria-busy={pager.busy || undefined} className="flex items-center gap-0.5" role="group" aria-label="切换记录">
+                    {pagerActive && pager && <ButtonGroup data-overlay-record-pager aria-busy={pager.busy || undefined} aria-label="切换记录">
                       <Tooltip>
                         <TooltipTrigger render={<Button ref={prevButton} variant="ghost" size="icon" disabled={!pager.previous || pager.busy} aria-label="上一条" onClick={() => stepNeighbor("previous")} />}><ChevronUp /></TooltipTrigger>
                         <TooltipContent>上一条</TooltipContent>
@@ -547,7 +548,7 @@ export function OverlayHost({ routes }: { routes?: ReactNode }) {
                         <TooltipTrigger render={<Button ref={nextButton} variant="ghost" size="icon" disabled={!pager.next || pager.busy} aria-label="下一条" onClick={() => stepNeighbor("next")} />}><ChevronDown /></TooltipTrigger>
                         <TooltipContent>下一条</TooltipContent>
                       </Tooltip>
-                    </div>}
+                    </ButtonGroup>}
                     <PageHeaderActionsSlot className="max-w-full flex-wrap justify-end" />
                   </div>
                   <DialogClose className="col-start-3" render={<Button variant="ghost" size="icon" />}>

@@ -341,7 +341,7 @@ function BusinessTableView<T extends RowData>({
             aria-label="显示列"
             data-list-columns-trigger
           >
-            <Columns3 data-icon="inline-start" aria-hidden="true" />
+            <Columns3 aria-hidden="true" />
           </DropdownMenuTrigger>
         } />
         <TooltipContent>{isSummary ? "显示信息" : "显示列"}</TooltipContent>

@@ -85,7 +85,7 @@ export function NavSecondary({
                   )}
                 >
                   <Icon aria-hidden="true" />
-                  {hasUpdate && collapsed && <Badge data-update-indicator className="absolute -right-1 -top-1 size-1.5 p-0" />}
+                  {hasUpdate && collapsed && <Badge data-update-indicator className="absolute -right-1 -top-1 size-1.5 min-h-0 p-0" />}
                 </span>
                 <span className="min-w-0 truncate group-data-[collapsible=icon]:hidden">{item.title}</span>
                 {hasUpdate && !collapsed && <CircleArrowUp data-update-indicator aria-hidden="true" />}

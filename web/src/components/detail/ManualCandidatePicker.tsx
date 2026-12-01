@@ -9,7 +9,7 @@ import { dateTime, money } from "@/lib/format";
 import { ShortId } from "@/components/short-id";
 import { ListDateTime, ListMoney } from "@/components/list-primitives";
 import { Button } from "@/components/ui/button";
-import { Field, FieldGroup, FieldError } from "@/components/ui/field";
+import { Field, FieldGroup, FieldError, FieldLabel } from "@/components/ui/field";
 import {
   InputGroup,
   InputGroupInput,
@@ -29,6 +29,7 @@ import {
   EmptyHeader,
   EmptyTitle,
   EmptyDescription,
+  EmptyContent,
 } from "@/components/admin-empty";
 import { CursorPagination } from "@/components/cursor-pagination";
 import { ErrorNotice, Loading } from "@/components/request-state";
@@ -148,8 +149,8 @@ export function ManualCandidatePicker({
       <h3 className="text-sm font-medium">选择{noun}</h3>
       <search role="search" aria-label={"搜索可关联" + noun}>
         <FieldGroup className="flex-row flex-wrap items-start gap-2">
-          <Field className="min-w-0 flex-1 basis-40" data-invalid={!!error}>
-            <label htmlFor={searchId} className="sr-only">搜索{noun}</label>
+          <Field className="min-w-0 flex-1 basis-40" data-invalid={!!error} data-disabled={disabled || undefined}>
+            <FieldLabel htmlFor={searchId} className="sr-only">搜索{noun}</FieldLabel>
             <InputGroup>
               <InputGroupAddon>
                 <Search aria-hidden="true" />
@@ -287,16 +288,18 @@ export function ManualCandidatePicker({
                   </EmptyDescription>
                 </EmptyHeader>
                 {view === "recommended" && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => {
-                      setView("all");
-                      setTrail([null]);
-                    }}
-                  >
-                    查看全部可关联
-                  </Button>
+                  <EmptyContent>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => {
+                        setView("all");
+                        setTrail([null]);
+                      }}
+                    >
+                      查看全部可关联
+                    </Button>
+                  </EmptyContent>
                 )}
               </Empty>
             )}

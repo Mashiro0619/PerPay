@@ -11,6 +11,7 @@ import {
   AlertDialogFooter,
   AlertDialogCancel,
   AlertDialogAction,
+  DialogBody,
 } from "@/components/admin-dialog";
 
 export function OperationNavigationDialog({
@@ -45,7 +46,7 @@ export function OperationNavigationDialog({
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>
         </AlertDialogHeader>
-        <div className="-mx-4 flex min-h-0 flex-col gap-4 overflow-y-auto px-4 pb-1">
+        <DialogBody>
           <AlertDialogDescription
             render={<div />}
             className="flex flex-col gap-2"
@@ -70,7 +71,7 @@ export function OperationNavigationDialog({
               <CopyValue tooltip value={operationId} label="复制操作编号" />
             </Field>
           )}
-        </div>
+        </DialogBody>
         <AlertDialogFooter safeActionFirst>
           <AlertDialogCancel ref={stayButton} variant="default">
             留在此页

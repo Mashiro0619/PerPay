@@ -256,7 +256,7 @@ export function LoginForm({ onLogin }: { onLogin: () => void }) {
           >
               <FieldGroup className="gap-4 sm:gap-5">
                 {(configured || alreadyInitialized) && !setup && (
-                  <Alert className="auth-status-alert">
+                  <Alert variant="success">
                     <CheckCircle2 aria-hidden="true" />
                     <AlertDescription>
                       {configured
