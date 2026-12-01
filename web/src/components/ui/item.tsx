@@ -6,28 +6,41 @@ import { cn } from "cn"
 
 import { Separator } from "@/components/ui/separator"
 
-function ItemGroup({ className, ...props }: React.ComponentProps<"div">) {
+const ItemGroupListContext = React.createContext(false)
+
+function ItemGroup({
+  className,
+  role = "list",
+  children,
+  ...props
+}: React.ComponentProps<"div">) {
   return (
-    <div
-      role="list"
-      data-slot="item-group"
-      className={cn(
-        "group/item-group flex w-full flex-col gap-4 has-data-[size=sm]:gap-2.5 has-data-[size=xs]:gap-2",
-        className
-      )}
-      {...props}
-    />
+    <ItemGroupListContext value={role === "list"}>
+      <div
+        role={role}
+        data-slot="item-group"
+        className={cn(
+          "group/item-group flex w-full flex-col gap-4 has-data-[size=sm]:gap-2.5 has-data-[size=xs]:gap-2",
+          className
+        )}
+        {...props}
+      >
+        {children}
+      </div>
+    </ItemGroupListContext>
   )
 }
 
 function ItemSeparator({
   className,
+  role = "none",
   ...props
 }: React.ComponentProps<typeof Separator>) {
   return (
     <Separator
       data-slot="item-separator"
       orientation="horizontal"
+      role={role}
       className={cn("my-2", className)}
       {...props}
     />
@@ -63,10 +76,12 @@ function Item({
   render,
   ...props
 }: useRender.ComponentProps<"div"> & VariantProps<typeof itemVariants>) {
+  const inList = React.useContext(ItemGroupListContext)
   return useRender({
     defaultTagName: "div",
     props: mergeProps<"div">(
       {
+        role: inList && !render && props.role === undefined ? "listitem" : undefined,
         className: cn(itemVariants({ variant, size, className })),
       },
       props

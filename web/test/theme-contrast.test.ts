@@ -69,9 +69,13 @@ describe("official Neutral theme", () => {
       expect(tokens["sidebar-ring"]).toBe("var(--ring)");
       expect(tokens["input-ring"]).toBe(mode === ":root" ? "oklch(0.708 0 0)" : "oklch(0.556 0 0)");
       expect(tokens.input).toBe(mode === ":root" ? "oklch(0.922 0 0)" : "oklch(1 0 0 / 15%)");
-      for (const surface of ["background", "card", "popover", "secondary", "sidebar", "sidebar-accent"]) {
+      for (const surface of ["background", "card", "popover", "secondary", "muted", "accent", "sidebar", "sidebar-accent"]) {
         expect(contrast(luminance(tokens.ring!), luminance(tokens[surface]!))).toBeGreaterThanOrEqual(3);
       }
+      expect(tokens.accent).not.toBe(tokens.muted);
+      expect(tokens.accent).not.toBe(tokens.card);
+      expect(tokens.accent).not.toBe(tokens.popover);
+      expect(tokens["sidebar-accent"]).not.toBe(tokens.sidebar);
     });
   for (const mode of [":root", ".dark", ":root:not([data-theme])"])
     it.each(pairs)(

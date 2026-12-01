@@ -178,7 +178,7 @@ a:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 
 /* Copy confirmation decorates only the icon; the text and button stay stable. */
 @media (prefers-reduced-motion: no-preference) {
-  [data-copy-feedback] { animation: copy-confirm var(--console-motion-fast, 140ms) var(--console-ease, cubic-bezier(0.22, 1, 0.36, 1)); }
+  [data-copy-feedback] { animation: copy-confirm var(--motion-fast, 140ms) var(--motion-ease-enter, cubic-bezier(0.22, 1, 0.36, 1)); }
 }
 @keyframes copy-confirm { from { transform: scale(0.82); } to { transform: scale(1); } }
 
@@ -238,9 +238,9 @@ a:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 [data-overlay-viewport="dialog"] > :not(button) { min-width: 0; }
 [data-overlay-viewport="dialog"] :is([data-slot="dialog-title"], [data-slot="dialog-description"], [data-slot="alert-dialog-description"]) { overflow-wrap: anywhere; }
 [data-overlay-viewport="dialog"] :is([data-slot="dialog-footer"], [data-slot="alert-dialog-footer"]) { min-width: 0; }
-[data-overlay-viewport="dialog"] :is([data-slot="dialog-footer"], [data-slot="alert-dialog-footer"]) button { height: auto; min-height: 2rem; max-width: 100%; padding-block: 0.3125rem; white-space: normal; overflow-wrap: anywhere; }
+[data-overlay-viewport="dialog"] :is([data-slot="dialog-footer"], [data-slot="alert-dialog-footer"]) button:not([class~="touch-icon"]) { height: auto; min-height: 2rem; max-width: 100%; padding-block: 0.3125rem; white-space: normal; overflow-wrap: anywhere; }
 @media (pointer: coarse) {
-  [data-overlay-viewport="dialog"] :is([data-slot="dialog-footer"], [data-slot="alert-dialog-footer"]) button { min-height: max(36px, 2rem); }
+  [data-overlay-viewport="dialog"] :is([data-slot="dialog-footer"], [data-slot="alert-dialog-footer"]) button:not([class~="touch-icon"]) { min-height: max(36px, 2rem); }
 }
 
 /* Forced Colors Mode (Windows High Contrast): system colors strip box-shadow

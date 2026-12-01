@@ -1,5 +1,5 @@
 @custom-variant dark {
-  &:is(.dark *) {
+  &:where(.dark, .dark *) {
     @slot;
   }
   @media (prefers-color-scheme: dark) {
@@ -84,8 +84,8 @@
   --muted-dark: oklch(0.269 0 0);
   --muted-foreground-light: oklch(0.51 0 0);
   --muted-foreground-dark: oklch(0.708 0 0);
-  --accent-light: oklch(0.97 0 0);
-  --accent-dark: oklch(0.269 0 0);
+  --accent-light: oklch(0.922 0 0);
+  --accent-dark: oklch(0.325 0 0);
   --accent-foreground-light: oklch(0.205 0 0);
   --accent-foreground-dark: oklch(0.985 0 0);
   --destructive-light: oklch(0.53 0.22 27.325);
@@ -128,8 +128,8 @@
   --sidebar-primary-dark: oklch(0.488 0.243 264.376);
   --sidebar-primary-foreground-light: oklch(0.985 0 0);
   --sidebar-primary-foreground-dark: oklch(0.985 0 0);
-  --sidebar-accent-light: oklch(0.97 0 0);
-  --sidebar-accent-dark: oklch(0.269 0 0);
+  --sidebar-accent-light: oklch(0.922 0 0);
+  --sidebar-accent-dark: oklch(0.315 0 0);
   --sidebar-accent-foreground-light: oklch(0.205 0 0);
   --sidebar-accent-foreground-dark: oklch(0.985 0 0);
   --sidebar-border-light: oklch(0.922 0 0);

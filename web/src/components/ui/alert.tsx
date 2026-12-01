@@ -10,6 +10,12 @@ const alertVariants = cva(
         default: "bg-card text-card-foreground",
         destructive:
           "bg-card text-destructive *:data-[slot=alert-description]:text-destructive *:[svg]:text-current",
+        success:
+          "border-success-foreground/20 bg-success text-success-foreground *:data-[slot=alert-description]:text-success-foreground *:[svg]:text-current",
+        warning:
+          "border-warning-foreground/20 bg-warning text-warning-foreground *:data-[slot=alert-description]:text-warning-foreground *:[svg]:text-current",
+        danger:
+          "border-danger-foreground/20 bg-danger text-danger-foreground *:data-[slot=alert-description]:text-danger-foreground *:[svg]:text-current",
       },
     },
     defaultVariants: {
@@ -20,13 +26,14 @@ const alertVariants = cva(
 
 function Alert({
   className,
-  variant,
+  variant = "default",
   role,
   ...props
 }: React.ComponentProps<"div"> & VariantProps<typeof alertVariants>) {
   return (
     <div
       data-slot="alert"
+      data-variant={variant}
       role={role ?? (variant === "destructive" ? "alert" : undefined)}
       className={cn(alertVariants({ variant }), className)}
       {...props}
@@ -39,7 +46,7 @@ function AlertTitle({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="alert-title"
       className={cn(
-        "font-medium group-has-[>svg]/alert:col-start-2 [&_a]:underline [&_a]:underline-offset-3 [&_a]:hover:text-foreground",
+        "font-medium group-has-[>svg]/alert:col-start-2 [&_a]:underline [&_a]:underline-offset-3 group-data-[variant=default]/alert:[&_a]:hover:text-foreground",
         className
       )}
       {...props}
@@ -55,7 +62,7 @@ function AlertDescription({
     <div
       data-slot="alert-description"
       className={cn(
-        "text-sm text-balance text-muted-foreground md:text-pretty [&_a]:underline [&_a]:underline-offset-3 [&_a]:hover:text-foreground [&_p:not(:last-child)]:mb-4",
+        "text-sm text-balance text-muted-foreground md:text-pretty [&_a]:underline [&_a]:underline-offset-3 group-data-[variant=default]/alert:[&_a]:hover:text-foreground [&>p:not(:last-child)]:mb-4",
         className
       )}
       {...props}

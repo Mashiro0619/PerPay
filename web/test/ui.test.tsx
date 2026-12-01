@@ -16,8 +16,16 @@ import {
   type WebhookAttemptOutcome,
 } from "../src/api/client";
 import { label } from "../src/lib/labels";
+import { Alert, AlertDescription, AlertTitle } from "../src/components/ui/alert";
 import { Button } from "../src/components/ui/button";
 import { Input } from "../src/components/ui/input";
+import {
+  Item,
+  ItemContent,
+  ItemGroup,
+  ItemSeparator,
+  ItemTitle,
+} from "../src/components/ui/item";
 import {
   Field,
   FieldLabel,
@@ -239,5 +247,38 @@ describe("copyable secret content", () => {
       ),
     );
     expect(screen.getByText("short-identifier")).toBeVisible();
+  });
+});
+
+describe("official shadcn alignment contracts", () => {
+  it("reserves default role=alert for destructive Alert while keeping static semantic variants non-assertive", () => {
+    render(
+      <>
+        <Alert variant="destructive"><AlertTitle>请求失败</AlertTitle></Alert>
+        <Alert variant="danger"><AlertDescription>静态危险提示</AlertDescription></Alert>
+        <Alert variant="warning"><AlertDescription>静态提醒</AlertDescription></Alert>
+        <Alert variant="success"><AlertDescription>静态成功提示</AlertDescription></Alert>
+      </>,
+    );
+    const alerts = screen.getAllByRole("alert");
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toHaveTextContent("请求失败");
+  });
+
+  it("assigns listitem only inside ItemGroup and keeps ItemSeparator decorative", () => {
+    render(
+      <>
+        <ItemGroup aria-label="示例列表">
+          <Item><ItemContent><ItemTitle>第一项</ItemTitle></ItemContent></Item>
+          <ItemSeparator />
+          <Item><ItemContent><ItemTitle>第二项</ItemTitle></ItemContent></Item>
+        </ItemGroup>
+        <Item data-testid="standalone-item"><ItemContent><ItemTitle>独立项</ItemTitle></ItemContent></Item>
+      </>,
+    );
+    const list = screen.getByRole("list", { name: "示例列表" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(2);
+    expect(within(list).queryByRole("separator")).not.toBeInTheDocument();
+    expect(screen.getByTestId("standalone-item")).not.toHaveAttribute("role", "listitem");
   });
 });
