@@ -18,6 +18,15 @@ import {
 import { label } from "../src/lib/labels";
 import { Alert, AlertDescription, AlertTitle } from "../src/components/ui/alert";
 import { Button } from "../src/components/ui/button";
+import { ButtonGroup } from "../src/components/ui/button-group";
+import {
+  CodeBlock,
+  CodeBlockActions,
+  CodeBlockContent,
+  CodeBlockCopyButton,
+  CodeBlockHeader,
+  CodeBlockTitle,
+} from "../src/components/ui/code-block";
 import { Input } from "../src/components/ui/input";
 import {
   Item,
@@ -280,5 +289,46 @@ describe("official shadcn alignment contracts", () => {
     expect(within(list).getAllByRole("listitem")).toHaveLength(2);
     expect(within(list).queryByRole("separator")).not.toBeInTheDocument();
     expect(screen.getByTestId("standalone-item")).not.toHaveAttribute("role", "listitem");
+  });
+
+  it("renders CodeBlock without inline styles by default and reports clipboard success and failure", async () => {
+    const user = userEvent.setup();
+    const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValueOnce().mockRejectedValueOnce(new Error("denied"));
+    render(
+      <CodeBlock size="sm">
+        <CodeBlockHeader>
+          <CodeBlockTitle>JSON</CodeBlockTitle>
+          <CodeBlockActions>
+            <CodeBlockCopyButton value='{"ok":true}' label="复制示例 JSON" />
+          </CodeBlockActions>
+        </CodeBlockHeader>
+        <CodeBlockContent wrap aria-label="示例 JSON" role="region">
+          {'{"ok":true}'}
+        </CodeBlockContent>
+      </CodeBlock>,
+    );
+    const region = screen.getByRole("region", { name: "示例 JSON" });
+    expect(region).not.toHaveAttribute("style");
+
+    const copyButton = screen.getByRole("button", { name: "复制示例 JSON" });
+    await user.click(copyButton);
+    expect(writeText).toHaveBeenCalledWith('{"ok":true}');
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("已复制"));
+
+    await user.click(screen.getByRole("button", { name: "已复制" }));
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveTextContent("复制失败，请选中文本手动复制。"),
+    );
+  });
+
+  it("groups adjacent actions inside ButtonGroup with role=group", () => {
+    render(
+      <ButtonGroup aria-label="记录操作">
+        <Button variant="outline" size="sm">查看</Button>
+        <Button variant="outline" size="sm">更换</Button>
+      </ButtonGroup>,
+    );
+    const group = screen.getByRole("group", { name: "记录操作" });
+    expect(within(group).getAllByRole("button")).toHaveLength(2);
   });
 });
