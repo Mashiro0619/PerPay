@@ -44,7 +44,7 @@ export function AlipayAccountStatus({
           各账号独立查账，暂停新订单的账号仍继续处理原有订单。
         </CardDescription>
         <CardAction>
-          <Link to="/settings/provider" className={buttonVariants({ variant: "ghost", size: "sm" })}>
+          <Link to="/settings/accounts" className={buttonVariants({ variant: "ghost", size: "sm" })}>
             账号管理<ArrowRight data-icon="inline-end" />
           </Link>
         </CardAction>

@@ -391,7 +391,7 @@ function RuntimeServicesCard({
                       data.ledger.consecutive_failures > 0) && (
                       <Link
                         className={buttonVariants({ variant: "ghost", size: "sm" })}
-                        to="/settings/provider"
+                        to="/settings/accounts"
                       >
                         支付宝账号
                       </Link>
