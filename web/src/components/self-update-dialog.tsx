@@ -727,15 +727,20 @@ export function SelfUpdateDialog({
                   </CodeBlockContent>
                 </CodeBlock>
                 {oneLineCommand && (
-                  <CodeBlock size="sm">
-                    <CodeBlockHeader>
-                      <CodeBlockTitle>单行升级命令（在 docker-compose.yml 所在目录执行）</CodeBlockTitle>
-                      <CodeBlockActions>
-                        <CodeBlockCopyButton value={oneLineCommand} label="复制升级命令" />
-                      </CodeBlockActions>
-                    </CodeBlockHeader>
-                    <CodeBlockContent wrap>{oneLineCommand}</CodeBlockContent>
-                  </CodeBlock>
+                  <div className="flex flex-col gap-1.5">
+                    <CodeBlock size="sm">
+                      <CodeBlockHeader>
+                        <CodeBlockTitle>单行升级命令</CodeBlockTitle>
+                        <CodeBlockActions>
+                          <CodeBlockCopyButton value={oneLineCommand} label="复制升级命令" />
+                        </CodeBlockActions>
+                      </CodeBlockHeader>
+                      <CodeBlockContent wrap>{oneLineCommand}</CodeBlockContent>
+                    </CodeBlock>
+                    <p className="text-xs text-muted-foreground">
+                      请在 <code className="font-mono text-foreground">docker-compose.yml</code> 所在目录执行上述命令。
+                    </p>
+                  </div>
                 )}
               </div>
 

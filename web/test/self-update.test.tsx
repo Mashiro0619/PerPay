@@ -250,6 +250,11 @@ describe("SelfUpdateDialog dual-track experience", () => {
     expect(await screen.findByText("升级助手 · v1.2.0")).toBeVisible();
     expect(screen.getByText("ghcr.io/mashiro0619/perpay:1.2.0")).toBeVisible();
     expect(screen.getByText(/docker compose pull && docker compose up -d/)).toBeVisible();
+    const commandTitle = screen.getByText("单行升级命令");
+    expect(commandTitle).toHaveAttribute("data-slot", "code-block-title");
+    const directoryHint = screen.getByText(/所在目录执行上述命令/);
+    expect(directoryHint).toBeVisible();
+    expect(directoryHint.closest('[data-slot="code-block-title"]')).toBeNull();
 
     await user.click(screen.getByRole("button", { name: "立即备份数据库" }));
     expect(maintenanceStarted).toBe(true);
