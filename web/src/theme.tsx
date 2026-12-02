@@ -25,23 +25,51 @@ declare global {
 const subscribe = (listener: () => void) =>
   window.perpayTheme?.subscribe(listener) ?? (() => undefined);
 const getPreference = () => window.perpayTheme?.getPreference() ?? "system";
-const modes = [
-  { value: "light", label: "浅色", icon: Sun },
-  { value: "dark", label: "深色", icon: Moon },
-  { value: "system", label: "跟随系统", icon: Monitor },
-] as const;
-export function ThemeControl({ className, submenu = false }: { className?: string; submenu?: boolean }) {
+export interface ThemeControlLabels {
+  readonly label: string;
+  readonly ariaCurrent: (modeLabel: string) => string;
+  readonly light: string;
+  readonly dark: string;
+  readonly system: string;
+}
+
+const DEFAULT_THEME_LABELS: ThemeControlLabels = {
+  label: "外观",
+  ariaCurrent: (modeLabel) => `外观，当前${modeLabel}`,
+  light: "浅色",
+  dark: "深色",
+  system: "跟随系统",
+};
+
+export function ThemeControl({
+  className,
+  menuClassName,
+  submenu = false,
+  labels = DEFAULT_THEME_LABELS,
+}: {
+  className?: string;
+  menuClassName?: string;
+  submenu?: boolean;
+  labels?: ThemeControlLabels;
+}) {
   const preference = useSyncExternalStore(
     subscribe,
     getPreference,
     () => "system",
   );
-  const Icon = modes.find((mode) => mode.value === preference)?.icon ?? Monitor;
+  const localizedModes = [
+    { value: "light", label: labels.light, icon: Sun },
+    { value: "dark", label: labels.dark, icon: Moon },
+    { value: "system", label: labels.system, icon: Monitor },
+  ] as const;
+  const activeMode =
+    localizedModes.find((mode) => mode.value === preference) ?? localizedModes[2];
+  const Icon = activeMode.icon;
   const choices = <DropdownMenuRadioGroup value={preference} onValueChange={(value) => window.perpayTheme?.setPreference(value as ThemePreference)}>
-    {modes.map((mode) => <DropdownMenuRadioItem key={mode.value} value={mode.value} closeOnClick={submenu}><mode.icon />{mode.label}</DropdownMenuRadioItem>)}
+    {localizedModes.map((mode) => <DropdownMenuRadioItem key={mode.value} value={mode.value} closeOnClick={submenu}><mode.icon />{mode.label}</DropdownMenuRadioItem>)}
   </DropdownMenuRadioGroup>;
   if (submenu) return <DropdownMenuSub>
-    <DropdownMenuSubTrigger aria-label={"外观，当前" + modes.find((mode) => mode.value === preference)?.label}><Icon />外观</DropdownMenuSubTrigger>
+    <DropdownMenuSubTrigger aria-label={labels.ariaCurrent(activeMode.label)}><Icon />{labels.label}</DropdownMenuSubTrigger>
     <DropdownMenuSubContent className="w-44 max-w-[calc(100dvw-2rem)]">{choices}</DropdownMenuSubContent>
   </DropdownMenuSub>;
   return (
@@ -51,17 +79,14 @@ export function ThemeControl({ className, submenu = false }: { className?: strin
           render={
             <Button
               variant="ghost"
-              aria-label={
-                "外观，当前" +
-                modes.find((mode) => mode.value === preference)?.label
-              }
+              aria-label={labels.ariaCurrent(activeMode.label)}
             />
           }
         >
           <Icon data-icon="inline-start" />
-          <span className="sr-only sm:not-sr-only">外观</span>
+          <span className="sr-only sm:not-sr-only">{labels.label}</span>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
+        <DropdownMenuContent align="end" className={menuClassName}>
           {choices}
         </DropdownMenuContent>
       </DropdownMenu>
