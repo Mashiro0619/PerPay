@@ -7,7 +7,24 @@ import {
   parseWebhookOrigin,
   webhookSettingsInputSchema,
 } from "../settings/model.ts";
-import { CHECKOUT_HELP_LABEL_MAX_LENGTH } from "../shared/checkout-display.ts";
+import {
+  CHECKOUT_AUTO_RETURN_MAX_SECONDS,
+  CHECKOUT_AUTO_RETURN_MIN_SECONDS,
+  CHECKOUT_BRAND_ACCENTS,
+  CHECKOUT_DESKTOP_LAYOUTS,
+  CHECKOUT_HELP_LABEL_MAX_LENGTH,
+  DEFAULT_CHECKOUT_AUTO_RETURN_SECONDS,
+  DEFAULT_CHECKOUT_BRAND_ACCENT,
+  DEFAULT_CHECKOUT_DESKTOP_LAYOUT,
+} from "../shared/checkout-display.ts";
+import {
+  CHECKOUT_LOGO_MAX_BASE64_LENGTH,
+  isValidCheckoutLogoPngBase64,
+} from "../shared/checkout-logo.ts";
+import {
+  CHECKOUT_LOCALES,
+  DEFAULT_CHECKOUT_LOCALE,
+} from "../shared/checkout-i18n.ts";
 
 /** A website identity is independent of its credentials and collection source. */
 export const siteClientIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$/);
@@ -46,7 +63,38 @@ export const siteOrderPolicySchema = z.object({
   }
 });
 
-export const siteDisplaySchema = z.object({
+const siteDisplayObjectSchema = z.object({
+  checkout_desktop_layout: z
+    .enum(CHECKOUT_DESKTOP_LAYOUTS)
+    .default(DEFAULT_CHECKOUT_DESKTOP_LAYOUT),
+  checkout_brand_accent: z
+    .enum(CHECKOUT_BRAND_ACCENTS)
+    .default(DEFAULT_CHECKOUT_BRAND_ACCENT),
+  checkout_logo_png_base64: z
+    .string()
+    .max(
+      CHECKOUT_LOGO_MAX_BASE64_LENGTH,
+      "商户 Logo 体积过大，请压缩后重新上传。",
+    )
+    .refine(isValidCheckoutLogoPngBase64, {
+      message: "商户 Logo 须为 16×16 至 256×256 的有效 PNG 图片（不超过 24 KB）。",
+    })
+    .nullable()
+    .default(null),
+  checkout_locale: z.enum(CHECKOUT_LOCALES).default(DEFAULT_CHECKOUT_LOCALE),
+  checkout_auto_return_seconds: z
+    .number()
+    .int("自动返回秒数须为整数。")
+    .min(
+      CHECKOUT_AUTO_RETURN_MIN_SECONDS,
+      `自动返回时间不能少于 ${CHECKOUT_AUTO_RETURN_MIN_SECONDS} 秒。`,
+    )
+    .max(
+      CHECKOUT_AUTO_RETURN_MAX_SECONDS,
+      `自动返回时间不能超过 ${CHECKOUT_AUTO_RETURN_MAX_SECONDS} 秒。`,
+    )
+    .nullable()
+    .default(DEFAULT_CHECKOUT_AUTO_RETURN_SECONDS),
   checkout_name: nameSchema,
   checkout_help_url: displaySettingsInputSchema.shape.checkout_help_url.unwrap(),
   checkout_help_label: checkoutOptionalTextSchema(CHECKOUT_HELP_LABEL_MAX_LENGTH).default(null),
@@ -54,9 +102,12 @@ export const siteDisplaySchema = z.object({
   checkout_show_merchant_order_no: z.boolean().default(true),
   checkout_show_countdown: z.boolean().default(true),
   checkout_show_amount_adjustment: z.boolean().default(true),
-  checkout_show_qr_tools: z.boolean().default(true),
   checkout_show_alipay_launch: z.boolean().default(true),
   checkout_show_theme_toggle: z.boolean().default(true),
+  checkout_show_payment_instructions: z.boolean().default(true),
+  checkout_show_expired_detail: z.boolean().default(true),
+  checkout_show_disputed_detail: z.boolean().default(true),
+  checkout_show_closed_detail: z.boolean().default(true),
   checkout_payment_instructions: checkoutOptionalTextSchema().default(null),
   checkout_adjustment_hint: checkoutOptionalTextSchema().default(null),
   checkout_notice: checkoutOptionalTextSchema().default(null),
@@ -65,6 +116,17 @@ export const siteDisplaySchema = z.object({
   checkout_disputed_detail: checkoutOptionalTextSchema().default(null),
   checkout_closed_detail: checkoutOptionalTextSchema().default(null),
 }).strict();
+
+export const siteDisplaySchema = z.preprocess((raw) => {
+  if (raw && typeof raw === "object" && !Array.isArray(raw) && "checkout_show_qr_tools" in raw) {
+    const record = raw as Record<string, unknown>;
+    if (typeof record.checkout_show_qr_tools === "boolean") {
+      const { checkout_show_qr_tools: _legacy, ...rest } = record;
+      return rest;
+    }
+  }
+  return raw;
+}, siteDisplayObjectSchema);
 
 export const siteNotificationPolicySchema = z.object({
   timeout_milliseconds: webhookSettingsInputSchema.shape.timeout_milliseconds,

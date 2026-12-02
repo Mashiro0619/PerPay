@@ -25,14 +25,15 @@ test.describe("touch and reduced motion", () => {
     expect(await page.locator("[data-payable-amount]").evaluate(element => element.scrollWidth > element.clientWidth + 1)).toBe(false);
     await query.scrollIntoViewIfNeeded();
     await expect(query).toBeInViewport();
-    await page.getByRole("button", { name: "放大二维码" }).click();
+    const qrTrigger = page.locator("[data-qr-trigger]");
+    await qrTrigger.click();
     const dialog = page.getByRole("dialog", { name: "付款二维码", exact: true });
     const close = dialog.getByRole("button", { name: "关闭二维码", exact: true });
     await expect(close).toBeInViewport();
     await dialog.locator("[data-qr-dialog-body]").evaluate(element => element.scrollTop = element.scrollHeight);
     await expect(close).toBeInViewport();
     await close.click();
-    await expect(page.getByRole("button", { name: "放大二维码" })).toBeFocused();
+    await expect(qrTrigger).toBeFocused();
     await screenshot(page, info, "touch-text-zoom");
   });
 });

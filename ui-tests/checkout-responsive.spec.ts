@@ -99,7 +99,8 @@ test("checkout retains the exact maximum amount and a complete QR on enlarged an
     }, layout);
     await page.evaluate(() => document.fonts.ready);
     await readableMoney(page.locator("[data-payable-amount]"), "¥99,999,999.99");
-    await page.getByRole("button", { name: "放大二维码", exact: true }).click();
+    const zoomTrigger = page.locator("[data-qr-trigger]");
+    await zoomTrigger.click();
     const dialog = page.getByRole("dialog", { name: "付款二维码", exact: true });
     await expect(dialog).toBeVisible();
     await readableMoney(dialog.locator("[data-checkout-money-digits]"), "¥99,999,999.99");
@@ -126,7 +127,7 @@ test("checkout retains the exact maximum amount and a complete QR on enlarged an
     await record(page, info, { layout, geometry, requested: 9999999998, payable: 9999999999 });
     await info.attach(`complete-expanded-qr-${layout.width}-${layout.font}`, { body: await page.screenshot(), contentType: "image/png" });
     await page.keyboard.press("Escape");
-    await expect(page.getByRole("button", { name: "放大二维码", exact: true })).toBeFocused();
+    await expect(zoomTrigger).toBeFocused();
   }
 });
 
@@ -139,17 +140,18 @@ test("a failed checkout QR is replaced and its retried image remains downloadabl
   await page.goto(manifest.origin + manifest.checkouts.open!);
   await expect(page.getByText("二维码加载失败", { exact: true })).toBeVisible();
   await expect(page.locator("[data-qr-image]")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "放大二维码", exact: true })).toHaveCount(0);
+  await expect(page.locator("[data-qr-trigger]")).toHaveCount(0);
   await record(page, info, { state: "qr-failed" });
   await info.attach("qr-replaced-failure", { body: await page.screenshot({ fullPage: true }), contentType: "image/png" });
   fail = false;
   await page.getByRole("button", { name: "重新加载二维码", exact: true }).click();
   await expect(page.getByText("二维码加载失败", { exact: true })).toHaveCount(0);
   await expect.poll(() => page.locator("[data-qr-image]").evaluate(image => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+  await page.locator("[data-qr-trigger]").click();
+  const dialog = page.getByRole("dialog", { name: "付款二维码", exact: true });
+  await expect(dialog).toBeVisible();
   const downloaded = page.waitForEvent("download");
-  await page.getByRole("button", { name: "保存二维码", exact: true }).click();
+  await dialog.getByRole("button", { name: "保存二维码", exact: true }).click();
   expect((await downloaded).suggestedFilename()).toMatch(/\.png$/);
-  await page.getByRole("button", { name: "放大二维码", exact: true }).click();
-  await expect(page.getByRole("dialog", { name: "付款二维码", exact: true })).toBeVisible();
   await record(page, info, { state: "qr-recovered-and-downloaded" });
 });

@@ -5,7 +5,7 @@ for (const theme of ["light", "dark"] as const) test(`${theme}: checkout status 
     expect(manifest.checkouts[scenario!], `missing generated ${scenario} fixture`).toBeTruthy();
     await page.goto(manifest.origin + manifest.checkouts[scenario!]!);
     await expect(page.getByRole("heading", { level: 1 })).toHaveText(title!);
-    await expect(page.locator('[data-checkout-payment] [data-slot="badge"]').first()).toHaveAttribute("data-variant", variant!);
+    await expect(page.locator('header [data-checkout-status] [data-slot="badge"]').first()).toHaveAttribute("data-variant", variant!);
     if (scenario !== "open") await expect(page.locator("[data-qr-image]")).toHaveCount(0);
     await record(page, info, { scenario, variant });
   }

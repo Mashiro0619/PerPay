@@ -1,9 +1,14 @@
 import { checkoutHelpUrl } from "../../shared/checkout-help.ts";
+import { isCheckoutLogoVersion } from "../../shared/checkout-logo.ts";
 import { alipayQrLaunchUrl } from "../../shared/collection-code.ts";
+import {
+  getCheckoutMessages,
+  parseAcceptLanguage,
+  resolveCheckoutLocale,
+} from "../../shared/checkout-i18n.ts";
 import type { PublicCheckoutProjection } from "../../orders/model.ts";
 import { checkoutFrontend } from "./checkout-frontend.ts";
 import {
-  checkoutCopy,
   initialCheckoutState,
   merchantReturnUrl,
   type CheckoutInitial,
@@ -24,6 +29,7 @@ export interface CheckoutPageInitialError {
 export interface CheckoutPageInput {
   readonly serverTime?: number;
   readonly demoMode?: boolean;
+  readonly acceptLanguage?: string | null;
   readonly systemName?: string;
   readonly helpUrl?: string | null;
   readonly notFoundDetail?: string | null;
@@ -57,6 +63,10 @@ export function checkoutQrPath(checkoutToken: string): string {
   return `${checkoutApiPath(checkoutToken)}/qr.svg`;
 }
 
+export function checkoutLogoPath(checkoutToken: string): string {
+  return `${checkoutApiPath(checkoutToken)}/logo.png`;
+}
+
 export function deriveCheckoutVisualState(
   checkout: PublicCheckoutProjection,
 ): CheckoutVisualState {
@@ -81,7 +91,12 @@ export function renderCheckoutPage(input: CheckoutPageInput): string {
   const orderDisplay = order?.display
     ? { ...order.display, show_product_name: showProductName }
     : undefined;
+  const resolvedLocale = orderDisplay
+    ? resolveCheckoutLocale(orderDisplay.locale, input.acceptLanguage)
+    : parseAcceptLanguage(input.acceptLanguage);
+  const messages = getCheckoutMessages(resolvedLocale);
   const initial: CheckoutInitial = {
+    resolvedLocale,
     systemName: input.systemName ?? "PerPay",
     helpUrl: checkoutHelpUrl(input.helpUrl),
     ...(input.notFoundDetail !== undefined ? { notFoundDetail: input.notFoundDetail } : {}),
@@ -93,6 +108,7 @@ export function renderCheckoutPage(input: CheckoutPageInput): string {
     qrUrl: missing
       ? ""
       : (input.qrImageUrl ?? checkoutQrPath(input.checkoutToken)),
+    ...(missing ? {} : { logoBaseUrl: checkoutLogoPath(input.checkoutToken) }),
     qrAvailable: input.qrImageUrl !== null,
     alipayLaunchAvailable: order?.paymentInstructions
       ? alipayQrLaunchUrl(order.paymentInstructions.collectionCodePayload) !== null
@@ -131,23 +147,41 @@ export function renderCheckoutPage(input: CheckoutPageInput): string {
       : null,
   };
   const initialVisualState = initialCheckoutState(initial);
+  const titleSystemName = orderDisplay?.name ?? initial.systemName ?? "PerPay";
   const titleSubject =
     order && showMerchantOrderNo
       ? order.merchantOrderNo
-      : checkoutCopy[initialVisualState].heading;
-  const title = titleSubject + " | " + initial.systemName + " 收银台";
+      : messages.states[initialVisualState].heading;
+  const title =
+    initialVisualState === "CONFIRMED"
+      ? messages.confirmedTabTitle(titleSystemName)
+      : messages.pageTitle(titleSubject, titleSystemName);
   const nonceAttr = input.cspNonce ? ' nonce="' + escapeHtml(input.cspNonce) + '"' : "";
   const themeTag = input.cspNonce
     ? '<script' + nonceAttr + '>' + checkoutFrontend.themeInline + '</script>'
     : '<script src="' + checkoutFrontend.theme + '"></script>';
+  const logoVersion =
+    typeof orderDisplay?.logo_version === "string" &&
+    isCheckoutLogoVersion(orderDisplay.logo_version)
+      ? orderDisplay.logo_version
+      : null;
+  const faviconTag =
+    !missing && initial.logoBaseUrl && logoVersion
+      ? '<link rel="icon" type="image/png" href="' +
+        escapeHtml(`${initial.logoBaseUrl}?v=${logoVersion}`) +
+        '">'
+      : "";
   const qrPreloadTag =
     initialVisualState === "UNPAID" && initial.qrAvailable && initial.qrUrl
       ? '<link rel="preload" as="image" href="' + escapeHtml(initial.qrUrl) + '" fetchpriority="high">'
       : "";
   return (
-    '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="text-scale" content="scale"><meta name="color-scheme" content="light dark"><meta name="theme-color" content="#ffffff"><meta name="robots" content="noindex, nofollow, noarchive"><title>' +
+    '<!doctype html><html lang="' +
+    escapeHtml(resolvedLocale) +
+    '"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="text-scale" content="scale"><meta name="color-scheme" content="light dark"><meta name="theme-color" content="#ffffff"><meta name="robots" content="noindex, nofollow, noarchive"><title>' +
     escapeHtml(title) +
     '</title>' +
+    faviconTag +
     qrPreloadTag +
     themeTag +
     checkoutFrontend.styles
@@ -208,10 +242,16 @@ function escapeHtml(value: string): string {
 }
 
 /** Reject untrusted traffic without rendering React, reading settings, or echoing input. */
-export function renderCheckoutRejection(status: 404 | 429, cspNonce: string): string {
-  const message = status === 404 ? "收银台不存在" : "请求过于频繁，请稍后重试";
-  const detail = status === 404 ? "付款链接可能已失效或不完整，请向商家获取新的付款链接。" : "请等待片刻后手动重新加载。若仍受限，请稍后再试。";
-  return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">' +
+export function renderCheckoutRejection(
+  status: 404 | 429,
+  cspNonce: string,
+  acceptLanguage?: string | null,
+): string {
+  const locale = parseAcceptLanguage(acceptLanguage);
+  const copy = getCheckoutMessages(locale).rejection;
+  const message = status === 404 ? copy.notFoundTitle : copy.rateLimitedTitle;
+  const detail = status === 404 ? copy.notFoundDetail : copy.rateLimitedDetail;
+  return '<!doctype html><html lang="' + escapeHtml(locale) + '"><head><meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width, initial-scale=1">' +
     '<meta name="text-scale" content="scale"><meta name="color-scheme" content="light dark">' +
     '<title>' + message + '</title><style nonce="' + escapeHtml(cspNonce) + '">' +
@@ -222,5 +262,5 @@ export function renderCheckoutRejection(status: 404 | 429, cspNonce: string): st
     'a:focus-visible{outline:2px solid var(--focus);outline-offset:3px}' +
     '@media(prefers-color-scheme:dark){:root{background:#171717;color:#fafafa;--muted:#a3a3a3;--border:#525252;--focus:#d4d4d4}}' +
     '</style></head><body><main><p class="code">' + status + '</p><h1>' + message +
-    '</h1><p>' + detail + '</p>' + (status === 429 ? '<a href="">重新加载页面</a>' : '') + '</main></body></html>';
+    '</h1><p>' + detail + '</p>' + (status === 429 ? '<a href="">' + copy.reload + '</a>' : '') + '</main></body></html>';
 }

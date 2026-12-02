@@ -6,7 +6,6 @@ import {
   MousePointerClick,
   Package,
   Plus,
-  QrCode,
   RotateCcw,
   Save,
   SlidersHorizontal,
@@ -33,6 +32,11 @@ import {
   type CheckoutPreviewState,
   type CheckoutPreviewViewport,
 } from "@/components/CheckoutDisplayPreview";
+import { CheckoutDesktopLayoutPicker } from "@/components/CheckoutDesktopLayoutPicker";
+import { CheckoutAutoReturnField } from "@/components/CheckoutAutoReturnField";
+import { CheckoutBrandAccentPicker } from "@/components/CheckoutBrandAccentPicker";
+import { CheckoutLocalePicker } from "@/components/CheckoutLocalePicker";
+import { CheckoutLogoUpload } from "@/components/CheckoutLogoUpload";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -64,19 +68,31 @@ import { cn } from "@/lib/utils";
 import {
   CHECKOUT_HELP_LABEL_MAX_LENGTH,
   CHECKOUT_TEXT_MAX_LENGTH,
+  DEFAULT_CHECKOUT_BRAND_ACCENT,
   DEFAULT_CHECKOUT_COPY,
+  DEFAULT_CHECKOUT_DESKTOP_LAYOUT,
   DEFAULT_CHECKOUT_HELP_LABEL,
   DEFAULT_SITE_CHECKOUT_DISPLAY_EXTRAS,
+  isCheckoutBrandAccent,
 } from "../../../src/shared/checkout-display";
+import {
+  DEFAULT_CHECKOUT_LOCALE,
+  isCheckoutLocale,
+} from "../../../src/shared/checkout-i18n";
 
 type DisplayToggleKey =
   | "checkout_show_product_name"
   | "checkout_show_merchant_order_no"
   | "checkout_show_countdown"
   | "checkout_show_amount_adjustment"
-  | "checkout_show_qr_tools"
   | "checkout_show_alipay_launch"
   | "checkout_show_theme_toggle";
+
+type DisplayCopyToggleKey =
+  | "checkout_show_payment_instructions"
+  | "checkout_show_expired_detail"
+  | "checkout_show_disputed_detail"
+  | "checkout_show_closed_detail";
 
 type DisplayCopyKey =
   | "checkout_payment_instructions"
@@ -86,6 +102,15 @@ type DisplayCopyKey =
   | "checkout_expired_detail"
   | "checkout_disputed_detail"
   | "checkout_closed_detail";
+
+const COPY_TOGGLE_TO_COPY_KEY: Readonly<
+  Record<DisplayCopyToggleKey, DisplayCopyKey>
+> = {
+  checkout_show_payment_instructions: "checkout_payment_instructions",
+  checkout_show_expired_detail: "checkout_expired_detail",
+  checkout_show_disputed_detail: "checkout_disputed_detail",
+  checkout_show_closed_detail: "checkout_closed_detail",
+};
 
 type InspectorTab = "modules" | "copy" | "brand";
 
@@ -109,7 +134,7 @@ const MODULE_ITEMS: ReadonlyArray<{
     key: "checkout_show_merchant_order_no",
     label: "显示商家订单号",
     shortLabel: "商家订单号",
-    description: "展示商家订单号与一键复制。",
+    description: "在订单信息区展示商家订单号，点击即可复制。",
     icon: Hash,
   },
   {
@@ -124,16 +149,8 @@ const MODULE_ITEMS: ReadonlyArray<{
     key: "checkout_show_amount_adjustment",
     label: "显示金额微调明细",
     shortLabel: "微调明细",
-    description: "展示原价与自动核对微调拆解。",
+    description: "展示原价与自动核对微调拆解（关闭时同时隐藏微调提示文案）。",
     icon: SlidersHorizontal,
-    previewState: "UNPAID",
-  },
-  {
-    key: "checkout_show_qr_tools",
-    label: "显示二维码工具栏",
-    shortLabel: "二维码工具",
-    description: "提供放大二维码与保存二维码操作。",
-    icon: QrCode,
     previewState: "UNPAID",
   },
   {
@@ -159,11 +176,13 @@ const COPY_GROUPS: ReadonlyArray<{
   readonly items: ReadonlyArray<{
     readonly key: DisplayCopyKey;
     readonly label: string;
+    readonly shortLabel?: string;
     readonly placeholder: string;
     readonly hint?: string;
     readonly token?: { readonly text: string; readonly label: string };
     readonly previewState?: CheckoutPreviewState;
     readonly optionalToggle?: boolean;
+    readonly toggleKey?: DisplayCopyToggleKey;
   }>;
 }> = [
   {
@@ -172,16 +191,18 @@ const COPY_GROUPS: ReadonlyArray<{
       {
         key: "checkout_payment_instructions",
         label: "待付款指引文案",
+        shortLabel: "待付款指引",
         placeholder: DEFAULT_CHECKOUT_COPY.paymentInstructionsDesktop,
         hint: "留空按设备自动使用默认指引。",
         token: { text: "{amount}", label: "插入实付金额 {amount}" },
         previewState: "UNPAID",
+        toggleKey: "checkout_show_payment_instructions",
       },
       {
         key: "checkout_adjustment_hint",
         label: "金额微调提示文案",
         placeholder: "选填，例如：为自动核对已微调 +{offset}，请按此金额付款",
-        hint: "选填；留空不额外展示（右侧明细区已展示微调）。",
+        hint: "选填；留空不额外展示（订单信息区已展示微调）。",
         token: { text: "{offset}", label: "插入微调金额 {offset}" },
         previewState: "UNPAID",
       },
@@ -200,27 +221,36 @@ const COPY_GROUPS: ReadonlyArray<{
         key: "checkout_confirmed_detail",
         label: "付款成功说明",
         placeholder: "例如：权益已自动生效，请点击返回商家查看。",
-        hint: "默认关闭无文案；开启后可在付款成功页右侧展示自定义说明。",
+        hint: "默认关闭无文案；开启后可在付款成功页展示自定义说明。",
         previewState: "CONFIRMED",
         optionalToggle: true,
       },
       {
         key: "checkout_expired_detail",
         label: "付款时间已过说明",
+        shortLabel: "已过期说明",
         placeholder: DEFAULT_CHECKOUT_COPY.expiredDetail,
+        hint: "留空使用系统默认说明。",
         previewState: "EXPIRED",
+        toggleKey: "checkout_show_expired_detail",
       },
       {
         key: "checkout_disputed_detail",
         label: "付款待商家核实说明",
+        shortLabel: "待核实说明",
         placeholder: DEFAULT_CHECKOUT_COPY.disputedDetail,
+        hint: "留空使用系统默认说明。",
         previewState: "DISPUTED",
+        toggleKey: "checkout_show_disputed_detail",
       },
       {
         key: "checkout_closed_detail",
         label: "订单已关闭说明",
+        shortLabel: "已关闭说明",
         placeholder: DEFAULT_CHECKOUT_COPY.closedDetail,
+        hint: "留空使用系统默认说明。",
         previewState: "CLOSED",
+        toggleKey: "checkout_show_closed_detail",
       },
     ],
   },
@@ -233,13 +263,23 @@ function normalizeDisplay(display: SitePolicy["display"]): SitePolicy["display"]
   };
 }
 
-function targetTab(target: CheckoutDisplayTarget): InspectorTab {
+function targetTab(target: string): InspectorTab {
   if (
     target === "checkout_name" ||
+    target === "checkout_logo_png_base64" ||
+    target === "checkout_brand_accent" ||
+    target === "checkout_locale" ||
     target === "checkout_help_url" ||
     target === "checkout_help_label"
   ) {
     return "brand";
+  }
+  if (target in COPY_TOGGLE_TO_COPY_KEY) return "copy";
+  if (
+    target === "checkout_desktop_layout" ||
+    target === "checkout_auto_return_seconds"
+  ) {
+    return "modules";
   }
   if (target.startsWith("checkout_show_")) return "modules";
   return "copy";
@@ -251,11 +291,11 @@ function targetPreviewState(
   switch (target) {
     case "checkout_show_countdown":
     case "checkout_show_amount_adjustment":
-    case "checkout_show_qr_tools":
     case "checkout_show_alipay_launch":
     case "checkout_payment_instructions":
     case "checkout_adjustment_hint":
       return "UNPAID";
+    case "checkout_auto_return_seconds":
     case "checkout_confirmed_detail":
       return "CONFIRMED";
     case "checkout_expired_detail":
@@ -469,14 +509,22 @@ export function CheckoutDisplayStudio({
   useEffect(() => {
     if (busy || site.client_id !== saved.client_id) {
       if (site.client_id !== saved.client_id) {
+        reloadController.current?.abort();
         setSaved(site);
         setDraftDisplay(
           normalizeDisplay(structuredClone(site.configuration.policy.display)),
         );
+        setConfirmedDetailEnabled(
+          Boolean(site.configuration.policy.display.checkout_confirmed_detail),
+        );
+        setNameChecked(false);
+        setActiveTarget(null);
         setNeedsReview(false);
         setReview(null);
         setChoices({});
+        setFeedback("");
         save.reset();
+        reload.reset();
       }
       return;
     }
@@ -493,10 +541,13 @@ export function CheckoutDisplayStudio({
     setDraftDisplay(
       normalizeDisplay(structuredClone(site.configuration.policy.display)),
     );
-  }, [site, saved, dirty, needsReview, review, busy, save]);
+    setConfirmedDetailEnabled(
+      Boolean(site.configuration.policy.display.checkout_confirmed_detail),
+    );
+  }, [site, saved, dirty, needsReview, review, busy, save, reload]);
 
   const apiErrors = save.error instanceof ApiError ? save.error.fields : {};
-  const fieldError = (field: CheckoutDisplayTarget) => {
+  const fieldError = (field: CheckoutDisplayTarget | DisplayCopyToggleKey) => {
     if (
       field === "checkout_name" &&
       nameChecked &&
@@ -515,9 +566,14 @@ export function CheckoutDisplayStudio({
     const first = Object.keys(save.error.fields)[0];
     if (!first) return;
     const match = first.match(/display\.([a-z0-9_]+)$/);
-    const key = match?.[1] as CheckoutDisplayTarget | undefined;
-    if (!key) return;
-    setInspectorTab(targetTab(key));
+    const rawKey = match?.[1];
+    if (!rawKey) return;
+    const key = (
+      rawKey in COPY_TOGGLE_TO_COPY_KEY
+        ? COPY_TOGGLE_TO_COPY_KEY[rawKey as DisplayCopyToggleKey]
+        : rawKey
+    ) as CheckoutDisplayTarget;
+    setInspectorTab(targetTab(rawKey));
     setActiveTarget(key);
     requestAnimationFrame(() => {
       inspectorRef.current
@@ -544,7 +600,9 @@ export function CheckoutDisplayStudio({
     const nextState = targetPreviewState(target);
     if (nextState) setPreviewState(nextState);
     if (target === "checkout_show_alipay_launch") setViewport("mobile");
-    if (target === "checkout_confirmed_detail") setConfirmedDetailEnabled(true);
+    if (target === "checkout_confirmed_detail" && !busy && !requiresReview) {
+      setConfirmedDetailEnabled(true);
+    }
     requestAnimationFrame(() => {
       const control = inspectorRef.current?.querySelector<HTMLElement>(
         `[data-studio-control="${target}"]`,
@@ -554,14 +612,40 @@ export function CheckoutDisplayStudio({
     });
   };
 
-  const hiddenModules = MODULE_ITEMS.filter(
-    (item) => draftNormalized[item.key] === false,
-  );
-  const hasCustomCopy = Boolean(
-    draftNormalized.checkout_help_label ||
-      COPY_GROUPS.some((group) =>
-        group.items.some((item) => Boolean(draftNormalized[item.key])),
-      ),
+  const hiddenRestoreItems: ReadonlyArray<{
+    readonly toggleKey: DisplayToggleKey | DisplayCopyToggleKey;
+    readonly target: CheckoutDisplayTarget;
+    readonly shortLabel: string;
+    readonly previewState?: CheckoutPreviewState;
+    readonly previewViewport?: CheckoutPreviewViewport;
+  }> = [
+    ...MODULE_ITEMS.filter((item) => draftNormalized[item.key] === false).map(
+      (item) => ({
+        toggleKey: item.key,
+        target: item.key,
+        shortLabel: item.shortLabel,
+        previewState: item.previewState,
+        previewViewport: item.previewViewport,
+      }),
+    ),
+    ...COPY_GROUPS.flatMap((group) => group.items)
+      .filter(
+        (item): item is typeof item & { readonly toggleKey: DisplayCopyToggleKey } =>
+          Boolean(item.toggleKey && draftNormalized[item.toggleKey] === false),
+      )
+      .map((item) => ({
+        toggleKey: item.toggleKey,
+        target: item.key,
+        shortLabel: item.shortLabel ?? item.label,
+        previewState: item.previewState,
+      })),
+  ];
+  const hasCustomCopy = COPY_GROUPS.some((group) =>
+    group.items.some(
+      (item) =>
+        Boolean(draftNormalized[item.key]) ||
+        Boolean(item.toggleKey && draftNormalized[item.toggleKey] === false),
+    ),
   );
 
   return (
@@ -587,25 +671,25 @@ export function CheckoutDisplayStudio({
             <MousePointerClick className="size-3.5 shrink-0" aria-hidden="true" />
             <span>点击预览画布中的任意元素，可直达对应配置</span>
           </span>
-          {hiddenModules.length > 0 && (
+          {hiddenRestoreItems.length > 0 && (
             <div
               className="flex flex-wrap items-center gap-1.5"
-              aria-label="已隐藏模块快捷恢复"
+              aria-label="已隐藏项快捷恢复"
             >
               <span className="text-muted-foreground">已隐藏：</span>
-              {hiddenModules.map((item) => (
+              {hiddenRestoreItems.map((item) => (
                 <Button
-                  key={item.key}
+                  key={item.toggleKey}
                   type="button"
                   variant="outline"
                   size="xs"
                   disabled={busy || requiresReview}
-                  className="checkout-studio-restore-chip h-auto"
+                  className="h-auto rounded-full bg-muted px-2.5 text-foreground hover:bg-muted/80"
                   onClick={() => {
                     updateDisplay((next) => {
-                      next[item.key] = true;
+                      next[item.toggleKey] = true;
                     });
-                    setActiveTarget(item.key);
+                    setActiveTarget(item.target);
                     if (item.previewState) setPreviewState(item.previewState);
                     if (item.previewViewport) setViewport(item.previewViewport);
                   }}
@@ -648,7 +732,7 @@ export function CheckoutDisplayStudio({
                 type="button"
                 variant="ghost"
                 size="sm"
-                disabled={busy}
+                disabled={busy || requiresReview}
                 onClick={() => {
                   setDraftDisplay(
                     normalizeDisplay(
@@ -695,7 +779,7 @@ export function CheckoutDisplayStudio({
           <ErrorNotice error={reload.error} />
 
           {requiresReview && (
-            <Alert>
+            <Alert role="alert">
               <AlertTitle>
                 {writeResultUnknown ? "保存结果待确认" : "网站配置已变更"}
               </AlertTitle>
@@ -725,6 +809,7 @@ export function CheckoutDisplayStudio({
               choices={choices}
               onChoose={setChoices}
               disabled={busy}
+              saveLabel="保存配置"
               onApply={() => {
                 const resolved = resolveSiteConflicts(
                   review.configuration,
@@ -755,8 +840,35 @@ export function CheckoutDisplayStudio({
             </TabsList>
 
             <TabsContent value="modules" className="pt-3">
-              <FieldSet disabled={busy || requiresReview} className="gap-2">
+              <FieldSet disabled={busy || requiresReview} className="gap-3.5">
                 <FieldLegend className="sr-only">收银台显示模块</FieldLegend>
+                <CheckoutDesktopLayoutPicker
+                  value={
+                    draftNormalized.checkout_desktop_layout ??
+                    DEFAULT_CHECKOUT_DESKTOP_LAYOUT
+                  }
+                  disabled={busy || requiresReview}
+                  error={fieldError("checkout_desktop_layout")}
+                  active={activeTarget === "checkout_desktop_layout"}
+                  onHoverChange={(hovering) =>
+                    setActiveTarget((current) =>
+                      hovering
+                        ? "checkout_desktop_layout"
+                        : current === "checkout_desktop_layout"
+                          ? null
+                          : current,
+                    )
+                  }
+                  onFocus={() => setActiveTarget("checkout_desktop_layout")}
+                  onChange={(layout) => {
+                    updateDisplay((next) => {
+                      next.checkout_desktop_layout = layout;
+                    });
+                    setActiveTarget("checkout_desktop_layout");
+                    setViewport("desktop");
+                  }}
+                />
+                <Separator />
                 <div
                   className="settings-display-sections"
                   role="group"
@@ -826,6 +938,33 @@ export function CheckoutDisplayStudio({
                       </div>
                     );
                   })}
+                  <CheckoutAutoReturnField
+                    value={draftNormalized.checkout_auto_return_seconds ?? null}
+                    disabled={busy || requiresReview}
+                    error={fieldError("checkout_auto_return_seconds")}
+                    active={activeTarget === "checkout_auto_return_seconds"}
+                    showIcon
+                    onHoverChange={(hovering) =>
+                      setActiveTarget((current) =>
+                        hovering
+                          ? "checkout_auto_return_seconds"
+                          : current === "checkout_auto_return_seconds"
+                            ? null
+                            : current,
+                      )
+                    }
+                    onFocus={() => {
+                      setActiveTarget("checkout_auto_return_seconds");
+                      setPreviewState("CONFIRMED");
+                    }}
+                    onChange={(nextSeconds) => {
+                      updateDisplay((next) => {
+                        next.checkout_auto_return_seconds = nextSeconds;
+                      });
+                      setActiveTarget("checkout_auto_return_seconds");
+                      setPreviewState("CONFIRMED");
+                    }}
+                  />
                 </div>
               </FieldSet>
             </TabsContent>
@@ -846,7 +985,10 @@ export function CheckoutDisplayStudio({
                       onClick={() => {
                         setConfirmedDetailEnabled(false);
                         updateDisplay((next) => {
-                          next.checkout_help_label = null;
+                          next.checkout_show_payment_instructions = true;
+                          next.checkout_show_expired_detail = true;
+                          next.checkout_show_disputed_detail = true;
+                          next.checkout_show_closed_detail = true;
                           next.checkout_payment_instructions = null;
                           next.checkout_adjustment_hint = null;
                           next.checkout_notice = null;
@@ -874,14 +1016,27 @@ export function CheckoutDisplayStudio({
                       const hintId = `${controlId}-hint`;
                       const errorId = `${controlId}-error`;
                       const currentValue = draftNormalized[item.key] ?? "";
-                      const err = fieldError(item.key);
+                      const err =
+                        fieldError(item.key) ??
+                        (item.toggleKey ? fieldError(item.toggleKey) : undefined);
                       const active = activeTarget === item.key;
                       const isOptionalOpen =
                         !item.optionalToggle ||
                         confirmedDetailEnabled ||
                         currentValue.length > 0;
+                      const isToggleEnabled =
+                        !item.toggleKey || draftNormalized[item.toggleKey] !== false;
+                      const showEditor = isOptionalOpen && isToggleEnabled;
+                      const adjustmentDependencyOff =
+                        item.key === "checkout_adjustment_hint" &&
+                        draftNormalized.checkout_show_amount_adjustment === false;
+                      const descriptionText = !isToggleEnabled
+                        ? "已关闭，收银台不展示此文案。"
+                        : adjustmentDependencyOff
+                          ? "“显示金额微调明细”已关闭，开启后该提示才会在收银台展示。"
+                          : item.hint;
                       const describedBy =
-                        [item.hint && hintId, err && errorId]
+                        [descriptionText && hintId, err && errorId]
                           .filter(Boolean)
                           .join(" ") || undefined;
                       return (
@@ -897,7 +1052,7 @@ export function CheckoutDisplayStudio({
                           <div className="flex items-center justify-between gap-2">
                             <FieldLabel
                               htmlFor={
-                                item.optionalToggle && !isOptionalOpen
+                                (item.optionalToggle || item.toggleKey) && !showEditor
                                   ? `${controlId}-toggle`
                                   : controlId
                               }
@@ -911,7 +1066,16 @@ export function CheckoutDisplayStudio({
                                 </span>
                                 <Switch
                                   id={`${controlId}-toggle`}
+                                  data-studio-control={
+                                    !isOptionalOpen ? item.key : undefined
+                                  }
                                   aria-label={`启用${item.label}`}
+                                  aria-invalid={
+                                    !isOptionalOpen && !!err ? true : undefined
+                                  }
+                                  aria-describedby={
+                                    !isOptionalOpen ? describedBy : undefined
+                                  }
                                   disabled={busy || requiresReview}
                                   checked={isOptionalOpen}
                                   onCheckedChange={(checked) => {
@@ -936,27 +1100,102 @@ export function CheckoutDisplayStudio({
                                   }}
                                 />
                               </div>
-                            ) : (
-                              currentValue.length > 0 && (
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="xs"
-                                  aria-label={"恢复默认：" + item.label}
-                                  className="h-auto px-1.5 py-0.5 text-xs text-muted-foreground hover:text-foreground"
-                                  disabled={busy || requiresReview}
-                                  onClick={() =>
-                                    updateDisplay((next) => {
-                                      next[item.key] = null;
-                                    })
+                            ) : item.toggleKey ? (
+                              <div className="flex items-center gap-2">
+                                {isToggleEnabled && currentValue.length > 0 && (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="xs"
+                                    aria-label={"恢复默认：" + item.label}
+                                    className="h-auto px-1.5 py-0.5 text-xs text-muted-foreground hover:text-foreground"
+                                    disabled={busy || requiresReview}
+                                    onClick={() =>
+                                      updateDisplay((next) => {
+                                        next[item.key] = null;
+                                      })
+                                    }
+                                  >
+                                    恢复默认
+                                  </Button>
+                                )}
+                                <span className="text-xs text-muted-foreground">
+                                  {isToggleEnabled ? "已开启" : "已关闭"}
+                                </span>
+                                <Switch
+                                  id={`${controlId}-toggle`}
+                                  data-studio-control={
+                                    !isToggleEnabled ? item.key : undefined
                                   }
-                                >
-                                  恢复默认
-                                </Button>
-                              )
+                                  aria-label={`显示${item.label}`}
+                                  aria-invalid={
+                                    !isToggleEnabled && !!err ? true : undefined
+                                  }
+                                  aria-describedby={
+                                    !isToggleEnabled ? describedBy : undefined
+                                  }
+                                  disabled={busy || requiresReview}
+                                  checked={isToggleEnabled}
+                                  onCheckedChange={(checked) => {
+                                    updateDisplay((next) => {
+                                      next[item.toggleKey!] = checked;
+                                    });
+                                    setActiveTarget(item.key);
+                                    if (item.previewState) {
+                                      setPreviewState(item.previewState);
+                                    }
+                                    if (checked) {
+                                      requestAnimationFrame(() => {
+                                        inspectorRef.current
+                                          ?.querySelector<HTMLElement>(
+                                            `[data-studio-control="${item.key}"]`,
+                                          )
+                                          ?.focus();
+                                      });
+                                    }
+                                  }}
+                                />
+                              </div>
+                            ) : (
+                              <div className="flex items-center gap-1.5">
+                                {adjustmentDependencyOff && (
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="xs"
+                                    className="h-auto px-1.5 py-0.5 text-xs"
+                                    disabled={busy || requiresReview}
+                                    onClick={() => {
+                                      updateDisplay((next) => {
+                                        next.checkout_show_amount_adjustment = true;
+                                      });
+                                      setPreviewState("UNPAID");
+                                    }}
+                                  >
+                                    开启微调明细
+                                  </Button>
+                                )}
+                                {currentValue.length > 0 && (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="xs"
+                                    aria-label={"恢复默认：" + item.label}
+                                    className="h-auto px-1.5 py-0.5 text-xs text-muted-foreground hover:text-foreground"
+                                    disabled={busy || requiresReview}
+                                    onClick={() =>
+                                      updateDisplay((next) => {
+                                        next[item.key] = null;
+                                      })
+                                    }
+                                  >
+                                    恢复默认
+                                  </Button>
+                                )}
+                              </div>
                             )}
                           </div>
-                          {isOptionalOpen && (
+                          {showEditor && (
                             <Textarea
                               id={controlId}
                               name={item.key}
@@ -984,40 +1223,42 @@ export function CheckoutDisplayStudio({
                               }
                             />
                           )}
-                          {item.token && (
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <Button
-                                type="button"
-                                variant="outline"
-                                size="xs"
-                                disabled={busy || requiresReview}
-                                className="checkout-studio-token-chip h-auto"
-                                onClick={() => {
-                                  const appended = currentValue
-                                    ? `${currentValue}${item.token!.text}`
-                                    : item.key === "checkout_payment_instructions"
-                                      ? `请严格按 ${item.token!.text} 付款`
-                                      : `为自动核对已微调 +${item.token!.text}`;
-                                  updateDisplay((next) => {
-                                    next[item.key] = appended.slice(
-                                      0,
-                                      CHECKOUT_TEXT_MAX_LENGTH,
-                                    );
-                                  });
-                                  setActiveTarget(item.key);
-                                  if (item.previewState) {
-                                    setPreviewState(item.previewState);
-                                  }
-                                }}
-                              >
-                                <Plus data-icon="inline-start" aria-hidden="true" />
-                                <span>{item.token.label}</span>
-                              </Button>
-                            </div>
-                          )}
-                          {item.hint && (
+                          {showEditor && item.token && (() => {
+                            const nextTokenValue = currentValue
+                              ? `${currentValue}${item.token.text}`
+                              : item.key === "checkout_payment_instructions"
+                                ? `请严格按 ${item.token.text} 付款`
+                                : `为自动核对已微调 +${item.token.text}`;
+                            const tokenFits =
+                              Array.from(nextTokenValue).length <= CHECKOUT_TEXT_MAX_LENGTH;
+                            return (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="xs"
+                                  disabled={busy || requiresReview || !tokenFits}
+                                  className="h-auto rounded-full bg-muted px-2.5 text-foreground hover:bg-muted/80"
+                                  onClick={() => {
+                                    if (!tokenFits) return;
+                                    updateDisplay((next) => {
+                                      next[item.key] = nextTokenValue;
+                                    });
+                                    setActiveTarget(item.key);
+                                    if (item.previewState) {
+                                      setPreviewState(item.previewState);
+                                    }
+                                  }}
+                                >
+                                  <Plus data-icon="inline-start" aria-hidden="true" />
+                                  <span>{item.token.label}</span>
+                                </Button>
+                              </div>
+                            );
+                          })()}
+                          {descriptionText && (
                             <FieldDescription id={hintId}>
-                              {item.hint}
+                              {descriptionText}
                             </FieldDescription>
                           )}
                           {err && <FieldError id={errorId}>{err}</FieldError>}
@@ -1073,6 +1314,56 @@ export function CheckoutDisplayStudio({
                     )}
                   </Field>
 
+                  <CheckoutLogoUpload
+                    value={draftNormalized.checkout_logo_png_base64 ?? null}
+                    disabled={busy || requiresReview}
+                    error={fieldError("checkout_logo_png_base64")}
+                    active={activeTarget === "checkout_logo_png_base64"}
+                    onFocus={() => setActiveTarget("checkout_logo_png_base64")}
+                    onChange={(nextLogo) => {
+                      updateDisplay((next) => {
+                        next.checkout_logo_png_base64 = nextLogo;
+                      });
+                      setActiveTarget("checkout_logo_png_base64");
+                    }}
+                  />
+
+                  <CheckoutBrandAccentPicker
+                    value={
+                      isCheckoutBrandAccent(draftNormalized.checkout_brand_accent)
+                        ? draftNormalized.checkout_brand_accent
+                        : DEFAULT_CHECKOUT_BRAND_ACCENT
+                    }
+                    disabled={busy || requiresReview}
+                    error={fieldError("checkout_brand_accent")}
+                    active={activeTarget === "checkout_brand_accent"}
+                    onFocus={() => setActiveTarget("checkout_brand_accent")}
+                    onChange={(nextAccent) => {
+                      updateDisplay((next) => {
+                        next.checkout_brand_accent = nextAccent;
+                      });
+                      setActiveTarget("checkout_brand_accent");
+                    }}
+                  />
+
+                  <CheckoutLocalePicker
+                    value={
+                      isCheckoutLocale(draftNormalized.checkout_locale)
+                        ? draftNormalized.checkout_locale
+                        : DEFAULT_CHECKOUT_LOCALE
+                    }
+                    disabled={busy || requiresReview}
+                    error={fieldError("checkout_locale")}
+                    active={activeTarget === "checkout_locale"}
+                    onFocus={() => setActiveTarget("checkout_locale")}
+                    onChange={(nextLocale) => {
+                      updateDisplay((next) => {
+                        next.checkout_locale = nextLocale;
+                      });
+                      setActiveTarget("checkout_locale");
+                    }}
+                  />
+
                   <Field
                     data-invalid={!!fieldError("checkout_help_url")}
                     className={cn(
@@ -1115,7 +1406,7 @@ export function CheckoutDisplayStudio({
                       }
                     />
                     <FieldDescription id={`${studioId}-checkout_help_url-hint`}>
-                      配置后会展示在收银台卡片右下角，方便付款人联系商家客服或查看指引。
+                      配置后会展示在收银台页面右下角，方便付款人联系商家客服或查看指引。
                     </FieldDescription>
                     {fieldError("checkout_help_url") && (
                       <FieldError id={`${studioId}-checkout_help_url-error`}>

@@ -175,6 +175,7 @@ const CSRF_COOKIE = "perpay_csrf";
 const SECURE_CSRF_COOKIE = "__Host-perpay_csrf";
 const SESSION_COOKIE_MAX_AGE_SECONDS = 12 * 60 * 60;
 const MAX_JSON_BODY_BYTES = 16 * 1024;
+const MAX_SITE_JSON_BODY_BYTES = 64 * 1024;
 const MAX_PASSWORD_BYTES = 1024;
 const ORDER_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const TEST_PAYMENT_MAX_AMOUNT_CENTS = 10_000;
@@ -585,18 +586,20 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   app.get("/admin/*", serveAdmin);
 
   app.get("/checkout/:token", (context) => {
+    const acceptLanguage = context.req.header("accept-language") ?? null;
+    context.header("vary", "Accept-Language");
     const sourceAddress = remoteAddress(context, dependencies.config.trustedProxy);
     if (!publicCheckoutBudget.take(sourceAddress)) {
       context.header("retry-after", "1");
       const auditScope = currentAuditContext();
       if (auditScope) auditScope.errorCode = "public_checkout_rate_limited";
-      return context.html(renderCheckoutRejection(429, context.get("cspNonce")), 429);
+      return context.html(renderCheckoutRejection(429, context.get("cspNonce"), acceptLanguage), 429);
     }
     const token = context.req.param("token");
     if (!isCanonicalCheckoutToken(token)) {
       const auditScope = currentAuditContext();
       if (auditScope) auditScope.errorCode = "checkout_not_found";
-      return context.html(renderCheckoutRejection(404, context.get("cspNonce")), 404);
+      return context.html(renderCheckoutRejection(404, context.get("cspNonce"), acceptLanguage), 404);
     }
 
     let checkout: PublicCheckoutProjection | null = null;
@@ -644,6 +647,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     return context.html(renderCheckoutPage({
         serverTime: dependencies.clock?.() ?? Date.now(),
         demoMode: dependencies.demoMode ?? false,
+        acceptLanguage,
         systemName: checkout?.display?.name ?? publicSystemName(dependencies),
         helpUrl: checkout?.display ? checkout.display.help_url : publicCheckoutHelp(dependencies),
         notFoundDetail: publicCheckoutNotFoundDetail(dependencies),
@@ -693,6 +697,36 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     context.header("content-type", "image/svg+xml; charset=utf-8");
     context.header("content-disposition", "inline; filename=perpay-collection-code.svg");
     return context.body(svg);
+  });
+
+  app.get("/api/public/v1/checkouts/:token/logo.png", (context) => {
+    const sourceAddress = remoteAddress(context, dependencies.config.trustedProxy);
+    if (!publicCheckoutBudget.take(sourceAddress)) {
+      throw new HttpApiError(
+        429,
+        "public_checkout_rate_limited",
+        "公开收银台请求过于频繁",
+        1,
+      );
+    }
+    const token = context.req.param("token");
+    const logo = dependencies.orders.publicCheckoutLogo(token);
+    captureCheckoutAuditContext(dependencies, token);
+    if (!logo) {
+      throw new HttpApiError(404, "checkout_logo_not_found", "商户 Logo 不存在");
+    }
+    const requestedVersion = context.req.query("v");
+    context.header("content-type", "image/png");
+    context.header("x-content-type-options", "nosniff");
+    context.header("cross-origin-resource-policy", "same-origin");
+    context.header("content-disposition", "inline; filename=checkout-logo.png");
+    context.header(
+      "cache-control",
+      requestedVersion === logo.version
+        ? "private, max-age=300"
+        : "no-store",
+    );
+    return context.body(Buffer.from(logo.bytes));
   });
 
   app.post("/api/admin/v1/setup", async (context) => {
@@ -1199,7 +1233,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       return context.json({ data: rows.map(serializeSite), page: { next_cursor: rows.length === Number(rawLimit) ? rows.at(-1)!.clientId : null } });
     });
     app.post("/api/admin/v1/sites", adminSession, financialWrite, async context => {
-      const body = await readJson(context, createSiteInputSchema, MAX_JSON_BODY_BYTES);
+      const body = await readJson(context, createSiteInputSchema, MAX_SITE_JSON_BODY_BYTES);
       const result = sites.create(body, siteWrite(context));
       context.header("location", "/api/admin/v1/sites/" + encodeURIComponent(result.clientId));
       return context.json({ data: serializeSite(result) }, 201);
@@ -1211,7 +1245,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     });
     app.put("/api/admin/v1/sites/:clientId", adminSession, financialWrite, async context => {
       const clientId = siteId(context);
-      const body = await readJson(context, updateSiteInputSchema, MAX_JSON_BODY_BYTES);
+      const body = await readJson(context, updateSiteInputSchema, MAX_SITE_JSON_BODY_BYTES);
       return context.json({ data: serializeSite(sites.update(clientId, body, siteWrite(context))) });
     });
     app.post("/api/admin/v1/sites/:clientId/actions/change-client-id", adminSession, financialWrite, async context => {
@@ -1227,7 +1261,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     });
     app.get("/api/admin/v1/settings/site-defaults", adminSession, context => context.json({ data: sites.defaults() }));
     app.put("/api/admin/v1/settings/site-defaults", adminSession, financialWrite, async context => {
-      const body = await readJson(context, updateSiteDefaultsInputSchema, MAX_JSON_BODY_BYTES);
+      const body = await readJson(context, updateSiteDefaultsInputSchema, MAX_SITE_JSON_BODY_BYTES);
       return context.json({ data: sites.saveDefaults(body, siteWrite(context)) });
     });
     for (const purpose of ["api_secret", "webhook_secret"] as const) {

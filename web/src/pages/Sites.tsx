@@ -126,7 +126,7 @@ export function SiteSettingsPage() {
     <div className="settings-pane">
       <QueryView query={query}>{({ site, configuration }) => (
         section === "display" ? (
-          <CheckoutDisplayStudio site={site} onCacheSite={cacheSite} />
+          <CheckoutDisplayStudio key={site.client_id} site={site} onCacheSite={cacheSite} />
         ) : (
           <SiteEditor
             key={site.client_id + ":" + section}
@@ -734,7 +734,7 @@ function SiteEditor({
         </Badge>
       )}
       {dirty && (
-        <Button type="button" variant="outline" size="sm" disabled={busy} onClick={resetDraft}>
+        <Button type="button" variant="outline" size="sm" disabled={busy || requiresReview} onClick={resetDraft}>
           重置
         </Button>
       )}

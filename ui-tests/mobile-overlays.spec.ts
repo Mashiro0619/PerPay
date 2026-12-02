@@ -188,7 +188,7 @@ test.describe("mobile overlay regression with synthetic visible viewport", () =>
 
   test("enlarged checkout QR remains readable in the visible viewport and keeps its close target usable", async ({ page, manifest }, info) => {
     await page.goto(manifest.origin + manifest.checkouts.open!);
-    const trigger = page.getByRole("button", { name: "放大二维码", exact: true });
+    const trigger = page.locator("[data-qr-trigger]");
     await trigger.click();
     const dialog = page.getByRole("dialog", { name: "付款二维码", exact: true });
     await expect(dialog).toBeVisible();

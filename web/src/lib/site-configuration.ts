@@ -1,4 +1,12 @@
 import type { SiteConfiguration, SitePolicy } from "@/api/client";
+import {
+  CHECKOUT_BRAND_ACCENT_LABELS,
+  CHECKOUT_DESKTOP_LAYOUT_LABELS,
+  isCheckoutBrandAccent,
+  isCheckoutDesktopLayout,
+} from "../../../src/shared/checkout-display";
+import { CHECKOUT_LOCALE_LABELS, isCheckoutLocale } from "../../../src/shared/checkout-i18n";
+import { checkoutLogoVersion } from "../../../src/shared/checkout-logo";
 import { siteTimeoutSeconds } from "./site-timeout";
 import type { SiteCollection } from "./alipay-accounts";
 
@@ -20,16 +28,24 @@ const fields = [
   ["integration", "policy.notification_delivery.maximum_attempts", "最多发送次数（次）"],
   ["integration", "policy.notification_delivery.retry_base_seconds", "首次重试间隔（秒）"],
   ["integration", "policy.notification_delivery.retry_maximum_seconds", "最大重试间隔（秒）"],
+  ["display", "policy.display.checkout_desktop_layout", "桌面端版式"],
+  ["display", "policy.display.checkout_brand_accent", "品牌强调色"],
+  ["display", "policy.display.checkout_logo_png_base64", "商户 Logo"],
+  ["display", "policy.display.checkout_locale", "收银台语言"],
+  ["display", "policy.display.checkout_auto_return_seconds", "付款成功自动返回（秒）"],
   ["display", "policy.display.checkout_name", "收银台名称"],
   ["display", "policy.display.checkout_help_url", "帮助链接"],
   ["display", "policy.display.checkout_help_label", "帮助链接文案"],
   ["display", "policy.display.checkout_show_product_name", "显示商品名称"],
   ["display", "policy.display.checkout_show_merchant_order_no", "显示商家订单号"],
   ["display", "policy.display.checkout_show_countdown", "显示剩余支付倒计时"],
-  ["display", "policy.display.checkout_show_amount_adjustment", "显示金额微调说明与明细"],
-  ["display", "policy.display.checkout_show_qr_tools", "显示二维码工具栏"],
-  ["display", "policy.display.checkout_show_alipay_launch", "显示“打开支付宝”快捷按钮"],
+  ["display", "policy.display.checkout_show_amount_adjustment", "显示金额微调明细"],
+  ["display", "policy.display.checkout_show_alipay_launch", "显示“打开支付宝”按钮"],
   ["display", "policy.display.checkout_show_theme_toggle", "显示顶部外观切换"],
+  ["display", "policy.display.checkout_show_payment_instructions", "显示待付款指引文案"],
+  ["display", "policy.display.checkout_show_expired_detail", "显示付款时间已过说明"],
+  ["display", "policy.display.checkout_show_disputed_detail", "显示付款待商家核实说明"],
+  ["display", "policy.display.checkout_show_closed_detail", "显示订单已关闭说明"],
   ["display", "policy.display.checkout_payment_instructions", "待付款指引文案"],
   ["display", "policy.display.checkout_adjustment_hint", "金额微调提示文案"],
   ["display", "policy.display.checkout_notice", "收银台自定义公告"],
@@ -67,6 +83,25 @@ function read(configuration: object, path: FieldPath): FieldValue {
 const ALLOW_ZERO_OFFSET_PATH: FieldPath = "policy.orders.allow_zero_amount_offset";
 const MAX_OFFSET_PATH: FieldPath = "policy.orders.amount_offset_maximum_cents";
 
+function conflictFieldFormatter(path: FieldPath): ((value: FieldValue) => string) | undefined {
+  switch (path) {
+    case "policy.notification_delivery.timeout_milliseconds":
+      return (value) => typeof value === "number" ? siteTimeoutSeconds(value) : siteFieldValue(value);
+    case "policy.display.checkout_desktop_layout":
+      return (value) => isCheckoutDesktopLayout(value) ? CHECKOUT_DESKTOP_LAYOUT_LABELS[value] : siteFieldValue(value);
+    case "policy.display.checkout_brand_accent":
+      return (value) => isCheckoutBrandAccent(value) ? CHECKOUT_BRAND_ACCENT_LABELS[value] : siteFieldValue(value);
+    case "policy.display.checkout_locale":
+      return (value) => isCheckoutLocale(value) ? CHECKOUT_LOCALE_LABELS[value] : siteFieldValue(value);
+    case "policy.display.checkout_logo_png_base64":
+      return (value) => typeof value === "string" && value ? `自定义 Logo（${checkoutLogoVersion(value)}）` : "默认图标";
+    case "policy.display.checkout_auto_return_seconds":
+      return (value) => typeof value === "number" ? `${value} 秒` : "关闭";
+    default:
+      return undefined;
+  }
+}
+
 function mergeFields<Configuration extends object>(
   base: Configuration,
   draft: Configuration,
@@ -79,11 +114,8 @@ function mergeFields<Configuration extends object>(
     const before = read(base, path), local = read(draft, path), latest = read(remote, path);
     if (JSON.stringify(local) === JSON.stringify(before)) continue;
     if (JSON.stringify(latest) !== JSON.stringify(before) && JSON.stringify(latest) !== JSON.stringify(local)) {
-      conflicts.push({ path, label, before, local, remote: latest,
-        ...(path === "policy.notification_delivery.timeout_milliseconds"
-          ? { format: (value: FieldValue) => typeof value === "number" ? siteTimeoutSeconds(value) : siteFieldValue(value) }
-          : {}),
-      });
+      const format = conflictFieldFormatter(path);
+      conflicts.push({ path, label, before, local, remote: latest, ...(format ? { format } : {}) });
       continue;
     }
     const { target, key } = fieldLocation(configuration, path);

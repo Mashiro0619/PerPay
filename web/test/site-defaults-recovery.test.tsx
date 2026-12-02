@@ -359,6 +359,7 @@ describe("website default template conflict recovery", () => {
     const view = mountDefaults(), user = userEvent.setup();
     await group(user, "收银台展示");
     edit("收银台名称", "我的模板");
+    await user.click(screen.getByRole("tab", { name: "模块" }));
     const productName = screen.getByRole("switch", { name: "显示商品名称" });
     expect(productName).toHaveAttribute("aria-checked", "true");
     view.changeRemote(policy => { policy.display.checkout_name = "服务器模板"; });

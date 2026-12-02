@@ -40,3 +40,7 @@ export async function copyCheckoutAmount(amountText: string): Promise<boolean> {
 export function navigateToAlipayScheme(url: string): void {
   window.location.assign(url);
 }
+
+export function navigateToReturnUrl(url: string): void {
+  window.location.assign(url);
+}

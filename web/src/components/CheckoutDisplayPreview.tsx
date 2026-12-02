@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { encode } from "uqr";
 import {
   AlertCircle,
@@ -6,29 +6,34 @@ import {
   Ban,
   CheckCircle2,
   Clock,
-  Copy,
-  Download,
   ExternalLink,
   Info,
-  Maximize,
   Monitor,
+  Moon,
   Plus,
   RefreshCw,
   Smartphone,
+  Sun,
   WalletCards,
 } from "lucide-react";
 import type { SitePolicy } from "@/api/client";
 import { AlipayLogo } from "@/checkout/AlipayLogo";
+import { CheckoutLogoCanvas } from "@/components/CheckoutLogoUpload";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { cn } from "@/lib/utils";
 import {
-  DEFAULT_CHECKOUT_COPY,
-  DEFAULT_CHECKOUT_HELP_LABEL,
+  DEFAULT_CHECKOUT_BRAND_ACCENT,
+  DEFAULT_CHECKOUT_DESKTOP_LAYOUT,
   formatCheckoutTemplate,
+  isCheckoutBrandAccent,
 } from "../../../src/shared/checkout-display";
+import {
+  getCheckoutMessages,
+  isResolvedCheckoutLocale,
+} from "../../../src/shared/checkout-i18n";
 import { checkoutHelpUrl } from "../../../src/shared/checkout-help";
 
 export type CheckoutPreviewState =
@@ -39,8 +44,14 @@ export type CheckoutPreviewState =
   | "CLOSED";
 
 export type CheckoutPreviewViewport = "desktop" | "mobile";
+export type CheckoutPreviewTheme = "auto" | "light" | "dark";
 
 export type CheckoutDisplayTarget =
+  | "checkout_desktop_layout"
+  | "checkout_brand_accent"
+  | "checkout_logo_png_base64"
+  | "checkout_locale"
+  | "checkout_auto_return_seconds"
   | "checkout_name"
   | "checkout_help_url"
   | "checkout_help_label"
@@ -48,7 +59,6 @@ export type CheckoutDisplayTarget =
   | "checkout_show_merchant_order_no"
   | "checkout_show_countdown"
   | "checkout_show_amount_adjustment"
-  | "checkout_show_qr_tools"
   | "checkout_show_alipay_launch"
   | "checkout_show_theme_toggle"
   | "checkout_payment_instructions"
@@ -97,7 +107,6 @@ const PREVIEW_QR = (() => {
 const SAMPLE_PAYABLE = "¥19.01";
 const SAMPLE_REQUESTED = "¥19.00";
 const SAMPLE_OFFSET = "¥0.01";
-const SAMPLE_PRODUCT = "示例商品 · 专业版年度订阅";
 const SAMPLE_ORDER_NO = "DEMO_20261124_001";
 
 function PreviewHotspot({
@@ -106,6 +115,7 @@ function PreviewHotspot({
   activeTarget,
   onSelectTarget,
   tagAlign,
+  tagSide,
   className,
   children,
 }: {
@@ -114,6 +124,7 @@ function PreviewHotspot({
   activeTarget?: CheckoutDisplayTarget | null;
   onSelectTarget?: (target: CheckoutDisplayTarget) => void;
   tagAlign?: "start" | "end";
+  tagSide?: "top" | "bottom";
   className?: string;
   children: ReactNode;
 }) {
@@ -132,6 +143,7 @@ function PreviewHotspot({
       data-preview-target={target}
       data-active={active || undefined}
       data-tag-align={tagAlign}
+      data-tag-side={tagSide}
       aria-pressed={active}
       aria-label={`定位配置：${label}`}
       onClick={() => onSelectTarget(target)}
@@ -150,6 +162,8 @@ export function CheckoutDisplayPreview({
   onPreviewStateChange,
   viewport,
   onViewportChange,
+  previewTheme: controlledPreviewTheme,
+  onPreviewThemeChange,
   activeTarget,
   onSelectTarget,
   compact = false,
@@ -159,20 +173,42 @@ export function CheckoutDisplayPreview({
   onPreviewStateChange: (state: CheckoutPreviewState) => void;
   viewport: CheckoutPreviewViewport;
   onViewportChange: (viewport: CheckoutPreviewViewport) => void;
+  previewTheme?: CheckoutPreviewTheme;
+  onPreviewThemeChange?: (theme: CheckoutPreviewTheme) => void;
   activeTarget?: CheckoutDisplayTarget | null;
   onSelectTarget?: (target: CheckoutDisplayTarget) => void;
   compact?: boolean;
 }) {
-  const name = display.checkout_name.trim() || "未命名收银台";
+  const [internalPreviewTheme, setInternalPreviewTheme] =
+    useState<CheckoutPreviewTheme>("auto");
+  const previewTheme = controlledPreviewTheme ?? internalPreviewTheme;
+  const handlePreviewThemeChange = (next: CheckoutPreviewTheme) => {
+    if (onPreviewThemeChange) onPreviewThemeChange(next);
+    else setInternalPreviewTheme(next);
+  };
+
+  const previewLocale = isResolvedCheckoutLocale(display.checkout_locale)
+    ? display.checkout_locale
+    : "zh-CN";
+  const messages = getCheckoutMessages(previewLocale);
+  const name = display.checkout_name.trim() || messages.preview.unnamed;
   const showProductName = display.checkout_show_product_name !== false;
   const showMerchantOrderNo = display.checkout_show_merchant_order_no !== false;
   const showCountdown = display.checkout_show_countdown !== false;
   const showAmountAdjustment = display.checkout_show_amount_adjustment !== false;
-  const showQrTools = display.checkout_show_qr_tools !== false;
   const showAlipayLaunch = display.checkout_show_alipay_launch !== false;
   const showThemeToggle = display.checkout_show_theme_toggle !== false;
+  const showPaymentInstructions =
+    display.checkout_show_payment_instructions !== false;
+  const showExpiredDetail = display.checkout_show_expired_detail !== false;
+  const showDisputedDetail = display.checkout_show_disputed_detail !== false;
+  const showClosedDetail = display.checkout_show_closed_detail !== false;
+  const autoReturnSeconds =
+    typeof display.checkout_auto_return_seconds === "number"
+      ? display.checkout_auto_return_seconds
+      : null;
   const helpUrl = checkoutHelpUrl(display.checkout_help_url ?? null);
-  const helpLabel = display.checkout_help_label?.trim() || DEFAULT_CHECKOUT_HELP_LABEL;
+  const helpLabel = display.checkout_help_label?.trim() || messages.helpDefaultLabel;
 
   const isUnpaid = previewState === "UNPAID";
   const isTerminal = !isUnpaid;
@@ -196,70 +232,73 @@ export function CheckoutDisplayPreview({
 
   const defaultPaymentInstructions = isMobile
     ? showAlipayLaunch
-      ? formatCheckoutTemplate(DEFAULT_CHECKOUT_COPY.paymentInstructionsMobileLaunch, {
-          amount: SAMPLE_PAYABLE,
-        })
-      : formatCheckoutTemplate(DEFAULT_CHECKOUT_COPY.paymentInstructionsMobileScan, {
-          amount: SAMPLE_PAYABLE,
-        })
-    : formatCheckoutTemplate(DEFAULT_CHECKOUT_COPY.paymentInstructionsDesktop, {
-        amount: SAMPLE_PAYABLE,
-      });
+      ? messages.instructions.mobileLaunch(SAMPLE_PAYABLE)
+      : messages.instructions.mobileScan(SAMPLE_PAYABLE)
+    : messages.instructions.desktop(SAMPLE_PAYABLE);
 
   const paymentInstructionsText =
     customPaymentInstructions ?? defaultPaymentInstructions;
 
   const terminalMeta = {
     CONFIRMED: {
-      heading: "付款成功",
-      badge: "已完成",
+      heading: messages.states.CONFIRMED.heading,
+      badge: messages.states.CONFIRMED.badge,
       badgeVariant: "success" as const,
       tone: "success" as const,
-      amountLabel: "实付金额",
+      amountLabel: messages.amountLabels.paid,
       amount: SAMPLE_PAYABLE,
-      detail: display.checkout_confirmed_detail?.trim() ?? DEFAULT_CHECKOUT_COPY.confirmedDetail,
+      detail: display.checkout_confirmed_detail?.trim() ?? messages.states.CONFIRMED.detail,
       detailTarget: "checkout_confirmed_detail" as const,
       detailLabel: "付款成功说明",
-      returnLabel: "返回商家",
+      returnLabel:
+        autoReturnSeconds !== null
+          ? messages.actions.returnMerchantCountdown(autoReturnSeconds)
+          : messages.actions.returnMerchant,
       showRefresh: false,
     },
     EXPIRED: {
-      heading: "付款时间已过",
-      badge: "已过期",
+      heading: messages.states.EXPIRED.heading,
+      badge: messages.states.EXPIRED.badge,
       badgeVariant: "secondary" as const,
       tone: "warning" as const,
-      amountLabel: "订单金额",
+      amountLabel: messages.amountLabels.order,
       amount: SAMPLE_REQUESTED,
-      detail: display.checkout_expired_detail?.trim() || DEFAULT_CHECKOUT_COPY.expiredDetail,
+      detail: showExpiredDetail
+        ? display.checkout_expired_detail?.trim() || messages.states.EXPIRED.detail
+        : "",
       detailTarget: "checkout_expired_detail" as const,
       detailLabel: "付款时间已过说明",
-      returnLabel: "返回商家处理",
+      returnLabel: messages.actions.returnMerchantResolve,
       showRefresh: true,
     },
     DISPUTED: {
-      heading: "付款待商家核实",
-      badge: "核实中",
+      heading: messages.states.DISPUTED.heading,
+      badge: messages.states.DISPUTED.badge,
       badgeVariant: "destructive" as const,
       tone: "danger" as const,
-      amountLabel: "实付金额",
+      amountLabel: messages.amountLabels.paid,
       amount: SAMPLE_PAYABLE,
-      detail: display.checkout_disputed_detail?.trim() || DEFAULT_CHECKOUT_COPY.disputedDetail,
+      detail: showDisputedDetail
+        ? display.checkout_disputed_detail?.trim() || messages.states.DISPUTED.detail
+        : "",
       detailTarget: "checkout_disputed_detail" as const,
       detailLabel: "付款待商家核实说明",
-      returnLabel: "返回商家处理",
+      returnLabel: messages.actions.returnMerchantResolve,
       showRefresh: false,
     },
     CLOSED: {
-      heading: "订单已关闭",
-      badge: "已关闭",
+      heading: messages.states.CLOSED.heading,
+      badge: messages.states.CLOSED.badge,
       badgeVariant: "secondary" as const,
       tone: "neutral" as const,
-      amountLabel: "订单金额",
+      amountLabel: messages.amountLabels.order,
       amount: SAMPLE_REQUESTED,
-      detail: display.checkout_closed_detail?.trim() || DEFAULT_CHECKOUT_COPY.closedDetail,
+      detail: showClosedDetail
+        ? display.checkout_closed_detail?.trim() || messages.states.CLOSED.detail
+        : "",
       detailTarget: "checkout_closed_detail" as const,
       detailLabel: "订单已关闭说明",
-      returnLabel: "返回商家处理",
+      returnLabel: messages.actions.returnMerchantResolve,
       showRefresh: true,
     },
   };
@@ -271,25 +310,38 @@ export function CheckoutDisplayPreview({
   );
   const customNotice = display.checkout_notice?.trim() || null;
 
+  const desktopLayout =
+    display.checkout_desktop_layout ?? DEFAULT_CHECKOUT_DESKTOP_LAYOUT;
+  const brandAccent = isCheckoutBrandAccent(display.checkout_brand_accent)
+    ? display.checkout_brand_accent
+    : DEFAULT_CHECKOUT_BRAND_ACCENT;
+  const logoBase64 = display.checkout_logo_png_base64 ?? null;
   const hasOrderMeta = showProductName || showMerchantOrderNo;
   const hasSummaryBody = hasOrderMeta || showAdjustmentDetails || Boolean(customNotice);
-  const hasSummaryPanel =
-    hasSummaryBody || Boolean(terminalNoteText) || showConfirmedOptionalSlot;
-  const useTwoColumns = !isMobile && hasSummaryPanel;
+  const hasSummaryPanel = hasSummaryBody;
+  const useTwoColumns = !isMobile && hasSummaryPanel && desktopLayout !== "compact";
+  const isSplitDesktop = !isMobile && desktopLayout === "split" && useTwoColumns;
+  const isCardDesktop = !isMobile && desktopLayout === "card";
   const hasRightFooterNote =
-    useTwoColumns && (Boolean(terminalNoteText) || showConfirmedOptionalSlot || isUnpaid);
+    useTwoColumns &&
+    (Boolean(terminalNoteText) ||
+      showConfirmedOptionalSlot ||
+      (isUnpaid && showPaymentInstructions));
 
   const badgeNode = (
     <Badge
-      className="h-auto min-h-5 max-w-full whitespace-normal"
+      className="h-auto min-h-5 max-w-full whitespace-normal px-2 py-0.5 leading-none"
       variant={isUnpaid ? "secondary" : currentTerminal!.badgeVariant}
     >
-      {isUnpaid ? "待付款" : currentTerminal!.badge}
-      {isUnpaid && showCountdown && (
+      {isUnpaid && showCountdown ? (
         <>
-          <span aria-hidden="true">·</span>
-          <span className="tabular-nums">04:58</span>
+          <span className="sr-only">{messages.states.UNPAID.badge}</span>
+          <span className="tabular-nums">{messages.preview.expiresSample}</span>
         </>
+      ) : isUnpaid ? (
+        messages.states.UNPAID.badge
+      ) : (
+        currentTerminal!.badge
       )}
     </Badge>
   );
@@ -301,6 +353,7 @@ export function CheckoutDisplayPreview({
       activeTarget={activeTarget}
       onSelectTarget={onSelectTarget}
       tagAlign="end"
+      tagSide="bottom"
       className="inline-flex rounded-full"
     >
       {badgeNode}
@@ -313,7 +366,6 @@ export function CheckoutDisplayPreview({
     <div
       className="checkout-preview-state-icon"
       data-tone={currentTerminal.tone}
-      data-large={useTwoColumns || undefined}
       aria-hidden="true"
     >
       {previewState === "CONFIRMED" ? (
@@ -328,13 +380,17 @@ export function CheckoutDisplayPreview({
     </div>
   ) : null;
 
-  const paymentInstructionsBlock = isUnpaid && (
+  const paymentInstructionsBlock = isUnpaid && showPaymentInstructions && (
     <div
       className={cn(
         "checkout-preview-note",
         useTwoColumns
           ? "checkout-preview-note-desktop"
-          : "px-4 pt-1 pb-2.5 text-center text-xs",
+          : cn(
+              isMobile ? "px-0 pt-0 pb-2" : "px-4 pb-2.5",
+              "text-center text-xs",
+              isMobile ? "-mt-1" : "pt-0",
+            ),
       )}
       data-preview-instructions
     >
@@ -360,7 +416,7 @@ export function CheckoutDisplayPreview({
         "checkout-preview-note",
         useTwoColumns
           ? "checkout-preview-note-desktop"
-          : "px-4 pt-1 pb-2.5 text-center text-xs",
+          : cn(isMobile ? "px-0 pt-2.5 pb-0" : "px-4 pt-2 pb-2.5", "text-center text-xs"),
       )}
       data-preview-terminal-note={terminalNoteText ? true : undefined}
       data-preview-confirmed-optional={showConfirmedOptionalSlot || undefined}
@@ -404,39 +460,45 @@ export function CheckoutDisplayPreview({
     <div
       className={cn(
         "checkout-preview-actions flex flex-col gap-2",
-        useTwoColumns ? "px-5 pt-0 pb-5" : "px-4 pb-4",
+        useTwoColumns
+          ? "px-5 pt-0 pb-5"
+          : isMobile
+            ? "px-0 pt-0.5 pb-0"
+            : "px-4 pb-4",
       )}
     >
       {isUnpaid ? (
         isMobile && showAlipayLaunch ? (
-          <div className="flex flex-wrap items-stretch gap-2">
+          <div className="flex flex-col items-stretch gap-2">
             <PreviewHotspot
               target="checkout_show_alipay_launch"
               label="打开支付宝按钮"
               activeTarget={activeTarget}
               onSelectTarget={onSelectTarget}
-              className="flex-auto rounded-lg"
+              className="w-full rounded-lg"
             >
               <span
                 className={buttonVariants({
                   variant: "default",
                   size: "lg",
-                  className: "pointer-events-none w-full",
+                  className:
+                    "pointer-events-none h-auto min-h-10 w-full rounded-lg py-2 text-center text-sm leading-snug whitespace-normal",
                 })}
               >
                 <ExternalLink aria-hidden="true" data-icon="inline-start" />
-                打开支付宝
+                {messages.actions.openAlipay}
               </span>
             </PreviewHotspot>
             <span
               className={buttonVariants({
-                variant: "outline",
+                variant: "secondary",
                 size: "lg",
-                className: "pointer-events-none min-w-0 flex-[1_1_8.5rem]",
+                className:
+                  "pointer-events-none h-auto min-h-10 w-full rounded-lg py-2 text-center text-sm leading-snug whitespace-normal",
               })}
             >
               <RefreshCw aria-hidden="true" data-icon="inline-start" />
-              我已付款，查询状态
+              {messages.actions.queryOpen}
             </span>
           </div>
         ) : (
@@ -444,40 +506,82 @@ export function CheckoutDisplayPreview({
             className={buttonVariants({
               variant: "default",
               size: "lg",
-              className: "pointer-events-none w-full",
+              className: cn(
+                "pointer-events-none h-auto min-h-9 w-full py-2 text-center leading-snug whitespace-normal",
+                isMobile ? "min-h-10 rounded-lg" : "mx-auto max-w-[15rem]",
+              ),
             })}
           >
             <RefreshCw aria-hidden="true" data-icon="inline-start" />
-            我已付款，查询状态
+            {messages.actions.queryOpen}
           </span>
         )
       ) : (
         <div
           className={cn(
             "flex flex-col gap-2",
-            currentTerminal!.showRefresh && !isMobile && "grid grid-cols-2",
+            !isMobile &&
+              (currentTerminal!.showRefresh
+                ? "mx-auto grid w-full max-w-[20rem] grid-cols-2"
+                : "mx-auto w-full max-w-[15rem]"),
           )}
         >
-          <span
-            className={buttonVariants({
-              variant: "default",
-              size: "lg",
-              className: "pointer-events-none w-full",
-            })}
-          >
-            <ArrowLeft aria-hidden="true" data-icon="inline-start" />
-            {currentTerminal!.returnLabel}
-          </span>
+          {previewState === "CONFIRMED" && autoReturnSeconds !== null ? (
+            <div className="flex w-full flex-col items-center gap-1">
+              <PreviewHotspot
+                target="checkout_auto_return_seconds"
+                label="付款成功自动返回"
+                activeTarget={activeTarget}
+                onSelectTarget={onSelectTarget}
+                className="w-full rounded-lg"
+              >
+                <span
+                  className={buttonVariants({
+                    variant: "default",
+                    size: "lg",
+                    className: cn(
+                      "pointer-events-none h-auto min-h-9 w-full py-2 text-center leading-snug whitespace-normal",
+                      isMobile && "min-h-10 rounded-lg",
+                    ),
+                  })}
+                  data-preview-auto-return
+                >
+                  <ArrowLeft aria-hidden="true" data-icon="inline-start" />
+                  {currentTerminal!.returnLabel}
+                </span>
+              </PreviewHotspot>
+              <span className="text-[0.6875rem] text-muted-foreground">
+                {messages.actions.stayOnPage}
+              </span>
+            </div>
+          ) : (
+            <span
+              className={buttonVariants({
+                variant: "default",
+                size: "lg",
+                className: cn(
+                  "pointer-events-none h-auto min-h-9 w-full py-2 text-center leading-snug whitespace-normal",
+                  isMobile && "min-h-10 rounded-lg",
+                ),
+              })}
+            >
+              <ArrowLeft aria-hidden="true" data-icon="inline-start" />
+              {currentTerminal!.returnLabel}
+            </span>
+          )}
           {currentTerminal!.showRefresh && (
             <span
               className={buttonVariants({
-                variant: "outline",
+                variant: "secondary",
                 size: "lg",
-                className: "pointer-events-none w-full",
+                className: cn(
+                  "pointer-events-none h-auto min-h-9 w-full py-2 text-center leading-snug whitespace-normal",
+                  isMobile && "min-h-10 rounded-lg text-sm",
+                ),
               })}
             >
               <RefreshCw aria-hidden="true" data-icon="inline-start" />
-              刷新付款状态
+              {messages.actions.queryTerminal}
             </span>
           )}
         </div>
@@ -492,22 +596,21 @@ export function CheckoutDisplayPreview({
         useTwoColumns
           ? hasRightFooterNote
             ? "px-5 pt-5 pb-3"
-            : "row-span-2 p-5"
-          : "px-4 pb-4",
-        !useTwoColumns && !hasSummaryBody && "hidden",
+            : "p-5"
+          : isMobile
+            ? "mt-3.5 rounded-2xl bg-muted/70 px-3.5 py-3"
+            : "checkout-preview-pane mx-4 mb-4 rounded-xl px-3.5 py-3",
       )}
       data-preview-summary
     >
       {useTwoColumns && (
         <div className="flex items-center justify-between gap-2">
-          <span className="text-sm font-semibold tracking-tight text-foreground">
-            订单信息
+          <span className="text-xs font-semibold tracking-wider text-muted-foreground">
+            {messages.summary.heading}
           </span>
-          {statusBadgeElement}
         </div>
       )}
-      {hasSummaryBody && (
-        <div className="flex min-w-0 flex-col gap-3">
+      <div className="flex min-w-0 flex-col gap-3">
           {hasOrderMeta && (
             <div className="flex min-w-0 flex-col gap-2.5 text-xs">
               {showProductName && (
@@ -527,7 +630,7 @@ export function CheckoutDisplayPreview({
                     )}
                   >
                     <span className="shrink-0 text-[0.6875rem] text-muted-foreground">
-                      商品
+                      {messages.summary.product}
                     </span>
                     <span
                       className={cn(
@@ -536,7 +639,7 @@ export function CheckoutDisplayPreview({
                       )}
                       data-preview-product-name
                     >
-                      {SAMPLE_PRODUCT}
+                      {messages.preview.sampleProduct}
                     </span>
                   </span>
                 </PreviewHotspot>
@@ -558,11 +661,11 @@ export function CheckoutDisplayPreview({
                     )}
                   >
                     <span className="shrink-0 text-[0.6875rem] text-muted-foreground">
-                      商家订单号
+                      {messages.summary.merchantOrderNo}
                     </span>
                     <span
                       className={cn(
-                        "min-w-0 font-medium tabular-nums break-all text-[0.6875rem] text-foreground",
+                        "min-w-0 font-medium tabular-nums break-all text-foreground",
                         !useTwoColumns && "text-right",
                       )}
                       data-preview-order-no
@@ -585,19 +688,24 @@ export function CheckoutDisplayPreview({
               >
                 <span className="flex w-full flex-col gap-1.5 text-xs" data-preview-breakdown>
                   <span className="flex items-baseline justify-between gap-2">
-                    <span className="text-muted-foreground">商品原价</span>
+                    <span className="text-muted-foreground">{messages.summary.originalAmount}</span>
                     <span className="tabular-nums text-foreground">
                       {SAMPLE_REQUESTED}
                     </span>
                   </span>
                   <span className="flex items-baseline justify-between gap-2">
-                    <span className="text-muted-foreground">自动核对微调</span>
+                    <span className="text-muted-foreground">{messages.summary.adjustment}</span>
                     <span className="tabular-nums text-foreground">
                       +{SAMPLE_OFFSET}
                     </span>
                   </span>
-                  <span className="flex items-baseline justify-between gap-2 pt-0.5 font-medium">
-                    <span className="text-foreground">实际应付</span>
+                  <span
+                    className={cn(
+                      "flex items-baseline justify-between gap-2 pt-0.5 font-semibold",
+                      !isMobile && "mt-0.5 border-t border-dashed border-border/70 pt-1.5",
+                    )}
+                  >
+                    <span className="text-foreground">{messages.summary.actualPayable}</span>
                     <span className="tabular-nums text-foreground">
                       {SAMPLE_PAYABLE}
                     </span>
@@ -631,8 +739,226 @@ export function CheckoutDisplayPreview({
             </div>
           )}
         </div>
-      )}
     </div>
+  );
+
+  const topbarNode = (
+    <div
+      className={cn(
+        "checkout-preview-topbar flex min-w-0 items-center justify-between gap-2",
+        isMobile
+          ? "px-3.5 pt-3 pb-1"
+          : isCardDesktop
+            ? "border-b border-border/80 bg-card px-4 py-2.5"
+            : isSplitDesktop
+              ? "px-5 pt-3.5 pb-1"
+              : "gap-3",
+      )}
+    >
+      <PreviewHotspot
+        target="checkout_name"
+        label="收银台名称"
+        activeTarget={activeTarget}
+        onSelectTarget={onSelectTarget}
+        tagSide="bottom"
+        className="max-w-full rounded-xl"
+      >
+        <span className="checkout-preview-brand" data-preview-brand-name>
+          <span className="checkout-preview-brand-mark overflow-hidden" aria-hidden="true">
+            {logoBase64 ? (
+              <CheckoutLogoCanvas base64={logoBase64} size={28} />
+            ) : (
+              <WalletCards className="size-3.5" />
+            )}
+          </span>
+          <span className="truncate text-xs font-semibold tracking-tight text-foreground sm:text-sm">
+            {name}
+          </span>
+        </span>
+      </PreviewHotspot>
+      <div className="flex shrink-0 items-center gap-1.5">
+        {statusBadgeElement}
+        {showThemeToggle && (
+          <PreviewHotspot
+            target="checkout_show_theme_toggle"
+            label="顶部外观切换"
+            activeTarget={activeTarget}
+            onSelectTarget={onSelectTarget}
+            tagAlign="end"
+            tagSide="bottom"
+            className="shrink-0 rounded-lg"
+          >
+            <span
+              className={cn(
+                "checkout-preview-theme-pill",
+                isMobile && "checkout-preview-theme-icon",
+              )}
+              data-preview-theme-toggle
+            >
+              <Monitor className="size-3.5" aria-hidden="true" />
+              {!isMobile && <span>{messages.theme.label}</span>}
+            </span>
+          </PreviewHotspot>
+        )}
+      </div>
+    </div>
+  );
+
+  const cardBodyContent = (
+    <>
+      <div
+        data-preview-payment
+        className={cn(
+          "flex min-w-0 flex-col",
+          isMobile ? "gap-3.5" : "gap-3",
+          useTwoColumns
+            ? "col-start-3 row-start-1 row-span-2 px-5 pt-5 pb-3"
+            : cn(
+                isMobile
+                  ? isTerminal
+                    ? "px-0 pt-2"
+                    : "px-0 pt-0"
+                  : "px-4 pt-4",
+                isUnpaid
+                  ? showPaymentInstructions
+                    ? "pb-2"
+                    : "pb-4"
+                  : "pb-3",
+              ),
+          isTerminal && useTwoColumns && "justify-center",
+        )}
+      >
+        {isUnpaid ? (
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <div
+              className={cn(
+                "flex items-center gap-2 font-semibold tracking-tight",
+                isMobile ? "text-lg leading-none" : "text-base",
+              )}
+            >
+              <AlipayLogo className="size-7" />
+              <span>{messages.states.UNPAID.heading}</span>
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <div
+              className={cn(
+                "flex items-center gap-2 font-semibold tracking-tight text-foreground",
+                isMobile ? "text-lg leading-none" : "text-base",
+              )}
+            >
+              {terminalIconNode}
+              <span>{currentTerminal!.heading}</span>
+            </div>
+          </div>
+        )}
+
+        <div className="flex flex-col items-center gap-1.5">
+          <div className="flex flex-col items-center gap-1 text-center">
+            <span className="sr-only">
+              {isUnpaid ? messages.amountLabels.payable : currentTerminal!.amountLabel}
+            </span>
+            <strong
+              className={cn(
+                "leading-none font-semibold tracking-tight tabular-nums text-foreground",
+                isMobile ? "text-[2.25rem]" : "text-3xl",
+              )}
+            >
+              {isUnpaid ? SAMPLE_PAYABLE : currentTerminal!.amount}
+            </strong>
+          </div>
+          {customAdjustmentHint && (
+            <PreviewHotspot
+              target="checkout_adjustment_hint"
+              label="金额微调提示文案"
+              activeTarget={activeTarget}
+              onSelectTarget={onSelectTarget}
+              className="max-w-full rounded-full"
+            >
+              <Badge
+                variant="warning"
+                className="h-auto max-w-full whitespace-normal px-2.5 py-0.5 text-center leading-snug"
+                data-preview-adjustment-hint
+              >
+                {customAdjustmentHint}
+              </Badge>
+            </PreviewHotspot>
+          )}
+        </div>
+
+        {isUnpaid && (
+          <div className="flex flex-col items-center gap-1.5">
+            <div className="checkout-preview-qr-frame">
+              <svg
+                viewBox={`0 0 ${PREVIEW_QR.size} ${PREVIEW_QR.size}`}
+                className={cn(
+                  "block bg-white",
+                  isMobile
+                    ? "size-36"
+                    : desktopLayout === "compact"
+                      ? "size-36"
+                      : "size-40",
+                )}
+                role="img"
+                aria-label="示例付款二维码"
+              >
+                <rect
+                  width={PREVIEW_QR.size}
+                  height={PREVIEW_QR.size}
+                  fill="#ffffff"
+                />
+                <path d={PREVIEW_QR.path} fill="#2f2f2c" />
+              </svg>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {!useTwoColumns && isUnpaid && paymentInstructionsBlock}
+
+      {!useTwoColumns && actionsBlock}
+
+      {!useTwoColumns && !isUnpaid && terminalNoteBlock}
+
+      {useTwoColumns && (
+        <>
+          <div className="col-start-3 row-start-3" data-preview-actions-cell>
+            {actionsBlock}
+          </div>
+          <Separator
+            orientation="vertical"
+            className={cn(
+              "col-start-2 row-start-1 row-span-3",
+              isSplitDesktop && "bg-transparent",
+            )}
+          />
+          <div
+            data-preview-summary-cell
+            className={cn(
+              "col-start-1 row-start-1",
+              !isSplitDesktop && "checkout-preview-pane",
+              !hasRightFooterNote && "row-span-3",
+            )}
+          >
+            {summarySection}
+          </div>
+          {hasRightFooterNote && (
+            <div
+              data-preview-note-cell
+              className={cn(
+                "col-start-1 row-start-2 row-span-2 flex flex-col justify-end px-5 pt-0 pb-5",
+                !isSplitDesktop && "checkout-preview-pane",
+              )}
+            >
+              {isUnpaid ? paymentInstructionsBlock : terminalNoteBlock}
+            </div>
+          )}
+        </>
+      )}
+
+      {!useTwoColumns && hasSummaryBody && summarySection}
+    </>
   );
 
   return (
@@ -641,6 +967,7 @@ export function CheckoutDisplayPreview({
       data-checkout-preview
       data-preview-state={previewState}
       data-preview-viewport={viewport}
+      data-preview-desktop-layout={desktopLayout}
     >
       <div className="checkout-preview-toolbar flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/35 px-3 py-2">
         <ToggleGroup
@@ -665,288 +992,165 @@ export function CheckoutDisplayPreview({
             </ToggleGroupItem>
           ))}
         </ToggleGroup>
-        <ToggleGroup
-          value={[viewport]}
-          onValueChange={(values) => {
-            const next = values[0] as CheckoutPreviewViewport | undefined;
-            if (next) onViewportChange(next);
-          }}
-          variant="outline"
-          size="sm"
-          spacing={0}
-          aria-label="预览设备尺寸"
-          className="shrink-0"
-        >
-          <ToggleGroupItem value="desktop" className="shrink-0 whitespace-nowrap">
-            <Monitor data-icon="inline-start" aria-hidden="true" />
-            <span>桌面</span>
-          </ToggleGroupItem>
-          <ToggleGroupItem value="mobile" className="shrink-0 whitespace-nowrap">
-            <Smartphone data-icon="inline-start" aria-hidden="true" />
-            <span>手机</span>
-          </ToggleGroupItem>
-        </ToggleGroup>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <ToggleGroup
+            value={[previewTheme]}
+            onValueChange={(values) => {
+              const next = values[0] as CheckoutPreviewTheme | undefined;
+              if (next) handlePreviewThemeChange(next);
+            }}
+            variant="outline"
+            size="sm"
+            spacing={0}
+            aria-label="预览浅色或深色外观"
+            data-preview-theme-switch
+            className="shrink-0"
+          >
+            <ToggleGroupItem
+              value="auto"
+              aria-label="预览外观：跟随后台"
+              title="跟随后台主题"
+              className="shrink-0 px-2"
+            >
+              <Monitor className="size-3.5" aria-hidden="true" />
+            </ToggleGroupItem>
+            <ToggleGroupItem
+              value="light"
+              aria-label="预览外观：浅色"
+              title="浅色预览"
+              className="shrink-0 px-2"
+            >
+              <Sun className="size-3.5" aria-hidden="true" />
+            </ToggleGroupItem>
+            <ToggleGroupItem
+              value="dark"
+              aria-label="预览外观：深色"
+              title="深色预览"
+              className="shrink-0 px-2"
+            >
+              <Moon className="size-3.5" aria-hidden="true" />
+            </ToggleGroupItem>
+          </ToggleGroup>
+          <ToggleGroup
+            value={[viewport]}
+            onValueChange={(values) => {
+              const next = values[0] as CheckoutPreviewViewport | undefined;
+              if (next) onViewportChange(next);
+            }}
+            variant="outline"
+            size="sm"
+            spacing={0}
+            aria-label="预览设备尺寸"
+            className="shrink-0"
+          >
+            <ToggleGroupItem value="desktop" className="shrink-0 whitespace-nowrap">
+              <Monitor data-icon="inline-start" aria-hidden="true" />
+              <span>桌面</span>
+            </ToggleGroupItem>
+            <ToggleGroupItem value="mobile" className="shrink-0 whitespace-nowrap">
+              <Smartphone data-icon="inline-start" aria-hidden="true" />
+              <span>手机</span>
+            </ToggleGroupItem>
+          </ToggleGroup>
+        </div>
       </div>
 
       <div
         className={cn(
           "checkout-preview-stage flex flex-col justify-between gap-4",
-          compact ? "p-3 sm:p-4" : "p-4 sm:p-5",
+          isSplitDesktop
+            ? "p-0"
+            : compact
+              ? "p-3 sm:p-4"
+              : "p-4 sm:p-5",
         )}
+        data-preview-split={isSplitDesktop || undefined}
+        data-preview-theme={previewTheme !== "auto" ? previewTheme : undefined}
+        data-checkout-accent={brandAccent !== "default" ? brandAccent : undefined}
       >
         <div
           className={cn(
-            "checkout-preview-frame mx-auto flex w-full min-w-0 flex-col gap-3",
-            isMobile && "checkout-preview-mobile-frame",
+            "checkout-preview-frame mx-auto flex w-full min-w-0 flex-col",
+            isMobile
+              ? "checkout-preview-mobile-frame gap-0"
+              : isSplitDesktop
+                ? "flex-1 gap-0"
+                : "gap-3",
           )}
         >
-          <div className="flex min-w-0 items-center justify-between gap-3">
-            <PreviewHotspot
-              target="checkout_name"
-              label="收银台名称"
-              activeTarget={activeTarget}
-              onSelectTarget={onSelectTarget}
-              className="max-w-full rounded-xl"
-            >
-              <span className="checkout-preview-brand" data-preview-brand-name>
-                <span className="checkout-preview-brand-mark" aria-hidden="true">
-                  <WalletCards className="size-3.5" />
-                </span>
-                <span className="truncate text-xs font-semibold tracking-tight text-foreground sm:text-sm">
-                  {name}
-                </span>
-              </span>
-            </PreviewHotspot>
-            {showThemeToggle && (
-              <PreviewHotspot
-                target="checkout_show_theme_toggle"
-                label="顶部外观切换"
-                activeTarget={activeTarget}
-                onSelectTarget={onSelectTarget}
-                tagAlign="end"
-                className="shrink-0 rounded-lg"
-              >
-                <span
-                  className="checkout-preview-theme-pill"
-                  data-preview-theme-toggle
-                >
-                  <Monitor className="size-3.5" aria-hidden="true" />
-                  <span>外观</span>
-                </span>
-              </PreviewHotspot>
-            )}
-          </div>
+          {!isCardDesktop && topbarNode}
 
           <div
             className={cn(
-              "checkout-preview-card mx-auto w-full min-w-0 rounded-2xl border border-border bg-card text-card-foreground",
-              useTwoColumns
-                ? "checkout-preview-card-two-col"
-                : "max-w-[22.5rem]",
-              isTerminal && useTwoColumns && "min-h-[15.5rem]",
+              isMobile
+                ? "flex min-w-0 flex-col gap-3 px-4 pt-6 pb-4"
+                : isSplitDesktop
+                  ? "flex min-w-0 flex-1 flex-col"
+                  : "contents",
             )}
-            data-preview-two-column={useTwoColumns || undefined}
           >
             <div
               className={cn(
-                "flex min-w-0 flex-col gap-3",
-                useTwoColumns
-                  ? "col-start-1 row-start-1 row-span-2 px-5 pt-5 pb-3"
-                  : "px-4 pt-4 pb-2",
-                isTerminal && useTwoColumns && "justify-center",
+                "checkout-preview-card mx-auto w-full min-w-0 text-card-foreground",
+                isMobile || isSplitDesktop
+                  ? "rounded-none border-0 bg-transparent shadow-none"
+                  : "overflow-hidden rounded-2xl border border-border bg-card",
+                !isCardDesktop &&
+                  (useTwoColumns
+                    ? "checkout-preview-card-two-col"
+                    : "max-w-[21.5rem]"),
+                isCardDesktop && !useTwoColumns && "max-w-[21.5rem]",
+                isSplitDesktop && "checkout-preview-card-split flex-1",
+                isTerminal && useTwoColumns && !isCardDesktop && "min-h-[16.5rem]",
               )}
+              data-preview-frameless={isMobile || undefined}
+              data-preview-split-card={isSplitDesktop || undefined}
+              data-preview-two-column={useTwoColumns || undefined}
             >
-              {isUnpaid ? (
-                <div
-                  className={cn(
-                    "flex items-center justify-between gap-2",
-                    useTwoColumns && "justify-center",
-                  )}
-                >
-                  <div className="flex items-center gap-2 text-base font-semibold tracking-tight">
-                    <AlipayLogo />
-                    <span>支付宝付款</span>
-                  </div>
-                  {!useTwoColumns && statusBadgeElement}
-                </div>
-              ) : (
-                <div
-                  className={cn(
-                    "flex w-full min-w-0 items-center justify-between gap-2",
-                    useTwoColumns && "flex-col justify-center gap-2 text-center",
-                  )}
-                >
+              {isCardDesktop ? (
+                <>
+                  {topbarNode}
                   <div
                     className={cn(
-                      "flex min-w-0 items-center gap-2",
-                      useTwoColumns && "flex-col gap-2.5",
+                      "min-w-0",
+                      useTwoColumns && "checkout-preview-card-two-col",
+                      isTerminal && useTwoColumns && "min-h-[16.5rem]",
                     )}
                   >
-                    {terminalIconNode}
-                    <span
-                      className={cn(
-                        "font-semibold tracking-tight text-foreground",
-                        useTwoColumns ? "text-lg" : "text-base",
-                      )}
-                    >
-                      {currentTerminal!.heading}
-                    </span>
+                    {cardBodyContent}
                   </div>
-                  {!useTwoColumns && statusBadgeElement}
-                </div>
-              )}
-
-              <div className="flex flex-col items-center gap-1.5">
-                <div className="flex flex-wrap items-baseline justify-center gap-1.5">
-                  <span className="text-xs text-muted-foreground">
-                    {isUnpaid ? "应付金额" : currentTerminal!.amountLabel}
-                  </span>
-                  <strong className="text-2xl font-semibold tracking-tight tabular-nums text-foreground">
-                    {isUnpaid ? SAMPLE_PAYABLE : currentTerminal!.amount}
-                  </strong>
-                  {isUnpaid && (
-                    <Copy
-                      className="size-3.5 shrink-0 self-center text-muted-foreground"
-                      aria-hidden="true"
-                    />
-                  )}
-                </div>
-                {customAdjustmentHint && (
-                  <PreviewHotspot
-                    target="checkout_adjustment_hint"
-                    label="金额微调提示文案"
-                    activeTarget={activeTarget}
-                    onSelectTarget={onSelectTarget}
-                    className="max-w-full rounded-full"
-                  >
-                    <Badge
-                      variant="warning"
-                      className="h-auto max-w-full whitespace-normal px-2.5 py-0.5 text-center leading-snug"
-                      data-preview-adjustment-hint
-                    >
-                      {customAdjustmentHint}
-                    </Badge>
-                  </PreviewHotspot>
-                )}
-              </div>
-
-              {isUnpaid && (
-                <div className="flex flex-col items-center gap-2">
-                  <div className="checkout-preview-qr-frame">
-                    <svg
-                      viewBox={`0 0 ${PREVIEW_QR.size} ${PREVIEW_QR.size}`}
-                      className={cn(
-                        "block bg-white",
-                        isMobile ? "size-36" : "size-40",
-                      )}
-                      role="img"
-                      aria-label="示例付款二维码"
-                    >
-                      <rect
-                        width={PREVIEW_QR.size}
-                        height={PREVIEW_QR.size}
-                        fill="#ffffff"
-                      />
-                      <path d={PREVIEW_QR.path} fill="#2f2f2c" />
-                    </svg>
-                  </div>
-                  {showQrTools && (
-                    <PreviewHotspot
-                      target="checkout_show_qr_tools"
-                      label="二维码工具栏"
-                      activeTarget={activeTarget}
-                      onSelectTarget={onSelectTarget}
-                      className="rounded-lg"
-                    >
-                      <span
-                        className="flex flex-wrap items-center justify-center gap-1"
-                        data-preview-qr-tools
-                      >
-                        <span
-                          className={buttonVariants({
-                            variant: "ghost",
-                            size: "xs",
-                            className: "pointer-events-none text-muted-foreground",
-                          })}
-                        >
-                          <Maximize aria-hidden="true" data-icon="inline-start" />
-                          放大二维码
-                        </span>
-                        <span
-                          className={buttonVariants({
-                            variant: "ghost",
-                            size: "xs",
-                            className: "pointer-events-none text-muted-foreground",
-                          })}
-                        >
-                          <Download aria-hidden="true" data-icon="inline-start" />
-                          保存二维码
-                        </span>
-                      </span>
-                    </PreviewHotspot>
-                  )}
-                </div>
+                </>
+              ) : (
+                cardBodyContent
               )}
             </div>
 
-            {!useTwoColumns && (isUnpaid ? paymentInstructionsBlock : terminalNoteBlock)}
-
-            {!useTwoColumns && !isTerminal && actionsBlock}
-
-            {useTwoColumns && (
-              <>
-                <div className="col-start-1 row-start-3">{actionsBlock}</div>
-                <Separator
-                  orientation="vertical"
-                  className="col-start-2 row-start-1 row-span-3"
-                />
-                <div
-                  className={cn(
-                    "col-start-3 row-start-1",
-                    !hasRightFooterNote && "row-span-3",
-                  )}
-                >
-                  {summarySection}
-                </div>
-                {hasRightFooterNote && (
-                  <div className="col-start-3 row-start-2 self-start px-5 pt-0 pb-5">
-                    {isUnpaid ? paymentInstructionsBlock : terminalNoteBlock}
-                  </div>
+            {helpUrl && (
+              <div
+                className={cn(
+                  "flex justify-end",
+                  isSplitDesktop && "px-5 pb-3",
+                  !isMobile && !useTwoColumns && "mx-auto w-full max-w-[21.5rem]",
                 )}
-              </>
-            )}
-
-            {!useTwoColumns && hasSummaryBody && (
-              <>
-                <div className="px-4 py-2">
-                  <Separator />
-                </div>
-                {summarySection}
-              </>
-            )}
-
-            {!useTwoColumns && isTerminal && actionsBlock}
-          </div>
-
-          {helpUrl && (
-            <div className="flex justify-end">
-              <PreviewHotspot
-                target="checkout_help_label"
-                label="帮助链接文案"
-                activeTarget={activeTarget}
-                onSelectTarget={onSelectTarget}
-                tagAlign="end"
-                className="rounded-md"
               >
-                <span
-                  className="checkout-preview-help-link text-xs text-muted-foreground"
-                  data-preview-help-link
+                <PreviewHotspot
+                  target="checkout_help_label"
+                  label="帮助链接文案"
+                  activeTarget={activeTarget}
+                  onSelectTarget={onSelectTarget}
+                  tagAlign="end"
+                  className="rounded-md"
                 >
-                  {helpLabel}
-                </span>
-              </PreviewHotspot>
-            </div>
-          )}
+                  <span
+                    className="checkout-preview-help-link text-xs text-muted-foreground"
+                    data-preview-help-link
+                  >
+                    {helpLabel}
+                  </span>
+                </PreviewHotspot>
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </div>

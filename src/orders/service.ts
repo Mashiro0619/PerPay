@@ -1,5 +1,6 @@
 import { SiteError, type SiteStore } from "../sites/store.ts";
 import { siteDisplayToPublic } from "../shared/checkout-display.ts";
+import { checkoutLogoVersion, decodeCheckoutLogoPng } from "../shared/checkout-logo.ts";
 import type { EpayOrderCreation } from "../epay/order.ts";
 import type { AlipayAccountSnapshot } from "../alipay-accounts/model.ts";
 import { collectionCandidates } from "./account-allocation.ts";
@@ -358,6 +359,23 @@ export class OrderService {
       checkout: checkoutProjection(aggregate),
       payment: paymentProjection(aggregate),
       refund: { status: aggregate.order.refundStatus },
+    };
+  }
+
+  publicCheckoutLogo(token: string): { readonly version: string; readonly bytes: Uint8Array } | null {
+    if (!isCanonicalCheckoutToken(token)) throw checkoutNotFound();
+    const aggregate = this.#runStoreOperation(() =>
+      this.#store.publicCheckoutByTokenDigest(digestCheckoutToken(token)),
+    );
+    if (!aggregate) throw checkoutNotFound();
+    const site = this.#sites?.get(aggregate.order.apiClientId);
+    const logoBase64 = site?.configuration.policy.display.checkout_logo_png_base64 ?? null;
+    if (!logoBase64) return null;
+    const bytes = decodeCheckoutLogoPng(logoBase64);
+    if (!bytes) return null;
+    return {
+      version: checkoutLogoVersion(logoBase64),
+      bytes,
     };
   }
 

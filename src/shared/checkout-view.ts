@@ -2,9 +2,25 @@ import { checkoutHelpUrl } from "./checkout-help.ts";
 import {
   CHECKOUT_HELP_LABEL_MAX_LENGTH,
   CHECKOUT_TEXT_MAX_LENGTH,
+  DEFAULT_CHECKOUT_AUTO_RETURN_SECONDS,
+  DEFAULT_CHECKOUT_BRAND_ACCENT,
+  DEFAULT_CHECKOUT_DESKTOP_LAYOUT,
+  isCheckoutAutoReturnSeconds,
+  isCheckoutBrandAccent,
+  isCheckoutDesktopLayout,
   normalizeCheckoutOptionalText,
+  type CheckoutBrandAccent,
+  type CheckoutDesktopLayout,
   type PublicCheckoutDisplay,
 } from "./checkout-display.ts";
+import { isCheckoutLogoVersion } from "./checkout-logo.ts";
+import {
+  DEFAULT_CHECKOUT_LOCALE,
+  getCheckoutMessages,
+  isCheckoutLocale,
+  type CheckoutLocale,
+  type ResolvedCheckoutLocale,
+} from "./checkout-i18n.ts";
 import { collectionCodeError } from "./collection-code.ts";
 import type { CheckoutVerification } from "./checkout-verification.ts";
 export type CheckoutViewState =
@@ -43,6 +59,7 @@ export interface CheckoutViewOrder {
 }
 export interface CheckoutInitial {
   demoMode?: boolean;
+  resolvedLocale?: ResolvedCheckoutLocale;
   systemName?: string;
   helpUrl?: string | null;
   showProductName?: boolean;
@@ -57,55 +74,17 @@ export interface CheckoutInitial {
   apiUrl: string;
   internalReturnUrl?: string;
   qrUrl: string;
+  logoBaseUrl?: string;
   qrAvailable: boolean;
   alipayLaunchAvailable?: boolean;
   serverTime: number;
 }
-export const checkoutCopy: Record<
-  CheckoutViewState,
-  { badge: string; heading: string; detail: string }
-> = {
-  UNPAID: {
-    badge: "待付款",
-    heading: "支付宝付款",
-    detail: "",
-  },
-  CONFIRMED: {
-    badge: "已付款",
-    heading: "付款成功",
-    detail: "",
-  },
-  DISPUTED: {
-    badge: "核实中",
-    heading: "付款待商家核实",
-    detail: "请勿重复付款，联系商家核对付款记录即可。",
-  },
-  CLOSED: {
-    badge: "已关闭",
-    heading: "订单已关闭",
-    detail: "该订单已关闭，请勿继续付款。",
-  },
-  EXPIRED: {
-    badge: "已过期",
-    heading: "付款时间已过",
-    detail: "如已完成付款，请点击下方“刷新付款状态”；若仍未确认，请联系商家，勿重复付款。",
-  },
-  NOT_FOUND: {
-    badge: "订单不可用",
-    heading: "找不到这个订单",
-    detail: "链接已失效或不完整，请向商家获取新链接。",
-  },
-  RATE_LIMITED: {
-    badge: "稍后自动重试",
-    heading: "当前访问较多",
-    detail: "请稍候片刻，页面会自动重新加载。",
-  },
-  UNAVAILABLE: {
-    badge: "暂不可用",
-    heading: "收银台暂不可用",
-    detail: "服务暂时维护或异常，请暂勿付款，页面会自动重新加载。",
-  },
-};
+export const checkoutCopy: Readonly<
+  Record<
+    CheckoutViewState,
+    { readonly badge: string; readonly heading: string; readonly detail: string }
+  >
+> = getCheckoutMessages("zh-CN").states;
 export function checkoutState(order: CheckoutViewOrder): CheckoutViewState {
   if (order.payment.status !== "UNPAID") return order.payment.status;
   if (order.checkout.status !== "OPEN") return order.checkout.status;
@@ -252,12 +231,57 @@ function parseOptionalText(value: unknown, maxLength = CHECKOUT_TEXT_MAX_LENGTH)
   return normalized;
 }
 
+function parseOptionalDesktopLayout(value: unknown): CheckoutDesktopLayout {
+  if (value === undefined) return DEFAULT_CHECKOUT_DESKTOP_LAYOUT;
+  if (!isCheckoutDesktopLayout(value)) {
+    throw new TypeError("checkout display response is invalid");
+  }
+  return value;
+}
+
+function parseOptionalBrandAccent(value: unknown): CheckoutBrandAccent {
+  if (value === undefined) return DEFAULT_CHECKOUT_BRAND_ACCENT;
+  if (!isCheckoutBrandAccent(value)) {
+    throw new TypeError("checkout display response is invalid");
+  }
+  return value;
+}
+
+function parseOptionalLogoVersion(value: unknown): string | null {
+  if (value === undefined) return null;
+  if (!isCheckoutLogoVersion(value)) {
+    throw new TypeError("checkout display response is invalid");
+  }
+  return value;
+}
+
+function parseOptionalLocale(value: unknown): CheckoutLocale {
+  if (value === undefined) return DEFAULT_CHECKOUT_LOCALE;
+  if (!isCheckoutLocale(value)) {
+    throw new TypeError("checkout display response is invalid");
+  }
+  return value;
+}
+
+function parseOptionalAutoReturnSeconds(value: unknown): number | null {
+  if (value === undefined) return DEFAULT_CHECKOUT_AUTO_RETURN_SECONDS;
+  if (!isCheckoutAutoReturnSeconds(value)) {
+    throw new TypeError("checkout display response is invalid");
+  }
+  return value;
+}
+
 function parseDisplay(value: unknown): NonNullable<CheckoutViewOrder["display"]> {
   const item = record(value);
   if (typeof item.name !== "string" || !item.name || item.name.length > 128 || typeof item.show_product_name !== "boolean" || (item.help_url !== null && typeof item.help_url !== "string")) {
     throw new TypeError("checkout display response is invalid");
   }
   return {
+    desktop_layout: parseOptionalDesktopLayout(item.desktop_layout),
+    brand_accent: parseOptionalBrandAccent(item.brand_accent),
+    logo_version: parseOptionalLogoVersion(item.logo_version),
+    locale: parseOptionalLocale(item.locale),
+    auto_return_seconds: parseOptionalAutoReturnSeconds(item.auto_return_seconds),
     name: item.name,
     help_url: checkoutHelpUrl(item.help_url),
     help_label: parseOptionalText(item.help_label, CHECKOUT_HELP_LABEL_MAX_LENGTH),
@@ -265,9 +289,12 @@ function parseDisplay(value: unknown): NonNullable<CheckoutViewOrder["display"]>
     show_merchant_order_no: parseOptionalBoolean(item.show_merchant_order_no),
     show_countdown: parseOptionalBoolean(item.show_countdown),
     show_amount_adjustment: parseOptionalBoolean(item.show_amount_adjustment),
-    show_qr_tools: parseOptionalBoolean(item.show_qr_tools),
     show_alipay_launch: parseOptionalBoolean(item.show_alipay_launch),
     show_theme_toggle: parseOptionalBoolean(item.show_theme_toggle),
+    show_payment_instructions: parseOptionalBoolean(item.show_payment_instructions),
+    show_expired_detail: parseOptionalBoolean(item.show_expired_detail),
+    show_disputed_detail: parseOptionalBoolean(item.show_disputed_detail),
+    show_closed_detail: parseOptionalBoolean(item.show_closed_detail),
     payment_instructions: parseOptionalText(item.payment_instructions),
     adjustment_hint: parseOptionalText(item.adjustment_hint),
     notice: parseOptionalText(item.notice),

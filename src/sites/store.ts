@@ -10,6 +10,7 @@ import { fingerprintSecret, isCanonicalSecret } from "../settings/model.ts";
 import type { SiteSecretPurpose } from "../settings/crypto.ts";
 import type { SettingsAuditContext } from "../settings/store.ts";
 import { SiteSecretCipher } from "./crypto.ts";
+import { checkoutLogoVersion } from "../shared/checkout-logo.ts";
 import {
   changeSiteClientIdInputSchema, fingerprintSiteClientIdChange,
   createSiteInputSchema, generateSiteClientId, siteClientIdSchema, siteConfigurationSchema,
@@ -19,15 +20,34 @@ import {
 
 type DatabaseOwner = Pick<AppDatabase, "read" | "write" | "instanceId">;
 const SITE_POLICY_AUDIT_FIELDS = ["orders.order_ttl_seconds", "orders.allow_zero_amount_offset", "orders.amount_offset_maximum_cents", "orders.amount_reuse_cooldown_seconds", "orders.pending_order_limit",
-  "display.checkout_name", "display.checkout_help_url", "display.checkout_help_label", "display.checkout_show_product_name",
+  "display.checkout_desktop_layout", "display.checkout_brand_accent", "display.checkout_logo_png_base64", "display.checkout_locale", "display.checkout_auto_return_seconds", "display.checkout_name", "display.checkout_help_url", "display.checkout_help_label", "display.checkout_show_product_name",
   "display.checkout_show_merchant_order_no", "display.checkout_show_countdown", "display.checkout_show_amount_adjustment",
-  "display.checkout_show_qr_tools", "display.checkout_show_alipay_launch", "display.checkout_show_theme_toggle",
+  "display.checkout_show_alipay_launch", "display.checkout_show_theme_toggle",
+  "display.checkout_show_payment_instructions", "display.checkout_show_expired_detail", "display.checkout_show_disputed_detail", "display.checkout_show_closed_detail",
   "display.checkout_payment_instructions", "display.checkout_adjustment_hint", "display.checkout_notice",
   "display.checkout_confirmed_detail", "display.checkout_expired_detail", "display.checkout_disputed_detail", "display.checkout_closed_detail",
   "notification_delivery.timeout_milliseconds",
   "notification_delivery.maximum_attempts", "notification_delivery.retry_base_seconds", "notification_delivery.retry_maximum_seconds"];
 const SITE_AUDIT_FIELDS = ["name", "accepting_orders", "notifications_enabled", "notification_origin", "return_origin", "collection.mode", "collection.accounts",
   ...SITE_POLICY_AUDIT_FIELDS.map(field => "policy." + field)];
+function summarizeLogoDigest(logo: string | null | undefined): string | null {
+  return logo ? `png:${checkoutLogoVersion(logo)}` : null;
+}
+function summarizePolicyForAudit(policy: SitePolicy): SitePolicy {
+  return {
+    ...policy,
+    display: {
+      ...policy.display,
+      checkout_logo_png_base64: summarizeLogoDigest(policy.display.checkout_logo_png_base64),
+    },
+  };
+}
+function summarizeConfigurationForAudit(configuration: SiteConfiguration): SiteConfiguration {
+  return {
+    ...configuration,
+    policy: summarizePolicyForAudit(configuration.policy),
+  };
+}
 interface SiteRow {
   client_id: string; api_client_id: string; revision: number | bigint; configuration: string;
   has_api_secret: number | bigint; has_webhook_secret: number | bigint;
@@ -94,7 +114,7 @@ export class SiteStore {
         "UPDATE site_defaults SET revision = revision + 1, policy = ?, updated_at = max(updated_at, ?) WHERE singleton_key = 1 AND revision = ?",
       ).run(JSON.stringify(parsed.policy), now, parsed.revision);
       changed(updated.changes);
-      auditSite(connection, audit, "site_defaults.updated", "defaults", now, { revision: parsed.revision + 1 }, auditChanges(current.policy, readDefaults(connection).policy, SITE_POLICY_AUDIT_FIELDS));
+      auditSite(connection, audit, "site_defaults.updated", "defaults", now, { revision: parsed.revision + 1 }, auditChanges(summarizePolicyForAudit(current.policy), summarizePolicyForAudit(readDefaults(connection).policy), SITE_POLICY_AUDIT_FIELDS));
       return readDefaults(connection);
     });
   }
@@ -125,7 +145,7 @@ export class SiteStore {
       }
       this.#epay.initializeSite(connection, clientId, audit, now);
       connection.prepare("INSERT INTO site_creation_requests(operation_id, request_fingerprint, client_id, created_at) VALUES (?, ?, ?, ?)").run(parsed.operation_id, fingerprint, clientId, now);
-      auditSite(connection, audit, "site.created", clientId, now, { revision: 0 }, auditChanges(null, requiredSite(connection, clientId).configuration, SITE_AUDIT_FIELDS));
+      auditSite(connection, audit, "site.created", clientId, now, { revision: 0 }, auditChanges(null, summarizeConfigurationForAudit(requiredSite(connection, clientId).configuration), SITE_AUDIT_FIELDS));
       return requiredSite(connection, clientId);
     });
   }
@@ -186,7 +206,7 @@ export class SiteStore {
       }
       changed(connection.prepare("UPDATE sites SET configuration = ?, revision = revision + 1, updated_at = max(updated_at, ?) WHERE client_id = ? AND revision = ? AND deleted_at IS NULL")
         .run(JSON.stringify(configuration), now, clientId, parsed.revision).changes);
-      auditSite(connection, audit, "site.updated", clientId, now, { revision: parsed.revision + 1 }, auditChanges(current.configuration, requiredSite(connection, clientId).configuration, SITE_AUDIT_FIELDS));
+      auditSite(connection, audit, "site.updated", clientId, now, { revision: parsed.revision + 1 }, auditChanges(summarizeConfigurationForAudit(current.configuration), summarizeConfigurationForAudit(requiredSite(connection, clientId).configuration), SITE_AUDIT_FIELDS));
       return requiredSite(connection, clientId);
     });
   }

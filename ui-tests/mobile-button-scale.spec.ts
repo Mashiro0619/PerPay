@@ -190,29 +190,28 @@ test.describe("compact mobile button visuals and separate touch targets", () => 
 
       await page.goto(manifest.origin + manifest.checkouts.open!);
       await expect(page.locator("[data-qr-image]")).toBeVisible();
+      await expect(page.locator("[data-checkout-qr-tools]")).toHaveCount(0);
       const query = page.getByRole("button", { name: "我已付款，查询状态", exact: true });
-      const enlarge = page.getByRole("button", { name: "放大二维码", exact: true });
-      const save = page.getByRole("button", { name: "保存二维码", exact: true });
+      const qrTrigger = page.locator("[data-qr-trigger]");
       const queryGeometry = await expectTouchSlot(query);
-      const enlargeGeometry = await expectTouchSlot(enlarge);
-      const saveGeometry = await expectTouchSlot(save);
-      expect(queryGeometry.visual.height).toBeCloseTo(36, 1);
-      expect(enlargeGeometry.visual.height).toBeCloseTo(32, 1);
-      expect(saveGeometry.visual.height).toBeCloseTo(32, 1);
+      expect(queryGeometry.visual.height).toBeCloseTo(40, 1);
       expect(queryGeometry.y + queryGeometry.height).toBeLessThanOrEqual(560);
-      await expectTouchGap(enlarge, save, "horizontal");
+      await qrTrigger.click();
+      const qr = page.getByRole("dialog", { name: "付款二维码", exact: true });
+      await expect(qr).toBeVisible();
+      const save = qr.getByRole("button", { name: "保存二维码", exact: true });
+      const copy = qr.getByRole("button", { name: "复制二维码", exact: true });
+      const saveGeometry = await expectTouchSlot(save);
+      const copyGeometry = await expectTouchSlot(copy);
+      await expectTouchGap(copy, save, "horizontal");
       const download = page.waitForEvent("download");
       const saveTap = await tapOutsideVisible(page, save, "bottom");
       await download;
-      await expect(page.getByRole("dialog")).toHaveCount(0);
-      const enlargeTap = await tapOutsideVisible(page, enlarge, "top");
-      const qr = page.getByRole("dialog", { name: "付款二维码", exact: true });
-      await expect(qr).toBeVisible();
       const qrClose = qr.getByRole("button", { name: "关闭二维码", exact: true });
       const closeTap = await tapOutsideVisible(page, qrClose, "left");
       await expect(qr).toHaveCount(0);
-      await expect(enlarge).toBeFocused();
-      await record(page, info, { evidence: "browser touch viewport", buttonScale: { requestedWidth: width, queryGeometry, enlargeTap, saveTap, closeTap } });
+      await expect(qrTrigger).toBeFocused();
+      await record(page, info, { evidence: "browser touch viewport", buttonScale: { requestedWidth: width, queryGeometry, saveGeometry, copyGeometry, saveTap, closeTap } });
     });
   }
 

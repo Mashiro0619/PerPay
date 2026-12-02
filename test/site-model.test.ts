@@ -119,6 +119,7 @@ describe("complete website configuration", () => {
       { checkout_help_label: "a".repeat(25) },
       { checkout_expired_detail: "bad\u0007text" },
       { checkout_notice: "a".repeat(201) },
+      { checkout_desktop_layout: "unsupported" },
     ]) {
       assert.equal(sitePolicySchema.safeParse({ ...policy(), display: { ...policy().display, ...patch } }).success, false);
     }
@@ -126,18 +127,33 @@ describe("complete website configuration", () => {
       ...policy(),
       display: { checkout_name: "PerPay", checkout_help_url: null, checkout_show_product_name: true },
     });
+    assert.equal(legacyDisplay.display.checkout_desktop_layout, "split");
     assert.equal(legacyDisplay.display.checkout_show_merchant_order_no, true);
+    assert.equal(legacyDisplay.display.checkout_show_payment_instructions, true);
+    assert.equal(legacyDisplay.display.checkout_show_expired_detail, true);
+    assert.equal(legacyDisplay.display.checkout_show_disputed_detail, true);
+    assert.equal(legacyDisplay.display.checkout_show_closed_detail, true);
     assert.equal(legacyDisplay.display.checkout_expired_detail, null);
 
     const normalized = sitePolicySchema.parse({
       ...policy(),
       display: {
         ...policy().display,
+        checkout_desktop_layout: "compact",
+        checkout_show_payment_instructions: false,
+        checkout_show_expired_detail: false,
+        checkout_show_disputed_detail: false,
+        checkout_show_closed_detail: false,
         checkout_help_label: "  联系客服  ",
         checkout_expired_detail: "   ",
         checkout_notice: " 付款后自动发货 ",
       },
     });
+    assert.equal(normalized.display.checkout_desktop_layout, "compact");
+    assert.equal(normalized.display.checkout_show_payment_instructions, false);
+    assert.equal(normalized.display.checkout_show_expired_detail, false);
+    assert.equal(normalized.display.checkout_show_disputed_detail, false);
+    assert.equal(normalized.display.checkout_show_closed_detail, false);
     assert.equal(normalized.display.checkout_help_label, "联系客服");
     assert.equal(normalized.display.checkout_expired_detail, null);
     assert.equal(normalized.display.checkout_notice, "付款后自动发货");

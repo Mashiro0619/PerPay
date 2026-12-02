@@ -40,8 +40,7 @@ describe("checkout QR recovery", () => {
     fireEvent.error(first);
     expect(screen.getByText("二维码加载失败")).toBeVisible();
     expect(first).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "保存二维码" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "放大二维码" })).not.toBeInTheDocument();
+    expect(document.querySelector("[data-qr-trigger]")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "重新加载二维码" }));
     const second = screen.getByRole("img", { name: "用于支付此订单的支付宝付款二维码" });
@@ -52,13 +51,12 @@ describe("checkout QR recovery", () => {
     expect(third).toHaveAttribute("src", initial().qrUrl + "?retry=2");
     fireEvent.load(third);
     expect(screen.queryByText("二维码加载失败")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "放大二维码" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: "保存二维码" })).toBeEnabled();
+    expect(document.querySelector("[data-qr-trigger]")).toBeEnabled();
   });
 
   it("returns an expanded-image failure to the same recoverable payment state", async () => {
     render(<CheckoutApp initial={initial()} />);
-    fireEvent.click(screen.getByRole("button", { name: "放大二维码" }));
+    fireEvent.click(document.querySelector("[data-qr-trigger]")!);
     await act(async () => {
       await import("../src/checkout/CheckoutQrDialog");
       await vi.advanceTimersByTimeAsync(0);

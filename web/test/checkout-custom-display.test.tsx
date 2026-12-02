@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CheckoutApp } from "../src/checkout/CheckoutApp";
@@ -20,7 +20,6 @@ function makeOrder(
       show_merchant_order_no: true,
       show_countdown: true,
       show_amount_adjustment: true,
-      show_qr_tools: true,
       show_alipay_launch: true,
       show_theme_toggle: true,
       payment_instructions: null,
@@ -90,7 +89,6 @@ describe("admin-customizable checkout display and copy", () => {
         show_merchant_order_no: false,
         show_countdown: false,
         show_amount_adjustment: false,
-        show_qr_tools: false,
         show_alipay_launch: false,
         show_theme_toggle: false,
       },
@@ -102,6 +100,7 @@ describe("admin-customizable checkout display and copy", () => {
     expect(container.querySelector("[data-checkout-amount-hint]")).toBeNull();
     expect(container.querySelector("[data-checkout-breakdown]")).toBeNull();
     expect(container.querySelector("[data-checkout-qr-tools]")).toBeNull();
+    expect(container.querySelector("[data-qr-trigger]")).not.toBeNull();
     expect(container.querySelector("[data-alipay-launch]")).toBeNull();
     expect(container.querySelector(".checkout-theme-control")).toBeNull();
     expect(container.querySelector("[data-checkout-summary]")).toBeNull();
@@ -115,9 +114,49 @@ describe("admin-customizable checkout display and copy", () => {
     expect(container.querySelector("[data-checkout-amount-hint]")).toBeNull();
     expect(container.querySelector("[data-checkout-breakdown]")).toHaveTextContent("自动核对微调");
     expect(container.querySelector("[data-checkout-payment-instructions]")).toHaveClass(
-      "md:col-start-3",
+      "md:col-start-1",
       "md:row-start-2",
     );
+  });
+
+  it("supports split, card, and compact desktop checkout layouts", () => {
+    const splitRender = render(<CheckoutApp initial={makeInitial(makeOrder())} />);
+    const splitPage = splitRender.container.querySelector("[data-checkout-page]")!;
+    expect(splitPage).toHaveAttribute("data-desktop-layout", "split");
+    expect(splitPage).toHaveAttribute("data-split-active", "true");
+    expect(splitPage).toHaveAttribute("data-has-two-columns", "true");
+    expect(splitRender.container.querySelector("[data-checkout-summary]")).toHaveClass("md:col-start-1");
+    expect(splitRender.container.querySelector("[data-checkout-payment]")).toHaveClass("md:col-start-3");
+    splitRender.unmount();
+
+    const cardRender = render(
+      <CheckoutApp initial={makeInitial(makeOrder({}, { desktop_layout: "card" }))} />,
+    );
+    const cardPage = cardRender.container.querySelector("[data-checkout-page]")!;
+    expect(cardPage).toHaveAttribute("data-desktop-layout", "card");
+    expect(cardPage).not.toHaveAttribute("data-split-active");
+    expect(cardPage).toHaveAttribute("data-has-two-columns", "true");
+    expect(cardRender.container.querySelector("[data-checkout-summary]")).toHaveClass("md:col-start-1");
+    expect(cardRender.container.querySelector("[data-checkout-payment]")).toHaveClass("md:col-start-3");
+    cardRender.unmount();
+
+    const compactRender = render(
+      <CheckoutApp initial={makeInitial(makeOrder({}, { desktop_layout: "compact" }))} />,
+    );
+    const compactPage = compactRender.container.querySelector("[data-checkout-page]")!;
+    expect(compactPage).toHaveAttribute("data-desktop-layout", "compact");
+    expect(compactPage).not.toHaveAttribute("data-split-active");
+    expect(compactPage).not.toHaveAttribute("data-has-two-columns");
+    expect(compactRender.container.querySelector("[data-checkout-layout]")).not.toHaveAttribute("data-two-column");
+    expect(compactRender.container.querySelector("[data-checkout-summary]")).toHaveClass("md:rounded-xl");
+    expect(compactRender.container.querySelector("[data-checkout-qr-tools]")).toBeNull();
+    const trigger = compactRender.container.querySelector("[data-qr-trigger]") as HTMLElement;
+    expect(trigger).not.toBeNull();
+    fireEvent.click(trigger);
+    const dialog = screen.getByRole("dialog", { name: "付款二维码" });
+    expect(within(dialog).getByRole("button", { name: "复制二维码" })).toBeVisible();
+    expect(within(dialog).getByRole("button", { name: "保存二维码" })).toBeVisible();
+    compactRender.unmount();
   });
 
   it("renders custom payment instructions, adjustment hint, notice, help label and template tokens", () => {
@@ -156,7 +195,7 @@ describe("admin-customizable checkout display and copy", () => {
     );
     const htmlCustom = renderToString(<CheckoutApp initial={makeInitial(expiredCustom)} />);
     expect(htmlCustom).toContain("订单已超时，请联系店铺人工核实。");
-    expect(htmlCustom).not.toContain("如已完成付款，请点击下方");
+    expect(htmlCustom).not.toContain("如已完成付款，请点击“刷新付款状态”");
 
     const expiredDefault = makeOrder(
       {
@@ -166,7 +205,7 @@ describe("admin-customizable checkout display and copy", () => {
       { expired_detail: null },
     );
     const htmlDefault = renderToString(<CheckoutApp initial={makeInitial(expiredDefault)} />);
-    expect(htmlDefault).toContain("如已完成付款，请点击下方“刷新付款状态”；若仍未确认，请联系商家，勿重复付款。");
+    expect(htmlDefault).toContain("如已完成付款，请点击“刷新付款状态”；若仍未确认，请联系商家，勿重复付款。");
 
     const confirmedCustom = makeOrder(
       {
@@ -190,5 +229,80 @@ describe("admin-customizable checkout display and copy", () => {
     );
     expect(html).toContain("订单已失效 &lt;script&gt;alert(1)&lt;/script&gt;，请返回官网重新下单。");
     expect(html).not.toContain("<script>alert(1)</script>");
+  });
+
+  it("hides payment instructions and terminal status details when disabled and uses frameless mobile option A styling", () => {
+    const unpaidHidden = makeOrder(
+      {},
+      {
+        show_payment_instructions: false,
+        payment_instructions: "不应显示的自定义指引",
+      },
+    );
+    const { container } = render(<CheckoutApp initial={makeInitial(unpaidHidden)} />);
+    expect(container.querySelector("[data-checkout-payment-instructions]")).toBeNull();
+    expect(container.querySelector("[data-checkout-layout]")).toHaveClass(
+      "rounded-none",
+      "bg-transparent",
+      "ring-0",
+      "md:rounded-2xl",
+      "md:bg-card",
+    );
+    expect(container.querySelector(".checkout-topbar")).not.toHaveClass(
+      "border-b",
+    );
+    expect(
+      container.querySelector(".checkout-topbar [data-checkout-status]"),
+    ).not.toBeNull();
+    expect(container.querySelector(".checkout-pay-header")).toHaveClass(
+      "justify-center",
+    );
+    expect(container.querySelector(".checkout-primary-actions")).toHaveClass(
+      "flex-col",
+    );
+    expect(container.querySelector("[data-alipay-launch]")).toHaveClass(
+      "w-full",
+      "rounded-lg",
+      "md:hidden",
+    );
+    expect(container.querySelector("[data-checkout-summary]")).toHaveClass(
+      "rounded-2xl",
+      "bg-muted/70",
+      "md:rounded-none",
+    );
+
+    const expiredHidden = makeOrder(
+      {
+        payment_instructions: null,
+        checkout: { status: "EXPIRED", expires_at: new Date(epoch - 1000).toISOString(), closed_at: new Date(epoch - 1000).toISOString() },
+      },
+      { show_expired_detail: false, expired_detail: "不应显示的过期说明" },
+    );
+    const htmlExpired = renderToString(<CheckoutApp initial={makeInitial(expiredHidden)} />);
+    expect(htmlExpired).not.toContain("data-checkout-terminal-note");
+    expect(htmlExpired).not.toContain("如已完成付款，请点击");
+
+    const disputedHidden = makeOrder(
+      {
+        payment_instructions: null,
+        checkout: { status: "CLOSED", expires_at: new Date(epoch + 1000).toISOString(), closed_at: new Date(epoch).toISOString() },
+        payment: { status: "DISPUTED", basis: "MANUAL", received_amount_cents: 1901 },
+      },
+      { show_disputed_detail: false, disputed_detail: "不应显示的核实说明" },
+    );
+    const htmlDisputed = renderToString(<CheckoutApp initial={makeInitial(disputedHidden)} />);
+    expect(htmlDisputed).not.toContain("data-checkout-terminal-note");
+    expect(htmlDisputed).not.toContain("请勿重复付款");
+
+    const closedHidden = makeOrder(
+      {
+        payment_instructions: null,
+        checkout: { status: "CLOSED", expires_at: new Date(epoch + 1000).toISOString(), closed_at: new Date(epoch).toISOString() },
+      },
+      { show_closed_detail: false, closed_detail: "不应显示的关闭说明" },
+    );
+    const htmlClosed = renderToString(<CheckoutApp initial={makeInitial(closedHidden)} />);
+    expect(htmlClosed).not.toContain("data-checkout-terminal-note");
+    expect(htmlClosed).not.toContain("该订单已关闭");
   });
 });

@@ -6,20 +6,32 @@ import {
   type RefObject,
 } from "react";
 import { isSameOriginUrl } from "@/lib/origin";
+import {
+  getCheckoutMessages,
+  type CheckoutMessages,
+} from "../../../src/shared/checkout-i18n";
+
+const DEFAULT_QR_MESSAGES = getCheckoutMessages("zh-CN").qr;
+
 export function useQrDownload(
   image: RefObject<HTMLImageElement | null>,
   available: boolean,
   systemName = "PerPay",
+  qrMessages: CheckoutMessages["qr"] = DEFAULT_QR_MESSAGES,
 ) {
   const [busy, setBusy] = useState(false),
+    [copying, setCopying] = useState(false),
+    [copied, setCopied] = useState(false),
     [message, setMessage] = useState("");
   const generation = useRef(0),
     canvas = useRef<HTMLCanvasElement | null>(null),
     url = useRef<string | null>(null),
-    timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+    timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined),
+    copiedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined),
+    messageTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const allowed = useRef(available);
   allowed.current = available;
-  const cancel = useCallback(() => {
+  const resetWork = useCallback(() => {
     generation.current++;
     if (canvas.current) {
       canvas.current.width = 0;
@@ -29,7 +41,18 @@ export function useQrDownload(
     if (url.current) URL.revokeObjectURL(url.current);
     url.current = null;
     clearTimeout(timer.current);
+    clearTimeout(copiedTimer.current);
+    clearTimeout(messageTimer.current);
     setBusy(false);
+    setCopying(false);
+    setCopied(false);
+  }, []);
+  const cancel = useCallback(() => {
+    resetWork();
+    setMessage("");
+  }, [resetWork]);
+  const clearMessage = useCallback(() => {
+    clearTimeout(messageTimer.current);
     setMessage("");
   }, []);
   useEffect(() => {
@@ -47,17 +70,13 @@ export function useQrDownload(
       cancel();
     };
   }, [cancel]);
-  function save() {
-    if (busy || !allowed.current || document.hidden) return;
-    cancel();
-    const current = ++generation.current;
-    const valid = () =>
-      current === generation.current && allowed.current && !document.hidden;
-    const failed = () => {
-      if (!valid()) return;
-      cancel();
-      setMessage("二维码图片保存失败，请重试或直接截图保存。");
-    };
+
+  function renderPngBlob(
+    valid: () => boolean,
+    onBlob: (blob: Blob) => void,
+    onFail: () => void,
+    onCancel?: () => void,
+  ) {
     const img = image.current;
     if (
       !img ||
@@ -65,10 +84,9 @@ export function useQrDownload(
       img.naturalWidth < 1 ||
       !isSameOriginUrl(img.currentSrc || img.src, location.href)
     ) {
-      failed();
+      onFail();
       return;
     }
-    setBusy(true);
     try {
       const target = document.createElement("canvas");
       canvas.current = target;
@@ -78,7 +96,7 @@ export function useQrDownload(
       target.height = size;
       const context = target.getContext("2d");
       if (!context) {
-        failed();
+        onFail();
         return;
       }
       context.imageSmoothingEnabled = false;
@@ -86,24 +104,58 @@ export function useQrDownload(
       context.fillRect(0, 0, size, size);
       context.drawImage(img, 0, 0, size, size);
       target.toBlob((blob) => {
-        if (!valid()) return;
-        if (!blob || blob.type !== "image/png") {
-          failed();
+        if (!valid()) {
+          onCancel?.();
           return;
         }
+        if (!blob || blob.type !== "image/png") {
+          onFail();
+          return;
+        }
+        target.width = 0;
+        target.height = 0;
+        canvas.current = null;
+        onBlob(blob);
+      }, "image/png");
+    } catch {
+      onFail();
+    }
+  }
+
+  function save() {
+    if (busy || copying || !allowed.current || document.hidden) return;
+    resetWork();
+    const current = ++generation.current;
+    const valid = () =>
+      current === generation.current && allowed.current && !document.hidden;
+    const failed = () => {
+      if (!valid()) return;
+      cancel();
+      const failureGen = generation.current;
+      setMessage(qrMessages.saveFailed);
+      messageTimer.current = setTimeout(() => {
+        if (generation.current === failureGen) setMessage("");
+      }, 3500);
+    };
+    setBusy(true);
+    renderPngBlob(
+      valid,
+      (blob) => {
         try {
           url.current = URL.createObjectURL(blob);
           const link = document.createElement("a");
           link.href = url.current;
-          link.download = systemName.replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_") + "-collection-code.png";
+          link.download =
+            systemName.replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_") +
+            "-collection-code.png";
           document.body.append(link);
           link.click();
           link.remove();
-          target.width = 0;
-          target.height = 0;
-          canvas.current = null;
           setBusy(false);
-          setMessage("二维码已开始下载，请保存到相册后打开支付宝“扫一扫”相册识别付款。");
+          setMessage(qrMessages.saveSuccess);
+          messageTimer.current = setTimeout(() => {
+            if (valid()) setMessage("");
+          }, 3000);
           timer.current = setTimeout(() => {
             if (url.current) URL.revokeObjectURL(url.current);
             url.current = null;
@@ -111,10 +163,69 @@ export function useQrDownload(
         } catch {
           failed();
         }
-      }, "image/png");
+      },
+      failed,
+    );
+  }
+
+  function copy() {
+    if (busy || copying || !allowed.current || document.hidden) return;
+    resetWork();
+    const current = ++generation.current;
+    const valid = () =>
+      current === generation.current && allowed.current && !document.hidden;
+    const failed = (detail?: string) => {
+      if (!valid()) return;
+      cancel();
+      const failureGen = generation.current;
+      setMessage(detail ?? qrMessages.copyFailed);
+      messageTimer.current = setTimeout(() => {
+        if (generation.current === failureGen) setMessage("");
+      }, 3500);
+    };
+    if (
+      typeof navigator === "undefined" ||
+      typeof navigator.clipboard?.write !== "function" ||
+      typeof ClipboardItem === "undefined"
+    ) {
+      failed(qrMessages.copyUnsupported);
+      return;
+    }
+    setCopying(true);
+    // Invoke clipboard.write synchronously with a Promise<Blob> so Safari/WebKit preserves transient user activation.
+    const blobPromise = new Promise<Blob>((resolve, reject) => {
+      renderPngBlob(
+        valid,
+        resolve,
+        () => reject(new Error("qr_render_failed")),
+        () => reject(new Error("qr_render_cancelled")),
+      );
+    });
+    // Prevent unhandled rejection if clipboard.write rejects before toBlob settles.
+    void blobPromise.catch(() => undefined);
+    try {
+      void navigator.clipboard
+        .write([new ClipboardItem({ "image/png": blobPromise })])
+        .then(
+          () => {
+            if (!valid()) return;
+            setCopying(false);
+            setCopied(true);
+            setMessage(qrMessages.copySuccess);
+            copiedTimer.current = setTimeout(() => {
+              if (valid()) setCopied(false);
+            }, 2000);
+            messageTimer.current = setTimeout(() => {
+              if (valid()) setMessage("");
+            }, 3000);
+          },
+          () => failed(),
+        );
     } catch {
+      void blobPromise.catch(() => undefined);
       failed();
     }
   }
-  return { busy, message, save, cancel };
+
+  return { busy, copying, copied, message, save, copy, cancel, clearMessage };
 }

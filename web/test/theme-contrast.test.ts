@@ -180,3 +180,63 @@ describe("neutral chart colors", () => {
     for (const name of ["chart-1", "chart-2", "success", "success-foreground", "warning", "warning-foreground", "danger", "danger-foreground"]) expect(fallback[name]).toBe(dark[name]);
   });
 });
+
+describe("checkout brand accent presets", () => {
+  const checkoutCss = readFileSync(resolve(process.cwd(), "web/src/checkout/checkout-layout.css"), "utf8");
+  const accents = ["alipay", "emerald", "indigo", "violet", "rose", "amber"] as const;
+
+  function blockVars(selector: string) {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const match = checkoutCss.match(new RegExp(escaped + "\\s*\\{([^}]*)\\}"));
+    if (!match) throw new Error("Accent selector not found: " + selector);
+    return Object.fromEntries(
+      [...match[1]!.matchAll(/--([\w-]+):\s*([^;]+);/g)].map((m) => [m[1]!, m[2]!.trim()]),
+    );
+  }
+
+  function mixOklabLuminance(primary: string, foreground: string, primaryWeight = 0.88): number {
+    const parse = (color: string) => {
+      const m = color.match(/oklch\(([\d.]+) ([\d.]+) ([\d.]+)/);
+      if (!m) throw new Error("Expected OKLCH color: " + color);
+      const L = Number(m[1]), C = Number(m[2]), h = (Number(m[3]) * Math.PI) / 180;
+      return { L, a: C * Math.cos(h), b: C * Math.sin(h) };
+    };
+    const p = parse(primary), f = parse(foreground), fw = 1 - primaryWeight;
+    const L = p.L * primaryWeight + f.L * fw;
+    const a = p.a * primaryWeight + f.a * fw;
+    const b = p.b * primaryWeight + f.b * fw;
+    const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+    const m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+    const s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;
+    const clamp = (v: number) => Math.max(0, Math.min(1, v));
+    return (
+      0.2126 * clamp(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s) +
+      0.7152 * clamp(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s) +
+      0.0722 * clamp(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s)
+    );
+  }
+
+  for (const accent of accents) {
+    it.each([
+      ["light", `[data-checkout-page][data-checkout-accent="${accent}"]`, ":root"],
+      ["dark", `.dark [data-checkout-page][data-checkout-accent="${accent}"]`, ".dark"],
+      ["system-dark", `:root:not([data-theme]) [data-checkout-page][data-checkout-accent="${accent}"]`, ":root:not([data-theme])"],
+    ] as const)(`${accent} (%s) keeps primary-foreground readable on idle and hover primary (>= 4.5:1)`, (_mode, selector, themeMode) => {
+      const tokens = blockVars(selector);
+      const themeTokens = variables(themeMode);
+      const fgLum = luminance(tokens["primary-foreground"]!);
+      expect(contrast(fgLum, luminance(tokens.primary!))).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(fgLum, mixOklabLuminance(tokens.primary!, themeTokens.foreground!, 0.88))).toBeGreaterThanOrEqual(4.5);
+    });
+  }
+
+  it("overrides brand-accent hover mixing toward --foreground in checkout CSS", () => {
+    expect(checkoutCss).toContain("color-mix(in oklab, var(--primary) 88%, var(--foreground))");
+  });
+
+  it("excludes explicit light preview from system-dark and .dark preview overrides", () => {
+    const stylesCss = readFileSync(resolve(process.cwd(), "web/src/styles.css"), "utf8");
+    expect(stylesCss).toContain(':root:not([data-theme]) .checkout-preview-stage:not([data-preview-theme="light"])');
+    expect(stylesCss).toContain('.dark .checkout-preview-stage:not([data-preview-theme="light"])[data-checkout-accent="emerald"]');
+  });
+});

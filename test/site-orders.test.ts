@@ -26,13 +26,20 @@ describe("website orders on the shared payment engine", () => {
       assert.deepEqual(owners.map(row => row.api_client_id), [a.clientId, b.clientId]);
       assert.equal(f.orders.publicCheckout(first.checkoutToken).paymentInstructions?.collectionCodePayload, "https://qr.alipay.com/site-orders");
       const configuration = a.configuration;
+      configuration.policy.display.checkout_desktop_layout = "card";
       configuration.policy.display.checkout_name = "A 的收银台";
       configuration.policy.display.checkout_show_product_name = false;
       configuration.policy.display.checkout_expired_detail = "超时请联系客服补单。";
+      configuration.policy.display.checkout_payment_instructions = "自定义待付款指引";
+      configuration.policy.display.checkout_show_payment_instructions = false;
       f.sites.update(a.clientId, { revision: 0, configuration }, audit);
+      assert.equal(f.orders.publicCheckout(first.checkoutToken).display?.desktop_layout, "card");
       assert.equal(f.orders.publicCheckout(first.checkoutToken).display?.name, "A 的收银台");
       assert.equal(f.orders.publicCheckout(first.checkoutToken).display?.show_product_name, false);
       assert.equal(f.orders.publicCheckout(first.checkoutToken).display?.expired_detail, "超时请联系客服补单。");
+      assert.equal(f.orders.publicCheckout(first.checkoutToken).display?.show_payment_instructions, false);
+      assert.equal(f.orders.publicCheckout(first.checkoutToken).display?.payment_instructions, null);
+      assert.equal(f.orders.publicCheckout(second.checkoutToken).display?.desktop_layout, "split");
       assert.equal(f.orders.publicCheckout(second.checkoutToken).display?.name, "PerPay");
     } finally { f.close(); }
   });

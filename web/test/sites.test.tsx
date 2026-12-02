@@ -526,6 +526,7 @@ describe("website configuration recovery", () => {
     await user.click(screen.getByRole("button", { name: "保存业务网站" }));
     await user.click(await screen.findByRole("button", { name: "读取最新配置并核对" }));
     await screen.findByText("最新配置已合并，尚未保存");
+    await user.click(screen.getByRole("tab", { name: "模块" }));
     expect(screen.getByRole("switch", { name: "显示商品名称" })).not.toBeChecked();
     await user.click(screen.getByRole("button", { name: "保存业务网站" }));
     await waitFor(() => expect(view.writes).toHaveLength(2));

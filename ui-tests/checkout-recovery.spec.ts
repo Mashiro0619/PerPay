@@ -23,7 +23,8 @@ test("QR and download failures recover, and an expired checkout can still confir
   await page.getByRole("button", { name: "重新加载二维码" }).click();
   await expect.poll(() => page.locator("[data-qr-image]").evaluate(e => (e as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
   await page.evaluate(() => { HTMLCanvasElement.prototype.toBlob = function (callback) { callback(null); }; });
-  await page.getByRole("button", { name: "保存二维码" }).click();
+  await page.locator("[data-qr-trigger]").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "保存二维码" }).click();
   await expect(page.getByText(/二维码图片保存失败/)).toBeVisible();
   await page.reload();
   await expect(page.locator("[data-qr-image]")).toBeVisible();

@@ -1,12 +1,14 @@
+import { cn } from "cn";
+
 // Alipay brand mark from Simple Icons (CC0); trademark belongs to Alipay.
 // https://cdn.simpleicons.org/alipay
-export function AlipayLogo() {
+export function AlipayLogo({ className }: { className?: string }) {
   return (
     <svg
       xmlns="http://www.w3.org/2000/svg"
       viewBox="0 0 24 24"
       fill="#1677FF"
-      className="size-7 shrink-0 md:size-8"
+      className={cn("size-7 shrink-0 md:size-8", className)}
       aria-hidden="true"
       focusable="false"
       data-brand="alipay"

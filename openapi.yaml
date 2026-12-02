@@ -4206,6 +4206,46 @@ paths:
               schema: { $ref: '#/components/schemas/ErrorEnvelope' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '503': { $ref: '#/components/responses/Unavailable' }
+  /api/public/v1/checkouts/{token}/logo.png:
+    get:
+      tags: [Checkout]
+      operationId: getPublicCheckoutLogo
+      summary: Serve the site's custom checkout brand logo PNG
+      description: >-
+        Returns the same-origin validated PNG brand logo configured for the order's site.
+        Returns 404 when the checkout is unknown or no custom logo is configured.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^pct1_[A-Za-z0-9_-]{43}$'
+            minLength: 48
+            maxLength: 48
+        - name: v
+          in: query
+          required: false
+          schema:
+            type: string
+            pattern: '^[0-9a-f]{12}$'
+      responses:
+        '200':
+          description: Custom merchant brand logo PNG
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+        '404':
+          description: The checkout is unknown or has no custom logo configured.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { $ref: '#/components/responses/Unavailable' }
   /api/v1/system/status:
     get:
       tags:
@@ -11212,6 +11252,11 @@ components:
               required: [name, help_url, show_product_name]
               description: "Current display settings of the order's site; never used as payment evidence."
               properties:
+                desktop_layout: { type: string, enum: [split, card, compact] }
+                brand_accent: { type: string, enum: [default, alipay, emerald, indigo, violet, rose, amber] }
+                logo_version: { type: [string, 'null'], pattern: '^[0-9a-f]{12}$' }
+                locale: { type: string, enum: [auto, zh-CN, zh-TW, en] }
+                auto_return_seconds: { type: [integer, 'null'], minimum: 3, maximum: 30 }
                 name: { type: string, minLength: 1, maxLength: 128 }
                 help_url: { type: [string, 'null'] }
                 help_label: { type: [string, 'null'], maxLength: 24 }
@@ -11219,9 +11264,12 @@ components:
                 show_merchant_order_no: { type: boolean }
                 show_countdown: { type: boolean }
                 show_amount_adjustment: { type: boolean }
-                show_qr_tools: { type: boolean }
                 show_alipay_launch: { type: boolean }
                 show_theme_toggle: { type: boolean }
+                show_payment_instructions: { type: boolean }
+                show_expired_detail: { type: boolean }
+                show_disputed_detail: { type: boolean }
+                show_closed_detail: { type: boolean }
                 payment_instructions: { type: [string, 'null'], maxLength: 200 }
                 adjustment_hint: { type: [string, 'null'], maxLength: 200 }
                 notice: { type: [string, 'null'], maxLength: 200 }
@@ -12769,6 +12817,7 @@ components:
         - candidate_set_changed
         - checkout_code_generation_failed
         - checkout_code_not_found
+        - checkout_logo_not_found
         - checkout_not_found
         - csrf_invalid
         - duplicate_json_key
@@ -12924,6 +12973,45 @@ components:
               anyOf:
                 - type: string
                 - type: "null"
+            checkout_desktop_layout:
+              type: string
+              enum:
+                - split
+                - card
+                - compact
+              default: split
+            checkout_brand_accent:
+              type: string
+              enum:
+                - default
+                - alipay
+                - emerald
+                - indigo
+                - violet
+                - rose
+                - amber
+              default: default
+            checkout_logo_png_base64:
+              type:
+                - string
+                - "null"
+              maxLength: 32768
+              default: null
+            checkout_locale:
+              type: string
+              enum:
+                - auto
+                - zh-CN
+                - zh-TW
+                - en
+              default: zh-CN
+            checkout_auto_return_seconds:
+              type:
+                - integer
+                - "null"
+              minimum: 3
+              maximum: 30
+              default: null
             checkout_help_label:
               type:
                 - string
@@ -12940,13 +13028,22 @@ components:
             checkout_show_amount_adjustment:
               type: boolean
               default: true
-            checkout_show_qr_tools:
-              type: boolean
-              default: true
             checkout_show_alipay_launch:
               type: boolean
               default: true
             checkout_show_theme_toggle:
+              type: boolean
+              default: true
+            checkout_show_payment_instructions:
+              type: boolean
+              default: true
+            checkout_show_expired_detail:
+              type: boolean
+              default: true
+            checkout_show_disputed_detail:
+              type: boolean
+              default: true
+            checkout_show_closed_detail:
               type: boolean
               default: true
             checkout_payment_instructions:

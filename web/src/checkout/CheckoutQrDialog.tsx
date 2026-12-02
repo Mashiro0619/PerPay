@@ -1,5 +1,5 @@
 import type { RefObject } from "react";
-import { X } from "lucide-react";
+import { Check, Copy, Download, X } from "lucide-react";
 import { Button } from "../components/ui/button";
 import {
   Dialog,
@@ -9,6 +9,14 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../components/ui/dialog";
+import { Spinner } from "../components/ui/spinner";
+import {
+  getCheckoutMessages,
+  type CheckoutMessages,
+} from "../../../src/shared/checkout-i18n";
+import type { CheckoutBrandAccent } from "../../../src/shared/checkout-display";
+
+const DEFAULT_QR_MESSAGES = getCheckoutMessages("zh-CN").qr;
 
 export default function CheckoutQrDialog({
   open,
@@ -18,6 +26,15 @@ export default function CheckoutQrDialog({
   amountIntegerDigits,
   onImageError,
   finalFocus,
+  onCopy,
+  onSave,
+  copying = false,
+  copied = false,
+  saving = false,
+  actionsDisabled = false,
+  actionMessage = "",
+  qrMessages = DEFAULT_QR_MESSAGES,
+  brandAccent = "default",
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -26,18 +43,29 @@ export default function CheckoutQrDialog({
   amountIntegerDigits: number;
   onImageError: () => void;
   finalFocus?: RefObject<HTMLButtonElement | null>;
+  onCopy?: () => void;
+  onSave?: () => void;
+  copying?: boolean;
+  copied?: boolean;
+  saving?: boolean;
+  actionsDisabled?: boolean;
+  actionMessage?: string;
+  qrMessages?: CheckoutMessages["qr"];
+  brandAccent?: CheckoutBrandAccent;
 }) {
+  const showActions = Boolean(onCopy || onSave);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         className="checkout-qr-dialog"
+        data-checkout-accent={brandAccent !== "default" ? brandAccent : undefined}
         showCloseButton={false}
         finalFocus={finalFocus}
       >
         <DialogHeader className="checkout-qr-header">
-          <DialogTitle>付款二维码</DialogTitle>
+          <DialogTitle>{qrMessages.dialogTitle}</DialogTitle>
           <DialogClose
-            render={<Button variant="ghost" size="icon-sm" aria-label="关闭二维码" />}
+            render={<Button variant="ghost" size="icon-sm" aria-label={qrMessages.dialogCloseAria} />}
           >
             <X aria-hidden="true" />
           </DialogClose>
@@ -50,7 +78,7 @@ export default function CheckoutQrDialog({
               height={640}
               fetchPriority="low"
               className="rounded-lg bg-white"
-              alt="放大的支付宝付款二维码"
+              alt={qrMessages.dialogAlt}
               data-qr-dialog-image
               onError={onImageError}
             />
@@ -63,8 +91,62 @@ export default function CheckoutQrDialog({
               {formattedAmount}
             </p>
             <DialogDescription>
-              请严格按此金额付款，切勿修改金额或重复付款。
+              {qrMessages.dialogDescription}
             </DialogDescription>
+            {showActions && (
+              <div
+                className="flex flex-wrap items-center justify-center gap-2 pt-0.5"
+                data-qr-dialog-actions
+              >
+                {onCopy && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="min-w-[6.75rem]"
+                    disabled={actionsDisabled || copying || saving}
+                    aria-busy={copying || undefined}
+                    onClick={onCopy}
+                  >
+                    {copying ? (
+                      <Spinner aria-hidden="true" data-icon="inline-start" />
+                    ) : copied ? (
+                      <Check aria-hidden="true" data-icon="inline-start" />
+                    ) : (
+                      <Copy aria-hidden="true" data-icon="inline-start" />
+                    )}
+                    {copied ? qrMessages.copied : qrMessages.copy}
+                  </Button>
+                )}
+                {onSave && (
+                  <Button
+                    type="button"
+                    variant="default"
+                    size="sm"
+                    className="min-w-[6.75rem]"
+                    disabled={actionsDisabled || saving || copying}
+                    aria-busy={saving || undefined}
+                    onClick={onSave}
+                  >
+                    {saving ? (
+                      <Spinner aria-hidden="true" data-icon="inline-start" />
+                    ) : (
+                      <Download aria-hidden="true" data-icon="inline-start" />
+                    )}
+                    {qrMessages.save}
+                  </Button>
+                )}
+              </div>
+            )}
+            {showActions && (
+              <p
+                className="checkout-qr-dialog-status text-center text-xs leading-5 text-muted-foreground"
+                role="status"
+                data-qr-dialog-status
+              >
+                {actionMessage || "\u00A0"}
+              </p>
+            )}
           </div>
         </div>
       </DialogContent>

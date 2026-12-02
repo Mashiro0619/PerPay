@@ -1,4 +1,11 @@
 import type { AuditActorType, AuditCaptureState, AuditChange, AuditEventItem, AuditFilters, AuditJsonValue, AuditSource } from "../../../src/shared/audit";
+import {
+  CHECKOUT_BRAND_ACCENT_LABELS,
+  CHECKOUT_DESKTOP_LAYOUT_LABELS,
+  isCheckoutBrandAccent,
+  isCheckoutDesktopLayout,
+} from "../../../src/shared/checkout-display";
+import { CHECKOUT_LOCALE_LABELS, isCheckoutLocale } from "../../../src/shared/checkout-i18n";
 import { sessionDevice } from "./session-device";
 import { formatDashboardSectionsSummary } from "./dashboard-sections";
 
@@ -41,9 +48,10 @@ const fieldLabels: Readonly<Record<string, string>> = {
   api_client_id: "网站 ID",
   name: "名称", enabled: "启用状态", deleted: "删除状态", accepting_orders: "接收新订单", notifications_enabled: "付款通知",
   notification_origin: "通知域名", return_origin: "返回域名", "collection.mode": "支付宝账号分配方式", "collection.accounts": "参与收款的账号",
-  system_name: "系统名称", checkout_name: "收银台名称", checkout_help_url: "收银台帮助链接", checkout_help_label: "帮助链接文案", checkout_show_product_name: "显示商品名称",
-  checkout_show_merchant_order_no: "显示商家订单号", checkout_show_countdown: "显示剩余支付倒计时", checkout_show_amount_adjustment: "显示金额微调说明与明细",
-  checkout_show_qr_tools: "显示二维码工具栏", checkout_show_alipay_launch: "显示打开支付宝快捷按钮", checkout_show_theme_toggle: "显示顶部外观切换",
+  system_name: "系统名称", checkout_desktop_layout: "桌面端版式", checkout_brand_accent: "品牌强调色", checkout_logo_png_base64: "商户 Logo", checkout_locale: "收银台语言", checkout_auto_return_seconds: "付款成功自动返回（秒）", checkout_name: "收银台名称", checkout_help_url: "收银台帮助链接", checkout_help_label: "帮助链接文案", checkout_show_product_name: "显示商品名称",
+  checkout_show_merchant_order_no: "显示商家订单号", checkout_show_countdown: "显示剩余支付倒计时", checkout_show_amount_adjustment: "显示金额微调明细",
+  checkout_show_qr_tools: "二维码工具栏（旧版）", checkout_show_alipay_launch: "显示“打开支付宝”按钮", checkout_show_theme_toggle: "显示顶部外观切换",
+  checkout_show_payment_instructions: "显示待付款指引文案", checkout_show_expired_detail: "显示付款时间已过说明", checkout_show_disputed_detail: "显示付款待商家核实说明", checkout_show_closed_detail: "显示订单已关闭说明",
   checkout_payment_instructions: "待付款指引文案", checkout_adjustment_hint: "金额微调提示文案", checkout_notice: "收银台自定义公告",
   checkout_confirmed_detail: "付款成功说明", checkout_expired_detail: "付款时间已过说明", checkout_disputed_detail: "付款待商家核实说明", checkout_closed_detail: "订单已关闭说明",
   checkout_not_found_detail: "订单不存在（404）说明",
@@ -192,6 +200,18 @@ const ignoreScopeLabels: Readonly<Record<string, string>> = {
 
 export function auditValue(value: AuditJsonValue | undefined, field?: string): string {
   if (value === undefined) return "未记录";
+  const leafField = field?.split(".").at(-1);
+  if (leafField === "checkout_logo_png_base64") {
+    if (value === null) return "默认图标";
+    if (typeof value === "string" && value.startsWith("png:")) {
+      return `自定义 Logo（${value.slice(4)}）`;
+    }
+    if (typeof value === "string" && value) return "自定义 Logo";
+  }
+  if (leafField === "checkout_auto_return_seconds") {
+    if (value === null) return "关闭";
+    if (typeof value === "number") return `${value} 秒`;
+  }
   if (value === null) return "未设置";
   if (typeof value === "boolean") return value ? "是" : "否";
   if (field === "ignore_scope" && typeof value === "string" && ignoreScopeLabels[value]) {
@@ -205,6 +225,15 @@ export function auditValue(value: AuditJsonValue | undefined, field?: string): s
   }
   if (field === "dashboard_sections" && typeof value === "object" && !Array.isArray(value)) {
     return formatDashboardSectionsSummary(value as Readonly<Record<string, unknown>>);
+  }
+  if (leafField === "checkout_desktop_layout" && isCheckoutDesktopLayout(value)) {
+    return CHECKOUT_DESKTOP_LAYOUT_LABELS[value];
+  }
+  if (leafField === "checkout_brand_accent" && isCheckoutBrandAccent(value)) {
+    return CHECKOUT_BRAND_ACCENT_LABELS[value];
+  }
+  if (leafField === "checkout_locale" && isCheckoutLocale(value)) {
+    return CHECKOUT_LOCALE_LABELS[value];
   }
   return typeof value === "string" ? (value || "（空）") : JSON.stringify(value, null, 2);
 }

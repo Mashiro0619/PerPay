@@ -1,5 +1,10 @@
 import { isSameOriginUrl } from "@/lib/origin";
 import {
+  getCheckoutMessages,
+  isResolvedCheckoutLocale,
+  resolveCheckoutLocale,
+} from "../../../src/shared/checkout-i18n";
+import {
   checkoutState,
   initialCheckoutState,
   parseCheckoutPayload,
@@ -70,6 +75,21 @@ export function createCheckoutController(initial: CheckoutInitial) {
     state = { ...state, ...patch };
     for (const listener of listeners) listener();
   };
+  const initialLocaleWasAuto = initial.checkout?.display?.locale === "auto";
+  const copy = () => {
+    const configured = state.order?.display?.locale;
+    const resolved = isResolvedCheckoutLocale(configured)
+      ? configured
+      : configured === "auto"
+        ? (initialLocaleWasAuto && initial.resolvedLocale
+            ? initial.resolvedLocale
+            : resolveCheckoutLocale(
+                "auto",
+                typeof navigator !== "undefined" ? navigator.languages : null,
+              ))
+        : (initial.resolvedLocale ?? "zh-CN");
+    return getCheckoutMessages(resolved).controller;
+  };
   const stopTimer = () => {
     clearTimeout(timer);
     timer = undefined;
@@ -103,7 +123,7 @@ export function createCheckoutController(initial: CheckoutInitial) {
       manualDeadline = 0;
       emit({
         busy: false,
-        feedback: "仍在查询付款结果，页面会自动更新，请勿重复付款。",
+        feedback: copy().stillChecking,
       });
     }
     const now = currentServerTime();
@@ -117,8 +137,9 @@ export function createCheckoutController(initial: CheckoutInitial) {
     active?.abort();
     active = undefined;
     inflight = undefined;
+    manualTracking = false;
     manualDeadline = 0;
-    emit({ busy: false });
+    emit(state.busy ? { busy: false, feedback: "" } : { busy: false });
     stopTimer();
   }
   function visibility() {
@@ -139,13 +160,13 @@ export function createCheckoutController(initial: CheckoutInitial) {
     abort();
     emit({
       unavailable: true,
-      message: "网络已断开，恢复连接后会自动刷新订单状态。",
+      message: copy().offline,
     });
   }
   function online() {
     if (!alive) return;
     failures = 0;
-    emit({ unavailable: false, message: "网络已恢复，正在刷新订单状态…" });
+    emit({ unavailable: false, message: copy().online });
     if (interval() !== null) void refresh();
   }
   function hide() {
@@ -218,7 +239,7 @@ export function createCheckoutController(initial: CheckoutInitial) {
     if (manual) {
       manualTracking = checking;
       manualDeadline = mono() + 30000;
-      emit({ busy: true, feedback: checking ? "正在查询付款结果…" : "" });
+      emit({ busy: true, feedback: checking ? copy().checking : "" });
     }
     const task = (async () => {
     let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -251,8 +272,8 @@ export function createCheckoutController(initial: CheckoutInitial) {
           emit({
             busy: false,
             feedback: hasOrder
-              ? "本次查询未完成，页面会继续自动刷新，请勿重复付款。"
-              : "暂时无法获取订单，页面会继续自动刷新。",
+              ? copy().queryIncompleteOrder
+              : copy().queryIncompleteMissing,
           });
         }
         if (response.status === 404) {
@@ -274,7 +295,7 @@ export function createCheckoutController(initial: CheckoutInitial) {
           const delay = retryDelay(response.headers.get("retry-after"), 1000);
           emit({
             retryAt: Date.now() + delay,
-            message: "查询过于频繁，请稍候，页面会自动刷新。",
+            message: copy().rateLimited,
             ...(!state.order ? { visual: "RATE_LIMITED" as const } : {}),
           });
           schedule(delay);
@@ -296,7 +317,7 @@ export function createCheckoutController(initial: CheckoutInitial) {
                 message: "",
               }
             : {
-                message: "订单状态暂时无法刷新，当前显示的是上次获取的结果。",
+                message: copy().refreshUnavailable,
               }),
         });
         schedule(delay);
@@ -335,10 +356,10 @@ export function createCheckoutController(initial: CheckoutInitial) {
             emit({
               feedback:
                 progress.state === "WAITING"
-                  ? `正在排队查询，约 ${progress.retry_after_seconds} 秒后自动刷新，请稍候。`
+                  ? copy().queueWaiting(progress.retry_after_seconds)
                   : progress.state === "SCANNING"
-                    ? "正在查询付款记录，请稍候…"
-                    : "正在确认付款结果，请稍候…",
+                    ? copy().scanning
+                    : copy().reconciling,
             });
         } else {
           manualTracking = false;
@@ -347,10 +368,10 @@ export function createCheckoutController(initial: CheckoutInitial) {
             busy: false,
             feedback:
               progress?.state === "COMPLETED"
-                ? "暂未查到付款，支付宝到账可能有几秒延迟，页面会自动刷新，请勿重复付款。"
+                ? copy().notFoundCompleted
                 : progress?.state === "FAILED"
-                  ? "暂未查到付款或同步稍有延迟，页面会自动刷新，请勿重复付款。"
-                  : "付款结果同步中，页面会自动刷新，请勿重复付款。",
+                  ? copy().notFoundFailed
+                  : copy().syncing,
           });
         }
       }
@@ -375,14 +396,14 @@ export function createCheckoutController(initial: CheckoutInitial) {
         emit({
           busy: false,
           feedback: hasOrder
-            ? "查询暂时失败，页面会继续自动刷新，请勿重复付款。"
-            : "暂时无法获取订单，页面会继续自动刷新。",
+            ? copy().queryFailedOrder
+            : copy().queryIncompleteMissing,
         });
       }
       emit({
         message: wasTimedOut
-          ? "刷新超时，页面会自动重试。"
-          : "订单状态暂时无法刷新，当前显示的是上次获取的结果。",
+          ? copy().refreshTimeout
+          : copy().refreshUnavailable,
       });
       schedule(Math.min(30000, 1000 * 2 ** Math.min(failures, 5)));
     } finally {

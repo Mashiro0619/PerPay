@@ -39,6 +39,7 @@ export const HTTP_ERROR_CODES = Object.freeze([
   "candidate_set_changed",
   "checkout_code_generation_failed",
   "checkout_code_not_found",
+  "checkout_logo_not_found",
   "checkout_not_found",
   "csrf_invalid",
   "duplicate_json_key",

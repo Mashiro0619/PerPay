@@ -12,9 +12,16 @@ import { integerUnits, siteTimeoutError, siteTimeoutSeconds } from "@/lib/site-t
 import {
   CHECKOUT_HELP_LABEL_MAX_LENGTH,
   CHECKOUT_TEXT_MAX_LENGTH,
+  DEFAULT_CHECKOUT_BRAND_ACCENT,
   DEFAULT_CHECKOUT_COPY,
+  DEFAULT_CHECKOUT_DESKTOP_LAYOUT,
   DEFAULT_CHECKOUT_HELP_LABEL,
+  isCheckoutBrandAccent,
 } from "../../../src/shared/checkout-display";
+import {
+  DEFAULT_CHECKOUT_LOCALE,
+  isCheckoutLocale,
+} from "../../../src/shared/checkout-i18n";
 import {
   Field,
   FieldContent,
@@ -34,6 +41,11 @@ import {
   type CheckoutPreviewState,
   type CheckoutPreviewViewport,
 } from "@/components/CheckoutDisplayPreview";
+import { CheckoutDesktopLayoutPicker } from "@/components/CheckoutDesktopLayoutPicker";
+import { CheckoutAutoReturnField } from "@/components/CheckoutAutoReturnField";
+import { CheckoutBrandAccentPicker } from "@/components/CheckoutBrandAccentPicker";
+import { CheckoutLocalePicker } from "@/components/CheckoutLocalePicker";
+import { CheckoutLogoUpload } from "@/components/CheckoutLogoUpload";
 import { cn } from "@/lib/utils";
 
 type SiteDisplayToggleKey =
@@ -41,9 +53,14 @@ type SiteDisplayToggleKey =
   | "checkout_show_merchant_order_no"
   | "checkout_show_countdown"
   | "checkout_show_amount_adjustment"
-  | "checkout_show_qr_tools"
   | "checkout_show_alipay_launch"
   | "checkout_show_theme_toggle";
+
+type SiteDisplayCopyToggleKey =
+  | "checkout_show_payment_instructions"
+  | "checkout_show_expired_detail"
+  | "checkout_show_disputed_detail"
+  | "checkout_show_closed_detail";
 
 type SiteDisplayCopyKey =
   | "checkout_payment_instructions"
@@ -53,6 +70,13 @@ type SiteDisplayCopyKey =
   | "checkout_expired_detail"
   | "checkout_disputed_detail"
   | "checkout_closed_detail";
+
+const SITE_DISPLAY_COPY_TOGGLE_SUFFIXES = [
+  ".checkout_show_payment_instructions",
+  ".checkout_show_expired_detail",
+  ".checkout_show_disputed_detail",
+  ".checkout_show_closed_detail",
+] as const;
 
 const SITE_DISPLAY_TOGGLES: ReadonlyArray<{
   readonly key: SiteDisplayToggleKey;
@@ -67,7 +91,7 @@ const SITE_DISPLAY_TOGGLES: ReadonlyArray<{
   {
     key: "checkout_show_merchant_order_no",
     label: "显示商家订单号",
-    description: "在订单信息区展示商家订单号与复制按钮。",
+    description: "在订单信息区展示商家订单号，点击即可复制。",
   },
   {
     key: "checkout_show_countdown",
@@ -77,16 +101,11 @@ const SITE_DISPLAY_TOGGLES: ReadonlyArray<{
   {
     key: "checkout_show_amount_adjustment",
     label: "显示金额微调明细",
-    description: "在订单信息区展示原价与自动核对微调拆解；应付金额始终保留以防付错。",
-  },
-  {
-    key: "checkout_show_qr_tools",
-    label: "显示二维码工具栏",
-    description: "在二维码下方提供“放大二维码”与“保存二维码”操作。",
+    description: "在订单信息区展示原价与自动核对微调拆解（关闭时同时隐藏微调提示文案）；应付金额始终保留以防付错。",
   },
   {
     key: "checkout_show_alipay_launch",
-    label: "显示“打开支付宝”快捷按钮",
+    label: "显示“打开支付宝”按钮",
     description: "在手机端待付款页展示免扫码一键跳转支付宝按钮。",
   },
   {
@@ -101,18 +120,21 @@ const SITE_DISPLAY_COPY_FIELDS: ReadonlyArray<{
   readonly label: string;
   readonly placeholder: string;
   readonly hint?: string;
+  readonly optionalToggle?: boolean;
+  readonly toggleKey?: SiteDisplayCopyToggleKey;
 }> = [
   {
     key: "checkout_payment_instructions",
     label: "待付款指引文案",
     placeholder: DEFAULT_CHECKOUT_COPY.paymentInstructionsDesktop,
     hint: "支持 {amount} 代表实付金额；留空按设备自动使用系统默认指引。",
+    toggleKey: "checkout_show_payment_instructions",
   },
   {
     key: "checkout_adjustment_hint",
     label: "金额微调提示文案",
     placeholder: "选填，例如：为自动核对已微调 +{offset}，请按此金额付款",
-    hint: "选填，支持 {offset} 代表微调金额（如 ¥0.01）；留空不额外展示（右侧明细区已展示微调）。",
+    hint: "选填，支持 {offset} 代表微调金额（如 ¥0.01）；留空不额外展示（订单信息区已展示微调）。",
   },
   {
     key: "checkout_notice",
@@ -124,22 +146,29 @@ const SITE_DISPLAY_COPY_FIELDS: ReadonlyArray<{
     key: "checkout_confirmed_detail",
     label: "付款成功说明",
     placeholder: "选填，例如：权益已自动生效，请点击返回商家查看。",
-    hint: "默认关闭无文案；留空不展示说明。",
+    hint: "默认关闭无文案；开启后可在付款成功页展示自定义说明。",
+    optionalToggle: true,
   },
   {
     key: "checkout_expired_detail",
     label: "付款时间已过说明",
     placeholder: DEFAULT_CHECKOUT_COPY.expiredDetail,
+    hint: "留空使用系统默认说明。",
+    toggleKey: "checkout_show_expired_detail",
   },
   {
     key: "checkout_disputed_detail",
     label: "付款待商家核实说明",
     placeholder: DEFAULT_CHECKOUT_COPY.disputedDetail,
+    hint: "留空使用系统默认说明。",
+    toggleKey: "checkout_show_disputed_detail",
   },
   {
     key: "checkout_closed_detail",
     label: "订单已关闭说明",
     placeholder: DEFAULT_CHECKOUT_COPY.closedDetail,
+    hint: "留空使用系统默认说明。",
+    toggleKey: "checkout_show_closed_detail",
   },
 ];
 
@@ -170,7 +199,11 @@ export function SitePolicyFields({
   const displayId = useId();
   const hasCustomCheckoutCopy = Boolean(
     value.display.checkout_help_label ||
-      SITE_DISPLAY_COPY_FIELDS.some((item) => Boolean(value.display[item.key])),
+      SITE_DISPLAY_COPY_FIELDS.some(
+        (item) =>
+          Boolean(value.display[item.key]) ||
+          Boolean(item.toggleKey && value.display[item.toggleKey] === false),
+      ),
   );
   const timeoutRaw = secondsDraft ?? siteTimeoutSeconds(value.notification_delivery.timeout_milliseconds);
   const [timeoutTouched, setTimeoutTouched] = useState(false);
@@ -189,10 +222,28 @@ export function SitePolicyFields({
     useState<CheckoutPreviewState>("UNPAID");
   const [previewViewport, setPreviewViewport] =
     useState<CheckoutPreviewViewport>("desktop");
+  const [confirmedDetailEnabled, setConfirmedDetailEnabled] = useState(() =>
+    Boolean(value.display.checkout_confirmed_detail),
+  );
+  const localConfirmedEditRef = useRef(false);
+  useEffect(() => {
+    if (value.display.checkout_confirmed_detail) {
+      localConfirmedEditRef.current = false;
+      setConfirmedDetailEnabled(true);
+    } else if (localConfirmedEditRef.current) {
+      localConfirmedEditRef.current = false;
+    } else {
+      setConfirmedDetailEnabled(false);
+    }
+  }, [value.display.checkout_confirmed_detail]);
   const notificationPolicyOpen = expandedNotificationPolicy || advanced;
   const content = useRef<HTMLDivElement>(null);
+  const displayContentRef = useRef<HTMLFieldSetElement>(null);
   const failedAdvanced = Object.keys(errors).some((key) =>
     key.includes("notification_delivery."),
+  );
+  const hasDisplayError = Object.keys(errors).some((key) =>
+    key.includes("display."),
   );
   useEffect(() => {
     const displayErrorKey = Object.keys(errors).find((key) =>
@@ -201,16 +252,37 @@ export function SitePolicyFields({
     if (!displayErrorKey) return;
     if (
       displayErrorKey.endsWith(".checkout_name") ||
+      displayErrorKey.endsWith(".checkout_logo_png_base64") ||
+      displayErrorKey.endsWith(".checkout_brand_accent") ||
+      displayErrorKey.endsWith(".checkout_locale") ||
       displayErrorKey.endsWith(".checkout_help_url") ||
-      displayErrorKey.endsWith(".checkout_show_product_name")
+      displayErrorKey.endsWith(".checkout_desktop_layout")
     ) {
       setDisplaySubTab("basic");
-    } else if (displayErrorKey.includes("checkout_show_")) {
+    } else if (
+      SITE_DISPLAY_COPY_TOGGLE_SUFFIXES.some((suffix) =>
+        displayErrorKey.endsWith(suffix),
+      )
+    ) {
+      setDisplaySubTab("copy");
+    } else if (
+      displayErrorKey.includes("checkout_show_") ||
+      displayErrorKey.endsWith(".checkout_auto_return_seconds")
+    ) {
       setDisplaySubTab("modules");
     } else {
       setDisplaySubTab("copy");
     }
   }, [errors]);
+  useEffect(() => {
+    if (!hasDisplayError) return;
+    const frame = requestAnimationFrame(() => {
+      displayContentRef.current
+        ?.querySelector<HTMLElement>('[aria-invalid="true"]')
+        ?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [displaySubTab, errors, hasDisplayError]);
   useEffect(() => {
     if (failedAdvanced || (timeoutSubmitted && clientTimeoutError)) setAdvanced(true);
   }, [errors, failedAdvanced, timeoutSubmitted, clientTimeoutError]);
@@ -328,7 +400,7 @@ export function SitePolicyFields({
         </FieldSet>
       )}
       {(!section || section === "display") && (
-        <FieldSet disabled={disabled} className="gap-4">
+        <FieldSet ref={displayContentRef} disabled={disabled} className="gap-4">
           <FieldLegend className={section ? "sr-only" : undefined}>收银台展示</FieldLegend>
           <Tabs
             value={displaySubTab}
@@ -377,25 +449,61 @@ export function SitePolicyFields({
                   value={value.display.checkout_help_url ?? ""}
                   onChange={(text) =>
                     change((p) => {
-                      p.display.checkout_help_url = text || null;
+                      p.display.checkout_help_url = text.trim() === "" ? null : text;
                     })
                   }
                 />
-                <Field orientation="horizontal" data-disabled={disabled}>
-                  <FieldLabel htmlFor={displayId + "-show-product-basic"}>
-                    显示商品名称
-                  </FieldLabel>
-                  <Switch
-                    id={displayId + "-show-product-basic"}
-                    disabled={disabled}
-                    checked={value.display.checkout_show_product_name}
-                    onCheckedChange={(checked) =>
-                      change((p) => {
-                        p.display.checkout_show_product_name = checked;
-                      })
-                    }
-                  />
-                </Field>
+                <CheckoutDesktopLayoutPicker
+                  value={
+                    value.display.checkout_desktop_layout ??
+                    DEFAULT_CHECKOUT_DESKTOP_LAYOUT
+                  }
+                  disabled={disabled}
+                  error={error("display.checkout_desktop_layout")}
+                  onChange={(layout) =>
+                    change((p) => {
+                      p.display.checkout_desktop_layout = layout;
+                    })
+                  }
+                />
+                <CheckoutLogoUpload
+                  value={value.display.checkout_logo_png_base64 ?? null}
+                  disabled={disabled}
+                  error={error("display.checkout_logo_png_base64")}
+                  onChange={(logo) =>
+                    change((p) => {
+                      p.display.checkout_logo_png_base64 = logo;
+                    })
+                  }
+                />
+                <CheckoutBrandAccentPicker
+                  value={
+                    isCheckoutBrandAccent(value.display.checkout_brand_accent)
+                      ? value.display.checkout_brand_accent
+                      : DEFAULT_CHECKOUT_BRAND_ACCENT
+                  }
+                  disabled={disabled}
+                  error={error("display.checkout_brand_accent")}
+                  onChange={(accent) =>
+                    change((p) => {
+                      p.display.checkout_brand_accent = accent;
+                    })
+                  }
+                />
+                <CheckoutLocalePicker
+                  value={
+                    isCheckoutLocale(value.display.checkout_locale)
+                      ? value.display.checkout_locale
+                      : DEFAULT_CHECKOUT_LOCALE
+                  }
+                  disabled={disabled}
+                  error={error("display.checkout_locale")}
+                  onChange={(locale) =>
+                    change((p) => {
+                      p.display.checkout_locale = locale;
+                    })
+                  }
+                />
               </div>
             </TabsContent>
 
@@ -443,6 +551,16 @@ export function SitePolicyFields({
                         </div>
                       );
                     })}
+                    <CheckoutAutoReturnField
+                      value={value.display.checkout_auto_return_seconds ?? null}
+                      disabled={disabled}
+                      error={error("display.checkout_auto_return_seconds")}
+                      onChange={(nextSeconds) =>
+                        change((p) => {
+                          p.display.checkout_auto_return_seconds = nextSeconds;
+                        })
+                      }
+                    />
                   </div>
                 </FieldContent>
               </Field>
@@ -452,7 +570,7 @@ export function SitePolicyFields({
               <div className="flex flex-col gap-4" data-site-display-copy>
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <p className="text-xs text-muted-foreground">
-                    所有文案均提供系统默认内容；留空即使用默认文案，可随时恢复默认。
+                    有系统默认内容的字段留空即使用默认文案；选填项留空则不展示，可随时恢复默认。
                   </p>
                   {hasCustomCheckoutCopy && (
                     <Button
@@ -460,14 +578,16 @@ export function SitePolicyFields({
                       variant="outline"
                       size="sm"
                       disabled={disabled}
-                      onClick={() =>
+                      onClick={() => {
+                        setConfirmedDetailEnabled(false);
                         change((p) => {
                           p.display.checkout_help_label = null;
                           for (const item of SITE_DISPLAY_COPY_FIELDS) {
                             p.display[item.key] = null;
+                            if (item.toggleKey) p.display[item.toggleKey] = true;
                           }
-                        })
-                      }
+                        });
+                      }}
                     >
                       <RotateCcw aria-hidden="true" data-icon="inline-start" />
                       恢复全部默认文案
@@ -490,24 +610,69 @@ export function SitePolicyFields({
                     })
                   }
                 />
-                {SITE_DISPLAY_COPY_FIELDS.map((item) => (
-                  <OptionalCopyField
-                    key={item.key}
-                    id={`${displayId}-${item.key}`}
-                    label={item.label}
-                    placeholder={item.placeholder}
-                    hint={item.hint}
-                    maxLength={CHECKOUT_TEXT_MAX_LENGTH}
-                    value={value.display[item.key] ?? ""}
-                    error={error(`display.${item.key}`)}
-                    disabled={disabled}
-                    onChange={(text) =>
-                      change((p) => {
-                        p.display[item.key] = text === "" ? null : text;
-                      })
-                    }
-                  />
-                ))}
+                {SITE_DISPLAY_COPY_FIELDS.map((item) => {
+                  const currentValue = value.display[item.key] ?? "";
+                  const adjustmentDependencyOff =
+                    item.key === "checkout_adjustment_hint" &&
+                    value.display.checkout_show_amount_adjustment === false;
+                  const optionalOpen =
+                    confirmedDetailEnabled || currentValue.length > 0;
+                  return (
+                    <OptionalCopyField
+                      key={item.key}
+                      id={`${displayId}-${item.key}`}
+                      label={item.label}
+                      placeholder={item.placeholder}
+                      hint={
+                        adjustmentDependencyOff
+                          ? "“显示金额微调明细”已关闭，开启后该提示才会在收银台展示。"
+                          : item.hint
+                      }
+                      maxLength={CHECKOUT_TEXT_MAX_LENGTH}
+                      value={currentValue}
+                      error={
+                        error(`display.${item.key}`) ??
+                        (item.toggleKey
+                          ? error(`display.${item.toggleKey}`)
+                          : undefined)
+                      }
+                      disabled={disabled}
+                      disabledLabel={item.optionalToggle ? "默认关闭" : "已关闭"}
+                      enabled={
+                        item.optionalToggle
+                          ? optionalOpen
+                          : item.toggleKey
+                            ? value.display[item.toggleKey] !== false
+                            : undefined
+                      }
+                      onEnabledChange={
+                        item.optionalToggle
+                          ? (checked) => {
+                              setConfirmedDetailEnabled(checked);
+                              if (!checked) {
+                                change((p) => {
+                                  p.display[item.key] = null;
+                                });
+                              }
+                            }
+                          : item.toggleKey
+                            ? (checked) =>
+                                change((p) => {
+                                  p.display[item.toggleKey!] = checked;
+                                })
+                            : undefined
+                      }
+                      onChange={(text) => {
+                        if (item.optionalToggle) {
+                          localConfirmedEditRef.current = true;
+                        }
+                        change((p) => {
+                          p.display[item.key] = text === "" ? null : text;
+                        });
+                      }}
+                    />
+                  );
+                })}
               </div>
             </TabsContent>
 
@@ -756,6 +921,9 @@ function OptionalCopyField({
   maxLength,
   disabled,
   multiline = true,
+  disabledLabel = "已关闭",
+  enabled,
+  onEnabledChange,
 }: {
   id: string;
   label: string;
@@ -767,54 +935,83 @@ function OptionalCopyField({
   maxLength: number;
   disabled?: boolean;
   multiline?: boolean;
+  disabledLabel?: string;
+  enabled?: boolean | undefined;
+  onEnabledChange?: ((enabled: boolean) => void) | undefined;
 }) {
   const errorId = id + "-error";
   const hintId = id + "-hint";
+  const isEnabled = enabled ?? true;
+  const description = !isEnabled
+    ? disabledLabel === "默认关闭"
+      ? hint
+      : "已关闭，收银台不展示此文案。"
+    : hint;
   const describedBy =
-    [hint && hintId, error && errorId].filter(Boolean).join(" ") || undefined;
+    [description && hintId, error && errorId].filter(Boolean).join(" ") ||
+    undefined;
   return (
     <Field data-invalid={!!error} data-disabled={disabled}>
       <div className="flex items-center justify-between gap-2">
-        <FieldLabel htmlFor={id}>{label}</FieldLabel>
-        {value.length > 0 && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            aria-label={"恢复默认：" + label}
-            className="h-auto px-1.5 py-0.5 text-xs text-muted-foreground hover:text-foreground"
-            disabled={disabled}
-            onClick={() => onChange("")}
-          >
-            恢复默认
-          </Button>
-        )}
+        <FieldLabel htmlFor={isEnabled ? id : `${id}-toggle`}>{label}</FieldLabel>
+        <div className="flex items-center gap-2">
+          {isEnabled && value.length > 0 && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              aria-label={"恢复默认：" + label}
+              className="h-auto px-1.5 py-0.5 text-xs text-muted-foreground hover:text-foreground"
+              disabled={disabled}
+              onClick={() => onChange("")}
+            >
+              恢复默认
+            </Button>
+          )}
+          {onEnabledChange && (
+            <>
+              <span className="text-xs text-muted-foreground">
+                {isEnabled ? "已开启" : disabledLabel}
+              </span>
+              <Switch
+                id={`${id}-toggle`}
+                aria-label={`显示${label}`}
+                aria-invalid={!isEnabled && !!error ? true : undefined}
+                aria-describedby={!isEnabled ? describedBy : undefined}
+                disabled={disabled}
+                checked={isEnabled}
+                onCheckedChange={onEnabledChange}
+              />
+            </>
+          )}
+        </div>
       </div>
-      {multiline ? (
-        <Textarea
-          id={id}
-          aria-invalid={!!error}
-          aria-describedby={describedBy}
-          rows={2}
-          maxLength={maxLength}
-          placeholder={placeholder}
-          value={value}
-          disabled={disabled}
-          onChange={(event) => onChange(event.target.value)}
-        />
-      ) : (
-        <Input
-          id={id}
-          aria-invalid={!!error}
-          aria-describedby={describedBy}
-          maxLength={maxLength}
-          placeholder={placeholder}
-          value={value}
-          disabled={disabled}
-          onChange={(event) => onChange(event.target.value)}
-        />
-      )}
-      {hint && <FieldDescription id={hintId}>{hint}</FieldDescription>}
+      {isEnabled &&
+        (multiline ? (
+          <Textarea
+            id={id}
+            aria-invalid={!!error}
+            aria-describedby={describedBy}
+            rows={2}
+            maxLength={maxLength}
+            placeholder={placeholder}
+            value={value}
+            disabled={disabled}
+            onChange={(event) => onChange(event.target.value)}
+          />
+        ) : (
+          <Input
+            id={id}
+            aria-invalid={!!error}
+            aria-describedby={describedBy}
+            maxLength={maxLength}
+            placeholder={placeholder}
+            value={value}
+            disabled={disabled}
+            onChange={(event) => onChange(event.target.value)}
+          />
+        ))}
+      {description && <FieldDescription id={hintId}>{description}</FieldDescription>}
       {error && <FieldError id={errorId}>{error}</FieldError>}
     </Field>
   );
