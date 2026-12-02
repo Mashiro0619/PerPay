@@ -1,7 +1,8 @@
 import type { InstanceSettingsView } from "../src/settings/service.ts";
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { describe, it } from "node:test";
+import { IdentityTransaction } from "../src/database/identity-store.ts";
 import { createApp } from "../src/http/app.ts";
 import { signApiRequest } from "../src/security/api-signature.ts";
 import { createOrderRequestSchema } from "../src/orders/model.ts";
@@ -300,5 +301,116 @@ it("returns precise website and template field errors without writing invalid dr
     assert.equal(response.status, 422);
     assert.ok((await response.json() as { error: { fields: Record<string, string> } }).error.fields["policy.display.checkout_help_url"]);
     assert.deepEqual(f.sites.defaults(), defaults);
+  } finally { f.close(); }
+});
+
+it("replays persisted v1.0.0 site creation requests through POST /api/admin/v1/sites while enforcing conflict and duplicate-key checks", async () => {
+  const f = await fixture();
+  try {
+    const defaults = f.sites.defaults().policy;
+    const legacyDisplay = {
+      checkout_name: "旧版收银台",
+      checkout_help_url: null,
+      checkout_help_label: null,
+      checkout_show_product_name: true,
+      checkout_show_merchant_order_no: true,
+      checkout_show_countdown: true,
+      checkout_show_amount_adjustment: true,
+      checkout_show_qr_tools: false,
+      checkout_show_alipay_launch: true,
+      checkout_show_theme_toggle: true,
+      checkout_payment_instructions: null,
+      checkout_adjustment_hint: null,
+      checkout_notice: null,
+      checkout_confirmed_detail: null,
+      checkout_expired_detail: null,
+      checkout_disputed_detail: null,
+      checkout_closed_detail: null,
+    };
+    const legacyConfiguration = {
+      name: "升级前建站",
+      accepting_orders: true,
+      notifications_enabled: false,
+      notification_origin: null,
+      return_origin: null,
+      policy: {
+        orders: defaults.orders,
+        display: legacyDisplay,
+        notification_delivery: defaults.notification_delivery,
+      },
+    };
+    const seedLegacy = (operationId: string, clientId: string, customClientId?: string) => {
+      const fingerprint = createHash("sha256")
+        .update(JSON.stringify(customClientId === undefined ? legacyConfiguration : { client_id: customClientId, configuration: legacyConfiguration }))
+        .digest("hex");
+      f.database.write(connection => {
+        new IdentityTransaction(connection).ensureApiClientIdentity(clientId, 1000);
+        connection.prepare("INSERT INTO sites(client_id, revision, configuration, created_at, updated_at, deleted_at) VALUES (?, 0, ?, 1000, 1000, NULL)")
+          .run(clientId, JSON.stringify(legacyConfiguration));
+        connection.prepare("INSERT INTO site_api_client_ids(api_client_id, client_id, is_current, created_at) VALUES (?, ?, 1, 1000)")
+          .run(clientId, clientId);
+        connection.prepare("INSERT INTO site_creation_requests(operation_id, request_fingerprint, client_id, created_at) VALUES (?, ?, ?, 1000)")
+          .run(operationId, fingerprint, clientId);
+      });
+    };
+
+    const autoOp = randomUUID();
+    seedLegacy(autoOp, "site_http_legacy_auto");
+    const autoReplay = await f.app.request("/api/admin/v1/sites", {
+      method: "POST",
+      headers: f.headers,
+      body: JSON.stringify({ operation_id: autoOp, configuration: legacyConfiguration }),
+    });
+    assert.equal(autoReplay.status, 201, await autoReplay.clone().text());
+    assert.equal(autoReplay.headers.get("location"), "/api/admin/v1/sites/site_http_legacy_auto");
+    assert.equal(((await autoReplay.json()) as { data: { client_id: string } }).data.client_id, "site_http_legacy_auto");
+
+    const customOp = randomUUID();
+    seedLegacy(customOp, "Http.Legacy-1", "Http.Legacy-1");
+    const customReplay = await f.app.request("/api/admin/v1/sites", {
+      method: "POST",
+      headers: f.headers,
+      body: JSON.stringify({ operation_id: customOp, client_id: "Http.Legacy-1", configuration: legacyConfiguration }),
+    });
+    assert.equal(customReplay.status, 201, await customReplay.clone().text());
+    assert.equal(((await customReplay.json()) as { data: { client_id: string } }).data.client_id, "Http.Legacy-1");
+
+    // Flipping checkout_show_qr_tools or adding a v1.1 display field under the same operation_id must still 409.
+    const flippedQr = await f.app.request("/api/admin/v1/sites", {
+      method: "POST",
+      headers: f.headers,
+      body: JSON.stringify({
+        operation_id: autoOp,
+        configuration: {
+          ...legacyConfiguration,
+          policy: { ...legacyConfiguration.policy, display: { ...legacyDisplay, checkout_show_qr_tools: true } },
+        },
+      }),
+    });
+    assert.equal(flippedQr.status, 409);
+    assert.equal(((await flippedQr.json()) as { error: { code: string } }).error.code, "site_operation_conflict");
+
+    const addedV11Field = await f.app.request("/api/admin/v1/sites", {
+      method: "POST",
+      headers: f.headers,
+      body: JSON.stringify({
+        operation_id: autoOp,
+        configuration: {
+          ...legacyConfiguration,
+          policy: { ...legacyConfiguration.policy, display: { ...legacyDisplay, checkout_brand_accent: "emerald" } },
+        },
+      }),
+    });
+    assert.equal(addedV11Field.status, 409);
+    assert.equal(((await addedV11Field.json()) as { error: { code: string } }).error.code, "site_operation_conflict");
+
+    // Duplicate JSON keys must still be rejected with 400 duplicate_json_key before processing.
+    const dupKey = await f.app.request("/api/admin/v1/sites", {
+      method: "POST",
+      headers: f.headers,
+      body: `{"operation_id":"${autoOp}","operation_id":"${autoOp}","configuration":${JSON.stringify(legacyConfiguration)}}`,
+    });
+    assert.equal(dupKey.status, 400);
+    assert.equal(((await dupKey.json()) as { error: { code: string } }).error.code, "duplicate_json_key");
   } finally { f.close(); }
 });

@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { EpayStore } from "../epay/store.ts";
 import { LIVE_NOTIFICATION_TARGET } from "../notifications/live-target.ts";
 import type { DatabaseSync } from "node:sqlite";
@@ -13,6 +13,7 @@ import { SiteSecretCipher } from "./crypto.ts";
 import { checkoutLogoVersion } from "../shared/checkout-logo.ts";
 import {
   changeSiteClientIdInputSchema, fingerprintSiteClientIdChange,
+  fingerprintSiteCreationPayload, legacySiteCreationFingerprints,
   createSiteInputSchema, generateSiteClientId, siteClientIdSchema, siteConfigurationSchema,
   sitePolicySchema, updateSiteDefaultsInputSchema, updateSiteInputSchema,
   type SiteConfiguration, type SitePolicy, type SiteSnapshot,
@@ -119,18 +120,24 @@ export class SiteStore {
     });
   }
 
-  create(input: unknown, audit: SettingsAuditContext, now = Date.now()): SiteSnapshot {
+  create(
+    input: unknown,
+    audit: SettingsAuditContext,
+    now = Date.now(),
+    options?: { readonly legacyFingerprints?: readonly string[] },
+  ): SiteSnapshot {
     const parsed = createSiteInputSchema.parse(input);
     if (parsed.configuration.notifications_enabled) throw new SiteError("site_secret_missing", "请先创建网站并生成通知签名密钥，再开启通知。");
-    // Omitted IDs retain the exact fingerprint used by existing creation records.
-    const serialized = JSON.stringify(parsed.client_id === undefined
-      ? parsed.configuration
-      : { client_id: parsed.client_id, configuration: parsed.configuration });
-    const fingerprint = createHash("sha256").update(serialized).digest("hex");
+    const fingerprint = fingerprintSiteCreationPayload(parsed.client_id, parsed.configuration);
     return this.#database.write(connection => {
       const previous = connection.prepare("SELECT client_id, request_fingerprint FROM site_creation_requests WHERE operation_id = ?").get(parsed.operation_id) as { client_id: string; request_fingerprint: string } | undefined;
       if (previous) {
-        if (previous.request_fingerprint !== fingerprint) throw new SiteError("site_operation_conflict", "创建请求已用于其他网站配置。");
+        const matchesCurrent = previous.request_fingerprint === fingerprint;
+        const legacyCandidates = options?.legacyFingerprints ?? legacySiteCreationFingerprints(input);
+        const matchesLegacy = !matchesCurrent && legacyCandidates.includes(previous.request_fingerprint);
+        if (!matchesCurrent && !matchesLegacy) {
+          throw new SiteError("site_operation_conflict", "创建请求已用于其他网站配置。");
+        }
         const row = connection.prepare(siteSelect(connection) + " WHERE site.client_id = ?").get(previous.client_id) as unknown as SiteRow | undefined;
         if (!row) throw new Error("website creation record has no website");
         return mapSite(row);

@@ -12,7 +12,7 @@ import { HistoryArchiveError } from "../archive/model.ts";
 import type { MaintenanceController } from "../maintenance/controller.ts";
 import { MaintenanceError, maintenanceRequestSchema } from "../maintenance/model.ts";
 import { EpayError, hasEpaySchema, readEpayOrder } from "../epay/store.ts";
-import { changeSiteClientIdInputSchema, createSiteInputSchema, updateSiteInputSchema, updateSiteDefaultsInputSchema, siteClientIdSchema, type SiteSnapshot } from "../sites/model.ts";
+import { changeSiteClientIdInputSchema, createSiteInputSchema, legacySiteCreationFingerprints, updateSiteInputSchema, updateSiteDefaultsInputSchema, siteClientIdSchema, type SiteSnapshot } from "../sites/model.ts";
 import { collectionPolicyInputSchema } from "../settings/collection-policy.ts";
 import { readLedgerFailureDiagnostic, type LedgerDiagnostics } from "../ledger/diagnostics.ts";
 import { HealthProbeCache } from "../infrastructure/health-probe-cache.ts";
@@ -1233,8 +1233,9 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       return context.json({ data: rows.map(serializeSite), page: { next_cursor: rows.length === Number(rawLimit) ? rows.at(-1)!.clientId : null } });
     });
     app.post("/api/admin/v1/sites", adminSession, financialWrite, async context => {
-      const body = await readJson(context, createSiteInputSchema, MAX_SITE_JSON_BODY_BYTES);
-      const result = sites.create(body, siteWrite(context));
+      const { data: body, raw } = await readJsonWithRaw(context, createSiteInputSchema, MAX_SITE_JSON_BODY_BYTES);
+      const legacyFingerprints = legacySiteCreationFingerprints(raw);
+      const result = sites.create(body, siteWrite(context), Date.now(), { legacyFingerprints });
       context.header("location", "/api/admin/v1/sites/" + encodeURIComponent(result.clientId));
       return context.json({ data: serializeSite(result) }, 201);
     });
@@ -2645,17 +2646,31 @@ async function readJson<T>(
   schema: z.ZodType<T>,
   maximumBytes: number,
 ): Promise<T> {
+  return (await readJsonWithRaw(context, schema, maximumBytes)).data;
+}
+
+async function readJsonWithRaw<T>(
+  context: Context<AppEnvironment>,
+  schema: z.ZodType<T>,
+  maximumBytes: number,
+): Promise<{ readonly data: T; readonly raw: unknown }> {
   const bytes = await readBodyLimited(context, maximumBytes);
-  const parsed = parseJsonBytes(bytes, schema);
+  const { data: parsed, raw } = parseJsonBytesWithRaw(bytes, schema);
   const clientId = context.get("adminSiteId");
   if (clientId && parsed && typeof parsed === "object") {
     if ("api_client_id" in parsed) throw new HttpApiError(422, "validation_failed", "网站身份只能由路径指定");
-    if ([orderExportSchema, testPaymentRequestSchema, ignoreAllWorkItemsSchema, ignoreSelectedWorkItemsSchema].some(candidate => candidate as z.ZodType === schema)) return { ...parsed, api_client_id: clientId };
+    if ([orderExportSchema, testPaymentRequestSchema, ignoreAllWorkItemsSchema, ignoreSelectedWorkItemsSchema].some(candidate => candidate as z.ZodType === schema)) {
+      return { data: { ...parsed, api_client_id: clientId }, raw };
+    }
   }
-  return parsed;
+  return { data: parsed, raw };
 }
 
 function parseJsonBytes<T>(bytes: Uint8Array, schema: z.ZodType<T>): T {
+  return parseJsonBytesWithRaw(bytes, schema).data;
+}
+
+function parseJsonBytesWithRaw<T>(bytes: Uint8Array, schema: z.ZodType<T>): { readonly data: T; readonly raw: unknown } {
   let value: unknown;
   try {
     value = parseStrictJson(bytes);
@@ -2692,7 +2707,7 @@ function parseJsonBytes<T>(bytes: Uint8Array, schema: z.ZodType<T>): T {
     }
     throw new HttpApiError(422, "validation_failed", "请求字段校验失败");
   }
-  return parsed.data;
+  return { data: parsed.data, raw: value };
 }
 
 async function readBodyLimited(

@@ -200,4 +200,86 @@ describe("website transactional store", () => {
       assert.throws(() => f.store.credential(b.clientId));
     } finally { f.close(); }
   });
+  it("recovers persisted v1.0.0 site creation requests on post-upgrade retry while rejecting altered payloads", () => {
+    const f = prepared();
+    try {
+      const legacyDisplay = {
+        checkout_name: "老站收银台",
+        checkout_help_url: null,
+        checkout_help_label: null,
+        checkout_show_product_name: true,
+        checkout_show_merchant_order_no: true,
+        checkout_show_countdown: true,
+        checkout_show_amount_adjustment: true,
+        checkout_show_qr_tools: false,
+        checkout_show_alipay_launch: true,
+        checkout_show_theme_toggle: true,
+        checkout_payment_instructions: null,
+        checkout_adjustment_hint: null,
+        checkout_notice: null,
+        checkout_confirmed_detail: null,
+        checkout_expired_detail: null,
+        checkout_disputed_detail: null,
+        checkout_closed_detail: null,
+      };
+      const legacyConfig = {
+        name: "旧版网站",
+        accepting_orders: true,
+        notifications_enabled: false,
+        notification_origin: null,
+        return_origin: null,
+        policy: {
+          orders: f.store.defaults().policy.orders,
+          display: legacyDisplay,
+          notification_delivery: f.store.defaults().policy.notification_delivery,
+        },
+      };
+      const seedLegacyCreation = (operationId: string, clientId: string, customClientId?: string) => {
+        const fingerprint = createHash("sha256")
+          .update(JSON.stringify(customClientId === undefined ? legacyConfig : { client_id: customClientId, configuration: legacyConfig }))
+          .digest("hex");
+        new IdentityTransaction(f.connection).ensureApiClientIdentity(clientId, 1000);
+        f.connection.prepare("INSERT INTO sites(client_id, revision, configuration, created_at, updated_at, deleted_at) VALUES (?, 0, ?, 1000, 1000, NULL)")
+          .run(clientId, JSON.stringify(legacyConfig));
+        f.connection.prepare("INSERT INTO site_creation_requests(operation_id, request_fingerprint, client_id, created_at) VALUES (?, ?, ?, 1000)")
+          .run(operationId, fingerprint, clientId);
+      };
+
+      // Case 1: automatic client_id, retrying exact v1.0.0 payload (with checkout_show_qr_tools: false).
+      const autoOp = randomUUID();
+      seedLegacyCreation(autoOp, "site_legacy_auto");
+      const recoveredAuto = f.store.create({ operation_id: autoOp, configuration: legacyConfig }, audit);
+      assert.equal(recoveredAuto.clientId, "site_legacy_auto");
+
+      // Case 2: custom client_id, retrying exact v1.0.0 payload.
+      const customOp = randomUUID();
+      seedLegacyCreation(customOp, "Legacy.Shop", "Legacy.Shop");
+      const recoveredCustom = f.store.create({ operation_id: customOp, client_id: "Legacy.Shop", configuration: legacyConfig }, audit);
+      assert.equal(recoveredCustom.clientId, "Legacy.Shop");
+
+      // Altered legacy field (checkout_show_qr_tools flipped) must still raise conflict.
+      assert.throws(
+        () => f.store.create({
+          operation_id: autoOp,
+          configuration: {
+            ...legacyConfig,
+            policy: { ...legacyConfig.policy, display: { ...legacyDisplay, checkout_show_qr_tools: true } },
+          },
+        }, audit),
+        { code: "site_operation_conflict" },
+      );
+
+      // Adding a new v1.1 field under the legacy operation_id must still raise conflict.
+      assert.throws(
+        () => f.store.create({
+          operation_id: autoOp,
+          configuration: {
+            ...legacyConfig,
+            policy: { ...legacyConfig.policy, display: { ...legacyDisplay, checkout_brand_accent: "emerald" } },
+          },
+        }, audit),
+        { code: "site_operation_conflict" },
+      );
+    } finally { f.close(); }
+  });
 });

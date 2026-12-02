@@ -178,6 +178,70 @@ const creationClientIdSchema = z.string()
     message: "该网站 ID 为系统保留名称，请使用其他名称。",
   });
 
+const legacyV1SiteDisplaySchema = z.object({
+  checkout_name: nameSchema,
+  checkout_help_url: displaySettingsInputSchema.shape.checkout_help_url.unwrap(),
+  checkout_help_label: checkoutOptionalTextSchema(CHECKOUT_HELP_LABEL_MAX_LENGTH).default(null),
+  checkout_show_product_name: z.boolean(),
+  checkout_show_merchant_order_no: z.boolean().default(true),
+  checkout_show_countdown: z.boolean().default(true),
+  checkout_show_amount_adjustment: z.boolean().default(true),
+  checkout_show_qr_tools: z.boolean().default(true),
+  checkout_show_alipay_launch: z.boolean().default(true),
+  checkout_show_theme_toggle: z.boolean().default(true),
+  checkout_payment_instructions: checkoutOptionalTextSchema().default(null),
+  checkout_adjustment_hint: checkoutOptionalTextSchema().default(null),
+  checkout_notice: checkoutOptionalTextSchema().default(null),
+  checkout_confirmed_detail: checkoutOptionalTextSchema().default(null),
+  checkout_expired_detail: checkoutOptionalTextSchema().default(null),
+  checkout_disputed_detail: checkoutOptionalTextSchema().default(null),
+  checkout_closed_detail: checkoutOptionalTextSchema().default(null),
+}).strict();
+
+const legacyV1SitePolicySchema = z.object({
+  orders: siteOrderPolicySchema,
+  display: legacyV1SiteDisplaySchema,
+  notification_delivery: siteNotificationPolicySchema,
+}).strict();
+
+const legacyV1SiteConfigurationSchema = z.object({
+  name: nameSchema,
+  accepting_orders: z.boolean(),
+  notifications_enabled: z.boolean(),
+  notification_origin: originSchema,
+  return_origin: originSchema,
+  collection: siteCollectionSchema.optional(),
+  policy: legacyV1SitePolicySchema,
+}).strict().superRefine((input, context) => {
+  if (input.notifications_enabled && input.notification_origin === null) {
+    context.addIssue({ code: "custom", path: ["notification_origin"], message: "开启通知前必须配置通知域名。" });
+  }
+});
+
+const legacyV1CreateSiteInputSchema = z.object({
+  operation_id: z.uuid(),
+  client_id: creationClientIdSchema.optional(),
+  configuration: legacyV1SiteConfigurationSchema,
+}).strict();
+
+export function fingerprintSiteCreationPayload(clientId: string | undefined, configuration: unknown): string {
+  // Omitted IDs retain the exact fingerprint used by existing creation records.
+  const serialized = JSON.stringify(clientId === undefined
+    ? configuration
+    : { client_id: clientId, configuration });
+  return createHash("sha256").update(serialized).digest("hex");
+}
+
+/**
+ * Computes historical request fingerprints for pre-upgrade creation retries
+ * (e.g. v1.0.0 payloads containing checkout_show_qr_tools and omitting v1.1 display defaults).
+ */
+export function legacySiteCreationFingerprints(input: unknown): readonly string[] {
+  const legacyV1 = legacyV1CreateSiteInputSchema.safeParse(input);
+  if (!legacyV1.success) return [];
+  return [fingerprintSiteCreationPayload(legacyV1.data.client_id, legacyV1.data.configuration)];
+}
+
 export const createSiteInputSchema = z.object({
   operation_id: z.uuid(),
   client_id: creationClientIdSchema.optional(),
