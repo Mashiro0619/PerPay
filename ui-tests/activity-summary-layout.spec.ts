@@ -69,7 +69,7 @@ for (const surface of [
       }
       const site = row.locator("a.list-site-identity");
       await site.scrollIntoViewIfNeeded();
-      await expectTouchTarget(site);
+      await expectTouchTarget(site, { minWidth: 16, minHeight: 16 });
       await page.screenshot({ path: info.outputPath(`${surface.name}-${width}-${font}.png`), animations: "disabled" });
     }
   });

@@ -333,7 +333,8 @@ describe("readable standalone notification detail", () => {
     expect(notice).toHaveTextContent("请核对通知接收程序返回的确认回执");
     const guide = within(notice).getByRole("link", { name: "通知接入说明" });
     expect(guide).toHaveAttribute("target", "_blank");
-    expect(guide).toHaveClass("inline-flex", "pointer-coarse:min-h-11");
+    expect(guide).toHaveClass("inline-flex");
+    expect(guide).not.toHaveClass("pointer-coarse:min-h-11");
   });
 
   it("points a delivery ended by a revoked payment confirmation at its order instead of offering a resend", async () => {

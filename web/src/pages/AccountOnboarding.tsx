@@ -129,7 +129,7 @@ export function AccountOnboarding({
                 <span
                   role="link"
                   aria-disabled="true"
-                  className="flex min-h-11 items-center justify-center gap-2 rounded-md p-2 text-center text-sm text-muted-foreground"
+                  className="flex min-h-8 items-center justify-center gap-2 rounded-md p-2 text-center text-sm text-muted-foreground"
                 >
                   <span>{position + 1}</span>
                   {step.title}
@@ -142,7 +142,7 @@ export function AccountOnboarding({
                     buttonVariants({
                       variant: step.id === current.id ? "secondary" : "ghost",
                     }),
-                    "h-auto min-h-11 w-full whitespace-normal text-center",
+                    "h-auto min-h-8 w-full whitespace-normal text-center",
                   )}
                 >
                   <span>{position + 1}</span>

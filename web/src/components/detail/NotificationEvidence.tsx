@@ -313,7 +313,7 @@ export function deliveryAdvice(detail: WebhookDeliveryDetail, attempts: readonly
   if (!detail.is_latest || !["DEAD_LETTER", "RETRY_WAIT"].includes(detail.delivery.status)) return null;
   return <span className="flex min-w-0 flex-col gap-1.5">
     <span>{notificationRecoveryHint(detail.delivery.last_error_code ?? latestAttempt(attempts)?.error_code ?? null)}</span>
-    <a data-external-link className="inline-flex w-fit items-center gap-1 rounded-xs text-[0.8125rem] leading-5 font-medium text-foreground/90 underline decoration-current/40 underline-offset-4 transition-colors hover:text-foreground hover:decoration-current pointer-coarse:min-h-11" href="https://github.com/Mashiro0619/PerPay/blob/main/USAGE.md#5-回调通知" target="_blank" rel="noopener noreferrer">
+    <a data-external-link className="inline-flex w-fit items-center gap-1 rounded-xs text-[0.8125rem] leading-5 font-medium text-foreground/90 underline decoration-current/40 underline-offset-4 transition-colors hover:text-foreground hover:decoration-current" href="https://github.com/Mashiro0619/PerPay/blob/main/USAGE.md#5-回调通知" target="_blank" rel="noopener noreferrer">
       通知接入说明<ExternalLink aria-hidden="true" className="size-3.5 shrink-0 opacity-75" />
     </a>
   </span>;

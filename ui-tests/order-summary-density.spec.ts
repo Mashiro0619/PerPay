@@ -76,7 +76,7 @@ test("mobile orders group identity and payment without duplicate equal amounts",
     const site = row.locator("a.list-site-identity");
     await site.scrollIntoViewIfNeeded();
     await page.clock.runFor(100);
-    await expectTouchTarget(site);
+    await expectTouchTarget(site, { minWidth: 16, minHeight: 16 });
     await page.screenshot({ path: info.outputPath(`orders-${width}-${font}.png`), animations: "disabled" });
     await record(page, info, { feature: "order-summary-reading-groups", width, font, geometry, longGeometry });
   }

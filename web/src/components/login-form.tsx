@@ -483,7 +483,7 @@ export function LoginForm({ onLogin }: { onLogin: () => void }) {
                   <Button
                     type="submit"
                     size="lg"
-                    className="auth-submit h-auto min-h-10 w-full whitespace-normal py-2"
+                    className="auth-submit h-auto min-h-9 w-full whitespace-normal py-1.5"
                     disabled={pending}
                     aria-busy={pending}
                   >

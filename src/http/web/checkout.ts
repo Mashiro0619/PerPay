@@ -178,7 +178,7 @@ export function renderCheckoutPage(input: CheckoutPageInput): string {
   return (
     '<!doctype html><html lang="' +
     escapeHtml(resolvedLocale) +
-    '"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="text-scale" content="scale"><meta name="color-scheme" content="light dark"><meta name="theme-color" content="#ffffff"><meta name="robots" content="noindex, nofollow, noarchive"><title>' +
+    '"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="color-scheme" content="light dark"><meta name="theme-color" content="#ffffff"><meta name="robots" content="noindex, nofollow, noarchive"><title>' +
     escapeHtml(title) +
     '</title>' +
     faviconTag +
@@ -253,12 +253,12 @@ export function renderCheckoutRejection(
   const detail = status === 404 ? copy.notFoundDetail : copy.rateLimitedDetail;
   return '<!doctype html><html lang="' + escapeHtml(locale) + '"><head><meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width, initial-scale=1">' +
-    '<meta name="text-scale" content="scale"><meta name="color-scheme" content="light dark">' +
+    '<meta name="color-scheme" content="light dark">' +
     '<title>' + message + '</title><style nonce="' + escapeHtml(cspNonce) + '">' +
     ':root{color-scheme:light dark;font-family:system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;background:#fff;color:#171717;--muted:#525252;--border:#d4d4d4;--focus:#525252}' +
     '*{box-sizing:border-box}body{margin:0;min-width:320px;min-height:100svh;display:grid;place-items:center;padding:24px}' +
     'main{width:100%;max-width:30rem}h1{margin:8px 0 16px;font-size:1.5rem;line-height:1.4;overflow-wrap:anywhere}p{margin:0 0 16px;line-height:1.7;color:var(--muted)}' +
-    '.code{font-variant-numeric:tabular-nums;font-weight:600}a{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:8px 16px;border:1px solid var(--border);border-radius:8px;color:inherit;text-decoration:none}' +
+    '.code{font-variant-numeric:tabular-nums;font-weight:600}a{display:inline-flex;align-items:center;justify-content:center;min-height:2rem;padding:0.25rem 0.625rem;border:1px solid var(--border);border-radius:8px;font-size:0.875rem;color:inherit;text-decoration:none}' +
     'a:focus-visible{outline:2px solid var(--focus);outline-offset:3px}' +
     '@media(prefers-color-scheme:dark){:root{background:#171717;color:#fafafa;--muted:#a3a3a3;--border:#525252;--focus:#d4d4d4}}' +
     '</style></head><body><main><p class="code">' + status + '</p><h1>' + message +

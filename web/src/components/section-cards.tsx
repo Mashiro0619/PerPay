@@ -138,7 +138,6 @@ export function SectionCards({
                 aria-label={pending || card.href ? undefined : `${card.title}：${card.value}`}
                 className={cn(
                   "overview-metric-value min-w-0 text-xl font-semibold whitespace-nowrap tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
-                  card.href && "[@media(pointer:coarse)]:min-h-[44px]",
                   !card.href && "overflow-x-auto",
                 )}
               >

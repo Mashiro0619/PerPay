@@ -197,7 +197,6 @@ export function WorkspaceSwitcher({
         render={
           <SidebarMenuButton
             tooltip="查看范围"
-            className="pointer-coarse:min-h-11"
             aria-label={`查看范围 ${selectedName}，${open ? "收起" : "展开"}`}
             aria-describedby={currentNameId}
           />

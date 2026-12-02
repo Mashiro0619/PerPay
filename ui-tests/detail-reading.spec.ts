@@ -244,8 +244,8 @@ test("headers without refresh keep close at the trailing edge and fully clickabl
     expect(hitArea.points).toHaveLength(9);
     if (width < 768) {
       expect(hitArea.hits, "all nine mobile touch probes belong to close").toBe(true);
-      expect(hitArea.width).toBeGreaterThanOrEqual(44);
-      expect(hitArea.height).toBeGreaterThanOrEqual(44);
+      expect(hitArea.width).toBeCloseTo(32, 1);
+      expect(hitArea.height).toBeCloseTo(32, 1);
     } else {
       // Desktop icons may have rounded, non-painted bounding-box corners.
       // Retain those raw probes, then verify the actual pointer and keyboard entry.

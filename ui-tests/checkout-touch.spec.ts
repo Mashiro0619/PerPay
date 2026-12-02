@@ -5,7 +5,7 @@ import { expectTouchTarget } from "./touch-targets";
 test.describe("touch and reduced motion", () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 360, height: 560 } });
 
-  test("payment actions retain 44px targets, scrolling and readable content at 200 percent text zoom", async ({ page, manifest }, info) => {
+  test("payment actions retain official shadcn targets, scrolling and readable content at 200 percent text zoom", async ({ page, manifest }, info) => {
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.goto(manifest.origin + manifest.checkouts.open!);
     await expect(page.locator("[data-qr-image]")).toBeVisible();
@@ -13,7 +13,8 @@ test.describe("touch and reduced motion", () => {
     for (const button of await page.getByRole("button").all()) {
       if (!await button.isVisible() || !await button.isEnabled()) continue;
       await button.scrollIntoViewIfNeeded();
-      targets.push(await expectTouchTarget(button));
+      const inlineCopy = await button.evaluate(element => element.classList.contains("checkout-copy-trigger"));
+      targets.push(await expectTouchTarget(button, inlineCopy ? { minWidth: 16, minHeight: 16 } : undefined));
     }
     const query = page.getByRole("button", { name: "我已付款，查询状态", exact: true });
     const bounds = (await query.boundingBox())!;

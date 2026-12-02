@@ -1,7 +1,7 @@
-import { expect, type Locator, type Page } from "@playwright/test";
+import { expect, type Locator } from "@playwright/test";
 
-/** A 44px touch target allows half a CSS pixel for fractional layout rounding. */
-export const MIN_TOUCH_TARGET_SIZE = 43.5;
+/** Official shadcn base-nova controls stay at least 24px (WCAG 2.2 AA), allowing half a pixel for subpixel rounding. */
+export const MIN_TOUCH_TARGET_SIZE = 23.5;
 
 /** Measure the visible control and its generated touch extension, then probe the real hit area. */
 export function measureTouchTarget(element: Element) {
@@ -54,7 +54,7 @@ export function measureTouchTarget(element: Element) {
     width: viewport?.width ?? innerWidth, height: viewport?.height ?? innerHeight,
   };
   // Probe the full extension on compact controls. Native rounded controls may
-  // be much wider/taller: verify an actual central 44px target within them,
+  // be much wider/taller: verify a central target within them,
   // avoiding curved corners outside that target.
   const expandedX = left < bounds.left - .5 || right > bounds.right + .5;
   const expandedY = top < bounds.top - .5 || bottom > bounds.bottom + .5;
@@ -63,10 +63,26 @@ export function measureTouchTarget(element: Element) {
   const probeLeft = (left + right - probeWidth) / 2;
   const probeTop = (top + bottom - probeHeight) / 2;
   // Subpixel points less than 1 CSS px from a shared edge can be rounded
-  // into the adjacent row by Chromium's hit test.
+  // into the adjacent row by Chromium's hit test; rounded corners curve
+  // inward by radius * (1 - sqrt(2)/2) from the bounding box corner.
   const insetX = Math.max(1, probeWidth * .02);
   const insetY = Math.max(1, probeHeight * .02);
-  const points = [insetX, probeWidth / 2, probeWidth - insetX].flatMap(x => [insetY, probeHeight / 2, probeHeight - insetY].map(y => {
+  const maxRadius = expandedX || expandedY ? 0 : Math.max(
+    length(style.borderTopLeftRadius, Math.min(bounds.width, bounds.height)),
+    length(style.borderTopRightRadius, Math.min(bounds.width, bounds.height)),
+    length(style.borderBottomLeftRadius, Math.min(bounds.width, bounds.height)),
+    length(style.borderBottomRightRadius, Math.min(bounds.width, bounds.height)),
+  );
+  const effectiveRadius = Math.min(maxRadius, probeWidth / 2, probeHeight / 2);
+  const cornerInset = effectiveRadius > 0 ? Math.ceil(effectiveRadius * (1 - Math.SQRT1_2)) + 1 : 0;
+  const cornerX = Math.min(probeWidth / 2 - 0.5, Math.max(insetX, cornerInset));
+  const cornerY = Math.min(probeHeight / 2 - 0.5, Math.max(insetY, cornerInset));
+  const coords: [number, number][] = [
+    [cornerX, cornerY], [cornerX, probeHeight / 2], [cornerX, probeHeight - cornerY],
+    [probeWidth / 2, insetY], [probeWidth / 2, probeHeight / 2], [probeWidth / 2, probeHeight - insetY],
+    [probeWidth - cornerX, cornerY], [probeWidth - cornerX, probeHeight / 2], [probeWidth - cornerX, probeHeight - cornerY],
+  ];
+  const points = coords.map(([x, y]) => {
     const point = { x: probeLeft + x, y: probeTop + y };
     const hit = document.elementFromPoint(point.x, point.y);
     return {
@@ -78,7 +94,7 @@ export function measureTouchTarget(element: Element) {
         label: hit.getAttribute("aria-label") ?? hit.textContent?.trim().slice(0, 120),
       },
     };
-  }));
+  });
   return {
     label: element.getAttribute("aria-label") ?? element.textContent,
     visual, slot,
@@ -126,12 +142,19 @@ export async function waitForControlAnimations(target: Locator) {
   });
 }
 
-export async function expectTouchTarget(target: Locator, { hitTest = true } = {}) {
+export async function expectTouchTarget(
+  target: Locator,
+  {
+    hitTest = true,
+    minWidth = MIN_TOUCH_TARGET_SIZE,
+    minHeight = MIN_TOUCH_TARGET_SIZE,
+  } = {},
+) {
   await waitForControlAnimations(target);
   const geometry = await target.evaluate(measureTouchTarget);
   const diagnostic = `${geometry.label ?? "unlabelled target"}: ${JSON.stringify(geometry)}`;
-  expect(geometry.width, `effective touch width; ${diagnostic}`).toBeGreaterThanOrEqual(MIN_TOUCH_TARGET_SIZE);
-  expect(geometry.height, `effective touch height; ${diagnostic}`).toBeGreaterThanOrEqual(MIN_TOUCH_TARGET_SIZE);
+  expect(geometry.width, `effective touch width; ${diagnostic}`).toBeGreaterThanOrEqual(minWidth);
+  expect(geometry.height, `effective touch height; ${diagnostic}`).toBeGreaterThanOrEqual(minHeight);
   expect(geometry.fits, `entire touch target is inside the visible browser area; ${diagnostic}`).toBe(true);
   if (hitTest) expect(geometry.hits, `nine near-edge points hit the control or its children; ${diagnostic}`).toBe(true);
   return geometry;
@@ -153,30 +176,4 @@ export async function expectTouchGap(first: Locator, second: Locator, axis: "hor
   const gap = axis === "horizontal" ? after.x - before.x - before.width : after.y - before.y - before.height;
   expect(gap, `space between independent touch targets: ${before.label} / ${after.label}`).toBeGreaterThanOrEqual(3.5);
   return gap;
-}
-
-export async function tapOutsideVisible(page: Page, target: Locator, edge: "top" | "bottom" | "left" | "right") {
-  const geometry = await expectTouchTarget(target);
-  const { visual } = geometry;
-  const expansion = edge === "left" ? visual.x - geometry.x
-    : edge === "right" ? geometry.x + geometry.width - visual.x - visual.width
-    : edge === "top" ? visual.y - geometry.y
-    : geometry.y + geometry.height - visual.y - visual.height;
-  expect(expansion, "the requested edge has a generated extension outside the visible control").toBeGreaterThan(1);
-  // Exercise the extension outside the compact visible control.
-  const offset = Math.min(5, expansion - .75);
-  const point = {
-    x: edge === "left" ? visual.x - offset : edge === "right" ? visual.x + visual.width + offset : visual.x + visual.width / 2,
-    y: edge === "top" ? visual.y - offset : edge === "bottom" ? visual.y + visual.height + offset : visual.y + visual.height / 2,
-  };
-  expect(point.x).toBeGreaterThanOrEqual(geometry.x);
-  expect(point.x).toBeLessThanOrEqual(geometry.x + geometry.width);
-  expect(point.y).toBeGreaterThanOrEqual(geometry.y);
-  expect(point.y).toBeLessThanOrEqual(geometry.y + geometry.height);
-  expect(await target.evaluate((element, point) => {
-    const hit = document.elementFromPoint(point.x, point.y);
-    return hit !== null && (hit === element || element.contains(hit));
-  }, point), "a point outside the visible control still belongs to its touch target").toBe(true);
-  await page.touchscreen.tap(point.x, point.y);
-  return { geometry, point };
 }

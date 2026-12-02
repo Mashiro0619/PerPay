@@ -436,7 +436,7 @@ export function ListQueryToolbar({
           </div>
           <Sheet open={displayOpen} onOpenChange={setDisplayOpen}>
             <SheetContent side="bottom" finalFocus={actionsTrigger} className="h-dvh max-h-dvh gap-0 overflow-hidden rounded-none border-0" data-list-display-sheet>
-              <SheetHeader className="shrink-0 pr-[calc(max(1.75rem,44px)+1.5rem)]">
+              <SheetHeader className="shrink-0 pr-12">
                 <SheetTitle>列表显示</SheetTitle>
               </SheetHeader>
               <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-list-display-scroll>

@@ -623,7 +623,7 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
               className={buttonVariants({
                 size: "lg",
                 className:
-                  "checkout-query-action h-auto min-h-10 w-full rounded-lg py-2 text-sm font-medium",
+                  "checkout-query-action h-auto min-h-9 w-full rounded-lg py-1.5 text-sm font-medium",
               })}
               data-checkout-return-link
               onClick={() => setAutoReturnCancelled(true)}
@@ -662,7 +662,7 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
                     variant: "default",
                     size: "lg",
                     className:
-                      "checkout-query-action h-auto min-h-10 w-full rounded-lg py-2 text-sm font-medium md:hidden",
+                      "checkout-query-action h-auto min-h-9 w-full rounded-lg py-1.5 text-sm font-medium md:hidden",
                   })}
                   data-alipay-launch
                   onClick={handleDirectAlipayLaunch}
@@ -674,7 +674,7 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
                 <Button
                   variant="default"
                   size="lg"
-                  className="checkout-query-action h-auto min-h-10 w-full rounded-lg py-2 text-sm font-medium md:hidden"
+                  className="checkout-query-action h-auto min-h-9 w-full rounded-lg py-1.5 text-sm font-medium md:hidden"
                   disabled={launchingAlipay || state.unavailable}
                   aria-busy={launchingAlipay || undefined}
                   data-alipay-launch
@@ -695,7 +695,7 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
                   variant={isPrimaryMobileQuery ? "default" : "secondary"}
                   size="lg"
                   className={cn(
-                    "checkout-query-action h-auto min-h-10 w-full rounded-lg py-2 text-sm font-medium",
+                    "checkout-query-action h-auto min-h-9 w-full rounded-lg py-1.5 text-sm font-medium",
                     desktopQueryIsPrimary && "checkout-desktop-primary",
                   )}
                   disabled={blocked}
@@ -725,7 +725,7 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
                     variant: "secondary",
                     size: "lg",
                     className:
-                      "checkout-query-action h-auto min-h-10 w-full rounded-lg py-2 text-sm font-medium",
+                      "checkout-query-action h-auto min-h-9 w-full rounded-lg py-1.5 text-sm font-medium",
                   })}
                   data-checkout-reload
                 >
@@ -886,7 +886,7 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
                         tabIndex={-1}
                         ref={heading}
                         className={cn(
-                          "flex items-center justify-center gap-2 text-xl leading-none font-semibold tracking-tight outline-none md:text-lg md:leading-snug",
+                          "flex items-center justify-center gap-2 text-lg leading-snug font-semibold tracking-tight outline-none",
                           useTwoColumns && "md:justify-center lg:text-xl",
                         )}
                         data-status-heading
@@ -935,7 +935,7 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
                         tabIndex={-1}
                         ref={heading}
                         className={cn(
-                          "flex items-center justify-center gap-2 text-xl leading-none font-semibold tracking-tight outline-none md:text-lg md:leading-snug",
+                          "flex items-center justify-center gap-2 text-lg leading-snug font-semibold tracking-tight outline-none",
                           useTwoColumns && "md:justify-center lg:text-xl",
                         )}
                         data-status-heading
@@ -988,7 +988,7 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
                           <Button
                             type="button"
                             variant="ghost"
-                            className="checkout-copy-trigger h-auto min-h-0 min-w-0 max-w-full rounded-md border-0 bg-transparent! p-0 text-[2.5rem] leading-none font-semibold tracking-tight whitespace-nowrap tabular-nums text-foreground hover:bg-transparent! md:text-[2.25rem] lg:text-[2.5rem]"
+                            className="checkout-copy-trigger h-auto min-h-0 min-w-0 max-w-full rounded-md border-0 bg-transparent! p-0 text-[2.25rem] leading-none font-semibold tracking-tight whitespace-nowrap tabular-nums text-foreground hover:bg-transparent! lg:text-[2.5rem]"
                             data-payable-amount
                             data-checkout-money-digits={amountIntegerDigits}
                             aria-label={messages.copyAmountAria(formattedAmount)}
@@ -1004,7 +1004,7 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
                           </Button>
                         ) : (
                           <strong
-                            className="min-w-0 text-[2.5rem] leading-none font-semibold tracking-tight whitespace-nowrap tabular-nums md:text-[2.25rem] lg:text-[2.5rem]"
+                            className="min-w-0 text-[2.25rem] leading-none font-semibold tracking-tight whitespace-nowrap tabular-nums lg:text-[2.5rem]"
                             data-payable-amount
                             data-checkout-money-digits={amountIntegerDigits}
                           >

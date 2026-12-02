@@ -18,7 +18,7 @@ test("checkout keeps one query before order information on phones and scales the
           ? 224
           : width! >= 768
             ? 200
-            : Math.max(164, Math.min(height! - 368, 212)),
+            : Math.max(164, Math.min(height! - 368, 200)),
     );
     const alipayLaunch = page.locator("[data-alipay-launch]");
     await expect(page.locator("[data-checkout-qr-tools]")).toHaveCount(0);

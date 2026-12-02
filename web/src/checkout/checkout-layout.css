@@ -272,12 +272,6 @@
 .checkout-theme-menu [data-slot="dropdown-menu-radio-item-indicator"] {
   right: 0.5rem;
 }
-@media (pointer: coarse) {
-  .checkout-theme-menu [data-slot="dropdown-menu-radio-item"] {
-    min-height: 2.75rem;
-    padding-block: 0.5rem;
-  }
-}
 
 .checkout-card {
   border-radius: 0;
@@ -305,16 +299,14 @@
   width: 1rem;
   height: 1rem;
 }
-@media (max-width: 767px) {
-  [data-has-order="false"] .checkout-state-icon {
-    width: 3rem;
-    height: 3rem;
-    border-radius: 1rem;
-  }
-  [data-has-order="false"] .checkout-state-icon svg {
-    width: 1.5rem;
-    height: 1.5rem;
-  }
+[data-has-order="false"] .checkout-state-icon {
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: 0.75rem;
+}
+[data-has-order="false"] .checkout-state-icon svg {
+  width: 1.125rem;
+  height: 1.125rem;
 }
 @media (min-width: 768px) {
   [data-terminal-order="true"] .checkout-state-icon {
@@ -323,15 +315,6 @@
     border-radius: 0.5625rem;
   }
   [data-terminal-order="true"] .checkout-state-icon svg {
-    width: 1.125rem;
-    height: 1.125rem;
-  }
-  [data-has-order="false"] .checkout-state-icon {
-    width: 2.5rem;
-    height: 2.5rem;
-    border-radius: 0.75rem;
-  }
-  [data-has-order="false"] .checkout-state-icon svg {
     width: 1.125rem;
     height: 1.125rem;
   }
@@ -455,11 +438,6 @@
   min-height: 1.5rem;
   padding: 0.125rem 0.25rem;
 }
-@media (pointer: coarse) {
-  .checkout-help-link {
-    min-height: 44px;
-  }
-}
 
 .checkout-notice-banner {
   display: flex;
@@ -534,7 +512,7 @@
 
 [data-payable-amount][data-checkout-money-digits],
 .checkout-qr-amount[data-checkout-money-digits] {
-  font-size: min(var(--checkout-money-size, 2.5rem), calc((100cqi - 0.25rem) / var(--checkout-money-width)));
+  font-size: min(var(--checkout-money-size, 2.25rem), calc((100cqi - 0.25rem) / var(--checkout-money-width)));
 }
 
 .checkout-qr-amount[data-checkout-money-digits] {
@@ -894,57 +872,6 @@
   [data-checkout-layout] button {
     scroll-margin-block: 8px;
   }
-  .checkout-copy-trigger,
-  .checkout-copy-trigger[class~="group/button"] {
-    position: relative;
-    z-index: 1;
-    min-width: 0;
-    min-height: 0;
-    margin: 0;
-    padding: 0;
-    scroll-margin-block: 16px;
-  }
-  .checkout-qr-trigger[class~="group/button"] {
-    min-width: 0;
-    min-height: 0;
-    margin: 0;
-    padding: 0;
-  }
-  .checkout-qr-trigger[class~="group/button"]::before {
-    content: none;
-  }
-  .checkout-copy-trigger::before {
-    content: "";
-    position: absolute;
-    left: 50%;
-    top: 50%;
-    min-width: max(100%, 44px);
-    min-height: max(100%, 44px);
-    width: max(100%, 44px);
-    height: max(100%, 44px);
-    transform: translate(-50%, -50%);
-  }
-  /* Keep 44px touch hit regions via ::before without distorting compact mobile rhythm. */
-  .checkout-theme-control [class~="group/button"] {
-    z-index: 1;
-    margin-block: 0;
-  }
-  [data-checkout-actions] .checkout-query-action[class~="group/button"],
-  [data-checkout-actions] a.checkout-query-action {
-    z-index: 1;
-    min-height: 2.5rem;
-    margin-block: 2px;
-  }
-  .checkout-primary-actions {
-    gap: 0.375rem;
-  }
-  .checkout-return-group {
-    gap: 0.5rem;
-  }
-  .checkout-return-group [data-checkout-cancel-auto-return] {
-    min-height: 2.75rem;
-    padding-inline: 0.75rem;
-  }
 }
 
 @media (max-width: 767px) {
@@ -967,7 +894,7 @@
     padding-top: 0;
   }
   [data-qr-image] {
-    width: clamp(164px, calc(100svh - 368px), 212px);
+    width: clamp(164px, calc(100svh - 368px), 200px);
     max-width: 100%;
     height: auto;
   }

@@ -1,6 +1,6 @@
 import type { Locator, Page } from "@playwright/test";
 import { test, expect, login, record } from "./fixtures";
-import { expectTouchGap, expectTouchSlot, expectTouchTarget, tapOutsideVisible } from "./touch-targets";
+import { expectTouchGap, expectTouchSlot, expectTouchTarget } from "./touch-targets";
 
 async function centered(target: Locator, page: Page) {
   await target.evaluate(element => element.scrollIntoView({ block: "center", inline: "nearest" }));
@@ -10,7 +10,7 @@ async function centered(target: Locator, page: Page) {
 
 async function tapMenuItemEdge(page: Page, target: Locator) {
   const geometry = await expectTouchTarget(target);
-  expect(geometry.visual.height).toBeCloseTo(44, 1);
+  expect(geometry.visual.height).toBeCloseTo(28, 1);
   expect(geometry.generated, "menu rows use their own complete touch area").toBe(false);
   const point = { x: geometry.visual.x + geometry.visual.width / 2, y: geometry.visual.y + 1 };
   expect(await target.evaluate((element, point) => {
@@ -74,7 +74,7 @@ test.describe("compact mobile button visuals and separate touch targets", () => 
   }
 
   for (const width of [320, 360, 390, 430]) {
-    test(`${width}px: settings page menu rows use 44px touch areas`, async ({ page, manifest }, info) => {
+    test(`${width}px: settings page menu rows use official 28px base-nova height`, async ({ page, manifest }, info) => {
       await page.setViewportSize({ width, height: 560 });
       await login(page, manifest);
       await page.goto(manifest.origin + "/admin/settings/display");
@@ -89,7 +89,7 @@ test.describe("compact mobile button visuals and separate touch targets", () => 
       const wizardGeometry = await expectTouchTarget(wizard);
       const refreshGeometry = await expectTouchTarget(refresh);
       for (const geometry of [wizardGeometry, refreshGeometry]) {
-        expect(geometry.visual.height).toBeCloseTo(44, 1);
+        expect(geometry.visual.height).toBeCloseTo(28, 1);
         expect(geometry.generated).toBe(false);
       }
       expect(refreshGeometry.y).toBeGreaterThanOrEqual(wizardGeometry.y + wizardGeometry.height - .5);
@@ -112,7 +112,7 @@ test.describe("compact mobile button visuals and separate touch targets", () => 
       await info.attach("settings-wizard-edge-tap", { body: Buffer.from(JSON.stringify(wizardTap, null, 2)), contentType: "application/json" });
     });
 
-    test(`${width}px: toolbar, display controls and checkout use compact visuals with 44px touch slots`, async ({ page, manifest }, info) => {
+    test(`${width}px: toolbar, display controls and checkout match official shadcn base-nova sizes`, async ({ page, manifest }, info) => {
       await page.setViewportSize({ width, height: 560 });
       await login(page, manifest);
       await page.goto(manifest.origin + "/admin/orders");
@@ -125,20 +125,18 @@ test.describe("compact mobile button visuals and separate touch targets", () => 
       const searchGeometry = await expectTouchSlot(search);
       const filterGeometry = await expectTouchSlot(filter);
       const moreGeometry = await expectTouchSlot(more);
-      expect(searchGeometry.visual.height).toBeCloseTo(36, 1);
+      expect(searchGeometry.visual.height).toBeCloseTo(32, 1);
       expect(filterGeometry.visual.height).toBeCloseTo(32, 1);
       expect(moreGeometry.visual.height).toBeCloseTo(32, 1);
       expect(moreGeometry.visual.width).toBeCloseTo(32, 1);
       await expectTouchGap(filter, more, "horizontal");
 
-      // The input-group action retains its own layout space beside the editable input.
+      // The input-group action stays compact at 24px inside the 32px official InputGroup.
       const modeGeometry = await expectTouchTarget(mode);
-      expect(modeGeometry.visual.height).toBeCloseTo(44, 1);
+      expect(modeGeometry.visual.height).toBeCloseTo(24, 1);
       const inputBox = (await keyword.boundingBox())!;
       const inputPoint = { x: inputBox.x + 3, y: inputBox.y + inputBox.height / 2 };
       expect(await keyword.evaluate((element, point) => document.elementFromPoint(point.x, point.y) === element, inputPoint)).toBe(true);
-      // Chromium can retarget touches within a few pixels of an adjacent
-      // button, including with the original 44px visuals. Tap the text inset.
       const inputTapPoint = { ...inputPoint, x: inputBox.x + 12 };
       await page.touchscreen.tap(inputTapPoint.x, inputTapPoint.y);
       await expect(keyword).toBeFocused();
@@ -147,17 +145,17 @@ test.describe("compact mobile button visuals and separate touch targets", () => 
       await expect(page.getByRole("menuitemradio", { name: "关键词", exact: true })).toBeVisible();
       await page.keyboard.press("Escape");
 
-      const filterTap = await tapOutsideVisible(page, filter, "top");
+      await filter.tap();
       const filters = page.getByRole("dialog", { name: "筛选与排序", exact: true });
       await expect(filters).toBeVisible();
       await expect(page.getByRole("menu")).toHaveCount(0);
       const filterClose = filters.getByRole("button", { name: "关闭对话框", exact: true });
-      expect((await expectTouchTarget(filterClose)).visual.height).toBeCloseTo(32, 1);
-      await tapOutsideVisible(page, filterClose, "left");
+      expect((await expectTouchTarget(filterClose)).visual.height).toBeCloseTo(28, 1);
+      await filterClose.tap();
       await expect(filters).toHaveCount(0);
       await expect(filter).toBeFocused();
 
-      const moreTap = await tapOutsideVisible(page, more, "bottom");
+      await more.tap();
       await expect(page.getByRole("menuitem", { name: "导出 CSV", exact: true })).toBeVisible();
       await expect(filters).toHaveCount(0);
       await page.getByRole("menuitem", { name: "列表显示", exact: true }).click();
@@ -170,15 +168,15 @@ test.describe("compact mobile button visuals and separate touch targets", () => 
       expect(compactGeometry.visual.height).toBeCloseTo(32, 1);
       expect(comfortableGeometry.visual.height).toBeCloseTo(32, 1);
       await expectTouchGap(compact, comfortable, "horizontal");
-      await tapOutsideVisible(page, comfortable, "top");
+      await comfortable.tap();
       await expect(comfortable).toHaveAttribute("aria-pressed", "true");
       await expect(compact).toHaveAttribute("aria-pressed", "false");
-      await tapOutsideVisible(page, compact, "bottom");
+      await compact.tap();
       await expect(compact).toHaveAttribute("aria-pressed", "true");
       await expect(comfortable).toHaveAttribute("aria-pressed", "false");
       const done = display.getByRole("button", { name: "完成", exact: true });
       const doneGeometry = await centered(done, page);
-      expect(doneGeometry.visual.height).toBeCloseTo(36, 1);
+      expect(doneGeometry.visual.height).toBeCloseTo(32, 1);
       await done.click();
       await expect(display).toHaveCount(0);
       await expect(more).toBeFocused();
@@ -186,7 +184,7 @@ test.describe("compact mobile button visuals and separate touch targets", () => 
       await keyword.fill("桌面软件");
       await search.click();
       await expect.poll(() => new URL(page.url()).searchParams.get("q")).toBe("桌面软件");
-      await record(page, info, { evidence: "browser touch viewport", buttonScale: { requestedWidth: width, searchGeometry, filterTap, moreTap, modeGeometry, compactGeometry, comfortableGeometry, doneGeometry } });
+      await record(page, info, { evidence: "browser touch viewport", buttonScale: { requestedWidth: width, searchGeometry, filterGeometry, moreGeometry, modeGeometry, compactGeometry, comfortableGeometry, doneGeometry } });
 
       await page.goto(manifest.origin + manifest.checkouts.open!);
       await expect(page.locator("[data-qr-image]")).toBeVisible();
@@ -194,7 +192,7 @@ test.describe("compact mobile button visuals and separate touch targets", () => 
       const query = page.getByRole("button", { name: "我已付款，查询状态", exact: true });
       const qrTrigger = page.locator("[data-qr-trigger]");
       const queryGeometry = await expectTouchSlot(query);
-      expect(queryGeometry.visual.height).toBeCloseTo(40, 1);
+      expect(queryGeometry.visual.height).toBeCloseTo(36, 1);
       expect(queryGeometry.y + queryGeometry.height).toBeLessThanOrEqual(560);
       await qrTrigger.click();
       const qr = page.getByRole("dialog", { name: "付款二维码", exact: true });
@@ -205,13 +203,13 @@ test.describe("compact mobile button visuals and separate touch targets", () => 
       const copyGeometry = await expectTouchSlot(copy);
       await expectTouchGap(copy, save, "horizontal");
       const download = page.waitForEvent("download");
-      const saveTap = await tapOutsideVisible(page, save, "bottom");
+      await save.tap();
       await download;
       const qrClose = qr.getByRole("button", { name: "关闭二维码", exact: true });
-      const closeTap = await tapOutsideVisible(page, qrClose, "left");
+      await qrClose.tap();
       await expect(qr).toHaveCount(0);
       await expect(qrTrigger).toBeFocused();
-      await record(page, info, { evidence: "browser touch viewport", buttonScale: { requestedWidth: width, queryGeometry, saveGeometry, copyGeometry, saveTap, closeTap } });
+      await record(page, info, { evidence: "browser touch viewport", buttonScale: { requestedWidth: width, queryGeometry, saveGeometry, copyGeometry } });
     });
   }
 
@@ -296,15 +294,15 @@ test.describe("compact mobile button visuals and separate touch targets", () => 
     // its touch extension. The complete surface is still probed below.
     await expect(page.locator('[data-slot="tooltip-content"]:visible')).toHaveCount(0);
     const copyGeometry = await expectTouchSlot(copy);
-    expect(copyGeometry.visual.height).toBeCloseTo(32, 1);
+    expect(copyGeometry.visual.height).toBeCloseTo(24, 1);
     const bodyBox = (await body.boundingBox())!;
     expect(copyGeometry.y).toBeGreaterThanOrEqual(bodyBox.y);
     expect(await reader.evaluate(element => element.scrollTop), "the reader shell remains stationary while its body scrolls").toBe(0);
-    const copyTap = await tapOutsideVisible(page, copy, "top");
+    await copy.tap();
     await expect(copy).toBeFocused();
     await expect(reader.getByRole("status").filter({ hasText: "已复制" })).toHaveText("已复制");
     expect(await page.evaluate(() => (window as Window & { __copiedText?: string }).__copiedText)).toBe(manifest.details.ledgerAssociated!.split("/").at(-1));
-    await record(page, info, { evidence: "real ledger overlay with independent technical dialog, synthetic domain data and clipboard", buttonScale: { copyGeometry, copyTap, sectionStart, nativeTitle: true } });
+    await record(page, info, { evidence: "real ledger overlay with independent technical dialog, synthetic domain data and clipboard", buttonScale: { copyGeometry, sectionStart, nativeTitle: true } });
     await page.keyboard.press("Escape");
     await expect(reader).toHaveCount(0);
     await expect(view).toHaveAttribute("aria-expanded", "false");
@@ -337,7 +335,7 @@ test.describe("compact mobile button visuals and separate touch targets", () => 
         expect(geometry.visual.width).toBeCloseTo(32, 1);
         expect(geometry.visual.height).toBeCloseTo(32, 1);
         typeGeometry.push(geometry);
-        await tapOutsideVisible(page, types, "top");
+        await types.tap();
         await page.getByRole("menuitemradio", { name, exact: true }).tap();
         await expect(card.locator('[data-slot="chart"]')).toHaveAttribute("data-chart-type", value);
       }

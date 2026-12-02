@@ -111,7 +111,7 @@ export function AuthErrorCard({
         <Button
           type="button"
           size="lg"
-          className="auth-submit h-auto min-h-10 w-full whitespace-normal py-2"
+          className="auth-submit h-auto min-h-9 w-full whitespace-normal py-1.5"
           onClick={retry}
         >
           <RotateCw aria-hidden="true" data-icon="inline-start" />

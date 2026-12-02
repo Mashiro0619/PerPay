@@ -491,7 +491,7 @@ export function CheckoutDisplayPreview({
                   variant: "default",
                   size: "lg",
                   className:
-                    "pointer-events-none h-auto min-h-10 w-full rounded-lg py-2 text-center text-sm leading-snug whitespace-normal",
+                    "pointer-events-none h-auto min-h-9 w-full rounded-lg py-1.5 text-center text-sm leading-snug whitespace-normal",
                 })}
               >
                 <ExternalLink aria-hidden="true" data-icon="inline-start" />
@@ -503,7 +503,7 @@ export function CheckoutDisplayPreview({
                 variant: "secondary",
                 size: "lg",
                 className:
-                  "pointer-events-none h-auto min-h-10 w-full rounded-lg py-2 text-center text-sm leading-snug whitespace-normal",
+                  "pointer-events-none h-auto min-h-9 w-full rounded-lg py-1.5 text-center text-sm leading-snug whitespace-normal",
               })}
             >
               <RefreshCw aria-hidden="true" data-icon="inline-start" />
@@ -516,8 +516,8 @@ export function CheckoutDisplayPreview({
               variant: "default",
               size: "lg",
               className: cn(
-                "pointer-events-none h-auto min-h-9 w-full py-2 text-center leading-snug whitespace-normal",
-                isMobile ? "min-h-10 rounded-lg" : "mx-auto max-w-[15rem]",
+                "pointer-events-none h-auto min-h-9 w-full py-1.5 text-center leading-snug whitespace-normal",
+                isMobile ? "rounded-lg" : "mx-auto max-w-[15rem]",
               ),
             })}
           >
@@ -549,8 +549,8 @@ export function CheckoutDisplayPreview({
                     variant: "default",
                     size: "lg",
                     className: cn(
-                      "pointer-events-none h-auto min-h-9 w-full py-2 text-center leading-snug whitespace-normal",
-                      isMobile && "min-h-10 rounded-lg",
+                      "pointer-events-none h-auto min-h-9 w-full py-1.5 text-center leading-snug whitespace-normal",
+                      isMobile && "rounded-lg",
                     ),
                   })}
                   data-preview-auto-return
@@ -569,8 +569,8 @@ export function CheckoutDisplayPreview({
                 variant: "default",
                 size: "lg",
                 className: cn(
-                  "pointer-events-none h-auto min-h-9 w-full py-2 text-center leading-snug whitespace-normal",
-                  isMobile && "min-h-10 rounded-lg",
+                  "pointer-events-none h-auto min-h-9 w-full py-1.5 text-center leading-snug whitespace-normal",
+                  isMobile && "rounded-lg",
                 ),
               })}
             >
@@ -584,8 +584,8 @@ export function CheckoutDisplayPreview({
                 variant: "secondary",
                 size: "lg",
                 className: cn(
-                  "pointer-events-none h-auto min-h-9 w-full py-2 text-center leading-snug whitespace-normal",
-                  isMobile && "min-h-10 rounded-lg text-sm",
+                  "pointer-events-none h-auto min-h-9 w-full py-1.5 text-center leading-snug whitespace-normal",
+                  isMobile && "rounded-lg text-sm",
                 ),
               })}
             >
@@ -846,24 +846,14 @@ export function CheckoutDisplayPreview({
       >
         {isUnpaid ? (
           <div className="flex flex-wrap items-center justify-center gap-2">
-            <div
-              className={cn(
-                "flex items-center gap-2 font-semibold tracking-tight",
-                isMobile ? "text-lg leading-none" : "text-base",
-              )}
-            >
+            <div className="flex items-center gap-2 text-base leading-snug font-semibold tracking-tight">
               <AlipayLogo className="size-7" />
               <span>{messages.states.UNPAID.heading}</span>
             </div>
           </div>
         ) : (
           <div className="flex flex-wrap items-center justify-center gap-2">
-            <div
-              className={cn(
-                "flex items-center gap-2 font-semibold tracking-tight text-foreground",
-                isMobile ? "text-lg leading-none" : "text-base",
-              )}
-            >
+            <div className="flex items-center gap-2 text-base leading-snug font-semibold tracking-tight text-foreground">
               {terminalIconNode}
               <span>{currentTerminal!.heading}</span>
             </div>
@@ -875,12 +865,7 @@ export function CheckoutDisplayPreview({
             <span className="sr-only">
               {isUnpaid ? messages.amountLabels.payable : currentTerminal!.amountLabel}
             </span>
-            <strong
-              className={cn(
-                "leading-none font-semibold tracking-tight tabular-nums text-foreground",
-                isMobile ? "text-[2.25rem]" : "text-3xl",
-              )}
-            >
+            <strong className="text-3xl leading-none font-semibold tracking-tight tabular-nums text-foreground">
               {isUnpaid ? SAMPLE_PAYABLE : currentTerminal!.amount}
             </strong>
           </div>
