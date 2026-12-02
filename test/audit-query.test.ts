@@ -102,14 +102,38 @@ describe("unified audit queries", () => {
     } finally { test.close(); }
   });
 
-  it("classifies backup actions as maintenance even when emitted by a background producer", () => {
+  it("classifies backup, archive, epay and self-update actions consistently across core and activity sources", () => {
     const test = auditQueryFixture();
     try {
       const backup = test.activity({ action: "backup.cycle", sourceType: "BACKGROUND" });
+      const updateActivity = test.activity({ action: "system.update_requested", sourceType: "HTTP" });
+      const archiveCore = test.core({ action: "history.archive.created", details: { before: "2026-01-01", sha256: "a".repeat(64), size_bytes: 2048, ignored_note: "HIDDEN" } });
+      const updateCore = test.core({ action: "system.update_requested", details: { target_version: "1.2.0", previous_version: "1.1.0", create_backup: true } });
+      const epayCore = test.core({ action: "epay.configuration_updated" });
+      const manualScanCore = test.core({ action: "ledger.manual_scan_requested", details: { scan_request_id: "scan-1", status: "RUNNING", alipay_account_id: "acc_1" } });
       test.activity({ action: "ledger.scan", sourceType: "BACKGROUND" });
-      const page = queryAuditEvents(test.database, query({ category: "maintenance" }), now);
-      assert.deepEqual(page.data.map(row => row.event_id), [backup.eventId]);
-      assert.equal(queryAuditMetadata(test.database, undefined, now).actions.find(row => row.action === "backup.cycle")?.category, "maintenance");
+
+      const maintenance = queryAuditEvents(test.database, query({ category: "maintenance" }), now);
+      assert.deepEqual(
+        new Set(maintenance.data.map(row => row.event_id)),
+        new Set([backup.eventId, updateActivity.eventId, archiveCore.eventId, updateCore.eventId]),
+      );
+      const configuration = queryAuditEvents(test.database, query({ source: "core", category: "configuration" }), now);
+      assert.deepEqual(configuration.data.map(row => row.event_id), [epayCore.eventId]);
+      const reconciliation = queryAuditEvents(test.database, query({ source: "core", category: "reconciliation" }), now);
+      assert.deepEqual(reconciliation.data.map(row => row.event_id), [manualScanCore.eventId]);
+
+      const archiveDetail = queryAuditEvent(test.database, "core", archiveCore.eventId, now);
+      assert.deepEqual(archiveDetail.details, { before: "2026-01-01", sha256: "a".repeat(64), size_bytes: 2048 });
+      const scanDetail = queryAuditEvent(test.database, "core", manualScanCore.eventId, now);
+      assert.deepEqual(scanDetail.details, { scan_request_id: "scan-1", status: "RUNNING", alipay_account_id: "acc_1" });
+
+      const meta = queryAuditMetadata(test.database, undefined, now).actions;
+      assert.equal(meta.find(row => row.action === "backup.cycle")?.category, "maintenance");
+      assert.equal(meta.find(row => row.action === "history.archive.created")?.category, "maintenance");
+      assert.equal(meta.find(row => row.action === "system.update_requested")?.category, "maintenance");
+      assert.equal(meta.find(row => row.action === "epay.configuration_updated")?.category, "configuration");
+      assert.equal(meta.find(row => row.action === "ledger.manual_scan_requested")?.category, "reconciliation");
     } finally { test.close(); }
   });
 

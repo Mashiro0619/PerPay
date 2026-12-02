@@ -4,7 +4,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, parsePath, useLocation, useNavigate } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 import { queryClient } from "../src/api/client";
-import { auditActionLabel, auditSubjectLabel } from "../src/lib/audit";
+import { auditActionLabel, auditFieldLabel, auditSubjectLabel, auditValue } from "../src/lib/audit";
 import { auditFilterOptions } from "../src/components/audit-filters";
 import { switchWorkspaceHref } from "../src/lib/navigation-selection";
 import Audit from "../src/pages/Audit";
@@ -569,9 +569,13 @@ describe("audit records in the overlay", () => {
   it("maps backend audit subjects and actions without collisions in the filter options", () => {
     expect(auditActionLabel("audit.export")).not.toBe(auditActionLabel("audit.export_generated"));
     expect(auditActionLabel("api.authentication")).toBe("接口身份验证");
+    expect(auditActionLabel("ledger.manual_scan_requested")).toBe("手动触发查账");
     expect(auditActionLabel("webhook_manual_retry_failed")).toBe("手动重试通知失败");
     expect(auditSubjectLabel("history_archive")).toBe("历史归档");
+    expect(auditSubjectLabel("ledger")).toBe("支付宝账本");
     expect(auditSubjectLabel("ledger_conflict")).toBe("账本冲突");
+    expect(auditFieldLabel("kind")).toBe("维护类型");
+    expect(auditValue("BACKUP", "kind")).toBe("立即备份");
     const actionFilter = auditFilterOptions({}, {
       ...auditMetadata,
       actions: [

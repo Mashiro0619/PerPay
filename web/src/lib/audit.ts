@@ -75,6 +75,9 @@ const fieldLabels: Readonly<Record<string, string>> = {
   force_abandon_lease: "强制释放维护锁", finalize_interrupted_restore: "完成中断的恢复",
   checkout_key_rotation_days: "收银台链接密钥更换周期（天）", checkout_terminal_observation_seconds: "订单结束后收银台可查时长（秒）",
   target_version: "目标版本", previous_version: "更新前版本", create_backup: "更新前备份",
+  kind: "维护类型", before: "归档截止日期", archive_id: "归档编号", sha256: "文件摘要（SHA-256）", size_bytes: "文件大小（字节）",
+  order_count: "订单数量", ledger_count: "流水数量", safety_backup_name: "恢复前安全备份", requires_login: "需重新登录",
+  scan_request_id: "查账任务编号", connected: "连接状态",
 };
 export function auditFieldLabel(field: string): string {
   return fieldLabels[field] ?? fieldLabels[field.split(".").at(-1)!] ?? field;
@@ -82,7 +85,7 @@ export function auditFieldLabel(field: string): string {
 const subjectLabels: Readonly<Record<string, string>> = {
   settings: "系统设置", runtime_configuration: "系统设置", site: "业务网站", website: "业务网站", site_defaults: "新网站默认设置", alipay_account: "支付宝账号", provider_account: "支付宝账号",
   admin: "管理员", administrator: "管理员", admin_identity: "管理员账户", administrator_session: "登录会话", admin_session: "登录会话", admin_sessions: "登录会话", api_client: "调用凭据",
-  order: "订单", payment_order: "订单", order_export: "订单导出", ledger_entry: "支付宝流水", ledger_conflict: "账本冲突", payment_match: "收款关联", financial_exception: "账务异常", financial_operation: "账务操作",
+  order: "订单", payment_order: "订单", order_export: "订单导出", ledger: "支付宝账本", ledger_entry: "支付宝流水", ledger_conflict: "账本冲突", payment_match: "收款关联", financial_exception: "账务异常", financial_operation: "账务操作",
   webhook_delivery: "付款通知", notification: "付款通知", webhook_signing_key: "通知签名密钥", audit_export: "审计导出",
   history_archive: "历史归档", admin_operation: "管理员操作", maintenance: "维护任务", instance: "系统实例", activity_source: "活动日志来源",
   backup: "备份文件", restore_quarantine: "恢复前隔离文件", restore_quarantine_collection: "恢复前隔离文件集合", maintenance_lock: "维护锁",
@@ -123,7 +126,7 @@ const actions: Readonly<Record<string, string>> = {
   "webhook.delivery_redelivered": "重新发送通知", "webhook.delivery_retried": "立即重试通知", "webhook.signing_key_initialized": "初始化通知签名密钥",
   "webhook.signing_key_rotated": "更换通知签名密钥", "webhook.delivery": "发送通知", "webhook.dispatch": "通知调度",
   "http.request": "接口请求", "http.read": "接口查询", "audit.export": "导出审计日志（旧版）", "audit.export_generated": "导出审计日志",
-  "ledger.scan": "自动查账", "ledger.conflict_existing_kept": "保留已有流水",
+  "ledger.scan": "自动查账", "ledger.manual_scan_requested": "手动触发查账", "ledger.conflict_existing_kept": "保留已有流水",
   "ledger.conflict_isolation_acknowledged": "确认隔离并关闭冲突", "ledger.conflict_variant_confirmed": "已确认账单变动",
   "reconciliation.sweep": "执行自动对账", "activity.capture_gap": "部分活动日志未记录",
   "backup.scheduler": "备份调度", "backup.run_once": "立即备份", "backup.health": "检查备份状态",
@@ -198,6 +201,13 @@ const ignoreScopeLabels: Readonly<Record<string, string>> = {
   all: "全部筛选结果（跨页）",
 };
 
+const maintenanceKindLabels: Readonly<Record<string, string>> = {
+  BACKUP: "立即备份",
+  ARCHIVE: "历史归档",
+  RESTORE: "恢复备份",
+  DELETE_BACKUP: "删除备份",
+};
+
 export function auditValue(value: AuditJsonValue | undefined, field?: string): string {
   if (value === undefined) return "未记录";
   const leafField = field?.split(".").at(-1);
@@ -214,6 +224,9 @@ export function auditValue(value: AuditJsonValue | undefined, field?: string): s
   }
   if (value === null) return "未设置";
   if (typeof value === "boolean") return value ? "是" : "否";
+  if (field === "kind" && typeof value === "string" && maintenanceKindLabels[value]) {
+    return maintenanceKindLabels[value]!;
+  }
   if (field === "ignore_scope" && typeof value === "string" && ignoreScopeLabels[value]) {
     return ignoreScopeLabels[value]!;
   }
