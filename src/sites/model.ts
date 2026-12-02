@@ -19,8 +19,8 @@ import {
 } from "../shared/checkout-display.ts";
 import {
   CHECKOUT_LOGO_MAX_BASE64_LENGTH,
-  isValidCheckoutLogoPngBase64,
 } from "../shared/checkout-logo.ts";
+import { isVerifiedCheckoutLogoPngBase64 } from "./checkout-logo.ts";
 import {
   CHECKOUT_LOCALES,
   DEFAULT_CHECKOUT_LOCALE,
@@ -76,7 +76,7 @@ const siteDisplayObjectSchema = z.object({
       CHECKOUT_LOGO_MAX_BASE64_LENGTH,
       "商户 Logo 体积过大，请压缩后重新上传。",
     )
-    .refine(isValidCheckoutLogoPngBase64, {
+    .refine(isVerifiedCheckoutLogoPngBase64, {
       message: "商户 Logo 须为 16×16 至 256×256 的有效 PNG 图片（不超过 24 KB）。",
     })
     .nullable()

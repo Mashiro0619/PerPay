@@ -1,6 +1,7 @@
 import { SiteError, type SiteStore } from "../sites/store.ts";
+import { decodeVerifiedCheckoutLogoPng } from "../sites/checkout-logo.ts";
 import { siteDisplayToPublic } from "../shared/checkout-display.ts";
-import { checkoutLogoVersion, decodeCheckoutLogoPng } from "../shared/checkout-logo.ts";
+import { checkoutLogoVersion } from "../shared/checkout-logo.ts";
 import type { EpayOrderCreation } from "../epay/order.ts";
 import type { AlipayAccountSnapshot } from "../alipay-accounts/model.ts";
 import { collectionCandidates } from "./account-allocation.ts";
@@ -371,7 +372,7 @@ export class OrderService {
     const site = this.#sites?.get(aggregate.order.apiClientId);
     const logoBase64 = site?.configuration.policy.display.checkout_logo_png_base64 ?? null;
     if (!logoBase64) return null;
-    const bytes = decodeCheckoutLogoPng(logoBase64);
+    const bytes = decodeVerifiedCheckoutLogoPng(logoBase64);
     if (!bytes) return null;
     return {
       version: checkoutLogoVersion(logoBase64),

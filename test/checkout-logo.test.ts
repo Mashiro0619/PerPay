@@ -8,6 +8,10 @@ import {
   isCheckoutLogoVersion,
   isValidCheckoutLogoPngBase64,
 } from "../src/shared/checkout-logo.ts";
+import {
+  decodeVerifiedCheckoutLogoPng,
+  isVerifiedCheckoutLogoPngBase64,
+} from "../src/sites/checkout-logo.ts";
 
 function crc32(bytes: Uint8Array): number {
   let crc = 0xffffffff;
@@ -173,5 +177,129 @@ describe("checkout custom PNG logo validation", () => {
         assert.equal(decodeCheckoutLogoPng(nonCanonical), null);
       }
     }
+  });
+
+  it("verifies IDAT zlib decompression, scanline lengths, filter bytes, chunk ordering, and supports Adam7 & multi-IDAT PNGs", () => {
+    const signature = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const concat = (parts: readonly Uint8Array[]) => Buffer.concat(parts.map((part) => Buffer.from(part)));
+
+    const buildIhdr = (width: number, height: number, bitDepth: number, colorType: number, interlace: 0 | 1 = 0) => {
+      const ihdr = new Uint8Array(13);
+      const view = new DataView(ihdr.buffer);
+      view.setUint32(0, width, false);
+      view.setUint32(4, height, false);
+      ihdr[8] = bitDepth;
+      ihdr[9] = colorType;
+      ihdr[12] = interlace;
+      return ihdr;
+    };
+
+    // Valid multi-chunk IDAT PNG (split across 2 contiguous IDAT chunks).
+    const rawRgb = new Uint8Array((1 + 16 * 3) * 16);
+    const compressedRgb = deflateSync(rawRgb);
+    const splitAt = Math.floor(compressedRgb.length / 2);
+    const multiIdatPng = concat([
+      signature,
+      pngChunk("IHDR", buildIhdr(16, 16, 8, 2)),
+      pngChunk("IDAT", compressedRgb.subarray(0, splitAt)),
+      pngChunk("IDAT", compressedRgb.subarray(splitAt)),
+      pngChunk("IEND", new Uint8Array(0)),
+    ]);
+    assert.equal(isVerifiedCheckoutLogoPngBase64(multiIdatPng.toString("base64")), true);
+
+    // Valid Adam7 interlaced 16x16 RGBA PNG.
+    const adam7Passes: ReadonlyArray<readonly [number, number, number, number]> = [
+      [0, 8, 0, 8], [4, 8, 0, 8], [0, 4, 4, 8], [2, 4, 0, 4], [0, 2, 2, 4], [1, 2, 0, 2], [0, 1, 1, 2],
+    ];
+    let adam7Size = 0;
+    for (const [xs, xStep, ys, yStep] of adam7Passes) {
+      const pw = Math.floor((16 - xs - 1) / xStep) + 1;
+      const ph = Math.floor((16 - ys - 1) / yStep) + 1;
+      adam7Size += ph * (1 + pw * 4);
+    }
+    const adam7Png = concat([
+      signature,
+      pngChunk("IHDR", buildIhdr(16, 16, 8, 6, 1)),
+      pngChunk("IDAT", deflateSync(new Uint8Array(adam7Size))),
+      pngChunk("IEND", new Uint8Array(0)),
+    ]);
+    assert.equal(isVerifiedCheckoutLogoPngBase64(adam7Png.toString("base64")), true);
+
+    // Valid indexed-color PNG with PLTE + tRNS.
+    const indexedPng = concat([
+      signature,
+      pngChunk("IHDR", buildIhdr(16, 16, 4, 3)),
+      pngChunk("PLTE", new Uint8Array(6)), // 2 palette entries (<= 16)
+      pngChunk("tRNS", new Uint8Array([255, 128])),
+      pngChunk("IDAT", deflateSync(new Uint8Array((1 + 8) * 16))),
+      pngChunk("IEND", new Uint8Array(0)),
+    ]);
+    assert.equal(isVerifiedCheckoutLogoPngBase64(indexedPng.toString("base64")), true);
+
+    // 1. Valid PNG header & CRCs, but non-zlib garbage inside IDAT must be rejected.
+    const garbageIdat = concat([
+      signature,
+      pngChunk("IHDR", buildIhdr(16, 16, 8, 2)),
+      pngChunk("IDAT", Uint8Array.from([0xde, 0xad, 0xbe, 0xef, 0x01, 0x02, 0x03, 0x04])),
+      pngChunk("IEND", new Uint8Array(0)),
+    ]);
+    assert.equal(decodeVerifiedCheckoutLogoPng(garbageIdat.toString("base64")), null);
+
+    // 2. Truncated zlib stream must be rejected.
+    const truncatedIdat = concat([
+      signature,
+      pngChunk("IHDR", buildIhdr(16, 16, 8, 2)),
+      pngChunk("IDAT", compressedRgb.subarray(0, compressedRgb.length - 3)),
+      pngChunk("IEND", new Uint8Array(0)),
+    ]);
+    assert.equal(decodeVerifiedCheckoutLogoPng(truncatedIdat.toString("base64")), null);
+
+    // 3. Inflated byte count shorter or longer than IHDR scanlines (including decompression bomb).
+    const shortInflate = concat([
+      signature,
+      pngChunk("IHDR", buildIhdr(16, 16, 8, 2)),
+      pngChunk("IDAT", deflateSync(new Uint8Array(rawRgb.length - 1))),
+      pngChunk("IEND", new Uint8Array(0)),
+    ]);
+    const longInflate = concat([
+      signature,
+      pngChunk("IHDR", buildIhdr(16, 16, 8, 2)),
+      pngChunk("IDAT", deflateSync(new Uint8Array(rawRgb.length + 1024))),
+      pngChunk("IEND", new Uint8Array(0)),
+    ]);
+    assert.equal(decodeVerifiedCheckoutLogoPng(shortInflate.toString("base64")), null);
+    assert.equal(decodeVerifiedCheckoutLogoPng(longInflate.toString("base64")), null);
+
+    // 4. Invalid scanline filter byte (> 4) must be rejected.
+    const badFilterRaw = new Uint8Array(rawRgb);
+    badFilterRaw[0] = 5;
+    const badFilterPng = concat([
+      signature,
+      pngChunk("IHDR", buildIhdr(16, 16, 8, 2)),
+      pngChunk("IDAT", deflateSync(badFilterRaw)),
+      pngChunk("IEND", new Uint8Array(0)),
+    ]);
+    assert.equal(decodeVerifiedCheckoutLogoPng(badFilterPng.toString("base64")), null);
+
+    // 5. Trailing garbage appended after valid zlib stream inside IDAT must be rejected.
+    const trailingZlib = concat([
+      signature,
+      pngChunk("IHDR", buildIhdr(16, 16, 8, 2)),
+      pngChunk("IDAT", concat([compressedRgb, Uint8Array.from([0x00, 0x01, 0x02])])),
+      pngChunk("IEND", new Uint8Array(0)),
+    ]);
+    assert.equal(decodeVerifiedCheckoutLogoPng(trailingZlib.toString("base64")), null);
+
+    // 6. Non-contiguous IDAT chunks separated by another chunk must be rejected.
+    const nonContiguousIdat = concat([
+      signature,
+      pngChunk("IHDR", buildIhdr(16, 16, 8, 2)),
+      pngChunk("IDAT", compressedRgb.subarray(0, splitAt)),
+      pngChunk("pHYs", new Uint8Array(9)),
+      pngChunk("IDAT", compressedRgb.subarray(splitAt)),
+      pngChunk("IEND", new Uint8Array(0)),
+    ]);
+    assert.equal(decodeCheckoutLogoPng(nonContiguousIdat.toString("base64")), null);
+    assert.equal(decodeVerifiedCheckoutLogoPng(nonContiguousIdat.toString("base64")), null);
   });
 });

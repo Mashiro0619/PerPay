@@ -65,12 +65,26 @@ function readUint32BE(bytes: Uint8Array, offset: number): number {
   );
 }
 
+export interface ParsedCheckoutLogoPng {
+  readonly bytes: Uint8Array;
+  readonly width: number;
+  readonly height: number;
+  readonly bitDepth: number;
+  readonly colorType: number;
+  readonly interlace: 0 | 1;
+  readonly plteEntries: number;
+  readonly idatBytes: Uint8Array;
+}
+
+const BEFORE_PLTE_AND_IDAT_CHUNKS = new Set(["gAMA", "cHRM", "sRGB", "sBIT"]);
+
 /**
- * Validate and decode a strict static raster PNG stored as raw Base64 (no data: prefix).
+ * Parse and validate the static raster PNG container structure stored as raw Base64.
  * Enforces canonical Base64, PNG magic bytes, strict IHDR invariants (16..256), per-chunk
- * CRC-32, safe static chunk allowlist, non-empty IDAT, clean IEND termination, and <= 24 KB.
+ * CRC-32, safe static chunk allowlist & ordering, contiguous non-empty IDAT, clean IEND
+ * termination, and <= 24 KB.
  */
-export function decodeCheckoutLogoPng(base64: string): Uint8Array | null {
+export function parseCheckoutLogoPngStructure(base64: string): ParsedCheckoutLogoPng | null {
   if (
     typeof base64 !== "string" ||
     base64.length === 0 ||
@@ -135,14 +149,20 @@ export function decodeCheckoutLogoPng(base64: string): Uint8Array | null {
     return null;
   }
 
-  // Walk chunks strictly until IEND, verifying CRC-32 and static raster chunk allowlist.
+  // Walk chunks strictly until IEND, verifying CRC-32, ordering, and static raster chunk allowlist.
   let offset = 8;
   let idatTotalBytes = 0;
+  let sawIdat = false;
+  let endedIdat = false;
   let sawPlte = false;
+  let plteEntries = 0;
   let sawIend = false;
+  const seenSingletons = new Set<string>();
+  const idatSlices: Array<{ readonly start: number; readonly end: number }> = [];
   while (offset + 12 <= bytes.length) {
     const chunkLength = readUint32BE(bytes, offset);
-    const dataEnd = offset + 8 + chunkLength;
+    const dataStart = offset + 8;
+    const dataEnd = dataStart + chunkLength;
     const nextOffset = dataEnd + 4;
     if (nextOffset > bytes.length) return null;
 
@@ -158,24 +178,90 @@ export function decodeCheckoutLogoPng(base64: string): Uint8Array | null {
     const expectedCrc = readUint32BE(bytes, dataEnd);
     if (crc32Slice(bytes, offset + 4, dataEnd) !== expectedCrc) return null;
 
+    if (chunkType !== "IDAT" && chunkType !== "IEND" && sawIdat) {
+      endedIdat = true;
+    }
+
     if (chunkType === "PLTE") {
-      if (sawPlte || idatTotalBytes > 0 || chunkLength === 0 || chunkLength % 3 !== 0 || chunkLength > 768) {
+      if (
+        colorType === 0 ||
+        colorType === 4 ||
+        sawPlte ||
+        sawIdat ||
+        chunkLength === 0 ||
+        chunkLength % 3 !== 0 ||
+        chunkLength > 768
+      ) {
+        return null;
+      }
+      plteEntries = chunkLength / 3;
+      if (colorType === 3 && plteEntries > (1 << bitDepth)) {
         return null;
       }
       sawPlte = true;
     } else if (chunkType === "IDAT") {
+      if (endedIdat) return null;
+      sawIdat = true;
       idatTotalBytes += chunkLength;
+      if (chunkLength > 0) {
+        idatSlices.push({ start: dataStart, end: dataEnd });
+      }
     } else if (chunkType === "IEND") {
       if (chunkLength !== 0 || nextOffset !== bytes.length) return null;
       sawIend = true;
       break;
+    } else if (chunkType !== "IHDR") {
+      if (seenSingletons.has(chunkType)) return null;
+      seenSingletons.add(chunkType);
+      if (BEFORE_PLTE_AND_IDAT_CHUNKS.has(chunkType)) {
+        if (sawPlte || sawIdat) return null;
+      } else if (chunkType === "pHYs") {
+        if (sawIdat || chunkLength !== 9) return null;
+      } else if (chunkType === "tRNS") {
+        if (sawIdat || colorType === 4 || colorType === 6) return null;
+        if (colorType === 0 && chunkLength !== 2) return null;
+        if (colorType === 2 && chunkLength !== 6) return null;
+        if (colorType === 3 && (!sawPlte || chunkLength === 0 || chunkLength > plteEntries)) {
+          return null;
+        }
+      } else if (chunkType === "bKGD") {
+        if (sawIdat) return null;
+        if (colorType === 3 && (!sawPlte || chunkLength !== 1)) return null;
+        if ((colorType === 0 || colorType === 4) && chunkLength !== 2) return null;
+        if ((colorType === 2 || colorType === 6) && chunkLength !== 6) return null;
+      }
     }
     offset = nextOffset;
   }
 
   if (idatTotalBytes === 0 || !sawIend) return null;
   if (colorType === 3 && !sawPlte) return null;
-  return bytes;
+
+  const idatBytes = new Uint8Array(idatTotalBytes);
+  let idatOffset = 0;
+  for (const slice of idatSlices) {
+    idatBytes.set(bytes.subarray(slice.start, slice.end), idatOffset);
+    idatOffset += slice.end - slice.start;
+  }
+  return {
+    bytes,
+    width,
+    height,
+    bitDepth,
+    colorType,
+    interlace: interlace as 0 | 1,
+    plteEntries,
+    idatBytes,
+  };
+}
+
+/**
+ * Validate and decode a strict static raster PNG stored as raw Base64 (no data: prefix).
+ * Enforces canonical Base64, PNG magic bytes, strict IHDR invariants (16..256), per-chunk
+ * CRC-32, safe static chunk allowlist, contiguous non-empty IDAT, clean IEND termination, and <= 24 KB.
+ */
+export function decodeCheckoutLogoPng(base64: string): Uint8Array | null {
+  return parseCheckoutLogoPngStructure(base64)?.bytes ?? null;
 }
 
 export function isValidCheckoutLogoPngBase64(value: unknown): value is string {

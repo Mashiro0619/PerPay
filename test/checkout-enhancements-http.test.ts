@@ -256,4 +256,28 @@ describe("checkout enhancements HTTP & SSR integration", () => {
     assert.equal(projected.show_amount_adjustment, false);
     assert.equal(projected.adjustment_hint, null);
   });
+
+  it("rejects structurally intact PNG logos whose IDAT stream cannot be inflated", () => {
+    const signature = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const ihdr = new Uint8Array(13);
+    const ihdrView = new DataView(ihdr.buffer);
+    ihdrView.setUint32(0, 32, false);
+    ihdrView.setUint32(4, 32, false);
+    ihdr[8] = 8;
+    ihdr[9] = 2;
+    const fakePng = Buffer.concat([
+      Buffer.from(signature),
+      Buffer.from(pngChunk("IHDR", ihdr)),
+      Buffer.from(pngChunk("IDAT", Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8]))),
+      Buffer.from(pngChunk("IEND", new Uint8Array(0))),
+    ]).toString("base64");
+
+    const parsed = siteDisplaySchema.safeParse({
+      checkout_name: "损坏 Logo 站点",
+      checkout_help_url: null,
+      checkout_show_product_name: true,
+      checkout_logo_png_base64: fakePng,
+    });
+    assert.equal(parsed.success, false);
+  });
 });
