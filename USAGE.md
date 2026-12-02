@@ -43,7 +43,7 @@ PerPay 在服务端通过支付宝开放平台接口定时拉取账务明细，�
 2. **配置支付宝账号与密钥**：`POST /api/admin/v1/alipay-accounts` → `POST .../application-key` 生成密钥 → `PUT .../alipay-accounts/:accountId` 保存配置与收款码 → `POST .../check` 测试连接。已上线账号换钥采用三步切换：`POST .../application-key/regenerate` → 上传公钥至支付宝 → `POST .../application-key/activate`（查账验签通过后生效；取消使用 `POST .../discard`）。
 3. **创建网站与凭据**：`GET /api/admin/v1/settings/site-defaults` → `POST /api/admin/v1/sites` → `POST /api/admin/v1/sites/:clientId/secrets/api_secret/actions/rotate`、`POST /api/admin/v1/sites/:clientId/secrets/webhook_secret/actions/rotate`（查看使用 `POST /api/admin/v1/sites/:clientId/secrets/webhook_secret/actions/view`）→ `PUT /api/admin/v1/sites/:clientId` 开启通知并配置 `notification_origin` / `return_origin`。
 
-当前最新数据库结构版本（schema）为 51，升级与回滚规则见 [维护、升级与恢复](docs/maintenance.md#固定版本与回滚)。
+当前最新数据库结构版本（schema）为 52，升级与回滚规则见 [维护、升级与恢复](docs/maintenance.md#固定版本与回滚)。
 
 ---
 

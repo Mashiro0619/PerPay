@@ -5075,4 +5075,13 @@ export const migrations: readonly Migration[] = [
         CHECK (dashboard_work_items_layout IN ('STACKED', 'SIDE_BY_SIDE'));
     `,
   },
+  {
+    version: 52,
+    name: "checkout_display_v2_contract",
+    sql: `
+      INSERT INTO system_metadata (key, value, updated_at)
+      VALUES ('site_display_schema_version', '2', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at;
+    `,
+  },
 ] as const;
