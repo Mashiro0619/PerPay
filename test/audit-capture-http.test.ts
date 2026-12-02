@@ -5,11 +5,13 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { ActivityRecorder } from "../src/audit/activity.ts";
+import { signEpayV1 } from "../src/epay/protocol.ts";
 import { createApp } from "../src/http/app.ts";
 import { createOrderRequestSchema } from "../src/orders/model.ts";
 import { OrderService } from "../src/orders/service.ts";
 import type { AuditMetadata } from "../src/shared/audit.ts";
 import { createConfiguredHttpServices, HTTP_TEST_ADMIN_PASSWORD } from "./http-fixture.ts";
+import { createSitePaymentFixture } from "./site-payment-fixture.ts";
 
 async function fixture() {
   const root = realpathSync(tmpdir()), directory = mkdtempSync(join(root, "perpay-audit-capture-"));
@@ -133,5 +135,106 @@ describe("HTTP activity capture at the real application boundary", () => {
       test.database.write(db => db.exec("DROP TRIGGER reject_capture"));
       test.activity.flush(); assert.ok(test.activities().some(event => event.route === "/api/admin/v1/session"));
     } finally { test.close(); }
+  });
+
+  it("attributes authenticated EasyPay order creation to API_CLIENT and its website", async () => {
+    const f = await createSitePaymentFixture();
+    const activity = new ActivityRecorder({ database: f.database, clock: f.now });
+    try {
+      const epay = f.settings.epayStore()!;
+      const created = f.createSite("易支付审计商户");
+      const site = f.sites.update(created.clientId, {
+        revision: created.revision,
+        configuration: {
+          ...created.configuration,
+          notifications_enabled: true,
+          notification_origin: "https://merchant.example",
+          return_origin: "https://merchant.example",
+        },
+      }, { actorId: "admin" });
+      const credentials = epay.credential(epay.get(site.clientId).pid)!;
+      const health = () => ({ enabled: true, state: "healthy" as const, inFlight: false, lastAttemptAt: f.now(), lastSuccessAt: f.now(), lastErrorCode: null, consecutiveFailures: 0 });
+      const app = createApp({
+        ...f, activity, startedAt: new Date(f.now()), clock: f.now,
+        ledgerHealth: health,
+        reconciliationHealth: () => ({ ...health(), pendingOrders: 0, continuationPending: false }),
+      });
+      const params: Record<string, string> = {
+        pid: credentials.pid,
+        type: "alipay",
+        out_trade_no: "epay-audit-001",
+        notify_url: "https://merchant.example/notify",
+        name: "易支付审计测试",
+        money: "12.00",
+        sign_type: "MD5",
+      };
+      params.sign = signEpayV1(params, credentials.v1Key!);
+      const response = await app.request("/mapi.php", {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams(params).toString(),
+      });
+      assert.equal(response.status, 200);
+      const body = (await response.json()) as { code: number; msg?: string };
+      assert.equal(body.code, 1, body.msg);
+      activity.flush();
+      const orderAudit = f.database.read(db => db.prepare(
+        "SELECT actor_type, actor_id FROM audit_events WHERE action = 'orders.created' ORDER BY sequence DESC LIMIT 1",
+      ).get())!;
+      assert.equal(orderAudit.actor_type, "API_CLIENT");
+      assert.equal(orderAudit.actor_id, site.clientId);
+      const httpAudit = f.database.read(db => db.prepare(
+        "SELECT actor_type, actor_id, site_id, site_name FROM activity_events WHERE route = '/mapi.php' ORDER BY sequence DESC LIMIT 1",
+      ).get())!;
+      assert.equal(httpAudit.actor_type, "API_CLIENT");
+      assert.equal(httpAudit.actor_id, site.clientId);
+      assert.equal(httpAudit.site_id, site.clientId);
+      assert.equal(httpAudit.site_name, "易支付审计商户");
+
+      // EasyPay protocol rejections (HTTP 200 { code: -1 }) must still be audited as FAILURE with error_code.
+      const badSignature = await app.request("/mapi.php", {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ ...params, sign: "0".repeat(32) }).toString(),
+      });
+      assert.equal(badSignature.status, 200);
+      assert.equal(((await badSignature.json()) as { code: number }).code, -1);
+
+      const invalidTypeParams: Record<string, string> = {
+        pid: credentials.pid,
+        type: "wxpay",
+        out_trade_no: "epay-audit-002",
+        notify_url: "https://merchant.example/notify",
+        name: "易支付无效方式",
+        money: "12.00",
+        sign_type: "MD5",
+      };
+      invalidTypeParams.sign = signEpayV1(invalidTypeParams, credentials.v1Key!);
+      const badType = await app.request("/mapi.php", {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams(invalidTypeParams).toString(),
+      });
+      assert.equal(badType.status, 200);
+      assert.equal(((await badType.json()) as { code: number }).code, -1);
+
+      activity.flush();
+      const epayEvents = f.database.read(db => db.prepare(
+        "SELECT actor_type, actor_id, outcome, is_aggregate, details_json FROM activity_events WHERE route = '/mapi.php' ORDER BY sequence",
+      ).all());
+      assert.equal(epayEvents.length, 3);
+      assert.equal(epayEvents[1]!.actor_type, "ANONYMOUS");
+      assert.equal(epayEvents[1]!.outcome, "FAILURE");
+      assert.equal(Number(epayEvents[1]!.is_aggregate), 1);
+      assert.equal(JSON.parse(String(epayEvents[1]!.details_json)).error_code, "signature_invalid");
+      assert.equal(epayEvents[2]!.actor_type, "API_CLIENT");
+      assert.equal(epayEvents[2]!.actor_id, site.clientId);
+      assert.equal(epayEvents[2]!.outcome, "FAILURE");
+      assert.equal(Number(epayEvents[2]!.is_aggregate), 0);
+      assert.equal(JSON.parse(String(epayEvents[2]!.details_json)).error_code, "unsupported_payment_type");
+    } finally {
+      activity.stop();
+      f.close();
+    }
   });
 });

@@ -57,14 +57,15 @@ export function httpActivityMiddleware<E extends Env>(options: {
           let route = "/unmatched";
           try { const matched = routePath(context, -1); if (matched && matched !== "*") route = matched; } catch { /* Unmatched routes contain no safe identifiers. */ }
           const status = context.res.status;
+          const failed = status >= 400 || scope.errorCode !== null;
           options.recorder.record({ action: "http.request", sourceType: "HTTP", occurredAt: startedAt,
             activityId: scope.activityId, requestId: scope.requestId, actorType: scope.actorType, actorId: scope.actorId,
             siteId: scope.siteId, siteName: scope.siteName, sourceAddress: scope.sourceAddress, userAgent: scope.userAgent,
             subjectType: scope.subjectType, subjectId: scope.subjectId,
             httpMethod: context.req.method, route, httpStatus: status, durationMs: Math.max(0, Math.round(performance.now() - started)),
-            outcome: status >= 400 ? "FAILURE" : "SUCCESS",
+            outcome: failed ? "FAILURE" : "SUCCESS",
             aggregate: scope.coreEventIds.length === 0 &&
-              (["GET", "HEAD"].includes(context.req.method) || (scope.actorType === "ANONYMOUS" && status >= 400)),
+              (["GET", "HEAD"].includes(context.req.method) || (scope.actorType === "ANONYMOUS" && failed)),
             details: scope.errorCode ? { error_code: scope.errorCode } : {}, coreEventIds: coreIds });
         }
       }

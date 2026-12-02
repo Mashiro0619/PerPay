@@ -2,6 +2,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { Context, Hono, MiddlewareHandler } from "hono";
 import { z } from "zod";
+import { currentAuditContext } from "../audit/context.ts";
 import type { AppDependencies, AppEnvironment } from "../http/app.ts";
 import { createOrderRequestSchema, type OrderProjection } from "../orders/model.ts";
 import { OrderError } from "../orders/service.ts";
@@ -172,6 +173,13 @@ export function registerEpayRoutes(app: Hono<AppEnvironment>, dependencies: AppD
       const selected = action === "legacy" ? ({ query: "info", order: "query", orders: "orders" } as const)[parameters.act as "query" | "order" | "orders"] : action;
       let result: Record<string, unknown>;
       authenticated = true;
+      const auditScope = currentAuditContext();
+      if (auditScope) {
+        auditScope.actorType = "API_CLIENT";
+        auditScope.actorId = credentials.siteId;
+        auditScope.siteId = credentials.siteId;
+        auditScope.siteName = credentials.site.configuration.name;
+      }
       if (selected === "create" || selected === "submit") {
         assertCreateParameters(parameters);
       }
@@ -214,6 +222,10 @@ export function registerEpayRoutes(app: Hono<AppEnvironment>, dependencies: AppD
       return context.json(signedResponse(result, protocol, credentials, now()));
     } catch (error) {
       const known = error instanceof EpayProtocolError || error instanceof EpayError || error instanceof OrderError || error instanceof SiteError;
+      const auditScope = currentAuditContext();
+      if (auditScope) {
+        auditScope.errorCode = known ? error.code : error instanceof z.ZodError ? "validation_failed" : "epay_request_failed";
+      }
       const message = known ? error.message : error instanceof z.ZodError ? "订单参数无效。" : "请求暂时无法完成，请稍后重试。";
       return context.json(signedResponse({ code: -1, msg: message }, protocol, authenticated ? credentials : null, now()));
     }
