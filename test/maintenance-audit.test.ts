@@ -7,7 +7,7 @@ import { afterEach, describe, it } from "node:test";
 import { ActivityRecorder } from "../src/audit/activity.ts";
 import { ActivitySpoolImporter, activitySpoolPath, type ActivitySpoolEvent } from "../src/audit/spool.ts";
 import { queryAuditEvent } from "../src/audit/query.ts";
-import { runBackupCommand, type BackupOperations } from "../src/backup/runner.ts";
+import { runBackupCommand, runManagedMaintenance, runTrackedCycle, type BackupOperations } from "../src/backup/runner.ts";
 import { acquireBackupLock } from "../src/backup/lock.ts";
 import { AppDatabase } from "../src/database/database.ts";
 import { acquireDatabaseMaintenanceLock } from "../src/database/maintenance-lock.ts";
@@ -156,5 +156,36 @@ describe("verified maintenance audit targets", () => {
     assert.deepEqual(pruned.map(event => event.subject_id).sort(), before.slice(1).map(item => item.name).sort());
     assert.equal(new Set(pruned.map(event => event.details.operation_id)).size, 1);
     assert.ok(pruned.every(event => event.details.deleted_count === 2 && event.details.quarantine_sha256));
+  });
+
+  it("imports manual backups into core audit while keeping scheduled backup cycles in activity only", async () => {
+    const test = fixture(), databasePath = join(test.dataDirectory, "perpay.sqlite3");
+    const database = await AppDatabase.open(databasePath);
+    new RuntimeSettingsStore(database, Buffer.from(masterKey, "hex")).initialize();
+    const targetInstance = database.instanceId();
+    database.close();
+
+    const config = {
+      dataDirectory: test.dataDirectory,
+      backupDirectory: test.backupDirectory,
+      intervalMilliseconds: 86_400_000,
+      keepCount: 7,
+    };
+    const scheduled = await runTrackedCycle(config);
+    assert.ok(scheduled.backup.name);
+    const manual = await runManagedMaintenance(
+      { operation_id: randomUUID(), kind: "BACKUP" },
+      config,
+      () => {},
+    );
+    assert.ok(manual.backup_name);
+    const records = await imported(test.backupDirectory, targetInstance);
+    assert.equal(records.filter(event => event.action === "backup.cycle").length, 0);
+    const manualRecords = records.filter(event => event.action === "backup.run_once");
+    assert.equal(manualRecords.length, 1);
+    assert.equal(manualRecords[0]!.subject_type, "backup");
+    assert.equal(manualRecords[0]!.subject_id, manual.backup_name);
+    assert.equal(manualRecords[0]!.details.backup_name, manual.backup_name);
+    assert.equal(manualRecords[0]!.details.instance_id, targetInstance);
   });
 });

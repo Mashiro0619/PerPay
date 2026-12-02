@@ -248,13 +248,13 @@ export async function runBackupCommand(
       subjectType: target?.subjectType, subjectId: target?.subjectId,
       details: { ...target?.details, command: action, exit_code: code, rebuild_state: arguments_.includes(REBUILD_STATE_ARGUMENT),
         quarantine_unreadable: arguments_.includes(QUARANTINE_UNREADABLE_ARGUMENT), force_unreadable_lock: arguments_.includes(FORCE_UNREADABLE_LOCK_ARGUMENT) } },
-    { instanceId: target?.instanceId ?? null, permanent: ["restore", "delete-backup-file", "clear-lock", "clear-stale-publication-lock"].includes(command) });
+    { instanceId: target?.instanceId ?? null, permanent: ["run-once", "restore", "delete-backup-file", "clear-lock", "clear-stale-publication-lock"].includes(command) });
     return code;
   } catch (error) {
     activity.record({ action, outcome: "FAILURE", durationMs: Math.max(0, Date.now() - startedAt),
       subjectType: target?.subjectType, subjectId: target?.subjectId,
       details: { ...target?.details, command: action, stage: error instanceof BackupCycleError ? error.stage : "unknown" } },
-    { permanent: ["restore", "delete-backup-file", "clear-lock", "clear-stale-publication-lock"].includes(command) });
+    { permanent: ["run-once", "restore", "delete-backup-file", "clear-lock", "clear-stale-publication-lock"].includes(command) });
     throw error;
   } finally { activity.close(); }
 }
@@ -322,6 +322,20 @@ async function executeBackupCommand(
   ensurePrivateDirectory(config.backupDirectory);
   if (arguments_.length === 1 && command === "run-once") {
     const result = await runTrackedCycle(config, operations, undefined, activity);
+    setTarget({
+      subjectType: "backup",
+      subjectId: result.backup.name,
+      instanceId: result.backup.instanceId,
+      details: {
+        backup_name: result.backup.name,
+        backup_sha256: result.backup.sha256,
+        backup_size_bytes: result.backup.sizeBytes,
+        instance_id: result.backup.instanceId,
+        schema_version: result.backup.schemaVersion,
+        deleted_backups: result.deletedBackups,
+        recovered_temporary_files: result.recoveredTemporaryFiles,
+      },
+    });
     process.stdout.write(`${JSON.stringify(serializeResult(result))}\n`);
     return 0;
   }
@@ -925,32 +939,45 @@ export async function runManagedMaintenance(
   config: BackupConfig,
   progress: (stage: string, message: string) => void,
 ): Promise<MaintenanceResult> {
-  if (request.kind === "BACKUP") {
-    const operations: BackupOperations = {
-      ...defaultBackupOperations,
-      create: (current, options) => {
-        progress("CREATING_BACKUP", "正在备份当前数据");
-        return createLocalBackup(current, options);
-      },
-      inspect: (directory, name, now) => {
-        progress("VERIFYING_BACKUP", "正在校验备份");
-        return inspectLocalBackup(directory, name, now);
-      },
-      prune: (...arguments_) => {
-        progress("APPLYING_RETENTION", "正在按保留数量整理旧备份");
-        return pruneLocalBackups(...arguments_);
-      },
-    };
-    const result = await runTrackedCycle(config, operations);
-    return { backup_name: result.backup.name };
-  }
-
   const activity = new ActivitySpoolWriter({ backupDirectory: config.backupDirectory, dataDirectory: config.dataDirectory, kind: "maintenance" });
   try {
+    if (request.kind === "BACKUP") {
+      const operations: BackupOperations = {
+        ...defaultBackupOperations,
+        create: (current, options) => {
+          progress("CREATING_BACKUP", "正在备份当前数据");
+          return createLocalBackup(current, options);
+        },
+        inspect: (directory, name, now) => {
+          progress("VERIFYING_BACKUP", "正在校验备份");
+          return inspectLocalBackup(directory, name, now);
+        },
+        prune: (...arguments_) => {
+          progress("APPLYING_RETENTION", "正在按保留数量整理旧备份");
+          return pruneLocalBackups(...arguments_);
+        },
+      };
+      const result = await activity.run("backup.run_once", { operation_id: request.operation_id },
+        () => executeTrackedCycle(config, operations), {
+          permanent: true,
+          subject: value => ({ subjectType: "backup", subjectId: value.backup.name }),
+          summarize: value => ({
+            backup_name: value.backup.name,
+            backup_sha256: value.backup.sha256,
+            backup_size_bytes: value.backup.sizeBytes,
+            instance_id: value.backup.instanceId,
+            schema_version: value.backup.schemaVersion,
+            deleted_backups: value.deletedBackups,
+            recovered_temporary_files: value.recoveredTemporaryFiles,
+          }),
+        });
+      return { backup_name: result.backup.name };
+    }
     if (request.kind === "DELETE_BACKUP") {
       progress("DELETING_BACKUP", "正在校验并删除备份");
       const deleted = await activity.run("backup.delete", { operation_id: request.operation_id, backup_name: request.name },
         () => deleteTrackedBackup(config, request.name, request.expected_sha256), { permanent: true,
+          subject: result => ({ subjectType: "backup", subjectId: result.name }),
           summarize: result => ({ backup_name: result.name, backup_sha256: result.sha256 }) });
       return { backup_name: deleted.name };
     }
@@ -998,7 +1025,7 @@ export async function runManagedMaintenance(
             writeBackupState(config.backupDirectory, { ...state, lastErrorAt: Date.now(), lastErrorStage: "restore" });
             throw error;
           }
-        }), { permanent: true, summarize: value => ({ ...value }) });
+        }), { permanent: true, subject: value => ({ subjectType: "backup", subjectId: value.backup_name ?? null }), summarize: value => ({ ...value }) });
     } catch (error) {
       throw Object.assign(new Error("恢复失败", { cause: error }), { result });
     }

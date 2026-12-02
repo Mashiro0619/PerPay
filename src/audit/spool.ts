@@ -23,7 +23,8 @@ const CLEANUP_FILE_BUDGET = 500;
 const CLEANUP_CONTINUATION_DELAY = 60_000;
 const CLEANUP_STATE_FILE = "cleanup-v1.json";
 const PERMANENT_ACTIONS = new Set([
-  "backup.restore", "backup.delete", "backup.lock.clear", "maintenance.lock.clear", "maintenance.publication_lock.clear",
+  "backup.run_once", "backup.restore", "backup.delete", "backup.lock.clear",
+  "maintenance.lock.clear", "maintenance.publication_lock.clear", "maintenance.database.compact",
   "maintenance.quarantine.delete", "maintenance.quarantine.prune", "maintenance.restore",
 ]);
 
@@ -139,14 +140,21 @@ export class ActivitySpoolWriter {
   }
 
   async run<T>(action: string, details: Readonly<Record<string, unknown>>, operation: () => T | Promise<T>,
-    options: { permanent?: boolean; summarize?: (result: T) => Readonly<Record<string, unknown>> } = {}): Promise<T> {
+    options: {
+      permanent?: boolean;
+      summarize?: (result: T) => Readonly<Record<string, unknown>>;
+      subject?: (result: T) => { readonly subjectType?: string | null; readonly subjectId?: string | null };
+    } = {}): Promise<T> {
     const startedAt = this.#now();
     try {
       const result = await operation();
       let summary: Readonly<Record<string, unknown>> = {};
       try { summary = options.summarize?.(result) ?? {}; } catch { /* A summary failure cannot change a completed command. */ }
+      let subject: { readonly subjectType?: string | null; readonly subjectId?: string | null } = {};
+      try { subject = options.subject?.(result) ?? {}; } catch { /* A summary failure cannot change a completed command. */ }
       const instanceId = typeof summary.instance_id === "string" && /^[0-9a-f]{32}$/.test(summary.instance_id) ? summary.instance_id : null;
-      this.record({ action, outcome: "SUCCESS", durationMs: Math.max(0, this.#now() - startedAt), details: { ...details, ...summary } },
+      this.record({ action, outcome: "SUCCESS", durationMs: Math.max(0, this.#now() - startedAt),
+        subjectType: subject.subjectType, subjectId: subject.subjectId, details: { ...details, ...summary } },
         { permanent: options.permanent ?? false, instanceId });
       return result;
     } catch (error) {
