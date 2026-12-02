@@ -157,36 +157,51 @@ export function CheckoutLogoUpload({
   disabled,
   error,
   active,
+  resetToken = 0,
   onFocus,
   onChange,
+  onProcessingChange,
 }: {
   value: string | null;
   disabled?: boolean;
   error?: string;
   active?: boolean;
+  resetToken?: number;
   onFocus?: () => void;
   onChange: (next: string | null) => void;
+  onProcessingChange?: (processing: boolean) => void;
 }) {
   const fieldId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
   const uploadGenRef = useRef(0);
   const disabledRef = useRef(Boolean(disabled));
   disabledRef.current = Boolean(disabled);
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  const onProcessingChangeRef = useRef(onProcessingChange);
+  onProcessingChangeRef.current = onProcessingChange;
   const [processing, setProcessing] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const combinedError = localError ?? error;
   const hintId = `${fieldId}-hint`;
   const errorId = `${fieldId}-error`;
 
+  function updateProcessing(next: boolean) {
+    setProcessing(next);
+    onProcessingChangeRef.current?.(next);
+  }
+
   useEffect(() => {
     uploadGenRef.current += 1;
     setLocalError(null);
-    setProcessing(false);
-  }, [value, error]);
+    updateProcessing(false);
+    if (inputRef.current) inputRef.current.value = "";
+  }, [value, error, resetToken]);
 
   useEffect(
     () => () => {
       uploadGenRef.current += 1;
+      onProcessingChangeRef.current?.(false);
     },
     [],
   );
@@ -195,7 +210,7 @@ export function CheckoutLogoUpload({
     if (!file || disabledRef.current) return;
     const gen = ++uploadGenRef.current;
     setLocalError(null);
-    setProcessing(true);
+    updateProcessing(true);
     try {
       const outcome = await encodeLocalImageToCheckoutLogoBase64(file);
       if (uploadGenRef.current !== gen || disabledRef.current) return;
@@ -203,10 +218,10 @@ export function CheckoutLogoUpload({
         setLocalError(outcome.error);
         return;
       }
-      onChange(outcome.base64);
+      onChangeRef.current(outcome.base64);
     } finally {
       if (uploadGenRef.current === gen) {
-        setProcessing(false);
+        updateProcessing(false);
       }
       if (inputRef.current) inputRef.current.value = "";
     }
@@ -275,9 +290,9 @@ export function CheckoutLogoUpload({
               onFocus={onFocus}
               onClick={() => {
                 uploadGenRef.current += 1;
-                setProcessing(false);
+                updateProcessing(false);
                 setLocalError(null);
-                onChange(null);
+                onChangeRef.current(null);
               }}
             >
               <Trash2 aria-hidden="true" data-icon="inline-start" />

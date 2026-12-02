@@ -338,7 +338,9 @@ function SiteEditor({
   const timeoutError = siteTimeoutError(timeoutRaw);
   const dirty = JSON.stringify(draft) !== JSON.stringify(saved?.configuration ?? configuration) ||
     timeoutRaw !== siteTimeoutSeconds((saved?.configuration ?? configuration).policy.notification_delivery.timeout_milliseconds);
-  const clearDraft = useDirtyDraft(dirty);
+  const [logoProcessing, setLogoProcessing] = useState(false);
+  const [logoResetToken, setLogoResetToken] = useState(0);
+  const clearDraft = useDirtyDraft(dirty || logoProcessing);
   const integrationControls = useRef<SiteIntegrationControls>(null);
   const [integrationWritePending, setIntegrationWritePending] = useState(false);
   const [needsReview, setNeedsReview] = useState(false);
@@ -494,6 +496,7 @@ function SiteEditor({
       setSaved(response.data);
       setDraft(structuredClone(response.data.configuration));
       setTimeoutRaw(siteTimeoutSeconds(response.data.configuration.policy.notification_delivery.timeout_milliseconds));
+      setLogoResetToken((token) => token + 1);
       setNeedsReview(false);
       setReview(null);
       clearDraft();
@@ -600,6 +603,7 @@ function SiteEditor({
     observeSecretRevision(site.revision);
     setSaved(site);
     setDraft(configuration);
+    setLogoResetToken((token) => token + 1);
     // The numeric policy omits rejected input; an unrelated merge must retain it.
     setTimeoutRaw(raw => timeoutResolved || !siteTimeoutError(raw)
       ? siteTimeoutSeconds(configuration.policy.notification_delivery.timeout_milliseconds)
@@ -663,7 +667,7 @@ function SiteEditor({
   useEffect(() => {
     // The write/reload callback adopts its own response and must finish first.
     if (busy || !initial || !saved || initial.revision <= saved.revision) return;
-    if (dirty || needsReview) {
+    if (dirty || logoProcessing || needsReview) {
       setNeedsReview(true);
       if (review && initial.revision > review.site.revision) {
         setReview(null);
@@ -674,11 +678,14 @@ function SiteEditor({
     setSaved(initial);
     setDraft(structuredClone(initial.configuration));
     setTimeoutRaw(siteTimeoutSeconds(initial.configuration.policy.notification_delivery.timeout_milliseconds));
-  }, [initial, saved, dirty, needsReview, review, busy]);
+    setLogoResetToken((token) => token + 1);
+  }, [initial, saved, dirty, logoProcessing, needsReview, review, busy]);
   const change = (edit: (next: SiteConfiguration) => void) => {
-    const next = structuredClone(draft);
-    edit(next);
-    setDraft(next);
+    setDraft((current) => {
+      const next = structuredClone(current);
+      edit(next);
+      return next;
+    });
     setFeedback("");
     save.reset();
   };
@@ -686,6 +693,7 @@ function SiteEditor({
     const baseline = saved?.configuration ?? configuration;
     setDraft(structuredClone(baseline));
     setTimeoutRaw(siteTimeoutSeconds(baseline.policy.notification_delivery.timeout_milliseconds));
+    setLogoResetToken((token) => token + 1);
     setFeedback("");
     save.reset();
   }
@@ -738,7 +746,14 @@ function SiteEditor({
           重置
         </Button>
       )}
-      <Button form={formId} type="submit" className="h-auto min-h-8 max-w-full whitespace-normal" disabled={busy || requiresReview} aria-busy={save.isPending}>
+      <Button
+        form={formId}
+        type="submit"
+        className="h-auto min-h-8 max-w-full whitespace-normal"
+        disabled={busy || logoProcessing || requiresReview}
+        aria-busy={save.isPending}
+        title={logoProcessing ? "正在压缩 Logo，完成后即可保存" : undefined}
+      >
         {save.isPending ? (
           <Spinner aria-hidden="true" data-icon="inline-start" />
         ) : (
@@ -794,7 +809,7 @@ function SiteEditor({
         className="settings-form-surface w-full min-w-0"
         onSubmit={(event) => {
           event.preventDefault();
-          if (busy || requiresReview) return;
+          if (busy || logoProcessing || requiresReview) return;
           if (timeoutError) {
             setTimeoutSubmitted(true);
             requestAnimationFrame(() => {
@@ -969,6 +984,8 @@ function SiteEditor({
                   }}
                   timeoutSubmitted={timeoutSubmitted}
                   errors={errors}
+                  logoResetToken={logoResetToken}
+                  onLogoProcessingChange={setLogoProcessing}
                   onChange={(policy) =>
                     change((p) => {
                       p.policy = policy;

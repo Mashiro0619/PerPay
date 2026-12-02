@@ -351,6 +351,8 @@ export function CheckoutDisplayStudio({
     ({ site: Site } & ReturnType<typeof mergeSiteConfiguration>) | null
   >(null);
   const [choices, setChoices] = useState<SiteConflictChoices>({});
+  const [logoProcessing, setLogoProcessing] = useState(false);
+  const [logoResetToken, setLogoResetToken] = useState(0);
 
   useLayoutEffect(() => {
     mounted.current = true;
@@ -364,7 +366,7 @@ export function CheckoutDisplayStudio({
   const draftNormalized = normalizeDisplay(draftDisplay);
   const dirty =
     JSON.stringify(draftNormalized) !== JSON.stringify(savedNormalized);
-  const clearDraft = useDirtyDraft(dirty);
+  const clearDraft = useDirtyDraft(dirty || logoProcessing);
 
   const buildConfiguration = (
     base: SiteConfiguration,
@@ -437,6 +439,7 @@ export function CheckoutDisplayStudio({
       setNeedsReview(false);
       setReview(null);
       setChoices({});
+      setLogoResetToken((token) => token + 1);
       clearDraft();
       setFeedback("收银台展示配置已保存");
     },
@@ -449,6 +452,7 @@ export function CheckoutDisplayStudio({
     setReview(null);
     setChoices({});
     setNeedsReview(false);
+    setLogoResetToken((token) => token + 1);
     save.reset();
     const aligned =
       JSON.stringify(normalizeDisplay(configuration.policy.display)) ===
@@ -522,6 +526,7 @@ export function CheckoutDisplayStudio({
         setNeedsReview(false);
         setReview(null);
         setChoices({});
+        setLogoProcessing(false);
         setFeedback("");
         save.reset();
         reload.reset();
@@ -529,7 +534,7 @@ export function CheckoutDisplayStudio({
       return;
     }
     if (site.revision <= saved.revision) return;
-    if (dirty || needsReview) {
+    if (dirty || logoProcessing || needsReview) {
       setNeedsReview(true);
       if (review && site.revision > review.site.revision) {
         setReview(null);
@@ -544,7 +549,8 @@ export function CheckoutDisplayStudio({
     setConfirmedDetailEnabled(
       Boolean(site.configuration.policy.display.checkout_confirmed_detail),
     );
-  }, [site, saved, dirty, needsReview, review, busy, save, reload]);
+    setLogoResetToken((token) => token + 1);
+  }, [site, saved, dirty, logoProcessing, needsReview, review, busy, save, reload]);
 
   const apiErrors = save.error instanceof ApiError ? save.error.fields : {};
   const fieldError = (field: CheckoutDisplayTarget | DisplayCopyToggleKey) => {
@@ -586,9 +592,11 @@ export function CheckoutDisplayStudio({
     edit: (next: SitePolicy["display"]) => void,
   ) => {
     if (busy || requiresReview) return;
-    const next = structuredClone(draftNormalized);
-    edit(next);
-    setDraftDisplay(next);
+    setDraftDisplay((current) => {
+      const next = normalizeDisplay(structuredClone(current));
+      edit(next);
+      return next;
+    });
     setFeedback("");
     save.reset();
   };
@@ -714,7 +722,7 @@ export function CheckoutDisplayStudio({
           className="contents"
           onSubmit={(event) => {
             event.preventDefault();
-            if (!busy && !requiresReview && dirty) save.mutate();
+            if (!busy && !logoProcessing && !requiresReview && dirty) save.mutate();
           }}
         >
         <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/25 px-4 py-3">
@@ -743,6 +751,7 @@ export function CheckoutDisplayStudio({
                     Boolean(saved.configuration.policy.display.checkout_confirmed_detail),
                   );
                   setNameChecked(false);
+                  setLogoResetToken((token) => token + 1);
                   save.reset();
                   setFeedback("");
                 }}
@@ -754,7 +763,8 @@ export function CheckoutDisplayStudio({
             <Button
               type="submit"
               size="sm"
-              disabled={busy || requiresReview || !dirty}
+              disabled={busy || logoProcessing || requiresReview || !dirty}
+              title={logoProcessing ? "正在压缩 Logo，完成后即可保存" : undefined}
             >
               {save.isPending ? (
                 <Spinner aria-hidden="true" data-icon="inline-start" />
@@ -1315,11 +1325,14 @@ export function CheckoutDisplayStudio({
                   </Field>
 
                   <CheckoutLogoUpload
+                    key={saved.client_id}
                     value={draftNormalized.checkout_logo_png_base64 ?? null}
                     disabled={busy || requiresReview}
                     error={fieldError("checkout_logo_png_base64")}
                     active={activeTarget === "checkout_logo_png_base64"}
+                    resetToken={logoResetToken}
                     onFocus={() => setActiveTarget("checkout_logo_png_base64")}
+                    onProcessingChange={setLogoProcessing}
                     onChange={(nextLogo) => {
                       updateDisplay((next) => {
                         next.checkout_logo_png_base64 = nextLogo;

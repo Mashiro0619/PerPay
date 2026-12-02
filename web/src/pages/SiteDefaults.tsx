@@ -74,7 +74,9 @@ function DefaultsEditor({ initial }: { initial: DefaultsSnapshot }) {
   const timeoutError = siteTimeoutError(timeoutRaw);
   const dirty = JSON.stringify(draft) !== JSON.stringify(saved.policy) ||
     timeoutRaw !== siteTimeoutSeconds(saved.policy.notification_delivery.timeout_milliseconds);
-  const clearDraft = useDirtyDraft(dirty);
+  const [logoProcessing, setLogoProcessing] = useState(false);
+  const [logoResetToken, setLogoResetToken] = useState(0);
+  const clearDraft = useDirtyDraft(dirty || logoProcessing);
   const setFeedback = useSuccessToast();
   const [needsReview, setNeedsReview] = useState(false);
   const [review, setReview] = useState<({ snapshot: DefaultsSnapshot } & ReturnType<typeof mergeSitePolicy>) | null>(null);
@@ -106,6 +108,7 @@ function DefaultsEditor({ initial }: { initial: DefaultsSnapshot }) {
       setSaved(latest);
       setDraft(structuredClone(latest.policy));
       setTimeoutRaw(siteTimeoutSeconds(latest.policy.notification_delivery.timeout_milliseconds));
+      setLogoResetToken((token) => token + 1);
       setNeedsReview(false);
       setReview(null);
       setChoices({});
@@ -127,6 +130,7 @@ function DefaultsEditor({ initial }: { initial: DefaultsSnapshot }) {
   function applyReview(snapshot: DefaultsSnapshot, policy: SitePolicy, timeoutResolved = false) {
     setSaved(snapshot);
     setDraft(policy);
+    setLogoResetToken((token) => token + 1);
     // The numeric policy omits rejected input; an unrelated merge must retain it.
     setTimeoutRaw(raw => timeoutResolved || !siteTimeoutError(raw)
       ? siteTimeoutSeconds(policy.notification_delivery.timeout_milliseconds)
@@ -172,7 +176,7 @@ function DefaultsEditor({ initial }: { initial: DefaultsSnapshot }) {
   const requiresReview = writeResultUnknown || needsReview || !!review || (initial.revision > saved.revision && dirty);
   useEffect(() => {
     if (busy || initial.revision <= saved.revision) return;
-    if (dirty || needsReview) {
+    if (dirty || logoProcessing || needsReview) {
       setNeedsReview(true);
       if (review && initial.revision > review.snapshot.revision) {
         setReview(null);
@@ -183,7 +187,8 @@ function DefaultsEditor({ initial }: { initial: DefaultsSnapshot }) {
     setSaved(initial);
     setDraft(structuredClone(initial.policy));
     setTimeoutRaw(siteTimeoutSeconds(initial.policy.notification_delivery.timeout_milliseconds));
-  }, [initial, saved.revision, dirty, needsReview, review, busy]);
+    setLogoResetToken((token) => token + 1);
+  }, [initial, saved.revision, dirty, logoProcessing, needsReview, review, busy]);
 
   useEffect(() => {
     if (!(save.error instanceof ApiError)) return;
@@ -264,7 +269,7 @@ function DefaultsEditor({ initial }: { initial: DefaultsSnapshot }) {
         }}
         onSubmit={event => {
           event.preventDefault();
-          if (busy || requiresReview) return;
+          if (busy || logoProcessing || requiresReview) return;
           if (timeoutError) {
             setTimeoutSubmitted(true);
             if (section !== "integration") setSection("integration");
@@ -294,6 +299,8 @@ function DefaultsEditor({ initial }: { initial: DefaultsSnapshot }) {
                 }}
                 timeoutSubmitted={timeoutSubmitted}
                 errors={save.error instanceof ApiError ? save.error.fields : {}}
+                logoResetToken={item.value === "display" ? logoResetToken : undefined}
+                onLogoProcessingChange={item.value === "display" ? setLogoProcessing : undefined}
                 onChange={policy => {
                   setDraft(policy);
                   setFeedback("");
@@ -304,7 +311,12 @@ function DefaultsEditor({ initial }: { initial: DefaultsSnapshot }) {
           ))}
           <OverlayActions>
             {overlay && <Button type="button" variant="outline" disabled={busy} onClick={() => overlay.requestClose()}>关闭</Button>}
-            <Button form={formId} type="submit" disabled={busy || requiresReview}>
+            <Button
+              form={formId}
+              type="submit"
+              disabled={busy || logoProcessing || requiresReview}
+              title={logoProcessing ? "正在压缩 Logo，完成后即可保存" : undefined}
+            >
               {save.isPending && <Spinner aria-hidden="true" data-icon="inline-start" />}
               保存默认设置
             </Button>

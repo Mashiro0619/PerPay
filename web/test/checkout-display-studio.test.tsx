@@ -1,6 +1,7 @@
 import { useState } from "react";
+import { deflateSync } from "node:zlib";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, Outlet, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -8,7 +9,8 @@ import { queryClient, type Site, type SitePolicy } from "../src/api/client";
 import { SitePolicyFields } from "../src/components/SitePolicyFields";
 import { Toaster } from "../src/components/ui/toast";
 import { DraftProvider } from "../src/drafts";
-import { SiteSettingsPage } from "../src/pages/Sites";
+import SiteDefaultsPage from "../src/pages/SiteDefaults";
+import { SiteEditorPage, SiteSettingsPage } from "../src/pages/Sites";
 import { json } from "./fixtures";
 
 function makeSite(): Site {
@@ -507,5 +509,511 @@ describe("SitePolicyFields copy toggles", () => {
       expect(alerts.some((el) => el.textContent?.includes("网站配置已变更"))).toBe(true);
     });
     expect(screen.getByRole("button", { name: "撤销" })).toBeDisabled();
+  });
+
+  it("preserves concurrent name, accent, and locale edits while logo compression is still pending in both studio and defaults form", async () => {
+    const user = userEvent.setup();
+    const crc32 = (bytes: Uint8Array): number => {
+      let crc = 0xffffffff;
+      for (const byte of bytes) {
+        crc ^= byte;
+        for (let bit = 0; bit < 8; bit += 1) {
+          crc = (crc & 1) !== 0 ? (crc >>> 1) ^ 0xedb88320 : crc >>> 1;
+        }
+      }
+      return (crc ^ 0xffffffff) >>> 0;
+    };
+    const chunk = (type: string, data: Uint8Array): Uint8Array => {
+      const out = new Uint8Array(12 + data.length);
+      const view = new DataView(out.buffer);
+      view.setUint32(0, data.length, false);
+      for (let i = 0; i < 4; i += 1) out[4 + i] = type.charCodeAt(i);
+      out.set(data, 8);
+      view.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)), false);
+      return out;
+    };
+    const ihdr = new Uint8Array(13);
+    const ihdrView = new DataView(ihdr.buffer);
+    ihdrView.setUint32(0, 16, false);
+    ihdrView.setUint32(4, 16, false);
+    ihdr[8] = 8;
+    ihdr[9] = 2;
+    const validPngBytes = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      Buffer.from(chunk("IHDR", ihdr)),
+      Buffer.from(chunk("IDAT", deflateSync(new Uint8Array((1 + 16 * 3) * 16)))),
+      Buffer.from(chunk("IEND", new Uint8Array(0))),
+    ]);
+    const validPngBlob = new Blob([validPngBytes], { type: "image/png" });
+    Object.defineProperty(validPngBlob, "arrayBuffer", {
+      value: async () => validPngBytes.buffer.slice(validPngBytes.byteOffset, validPngBytes.byteOffset + validPngBytes.byteLength),
+    });
+
+    const pendingToBlobCallbacks: Array<(blob: Blob | null) => void> = [];
+    const origCreateImageBitmap = globalThis.createImageBitmap;
+    vi.stubGlobal(
+      "createImageBitmap",
+      vi.fn(async () => ({ width: 128, height: 128, close: vi.fn() })),
+    );
+    const ctxSpy = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      imageSmoothingEnabled: true,
+      imageSmoothingQuality: "high",
+      clearRect: vi.fn(),
+      drawImage: vi.fn(),
+    } as unknown as CanvasRenderingContext2D);
+    const toBlobSpy = vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((cb) => {
+      pendingToBlobCallbacks.push(cb);
+    });
+
+    try {
+      // 1. CheckoutDisplayStudio
+      const initial = makeSite();
+      vi.stubGlobal("fetch", vi.fn(async () => json({ data: initial })));
+      const router = createMemoryRouter(
+        [
+          {
+            element: (
+              <DraftProvider>
+                <Outlet />
+              </DraftProvider>
+            ),
+            children: [
+              { path: "/sites/:clientId/settings/:section", element: <SiteSettingsPage /> },
+            ],
+          },
+        ],
+        { initialEntries: [`/sites/${initial.client_id}/settings/display`] },
+      );
+
+      const { unmount } = render(
+        <QueryClientProvider client={queryClient}>
+          <Toaster>
+            <RouterProvider router={router} />
+          </Toaster>
+        </QueryClientProvider>,
+      );
+
+      await screen.findByText("星河商店收银台");
+      await user.click(screen.getByRole("tab", { name: "品牌" }));
+
+      const fileInput = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+      const file = new File([validPngBytes], "brand.png", { type: "image/png" });
+      fireEvent.change(fileInput, { target: { files: [file] } });
+      await waitFor(() => expect(pendingToBlobCallbacks).toHaveLength(1));
+
+      // Edit name, accent, and locale while compression is still in progress.
+      const nameInput = screen.getByLabelText("收银台名称");
+      await user.clear(nameInput);
+      await user.type(nameInput, "星河旗舰店");
+      await user.click(screen.getByRole("button", { name: /翠绿/ }));
+      await user.click(screen.getByRole("button", { name: "English" }));
+
+      // Finish async logo compression -> must apply logo onto the latest draft without reverting edits.
+      await act(async () => {
+        pendingToBlobCallbacks.shift()!(validPngBlob);
+      });
+
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: "商户 Logo" })).toHaveTextContent("更换 Logo");
+      });
+      expect(screen.getByLabelText("收银台名称")).toHaveValue("星河旗舰店");
+      expect(screen.getByRole("button", { name: /翠绿/ })).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByRole("button", { name: "English" })).toHaveAttribute("aria-pressed", "true");
+      unmount();
+
+      // 2. SitePolicyFields (used by SiteDefaults & Sites forms)
+      const latest: { value: SitePolicy } = { value: structuredClone(makeSite().configuration.policy) };
+      function PolicyHarness() {
+        const [policy, setPolicy] = useState<SitePolicy>(() => structuredClone(makeSite().configuration.policy));
+        latest.value = policy;
+        return (
+          <SitePolicyFields
+            section="display"
+            value={policy}
+            errors={{}}
+            onChange={(next) => {
+              latest.value = next;
+              setPolicy(next);
+            }}
+          />
+        );
+      }
+
+      render(<PolicyHarness />);
+      const defaultsFileInput = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+      fireEvent.change(defaultsFileInput, { target: { files: [file] } });
+      await waitFor(() => expect(pendingToBlobCallbacks).toHaveLength(1));
+
+      const defaultsNameInput = screen.getByLabelText("收银台名称");
+      await user.clear(defaultsNameInput);
+      await user.type(defaultsNameInput, "默认模板新名称");
+      await user.click(screen.getByRole("button", { name: /靛青/ }));
+      await user.click(screen.getByRole("button", { name: "繁體中文" }));
+
+      await act(async () => {
+        pendingToBlobCallbacks.shift()!(validPngBlob);
+      });
+
+      await waitFor(() => {
+        expect(latest.value.display.checkout_logo_png_base64).toBe(validPngBytes.toString("base64"));
+      });
+      expect(latest.value.display.checkout_name).toBe("默认模板新名称");
+      expect(latest.value.display.checkout_brand_accent).toBe("indigo");
+      expect(latest.value.display.checkout_locale).toBe("zh-TW");
+    } finally {
+      toBlobSpy.mockRestore();
+      ctxSpy.mockRestore();
+      vi.stubGlobal("createImageBitmap", origCreateImageBitmap);
+    }
+  });
+
+  it("disables saving while logo compression is pending in both studio and site defaults form so selected logos cannot be dropped", async () => {
+    const user = userEvent.setup();
+    const crc32 = (bytes: Uint8Array): number => {
+      let crc = 0xffffffff;
+      for (const byte of bytes) {
+        crc ^= byte;
+        for (let bit = 0; bit < 8; bit += 1) {
+          crc = (crc & 1) !== 0 ? (crc >>> 1) ^ 0xedb88320 : crc >>> 1;
+        }
+      }
+      return (crc ^ 0xffffffff) >>> 0;
+    };
+    const chunk = (type: string, data: Uint8Array): Uint8Array => {
+      const out = new Uint8Array(12 + data.length);
+      const view = new DataView(out.buffer);
+      view.setUint32(0, data.length, false);
+      for (let i = 0; i < 4; i += 1) out[4 + i] = type.charCodeAt(i);
+      out.set(data, 8);
+      view.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)), false);
+      return out;
+    };
+    const ihdr = new Uint8Array(13);
+    const ihdrView = new DataView(ihdr.buffer);
+    ihdrView.setUint32(0, 16, false);
+    ihdrView.setUint32(4, 16, false);
+    ihdr[8] = 8;
+    ihdr[9] = 2;
+    const validPngBytes = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      Buffer.from(chunk("IHDR", ihdr)),
+      Buffer.from(chunk("IDAT", deflateSync(new Uint8Array((1 + 16 * 3) * 16)))),
+      Buffer.from(chunk("IEND", new Uint8Array(0))),
+    ]);
+    const validPngBase64 = validPngBytes.toString("base64");
+    const validPngBlob = new Blob([validPngBytes], { type: "image/png" });
+    Object.defineProperty(validPngBlob, "arrayBuffer", {
+      value: async () => validPngBytes.buffer.slice(validPngBytes.byteOffset, validPngBytes.byteOffset + validPngBytes.byteLength),
+    });
+
+    const pendingToBlobCallbacks: Array<(blob: Blob | null) => void> = [];
+    const origCreateImageBitmap = globalThis.createImageBitmap;
+    vi.stubGlobal(
+      "createImageBitmap",
+      vi.fn(async () => ({ width: 128, height: 128, close: vi.fn() })),
+    );
+    const ctxSpy = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      imageSmoothingEnabled: true,
+      imageSmoothingQuality: "high",
+      clearRect: vi.fn(),
+      drawImage: vi.fn(),
+    } as unknown as CanvasRenderingContext2D);
+    const toBlobSpy = vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((cb) => {
+      pendingToBlobCallbacks.push(cb);
+    });
+
+    try {
+      // 1. CheckoutDisplayStudio: already dirty before starting logo upload -> save must be disabled during compression.
+      const initial = makeSite();
+      let studioPutBody: { configuration: { policy: SitePolicy } } | null = null;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (request: Request) => {
+          const path = new URL(request.url).pathname;
+          if (request.method === "PUT" && path === `/api/admin/v1/sites/${initial.client_id}`) {
+            studioPutBody = (await request.json()) as { configuration: { policy: SitePolicy } };
+            return json({ data: { ...initial, revision: initial.revision + 1, configuration: studioPutBody.configuration } });
+          }
+          return json({ data: initial });
+        }),
+      );
+      const studioRouter = createMemoryRouter(
+        [
+          {
+            element: (
+              <DraftProvider>
+                <Outlet />
+              </DraftProvider>
+            ),
+            children: [
+              { path: "/sites/:clientId/settings/:section", element: <SiteSettingsPage /> },
+            ],
+          },
+        ],
+        { initialEntries: [`/sites/${initial.client_id}/settings/display`] },
+      );
+
+      const { unmount } = render(
+        <QueryClientProvider client={queryClient}>
+          <Toaster>
+            <RouterProvider router={studioRouter} />
+          </Toaster>
+        </QueryClientProvider>,
+      );
+
+      await screen.findByText("星河商店收银台");
+      await user.click(screen.getByRole("tab", { name: "品牌" }));
+
+      // Make form dirty first so Save would otherwise be enabled.
+      const nameInput = screen.getByLabelText("收银台名称");
+      await user.clear(nameInput);
+      await user.type(nameInput, "星河极速版");
+      const saveStudioBtn = screen.getByRole("button", { name: "保存配置" });
+      expect(saveStudioBtn).toBeEnabled();
+
+      // Start logo compression -> Save must become disabled and form submission must be blocked.
+      const file = new File([validPngBytes], "brand.png", { type: "image/png" });
+      fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [file] } });
+      await waitFor(() => expect(pendingToBlobCallbacks).toHaveLength(1));
+      expect(saveStudioBtn).toBeDisabled();
+      fireEvent.submit(document.querySelector("form")!);
+      expect(studioPutBody).toBeNull();
+
+      // Finish compression -> Save re-enables and submits BOTH the edited name and compressed logo.
+      await act(async () => {
+        pendingToBlobCallbacks.shift()!(validPngBlob);
+      });
+      await waitFor(() => expect(saveStudioBtn).toBeEnabled());
+      await user.click(saveStudioBtn);
+      await waitFor(() => expect(studioPutBody).not.toBeNull());
+      expect(studioPutBody!.configuration.policy.display.checkout_name).toBe("星河极速版");
+      expect(studioPutBody!.configuration.policy.display.checkout_logo_png_base64).toBe(validPngBase64);
+      unmount();
+
+      // 2. SiteDefaultsPage: Save is normally always enabled, but must be disabled during logo compression.
+      const defaultsSnapshot = { revision: 3, policy: structuredClone(makeSite().configuration.policy) };
+      let defaultsPutBody: { policy: SitePolicy } | null = null;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (request: Request) => {
+          const path = new URL(request.url).pathname;
+          if (request.method === "PUT" && path === "/api/admin/v1/settings/site-defaults") {
+            defaultsPutBody = (await request.json()) as { policy: SitePolicy };
+            return json({ data: { revision: defaultsSnapshot.revision + 1, policy: defaultsPutBody.policy } });
+          }
+          return json({ data: defaultsSnapshot });
+        }),
+      );
+      const defaultsRouter = createMemoryRouter(
+        [
+          {
+            element: (
+              <DraftProvider>
+                <Outlet />
+              </DraftProvider>
+            ),
+            children: [{ path: "/sites/defaults", element: <SiteDefaultsPage /> }],
+          },
+        ],
+        { initialEntries: ["/sites/defaults"] },
+      );
+
+      render(
+        <QueryClientProvider client={queryClient}>
+          <Toaster>
+            <RouterProvider router={defaultsRouter} />
+          </Toaster>
+        </QueryClientProvider>,
+      );
+
+      await screen.findByText("新网站默认设置");
+      await user.click(screen.getByRole("tab", { name: "收银台展示" }));
+      const saveDefaultsBtn = screen.getByRole("button", { name: "保存默认设置" });
+      expect(saveDefaultsBtn).toBeEnabled();
+
+      fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [file] } });
+      await waitFor(() => expect(pendingToBlobCallbacks).toHaveLength(1));
+      expect(saveDefaultsBtn).toBeDisabled();
+      fireEvent.submit(document.querySelector("form")!);
+      expect(defaultsPutBody).toBeNull();
+
+      await act(async () => {
+        pendingToBlobCallbacks.shift()!(validPngBlob);
+      });
+      await waitFor(() => expect(saveDefaultsBtn).toBeEnabled());
+      await user.click(saveDefaultsBtn);
+      await waitFor(() => expect(defaultsPutBody).not.toBeNull());
+      expect(defaultsPutBody!.policy.display.checkout_logo_png_base64).toBe(validPngBase64);
+    } finally {
+      toBlobSpy.mockRestore();
+      ctxSpy.mockRestore();
+      vi.stubGlobal("createImageBitmap", origCreateImageBitmap);
+    }
+  });
+
+  it("cancels in-flight logo compression when clicking Undo in studio or Reset in site editor", async () => {
+    const user = userEvent.setup();
+    const crc32 = (bytes: Uint8Array): number => {
+      let crc = 0xffffffff;
+      for (const byte of bytes) {
+        crc ^= byte;
+        for (let bit = 0; bit < 8; bit += 1) {
+          crc = (crc & 1) !== 0 ? (crc >>> 1) ^ 0xedb88320 : crc >>> 1;
+        }
+      }
+      return (crc ^ 0xffffffff) >>> 0;
+    };
+    const chunk = (type: string, data: Uint8Array): Uint8Array => {
+      const out = new Uint8Array(12 + data.length);
+      const view = new DataView(out.buffer);
+      view.setUint32(0, data.length, false);
+      for (let i = 0; i < 4; i += 1) out[4 + i] = type.charCodeAt(i);
+      out.set(data, 8);
+      view.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)), false);
+      return out;
+    };
+    const ihdr = new Uint8Array(13);
+    const ihdrView = new DataView(ihdr.buffer);
+    ihdrView.setUint32(0, 16, false);
+    ihdrView.setUint32(4, 16, false);
+    ihdr[8] = 8;
+    ihdr[9] = 2;
+    const validPngBytes = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      Buffer.from(chunk("IHDR", ihdr)),
+      Buffer.from(chunk("IDAT", deflateSync(new Uint8Array((1 + 16 * 3) * 16)))),
+      Buffer.from(chunk("IEND", new Uint8Array(0))),
+    ]);
+    const validPngBlob = new Blob([validPngBytes], { type: "image/png" });
+    Object.defineProperty(validPngBlob, "arrayBuffer", {
+      value: async () => validPngBytes.buffer.slice(validPngBytes.byteOffset, validPngBytes.byteOffset + validPngBytes.byteLength),
+    });
+
+    const pendingToBlobCallbacks: Array<(blob: Blob | null) => void> = [];
+    const origCreateImageBitmap = globalThis.createImageBitmap;
+    vi.stubGlobal(
+      "createImageBitmap",
+      vi.fn(async () => ({ width: 128, height: 128, close: vi.fn() })),
+    );
+    const ctxSpy = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      imageSmoothingEnabled: true,
+      imageSmoothingQuality: "high",
+      clearRect: vi.fn(),
+      drawImage: vi.fn(),
+    } as unknown as CanvasRenderingContext2D);
+    const toBlobSpy = vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((cb) => {
+      pendingToBlobCallbacks.push(cb);
+    });
+
+    try {
+      const initial = makeSite();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (request: Request) => {
+          const path = new URL(request.url).pathname;
+          if (path === "/api/admin/v1/alipay-accounts") return json({ data: [] });
+          return json({ data: initial });
+        }),
+      );
+      const file = new File([validPngBytes], "cancel-me.png", { type: "image/png" });
+
+      // 1. CheckoutDisplayStudio: edit name -> start logo upload -> Undo -> late compression finish must be ignored.
+      const studioRouter = createMemoryRouter(
+        [
+          {
+            element: (
+              <DraftProvider>
+                <Outlet />
+              </DraftProvider>
+            ),
+            children: [
+              { path: "/sites/:clientId/settings/:section", element: <SiteSettingsPage /> },
+            ],
+          },
+        ],
+        { initialEntries: [`/sites/${initial.client_id}/settings/display`] },
+      );
+
+      const { unmount } = render(
+        <QueryClientProvider client={queryClient}>
+          <Toaster>
+            <RouterProvider router={studioRouter} />
+          </Toaster>
+        </QueryClientProvider>,
+      );
+
+      await screen.findByText("星河商店收银台");
+      await user.click(screen.getByRole("tab", { name: "品牌" }));
+
+      const studioNameInput = screen.getByLabelText("收银台名称");
+      await user.clear(studioNameInput);
+      await user.type(studioNameInput, "临时草稿名");
+
+      fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [file] } });
+      await waitFor(() => expect(pendingToBlobCallbacks).toHaveLength(1));
+      expect(screen.getByRole("button", { name: "商户 Logo" })).toHaveTextContent("正在压缩…");
+
+      await user.click(screen.getByRole("button", { name: "撤销" }));
+      expect(screen.getByLabelText("收银台名称")).toHaveValue("星河商店收银台");
+      expect(screen.getByRole("button", { name: "商户 Logo" })).toHaveTextContent("上传 Logo");
+
+      // Late completion of the cancelled compression must NOT re-dirty the reverted draft.
+      await act(async () => {
+        pendingToBlobCallbacks.shift()!(validPngBlob);
+        await Promise.resolve();
+      });
+      expect(screen.getByRole("button", { name: "商户 Logo" })).toHaveTextContent("上传 Logo");
+      expect(screen.getByText("已同步")).toBeVisible();
+      expect(screen.queryByRole("button", { name: "撤销" })).not.toBeInTheDocument();
+      unmount();
+
+      // 2. SiteEditorPage (section="display"): edit name -> start logo upload -> Reset -> late compression finish must be ignored.
+      const editorRouter = createMemoryRouter(
+        [
+          {
+            element: (
+              <DraftProvider>
+                <Outlet />
+              </DraftProvider>
+            ),
+            children: [
+              { path: "/sites/:clientId/settings/:section", element: <SiteEditorPage /> },
+            ],
+          },
+        ],
+        { initialEntries: [`/sites/${initial.client_id}/settings/display`] },
+      );
+
+      render(
+        <QueryClientProvider client={queryClient}>
+          <Toaster>
+            <RouterProvider router={editorRouter} />
+          </Toaster>
+        </QueryClientProvider>,
+      );
+
+      const editorNameInput = await screen.findByLabelText("收银台名称");
+      await user.clear(editorNameInput);
+      await user.type(editorNameInput, "临时编辑名");
+
+      fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [file] } });
+      await waitFor(() => expect(pendingToBlobCallbacks).toHaveLength(1));
+      expect(screen.getByRole("button", { name: "商户 Logo" })).toHaveTextContent("正在压缩…");
+
+      await user.click(screen.getByRole("button", { name: "重置" }));
+      expect(screen.getByLabelText("收银台名称")).toHaveValue("星河商店收银台");
+      expect(screen.getByRole("button", { name: "商户 Logo" })).toHaveTextContent("上传 Logo");
+
+      await act(async () => {
+        pendingToBlobCallbacks.shift()!(validPngBlob);
+        await Promise.resolve();
+      });
+      expect(screen.getByRole("button", { name: "商户 Logo" })).toHaveTextContent("上传 Logo");
+      expect(screen.queryByRole("button", { name: "重置" })).not.toBeInTheDocument();
+    } finally {
+      toBlobSpy.mockRestore();
+      ctxSpy.mockRestore();
+      vi.stubGlobal("createImageBitmap", origCreateImageBitmap);
+    }
   });
 });

@@ -182,6 +182,8 @@ export function SitePolicyFields({
   secondsDraft,
   onSecondsDraftChange,
   timeoutSubmitted = false,
+  onLogoProcessingChange,
+  logoResetToken = 0,
 }: {
   section?: string | undefined;
   expandedNotificationPolicy?: boolean;
@@ -192,6 +194,8 @@ export function SitePolicyFields({
   secondsDraft?: string;
   onSecondsDraftChange?: (raw: string) => void;
   timeoutSubmitted?: boolean;
+  onLogoProcessingChange?: (processing: boolean) => void;
+  logoResetToken?: number;
 }) {
   const limitId = useId();
   const zeroOffsetId = useId();
@@ -292,13 +296,18 @@ export function SitePolicyFields({
         ?.querySelector<HTMLElement>('[aria-invalid="true"]')
         ?.focus();
   }, [notificationPolicyOpen, failedAdvanced, errors, timeoutSubmitted, clientTimeoutError]);
+  const valueRef = useRef(value);
+  valueRef.current = value;
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
   const error = (path: string) =>
     errors["configuration.policy." + path] ?? errors["policy." + path];
   const change = (edit: (next: SitePolicy) => void) => {
     if (disabled) return;
-    const next = structuredClone(value);
+    const next = structuredClone(valueRef.current);
     edit(next);
-    onChange(next);
+    valueRef.current = next;
+    onChangeRef.current(next);
   };
   return (
     <FieldGroup>
@@ -470,6 +479,8 @@ export function SitePolicyFields({
                   value={value.display.checkout_logo_png_base64 ?? null}
                   disabled={disabled}
                   error={error("display.checkout_logo_png_base64")}
+                  resetToken={logoResetToken}
+                  onProcessingChange={onLogoProcessingChange}
                   onChange={(logo) =>
                     change((p) => {
                       p.display.checkout_logo_png_base64 = logo;
