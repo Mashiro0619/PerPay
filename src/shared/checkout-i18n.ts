@@ -32,8 +32,19 @@ export function isResolvedCheckoutLocale(
   );
 }
 
+const EXPLICIT_LANGUAGE_TAG_PATTERN = /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/;
+
+function normalizeLocaleTag(tag: string): string {
+  return tag.trim().toLowerCase().replaceAll("_", "-");
+}
+
+function isExplicitLanguageTag(tag: string): boolean {
+  const normalized = normalizeLocaleTag(tag);
+  return normalized.length > 0 && normalized !== "*" && EXPLICIT_LANGUAGE_TAG_PATTERN.test(normalized);
+}
+
 function matchLocaleTag(tag: string): ResolvedCheckoutLocale | null {
-  const normalized = tag.trim().toLowerCase().replaceAll("_", "-");
+  const normalized = normalizeLocaleTag(tag);
   if (!normalized || normalized === "*") return null;
   if (
     normalized === "zh-tw" ||
@@ -58,7 +69,9 @@ function matchLocaleTag(tag: string): ResolvedCheckoutLocale | null {
 
 /**
  * Parse an HTTP Accept-Language header honoring q-weights and return the best
- * supported checkout locale (falling back to zh-CN).
+ * supported checkout locale: matches zh-TW / zh-CN / en first, falls back to
+ * en when an explicit non-Chinese/English language is requested, and falls back
+ * to zh-CN when the header is missing, wildcard-only, or malformed.
  */
 const MAX_ACCEPT_LANGUAGE_LENGTH = 256;
 const MAX_ACCEPT_LANGUAGE_ENTRIES = 16;
@@ -86,11 +99,15 @@ export function parseAcceptLanguage(
     .filter((entry) => entry.tag.length > 0 && entry.q > 0)
     .sort((a, b) => (b.q !== a.q ? b.q - a.q : a.index - b.index));
 
+  let hasExplicitOtherLanguage = false;
   for (const entry of entries) {
     const matched = matchLocaleTag(entry.tag);
     if (matched) return matched;
+    if (isExplicitLanguageTag(entry.tag)) {
+      hasExplicitOtherLanguage = true;
+    }
   }
-  return "zh-CN";
+  return hasExplicitOtherLanguage ? "en" : "zh-CN";
 }
 
 export function resolveCheckoutLocale(
@@ -101,11 +118,16 @@ export function resolveCheckoutLocale(
   if (configured === "auto") {
     if (Array.isArray(acceptLanguageOrLanguages)) {
       const limit = Math.min(acceptLanguageOrLanguages.length, MAX_ACCEPT_LANGUAGE_ENTRIES);
+      let hasExplicitOtherLanguage = false;
       for (let i = 0; i < limit; i += 1) {
-        const matched = matchLocaleTag(acceptLanguageOrLanguages[i]!);
+        const tag = acceptLanguageOrLanguages[i]!;
+        const matched = matchLocaleTag(tag);
         if (matched) return matched;
+        if (isExplicitLanguageTag(tag)) {
+          hasExplicitOtherLanguage = true;
+        }
       }
-      return "zh-CN";
+      return hasExplicitOtherLanguage ? "en" : "zh-CN";
     }
     return parseAcceptLanguage(
       typeof acceptLanguageOrLanguages === "string"

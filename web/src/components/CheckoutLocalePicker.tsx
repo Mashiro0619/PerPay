@@ -89,7 +89,7 @@ export function CheckoutLocalePicker({
         })}
       </ToggleGroup>
       <FieldDescription id={hintId}>
-        选“跟随买家浏览器”时自动匹配简体中文、繁體中文或 English；自定义文案将优先于内置翻译显示。
+        选“跟随买家浏览器”时自动匹配简体中文、繁體中文或 English（其他语言默认回退 English）；自定义文案将优先于内置翻译显示。
       </FieldDescription>
       {error && <FieldError id={errorId}>{error}</FieldError>}
     </Field>
