@@ -258,6 +258,7 @@ const ledgerConflictResolutionSchema = z.object({
 export interface AppDependencies {
   readonly maintenance?: MaintenanceController | undefined;
   readonly activity?: ActivityRecorder | undefined;
+  readonly syncAuditSources?: (() => void | Promise<void>) | undefined;
   readonly alipayAccounts?: AlipayAccountService | undefined;
   readonly accountHealth?: ((accountId: string) => { state: string; lastSuccessAt: number | null; lastErrorCode: string | null; collectionReady: boolean }) | undefined;
   readonly sites?: SiteStore | undefined;
@@ -798,14 +799,56 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     const job = selfUpdate.guardMaintenanceStart
       ? await selfUpdate.guardMaintenanceStart(startMaintenance)
       : startMaintenance();
-    dependencies.activity?.record({ action: "maintenance.requested", sourceType: "HTTP", actorType: "ADMIN",
-      actorId: session.session.username, subjectType: "maintenance", subjectId: job.id, details: { kind: job.kind } });
+    const details = {
+      kind: job.kind,
+      ...(request.kind === "ARCHIVE" ? { before: request.before } : {}),
+    };
+    try {
+      dependencies.database.write(connection => {
+        const recorded = connection.prepare(
+          "SELECT 1 FROM (SELECT subject_id FROM audit_events WHERE action = 'maintenance.requested' ORDER BY occurred_at DESC, sequence DESC LIMIT 50) WHERE subject_id = ? LIMIT 1",
+        ).get(job.id);
+        if (recorded) return;
+        appendAuditEvent(connection, {
+          occurredAt: dependencies.clock?.() ?? Date.now(),
+          actorType: "ADMIN",
+          actorId: session.session.username,
+          action: "maintenance.requested",
+          outcome: "SUCCESS",
+          subjectType: "maintenance",
+          subjectId: job.id,
+          requestId: context.get("requestId"),
+          context: { siteId: null, siteName: null },
+          details,
+        });
+      });
+    } catch (error) {
+      console.error(JSON.stringify({
+        level: "error",
+        event: "maintenance_request_audit_failed",
+        request_id: context.get("requestId"),
+        error_type: error instanceof Error ? error.name : "unknown_error",
+      }));
+      dependencies.activity?.record({
+        action: "maintenance.requested",
+        sourceType: "HTTP",
+        actorType: "ADMIN",
+        actorId: session.session.username,
+        subjectType: "maintenance",
+        subjectId: job.id,
+        details,
+      });
+    }
     return context.json({ data: job }, 202);
   });
 
   mountAuditRoutes(app, {
     database: dependencies.database, adminSession, clock: dependencies.clock,
     captureState: () => dependencies.activity?.status(),
+    beforeRead: async () => {
+      await dependencies.syncAuditSources?.();
+      dependencies.activity?.flushPending();
+    },
     exportGuard: async (context, next) => {
       requireJsonContentType(context);
       requireSameOrigin(context, dependencies.config.publicOrigin);
@@ -927,9 +970,53 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     if (!dependencies.database.health().ok || !scan?.available || !dependencies.requestLedgerScan) {
       throw new HttpApiError(503, "ledger_scan_unavailable", "当前无法发起手动查账，请稍后重试");
     }
+    const session = requireCurrentSession(context, dependencies.identity);
     let request: LedgerManualScanRequest;
     try { request = dependencies.requestLedgerScan(body.alipay_account_id); }
     catch { throw new HttpApiError(503, "ledger_scan_unavailable", "当前无法发起手动查账，请稍后重试"); }
+    const scanDetails = {
+      scan_request_id: request.id,
+      status: request.state,
+      ...(body.alipay_account_id ? { alipay_account_id: body.alipay_account_id } : {}),
+    };
+    const scanSubjectType = body.alipay_account_id ? "alipay_account" : "ledger";
+    const scanSubjectId = body.alipay_account_id ?? request.id;
+    try {
+      dependencies.database.write(connection => {
+        const recorded = connection.prepare(
+          "SELECT 1 FROM (SELECT details_json FROM audit_events WHERE action = 'ledger.manual_scan_requested' ORDER BY occurred_at DESC, sequence DESC LIMIT 50) WHERE json_extract(details_json, '$.scan_request_id') = ? LIMIT 1",
+        ).get(request.id);
+        if (recorded) return;
+        appendAuditEvent(connection, {
+          occurredAt: dependencies.clock?.() ?? Date.now(),
+          actorType: "ADMIN",
+          actorId: session.session.username,
+          action: "ledger.manual_scan_requested",
+          outcome: "SUCCESS",
+          subjectType: scanSubjectType,
+          subjectId: scanSubjectId,
+          requestId: context.get("requestId"),
+          context: { siteId: null, siteName: null },
+          details: scanDetails,
+        });
+      });
+    } catch (error) {
+      console.error(JSON.stringify({
+        level: "error",
+        event: "ledger_manual_scan_audit_failed",
+        request_id: context.get("requestId"),
+        error_type: error instanceof Error ? error.name : "unknown_error",
+      }));
+      dependencies.activity?.record({
+        action: "ledger.manual_scan_requested",
+        sourceType: "HTTP",
+        actorType: "ADMIN",
+        actorId: session.session.username,
+        subjectType: scanSubjectType,
+        subjectId: scanSubjectId,
+        details: scanDetails,
+      });
+    }
     return context.json({ data: request }, 202);
   });
 
@@ -967,19 +1054,47 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       session,
       address: remoteAddress(context, dependencies.config.trustedProxy),
     });
-    dependencies.activity?.record({
-      action: "system.update_requested",
-      sourceType: "HTTP",
-      actorType: "ADMIN",
-      actorId: session.session.username,
-      subjectType: "instance",
-      subjectId: job.id,
-      details: {
-        target_version: job.target_version,
-        previous_version: job.previous_version,
-        create_backup: request.create_backup,
-      },
-    });
+    const updateDetails = {
+      target_version: job.target_version,
+      previous_version: job.previous_version,
+      create_backup: request.create_backup,
+    };
+    try {
+      dependencies.database.write(connection => {
+        const recorded = connection.prepare(
+          "SELECT 1 FROM (SELECT subject_id FROM audit_events WHERE action = 'system.update_requested' ORDER BY occurred_at DESC, sequence DESC LIMIT 50) WHERE subject_id = ? LIMIT 1",
+        ).get(job.id);
+        if (recorded) return;
+        appendAuditEvent(connection, {
+          occurredAt: dependencies.clock?.() ?? Date.now(),
+          actorType: "ADMIN",
+          actorId: session.session.username,
+          action: "system.update_requested",
+          outcome: "SUCCESS",
+          subjectType: "instance",
+          subjectId: job.id,
+          requestId: context.get("requestId"),
+          context: { siteId: null, siteName: null },
+          details: updateDetails,
+        });
+      });
+    } catch (error) {
+      console.error(JSON.stringify({
+        level: "error",
+        event: "system_update_request_audit_failed",
+        request_id: context.get("requestId"),
+        error_type: error instanceof Error ? error.name : "unknown_error",
+      }));
+      dependencies.activity?.record({
+        action: "system.update_requested",
+        sourceType: "HTTP",
+        actorType: "ADMIN",
+        actorId: session.session.username,
+        subjectType: "instance",
+        subjectId: job.id,
+        details: updateDetails,
+      });
+    }
     return context.json({ data: job }, 202);
   });
 

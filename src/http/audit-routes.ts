@@ -20,12 +20,17 @@ export interface AuditRouteDependencies<E extends Env> {
   readonly onExportGenerated: (context: Context<E>, summary: AuditExportSummary) => void | Promise<void>;
   /** Read the live collector, since a failed database write cannot update persisted status. */
   readonly captureState?: (() => RawAuditCaptureState | null | undefined | Promise<RawAuditCaptureState | null | undefined>) | undefined;
+  /** Flush pending buffered activity or import spool files before querying so recent events appear immediately. */
+  readonly beforeRead?: (() => void | Promise<void>) | undefined;
   readonly clock?: (() => number) | undefined;
 }
 
 export function mountAuditRoutes<E extends Env>(app: Hono<E>, dependencies: AuditRouteDependencies<E>): void {
   const { database, adminSession } = dependencies;
   const now = dependencies.clock ?? Date.now;
+  const syncBeforeRead = async (): Promise<void> => {
+    try { await dependencies.beforeRead?.(); } catch { /* Best-effort sync must never block reading saved audit records. */ }
+  };
   const guarded = (operation: (context: Context<E>) => Response | Promise<Response>) => async (context: Context<E>): Promise<Response> => {
     context.header("Cache-Control", "no-store");
     try { return await operation(context); } catch (error) {
@@ -42,18 +47,21 @@ export function mountAuditRoutes<E extends Env>(app: Hono<E>, dependencies: Audi
   const noQuery = (context: Context<E>): void => {
     if (new URL(context.req.url).searchParams.size !== 0) throw new ListQueryError("该审计接口不接受查询参数");
   };
-  app.get("/api/admin/v1/audit-events", adminSession, guarded(context => {
+  app.get("/api/admin/v1/audit-events", adminSession, guarded(async context => {
     const query = readAuditPageQuery(new URL(context.req.url).searchParams);
+    if (query.cursor === null) await syncBeforeRead();
     return context.json(queryAuditEvents(database, query, now()));
   }));
   app.get("/api/admin/v1/audit-events/meta", adminSession, guarded(async context => {
     noQuery(context);
+    await syncBeforeRead();
     const capture = projectAuditCaptureState(await dependencies.captureState?.());
     return context.json({ data: queryAuditMetadata(database, capture, now()) });
   }));
   app.post("/api/admin/v1/audit-events/export", adminSession, dependencies.exportGuard, guarded(async context => {
     noQuery(context);
     const input = await dependencies.readExportBody(context);
+    await syncBeforeRead();
     const generated = exportAuditEvents(database, input, now());
     await dependencies.onExportGenerated(context, generated.summary);
     return context.body(generated.csv, 200, {
@@ -62,8 +70,9 @@ export function mountAuditRoutes<E extends Env>(app: Hono<E>, dependencies: Audi
       "Cache-Control": "no-store",
     });
   }));
-  app.get("/api/admin/v1/audit-events/:source/:event_id", adminSession, guarded(context => {
+  app.get("/api/admin/v1/audit-events/:source/:event_id", adminSession, guarded(async context => {
     noQuery(context);
+    await syncBeforeRead();
     return context.json({ data: queryAuditEvent(database, context.req.param("source")!, context.req.param("event_id")!, now()) });
   }));
 }

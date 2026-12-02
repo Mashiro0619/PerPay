@@ -209,6 +209,11 @@ export class ActivityRecorder {
     } catch { this.#drop("activity_event_invalid", input.count ?? 1); }
   }
 
+  flushPending(): void {
+    if (this.#stopped || this.#flushing || this.#buffer.length === 0) return;
+    this.flush();
+  }
+
   flush(): void {
     if (this.#flushing) return;
     this.#flushing = true;

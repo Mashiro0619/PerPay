@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -9,6 +10,7 @@ import { mountAuditRoutes } from "../src/http/audit-routes.ts";
 import { auditExportSchema, type RawAuditCaptureState } from "../src/audit/query.ts";
 import { ActivityRecorder } from "../src/audit/activity.ts";
 import { appendAuditEvent } from "../src/database/identity-store.ts";
+import { MaintenanceController } from "../src/maintenance/controller.ts";
 import { beijingDate } from "../src/shared/created-dates.ts";
 import type { AuditEventDetail, AuditEventPage, AuditMetadata } from "../src/shared/audit.ts";
 import { createConfiguredHttpServices, HTTP_TEST_ADMIN_PASSWORD } from "./http-fixture.ts";
@@ -182,5 +184,116 @@ describe("administrator audit HTTP", () => {
       assert.equal(payload.data.capture.buffered_events, 4);
       assert.equal(payload.data.capture.write_failures, 1);
     } finally { test.close(); }
+  });
+
+  it("flushes pending activity and syncs external audit sources immediately on read", async () => {
+    const test = await fixture();
+    const recorder = new ActivityRecorder({ database: test.database, clock: () => test.now });
+    let synced = 0;
+    try {
+      const app = createApp({
+        config: test.config, database: test.database, identity: test.identity, settings: test.settings,
+        orders: test.orders, sites: test.sites, startedAt: new Date(test.now), clock: () => test.now,
+        activity: recorder, syncAuditSources: () => { synced += 1; },
+      });
+      const loginResponse = await app.request("/api/admin/v1/session/login", {
+        method: "POST",
+        headers: { origin: test.config.publicOrigin, "content-type": "application/json", "x-forwarded-for": "198.51.100.15" },
+        body: JSON.stringify({ password: HTTP_TEST_ADMIN_PASSWORD }),
+      }, test.network);
+      assert.equal(loginResponse.status, 200);
+      const cookie = loginResponse.headers.getSetCookie().map(value => value.split(";", 1)[0]).join("; ");
+      assert.equal((await app.request("/api/admin/v1/session", { headers: { cookie } }, test.network)).status, 200);
+      // Without waiting for the 5s timer or calling recorder.flush(), the just-completed request is already queryable.
+      const listed = await app.request("/api/admin/v1/audit-events?source=activity&category=requests&limit=1", { headers: { cookie } }, test.network);
+      assert.equal(listed.status, 200);
+      assert.equal(synced, 1);
+      const page = await listed.json() as AuditEventPage;
+      assert.equal(page.data.length, 1);
+      assert.ok(page.page.next_cursor);
+      assert.equal(recorder.status().bufferedEvents, 1, "only the audit list request itself remains buffered until the next flush");
+      // Cursor-pinned pagination reads historical snapshot without repeating external sync.
+      const next = await app.request(
+        `/api/admin/v1/audit-events?source=activity&category=requests&limit=1&cursor=${encodeURIComponent(page.page.next_cursor)}`,
+        { headers: { cookie } },
+        test.network,
+      );
+      assert.equal(next.status, 200);
+      assert.equal(synced, 1);
+      const all = await app.request("/api/admin/v1/audit-events?source=activity&category=requests", { headers: { cookie } }, test.network);
+      assert.equal(synced, 2);
+      assert.ok(((await all.json()) as AuditEventPage).data.some(row => row.route === "/api/admin/v1/session"));
+    } finally { recorder.stop(); test.close(); }
+  });
+
+  it("records maintenance job submissions once in core audit under maintenance category", async t => {
+    const test = await fixture();
+    const recorder = new ActivityRecorder({ database: test.database, clock: () => test.now });
+    const maintenance = new MaintenanceController({
+      pause: async () => {},
+      resume: async () => {},
+      run: async () => ({ backup_name: "perpay-manual.sqlite3" }),
+    });
+    try {
+      const app = createApp({
+        config: test.config, database: test.database, identity: test.identity, settings: test.settings,
+        orders: test.orders, sites: test.sites, maintenance, activity: recorder, startedAt: new Date(test.now), clock: () => test.now,
+      });
+      const loginResponse = await app.request("/api/admin/v1/session/login", {
+        method: "POST",
+        headers: { origin: test.config.publicOrigin, "content-type": "application/json", "x-forwarded-for": "198.51.100.15" },
+        body: JSON.stringify({ password: HTTP_TEST_ADMIN_PASSWORD }),
+      }, test.network);
+      assert.equal(loginResponse.status, 200);
+      const csrf = ((await loginResponse.json()) as { data: { csrf_token: string } }).data.csrf_token;
+      const cookie = loginResponse.headers.getSetCookie().map(value => value.split(";", 1)[0]).join("; ");
+      const headers = { cookie, origin: test.config.publicOrigin, "content-type": "application/json", "x-csrf-token": csrf };
+      const operationId = randomUUID();
+      const body = JSON.stringify({ operation_id: operationId, kind: "BACKUP" });
+      assert.equal((await app.request("/api/admin/v1/maintenance/jobs", { method: "POST", headers, body }, test.network)).status, 202);
+      // Even after >50 unrelated core audit events, replaying the same operation_id must still deduplicate.
+      test.database.write(db => {
+        for (let index = 0; index < 55; index += 1) {
+          appendAuditEvent(db, {
+            occurredAt: test.now + index + 1,
+            actorType: "API_CLIENT",
+            actorId: "default",
+            action: "orders.created",
+            outcome: "SUCCESS",
+            subjectType: "order",
+            subjectId: `order-${index}`,
+          });
+        }
+      });
+      assert.equal((await app.request("/api/admin/v1/maintenance/jobs", { method: "POST", headers, body }, test.network)).status, 202);
+      await maintenance.settled();
+      const listed = await app.request("/api/admin/v1/audit-events?source=core&category=maintenance&action=maintenance.requested", { headers: { cookie } }, test.network);
+      assert.equal(listed.status, 200);
+      const page = await listed.json() as AuditEventPage;
+      assert.equal(page.data.length, 1);
+      assert.equal(page.data[0]!.actor_type, "ADMIN");
+      assert.equal(page.data[0]!.actor_id, "admin");
+      assert.equal(page.data[0]!.subject_id, operationId);
+      const detail = await app.request(`/api/admin/v1/audit-events/core/${encodeURIComponent(page.data[0]!.event_id)}`, { headers: { cookie } }, test.network);
+      assert.equal(detail.status, 200);
+      assert.deepEqual(((await detail.json()) as { data: AuditEventDetail }).data.details, { kind: "BACKUP" });
+
+      // Post-admission core audit failure must not turn an already started maintenance job into HTTP 500.
+      t.mock.method(console, "error", () => {});
+      test.database.write(db => db.exec("CREATE TEMP TRIGGER fail_maint_audit BEFORE INSERT ON audit_events WHEN NEW.action = 'maintenance.requested' BEGIN SELECT RAISE(ABORT, 'injected maintenance audit failure'); END"));
+      const fallbackOperationId = randomUUID();
+      const degraded = await app.request("/api/admin/v1/maintenance/jobs", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ operation_id: fallbackOperationId, kind: "BACKUP" }),
+      }, test.network);
+      assert.equal(degraded.status, 202);
+      assert.equal(((await degraded.json()) as { data: { id: string } }).data.id, fallbackOperationId);
+      await maintenance.settled();
+      test.database.write(db => db.exec("DROP TRIGGER fail_maint_audit"));
+      const fallbackPage = await app.request("/api/admin/v1/audit-events?source=activity&category=maintenance&action=maintenance.requested", { headers: { cookie } }, test.network);
+      assert.equal(fallbackPage.status, 200);
+      assert.ok(((await fallbackPage.json()) as AuditEventPage).data.some(row => row.subject_id === fallbackOperationId));
+    } finally { recorder.stop(); test.close(); }
   });
 });

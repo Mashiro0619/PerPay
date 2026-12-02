@@ -57,6 +57,34 @@ test("manual scan is an authenticated, CSRF-protected strict administrator actio
     assert.equal(request.state, "RUNNING");
     const repeated = await app.request(path, { method: "POST", headers, body: "{}" });
     assert.equal((await repeated.json() as { data: LedgerManualScanRequest }).data.id, request.id); assert.equal(calls, 1);
+    const auditPage = await app.request("/api/admin/v1/audit-events?source=core&category=reconciliation&action=ledger.manual_scan_requested", { headers: { cookie } });
+    assert.equal(auditPage.status, 200);
+    const auditItems = (await auditPage.json() as { data: Array<{ event_id: string; actor_type: string; actor_id: string | null; subject_type: string | null; subject_id: string | null }> }).data;
+    assert.equal(auditItems.length, 1);
+    assert.equal(auditItems[0]!.actor_type, "ADMIN");
+    assert.equal(auditItems[0]!.actor_id, "admin");
+    assert.equal(auditItems[0]!.subject_type, "ledger");
+    assert.equal(auditItems[0]!.subject_id, request.id);
+    const auditDetail = await app.request(`/api/admin/v1/audit-events/core/${encodeURIComponent(auditItems[0]!.event_id)}`, { headers: { cookie } });
+    assert.equal(auditDetail.status, 200);
+    assert.deepEqual(((await auditDetail.json()) as { data: { details: Record<string, unknown> } }).data.details, { scan_request_id: request.id, status: "RUNNING" });
+    finish({ status: "COMPLETED", errorCode: null, ingestRunId: "synthetic-run" } as LedgerScanResult); await setImmediate();
+    // Per-account scan records alipay_account subject, and post-admission audit failures still return 202.
+    const accountRes = await app.request(path, { method: "POST", headers, body: JSON.stringify({ alipay_account_id: "acc_manual_1" }) });
+    assert.equal(accountRes.status, 202);
+    const accountScan = (await accountRes.json() as { data: LedgerManualScanRequest }).data;
+    const accountAudit = await app.request("/api/admin/v1/audit-events?source=core&category=reconciliation&action=ledger.manual_scan_requested", { headers: { cookie } });
+    const accountRows = (await accountAudit.json() as { data: Array<{ subject_type: string | null; subject_id: string | null }> }).data;
+    assert.equal(accountRows[0]!.subject_type, "alipay_account");
+    assert.equal(accountRows[0]!.subject_id, "acc_manual_1");
+    finish({ status: "COMPLETED", errorCode: null, ingestRunId: "synthetic-run-2" } as LedgerScanResult); await setImmediate();
+    const stderr = t.mock.method(console, "error", () => {});
+    database.write(db => db.exec("CREATE TEMP TRIGGER fail_scan_audit BEFORE INSERT ON audit_events WHEN NEW.action = 'ledger.manual_scan_requested' BEGIN SELECT RAISE(ABORT, 'injected scan audit failure'); END"));
+    const degradedScan = await app.request(path, { method: "POST", headers, body: "{}" });
+    assert.equal(degradedScan.status, 202);
+    assert.notEqual(((await degradedScan.json()) as { data: LedgerManualScanRequest }).data.id, accountScan.id);
+    database.write(db => db.exec("DROP TRIGGER fail_scan_audit"));
+    stderr.mock.restore();
     finish({ status: "COMPLETED", errorCode: null, ingestRunId: "synthetic-run" } as LedgerScanResult); await setImmediate();
     const status = async (target = app) => (await (await target.request("/api/admin/v1/system/status", { headers })).json() as { data: { ledger: { manual_scan: LedgerManualScanStatus } } }).data.ledger.manual_scan;
     assert.equal((await status()).request?.state, "COMPLETED");
@@ -75,7 +103,7 @@ test("manual scan is an authenticated, CSRF-protected strict administrator actio
     assert.equal((await status()).unavailable_reason, "database_unavailable");
     assert.equal((await app.request(path, { method: "POST", headers, body: "{}" })).status, 503);
     health.mock.restore();
-    assert.equal(calls, 1);
+    assert.equal(calls, 3);
   } finally {
     database.close(); assert.equal(dirname(resolve(directory)), resolve(tmpdir()));
     assert.ok(basename(directory).startsWith("perpay-manual-scan-http-")); rmSync(directory, { recursive: true, force: true });

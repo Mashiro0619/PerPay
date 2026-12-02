@@ -271,17 +271,19 @@ describe("self-update configuration and HTTP orchestration", () => {
     assert.equal(replay.status, 202);
     assert.equal(((await replay.json()) as { data: UpdateExecutionJob }).data.id, opId);
 
-    // Flush activity recorder and verify audit query retains update detail keys.
-    activity.flush();
+    // Verify core audit query records system.update_requested once (not duplicated on replay) under maintenance.
     const auditRes = await app.request(
-      `${ORIGIN}/api/admin/v1/audit-events?source=activity&action=system.update_requested`,
+      `${ORIGIN}/api/admin/v1/audit-events?source=core&category=maintenance&action=system.update_requested`,
       { headers: { cookie: auth.cookie } },
     );
     assert.equal(auditRes.status, 200);
     const auditBody = (await auditRes.json()) as {
-      data: Array<{ event_id: string; source: string }>;
+      data: Array<{ event_id: string; source: string; actor_type: string; actor_id: string | null; subject_id: string | null }>;
     };
-    assert.ok(auditBody.data.length >= 1);
+    assert.equal(auditBody.data.length, 1);
+    assert.equal(auditBody.data[0]!.actor_type, "ADMIN");
+    assert.equal(auditBody.data[0]!.actor_id, "admin");
+    assert.equal(auditBody.data[0]!.subject_id, opId);
     const detailRes = await app.request(
       `${ORIGIN}/api/admin/v1/audit-events/${auditBody.data[0]!.source}/${encodeURIComponent(auditBody.data[0]!.event_id)}`,
       { headers: { cookie: auth.cookie } },
@@ -295,6 +297,27 @@ describe("self-update configuration and HTTP orchestration", () => {
       previous_version: "1.0.0-rc.5",
       create_backup: true,
     });
+
+    // Post-admission core audit failure must still return 202 and fall back to activity capture.
+    remoteJob = null;
+    const stderr = context.mock.method(console, "error", () => {});
+    services.database.write(db => db.exec("CREATE TEMP TRIGGER fail_update_audit BEFORE INSERT ON audit_events WHEN NEW.action = 'system.update_requested' BEGIN SELECT RAISE(ABORT, 'injected update audit failure'); END"));
+    const fallbackOpId = randomUUID();
+    const degradedApply = await app.request(`${ORIGIN}/api/admin/v1/system/update/apply`, {
+      method: "POST",
+      headers: { cookie: auth.cookie, origin: ORIGIN, "x-csrf-token": auth.csrf, "content-type": "application/json" },
+      body: JSON.stringify({ operation_id: fallbackOpId, target_version: "1.0.1", create_backup: false }),
+    });
+    assert.equal(degradedApply.status, 202);
+    assert.equal(((await degradedApply.json()) as { data: UpdateExecutionJob }).data.id, fallbackOpId);
+    services.database.write(db => db.exec("DROP TRIGGER fail_update_audit"));
+    stderr.mock.restore();
+    const fallbackAudit = await app.request(
+      `${ORIGIN}/api/admin/v1/audit-events?source=activity&category=maintenance&action=system.update_requested`,
+      { headers: { cookie: auth.cookie } },
+    );
+    assert.equal(fallbackAudit.status, 200);
+    assert.ok(((await fallbackAudit.json()) as { data: Array<{ subject_id: string | null }> }).data.some(row => row.subject_id === fallbackOpId));
   });
 
   it("connects app to updater over real HTTP using a shared token file", async (context) => {

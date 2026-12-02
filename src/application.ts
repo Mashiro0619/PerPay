@@ -131,6 +131,7 @@ export async function startApplication(
       config,
       database,
       activity: recorder,
+      syncAuditSources: () => importer.poll(),
       identity,
       ...(maintenance ? { maintenance } : {}),
       onSetupToken: token => console.log(JSON.stringify({
