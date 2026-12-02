@@ -147,12 +147,39 @@ test("website categories preserve keyboard activation across desktop tabs and th
   }
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(manifest.origin + "/admin" + settingsRoute + "/display");
-  await expect(choices.last()).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator("[data-studio-fullscreen]")).toBeVisible();
+  await expect(page.locator("[data-checkout-display-studio]")).toBeVisible();
+  const studioTopbar = page.locator("[data-checkout-studio-topbar]");
+  await studioTopbar.getByRole("button", { name: "手机" }).click();
+  const phoneFrame = page.locator("[data-preview-mobile-device]");
+  await expect(phoneFrame).toBeVisible();
+  await expect(phoneFrame.locator(".checkout-preview-phone-statusbar")).toBeVisible();
+  const phoneBox = await phoneFrame.boundingBox();
+  expect(phoneBox!.height).toBeGreaterThanOrEqual(520);
+  expect(phoneBox!.width).toBeGreaterThanOrEqual(360);
+  const unpaidViewportBox = (await phoneFrame.locator(".checkout-preview-phone-viewport").boundingBox())!;
+  const unpaidHeroBox = (await phoneFrame.locator("[data-preview-phone-hero]").boundingBox())!;
+  const unpaidSummaryBox = (await phoneFrame.locator("[data-preview-summary]").boundingBox())!;
+  expect(Math.abs((unpaidHeroBox.y + unpaidHeroBox.height / 2) - (unpaidViewportBox.y + unpaidViewportBox.height / 2))).toBeLessThanOrEqual(8);
+  expect(unpaidSummaryBox.y).toBeGreaterThanOrEqual(unpaidHeroBox.y + unpaidHeroBox.height);
+  await page.screenshot({ path: info.outputPath("studio-mobile-device-light-1440.png") });
+  await studioTopbar.getByRole("button", { name: "已过期" }).click();
+  await studioTopbar.getByRole("button", { name: "预览外观：深色" }).click();
+  const expiredHeroBox = (await phoneFrame.locator("[data-preview-phone-hero]").boundingBox())!;
+  const expiredSummaryBox = (await phoneFrame.locator("[data-preview-summary]").boundingBox())!;
+  expect(Math.abs((expiredHeroBox.y + expiredHeroBox.height / 2) - (unpaidViewportBox.y + unpaidViewportBox.height / 2))).toBeLessThanOrEqual(8);
+  expect(expiredSummaryBox.y).toBeGreaterThanOrEqual(expiredHeroBox.y + expiredHeroBox.height);
+  await page.screenshot({ path: info.outputPath("studio-mobile-device-dark-1440.png") });
+  await page.getByRole("link", { name: "返回网站设置" }).click();
+  await expect(page).toHaveURL(manifest.origin + "/admin" + settingsRoute + "/basic");
+  await tabs.getByRole("tab", { name: "接入与通知", exact: true }).click();
+  await expect(page).toHaveURL(manifest.origin + "/admin" + settingsRoute + "/integration");
+  await expect(tabs.getByRole("tab", { name: "接入与通知", exact: true })).toHaveAttribute("aria-selected", "true");
   await page.setViewportSize({ width: 360, height: 844 });
   const category = page.getByRole("combobox", { name: "网站设置分组", exact: true });
   const selectedLabel = category.locator('[data-slot="select-value"]');
   await expect(category).toBeVisible();
-  await expect(selectedLabel).toHaveText("收银台展示");
+  await expect(selectedLabel).toHaveText("接入与通知");
   await expect(tabs).toHaveCount(0);
   const phoneUrl = page.url(), phoneScroll = await page.evaluate(() => window.scrollY);
   await category.focus();
@@ -166,12 +193,12 @@ test("website categories preserve keyboard activation across desktop tabs and th
   await expect(options.nth(1)).toBeFocused();
   expect(page.url()).toBe(phoneUrl);
   expect(await page.evaluate(() => window.scrollY)).toBe(phoneScroll);
-  await expect(selectedLabel).toHaveText("收银台展示");
+  await expect(selectedLabel).toHaveText("接入与通知");
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(manifest.origin + "/admin" + settingsRoute + "/collection");
   await expect(selectedLabel).toHaveText("收款账号");
   await expect(category).toBeFocused();
-  await record(page, info, { feature: "website-category-keyboard-activation", evidence, desktopEnterNavigated: true, selectedPreservedAfterResize: true, phoneEnterNavigated: true });
+  await record(page, info, { feature: "website-category-keyboard-activation", evidence, desktopEnterNavigated: true, fullscreenStudioReturned: true, selectedPreservedAfterResize: true, phoneEnterNavigated: true });
 });
 
 test("settings use guarded category selection on phones and scrolling tabs on desktop", async ({ page, manifest }, info) => {

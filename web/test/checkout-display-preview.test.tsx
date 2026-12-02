@@ -225,4 +225,69 @@ describe("CheckoutDisplayPreview upgrades", () => {
     );
     expect(logoConflict.format!(logoConflict.local)).not.toBe(logoConflict.format!(logoConflict.remote));
   });
+
+  it("supports hideToolbar and fullscreen seamless canvas mode while keeping card width bounded", () => {
+    const { container } = render(
+      createElement(CheckoutDisplayPreview, {
+        display: makeDisplay({ checkout_desktop_layout: "card" }),
+        previewState: "UNPAID",
+        onPreviewStateChange: vi.fn(),
+        viewport: "desktop",
+        onViewportChange: vi.fn(),
+        previewTheme: "dark",
+        hideToolbar: true,
+        fullscreen: true,
+      }),
+    );
+
+    const preview = container.querySelector("[data-checkout-preview]") as HTMLElement;
+    expect(preview).toHaveAttribute("data-preview-fullscreen", "true");
+    expect(preview.querySelector(".checkout-preview-toolbar")).toBeNull();
+    expect(preview.querySelector(".checkout-preview-stage")).toHaveAttribute(
+      "data-preview-theme",
+      "dark",
+    );
+    expect(preview.querySelector(".checkout-preview-card")).toHaveClass("max-w-[46rem]");
+  });
+
+  it("wraps mobile preview in a decorative smartphone device frame with aria-hidden hardware chrome", () => {
+    const { container } = render(
+      createElement(CheckoutDisplayPreview, {
+        display: makeDisplay(),
+        previewState: "EXPIRED",
+        onPreviewStateChange: vi.fn(),
+        viewport: "mobile",
+        onViewportChange: vi.fn(),
+        hideToolbar: true,
+        fullscreen: true,
+      }),
+    );
+
+    const frame = container.querySelector("[data-preview-mobile-device]") as HTMLElement;
+    expect(frame).toHaveClass("checkout-preview-mobile-frame", "checkout-preview-mobile-frame-fullscreen");
+    const chrome = container.querySelectorAll("[data-preview-phone-chrome]");
+    expect(chrome).toHaveLength(2);
+    for (const node of chrome) {
+      expect(node).toHaveAttribute("aria-hidden", "true");
+    }
+    expect(container.querySelector(".checkout-preview-phone-viewport")).not.toBeNull();
+    expect(container.querySelector("[data-preview-help-link]")).toBeVisible();
+  });
+
+  it("omits the unpaid status badge completely when checkout_show_countdown is disabled", () => {
+    const { container } = render(
+      createElement(CheckoutDisplayPreview, {
+        display: makeDisplay({ checkout_show_countdown: false }),
+        previewState: "UNPAID",
+        onPreviewStateChange: vi.fn(),
+        viewport: "mobile",
+        onViewportChange: vi.fn(),
+        onSelectTarget: vi.fn(),
+      }),
+    );
+
+    expect(container.querySelector('[data-preview-target="checkout_show_countdown"]')).toBeNull();
+    expect(container.querySelector(".checkout-preview-topbar")).not.toHaveTextContent("待付款");
+    expect(container.querySelector(".checkout-preview-topbar")).not.toHaveTextContent("剩余");
+  });
 });

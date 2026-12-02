@@ -44,13 +44,14 @@ async function selectOptionFits(option: Locator) {
   return geometry;
 }
 
-async function exerciseSections(page: Page, scope: Locator, group: string, labels: string[]) {
+async function exerciseSections(page: Page, scope: Locator, group: string, labels: string[], fullscreenLabel?: string) {
+  const inlineLabels = fullscreenLabel ? labels.filter(label => label !== fullscreenLabel) : labels;
   const navigation = await settingsSectionNavigation(scope, group);
   if (navigation.kind === 'select') {
     const trigger = navigation.control;
     const selectedLabel = trigger.locator('[data-slot="select-value"]');
     const evidence = [];
-    for (const label of labels) {
+    for (const label of inlineLabels) {
       await trigger.click();
       await expect(page.getByRole('option')).toHaveText(labels);
       await page.clock.runFor(100);
@@ -59,7 +60,7 @@ async function exerciseSections(page: Page, scope: Locator, group: string, label
       await option.click();
       await expect(selectedLabel, 'a normal pointer click selects the requested category').toHaveText(label);
     }
-    await selectSettingsSection(page, scope, group, labels[0]!);
+    await selectSettingsSection(page, scope, group, inlineLabels[0]!);
     await trigger.focus();
     await page.keyboard.press('Enter');
     await page.clock.runFor(100);
@@ -68,19 +69,24 @@ async function exerciseSections(page: Page, scope: Locator, group: string, label
     for (let index = 1; index < labels.length; index++) {
       await page.keyboard.press('ArrowDown');
       await expect(choices.nth(index)).toBeFocused();
-      await expect(selectedLabel, 'arrow keys leave the selected category unchanged until Enter').toHaveText(labels[0]!);
+      await expect(selectedLabel, 'arrow keys leave the selected category unchanged until Enter').toHaveText(inlineLabels[0]!);
       evidence.push(await selectOptionFits(choices.nth(index)));
     }
     await page.keyboard.press('Enter');
-    await expect(selectedLabel).toHaveText(labels.at(-1)!);
-    await expect(trigger).toBeFocused();
+    if (fullscreenLabel && labels.at(-1) === fullscreenLabel) {
+      await expect(page.locator('[data-studio-fullscreen]')).toBeVisible();
+      await expect(page.locator('[data-checkout-display-studio]')).toBeVisible();
+    } else {
+      await expect(selectedLabel).toHaveText(labels.at(-1)!);
+      await expect(trigger).toBeFocused();
+    }
     return { mode: 'select', evidence };
   }
   const choices = navigation.control.getByRole('tab');
   await expect(choices).toHaveText(labels);
   const evidence = [];
-  for (let index = 0; index < await choices.count(); index++) {
-    const tab = choices.nth(index);
+  for (let index = 0; index < inlineLabels.length; index++) {
+    const tab = navigation.control.getByRole('tab', { name: inlineLabels[index]!, exact: true });
     await tab.click();
     await page.clock.runFor(100);
     await expect(tab, "a normal pointer click selects the requested category").toHaveAttribute('aria-selected', 'true');
@@ -95,7 +101,12 @@ async function exerciseSections(page: Page, scope: Locator, group: string, label
     evidence.push(await tabFitsAndTargetsItself(choices.nth(index)));
   }
   await page.keyboard.press('Enter');
-  await expect(choices.last()).toHaveAttribute('aria-selected', 'true');
+  if (fullscreenLabel && labels.at(-1) === fullscreenLabel) {
+    await expect(page.locator('[data-studio-fullscreen]')).toBeVisible();
+    await expect(page.locator('[data-checkout-display-studio]')).toBeVisible();
+  } else {
+    await expect(choices.last()).toHaveAttribute('aria-selected', 'true');
+  }
   return { mode: 'tabs', evidence };
 }
 
@@ -157,7 +168,7 @@ for (const layout of [{ width: 320, height: 560, text: 200 }, { width: 640, heig
       page.on('pageerror', error => errors.push(error.message));
       const siteRoute = manifest.routes.find(route => /^\/sites\/[^/]+\/settings$/.test(route))!;
       await page.goto(manifest.origin + '/admin' + siteRoute + '/integration');
-      const siteTabs = await exerciseSections(page, page.locator('.admin-settings-layout'), '网站设置分组', ['基本信息', '收款账号', '订单设置', '接入与通知', '收银台展示']);
+      const siteTabs = await exerciseSections(page, page.locator('.admin-settings-layout'), '网站设置分组', ['基本信息', '收款账号', '订单设置', '接入与通知', '收银台展示'], '收银台展示');
       expect(await page.locator('[data-slot="card-footer"]').evaluateAll(footers => footers.filter(footer => !footer.textContent?.trim()).length), "the site actions leave no empty footer surface").toBe(0);
       await record(page, info, { feature: 'site-editor-category-reflow', layout, siteTabs });
       await screenshot(page, info, `site-category-${layout.width}-${layout.text}`);

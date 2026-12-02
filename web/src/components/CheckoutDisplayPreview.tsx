@@ -55,6 +55,7 @@ export type CheckoutDisplayTarget =
   | "checkout_name"
   | "checkout_help_url"
   | "checkout_help_label"
+  | "checkout_show_brand"
   | "checkout_show_product_name"
   | "checkout_show_merchant_order_no"
   | "checkout_show_countdown"
@@ -111,6 +112,7 @@ const SAMPLE_ORDER_NO = "DEMO_20261124_001";
 
 function PreviewHotspot({
   target,
+  matchTargets,
   label,
   activeTarget,
   onSelectTarget,
@@ -120,6 +122,7 @@ function PreviewHotspot({
   children,
 }: {
   target: CheckoutDisplayTarget;
+  matchTargets?: readonly CheckoutDisplayTarget[];
   label: string;
   activeTarget?: CheckoutDisplayTarget | null;
   onSelectTarget?: (target: CheckoutDisplayTarget) => void;
@@ -131,7 +134,9 @@ function PreviewHotspot({
   if (!onSelectTarget) {
     return <div className={className}>{children}</div>;
   }
-  const active = activeTarget === target;
+  const active =
+    activeTarget === target ||
+    Boolean(activeTarget && matchTargets?.includes(activeTarget));
   return (
     <Button
       type="button"
@@ -167,6 +172,8 @@ export function CheckoutDisplayPreview({
   activeTarget,
   onSelectTarget,
   compact = false,
+  hideToolbar = false,
+  fullscreen = false,
 }: {
   display: SitePolicy["display"];
   previewState: CheckoutPreviewState;
@@ -178,6 +185,8 @@ export function CheckoutDisplayPreview({
   activeTarget?: CheckoutDisplayTarget | null;
   onSelectTarget?: (target: CheckoutDisplayTarget) => void;
   compact?: boolean;
+  hideToolbar?: boolean;
+  fullscreen?: boolean;
 }) {
   const [internalPreviewTheme, setInternalPreviewTheme] =
     useState<CheckoutPreviewTheme>("auto");
@@ -192,6 +201,7 @@ export function CheckoutDisplayPreview({
     : "zh-CN";
   const messages = getCheckoutMessages(previewLocale);
   const name = display.checkout_name.trim() || messages.preview.unnamed;
+  const showBrand = display.checkout_show_brand !== false;
   const showProductName = display.checkout_show_product_name !== false;
   const showMerchantOrderNo = display.checkout_show_merchant_order_no !== false;
   const showCountdown = display.checkout_show_countdown !== false;
@@ -328,25 +338,24 @@ export function CheckoutDisplayPreview({
       showConfirmedOptionalSlot ||
       (isUnpaid && showPaymentInstructions));
 
-  const badgeNode = (
+  const showStatusBadge = !isUnpaid || showCountdown;
+  const badgeNode = showStatusBadge ? (
     <Badge
       className="h-auto min-h-5 max-w-full whitespace-normal px-2 py-0.5 leading-none"
       variant={isUnpaid ? "secondary" : currentTerminal!.badgeVariant}
     >
-      {isUnpaid && showCountdown ? (
+      {isUnpaid ? (
         <>
           <span className="sr-only">{messages.states.UNPAID.badge}</span>
           <span className="tabular-nums">{messages.preview.expiresSample}</span>
         </>
-      ) : isUnpaid ? (
-        messages.states.UNPAID.badge
       ) : (
         currentTerminal!.badge
       )}
     </Badge>
-  );
+  ) : null;
 
-  const statusBadgeElement = isUnpaid ? (
+  const statusBadgeElement = !badgeNode ? null : isUnpaid ? (
     <PreviewHotspot
       target="checkout_show_countdown"
       label="剩余支付倒计时"
@@ -598,7 +607,7 @@ export function CheckoutDisplayPreview({
             ? "px-5 pt-5 pb-3"
             : "p-5"
           : isMobile
-            ? "mt-3.5 rounded-2xl bg-muted/70 px-3.5 py-3"
+            ? "rounded-2xl bg-muted/70 px-3.5 py-3"
             : "checkout-preview-pane mx-4 mb-4 rounded-xl px-3.5 py-3",
       )}
       data-preview-summary
@@ -745,62 +754,69 @@ export function CheckoutDisplayPreview({
   const topbarNode = (
     <div
       className={cn(
-        "checkout-preview-topbar flex min-w-0 items-center justify-between gap-2",
+        "checkout-preview-topbar flex min-w-0 flex-wrap items-center justify-between gap-2",
         isMobile
           ? "px-3.5 pt-3 pb-1"
           : isCardDesktop
             ? "border-b border-border/80 bg-card px-4 py-2.5"
             : isSplitDesktop
-              ? "px-5 pt-3.5 pb-1"
+              ? fullscreen
+                ? "px-6 pt-4 pb-1"
+                : "px-5 pt-3.5 pb-1"
               : "gap-3",
       )}
     >
-      <PreviewHotspot
-        target="checkout_name"
-        label="收银台名称"
-        activeTarget={activeTarget}
-        onSelectTarget={onSelectTarget}
-        tagSide="bottom"
-        className="max-w-full rounded-xl"
-      >
-        <span className="checkout-preview-brand" data-preview-brand-name>
-          <span className="checkout-preview-brand-mark overflow-hidden" aria-hidden="true">
-            {logoBase64 ? (
-              <CheckoutLogoCanvas base64={logoBase64} size={28} />
-            ) : (
-              <WalletCards className="size-3.5" />
-            )}
-          </span>
-          <span className="truncate text-xs font-semibold tracking-tight text-foreground sm:text-sm">
-            {name}
-          </span>
-        </span>
-      </PreviewHotspot>
-      <div className="flex shrink-0 items-center gap-1.5">
-        {statusBadgeElement}
-        {showThemeToggle && (
-          <PreviewHotspot
-            target="checkout_show_theme_toggle"
-            label="顶部外观切换"
-            activeTarget={activeTarget}
-            onSelectTarget={onSelectTarget}
-            tagAlign="end"
-            tagSide="bottom"
-            className="shrink-0 rounded-lg"
-          >
-            <span
-              className={cn(
-                "checkout-preview-theme-pill",
-                isMobile && "checkout-preview-theme-icon",
+      {showBrand && (
+        <PreviewHotspot
+          target="checkout_name"
+          matchTargets={["checkout_show_brand", "checkout_logo_png_base64"]}
+          label="收银台名称"
+          activeTarget={activeTarget}
+          onSelectTarget={onSelectTarget}
+          tagSide="bottom"
+          className="max-w-full rounded-xl"
+        >
+          <span className="checkout-preview-brand" data-preview-brand-name>
+            <span className="checkout-preview-brand-mark overflow-hidden" aria-hidden="true">
+              {logoBase64 ? (
+                <CheckoutLogoCanvas base64={logoBase64} size={28} />
+              ) : (
+                <WalletCards className="size-3.5" />
               )}
-              data-preview-theme-toggle
-            >
-              <Monitor className="size-3.5" aria-hidden="true" />
-              {!isMobile && <span>{messages.theme.label}</span>}
             </span>
-          </PreviewHotspot>
-        )}
-      </div>
+            <span className="truncate text-xs font-semibold tracking-tight text-foreground sm:text-sm">
+              {name}
+            </span>
+          </span>
+        </PreviewHotspot>
+      )}
+      {(statusBadgeElement || showThemeToggle) && (
+        <div className={cn("flex min-w-0 max-w-full flex-wrap items-center gap-1.5", !showBrand && "ml-auto")}>
+          {statusBadgeElement}
+          {showThemeToggle && (
+            <PreviewHotspot
+              target="checkout_show_theme_toggle"
+              label="顶部外观切换"
+              activeTarget={activeTarget}
+              onSelectTarget={onSelectTarget}
+              tagAlign="end"
+              tagSide="bottom"
+              className="shrink-0 rounded-lg"
+            >
+              <span
+                className={cn(
+                  "checkout-preview-theme-pill",
+                  isMobile && "checkout-preview-theme-icon",
+                )}
+                data-preview-theme-toggle
+              >
+                <Monitor className="size-3.5" aria-hidden="true" />
+                {!isMobile && <span>{messages.theme.label}</span>}
+              </span>
+            </PreviewHotspot>
+          )}
+        </div>
+      )}
     </div>
   );
 
@@ -888,17 +904,21 @@ export function CheckoutDisplayPreview({
         </div>
 
         {isUnpaid && (
-          <div className="flex flex-col items-center gap-1.5">
-            <div className="checkout-preview-qr-frame">
+          <div className="flex w-full min-w-0 flex-col items-center gap-1.5">
+            <div className="checkout-preview-qr-frame max-w-full">
               <svg
                 viewBox={`0 0 ${PREVIEW_QR.size} ${PREVIEW_QR.size}`}
                 className={cn(
-                  "block bg-white",
+                  "block aspect-square h-auto max-w-full bg-white",
                   isMobile
-                    ? "size-36"
+                    ? "w-36"
                     : desktopLayout === "compact"
-                      ? "size-36"
-                      : "size-40",
+                      ? fullscreen
+                        ? "w-40"
+                        : "w-36"
+                      : fullscreen
+                        ? "w-44"
+                        : "w-40",
                 )}
                 role="img"
                 aria-label="示例付款二维码"
@@ -957,112 +977,198 @@ export function CheckoutDisplayPreview({
         </>
       )}
 
-      {!useTwoColumns && hasSummaryBody && summarySection}
+      {!useTwoColumns && !isMobile && hasSummaryBody && summarySection}
     </>
   );
 
+  const isCenteredSingleColumn = !isMobile && !isSplitDesktop && !isCardDesktop;
+
+  const previewCardNode = (
+    <div
+      className={cn(
+        "checkout-preview-card mx-auto w-full min-w-0 text-card-foreground",
+        isMobile || isSplitDesktop
+          ? "rounded-none border-0 bg-transparent shadow-none"
+          : "overflow-hidden rounded-2xl border border-border bg-card",
+        !isCardDesktop &&
+          (useTwoColumns
+            ? "checkout-preview-card-two-col"
+            : fullscreen
+              ? "max-w-[23.5rem]"
+              : "max-w-[21.5rem]"),
+        isCardDesktop &&
+          (useTwoColumns
+            ? "max-w-[46rem]"
+            : fullscreen
+              ? "max-w-[23.5rem]"
+              : "max-w-[21.5rem]"),
+        isSplitDesktop && "checkout-preview-card-split flex-1",
+        isTerminal && useTwoColumns && !isCardDesktop && "min-h-[16.5rem]",
+      )}
+      data-preview-frameless={isMobile || undefined}
+      data-preview-split-card={isSplitDesktop || undefined}
+      data-preview-two-column={useTwoColumns || undefined}
+    >
+      {isCardDesktop ? (
+        <>
+          {topbarNode}
+          <div
+            className={cn(
+              "min-w-0",
+              useTwoColumns && "checkout-preview-card-two-col",
+              isTerminal && useTwoColumns && "min-h-[16.5rem]",
+            )}
+          >
+            {cardBodyContent}
+          </div>
+        </>
+      ) : (
+        cardBodyContent
+      )}
+    </div>
+  );
+
+  const helpLinkBlock = helpUrl ? (
+    <div
+      className={cn(
+        "flex justify-end",
+        isSplitDesktop && (fullscreen ? "px-6 pb-4" : "px-5 pb-3"),
+        !isMobile &&
+          !useTwoColumns &&
+          cn("mx-auto w-full", fullscreen ? "max-w-[23.5rem]" : "max-w-[21.5rem]"),
+      )}
+    >
+      <PreviewHotspot
+        target="checkout_help_label"
+        label="帮助链接文案"
+        activeTarget={activeTarget}
+        onSelectTarget={onSelectTarget}
+        tagAlign="end"
+        className="rounded-md"
+      >
+        <span
+          className="checkout-preview-help-link text-xs text-muted-foreground"
+          data-preview-help-link
+        >
+          {helpLabel}
+        </span>
+      </PreviewHotspot>
+    </div>
+  ) : null;
+
   return (
     <div
-      className="checkout-preview-shell flex min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-card"
+      className={cn(
+        "checkout-preview-shell flex min-w-0 flex-col",
+        fullscreen
+          ? "checkout-preview-shell-fullscreen min-h-full flex-1 rounded-none border-0 bg-transparent shadow-none"
+          : "overflow-hidden rounded-xl border border-border bg-card",
+      )}
       data-checkout-preview
+      data-preview-fullscreen={fullscreen || undefined}
       data-preview-state={previewState}
       data-preview-viewport={viewport}
       data-preview-desktop-layout={desktopLayout}
     >
-      <div className="checkout-preview-toolbar flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/35 px-3 py-2">
-        <ToggleGroup
-          value={[previewState]}
-          onValueChange={(values) => {
-            const next = values[0] as CheckoutPreviewState | undefined;
-            if (next) onPreviewStateChange(next);
-          }}
-          variant="outline"
-          size="sm"
-          spacing={0}
-          aria-label="预览订单状态"
-          className="min-w-0 max-w-full overflow-x-auto"
-        >
-          {CHECKOUT_PREVIEW_STATES.map((item) => (
-            <ToggleGroupItem
-              key={item.value}
-              value={item.value}
-              className="shrink-0 whitespace-nowrap"
-            >
-              {item.label}
-            </ToggleGroupItem>
-          ))}
-        </ToggleGroup>
-        <div className="flex shrink-0 items-center gap-1.5">
+      {!hideToolbar && (
+        <div className="checkout-preview-toolbar flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/35 px-3 py-2">
           <ToggleGroup
-            value={[previewTheme]}
+            value={[previewState]}
             onValueChange={(values) => {
-              const next = values[0] as CheckoutPreviewTheme | undefined;
-              if (next) handlePreviewThemeChange(next);
+              const next = values[0] as CheckoutPreviewState | undefined;
+              if (next) onPreviewStateChange(next);
             }}
             variant="outline"
             size="sm"
             spacing={0}
-            aria-label="预览浅色或深色外观"
-            data-preview-theme-switch
-            className="shrink-0"
+            aria-label="预览订单状态"
+            className="min-w-0 max-w-full overflow-x-auto"
           >
-            <ToggleGroupItem
-              value="auto"
-              aria-label="预览外观：跟随后台"
-              title="跟随后台主题"
-              className="shrink-0 px-2"
-            >
-              <Monitor className="size-3.5" aria-hidden="true" />
-            </ToggleGroupItem>
-            <ToggleGroupItem
-              value="light"
-              aria-label="预览外观：浅色"
-              title="浅色预览"
-              className="shrink-0 px-2"
-            >
-              <Sun className="size-3.5" aria-hidden="true" />
-            </ToggleGroupItem>
-            <ToggleGroupItem
-              value="dark"
-              aria-label="预览外观：深色"
-              title="深色预览"
-              className="shrink-0 px-2"
-            >
-              <Moon className="size-3.5" aria-hidden="true" />
-            </ToggleGroupItem>
+            {CHECKOUT_PREVIEW_STATES.map((item) => (
+              <ToggleGroupItem
+                key={item.value}
+                value={item.value}
+                className="shrink-0 whitespace-nowrap"
+              >
+                {item.label}
+              </ToggleGroupItem>
+            ))}
           </ToggleGroup>
-          <ToggleGroup
-            value={[viewport]}
-            onValueChange={(values) => {
-              const next = values[0] as CheckoutPreviewViewport | undefined;
-              if (next) onViewportChange(next);
-            }}
-            variant="outline"
-            size="sm"
-            spacing={0}
-            aria-label="预览设备尺寸"
-            className="shrink-0"
-          >
-            <ToggleGroupItem value="desktop" className="shrink-0 whitespace-nowrap">
-              <Monitor data-icon="inline-start" aria-hidden="true" />
-              <span>桌面</span>
-            </ToggleGroupItem>
-            <ToggleGroupItem value="mobile" className="shrink-0 whitespace-nowrap">
-              <Smartphone data-icon="inline-start" aria-hidden="true" />
-              <span>手机</span>
-            </ToggleGroupItem>
-          </ToggleGroup>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <ToggleGroup
+              value={[previewTheme]}
+              onValueChange={(values) => {
+                const next = values[0] as CheckoutPreviewTheme | undefined;
+                if (next) handlePreviewThemeChange(next);
+              }}
+              variant="outline"
+              size="sm"
+              spacing={0}
+              aria-label="预览浅色或深色外观"
+              data-preview-theme-switch
+              className="shrink-0"
+            >
+              <ToggleGroupItem
+                value="auto"
+                aria-label="预览外观：跟随后台"
+                title="跟随后台主题"
+                className="shrink-0 px-2"
+              >
+                <Monitor className="size-3.5" aria-hidden="true" />
+              </ToggleGroupItem>
+              <ToggleGroupItem
+                value="light"
+                aria-label="预览外观：浅色"
+                title="浅色预览"
+                className="shrink-0 px-2"
+              >
+                <Sun className="size-3.5" aria-hidden="true" />
+              </ToggleGroupItem>
+              <ToggleGroupItem
+                value="dark"
+                aria-label="预览外观：深色"
+                title="深色预览"
+                className="shrink-0 px-2"
+              >
+                <Moon className="size-3.5" aria-hidden="true" />
+              </ToggleGroupItem>
+            </ToggleGroup>
+            <ToggleGroup
+              value={[viewport]}
+              onValueChange={(values) => {
+                const next = values[0] as CheckoutPreviewViewport | undefined;
+                if (next) onViewportChange(next);
+              }}
+              variant="outline"
+              size="sm"
+              spacing={0}
+              aria-label="预览设备尺寸"
+              className="shrink-0"
+            >
+              <ToggleGroupItem value="desktop" className="shrink-0 whitespace-nowrap">
+                <Monitor data-icon="inline-start" aria-hidden="true" />
+                <span>桌面</span>
+              </ToggleGroupItem>
+              <ToggleGroupItem value="mobile" className="shrink-0 whitespace-nowrap">
+                <Smartphone data-icon="inline-start" aria-hidden="true" />
+                <span>手机</span>
+              </ToggleGroupItem>
+            </ToggleGroup>
+          </div>
         </div>
-      </div>
+      )}
 
       <div
         className={cn(
           "checkout-preview-stage flex flex-col justify-between gap-4",
+          fullscreen && "checkout-preview-stage-fullscreen flex-1",
           isSplitDesktop
             ? "p-0"
             : compact
               ? "p-3 sm:p-4"
-              : "p-4 sm:p-5",
+              : fullscreen
+                ? "p-5 sm:p-8"
+                : "p-4 sm:p-5",
         )}
         data-preview-split={isSplitDesktop || undefined}
         data-preview-theme={previewTheme !== "auto" ? previewTheme : undefined}
@@ -1072,85 +1178,93 @@ export function CheckoutDisplayPreview({
           className={cn(
             "checkout-preview-frame mx-auto flex w-full min-w-0 flex-col",
             isMobile
-              ? "checkout-preview-mobile-frame gap-0"
+              ? cn(
+                  "checkout-preview-mobile-frame gap-0",
+                  fullscreen && "checkout-preview-mobile-frame-fullscreen my-auto",
+                )
               : isSplitDesktop
                 ? "flex-1 gap-0"
-                : "gap-3",
+                : isCardDesktop
+                  ? cn(
+                      "gap-3",
+                      useTwoColumns ? "max-w-[46rem]" : "max-w-[23.5rem]",
+                      fullscreen && "my-auto",
+                    )
+                  : fullscreen
+                    ? "flex-1 gap-4"
+                    : "gap-3",
           )}
+          data-preview-mobile-device={isMobile || undefined}
         >
-          {!isCardDesktop && topbarNode}
+          {isMobile ? (
+            <div className="checkout-preview-phone-screen flex min-h-0 flex-1 flex-col">
+              <div
+                className="checkout-preview-phone-statusbar"
+                aria-hidden="true"
+                data-preview-phone-chrome
+              >
+                <span className="checkout-preview-phone-time">9:41</span>
+                <span className="checkout-preview-phone-island">
+                  <span className="checkout-preview-phone-camera" />
+                </span>
+                <span className="checkout-preview-phone-indicators">
+                  <span className="checkout-preview-phone-signal">
+                    <span />
+                    <span />
+                    <span />
+                    <span />
+                  </span>
+                  <span className="checkout-preview-phone-battery">
+                    <span className="checkout-preview-phone-battery-fill" />
+                  </span>
+                </span>
+              </div>
 
-          <div
-            className={cn(
-              isMobile
-                ? "flex min-w-0 flex-col gap-3 px-4 pt-6 pb-4"
-                : isSplitDesktop
-                  ? "flex min-w-0 flex-1 flex-col"
-                  : "contents",
-            )}
-          >
-            <div
-              className={cn(
-                "checkout-preview-card mx-auto w-full min-w-0 text-card-foreground",
-                isMobile || isSplitDesktop
-                  ? "rounded-none border-0 bg-transparent shadow-none"
-                  : "overflow-hidden rounded-2xl border border-border bg-card",
-                !isCardDesktop &&
-                  (useTwoColumns
-                    ? "checkout-preview-card-two-col"
-                    : "max-w-[21.5rem]"),
-                isCardDesktop && !useTwoColumns && "max-w-[21.5rem]",
-                isSplitDesktop && "checkout-preview-card-split flex-1",
-                isTerminal && useTwoColumns && !isCardDesktop && "min-h-[16.5rem]",
-              )}
-              data-preview-frameless={isMobile || undefined}
-              data-preview-split-card={isSplitDesktop || undefined}
-              data-preview-two-column={useTwoColumns || undefined}
-            >
-              {isCardDesktop ? (
-                <>
-                  {topbarNode}
+              <div className="checkout-preview-phone-viewport min-h-0 flex-1">
+                <div className="checkout-preview-phone-stage">
+                  <div className="self-start">{topbarNode}</div>
                   <div
-                    className={cn(
-                      "min-w-0",
-                      useTwoColumns && "checkout-preview-card-two-col",
-                      isTerminal && useTwoColumns && "min-h-[16.5rem]",
-                    )}
+                    className="checkout-preview-phone-hero flex min-w-0 flex-col px-4 py-2"
+                    data-preview-phone-hero
                   >
-                    {cardBodyContent}
+                    {previewCardNode}
                   </div>
-                </>
-              ) : (
-                cardBodyContent
-              )}
-            </div>
+                  <div
+                    className="checkout-preview-phone-below flex min-w-0 flex-col gap-3 self-start px-4 pt-4 pb-5"
+                    data-preview-phone-below
+                  >
+                    {hasSummaryBody && summarySection}
+                    {helpLinkBlock}
+                  </div>
+                </div>
+              </div>
 
-            {helpUrl && (
+              <div
+                className="checkout-preview-phone-homebar"
+                aria-hidden="true"
+                data-preview-phone-chrome
+              >
+                <span className="checkout-preview-phone-homebar-pill" />
+              </div>
+            </div>
+          ) : (
+            <>
+              {!isCardDesktop && topbarNode}
+
               <div
                 className={cn(
-                  "flex justify-end",
-                  isSplitDesktop && "px-5 pb-3",
-                  !isMobile && !useTwoColumns && "mx-auto w-full max-w-[21.5rem]",
+                  isSplitDesktop
+                    ? "flex min-w-0 flex-1 flex-col"
+                    : fullscreen && isCenteredSingleColumn
+                      ? "my-auto flex min-w-0 flex-col gap-3"
+                      : "contents",
                 )}
               >
-                <PreviewHotspot
-                  target="checkout_help_label"
-                  label="帮助链接文案"
-                  activeTarget={activeTarget}
-                  onSelectTarget={onSelectTarget}
-                  tagAlign="end"
-                  className="rounded-md"
-                >
-                  <span
-                    className="checkout-preview-help-link text-xs text-muted-foreground"
-                    data-preview-help-link
-                  >
-                    {helpLabel}
-                  </span>
-                </PreviewHotspot>
+                {previewCardNode}
+                {helpLinkBlock}
               </div>
-            )}
-          </div>
+            </>
+          )}
         </div>
       </div>
     </div>

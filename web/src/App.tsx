@@ -158,11 +158,14 @@ function Workspace() {
   const section = navigationSection(location.pathname);
   const globalPage = isGlobalNavigationPage(location.pathname);
   const testPaymentPage = useMatch("/test-payment");
+  const displayStudio = Boolean(useMatch("/sites/:clientId/settings/display"));
   const notFound = useMatches().some(match => match.id === "not-found");
   const title = notFound
     ? "找不到这个页面"
     : testPaymentPage
     ? "测试收款"
+    : displayStudio
+    ? "收银台展示"
     : location.pathname.startsWith("/settings/archives")
       ? location.pathname.includes("/orders/") ? "归档订单详情" : "历史归档"
       : location.pathname.startsWith("/settings/onboarding")
@@ -193,6 +196,39 @@ function Workspace() {
     scope.site?.data?.data.configuration.name,
     globalPage,
   ]);
+  if (displayStudio && !maintenance.requiresLogin) {
+    return (
+      <NavigationContext value={toggleSidebar}>
+        <OfficialUpdateDialog />
+        <a
+          href="#main-content"
+          className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-md focus:border focus:bg-background focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-foreground focus:shadow-md"
+        >
+          跳转到主要内容
+        </a>
+        <main
+          id="main-content"
+          tabIndex={-1}
+          inert={switching}
+          aria-busy={switching}
+          data-studio-fullscreen
+          className="checkout-studio-viewport flex min-w-0 flex-1 flex-col bg-background outline-none"
+        >
+          <div className="flex shrink-0 flex-col gap-2 px-4 pt-3 empty:hidden">
+            {!maintenanceJob && <RequestNoticeBanner />}
+            {!pageShowsMaintenance && <MaintenanceJobResult job={maintenanceJob} />}
+            {!maintenanceJob && <>
+              <ErrorNotice error={logout.error} />
+              <ErrorNotice scope="page" error={session.error} retry={session.retry} />
+              <ErrorNotice scope="page" error={health.status.error} retry={() => { void health.status.refetch(); }} />
+            </>}
+          </div>
+          <WorkspaceOutlet fullscreen />
+          <OverlayHost />
+        </main>
+      </NavigationContext>
+    );
+  }
   return (
     <NavigationContext value={toggleSidebar}>
       <OfficialUpdateDialog />

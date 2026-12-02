@@ -1,6 +1,6 @@
 import CreateSite from "./CreateSite";
 import { SiteManagementCards } from "@/components/site-management-cards";
-import { Globe, Monitor, Receipt, Save, Wallet, Webhook } from "lucide-react";
+import { ArrowLeft, Globe, Monitor, Receipt, Save, Wallet, Webhook } from "lucide-react";
 import { CopyValue } from "@/components/copy-value";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
@@ -109,33 +109,102 @@ const siteSections = [
   { value: "display", label: "收银台展示", description: "自定义本站收银台的展示模块与状态文案。", icon: Monitor },
 ] as const;
 
+const SITE_RETURN_SECTIONS = ["basic", "collection", "orders", "integration"] as const;
+
+function readReturnToSection(state: unknown): (typeof SITE_RETURN_SECTIONS)[number] {
+  if (state && typeof state === "object" && "returnToSection" in state) {
+    const candidate = (state as { returnToSection?: unknown }).returnToSection;
+    if (
+      typeof candidate === "string" &&
+      (SITE_RETURN_SECTIONS as readonly string[]).includes(candidate)
+    ) {
+      return candidate as (typeof SITE_RETURN_SECTIONS)[number];
+    }
+  }
+  return "basic";
+}
+
 export function SiteSettingsPage() {
   const { clientId, section = "basic" } = useParams();
+  const location = useLocation();
   const navigate = useNavigate();
   const isMobile = useIsMobile();
   const query = useQuery(siteEditorQueryOptions(clientId));
   const selected = siteSections.find(item => item.value === section);
   if (!selected) return <ErrorNotice error={new Error("网站设置分组不存在")} />;
-  if (query.error instanceof ApiError && query.error.status === 404 && query.error.code === "site_not_found") {
+  const isNotFound =
+    query.error instanceof ApiError &&
+    query.error.status === 404 &&
+    query.error.code === "site_not_found";
+  if (section === "display") {
+    const returnToSection = readReturnToSection(location.state);
+    const returnTo = "/sites/" + encodeURIComponent(clientId ?? "") + "/settings/" + returnToSection;
+    if (query.data && !isNotFound) {
+      return (
+        <div
+          className="checkout-studio-route flex min-h-0 min-w-0 flex-1 flex-col"
+          data-site-settings-section="display"
+        >
+          <CheckoutDisplayStudio
+            key={query.data.site.client_id}
+            site={query.data.site}
+            returnTo={returnTo}
+            onCacheSite={cacheSite}
+          />
+        </div>
+      );
+    }
+    return (
+      <div
+        className="checkout-studio-route flex min-h-0 min-w-0 flex-1 flex-col"
+        data-site-settings-section="display"
+      >
+        <div className="checkout-studio-topbar flex min-h-13 shrink-0 items-center gap-2 border-b border-border bg-background px-4">
+          <Link
+            global
+            to={isNotFound ? "/sites" : returnTo}
+            className={buttonVariants({ variant: "ghost", size: "sm" })}
+          >
+            <ArrowLeft data-icon="inline-start" aria-hidden="true" />
+            {isNotFound ? "返回网站列表" : "返回网站设置"}
+          </Link>
+          <Separator orientation="vertical" className="h-4 data-vertical:self-auto" />
+          <h1 className="truncate text-sm font-semibold tracking-tight">收银台展示</h1>
+        </div>
+        <div className="flex flex-1 flex-col items-center justify-center p-6">
+          <div className="w-full max-w-lg">
+            {isNotFound ? (
+              <ErrorNotice scope="page" error={query.error} retry={() => { void query.refetch(); }} />
+            ) : (
+              <QueryView query={query}>{() => null}</QueryView>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+  if (isNotFound) {
     return <ErrorNotice scope="page" error={query.error} retry={() => { void query.refetch(); }} />;
   }
   const changeSection = (value: string | null) => {
-    if (value) void navigate("/sites/" + encodeURIComponent(clientId!) + "/settings/" + value);
+    if (!value) return;
+    const target = "/sites/" + encodeURIComponent(clientId!) + "/settings/" + value;
+    if (value === "display") {
+      void navigate(target, { state: { returnToSection: section } });
+    } else {
+      void navigate(target);
+    }
   };
   const paneContent = (
     <div className="settings-pane">
       <QueryView query={query}>{({ site, configuration }) => (
-        section === "display" ? (
-          <CheckoutDisplayStudio key={site.client_id} site={site} onCacheSite={cacheSite} />
-        ) : (
-          <SiteEditor
-            key={site.client_id + ":" + section}
-            initial={site}
-            configuration={configuration}
-            section={section}
-            embedded
-          />
-        )
+        <SiteEditor
+          key={site.client_id + ":" + section}
+          initial={site}
+          configuration={configuration}
+          section={section}
+          embedded
+        />
       )}</QueryView>
     </div>
   );

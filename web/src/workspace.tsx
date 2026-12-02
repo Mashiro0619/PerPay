@@ -96,15 +96,36 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     </WorkspaceContext>
   );
 }
-export function WorkspaceOutlet() {
+export function WorkspaceOutlet({ fullscreen = false }: { fullscreen?: boolean } = {}) {
   const { clientId, site } = useWorkspace();
   if (!clientId) return <Outlet />;
-  if (!site!.data) return <QueryView query={site!}>{() => null}</QueryView>;
+  if (!site!.data) {
+    return fullscreen ? (
+      <div className="flex flex-1 flex-col items-center justify-center p-6">
+        <div className="w-full max-w-lg">
+          <QueryView query={site!}>{() => null}</QueryView>
+        </div>
+      </div>
+    ) : (
+      <QueryView query={site!}>{() => null}</QueryView>
+    );
+  }
   // A failed metadata refresh hides actions but keeps an already loaded draft/command alive.
   return (
-    <div key={clientId} className="flex min-w-0 flex-col gap-4">
+    <div
+      key={clientId}
+      className={
+        fullscreen
+          ? "flex min-h-0 min-w-0 flex-1 flex-col"
+          : "flex min-w-0 flex-col gap-4"
+      }
+    >
       <ErrorNotice scope="page" error={site!.error} retry={() => void site!.refetch()} />
-      <div hidden={site!.isError} inert={site!.isError}>
+      <div
+        hidden={site!.isError}
+        inert={site!.isError}
+        className={fullscreen && !site!.isError ? "flex min-h-0 min-w-0 flex-1 flex-col" : undefined}
+      >
         <Outlet />
       </div>
     </div>
