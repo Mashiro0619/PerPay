@@ -153,8 +153,8 @@
 /* Keep brand-accent primary hover states WCAG-AA compliant in both light and dark modes
    (mixing toward --foreground darkens light presets and lightens dark presets). */
 @media (hover: hover) {
-  [data-checkout-page][data-checkout-accent] :is([data-variant="default"], [data-checkout-return-link], [data-alipay-launch]):hover:not(:disabled),
-  .checkout-qr-dialog[data-checkout-accent] [data-variant="default"]:hover:not(:disabled) {
+  [data-checkout-page][data-checkout-accent] :is([data-slot="button"][data-variant="default"], [data-checkout-return-link], [data-alipay-launch]):hover:not(:disabled),
+  .checkout-qr-dialog[data-checkout-accent] [data-slot="button"][data-variant="default"]:hover:not(:disabled) {
     background-color: color-mix(in oklab, var(--primary) 88%, var(--foreground));
     color: var(--primary-foreground);
   }

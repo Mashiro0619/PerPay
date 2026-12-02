@@ -230,8 +230,10 @@ describe("checkout brand accent presets", () => {
     });
   }
 
-  it("overrides brand-accent hover mixing toward --foreground in checkout CSS", () => {
+  it("overrides brand-accent hover mixing toward --foreground in checkout CSS and scopes it to buttons", () => {
     expect(checkoutCss).toContain("color-mix(in oklab, var(--primary) 88%, var(--foreground))");
+    expect(checkoutCss).toContain('[data-slot="button"][data-variant="default"]');
+    expect(checkoutCss).not.toMatch(/\[data-checkout-accent\][^\{]*(?<!\[data-slot="button"\])\[data-variant="default"\]/);
   });
 
   it("excludes explicit light preview from system-dark and .dark preview overrides", () => {
