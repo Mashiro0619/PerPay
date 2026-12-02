@@ -14,6 +14,7 @@ import {
 } from "../../../src/shared/checkout-view";
 export interface CheckoutSnapshot {
   initialized: boolean;
+  revalidatingAfterRestore: boolean;
   order: CheckoutViewOrder | null;
   visual: CheckoutViewState;
   now: number;
@@ -45,6 +46,7 @@ export function createCheckoutController(initial: CheckoutInitial) {
   const listeners = new Set<() => void>();
   let state: CheckoutSnapshot = {
     initialized: false,
+    revalidatingAfterRestore: false,
     order: initial.checkout,
     visual: initialCheckoutState(initial),
     now: initial.serverTime,
@@ -182,6 +184,9 @@ export function createCheckoutController(initial: CheckoutInitial) {
       serverTime = state.now;
       anchor = mono();
       wallAnchor = Date.now();
+      emit({
+        revalidatingAfterRestore: Boolean(initial.apiUrl),
+      });
       visibility();
       emit({ initialized: true });
     }
@@ -284,6 +289,7 @@ export function createCheckoutController(initial: CheckoutInitial) {
             feedback: "",
             qrAvailable: false,
             suspended: false,
+            revalidatingAfterRestore: false,
           });
           alive = false;
           abort();
@@ -341,6 +347,7 @@ export function createCheckoutController(initial: CheckoutInitial) {
         retryAt: 0,
         qrAvailable: !!initial.qrUrl,
         feedback: checkoutState(order) === "UNPAID" ? state.feedback : "",
+        revalidatingAfterRestore: false,
       });
       if (state.busy || manualTracking) {
         const progress = order.verification;

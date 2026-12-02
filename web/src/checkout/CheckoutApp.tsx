@@ -290,13 +290,16 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
   const autoReturnSeconds = display.auto_return_seconds;
   useEffect(() => {
     if (state.visual !== "CONFIRMED") {
-      setAutoReturnCancelled(false);
       setAutoReturnLeft(null);
+      if (state.visual !== "UNAVAILABLE" && state.visual !== "RATE_LIMITED") {
+        setAutoReturnCancelled(false);
+      }
     }
   }, [state.visual]);
   useEffect(() => {
     if (
       !state.initialized ||
+      state.revalidatingAfterRestore ||
       state.visual !== "CONFIRMED" ||
       !returnUrl ||
       autoReturnSeconds === null ||
@@ -322,9 +325,17 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
     return () => {
       window.clearInterval(timer);
     };
-  }, [state.initialized, state.visual, returnUrl, autoReturnSeconds, autoReturnCancelled]);
+  }, [
+    state.initialized,
+    state.revalidatingAfterRestore,
+    state.visual,
+    returnUrl,
+    autoReturnSeconds,
+    autoReturnCancelled,
+  ]);
   const autoReturnActive = Boolean(
     state.visual === "CONFIRMED" &&
+      !state.revalidatingAfterRestore &&
       returnUrl &&
       autoReturnSeconds !== null &&
       !autoReturnCancelled &&

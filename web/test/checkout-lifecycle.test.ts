@@ -1936,4 +1936,124 @@ describe("checkout zero-noise UX upgrades", () => {
       Object.defineProperty(globalThis, "ClipboardItem", { value: origClipboardItem, configurable: true });
     }
   });
+
+  it("keeps buyer's stay-on-page cancellation across a transient 503 recovery", async () => {
+    const navSpy = vi.spyOn(alipayLaunch, "navigateToReturnUrl").mockImplementation(() => undefined);
+    try {
+      const paid = initial().checkout!;
+      paid.payment_instructions = null;
+      paid.payment = { status: "CONFIRMED", basis: "INFERRED", received_amount_cents: 1001 };
+      paid.display = {
+        name: "星辰商店",
+        help_url: null,
+        show_product_name: true,
+        auto_return_seconds: 3,
+      };
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(new Response("", { status: 503 }))
+        .mockResolvedValue(response(paid));
+      vi.stubGlobal("fetch", fetchMock);
+
+      render(createElement(CheckoutApp, { initial: initial({ checkout: paid }) }));
+      expect(screen.getByRole("link", { name: "返回商家 (3s)" })).toBeInTheDocument();
+
+      // Buyer cancels auto-return to stay on the receipt page.
+      fireEvent.click(screen.getByRole("button", { name: "留在当前页" }));
+      expect(screen.getByRole("link", { name: "返回商家" })).toBeInTheDocument();
+
+      // Background poll hits a transient 503 (UNAVAILABLE), then recovers back to CONFIRMED.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30000);
+      });
+      expect(screen.getByRole("heading", { name: "收银台暂不可用" })).toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2500);
+      });
+      expect(screen.getByRole("heading", { name: "付款成功" })).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "返回商家" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "留在当前页" })).not.toBeInTheDocument();
+
+      // Waiting beyond auto_return_seconds must never restart auto-return or navigate away.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      expect(navSpy).not.toHaveBeenCalled();
+    } finally {
+      navSpy.mockRestore();
+    }
+  });
+
+  it("waits for fresh order verification after BFCache restore before starting auto-return", async () => {
+    const navSpy = vi.spyOn(alipayLaunch, "navigateToReturnUrl").mockImplementation(() => undefined);
+    try {
+      const paid = initial().checkout!;
+      paid.payment_instructions = null;
+      paid.payment = { status: "CONFIRMED", basis: "INFERRED", received_amount_cents: 1001 };
+      paid.display = {
+        name: "星辰商店",
+        help_url: null,
+        show_product_name: true,
+        auto_return_seconds: 3,
+      };
+      const disputed = {
+        ...paid,
+        payment: { status: "DISPUTED" as const, basis: "INFERRED" as const, received_amount_cents: 1001 },
+      };
+
+      const pending = pendingFetch();
+      const { unmount } = render(createElement(CheckoutApp, { initial: initial({ checkout: paid }) }));
+      expect(screen.getByRole("link", { name: "返回商家 (3s)" })).toBeInTheDocument();
+
+      // Leave mid-countdown via browser navigation (without cancelling) and restore from BFCache.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+        window.dispatchEvent(new Event("pagehide"));
+        const persistedShow = new Event("pageshow") as PageTransitionEvent;
+        Object.defineProperty(persistedShow, "persisted", { value: true });
+        window.dispatchEvent(persistedShow);
+      });
+
+      // Even if refresh takes longer than auto_return_seconds (3s), stale CONFIRMED state must NOT navigate.
+      expect(screen.getByRole("link", { name: "返回商家" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "留在当前页" })).not.toBeInTheDocument();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(navSpy).not.toHaveBeenCalled();
+
+      // Server confirms order has transitioned to DISPUTED -> stay on disputed view without navigating.
+      await act(async () => {
+        pending.finish(response(disputed));
+        await Promise.resolve();
+      });
+      expect(screen.getByRole("heading", { name: "付款待商家核实" })).toBeInTheDocument();
+      expect(navSpy).not.toHaveBeenCalled();
+      unmount();
+
+      // When server confirms order is STILL CONFIRMED after BFCache restore, countdown resumes safely.
+      const pendingStillPaid = pendingFetch();
+      render(createElement(CheckoutApp, { initial: initial({ checkout: paid }) }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+        window.dispatchEvent(new Event("pagehide"));
+        const persistedShow = new Event("pageshow") as PageTransitionEvent;
+        Object.defineProperty(persistedShow, "persisted", { value: true });
+        window.dispatchEvent(persistedShow);
+      });
+      expect(screen.queryByRole("button", { name: "留在当前页" })).not.toBeInTheDocument();
+      await act(async () => {
+        pendingStillPaid.finish(response(paid));
+        await Promise.resolve();
+      });
+      expect(screen.getByRole("link", { name: "返回商家 (3s)" })).toBeInTheDocument();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      expect(navSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      navSpy.mockRestore();
+    }
+  });
 });
