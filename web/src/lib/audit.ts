@@ -48,7 +48,7 @@ const fieldLabels: Readonly<Record<string, string>> = {
   api_client_id: "网站 ID",
   name: "名称", enabled: "启用状态", deleted: "删除状态", accepting_orders: "接收新订单", notifications_enabled: "付款通知",
   notification_origin: "通知域名", return_origin: "返回域名", "collection.mode": "支付宝账号分配方式", "collection.accounts": "参与收款的账号",
-  system_name: "系统名称", checkout_desktop_layout: "桌面端版式", checkout_brand_accent: "品牌强调色", checkout_logo_png_base64: "商户 Logo", checkout_locale: "收银台语言", checkout_auto_return_seconds: "付款成功自动返回（秒）", checkout_name: "收银台名称", checkout_help_url: "收银台帮助链接", checkout_help_label: "帮助链接文案", checkout_show_product_name: "显示商品名称",
+  system_name: "系统名称", checkout_desktop_layout: "桌面端版式", checkout_brand_accent: "品牌强调色", checkout_logo_png_base64: "商户 Logo", checkout_locale: "收银台语言", checkout_auto_return_seconds: "付款成功自动返回（秒）", checkout_name: "收银台名称", checkout_help_url: "收银台帮助链接", checkout_help_label: "帮助链接文案", checkout_show_brand: "显示顶部品牌与名称", checkout_show_product_name: "显示商品名称",
   checkout_show_merchant_order_no: "显示商家订单号", checkout_show_countdown: "显示剩余支付倒计时", checkout_show_amount_adjustment: "显示金额微调明细",
   checkout_show_qr_tools: "二维码工具栏（旧版）", checkout_show_alipay_launch: "显示“打开支付宝”按钮", checkout_show_theme_toggle: "显示顶部外观切换",
   checkout_show_payment_instructions: "显示待付款指引文案", checkout_show_expired_detail: "显示付款时间已过说明", checkout_show_disputed_detail: "显示付款待商家核实说明", checkout_show_closed_detail: "显示订单已关闭说明",

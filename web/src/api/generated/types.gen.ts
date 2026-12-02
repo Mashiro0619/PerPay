@@ -1198,6 +1198,7 @@ export type PublicCheckoutEnvelope = {
             name: string;
             help_url: string | null;
             help_label?: string | null;
+            show_brand?: boolean;
             show_product_name: boolean;
             show_merchant_order_no?: boolean;
             show_countdown?: boolean;
@@ -1834,6 +1835,7 @@ export type SitePolicy = {
         checkout_locale?: 'auto' | 'zh-CN' | 'zh-TW' | 'en';
         checkout_auto_return_seconds?: number | null;
         checkout_help_label?: string | null;
+        checkout_show_brand?: boolean;
         checkout_show_product_name: boolean;
         checkout_show_merchant_order_no?: boolean;
         checkout_show_countdown?: boolean;

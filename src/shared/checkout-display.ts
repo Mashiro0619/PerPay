@@ -103,6 +103,7 @@ export interface SiteCheckoutDisplayDefaults {
   readonly checkout_locale: CheckoutLocale;
   readonly checkout_auto_return_seconds: number | null;
   readonly checkout_help_label: string | null;
+  readonly checkout_show_brand: boolean;
   readonly checkout_show_merchant_order_no: boolean;
   readonly checkout_show_countdown: boolean;
   readonly checkout_show_amount_adjustment: boolean;
@@ -129,6 +130,7 @@ export const DEFAULT_SITE_CHECKOUT_DISPLAY_EXTRAS: SiteCheckoutDisplayDefaults =
     checkout_locale: DEFAULT_CHECKOUT_LOCALE,
     checkout_auto_return_seconds: DEFAULT_CHECKOUT_AUTO_RETURN_SECONDS,
     checkout_help_label: null,
+    checkout_show_brand: true,
     checkout_show_merchant_order_no: true,
     checkout_show_countdown: true,
     checkout_show_amount_adjustment: true,
@@ -162,6 +164,7 @@ export interface PublicCheckoutDisplay {
   readonly name: string;
   readonly help_url: string | null;
   readonly help_label?: string | null;
+  readonly show_brand?: boolean;
   readonly show_product_name: boolean;
   readonly show_merchant_order_no?: boolean;
   readonly show_countdown?: boolean;
@@ -191,6 +194,7 @@ export interface ResolvedCheckoutDisplay {
   readonly help_url: string | null;
   readonly help_label: string;
   readonly has_custom_help_label: boolean;
+  readonly show_brand: boolean;
   readonly show_product_name: boolean;
   readonly show_merchant_order_no: boolean;
   readonly show_countdown: boolean;
@@ -267,6 +271,7 @@ export function resolveCheckoutDisplay(
     help_url: display ? display.help_url : (fallback?.helpUrl ?? null),
     help_label: display?.help_label ?? DEFAULT_CHECKOUT_HELP_LABEL,
     has_custom_help_label: Boolean(display?.help_label),
+    show_brand: display?.show_brand ?? true,
     show_product_name:
       display?.show_product_name ?? (fallback?.showProductName !== false),
     show_merchant_order_no: display?.show_merchant_order_no ?? true,
@@ -302,6 +307,7 @@ export function siteDisplayToPublic(
     name: display.checkout_name,
     help_url: display.checkout_help_url,
     help_label: display.checkout_help_label,
+    show_brand: display.checkout_show_brand,
     show_product_name: display.checkout_show_product_name,
     show_merchant_order_no: display.checkout_show_merchant_order_no,
     show_countdown: display.checkout_show_countdown,

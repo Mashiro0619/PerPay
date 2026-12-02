@@ -36,6 +36,7 @@ const fields = [
   ["display", "policy.display.checkout_name", "收银台名称"],
   ["display", "policy.display.checkout_help_url", "帮助链接"],
   ["display", "policy.display.checkout_help_label", "帮助链接文案"],
+  ["display", "policy.display.checkout_show_brand", "显示顶部品牌与名称"],
   ["display", "policy.display.checkout_show_product_name", "显示商品名称"],
   ["display", "policy.display.checkout_show_merchant_order_no", "显示商家订单号"],
   ["display", "policy.display.checkout_show_countdown", "显示剩余支付倒计时"],

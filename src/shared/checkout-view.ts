@@ -285,6 +285,7 @@ function parseDisplay(value: unknown): NonNullable<CheckoutViewOrder["display"]>
     name: item.name,
     help_url: checkoutHelpUrl(item.help_url),
     help_label: parseOptionalText(item.help_label, CHECKOUT_HELP_LABEL_MAX_LENGTH),
+    show_brand: parseOptionalBoolean(item.show_brand),
     show_product_name: item.show_product_name,
     show_merchant_order_no: parseOptionalBoolean(item.show_merchant_order_no),
     show_countdown: parseOptionalBoolean(item.show_countdown),

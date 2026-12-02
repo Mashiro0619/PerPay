@@ -11260,6 +11260,7 @@ components:
                 name: { type: string, minLength: 1, maxLength: 128 }
                 help_url: { type: [string, 'null'] }
                 help_label: { type: [string, 'null'], maxLength: 24 }
+                show_brand: { type: boolean }
                 show_product_name: { type: boolean }
                 show_merchant_order_no: { type: boolean }
                 show_countdown: { type: boolean }
@@ -13017,6 +13018,9 @@ components:
                 - string
                 - "null"
               maxLength: 24
+            checkout_show_brand:
+              type: boolean
+              default: true
             checkout_show_product_name:
               type: boolean
             checkout_show_merchant_order_no:

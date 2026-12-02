@@ -387,6 +387,7 @@ describe("public checkout SSR", () => {
         name: "自定义商户",
         help_url: "https://help.example.com",
         help_label: "联系售后",
+        show_brand: false,
         show_product_name: false,
         show_merchant_order_no: false,
         show_countdown: false,
@@ -413,7 +414,9 @@ describe("public checkout SSR", () => {
     const initial = readCheckoutInitial(html);
     assert.equal(initial.checkout?.product_name, "");
     assert.equal(initial.checkout?.merchant_order_no, "");
-    assert.doesNotMatch(html, /merchant-order-1|测试订单|data-product-name|data-merchant-order-no|checkout-theme-control/);
+    assert.equal(initial.checkout?.display?.show_brand, false);
+    assert.match(html, /<title>[^<]*自定义商户[^<]*<\/title>/);
+    assert.doesNotMatch(html, /merchant-order-1|测试订单|data-product-name|data-merchant-order-no|checkout-theme-control|checkout-brand/);
     assert.match(checkoutText(html), /订单已超时，请联系店铺补发链接。/);
     assert.match(checkoutText(html), /客服工作时间 09:00-21:00/);
     assert.match(checkoutText(html), /联系售后/);

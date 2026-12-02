@@ -129,6 +129,7 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
     initial.logoBaseUrl && display.logo_version
       ? `${initial.logoBaseUrl}?v=${display.logo_version}`
       : null;
+  const showBrand = display.show_brand;
   const showProductName = display.show_product_name;
   const showMerchantOrderNo = display.show_merchant_order_no;
   const showCountdown = display.show_countdown;
@@ -397,10 +398,11 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
               ? (initial.notFoundDetail ?? copy.detail)
               : copy.detail;
 
+  const showStatusBadge = !(canPay && order && !showCountdown);
   const countdownUrgent = Boolean(
     canPay && order && showCountdown && remaining > 0 && remaining < 60,
   );
-  const statusBadge = (
+  const statusBadge = showStatusBadge ? (
     <Badge
       className="checkout-status-badge h-auto min-h-6 max-w-full whitespace-normal px-2.5 py-1 leading-none"
       data-countdown-urgent={countdownUrgent || undefined}
@@ -414,7 +416,7 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
               : "secondary"
       }
     >
-      {canPay && order && showCountdown ? (
+      {canPay && order ? (
         <>
           <span className="sr-only">{copy.badge}</span>
           <time
@@ -436,7 +438,7 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
         copy.badge
       )}
     </Badge>
-  );
+  ) : null;
 
   const exactPayableText = (cents / 100).toFixed(2);
   function handleDirectAlipayLaunch(event: MouseEvent<HTMLAnchorElement>) {
@@ -761,43 +763,49 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
       <header
         className="checkout-topbar flex min-w-0 w-full items-center justify-between gap-3 self-start px-4 pt-3 pb-1 md:gap-4 md:px-6 md:pt-5 md:pb-2 lg:px-8 lg:pt-6"
       >
-        <span className="checkout-brand">
-          <span className="checkout-brand-mark" aria-hidden="true">
-            {logoUrl && !logoFailed ? (
-              <img
-                ref={brandLogoImage}
-                src={logoUrl}
-                alt=""
-                width={32}
-                height={32}
-                decoding="async"
-                className="checkout-brand-logo block size-full object-cover"
-                data-checkout-brand-logo
-                onError={() => setLogoFailed(true)}
-              />
-            ) : (
-              <WalletCards className="size-4" />
+        {showBrand && (
+          <span className="checkout-brand">
+            <span className="checkout-brand-mark" aria-hidden="true">
+              {logoUrl && !logoFailed ? (
+                <img
+                  ref={brandLogoImage}
+                  src={logoUrl}
+                  alt=""
+                  width={32}
+                  height={32}
+                  decoding="async"
+                  className="checkout-brand-logo block size-full object-cover"
+                  data-checkout-brand-logo
+                  onError={() => setLogoFailed(true)}
+                />
+              ) : (
+                <WalletCards className="size-4" />
+              )}
+            </span>
+            <span className="truncate text-sm font-semibold tracking-tight text-foreground md:text-base" title={systemName}>
+              {systemName}
+            </span>
+          </span>
+        )}
+        {(statusBadge || showThemeToggle) && (
+          <div className={cn("flex shrink-0 items-center gap-2", !showBrand && "ml-auto")}>
+            {statusBadge && (
+              <div
+                className="flex shrink-0 items-center"
+                data-checkout-status
+              >
+                {statusBadge}
+              </div>
             )}
-          </span>
-          <span className="truncate text-sm font-semibold tracking-tight text-foreground md:text-base" title={systemName}>
-            {systemName}
-          </span>
-        </span>
-        <div className="flex shrink-0 items-center gap-2">
-          <div
-            className="flex shrink-0 items-center"
-            data-checkout-status
-          >
-            {statusBadge}
+            {showThemeToggle && (
+              <ThemeControl
+                className="checkout-theme-control shrink-0"
+                menuClassName="checkout-theme-menu"
+                labels={messages.theme}
+              />
+            )}
           </div>
-          {showThemeToggle && (
-            <ThemeControl
-              className="checkout-theme-control shrink-0"
-              menuClassName="checkout-theme-menu"
-              labels={messages.theme}
-            />
-          )}
-        </div>
+        )}
       </header>
       <main
         className={cn(

@@ -49,6 +49,7 @@ import { CheckoutLogoUpload } from "@/components/CheckoutLogoUpload";
 import { cn } from "@/lib/utils";
 
 type SiteDisplayToggleKey =
+  | "checkout_show_brand"
   | "checkout_show_product_name"
   | "checkout_show_merchant_order_no"
   | "checkout_show_countdown"
@@ -84,6 +85,11 @@ const SITE_DISPLAY_TOGGLES: ReadonlyArray<{
   readonly description: string;
 }> = [
   {
+    key: "checkout_show_brand",
+    label: "显示顶部品牌与名称",
+    description: "在收银台左上角展示商户 Logo 与收银台名称；关闭时浏览器标题仍保留收银台名称。",
+  },
+  {
     key: "checkout_show_product_name",
     label: "显示商品名称",
     description: "在订单信息区展示下单传入的商品名称。",
@@ -96,7 +102,7 @@ const SITE_DISPLAY_TOGGLES: ReadonlyArray<{
   {
     key: "checkout_show_countdown",
     label: "显示剩余支付倒计时",
-    description: "在待付款状态标签中显示剩余支付时间。",
+    description: "在待付款页右上角展示剩余支付时间标签。",
   },
   {
     key: "checkout_show_amount_adjustment",

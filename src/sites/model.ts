@@ -98,6 +98,7 @@ const siteDisplayObjectSchema = z.object({
   checkout_name: nameSchema,
   checkout_help_url: displaySettingsInputSchema.shape.checkout_help_url.unwrap(),
   checkout_help_label: checkoutOptionalTextSchema(CHECKOUT_HELP_LABEL_MAX_LENGTH).default(null),
+  checkout_show_brand: z.boolean().default(true),
   checkout_show_product_name: z.boolean(),
   checkout_show_merchant_order_no: z.boolean().default(true),
   checkout_show_countdown: z.boolean().default(true),

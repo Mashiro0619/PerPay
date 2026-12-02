@@ -85,6 +85,7 @@ describe("admin-customizable checkout display and copy", () => {
     const order = makeOrder(
       {},
       {
+        show_brand: false,
         show_product_name: false,
         show_merchant_order_no: false,
         show_countdown: false,
@@ -93,7 +94,10 @@ describe("admin-customizable checkout display and copy", () => {
         show_theme_toggle: false,
       },
     );
-    const { container } = render(<CheckoutApp initial={makeInitial(order)} />);
+    const { container, unmount } = render(<CheckoutApp initial={makeInitial(order)} />);
+    expect(container.querySelector(".checkout-brand")).toBeNull();
+    expect(document.title).toContain("星河商城");
+    expect(container.querySelector("[data-checkout-status]")).toBeNull();
     expect(container.querySelector("[data-product-name]")).toBeNull();
     expect(container.querySelector("[data-merchant-order-no]")).toBeNull();
     expect(container.querySelector("[data-countdown]")).toBeNull();
@@ -107,6 +111,15 @@ describe("admin-customizable checkout display and copy", () => {
     expect(container.querySelector("[data-checkout-layout]")).not.toHaveAttribute("data-two-column");
     // Exact payable amount is always preserved so buyers never mispay.
     expect(container.querySelector("[data-payable-amount]")).toHaveTextContent("¥19.01");
+    unmount();
+
+    // Hiding only the brand keeps the right header group right-aligned with ml-auto.
+    const brandHiddenOnly = render(
+      <CheckoutApp initial={makeInitial(makeOrder({}, { show_brand: false, show_countdown: true }))} />,
+    );
+    expect(brandHiddenOnly.container.querySelector(".checkout-brand")).toBeNull();
+    expect(brandHiddenOnly.container.querySelector("[data-checkout-status]")?.parentElement).toHaveClass("ml-auto");
+    brandHiddenOnly.unmount();
   });
 
   it("omits the redundant default offset pill while keeping the breakdown ledger", () => {

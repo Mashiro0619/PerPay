@@ -21,7 +21,7 @@ import {
 
 type DatabaseOwner = Pick<AppDatabase, "read" | "write" | "instanceId">;
 const SITE_POLICY_AUDIT_FIELDS = ["orders.order_ttl_seconds", "orders.allow_zero_amount_offset", "orders.amount_offset_maximum_cents", "orders.amount_reuse_cooldown_seconds", "orders.pending_order_limit",
-  "display.checkout_desktop_layout", "display.checkout_brand_accent", "display.checkout_logo_png_base64", "display.checkout_locale", "display.checkout_auto_return_seconds", "display.checkout_name", "display.checkout_help_url", "display.checkout_help_label", "display.checkout_show_product_name",
+  "display.checkout_desktop_layout", "display.checkout_brand_accent", "display.checkout_logo_png_base64", "display.checkout_locale", "display.checkout_auto_return_seconds", "display.checkout_name", "display.checkout_help_url", "display.checkout_help_label", "display.checkout_show_brand", "display.checkout_show_product_name",
   "display.checkout_show_merchant_order_no", "display.checkout_show_countdown", "display.checkout_show_amount_adjustment",
   "display.checkout_show_alipay_launch", "display.checkout_show_theme_toggle",
   "display.checkout_show_payment_instructions", "display.checkout_show_expired_detail", "display.checkout_show_disputed_detail", "display.checkout_show_closed_detail",

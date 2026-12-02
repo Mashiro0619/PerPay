@@ -257,13 +257,24 @@ describe("checkout enhancements HTTP & SSR integration", () => {
       siteDisplaySchema.parse({
         checkout_name: "演示站",
         checkout_help_url: null,
+        checkout_show_brand: false,
         checkout_show_product_name: true,
         checkout_show_amount_adjustment: false,
         checkout_adjustment_hint: "已微调 +{offset}",
       }),
     );
+    assert.equal(projected.show_brand, false);
     assert.equal(projected.show_amount_adjustment, false);
     assert.equal(projected.adjustment_hint, null);
+
+    const defaulted = siteDisplayToPublic(
+      siteDisplaySchema.parse({
+        checkout_name: "默认展示品牌站",
+        checkout_help_url: null,
+        checkout_show_product_name: true,
+      }),
+    );
+    assert.equal(defaulted.show_brand, true);
   });
 
   it("rejects structurally intact PNG logos whose IDAT stream cannot be inflated", () => {
