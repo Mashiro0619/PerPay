@@ -1,7 +1,7 @@
 import { test, expect, login, record } from "./fixtures";
 import { expectOverlayTarget } from "./overlay-fixtures";
 
-test("pages and detail overlays expose one foreground title while the mobile header stays on one 56px row", async ({ page, manifest }, info) => {
+test("pages and detail overlays expose one foreground title while the mobile header stays on one 48px row", async ({ page, manifest }, info) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await login(page, manifest);
   for (const route of ["/orders", "/notifications", "/settings/collection", "/system", "/unknown-page"]) {
@@ -13,8 +13,8 @@ test("pages and detail overlays expose one foreground title while the mobile hea
     const header = page.locator(".site-header");
     await expect(header.getByRole("navigation", { name: "查看范围", exact: true })).toBeVisible();
     await expect(header.getByRole("heading")).toHaveCount(0);
-    expect((await page.locator(".site-header").boundingBox())!.height).toBe(56);
-    expect((await heading.boundingBox())!.y).toBeGreaterThanOrEqual(56);
+    expect((await page.locator(".site-header").boundingBox())!.height).toBe(48);
+    expect((await heading.boundingBox())!.y).toBeGreaterThanOrEqual(48);
     await record(page, info, { route });
   }
   const route = manifest.routes.find(route => route.startsWith("/orders/"))!;

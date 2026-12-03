@@ -475,8 +475,8 @@ test("coarse-pointer detail actions retain compact touch targets in both content
         expect(targets.length).toBeGreaterThan(0);
         if (key === "orderLong") {
           expect(regions.summary, "four section links").toBe(4);
-          // On phones the secondary action moves into the menu beside a primary action.
-          expect(regions.footer, "the menu and the primary action").toBe(2);
+          await expect(foreground(page).locator("[data-overlay-footer]").getByRole("button", { name: "关闭订单", exact: true })).toBeVisible();
+          expect(regions.footer, "the menu, close order, and the primary action").toBe(3);
         }
         await record(page, info, { feature: "detail-touch-targets", width, mode, scenario: key, regions, targets, headerGeometry, headerTargets: [refreshTouch, closeTouch] });
         await screenshot(page, info, `reading-touch-${key}-${width}-${mode}`);

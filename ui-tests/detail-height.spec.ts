@@ -1,5 +1,6 @@
 import { test as base, expect, type Locator, type Page, type TestInfo } from "@playwright/test";
 import { createSettingsServer } from "./settings-server";
+import { selectSettingsSection } from "./settings-sections";
 import { waitForControlAnimations } from "./touch-targets";
 import { createOrderRequestSchema } from "../src/orders/model";
 import { LedgerStore } from "../src/ledger/store";
@@ -169,7 +170,7 @@ for (const layout of layouts) {
     await reachable(close);
     await reachable(footer.getByRole("button", { name: "保存默认设置", exact: true }));
     if (editor.body.scrollHeight <= editor.body.height + 1) {
-      await dialog.getByRole("tab", { name: "收银台展示", exact: true }).click();
+      await selectSettingsSection(page, dialog, "默认设置分组", "收银台展示");
       await dialog.getByRole("tab", { name: "文案", exact: true }).click();
       await expect(dialog.getByLabel("待付款指引文案", { exact: true })).toBeVisible();
     }
