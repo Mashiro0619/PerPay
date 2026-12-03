@@ -1572,6 +1572,12 @@ export function CheckoutDisplayStudio({
       <div
         ref={studioBodyRef}
         className="checkout-studio-body relative flex min-h-0 min-w-0 flex-1 flex-col"
+        data-inspector-dock={panelCollapsed || panelPos !== null ? "none" : panelDock}
+        style={
+          panelCollapsed || panelPos !== null
+            ? undefined
+            : ({ "--studio-panel-w": `${panelWidth}px` } as React.CSSProperties)
+        }
       >
         <div
           className="checkout-studio-canvas-column flex min-h-0 min-w-0 flex-1 flex-col"
@@ -1594,7 +1600,7 @@ export function CheckoutDisplayStudio({
           </div>
 
           <div
-            className="checkout-studio-canvas-footer flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border bg-card px-4 py-2 text-xs text-muted-foreground lg:rounded-2xl lg:border lg:px-3 lg:py-1.5 lg:shadow-sm"
+            className="checkout-studio-canvas-footer flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border bg-card px-4 py-2 text-xs text-muted-foreground"
             data-checkout-studio-hint
           >
             <span className="inline-flex items-center gap-1.5">

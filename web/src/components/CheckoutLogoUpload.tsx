@@ -248,7 +248,7 @@ export function CheckoutLogoUpload({
             <WalletCards className="size-5 text-muted-foreground" aria-hidden="true" />
           )}
         </div>
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+        <div className="relative flex min-w-0 flex-1 flex-wrap items-center gap-2">
           <Input
             ref={inputRef}
             id={`${fieldId}-file`}
@@ -256,7 +256,7 @@ export function CheckoutLogoUpload({
             accept="image/png,image/jpeg,image/webp"
             tabIndex={-1}
             aria-hidden="true"
-            className="sr-only"
+            className="sr-only w-px! min-w-0! border-0! p-0!"
             disabled={disabled || processing}
             onChange={(event) => void handleFile(event.target.files?.[0])}
           />

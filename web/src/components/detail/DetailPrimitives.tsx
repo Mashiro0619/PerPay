@@ -134,7 +134,7 @@ export function TechnicalDetailsDialog({
                 }))}
             />
           )}
-          <CodeBlock size="sm" className="shrink-0">
+          <CodeBlock size="sm" className="shrink-0 bg-muted dark:bg-muted">
             <CodeBlockHeader>
               <CodeBlockTitle>JSON</CodeBlockTitle>
               <CodeBlockActions>
