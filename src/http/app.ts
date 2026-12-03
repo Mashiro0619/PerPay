@@ -996,6 +996,10 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   });
 
   app.get("/api/admin/v1/archives/:archiveId/download", adminSession, context => {
+    // Hono routes HEAD through GET and discards the response body.
+    if (context.req.method === "HEAD") {
+      return context.body(null, 405, { allow: "GET" });
+    }
     const file = dependencies.database.read(connection => getHistoryArchiveDownload(connection, dependencies.config.dataDir, context.req.param("archiveId")));
     const session = requireCurrentSession(context, dependencies.identity);
     dependencies.database.write(connection => appendAuditEvent(connection, {
