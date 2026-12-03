@@ -450,7 +450,8 @@ it("bounds concurrent manual webhook retries and aborts in-flight retries on sto
     );
     assert.equal(retryCalls, 4);
 
-    // Completing one frees a slot for the next manual retry.
+    // Wait for the executions to start before completing one to free a slot.
+    await new Promise(resolve => setImmediate(resolve));
     pendingResolvers.shift()!();
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(
@@ -466,6 +467,7 @@ it("bounds concurrent manual webhook retries and aborts in-flight retries on sto
     while (pendingResolvers.length > 0) pendingResolvers.shift()!();
     await stopping;
   } finally {
+    await new Promise(resolve => setImmediate(resolve));
     while (pendingResolvers.length > 0) pendingResolvers.shift()!();
     await runtime.stop();
   }
