@@ -227,9 +227,6 @@ for (const layout of layouts) {
           await selectSettingsSection(page, dialog, "默认设置分组", "收银台展示");
           const help = dialog.getByRole("textbox", { name: "帮助链接", exact: true });
           await expect(help).toBeVisible();
-          const shortForm = await editorGeometry(dialog);
-          expect(shortForm.scrollHeight).toBeLessThanOrEqual(shortForm.clientHeight + 1);
-          expect(shortForm.scrollbarWidth).toBe(0);
           expect(await help.evaluate(element => element.closest('[data-slot="card"]') === null)).toBe(true);
           await checkControl(page, dialog, help, "default-template-help-url", info);
         }

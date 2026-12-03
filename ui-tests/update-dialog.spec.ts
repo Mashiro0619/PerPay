@@ -478,7 +478,7 @@ test("real checker keeps automatic cooldown across channels while allowing immed
   const checker = new OfficialUpdateChecker({ currentVersion: APP_VERSION, clock: () => clock, fetch: async url => {
     upstreamRequests++;
     if (limited) return new Response(null, { status: 429, headers: { "Retry-After": "3600" } });
-    const metadata = release("1.1.0", epoch);
+    const metadata = release("1.2.0", epoch);
     return Response.json(String(url).includes("?per_page=") ? [metadata] : metadata);
   } });
   const fixture = await createSettingsServer(epoch, { updateChecker: checker, clock: () => clock });

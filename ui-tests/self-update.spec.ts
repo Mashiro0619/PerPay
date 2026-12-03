@@ -47,7 +47,7 @@ test("Track 1 (desktop 1440 light): confirms one-click update, survives restart 
   });
   const selfUpdate = new SelfUpdateService({ updaterClient, maintenance });
   const fixture = await createSettingsServer(epoch, {
-    updateChecker: { check: async () => mockUpdate("1.1.0", epoch) },
+    updateChecker: { check: async () => mockUpdate("1.2.0", epoch) },
     maintenance,
     selfUpdate,
   });
@@ -68,7 +68,7 @@ test("Track 1 (desktop 1440 light): confirms one-click update, survives restart 
           ...remoteJob,
           status: "SUCCEEDED",
           stage: "completed",
-          message: "已成功更新至 v1.1.0",
+          message: "已成功更新至 v1.2.0",
           finished_at: epoch + 15_000,
         };
         await route.fulfill({
@@ -78,7 +78,7 @@ test("Track 1 (desktop 1440 light): confirms one-click update, survives restart 
             data: {
               enabled: true,
               unavailable_reason: null,
-              current_version: "1.1.0",
+              current_version: "1.2.0",
               can_backup: true,
               active_job: null,
               latest_job: remoteJob,
@@ -98,7 +98,7 @@ test("Track 1 (desktop 1440 light): confirms one-click update, survives restart 
     await announcement.getByRole("button", { name: "立即更新", exact: true }).click();
 
     // 2. Confirm screen appears with checked backup checkbox
-    const selfDialog = page.getByRole("dialog", { name: "更新至 v1.1.0", exact: true });
+    const selfDialog = page.getByRole("dialog", { name: "更新至 v1.2.0", exact: true });
     await expect(selfDialog).toBeVisible();
     await expect(selfDialog.getByRole("checkbox", { name: /更新前自动备份数据库/ })).toBeChecked();
     await page.screenshot({ path: info.outputPath("self-update-track1-confirm.png"), animations: "disabled" });
@@ -107,7 +107,7 @@ test("Track 1 (desktop 1440 light): confirms one-click update, survives restart 
     await selfDialog.getByRole("button", { name: "确认开始更新", exact: true }).click();
     const completedDialog = page.getByRole("dialog", { name: "更新完成", exact: true });
     await expect(completedDialog).toBeVisible({ timeout: 15_000 });
-    await expect(completedDialog).toContainText("已成功更新至 v1.1.0");
+    await expect(completedDialog).toContainText("已成功更新至 v1.2.0");
     await expect(completedDialog).toContainText("perpay-e2e-pre-update.sqlite3");
     await expect(completedDialog.getByRole("button", { name: "刷新页面", exact: true })).toBeVisible();
     await page.screenshot({ path: info.outputPath("self-update-track1-completed.png"), animations: "disabled" });
