@@ -178,7 +178,7 @@ export function renderCheckoutPage(input: CheckoutPageInput): string {
   return (
     '<!doctype html><html lang="' +
     escapeHtml(resolvedLocale) +
-    '"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="color-scheme" content="light dark"><meta name="theme-color" content="#ffffff"><meta name="robots" content="noindex, nofollow, noarchive"><title>' +
+    '"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="text-scale" content="scale"><meta name="color-scheme" content="light dark"><meta name="theme-color" content="#ffffff"><meta name="robots" content="noindex, nofollow, noarchive"><title>' +
     escapeHtml(title) +
     '</title>' +
     faviconTag +
@@ -253,7 +253,7 @@ export function renderCheckoutRejection(
   const detail = status === 404 ? copy.notFoundDetail : copy.rateLimitedDetail;
   return '<!doctype html><html lang="' + escapeHtml(locale) + '"><head><meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width, initial-scale=1">' +
-    '<meta name="color-scheme" content="light dark">' +
+    '<meta name="text-scale" content="scale"><meta name="color-scheme" content="light dark">' +
     '<title>' + message + '</title><style nonce="' + escapeHtml(cspNonce) + '">' +
     ':root{color-scheme:light dark;font-family:system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;background:#fff;color:#171717;--muted:#525252;--border:#d4d4d4;--focus:#525252}' +
     '*{box-sizing:border-box}body{margin:0;min-width:320px;min-height:100svh;display:grid;place-items:center;padding:24px}' +

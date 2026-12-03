@@ -1590,7 +1590,7 @@ describe("order HTTP contract", () => {
       assert.ok(checkoutHtml.includes(WEB_ASSET_URLS.checkoutStylesheet));
       assert.match(checkoutHtml, /\/api\/public\/v1\/checkouts\/[^" ]+\/qr\.svg/);
       assert.match(checkoutHtml, /<link rel="preload" as="image" href="\/api\/public\/v1\/checkouts\/[^" ]+\/qr\.svg" fetchpriority="high">/);
-      assert.doesNotMatch(checkoutHtml, /<meta name="text-scale"/i);
+      assert.match(checkoutHtml, /<meta name="text-scale" content="scale">/i);
       assert.equal(checkoutHtml.includes(collectionCodePayload), false);
       const checkoutScripts = [...checkoutHtml.matchAll(/<script\b([^>]*)>/gi)];
       assert.ok(checkoutScripts.length >= 2);

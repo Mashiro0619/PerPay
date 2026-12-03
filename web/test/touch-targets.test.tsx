@@ -23,8 +23,8 @@ const checkoutCss = readFileSync(resolve(process.cwd(), "web/src/checkout/checko
 const indexHtml = readFileSync(resolve(process.cwd(), "web/index.html"), "utf8");
 
 describe("official shadcn base-nova sizing parity", () => {
-  it("omits mobile text-scale root scaling and coarse-pointer 44px control inflation", () => {
-    expect(indexHtml).not.toMatch(/name="text-scale"/i);
+  it("respects the system text scale with compact control sizes", () => {
+    expect(indexHtml).toMatch(/name="text-scale" content="scale"/i);
     expect(primitivesCss).not.toContain("@media (pointer: coarse)");
     expect(primitivesCss).not.toContain("touch-icon");
     expect(stylesCss).not.toMatch(/min-height:\s*44px/);
