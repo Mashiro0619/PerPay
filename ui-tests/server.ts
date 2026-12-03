@@ -98,11 +98,14 @@ for (const [name, id] of Object.entries(demo.scenarios.lifecycle)) {
   if (response.headers.has("location")) checkouts[name] = response.headers.get("location")!;
 }
 const openCheckout = checkouts.open!;
-const openApi = openCheckout.replace("/checkout/", "/api/public/v1/checkouts/");
+const checkoutApiPrefix = "/api/public/v1/checkouts/";
+const openApi = openCheckout.replace("/checkout/", checkoutApiPrefix);
 const server = serve({ fetch: async (request, env) => {
   const path = new URL(request.url).pathname;
   if (checkoutFailure && path === openApi) return Response.json({ error: { code: "ui_synthetic_unavailable", message: "合成收款服务暂不可用" } }, { status: checkoutFailure, headers: { "retry-after": "2", "date": new Date(now).toUTCString() } });
   const response = await demo.app.fetch(request, env);
+  // The checkout controller uses the HTTP Date header to synchronize its clock.
+  if (path.startsWith(checkoutApiPrefix)) response.headers.set("date", new Date(now).toUTCString());
   if (!checkoutFailure || path !== openCheckout) return response;
   const headers = new Headers(response.headers); headers.delete("content-length"); headers.set("retry-after", "2");
   const cspNonce = /'nonce-([^']+)'/.exec(headers.get("content-security-policy") ?? "")?.[1];
