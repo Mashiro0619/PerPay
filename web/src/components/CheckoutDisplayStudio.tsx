@@ -13,6 +13,7 @@ import {
   Eye,
   GripHorizontal,
   Hash,
+  Languages,
   Monitor,
   Moon,
   MousePointerClick,
@@ -122,6 +123,7 @@ type DisplayToggleKey =
   | "checkout_show_countdown"
   | "checkout_show_amount_adjustment"
   | "checkout_show_alipay_launch"
+  | "checkout_show_locale_toggle"
   | "checkout_show_theme_toggle";
 
 type DisplayCopyToggleKey =
@@ -156,6 +158,7 @@ interface ModuleItemSpec {
   readonly shortLabel: string;
   readonly description: string;
   readonly icon: typeof Package;
+  readonly defaultChecked?: boolean;
   readonly previewState?: CheckoutPreviewState;
   readonly previewViewport?: CheckoutPreviewViewport;
   readonly onlyViewport?: CheckoutPreviewViewport;
@@ -195,6 +198,14 @@ const COMMON_MODULE_ITEMS: ReadonlyArray<ModuleItemSpec> = [
     shortLabel: "商家订单号",
     description: "在订单信息区展示商家订单号，点击即可复制。",
     icon: Hash,
+  },
+  {
+    key: "checkout_show_locale_toggle",
+    label: "显示顶部语言切换",
+    shortLabel: "语言切换",
+    description: "在收银台右上角展示语言切换菜单，方便买家切换简中、繁中或英文（默认关闭）。",
+    icon: Languages,
+    defaultChecked: false,
   },
   {
     key: "checkout_show_theme_toggle",
@@ -351,6 +362,7 @@ function targetTab(target: string): InspectorTab {
     target === "checkout_show_brand" ||
     target === "checkout_show_product_name" ||
     target === "checkout_show_merchant_order_no" ||
+    target === "checkout_show_locale_toggle" ||
     target === "checkout_show_theme_toggle" ||
     target === "checkout_notice"
   ) {
@@ -956,7 +968,7 @@ export function CheckoutDisplayStudio({
 
   const renderModuleRow = (item: ModuleItemSpec) => {
     const Icon = item.icon;
-    const checked = draftNormalized[item.key] !== false;
+    const checked = draftNormalized[item.key] ?? (item.defaultChecked ?? true);
     const switchId = `${studioId}-${item.key}`;
     const hintId = `${switchId}-hint`;
     const active = activeTarget === item.key;

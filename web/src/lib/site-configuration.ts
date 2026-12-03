@@ -32,6 +32,7 @@ const fields = [
   ["display", "policy.display.checkout_brand_accent", "品牌强调色"],
   ["display", "policy.display.checkout_logo_png_base64", "商户 Logo"],
   ["display", "policy.display.checkout_locale", "收银台语言"],
+  ["display", "policy.display.checkout_show_locale_toggle", "显示顶部语言切换"],
   ["display", "policy.display.checkout_auto_return_seconds", "付款成功自动返回（秒）"],
   ["display", "policy.display.checkout_name", "收银台名称"],
   ["display", "policy.display.checkout_help_url", "帮助链接"],

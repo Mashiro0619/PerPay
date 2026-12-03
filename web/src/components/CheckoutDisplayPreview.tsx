@@ -8,6 +8,7 @@ import {
   Clock,
   ExternalLink,
   Info,
+  Languages,
   Monitor,
   Moon,
   Plus,
@@ -61,6 +62,7 @@ export type CheckoutDisplayTarget =
   | "checkout_show_countdown"
   | "checkout_show_amount_adjustment"
   | "checkout_show_alipay_launch"
+  | "checkout_show_locale_toggle"
   | "checkout_show_theme_toggle"
   | "checkout_payment_instructions"
   | "checkout_adjustment_hint"
@@ -207,6 +209,7 @@ export function CheckoutDisplayPreview({
   const showCountdown = display.checkout_show_countdown !== false;
   const showAmountAdjustment = display.checkout_show_amount_adjustment !== false;
   const showAlipayLaunch = display.checkout_show_alipay_launch !== false;
+  const showLocaleToggle = display.checkout_show_locale_toggle === true;
   const showThemeToggle = display.checkout_show_theme_toggle !== false;
   const showPaymentInstructions =
     display.checkout_show_payment_instructions !== false;
@@ -790,9 +793,31 @@ export function CheckoutDisplayPreview({
           </span>
         </PreviewHotspot>
       )}
-      {(statusBadgeElement || showThemeToggle) && (
+      {(statusBadgeElement || showLocaleToggle || showThemeToggle) && (
         <div className={cn("flex min-w-0 max-w-full flex-wrap items-center gap-1.5", !showBrand && "ml-auto")}>
           {statusBadgeElement}
+          {showLocaleToggle && (
+            <PreviewHotspot
+              target="checkout_show_locale_toggle"
+              label="顶部语言切换"
+              activeTarget={activeTarget}
+              onSelectTarget={onSelectTarget}
+              tagAlign="end"
+              tagSide="bottom"
+              className="shrink-0 rounded-lg"
+            >
+              <span
+                className={cn(
+                  "checkout-preview-theme-pill",
+                  isMobile && "checkout-preview-theme-icon",
+                )}
+                data-preview-locale-toggle
+              >
+                <Languages className="size-3.5" aria-hidden="true" />
+                {!isMobile && <span>{messages.localeSwitcher.label}</span>}
+              </span>
+            </PreviewHotspot>
+          )}
           {showThemeToggle && (
             <PreviewHotspot
               target="checkout_show_theme_toggle"

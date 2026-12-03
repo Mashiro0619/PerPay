@@ -82,6 +82,7 @@ const siteDisplayObjectSchema = z.object({
     .nullable()
     .default(null),
   checkout_locale: z.enum(CHECKOUT_LOCALES).default(DEFAULT_CHECKOUT_LOCALE),
+  checkout_show_locale_toggle: z.boolean().default(false),
   checkout_auto_return_seconds: z
     .number()
     .int("自动返回秒数须为整数。")
@@ -233,21 +234,32 @@ export function fingerprintSiteCreationPayload(clientId: string | undefined, con
   return createHash("sha256").update(serialized).digest("hex");
 }
 
-/**
- * Computes historical request fingerprints for pre-upgrade creation retries
- * (e.g. v1.0.0 payloads containing checkout_show_qr_tools and omitting v1.1 display defaults).
- */
-export function legacySiteCreationFingerprints(input: unknown): readonly string[] {
-  const legacyV1 = legacyV1CreateSiteInputSchema.safeParse(input);
-  if (!legacyV1.success) return [];
-  return [fingerprintSiteCreationPayload(legacyV1.data.client_id, legacyV1.data.configuration)];
-}
-
 export const createSiteInputSchema = z.object({
   operation_id: z.uuid(),
   client_id: creationClientIdSchema.optional(),
   configuration: siteConfigurationSchema,
 }).strict();
+
+export function legacySiteCreationFingerprints(
+  raw: unknown,
+  current: z.output<typeof createSiteInputSchema>,
+): readonly string[] {
+  const { configuration } = current;
+  const { checkout_show_locale_toggle: localeToggle, ...display } = configuration.policy.display;
+  if (localeToggle) return [];
+
+  // Preserve the v1.1 fingerprint from before the language switch was added.
+  const fingerprints = [fingerprintSiteCreationPayload(current.client_id, {
+    ...configuration,
+    policy: { ...configuration.policy, display },
+  })];
+  const legacyV1 = legacyV1CreateSiteInputSchema.safeParse(raw);
+  if (legacyV1.success) {
+    fingerprints.push(fingerprintSiteCreationPayload(legacyV1.data.client_id, legacyV1.data.configuration));
+  }
+  return fingerprints;
+}
+
 export const updateSiteInputSchema = z.object({
   revision: revisionSchema,
   configuration: siteConfigurationSchema,

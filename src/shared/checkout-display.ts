@@ -101,6 +101,7 @@ export interface SiteCheckoutDisplayDefaults {
   readonly checkout_brand_accent: CheckoutBrandAccent;
   readonly checkout_logo_png_base64: string | null;
   readonly checkout_locale: CheckoutLocale;
+  readonly checkout_show_locale_toggle: boolean;
   readonly checkout_auto_return_seconds: number | null;
   readonly checkout_help_label: string | null;
   readonly checkout_show_brand: boolean;
@@ -128,6 +129,7 @@ export const DEFAULT_SITE_CHECKOUT_DISPLAY_EXTRAS: SiteCheckoutDisplayDefaults =
     checkout_brand_accent: DEFAULT_CHECKOUT_BRAND_ACCENT,
     checkout_logo_png_base64: null,
     checkout_locale: DEFAULT_CHECKOUT_LOCALE,
+    checkout_show_locale_toggle: false,
     checkout_auto_return_seconds: DEFAULT_CHECKOUT_AUTO_RETURN_SECONDS,
     checkout_help_label: null,
     checkout_show_brand: true,
@@ -160,6 +162,7 @@ export interface PublicCheckoutDisplay {
   readonly brand_accent?: CheckoutBrandAccent;
   readonly logo_version?: string | null;
   readonly locale?: CheckoutLocale;
+  readonly show_locale_toggle?: boolean;
   readonly auto_return_seconds?: number | null;
   readonly name: string;
   readonly help_url: string | null;
@@ -189,6 +192,7 @@ export interface ResolvedCheckoutDisplay {
   readonly brand_accent: CheckoutBrandAccent;
   readonly logo_version: string | null;
   readonly locale: CheckoutLocale;
+  readonly show_locale_toggle: boolean;
   readonly auto_return_seconds: number | null;
   readonly name: string;
   readonly help_url: string | null;
@@ -262,6 +266,7 @@ export function resolveCheckoutDisplay(
     locale: isCheckoutLocale(display?.locale)
       ? display.locale
       : DEFAULT_CHECKOUT_LOCALE,
+    show_locale_toggle: display?.show_locale_toggle ?? false,
     auto_return_seconds: isCheckoutAutoReturnSeconds(
       display?.auto_return_seconds,
     )
@@ -303,6 +308,7 @@ export function siteDisplayToPublic(
       ? checkoutLogoVersion(display.checkout_logo_png_base64)
       : null,
     locale: display.checkout_locale,
+    show_locale_toggle: display.checkout_show_locale_toggle,
     auto_return_seconds: display.checkout_auto_return_seconds,
     name: display.checkout_name,
     help_url: display.checkout_help_url,

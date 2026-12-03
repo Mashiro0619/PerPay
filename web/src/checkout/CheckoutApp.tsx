@@ -6,7 +6,11 @@ import {
 import {
   getCheckoutMessages,
   isResolvedCheckoutLocale,
+  RESOLVED_CHECKOUT_LOCALE_LABELS,
+  RESOLVED_CHECKOUT_LOCALES,
   resolveCheckoutLocale,
+  type CheckoutMessages,
+  type ResolvedCheckoutLocale,
 } from "../../../src/shared/checkout-i18n";
 import { alipayQrLaunchUrl } from "../../../src/shared/collection-code";
 import { cn } from "cn";
@@ -21,6 +25,7 @@ import {
   Download,
   ExternalLink,
   Info,
+  Languages,
   Maximize,
   RefreshCw,
   WalletCards,
@@ -44,6 +49,13 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from "../components/ui/context-menu";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "../components/ui/dropdown-menu";
 import { Separator } from "../components/ui/separator";
 import { Spinner } from "../components/ui/spinner";
 import { ThemeControl } from "../theme";
@@ -65,6 +77,55 @@ import "./checkout-layout.css";
 
 import CheckoutQrDialog from "./CheckoutQrDialog";
 
+const CHECKOUT_LOCALE_STORAGE_KEY = "perpay:checkout-locale";
+
+function LocaleControl({
+  value,
+  onChange,
+  labels,
+  className,
+  menuClassName,
+}: {
+  value: ResolvedCheckoutLocale;
+  onChange: (next: ResolvedCheckoutLocale) => void;
+  labels: CheckoutMessages["localeSwitcher"];
+  className?: string;
+  menuClassName?: string;
+}) {
+  const currentLabel = RESOLVED_CHECKOUT_LOCALE_LABELS[value];
+  return (
+    <div className={className} data-checkout-locale-control>
+      <DropdownMenu>
+        <DropdownMenuTrigger
+          render={
+            <Button
+              variant="ghost"
+              aria-label={labels.ariaCurrent(currentLabel)}
+            />
+          }
+        >
+          <Languages data-icon="inline-start" aria-hidden="true" />
+          <span className="sr-only sm:not-sr-only">{labels.label}</span>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className={menuClassName}>
+          <DropdownMenuRadioGroup
+            value={value}
+            onValueChange={(next) => {
+              if (isResolvedCheckoutLocale(next)) onChange(next);
+            }}
+          >
+            {RESOLVED_CHECKOUT_LOCALES.map((code) => (
+              <DropdownMenuRadioItem key={code} value={code}>
+                {RESOLVED_CHECKOUT_LOCALE_LABELS[code]}
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+  );
+}
+
 export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
   const [controller] = useState(() => createCheckoutController(initial));
   const state = useSyncExternalStore(
@@ -80,7 +141,8 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
     [launchHint, setLaunchHint] = useState(""),
     [copyToast, setCopyToast] = useState(""),
     [autoReturnLeft, setAutoReturnLeft] = useState<number | null>(null),
-    [autoReturnCancelled, setAutoReturnCancelled] = useState(false);
+    [autoReturnCancelled, setAutoReturnCancelled] = useState(false),
+    [manualLocale, setManualLocale] = useState<ResolvedCheckoutLocale | null>(null);
   const qrImage = useRef<HTMLImageElement>(null),
     brandLogoImage = useRef<HTMLImageElement>(null),
     qrTriggerButton = useRef<HTMLButtonElement>(null),
@@ -97,15 +159,26 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
     setExpanded(true);
   }
   useEffect(() => controller.start(), [controller]);
+  useEffect(() => {
+    try {
+      const saved = window.sessionStorage.getItem(CHECKOUT_LOCALE_STORAGE_KEY);
+      if (isResolvedCheckoutLocale(saved)) setManualLocale(saved);
+    } catch {
+      // Session storage may be unavailable in restricted contexts.
+    }
+  }, []);
   const order = state.order;
   const display = resolveCheckoutDisplay(order?.display, {
     systemName: initial.systemName,
     helpUrl: initial.helpUrl,
     showProductName: initial.showProductName,
   });
+  const showLocaleToggle = display.show_locale_toggle;
+  const effectiveManualLocale =
+    state.initialized && showLocaleToggle ? manualLocale : null;
   const configuredLocale = order?.display?.locale;
   const initialLocaleWasAuto = initial.checkout?.display?.locale === "auto";
-  const locale = !state.initialized
+  const baseLocale = !state.initialized
     ? (initial.resolvedLocale ??
       (isResolvedCheckoutLocale(configuredLocale) ? configuredLocale : "zh-CN"))
     : isResolvedCheckoutLocale(configuredLocale)
@@ -118,6 +191,19 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
                 typeof navigator !== "undefined" ? navigator.languages : null,
               ))
         : (initial.resolvedLocale ?? "zh-CN");
+  const locale = effectiveManualLocale ?? baseLocale;
+  useEffect(() => {
+    controller.setLocaleOverride(effectiveManualLocale);
+  }, [controller, effectiveManualLocale]);
+  function handleLocaleChange(next: ResolvedCheckoutLocale) {
+    setManualLocale(next);
+    controller.setLocaleOverride(next);
+    try {
+      window.sessionStorage.setItem(CHECKOUT_LOCALE_STORAGE_KEY, next);
+    } catch {
+      // Session persistence is optional.
+    }
+  }
   const messages = getCheckoutMessages(locale);
   const copy = messages.states[state.visual];
   const systemName = display.name;
@@ -787,7 +873,7 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
             </span>
           </span>
         )}
-        {(statusBadge || showThemeToggle) && (
+        {(statusBadge || showLocaleToggle || showThemeToggle) && (
           <div className={cn("flex shrink-0 items-center gap-2", !showBrand && "ml-auto")}>
             {statusBadge && (
               <div
@@ -796,6 +882,15 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
               >
                 {statusBadge}
               </div>
+            )}
+            {showLocaleToggle && (
+              <LocaleControl
+                value={locale}
+                onChange={handleLocaleChange}
+                labels={messages.localeSwitcher}
+                className="checkout-theme-control shrink-0"
+                menuClassName="checkout-theme-menu"
+              />
             )}
             {showThemeToggle && (
               <ThemeControl

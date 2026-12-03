@@ -11256,6 +11256,7 @@ components:
                 brand_accent: { type: string, enum: [default, alipay, emerald, indigo, violet, rose, amber] }
                 logo_version: { type: [string, 'null'], pattern: '^[0-9a-f]{12}$' }
                 locale: { type: string, enum: [auto, zh-CN, zh-TW, en] }
+                show_locale_toggle: { type: boolean }
                 auto_return_seconds: { type: [integer, 'null'], minimum: 3, maximum: 30 }
                 name: { type: string, minLength: 1, maxLength: 128 }
                 help_url: { type: [string, 'null'] }
@@ -13006,6 +13007,9 @@ components:
                 - zh-TW
                 - en
               default: zh-CN
+            checkout_show_locale_toggle:
+              type: boolean
+              default: false
             checkout_auto_return_seconds:
               type:
                 - integer

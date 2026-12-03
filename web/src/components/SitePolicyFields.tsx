@@ -55,6 +55,7 @@ type SiteDisplayToggleKey =
   | "checkout_show_countdown"
   | "checkout_show_amount_adjustment"
   | "checkout_show_alipay_launch"
+  | "checkout_show_locale_toggle"
   | "checkout_show_theme_toggle";
 
 type SiteDisplayCopyToggleKey =
@@ -83,6 +84,7 @@ const SITE_DISPLAY_TOGGLES: ReadonlyArray<{
   readonly key: SiteDisplayToggleKey;
   readonly label: string;
   readonly description: string;
+  readonly defaultChecked?: boolean;
 }> = [
   {
     key: "checkout_show_brand",
@@ -113,6 +115,12 @@ const SITE_DISPLAY_TOGGLES: ReadonlyArray<{
     key: "checkout_show_alipay_launch",
     label: "显示“打开支付宝”按钮",
     description: "在手机端待付款页展示免扫码一键跳转支付宝按钮。",
+  },
+  {
+    key: "checkout_show_locale_toggle",
+    label: "显示顶部语言切换",
+    description: "在收银台右上角展示语言切换菜单，允许买家手动切换简体中文、繁體中文或 English（默认关闭）。",
+    defaultChecked: false,
   },
   {
     key: "checkout_show_theme_toggle",
@@ -537,7 +545,7 @@ export function SitePolicyFields({
                     data-site-display-toggles
                   >
                     {SITE_DISPLAY_TOGGLES.map((item) => {
-                      const checked = value.display[item.key] ?? true;
+                      const checked = value.display[item.key] ?? (item.defaultChecked ?? true);
                       const switchId = `${displayId}-${item.key}`;
                       const hintId = `${switchId}-hint`;
                       return (

@@ -281,6 +281,7 @@ function parseDisplay(value: unknown): NonNullable<CheckoutViewOrder["display"]>
     brand_accent: parseOptionalBrandAccent(item.brand_accent),
     logo_version: parseOptionalLogoVersion(item.logo_version),
     locale: parseOptionalLocale(item.locale),
+    show_locale_toggle: parseOptionalBoolean(item.show_locale_toggle, false),
     auto_return_seconds: parseOptionalAutoReturnSeconds(item.auto_return_seconds),
     name: item.name,
     help_url: checkoutHelpUrl(item.help_url),

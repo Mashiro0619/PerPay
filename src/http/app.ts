@@ -12,7 +12,7 @@ import { HistoryArchiveError } from "../archive/model.ts";
 import type { MaintenanceController } from "../maintenance/controller.ts";
 import { MaintenanceError, maintenanceRequestSchema } from "../maintenance/model.ts";
 import { EpayError, hasEpaySchema, readEpayOrder } from "../epay/store.ts";
-import { changeSiteClientIdInputSchema, createSiteInputSchema, legacySiteCreationFingerprints, updateSiteInputSchema, updateSiteDefaultsInputSchema, siteClientIdSchema, type SiteSnapshot } from "../sites/model.ts";
+import { changeSiteClientIdInputSchema, createSiteInputSchema, updateSiteInputSchema, updateSiteDefaultsInputSchema, siteClientIdSchema, type SiteSnapshot } from "../sites/model.ts";
 import { collectionPolicyInputSchema } from "../settings/collection-policy.ts";
 import { readLedgerFailureDiagnostic, type LedgerDiagnostics } from "../ledger/diagnostics.ts";
 import { HealthProbeCache } from "../infrastructure/health-probe-cache.ts";
@@ -1349,8 +1349,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     });
     app.post("/api/admin/v1/sites", adminSession, financialWrite, async context => {
       const { data: body, raw } = await readJsonWithRaw(context, createSiteInputSchema, MAX_SITE_JSON_BODY_BYTES);
-      const legacyFingerprints = legacySiteCreationFingerprints(raw);
-      const result = sites.create(body, siteWrite(context), Date.now(), { legacyFingerprints });
+      const result = sites.create(body, siteWrite(context), Date.now(), { rawInput: raw });
       context.header("location", "/api/admin/v1/sites/" + encodeURIComponent(result.clientId));
       return context.json({ data: serializeSite(result) }, 201);
     });

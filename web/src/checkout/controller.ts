@@ -3,6 +3,7 @@ import {
   getCheckoutMessages,
   isResolvedCheckoutLocale,
   resolveCheckoutLocale,
+  type ResolvedCheckoutLocale,
 } from "../../../src/shared/checkout-i18n";
 import {
   checkoutState,
@@ -72,6 +73,7 @@ export function createCheckoutController(initial: CheckoutInitial) {
   let anchor = 0,
     wallAnchor = 0,
     serverTime = initial.serverTime;
+  let localeOverride: ResolvedCheckoutLocale | null = null;
   const mono = () => performance.now();
   const emit = (patch: Partial<CheckoutSnapshot>) => {
     state = { ...state, ...patch };
@@ -79,6 +81,9 @@ export function createCheckoutController(initial: CheckoutInitial) {
   };
   const initialLocaleWasAuto = initial.checkout?.display?.locale === "auto";
   const copy = () => {
+    if (localeOverride && state.order?.display?.show_locale_toggle === true) {
+      return getCheckoutMessages(localeOverride).controller;
+    }
     const configured = state.order?.display?.locale;
     const resolved = isResolvedCheckoutLocale(configured)
       ? configured
@@ -447,6 +452,9 @@ export function createCheckoutController(initial: CheckoutInitial) {
     },
     refresh,
     ensureLatest,
+    setLocaleOverride(next: ResolvedCheckoutLocale | null) {
+      localeOverride = next;
+    },
     start() {
       if (state.visual === "NOT_FOUND" || !initial.apiUrl) return () => {};
       alive = true;

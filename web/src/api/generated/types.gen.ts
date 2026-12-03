@@ -1194,6 +1194,7 @@ export type PublicCheckoutEnvelope = {
             brand_accent?: 'default' | 'alipay' | 'emerald' | 'indigo' | 'violet' | 'rose' | 'amber';
             logo_version?: string | null;
             locale?: 'auto' | 'zh-CN' | 'zh-TW' | 'en';
+            show_locale_toggle?: boolean;
             auto_return_seconds?: number | null;
             name: string;
             help_url: string | null;
@@ -1833,6 +1834,7 @@ export type SitePolicy = {
         checkout_brand_accent?: 'default' | 'alipay' | 'emerald' | 'indigo' | 'violet' | 'rose' | 'amber';
         checkout_logo_png_base64?: string | null;
         checkout_locale?: 'auto' | 'zh-CN' | 'zh-TW' | 'en';
+        checkout_show_locale_toggle?: boolean;
         checkout_auto_return_seconds?: number | null;
         checkout_help_label?: string | null;
         checkout_show_brand?: boolean;

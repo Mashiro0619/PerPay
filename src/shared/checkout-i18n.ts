@@ -16,6 +16,14 @@ export const CHECKOUT_LOCALE_LABELS: Readonly<Record<CheckoutLocale, string>> =
     en: "English",
   });
 
+export const RESOLVED_CHECKOUT_LOCALE_LABELS: Readonly<
+  Record<ResolvedCheckoutLocale, string>
+> = Object.freeze({
+  "zh-CN": "简体中文",
+  "zh-TW": "繁體中文",
+  en: "English",
+});
+
 export function isCheckoutLocale(value: unknown): value is CheckoutLocale {
   return (
     typeof value === "string" &&
@@ -220,6 +228,10 @@ export interface CheckoutMessages {
     readonly refundDetail: string;
   };
   readonly helpDefaultLabel: string;
+  readonly localeSwitcher: {
+    readonly label: string;
+    readonly ariaCurrent: (localeLabel: string) => string;
+  };
   readonly theme: {
     readonly label: string;
     readonly ariaCurrent: (modeLabel: string) => string;
@@ -381,6 +393,10 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
       refundDetail: "具体退款金额与到账进度请联系商家确认。",
     },
     helpDefaultLabel: "商家帮助",
+    localeSwitcher: {
+      label: "语言",
+      ariaCurrent: (localeLabel) => `语言，当前${localeLabel}`,
+    },
     theme: {
       label: "外观",
       ariaCurrent: (modeLabel) => `外观，当前${modeLabel}`,
@@ -544,6 +560,10 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
       refundDetail: "具體退款金額與入帳進度請聯繫商家確認。",
     },
     helpDefaultLabel: "商家協助",
+    localeSwitcher: {
+      label: "語言",
+      ariaCurrent: (localeLabel) => `語言，目前為${localeLabel}`,
+    },
     theme: {
       label: "外觀",
       ariaCurrent: (modeLabel) => `外觀，目前為${modeLabel}`,
@@ -707,6 +727,10 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
       refundDetail: "Contact the merchant for refund amount and settlement details.",
     },
     helpDefaultLabel: "Merchant help",
+    localeSwitcher: {
+      label: "Language",
+      ariaCurrent: (localeLabel) => `Language, currently ${localeLabel}`,
+    },
     theme: {
       label: "Theme",
       ariaCurrent: (modeLabel) => `Theme, currently ${modeLabel}`,

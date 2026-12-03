@@ -21,7 +21,7 @@ import {
 
 type DatabaseOwner = Pick<AppDatabase, "read" | "write" | "instanceId">;
 const SITE_POLICY_AUDIT_FIELDS = ["orders.order_ttl_seconds", "orders.allow_zero_amount_offset", "orders.amount_offset_maximum_cents", "orders.amount_reuse_cooldown_seconds", "orders.pending_order_limit",
-  "display.checkout_desktop_layout", "display.checkout_brand_accent", "display.checkout_logo_png_base64", "display.checkout_locale", "display.checkout_auto_return_seconds", "display.checkout_name", "display.checkout_help_url", "display.checkout_help_label", "display.checkout_show_brand", "display.checkout_show_product_name",
+  "display.checkout_desktop_layout", "display.checkout_brand_accent", "display.checkout_logo_png_base64", "display.checkout_locale", "display.checkout_show_locale_toggle", "display.checkout_auto_return_seconds", "display.checkout_name", "display.checkout_help_url", "display.checkout_help_label", "display.checkout_show_brand", "display.checkout_show_product_name",
   "display.checkout_show_merchant_order_no", "display.checkout_show_countdown", "display.checkout_show_amount_adjustment",
   "display.checkout_show_alipay_launch", "display.checkout_show_theme_toggle",
   "display.checkout_show_payment_instructions", "display.checkout_show_expired_detail", "display.checkout_show_disputed_detail", "display.checkout_show_closed_detail",
@@ -124,7 +124,7 @@ export class SiteStore {
     input: unknown,
     audit: SettingsAuditContext,
     now = Date.now(),
-    options?: { readonly legacyFingerprints?: readonly string[] },
+    options?: { readonly rawInput: unknown },
   ): SiteSnapshot {
     const parsed = createSiteInputSchema.parse(input);
     if (parsed.configuration.notifications_enabled) throw new SiteError("site_secret_missing", "请先创建网站并生成通知签名密钥，再开启通知。");
@@ -132,10 +132,10 @@ export class SiteStore {
     return this.#database.write(connection => {
       const previous = connection.prepare("SELECT client_id, request_fingerprint FROM site_creation_requests WHERE operation_id = ?").get(parsed.operation_id) as { client_id: string; request_fingerprint: string } | undefined;
       if (previous) {
-        const matchesCurrent = previous.request_fingerprint === fingerprint;
-        const legacyCandidates = options?.legacyFingerprints ?? legacySiteCreationFingerprints(input);
-        const matchesLegacy = !matchesCurrent && legacyCandidates.includes(previous.request_fingerprint);
-        if (!matchesCurrent && !matchesLegacy) {
+        if (
+          previous.request_fingerprint !== fingerprint &&
+          !legacySiteCreationFingerprints(options?.rawInput ?? input, parsed).includes(previous.request_fingerprint)
+        ) {
           throw new SiteError("site_operation_conflict", "创建请求已用于其他网站配置。");
         }
         const row = connection.prepare(siteSelect(connection) + " WHERE site.client_id = ?").get(previous.client_id) as unknown as SiteRow | undefined;
