@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ExternalLink } from "lucide-react";
-import { result, type WebhookAttempt, type WebhookDeliveryDetail, type WebhookDeliverySummary } from "@/api/client";
+import { refreshOperationalData, result, type WebhookAttempt, type WebhookDeliveryDetail, type WebhookDeliverySummary } from "@/api/client";
 import { attemptResult, latestAttempt, notificationErrorName, notificationRecoveryHint } from "@/lib/detail-summary";
 import { naturalCollator } from "@/lib/format";
 import { label } from "@/lib/labels";
@@ -10,6 +10,18 @@ import { useWorkspaceApi } from "@/workspace";
 import { StatusBadge } from "@/components/business-status";
 import { useErrorToast, useSuccessToast } from "@/components/Feedback";
 import { ReasonDialog } from "@/components/ReasonDialog";
+import { ErrorNotice } from "@/components/request-state";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/admin-dialog";
+import { Spinner } from "@/components/ui/spinner";
 import { FieldList, type Field } from "@/components/record/FieldList";
 import { RecordTime, type TimelineEntry } from "@/components/record/Timeline";
 
@@ -254,6 +266,191 @@ export function summaryDeliveryState(summary: WebhookDeliverySummary) {
     resendable: isLatest && terminal && !confirmationRevoked,
     nextAttemptAt: terminal || confirmationRevoked ? null : summary.next_attempt_at,
   };
+}
+
+/** Which batch operation (if any) a summary row can participate in. */
+export function summaryBatchKind(summary: WebhookDeliverySummary): "retry" | "redeliver" | null {
+  const state = summaryDeliveryState(summary);
+  if (state.retryable) return "retry";
+  if (state.resendable && summary.status === "DEAD_LETTER") return "redeliver";
+  return null;
+}
+
+function summarizeBatchOrders(items: readonly WebhookDeliverySummary[]): string {
+  const labels = items.map((item) => item.order_summary?.product_name ?? item.order_summary?.merchant_order_no ?? label(item.event.event_type));
+  if (labels.length <= 3) return labels.join("、");
+  return `${labels.slice(0, 3).join("、")} 等 ${labels.length} 笔`;
+}
+
+/** Batch immediate retry and dead-letter redelivery dialogs for the notifications list. */
+export function useBatchNotificationActions(onComplete: () => void) {
+  const api = useWorkspaceApi();
+  const setMessage = useSuccessToast();
+  const [retryTargets, setRetryTargets] = useState<readonly WebhookDeliverySummary[] | null>(null);
+  const [retryPending, setRetryPending] = useState(false);
+  const [retryError, setRetryError] = useState<unknown>(null);
+  const [redeliverTargets, setRedeliverTargets] = useState<readonly WebhookDeliverySummary[] | null>(null);
+  const retryFocus = useRef<HTMLElement | null>(null);
+  const redeliverFocus = useRef<HTMLElement | null>(null);
+  const cancelRetry = useRef<HTMLButtonElement | null>(null);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  const openBatchRetry = (items: readonly WebhookDeliverySummary[], trigger: HTMLElement | null) => {
+    if (!items.length || retryPending) return;
+    retryFocus.current = trigger;
+    setRetryError(null);
+    setRetryTargets(items);
+  };
+
+  const openBatchRedeliver = (items: readonly WebhookDeliverySummary[], trigger: HTMLElement | null) => {
+    if (!items.length || retryPending) return;
+    redeliverFocus.current = trigger;
+    setRedeliverTargets(items);
+  };
+
+  async function confirmBatchRetry() {
+    if (!retryTargets?.length || retryPending) return;
+    setRetryPending(true);
+    setRetryError(null);
+    try {
+      const { data } = await result(
+        api.batchRetryWebhookDeliveries({
+          body: { delivery_ids: retryTargets.map((item) => item.delivery_id) },
+        }),
+      );
+      if (!mounted.current) return;
+      retryFocus.current = document.getElementById("main-content");
+      setRetryTargets(null);
+      if (data.accepted_count === 0) {
+        setMessage(`所选通知当前均不可重试（已跳过 ${data.skipped_count} 条）`);
+      } else {
+        const parts = [`已受理 ${data.accepted_count} 条通知重试`];
+        if (data.queued_count > 0) {
+          parts.push(`（立即执行 ${data.started_count} 条，排队等待 ${data.queued_count} 条）`);
+        }
+        if (data.skipped_count > 0) {
+          parts.push(`，已跳过 ${data.skipped_count} 条`);
+        }
+        setMessage(parts.join(""));
+      }
+      onComplete();
+      void refreshOperationalData();
+    } catch (error) {
+      if (!mounted.current || isAbortError(error)) return;
+      setRetryError(error);
+    } finally {
+      if (mounted.current) setRetryPending(false);
+    }
+  }
+
+  const dialogs = (
+    <>
+      <AlertDialog
+        open={!!retryTargets}
+        onOpenChange={(open, event) => {
+          if (!open) {
+            if (retryPending) {
+              event.cancel();
+              return;
+            }
+            setRetryError(null);
+            setRetryTargets(null);
+          }
+        }}
+      >
+        <AlertDialogContent
+          initialFocus={cancelRetry}
+          finalFocus={() => retryFocus.current}
+          className="sm:max-w-lg"
+        >
+          <AlertDialogHeader>
+            <AlertDialogTitle>批量立即重试通知</AlertDialogTitle>
+            <AlertDialogDescription>
+              将对选中的 {retryTargets?.length ?? 0} 条等待重试通知立即发起下一次发送，不会创建重复通知记录。
+              {(retryTargets?.length ?? 0) > 4
+                ? "为避免同时冲击目标回调服务，系统将先并发执行 4 条，其余自动排队顺序发出。"
+                : ""}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {retryTargets && (
+            <FieldList
+              items={[
+                { label: "选中通知数量", value: `${retryTargets.length} 条（等待重试）` },
+                { label: "涉及订单", value: summarizeBatchOrders(retryTargets) },
+              ]}
+            />
+          )}
+          <ErrorNotice error={retryError} />
+          <AlertDialogFooter>
+            <AlertDialogCancel ref={cancelRetry} disabled={retryPending}>
+              取消
+            </AlertDialogCancel>
+            <AlertDialogAction
+              disabled={retryPending}
+              onClick={() => {
+                void confirmBatchRetry();
+              }}
+            >
+              {retryPending && <Spinner aria-hidden="true" data-icon="inline-start" />}
+              {retryPending ? "正在提交…" : `确认立即重试（${retryTargets?.length ?? 0} 条）`}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      {redeliverTargets && (
+        <ReasonDialog
+          key={redeliverTargets.map((item) => item.delivery_id).join(",")}
+          finalFocus={() => redeliverFocus.current}
+          title="批量重新发送通知"
+          description="将为所选已停止重试的通知分别创建新的投递记录并重新发送，业务方需避免重复处理。"
+          action={`确认重新发送（${redeliverTargets.length} 条）`}
+          quickReasons={DEAD_LETTER_QUICK_REASONS}
+          onClose={() => setRedeliverTargets(null)}
+          execute={(reason, operationId, signal) =>
+            result(
+              api.batchRedeliverWebhookDeliveries({
+                signal,
+                body: {
+                  operation_id: operationId,
+                  reason,
+                  delivery_ids: redeliverTargets.map((item) => item.delivery_id),
+                },
+              }),
+            )
+          }
+          onSuccess={({ data }) => {
+            redeliverFocus.current = document.getElementById("main-content");
+            setRedeliverTargets(null);
+            if (data.created_count > 0) {
+              const parts = [`已创建 ${data.created_count} 条新通知等待发送`];
+              if (data.replayed_count > 0) parts.push(`，幂等复用 ${data.replayed_count} 条`);
+              if (data.skipped_count > 0) parts.push(`，已跳过 ${data.skipped_count} 条`);
+              setMessage(parts.join(""));
+            } else if (data.replayed_count > 0) {
+              setMessage(`已复用先前提交的 ${data.replayed_count} 条重发记录`);
+            } else {
+              setMessage(`所选通知当前均不可重新发送（已跳过 ${data.skipped_count} 条）`);
+            }
+            onComplete();
+            void refreshOperationalData();
+          }}
+        >
+          <FieldList
+            items={[
+              { label: "选中通知数量", value: `${redeliverTargets.length} 条（已停止重试）` },
+              { label: "涉及订单", value: summarizeBatchOrders(redeliverTargets) },
+            ]}
+          />
+        </ReasonDialog>
+      )}
+    </>
+  );
+
+  return { openBatchRetry, openBatchRedeliver, busy: retryPending, dialogs };
 }
 
 /** A revoked payment confirmation ends a delivery whatever its own status says. */

@@ -4036,6 +4036,86 @@ paths:
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
         '422': { $ref: '#/components/responses/ValidationFailed' }
         '503': { $ref: '#/components/responses/WebhookUnavailable' }
+  /api/admin/v1/webhooks/deliveries/actions/batch-retry:
+    post:
+      tags: [Notifications]
+      operationId: batchRetryWebhookDeliveries
+      summary: Batch immediately retry waiting webhook deliveries
+      description: |
+        Accepts up to 50 delivery IDs. Starts up to 4 eligible `RETRY_WAIT` deliveries immediately
+        and queues remaining eligible deliveries in a bounded in-memory queue. Ineligible,
+        already-queued, or missing deliveries are returned as `skipped` without aborting the batch.
+      x-perpay-requires-same-origin: true
+      security:
+        - AdminSessionCookie: []
+          AdminCsrfCookie: []
+          AdminCsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/AdminOrigin'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebhookBatchRetryRequest'
+      responses:
+        '202':
+          description: Batch retry request processed with per-item outcomes
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookBatchRetryEnvelope'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/AdminUnauthorized' }
+        '403': { $ref: '#/components/responses/FinancialWriteForbidden' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+        '503': { $ref: '#/components/responses/WebhookUnavailable' }
+  /api/admin/v1/webhooks/deliveries/actions/batch-redeliver:
+    post:
+      tags: [Notifications]
+      operationId: batchRedeliverWebhookDeliveries
+      summary: Batch create new deliveries for dead-letter webhook deliveries
+      description: |
+        Accepts up to 50 delivery IDs with an idempotent `operation_id` and administrator `reason`.
+        Creates a next-generation delivery for each eligible latest `DEAD_LETTER` delivery, replays
+        idempotent matches for the same `operation_id`, and returns ineligible items as `skipped`.
+      x-perpay-requires-same-origin: true
+      security:
+        - AdminSessionCookie: []
+          AdminCsrfCookie: []
+          AdminCsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/AdminOrigin'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebhookBatchRedeliverRequest'
+      responses:
+        '200':
+          description: Batch redelivery replayed or had no newly created deliveries
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookBatchRedeliverEnvelope'
+        '201':
+          description: One or more new webhook deliveries were created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookBatchRedeliverEnvelope'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/AdminUnauthorized' }
+        '403': { $ref: '#/components/responses/FinancialWriteForbidden' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+        '503': { $ref: '#/components/responses/WebhookUnavailable' }
   /api/v1/orders:
     post:
       tags: [Orders]
@@ -6966,6 +7046,114 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+        "503":
+          $ref: "#/components/responses/WebhookUnavailable"
+  /api/admin/v1/sites/{clientId}/webhooks/deliveries/actions/batch-retry:
+    post:
+      tags:
+        - Notifications
+      operationId: siteBatchRetryWebhookDeliveries
+      summary: 本站：Batch immediately retry waiting webhook deliveries
+      description: >
+        Accepts up to 50 delivery IDs scoped to the specified website. Starts up to 4 eligible
+        `RETRY_WAIT` deliveries immediately and queues remaining eligible deliveries in a bounded
+        in-memory queue. Ineligible, out-of-scope, already-queued, or missing deliveries are
+        returned as `skipped` without aborting the batch.
+      x-perpay-requires-same-origin: true
+      security:
+        - AdminSessionCookie: []
+          AdminCsrfCookie: []
+          AdminCsrfHeader: []
+      parameters:
+        - name: clientId
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/AdminOrigin"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WebhookBatchRetryRequest"
+      responses:
+        "202":
+          description: Batch retry request processed with per-item outcomes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebhookBatchRetryEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/AdminUnauthorized"
+        "403":
+          $ref: "#/components/responses/FinancialWriteForbidden"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+        "503":
+          $ref: "#/components/responses/WebhookUnavailable"
+  /api/admin/v1/sites/{clientId}/webhooks/deliveries/actions/batch-redeliver:
+    post:
+      tags:
+        - Notifications
+      operationId: siteBatchRedeliverWebhookDeliveries
+      summary: 本站：Batch create new deliveries for dead-letter webhook deliveries
+      description: >
+        Accepts up to 50 delivery IDs scoped to the specified website with an idempotent
+        `operation_id` and administrator `reason`. Creates a next-generation delivery for each
+        eligible latest `DEAD_LETTER` delivery, replays idempotent matches for the same
+        `operation_id`, and returns ineligible or out-of-scope items as `skipped`.
+      x-perpay-requires-same-origin: true
+      security:
+        - AdminSessionCookie: []
+          AdminCsrfCookie: []
+          AdminCsrfHeader: []
+      parameters:
+        - name: clientId
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/AdminOrigin"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WebhookBatchRedeliverRequest"
+      responses:
+        "200":
+          description: Batch redelivery replayed or had no newly created deliveries
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebhookBatchRedeliverEnvelope"
+        "201":
+          description: One or more new webhook deliveries were created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebhookBatchRedeliverEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/AdminUnauthorized"
+        "403":
+          $ref: "#/components/responses/FinancialWriteForbidden"
         "413":
           $ref: "#/components/responses/TooLarge"
         "415":
@@ -12960,6 +13148,95 @@ components:
           required: [delivery]
           properties:
             delivery: { $ref: '#/components/schemas/WebhookDelivery' }
+    WebhookBatchRetryRequest:
+      type: object
+      additionalProperties: false
+      required: [delivery_ids]
+      properties:
+        delivery_ids:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items: { $ref: '#/components/schemas/ResourceId' }
+    WebhookBatchRetryItemResult:
+      type: object
+      additionalProperties: false
+      required: [delivery_id, outcome, delivery, code, message]
+      properties:
+        delivery_id: { $ref: '#/components/schemas/ResourceId' }
+        outcome:
+          type: string
+          enum: [started, queued, skipped]
+        delivery:
+          oneOf:
+            - { $ref: '#/components/schemas/WebhookDelivery' }
+            - { type: 'null' }
+        code: { type: [string, 'null'] }
+        message: { type: [string, 'null'] }
+    WebhookBatchRetryEnvelope:
+      type: object
+      additionalProperties: false
+      required: [data]
+      properties:
+        data:
+          type: object
+          additionalProperties: false
+          required: [accepted_count, started_count, queued_count, skipped_count, items]
+          properties:
+            accepted_count: { type: integer, minimum: 0 }
+            started_count: { type: integer, minimum: 0 }
+            queued_count: { type: integer, minimum: 0 }
+            skipped_count: { type: integer, minimum: 0 }
+            items:
+              type: array
+              items: { $ref: '#/components/schemas/WebhookBatchRetryItemResult' }
+    WebhookBatchRedeliverRequest:
+      type: object
+      additionalProperties: false
+      required: [operation_id, reason, delivery_ids]
+      properties:
+        operation_id: { $ref: '#/components/schemas/ResourceId' }
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+        delivery_ids:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items: { $ref: '#/components/schemas/ResourceId' }
+    WebhookBatchRedeliverItemResult:
+      type: object
+      additionalProperties: false
+      required: [source_delivery_id, outcome, delivery, code, message]
+      properties:
+        source_delivery_id: { $ref: '#/components/schemas/ResourceId' }
+        outcome:
+          type: string
+          enum: [created, replayed, skipped]
+        delivery:
+          oneOf:
+            - { $ref: '#/components/schemas/WebhookDelivery' }
+            - { type: 'null' }
+        code: { type: [string, 'null'] }
+        message: { type: [string, 'null'] }
+    WebhookBatchRedeliverEnvelope:
+      type: object
+      additionalProperties: false
+      required: [data]
+      properties:
+        data:
+          type: object
+          additionalProperties: false
+          required: [operation_id, created_count, replayed_count, skipped_count, items]
+          properties:
+            operation_id: { $ref: '#/components/schemas/ResourceId' }
+            created_count: { type: integer, minimum: 0 }
+            replayed_count: { type: integer, minimum: 0 }
+            skipped_count: { type: integer, minimum: 0 }
+            items:
+              type: array
+              items: { $ref: '#/components/schemas/WebhookBatchRedeliverItemResult' }
     Sha256Fingerprint:
       type: string
       pattern: '^[0-9a-f]{64}$'

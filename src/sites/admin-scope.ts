@@ -50,6 +50,8 @@ export const SITE_ADMIN_ROUTES = [
     ["GET", "/webhooks/deliveries"], ["GET", "/webhooks/deliveries/:deliveryId"],
     ["GET", "/webhooks/deliveries/:deliveryId/attempts"], ["POST", "/webhooks/deliveries/:deliveryId/actions/redeliver"],
     ["POST", "/webhooks/deliveries/:deliveryId/actions/retry"],
+    ["POST", "/webhooks/deliveries/actions/batch-retry"],
+    ["POST", "/webhooks/deliveries/actions/batch-redeliver"],
     ["GET", "/reconciliation/candidates/:candidateId"], ["GET", "/reconciliation/matches/:paymentMatchId"],
     ["GET", "/reconciliation/exceptions/:exceptionId"], ["GET", "/reconciliation/ledger-entries/:ledgerEntryId"],
     ["GET", "/reconciliation/ledger-entries/:ledgerEntryId/candidates"],

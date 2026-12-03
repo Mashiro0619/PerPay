@@ -156,6 +156,7 @@ export async function startApplication(
       webhookHealth: () => controller.webhookHealth(),
       onWebhookAvailable: () => controller.triggerWebhook("http"),
       retryWebhookDelivery: input => controller.retryWebhookDelivery(input),
+      retryWebhookDeliveriesBatch: input => controller.retryWebhookDeliveriesBatch(input),
       checkoutVerification: orderId => controller.checkoutVerification(orderId),
       requestCheckoutVerification: orderId => controller.requestCheckoutVerification(orderId),
       onOrderAvailable: orderId => {

@@ -182,7 +182,7 @@ const listCases = [
       event: { event_type: "PAYMENT_CONFIRMED", order_id: orderId },
       created_at: timestamp,
     },
-    columns: 7,
+    columns: 8,
   },
   {
     name: "grouped Alipay transactions",

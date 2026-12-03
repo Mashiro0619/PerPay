@@ -8,7 +8,8 @@ import { createOrderRequestSchema } from '../src/orders/model.ts';
 import { SITE_ADMIN_ROUTES } from '../src/sites/admin-scope.ts';
 import { LedgerStore } from '../src/ledger/store.ts';
 import { ReconciliationStore } from '../src/reconciliation/store.ts';
-import { WebhookStore } from '../src/notifications/store.ts';
+import { WebhookStore, WebhookStoreError } from '../src/notifications/store.ts';
+import { AdminOperationError } from '../src/database/admin-operation-store.ts';
 import { recordLedgerEntry } from './reconciliation-http-fixture.ts';
 import { setAdminRefundMark } from '../src/database/admin-refund-mark-store.ts';
 import { siteOverview } from '../src/http/site-overview.ts';
@@ -29,7 +30,44 @@ async function fixture() {
         leaseMilliseconds: 30_000,
         maximumAttempts: 12,
     }).delivery;
-    const deps = { ...f, ledger, reconciliation, webhookStore, retryWebhookDelivery, startedAt: new Date(), clock: f.now };
+    const retryWebhookDeliveriesBatch = (input: {
+        readonly expectedClientId?: string | undefined;
+        readonly deliveryIds: readonly string[];
+        readonly actorId: string;
+        readonly requestId?: string | undefined;
+        readonly remoteAddressHash?: string | undefined;
+    }) => {
+        const items = [];
+        let startedCount = 0;
+        let skippedCount = 0;
+        for (const deliveryId of new Set(input.deliveryIds)) {
+            try {
+                const delivery = webhookStore.claimDeliveryForRetry({
+                    expectedClientId: input.expectedClientId,
+                    deliveryId,
+                    actorId: input.actorId,
+                    requestId: input.requestId,
+                    remoteAddressHash: input.remoteAddressHash,
+                    recordAudit: false,
+                    activeAllowedOrigin: null,
+                    now: f.now(),
+                    leaseMilliseconds: 30_000,
+                    maximumAttempts: 12,
+                }).delivery;
+                startedCount += 1;
+                items.push({ deliveryId, outcome: 'started' as const, delivery, code: null, message: null });
+            } catch (error) {
+                if (error instanceof WebhookStoreError || error instanceof AdminOperationError) {
+                    skippedCount += 1;
+                    items.push({ deliveryId, outcome: 'skipped' as const, delivery: null, code: error.code, message: error.message });
+                    continue;
+                }
+                throw error;
+            }
+        }
+        return { acceptedCount: startedCount, startedCount, queuedCount: 0, skippedCount, items };
+    };
+    const deps = { ...f, ledger, reconciliation, webhookStore, retryWebhookDelivery, retryWebhookDeliveriesBatch, startedAt: new Date(), clock: f.now };
     const app = createApp(deps), session = await f.identity.login(HTTP_TEST_ADMIN_PASSWORD);
     const headers = { cookie: `perpay_session=${session.sessionToken}; perpay_csrf=${session.csrfToken}`, 'x-csrf-token': session.csrfToken, origin: f.config.publicOrigin, 'content-type': 'application/json' };
     const order = (site: string, no: string = randomUUID()) => f.orders.forSite(site).create(createOrderRequestSchema.parse({ merchant_order_no: no, idempotency_key: no, amount_cents: 10000, product_name: no })).order;
@@ -559,6 +597,16 @@ it('covers every registered site route with real foreign resources and scoped po
                     assert.equal(conflict.status, 409, await conflict.clone().text());
                 },
             },
+            'POST /webhooks/deliveries/actions/batch-retry': {
+                path: '/webhooks/deliveries/actions/batch-retry' + foreignOrderQuery,
+                body: { delivery_ids: [foreign.deliveryId] },
+                queryBoundaryOnly: true,
+            },
+            'POST /webhooks/deliveries/actions/batch-redeliver': {
+                path: '/webhooks/deliveries/actions/batch-redeliver' + foreignOrderQuery,
+                body: { operation_id: randomUUID(), reason: 'matrix batch redeliver', delivery_ids: [foreign.deliveryId] },
+                queryBoundaryOnly: true,
+            },
             'GET /reconciliation/candidates/:candidateId': { path: '/reconciliation/candidates/' + foreign.candidateId },
             'GET /reconciliation/matches/:paymentMatchId': { path: '/reconciliation/matches/' + foreign.matchId },
             'GET /reconciliation/exceptions/:exceptionId': { path: '/reconciliation/exceptions/' + foreign.exceptionId },
@@ -644,6 +692,63 @@ it('covers every registered site route with real foreign resources and scoped po
                 const created = (await response.json() as { data: { order_id: string } }).data;
                 assert.equal(f.database.read(db => db.prepare('SELECT api_client_id FROM payment_orders WHERE order_id = ?').get(created.order_id)?.api_client_id), a.clientId);
                 assert.deepEqual(await data('/orders', b.clientId), foreignBefore);
+            },
+            'POST /webhooks/deliveries/actions/batch-retry': async () => {
+                const retryOrder = f.orders.forSite(a.clientId).create(createOrderRequestSchema.parse({
+                    merchant_order_no: 'matrix-a-batch-retry', idempotency_key: 'matrix-a-batch-retry',
+                    amount_cents: 17000, product_name: 'matrix-a-batch-retry', notify_url: 'https://matrix.example.com/notify',
+                })).order;
+                const retryEntry = credit(retryOrder.payableAmountCents);
+                assert.equal(f.reconciliation.reconcileEntry(retryEntry.ledgerEntryId, f.now()).kind, 'auto_settled');
+                f.webhookStore.materialize(10, f.now(), a.clientId);
+                const claim = f.webhookStore.claimNext({
+                    clientId: a.clientId, siteRevision: f.sites.get(a.clientId)!.revision,
+                    now: f.now(), leaseMilliseconds: 30000, maximumAttempts: 5,
+                });
+                assert.ok(claim);
+                f.webhookStore.completeAttempt({
+                    deliveryId: claim.delivery.deliveryId, attemptId: claim.attempt.attemptId,
+                    leaseToken: claim.attempt.leaseToken, outcome: 'RETRYABLE_FAILURE', now: f.now(), maximumAttempts: 5,
+                    retryBaseMilliseconds: 60_000, retryMaximumMilliseconds: 60_000, errorCode: 'http_status_rejected',
+                });
+                const beforeForeign = domainState();
+                const cross = await request(b.clientId, '/webhooks/deliveries/actions/batch-retry', 'POST', {
+                    delivery_ids: [claim.delivery.deliveryId],
+                });
+                assert.equal(cross.status, 202, await cross.clone().text());
+                const crossData = (await cross.json() as { data: { accepted_count: number; skipped_count: number; items: { code: string | null }[] } }).data;
+                assert.equal(crossData.accepted_count, 0);
+                assert.equal(crossData.skipped_count, 1);
+                assert.equal(crossData.items[0]?.code, 'order_not_found');
+                assert.equal(domainState(), beforeForeign);
+                const own = await request(a.clientId, '/webhooks/deliveries/actions/batch-retry', 'POST', {
+                    delivery_ids: [claim.delivery.deliveryId, foreign.deliveryId],
+                });
+                assert.equal(own.status, 202, await own.clone().text());
+                const ownData = (await own.json() as { data: { accepted_count: number; skipped_count: number } }).data;
+                assert.equal(ownData.accepted_count, 1);
+                assert.equal(ownData.skipped_count, 1);
+            },
+            'POST /webhooks/deliveries/actions/batch-redeliver': async () => {
+                const opId = randomUUID();
+                const beforeForeign = domainState();
+                const cross = await request(a.clientId, '/webhooks/deliveries/actions/batch-redeliver', 'POST', {
+                    operation_id: opId, reason: 'matrix batch cross-site', delivery_ids: [foreign.deliveryId],
+                });
+                assert.equal(cross.status, 200, await cross.clone().text());
+                const crossData = (await cross.json() as { data: { created_count: number; skipped_count: number; items: { code: string | null }[] } }).data;
+                assert.equal(crossData.created_count, 0);
+                assert.equal(crossData.skipped_count, 1);
+                assert.equal(crossData.items[0]?.code, 'order_not_found');
+                assert.equal(domainState(), beforeForeign);
+                const ownOpId = randomUUID();
+                const own = await request(a.clientId, '/webhooks/deliveries/actions/batch-redeliver', 'POST', {
+                    operation_id: ownOpId, reason: 'matrix batch local', delivery_ids: [local.deliveryId, foreign.deliveryId],
+                });
+                assert.equal(own.status, 201, await own.clone().text());
+                const ownData = (await own.json() as { data: { created_count: number; skipped_count: number } }).data;
+                assert.equal(ownData.created_count, 1);
+                assert.equal(ownData.skipped_count, 1);
             },
         };
         assert.deepEqual(Object.keys(scopedControls).sort(), Object.entries(cases)

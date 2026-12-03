@@ -96,10 +96,14 @@ import {
   type ReconciliationStore,
 } from "../reconciliation/index.ts";
 import {
+  webhookBatchRedeliverRequestSchema,
+  webhookBatchRetryRequestSchema,
   webhookReplayRequestSchema,
   webhookRetryRequestSchema,
   WebhookStoreError,
   type WebhookAttempt,
+  type WebhookBatchRedeliverResult,
+  type WebhookBatchRetryResult,
   type WebhookDelivery,
   type WebhookDeliveryCursor,
   type WebhookDeliveryDetail,
@@ -110,6 +114,7 @@ import {
   type WebhookStore,
 } from "../notifications/index.ts";
 import type { SiteRetryWebhookInput } from "../notifications/site-processor.ts";
+import type { SiteBatchRetryWebhookInput } from "../runtime/controller.ts";
 import { verifyApiRequestSignature, type ApiRequestAuthentication } from "../security/api-signature.ts";
 import type {
   PaymentRuntimeStatus,
@@ -296,6 +301,7 @@ export interface AppDependencies {
   readonly webhookHealth?: (() => WebhookSchedulerHealth) | undefined;
   readonly onWebhookAvailable?: (() => void | Promise<void>) | undefined;
   readonly retryWebhookDelivery?: ((input: SiteRetryWebhookInput) => WebhookDelivery) | undefined;
+  readonly retryWebhookDeliveriesBatch?: ((input: SiteBatchRetryWebhookInput) => WebhookBatchRetryResult) | undefined;
   readonly checkoutVerification?: ((orderId: string) => CheckoutVerification | undefined) | undefined;
   readonly requestCheckoutVerification?: ((orderId: string) => CheckoutVerification | undefined) | undefined;
   readonly onOrderAvailable?: ((orderId: string) => void) | undefined;
@@ -2257,6 +2263,70 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
           },
         },
         202,
+      );
+    },
+  );
+
+  app.post(
+    "/api/admin/v1/webhooks/deliveries/actions/batch-retry",
+    adminSession,
+    financialWrite,
+    async (context) => {
+      const body = await readJson(context, webhookBatchRetryRequestSchema, MAX_JSON_BODY_BYTES);
+      const session = requireCurrentSession(context, dependencies.identity);
+      if (!dependencies.retryWebhookDeliveriesBatch) {
+        throw new HttpApiError(503, "webhook_unavailable", "通知投递服务未运行");
+      }
+      const result = dependencies.retryWebhookDeliveriesBatch({
+        expectedClientId: context.get("adminSiteId"),
+        deliveryIds: body.delivery_ids,
+        actorId: session.session.username,
+        requestId: context.get("requestId"),
+        remoteAddressHash: dependencies.identity.sourceHash(
+          remoteAddress(context, dependencies.config.trustedProxy),
+        ),
+      });
+      return context.json(
+        {
+          data: serializeWebhookBatchRetryResult(result),
+        },
+        202,
+      );
+    },
+  );
+
+  app.post(
+    "/api/admin/v1/webhooks/deliveries/actions/batch-redeliver",
+    adminSession,
+    financialWrite,
+    async (context) => {
+      const body = await readJson(context, webhookBatchRedeliverRequestSchema, MAX_JSON_BODY_BYTES);
+      const session = requireCurrentSession(context, dependencies.identity);
+      const store = requireWebhookStore(dependencies);
+      const webhook = dependencies.sites ? undefined : dependencies.settings?.snapshot().webhook;
+      const result = store.replayBatch({
+        expectedClientId: context.get("adminSiteId"),
+        operationId: body.operation_id,
+        deliveryIds: body.delivery_ids,
+        actorId: session.session.username,
+        reason: body.reason,
+        activeAllowedOrigin: webhook?.enabled === true
+          ? webhook.allowedOrigin
+          : null,
+        now: Date.now(),
+        requestId: context.get("requestId"),
+        remoteAddressHash: dependencies.identity.sourceHash(
+          remoteAddress(context, dependencies.config.trustedProxy),
+        ),
+      });
+      if (result.createdCount > 0) {
+        notifyWebhookAvailable(dependencies, context);
+      }
+      return context.json(
+        {
+          data: serializeWebhookBatchRedeliverResult(result),
+        },
+        result.createdCount > 0 ? 201 : 200,
       );
     },
   );
@@ -4487,6 +4557,38 @@ function serializeWebhookDelivery(delivery: WebhookDelivery) {
     last_error_code: delivery.lastErrorCode,
     created_at: new Date(delivery.createdAt).toISOString(),
     updated_at: new Date(delivery.updatedAt).toISOString(),
+  };
+}
+
+function serializeWebhookBatchRetryResult(result: WebhookBatchRetryResult) {
+  return {
+    accepted_count: result.acceptedCount,
+    started_count: result.startedCount,
+    queued_count: result.queuedCount,
+    skipped_count: result.skippedCount,
+    items: result.items.map((item) => ({
+      delivery_id: item.deliveryId,
+      outcome: item.outcome,
+      delivery: item.delivery ? serializeWebhookDelivery(item.delivery) : null,
+      code: item.code,
+      message: item.message,
+    })),
+  };
+}
+
+function serializeWebhookBatchRedeliverResult(result: WebhookBatchRedeliverResult) {
+  return {
+    operation_id: result.operationId,
+    created_count: result.createdCount,
+    replayed_count: result.replayedCount,
+    skipped_count: result.skippedCount,
+    items: result.items.map((item) => ({
+      source_delivery_id: item.sourceDeliveryId,
+      outcome: item.outcome,
+      delivery: item.delivery ? serializeWebhookDelivery(item.delivery) : null,
+      code: item.code,
+      message: item.message,
+    })),
   };
 }
 

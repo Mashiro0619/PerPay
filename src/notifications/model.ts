@@ -12,6 +12,7 @@ export const WEBHOOK_DELIVERY_REQUEST_FINGERPRINT_VERSION = 1;
 export const MAX_WEBHOOK_RESPONSE_BYTES = 16 * 1024;
 export const MAX_WEBHOOK_REQUEST_BYTES = 128 * 1024;
 export const MAX_WEBHOOK_REASON_CHARACTERS = 500;
+export const MAX_WEBHOOK_BATCH_ITEMS = 50;
 
 const uuidV4Pattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -98,32 +99,97 @@ export interface WebhookAttempt {
   readonly finishedAt: number | null;
 }
 
+const webhookReasonSchema = z
+  .string()
+  .refine((value) => value === value.trim(), {
+    message: "must not contain leading or trailing whitespace",
+  })
+  .refine((value) => Array.from(value).length >= 1, {
+    message: "must contain at least one Unicode character",
+  })
+  .refine((value) => Array.from(value).length <= MAX_WEBHOOK_REASON_CHARACTERS, {
+    message: `must contain at most ${MAX_WEBHOOK_REASON_CHARACTERS} Unicode characters`,
+  })
+  .refine((value) => !controlCharacterPattern.test(value), {
+    message: "must not contain control characters",
+  })
+  .refine((value) => hasOnlyUnicodeScalarValues(value), {
+    message: "must contain only valid Unicode characters",
+  });
+
 export const webhookReplayRequestSchema = z
   .object({
     redelivery_id: z.string().regex(uuidV4Pattern),
-    reason: z
-      .string()
-      .refine((value) => value === value.trim(), {
-        message: "must not contain leading or trailing whitespace",
-      })
-      .refine((value) => Array.from(value).length >= 1, {
-        message: "must contain at least one Unicode character",
-      })
-      .refine((value) => Array.from(value).length <= MAX_WEBHOOK_REASON_CHARACTERS, {
-        message: `must contain at most ${MAX_WEBHOOK_REASON_CHARACTERS} Unicode characters`,
-      })
-      .refine((value) => !controlCharacterPattern.test(value), {
-        message: "must not contain control characters",
-      })
-      .refine((value) => hasOnlyUnicodeScalarValues(value), {
-        message: "must contain only valid Unicode characters",
-      }),
+    reason: webhookReasonSchema,
   })
   .strict();
 
 export type WebhookReplayRequest = z.infer<typeof webhookReplayRequestSchema>;
 
 export const webhookRetryRequestSchema = z.object({}).strict();
+
+export const webhookBatchRetryRequestSchema = z
+  .object({
+    delivery_ids: z.array(z.string().regex(uuidV4Pattern)).min(1).max(MAX_WEBHOOK_BATCH_ITEMS),
+  })
+  .strict();
+
+export type WebhookBatchRetryRequest = z.infer<typeof webhookBatchRetryRequestSchema>;
+
+export const webhookBatchRedeliverRequestSchema = z
+  .object({
+    operation_id: z.string().regex(uuidV4Pattern),
+    reason: webhookReasonSchema,
+    delivery_ids: z.array(z.string().regex(uuidV4Pattern)).min(1).max(MAX_WEBHOOK_BATCH_ITEMS),
+  })
+  .strict();
+
+export type WebhookBatchRedeliverRequest = z.infer<typeof webhookBatchRedeliverRequestSchema>;
+
+export interface WebhookBatchRetryItemResult {
+  readonly deliveryId: string;
+  readonly outcome: "started" | "queued" | "skipped";
+  readonly delivery: WebhookDelivery | null;
+  readonly code: string | null;
+  readonly message: string | null;
+}
+
+export interface WebhookBatchRetryResult {
+  readonly acceptedCount: number;
+  readonly startedCount: number;
+  readonly queuedCount: number;
+  readonly skippedCount: number;
+  readonly items: readonly WebhookBatchRetryItemResult[];
+}
+
+export interface WebhookBatchRedeliverItemResult {
+  readonly sourceDeliveryId: string;
+  readonly outcome: "created" | "replayed" | "skipped";
+  readonly delivery: WebhookDelivery | null;
+  readonly code: string | null;
+  readonly message: string | null;
+}
+
+export interface WebhookBatchRedeliverResult {
+  readonly operationId: string;
+  readonly createdCount: number;
+  readonly replayedCount: number;
+  readonly skippedCount: number;
+  readonly items: readonly WebhookBatchRedeliverItemResult[];
+}
+
+export function deriveBatchRedeliveryId(operationId: string, deliveryId: string): string {
+  assertUuid(operationId, "webhook batch operation ID");
+  assertUuid(deliveryId, "webhook delivery ID");
+  const bytes = createHash("sha256")
+    .update(`perpay:webhook-batch-redeliver:v1\0${operationId}\0${deliveryId}`, "utf8")
+    .digest()
+    .subarray(0, 16);
+  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x40;
+  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
+  const hex = bytes.toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
 
 export function isValidWebhookReason(value: string): boolean {
   const characters = Array.from(value).length;

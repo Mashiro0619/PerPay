@@ -78,6 +78,8 @@ const fieldLabels: Readonly<Record<string, string>> = {
   kind: "维护类型", before: "归档截止日期", archive_id: "归档编号", sha256: "文件摘要（SHA-256）", size_bytes: "文件大小（字节）",
   order_count: "订单数量", ledger_count: "流水数量", safety_backup_name: "恢复前安全备份", requires_login: "需重新登录",
   scan_request_id: "查账任务编号", connected: "连接状态",
+  delivery_count: "所选通知数量", accepted_count: "已受理数量", queued_count: "排队等待数量",
+  skipped_count: "跳过数量", created_count: "新创建数量", replayed_count: "幂等重放数量",
   operation_id: "操作编号", reason: "原因", admin_reason: "关闭原因",
 };
 export function auditFieldLabel(field: string): string {
@@ -124,7 +126,7 @@ const actions: Readonly<Record<string, string>> = {
   "financial.reverse_settlement": "撤销收款关联", "financial.supersede_candidate": "更新待确认的收款关联",
   "financial.record_refund": "记录历史退款",
   "work_items.ignore_all": "批量忽略提醒", "work_items.ignore_selected": "忽略已选提醒", "work_items.ignore": "忽略提醒", "work_items.restore": "恢复提醒",
-  "webhook.delivery_redelivered": "重新发送通知", "webhook.delivery_retried": "立即重试通知", "webhook.signing_key_initialized": "初始化通知签名密钥",
+  "webhook.delivery_redelivered": "重新发送通知", "webhook.delivery_retried": "立即重试通知", "webhook.delivery_batch_retried": "批量重试通知", "webhook.delivery_batch_redelivered": "批量重新发送通知", "webhook.signing_key_initialized": "初始化通知签名密钥",
   "webhook.signing_key_rotated": "更换通知签名密钥", "webhook.delivery": "发送通知", "webhook.dispatch": "通知调度",
   "http.request": "接口请求", "http.read": "接口查询", "audit.export": "导出审计日志（旧版）", "audit.export_generated": "导出审计日志",
   "ledger.scan": "自动查账", "ledger.manual_scan_requested": "手动触发查账", "ledger.conflict_existing_kept": "保留已有流水",

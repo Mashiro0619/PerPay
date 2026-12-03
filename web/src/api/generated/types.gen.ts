@@ -1817,6 +1817,46 @@ export type WebhookRetryEnvelope = {
         delivery: WebhookDelivery;
     };
 };
+export type WebhookBatchRetryRequest = {
+    delivery_ids: Array<ResourceId>;
+};
+export type WebhookBatchRetryItemResult = {
+    delivery_id: ResourceId;
+    outcome: 'started' | 'queued' | 'skipped';
+    delivery: WebhookDelivery | null;
+    code: string | null;
+    message: string | null;
+};
+export type WebhookBatchRetryEnvelope = {
+    data: {
+        accepted_count: number;
+        started_count: number;
+        queued_count: number;
+        skipped_count: number;
+        items: Array<WebhookBatchRetryItemResult>;
+    };
+};
+export type WebhookBatchRedeliverRequest = {
+    operation_id: ResourceId;
+    reason: string;
+    delivery_ids: Array<ResourceId>;
+};
+export type WebhookBatchRedeliverItemResult = {
+    source_delivery_id: ResourceId;
+    outcome: 'created' | 'replayed' | 'skipped';
+    delivery: WebhookDelivery | null;
+    code: string | null;
+    message: string | null;
+};
+export type WebhookBatchRedeliverEnvelope = {
+    data: {
+        operation_id: ResourceId;
+        created_count: number;
+        replayed_count: number;
+        skipped_count: number;
+        items: Array<WebhookBatchRedeliverItemResult>;
+    };
+};
 export type Sha256Fingerprint = string;
 export type ErrorCode = 'epay_revision_conflict' | 'epay_secret_missing' | 'epay_not_configured' | 'epay_order_conflict' | 'audit_event_not_found' | 'audit_query_unavailable' | 'alipay_account_not_found' | 'alipay_accounts_unavailable' | 'alipay_account_revision_conflict' | 'alipay_account_creation_conflict' | 'alipay_account_in_use' | 'alipay_account_app_conflict' | 'alipay_account_not_configured' | 'alipay_settings_moved' | 'site_collection_required' | 'site_collection_invalid' | 'admin_ip_not_allowed' | 'admin_operation_conflict' | 'refund_mark_version_conflict' | 'refund_mark_not_allowed' | 'refund_recording_retired' | 'work_item_not_found' | 'work_item_ended' | 'amount_slots_exhausted' | 'api_authentication_failed' | 'api_client_invalid' | 'api_nonce_replayed' | 'asset_not_found' | 'auth_rate_limited' | 'backup_list_unavailable' | 'backup_not_found' | 'backup_changed' | 'backup_unavailable' | 'maintenance_job_not_found' | 'maintenance_operation_conflict' | 'maintenance_in_progress' | 'maintenance_unavailable' | 'service_stopping' | 'candidate_not_found' | 'candidate_set_changed' | 'checkout_code_generation_failed' | 'checkout_code_not_found' | 'checkout_logo_not_found' | 'checkout_not_found' | 'csrf_invalid' | 'duplicate_json_key' | 'event_not_found' | 'financial_clock_unavailable' | 'financial_exception_not_found' | 'forwarded_header_invalid' | 'idempotency_conflict' | 'identity_already_initialized' | 'identity_not_initialized' | 'setup_token_invalid' | 'internal_error' | 'invalid_content_length' | 'invalid_credentials' | 'invalid_json' | 'ledger_conflict_action_not_allowed' | 'ledger_conflict_not_found' | 'ledger_conflict_operation_conflict' | 'ledger_conflict_state_conflict' | 'ledger_entry_not_found' | 'ledger_unavailable' | 'ledger_scan_unavailable' | 'match_not_found' | 'match_state_conflict' | 'merchant_order_no_conflict' | 'operation_conflict' | 'order_clock_unavailable' | 'order_not_found' | 'order_already_closed' | 'order_already_expired' | 'order_close_not_allowed' | 'order_archived' | 'archive_not_found' | 'archive_deleted' | 'archive_changed' | 'archive_empty' | 'archive_order_not_found' | 'archive_delete_pending' | 'origin_not_allowed' | 'password_unchanged' | 'current_password_incorrect' | 'password_work_busy' | 'provider_application_key_missing' | 'provider_application_key_rotation_not_supported' | 'provider_application_key_change_pending' | 'provider_application_key_change_conflict' | 'provider_application_key_verification_failed' | 'provider_switch_blocked' | 'public_checkout_rate_limited' | 'reconciliation_not_ready' | 'reconciliation_unavailable' | 'request_body_too_large' | 'request_body_unreadable' | 'return_url_invalid' | 'return_url_not_allowed' | 'route_not_found' | 'secret_not_found' | 'session_invalid' | 'settings_not_configured' | 'settings_revision_conflict' | 'settings_unavailable' | 'settings_validation_failed' | 'system_not_configured' | 'system_not_ready' | 'unsupported_media_type' | 'update_check_rate_limited' | 'update_check_unavailable' | 'self_update_unavailable' | 'update_in_progress' | 'validation_failed' | 'webhook_delivery_not_found' | 'webhook_delivery_state_conflict' | 'webhook_payment_confirmation_revoked' | 'webhook_disabled' | 'webhook_event_not_found' | 'webhook_operation_conflict' | 'webhook_signing_key_rollback' | 'webhook_signing_key_unavailable' | 'webhook_target_inactive' | 'webhook_target_invalid' | 'webhook_target_not_allowed' | 'webhook_unavailable' | 'site_not_found' | 'site_scope_conflict' | 'site_revision_conflict' | 'site_operation_conflict' | 'site_client_id_conflict' | 'site_has_history' | 'site_paused' | 'site_order_limit_exceeded' | 'site_secret_missing' | 'demo_read_only' | 'site_settings_moved';
 export type ErrorEnvelope = {
@@ -4288,6 +4328,55 @@ export type RetryWebhookDeliveryResponses = {
     202: WebhookRetryEnvelope;
 };
 export type RetryWebhookDeliveryResponse = RetryWebhookDeliveryResponses[keyof RetryWebhookDeliveryResponses];
+export type BatchRetryWebhookDeliveriesData = {
+    body: WebhookBatchRetryRequest;
+    headers?: {
+        'X-Request-Id'?: string;
+        Origin?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/admin/v1/webhooks/deliveries/actions/batch-retry';
+};
+export type BatchRetryWebhookDeliveriesErrors = {
+    400: ErrorEnvelope;
+    401: ErrorEnvelope;
+    403: ErrorEnvelope;
+    413: ErrorEnvelope;
+    415: ErrorEnvelope;
+    422: ErrorEnvelope;
+    503: ErrorEnvelope;
+};
+export type BatchRetryWebhookDeliveriesError = BatchRetryWebhookDeliveriesErrors[keyof BatchRetryWebhookDeliveriesErrors];
+export type BatchRetryWebhookDeliveriesResponses = {
+    202: WebhookBatchRetryEnvelope;
+};
+export type BatchRetryWebhookDeliveriesResponse = BatchRetryWebhookDeliveriesResponses[keyof BatchRetryWebhookDeliveriesResponses];
+export type BatchRedeliverWebhookDeliveriesData = {
+    body: WebhookBatchRedeliverRequest;
+    headers?: {
+        'X-Request-Id'?: string;
+        Origin?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/admin/v1/webhooks/deliveries/actions/batch-redeliver';
+};
+export type BatchRedeliverWebhookDeliveriesErrors = {
+    400: ErrorEnvelope;
+    401: ErrorEnvelope;
+    403: ErrorEnvelope;
+    413: ErrorEnvelope;
+    415: ErrorEnvelope;
+    422: ErrorEnvelope;
+    503: ErrorEnvelope;
+};
+export type BatchRedeliverWebhookDeliveriesError = BatchRedeliverWebhookDeliveriesErrors[keyof BatchRedeliverWebhookDeliveriesErrors];
+export type BatchRedeliverWebhookDeliveriesResponses = {
+    200: WebhookBatchRedeliverEnvelope;
+    201: WebhookBatchRedeliverEnvelope;
+};
+export type BatchRedeliverWebhookDeliveriesResponse = BatchRedeliverWebhookDeliveriesResponses[keyof BatchRedeliverWebhookDeliveriesResponses];
 export type ListSitesData = {
     body?: never;
     headers?: {
@@ -5470,6 +5559,59 @@ export type SiteRetryWebhookDeliveryResponses = {
     202: WebhookRetryEnvelope;
 };
 export type SiteRetryWebhookDeliveryResponse = SiteRetryWebhookDeliveryResponses[keyof SiteRetryWebhookDeliveryResponses];
+export type SiteBatchRetryWebhookDeliveriesData = {
+    body: WebhookBatchRetryRequest;
+    headers?: {
+        'X-Request-Id'?: string;
+        Origin?: string;
+    };
+    path: {
+        clientId: string;
+    };
+    query?: never;
+    url: '/api/admin/v1/sites/{clientId}/webhooks/deliveries/actions/batch-retry';
+};
+export type SiteBatchRetryWebhookDeliveriesErrors = {
+    400: ErrorEnvelope;
+    401: ErrorEnvelope;
+    403: ErrorEnvelope;
+    413: ErrorEnvelope;
+    415: ErrorEnvelope;
+    422: ErrorEnvelope;
+    503: ErrorEnvelope;
+};
+export type SiteBatchRetryWebhookDeliveriesError = SiteBatchRetryWebhookDeliveriesErrors[keyof SiteBatchRetryWebhookDeliveriesErrors];
+export type SiteBatchRetryWebhookDeliveriesResponses = {
+    202: WebhookBatchRetryEnvelope;
+};
+export type SiteBatchRetryWebhookDeliveriesResponse = SiteBatchRetryWebhookDeliveriesResponses[keyof SiteBatchRetryWebhookDeliveriesResponses];
+export type SiteBatchRedeliverWebhookDeliveriesData = {
+    body: WebhookBatchRedeliverRequest;
+    headers?: {
+        'X-Request-Id'?: string;
+        Origin?: string;
+    };
+    path: {
+        clientId: string;
+    };
+    query?: never;
+    url: '/api/admin/v1/sites/{clientId}/webhooks/deliveries/actions/batch-redeliver';
+};
+export type SiteBatchRedeliverWebhookDeliveriesErrors = {
+    400: ErrorEnvelope;
+    401: ErrorEnvelope;
+    403: ErrorEnvelope;
+    413: ErrorEnvelope;
+    415: ErrorEnvelope;
+    422: ErrorEnvelope;
+    503: ErrorEnvelope;
+};
+export type SiteBatchRedeliverWebhookDeliveriesError = SiteBatchRedeliverWebhookDeliveriesErrors[keyof SiteBatchRedeliverWebhookDeliveriesErrors];
+export type SiteBatchRedeliverWebhookDeliveriesResponses = {
+    200: WebhookBatchRedeliverEnvelope;
+    201: WebhookBatchRedeliverEnvelope;
+};
+export type SiteBatchRedeliverWebhookDeliveriesResponse = SiteBatchRedeliverWebhookDeliveriesResponses[keyof SiteBatchRedeliverWebhookDeliveriesResponses];
 export type SiteGetReconciliationCandidateData = {
     body?: never;
     headers?: {

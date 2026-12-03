@@ -1,4 +1,6 @@
 import { assertSiteResource } from "../sites/admin-scope.ts";
+import { auditSiteContext } from "../audit/context.ts";
+import { AdminOperationError } from "../database/admin-operation-store.ts";
 import type { EpayCredentials } from "../epay/model.ts";
 import { EMPTY_WEBHOOK_BODY_FINGERPRINT, epayConfirmationActive, prepareEpayAttempt } from "./epay.ts";
 import { readSite } from "../sites/store.ts";
@@ -13,12 +15,17 @@ import type { AppDatabase } from "../database/database.ts";
 import { appendAuditEvent } from "../database/identity-store.ts";
 import { LIVE_NOTIFICATION_TARGET } from "./live-target.ts";
 import {
+  MAX_WEBHOOK_BATCH_ITEMS,
   MAX_WEBHOOK_RESPONSE_BYTES,
+  deriveBatchRedeliveryId,
   webhookDeliveryRequestFingerprint,
   webhookRetryDelayMilliseconds,
   isValidWebhookReason,
   type WebhookAttempt,
   type WebhookAttemptOutcome,
+  type WebhookBatchRedeliverItemResult,
+  type WebhookBatchRedeliverResult,
+  type WebhookBatchRetryResult,
   type WebhookDelivery,
   type WebhookDeliveryStatus,
   type WebhookEvent,
@@ -108,6 +115,31 @@ export interface ClaimDeliveryForRetryInput {
   readonly siteRevision?: number | undefined;
   readonly secretFingerprint?: string | undefined;
   readonly epayCredentials?: EpayCredentials | null | undefined;
+  readonly requestId?: string | undefined;
+  readonly remoteAddressHash?: string | undefined;
+  readonly recordAudit?: boolean | undefined;
+}
+
+export interface InspectRetryEligibilityInput {
+  readonly expectedClientId?: string | undefined;
+  readonly deliveryId: string;
+  readonly actorId: string;
+  readonly activeAllowedOrigin: string | null;
+  readonly now: number;
+  readonly maximumAttempts: number;
+  readonly siteRevision?: number | undefined;
+  readonly secretFingerprint?: string | undefined;
+  readonly epayCredentials?: EpayCredentials | null | undefined;
+}
+
+export interface ReplayWebhookBatchInput {
+  readonly expectedClientId?: string | undefined;
+  readonly operationId: string;
+  readonly deliveryIds: readonly string[];
+  readonly actorId: string;
+  readonly reason: string;
+  readonly activeAllowedOrigin: string | null;
+  readonly now: number;
   readonly requestId?: string | undefined;
   readonly remoteAddressHash?: string | undefined;
 }
@@ -653,157 +685,189 @@ export class WebhookStore {
     assertActiveAllowedOrigin(input.activeAllowedOrigin);
     assertTime(input.now, "webhook replay time");
     return this.#database.write((connection) => {
-      assertSiteResource(connection, input.expectedClientId, "delivery", input.deliveryId);
-      const original = connection
-        .prepare("SELECT * FROM webhook_deliveries WHERE delivery_id = ?")
-        .get(input.deliveryId) as DeliveryRow | undefined;
-      if (!original) {
-        throw new WebhookStoreError("webhook_delivery_not_found", "通知投递不存在");
-      }
-      const existing = connection
-        .prepare("SELECT * FROM webhook_deliveries WHERE request_key = ?")
-        .get(input.redeliveryId) as DeliveryRow | undefined;
-      if (existing) {
-        const generation = toSafeInteger(existing.generation, "webhook generation");
-        const expectedFingerprint = webhookDeliveryRequestFingerprint({
-          eventId: existing.outbox_event_id,
-          targetId: existing.target_id,
-          generation,
-          predecessorDeliveryId: existing.predecessor_delivery_id,
-          requestedByType: "ADMIN",
-          requestedByActorId: input.actorId,
-          reason: input.reason,
-        });
-        if (
-          existing.outbox_event_id !== original.outbox_event_id ||
-          existing.target_id !== original.target_id ||
-          existing.predecessor_delivery_id !== original.delivery_id ||
-          existing.requested_by_type !== "ADMIN" ||
-          existing.requested_by_actor_id !== input.actorId ||
-          existing.reason !== input.reason ||
-          existing.request_fingerprint !== expectedFingerprint
-        ) {
-          throw new WebhookStoreError(
-            "webhook_operation_conflict",
-            "重新发送的操作编号已经用于不同的通知请求",
-          );
-        }
-        return { delivery: mapDelivery(existing), replayed: true };
-      }
-      const target = connection
-        .prepare(`SELECT allowed_origin, api_client_id, target_format, ${LIVE_NOTIFICATION_TARGET} AS live
-                    FROM webhook_targets AS target WHERE target_id = ?`)
-        .get(original.target_id) as { allowed_origin: string; api_client_id: string; target_format: WebhookTargetFormat; live: bigint | number } | undefined;
-      if (!target) throw new Error("webhook delivery target cannot be read");
-      if (!Number(target.live)) {
-        throw new WebhookStoreError("webhook_delivery_state_conflict", "历史沙箱订单不支持重新发送通知。");
-      }
-      if (redeliveryBlockedReason(connection, target.target_format, original.outbox_event_id)) {
-        throw new WebhookStoreError("webhook_payment_confirmation_revoked", "原付款确认已撤销，不能重新发送成功通知，请核对订单当前状态。");
-      }
-      // Modern replay reads the owner's current policy inside this transaction.
-      // A caller's stale/global origin must never authorize another site's target.
-      const siteMode = connection.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sites'").get() !== undefined;
-      const site = siteMode ? readSite(connection, target.api_client_id) : null;
-      const allowedOrigin = siteMode
-        ? (site?.configuration.notifications_enabled ? site.configuration.notification_origin : null)
-        : input.activeAllowedOrigin;
-      if (allowedOrigin === null) {
-        throw new WebhookStoreError("webhook_disabled", "通知功能未启用");
-      }
-      if (target.allowed_origin !== allowedOrigin) {
-        throw new WebhookStoreError(
-          "webhook_target_inactive",
-          "通知目标不再属于当前允许的 origin",
-        );
-      }
-      const latest = connection
-        .prepare(
-          `SELECT status, delivery_id, generation FROM webhook_deliveries
-            WHERE outbox_event_id = ? AND target_id = ?
-            ORDER BY generation DESC LIMIT 1`,
-        )
-        .get(original.outbox_event_id, original.target_id) as
-        | { status: string; delivery_id: string; generation: bigint | number }
-        | undefined;
-      if (
-        !latest ||
-        latest.delivery_id !== original.delivery_id ||
-        !["ACKNOWLEDGED", "DEAD_LETTER"].includes(latest.status)
-      ) {
-        throw new WebhookStoreError(
-          "webhook_delivery_state_conflict",
-          "只有最新且已结束的通知才能重新发送",
-        );
-      }
-      const generation = toSafeInteger(latest.generation, "webhook generation") + 1;
-      const replayTime = Math.max(
-        input.now,
-        toSafeInteger(original.updated_at, "webhook predecessor update time"),
-      );
-      const requestFingerprint = webhookDeliveryRequestFingerprint({
-        eventId: original.outbox_event_id,
-        targetId: original.target_id,
-        generation,
-        predecessorDeliveryId: original.delivery_id,
-        requestedByType: "ADMIN",
-        requestedByActorId: input.actorId,
-        reason: input.reason,
+      const outcome = replayOnConnection(connection, input, {
+        allowedStatuses: ["ACKNOWLEDGED", "DEAD_LETTER"],
+        recordAudit: true,
       });
-      const deliveryId = randomUUID();
-      const inserted = connection
-        .prepare(
-          `INSERT INTO webhook_deliveries(
-             delivery_id, outbox_event_id, target_id, generation,
-             predecessor_delivery_id, request_key, request_fingerprint,
-             request_fingerprint_version, requested_by_type, requested_by_actor_id,
-             reason, status, attempt_count, next_attempt_at, lease_token,
-             lease_expires_at, acknowledged_at, dead_lettered_at, last_error_code,
-             created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 'ADMIN', ?, ?, 'PENDING', 0, ?,
-                     NULL, NULL, NULL, NULL, NULL, ?, ?)`,
-        )
-        .run(
-          deliveryId,
-          original.outbox_event_id,
-          original.target_id,
-          generation,
-          latest.delivery_id,
-          input.redeliveryId,
-          requestFingerprint,
-          input.actorId,
-          input.reason,
-          replayTime,
-          replayTime,
-          replayTime,
-        );
-      assertChangedOnce(inserted.changes, "webhook replay delivery insert");
+      return { delivery: outcome.delivery, replayed: outcome.replayed };
+    });
+  }
+
+  replayBatch(input: ReplayWebhookBatchInput): WebhookBatchRedeliverResult {
+    assertUuid(input.operationId, "webhook batch operation ID");
+    assertIdentifier(input.actorId, "webhook actor ID");
+    assertReason(input.reason);
+    assertActiveAllowedOrigin(input.activeAllowedOrigin);
+    assertTime(input.now, "webhook batch replay time");
+    if (input.deliveryIds.length < 1 || input.deliveryIds.length > MAX_WEBHOOK_BATCH_ITEMS) {
+      throw new RangeError("webhook batch delivery count is invalid");
+    }
+    const uniqueIds: string[] = [];
+    const seen = new Set<string>();
+    for (const deliveryId of input.deliveryIds) {
+      assertUuid(deliveryId, "webhook delivery ID");
+      if (seen.has(deliveryId)) continue;
+      seen.add(deliveryId);
+      uniqueIds.push(deliveryId);
+    }
+    return this.#database.write((connection) => {
+      const items: WebhookBatchRedeliverItemResult[] = [];
+      let createdCount = 0;
+      let replayedCount = 0;
+      let skippedCount = 0;
+      let latestReplayTime = input.now;
+      const createdSiteIds = new Set<string>();
+      for (const deliveryId of uniqueIds) {
+        const redeliveryId = deriveBatchRedeliveryId(input.operationId, deliveryId);
+        try {
+          const result = replayOnConnection(
+            connection,
+            {
+              expectedClientId: input.expectedClientId,
+              redeliveryId,
+              deliveryId,
+              actorId: input.actorId,
+              reason: input.reason,
+              activeAllowedOrigin: input.activeAllowedOrigin,
+              now: input.now,
+              requestId: input.requestId,
+              remoteAddressHash: input.remoteAddressHash,
+            },
+            {
+              allowedStatuses: ["DEAD_LETTER"],
+              recordAudit: false,
+            },
+          );
+          if (result.replayed) {
+            replayedCount += 1;
+            items.push({
+              sourceDeliveryId: deliveryId,
+              outcome: "replayed",
+              delivery: result.delivery,
+              code: null,
+              message: null,
+            });
+          } else {
+            createdCount += 1;
+            latestReplayTime = Math.max(latestReplayTime, result.delivery.createdAt);
+            if (result.siteId) createdSiteIds.add(result.siteId);
+            items.push({
+              sourceDeliveryId: deliveryId,
+              outcome: "created",
+              delivery: result.delivery,
+              code: null,
+              message: null,
+            });
+          }
+        } catch (error) {
+          if (error instanceof WebhookStoreError || error instanceof AdminOperationError) {
+            skippedCount += 1;
+            items.push({
+              sourceDeliveryId: deliveryId,
+              outcome: "skipped",
+              delivery: null,
+              code: error.code,
+              message: error.message,
+            });
+            continue;
+          }
+          throw error;
+        }
+      }
+      if (createdCount > 0) {
+        const inferredSiteId = input.expectedClientId ??
+          (createdSiteIds.size === 1 ? [...createdSiteIds][0] ?? null : null);
+        appendAuditEvent(connection, {
+          occurredAt: latestReplayTime,
+          actorType: "ADMIN",
+          actorId: input.actorId,
+          action: "webhook.delivery_batch_redelivered",
+          outcome: "SUCCESS",
+          subjectType: "webhook_delivery",
+          subjectId: input.operationId,
+          requestId: input.requestId,
+          remoteAddressHash: input.remoteAddressHash,
+          context: auditSiteContext(connection, inferredSiteId),
+          details: {
+            operation_id: input.operationId,
+            delivery_count: uniqueIds.length,
+            created_count: createdCount,
+            replayed_count: replayedCount,
+            skipped_count: skippedCount,
+            reason: input.reason,
+          },
+        });
+      }
+      return {
+        operationId: input.operationId,
+        createdCount,
+        replayedCount,
+        skippedCount,
+        items,
+      };
+    });
+  }
+
+  inspectRetryEligibility(input: InspectRetryEligibilityInput): WebhookDelivery {
+    assertUuid(input.deliveryId, "webhook delivery ID");
+    assertIdentifier(input.actorId, "webhook actor ID");
+    assertActiveAllowedOrigin(input.activeAllowedOrigin);
+    assertTime(input.now, "webhook retry time");
+    assertPositiveInteger(input.maximumAttempts, "webhook maximum attempts");
+    return this.#database.read((connection) => {
+      const candidate = validateRetryCandidate(connection, input);
+      return mapDelivery(candidate.row);
+    });
+  }
+
+  acceptBatchRetry(
+    input: {
+      readonly expectedClientId?: string | undefined;
+      readonly actorId: string;
+      readonly now: number;
+      readonly requestId?: string | undefined;
+      readonly remoteAddressHash?: string | undefined;
+    },
+    prepare: (claim: WebhookStore["claimDeliveryForRetry"]) => {
+      readonly result: WebhookBatchRetryResult;
+      readonly siteIds: ReadonlySet<string>;
+    },
+  ): WebhookBatchRetryResult {
+    assertIdentifier(input.actorId, "webhook actor ID");
+    assertTime(input.now, "webhook batch retry audit time");
+    return this.#database.write((connection) => {
+      const { result, siteIds } = prepare(item => this.#claimDeliveryForRetry(connection, item));
+      if (result.acceptedCount === 0) return result;
+
+      const inferredSiteId = input.expectedClientId ??
+        (siteIds.size === 1 ? [...siteIds][0]! : null);
       appendAuditEvent(connection, {
-        occurredAt: replayTime,
+        occurredAt: input.now,
         actorType: "ADMIN",
         actorId: input.actorId,
-        action: "webhook.delivery_redelivered",
+        action: "webhook.delivery_batch_retried",
         outcome: "SUCCESS",
         subjectType: "webhook_delivery",
-        subjectId: deliveryId,
+        subjectId: input.requestId ?? randomUUID(),
         requestId: input.requestId,
         remoteAddressHash: input.remoteAddressHash,
+        context: auditSiteContext(connection, inferredSiteId),
         details: {
-          predecessor_delivery_id: original.delivery_id,
-          event_id: original.outbox_event_id,
-          generation,
-          redelivery_id: input.redeliveryId,
+          delivery_count: result.items.length,
+          accepted_count: result.acceptedCount,
+          queued_count: result.queuedCount,
+          skipped_count: result.skippedCount,
         },
       });
-      const created = connection
-        .prepare("SELECT * FROM webhook_deliveries WHERE request_key = ?")
-        .get(input.redeliveryId) as DeliveryRow | undefined;
-      if (!created) throw new Error("created webhook replay cannot be read");
-      return { delivery: mapDelivery(created), replayed: false };
+      return result;
     });
   }
 
   claimDeliveryForRetry(input: ClaimDeliveryForRetryInput): ClaimedWebhookAttempt {
+    return this.#database.write((connection) => this.#claimDeliveryForRetry(connection, input));
+  }
+
+  #claimDeliveryForRetry(connection: DatabaseSync, input: ClaimDeliveryForRetryInput): ClaimedWebhookAttempt {
     assertUuid(input.deliveryId, "webhook delivery ID");
     assertIdentifier(input.actorId, "webhook actor ID");
     assertActiveAllowedOrigin(input.activeAllowedOrigin);
@@ -816,124 +880,49 @@ export class WebhookStore {
       throw new RangeError("webhook lease duration is invalid");
     }
     assertPositiveInteger(input.maximumAttempts, "webhook maximum attempts");
-    return this.#database.write((connection) => {
-      recoverExpiredLeases(connection, input.now);
-      assertSiteResource(connection, input.expectedClientId, "delivery", input.deliveryId);
-      const row = connection
-        .prepare(
-          `SELECT delivery.delivery_id, delivery.outbox_event_id, delivery.target_id,
-                  delivery.generation, delivery.predecessor_delivery_id,
-                  delivery.request_key, delivery.request_fingerprint,
-                  delivery.requested_by_type, delivery.requested_by_actor_id,
-                  delivery.reason, delivery.status, delivery.attempt_count,
-                  delivery.next_attempt_at, delivery.acknowledged_at,
-                  delivery.dead_lettered_at, delivery.last_error_code,
-                  delivery.created_at, delivery.updated_at,
-                  outbox.event_type, outbox.aggregate_id, outbox.aggregate_version,
-                  outbox.payload_json, outbox.payload_fingerprint,
-                  outbox.created_at AS event_created_at,
-                  target.order_id, target.api_client_id, target.target_format,
-                  target.target_url, target.allowed_origin, target.url_fingerprint,
-                  target.created_at AS target_created_at,
-                  ${LIVE_NOTIFICATION_TARGET} AS live
-             FROM webhook_deliveries AS delivery
-             JOIN outbox_events AS outbox ON outbox.outbox_event_id = delivery.outbox_event_id
-             JOIN webhook_targets AS target ON target.target_id = delivery.target_id
-            WHERE delivery.delivery_id = ?`,
-        )
-        .get(input.deliveryId) as (ClaimRow & { readonly live: bigint | number }) | undefined;
-      if (!row) {
-        throw new WebhookStoreError("webhook_delivery_not_found", "通知投递不存在");
-      }
-      if (!Number(row.live)) {
-        throw new WebhookStoreError("webhook_delivery_state_conflict", "历史沙箱订单不支持立即重试通知。");
-      }
-      if (redeliveryBlockedReason(connection, row.target_format, row.outbox_event_id)) {
-        throw new WebhookStoreError("webhook_payment_confirmation_revoked", "原付款确认已撤销，不能重新发送成功通知，请核对订单当前状态。");
-      }
-      const siteMode = connection.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sites'").get() !== undefined;
-      const site = siteMode ? readSite(connection, row.api_client_id) : null;
-      if (siteMode && input.siteRevision !== undefined && site?.revision !== input.siteRevision) {
-        throw new WebhookStoreError("webhook_delivery_state_conflict", "网站通知配置已变化，请刷新后重试");
-      }
-      const allowedOrigin = siteMode
-        ? (site?.configuration.notifications_enabled ? site.configuration.notification_origin : null)
-        : input.activeAllowedOrigin;
-      if (allowedOrigin === null) {
-        throw new WebhookStoreError("webhook_disabled", "通知功能未启用");
-      }
-      if (row.allowed_origin !== allowedOrigin) {
-        throw new WebhookStoreError("webhook_target_inactive", "通知目标不再属于当前允许的 origin");
-      }
-      const latest = connection
-        .prepare(
-          `SELECT status, delivery_id FROM webhook_deliveries
-            WHERE outbox_event_id = ? AND target_id = ?
-            ORDER BY generation DESC LIMIT 1`,
-        )
-        .get(row.outbox_event_id, row.target_id) as { status: string; delivery_id: string } | undefined;
-      if (!latest || latest.delivery_id !== row.delivery_id || latest.status !== "RETRY_WAIT") {
-        throw new WebhookStoreError("webhook_delivery_state_conflict", "只有等待重试的最新通知才能立即重试");
-      }
-      const effectiveMaximumAttempts = site
-        ? site.configuration.policy.notification_delivery.maximum_attempts
-        : input.maximumAttempts;
-      const previousAttempts = toSafeInteger(row.attempt_count, "webhook attempt count");
-      if (previousAttempts >= effectiveMaximumAttempts) {
-        throw new WebhookStoreError("webhook_delivery_state_conflict", "该通知已达到最大重试次数，请刷新后重新发送");
-      }
-      const compatible = row.target_format !== "NATIVE_JSON_V1";
-      const retryTime = Math.max(input.now, toSafeInteger(row.updated_at, "webhook delivery update time"));
-      const epay = compatible && input.epayCredentials
-        ? prepareEpayAttempt(connection, { orderId: row.order_id, targetUrl: row.target_url, credentials: input.epayCredentials, now: retryTime })
-        : null;
-      if (compatible && !epay) {
-        throw new WebhookStoreError("webhook_signing_key_unavailable", "易支付通知签名密钥不可用");
-      }
-      const nativeKey = readActiveSigningKey(connection, siteMode ? row.api_client_id : undefined);
-      const key = epay?.key ?? nativeKey;
-      if (!key || (!compatible && input.secretFingerprint !== undefined && key.secretFingerprint !== input.secretFingerprint)) {
-        throw new WebhookStoreError("webhook_signing_key_unavailable", "通知签名密钥不可用");
-      }
-      const attemptNumber = previousAttempts + 1;
-      const leaseToken = randomUUID();
-      const leaseExpiresAt = retryTime + input.leaseMilliseconds;
-      assertTime(leaseExpiresAt, "webhook lease expiry time");
-      const claimed = connection
-        .prepare(
-          `UPDATE webhook_deliveries
-              SET status = 'LEASED', attempt_count = ?, lease_token = ?,
-                  lease_expires_at = ?, updated_at = ?
-            WHERE delivery_id = ? AND status = 'RETRY_WAIT'`,
-        )
-        .run(attemptNumber, leaseToken, leaseExpiresAt, retryTime, row.delivery_id);
-      assertChangedOnce(claimed.changes, "webhook manual retry lease");
-      const attemptId = randomUUID();
-      const epaySchema = hasEpayAttemptSchema(connection);
-      const attemptInsert = connection
-        .prepare(
-          `INSERT INTO webhook_attempts(
-             attempt_id, delivery_id, attempt_number, lease_token, key_version,
-             request_timestamp, request_body_fingerprint, outcome,
-             resolved_addresses_fingerprint, connected_address, http_status,
-             response_bytes, response_fingerprint, ack_code, error_code,
-             started_at, finished_at${epaySchema ? ", protocol, epay_key_id, request_method, request_url, request_fingerprint" : ""}
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, 'STARTED', NULL, NULL, NULL,
-                     NULL, NULL, NULL, NULL, ?, NULL${epaySchema ? ", ?, ?, ?, ?, ?" : ""})`,
-        )
-        .run(
-          attemptId,
-          row.delivery_id,
-          attemptNumber,
-          leaseToken,
-          epay ? null : key.keyVersion,
-          retryTime,
-          epay ? EMPTY_WEBHOOK_BODY_FINGERPRINT : row.payload_fingerprint,
-          retryTime,
-          ...(epaySchema ? [epay?.protocol ?? "native", epay ? key.keyId : null, epay ? "GET" : "POST",
-            epay?.requestUrl ?? null, epay?.requestFingerprint ?? null] : []),
-        );
-      assertChangedOnce(attemptInsert.changes, "webhook manual retry attempt start");
+    const { row, retryTime, previousAttempts, epay, key } = validateRetryCandidate(connection, input);
+    recoverExpiredLeases(connection, input.now);
+    const attemptNumber = previousAttempts + 1;
+    const leaseToken = randomUUID();
+    const leaseExpiresAt = retryTime + input.leaseMilliseconds;
+    assertTime(leaseExpiresAt, "webhook lease expiry time");
+    const claimed = connection
+      .prepare(
+        `UPDATE webhook_deliveries
+            SET status = 'LEASED', attempt_count = ?, lease_token = ?,
+                lease_expires_at = ?, updated_at = ?
+          WHERE delivery_id = ? AND status = 'RETRY_WAIT'
+          RETURNING *`,
+      )
+      .get(attemptNumber, leaseToken, leaseExpiresAt, retryTime, row.delivery_id) as DeliveryRow | undefined;
+    if (!claimed) throw new Error("webhook manual retry lease could not be acquired");
+    const attemptId = randomUUID();
+    const epaySchema = hasEpayAttemptSchema(connection);
+    const attemptInsert = connection
+      .prepare(
+        `INSERT INTO webhook_attempts(
+           attempt_id, delivery_id, attempt_number, lease_token, key_version,
+           request_timestamp, request_body_fingerprint, outcome,
+           resolved_addresses_fingerprint, connected_address, http_status,
+           response_bytes, response_fingerprint, ack_code, error_code,
+           started_at, finished_at${epaySchema ? ", protocol, epay_key_id, request_method, request_url, request_fingerprint" : ""}
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, 'STARTED', NULL, NULL, NULL,
+                   NULL, NULL, NULL, NULL, ?, NULL${epaySchema ? ", ?, ?, ?, ?, ?" : ""})`,
+      )
+      .run(
+        attemptId,
+        row.delivery_id,
+        attemptNumber,
+        leaseToken,
+        epay ? null : key.keyVersion,
+        retryTime,
+        epay ? EMPTY_WEBHOOK_BODY_FINGERPRINT : row.payload_fingerprint,
+        retryTime,
+        ...(epaySchema ? [epay?.protocol ?? "native", epay ? key.keyId : null, epay ? "GET" : "POST",
+          epay?.requestUrl ?? null, epay?.requestFingerprint ?? null] : []),
+      );
+    assertChangedOnce(attemptInsert.changes, "webhook manual retry attempt start");
+    if (input.recordAudit !== false) {
       appendAuditEvent(connection, {
         occurredAt: retryTime,
         actorType: "ADMIN",
@@ -952,39 +941,32 @@ export class WebhookStore {
           site_id: row.api_client_id,
         },
       });
-      const delivery = mapDelivery({
-        ...row,
-        status: "LEASED",
-        attempt_count: attemptNumber,
-        lease_token: leaseToken,
-        lease_expires_at: leaseExpiresAt,
-        updated_at: retryTime,
-      });
-      const event = mapEvent(row);
-      const target = mapTarget(row);
-      const attempt: WebhookAttempt = {
-        attemptId,
-        deliveryId: row.delivery_id,
-        attemptNumber,
-        leaseToken,
-        keyVersion: key.keyVersion,
-        keyId: key.keyId,
-        requestTimestamp: retryTime,
-        requestBodyFingerprint: epay ? EMPTY_WEBHOOK_BODY_FINGERPRINT : row.payload_fingerprint,
-        ...(epay ? { protocol: epay.protocol, requestMethod: "GET" as const, requestUrl: epay.requestUrl, requestFingerprint: epay.requestFingerprint } : {}),
-        outcome: "STARTED",
-        resolvedAddressesFingerprint: null,
-        connectedAddress: null,
-        httpStatus: null,
-        responseBytes: null,
-        responseFingerprint: null,
-        ackCode: null,
-        errorCode: null,
-        startedAt: retryTime,
-        finishedAt: null,
-      };
-      return { delivery, event, target, attempt, key, ...(epay?.preparationError ? { preparationError: epay.preparationError } : {}) };
-    });
+    }
+    const delivery = mapDelivery(claimed);
+    const event = mapEvent(row);
+    const target = mapTarget(row);
+    const attempt: WebhookAttempt = {
+      attemptId,
+      deliveryId: row.delivery_id,
+      attemptNumber,
+      leaseToken,
+      keyVersion: key.keyVersion,
+      keyId: key.keyId,
+      requestTimestamp: retryTime,
+      requestBodyFingerprint: epay ? EMPTY_WEBHOOK_BODY_FINGERPRINT : row.payload_fingerprint,
+      ...(epay ? { protocol: epay.protocol, requestMethod: "GET" as const, requestUrl: epay.requestUrl, requestFingerprint: epay.requestFingerprint } : {}),
+      outcome: "STARTED",
+      resolvedAddressesFingerprint: null,
+      connectedAddress: null,
+      httpStatus: null,
+      responseBytes: null,
+      responseFingerprint: null,
+      ackCode: null,
+      errorCode: null,
+      startedAt: retryTime,
+      finishedAt: null,
+    };
+    return { delivery, event, target, attempt, key, ...(epay?.preparationError ? { preparationError: epay.preparationError } : {}) };
   }
 
   eventForApiClient(apiClientId: string, eventId: string): WebhookEvent | null {
@@ -1710,4 +1692,261 @@ function attemptEvidenceColumns(connection: DatabaseSync): string {
   return "COALESCE(key_version, (SELECT key_version FROM epay_credentials WHERE credential_id = attempt.epay_key_id)) AS key_version, " +
     "COALESCE((SELECT key_id FROM webhook_signing_keys WHERE key_version = attempt.key_version), attempt.epay_key_id) AS key_id, " +
     "protocol, request_method, request_url, request_fingerprint";
+}
+
+function replayOnConnection(
+  connection: DatabaseSync,
+  input: {
+    readonly expectedClientId?: string | undefined;
+    readonly redeliveryId: string;
+    readonly deliveryId: string;
+    readonly actorId: string;
+    readonly reason: string;
+    readonly activeAllowedOrigin: string | null;
+    readonly now: number;
+    readonly requestId?: string | undefined;
+    readonly remoteAddressHash?: string | undefined;
+  },
+  options: {
+    readonly allowedStatuses: readonly ("ACKNOWLEDGED" | "DEAD_LETTER")[];
+    readonly recordAudit: boolean;
+  },
+): { readonly delivery: WebhookDelivery; readonly replayed: boolean; readonly siteId: string | null } {
+  assertSiteResource(connection, input.expectedClientId, "delivery", input.deliveryId);
+  const original = connection
+    .prepare("SELECT * FROM webhook_deliveries WHERE delivery_id = ?")
+    .get(input.deliveryId) as DeliveryRow | undefined;
+  if (!original) {
+    throw new WebhookStoreError("webhook_delivery_not_found", "通知投递不存在");
+  }
+  const existing = connection
+    .prepare("SELECT * FROM webhook_deliveries WHERE request_key = ?")
+    .get(input.redeliveryId) as DeliveryRow | undefined;
+  if (existing) {
+    const generation = toSafeInteger(existing.generation, "webhook generation");
+    const expectedFingerprint = webhookDeliveryRequestFingerprint({
+      eventId: existing.outbox_event_id,
+      targetId: existing.target_id,
+      generation,
+      predecessorDeliveryId: existing.predecessor_delivery_id,
+      requestedByType: "ADMIN",
+      requestedByActorId: input.actorId,
+      reason: input.reason,
+    });
+    if (
+      existing.outbox_event_id !== original.outbox_event_id ||
+      existing.target_id !== original.target_id ||
+      existing.predecessor_delivery_id !== original.delivery_id ||
+      existing.requested_by_type !== "ADMIN" ||
+      existing.requested_by_actor_id !== input.actorId ||
+      existing.reason !== input.reason ||
+      existing.request_fingerprint !== expectedFingerprint
+    ) {
+      throw new WebhookStoreError(
+        "webhook_operation_conflict",
+        "重新发送的操作编号已经用于不同的通知请求",
+      );
+    }
+    return { delivery: mapDelivery(existing), replayed: true, siteId: null };
+  }
+  const target = connection
+    .prepare(`SELECT allowed_origin, api_client_id, target_format, ${LIVE_NOTIFICATION_TARGET} AS live
+                FROM webhook_targets AS target WHERE target_id = ?`)
+    .get(original.target_id) as { allowed_origin: string; api_client_id: string; target_format: WebhookTargetFormat; live: bigint | number } | undefined;
+  if (!target) throw new Error("webhook delivery target cannot be read");
+  if (!Number(target.live)) {
+    throw new WebhookStoreError("webhook_delivery_state_conflict", "历史沙箱订单不支持重新发送通知。");
+  }
+  if (redeliveryBlockedReason(connection, target.target_format, original.outbox_event_id)) {
+    throw new WebhookStoreError("webhook_payment_confirmation_revoked", "原付款确认已撤销，不能重新发送成功通知，请核对订单当前状态。");
+  }
+  // Modern replay reads the owner's current policy inside this transaction.
+  // A caller's stale/global origin must never authorize another site's target.
+  const siteMode = connection.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sites'").get() !== undefined;
+  const site = siteMode ? readSite(connection, target.api_client_id) : null;
+  const allowedOrigin = siteMode
+    ? (site?.configuration.notifications_enabled ? site.configuration.notification_origin : null)
+    : input.activeAllowedOrigin;
+  if (allowedOrigin === null) {
+    throw new WebhookStoreError("webhook_disabled", "通知功能未启用");
+  }
+  if (target.allowed_origin !== allowedOrigin) {
+    throw new WebhookStoreError(
+      "webhook_target_inactive",
+      "通知目标不再属于当前允许的 origin",
+    );
+  }
+  const latest = connection
+    .prepare(
+      `SELECT status, delivery_id, generation FROM webhook_deliveries
+        WHERE outbox_event_id = ? AND target_id = ?
+        ORDER BY generation DESC LIMIT 1`,
+    )
+    .get(original.outbox_event_id, original.target_id) as
+    | { status: string; delivery_id: string; generation: bigint | number }
+    | undefined;
+  if (
+    !latest ||
+    latest.delivery_id !== original.delivery_id ||
+    !options.allowedStatuses.includes(latest.status as "ACKNOWLEDGED" | "DEAD_LETTER")
+  ) {
+    throw new WebhookStoreError(
+      "webhook_delivery_state_conflict",
+      options.allowedStatuses.length === 1 && options.allowedStatuses[0] === "DEAD_LETTER"
+        ? "只有最新且已停止重试的通知可批量重新发送"
+        : "只有最新且已结束的通知才能重新发送",
+    );
+  }
+  const generation = toSafeInteger(latest.generation, "webhook generation") + 1;
+  const replayTime = Math.max(
+    input.now,
+    toSafeInteger(original.updated_at, "webhook predecessor update time"),
+  );
+  const requestFingerprint = webhookDeliveryRequestFingerprint({
+    eventId: original.outbox_event_id,
+    targetId: original.target_id,
+    generation,
+    predecessorDeliveryId: original.delivery_id,
+    requestedByType: "ADMIN",
+    requestedByActorId: input.actorId,
+    reason: input.reason,
+  });
+  const deliveryId = randomUUID();
+  const inserted = connection
+    .prepare(
+      `INSERT INTO webhook_deliveries(
+         delivery_id, outbox_event_id, target_id, generation,
+         predecessor_delivery_id, request_key, request_fingerprint,
+         request_fingerprint_version, requested_by_type, requested_by_actor_id,
+         reason, status, attempt_count, next_attempt_at, lease_token,
+         lease_expires_at, acknowledged_at, dead_lettered_at, last_error_code,
+         created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 'ADMIN', ?, ?, 'PENDING', 0, ?,
+                 NULL, NULL, NULL, NULL, NULL, ?, ?)`,
+    )
+    .run(
+      deliveryId,
+      original.outbox_event_id,
+      original.target_id,
+      generation,
+      latest.delivery_id,
+      input.redeliveryId,
+      requestFingerprint,
+      input.actorId,
+      input.reason,
+      replayTime,
+      replayTime,
+      replayTime,
+    );
+  assertChangedOnce(inserted.changes, "webhook replay delivery insert");
+  if (options.recordAudit) {
+    appendAuditEvent(connection, {
+      occurredAt: replayTime,
+      actorType: "ADMIN",
+      actorId: input.actorId,
+      action: "webhook.delivery_redelivered",
+      outcome: "SUCCESS",
+      subjectType: "webhook_delivery",
+      subjectId: deliveryId,
+      requestId: input.requestId,
+      remoteAddressHash: input.remoteAddressHash,
+      details: {
+        predecessor_delivery_id: original.delivery_id,
+        event_id: original.outbox_event_id,
+        generation,
+        redelivery_id: input.redeliveryId,
+      },
+    });
+  }
+  const created = connection
+    .prepare("SELECT * FROM webhook_deliveries WHERE request_key = ?")
+    .get(input.redeliveryId) as DeliveryRow | undefined;
+  if (!created) throw new Error("created webhook replay cannot be read");
+  return { delivery: mapDelivery(created), replayed: false, siteId: siteMode ? target.api_client_id : null };
+}
+
+function validateRetryCandidate(
+  connection: DatabaseSync,
+  input: InspectRetryEligibilityInput,
+) {
+  assertSiteResource(connection, input.expectedClientId, "delivery", input.deliveryId);
+  const row = connection
+    .prepare(
+      `SELECT delivery.delivery_id, delivery.outbox_event_id, delivery.target_id,
+              delivery.generation, delivery.predecessor_delivery_id,
+              delivery.request_key, delivery.request_fingerprint,
+              delivery.requested_by_type, delivery.requested_by_actor_id,
+              delivery.reason, delivery.status, delivery.attempt_count,
+              delivery.next_attempt_at, delivery.lease_token, delivery.lease_expires_at,
+              delivery.acknowledged_at, delivery.dead_lettered_at, delivery.last_error_code,
+              delivery.created_at, delivery.updated_at,
+              outbox.event_type, outbox.aggregate_id, outbox.aggregate_version,
+              outbox.payload_json, outbox.payload_fingerprint,
+              outbox.created_at AS event_created_at,
+              target.order_id, target.api_client_id, target.target_format,
+              target.target_url, target.allowed_origin, target.url_fingerprint,
+              target.created_at AS target_created_at,
+              ${LIVE_NOTIFICATION_TARGET} AS live
+         FROM webhook_deliveries AS delivery
+         JOIN outbox_events AS outbox ON outbox.outbox_event_id = delivery.outbox_event_id
+         JOIN webhook_targets AS target ON target.target_id = delivery.target_id
+        WHERE delivery.delivery_id = ?`,
+    )
+    .get(input.deliveryId) as (ClaimRow & { readonly live: bigint | number }) | undefined;
+  if (!row) {
+    throw new WebhookStoreError("webhook_delivery_not_found", "通知投递不存在");
+  }
+  if (!Number(row.live)) {
+    throw new WebhookStoreError("webhook_delivery_state_conflict", "历史沙箱订单不支持立即重试通知。");
+  }
+  if (redeliveryBlockedReason(connection, row.target_format, row.outbox_event_id)) {
+    throw new WebhookStoreError("webhook_payment_confirmation_revoked", "原付款确认已撤销，不能重新发送成功通知，请核对订单当前状态。");
+  }
+  const siteMode = connection.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sites'").get() !== undefined;
+  const site = siteMode ? readSite(connection, row.api_client_id) : null;
+  if (siteMode && input.siteRevision !== undefined && site?.revision !== input.siteRevision) {
+    throw new WebhookStoreError("webhook_delivery_state_conflict", "网站通知配置已变化，请刷新后重试");
+  }
+  const allowedOrigin = siteMode
+    ? (site?.configuration.notifications_enabled ? site.configuration.notification_origin : null)
+    : input.activeAllowedOrigin;
+  if (allowedOrigin === null) {
+    throw new WebhookStoreError("webhook_disabled", "通知功能未启用");
+  }
+  if (row.allowed_origin !== allowedOrigin) {
+    throw new WebhookStoreError("webhook_target_inactive", "通知目标不再属于当前允许的 origin");
+  }
+  const latest = connection
+    .prepare(
+      `SELECT status, delivery_id, lease_expires_at FROM webhook_deliveries
+        WHERE outbox_event_id = ? AND target_id = ?
+        ORDER BY generation DESC LIMIT 1`,
+    )
+    .get(row.outbox_event_id, row.target_id) as { status: string; delivery_id: string; lease_expires_at: bigint | number | null } | undefined;
+  const retryableStatus = latest?.status === "RETRY_WAIT" ||
+    (latest?.status === "LEASED" && latest.lease_expires_at !== null && Number(latest.lease_expires_at) <= input.now);
+  if (!latest || latest.delivery_id !== row.delivery_id || !retryableStatus) {
+    throw new WebhookStoreError("webhook_delivery_state_conflict", "只有等待重试的最新通知才能立即重试");
+  }
+  const effectiveMaximumAttempts = site
+    ? site.configuration.policy.notification_delivery.maximum_attempts
+    : input.maximumAttempts;
+  const previousAttempts = toSafeInteger(row.attempt_count, "webhook attempt count");
+  if (previousAttempts >= effectiveMaximumAttempts) {
+    throw new WebhookStoreError("webhook_delivery_state_conflict", "该通知已达到最大重试次数，请刷新后重新发送");
+  }
+  const compatible = row.target_format !== "NATIVE_JSON_V1";
+  const retryTime = Math.max(input.now, toSafeInteger(row.updated_at, "webhook delivery update time"));
+  const epay = compatible && input.epayCredentials
+    ? prepareEpayAttempt(connection, { orderId: row.order_id, targetUrl: row.target_url, credentials: input.epayCredentials, now: retryTime })
+    : null;
+  if (compatible && !epay) {
+    throw new WebhookStoreError("webhook_signing_key_unavailable", "易支付通知签名密钥不可用");
+  }
+  const nativeKey = readActiveSigningKey(connection, siteMode ? row.api_client_id : undefined);
+  const key = epay?.key ?? nativeKey;
+  if (!key || (!compatible && input.secretFingerprint !== undefined && key.secretFingerprint !== input.secretFingerprint)) {
+    throw new WebhookStoreError("webhook_signing_key_unavailable", "通知签名密钥不可用");
+  }
+  return { row, retryTime, previousAttempts, epay, key };
 }

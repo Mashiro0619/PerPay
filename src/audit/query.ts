@@ -242,6 +242,7 @@ const SAFE_DETAIL_KEYS = new Set([
   "scan_mode", "scan_interval_milliseconds", "provider_account_key", "ingest_run_id", "pages", "created_entries", "duplicate_entries", "isolated_details", "conflicts", "consecutive_failures",
   "processed_entries", "processed_orders", "auto_settled", "failures", "continuation_pending", "processed", "acknowledged", "failed", "pending", "dead_letters",
   "attempt_number", "delivery_outcome",
+  "delivery_count", "accepted_count", "queued_count", "skipped_count", "created_count", "replayed_count",
   "backup_name", "backup_size_bytes", "backup_sha256", "instance_id", "schema_version", "duration_ms", "count", "retained_count", "deleted_count", "deleted_backups", "recovered_temporary_files",
   "quarantine_name", "quarantine_sha256", "quarantine_size_bytes", "quarantined_database_name", "restore_completed",
   "database_bytes_before", "database_bytes_after", "reclaimed_bytes",

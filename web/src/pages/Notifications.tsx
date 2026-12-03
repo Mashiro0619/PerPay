@@ -19,9 +19,9 @@ import {
   ListSummary,
   ListSummaryField,
 } from "@/components/list-primitives";
-import type { ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 
-import { RefreshCw, Settings2 } from "lucide-react";
+import { RefreshCw, RotateCcw, Send, Settings2 } from "lucide-react";
 import { useSearchParams } from "react-router";
 import { Link } from "@/navigation";
 import type { WebhookDeliveryStatus, WebhookDeliverySummary } from "@/api/client";
@@ -34,9 +34,12 @@ import { notificationStatus, notificationsQuery } from "@/api/workspace-queries"
 import { CursorPagination } from "@/components/cursor-pagination";
 import { OverlayRecordList } from "@/components/overlay-record-list";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Spinner } from "@/components/ui/spinner";
 import {
+  summaryBatchKind,
   summaryDeliveryState,
+  useBatchNotificationActions,
   useQuickRetryDelivery,
   useSummaryRedelivery,
 } from "@/components/detail/NotificationEvidence";
@@ -137,6 +140,82 @@ function DeliveryPage({
   });
   const quickRetry = useQuickRetryDelivery();
   const summaryRedelivery = useSummaryRedelivery();
+  const [selectedMap, setSelectedMap] = useState<Map<string, WebhookDeliverySummary>>(() => new Map());
+  const batchActions = useBatchNotificationActions(() => setSelectedMap(new Map()));
+  const pageItems = deliveries.data?.data ?? [];
+  const selectableItems = useMemo(
+    () => pageItems.filter((item) => summaryBatchKind(item) !== null),
+    [pageItems],
+  );
+  const filterKey = JSON.stringify([
+    clientId,
+    status ?? "",
+    pagination.pageKey,
+    listQuery.query.q ?? "",
+    listQuery.query.sortBy ?? "",
+    listQuery.query.sortOrder ?? "",
+    listQuery.query.createdFrom ?? "",
+    listQuery.query.createdTo ?? "",
+  ]);
+  useEffect(() => {
+    setSelectedMap(new Map());
+  }, [filterKey]);
+  useEffect(() => {
+    if (!deliveries.data) return;
+    const valid = new Map(selectableItems.map((item) => [item.delivery_id, item] as const));
+    setSelectedMap((current) => {
+      if (current.size === 0) return current;
+      let changed = false;
+      const next = new Map<string, WebhookDeliverySummary>();
+      for (const [id, previous] of current) {
+        const latest = valid.get(id);
+        if (!latest) {
+          changed = true;
+          continue;
+        }
+        if (latest !== previous) changed = true;
+        next.set(id, latest);
+      }
+      return changed ? next : current;
+    });
+  }, [deliveries.data, selectableItems]);
+
+  const selectedItems = useMemo(() => [...selectedMap.values()], [selectedMap]);
+  const selectedIds = useMemo(() => new Set(selectedMap.keys()), [selectedMap]);
+  const retryTargets = useMemo(
+    () => selectedItems.filter((item) => summaryBatchKind(item) === "retry"),
+    [selectedItems],
+  );
+  const redeliverTargets = useMemo(
+    () => selectedItems.filter((item) => summaryBatchKind(item) === "redeliver"),
+    [selectedItems],
+  );
+  const selectedOnPage = selectableItems.filter((item) => selectedIds.has(item.delivery_id)).length;
+  const allPageSelected = selectableItems.length > 0 && selectedOnPage === selectableItems.length;
+  const somePageSelected = selectedOnPage > 0 && selectedOnPage < selectableItems.length;
+
+  function toggleItem(item: WebhookDeliverySummary, checked: boolean) {
+    if (summaryBatchKind(item) === null) return;
+    setSelectedMap((current) => {
+      const next = new Map(current);
+      if (checked) next.set(item.delivery_id, item);
+      else next.delete(item.delivery_id);
+      return next;
+    });
+  }
+
+  function toggleAllOnPage(checked: boolean) {
+    setSelectedMap(() => {
+      const next = new Map<string, WebhookDeliverySummary>();
+      if (checked) {
+        for (const item of selectableItems) {
+          next.set(item.delivery_id, item);
+        }
+      }
+      return next;
+    });
+  }
+
   function renderRowAction(delivery: WebhookDeliverySummary) {
     const state = summaryDeliveryState(delivery);
     const targetLabel = delivery.order_summary?.product_name ?? label(delivery.event.event_type);
@@ -178,6 +257,40 @@ function DeliveryPage({
     return null;
   }
   const columns: BusinessColumn<WebhookDeliverySummary>[] = [
+    {
+      id: "select",
+      label: "选择",
+      hideable: false,
+      menuHidden: true,
+      align: "center",
+      layout: "select",
+      summaryDefault: false,
+      header: () => (
+        <div className="flex items-center justify-center" data-row-action>
+          <Checkbox
+            aria-label="全选当前页可操作通知"
+            checked={allPageSelected}
+            indeterminate={somePageSelected}
+            disabled={batchActions.busy || selectableItems.length === 0}
+            onCheckedChange={(value) => toggleAllOnPage(Boolean(value))}
+          />
+        </div>
+      ),
+      cell: (delivery) => {
+        const selectable = summaryBatchKind(delivery) !== null;
+        const targetLabel = delivery.order_summary?.product_name ?? label(delivery.event.event_type);
+        return (
+          <div className="flex items-center justify-center" data-row-action>
+            <Checkbox
+              aria-label={"选择通知：" + targetLabel}
+              checked={selectedIds.has(delivery.delivery_id)}
+              disabled={batchActions.busy || !selectable}
+              onCheckedChange={(value) => toggleItem(delivery, Boolean(value))}
+            />
+          </div>
+        );
+      },
+    },
     {
       id: "identity",
       label: "商品 / 通知",
@@ -303,10 +416,12 @@ function DeliveryPage({
       cell: (delivery) => <ListDateTime value={summaryDeliveryState(delivery).nextAttemptAt} />,
     },
   ];
-  if (!clientId) columns.splice(1, 0, { id: "site", label: "网站", layout: "text", summaryDefault: false,
+  const identityIndex = columns.findIndex((column) => column.id === "identity");
+  const identityColumn = columns[identityIndex]!;
+  if (!clientId) columns.splice(identityIndex + 1, 0, { id: "site", label: "网站", layout: "text", summaryDefault: false,
     responsive: { minWidthRem: 48, basis: "container" },
     cell: delivery => <SiteIdentity clientId={delivery.order_summary?.api_client_id} name={delivery.order_summary?.site_name} /> });
-  columns.splice(1, 0,
+  columns.splice(identityIndex + 1, 0,
     { id: "event_type", label: "通知类型", layout: "text", hideable: false, summaryDefault: true, cell: delivery => label(delivery.event.event_type) },
   );
   columns.push(
@@ -379,6 +494,56 @@ function DeliveryPage({
         ]}
       />
       </ListToolbarPart>
+      {selectedItems.length > 0 && (
+        <div
+          role="region"
+          aria-label="已选通知操作"
+          data-notifications-selection-bar
+          className="work-items-selection-bar"
+        >
+          <span className="text-sm font-medium text-foreground">
+            已选 {selectedItems.length} 条通知
+            {retryTargets.length > 0 && redeliverTargets.length > 0
+              ? `（等待重试 ${retryTargets.length} 条，已停止重试 ${redeliverTargets.length} 条）`
+              : ""}
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {retryTargets.length > 0 && (
+              <Button
+                type="button"
+                size="sm"
+                variant="default"
+                disabled={batchActions.busy}
+                onClick={(event) => batchActions.openBatchRetry(retryTargets, event.currentTarget)}
+              >
+                <RotateCcw aria-hidden="true" data-icon="inline-start" />
+                批量立即重试（{retryTargets.length}）
+              </Button>
+            )}
+            {redeliverTargets.length > 0 && (
+              <Button
+                type="button"
+                size="sm"
+                variant={retryTargets.length > 0 ? "outline" : "default"}
+                disabled={batchActions.busy}
+                onClick={(event) => batchActions.openBatchRedeliver(redeliverTargets, event.currentTarget)}
+              >
+                <Send aria-hidden="true" data-icon="inline-start" />
+                批量重新发送（{redeliverTargets.length}）
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={batchActions.busy}
+              onClick={() => setSelectedMap(new Map())}
+            >
+              取消选择
+            </Button>
+          </div>
+        </div>
+      )}
       <OverlayRecordList
         items={(deliveries.data?.data ?? []).map((delivery) => "/notifications/" + delivery.delivery_id)}
         hasPrevious={pagination.canStepPrevious}
@@ -403,10 +568,24 @@ function DeliveryPage({
                   columns={columns}
                   renderSummary={(delivery, context) => {
                     const state = summaryDeliveryState(delivery);
+                    const selectable = summaryBatchKind(delivery) !== null;
+                    const targetLabel = delivery.order_summary?.product_name ?? label(delivery.event.event_type);
                     return (
                     <ListSummary
                       layout="activity"
-                      identity={columns[0]!.cell(delivery, context)}
+                      identity={
+                        <div className="flex min-w-0 items-start gap-2.5">
+                          <div className="pt-0.5" data-row-action>
+                            <Checkbox
+                              aria-label={"选择通知：" + targetLabel}
+                              checked={selectedIds.has(delivery.delivery_id)}
+                              disabled={batchActions.busy || !selectable}
+                              onCheckedChange={(value) => toggleItem(delivery, Boolean(value))}
+                            />
+                          </div>
+                          <div className="min-w-0 flex-1">{identityColumn.cell(delivery, context)}</div>
+                        </div>
+                      }
                       aside={<div data-summary-status><StatusBadge value={state.terminated ? "REVERSED" : delivery.status} label={state.terminated ? "已终止" : undefined} /></div>}
                       context={<div className="activity-summary-context">
                         {!clientId && <SiteIdentity clientId={delivery.order_summary?.api_client_id} name={delivery.order_summary?.site_name} />}
@@ -422,6 +601,7 @@ function DeliveryPage({
                       }
                       actions={renderRowAction(delivery)}
                       details={columns.filter((column) =>
+                        column.id !== "select" &&
                         context.isColumnVisible(column.id) && !context.isSummaryPrimary(column.id),
                       ).map((column) => (
                         <ListSummaryField key={column.id} label={column.label}>
@@ -430,7 +610,7 @@ function DeliveryPage({
                       ))}
                     >
                       {columns.filter((column) =>
-                        !["identity", "status", "event_type"].includes(column.id) &&
+                        !["select", "identity", "status", "event_type"].includes(column.id) &&
                         (column.id !== "next_attempt_at" || !!state.nextAttemptAt) && context.isSummaryPrimary(column.id),
                       ).map((column) => (
                         <ListSummaryField
@@ -474,6 +654,7 @@ function DeliveryPage({
       </QueryView>
       </OverlayRecordList>
       {summaryRedelivery.dialog}
+      {batchActions.dialogs}
     </ListLayout>
     </ListColumnsProvider>
   );
