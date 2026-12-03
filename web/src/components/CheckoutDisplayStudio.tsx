@@ -60,6 +60,7 @@ import { CheckoutAutoReturnField } from "@/components/CheckoutAutoReturnField";
 import { CheckoutBrandAccentPicker } from "@/components/CheckoutBrandAccentPicker";
 import { CheckoutLocalePicker } from "@/components/CheckoutLocalePicker";
 import { CheckoutLogoUpload } from "@/components/CheckoutLogoUpload";
+import { CheckoutDisplayTemplateActions } from "@/components/CheckoutDisplayTemplateActions";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -1444,6 +1445,23 @@ export function CheckoutDisplayStudio({
         </div>
 
         <div className="checkout-studio-topbar-actions order-2 flex shrink-0 items-center gap-2 lg:order-3">
+          <CheckoutDisplayTemplateActions
+            currentSiteId={saved.client_id}
+            currentDisplay={draftNormalized}
+            disabled={busy || logoProcessing || requiresReview}
+            onApplyToDraft={(nextDisplay, sourceLabel) => {
+              setDraftDisplay(normalizeDisplay(nextDisplay));
+              setConfirmedDetailEnabled(
+                Boolean(nextDisplay.checkout_confirmed_detail),
+              );
+              setNameChecked(false);
+              setLogoResetToken((token) => token + 1);
+              save.reset();
+              setFeedback(
+                `已套用${sourceLabel}的外观到草稿，预览确认后请点击保存配置。`,
+              );
+            }}
+          />
           <Button
             type="button"
             variant={panelCollapsed ? "outline" : "ghost"}
