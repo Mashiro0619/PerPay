@@ -29,6 +29,7 @@ export function ReasonDialog<Output>({
   intent = "default",
   description,
   action,
+  reasonRequired = true,
   quickReasons,
   children,
   execute,
@@ -40,6 +41,7 @@ export function ReasonDialog<Output>({
   intent?: "default" | "destructive";
   description: string;
   action: string;
+  reasonRequired?: boolean;
   quickReasons?: readonly string[] | undefined;
   children?: ReactNode;
   execute: (
@@ -57,6 +59,7 @@ export function ReasonDialog<Output>({
     intent,
     description,
     action,
+    reasonRequired,
     quickReasons,
     children,
     execute,
@@ -90,7 +93,9 @@ export function ReasonDialog<Output>({
       mutation.submit(mutation.recovery);
       return;
     }
-    const error = operationReasonError(reason);
+    const error = operationReasonError(reason, {
+      required: snapshot.reasonRequired,
+    });
     setValidation(error);
     if (error) {
       reasonField.current?.focus();
@@ -146,12 +151,14 @@ export function ReasonDialog<Output>({
             )}
             {snapshot.children}
             <Field data-invalid={!!validation} data-disabled={mutation.isPending || undefined}>
-              <FieldLabel htmlFor={reasonId}>操作理由</FieldLabel>
+              <FieldLabel htmlFor={reasonId}>
+                {snapshot.reasonRequired ? "操作理由" : "操作理由（可选）"}
+              </FieldLabel>
               <Textarea
                 ref={reasonField}
                 id={reasonId}
                 name="reason"
-                required
+                required={snapshot.reasonRequired}
                 maxLength={500}
                 rows={3}
                 value={reason}
@@ -163,7 +170,11 @@ export function ReasonDialog<Output>({
                 }
                 onBlur={() => {
                   if (!reasonEdited || mutation.recovery || mutation.conflict) return;
-                  setValidation(operationReasonError(reason));
+                  setValidation(
+                    operationReasonError(reason, {
+                      required: snapshot.reasonRequired,
+                    }),
+                  );
                 }}
                 onChange={(event) => {
                   if (mutation.isBusy() || mutation.recovery) return;

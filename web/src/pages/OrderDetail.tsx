@@ -1,16 +1,19 @@
+import { useRef, useState } from "react";
 import { useQuery } from '@/lib/workspace-query';
 import { useWorkspace, useWorkspaceApi } from "@/workspace";
 import { PageHeaderActions } from "@/components/page-header-actions";
 import { PageHeading } from "@/components/page-heading";
 import { RefreshButton } from "@/components/refresh-button";
 import { useParams } from "react-router";
-import { queryClient, result, type AdminOrderDetail, type AdminOrderEvent, type PaymentMatchDetail } from "@/api/client";
+import { queryClient, refreshOperationalData, result, type AdminOrderDetail, type AdminOrderEvent, type PaymentMatchDetail } from "@/api/client";
 import { Link, useDetailBack } from "@/navigation";
 import { eventExplanation, isHistoricalException } from "@/lib/detail-summary";
 import { money } from "@/lib/format";
 import { label } from "@/lib/labels";
 import { StatusBadge, OrderStatusBadge, paymentBasisDescription } from "@/components/business-status";
 import { AlipayAccountIdentity } from "@/components/alipay-account-identity";
+import { useSuccessToast } from "@/components/Feedback";
+import { ReasonDialog } from "@/components/ReasonDialog";
 import { ListMoney } from "@/components/list-primitives";
 import { OverlaySummary } from "@/components/overlay-actions";
 import { QueryView } from "@/components/request-state";
@@ -65,17 +68,91 @@ function orderTimeline(events: readonly AdminOrderEvent[], matches: readonly Pay
     const operationId = event.details.financial_operation_id;
     const operation = typeof operationId === "string" ? operations.get(operationId) : undefined;
     const explanation = eventExplanation(event);
+    const adminCloseReason = event.event_type === "CHECKOUT_CLOSED" &&
+      event.details.reason === "admin_request" &&
+      typeof event.details.admin_reason === "string" &&
+      event.details.admin_reason.length > 0
+      ? {
+          actorId: typeof event.details.actor_id === "string" ? event.details.actor_id : null,
+          reason: event.details.admin_reason,
+        }
+      : null;
+    const actorReason = operation?.reason
+      ? { actorId: operation.actor_id ?? null, reason: operation.reason }
+      : adminCloseReason;
     return {
       id: event.event_id,
       title: label(event.event_type),
       time: event.occurred_at,
       tone: eventTones[event.event_type] ?? "default",
-      ...(explanation || operation?.reason ? { body: <>
+      ...(explanation || actorReason ? { body: <>
         {explanation && <p>{explanation}</p>}
-        {operation?.reason && <p className="text-foreground">{operation.actor_id ? operation.actor_id + "：" : ""}{operation.reason}</p>}
+        {actorReason && <p className="text-foreground">{actorReason.actorId ? actorReason.actorId + "：" : ""}{actorReason.reason}</p>}
       </> } : {}),
     };
   });
+}
+
+const CLOSE_ORDER_QUICK_REASONS = [
+  "测试订单手动关闭",
+  "买家取消订单",
+  "异常挂单释放金额槽位",
+] as const;
+
+function useCloseOrder(order: AdminOrderDetail) {
+  const api = useWorkspaceApi();
+  const setMessage = useSuccessToast();
+  const [open, setOpen] = useState(false);
+  const finalFocus = useRef<HTMLElement | null>(null);
+  const canClose = order.payment.status === "UNPAID" && order.checkout.status === "OPEN";
+  const action: RecordAction | false = canClose
+    ? {
+        label: "关闭订单",
+        danger: true,
+        onSelect: (trigger) => {
+          finalFocus.current = trigger;
+          setOpen(true);
+        },
+      }
+    : false;
+  const dialog = open && (
+    <ReasonDialog
+      key={order.order_id}
+      intent="destructive"
+      finalFocus={() => finalFocus.current}
+      title="关闭订单收银台"
+      description="关闭后该订单收银台将立即失效，并释放占用的应付金额槽位；不会影响已入账或已确认的收款。"
+      action="确认关闭订单"
+      reasonRequired={false}
+      quickReasons={CLOSE_ORDER_QUICK_REASONS}
+      onClose={() => setOpen(false)}
+      execute={(reason, operationId, signal) =>
+        result(
+          api.closeAdministratorOrder({
+            path: { orderId: order.order_id },
+            body: { operation_id: operationId, ...(reason ? { reason } : {}) },
+            signal,
+          }),
+        )
+      }
+      onSuccess={() => {
+        finalFocus.current = document.getElementById("main-content");
+        setOpen(false);
+        setMessage("订单收银台已关闭");
+        void refreshOperationalData();
+        void queryClient.invalidateQueries({ queryKey: ["order", order.order_id] });
+      }}
+    >
+      <FieldList
+        items={[
+          { label: "商品", value: order.product_name },
+          { label: "商户订单号", kind: "id", value: order.merchant_order_no },
+          { label: "应付金额", kind: "money", value: money(order.payable_amount_cents) },
+        ]}
+      />
+    </ReasonDialog>
+  );
+  return { action, dialog };
 }
 
 function OrderDesk({ order }: { order: AdminOrderDetail }) {
@@ -107,6 +184,7 @@ function OrderDesk({ order }: { order: AdminOrderDetail }) {
     ? notifications.retry.isPending(notifications.actionable.delivery.delivery_id)
     : false;
   const refund = useRefundMark(order);
+  const closeOrder = useCloseOrder(order);
   const associate = useAssociateIncome({ orderId: order.order_id, orderLabel: order.product_name, ...(dispute ? { actionLabel: "重新核对并确认收款" } : {}) });
 
   // A candidate anchored by an association is not anchored again by an exception.
@@ -231,6 +309,7 @@ function OrderDesk({ order }: { order: AdminOrderDetail }) {
       secondary={unresolved
         ? { label: "标记已退款", onSelect: trigger => refund.open(true, trigger, true) }
         : checkout}
+      extra={closeOrder.action}
       menu={[...(refund.action && !unresolved ? [refund.action] : []), ...(unresolved ? [checkout] : [])]}
       technical={technicalEntries([
         { title: "订单技术信息", created: order.created_at, data: order, identifiers: [["内部订单编号", order.order_id], ["网站 ID", order.api_client_id]] },
@@ -238,6 +317,7 @@ function OrderDesk({ order }: { order: AdminOrderDetail }) {
         ...notificationTechnical(notifications.deliveries),
       ])} />
     {refund.dialog}
+    {closeOrder.dialog}
     {associate.dialog}
     {notificationRedelivery.dialog}
   </>;

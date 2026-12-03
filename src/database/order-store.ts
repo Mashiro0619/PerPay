@@ -1,4 +1,5 @@
 import { siteClientIdSchema } from "../sites/model.ts";
+import { assertSiteOrder } from "../sites/admin-scope.ts";
 import { archiveIdentityDigest } from "../archive/keys.ts";
 import { insertEpayOrder, readEpayOrder } from "../epay/store.ts";
 import type { EpayOrderCreation } from "../epay/order.ts";
@@ -7,6 +8,8 @@ import { normalizeListQuery, isDefaultQuery, ORDER_SORT_FIELDS, type ListQuery, 
 import { listKeyset, listSearch, listCreatedDates } from "./list-query.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { z } from "zod";
+import { AdminOperationError, adminOperationIdSchema } from "./admin-operation-store.ts";
 import { OrderClockError, orderClockForDatabase, type OrderClock } from "./order-clock.ts";
 
 import {
@@ -80,6 +83,37 @@ export interface StoredOrderAggregate {
 export interface StoredAdminOrder {
   readonly order: PaymentOrder;
   readonly webhookTarget: StoredWebhookTarget | null;
+}
+
+export const adminCloseOrderRequestSchema = z
+  .object({
+    operation_id: adminOperationIdSchema,
+    reason: z
+      .string()
+      .refine((s) => s.isWellFormed(), "理由须包含有效 Unicode 字符")
+      .transform((s) => s.trim())
+      .refine((s) => Array.from(s).length <= 500, "操作理由最多 500 个字符")
+      .refine(
+        (s) => !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u.test(s),
+        "操作理由不能包含控制字符",
+      )
+      .optional(),
+  })
+  .strict();
+
+export interface AdminCloseOrderInput {
+  readonly orderId: string;
+  readonly expectedClientId?: string | undefined;
+  readonly operationId: string;
+  readonly reason?: string | undefined;
+  readonly actorId: string;
+  readonly requestId?: string | undefined;
+  readonly remoteAddressHash?: string | undefined;
+}
+
+export interface StoredAdminCloseOrderResult {
+  readonly order: StoredAdminOrderDetail;
+  readonly replayed: boolean;
 }
 
 export interface StoredAdminOrderDetail extends StoredAdminOrder {
@@ -852,6 +886,121 @@ export class OrderStore {
     });
   }
 
+  adminCloseOrder(input: AdminCloseOrderInput): StoredAdminCloseOrderResult {
+    adminOperationIdSchema.parse(input.orderId);
+    const validated = adminCloseOrderRequestSchema.parse({
+      operation_id: input.operationId,
+      ...(input.reason !== undefined ? { reason: input.reason } : {}),
+    });
+    const normalizedReason =
+      validated.reason && validated.reason.length > 0 ? validated.reason : null;
+    return this.#database.write((connection) => {
+      assertSiteOrder(connection, input.expectedClientId, input.orderId);
+      const now = this.#logicalNow(connection);
+      let aggregate = readAggregateByAdminId(connection, input.orderId);
+      if (!aggregate) {
+        throw new AdminOperationError(404, "order_not_found", "订单不存在");
+      }
+      // The audit entry keeps the operation ID reserved after the order is archived.
+      const operations = connection.prepare(
+        `SELECT subject_id, actor_id, json_extract(details_json, '$.reason') AS reason
+           FROM audit_events
+          WHERE action = 'orders.checkout_closed' AND actor_type = 'ADMIN'
+            AND outcome = 'SUCCESS' AND subject_type = 'order'
+            AND json_extract(details_json, '$.operation_id') = ?
+          LIMIT 2`,
+      ).all(validated.operation_id) as Array<{ subject_id: string; actor_id: string; reason: string | null }>;
+      const previous = operations[0];
+      if (previous) {
+        if (
+          operations.length !== 1 ||
+          previous.subject_id !== input.orderId ||
+          previous.actor_id !== input.actorId ||
+          (previous.reason ?? null) !== normalizedReason ||
+          aggregate.order.checkoutStatus !== "CLOSED"
+        ) {
+          throw new AdminOperationError(
+            409,
+            "admin_operation_conflict",
+            "操作编号已经用于其他请求，请刷新后重试",
+          );
+        }
+        return {
+          order: {
+            ...mapStoredAdminOrder(aggregate),
+            events: readAdminOrderEvents(connection, input.orderId),
+          },
+          replayed: true,
+        };
+      }
+      if (aggregate.order.checkoutStatus === "CLOSED") {
+        throw new AdminOperationError(
+          409,
+          "order_already_closed",
+          "该订单收银台已关闭，无需重复操作",
+        );
+      }
+      if (aggregate.order.paymentStatus !== "UNPAID") {
+        throw new AdminOperationError(
+          409,
+          "order_close_not_allowed",
+          "订单已确认收款或存在争议，不能手动关闭收银台",
+        );
+      }
+      if (aggregate.order.checkoutStatus === "EXPIRED" || aggregate.order.expiresAt <= now) {
+        throw new AdminOperationError(
+          409,
+          "order_already_expired",
+          "该订单收银台已过期，无需手动关闭",
+        );
+      }
+      const result = connection
+        .prepare(
+          `UPDATE payment_orders
+              SET checkout_status = 'CLOSED',
+                  closed_at = ?,
+                  updated_at = ?,
+                  version = version + 1
+            WHERE order_id = ?
+              AND checkout_status = 'OPEN'
+              AND payment_status = 'UNPAID'
+              AND expires_at > ?`,
+        )
+        .run(now, now, input.orderId, now);
+      assertChangedOnce(result.changes, "administrator checkout close");
+      const nextVersion = aggregate.order.version + 1;
+      insertOrderEvent(connection, {
+        orderId: input.orderId,
+        sequence: nextVersion,
+        type: "CHECKOUT_CLOSED",
+        occurredAt: now,
+        details: {
+          reason: "admin_request",
+          actor_id: input.actorId,
+          ...(normalizedReason !== null ? { admin_reason: normalizedReason } : {}),
+          operation_id: validated.operation_id,
+        },
+        audit: {
+          actorType: "ADMIN",
+          actorId: input.actorId,
+          requestId: input.requestId,
+          remoteAddressHash: input.remoteAddressHash,
+          operationId: validated.operation_id,
+          reason: normalizedReason,
+        },
+      });
+      aggregate = readAggregateByAdminId(connection, input.orderId);
+      if (!aggregate) throw new Error("closed administrator order aggregate cannot be read");
+      return {
+        order: {
+          ...mapStoredAdminOrder(aggregate),
+          events: readAdminOrderEvents(connection, input.orderId),
+        },
+        replayed: false,
+      };
+    });
+  }
+
   publicCheckoutByTokenDigest(tokenDigest: string): StoredOrderAggregate | undefined {
     const current = this.#database.read((connection) => {
       const aggregate = readAggregateByTokenDigest(connection, tokenDigest);
@@ -1125,6 +1274,14 @@ function insertOrderEvent(
     readonly type: "CREATED" | "CHECKOUT_CLOSED" | "CHECKOUT_EXPIRED";
     readonly occurredAt: number;
     readonly details: Readonly<Record<string, unknown>>;
+    readonly audit?: {
+      readonly actorType: "ADMIN";
+      readonly actorId: string;
+      readonly requestId?: string | undefined;
+      readonly remoteAddressHash?: string | undefined;
+      readonly operationId: string;
+      readonly reason: string | null;
+    };
   },
 ): void {
   const detailsJson = JSON.stringify(input.details);
@@ -1151,13 +1308,26 @@ function insertOrderEvent(
     const automatic = input.type === "CHECKOUT_EXPIRED";
     appendAuditEvent(connection, {
       occurredAt: input.occurredAt,
-      actorType: automatic ? "SYSTEM" : scope?.actorType ?? "SYSTEM",
-      actorId: automatic ? undefined : scope?.actorId ?? undefined,
+      actorType: input.audit?.actorType ?? (automatic ? "SYSTEM" : scope?.actorType ?? "SYSTEM"),
+      actorId: input.audit?.actorId ?? (automatic ? undefined : scope?.actorId ?? undefined),
+      requestId: input.audit?.requestId,
+      remoteAddressHash: input.audit?.remoteAddressHash,
       action: input.type === "CREATED" ? "orders.created" : input.type === "CHECKOUT_CLOSED" ? "orders.checkout_closed" : "orders.checkout_expired",
       outcome: "SUCCESS", subjectType: "order", subjectId: input.orderId,
       context: auditSiteContext(connection, String(order.api_client_id)),
-      details: { order_id: input.orderId, order_version: input.sequence,
-        requested_amount_cents: Number(order.requested_amount_cents), payable_amount_cents: Number(order.payable_amount_cents), checkout_status: order.checkout_status },
+      details: {
+        order_id: input.orderId,
+        order_version: input.sequence,
+        requested_amount_cents: Number(order.requested_amount_cents),
+        payable_amount_cents: Number(order.payable_amount_cents),
+        checkout_status: order.checkout_status,
+        ...(input.audit
+          ? {
+              operation_id: input.audit.operationId,
+              ...(input.audit.reason !== null ? { reason: input.audit.reason } : {}),
+            }
+          : {}),
+      },
     });
   }
 }

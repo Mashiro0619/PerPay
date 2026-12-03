@@ -504,6 +504,26 @@ it('covers every registered site route with real foreign resources and scoped po
             'GET /orders/:orderId/checkout': { path: `/orders/${foreign.paid.orderId}/checkout`, successStatus: 302 },
             'GET /orders/:orderId/notifications/deliveries': { path: `/orders/${foreign.paid.orderId}/notifications/deliveries` },
             'PUT /orders/:orderId/refund-mark': { path: `/orders/${foreign.paid.orderId}/refund-mark`, body: mark },
+            'POST /orders/:orderId/actions/close': {
+                path: `/orders/${foreign.paid.orderId}/actions/close`,
+                body: { operation_id: randomUUID(), reason: 'matrix close foreign' },
+                ownerControl: async () => {
+                    const openOrder = f.orders.forSite(b.clientId).create(createOrderRequestSchema.parse({
+                        merchant_order_no: 'matrix-b-close', idempotency_key: 'matrix-b-close',
+                        amount_cents: 26000, product_name: 'matrix-b-close',
+                    })).order;
+                    const closeBody = { operation_id: randomUUID(), reason: 'matrix close order' };
+                    const closePath = `/orders/${openOrder.orderId}/actions/close`;
+                    await denied('POST /orders/:orderId/actions/close foreign open', closePath, 'POST', closeBody);
+                    const closed = await request(b.clientId, closePath, 'POST', closeBody);
+                    assert.equal(closed.status, 200, await closed.clone().text());
+                    assert.equal((await closed.json() as { data: { order: { checkout: { status: string } }; replayed: boolean } }).data.order.checkout.status, 'CLOSED');
+                    await denied('POST /orders/:orderId/actions/close foreign replay', closePath, 'POST', closeBody);
+                    const replayed = await request(b.clientId, closePath, 'POST', closeBody);
+                    assert.equal(replayed.status, 200, await replayed.clone().text());
+                    assert.equal((await replayed.json() as { data: { replayed: boolean } }).data.replayed, true);
+                },
+            },
             'GET /webhooks/deliveries': { path: '/webhooks/deliveries' + foreignOrderQuery, queryBoundaryOnly: true },
             'GET /webhooks/deliveries/:deliveryId': { path: '/webhooks/deliveries/' + foreign.deliveryId },
             'GET /webhooks/deliveries/:deliveryId/attempts': { path: `/webhooks/deliveries/${foreign.deliveryId}/attempts` },

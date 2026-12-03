@@ -78,6 +78,7 @@ const fieldLabels: Readonly<Record<string, string>> = {
   kind: "维护类型", before: "归档截止日期", archive_id: "归档编号", sha256: "文件摘要（SHA-256）", size_bytes: "文件大小（字节）",
   order_count: "订单数量", ledger_count: "流水数量", safety_backup_name: "恢复前安全备份", requires_login: "需重新登录",
   scan_request_id: "查账任务编号", connected: "连接状态",
+  operation_id: "操作编号", reason: "原因", admin_reason: "关闭原因",
 };
 export function auditFieldLabel(field: string): string {
   return fieldLabels[field] ?? fieldLabels[field.split(".").at(-1)!] ?? field;

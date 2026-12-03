@@ -15,7 +15,8 @@ export interface AdminOperationContext {
   readonly now?: number | undefined;
 }
 export type AdminOperationErrorCode = "admin_operation_conflict" | "work_item_not_found" | "work_item_ended"
-  | "site_scope_conflict" | "order_not_found" | "refund_mark_version_conflict" | "refund_mark_not_allowed" | "refund_recording_retired";
+  | "site_scope_conflict" | "order_not_found" | "order_already_closed" | "order_already_expired" | "order_close_not_allowed"
+  | "refund_mark_version_conflict" | "refund_mark_not_allowed" | "refund_recording_retired";
 export class AdminOperationError extends Error {
   readonly status: 404 | 409 | 410;
   readonly code: AdminOperationErrorCode;

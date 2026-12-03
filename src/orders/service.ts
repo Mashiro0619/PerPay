@@ -11,6 +11,7 @@ import type { AppDatabase } from "../database/database.ts";
 import {
   OrderClockError,
   OrderStore,
+  type AdminCloseOrderInput,
   type StoredAdminOrder,
   type StoredAdminOrderDetail,
   type StoredOrderAggregate,
@@ -324,6 +325,19 @@ export class OrderService {
     );
     if (!aggregate) throw orderNotFound();
     return this.#projectOrder(aggregate);
+  }
+
+  adminClose(input: AdminCloseOrderInput): {
+    readonly order: AdminOrderDetailProjection;
+    readonly replayed: boolean;
+  } {
+    const result = this.#runStoreOperation(() =>
+      this.#store.adminCloseOrder(input),
+    );
+    return {
+      order: this.#projectAdminOrderDetail(result.order),
+      replayed: result.replayed,
+    };
   }
 
   publicCheckoutOrderId(token: string): string {

@@ -1949,6 +1949,43 @@ paths:
         '413': { $ref: '#/components/responses/TooLarge' }
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
         '422': { $ref: '#/components/responses/ValidationFailed' }
+  /api/admin/v1/orders/{orderId}/actions/close:
+    post:
+      tags: [Admin Orders]
+      operationId: closeAdministratorOrder
+      summary: Close an open unpaid order checkout from the admin panel
+      description: >-
+        Closes an OPEN and UNPAID order checkout with an optional administrator reason,
+        releasing its amount slot into the cooldown window and recording a permanent audit event.
+        Replaying the same operation_id with identical actor and reason returns the closed order idempotently.
+      x-perpay-requires-same-origin: true
+      security:
+        - AdminSessionCookie: []
+          AdminCsrfCookie: []
+          AdminCsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/AdminOrigin'
+        - $ref: '#/components/parameters/OrderId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AdminCloseOrderRequest' }
+      responses:
+        '200':
+          description: Order checkout closed or original close operation replayed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminCloseOrderEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/AdminUnauthorized' }
+        '403': { $ref: '#/components/responses/FinancialWriteForbidden' }
+        '404': { $ref: '#/components/responses/AdminOrderNotFound' }
+        '409': { $ref: '#/components/responses/AdminOperationConflict' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
   /api/admin/v1/session/logout:
     post:
       tags: [Admin Session]
@@ -6550,6 +6587,63 @@ paths:
           $ref: "#/components/responses/UnsupportedMediaType"
         "422":
           $ref: "#/components/responses/ValidationFailed"
+  /api/admin/v1/sites/{clientId}/orders/{orderId}/actions/close:
+    post:
+      tags:
+        - Admin Orders
+      operationId: siteCloseAdministratorOrder
+      summary: 本站：Close an open unpaid order checkout from the admin panel
+      description: >-
+        Closes an OPEN and UNPAID order checkout scoped to the website with an
+        optional administrator reason, releasing its amount slot into the
+        cooldown window and recording a permanent audit event.
+      x-perpay-requires-same-origin: true
+      security:
+        - AdminSessionCookie: []
+          AdminCsrfCookie: []
+          AdminCsrfHeader: []
+      parameters:
+        - name: clientId
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/AdminOrigin"
+        - $ref: "#/components/parameters/OrderId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminCloseOrderRequest"
+      responses:
+        "200":
+          description: Order checkout closed or original close operation replayed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminCloseOrderEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/AdminUnauthorized"
+        "403":
+          $ref: "#/components/responses/FinancialWriteForbidden"
+        "404":
+          description: "订单不存在，或不属于当前业务网站。"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          $ref: "#/components/responses/AdminOperationConflict"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
   /api/admin/v1/sites/{clientId}/webhooks/deliveries:
     get:
       tags:
@@ -8991,6 +9085,28 @@ components:
           properties:
             operation_id: { $ref: '#/components/schemas/ResourceId' }
             refund_mark: { $ref: '#/components/schemas/AdminRefundMark' }
+    AdminCloseOrderRequest:
+      type: object
+      additionalProperties: false
+      required: [operation_id]
+      properties:
+        operation_id: { $ref: '#/components/schemas/ResourceId' }
+        reason:
+          type: string
+          maxLength: 500
+          description: Optional administrator reason for closing the order checkout (0-500 Unicode characters).
+    AdminCloseOrderEnvelope:
+      type: object
+      additionalProperties: false
+      required: [data]
+      properties:
+        data:
+          type: object
+          additionalProperties: false
+          required: [order, replayed]
+          properties:
+            order: { $ref: '#/components/schemas/AdminOrderDetail' }
+            replayed: { type: boolean }
     AdminWorkItemTypeFilter:
       type: string
       enum: [ALL, FINANCIAL_EXCEPTION, LEDGER_CONFLICT, NOTIFICATION_FAILURE]
@@ -12921,6 +13037,9 @@ components:
         - operation_conflict
         - order_clock_unavailable
         - order_not_found
+        - order_already_closed
+        - order_already_expired
+        - order_close_not_allowed
         - order_archived
         - archive_not_found
         - archive_deleted

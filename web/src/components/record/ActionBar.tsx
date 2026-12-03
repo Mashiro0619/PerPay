@@ -72,9 +72,10 @@ export function technicalEntries(entries: readonly DatedTechnicalEntry[]): Techn
  * RecordAction beside a primary one moves into the menu so the primary button
  * keeps full breathing room.
  */
-export function ActionBar({ primary, secondary, menu = [], menuLabel, technical = [] }: {
+export function ActionBar({ primary, secondary, extra, menu = [], menuLabel, technical = [] }: {
   primary?: ReactNode | RecordAction;
   secondary?: ReactNode | RecordAction;
+  extra?: ReactNode | RecordAction;
   menu?: readonly RecordAction[];
   /** Accessible name of the menu, such as "更多操作，订单操作". */
   menuLabel: string;
@@ -84,7 +85,7 @@ export function ActionBar({ primary, secondary, menu = [], menuLabel, technical 
   const compact = useCompactFooter();
   const [shown, setShown] = useState<string | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
-  if (!primary && !secondary && !menu.length && !technical.length) return null;
+  if (!primary && !secondary && !extra && !menu.length && !technical.length) return null;
   const secondaryAction = isRecordAction(secondary) ? secondary : null;
   const foldSecondary = !!secondaryAction && !!primary && compact;
   const effectiveMenu = foldSecondary ? [secondaryAction, ...menu] : menu;
@@ -92,13 +93,14 @@ export function ActionBar({ primary, secondary, menu = [], menuLabel, technical 
   const visibleSecondary: ReactNode = isRecordAction(secondary)
     ? (foldSecondary ? null : <BarAction action={secondary} variant="outline" />)
     : secondary;
+  const visibleExtra: ReactNode = isRecordAction(extra) ? <BarAction action={extra} variant="outline" /> : extra;
   const key = (entry: TechnicalEntry) => entry.id ?? entry.title;
   return <OverlayActions className="justify-start">
     <ActionMenu align="start" actions={effectiveMenu} label={menuLabel} text="更多" triggerRef={trigger}
       extra={technical.map(entry => <DropdownMenuItem key={key(entry)} onClick={() => setShown(key(entry))}>
         <Code aria-hidden="true" />{entry.title}{entry.note && <> · <span className="text-muted-foreground">{entry.note}</span></>}
       </DropdownMenuItem>)} />
-    {(visiblePrimary || visibleSecondary) && <div data-record-primary-actions className="ml-auto flex min-w-0 flex-wrap justify-end gap-2 max-md:flex-1 max-md:[&>*]:flex-1">{visibleSecondary}{visiblePrimary}</div>}
+    {(visibleExtra || visiblePrimary || visibleSecondary) && <div data-record-primary-actions className="ml-auto flex min-w-0 flex-wrap justify-end gap-2 max-md:flex-1 max-md:[&>*]:flex-1">{visibleExtra}{visibleSecondary}{visiblePrimary}</div>}
     {technical.map(entry => <TechnicalDetailsDialog key={key(entry)} open={shown === key(entry)} onOpenChange={open => setShown(open ? key(entry) : null)}
       finalFocus={() => trigger.current} data={entry.data} identifiers={entry.identifiers ?? []} title={entry.title} />)}
   </OverlayActions>;

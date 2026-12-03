@@ -233,10 +233,10 @@ describe("order detail work surface", () => {
       fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
       expect(await screen.findByRole("region", { name: "收款关联" })).toHaveAttribute("data-section-empty", "true");
       expect(section("payments")).toHaveTextContent("尚未关联收款。");
-      // The one filled action sits in the footer, after the outlined checkout link.
+      // The one filled action sits in the footer, after the outlined checkout link; open unpaid orders also show Close Order directly.
       expect(screen.getAllByRole("button", { name: "人工关联收款" })).toHaveLength(1);
       expect(Array.from(document.querySelectorAll("[data-record-primary-actions] > *")).map(action => action.textContent))
-        .toEqual([status === "OPEN" ? "打开收银台" : "查看收银台结果", "人工关联收款"]);
+        .toEqual(status === "OPEN" ? ["关闭订单", "打开收银台", "人工关联收款"] : ["查看收银台结果", "人工关联收款"]);
     },
   );
 
@@ -754,7 +754,7 @@ describe("order record layout", () => {
     { name: "a confirmed order", data: paidOrder, value: "¥1.01", difference: null, actions: ["查看收银台结果"] },
     { name: "an overpaid order", data: { ...paidOrder, received_amount_cents: 103 }, value: "¥1.03", difference: "多收 ¥0.02", actions: ["查看收银台结果"] },
     { name: "an underpaid order", data: { ...paidOrder, received_amount_cents: 99 }, value: "¥0.99", difference: "少收 ¥0.02", actions: ["查看收银台结果"] },
-    { name: "an unpaid order", data: order, value: "¥1.01", difference: null, actions: ["打开收银台", "人工关联收款"] },
+    { name: "an unpaid order", data: order, value: "¥1.01", difference: null, actions: ["关闭订单", "打开收银台", "人工关联收款"] },
   ])("leads the summary of $name with $value and keeps at most one filled action", async ({ data, value, difference, actions }) => {
     mockData(data, []);
     mount();

@@ -46,6 +46,7 @@ export const SITE_ADMIN_ROUTES = [
     ["GET", "/orders"], ["POST", "/orders/export"], ["POST", "/test-payments"],
     ["GET", "/orders/by-merchant-no/:merchantOrderNo"], ["GET", "/orders/:orderId"],
     ["GET", "/orders/:orderId/checkout"], ["GET", "/orders/:orderId/notifications/deliveries"], ["PUT", "/orders/:orderId/refund-mark"],
+    ["POST", "/orders/:orderId/actions/close"],
     ["GET", "/webhooks/deliveries"], ["GET", "/webhooks/deliveries/:deliveryId"],
     ["GET", "/webhooks/deliveries/:deliveryId/attempts"], ["POST", "/webhooks/deliveries/:deliveryId/actions/redeliver"],
     ["POST", "/webhooks/deliveries/:deliveryId/actions/retry"],

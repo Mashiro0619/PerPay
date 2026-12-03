@@ -149,6 +149,7 @@ import { loadAdminFrontend } from "./web/admin.ts";
 import { type HttpErrorCode } from "./error-codes.ts";
 import { systemAnalytics } from "./system-analytics.ts";
 import { AdminOperationError } from "../database/admin-operation-store.ts";
+import { adminCloseOrderRequestSchema } from "../database/order-store.ts";
 import { adminRefundMarks, adminRefundMarkHistory, refundMarkRequestSchema, setAdminRefundMark } from "../database/admin-refund-mark-store.ts";
 import type { ActivityRecorder } from "../audit/activity.ts";
 import { auditSiteContext, currentAuditContext } from "../audit/context.ts";
@@ -1480,6 +1481,33 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     const orderId = requireOrderId(context.req.param("orderId"));
     const body = await readJson(context, refundMarkRequestSchema, MAX_JSON_BODY_BYTES);
     return context.json({ data: setAdminRefundMark(dependencies.database, orderId, body, settingsAuditContext(context, dependencies)) });
+  });
+
+  app.post("/api/admin/v1/orders/:orderId/actions/close", adminSession, financialWrite, async (context) => {
+    const orderId = requireOrderId(context.req.param("orderId"));
+    const body = await readJson(context, adminCloseOrderRequestSchema, MAX_JSON_BODY_BYTES);
+    const session = requireCurrentSession(context, dependencies.identity);
+    const closed = dependencies.orders.adminClose({
+      orderId,
+      expectedClientId: context.get("adminSiteId"),
+      operationId: body.operation_id,
+      reason: body.reason,
+      actorId: session.session.username,
+      requestId: context.get("requestId"),
+      remoteAddressHash: dependencies.identity.sourceHash(
+        remoteAddress(context, dependencies.config.trustedProxy),
+      ),
+    });
+    return context.json({
+      data: {
+        order: {
+          ...serializeAdminOrderDetail(closed.order, dependencies.database, dependencies.reconciliation),
+          refund_mark: adminRefundMarks(dependencies.database, [closed.order.orderId]).get(closed.order.orderId)!,
+          refund_mark_history: adminRefundMarkHistory(dependencies.database, closed.order.orderId),
+        },
+        replayed: closed.replayed,
+      },
+    });
   });
 
   app.get("/api/admin/v1/settings/admin-access", adminSession, context => {

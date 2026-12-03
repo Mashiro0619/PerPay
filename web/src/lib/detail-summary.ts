@@ -218,6 +218,10 @@ export function eventExplanation(event: AdminOrderEvent): string | null {
     if (event.details.evidence_type === "AMOUNT_INFERRED")
       return "PerPay 按金额和付款时间推断";
   }
+  if (event.event_type === "CHECKOUT_CLOSED") {
+    if (event.details.reason === "admin_request") return "管理员手动关闭";
+    if (event.details.reason === "api_request") return "业务网站接口关闭";
+  }
   return null;
 }
 export function latestAttempt(
