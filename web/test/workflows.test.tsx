@@ -188,16 +188,15 @@ describe("administrator authentication", () => {
   });
 
   it.each(["login", "setup"])(
-    "uses a text-only brand while preserving authentication controls on %s",
+    "keeps authentication chrome minimal while preserving controls on %s",
     (page) => {
       initialization(page === "setup" ? "false" : "true");
       const { container } = renderPage(
         <AuthPage onLogin={vi.fn()} />,
         "/" + page,
       );
-      const brand = screen.getByRole("link", { name: "PerPay" });
-      expect(brand).toHaveAttribute("href", "/");
-      expect(brand.querySelector("img")).toBeNull();
+      expect(container.querySelector(".auth-brand")).toBeNull();
+      expect(container.querySelector("img")).toBeNull();
       expect(
         screen.queryByRole("heading", { name: /每一笔收款/ }),
       ).not.toBeInTheDocument();

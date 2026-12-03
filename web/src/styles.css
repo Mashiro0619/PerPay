@@ -3414,7 +3414,7 @@ a[data-internal-link]:not(:where([class~="group/button"], [data-sidebar], [role^
   .manual-candidate-row .list-money { white-space: normal; overflow-wrap: anywhere; }
 }
 
-/* Authentication stage: focused neutral studio surface for login, setup, and session states. */
+/* Authentication stage: full-bleed silk dot-matrix canvas with seamless 70/30 desktop split and diagonal mobile flow. */
 .auth-stage {
   position: relative;
   isolation: isolate;
@@ -3422,109 +3422,91 @@ a[data-internal-link]:not(:where([class~="group/button"], [data-sidebar], [role^
   display: flex;
   min-height: 100svh;
   flex-direction: column;
-  padding: clamp(16px, 3vw, 24px);
   background-color: var(--background);
-  background-image:
-    radial-gradient(
-      ellipse 68% 56% at 50% 40%,
-      transparent 16%,
-      var(--background) 74%
-    ),
-    radial-gradient(
-      ellipse 64% 44% at 50% -6%,
-      color-mix(in oklab, var(--foreground) 6.5%, transparent),
-      transparent 72%
-    ),
-    linear-gradient(to right, color-mix(in oklab, var(--foreground) 4.5%, transparent) 1px, transparent 1px),
-    linear-gradient(to bottom, color-mix(in oklab, var(--foreground) 4.5%, transparent) 1px, transparent 1px);
-  background-size: 100% 100%, 100% 100%, 40px 40px, 40px 40px;
-  background-position: center, center top, center top, center top;
-  background-repeat: no-repeat, no-repeat, repeat, repeat;
+}
+.auth-silk-canvas {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.auth-art-space {
+  display: none;
+}
+.auth-panel {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-direction: column;
+  padding-top: max(1rem, env(safe-area-inset-top, 0px));
+  padding-bottom: max(1.25rem, env(safe-area-inset-bottom, 0px));
+  padding-inline: max(0.375rem, env(safe-area-inset-left, 0px))
+    max(0.375rem, env(safe-area-inset-right, 0px));
 }
 .auth-topbar {
   display: flex;
   width: 100%;
+  min-width: 0;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
+  gap: 0.5rem 0.75rem;
+  padding-inline: clamp(16px, 4vw, 24px);
 }
-.auth-theme-control button:not([aria-expanded="true"]) {
-  border-color: color-mix(in oklab, var(--border) 90%, transparent);
-  background-color: var(--card);
-  box-shadow: 0 1px 2px oklch(0 0 0 / 5%);
+.auth-theme-control {
+  margin-inline-start: auto;
+  border-radius: var(--radius-md);
 }
-.auth-theme-control button[aria-expanded="true"] {
-  border-color: color-mix(in oklab, var(--border) 90%, transparent);
-  background-color: var(--accent);
-}
-@media (hover: hover) {
-  .auth-theme-control button:hover:not(:disabled):not([aria-expanded="true"]) {
-    background-color: var(--muted);
+@media (min-width: 640px) {
+  .auth-theme-control {
+    background-color: var(--background);
   }
 }
-.auth-stack {
-  margin: auto;
+.auth-theme-control button {
+  color: var(--muted-foreground);
+}
+@media (hover: hover) {
+  .auth-theme-control button:hover:not(:disabled) {
+    color: var(--foreground);
+  }
+}
+.auth-body {
+  margin-top: auto;
+  margin-bottom: clamp(1rem, 11vh, 6.5rem);
+  margin-inline: auto;
   display: flex;
   width: 100%;
   min-width: 0;
-  max-width: 26rem;
+  max-width: 22.5rem;
   flex-direction: column;
-  gap: 1.5rem;
-  padding-block: clamp(1rem, 4vh, 2.5rem);
-}
-.auth-brand {
-  display: inline-flex;
-  min-width: 0;
-  max-width: 100%;
-  align-items: center;
-  justify-content: center;
-  gap: 0.6875rem;
-  align-self: center;
-  border-radius: var(--radius-xl);
-  background-color: var(--background);
-  box-shadow: 0 0 20px 10px var(--background);
-  padding: 0.25rem 0.625rem;
-  text-decoration: none;
-}
-.auth-brand-mark {
-  display: inline-flex;
-  width: 2.25rem;
-  height: 2.25rem;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: center;
-  border-radius: 0.75rem;
-  color: var(--foreground);
-  background: color-mix(in oklab, var(--card) 90%, var(--foreground) 10%);
-  border: 1px solid color-mix(in oklab, var(--foreground) 14%, transparent);
-  box-shadow:
-    inset 0 1px 0 color-mix(in oklab, var(--foreground) 10%, transparent),
-    0 4px 12px -4px oklch(0 0 0 / 16%);
-  transition:
-    border-color var(--motion-fast, 140ms) var(--motion-ease-move, ease),
-    transform var(--motion-fast, 140ms) var(--motion-ease-move, ease);
-}
-@media (hover: hover) {
-  .auth-brand:hover .auth-brand-mark {
-    border-color: color-mix(in oklab, var(--foreground) 24%, transparent);
-  }
-}
-@media (hover: hover) and (prefers-reduced-motion: no-preference) {
-  .auth-brand:hover .auth-brand-mark {
-    transform: translateY(-1px);
-  }
+  padding-block: clamp(1.25rem, 4vh, 2.5rem);
 }
 .auth-card {
   position: relative;
   overflow: visible;
-  --card-spacing: clamp(20px, 5vw, 28px);
-  border-radius: 1rem;
-  background: var(--card);
-  box-shadow:
-    var(--tw-ring-offset-shadow, 0 0 transparent),
-    var(--tw-ring-shadow, 0 0 transparent),
-    inset 0 1px 0 color-mix(in oklab, var(--foreground) 8%, transparent),
-    0 1px 2px oklch(0 0 0 / 6%),
-    0 20px 44px -22px oklch(0 0 0 / 22%);
+  --card-spacing: clamp(16px, 4vw, 24px);
+  border-radius: var(--radius-xl);
+  background-color: var(--background);
+  box-shadow: none;
+  --tw-ring-color: transparent;
+  gap: 1.375rem;
+}
+.auth-card[data-auth-mode="login"] [data-slot="field"] [data-slot="field-label"]:not(.sr-only)::after {
+  content: none;
+}
+.auth-card .auth-input-group,
+.auth-card .auth-input {
+  background-color: color-mix(in oklab, var(--card) 55%, var(--background));
+}
+@media (hover: hover) {
+  .auth-card .auth-input-group:hover:not(:focus-within):not(:has([aria-invalid="true"])),
+  .auth-card .auth-input:hover:not(:focus-visible):not([aria-invalid="true"]) {
+    border-color: color-mix(in oklab, var(--foreground) 24%, var(--input));
+  }
 }
 .auth-state-icon {
   display: inline-flex;
@@ -3563,10 +3545,10 @@ a[data-internal-link]:not(:where([class~="group/button"], [data-sidebar], [role^
   gap: 0.375rem;
 }
 .auth-card-title {
-  font-size: clamp(1.25rem, 1.15rem + 0.4vw, 1.375rem);
+  font-size: clamp(1.25rem, 1.15rem + 0.4vw, 1.4375rem);
   font-weight: 600;
-  letter-spacing: -0.02em;
-  line-height: 1.3;
+  letter-spacing: -0.03em;
+  line-height: 1.25;
 }
 .auth-card-description {
   font-size: 0.875rem;
@@ -3604,33 +3586,60 @@ a[data-internal-link]:not(:where([class~="group/button"], [data-sidebar], [role^
   font-weight: 500;
   letter-spacing: 0.01em;
 }
-.auth-submit-arrow {
-  transition: transform var(--motion-fast, 140ms) var(--motion-ease-move, ease);
-}
-@media (hover: hover) and (prefers-reduced-motion: no-preference) {
-  .auth-submit:hover:not(:disabled) .auth-submit-arrow {
-    transform: translateX(2px);
-  }
-}
-.auth-recovery-row {
+.auth-footer {
   display: flex;
   width: 100%;
   min-width: 0;
+  min-height: 1.75rem;
+  align-items: center;
   justify-content: flex-end;
-  margin-top: -0.25rem;
+  padding-inline: clamp(16px, 4vw, 24px);
 }
 .auth-recovery-trigger {
+  background-color: var(--background);
   color: var(--muted-foreground);
   font-weight: 400;
-  margin-inline-end: -0.25rem;
+  margin-inline-end: -0.5rem;
 }
 @media (hover: hover) {
   .auth-recovery-trigger:hover:not(:disabled) {
+    background-color: var(--muted);
     color: var(--foreground);
   }
 }
 .auth-recovery-trigger[aria-expanded="true"] {
   color: var(--foreground);
+}
+@media (min-width: 1024px) {
+  .auth-stage {
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(min(48vw, 24rem), 1fr);
+  }
+  .auth-art-space {
+    display: block;
+    position: relative;
+    z-index: 1;
+    pointer-events: none;
+  }
+  .auth-panel {
+    padding: 1.625rem clamp(1rem, 2vw, 2rem) 1.5rem;
+  }
+  .auth-topbar,
+  .auth-footer {
+    padding-inline: clamp(16px, 2vw, 24px);
+  }
+  .auth-body {
+    max-width: 22.5rem;
+    margin: auto;
+  }
+  .auth-card {
+    --card-spacing: clamp(18px, 2vw, 24px);
+  }
+}
+@media (forced-colors: active) {
+  .auth-silk-canvas {
+    display: none;
+  }
 }
 
 /* Visual WYSIWYG checkout display customizer studio & live preview canvas. */

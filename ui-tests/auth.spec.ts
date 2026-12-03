@@ -149,13 +149,15 @@ for (const state of ["login", "setup"] as const) {
         return { left: box.left, right: box.right, top: box.top, bottom: box.bottom, width: box.width, height: box.height };
       };
       const card = element.querySelector<HTMLElement>('[data-slot="card"]')!;
+      const recoveryEl = element.querySelector(".auth-footer a[href]");
+      const recoveryBox = recoveryEl ? recoveryEl.getBoundingClientRect() : null;
       return {
         card: bounds('[data-slot="card"]'),
         heading: bounds("h1"),
         passwordGroup: bounds('[data-slot="input-group"]'),
         form: bounds("form"),
-        brand: bounds("a[href]"),
         theme: bounds('button[aria-label^="外观，当前"]'),
+        recoveryLink: recoveryBox ? { left: recoveryBox.left, right: recoveryBox.right, top: recoveryBox.top, bottom: recoveryBox.bottom, width: recoveryBox.width, height: recoveryBox.height } : null,
         cardScrollWidth: card.scrollWidth,
         cardClientWidth: card.clientWidth,
         viewportWidth: document.documentElement.clientWidth,
@@ -165,7 +167,7 @@ for (const state of ["login", "setup"] as const) {
     });
     const verify = async (width: number, textPercent: number, recovery: "closed" | "open") => {
       const geometry = await measure();
-      const { card, heading, passwordGroup, form, brand, theme } = geometry;
+      const { card, heading, passwordGroup, form, theme, recoveryLink } = geometry;
       expect(card.left, "the card remains inside the browser width").toBeGreaterThanOrEqual(0);
       expect(card.right).toBeLessThanOrEqual(geometry.viewportWidth + 1);
       for (const [name, box] of [["heading", heading], ["password group", passwordGroup]] as const) {
@@ -175,7 +177,11 @@ for (const state of ["login", "setup"] as const) {
       }
       expect(Math.abs(heading.left - passwordGroup.left), "title and password control share their left edge").toBeLessThanOrEqual(1);
       expect(Math.abs(heading.right - passwordGroup.right), "title and password control share their right edge").toBeLessThanOrEqual(1);
-      for (const [name, first, second] of [["theme/brand", theme, brand], ["theme/form", theme, form], ["brand/form", brand, form]] as const) {
+      const pairs: Array<readonly [string, typeof form, typeof form]> = [["theme/form", theme, form]];
+      if (recoveryLink) {
+        pairs.push(["theme/recovery", theme, recoveryLink], ["form/recovery", form, recoveryLink]);
+      }
+      for (const [name, first, second] of pairs) {
         const overlapWidth = Math.min(first.right, second.right) - Math.max(first.left, second.left);
         const overlapHeight = Math.min(first.bottom, second.bottom) - Math.max(first.top, second.top);
         expect(overlapWidth <= 1 || overlapHeight <= 1, name + " never overlap, including on a naturally scrolling page").toBe(true);

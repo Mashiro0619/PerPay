@@ -45,17 +45,23 @@ describe("custom system branding", () => {
     expect(await requests[0]!.json()).toMatchObject({ system_name: "星河收款" });
   });
 
-  it("shows escaped public branding on login and reacts in the browser title", () => {
+  it("shows escaped public branding on setup and reacts in the browser title on login", () => {
     const meta = document.createElement("meta");
     meta.name = "perpay-initialized"; meta.content = "true"; document.head.append(meta);
     const name = '<img src=x onerror=alert(1)>';
     setSystemName(name);
-    const { container } = render(<MemoryRouter><LoginForm onLogin={vi.fn()} /></MemoryRouter>);
-    expect(screen.getByRole("link", { name })).toBeVisible();
+    const { container, unmount } = render(<MemoryRouter><LoginForm onLogin={vi.fn()} /></MemoryRouter>);
     expect(document.title).toBe("登录管理后台 · " + name);
     expect(container.querySelector("img")).toBeNull();
     act(() => setSystemName("星河收款"));
     expect(document.title).toBe("登录管理后台 · 星河收款");
+    unmount();
+
+    meta.content = "false";
+    setSystemName(name);
+    const setupView = render(<MemoryRouter><LoginForm onLogin={vi.fn()} /></MemoryRouter>);
+    expect(screen.getByRole("heading", { level: 1, name: "初始化 " + name })).toBeVisible();
+    expect(setupView.container.querySelector("img")).toBeNull();
   });
 
   it("uses the server-provided name in checkout errors and the browser title", () => {

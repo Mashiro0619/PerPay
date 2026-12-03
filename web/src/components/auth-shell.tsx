@@ -1,9 +1,8 @@
-import type { ReactNode } from "react";
-import { Link } from "react-router";
-import { AlertCircle, RotateCw, WalletCards } from "lucide-react";
+import { useRef, type ReactNode } from "react";
+import { AlertCircle, RotateCw } from "lucide-react";
 import { ApiError } from "@/api/client";
-import { useSystemName } from "@/branding";
 import { ThemeControl } from "@/theme";
+import { AuthSilkMatrix } from "@/components/auth-silk-matrix";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -22,34 +21,36 @@ import { Spinner } from "@/components/ui/spinner";
 export function AuthShell({
   children,
   adminAuth = false,
-  showBrand = true,
+  footer,
 }: {
   children: ReactNode;
   adminAuth?: boolean;
-  showBrand?: boolean;
+  footer?: ReactNode;
 }) {
-  const systemName = useSystemName();
+  const stageRef = useRef<HTMLElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const cardRef = useRef<HTMLDivElement | null>(null);
 
   return (
     <main
+      ref={stageRef}
       className="auth-stage"
       data-admin-auth={adminAuth ? "" : undefined}
     >
-      <div className="auth-topbar">
-        <ThemeControl className="auth-theme-control shrink-0" />
-      </div>
-      <div className="auth-stack">
-        {showBrand && (
-          <Link to="/" className="auth-brand">
-            <span className="auth-brand-mark" aria-hidden="true">
-              <WalletCards className="size-[1.125rem]" />
-            </span>
-            <span className="min-w-0 break-all text-lg font-semibold tracking-tight text-foreground">
-              {systemName}
-            </span>
-          </Link>
-        )}
-        {children}
+      <AuthSilkMatrix
+        stageRef={stageRef}
+        panelRef={panelRef}
+        cardRef={cardRef}
+      />
+      <div className="auth-art-space" aria-hidden="true" />
+      <div ref={panelRef} className="auth-panel">
+        <div className="auth-topbar">
+          <ThemeControl className="auth-theme-control shrink-0" />
+        </div>
+        <div ref={cardRef} className="auth-body">
+          {children}
+        </div>
+        <div className="auth-footer">{footer}</div>
       </div>
     </main>
   );
