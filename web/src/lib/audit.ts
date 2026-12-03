@@ -130,7 +130,7 @@ const actions: Readonly<Record<string, string>> = {
   "ledger.conflict_isolation_acknowledged": "确认隔离并关闭冲突", "ledger.conflict_variant_confirmed": "已确认账单变动",
   "reconciliation.sweep": "执行自动对账", "activity.capture_gap": "部分活动日志未记录",
   "backup.scheduler": "备份调度", "backup.run_once": "立即备份", "backup.health": "检查备份状态",
-  "backup.restore": "恢复备份", "backup.delete": "删除备份", "backup.lock.clear": "清理备份锁",
+  "backup.restore": "恢复备份", "backup.delete": "删除备份", "backup.download_requested": "下载备份文件", "backup.lock.clear": "清理备份锁",
   "backup.list": "查看备份列表", "backup.files.list": "查看备份文件", "backup.lock.inspect": "检查备份锁",
   "backup.command.invalid": "无效备份命令", "backup.cycle": "执行备份任务", "backup.retention": "清理过期备份",
   "maintenance.requested": "提交维护任务", "maintenance.completed": "完成维护任务",

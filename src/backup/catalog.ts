@@ -1,11 +1,37 @@
 import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { lstat, opendir } from "node:fs/promises";
+import { constants as fsConstants, createReadStream } from "node:fs";
+import { lstat, open, opendir, type FileHandle } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { LOCAL_BACKUP_NAME_PATTERN, RESTORE_SAFETY_BACKUP_SUFFIX } from "./repository.ts";
 
 const MAXIMUM_BACKUP_FILES = 4_096;
 const MAXIMUM_DIRECTORY_ENTRIES = 16_384;
+const DOWNLOAD_HASH_CHUNK_BYTES = 64 * 1024;
+
+export type BackupDownloadErrorCode =
+  | "backup_not_found"
+  | "backup_changed"
+  | "backup_unavailable";
+
+export class BackupDownloadError extends Error {
+  readonly status: 404 | 409 | 503;
+  readonly code: BackupDownloadErrorCode;
+
+  constructor(status: 404 | 409 | 503, code: BackupDownloadErrorCode, message: string) {
+    super(message);
+    this.name = "BackupDownloadError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export interface OpenedBackupDownload {
+  readonly fileName: string;
+  readonly sizeBytes: number;
+  readonly sha256: string;
+  readonly safetyBackup: boolean;
+  readonly handle: FileHandle;
+}
 
 export interface BackupCatalogItem {
   readonly name: string;
@@ -151,6 +177,132 @@ function filenameTimestamp(value: string): string | null {
   if (!Number.isSafeInteger(timestamp) || timestamp < 0) return null;
   const canonical = new Date(timestamp).toISOString();
   return canonical.replaceAll(":", "-") === value ? canonical : null;
+}
+
+export async function openBackupDownload(
+  backupDirectory: string,
+  name: string,
+  expectedSha256?: string,
+): Promise<OpenedBackupDownload> {
+  const match = LOCAL_BACKUP_NAME_PATTERN.exec(name);
+  if (match?.[1] === undefined || filenameTimestamp(match[1]) === null || basename(name) !== name) {
+    throw new BackupDownloadError(404, "backup_not_found", "备份文件不存在。");
+  }
+  const directory = resolve(backupDirectory);
+  const path = resolve(directory, name);
+  if (dirname(path) !== directory) {
+    throw new BackupDownloadError(404, "backup_not_found", "备份文件不存在。");
+  }
+  let dirIdentity: DirectoryIdentity;
+  try {
+    dirIdentity = await inspectDirectory(directory);
+  } catch (error) {
+    if (isFileSystemError(error, "ENOENT")) {
+      throw new BackupDownloadError(404, "backup_not_found", "备份文件不存在。");
+    }
+    throw new BackupDownloadError(503, "backup_unavailable", "备份目录暂时无法读取，请检查目录及权限后重试。");
+  }
+  let preStat;
+  try {
+    preStat = await lstat(path, { bigint: true });
+  } catch (error) {
+    if (isFileSystemError(error, "ENOENT")) {
+      throw new BackupDownloadError(404, "backup_not_found", "备份文件不存在。");
+    }
+    throw new BackupDownloadError(503, "backup_unavailable", "备份文件暂时无法读取，请检查权限后重试。");
+  }
+  if (
+    !preStat.isFile() ||
+    preStat.isSymbolicLink() ||
+    preStat.nlink !== 1n ||
+    preStat.size <= 0n ||
+    preStat.size > BigInt(Number.MAX_SAFE_INTEGER)
+  ) {
+    throw new BackupDownloadError(409, "backup_changed", "该备份文件当前不可稳定下载，请刷新后重试。");
+  }
+  if (await hasSqliteSidecars(path)) {
+    throw new BackupDownloadError(409, "backup_changed", "备份文件正在写入或存在未合并临时文件，请稍后重试。");
+  }
+  const openFlags =
+    fsConstants.O_RDONLY |
+    (process.platform !== "win32" && typeof fsConstants.O_NOFOLLOW === "number"
+      ? fsConstants.O_NOFOLLOW
+      : 0);
+  let handle: FileHandle;
+  try {
+    handle = await open(path, openFlags);
+  } catch (error) {
+    if (isFileSystemError(error, "ENOENT")) {
+      throw new BackupDownloadError(404, "backup_not_found", "备份文件不存在。");
+    }
+    if (isFileSystemError(error, "ELOOP")) {
+      throw new BackupDownloadError(409, "backup_changed", "该备份文件当前不可稳定下载，请刷新后重试。");
+    }
+    throw new BackupDownloadError(503, "backup_unavailable", "备份文件暂时无法读取，请检查权限后重试。");
+  }
+  try {
+    const openedStat = await handle.stat({ bigint: true });
+    const expectedIdentity = fileIdentity(preStat);
+    if (
+      !openedStat.isFile() ||
+      openedStat.nlink !== 1n ||
+      openedStat.size <= 0n ||
+      openedStat.size > BigInt(Number.MAX_SAFE_INTEGER) ||
+      fileIdentity(openedStat) !== expectedIdentity
+    ) {
+      throw new BackupDownloadError(409, "backup_changed", "备份文件已变化，请刷新备份列表后重试。");
+    }
+    const sha256 = await hashFileHandle(handle);
+    const afterStat = await handle.stat({ bigint: true });
+    if (
+      !afterStat.isFile() ||
+      afterStat.nlink !== 1n ||
+      fileIdentity(afterStat) !== expectedIdentity ||
+      (await hasSqliteSidecars(path))
+    ) {
+      throw new BackupDownloadError(409, "backup_changed", "备份文件在校验期间发生变化，请刷新后重试。");
+    }
+    try {
+      await assertDirectoryIdentity(directory, dirIdentity);
+    } catch {
+      throw new BackupDownloadError(409, "backup_changed", "备份目录在读取期间发生变化，请刷新后重试。");
+    }
+    if (expectedSha256 !== undefined && sha256 !== expectedSha256) {
+      throw new BackupDownloadError(409, "backup_changed", "备份文件已变化，请刷新备份列表后重试。");
+    }
+    let safetyBackup = false;
+    try {
+      const marker = await lstat(`${path}${RESTORE_SAFETY_BACKUP_SUFFIX}`);
+      safetyBackup = marker.isFile() && !marker.isSymbolicLink();
+    } catch (error) {
+      if (!isFileSystemError(error, "ENOENT")) {
+        throw new BackupDownloadError(503, "backup_unavailable", "备份文件状态暂时无法读取，请稍后重试。");
+      }
+    }
+    return Object.freeze({
+      fileName: name,
+      sizeBytes: Number(afterStat.size),
+      sha256,
+      safetyBackup,
+      handle,
+    });
+  } catch (error) {
+    await handle.close().catch(() => undefined);
+    throw error;
+  }
+}
+
+async function hashFileHandle(handle: FileHandle): Promise<string> {
+  const hash = createHash("sha256");
+  const buffer = Buffer.allocUnsafe(DOWNLOAD_HASH_CHUNK_BYTES);
+  let position = 0;
+  for (;;) {
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
+    if (bytesRead === 0) break;
+    hash.update(buffer.subarray(0, bytesRead));
+    position += bytesRead;
+  }
+  return hash.digest("hex");
 }
 
 function isFileSystemError(error: unknown, code: string): boolean {

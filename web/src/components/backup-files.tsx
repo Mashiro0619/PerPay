@@ -1,17 +1,24 @@
-import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { RotateCcw, Trash2 } from "lucide-react";
-import { listManagedBackupFiles, type ManagedBackupFile, type MaintenanceRequest } from "@/api/maintenance";
+import { useEffect, useRef, useState } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { Download, RotateCcw, Trash2 } from "lucide-react";
+import {
+  downloadManagedBackupFile,
+  listManagedBackupFiles,
+  type ManagedBackupFile,
+  type MaintenanceRequest,
+} from "@/api/maintenance";
 import { useMaintenanceAction } from "@/hooks/use-maintenance";
 import { count, dateTime } from "@/lib/format";
 import { BusinessTable, type BusinessColumn } from "@/components/business-table";
 import { CopyValue } from "@/components/copy-value";
-import { QueryView } from "@/components/request-state";
+import { useSuccessToast } from "@/components/Feedback";
+import { ErrorNotice, QueryView } from "@/components/request-state";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/admin-empty";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
 import { Badge } from "@/components/ui/badge";
+import { Spinner } from "@/components/ui/spinner";
 import { MaintenanceConfirmation } from "@/components/maintenance-operation";
 
 export const backupFilesKey = ["backup-files"] as const;
@@ -37,12 +44,56 @@ const columns: BusinessColumn<ManagedBackupFile>[] = [
 export function BackupFiles({ blocked }: { blocked: boolean }) {
   const [open, setOpen] = useState(false);
   const [selection, setSelection] = useState<{ file: ManagedBackupFile; kind: "RESTORE" | "DELETE_BACKUP"; request: MaintenanceRequest } | null>(null);
+  const [downloadingName, setDownloadingName] = useState<string | null>(null);
+  const downloadController = useRef<AbortController | null>(null);
+  const mounted = useRef(true);
+  const setSuccess = useSuccessToast();
   const operation = useMaintenanceAction(() => setOpen(false));
   const files = useQuery({
     queryKey: backupFilesKey,
     queryFn: ({ signal }) => listManagedBackupFiles(signal),
     refetchOnMount: "always",
     retry: false,
+  });
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      downloadController.current?.abort();
+    };
+  }, []);
+  const download = useMutation({
+    networkMode: "always",
+    retry: false,
+    mutationFn: async (file: ManagedBackupFile) => {
+      if (!file.sha256) throw new Error("该备份文件当前不可下载，请刷新后重试。");
+      downloadController.current?.abort();
+      const controller = new AbortController();
+      downloadController.current = controller;
+      setDownloadingName(file.name);
+      try {
+        const blob = await downloadManagedBackupFile(file.name, file.sha256, controller.signal);
+        return { file, blob };
+      } finally {
+        if (downloadController.current === controller) {
+          downloadController.current = null;
+        }
+        if (mounted.current) {
+          setDownloadingName((current) => (current === file.name ? null : current));
+        }
+      }
+    },
+    onSuccess: ({ file, blob }) => {
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = file.name;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setSuccess("备份文件已开始下载。如需异地容灾，请将主密钥与备份文件分开保存。");
+    },
   });
   function choose(file: ManagedBackupFile, kind: "RESTORE" | "DELETE_BACKUP") {
     if (!file.sha256 || !operation.reset()) return;
@@ -51,21 +102,43 @@ export function BackupFiles({ blocked }: { blocked: boolean }) {
   }
   const fileColumns: BusinessColumn<ManagedBackupFile>[] = [...columns, {
     id: "actions", label: "操作", layout: "actions", hideable: false,
-    cell: file => <ButtonGroup aria-label={file.name + " 操作"}>
-      <Button variant="outline" size="sm" aria-label={"恢复 " + file.name} disabled={blocked || operation.pending || operation.unknown || !file.sha256} onClick={() => choose(file, "RESTORE")}>
-        <RotateCcw data-icon="inline-start" />恢复
-      </Button>
-      <Button variant="outline" size="sm" aria-label={"永久删除 " + file.name} disabled={blocked || operation.pending || operation.unknown || !file.sha256} onClick={() => choose(file, "DELETE_BACKUP")}>
-        <Trash2 data-icon="inline-start" />永久删除
-      </Button>
-    </ButtonGroup>,
+    cell: file => {
+      const isDownloading = download.isPending && downloadingName === file.name;
+      return <ButtonGroup aria-label={file.name + " 操作"}>
+        <Button
+          variant="outline"
+          size="sm"
+          aria-label={"下载 " + file.name}
+          disabled={blocked || download.isPending || operation.pending || !file.sha256}
+          onClick={() => download.mutate(file)}
+        >
+          {isDownloading ? (
+            <Spinner aria-hidden="true" data-icon="inline-start" />
+          ) : (
+            <Download data-icon="inline-start" aria-hidden="true" />
+          )}
+          {isDownloading ? "下载中…" : "下载"}
+        </Button>
+        <Button variant="outline" size="sm" aria-label={"恢复 " + file.name} disabled={blocked || download.isPending || operation.pending || operation.unknown || !file.sha256} onClick={() => choose(file, "RESTORE")}>
+          <RotateCcw data-icon="inline-start" />恢复
+        </Button>
+        <Button variant="outline" size="sm" aria-label={"永久删除 " + file.name} disabled={blocked || download.isPending || operation.pending || operation.unknown || !file.sha256} onClick={() => choose(file, "DELETE_BACKUP")}>
+          <Trash2 data-icon="inline-start" />永久删除
+        </Button>
+      </ButtonGroup>;
+    },
   }];
   return <><Card size="sm" data-backup-files>
     <CardHeader>
       <CardTitle role="heading" aria-level={2}>备份文件</CardTitle>
-      <CardDescription>{files.data ? "共 " + count(files.data.data.items.length) + " 份，按生成时间倒序排列。" : "查看备份目录中保存的文件。"}</CardDescription>
+      <CardDescription>
+        {files.data
+          ? "共 " + count(files.data.data.items.length) + " 份，按生成时间倒序排列。下载留存时请将主密钥与备份文件分开保存。"
+          : "查看备份目录中保存的文件；下载留存时请将主密钥与备份文件分开保存。"}
+      </CardDescription>
     </CardHeader>
     <CardContent className="flex min-w-0 flex-col gap-3">
+      <ErrorNotice error={download.error} />
       {operation.unknown && <Button variant="outline" className="self-start" onClick={() => setOpen(true)}>查询上次提交的任务</Button>}
       <QueryView query={files}>
         {({ data }) => data.items.length ? <BusinessTable

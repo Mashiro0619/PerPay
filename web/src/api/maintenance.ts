@@ -1,4 +1,4 @@
-import { result, type BackupFile } from "@/api/client";
+import { ApiError, getSessionRequestGeneration, result, type BackupFile } from "@/api/client";
 import { client } from "@/api/generated/client.gen";
 
 export type MaintenanceKind = "BACKUP" | "RESTORE" | "DELETE_BACKUP" | "ARCHIVE";
@@ -45,4 +45,39 @@ export async function startMaintenance(request: MaintenanceRequest, signal: Abor
 
 export async function listManagedBackupFiles(signal: AbortSignal): Promise<{ data: { items: ManagedBackupFile[] } }> {
   return result(client.get<{ 200: { data: { items: ManagedBackupFile[] } } }>({ url: "/api/admin/v1/system/backups", signal }));
+}
+
+export async function downloadManagedBackupFile(
+  name: string,
+  expectedSha256: string,
+  signal: AbortSignal,
+): Promise<Blob> {
+  const generation = getSessionRequestGeneration();
+  const response = await client.get<Blob>({
+    url: "/api/admin/v1/system/backups/{name}/download",
+    path: { name },
+    query: { expected_sha256: expectedSha256 },
+    parseAs: "blob",
+    signal,
+  });
+  signal.throwIfAborted();
+  if (generation !== getSessionRequestGeneration()) {
+    throw new DOMException("管理员会话已变化，已忽略旧请求结果。", "AbortError");
+  }
+  if (response.error instanceof Error && response.error.name === "AbortError") {
+    throw response.error;
+  }
+  if (!response.response?.ok) {
+    throw new ApiError(response.response, response.error);
+  }
+  if (
+    response.error !== undefined ||
+    !(response.data instanceof Blob) ||
+    !/^(application\/vnd\.sqlite3|application\/octet-stream)(;|$)/i.test(
+      response.response.headers.get("content-type") ?? "",
+    )
+  ) {
+    throw new Error("未收到完整的备份文件，请重新下载。");
+  }
+  return response.data;
 }

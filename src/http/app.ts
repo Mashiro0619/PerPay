@@ -39,7 +39,7 @@ import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { z } from "zod";
 
 import type { BackupHealth } from "../backup/runner.ts";
-import { createBackupCatalogProvider } from "../backup/catalog.ts";
+import { BackupDownloadError, createBackupCatalogProvider, openBackupDownload } from "../backup/catalog.ts";
 import type { AppConfig } from "../config.ts";
 import type { AppDatabase } from "../database/database.ts";
 import { IdentityError, IdentityService, MIN_ADMIN_PASSWORD_CHARACTERS, type AuthenticatedSession } from "../identity/service.ts";
@@ -903,6 +903,62 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       return context.json({ data: await backupCatalog() });
     } catch {
       throw new HttpApiError(503, "backup_list_unavailable", "备份文件列表暂时无法读取，请检查备份目录及读取权限后重试。");
+    }
+  });
+
+  app.get("/api/admin/v1/system/backups/:name/download", adminSession, async (context) => {
+    // Hono routes HEAD through GET and discards the response body.
+    if (context.req.method === "HEAD") {
+      return context.body(null, 405, { allow: "GET" });
+    }
+    if (dependencies.demoMode) {
+      throw new HttpApiError(403, "demo_read_only", "演示模式不支持下载备份文件。");
+    }
+    const parsedQuery = z
+      .object({
+        expected_sha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+      })
+      .strict()
+      .safeParse(context.req.query());
+    if (!parsedQuery.success) {
+      throw new HttpApiError(422, "validation_failed", "备份下载校验参数无效。");
+    }
+    const session = requireCurrentSession(context, dependencies.identity);
+    const file = await openBackupDownload(
+      dependencies.config.backupDir,
+      context.req.param("name"),
+      parsedQuery.data.expected_sha256,
+    );
+    try {
+      dependencies.database.write((connection) =>
+        appendAuditEvent(connection, {
+          occurredAt: dependencies.clock?.() ?? Date.now(),
+          actorType: "ADMIN",
+          actorId: session.session.username,
+          action: "backup.download_requested",
+          outcome: "SUCCESS",
+          subjectType: "backup",
+          subjectId: file.fileName,
+          requestId: context.get("requestId"),
+          context: { siteId: null, siteName: null },
+          details: {
+            backup_name: file.fileName,
+            backup_sha256: file.sha256,
+            backup_size_bytes: file.sizeBytes,
+          },
+        }),
+      );
+      const stream = file.handle.createReadStream({ start: 0, autoClose: true });
+      return context.body(Readable.toWeb(stream) as ReadableStream, 200, {
+        "content-type": "application/vnd.sqlite3",
+        "content-length": String(file.sizeBytes),
+        "content-disposition": `attachment; filename="${file.fileName}"`,
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+      });
+    } catch (error) {
+      await file.handle.close().catch(() => undefined);
+      throw error;
     }
   });
 
@@ -2344,6 +2400,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   );
 
   app.onError((error, context) => {
+    if (error instanceof BackupDownloadError) return errorResponse(context, error.status, error.code, error.message);
     if (error instanceof MaintenanceError) return errorResponse(context, error.status, error.code, error.message);
     if (error instanceof SelfUpdateError) return errorResponse(context, error.status, error.code, error.message);
     if (error instanceof HistoryArchiveError) return errorResponse(context,

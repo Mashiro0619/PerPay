@@ -1114,6 +1114,76 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /api/admin/v1/system/backups/{name}/download:
+    get:
+      tags: [System]
+      operationId: downloadBackupFile
+      summary: 下载备份文件
+      description: >-
+        流式下载备份目录中指定的 SQLite 备份文件，并记录永久核心审计日志。
+        演示模式下禁用；若传入 expected_sha256 且与文件当前摘要不一致，返回 409。
+      security:
+        - AdminSessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - name: name
+          in: path
+          required: true
+          description: 备份文件名
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 256
+        - name: expected_sha256
+          in: query
+          required: false
+          description: 可选的预期 SHA-256 摘要（64 位小写十六进制），用于防止下载已变化的备份文件。
+          schema:
+            type: string
+            pattern: '^[0-9a-f]{64}$'
+      responses:
+        '200':
+          description: 备份 SQLite 文件
+          headers:
+            Content-Disposition:
+              schema: { type: string }
+              description: attachment; filename="perpay.sqlite3.backup-..."
+            Content-Length:
+              schema: { type: integer, minimum: 1 }
+          content:
+            application/vnd.sqlite3:
+              schema: { type: string, format: binary }
+        '401': { $ref: '#/components/responses/AdminUnauthorized' }
+        '403':
+          description: demo_read_only；演示模式禁止下载备份文件。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '404':
+          description: backup_not_found；备份文件不存在。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '409':
+          description: backup_changed；备份文件已变化或当前不可稳定读取。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '422':
+          description: validation_failed；查询参数无效。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '503':
+          description: backup_unavailable；备份目录或文件暂不可用。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /api/admin/v1/maintenance/jobs:
     get:
       tags: [Maintenance]
@@ -12810,6 +12880,9 @@ components:
         - asset_not_found
         - auth_rate_limited
         - backup_list_unavailable
+        - backup_not_found
+        - backup_changed
+        - backup_unavailable
         - maintenance_job_not_found
         - maintenance_operation_conflict
         - maintenance_in_progress
