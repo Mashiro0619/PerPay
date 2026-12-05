@@ -1,5 +1,6 @@
 import { useId } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { Scale, Shuffle, Target } from "lucide-react";
 import {
   accountChoiceLabel,
   accountState,
@@ -7,16 +8,15 @@ import {
   type AlipayAccount,
   type SiteCollection,
 } from "@/lib/alipay-accounts";
-import { count } from "@/lib/format";
+import { cn } from "@/lib/utils";
 import { Link } from "@/navigation";
+import { StatusPill } from "@/components/admin/status-pill";
 import { ErrorNotice, Loading } from "@/components/request-state";
-import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Input } from "@/components/ui/input";
-import { Item, ItemContent, ItemDescription, ItemGroup, ItemTitle } from "@/components/ui/item";
 import {
   Field,
+  FieldContent,
   FieldDescription,
   FieldError,
   FieldGroup,
@@ -25,7 +25,8 @@ import {
   FieldSet,
   FieldTitle,
 } from "@/components/ui/field";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { Input } from "@/components/ui/input";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import {
   Select,
   SelectContent,
@@ -34,17 +35,44 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Slider } from "@/components/ui/slider";
 
-const modes = [
-  ["FIXED", "指定账号"],
-  ["RANDOM", "随机分配"],
-  ["WEIGHTED", "按权重分配"],
+const MODES = [
+  {
+    value: "FIXED",
+    label: "指定单一账号",
+    description: "所有新订单固定分配到同一个支付宝收款号。",
+    icon: Target,
+  },
+  {
+    value: "RANDOM",
+    label: "多号随机均分",
+    description: "在已勾选的可用账号间等概率轮询分配，分散并发金额槽位。",
+    icon: Shuffle,
+  },
+  {
+    value: "WEIGHTED",
+    label: "按权重比例分配",
+    description: "为每个收款号设置流量权重（1–100），主力号承接更多订单。",
+    icon: Scale,
+  },
 ] as const;
 
-function collectionAvailability(account: AlipayAccount): string {
-  if (account.environment !== "PRODUCTION" || !account.enabled || !account.configured) return accountState(account);
-  if (!account.health) return "已配置，收款状态待确认";
-  return account.health.collection_ready ? "当前可收款" : "暂不可收款";
+function collectionAvailability(account: AlipayAccount): {
+  label: string;
+  tone: "success" | "warning" | "neutral";
+} {
+  if (
+    account.environment !== "PRODUCTION" ||
+    !account.enabled ||
+    !account.configured
+  ) {
+    return { label: accountState(account), tone: "neutral" };
+  }
+  if (!account.health) return { label: "状态核实中", tone: "warning" };
+  return account.health.collection_ready
+    ? { label: "查账与收款就绪", tone: "success" }
+    : { label: "暂不可收款", tone: "warning" };
 }
 
 export function SiteCollectionFields({
@@ -61,36 +89,29 @@ export function SiteCollectionFields({
   hideHeading?: boolean;
 }) {
   const accounts = useQuery(alipayAccountsQuery);
-  const catalog = new Map(accounts.data?.data.map((account) => [account.id, account]) ?? []);
-  const current = accounts.isSuccess && !accounts.isFetching && !accounts.isPaused;
-  const configured = value.accounts;
+
   return (
     <FieldSet disabled={disabled}>
       {hideHeading ? (
-        <FieldLegend className="sr-only">收款账号</FieldLegend>
+        <FieldLegend className="sr-only">收款账号分配</FieldLegend>
       ) : (
         <>
-          <FieldLegend>收款账号</FieldLegend>
+          <FieldLegend>收款账号与分配策略</FieldLegend>
           <FieldDescription>
-            每笔新订单按此规则分配账号。已创建订单继续使用原账号和收款码。
+            每笔新订单按此规则选择收款码；已生成的在途订单不受后续修改影响。
           </FieldDescription>
         </>
       )}
+
       {accounts.isError && (
         <ErrorNotice
           error={accounts.error}
-          retry={() => {
-            void accounts.refetch();
-          }}
-          retainedData={configured.length > 0 || !!accounts.data}
+          retry={() => void accounts.refetch()}
+          retainedData={value.accounts.length > 0 || Boolean(accounts.data)}
         />
       )}
-      {accounts.isError && configured.length > 0 && (
-        <p className="text-xs text-muted-foreground">
-          以下保留已保存的账号分配；当前账号资料与可用状态未确认。
-        </p>
-      )}
-      {accounts.isPending && configured.length === 0 ? (
+
+      {accounts.isPending && value.accounts.length === 0 ? (
         <Loading label="正在读取收款账号…" />
       ) : accounts.data ? (
         <CollectionChoices
@@ -101,53 +122,6 @@ export function SiteCollectionFields({
           error={error}
         />
       ) : null}
-      {configured.length > 0 && (
-        <div className="flex min-w-0 flex-col gap-2 pt-1" data-site-collection-summary>
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-muted-foreground">当前已分配账号状态</span>
-            {accounts.isPaused ? (
-              <span role="status" className="text-xs text-muted-foreground">等待网络恢复，账号可用状态未确认。</span>
-            ) : accounts.isFetching ? (
-              <span role="status" className="text-xs text-muted-foreground">正在同步账号状态…</span>
-            ) : null}
-          </div>
-          <ItemGroup aria-label="已分配收款账号" className="gap-2">
-            {configured.map((selected) => {
-              const account = catalog.get(selected.account_id);
-              const status = !current
-                ? "可用状态待确认"
-                : account
-                  ? collectionAvailability(account)
-                  : "账号不存在或已删除，请核对历史配置";
-              const ready = status === "当前可收款";
-              return (
-                <Item key={selected.account_id} size="xs" role="listitem" className="settings-collection-card">
-                  <ItemContent className="min-w-0 gap-1">
-                    <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                      <ItemTitle className="line-clamp-none wrap-anywhere">
-                        {account?.name ?? selected.account_id}
-                      </ItemTitle>
-                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                        <Badge variant={ready ? "success" : "outline"}>{status}</Badge>
-                        {value.mode === "WEIGHTED" && (
-                          <Badge variant="secondary" className="tabular-nums">
-                            权重 {count(selected.weight ?? 1)}
-                          </Badge>
-                        )}
-                      </div>
-                    </div>
-                    {account && (
-                      <ItemDescription className="line-clamp-none font-mono text-xs wrap-anywhere">
-                        账号 ID：{selected.account_id}
-                      </ItemDescription>
-                    )}
-                  </ItemContent>
-                </Item>
-              );
-            })}
-          </ItemGroup>
-        </div>
-      )}
     </FieldSet>
   );
 }
@@ -166,225 +140,323 @@ export function CollectionChoices({
   error?: string | undefined;
 }) {
   const id = useId();
-  const available = accounts.filter(
-    (account) => account.environment === "PRODUCTION" && account.enabled && account.configured,
-  );
-  const selected = new Set(value.accounts.map((account) => account.account_id));
-  const choices = accounts.filter(
-    (account) => selected.has(account.id) || available.includes(account),
-  );
-  const labels = new Map(choices.map(account => [account.id, accountChoiceLabel(account, choices)]));
-  const total = value.accounts.reduce(
-    (sum, account) => sum + (account.weight ?? 1),
-    0,
-  );
-  function setMode(mode: SiteCollection["mode"]) {
-    onChange({
-      mode,
-      accounts:
-        mode === "FIXED"
-          ? value.accounts
-              .slice(0, 1)
-              .map((account) => ({ ...account, weight: 1 }))
-          : value.accounts,
-    });
+  const production = accounts.filter((a) => a.environment === "PRODUCTION");
+  const eligible = production.filter((a) => a.enabled && a.configured);
+  const eligibleIds = new Set(eligible.map((a) => a.id));
+  const selectedIds = new Set(value.accounts.map((a) => a.account_id));
+  const byId = new Map(accounts.map((a) => [a.id, a]));
+  const boundInactive = value.accounts
+    .filter((entry) => !eligibleIds.has(entry.account_id))
+    .map((entry) => byId.get(entry.account_id))
+    .filter((acc): acc is AlipayAccount => Boolean(acc));
+  const missingBoundIds = value.accounts
+    .filter((entry) => !byId.has(entry.account_id))
+    .map((entry) => entry.account_id);
+  const displayAccounts = [...eligible, ...boundInactive];
+  const singleOnly =
+    eligible.length === 1 &&
+    boundInactive.length === 0 &&
+    missingBoundIds.length === 0;
+
+  if (eligible.length === 0 && boundInactive.length === 0 && missingBoundIds.length === 0) {
+    return (
+      <div className="rounded-xl border border-dashed p-5 text-sm">
+        <p className="font-medium text-foreground">暂无可用的支付宝收款账号</p>
+        <p className="mt-1 text-xs text-muted-foreground">
+          请先前往收款渠道完成应用密钥与收款码配置，并开启接收新订单。
+        </p>
+        <Link
+          global
+          to="/settings/accounts"
+          className={cn(buttonVariants({ variant: "outline", size: "sm" }), "mt-3")}
+        >
+          前往配置收款渠道
+        </Link>
+      </div>
+    );
   }
+
+  function changeMode(nextMode: SiteCollection["mode"]) {
+    if (nextMode === "FIXED") {
+      const first =
+        value.accounts[0]?.account_id ?? eligible[0]?.id ?? displayAccounts[0]?.id ?? "";
+      onChange({
+        mode: "FIXED",
+        accounts: first ? [{ account_id: first, weight: 1 }] : [],
+      });
+      return;
+    }
+    const current =
+      value.accounts.length > 0
+        ? value.accounts
+        : eligible.slice(0, 1).map((a) => ({ account_id: a.id, weight: 1 }));
+    onChange({ mode: nextMode, accounts: current });
+  }
+
+  const fixedOptions = [
+    ...displayAccounts.map((acc) => {
+      const inactive = !eligibleIds.has(acc.id);
+      const baseLabel = accountChoiceLabel(acc, accounts);
+      return {
+        value: acc.id,
+        label: inactive ? `${baseLabel}（${accountState(acc)}）` : baseLabel,
+      };
+    }),
+    ...missingBoundIds.map((missingId) => ({
+      value: missingId,
+      label: `${missingId}（账号不存在）`,
+    })),
+  ];
+
+  if (singleOnly && value.mode === "FIXED") {
+    const lone = eligible[0]!;
+    const avail = collectionAvailability(lone);
+    const assigned = value.accounts[0]?.account_id === lone.id;
+    return (
+      <FieldGroup>
+        <Field data-invalid={Boolean(error)}>
+          <FieldLabel>当前可用收款账号</FieldLabel>
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card px-4 py-3">
+            <div className="min-w-0">
+              <div className="truncate text-sm font-medium text-foreground">
+                {accountChoiceLabel(lone, production)}
+              </div>
+              <div className="truncate font-mono text-xs text-muted-foreground">
+                {lone.app_id ? `AppID: ${lone.app_id}` : lone.id}
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <StatusPill tone={avail.tone} dot={false}>
+                {avail.label}
+              </StatusPill>
+              {!assigned && (
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs">
+                  <Checkbox
+                    checked={assigned}
+                    onCheckedChange={(checked) => {
+                      if (checked) {
+                        onChange({
+                          mode: "FIXED",
+                          accounts: [{ account_id: lone.id, weight: 1 }],
+                        });
+                      }
+                    }}
+                  />
+                  <span>绑定此账号</span>
+                </label>
+              )}
+            </div>
+          </div>
+          <FieldDescription>
+            当前仅有 1 个可用收款账号，默认固定分配。添加 2 个及以上账号后可开启随机均分或权重分流。
+            <Link
+              global
+              to="/settings/accounts/new"
+              className="ml-1 whitespace-nowrap underline underline-offset-4"
+            >
+              添加收款账号
+            </Link>
+          </FieldDescription>
+          {error && <FieldError>{error}</FieldError>}
+        </Field>
+      </FieldGroup>
+    );
+  }
+
   return (
     <FieldGroup>
-      <Field data-invalid={!!error}>
-        <FieldTitle id={id + "-mode"}>分配方式</FieldTitle>
-        <ToggleGroup
-          value={[value.mode]}
-          onValueChange={(values) => {
-            const next = values[0];
-            if (next === "FIXED" || next === "RANDOM" || next === "WEIGHTED")
-              setMode(next);
-          }}
-          variant="outline"
-          disabled={disabled}
-          aria-labelledby={id + "-mode"}
-          aria-describedby={
-            error ? id + "-mode-hint " + id + "-mode-error" : id + "-mode-hint"
-          }
-        >
-          {modes.map(([mode, label]) => (
-            <ToggleGroupItem key={mode} value={mode}>
-              {label}
-            </ToggleGroupItem>
-          ))}
-        </ToggleGroup>
-        <FieldDescription id={id + "-mode-hint"}>
-          {value.mode === "FIXED"
-            ? "仅使用指定账号，暂不可用时不会切换。"
-            : value.mode === "RANDOM"
-              ? "从选中且可用的账号中等概率分配。"
-              : "权重越大，分配新订单的机会越多。暂不可用的账号会跳过。"}
-        </FieldDescription>
-        {error && <FieldError id={id + "-mode-error"}>{error}</FieldError>}
-      </Field>
-      {value.mode === "FIXED" ? (
-        <Field data-invalid={!!error} data-disabled={disabled}>
-          <FieldLabel htmlFor={id + "-account"}>支付宝账号</FieldLabel>
-          <Select
-            value={value.accounts[0]?.account_id ?? null}
-            onValueChange={(accountId) =>
-              onChange({
-                ...value,
-                accounts: accountId
-                  ? [{ account_id: accountId, weight: 1 }]
-                  : [],
-              })
-            }
-            items={choices.map((account) => ({
-              value: account.id,
-              label: labels.get(account.id)!,
-            }))}
-            disabled={disabled}
+      {eligible.length === 0 && (
+        <div className="rounded-xl border border-amber-500/30 bg-amber-500/8 px-4 py-3 text-xs text-foreground">
+          当前绑定的收款账号均已暂停或未完成配置，新订单将无法分配收款码。请先前往
+          <Link
+            global
+            to="/settings/accounts"
+            className="mx-1 font-medium underline underline-offset-4"
           >
-            <SelectTrigger
-              id={id + "-account"}
-              className="w-full min-w-0 whitespace-normal data-[size=default]:h-auto data-[size=default]:min-h-8 *:data-[slot=select-value]:line-clamp-none *:data-[slot=select-value]:block"
-              aria-invalid={!!error}
-              aria-describedby={error ? id + "-mode-error" : undefined}
-            >
-              <SelectValue className="min-w-0 whitespace-normal wrap-anywhere" placeholder="请选择收款账号" />
+            收款渠道
+          </Link>
+          恢复或添加可用账号。
+        </div>
+      )}
+
+      {/* Official shadcn RadioGroup Choice Cards */}
+      {!singleOnly && (
+      <Field>
+        <FieldLabel>分配模式</FieldLabel>
+        <RadioGroup
+          value={value.mode}
+          disabled={disabled}
+          onValueChange={(val) => changeMode(val as SiteCollection["mode"])}
+          className="grid grid-cols-1 gap-2.5 sm:grid-cols-3"
+        >
+          {MODES.map((m) => {
+            const Icon = m.icon;
+            const checked = value.mode === m.value;
+            return (
+              <FieldLabel
+                key={m.value}
+                htmlFor={`${id}-mode-${m.value}`}
+                className={cn(
+                  "cursor-pointer rounded-xl border p-3.5 transition-colors",
+                  checked
+                    ? "border-primary bg-primary/4 ring-1 ring-primary/25"
+                    : "hover:bg-muted/40",
+                )}
+              >
+                <Field orientation="horizontal" className="items-start gap-2.5">
+                  <RadioGroupItem
+                    id={`${id}-mode-${m.value}`}
+                    value={m.value}
+                    className="mt-0.5"
+                  />
+                  <FieldContent className="gap-1">
+                    <FieldTitle className="flex items-center gap-1.5 text-sm font-medium">
+                      <Icon className="size-3.5 text-muted-foreground" />
+                      {m.label}
+                    </FieldTitle>
+                    <FieldDescription className="text-xs leading-snug">
+                      {m.description}
+                    </FieldDescription>
+                  </FieldContent>
+                </Field>
+              </FieldLabel>
+            );
+          })}
+        </RadioGroup>
+      </Field>
+      )}
+
+      {value.mode === "FIXED" ? (
+        <Field data-invalid={Boolean(error)} className="max-w-md">
+          <FieldLabel htmlFor={`${id}-fixed-account`}>选择收款账号</FieldLabel>
+          <Select
+            items={fixedOptions}
+            value={value.accounts[0]?.account_id ?? ""}
+            onValueChange={(nextId) => {
+              if (nextId) {
+                onChange({
+                  mode: "FIXED",
+                  accounts: [{ account_id: nextId, weight: 1 }],
+                });
+              }
+            }}
+          >
+            <SelectTrigger id={`${id}-fixed-account`} className="w-full">
+              <SelectValue placeholder="请选择收款账号" />
             </SelectTrigger>
             <SelectContent>
               <SelectGroup>
-                {choices.map((account) => (
-                  <SelectItem
-                    key={account.id}
-                    value={account.id}
-                    className="*:min-w-0 *:shrink"
-                    disabled={!account.enabled || !account.configured}
-                  >
-                    <span className="min-w-0 whitespace-normal wrap-anywhere">
-                      {labels.get(account.id)}
-                      {!account.configured
-                        ? "（配置未完成）"
-                        : !account.enabled
-                          ? "（已暂停）"
-                          : ""}
-                    </span>
+                {fixedOptions.map((opt) => (
+                  <SelectItem key={opt.value} value={opt.value}>
+                    {opt.label}
                   </SelectItem>
                 ))}
               </SelectGroup>
             </SelectContent>
           </Select>
+          {error && <FieldError>{error}</FieldError>}
         </Field>
       ) : (
-        <FieldSet>
-          <FieldLegend variant="label">参与分配的账号</FieldLegend>
-          <div className="flex flex-col divide-y rounded-lg border px-3">
-            {choices.map((account) => {
-              const candidate = value.accounts.find(
-                (item) => item.account_id === account.id,
-              );
-              const checkboxId = id + "-" + account.id;
-              const percent =
-                candidate && total > 0
-                  ? ((candidate.weight ?? 1) / total) * 100
-                  : 0;
+        <Field data-invalid={Boolean(error)}>
+          <FieldLabel>参与轮询的支付宝账号</FieldLabel>
+          <div className="flex flex-col divide-y rounded-xl border bg-card">
+            {displayAccounts.map((acc) => {
+              const entry = value.accounts.find((a) => a.account_id === acc.id);
+              const checked = selectedIds.has(acc.id);
+              const avail = collectionAvailability(acc);
+              const inactive = !eligibleIds.has(acc.id);
+
               return (
                 <div
-                  key={account.id}
-                  className="flex min-w-0 flex-wrap items-center gap-3 py-3"
-                >
-                  <Field orientation="horizontal" className="min-w-0 flex-1">
-                    <Checkbox
-                      id={checkboxId}
-                      checked={selected.has(account.id)}
-                      disabled={
-                        disabled ||
-                        (!selected.has(account.id) &&
-                          (!account.enabled || !account.configured))
-                      }
-                      onCheckedChange={(checked) =>
-                        onChange({
-                          ...value,
-                          accounts: checked
-                            ? [
-                                ...value.accounts,
-                                { account_id: account.id, weight: 1 },
-                              ]
-                            : value.accounts.filter(
-                                (item) => item.account_id !== account.id,
-                              ),
-                        })
-                      }
-                    />
-                    <FieldLabel
-                      htmlFor={checkboxId}
-                      className="min-w-0 wrap-anywhere"
-                    >
-                      {labels.get(account.id)}
-                      {!account.enabled
-                        ? "（已暂停）"
-                        : !account.configured
-                          ? "（配置未完成）"
-                          : ""}
-                    </FieldLabel>
-                  </Field>
-                  {candidate && value.mode === "WEIGHTED" && (
-                    <Field orientation="horizontal" className="w-auto">
-                      <FieldLabel
-                        htmlFor={checkboxId + "-weight"}
-                        className="sr-only"
-                      >
-                        {labels.get(account.id)}权重
-                      </FieldLabel>
-                      <Input
-                        id={checkboxId + "-weight"}
-                        className="w-20"
-                        type="number"
-                        inputMode="numeric"
-                        min={1}
-                        max={1_000_000}
-                        step={1}
-                        required
-                        value={candidate.weight ?? 1}
-                        disabled={disabled}
-                        onChange={(event) =>
-                          onChange({
-                            ...value,
-                            accounts: value.accounts.map((item) =>
-                              item.account_id === account.id
-                                ? {
-                                    ...item,
-                                    weight: Number(event.currentTarget.value),
-                                  }
-                                : item,
-                            ),
-                          })
-                        }
-                      />
-                      <span
-                        className="w-14 text-right text-sm text-muted-foreground tabular-nums"
-                        aria-label={labels.get(account.id) + "分配比例"}
-                      >
-                        {percent.toFixed(1)}%
-                      </span>
-                    </Field>
+                  key={acc.id}
+                  className={cn(
+                    "flex flex-wrap items-center justify-between gap-4 px-4 py-3",
+                    inactive && "bg-muted/25",
                   )}
+                >
+                  <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3">
+                    <Checkbox
+                      checked={checked}
+                      disabled={inactive && !checked}
+                      onCheckedChange={(nextChecked) => {
+                        const nextAccounts = nextChecked
+                          ? [
+                              ...value.accounts,
+                              { account_id: acc.id, weight: 10 },
+                            ]
+                          : value.accounts.filter((a) => a.account_id !== acc.id);
+                        onChange({ mode: value.mode, accounts: nextAccounts });
+                      }}
+                    />
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-medium">
+                        {accountChoiceLabel(acc, accounts)}
+                      </div>
+                      <div className="truncate font-mono text-xs text-muted-foreground">
+                        {acc.app_id ? `AppID: ${acc.app_id}` : acc.id}
+                      </div>
+                    </div>
+                  </label>
+
+                  <div className="flex items-center gap-3">
+                    <StatusPill tone={inactive ? "warning" : avail.tone} dot={false}>
+                      {avail.label}
+                    </StatusPill>
+
+                    {value.mode === "WEIGHTED" && checked && entry && !singleOnly && (
+                      <div className="flex items-center gap-2.5">
+                        <div className="hidden w-24 sm:block">
+                          <Slider
+                            min={1}
+                            max={100}
+                            value={[entry.weight ?? 1]}
+                            onValueChange={(vals) => {
+                              const w = Array.isArray(vals) ? vals[0] : vals;
+                              if (typeof w === "number") {
+                                onChange({
+                                  mode: "WEIGHTED",
+                                  accounts: value.accounts.map((item) =>
+                                    item.account_id === acc.id
+                                      ? { ...item, weight: w }
+                                      : item,
+                                  ),
+                                });
+                              }
+                            }}
+                          />
+                        </div>
+                        <Input
+                          type="number"
+                          inputMode="numeric"
+                          min={1}
+                          max={100}
+                          value={entry.weight ?? 1}
+                          onChange={(e) => {
+                            const w = Math.max(
+                              1,
+                              Math.min(100, Number(e.target.value) || 1),
+                            );
+                            onChange({
+                              mode: "WEIGHTED",
+                              accounts: value.accounts.map((item) =>
+                                item.account_id === acc.id
+                                  ? { ...item, weight: w }
+                                  : item,
+                              ),
+                            });
+                          }}
+                          className="h-10 w-18 text-right tabular-nums md:h-7 md:w-16"
+                        />
+                      </div>
+                    )}
+                  </div>
                 </div>
               );
             })}
           </div>
-        </FieldSet>
+          {error && <FieldError>{error}</FieldError>}
+        </Field>
       )}
-      {available.length === 0 && (
-        <FieldDescription>
-          还没有可用于新订单的账号。先完成账号配置并启用，再分配给网站。
-        </FieldDescription>
-      )}
-      <div>
-        <Link
-          to="/settings/accounts"
-          className={buttonVariants({ variant: "outline", size: "sm" })}
-        >
-          管理支付宝账号
-        </Link>
-      </div>
     </FieldGroup>
   );
 }

@@ -162,14 +162,14 @@ export function ListSummaryDetails({ children }: { children?: ReactNode }) {
         >
           <ChevronDown
             aria-hidden="true"
-            className={cn("transition-transform duration-[var(--console-motion,200ms)] ease-[var(--console-ease,cubic-bezier(0.22,1,0.36,1))] motion-reduce:transition-none", expanded && "rotate-180")}
+            className={cn("transition-transform duration-(--motion-fast) ease-(--motion-ease-move) motion-reduce:transition-none", expanded && "rotate-180")}
           />
         </CollapsibleTrigger>
         <TooltipContent>{label}</TooltipContent>
       </Tooltip>
       <CollapsibleContent
         ref={panelRef}
-        className="-mx-1 h-[var(--collapsible-panel-height)] overflow-hidden transition-[height] duration-[var(--console-motion,200ms)] ease-[var(--console-ease,cubic-bezier(0.22,1,0.36,1))] data-starting-style:h-0 data-ending-style:h-0 motion-reduce:transition-none"
+        className="-mx-1"
         inert={!expanded}
         aria-hidden={!expanded || undefined}
       >

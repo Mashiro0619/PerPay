@@ -217,7 +217,7 @@ export function CollectionCodeField({
       <Collapsible
         open={contentVisible}
         onOpenChange={setContentOpen}
-        className="flex min-w-0 flex-col gap-3"
+        className="flex min-w-0 flex-col"
       >
         {hasCode ? (
           <Item
@@ -258,7 +258,14 @@ export function CollectionCodeField({
                 render={<Button type="button" variant="ghost" className="h-auto min-h-8 max-w-full whitespace-normal" disabled={disabled} />}
               >
                 {contentVisible ? "收起内容" : "查看内容"}
-                <ChevronDown data-icon="inline-end" />
+                <ChevronDown
+                  aria-hidden="true"
+                  data-icon="inline-end"
+                  className={cn(
+                    "transition-transform duration-(--motion-fast) ease-(--motion-ease-move) motion-reduce:transition-none",
+                    contentVisible && "rotate-180",
+                  )}
+                />
               </CollapsibleTrigger>
             </ItemActions>
           </Item>
@@ -313,7 +320,8 @@ export function CollectionCodeField({
         )}
         {feedback.kind === "pending" && <span className="sr-only" role="status">正在识别二维码图片。</span>}
         {feedback.kind === "error" && <FieldError id={feedbackId}>{feedback.message}</FieldError>}
-        <CollapsibleContent keepMounted>
+        <CollapsibleContent keepMounted className="-mx-1">
+          <div className="px-1 pt-3 pb-1">
           <Field data-invalid={!!error}>
             <FieldLabel htmlFor={feedbackId + "-code"}>支付宝收款码内容</FieldLabel>
             <Textarea
@@ -340,6 +348,7 @@ export function CollectionCodeField({
             />
             {error && <FieldError id={feedbackId + "-code-error"}>{error}</FieldError>}
           </Field>
+          </div>
         </CollapsibleContent>
       </Collapsible>
     </FieldGroup>

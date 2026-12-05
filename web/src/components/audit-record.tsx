@@ -1,10 +1,13 @@
 import type { ReactNode } from "react";
+import { ArrowRight } from "lucide-react";
 import type { AuditChange, AuditEventItem, AuditMetadata } from "../../../src/shared/audit";
 import { AUDIT_CATEGORY_LABELS } from "../../../src/shared/audit";
 import { Link } from "@/navigation";
 import { AUDIT_ACTOR_LABELS, AUDIT_RECORD_LABELS, auditChangeValues, auditClientLabel, auditContextUnavailable, auditDateTime, auditDuration, auditFieldLabel } from "@/lib/audit";
 import { Badge } from "@/components/ui/badge";
+import { buttonVariants } from "@/components/ui/button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { cn } from "@/lib/utils";
 import { FieldList } from "@/components/record/FieldList";
 import { Section } from "@/components/record/Sections";
 import { RecordTime } from "@/components/record/Timeline";
@@ -57,11 +60,15 @@ export function AuditSourceInfo({ event }: { event: AuditEventItem }) {
   </div>;
 }
 
-export function AuditRetention() {
-  return <p className="text-xs text-muted-foreground" data-audit-retention>核心审计持续保留；活动记录保留 30 天。普通查询和匿名错误请求按分钟汇总，其中未关联核心审计的查询和匿名请求最多保留 20,000 条。</p>;
+export function AuditRetention({ className }: { className?: string }) {
+  return <p className={cn("text-xs text-pretty text-muted-foreground", className)} data-audit-retention>核心审计持续保留；活动记录保留 30 天。普通查询和匿名错误请求按分钟汇总，其中未关联核心审计的查询和匿名请求最多保留 20,000 条。</p>;
 }
 
-export function AuditCaptureNotice({ capture, compact = false }: Pick<AuditMetadata, "capture"> & { compact?: boolean }) {
+export function AuditCaptureNotice({
+  capture,
+  compact = false,
+  statusTo,
+}: Pick<AuditMetadata, "capture"> & { compact?: boolean; statusTo?: string }) {
   const gaps = capture.dropped_events > 0 || capture.spool_gap_count > 0;
   const errors = capture.write_failures > 0 || capture.spool_failures > 0;
   if (capture.state === "healthy" && !gaps && !errors) return compact ? null : <div className="flex min-w-0 flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground" data-audit-capture>
@@ -69,21 +76,35 @@ export function AuditCaptureNotice({ capture, compact = false }: Pick<AuditMetad
     {capture.spool_last_import_at && <span>最近维护日志导入：<AuditTime value={capture.spool_last_import_at} /></span>}
     {capture.buffered_events > 0 && <span>等待写入：{capture.buffered_events.toLocaleString("zh-CN")} 条</span>}
   </div>;
-  return <Alert variant={capture.state === "healthy" ? "default" : "destructive"} data-audit-capture>
+  return <Alert variant={capture.state === "healthy" ? "default" : "destructive"} data-audit-capture className="rounded-xl px-4 py-3">
     <AlertTitle>{gaps ? "部分活动日志未完整记录" : capture.state === "unavailable" ? "日志记录状态暂不可用" : capture.state === "degraded" ? "日志记录异常" : "日志记录曾出现异常"}</AlertTitle>
-    <AlertDescription>
-      <div className="flex flex-wrap gap-x-4 gap-y-1">
-        {capture.dropped_events > 0 && <span>未记录活动：{capture.dropped_events.toLocaleString("zh-CN")} 条</span>}
-        {capture.write_failures > 0 && <span>写入失败：{capture.write_failures.toLocaleString("zh-CN")} 次</span>}
-        {capture.spool_failures > 0 && <span>维护日志导入失败：{capture.spool_failures.toLocaleString("zh-CN")} 次</span>}
-        {capture.spool_gap_count > 0 && <span>维护日志缺口：{capture.spool_gap_count.toLocaleString("zh-CN")} 处</span>}
-        {capture.buffered_events > 0 && <span>等待写入：{capture.buffered_events.toLocaleString("zh-CN")} 条</span>}
+    <AlertDescription className={cn(statusTo && "flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4")}>
+      <div className="flex min-w-0 flex-col gap-1">
+        <div className="flex flex-wrap gap-x-4 gap-y-1">
+          {capture.dropped_events > 0 && <span>未记录活动：{capture.dropped_events.toLocaleString("zh-CN")} 条</span>}
+          {capture.write_failures > 0 && <span>写入失败：{capture.write_failures.toLocaleString("zh-CN")} 次</span>}
+          {capture.spool_failures > 0 && <span>维护日志导入失败：{capture.spool_failures.toLocaleString("zh-CN")} 次</span>}
+          {capture.spool_gap_count > 0 && <span>维护日志缺口：{capture.spool_gap_count.toLocaleString("zh-CN")} 处</span>}
+          {capture.buffered_events > 0 && <span>等待写入：{capture.buffered_events.toLocaleString("zh-CN")} 条</span>}
+        </div>
+        {capture.last_error_code === "activity_http_budget_exceeded" && <p>高频查询与匿名请求超过每分钟记录上限，部分活动未记录。该类请求每分钟最多接收 600 条待写入记录，重复请求会先合并。</p>}
+        {!compact && capture.last_dropped_at && <p>最近丢弃活动：<AuditTime value={capture.last_dropped_at} /></p>}
+        {!compact && capture.last_flush_at && <p>最近成功写入：<AuditTime value={capture.last_flush_at} /></p>}
+        {!compact && capture.spool_last_import_at && <p>最近维护日志导入：<AuditTime value={capture.spool_last_import_at} /></p>}
+        {!compact && capture.last_error_code && <p className="wrap-anywhere">错误代码：{capture.last_error_code}</p>}
       </div>
-      {capture.last_error_code === "activity_http_budget_exceeded" && <p>高频查询与匿名请求超过每分钟记录上限，部分活动未记录。该类请求每分钟最多接收 600 条待写入记录，重复请求会先合并。</p>}
-      {!compact && capture.last_dropped_at && <p>最近丢弃活动：<AuditTime value={capture.last_dropped_at} /></p>}
-      {!compact && capture.last_flush_at && <p>最近成功写入：<AuditTime value={capture.last_flush_at} /></p>}
-      {!compact && capture.spool_last_import_at && <p>最近维护日志导入：<AuditTime value={capture.spool_last_import_at} /></p>}
-      {!compact && capture.last_error_code && <p className="wrap-anywhere">错误代码：{capture.last_error_code}</p>}
+      {statusTo && (
+        <Link
+          global
+          to={statusTo}
+          className={cn(
+            buttonVariants({ variant: "outline", size: "xs" }),
+            "shrink-0 self-start no-underline hover:no-underline sm:self-center",
+          )}
+        >
+          查看采集状态 →
+        </Link>
+      )}
     </AlertDescription>
   </Alert>;
 }
@@ -108,12 +129,16 @@ export function AuditChanges({ changes }: { changes: readonly AuditChange[]; cat
   if (changes.length === 0) return null;
   return <Section id="changes" title="配置变更">
     <p className="text-[0.8125rem] leading-5 text-muted-foreground">只列出已记录的变更字段。密码、密钥等敏感值仅保留变更状态。</p>
-    <ul className="flex min-w-0 flex-col gap-3">
+    <ul className="divide-y rounded-lg border bg-muted/15 px-3">
       {changes.map(change => {
         const [before, after] = auditChangeValues(change);
-        return <li key={change.field} className="flex min-w-0 flex-col gap-1">
-          <h3 className="text-sm font-medium wrap-anywhere" title={change.field}>{auditFieldLabel(change.field)}</h3>
-          <FieldList items={[{ label: "变更前", value: before }, { label: "变更后", value: after }]} />
+        return <li key={change.field} className="flex min-w-0 flex-col gap-1 py-2.5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-4">
+          <h3 className="shrink-0 text-xs font-medium text-foreground wrap-anywhere sm:text-sm" title={change.field}>{auditFieldLabel(change.field)}</h3>
+          <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs wrap-anywhere sm:justify-end sm:text-right">
+            <span className="text-muted-foreground">{before}</span>
+            <ArrowRight aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
+            <span className="font-medium text-foreground">{after}</span>
+          </div>
         </li>;
       })}
     </ul>

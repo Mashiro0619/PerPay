@@ -50,7 +50,13 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
       setResetOverlay(true);
     }
     clearOnboardingDeferrals();
-    try { window.sessionStorage.clear(); } catch {}
+    try {
+      const previewInstance = window.sessionStorage.getItem("perpay:preview-instance");
+      window.sessionStorage.clear();
+      if (previewInstance !== null) {
+        window.sessionStorage.setItem("perpay:preview-instance", previewInstance);
+      }
+    } catch {}
     invalidateSessionRequests();
     void queryClient.cancelQueries();
     queryClient.removeQueries({

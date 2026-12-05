@@ -17,6 +17,7 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import { Spinner } from "@/components/ui/spinner";
+import "./auth-shell.css";
 
 export function AuthShell({
   children,
@@ -119,7 +120,7 @@ export function AuthErrorCard({
           重试
         </Button>
         {requestId && (
-          <Collapsible className="flex w-full min-w-0 flex-col items-end gap-1.5">
+          <Collapsible className="flex w-full min-w-0 flex-col items-end">
             <CollapsibleTrigger
               render={
                 <Button
@@ -132,7 +133,7 @@ export function AuthErrorCard({
               错误详情
             </CollapsibleTrigger>
             <CollapsibleContent className="w-full min-w-0">
-              <p className="break-all text-xs text-muted-foreground">
+              <p className="break-all pt-1.5 text-xs text-muted-foreground">
                 请求编号：{requestId}
               </p>
             </CollapsibleContent>

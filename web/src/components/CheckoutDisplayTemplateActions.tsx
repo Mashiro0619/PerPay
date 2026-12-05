@@ -286,6 +286,7 @@ export function CheckoutDisplayTemplateActions({
               type="button"
               variant="outline"
               size="sm"
+              className="max-sm:size-8 max-sm:gap-0! max-sm:px-0!"
               disabled={disabled}
               data-checkout-template-trigger
             />

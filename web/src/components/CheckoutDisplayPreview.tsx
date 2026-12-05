@@ -15,6 +15,7 @@ import {
   RefreshCw,
   Smartphone,
   Sun,
+  SunMoon,
   WalletCards,
 } from "lucide-react";
 import type { SitePolicy } from "@/api/client";
@@ -36,6 +37,7 @@ import {
   isResolvedCheckoutLocale,
 } from "../../../src/shared/checkout-i18n";
 import { checkoutHelpUrl } from "../../../src/shared/checkout-help";
+import "./checkout-studio.css";
 
 export type CheckoutPreviewState =
   | "UNPAID"
@@ -835,7 +837,7 @@ export function CheckoutDisplayPreview({
                 )}
                 data-preview-theme-toggle
               >
-                <Monitor className="size-3.5" aria-hidden="true" />
+                <SunMoon className="size-3.5" aria-hidden="true" />
                 {!isMobile && <span>{messages.theme.label}</span>}
               </span>
             </PreviewHotspot>
@@ -1124,7 +1126,7 @@ export function CheckoutDisplayPreview({
                 title="跟随后台主题"
                 className="shrink-0 px-2"
               >
-                <Monitor className="size-3.5" aria-hidden="true" />
+                <SunMoon className="size-3.5" aria-hidden="true" />
               </ToggleGroupItem>
               <ToggleGroupItem
                 value="light"
@@ -1232,15 +1234,15 @@ export function CheckoutDisplayPreview({
 
               <div className="checkout-preview-phone-viewport min-h-0 flex-1">
                 <div className="checkout-preview-phone-stage">
-                  <div className="self-start">{topbarNode}</div>
+                  <div className="w-full self-start">{topbarNode}</div>
                   <div
-                    className="checkout-preview-phone-hero flex min-w-0 flex-col px-4 py-2"
+                    className="checkout-preview-phone-hero flex w-full min-w-0 flex-col px-4 py-2"
                     data-preview-phone-hero
                   >
                     {previewCardNode}
                   </div>
                   <div
-                    className="checkout-preview-phone-below flex min-w-0 flex-col gap-3 self-start px-4 pt-4 pb-5"
+                    className="checkout-preview-phone-below flex w-full min-w-0 flex-col gap-3 self-start px-4 pt-4 pb-5"
                     data-preview-phone-below
                   >
                     {hasSummaryBody && summarySection}

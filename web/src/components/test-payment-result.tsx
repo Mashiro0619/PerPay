@@ -38,7 +38,7 @@ export function TestPaymentResult({
   const overlay = useOverlayContext();
   const api = workspaceApi(workspaceClientId);
   const orderHref = (workspaceClientId ? "/sites/" + encodeURIComponent(workspaceClientId) : "") + "/orders/" + created.order_id;
-  const title = useRef<HTMLHeadingElement>(null);
+  const title = useRef<HTMLDivElement>(null);
   const current = useQuery({
     queryKey: ["order", created.order_id, ...(workspaceClientId ? [{ workspace: workspaceClientId }] : [])],
     queryFn: ({ signal }) =>
@@ -166,11 +166,8 @@ export function TestPaymentResult({
   ];
   const content = (
     <div className="flex min-w-0 flex-col gap-4">
-      {onClose && (
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 ref={title} tabIndex={-1} className="font-medium">
-            测试订单已创建
-          </h3>
+      {onClose && badges && (
+        <div ref={title} tabIndex={-1} className="flex flex-wrap items-center justify-end gap-2">
           {badges}
         </div>
       )}
@@ -239,7 +236,7 @@ export function TestPaymentResult({
         打开收银台
       </a>
     ) : (
-      <Link className={buttonVariants()} global to={orderHref}>
+      <Link className={buttonVariants()} global to={orderHref} viewTransition={false}>
         查看订单
       </Link>
     );

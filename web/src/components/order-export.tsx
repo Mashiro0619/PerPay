@@ -22,6 +22,7 @@ export function OrderExport({
   accountId,
   accountName,
   menu = false,
+  iconOnlyOnMobile = false,
 }: {
   query: ReturnType<typeof useListQuery<OrderSort>>["apiQuery"];
   payment: PaymentStatus | undefined;
@@ -30,6 +31,7 @@ export function OrderExport({
   accountId?: string | undefined;
   accountName?: string | undefined;
   menu?: boolean;
+  iconOnlyOnMobile?: boolean;
 }) {
   const api = useWorkspaceApi();
   const id = useId();
@@ -126,8 +128,10 @@ export function OrderExport({
           导出 CSV
         </DropdownMenuItem>}
       </ListActionsMenu> : <Button
-        className="ml-auto"
         variant="outline"
+        size="sm"
+        data-mobile-icon-button={iconOnlyOnMobile ? "" : undefined}
+        className={iconOnlyOnMobile ? "max-sm:size-9 max-sm:gap-0 max-sm:px-0! max-sm:[&_svg]:size-4" : undefined}
         disabled={pending}
         onClick={showExport}
       >
@@ -136,7 +140,7 @@ export function OrderExport({
         ) : (
           <Download data-icon="inline-start" />
         )}
-        导出 CSV
+        <span className={iconOnlyOnMobile ? "sr-only sm:not-sr-only" : undefined}>导出 CSV</span>
       </Button>}
       <Dialog open={open} onOpenChange={next => { if (!next) closeExport(); }}>
         <DialogContent finalFocus={() => finalFocus.current?.isConnected ? finalFocus.current : document.querySelector<HTMLElement>('[aria-label="更多订单操作"]')}>
@@ -144,7 +148,7 @@ export function OrderExport({
             <DialogTitle>导出订单</DialogTitle>
             <DialogDescription>按订单创建日期导出，使用北京时间，包含起止日期；金额单位为元。</DialogDescription>
           </DialogHeader>
-          <form className="contents" onSubmit={event => { event.preventDefault(); void download(); }}>
+          <form noValidate className="contents" onSubmit={event => { event.preventDefault(); void download(); }}>
             <DialogBody>
               <p className="text-sm">{[
                 clientId ? "当前网站" : "全部网站",

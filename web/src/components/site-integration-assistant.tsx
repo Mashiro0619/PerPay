@@ -2,10 +2,12 @@ import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, us
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ExternalLink } from "lucide-react";
 import { ApiError, queryClient, type Site } from "@/api/client";
+import { isReadOnlyDemo } from "@/demo-mode";
 import {
   getSiteEpay, rotateEpaySecret, saveSiteEpay, siteEpayKey, viewEpaySecret,
   type EpaySecret, type IntegrationProtocol, type SiteEpayConfiguration,
 } from "@/api/integration";
+import { useOptionalSystemStatus } from "@/features/system-status";
 import { useDirtyDraft } from "@/drafts";
 import { useOverlayCloseGuard } from "@/lib/overlay-context";
 import { waitForOperation } from "@/lib/operation-timeout";
@@ -76,18 +78,50 @@ function keyVersion(configuration: SiteEpayConfiguration, purpose: EpaySecret): 
 }
 
 export function SiteIntegrationAssistant(props: AssistantProps) {
+  const [localProtocol, setLocalProtocol] = useState<IntegrationProtocol>("native");
+  const protocol = props.selectedProtocol ?? localProtocol;
+  const systemStatus = useOptionalSystemStatus();
+  const statusOrigin = systemStatus?.status.data?.data.public_origin ?? "";
+  const needsEpay = protocol !== "native";
   const query = useQuery({
     queryKey: siteEpayKey(props.site.client_id),
     queryFn: ({ signal }) => getSiteEpay(props.site.client_id, signal),
+    enabled: needsEpay || !statusOrigin,
     refetchOnMount: "always",
     refetchOnWindowFocus: false,
   });
+  const handleProtocolChange = (next: IntegrationProtocol) => {
+    setLocalProtocol(next);
+    props.onProtocolChange?.(next);
+  };
+  const fallbackConfig: SiteEpayConfiguration | undefined =
+    !needsEpay && statusOrigin
+      ? {
+          client_id: props.site.client_id,
+          pid: "",
+          public_origin: statusOrigin,
+          revision: 0,
+          v1_enabled: false,
+          v2_enabled: false,
+          v1_key_version: 0,
+          merchant_key_version: 0,
+          platform_key_version: 0,
+        }
+      : undefined;
+  const configuration = query.data ?? fallbackConfig;
   return <>
-    <ErrorNotice error={query.error} retainedData={!!query.data} retry={() => { void query.refetch(); }} />
-    {query.isPending ? <Loading label="正在读取接入配置…" /> : query.data &&
-      <IntegrationContent key={props.site.client_id} {...props} configuration={query.data}
-        readUnavailable={query.isError || query.isPaused}
-        reading={query.isFetching} onReload={async () => {
+    {needsEpay && (
+      <ErrorNotice error={query.error} retainedData={!!query.data} retry={() => { void query.refetch(); }} />
+    )}
+    {!configuration && query.isPending ? <Loading label="正在读取接入配置…" /> : configuration &&
+      <IntegrationContent key={props.site.client_id} {...props}
+        selectedProtocol={protocol}
+        onProtocolChange={handleProtocolChange}
+        configuration={configuration}
+        readUnavailable={needsEpay && (query.isError || query.isPaused)}
+        reading={needsEpay && query.isFetching}
+        epayLoaded={Boolean(query.data)}
+        onReload={async () => {
           const refreshed = await query.refetch();
           if (refreshed.error) throw refreshed.error;
           if (!refreshed.data) throw new Error("接入配置读取不完整，请重新读取。");
@@ -98,12 +132,13 @@ export function SiteIntegrationAssistant(props: AssistantProps) {
 }
 
 function IntegrationContent({ site, siteDirty = false, disabled = false, showClientId = true, showKeyManagementLink = true, clientIdAction, onProtocolChange, selectedProtocol, controlsRef, onWritePendingChange,
-  configuration, reading, readUnavailable, onReload }: AssistantProps & {
-    configuration: SiteEpayConfiguration; reading: boolean; readUnavailable: boolean; onReload: () => Promise<SiteEpayConfiguration>;
+  configuration, reading, readUnavailable, epayLoaded, onReload }: AssistantProps & {
+    configuration: SiteEpayConfiguration; reading: boolean; readUnavailable: boolean; epayLoaded: boolean; onReload: () => Promise<SiteEpayConfiguration>;
   }) {
   const id = useId();
   const [localProtocol, setProtocol] = useState<IntegrationProtocol>("native");
   const protocol = selectedProtocol ?? localProtocol;
+  const readOnlyDemo = isReadOnlyDemo();
   const [draft, setDraft] = useState<{ base: Switches; values: Switches } | null>(null);
   const values = draft?.values ?? configuration;
   const dirty = draft !== null;
@@ -203,6 +238,7 @@ function IntegrationContent({ site, siteDirty = false, disabled = false, showCli
   const selected = protocols.find(item => item.value === protocol)!;
   const keyReady = (purpose: EpaySecret) => keyVersion(configuration, purpose) > 0;
   const protocolEnabled = protocol === "native" || (protocol === "epay_v1" ? configuration.v1_enabled : configuration.v2_enabled);
+  const protocolIntendedEnabled = protocol === "native" || (protocol === "epay_v1" ? values.v1_enabled : values.v2_enabled);
   const keysReady = protocol === "native" || (protocol === "epay_v1"
     ? !!configuration.v1_key_version
     : !!configuration.merchant_key_version && !!configuration.platform_key_version);
@@ -300,26 +336,37 @@ function IntegrationContent({ site, siteDirty = false, disabled = false, showCli
         : purpose === "epay_merchant"
           ? "填写到业务网站的「商户私钥」栏，用于发起下单请求签名。"
           : "本系统服务端签名密钥；更换后需同步更新业务网站中配置的平台公钥。";
-    const rotationLabel = (keyReady(purpose) ? "更换" : "生成") + label;
+    const ready = keyReady(purpose);
+    const rotationLabel = (ready ? "更换" : "生成") + label;
     const labelId = id + "-" + purpose + (publicOnly ? "-public" : "");
-    return <div key={labelId} role="listitem" className="min-w-0">
+    return <div key={labelId} className="min-w-0">
       <Item role="group" aria-labelledby={labelId} size="sm" className="rounded-none border-0">
         <ItemContent>
           <ItemTitle id={labelId}>{label}</ItemTitle>
           <ItemDescription className="text-xs">{hint}</ItemDescription>
         </ItemContent>
         <ItemActions>
-          <ButtonGroup aria-label={label + "操作"}>
-            <Button type="button" variant="outline" size="sm" aria-label={"查看" + label}
-              disabled={blocked} onClick={event => { viewTrigger.current = event.currentTarget; void read(purpose, publicOnly); }}>
-              查看
-            </Button>
-            {!publicOnly && <Button type="button" variant="outline" size="sm" aria-label={rotationLabel}
-              disabled={blocked || needsRefresh} onClick={event => {
-                rotationTrigger.current = event.currentTarget;
-                persist.reset(); setError(null); setRotation(purpose);
-              }}>{keyReady(purpose) ? "更换" : "生成"}</Button>}
-          </ButtonGroup>
+          {publicOnly && !ready ? (
+            <span className="text-xs text-muted-foreground">生成平台私钥后自动生成</span>
+          ) : (
+            <ButtonGroup aria-label={label + "操作"}>
+              {ready && (
+                <Button type="button" variant="outline" size="sm" aria-label={"查看" + label}
+                  disabled={blocked || readOnlyDemo}
+                  title={readOnlyDemo ? "只读演示模式下不可查看密钥" : undefined}
+                  onClick={event => { viewTrigger.current = event.currentTarget; void read(purpose, publicOnly); }}>
+                  查看
+                </Button>
+              )}
+              {!publicOnly && <Button type="button" variant="outline" size="sm" aria-label={rotationLabel}
+                disabled={blocked || needsRefresh || readOnlyDemo}
+                title={readOnlyDemo ? "只读演示模式下不可修改密钥" : undefined}
+                onClick={event => {
+                  rotationTrigger.current = event.currentTarget;
+                  persist.reset(); setError(null); setRotation(purpose);
+                }}>{ready ? "更换" : "生成"}</Button>}
+            </ButtonGroup>
+          )}
         </ItemActions>
       </Item>
     </div>;
@@ -330,11 +377,11 @@ function IntegrationContent({ site, siteDirty = false, disabled = false, showCli
     </CardHeader>
     <CardContent className="@container/integration flex min-w-0 flex-col gap-5">
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
-        <ToggleGroup aria-label="接入协议" value={[protocol]} variant="outline" spacing={1} className="max-w-full flex-wrap"
+        <ToggleGroup aria-label="接入协议" value={[protocol]} variant="outline" spacing={0} className="max-w-full flex-wrap"
           disabled={busy} onValueChange={value => { if (value[0]) {
             setProtocol(value[0] as IntegrationProtocol); onProtocolChange?.(value[0] as IntegrationProtocol); setFeedback("");
           } }}>
-          {protocols.map(item => <ToggleGroupItem key={item.value} value={item.value} className="px-1.5">{item.label}</ToggleGroupItem>)}
+          {protocols.map(item => <ToggleGroupItem key={item.value} value={item.value} className="px-2.5 text-muted-foreground aria-pressed:bg-secondary aria-pressed:font-medium aria-pressed:text-foreground dark:aria-pressed:bg-zinc-700 dark:aria-pressed:text-white">{item.label}</ToggleGroupItem>)}
         </ToggleGroup>
         {protocol !== "native" && <Field orientation="horizontal" className="w-auto gap-2">
           <FieldLabel htmlFor={id + "-enabled"}>启用{selected.label}</FieldLabel>
@@ -360,42 +407,60 @@ function IntegrationContent({ site, siteDirty = false, disabled = false, showCli
         <Button type="button" disabled={busy || siteDirty || needsRefresh} onClick={() => submit(null)}>保存易支付设置</Button>
         <Button type="button" variant="outline" disabled={busy} onClick={() => { setDraft(null); clearDraft(); }}>撤销易支付修改</Button>
       </div>}
-      {!protocolEnabled && <p role="status">此协议已暂停新订单。</p>}
-      {!keysReady && <Alert><AlertDescription>接入密钥尚未就绪，请生成对应密钥。</AlertDescription></Alert>}
-      {feedback && <p role="status">{feedback}</p>}
-      <FieldGroup className={showClientId || protocol !== "native" ? "grid min-w-0 grid-cols-1 gap-3 @lg/integration:grid-cols-2" : "grid min-w-0 grid-cols-1 gap-3"}>
-        <Field className="settings-metric-tile gap-1.5">
-          <FieldTitle className="text-xs text-muted-foreground">{protocol === "native" ? "PerPay 服务地址" : "易支付网关"}</FieldTitle>
-          {configuration.public_origin
-            ? <CopyValue value={configuration.public_origin.replace(/\/$/, "") + (protocol === "native" ? "" : "/")} label="复制接入地址" />
-            : <FieldDescription>请先配置服务端公开地址。</FieldDescription>}
-        </Field>
-        {(showClientId || protocol !== "native") && <Field className="settings-metric-tile gap-1.5">
-          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-            <FieldTitle className="text-xs text-muted-foreground">{protocol === "native" ? "网站 ID（client_id）" : "商户 PID"}</FieldTitle>
-            {protocol === "native" && clientIdAction}
-          </div>
-          <CopyValue value={protocol === "native" ? site.api_client_id ?? site.client_id : configuration.pid} label={protocol === "native" ? "复制网站 ID" : "复制商户 PID"} />
-          {protocol === "native" && clientIdAction && siteDirty && <FieldDescription>请先保存或撤销当前配置修改，再更换网站 ID。</FieldDescription>}
-        </Field>}
-      </FieldGroup>
-      {protocol === "native"
-        ? showClientId && showKeyManagementLink && <Link to={sitePath + "/settings/integration"} className={buttonVariants({ variant: "outline", size: "sm", className: "self-start" })}>管理 API 与通知密钥</Link>
-        : <ItemGroup className="gap-0 overflow-hidden rounded-lg border bg-muted/15">
-          {credential(protocol === "epay_v1" ? "epay_v1" : "epay_merchant")}
-          {protocol === "epay_v2" && <>
-            <ItemSeparator className="my-0" />
-            {credential("epay_platform", true)}
-            <ItemSeparator className="my-0" />
-            {credential("epay_platform")}
-          </>}
-        </ItemGroup>}
+      {protocol !== "native" && !epayLoaded ? (
+        <Loading label="正在读取易支付配置…" />
+      ) : (
+        <>
+          {!protocolEnabled && !protocolIntendedEnabled && (
+            <div role="status" className="rounded-lg border border-dashed bg-muted/20 px-3.5 py-2.5 text-xs text-muted-foreground">
+              {selected.label}当前未启用。开启右上角开关并保存后，即可使用该协议接收新订单。
+            </div>
+          )}
+          {protocolIntendedEnabled && !keysReady && (
+            <Alert><AlertDescription>接入密钥尚未就绪，请先生成对应密钥后再发起下单。</AlertDescription></Alert>
+          )}
+          {feedback && <p role="status" className="text-xs text-muted-foreground">{feedback}</p>}
+          {(protocol === "native" || protocolIntendedEnabled || keysReady) && (
+            <>
+              <FieldGroup className={showClientId || protocol !== "native" ? "grid min-w-0 grid-cols-1 gap-3 @lg/integration:grid-cols-2" : "grid min-w-0 grid-cols-1 gap-3"}>
+                <Field className="settings-metric-tile gap-1.5">
+                  <FieldTitle className="text-xs text-muted-foreground">{protocol === "native" ? "PerPay 服务地址" : "易支付网关"}</FieldTitle>
+                  {configuration.public_origin
+                    ? <CopyValue value={configuration.public_origin.replace(/\/$/, "") + (protocol === "native" ? "" : "/")} label="复制接入地址" />
+                    : <FieldDescription>请先配置服务端公开地址。</FieldDescription>}
+                </Field>
+                {(showClientId || protocol !== "native") && <Field className="settings-metric-tile gap-1.5">
+                  <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                    <FieldTitle className="text-xs text-muted-foreground">{protocol === "native" ? "网站 ID（client_id）" : "商户 PID"}</FieldTitle>
+                    {protocol === "native" && clientIdAction}
+                  </div>
+                  <CopyValue value={protocol === "native" ? site.api_client_id ?? site.client_id : configuration.pid} label={protocol === "native" ? "复制网站 ID" : "复制商户 PID"} />
+                  {protocol === "native" && clientIdAction && siteDirty && <FieldDescription>请先保存或撤销当前配置修改，再更换网站 ID。</FieldDescription>}
+                </Field>}
+              </FieldGroup>
+              {protocol === "native"
+                ? showClientId && showKeyManagementLink && <Link to={sitePath + "/settings/integration"} className={buttonVariants({ variant: "outline", size: "sm", className: "self-start" })}>管理 API 与通知密钥</Link>
+                : <ItemGroup className="gap-0 overflow-hidden rounded-lg border bg-muted/15">
+                  {credential(protocol === "epay_v1" ? "epay_v1" : "epay_merchant")}
+                  {protocol === "epay_v2" && <>
+                    <ItemSeparator className="my-0" />
+                    {credential("epay_platform", true)}
+                    <ItemSeparator className="my-0" />
+                    {credential("epay_platform")}
+                  </>}
+                </ItemGroup>}
+            </>
+          )}
+        </>
+      )}
       <Separator />
       <div className="flex min-w-0 flex-wrap gap-2">
         <a data-external-link href={documentation} target="_blank" rel="noopener noreferrer"
           className={buttonVariants({ variant: "outline", size: "sm" })}><ExternalLink data-icon="inline-start" />接入文档</a>
         <Link to={sitePath + "/orders"} className={buttonVariants({ variant: "outline", size: "sm" })}>查看网站订单</Link>
-        <Link to={sitePath + "/notifications"} className={buttonVariants({ variant: "outline", size: "sm" })}>查看通知记录</Link>
+        {site.configuration.notifications_enabled && (
+          <Link to={sitePath + "/notifications"} className={buttonVariants({ variant: "outline", size: "sm" })}>查看通知记录</Link>
+        )}
       </div>
     </CardContent>
     <SecretViewDialog open={viewing !== null} title={viewing?.publicOnly ? "平台公钥" : viewing ? secretLabels[viewing.purpose] : "查看密钥"}

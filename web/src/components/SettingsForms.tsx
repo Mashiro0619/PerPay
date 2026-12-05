@@ -9,7 +9,7 @@ import {
   type FormEvent,
 } from "react";
 import { onlineManager, useMutation, useQueryClient } from "@tanstack/react-query";
-import { RotateCcw, Save } from "lucide-react";
+import { ArrowRight, RotateCcw, Save } from "lucide-react";
 import { PROVIDER_TIMING_DEFAULTS } from "../../../src/shared/provider-defaults";
 import {
   CHECKOUT_TEXT_MAX_LENGTH,
@@ -24,6 +24,7 @@ import {
 } from "@/api/client";
 import { Link } from "@/navigation";
 import { useFormDraft } from "@/drafts";
+import { StickyDirtyBar, useFormSaveShortcut } from "@/components/admin/sticky-dirty-bar";
 import { OverlayActions } from "@/components/overlay-actions";
 import { useOverlayContext } from "@/lib/overlay-context";
 import { useSuccessToast } from "@/components/Feedback";
@@ -33,12 +34,8 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
 import { Input } from "@/components/ui/input";
-import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
-  DASHBOARD_SECTION_KEYS,
-  DASHBOARD_SECTION_META,
   hasVisibleDashboardSection,
   normalizeDashboardSections,
   normalizeDashboardWorkItemsLayout,
@@ -66,7 +63,6 @@ import {
   FieldSet,
   FieldLegend,
   FieldGroup,
-  FieldTitle,
 } from "@/components/ui/field";
 import {
   Card,
@@ -164,12 +160,13 @@ function BackupIntervalField({
   return (
     <Field data-invalid={!!error}>
       <FieldLabel htmlFor="setting-interval_seconds">备份间隔</FieldLabel>
-      <div className="flex max-w-xs flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2 md:max-w-xs">
         <Input
           id="setting-interval_seconds"
           className="min-w-0 flex-1"
           name="interval_seconds"
           type="number"
+          inputMode={unit === 1 ? "numeric" : "decimal"}
           min={3600 / unit}
           max={604800 / unit}
           step="any"
@@ -191,13 +188,14 @@ function BackupIntervalField({
           ]}
           onValueChange={(value) => {
             const next = Number(value);
-            if (
-              canonical !== null &&
-              [1, 3600, 86400].includes(next) &&
-              canonical % next === 0
-            ) {
-              setUnit(next);
-              setAmount(String(canonical / next));
+            if (![1, 3600, 86400].includes(next)) return;
+            setUnit(next);
+            if (canonical !== null) {
+              const converted =
+                canonical % next === 0
+                  ? canonical / next
+                  : Math.max(1, Math.round(canonical / next));
+              setAmount(String(converted));
             }
           }}
         >
@@ -211,11 +209,7 @@ function BackupIntervalField({
                 [3600, "小时"],
                 [86400, "天"],
               ].map(([n, label]) => (
-                <SelectItem
-                  key={n}
-                  value={String(n)}
-                  disabled={canonical === null || canonical % Number(n) !== 0}
-                >
+                <SelectItem key={n} value={String(n)}>
                   {label}
                 </SelectItem>
               ))}
@@ -234,11 +228,13 @@ export function SettingsEditor({
   settings,
   onSaved,
   onFeedback,
+  hideHeading = false,
 }: {
   section: ConfigurationSection;
   settings: RuntimeSettings;
   onSaved: (settings: RuntimeSettings, message?: string) => void;
   onFeedback?: (message: string) => void;
+  hideHeading?: boolean;
 }) {
   // Keep defaults stable for this mounted draft when a sibling form saves.
   // Explicit refreshes remount the editor; saves still use the latest revision.
@@ -385,6 +381,7 @@ export function SettingsEditor({
     setFieldErrors({});
     setSavedMessage("");
     save.reset();
+    draft.onChange();
     requestAnimationFrame(() => draft.onChange());
   }
 
@@ -439,7 +436,7 @@ export function SettingsEditor({
             }
             min={5}
             max={3600}
-            hint="无待付款订单时使用。"
+            hint="无待付款订单时使用；查账有效时限至少需为该间隔的两倍。"
           />
           <NumberField
             idPrefix={idPrefix}
@@ -519,7 +516,7 @@ export function SettingsEditor({
   );
   const backupFields = (
     <FieldGroup>
-      <BackupStatus />
+      <BackupStatus showOverviewLink={!hideHeading} showMasterKeyHint />
       <FieldGroup className="settings-fields">
         <BackupIntervalField
           value={initialSettings.backup.interval_seconds}
@@ -539,212 +536,31 @@ export function SettingsEditor({
           className={buttonVariants({
             variant: "link",
             size: "sm",
-            className: "w-fit",
+            className: "w-fit px-0 text-muted-foreground underline decoration-border underline-offset-4 hover:text-foreground hover:decoration-foreground max-sm:h-8",
           })}
           to="/system"
         >
-          查看备份状态
+          查看系统备份状态
+          <ArrowRight data-icon="inline-end" aria-hidden="true" />
       </Link>
     </FieldGroup>
   );
-  const enabledDashboardSectionCount = DASHBOARD_SECTION_KEYS.filter(
-    (key) => dashboardSections[key],
-  ).length;
   const displayRowClassName =
     "gap-2";
   const displayFields = (
     <div className="flex min-w-0 flex-col gap-6">
+      <input type="hidden" name="dashboard_chart_type" value={chartType} />
+      <input
+        type="hidden"
+        name="dashboard_work_items_layout"
+        value={workItemsLayout}
+      />
+      <input
+        type="hidden"
+        name="dashboard_sections"
+        value={serializedDashboardSections}
+      />
       <div className="settings-section-group">
-        <div className="flex flex-col gap-0.5">
-          <h3 className="settings-section-group-title">总览页面偏好</h3>
-          <p className="settings-section-group-desc">控制管理员总览页的默认图表、待处理排列与模块显隐。</p>
-        </div>
-        <FieldGroup className="gap-5">
-          <FieldGroup className="settings-fields">
-            <Field orientation="vertical" className={displayRowClassName} data-invalid={!!fieldErrors.dashboard_chart_type}>
-              <FieldTitle id={formId + "-chart-label"}>收款趋势默认图形</FieldTitle>
-              <FieldContent className="min-w-0">
-                <input type="hidden" name="dashboard_chart_type" value={chartType} />
-                <ToggleGroup data-settings-chart-default variant="outline" value={[chartType]}
-                  aria-labelledby={formId + "-chart-label"}
-                  aria-describedby={formId + "-chart-hint" + (fieldErrors.dashboard_chart_type ? " " + formId + "-chart-error" : "")}
-                  aria-invalid={!!fieldErrors.dashboard_chart_type}
-                  className="w-full max-w-full flex-wrap items-stretch max-md:w-fit"
-                  onValueChange={values => {
-                    const value = values[0];
-                    if (value !== "AREA" && value !== "BAR" && value !== "LINE") return;
-                    setChartType(value);
-                    setSavedMessage("");
-                    save.reset();
-                    setFieldErrors(current => {
-                      if (!current.dashboard_chart_type) return current;
-                      const next = { ...current };
-                      delete next.dashboard_chart_type;
-                      return next;
-                    });
-                  }}>
-                  {([["AREA", "面积图"], ["BAR", "柱状图"], ["LINE", "累计图"]] as const).map(([value, label]) =>
-                    <ToggleGroupItem key={value} value={value} type="button" disabled={save.isPending}
-                      aria-invalid={!!fieldErrors.dashboard_chart_type}
-                      className="h-auto min-h-8 min-w-0 flex-[1_1_5rem] whitespace-normal py-2 max-md:flex-[0_1_auto] max-md:py-1">{label}</ToggleGroupItem>)}
-                </ToggleGroup>
-                <FieldDescription id={formId + "-chart-hint"}>用于未设置个人图形偏好的浏览器。</FieldDescription>
-                {fieldErrors.dashboard_chart_type && <FieldError id={formId + "-chart-error"}>{fieldErrors.dashboard_chart_type}</FieldError>}
-              </FieldContent>
-            </Field>
-            <Field
-              orientation="vertical"
-              className={displayRowClassName}
-              data-invalid={!!fieldErrors.dashboard_work_items_layout}
-            >
-              <FieldTitle id={formId + "-work-layout-label"}>待处理排列方式</FieldTitle>
-              <FieldContent className="min-w-0">
-                <input
-                  type="hidden"
-                  name="dashboard_work_items_layout"
-                  value={workItemsLayout}
-                />
-                <ToggleGroup
-                  data-settings-work-items-layout
-                  variant="outline"
-                  value={[workItemsLayout]}
-                  aria-labelledby={formId + "-work-layout-label"}
-                  aria-describedby={
-                    formId + "-work-layout-hint" +
-                    (fieldErrors.dashboard_work_items_layout ? " " + formId + "-work-layout-error" : "")
-                  }
-                  aria-invalid={!!fieldErrors.dashboard_work_items_layout}
-                  className="w-full max-w-full flex-wrap items-stretch max-md:w-fit"
-                  onValueChange={(values) => {
-                    const value = values[0];
-                    if (value !== "STACKED" && value !== "SIDE_BY_SIDE") return;
-                    setWorkItemsLayout(value);
-                    setSavedMessage("");
-                    save.reset();
-                    setFieldErrors((current) => {
-                      if (!current.dashboard_work_items_layout) return current;
-                      const next = { ...current };
-                      delete next.dashboard_work_items_layout;
-                      return next;
-                    });
-                  }}
-                >
-                  {([["STACKED", "独立成行"], ["SIDE_BY_SIDE", "与订单并排"]] as const).map(([value, label]) => (
-                    <ToggleGroupItem
-                      key={value}
-                      value={value}
-                      type="button"
-                      disabled={save.isPending}
-                      aria-invalid={!!fieldErrors.dashboard_work_items_layout}
-                      className="h-auto min-h-8 min-w-0 flex-[1_1_6rem] whitespace-normal py-2 max-md:flex-[0_1_auto] max-md:py-1"
-                    >
-                      {label}
-                    </ToggleGroupItem>
-                  ))}
-                </ToggleGroup>
-                <FieldDescription id={formId + "-work-layout-hint"}>
-                  {dashboardSections.work_items && dashboardSections.recent_orders
-                    ? "宽屏下可选独立成行（双列卡片）或与订单并排；小屏或无待处理时自动上下排列。"
-                    : "同时开启「待处理」与「最近订单」时生效；小屏或无待处理时自动上下排列。"}
-                </FieldDescription>
-                {fieldErrors.dashboard_work_items_layout && (
-                  <FieldError id={formId + "-work-layout-error"}>
-                    {fieldErrors.dashboard_work_items_layout}
-                  </FieldError>
-                )}
-              </FieldContent>
-            </Field>
-          </FieldGroup>
-          <Field
-            orientation="vertical"
-            className={displayRowClassName}
-            data-invalid={!!fieldErrors.dashboard_sections}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <FieldTitle id={formId + "-sections-label"}>总览显示模块</FieldTitle>
-              <Badge variant="secondary" className="tabular-nums">
-                已开启 {enabledDashboardSectionCount} / {DASHBOARD_SECTION_KEYS.length}
-              </Badge>
-            </div>
-            <FieldContent className="min-w-0">
-              <input
-                type="hidden"
-                name="dashboard_sections"
-                value={serializedDashboardSections}
-              />
-              <div
-                role="group"
-                data-settings-dashboard-sections
-                aria-labelledby={formId + "-sections-label"}
-                aria-describedby={
-                  formId + "-sections-hint" +
-                  (fieldErrors.dashboard_sections ? " " + formId + "-sections-error" : "")
-                }
-                className="settings-display-sections"
-              >
-                {DASHBOARD_SECTION_META.map((item) => {
-                  const checked = dashboardSections[item.key];
-                  const lockedLast = checked && enabledDashboardSectionCount <= 1;
-                  const switchId = `${formId}-section-${item.key}`;
-                  const hintId = `${switchId}-hint`;
-                  return (
-                    <div
-                      key={item.key}
-                      className="settings-display-section-row"
-                      data-checked={checked || undefined}
-                    >
-                      <div className="settings-display-section-copy">
-                        <FieldLabel htmlFor={switchId} className="settings-display-section-label">
-                          {item.label}
-                        </FieldLabel>
-                        <FieldDescription id={hintId} className="settings-display-section-desc">
-                          {item.description}
-                        </FieldDescription>
-                      </div>
-                      <Switch
-                        id={switchId}
-                        checked={checked}
-                        disabled={save.isPending || lockedLast}
-                        aria-describedby={hintId}
-                        aria-invalid={!!fieldErrors.dashboard_sections}
-                        onCheckedChange={(nextChecked) => {
-                          if (!nextChecked && enabledDashboardSectionCount <= 1) return;
-                          setDashboardSections((current) => ({
-                            ...current,
-                            [item.key]: nextChecked,
-                          }));
-                          setSavedMessage("");
-                          save.reset();
-                          setFieldErrors((current) => {
-                            if (!current.dashboard_sections) return current;
-                            const next = { ...current };
-                            delete next.dashboard_sections;
-                            return next;
-                          });
-                        }}
-                      />
-                    </div>
-                  );
-                })}
-              </div>
-              <FieldDescription id={formId + "-sections-hint"}>
-                控制总览页展示的卡片模块，至少保留一项开启。
-              </FieldDescription>
-              {fieldErrors.dashboard_sections && (
-                <FieldError id={formId + "-sections-error"}>
-                  {fieldErrors.dashboard_sections}
-                </FieldError>
-              )}
-            </FieldContent>
-          </Field>
-        </FieldGroup>
-      </div>
-      <Separator />
-      <div className="settings-section-group">
-        <div className="flex flex-col gap-0.5">
-          <h3 className="settings-section-group-title">品牌与失效收银台</h3>
-          <p className="settings-section-group-desc">设置后台实例名称以及全局 404 收银台提示文案。</p>
-        </div>
         <FieldGroup className="gap-5">
           <Field
             orientation="vertical"
@@ -872,10 +688,14 @@ export function SettingsEditor({
   const title = sections.find(([value]) => value === section)![1];
   const sectionDescriptions: Readonly<Record<ConfigurationSection, string>> = {
     "collection-policy": "控制支付宝账单轮询频率、请求超时与有效时限，所有收款账号共用此策略。",
-    display: "自定义总览页面默认展示、系统名称与失效收银台说明文案。",
+    display: "设置管理后台品牌名称与失效收银台说明文案。",
     advanced: "配置收银台链接密钥轮换周期与订单结束后公开状态可查时长，通常保持默认即可。",
     backup: "设置自动备份的执行频率与保留份数；恢复数据需同时保管主密钥。",
   };
+
+  useFormSaveShortcut(!overlay && draft.dirty && !save.isPending, () => {
+    draft.form.current?.requestSubmit();
+  });
   const fields = section === "collection-policy" ? providerCollection
     : section === "display" ? displayFields : section === "backup" ? backupFields : advancedFields;
 
@@ -923,6 +743,11 @@ export function SettingsEditor({
       onInvalidCapture={(event) => {
         if (event.target instanceof HTMLElement) revealField(event.target);
       }}
+      onInput={() => {
+        draft.onChange();
+        setSavedMessage("");
+        save.reset();
+      }}
       onChange={(event) => {
         draft.onChange();
         setSavedMessage("");
@@ -945,12 +770,18 @@ export function SettingsEditor({
     >
       <FieldGroup>
         <Card size="sm" data-settings-editor-card={section}>
-          {!overlay && (
-            <CardHeader>
+          {!overlay && !hideHeading && (
+            <CardHeader
+              className={
+                section === "collection-policy"
+                  ? "max-sm:flex max-sm:flex-col max-sm:items-start max-sm:gap-2.5"
+                  : undefined
+              }
+            >
               <CardTitle role="heading" aria-level={2}>{title}</CardTitle>
               <CardDescription>{sectionDescriptions[section]}</CardDescription>
               {section === "collection-policy" && (
-                <CardAction>
+                <CardAction className="max-sm:static max-sm:self-start">
                   <Button
                     type="button"
                     variant="outline"
@@ -968,13 +799,34 @@ export function SettingsEditor({
           <CardContent>
             <FieldSet disabled={save.isPending} className="min-w-0">
               <FieldLegend className="sr-only">{title}</FieldLegend>
-              {section === "backup" && <FieldDescription>恢复需要数据库备份和主密钥。</FieldDescription>}
               {fields}
             </FieldSet>
           </CardContent>
-          {overlay ? <OverlayActions className="w-full">{actions}</OverlayActions> : <CardFooter className="settings-save-footer">{actions}</CardFooter>}
+          {overlay ? (
+            <OverlayActions className="w-full">{actions}</OverlayActions>
+          ) : (
+            <CardFooter
+              className={
+                draft.dirty
+                  ? "settings-save-footer max-md:hidden"
+                  : "settings-save-footer"
+              }
+            >
+              {actions}
+            </CardFooter>
+          )}
         </Card>
       </FieldGroup>
+      {!overlay && (
+        <StickyDirtyBar
+          dirty={draft.dirty}
+          pending={save.isPending}
+          formId={formId}
+          onReset={resetDraft}
+          saveLabel="保存设置"
+          className="mt-4"
+        />
+      )}
     </form>
   );
 }

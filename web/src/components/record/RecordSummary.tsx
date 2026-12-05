@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, CircleAlert } from "lucide-react";
 import { Link } from "@/navigation";
+import { useHorizontalScrollFade } from "@/hooks/use-scroll-fade";
 import { cn } from "@/lib/utils";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -16,6 +17,7 @@ export type SectionLink = { id: string; label: string; count?: number };
  */
 export function SectionNav({ items, label = "分区导航" }: { items: readonly SectionLink[]; label?: string }) {
   const root = useRef<HTMLElement>(null);
+  useHorizontalScrollFade(root);
   const [active, setActive] = useState(items[0]?.id);
   const ids = items.map(item => item.id).join(" ");
 
@@ -59,7 +61,7 @@ export function SectionNav({ items, label = "分区导航" }: { items: readonly 
     };
   }, [ids]);
 
-  return <nav ref={root} aria-label={label} data-record-nav className="-mb-px flex min-w-0 gap-4 overflow-x-auto">
+  return <nav ref={root} aria-label={label} data-record-nav className="mobile-tabs-scroll -mb-px flex min-w-0 gap-4 overflow-x-auto">
     {items.map(item => <Button key={item.id} type="button" variant="link" size="sm" aria-current={active === item.id ? "true" : undefined}
       onClick={() => { if (showSection(root.current, item.id)) setActive(item.id); }}
       className="h-auto gap-0 rounded-none border-0 border-b-2 border-transparent px-0 pt-1 pb-2 text-[0.8125rem] leading-5 font-normal text-muted-foreground transition-colors duration-(--motion-instant) hover:text-foreground hover:no-underline focus-visible:text-foreground focus-visible:underline aria-[current=true]:border-foreground aria-[current=true]:text-foreground">

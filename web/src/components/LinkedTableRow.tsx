@@ -49,12 +49,15 @@ export function LinkedTableRow({
   children,
   className,
   rowId,
+  returnState,
   "aria-label": ariaLabel,
-}: LinkedRowProps) {
+}: LinkedRowProps & { returnState?: "flash" | "recent" }) {
   return (
     <TableRow
       className={cn(linkedRowClassName, className)}
       data-business-row={rowId ?? ""}
+      data-record-id={rowId || undefined}
+      data-return-state={returnState}
       aria-label={ariaLabel}
       onClick={followRowLink}
       onAuxClick={followRowLink}
@@ -69,8 +72,9 @@ export function LinkedSummaryRow({
   className,
   rowId,
   density,
+  returnState,
   "aria-label": ariaLabel,
-}: LinkedRowProps & { density?: ListDensity }) {
+}: LinkedRowProps & { density?: ListDensity; returnState?: "flash" | "recent" }) {
   const preferredDensity = useListDensity();
   return (
     <Item
@@ -81,6 +85,8 @@ export function LinkedSummaryRow({
         className,
       )}
       data-business-row={rowId ?? ""}
+      data-record-id={rowId || undefined}
+      data-return-state={returnState}
       role="listitem"
       aria-label={ariaLabel}
       onClick={followRowLink}

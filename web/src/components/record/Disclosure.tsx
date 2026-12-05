@@ -29,7 +29,7 @@ export function Disclosure({ label, count, defaultOpen = false, children }: {
       <span>{label}{count !== undefined && <Count value={count} className="ml-1 font-normal" />}</span>
     </CollapsibleTrigger>
     {/* The negative margin and inner padding leave room for focus rings inside the clipped panel. */}
-    <CollapsibleContent keepMounted className="-mx-1 h-(--collapsible-panel-height) overflow-hidden transition-[height] duration-(--motion-base) ease-(--motion-ease-move) motion-reduce:transition-none data-ending-style:h-0 data-starting-style:h-0">
+    <CollapsibleContent keepMounted className="-mx-1">
       <div className="flex min-w-0 flex-col gap-3 px-1 pt-2 pb-1">{children}</div>
     </CollapsibleContent>
   </Collapsible>;

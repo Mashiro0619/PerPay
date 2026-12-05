@@ -12,13 +12,15 @@ import { RuntimeErrorDetails } from "@/components/runtime-error-details";
 import { SettingsSummary, type SettingsSummaryRow } from "@/components/settings-summary";
 import { ErrorNotice } from "@/components/request-state";
 import { CopyValue } from "@/components/copy-value";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { BackupFiles, backupFilesKey } from "@/components/backup-files";
 import { MaintenanceConfirmation, MaintenanceJobResult } from "@/components/maintenance-operation";
-import { DatabaseBackup } from "lucide-react";
+import { cn } from "@/lib/utils";
+import { DatabaseBackup, Info } from "lucide-react";
 
-function backupStatusMessage(backup: BackupHealth): string {
+export function backupStatusMessage(backup: BackupHealth): string {
   if (backup.backup_in_progress) return "正在备份";
   if (backup.status === "unavailable") return "备份状态暂不可用，请检查备份目录及权限。";
   if (backup.recovery_required) return "检测到上次备份或维护异常中断或锁状态异常，请按维护文档排查恢复，切勿直接覆盖运行中的数据库。";
@@ -48,6 +50,7 @@ function useBackupStatus() {
 export function BackupOverview({ settings }: { settings: RuntimeSettings }) {
   const status = useBackupStatus();
   const maintenance = useMaintenanceJobs();
+  const [dismissedJobId, setDismissedJobId] = useState<string | null>(null);
   const files = useQuery({
     queryKey: backupFilesKey,
     queryFn: ({ signal }) => listManagedBackupFiles(signal),
@@ -56,7 +59,15 @@ export function BackupOverview({ settings }: { settings: RuntimeSettings }) {
   });
   const backup = status.data?.data.backup;
   if (maintenance.requiresLogin) return <MaintenanceJobResult job={maintenance.latest} />;
+  const visibleLatest =
+    maintenance.latest &&
+    maintenance.latest.kind !== "ARCHIVE" &&
+    maintenance.latest.id !== dismissedJobId
+      ? maintenance.latest
+      : null;
+  const visibleJob = maintenance.active ?? visibleLatest;
   const current = !!backup && !status.isError && !status.isPaused;
+  const scheduledDisabled = current && !backup.enabled;
   const notStarted = current && !backup.enabled && backup.status === "disabled" &&
     backup.last_attempt_at === null && backup.last_success_at === null && backup.content_verified_at === null &&
     (backup.retained_count === null || backup.retained_count === 0) && !backup.backup_available && !backup.last_error_stage &&
@@ -77,16 +88,30 @@ export function BackupOverview({ settings }: { settings: RuntimeSettings }) {
   const metricTiles = (
     <div className="settings-metric-grid">
       <div className="settings-metric-tile">
-        <span className="settings-metric-label">备份间隔</span>
-        <span className="settings-metric-value">{backupIntervalLabel(settings.backup.interval_seconds)}</span>
+        <span className="settings-metric-label">
+          {scheduledDisabled ? "预设间隔（未启用）" : "备份间隔"}
+        </span>
+        <span className={cn("settings-metric-value", scheduledDisabled && "text-muted-foreground")}>
+          {backupIntervalLabel(settings.backup.interval_seconds)}
+        </span>
       </div>
       <div className="settings-metric-tile">
-        <span className="settings-metric-label">保留策略</span>
-        <span className="settings-metric-value">{settings.backup.keep_count} 份</span>
+        <span className="settings-metric-label">
+          {scheduledDisabled ? "预设保留（未启用）" : "保留策略"}
+        </span>
+        <span className={cn("settings-metric-value", scheduledDisabled && "text-muted-foreground")}>
+          {settings.backup.keep_count} 份
+        </span>
       </div>
       <div className="settings-metric-tile">
         <span className="settings-metric-label">已保留备份</span>
-        <span className="settings-metric-value">{!backup || backup.retained_count === null ? "未记录" : `${backup.retained_count} 份`}</span>
+        <span className="settings-metric-value">
+          {backup && backup.retained_count !== null
+            ? `${backup.retained_count} 份`
+            : files.isSuccess
+              ? `${files.data.data.items.length} 份`
+              : "读取中…"}
+        </span>
       </div>
       <div className="settings-metric-tile">
         <span className="settings-metric-label">最近成功</span>
@@ -99,14 +124,17 @@ export function BackupOverview({ settings }: { settings: RuntimeSettings }) {
     ["恢复校验", !current || backup.status === "unavailable" ? "待确认" : backup.backup_available ? "最近备份文件已验证可用" : "暂无已验证的可恢复备份文件"],
     ["最近内容校验", backup.content_verified_at === null ? "尚未通过校验" : dateTime(backup.content_verified_at)],
     ...(current && backup.backup_available && backup.backup_name ? [["最近可用备份", <CopyValue value={backup.backup_name} label="复制备份文件名" />] as const] : []),
-    ["下次计划", !current || backup.status === "unavailable" ? "待确认" : !backup.enabled ? "未启用" : backup.backup_in_progress ? "正在执行"
+    ...(scheduledDisabled ? [] : [["下次计划", !current || backup.status === "unavailable" ? "待确认" : backup.backup_in_progress ? "正在执行"
       : backup.configuration_mismatch || backup.recovery_required || backup.clock_moved_backwards || backup.last_error_stage ? "等待任务恢复"
         : backup.backup_required || backup.last_success_at === null ? "等待下一次备份执行"
-          : dateTime(backup.last_success_at + (backup.interval_milliseconds ?? settings.backup.interval_seconds * 1000))],
+          : dateTime(backup.last_success_at + (backup.interval_milliseconds ?? settings.backup.interval_seconds * 1000))] as const]),
   );
   return <div className="flex flex-col gap-4">
     <ErrorNotice error={maintenance.error} retry={() => { void maintenance.refetch(); }} />
-    <MaintenanceJobResult job={maintenance.active ?? maintenance.latest} />
+    <MaintenanceJobResult
+      job={visibleJob}
+      onDismiss={visibleLatest && !maintenance.active ? () => setDismissedJobId(visibleLatest.id) : undefined}
+    />
     <ErrorNotice error={status.error} retry={() => { void status.refetch(); }} retainedData={!!backup} />
     <SettingsSummary title="自动备份" badge={statusBadge} topContent={metricTiles} rows={rows} editTo="/settings/backup/edit"
       description={notStarted ? "可立即创建备份，也可编辑自动备份策略。" : "定期备份在线数据库与运行配置，主密钥须另行妥善保管。"}
@@ -132,27 +160,58 @@ function BackupNowButton({ blocked }: { blocked: boolean }) {
   </>;
 }
 
-export function BackupStatus() {
+export function BackupStatus({
+  showOverviewLink = true,
+  showMasterKeyHint = true,
+}: {
+  showOverviewLink?: boolean;
+  showMasterKeyHint?: boolean;
+} = {}) {
   const status = useBackupStatus();
+  const files = useQuery({
+    queryKey: backupFilesKey,
+    queryFn: ({ signal }) => listManagedBackupFiles(signal),
+    retry: false,
+  });
   const backup = status.data?.data.backup;
+  const retainedLabel =
+    backup && backup.retained_count !== null
+      ? `${backup.retained_count} 份`
+      : files.isSuccess
+        ? `${files.data.data.items.length} 份`
+        : "未记录";
   return (
     <div className="flex flex-col gap-2" role="group" aria-label="备份任务状态">
-      <FieldDescription>
-        {status.isPending ? "正在读取备份状态…"
-          : status.isError || !backup ? "备份状态暂不可用，保存仅更新策略。"
-          : backupStatusMessage(backup)}
-      </FieldDescription>
+      {backup && !backup.enabled && (
+        <Alert className="rounded-xl px-4 py-3">
+          <Info />
+          <AlertTitle>定时自动备份当前未启用</AlertTitle>
+          <AlertDescription>
+            保存仅更新已存储的策略参数，不会自动启动后台定时备份守护；启用后将按此策略执行。
+          </AlertDescription>
+        </Alert>
+      )}
+      {(!backup || backup.enabled) && (
+        <FieldDescription>
+          {status.isPending ? "正在读取备份状态…"
+            : status.isError || !backup ? "备份状态暂不可用，保存仅更新策略。"
+            : backupStatusMessage(backup)}
+        </FieldDescription>
+      )}
       <RuntimeErrorDetails title="备份错误诊断" items={[["原始失败阶段", backup?.last_error_stage]]} />
       {backup && (
         <FieldDescription>
-          最近成功 {dateTime(backup.last_success_at)} · 已保留备份{" "}
-          {backup.retained_count === null ? "数量未知" : backup.retained_count + " 份"}
+          最近成功：{backup.last_success_at === null ? "尚未备份" : dateTime(backup.last_success_at)} · 已保留备份{" "}
+          {retainedLabel}
         </FieldDescription>
       )}
-      <FieldDescription>
-        <Link global to="/settings/backup">查看备份与恢复</Link>{" "}
-        · 主密钥须另行保管。
-      </FieldDescription>
+      {(showOverviewLink || showMasterKeyHint) && (
+        <FieldDescription>
+          {showOverviewLink && <Link global to="/settings/backup">查看备份与恢复</Link>}
+          {showOverviewLink && showMasterKeyHint && " · "}
+          {showMasterKeyHint && "恢复数据需同时保管主密钥。"}
+        </FieldDescription>
+      )}
     </div>
   );
 }

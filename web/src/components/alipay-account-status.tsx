@@ -9,13 +9,14 @@ import {
   type AlipayAccount,
   type LedgerManualScanRequest,
 } from "@/api/client";
-import { accountHealth, accountState } from "@/lib/alipay-accounts";
-import { manualScanActive } from "@/lib/manual-ledger-scan";
+import { isReadOnlyDemo } from "@/demo-mode";
+import { accountHealth, accountHealthTone, accountState, accountStateTone } from "@/lib/alipay-accounts";
+import { manualScanActive, manualScanUnavailable } from "@/lib/manual-ledger-scan";
 import { Link } from "@/navigation";
 import { AlipayAccountIdentity } from "@/components/alipay-account-identity";
 import { ListDateTime } from "@/components/list-primitives";
 import { ErrorNotice } from "@/components/request-state";
-import { Badge } from "@/components/ui/badge";
+import { StatusPill } from "@/components/admin/status-pill";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Empty, EmptyHeader, EmptyTitle } from "@/components/admin-empty";
 import { Item, ItemActions, ItemContent, ItemGroup, ItemSeparator } from "@/components/ui/item";
@@ -39,14 +40,14 @@ export function AlipayAccountStatus({
   snapshotUpdatedAt: number;
 }) {
   return (
-    <Card size="sm" className="runtime-accounts-card">
+    <Card className="runtime-accounts-card">
       <CardHeader className="runtime-accounts-header">
         <CardTitle role="heading" aria-level={2}>支付宝账号查账</CardTitle>
         <CardDescription>
           各账号独立查账，暂停新订单的账号仍继续处理原有订单。
         </CardDescription>
         <CardAction>
-          <Link to="/settings/accounts" className={buttonVariants({ variant: "ghost", size: "sm" })}>
+          <Link global to="/settings/accounts" className={buttonVariants({ variant: "ghost", size: "xs" })}>
             账号管理<ArrowRight data-icon="inline-end" />
           </Link>
         </CardAction>
@@ -55,8 +56,7 @@ export function AlipayAccountStatus({
         {accounts.length > 0 ? (
           <ItemGroup className="gap-0">
             {accounts.map((account, index) => {
-              const healthy = !account.health?.last_error_code && Boolean(account.health?.last_success_at);
-              const receiving = account.environment === "PRODUCTION" && account.configured && account.enabled;
+              const scannable = account.environment === "PRODUCTION" && account.configured;
               return (
                 <Fragment key={account.id}>
                   {index > 0 && <ItemSeparator className="my-0" />}
@@ -69,21 +69,39 @@ export function AlipayAccountStatus({
                       <div className="flex min-w-0 flex-wrap items-center gap-2" data-account-runtime-heading>
                         <AlipayAccountIdentity id={account.id} name={account.name} />
                         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                          <Badge variant={receiving ? "secondary" : "outline"}>{accountState(account)}</Badge>
-                          <Badge variant={account.health?.last_error_code ? "destructive" : healthy ? "success" : "outline"}>
-                            {accountHealth(account)}
-                          </Badge>
+                          <StatusPill tone={accountStateTone(account)} dot={false}>
+                            {accountState(account)}
+                          </StatusPill>
+                          {scannable && (
+                            <StatusPill tone={accountHealthTone(account)}>
+                              {accountHealth(account)}
+                            </StatusPill>
+                          )}
                         </div>
                       </div>
-                      <p className="text-xs text-muted-foreground tabular-nums" data-account-runtime-time>
-                        {account.health?.last_success_at
-                          ? <>最近成功查账：<ListDateTime value={account.health.last_success_at} inline /></>
-                          : "尚无成功查账记录"}
-                      </p>
+                      {scannable && (
+                        <p className="text-xs text-muted-foreground tabular-nums" data-account-runtime-time>
+                          {account.health?.last_success_at
+                            ? <>最近成功查账：<ListDateTime value={account.health.last_success_at} inline /></>
+                            : "尚无成功查账记录"}
+                        </p>
+                      )}
                     </ItemContent>
-                    <ItemActions>
-                      <AccountScan key={source + ":" + account.revision} account={account} snapshotUpdatedAt={snapshotUpdatedAt} />
-                    </ItemActions>
+                    {scannable ? (
+                      <ItemActions>
+                        <AccountScan key={source + ":" + account.revision} account={account} snapshotUpdatedAt={snapshotUpdatedAt} />
+                      </ItemActions>
+                    ) : account.environment === "PRODUCTION" && !account.configured ? (
+                      <ItemActions>
+                        <Link
+                          global
+                          to={`/settings/accounts/${encodeURIComponent(account.id)}`}
+                          className={buttonVariants({ variant: "outline", size: "sm" })}
+                        >
+                          继续配置
+                        </Link>
+                      </ItemActions>
+                    ) : null}
                   </Item>
                 </Fragment>
               );
@@ -135,12 +153,25 @@ function AccountScan({ account, snapshotUpdatedAt }: { account: AlipayAccount; s
       ? submittedRequest
       : serverRequest;
   const active = manualScanActive(request);
+  const demo = isReadOnlyDemo();
+  const unavailableHint = demo
+    ? "只读演示模式下不可触发实时查账。"
+    : !account.manual_scan
+      ? "当前环境未启用实时查账调度。"
+      : !account.manual_scan.available
+        ? account.manual_scan.unavailable_reason === "not_configured" && account.configured
+          ? "当前环境未启用实时查账调度。"
+          : manualScanUnavailable[account.manual_scan.unavailable_reason ?? "stopped"]
+        : undefined;
+  const disabled = demo || scan.isPending || active || !account.manual_scan?.available;
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2" data-account-runtime-actions>
       <Button
         variant="outline"
         size="sm"
-        disabled={scan.isPending || active || !account.manual_scan?.available}
+        className="max-sm:h-9"
+        disabled={disabled}
+        title={disabled ? (unavailableHint ?? undefined) : undefined}
         onClick={() => scan.mutate()}
         aria-label={"立即查账：" + account.name}
       >

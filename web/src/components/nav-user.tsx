@@ -2,7 +2,9 @@ import { useState } from "react";
 import {
   EllipsisVerticalIcon,
   CircleUserRoundIcon,
+  KeyRoundIcon,
   LogOutIcon,
+  ShieldCheckIcon,
 } from "lucide-react";
 import { Link } from "@/navigation";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
@@ -43,7 +45,7 @@ export function NavUser({
   const triggerContent = (
     <>
       <Avatar className="size-8 rounded-lg">
-        <AvatarFallback className="rounded-lg">
+        <AvatarFallback className="rounded-lg text-xs font-medium">
           {name.slice(0, 2).toUpperCase()}
         </AvatarFallback>
       </Avatar>{" "}
@@ -83,14 +85,26 @@ export function NavUser({
             sideOffset={4}
           >
             <DropdownMenuGroup>
-              <DropdownMenuItem render={<Link to="/settings/security" />}>
+              <DropdownMenuItem render={<Link global to="/settings/security" />}>
                 <CircleUserRoundIcon />
                 账户与安全
+              </DropdownMenuItem>
+              <DropdownMenuItem render={<Link global to="/settings/security/password" />}>
+                <KeyRoundIcon />
+                修改登录密码
+              </DropdownMenuItem>
+              <DropdownMenuItem render={<Link global to="/settings/security/access" />}>
+                <ShieldCheckIcon />
+                IP 白名单
               </DropdownMenuItem>
             </DropdownMenuGroup>
             <DropdownMenuSeparator />
             <DropdownMenuGroup>
-              <DropdownMenuItem disabled={pending} onClick={onLogout}>
+              <DropdownMenuItem
+                variant="destructive"
+                disabled={pending}
+                onClick={onLogout}
+              >
                 <LogOutIcon />
                 退出登录
               </DropdownMenuItem>

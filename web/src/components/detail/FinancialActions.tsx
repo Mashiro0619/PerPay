@@ -1,6 +1,6 @@
 import { useWorkspace } from "@/workspace";
 import { useWorkspaceApi } from "@/workspace";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { result, type PaymentMatchDetail } from "../../api/client";
 import { refreshFinancialRecords } from "@/lib/record-refresh";
 import { FinancialDialog } from "../../pages/FinancialDialog";
@@ -14,7 +14,13 @@ type AssociateIncomeOptions = {
   ledgerId?: string;
   orderLabel?: string | undefined;
   ledgerLabel?: string | undefined;
+  orderSubtitle?: string | undefined;
+  ledgerSubtitle?: string | undefined;
+  orderAmountCents?: number | null | undefined;
+  ledgerAmountCents?: number | null | undefined;
   actionLabel?: string;
+  isDisputed?: boolean | undefined;
+  resetKey?: string | number | null | undefined;
 };
 /** The association dialog and the action that opens it, for callers that place the action themselves. */
 export function useAssociateIncome({
@@ -22,13 +28,22 @@ export function useAssociateIncome({
   ledgerId = "",
   orderLabel,
   ledgerLabel,
+  orderSubtitle,
+  ledgerSubtitle,
+  orderAmountCents = null,
+  ledgerAmountCents = null,
   actionLabel = "人工关联收款",
+  isDisputed = false,
+  resetKey,
 }: AssociateIncomeOptions) {
   const { clientId } = useWorkspace();
   const [open, setOpen] = useState(false);
   const [saved, setSaved] = useState(false);
   const setMessage = useSuccessToast();
   const finalFocus = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    setSaved(false);
+  }, [orderId, ledgerId, resetKey]);
   // A site workspace cannot choose the order for a bare ledger entry.
   const action: RecordAction = clientId && !orderId ? {
     label: "到全部网站处理" + (ledgerId ? "这笔流水" : "收款关联"),
@@ -50,6 +65,11 @@ export function useAssociateIncome({
       finalFocus={() => finalFocus.current}
       orderLabel={orderLabel}
       ledgerLabel={ledgerLabel}
+      orderSubtitle={orderSubtitle}
+      ledgerSubtitle={ledgerSubtitle}
+      orderAmountCents={orderAmountCents}
+      ledgerAmountCents={ledgerAmountCents}
+      isDisputed={isDisputed}
       onClose={() => setOpen(false)}
       onSuccess={() => {
         // The completed action can disappear when the parent reloads its evidence.

@@ -36,6 +36,30 @@ const channels: { value: UpdateChannel; label: string }[] = [
 ];
 export const upgradeGuide =
   "https://github.com/Mashiro0619/PerPay/blob/main/README.md#更新";
+const defaultUnavailableBackoffMs = 10 * 60 * 1000;
+function backoffStorageKey(channel: UpdateChannel): string {
+  return `perpay:official-update-retry:${channel}`;
+}
+function readStoredRetryDeadline(channel: UpdateChannel): number {
+  try {
+    const raw = window.sessionStorage.getItem(backoffStorageKey(channel));
+    const parsed = raw ? Number(raw) : 0;
+    return Number.isFinite(parsed) && parsed > Date.now() ? parsed : 0;
+  } catch {
+    return 0;
+  }
+}
+function writeStoredRetryDeadline(channel: UpdateChannel, deadline: number): void {
+  try {
+    if (deadline > Date.now()) {
+      window.sessionStorage.setItem(backoffStorageKey(channel), String(deadline));
+    } else {
+      window.sessionStorage.removeItem(backoffStorageKey(channel));
+    }
+  } catch {
+    // Ignore storage unavailability in restricted browsing contexts.
+  }
+}
 function retryDeadline(error: unknown, updatedAt: number): number {
   const seconds = error instanceof ApiError ? error.retryAfter : null;
   return seconds !== null && Number.isFinite(seconds)
@@ -74,6 +98,17 @@ function useUpdateOwner() {
       }));
       signal.throwIfAborted();
       const data = response?.data;
+      if (data?.status === "disabled") {
+        if (
+          !isReleaseVersion(data.current_version) ||
+          !Number.isFinite(Date.parse(data.checked_at)) ||
+          typeof data.reason !== "string" ||
+          data.reason.trim().length === 0
+        ) {
+          throw new Error("官方更新响应无效，请稍后重试。");
+        }
+        return response;
+      }
       if (
         !data ||
         !isReleaseVersion(data.current_version) ||
@@ -138,7 +173,7 @@ function useUpdateOwner() {
   const check = useCallback(async (manual = true, returnFocus: HTMLElement | null = null) => {
     if (!selection.active || selection.pending || queryClient.getQueryData(sessionKey) == null) return;
     const state = queryClient.getQueryState(selection.queryKey);
-    if (!manual && Date.now() < retryDeadline(state?.error, state?.errorUpdatedAt ?? 0)) return;
+    if (!manual && Date.now() < Math.max(retryDeadline(state?.error, state?.errorUpdatedAt ?? 0), readStoredRetryDeadline(channel))) return;
     const previousAttemptAt = selection.lastAttemptAt;
     const attempt = { manual };
     selection.pending = attempt;
@@ -150,10 +185,26 @@ function useUpdateOwner() {
         // A request refused by the cooldown has not checked the upstream and
         // must not postpone the next scheduled check for another six hours.
         if (outcome.error instanceof ApiError && outcome.error.status === 429) selection.lastAttemptAt = previousAttemptAt;
+        if (outcome.isSuccess) {
+          writeStoredRetryDeadline(channel, 0);
+        } else if (outcome.error instanceof ApiError && outcome.error.status === 503) {
+          const until = Math.max(
+            retryDeadline(outcome.error, Date.now()),
+            Date.now() + defaultUnavailableBackoffMs,
+          );
+          writeStoredRetryDeadline(channel, until);
+        }
         setCompletedSelection(selection);
         if (manual && outcome.isSuccess) {
           const data = outcome.data.data;
-          if (data.status === "update_available") showDetails(data, returnFocus);
+          if (data.status === "disabled") {
+            toast.add({
+              id: toastId,
+              title: data.reason,
+              type: "info",
+              timeout: 4000,
+            });
+          } else if (data.status === "update_available") showDetails(data, returnFocus);
           else toast.add({
             id: toastId,
             title: data.status === "up_to_date" ? "已是当前通道最新版本。" : "当前版本高于此通道最新发布版本。",
@@ -194,6 +245,7 @@ function useUpdateOwner() {
       const next = Math.max(
         selection.lastAttemptAt === null ? 0 : selection.lastAttemptAt + checkInterval,
         retryDeadline(state?.error, state?.errorUpdatedAt ?? 0),
+        readStoredRetryDeadline(channel),
       );
       const delay = next - Date.now();
       if (delay <= 0) {
@@ -298,7 +350,8 @@ function useOfficialUpdate() {
 
 export function OfficialUpdateDialog() {
   const { update, checked, preferences, selection, dialogRequest, clearDialogRequest, openSelfUpdate } = useOfficialUpdate();
-  const candidate = checked && !selection.pending?.manual && !dialogRequest && !update.isFetching && !update.isError ? update.data?.data : undefined;
+  const rawCandidate = checked && !selection.pending?.manual && !dialogRequest && !update.isFetching && !update.isError ? update.data?.data : undefined;
+  const candidate = rawCandidate && rawCandidate.status !== "disabled" ? rawCandidate : undefined;
   const shouldActivate = candidate?.status === "update_available" || dialogRequest !== null;
   const [mounted, setMounted] = useState(shouldActivate);
   if (shouldActivate && !mounted) {
@@ -324,7 +377,8 @@ export function OfficialUpdateDialog() {
 
 export function useOfficialUpdateAvailable(): boolean {
   const { update, checked, preferences } = useOfficialUpdate();
-  const data = update.data?.data;
+  const raw = update.data?.data;
+  const data = raw && raw.status !== "disabled" ? raw : undefined;
   const reminder = useUpdateReminder(preferences.channel, data?.latest_version);
   return checked && !update.isFetching && !update.isError &&
     data?.status === "update_available" && !reminder.ignored;
@@ -337,7 +391,9 @@ function UpdatePanel({ currentVersion }: { currentVersion?: string | undefined }
   const { update, checked, check, preferences, showDetails, openSelfUpdate, activeHint } = useOfficialUpdate();
   const checking = update.isFetching;
   const failed = checked && update.isError;
-  const data = checked && !checking && !update.isError ? update.data?.data : undefined;
+  const rawData = checked && !checking && !update.isError ? update.data?.data : undefined;
+  const disabledData = rawData?.status === "disabled" ? rawData : undefined;
+  const data = rawData && rawData.status !== "disabled" ? rawData : undefined;
   const lastKnownVersion = update.data?.data.current_version;
   const knownVersion = isReleaseVersion(currentVersion)
     ? currentVersion
@@ -348,16 +404,18 @@ function UpdatePanel({ currentVersion }: { currentVersion?: string | undefined }
     ? "正在检查更新…"
     : failed
       ? update.error instanceof ApiError ? update.error.message : "暂时无法检查更新。"
-      : data?.status === "update_available"
-        ? "有可用更新：v" + data.latest_version + (latestIsPrerelease ? "（预发布）" : "") + (reminder.ignored ? "（已忽略）" : "")
-        : null;
+      : disabledData
+        ? disabledData.reason
+        : data?.status === "update_available"
+          ? "有可用更新：v" + data.latest_version + (latestIsPrerelease ? "（预发布）" : "") + (reminder.ignored ? "（已忽略）" : "")
+          : null;
   const hasUpdate = data?.status === "update_available";
   const hasNotice = Boolean(status || hasUpdate || activeHint);
   return (
     <section
       className="system-update-strip"
       aria-label="官方更新"
-      data-update-state={checking ? "checking" : failed ? "unavailable" : data?.status ?? "idle"}
+      data-update-state={checking ? "checking" : failed ? "unavailable" : rawData?.status ?? "idle"}
     >
       <Card size="sm" className="system-update-card">
         <CardHeader className="system-update-header">

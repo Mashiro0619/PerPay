@@ -37,7 +37,7 @@ export function ListDensityOptions() {
   if (!context) return null;
   return <Field>
     <FieldTitle id={labelId}>列表密度</FieldTitle>
-    <ToggleGroup variant="outline" aria-labelledby={labelId} value={[context.density]} onValueChange={values => {
+    <ToggleGroup variant="outline" spacing={0} aria-labelledby={labelId} value={[context.density]} onValueChange={values => {
       if (values[0] === "compact" || values[0] === "comfortable") context.setDensity(values[0]);
     }}>
       <ToggleGroupItem value="compact" className="flex-1">紧凑</ToggleGroupItem>

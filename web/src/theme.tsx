@@ -1,5 +1,11 @@
-import { useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import { Monitor, Moon, Sun } from "lucide-react";
+import { prefersReducedMotion } from "./lib/motion";
+import {
+  hasPrivateSurfaceOpen,
+  isPrivateRoute,
+  stripAdminBasePath,
+} from "./lib/private-routes";
 import { Button } from "./components/ui/button";
 import {
   DropdownMenu,
@@ -24,7 +30,7 @@ declare global {
 }
 const subscribe = (listener: () => void) =>
   window.perpayTheme?.subscribe(listener) ?? (() => undefined);
-const getPreference = () => window.perpayTheme?.getPreference() ?? "system";
+const getPreference = (): ThemePreference => window.perpayTheme?.getPreference() ?? "system";
 export interface ThemeControlLabels {
   readonly label: string;
   readonly ariaCurrent: (modeLabel: string) => string;
@@ -41,6 +47,72 @@ const DEFAULT_THEME_LABELS: ThemeControlLabels = {
   system: "跟随系统",
 };
 
+let themeTransitionToken = 0;
+
+function resolveThemeMode(preference: ThemePreference): "light" | "dark" {
+  if (preference === "light" || preference === "dark") return preference;
+  const fromBridge = window.perpayTheme?.getSystemTheme?.();
+  if (fromBridge === "light" || fromBridge === "dark") return fromBridge;
+  if (typeof window.matchMedia === "function") {
+    return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  }
+  return "light";
+}
+
+export function applyThemePreferenceValue(
+  current: ThemePreference,
+  next: ThemePreference,
+) {
+  const setter = window.perpayTheme?.setPreference;
+  if (!setter) return;
+  const rawPath = stripAdminBasePath(window.location.pathname);
+  const currentResolved = resolveThemeMode(current);
+  const nextResolved = resolveThemeMode(next);
+  if (
+    currentResolved === nextResolved ||
+    prefersReducedMotion() ||
+    hasPrivateSurfaceOpen() ||
+    isPrivateRoute(rawPath) ||
+    typeof document.startViewTransition !== "function"
+  ) {
+    setter(next);
+    return;
+  }
+  const token = ++themeTransitionToken;
+  const cleanup = () => {
+    if (token === themeTransitionToken) {
+      delete document.documentElement.dataset.themeTransition;
+    }
+  };
+  document.documentElement.dataset.themeTransition = "true";
+  try {
+    const transition = document.startViewTransition(() => {
+      setter(next);
+    });
+    transition.ready?.catch(() => undefined);
+    transition.updateCallbackDone?.catch(() => undefined);
+    transition.finished.then(cleanup, cleanup);
+  } catch {
+    cleanup();
+    setter(next);
+  }
+}
+
+export function useThemePreference(): {
+  preference: ThemePreference;
+  setPreference: (next: ThemePreference) => void;
+} {
+  const preference = useSyncExternalStore(
+    subscribe,
+    getPreference,
+    (): ThemePreference => "system",
+  );
+  return {
+    preference,
+    setPreference: (next) => applyThemePreferenceValue(preference, next),
+  };
+}
+
 export function ThemeControl({
   className,
   menuClassName,
@@ -55,7 +127,7 @@ export function ThemeControl({
   const preference = useSyncExternalStore(
     subscribe,
     getPreference,
-    () => "system",
+    (): ThemePreference => "system",
   );
   const localizedModes = [
     { value: "light", label: labels.light, icon: Sun },
@@ -65,8 +137,49 @@ export function ThemeControl({
   const activeMode =
     localizedModes.find((mode) => mode.value === preference) ?? localizedModes[2];
   const Icon = activeMode.icon;
-  const choices = <DropdownMenuRadioGroup value={preference} onValueChange={(value) => window.perpayTheme?.setPreference(value as ThemePreference)}>
-    {localizedModes.map((mode) => <DropdownMenuRadioItem key={mode.value} value={mode.value} closeOnClick={submenu}><mode.icon />{mode.label}</DropdownMenuRadioItem>)}
+  const previousPreferenceRef = useRef<ThemePreference>(preference);
+  const animateIcon = previousPreferenceRef.current !== preference;
+  useEffect(() => {
+    previousPreferenceRef.current = preference;
+  }, [preference]);
+
+  function applyThemePreference(next: ThemePreference) {
+    const setter = window.perpayTheme?.setPreference;
+    if (!setter) return;
+    const rawPath = stripAdminBasePath(window.location.pathname);
+    const currentResolved = resolveThemeMode(preference);
+    const nextResolved = resolveThemeMode(next);
+    if (
+      currentResolved === nextResolved ||
+      prefersReducedMotion() ||
+      hasPrivateSurfaceOpen() ||
+      isPrivateRoute(rawPath) ||
+      typeof document.startViewTransition !== "function"
+    ) {
+      setter(next);
+      return;
+    }
+    const token = ++themeTransitionToken;
+    const cleanup = () => {
+      if (token === themeTransitionToken) {
+        delete document.documentElement.dataset.themeTransition;
+      }
+    };
+    document.documentElement.dataset.themeTransition = "true";
+    try {
+      const transition = document.startViewTransition(() => {
+        setter(next);
+      });
+      transition.ready?.catch(() => undefined);
+      transition.updateCallbackDone?.catch(() => undefined);
+      transition.finished.then(cleanup, cleanup);
+    } catch {
+      cleanup();
+      setter(next);
+    }
+  }
+  const choices = <DropdownMenuRadioGroup value={preference} onValueChange={(value) => applyThemePreference(value as ThemePreference)}>
+    {localizedModes.map((mode) => <DropdownMenuRadioItem key={mode.value} value={mode.value} closeOnClick><mode.icon />{mode.label}</DropdownMenuRadioItem>)}
   </DropdownMenuRadioGroup>;
   if (submenu) return <DropdownMenuSub>
     <DropdownMenuSubTrigger aria-label={labels.ariaCurrent(activeMode.label)}><Icon />{labels.label}</DropdownMenuSubTrigger>
@@ -80,10 +193,15 @@ export function ThemeControl({
             <Button
               variant="ghost"
               aria-label={labels.ariaCurrent(activeMode.label)}
+              className="max-sm:size-8 max-sm:justify-center max-sm:gap-0! max-sm:px-0!"
             />
           }
         >
-          <Icon data-icon="inline-start" />
+          <Icon
+            key={preference}
+            data-icon="inline-start"
+            className={animateIcon ? "admin-icon-pop" : undefined}
+          />
           <span className="sr-only sm:not-sr-only">{labels.label}</span>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className={menuClassName}>

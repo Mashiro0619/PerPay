@@ -104,28 +104,37 @@ export function BackupFiles({ blocked }: { blocked: boolean }) {
     id: "actions", label: "操作", layout: "actions", hideable: false,
     cell: file => {
       const isDownloading = download.isPending && downloadingName === file.name;
-      return <ButtonGroup aria-label={file.name + " 操作"}>
+      return <div className="flex flex-wrap items-center justify-end gap-1.5" aria-label={file.name + " 操作"}>
+        <ButtonGroup>
+          <Button
+            variant="outline"
+            size="sm"
+            aria-label={"下载 " + file.name}
+            disabled={blocked || download.isPending || operation.pending || !file.sha256}
+            onClick={() => download.mutate(file)}
+          >
+            {isDownloading ? (
+              <Spinner aria-hidden="true" data-icon="inline-start" />
+            ) : (
+              <Download data-icon="inline-start" aria-hidden="true" />
+            )}
+            {isDownloading ? "下载中…" : "下载"}
+          </Button>
+          <Button variant="outline" size="sm" aria-label={"恢复 " + file.name} disabled={blocked || download.isPending || operation.pending || operation.unknown || !file.sha256} onClick={() => choose(file, "RESTORE")}>
+            <RotateCcw data-icon="inline-start" />恢复
+          </Button>
+        </ButtonGroup>
         <Button
           variant="outline"
           size="sm"
-          aria-label={"下载 " + file.name}
-          disabled={blocked || download.isPending || operation.pending || !file.sha256}
-          onClick={() => download.mutate(file)}
+          className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+          aria-label={"永久删除 " + file.name}
+          disabled={blocked || download.isPending || operation.pending || operation.unknown || !file.sha256}
+          onClick={() => choose(file, "DELETE_BACKUP")}
         >
-          {isDownloading ? (
-            <Spinner aria-hidden="true" data-icon="inline-start" />
-          ) : (
-            <Download data-icon="inline-start" aria-hidden="true" />
-          )}
-          {isDownloading ? "下载中…" : "下载"}
-        </Button>
-        <Button variant="outline" size="sm" aria-label={"恢复 " + file.name} disabled={blocked || download.isPending || operation.pending || operation.unknown || !file.sha256} onClick={() => choose(file, "RESTORE")}>
-          <RotateCcw data-icon="inline-start" />恢复
-        </Button>
-        <Button variant="outline" size="sm" aria-label={"永久删除 " + file.name} disabled={blocked || download.isPending || operation.pending || operation.unknown || !file.sha256} onClick={() => choose(file, "DELETE_BACKUP")}>
           <Trash2 data-icon="inline-start" />永久删除
         </Button>
-      </ButtonGroup>;
+      </div>;
     },
   }];
   return <><Card size="sm" data-backup-files>

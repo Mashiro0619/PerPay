@@ -1,18 +1,10 @@
-import { WorkspaceProvider, WorkspaceNavigationProvider, WorkspaceOutlet, useWorkspace, adminRoutePathname, useWorkspaceNavigation } from "@/workspace";
-import { workspaceScope } from "@/lib/workspace-scope";
-import { prepareWorkspaceNavigation } from "@/lib/workspace-navigation";
-import { OVERLAY_PARAMETER, readOverlayTarget } from "@/lib/overlay-navigation";
-import { AdminContent, ContentWidthProvider } from "@/components/content-width";
-import { PageHeaderActionsProvider } from "@/components/page-header-actions";
-import { ListDensityProvider } from "@/components/list-density";
-import { PageHeading, PageHeadingProvider, PageHeadingSlot } from "@/components/page-heading";
-import { useSystemName } from "@/branding";
-import { SystemStatusBoundary, useSystemStatus } from "@/features/system-status";
 import {
   Component,
   useEffect,
-  type ReactNode,
+  useLayoutEffect,
+  useRef,
   type CSSProperties,
+  type ReactNode,
 } from "react";
 import { onlineManager, useMutation } from "@tanstack/react-query";
 import {
@@ -26,81 +18,142 @@ import {
 } from "react-router";
 import { api, result } from "@/api/client";
 import { AuthBoundary, useSession } from "@/auth";
+import { useSystemName } from "@/branding";
 import { DraftProvider, useDraftGuard } from "@/drafts";
-import { Link, NavigationContext, useNavigate } from "@/navigation";
-import { OfficialUpdateDialog, OfficialUpdateProvider, useOfficialUpdateAvailable } from "@/updates";
+import { SystemStatusBoundary, useSystemStatus } from "@/features/system-status";
+import {
+  MaintenanceContext,
+  useMaintenanceJobs,
+  useMaintenanceMonitor,
+} from "@/hooks/use-maintenance";
+import { RouteScrollManager } from "@/lib/list-return";
+import { playMotion } from "@/lib/motion";
 import { deferOnboarding, deferredInstance } from "@/lib/onboarding";
-import { AppSidebar } from "@/components/app-sidebar";
-import { isGlobalNavigationPage, navigationSection, type NavigationSection } from "@/lib/navigation-selection";
-import { PageActions, SiteHeader } from "@/components/site-header";
-import { TestPaymentProvider } from "@/components/test-payment-provider";
-import { LegacyOverlayRedirect, OverlayHost, OverlayProvider } from "@/components/overlay-host";
-import { ErrorNotice, Loading } from "@/components/request-state";
+import { readOverlayTarget } from "@/lib/overlay-navigation";
 import { RequestNoticeProvider } from "@/lib/request-notices";
-import { RequestNoticeBanner } from "@/components/request-notice-banner";
-import { MaintenanceContext, useMaintenanceJobs, useMaintenanceMonitor } from "@/hooks/use-maintenance";
+import { prepareWorkspaceNavigation } from "@/lib/workspace-navigation";
+import { workspaceScope } from "@/lib/workspace-scope";
+import { isPrivateRoute, Link, NavigationContext, useNavigate } from "@/navigation";
+import {
+  OfficialUpdateDialog,
+  OfficialUpdateProvider,
+  useOfficialUpdateAvailable,
+} from "@/updates";
+import {
+  adminRoutePathname,
+  useWorkspace,
+  useWorkspaceNavigation,
+  WorkspaceNavigationProvider,
+  WorkspaceOutlet,
+  WorkspaceProvider,
+} from "@/workspace";
+import { CommandMenuProvider } from "@/components/admin/command-menu";
+import { MobileBottomNav } from "@/components/admin/mobile-bottom-nav";
+import { MobileChromeProvider, useOptionalMobileChrome } from "@/components/admin/mobile-chrome-context";
+import { MobileMoreSheet } from "@/components/admin/mobile-more-sheet";
+import { SiteWorkspaceBar } from "@/components/admin/site-workspace-bar";
+import { AppSidebar } from "@/components/app-sidebar";
 import { MaintenanceJobResult } from "@/components/maintenance-operation";
+import { PageHeadingProvider } from "@/components/page-heading";
+import { RequestNoticeBanner } from "@/components/request-notice-banner";
+import { ErrorNotice, Loading } from "@/components/request-state";
+import { SiteHeader } from "@/components/site-header";
+import { TestPaymentProvider } from "@/components/test-payment-provider";
 import { Button, buttonVariants } from "@/components/ui/button";
-import { Toaster } from "@/components/ui/toast";
 import {
   Empty,
+  EmptyContent,
+  EmptyDescription,
   EmptyHeader,
   EmptyTitle,
-  EmptyDescription,
-  EmptyContent,
 } from "@/components/ui/empty";
 import {
-  SidebarProvider,
   SidebarInset,
+  SidebarProvider,
   useSidebar,
 } from "@/components/ui/sidebar";
+import { Toaster } from "@/components/ui/toast";
+import { TooltipProvider } from "@/components/ui/tooltip";
 
-const globalPageTitles: Record<NavigationSection, string> = {
-  overview: "总览",
-  orders: "全部订单",
-  "work-items": "全部待处理",
-  notifications: "全部通知",
-  settings: "系统设置",
-  reconciliation: "对账",
-  ledger: "支付宝流水",
-  system: "运行状态",
-  audit: "审计日志",
-  sites: "网站管理",
-};
+function resolvePageTitle(pathname: string, clientId: string | null): string {
+  const local = clientId
+    ? pathname.replace(/^\/sites\/[^/]+/, "") || "/"
+    : pathname;
+
+  if (clientId) {
+    if (local === "/") return "网站概览";
+    if (local.startsWith("/orders/")) return "订单详情";
+    if (local === "/orders") return "本站订单";
+    if (local === "/work-items") return "本站待办";
+    if (local.startsWith("/notifications/")) return "回调详情";
+    if (local === "/notifications") return "回调记录";
+    if (local.startsWith("/reconciliation/")) return "对账记录详情";
+    if (local === "/settings/display") return "收银台设计室";
+    if (local === "/settings/integration") return "接口与密钥";
+    if (local === "/settings/collection") return "收款账号";
+    if (local === "/settings/orders") return "交易规则";
+    if (local.startsWith("/settings")) return "基本设置";
+    return "网站工作区";
+  }
+
+  if (pathname === "/") return "经营概览";
+  if (pathname.startsWith("/work-items")) return "待办收件箱";
+  if (pathname.startsWith("/orders/")) return "订单详情";
+  if (pathname === "/orders") return "交易订单";
+  if (pathname.startsWith("/reconciliation/transactions/") || pathname.startsWith("/ledger/"))
+    return "流水详情";
+  if (pathname.startsWith("/reconciliation/")) return "对账详情";
+  if (pathname === "/reconciliation" || pathname === "/ledger") return "支付宝流水";
+  if (pathname.startsWith("/notifications/")) return "回调详情";
+  if (pathname === "/notifications") return "回调通知监控";
+  if (pathname === "/settings/accounts/new") return "添加支付宝账号";
+  if (pathname.startsWith("/settings/accounts/")) return "配置支付宝账号";
+  if (pathname === "/settings/accounts") return "收款渠道";
+  if (pathname === "/sites/new") return "新建商户网站";
+  if (pathname === "/sites/defaults") return "新网站默认设置";
+  if (pathname === "/sites") return "商户网站";
+  if (pathname === "/audit/status") return "审计采集状态";
+  if (pathname.startsWith("/audit/")) return "审计详情";
+  if (pathname === "/audit") return "安全审计日志";
+  if (pathname.startsWith("/system")) return "服务与自检";
+  if (pathname.startsWith("/settings/onboarding")) return "首次配置向导";
+  if (pathname.startsWith("/settings/archives"))
+    return pathname.includes("/orders/") ? "归档订单详情" : "历史归档";
+  if (pathname === "/settings/backup/edit") return "编辑备份策略";
+  if (pathname === "/settings/security/password") return "修改管理员密码";
+  if (pathname === "/settings/security/access") return "IP 白名单";
+  if (pathname.startsWith("/settings/security/sessions/")) return "登录会话详情";
+  if (pathname.startsWith("/settings")) return "系统设置";
+  if (pathname === "/test-payment") return "发起测试收款";
+  return "PerPay 控制台";
+}
 
 function AppShell() {
-  const location = useLocation();
   const maintenance = useMaintenanceMonitor();
-  const { switching } = useWorkspaceNavigation();
-  const backgroundInactive = !switching && new URLSearchParams(location.search).has(OVERLAY_PARAMETER);
   return (
     <MaintenanceContext value={maintenance}>
-    <RequestNoticeProvider>
-    <Toaster timeout={4000}>
-    <SidebarProvider
-      data-admin-console
-      data-overlay-background={backgroundInactive ? "inactive" : undefined}
-      inert={backgroundInactive}
-      style={
-        {
-          "--sidebar-width": "calc(var(--spacing) * 72)",
-          "--header-height": "calc(var(--spacing) * 12)",
-        } as CSSProperties
-      }
-    >
-      <ContentWidthProvider>
-        <ListDensityProvider>
-        <PageHeaderActionsProvider>
-          <Workspace />
-        </PageHeaderActionsProvider>
-        </ListDensityProvider>
-      </ContentWidthProvider>
-    </SidebarProvider>
-    </Toaster>
-    </RequestNoticeProvider>
+      <RequestNoticeProvider>
+        <TooltipProvider>
+          <Toaster timeout={4000}>
+            <SidebarProvider
+              style={
+                {
+                  "--sidebar-width": "15.5rem",
+                  "--header-height": "3rem",
+                } as CSSProperties
+              }
+            >
+              <CommandMenuProvider>
+                <Workspace />
+              </CommandMenuProvider>
+            </SidebarProvider>
+          </Toaster>
+        </TooltipProvider>
+      </RequestNoticeProvider>
     </MaintenanceContext>
   );
 }
+
 function Workspace() {
   const systemName = useSystemName();
   const updateAvailable = useOfficialUpdateAvailable();
@@ -110,15 +163,34 @@ function Workspace() {
   const session = useSession();
   const health = useSystemStatus();
   const location = useLocation();
-  const maintenance = useMaintenanceJobs();
-  const pageShowsMaintenance = /^\/settings\/(?:backup|archives)\/?$/.test(location.pathname);
-  const maintenanceJob = maintenance.active?.kind === "RESTORE" || maintenance.active?.kind === "ARCHIVE"
-    ? maintenance.active : maintenance.requiresLogin ? maintenance.latest : null;
-  const localPath = scope.clientId
-    ? location.pathname.slice(scope.base.length) || "/"
-    : location.pathname;
   const navigate = useNavigate();
   const { requestDiscard } = useDraftGuard();
+  const maintenance = useMaintenanceJobs();
+
+  const overlayTarget = readOverlayTarget(location.search);
+  useEffect(() => {
+    if (overlayTarget) {
+      void navigate(
+        {
+          pathname: overlayTarget.pathname,
+          search: overlayTarget.search,
+          hash: overlayTarget.hash,
+        },
+        { replace: true, global: true },
+      );
+    }
+  }, [overlayTarget, navigate]);
+
+  const pageShowsMaintenance = /^\/settings\/(?:backup|archives)\/?$/.test(
+    location.pathname,
+  );
+  const maintenanceJob =
+    maintenance.active?.kind === "RESTORE" || maintenance.active?.kind === "ARCHIVE"
+      ? maintenance.active
+      : maintenance.requiresLogin
+        ? maintenance.latest
+        : null;
+
   const logout = useMutation({
     networkMode: "always",
     retry: false,
@@ -129,6 +201,7 @@ function Workspace() {
     },
     onSuccess: session.forget,
   });
+
   useEffect(() => {
     const instance = deferredInstance(location.state);
     if (instance) {
@@ -152,120 +225,177 @@ function Workspace() {
     location.hash,
     navigate,
   ]);
+
   useEffect(() => {
     setOpenMobile(false);
   }, [location.key, setOpenMobile]);
-  const section = navigationSection(location.pathname);
-  const globalPage = isGlobalNavigationPage(location.pathname);
-  const testPaymentPage = useMatch("/test-payment");
+
   const displayStudio = Boolean(useMatch("/sites/:clientId/settings/display"));
-  const notFound = useMatches().some(match => match.id === "not-found");
+  const notFound = useMatches().some((match) => match.id === "not-found");
   const title = notFound
     ? "找不到这个页面"
-    : testPaymentPage
-    ? "测试收款"
-    : displayStudio
-    ? "收银台展示"
-    : location.pathname.startsWith("/settings/archives")
-      ? location.pathname.includes("/orders/") ? "归档订单详情" : "历史归档"
-      : location.pathname.startsWith("/settings/onboarding")
-      ? "配置向导"
-      : scope.clientId
-        ? ({
-            "/": "网站概览",
-            "/orders": "本站订单",
-            "/notifications": "本站通知",
-            "/work-items": "本站待处理",
-            "/settings": "网站设置",
-            "/reconciliation": "本站对账",
-          }["/" + (localPath.split("/")[1] ?? "")] ?? "网站后台")
-        : (section ? globalPageTitles[section] : "找不到这个页面");
-  const overview = localPath === "/";
+    : resolvePageTitle(location.pathname, scope.clientId);
+
   useEffect(() => {
     document.title = [
       title,
       scope.clientId
         ? (scope.site?.data?.data.configuration.name ?? scope.clientId)
-        : globalPage ? "全局" : "全部网站",
-      systemName,
-    ].join(" · ");
-  }, [
-    title,
-    systemName,
-    scope.clientId,
-    scope.site?.data?.data.configuration.name,
-    globalPage,
-  ]);
+        : systemName,
+      scope.clientId ? systemName : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  }, [title, systemName, scope.clientId, scope.site?.data?.data.configuration.name]);
+
   if (displayStudio && !maintenance.requiresLogin) {
     return (
       <NavigationContext value={toggleSidebar}>
         <OfficialUpdateDialog />
-        <a
-          href="#main-content"
-          className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-md focus:border focus:bg-background focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-foreground focus:shadow-md"
-        >
-          跳转到主要内容
-        </a>
         <main
           id="main-content"
           tabIndex={-1}
           inert={switching}
           aria-busy={switching}
           data-studio-fullscreen
-          className="checkout-studio-viewport flex min-w-0 flex-1 flex-col bg-background outline-none"
+          className="checkout-studio-viewport flex min-h-svh min-w-0 flex-1 flex-col bg-background outline-none"
         >
           <div className="flex shrink-0 flex-col gap-2 px-4 pt-3 empty:hidden">
             {!maintenanceJob && <RequestNoticeBanner />}
             {!pageShowsMaintenance && <MaintenanceJobResult job={maintenanceJob} />}
-            {!maintenanceJob && <>
-              <ErrorNotice error={logout.error} />
-              <ErrorNotice scope="page" error={session.error} retry={session.retry} />
-              <ErrorNotice scope="page" error={health.status.error} retry={() => { void health.status.refetch(); }} />
-            </>}
+            {!maintenanceJob && (
+              <>
+                <ErrorNotice error={logout.error} />
+                <ErrorNotice scope="page" error={session.error} retry={session.retry} />
+                <ErrorNotice
+                  scope="page"
+                  error={health.status.error}
+                  retry={() => void health.status.refetch()}
+                />
+              </>
+            )}
           </div>
           <WorkspaceOutlet fullscreen />
-          <OverlayHost />
         </main>
       </NavigationContext>
     );
   }
+
   return (
     <NavigationContext value={toggleSidebar}>
-      <OfficialUpdateDialog />
-      <a
-        href="#main-content"
-        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-md focus:border focus:bg-background focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-foreground focus:shadow-md"
-      >
-        跳转到主要内容
-      </a>
-      <AppSidebar
-        variant="inset"
-        pathname={location.pathname}
-        updateAvailable={updateAvailable}
-        username={session.username}
-        logoutPending={logout.isPending}
-        onLogout={() => requestDiscard(() => logout.mutate())}
-      />
-      <SidebarInset className="min-w-0" aria-busy={switching}>
-        <SiteHeader overview={overview} busy={switching} />
-        <PageHeadingProvider routeKey={location.pathname}>
-        <AdminContent busy={switching}>
-          <PageHeadingSlot title={title} actions={<PageActions overview={overview} busy={switching} />} />
-          {!maintenanceJob && <RequestNoticeBanner />}
-          {!pageShowsMaintenance && <MaintenanceJobResult job={maintenanceJob} />}
-          {!maintenanceJob && <>
-            <ErrorNotice error={logout.error} />
-            <ErrorNotice scope="page" error={session.error} retry={session.retry} />
-            <ErrorNotice scope="page" error={health.status.error} retry={() => { void health.status.refetch(); }} />
-          </>}
-          {(!maintenance.requiresLogin || pageShowsMaintenance) && <WorkspaceOutlet />}
-          {!maintenance.requiresLogin && <OverlayHost />}
-        </AdminContent>
-        </PageHeadingProvider>
-      </SidebarInset>
+      <RouteScrollManager />
+      <MobileChromeProvider>
+        <OfficialUpdateDialog />
+        <a
+          href="#main-content"
+          className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-md focus:border focus:bg-background focus:px-4 focus:py-2 focus:text-sm focus:font-medium text-foreground focus:shadow-md"
+        >
+          跳转到主要内容
+        </a>
+        <AppSidebar
+          variant="inset"
+          pathname={location.pathname}
+          updateAvailable={updateAvailable}
+          username={session.username}
+          logoutPending={logout.isPending}
+          onLogout={() => requestDiscard(() => logout.mutate())}
+        />
+        <SidebarInset className="min-w-0" aria-busy={switching}>
+          <SiteHeader
+            title={title}
+            overview={
+              location.pathname === "/" ||
+              location.pathname === "/orders" ||
+              location.pathname === "/test-payment"
+            }
+            busy={switching}
+          />
+          <PageHeadingProvider routeKey={location.pathname}>
+            <main
+              id="main-content"
+              tabIndex={-1}
+              inert={switching}
+              className="flex min-h-0 min-w-0 flex-1 flex-col pb-[calc(var(--admin-mobile-nav-height,0px)+var(--admin-bottom-bar-height,0px)+var(--admin-dirty-bar-offset,0px)+env(safe-area-inset-bottom))] outline-none md:pb-0"
+            >
+              {scope.clientId && <SiteWorkspaceBar />}
+              <div className="mx-auto flex w-full max-w-7xl flex-col gap-3 px-4 pt-4 empty:hidden lg:px-8">
+                {!maintenanceJob && <RequestNoticeBanner />}
+                {!pageShowsMaintenance && <MaintenanceJobResult job={maintenanceJob} />}
+                {!maintenanceJob && (
+                  <>
+                    <ErrorNotice error={logout.error} />
+                    <ErrorNotice scope="page" error={session.error} retry={session.retry} />
+                    <ErrorNotice
+                      scope="page"
+                      error={health.status.error}
+                      retry={() => void health.status.refetch()}
+                    />
+                  </>
+                )}
+              </div>
+              {(!maintenance.requiresLogin || pageShowsMaintenance) && (
+                <RouteStage pathname={location.pathname}>
+                  <WorkspaceOutlet />
+                </RouteStage>
+              )}
+            </main>
+          </PageHeadingProvider>
+        </SidebarInset>
+        <MobileBottomHost />
+        <MobileBottomNav pathname={location.pathname} />
+        <MobileMoreSheet
+          username={session.username}
+          updateAvailable={updateAvailable}
+          logoutPending={logout.isPending}
+          onLogout={() => requestDiscard(() => logout.mutate())}
+        />
+      </MobileChromeProvider>
     </NavigationContext>
   );
 }
+
+function MobileBottomHost() {
+  const chrome = useOptionalMobileChrome();
+  return <div ref={chrome?.setBottomHost} data-mobile-bottom-host="" />;
+}
+
+function RouteStage({
+  pathname,
+  children,
+}: {
+  pathname: string;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const previousPath = useRef(pathname);
+
+  useLayoutEffect(() => {
+    const prev = previousPath.current;
+    previousPath.current = pathname;
+    if (prev === pathname || !isPrivateRoute(pathname)) return;
+    const el = ref.current;
+    if (!el) return;
+    return playMotion(
+      el,
+      [
+        { opacity: 0, transform: "translateY(6px)" },
+        { opacity: 1, transform: "translateY(0)" },
+      ],
+      { duration: 210, easing: "cubic-bezier(0.16, 1, 0.3, 1)" },
+    );
+  }, [pathname]);
+
+  return (
+    <div
+      ref={ref}
+      data-route-stage
+      className="flex min-h-0 min-w-0 flex-1 flex-col"
+    >
+      {children}
+    </div>
+  );
+}
+
 function LegacySiteEditRedirect() {
   const { clientId } = useParams();
   const location = useLocation();
@@ -282,6 +412,32 @@ function LegacySiteEditRedirect() {
   );
 }
 
+function LegacySiteSummaryRedirect() {
+  const { clientId } = useParams();
+  return <Navigate to={"/sites/" + encodeURIComponent(clientId ?? "")} replace />;
+}
+
+function LegacyLedgerDetailRedirect() {
+  const { ledgerEntryId } = useParams();
+  const location = useLocation();
+  return (
+    <Navigate
+      to={
+        "/reconciliation/transactions/" +
+        encodeURIComponent(ledgerEntryId ?? "") +
+        location.search
+      }
+      state={location.state}
+      replace
+    />
+  );
+}
+
+function LegacySettingsEditRedirect() {
+  const { section } = useParams();
+  return <Navigate to={"/settings/" + encodeURIComponent(section ?? "collection-policy")} replace />;
+}
+
 export const appRoutes = createRoutesFromElements(
   <Route
     errorElement={<AppFailure />}
@@ -289,38 +445,31 @@ export const appRoutes = createRoutesFromElements(
       const pathname = adminRoutePathname(new URL(request.url).pathname);
       const scope = workspaceScope(pathname);
       const localPath = scope.clientId ? pathname.slice(scope.base.length) || "/" : pathname;
-      const target = readOverlayTarget(new URL(request.url).search);
-      const reads = [prepareWorkspaceNavigation(request, scope.clientId, localPath)];
-      if (target) {
-        const resource = workspaceScope(target.pathname);
-        if (resource.clientId && resource.clientId !== scope.clientId) {
-          const url = new URL(request.url);
-          url.pathname = target.pathname; url.search = target.search; url.hash = target.hash;
-          reads.push(prepareWorkspaceNavigation(new Request(url, { signal: request.signal }), resource.clientId, target.pathname.slice(resource.base.length) || "/"));
-        }
-      }
-      await Promise.all(reads);
+      await prepareWorkspaceNavigation(request, scope.clientId, localPath);
       return null;
     }}
-    shouldRevalidate={({ currentParams, nextParams, currentUrl, nextUrl }) => currentParams.clientId !== nextParams.clientId ||
-      workspaceScope(readOverlayTarget(currentUrl.search)?.pathname ?? "/").clientId !== workspaceScope(readOverlayTarget(nextUrl.search)?.pathname ?? "/").clientId}
-    hydrateFallbackElement={<main className="mx-auto flex min-h-svh max-w-md flex-col justify-center gap-6 p-6"><PageHeading title="正在打开页面" /><Loading label="正在打开页面…" /></main>}
+    shouldRevalidate={({ currentParams, nextParams }) =>
+      currentParams.clientId !== nextParams.clientId
+    }
+    hydrateFallbackElement={
+      <main className="mx-auto flex min-h-svh max-w-md flex-col justify-center gap-6 p-6">
+        <Loading label="正在打开页面…" />
+      </main>
+    }
     element={
       <AuthBoundary>
         <OfficialUpdateProvider>
-        <DraftProvider>
-          <WorkspaceProvider>
-            <WorkspaceNavigationProvider>
-            <OverlayProvider>
-            <TestPaymentProvider>
-              <SystemStatusBoundary>
-                <AppShell />
-              </SystemStatusBoundary>
-            </TestPaymentProvider>
-            </OverlayProvider>
-            </WorkspaceNavigationProvider>
-          </WorkspaceProvider>
-        </DraftProvider>
+          <DraftProvider>
+            <WorkspaceProvider>
+              <WorkspaceNavigationProvider>
+                <TestPaymentProvider>
+                  <SystemStatusBoundary>
+                    <AppShell />
+                  </SystemStatusBoundary>
+                </TestPaymentProvider>
+              </WorkspaceNavigationProvider>
+            </WorkspaceProvider>
+          </DraftProvider>
         </OfficialUpdateProvider>
       </AuthBoundary>
     }
@@ -339,7 +488,9 @@ export const appRoutes = createRoutesFromElements(
     />
     <Route
       path="orders/:orderId"
-      element={<LegacyOverlayRedirect />}
+      lazy={async () => ({
+        Component: (await import("./pages/OrderDetail")).default,
+      })}
     />
     <Route
       path="work-items"
@@ -355,11 +506,15 @@ export const appRoutes = createRoutesFromElements(
     />
     <Route
       path="reconciliation/transactions/:ledgerEntryId"
-      element={<LegacyOverlayRedirect />}
+      lazy={async () => ({
+        Component: (await import("./pages/LedgerDetail")).default,
+      })}
     />
     <Route
       path="reconciliation/:kind/:resourceId"
-      element={<LegacyOverlayRedirect />}
+      lazy={async () => ({
+        Component: (await import("./pages/ReconciliationDetail")).default,
+      })}
     />
     <Route
       path="notifications"
@@ -368,19 +523,18 @@ export const appRoutes = createRoutesFromElements(
       })}
     />
     <Route
+      path="notifications/:deliveryId"
+      lazy={async () => ({
+        Component: (await import("./pages/NotificationDetail")).default,
+      })}
+    />
+    <Route
       path="ledger"
       lazy={async () => ({
         Component: (await import("./pages/ReconciliationRedirect")).LedgerListRedirect,
       })}
     />
-    <Route
-      path="ledger/:ledgerEntryId"
-      element={<LegacyOverlayRedirect />}
-    />
-    <Route
-      path="notifications/:deliveryId"
-      element={<LegacyOverlayRedirect />}
-    />
+    <Route path="ledger/:ledgerEntryId" element={<LegacyLedgerDetailRedirect />} />
     <Route
       path="sites"
       lazy={async () => ({
@@ -389,11 +543,15 @@ export const appRoutes = createRoutesFromElements(
     />
     <Route
       path="sites/new"
-      element={<LegacyOverlayRedirect />}
+      lazy={async () => ({
+        Component: (await import("./pages/CreateSite")).default,
+      })}
     />
     <Route
       path="sites/defaults"
-      element={<LegacyOverlayRedirect />}
+      lazy={async () => ({
+        Component: (await import("./pages/SiteDefaults")).default,
+      })}
     />
     <Route path="sites/:clientId">
       <Route
@@ -410,7 +568,9 @@ export const appRoutes = createRoutesFromElements(
       />
       <Route
         path="orders/:orderId"
-        element={<LegacyOverlayRedirect />}
+        lazy={async () => ({
+          Component: (await import("./pages/OrderDetail")).default,
+        })}
       />
       <Route
         path="notifications"
@@ -420,7 +580,9 @@ export const appRoutes = createRoutesFromElements(
       />
       <Route
         path="notifications/:deliveryId"
-        element={<LegacyOverlayRedirect />}
+        lazy={async () => ({
+          Component: (await import("./pages/NotificationDetail")).default,
+        })}
       />
       <Route
         path="work-items"
@@ -430,18 +592,24 @@ export const appRoutes = createRoutesFromElements(
       />
       <Route
         path="reconciliation/:kind/:resourceId"
-        element={<LegacyOverlayRedirect />}
+        lazy={async () => ({
+          Component: (await import("./pages/ReconciliationDetail")).default,
+        })}
       />
       <Route
         path="settings/:section?"
-        lazy={async () => ({ Component: (await import("./pages/Sites")).SiteSettingsPage })}
+        lazy={async () => ({
+          Component: (await import("./pages/Sites")).SiteSettingsPage,
+        })}
       />
       <Route path="edit" element={<LegacySiteEditRedirect />} />
-      <Route path="summary" element={<LegacyOverlayRedirect />} />
+      <Route path="summary" element={<LegacySiteSummaryRedirect />} />
     </Route>
     <Route
-      path="settings/accounts/:accountId"
-      element={<LegacyOverlayRedirect />}
+      path="settings/accounts/:accountId?"
+      lazy={async () => ({
+        Component: (await import("./pages/AlipayAccounts")).default,
+      })}
     />
     <Route
       path="settings/onboarding/:step?"
@@ -451,11 +619,40 @@ export const appRoutes = createRoutesFromElements(
     />
     <Route
       path="settings/archives/:archiveId/orders/:orderId"
-      lazy={async () => ({ Component: (await import("./pages/HistoryArchives")).default })}
+      lazy={async () => ({
+        Component: (await import("./pages/HistoryArchives")).default,
+      })}
     />
     <Route
       path="settings/archives/:archiveId?"
-      lazy={async () => ({ Component: (await import("./pages/HistoryArchives")).default })}
+      lazy={async () => ({
+        Component: (await import("./pages/HistoryArchives")).default,
+      })}
+    />
+    <Route
+      path="settings/backup/edit"
+      lazy={async () => ({
+        Component: (await import("./pages/Settings")).BackupSettingsEditorPage,
+      })}
+    />
+    <Route path="settings/:section/edit" element={<LegacySettingsEditRedirect />} />
+    <Route
+      path="settings/security/password"
+      lazy={async () => ({
+        Component: (await import("./pages/SecuritySettings")).PasswordEditorPage,
+      })}
+    />
+    <Route
+      path="settings/security/access"
+      lazy={async () => ({
+        Component: (await import("./pages/AdminAccessSettings")).AdminAccessEditorPage,
+      })}
+    />
+    <Route
+      path="settings/security/sessions/:sessionId"
+      lazy={async () => ({
+        Component: (await import("./components/administrator-sessions")).AdministratorSessionDetailOverlay,
+      })}
     />
     <Route
       path="settings/:section?"
@@ -463,10 +660,6 @@ export const appRoutes = createRoutesFromElements(
         Component: (await import("./pages/Settings")).default,
       })}
     />
-    <Route path="settings/:section/edit" element={<LegacyOverlayRedirect />} />
-    <Route path="settings/security/password" element={<LegacyOverlayRedirect />} />
-    <Route path="settings/security/access" element={<LegacyOverlayRedirect />} />
-    <Route path="settings/security/sessions/:sessionId" element={<LegacyOverlayRedirect />} />
     <Route
       path="audit"
       lazy={async () => ({
@@ -475,35 +668,47 @@ export const appRoutes = createRoutesFromElements(
     />
     <Route
       path="audit/:source/:eventId"
-      element={<LegacyOverlayRedirect />}
+      lazy={async () => ({
+        Component: (await import("./pages/AuditDetail")).default,
+      })}
     />
-    <Route path="audit/status" element={<LegacyOverlayRedirect />} />
+    <Route
+      path="audit/status"
+      lazy={async () => ({
+        Component: (await import("./pages/AuditStatus")).default,
+      })}
+    />
     <Route
       path="system"
       lazy={async () => ({
         Component: (await import("./pages/System")).default,
       })}
     />
-    <Route path="test-payment" element={<LegacyOverlayRedirect />} />
+    <Route
+      path="test-payment"
+      lazy={async () => ({
+        Component: (await import("./pages/TestPayment")).default,
+      })}
+    />
     <Route path="login" element={<Navigate to="/" replace />} />
-    <Route path="setup" element={<Navigate to="/settings" replace />} />
+    <Route path="setup" element={<Navigate to="/settings/onboarding" replace />} />
     <Route
       path="*"
       id="not-found"
       element={
-        <Empty>
-          <EmptyHeader>
-            <EmptyTitle>
-              <PageHeading title="找不到这个页面" />
-            </EmptyTitle>
-            <EmptyDescription>地址可能已变更。</EmptyDescription>
-          </EmptyHeader>
-          <EmptyContent>
-            <Link to="/" className={buttonVariants()}>
-              返回总览
-            </Link>
-          </EmptyContent>
-        </Empty>
+        <div className="flex flex-1 items-center justify-center p-8">
+          <Empty>
+            <EmptyHeader>
+              <EmptyTitle>找不到这个页面</EmptyTitle>
+              <EmptyDescription>页面地址可能已变更或资源已被移除。</EmptyDescription>
+            </EmptyHeader>
+            <EmptyContent>
+              <Link global to="/" className={buttonVariants()}>
+                返回全局概览
+              </Link>
+            </EmptyContent>
+          </Empty>
+        </div>
       }
     />
   </Route>,
@@ -514,20 +719,17 @@ function AppFailure() {
     <main className="flex min-h-svh items-center justify-center p-6">
       <Empty>
         <EmptyHeader>
-          <EmptyTitle>
-            <h1 className="text-lg font-medium tracking-tight">
-              页面加载失败
-            </h1>
-          </EmptyTitle>
-          <EmptyDescription>重新加载会丢失未保存内容。</EmptyDescription>
+          <EmptyTitle>页面加载失败</EmptyTitle>
+          <EmptyDescription>重新加载会放弃未保存草稿，请稍后重试。</EmptyDescription>
         </EmptyHeader>
         <EmptyContent>
-          <Button onClick={() => window.location.reload()}>重新加载</Button>
+          <Button onClick={() => window.location.reload()}>重新加载页面</Button>
         </EmptyContent>
       </Empty>
     </main>
   );
 }
+
 export class AppErrorBoundary extends Component<
   { children: ReactNode },
   { failed: boolean }

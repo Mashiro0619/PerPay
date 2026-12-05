@@ -8,7 +8,7 @@ import { CardFooter } from "@/components/ui/card";
 export function OverlayActions({ children, className }: { children: ReactNode; className?: string }) {
   const overlay = useOverlayContext();
   const target = useContext(OverlayActionsContext);
-  const content = <div data-overlay-actions className={cn("flex flex-wrap items-center justify-end gap-2", className)}>{children}</div>;
+  const content = <div data-overlay-actions className={cn("flex w-full flex-wrap items-center justify-end gap-2", className)}>{children}</div>;
   if (!overlay) return content;
   return target ? createPortal(content, target) : null;
 }

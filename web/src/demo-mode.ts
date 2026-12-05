@@ -10,7 +10,7 @@ export function previewInstanceChanged(response: Response | undefined): boolean 
   try {
     const previous = window.sessionStorage.getItem("perpay:preview-instance");
     window.sessionStorage.setItem("perpay:preview-instance", instanceId);
-    return previous !== instanceId;
+    return previous !== null && previous !== instanceId;
   } catch {
     // Without per-tab storage, preview sign-in starts from its stable entry point.
     return true;

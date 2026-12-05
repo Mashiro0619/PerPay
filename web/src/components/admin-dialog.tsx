@@ -1,202 +1,312 @@
-import { createContext, useContext, useId, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
-import { XIcon } from "lucide-react";
+import { createContext, useContext, type ComponentProps } from "react";
 import { cn } from "@/lib/utils";
-import { useWorkspaceSwitching } from "@/lib/workspace-navigation-state";
-import { LocalRequestNotices } from "@/lib/request-notices";
-import { OverlayNestedModalContext, OverlayStepsContext, type OverlaySize } from "@/lib/overlay-context";
-import { Button } from "@/components/ui/button";
+import { useIsMobile } from "@/hooks/use-mobile";
 import * as DialogUI from "@/components/ui/dialog";
 import * as AlertUI from "@/components/ui/alert-dialog";
-export { DialogTrigger, DialogClose, DialogTitle, DialogDescription } from "@/components/ui/dialog";
-export { AlertDialogTrigger, AlertDialogCancel, AlertDialogAction, AlertDialogTitle, AlertDialogDescription, AlertDialogMedia } from "@/components/ui/alert-dialog";
-const RetainDialogContext = createContext(false);
-const StepDialogContext = createContext<{ id: string; open: boolean } | null>(null);
-function useDialogSuspension(props: Pick<ComponentProps<typeof DialogUI.Dialog>, "open" | "defaultOpen" | "onOpenChange" | "onOpenChangeComplete">) {
-  const switching = useWorkspaceSwitching();
-  const [uncontrolledOpen, setUncontrolledOpen] = useState(props.defaultOpen ?? false);
-  const requestedOpen = props.open ?? uncontrolledOpen;
-  return {
-    requestedOpen,
-    root: {
-      open: requestedOpen && !switching,
-      onOpenChange: ((open, event) => {
-        if (switching) { event.cancel(); return; }
-        props.onOpenChange?.(open, event);
-        if (!event.isCanceled) setUncontrolledOpen(open);
-      }) satisfies NonNullable<ComponentProps<typeof DialogUI.Dialog>["onOpenChange"]>,
-      onOpenChangeComplete: (open: boolean) => { if (!switching) props.onOpenChangeComplete?.(open); },
-    },
-  };
-}
-// Release modal effects while the destination is being prepared. Keep the
-// original open state and content so cancelling restores the same draft.
-export function Dialog({ presentation = "auto", ...props }: ComponentProps<typeof DialogUI.Dialog> & { presentation?: "auto" | "dialog" }) {
-  const state = useDialogSuspension(props);
-  const steps = useContext(OverlayStepsContext);
-  const registerNested = useContext(OverlayNestedModalContext);
-  const id = useId();
-  const step = steps && presentation === "auto" ? { id, open: state.requestedOpen } : null;
-  const nested = presentation === "dialog" && !!registerNested;
-  useLayoutEffect(() => {
-    if (!nested) return;
-    registerNested?.(id, state.root.open);
-    return () => registerNested?.(id, false);
-  }, [id, nested, registerNested, state.root.open]);
-  return <StepDialogContext value={step}><RetainDialogContext value={state.requestedOpen}>
-    <DialogUI.Dialog {...props} {...state.root} {...(step ? { modal: false } : {})} onOpenChange={(open, event) => {
-      const target = event.reason === "focus-out" && event.event instanceof FocusEvent ? event.event.relatedTarget : event.event.target;
-      const outsideInteraction = event.reason === "outside-press" || event.reason === "focus-out";
-      if (step && !open && outsideInteraction && target instanceof Element && target.closest('[data-slot="toast-viewport"]')) {
-        event.cancel();
-        return;
-      }
-      state.root.onOpenChange(open, event);
-    }} />
-  </RetainDialogContext></StepDialogContext>;
-}
-export function AlertDialog(props: ComponentProps<typeof AlertUI.AlertDialog>) {
-  const state = useDialogSuspension(props);
-  const id = useId();
-  const register = useContext(OverlayNestedModalContext);
-  useLayoutEffect(() => {
-    register?.(id, state.root.open);
-    return () => register?.(id, false);
-  }, [id, register, state.root.open]);
-  return <RetainDialogContext value={state.requestedOpen}><AlertUI.AlertDialog {...props} {...state.root} /></RetainDialogContext>;
-}
-const content = "flex max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-[calc(100%-2rem)] flex-col overflow-hidden";
-function DialogScroll({ children, scrollRef, step = false }: { children: ReactNode; scrollRef?: RefObject<HTMLDivElement | null>; step?: boolean }) {
-  const localRef = useRef<HTMLDivElement>(null);
-  const element = scrollRef ?? localRef;
-  const [scrollable, setScrollable] = useState(false);
-  useLayoutEffect(() => {
-    const scroll = element.current!;
-    const measure = () => {
-      // Discount the close-control space so a small resize cannot toggle the
-      // reservation back and forth. Content that fits keeps its usual layout.
-      const popup = scroll.parentElement;
-      const popupStyle = popup && getComputedStyle(popup);
-      const reserved = scroll.dataset.scrollable === "true" && popup?.querySelector(":scope > [data-slot=dialog-close]") && popupStyle
-        ? Math.max(0, (Number.parseFloat(popupStyle.paddingTop) || 0) - (Number.parseFloat(popupStyle.paddingBottom) || 0)) : 0;
-      const next = scroll.scrollHeight > scroll.clientHeight + reserved + 1;
-      setScrollable(previous => previous === next ? previous : next);
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(scroll);
-    for (const child of scroll.querySelectorAll(":scope > *, :scope > form > *")) observer.observe(child);
-    return () => observer.disconnect();
-  }, [children]);
-  return <div ref={element} tabIndex={scrollable ? 0 : -1} role={scrollable ? "region" : undefined} aria-label={scrollable ? "对话框内容" : undefined} data-admin-dialog-scroll
-    data-overlay-step-scroll={step || undefined} data-scrollable={scrollable}>{children}</div>;
-}
-export function DialogContent({ className, kind = "form", size, scrollMode = "content", children, initialFocus, ...props }: ComponentProps<typeof DialogUI.DialogContent> & { kind?: "form" | "technical" | "detail" | "compact"; size?: OverlaySize; scrollMode?: "content" | "body" }) {
-  const keepMounted = useContext(RetainDialogContext);
-  const switching = useWorkspaceSwitching();
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const step = useContext(StepDialogContext);
-  const steps = useContext(OverlayStepsContext);
-  const stepReturnFocus = useRef<HTMLElement | null>(null);
-  const wasStepOpen = useRef(false);
-  const register = steps?.register;
-  const stepSize = size ?? (kind === "technical" ? "lg" : "md");
-  useLayoutEffect(() => {
-    if (step?.open && !wasStepOpen.current) {
-      stepReturnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    }
-    wasStepOpen.current = !!step?.open;
-  }, [step?.open]);
-  useLayoutEffect(() => {
-    if (!step || !register) return;
-    register(step.id, step.open, stepSize);
-  }, [step?.id, step?.open, stepSize, register]);
-  useLayoutEffect(() => {
-    if (!step || !register) return;
-    return () => register(step.id, false);
-  }, [step?.id, register]);
-  if (step && !steps?.portal) return null;
-  const stepHidden = !!step && steps?.activeId !== step.id;
-  const drawerStep = !!step && steps?.presentation === "drawer";
-  const showStepClose = drawerStep && props.showCloseButton !== false;
-  // Reset Tailwind's translation variables too: CSS minification can merge
-  // `translate: none` into `transform: none`, leaving the separate translate active.
-  const detailClass = "max-md:inset-0 max-md:h-[100dvh] max-md:max-h-none max-md:w-full max-md:max-w-none max-md:translate-x-0 max-md:translate-y-0 max-md:rounded-none md:max-h-[calc(100dvh-3rem)] md:w-[calc(100%-3rem)] " +
-    (size === "xl" ? "md:max-w-6xl" : size === "lg" ? "md:max-w-4xl" : "md:max-w-[40rem]");
-  return <DialogUI.DialogContent {...props} showCloseButton={drawerStep ? false : props.showCloseButton} aria-modal={step ? true : props["aria-modal"]} finalFocus={step && props.finalFocus !== false ? closeType => {
-    const readTarget = () => {
-      const value = typeof props.finalFocus === "function" ? props.finalFocus(closeType) : props.finalFocus;
-      if (value === undefined || value === true) return stepReturnFocus.current;
-      return value && typeof value === "object" && "current" in value ? value.current : value;
-    };
-    const target = readTarget();
-    if (switching || target === false) return false;
-    steps!.restoreFocus(() => {
-      const latest = readTarget();
-      return latest instanceof HTMLElement ? latest : null;
-    });
-    return false;
-  } : props.finalFocus} initialFocus={openType => {
-    const scroll = scrollRef.current;
-    if (initialFocus === undefined && scroll && scroll.scrollHeight > scroll.clientHeight + 1) return scroll;
-    if (typeof initialFocus === "function") return initialFocus(openType);
-    if (initialFocus && typeof initialFocus === "object") return initialFocus.current;
-    return initialFocus ?? true;
-  }} presentation={step ? "step" : "dialog"} portalProps={{ ...props.portalProps, ...(step ? { container: steps!.portal } : {}), keepMounted: keepMounted || props.portalProps?.keepMounted,
-    hidden: switching || stepHidden || props.portalProps?.hidden, inert: switching || stepHidden || props.portalProps?.inert }} data-admin-dialog={kind} data-overlay-step={step ? step.id : undefined}
-    className={cn(step ? "flex min-h-0 max-h-full w-full flex-1 flex-col overflow-hidden" : content,
-      !step && (kind === "detail" ? detailClass : kind === "compact" ? "sm:max-w-md" : "max-md:translate-x-0 max-md:translate-y-0 " + (kind === "technical" ? "sm:max-w-3xl" : "sm:max-w-xl")), className)}>
-    {drawerStep && (
-      <div
-        data-overlay-step-bar
-        className="grid min-h-8 min-w-0 shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-1 pb-1 sm:gap-2 sm:pb-2"
+import * as DrawerUI from "@/components/ui/drawer";
+
+const DialogModeContext = createContext<"dialog" | "drawer">("dialog");
+
+export {
+  AlertDialogTrigger,
+  AlertDialogCancel,
+  AlertDialogAction,
+  AlertDialogTitle,
+  AlertDialogDescription,
+  AlertDialogMedia,
+} from "@/components/ui/alert-dialog";
+
+export function Dialog({
+  presentation = "auto",
+  open,
+  defaultOpen,
+  onOpenChange,
+  modal,
+  disablePointerDismissal,
+  children,
+  ...rest
+}: ComponentProps<typeof DialogUI.Dialog> & {
+  presentation?: "auto" | "dialog" | "fullscreen";
+}) {
+  const isMobile = useIsMobile();
+  const useDrawer = isMobile && presentation !== "dialog";
+
+  if (useDrawer) {
+    return (
+      <DialogModeContext value="drawer">
+        <DrawerUI.Drawer
+          open={open}
+          defaultOpen={defaultOpen}
+          onOpenChange={
+            onOpenChange
+              ? (nextOpen, details) =>
+                  onOpenChange(
+                    nextOpen,
+                    details as unknown as Parameters<NonNullable<typeof onOpenChange>>[1],
+                  )
+              : undefined
+          }
+          modal={modal}
+          disablePointerDismissal={disablePointerDismissal}
+          swipeDirection={presentation === "fullscreen" ? "down" : "down"}
+        >
+          {children}
+        </DrawerUI.Drawer>
+      </DialogModeContext>
+    );
+  }
+
+  return (
+    <DialogModeContext value="dialog">
+      <DialogUI.Dialog
+        open={open}
+        defaultOpen={defaultOpen}
+        onOpenChange={onOpenChange}
+        modal={modal}
+        disablePointerDismissal={disablePointerDismissal}
+        {...rest}
       >
-        <div data-overlay-eyebrow className="flex min-w-0 items-center gap-1">
-          {steps.sourceTitle && (
-            <p data-overlay-eyebrow-text className="min-w-0 truncate text-xs leading-5 font-medium text-muted-foreground">
-              {steps.sourceTitle}
-            </p>
-          )}
-        </div>
-        {showStepClose && (
-          <DialogUI.DialogClose render={<Button variant="ghost" size="icon" />}>
-            <XIcon />
-            <span className="sr-only">关闭对话框</span>
-          </DialogUI.DialogClose>
+        {children}
+      </DialogUI.Dialog>
+    </DialogModeContext>
+  );
+}
+
+export function DialogTrigger(props: ComponentProps<typeof DialogUI.DialogTrigger>) {
+  const mode = useContext(DialogModeContext);
+  if (mode === "drawer") {
+    return (
+      <DrawerUI.DrawerTrigger
+        {...(props as unknown as ComponentProps<typeof DrawerUI.DrawerTrigger>)}
+      />
+    );
+  }
+  return <DialogUI.DialogTrigger {...props} />;
+}
+
+export function DialogClose(props: ComponentProps<typeof DialogUI.DialogClose>) {
+  const mode = useContext(DialogModeContext);
+  if (mode === "drawer") {
+    return (
+      <DrawerUI.DrawerClose
+        {...(props as unknown as ComponentProps<typeof DrawerUI.DrawerClose>)}
+      />
+    );
+  }
+  return <DialogUI.DialogClose {...props} />;
+}
+
+export function DialogTitle({
+  className,
+  ...props
+}: ComponentProps<typeof DialogUI.DialogTitle>) {
+  const mode = useContext(DialogModeContext);
+  if (mode === "drawer") {
+    return (
+      <DrawerUI.DrawerTitle
+        className={className}
+        {...(props as unknown as ComponentProps<typeof DrawerUI.DrawerTitle>)}
+      />
+    );
+  }
+  return <DialogUI.DialogTitle className={className} {...props} />;
+}
+
+export function DialogDescription({
+  className,
+  ...props
+}: ComponentProps<typeof DialogUI.DialogDescription>) {
+  const mode = useContext(DialogModeContext);
+  if (mode === "drawer") {
+    return (
+      <DrawerUI.DrawerDescription
+        className={className}
+        {...(props as unknown as ComponentProps<typeof DrawerUI.DrawerDescription>)}
+      />
+    );
+  }
+  return <DialogUI.DialogDescription className={className} {...props} />;
+}
+
+export function DialogHeader({
+  className,
+  ...props
+}: ComponentProps<typeof DialogUI.DialogHeader>) {
+  const mode = useContext(DialogModeContext);
+  if (mode === "drawer") {
+    return (
+      <div
+        data-slot="dialog-header"
+        className={cn(
+          "flex shrink-0 flex-col gap-1 pt-1 pr-10 pb-2 text-left",
+          className,
+        )}
+        {...props}
+      />
+    );
+  }
+  return <DialogUI.DialogHeader className={className} {...props} />;
+}
+
+export function DialogFooter({
+  className,
+  showCloseButton = false,
+  children,
+  ...props
+}: ComponentProps<typeof DialogUI.DialogFooter>) {
+  const mode = useContext(DialogModeContext);
+  if (mode === "drawer") {
+    return (
+      <div
+        data-slot="dialog-footer"
+        className={cn(
+          "sticky bottom-0 z-10 -mx-4 mt-auto -mb-4 flex shrink-0 flex-col-reverse gap-2 rounded-none border-t bg-popover/95 px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] backdrop-blur supports-backdrop-filter:bg-popover/90 [&_[data-slot=button]]:min-h-10",
+          className,
+        )}
+        {...props}
+      >
+        {children}
+        {showCloseButton && (
+          <DrawerUI.DrawerClose
+            className="inline-flex min-h-10 items-center justify-center rounded-lg border border-border bg-background px-4 text-sm font-medium hover:bg-muted"
+          >
+            关闭
+          </DrawerUI.DrawerClose>
         )}
       </div>
-    )}
-    <LocalRequestNotices>{scrollMode === "body" || kind === "detail" || (kind === "technical" && !step) ? children
-      : <DialogScroll scrollRef={scrollRef} step={!!step}>{children}</DialogScroll>}</LocalRequestNotices>
-  </DialogUI.DialogContent>;
+    );
+  }
+  return (
+    <DialogUI.DialogFooter
+      className={className}
+      showCloseButton={showCloseButton}
+      {...props}
+    >
+      {children}
+    </DialogUI.DialogFooter>
+  );
 }
-export function AlertDialogContent({ className, initialFocus, children, ...props }: ComponentProps<typeof AlertUI.AlertDialogContent>) {
-  const element = useRef<HTMLDivElement>(null);
-  const keepMounted = useContext(RetainDialogContext);
-  const switching = useWorkspaceSwitching();
-  return <AlertUI.AlertDialogContent {...props} portalProps={{ ...props.portalProps, keepMounted: keepMounted || props.portalProps?.keepMounted, hidden: switching || props.portalProps?.hidden, inert: switching || props.portalProps?.inert }} ref={element} initialFocus={openType => {
-    const scroll = element.current?.querySelector<HTMLElement>("[data-admin-dialog-scroll]");
-    // Start long confirmations at their explanation instead of scrolling to
-    // the cancellation button before the user has read the operation.
-    if (initialFocus !== false && scroll && scroll.scrollHeight > scroll.clientHeight + 1) return scroll;
-    if (initialFocus && typeof initialFocus === "object") return initialFocus.current;
-    return typeof initialFocus === "function" ? initialFocus(openType) : initialFocus ?? element.current?.querySelector<HTMLButtonElement>('[data-slot="alert-dialog-cancel"]') ?? element.current;
-  }} data-admin-dialog="confirm" className={cn(content, "data-[size=default]:max-w-[calc(100%-2rem)] data-[size=sm]:max-w-[calc(100%-2rem)] data-[size=default]:sm:max-w-lg", className)}>
-    <LocalRequestNotices><DialogScroll>{children}</DialogScroll></LocalRequestNotices>
-  </AlertUI.AlertDialogContent>;
+
+export function DialogContent({
+  kind = "form",
+  size,
+  scrollMode: _scrollMode,
+  showCloseButton = true,
+  fullScreenOnMobile = false,
+  className,
+  children,
+  ...props
+}: ComponentProps<typeof DialogUI.DialogContent> & {
+  kind?: "form" | "technical" | "detail" | "compact";
+  size?: "sm" | "md" | "lg" | "xl";
+  scrollMode?: "content" | "body";
+  fullScreenOnMobile?: boolean;
+}) {
+  const mode = useContext(DialogModeContext);
+  if (mode === "drawer") {
+    return (
+      <DrawerUI.DrawerContent
+        showCloseButton={showCloseButton}
+        showHandle={!fullScreenOnMobile}
+        fullScreen={fullScreenOnMobile}
+        className={cn(
+          "[&_[data-slot=drawer-inner]]:gap-3 [&_[data-slot=drawer-inner]]:overflow-y-auto [&_[data-slot=drawer-inner]]:overscroll-contain [&_[data-slot=drawer-inner]]:px-4 [&_[data-slot=drawer-inner]]:pt-1 [&_[data-slot=drawer-inner]]:pb-4",
+          fullScreenOnMobile &&
+            "[&_[data-slot=drawer-inner]]:p-0 [&_[data-slot=drawer-inner]]:gap-0",
+          className,
+        )}
+        {...(props as unknown as ComponentProps<typeof DrawerUI.DrawerContent>)}
+      >
+        {children}
+      </DrawerUI.DrawerContent>
+    );
+  }
+
+  return (
+    <DialogUI.DialogContent
+      showCloseButton={showCloseButton}
+      className={cn(
+        "max-h-[calc(100dvh-2rem)] overflow-y-auto",
+        size === "xl"
+          ? "md:max-w-4xl"
+          : size === "lg" || kind === "technical"
+            ? "md:max-w-2xl"
+            : kind === "compact"
+              ? "md:max-w-md"
+              : "md:max-w-lg",
+        className,
+      )}
+      {...props}
+    >
+      {children}
+    </DialogUI.DialogContent>
+  );
 }
-export function DialogHeader({ className, ...props }: ComponentProps<typeof DialogUI.DialogHeader>) {
-  return <DialogUI.DialogHeader {...props} className={cn("shrink-0 text-left", className)} />;
+
+export function AlertDialog(props: ComponentProps<typeof AlertUI.AlertDialog>) {
+  return <AlertUI.AlertDialog {...props} />;
 }
-export function AlertDialogHeader({ className, ...props }: ComponentProps<typeof AlertUI.AlertDialogHeader>) {
-  return <AlertUI.AlertDialogHeader {...props} className={cn("flex shrink-0 flex-col items-stretch gap-2 text-left", className)} />;
+
+export function AlertDialogHeader({
+  className,
+  ...props
+}: ComponentProps<typeof AlertUI.AlertDialogHeader>) {
+  return (
+    <AlertUI.AlertDialogHeader
+      className={cn(
+        "max-md:place-items-start max-md:text-left",
+        className,
+      )}
+      {...props}
+    />
+  );
 }
-const footer = "shrink-0 flex-col flex-nowrap items-stretch sm:flex-row sm:justify-end";
-export function DialogFooter({ className, ...props }: ComponentProps<typeof DialogUI.DialogFooter>) {
-  return <DialogUI.DialogFooter {...props} className={cn(footer, className)} />;
+
+export function AlertDialogContent({
+  className,
+  children,
+  ...props
+}: ComponentProps<typeof AlertUI.AlertDialogContent>) {
+  return (
+    <AlertUI.AlertDialogContent
+      className={cn(
+        "max-md:top-auto max-md:right-0 max-md:bottom-0 max-md:left-0 max-md:flex max-md:max-h-[90dvh] max-md:w-full max-md:data-[size=default]:max-w-none max-md:data-[size=sm]:max-w-none max-md:translate-x-0 max-md:translate-y-0 max-md:flex-col max-md:gap-4 max-md:overflow-y-auto max-md:overscroll-contain max-md:rounded-t-2xl max-md:rounded-b-none max-md:p-4 max-md:pb-4 max-md:duration-(--motion-slow) max-md:data-starting-style:scale-100 max-md:data-starting-style:translate-y-full max-md:data-ending-style:scale-100 max-md:data-ending-style:translate-y-12 max-md:data-ending-style:duration-(--motion-base)",
+        className,
+      )}
+      {...props}
+    >
+      {children}
+    </AlertUI.AlertDialogContent>
+  );
 }
-export function AlertDialogFooter({ className, safeActionFirst = false, ...props }: ComponentProps<typeof AlertUI.AlertDialogFooter> & { safeActionFirst?: boolean }) {
-  return <AlertUI.AlertDialogFooter {...props} className={cn(footer, safeActionFirst && "flex-col sm:flex-row", className)} />;
+
+export function AlertDialogFooter({
+  safeActionFirst,
+  className,
+  ...props
+}: ComponentProps<typeof AlertUI.AlertDialogFooter> & {
+  safeActionFirst?: boolean;
+}) {
+  return (
+    <AlertUI.AlertDialogFooter
+      className={cn(
+        "max-md:sticky max-md:bottom-0 max-md:-mx-4 max-md:mt-auto max-md:-mb-4 max-md:flex max-md:flex-col-reverse max-md:rounded-none max-md:border-t max-md:bg-popover/95 max-md:px-4 max-md:pt-3 max-md:pb-[calc(0.75rem+env(safe-area-inset-bottom))] max-md:backdrop-blur max-md:[&_[data-slot=button]]:min-h-10",
+        safeActionFirst && "flex-col max-md:flex-col",
+        className,
+      )}
+      {...props}
+    />
+  );
 }
+
 export function DialogBody({ className, ...props }: ComponentProps<"div">) {
-  return <div {...props} data-admin-dialog-body className={cn("-mx-4 flex min-h-0 flex-col gap-4 overflow-y-auto overscroll-contain px-4 pb-1", className)} />;
+  return (
+    <div
+      className={cn(
+        "flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain py-1",
+        className,
+      )}
+      {...props}
+    />
+  );
 }

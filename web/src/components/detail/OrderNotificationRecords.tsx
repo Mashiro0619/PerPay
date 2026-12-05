@@ -17,12 +17,17 @@ import { attemptEntries, deliveryAdvice, deliveryFields, deliveryPhrase, deliver
 import type { DatedTechnicalEntry } from "@/components/record/ActionBar";
 
 /** One page of the order's deliveries. The record reads it once for its section, navigation and technical data. */
-export function useOrderNotifications(orderId: string) {
+export function useOrderNotifications(
+  orderId: string,
+  options?: { enabled?: boolean },
+) {
+  const enabled = options?.enabled ?? true;
   const api = useWorkspaceApi();
   const pagination = useCursor("notifications_cursor");
   const retry = useQuickRetryDelivery();
   const query = useQuery({
     queryKey: ["order-notifications", orderId, pagination.cursor],
+    enabled,
     queryFn: ({ signal }) => result(api.listAdministratorOrderWebhookDeliveries({
       path: { orderId },
       signal,

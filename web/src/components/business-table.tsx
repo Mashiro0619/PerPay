@@ -106,6 +106,7 @@ type BusinessTableProps<T> = {
   renderSummary?: (item: T, context: BusinessCellContext) => ReactNode;
   density?: "default" | "compact" | "comfortable" | undefined;
   embedded?: boolean;
+  returnState?: { recordId: string; phase: "flash" | "recent" } | null;
   "aria-label"?: string;
 };
 
@@ -193,6 +194,7 @@ function BusinessTableView<T extends RowData>({
   renderSummary,
   density: requestedDensity,
   embedded = false,
+  returnState,
   "aria-label": ariaLabel,
 }: BusinessTableProps<T>) {
   const compact = useIsMobile();
@@ -405,7 +407,14 @@ function BusinessTableView<T extends RowData>({
             data-density={density}
           >
             {table.getRowModel().rows.map((row) => (
-              <LinkedSummaryRow key={row.id} rowId={row.id} density={density}>
+              <LinkedSummaryRow
+                key={row.id}
+                rowId={row.id}
+                density={density}
+                returnState={
+                  returnState?.recordId === row.id ? returnState.phase : undefined
+                }
+              >
                 {renderSummary ? (
                   renderSummary(row.original, context)
                 ) : (
@@ -513,7 +522,13 @@ function BusinessTableView<T extends RowData>({
             </TableHeader>
             <TableBody>
               {table.getRowModel().rows.map((row) => (
-                <LinkedTableRow key={row.id} rowId={row.id}>
+                <LinkedTableRow
+                  key={row.id}
+                  rowId={row.id}
+                  returnState={
+                    returnState?.recordId === row.id ? returnState.phase : undefined
+                  }
+                >
                   {row.getVisibleCells().map((cell) => {
                     const index = specs.findIndex(
                       (column) => column.id === cell.column.id,

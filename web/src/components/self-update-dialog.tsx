@@ -758,7 +758,8 @@ export function SelfUpdateDialog({
                   <span>如何启用后台一键更新？</span>
                   <ChevronDown data-icon="inline-end" aria-hidden="true" className="text-muted-foreground transition-transform motion-reduce:transition-none [[data-panel-open]_&]:rotate-180" />
                 </CollapsibleTrigger>
-                <CollapsibleContent className="mt-2.5 flex flex-col gap-2 text-muted-foreground">
+                <CollapsibleContent>
+                  <div className="mt-2.5 flex flex-col gap-2 text-muted-foreground">
                   <p>
                     如需以后直接在网页后台一键完成更新，可在宿主机合并启动可选伴生更新器（主容器仍保持只读与非 root，不挂载 docker.sock）：
                   </p>
@@ -781,6 +782,7 @@ export function SelfUpdateDialog({
                     >
                       查看伴生更新器说明
                     </a>
+                  </div>
                   </div>
                 </CollapsibleContent>
               </Collapsible>

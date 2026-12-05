@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   Eye,
   EyeOff,
+  WalletCards,
 } from "lucide-react";
 import { api, ApiError, result } from "@/api/client";
 import { previewInstanceChanged } from "@/demo-mode";
@@ -106,8 +107,22 @@ export function LoginForm({ onLogin }: { onLogin: () => void }) {
   }, [tokenError, pending]);
 
   useEffect(() => {
-    if (passwordError && !pending) passwordInput.current?.focus();
+    if (passwordError && !pending) {
+      passwordInput.current?.focus();
+      passwordInput.current?.select();
+    }
   }, [passwordError, pending]);
+
+  useEffect(() => {
+    if (
+      initialized === true &&
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(pointer: fine)").matches
+    ) {
+      passwordInput.current?.focus();
+    }
+  }, [initialized]);
 
   useEffect(() => {
     document.title = `${title} · ${systemName}`;
@@ -166,6 +181,12 @@ export function LoginForm({ onLogin }: { onLogin: () => void }) {
         )?.focus();
         return;
       }
+    }
+    if (!setup && !password) {
+      setInvalidField("password");
+      setError(new Error("请输入管理员密码。"));
+      passwordInput.current?.focus();
+      return;
     }
     submitting.current = true;
     setPending(true);
@@ -236,7 +257,7 @@ export function LoginForm({ onLogin }: { onLogin: () => void }) {
     );
   }
 
-  const recoveryFooter =
+  const recoveryLink =
     initialized === true ? (
       <a
         data-external-link
@@ -244,22 +265,28 @@ export function LoginForm({ onLogin }: { onLogin: () => void }) {
         target="_blank"
         rel="noopener noreferrer"
         className={cn(
-          buttonVariants({ variant: "ghost", size: "sm" }),
-          "auth-recovery-trigger h-auto min-h-7 max-w-full px-2 py-1",
+          buttonVariants({ variant: "link", size: "xs" }),
+          "auth-recovery-trigger h-auto px-0 py-1.5 text-xs font-normal text-muted-foreground hover:text-foreground",
         )}
       >
         <span>忘记密码？</span>
-        <ArrowUpRight aria-hidden="true" data-icon="inline-end" />
+        <ArrowUpRight aria-hidden="true" className="size-3" />
       </a>
     ) : null;
 
   return (
-    <AuthShell adminAuth footer={recoveryFooter}>
+    <AuthShell adminAuth>
       <Card
         className="auth-card min-w-0"
         data-auth-mode={setup ? "setup" : "login"}
       >
         <CardHeader className="auth-card-header">
+          <div className="mb-1 inline-flex items-center gap-2 text-xs font-medium text-muted-foreground">
+            <span className="inline-flex size-6 items-center justify-center rounded-md border border-border/80 bg-muted/60 text-foreground">
+              <WalletCards className="size-3.5" aria-hidden="true" />
+            </span>
+            <span className="truncate">{systemName}</span>
+          </div>
           <CardTitle className="auth-card-title">
             <h1 className="w-full">{title}</h1>
           </CardTitle>
@@ -273,7 +300,7 @@ export function LoginForm({ onLogin }: { onLogin: () => void }) {
           <form
             method="post"
             className="min-w-0"
-            noValidate={setup}
+            noValidate
             onSubmit={(event) => {
               void submit(event);
             }}
@@ -298,7 +325,7 @@ export function LoginForm({ onLogin }: { onLogin: () => void }) {
                     ref={tokenInput}
                     id="setup-token"
                     name="setup-token"
-                    className="auth-input"
+                    className="auth-input max-md:min-h-10"
                     type="password"
                     autoComplete="off"
                     autoCorrect="off"
@@ -338,24 +365,27 @@ export function LoginForm({ onLogin }: { onLogin: () => void }) {
                 </Field>
               )}
               <Field data-invalid={passwordInvalid} data-disabled={pending}>
-                <div className="auth-label-row">
+                <div className="auth-label-row flex items-center justify-between gap-2">
                   <FieldLabel htmlFor="password">
                     {setup ? "设置管理员密码" : "管理员密码"}
                   </FieldLabel>
-                  {setupLengthReady && (
+                  {setupLengthReady ? (
                     <span className="auth-ready-indicator" aria-hidden="true">
                       <Check className="size-3.5" />
                       <span>已满足长度</span>
                     </span>
-                  )}
+                  ) : !setup ? (
+                    recoveryLink
+                  ) : null}
                 </div>
-                <InputGroup className="auth-input-group">
+                <InputGroup className="auth-input-group max-sm:min-h-10">
                   <InputGroupInput
                     ref={passwordInput}
                     id="password"
                     name="password"
-                    className="h-full"
+                    className="h-full max-sm:text-base"
                     type={visible ? "text" : "password"}
+                    placeholder={setup ? `至少 ${MIN_ADMIN_PASSWORD_CHARACTERS} 个字符` : "请输入管理员密码"}
                     autoComplete={setup ? "new-password" : "current-password"}
                     autoCorrect="off"
                     autoCapitalize="none"
@@ -385,6 +415,7 @@ export function LoginForm({ onLogin }: { onLogin: () => void }) {
                   <InputGroupAddon align="inline-end" className="pr-1.5">
                     <InputGroupButton
                       size="icon-xs"
+                      className="max-sm:size-8"
                       aria-label="显示密码"
                       aria-pressed={visible}
                       type="button"
@@ -439,7 +470,7 @@ export function LoginForm({ onLogin }: { onLogin: () => void }) {
                   <Input
                     id="password-confirmation"
                     name="password-confirmation"
-                    className="auth-input"
+                    className="auth-input max-md:min-h-10"
                     type={visible ? "text" : "password"}
                     autoComplete="new-password"
                     autoCorrect="off"
@@ -514,7 +545,7 @@ export function LoginForm({ onLogin }: { onLogin: () => void }) {
                 <Button
                   type="submit"
                   size="lg"
-                  className="auth-submit h-auto min-h-9 w-full whitespace-normal py-1.5"
+                  className="auth-submit h-auto min-h-10 w-full whitespace-normal py-2"
                   disabled={pending}
                   aria-busy={pending}
                 >

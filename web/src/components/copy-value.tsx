@@ -1,9 +1,11 @@
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { InputGroupButton } from "@/components/ui/input-group";
 import { Textarea } from "@/components/ui/textarea";
+import { toast } from "@/components/ui/toast";
+import { cn } from "@/lib/utils";
 export function CopyValue({
   value,
   label,
@@ -24,8 +26,13 @@ export function CopyValue({
   const [state, setState] = useState<"idle" | "success" | "error">("idle");
   const [announceTick, setAnnounceTick] = useState(0);
   const request = useRef(0);
+  const toastId = useId();
   const copied = state === "success";
   const failed = state === "error";
+  const actionLabel = label ?? "复制内容";
+  const toastSuccessLabel = actionLabel.startsWith("复制")
+    ? `已${actionLabel}`
+    : `已复制${actionLabel}`;
   useLayoutEffect(() => {
     setState("idle");
     setAnnounceTick(0);
@@ -39,9 +46,15 @@ export function CopyValue({
   const block = secret || /[\r\n]/.test(value);
   const copy = () => {
     const current = ++request.current;
-    if (!navigator.clipboard) {
+    if (!navigator.clipboard?.writeText) {
       setState("error");
       setAnnounceTick((tick) => tick + 1);
+      toast.add({
+        id: toastId,
+        title: "复制失败，请选中文本手动复制",
+        type: "error",
+        timeout: 4000,
+      });
       return;
     }
     setState("idle");
@@ -51,12 +64,24 @@ export function CopyValue({
         if (current === request.current) {
           setState("success");
           setAnnounceTick((tick) => tick + 1);
+          toast.add({
+            id: toastId,
+            title: toastSuccessLabel,
+            type: "success",
+            timeout: 2200,
+          });
         }
       })
       .catch(() => {
         if (current === request.current) {
           setState("error");
           setAnnounceTick((tick) => tick + 1);
+          toast.add({
+            id: toastId,
+            title: "复制失败，请选中文本手动复制",
+            type: "error",
+            timeout: 4000,
+          });
         }
       });
   };
@@ -92,7 +117,12 @@ export function CopyValue({
     </Button>
   );
   const action = tooltip ? (
-    <Tooltip><TooltipTrigger render={button} /><TooltipContent>{label ?? "复制内容"}</TooltipContent></Tooltip>
+    <Tooltip>
+      <TooltipTrigger render={button} />
+      <TooltipContent>
+        {copied ? "已复制" : failed ? "复制失败，请手动复制" : label ?? "复制内容"}
+      </TooltipContent>
+    </Tooltip>
   ) : button;
   return (
     <div className="relative flex min-w-0 flex-wrap items-center gap-1">
@@ -109,10 +139,48 @@ export function CopyValue({
           />
         </div>
       ) : (
-        <div className="flex min-w-0 max-w-full items-center gap-1">
-          <span className="min-w-0 break-all">{value}</span>
-          {action}
-        </div>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                variant="ghost"
+                type="button"
+                data-copy-text=""
+                data-copy-state={state}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  if (event.detail !== 0) {
+                    const selection =
+                      typeof window !== "undefined" ? window.getSelection?.() : null;
+                    if (
+                      selection &&
+                      selection.type === "Range" &&
+                      selection.toString().length > 0 &&
+                      ((selection.anchorNode && event.currentTarget.contains(selection.anchorNode)) ||
+                        (selection.focusNode && event.currentTarget.contains(selection.focusNode)))
+                    ) {
+                      return;
+                    }
+                  }
+                  copy();
+                }}
+                className={cn(
+                  "-ml-1 inline-flex h-auto min-h-6 min-w-0 max-w-[calc(100%+0.25rem)] shrink cursor-pointer select-text justify-start rounded-sm border-0 px-1 py-0.5 text-left text-[length:inherit] leading-[inherit] font-normal tracking-[inherit] whitespace-normal text-inherit transition-[color,background-color,box-shadow] hover:bg-muted/75 hover:text-foreground hover:underline hover:decoration-dashed hover:decoration-muted-foreground/60 hover:underline-offset-4 focus-visible:ring-inset active:scale-100! active:bg-muted",
+                  copied &&
+                    "bg-emerald-500/12 text-emerald-800 ring-1 ring-inset ring-emerald-500/25 hover:bg-emerald-500/15 hover:text-emerald-800 hover:no-underline dark:text-emerald-400 dark:hover:text-emerald-400",
+                  failed &&
+                    "bg-destructive/10 text-danger-foreground ring-1 ring-inset ring-destructive/25 hover:bg-destructive/15 hover:text-danger-foreground hover:no-underline dark:text-red-300 dark:hover:text-red-300",
+                )}
+              />
+            }
+          >
+            <span className="min-w-0 break-all">{value}</span>
+            <span className="sr-only">，点击{actionLabel}</span>
+          </TooltipTrigger>
+          <TooltipContent>
+            {copied ? "已复制" : failed ? "复制失败，请手动复制" : `点击${actionLabel}`}
+          </TooltipContent>
+        </Tooltip>
       )}
       <span
         role="status"

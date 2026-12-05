@@ -1,64 +1,53 @@
-import { useNavigationWorkspace } from "@/workspace";
-import { useSystemName } from "@/branding";
-import { useOptionalSystemStatus } from "@/features/system-status";
-import { useEffect, useState, type ComponentProps } from "react";
+import type { ComponentProps } from "react";
 import {
   Activity,
   Bell,
   ClipboardList,
   Globe,
+  Inbox,
+  KeyRound,
   LayoutDashboard,
-  ListChecks,
+  Palette,
+  ReceiptText,
   ScrollText,
   Settings2,
-  WalletCards,
+  SlidersHorizontal,
+  Wallet,
 } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { overviewQueries } from "@/api/workspace-queries";
+import { useOptionalSystemStatus } from "@/features/system-status";
+import { cn } from "@/lib/utils";
 import { Link } from "@/navigation";
-import { navigationSection, sidebarHref, type NavigationSection } from "@/lib/navigation-selection";
-import { NavMain, type NavigationItem } from "@/components/nav-main";
-import { NavSecondary } from "@/components/nav-secondary";
-import { NavUser } from "@/components/nav-user";
+import { useWorkspace } from "@/workspace";
 import { WorkspaceSwitcher } from "@/components/workspace-switcher";
+import { NavUser } from "@/components/nav-user";
+import { StatusPill } from "@/components/admin/status-pill";
 import {
   Sidebar,
   SidebarContent,
   SidebarFooter,
   SidebarGroup,
   SidebarGroupContent,
+  SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
+  SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
+  SidebarRail,
 } from "@/components/ui/sidebar";
-const SITE_MENU_STORAGE_KEY = "perpay:sidebar-sites";
-const SITE_MENU_STORAGE_VERSION = 2;
-type SiteMenuDisclosure = { context: string; open: boolean };
 
-function readSiteMenuDisclosure(context: string): SiteMenuDisclosure {
-  try {
-    const saved: unknown = JSON.parse(window.sessionStorage.getItem(SITE_MENU_STORAGE_KEY) ?? "null");
-    if (saved && typeof saved === "object" && "version" in saved && saved.version === SITE_MENU_STORAGE_VERSION &&
-      "context" in saved && typeof saved.context === "string" && "open" in saved && typeof saved.open === "boolean") {
-      return { context, open: saved.context === context || context === "global" ? saved.open : true };
-    }
-  } catch {
-    // Navigation remains usable when browser storage is unavailable.
-  }
-  // The previous version also persisted its collapsed global default.
-  return { context, open: true };
-}
+type NavItemDef = {
+  key: string;
+  title: string;
+  url: string;
+  icon: typeof LayoutDashboard;
+  match: (pathname: string) => boolean;
+  badge?: number;
+  statusPill?: { label: string; tone: "warning" | "info" };
+};
 
-export const navigation = [
-  { section: "overview", url: "/", title: "总览", icon: LayoutDashboard },
-  { section: "orders", url: "/orders", title: "订单", icon: ClipboardList },
-  { section: "work-items", url: "/work-items", title: "待处理", icon: ListChecks },
-  { section: "notifications", url: "/notifications", title: "通知", icon: Bell },
-  { section: "settings", url: "/settings", title: "设置", icon: Settings2 },
-  { section: "sites", url: "/sites", title: "网站管理", icon: Globe },
-  { section: "reconciliation", url: "/reconciliation", title: "对账", icon: WalletCards },
-  { section: "system", url: "/system", title: "运行状态", icon: Activity },
-  { section: "audit", url: "/audit", title: "审计日志", icon: ScrollText },
-] satisfies (NavigationItem & { section: NavigationSection })[];
 export function AppSidebar({
   pathname,
   username,
@@ -73,97 +62,293 @@ export function AppSidebar({
   onLogout: () => void;
   updateAvailable?: boolean;
 }) {
-  const systemName = useSystemName();
-  const selection = useNavigationWorkspace();
-  const section = navigationSection(pathname);
-  const siteMenuContext = selection.clientId ? "site:" + selection.clientId
-    : section === "sites" ? "sites" : "global";
-  // Keep this state outside the mobile Sheet, which unmounts its menu on close.
-  const [siteMenu, setSiteMenu] = useState(() => readSiteMenuDisclosure(siteMenuContext));
-  if (siteMenu.context !== siteMenuContext) {
-    setSiteMenu({ context: siteMenuContext, open: siteMenuContext === "global" ? siteMenu.open : true });
-  }
-  useEffect(() => {
-    try {
-      window.sessionStorage.setItem(SITE_MENU_STORAGE_KEY, JSON.stringify({ version: SITE_MENU_STORAGE_VERSION, ...siteMenu }));
-    } catch {
-      // Session persistence is optional; the in-memory disclosure still works.
-    }
-  }, [siteMenu]);
-  const items = navigation.map(item => ({
-    ...item,
-    title: item.section === "settings" ? (selection.clientId ? "网站设置" : "系统设置") : item.title,
-    url: sidebarHref(item.section, selection),
-    global: true,
-    active: section === item.section,
-  }));
   const sharedStatus = useOptionalSystemStatus();
-  const statusNotice = sharedStatus?.checking
-    ? sharedStatus.unavailable
-      ? "状态未知"
-      : "正在检查状态"
-    : sharedStatus?.presentation?.notice;
+  const scope = useWorkspace();
+  const siteWorkQuery = useQuery(overviewQueries(scope.clientId, 30).workSummary);
+  const siteWorkTotal = scope.clientId ? (siteWorkQuery.data?.data.total ?? 0) : 0;
+
+  const globalWorkTotal =
+    !sharedStatus?.checking && !sharedStatus?.unavailable
+      ? (sharedStatus?.status.data?.data.work_items?.total ?? 0)
+      : 0;
+
+  const statusDegraded =
+    !sharedStatus?.checking &&
+    !sharedStatus?.unavailable &&
+    Boolean(sharedStatus?.presentation?.notice);
+
+  const siteBase = scope.clientId ? scope.base : null;
+  const siteLocal = siteBase
+    ? pathname.replace(/^\/sites\/[^/]+/i, "").replace(/\/+$/, "") || "/"
+    : null;
+
+  const siteNavItems: NavItemDef[] = siteBase
+    ? [
+        {
+          key: "site-overview",
+          title: "网站概览",
+          url: siteBase,
+          icon: LayoutDashboard,
+          match: () => siteLocal === "/",
+        },
+        {
+          key: "site-work-items",
+          title: "本站待办",
+          url: `${siteBase}/work-items`,
+          icon: Inbox,
+          match: () =>
+            Boolean(
+              siteLocal &&
+                (siteLocal === "/work-items" ||
+                  siteLocal.startsWith("/work-items/") ||
+                  siteLocal.startsWith("/reconciliation")),
+            ),
+          ...(siteWorkTotal > 0 ? { badge: siteWorkTotal } : {}),
+        },
+        {
+          key: "site-orders",
+          title: "本站订单",
+          url: `${siteBase}/orders`,
+          icon: ClipboardList,
+          match: () =>
+            Boolean(
+              siteLocal &&
+                (siteLocal === "/orders" || siteLocal.startsWith("/orders/")),
+            ),
+        },
+        {
+          key: "site-notifications",
+          title: "本站回调",
+          url: `${siteBase}/notifications`,
+          icon: Bell,
+          match: () =>
+            Boolean(
+              siteLocal &&
+                (siteLocal === "/notifications" ||
+                  siteLocal.startsWith("/notifications/")),
+            ),
+        },
+        {
+          key: "site-integration",
+          title: "接口与密钥",
+          url: `${siteBase}/settings/integration`,
+          icon: KeyRound,
+          match: () => siteLocal === "/settings/integration",
+        },
+        {
+          key: "site-collection",
+          title: "收款账号",
+          url: `${siteBase}/settings/collection`,
+          icon: Wallet,
+          match: () => siteLocal === "/settings/collection",
+        },
+        {
+          key: "site-orders-policy",
+          title: "交易规则",
+          url: `${siteBase}/settings/orders`,
+          icon: SlidersHorizontal,
+          match: () => siteLocal === "/settings/orders",
+        },
+        {
+          key: "site-basic",
+          title: "基本设置",
+          url: `${siteBase}/settings/basic`,
+          icon: Settings2,
+          match: () => siteLocal === "/settings" || siteLocal === "/settings/basic",
+        },
+        {
+          key: "site-display",
+          title: "收银台展示",
+          url: `${siteBase}/settings/display`,
+          icon: Palette,
+          match: () => siteLocal === "/settings/display",
+        },
+      ]
+    : [];
+
+  const operationItems: NavItemDef[] = [
+    {
+      key: "overview",
+      title: "概览",
+      url: "/",
+      icon: LayoutDashboard,
+      match: (p) => p === "/",
+    },
+    {
+      key: "inbox",
+      title: "待办收件箱",
+      url: "/work-items",
+      icon: Inbox,
+      match: (p) =>
+        p.startsWith("/work-items") ||
+        p.startsWith("/reconciliation/exceptions") ||
+        p.startsWith("/reconciliation/conflicts"),
+      ...(globalWorkTotal > 0 ? { badge: globalWorkTotal } : {}),
+    },
+    {
+      key: "orders",
+      title: "交易订单",
+      url: "/orders",
+      icon: ClipboardList,
+      match: (p) => p.startsWith("/orders"),
+    },
+    {
+      key: "ledger",
+      title: "支付宝流水",
+      url: "/reconciliation",
+      icon: ReceiptText,
+      match: (p) =>
+        (p.startsWith("/reconciliation") &&
+          !p.startsWith("/reconciliation/exceptions") &&
+          !p.startsWith("/reconciliation/conflicts")) ||
+        p.startsWith("/ledger"),
+    },
+    {
+      key: "notifications",
+      title: "回调通知监控",
+      url: "/notifications",
+      icon: Bell,
+      match: (p) => p.startsWith("/notifications"),
+    },
+  ];
+
+  const channelItems: NavItemDef[] = [
+    {
+      key: "channels",
+      title: "收款渠道",
+      url: "/settings/accounts",
+      icon: Wallet,
+      match: (p) => p.startsWith("/settings/accounts"),
+    },
+    {
+      key: "sites",
+      title: "商户网站",
+      url: "/sites",
+      icon: Globe,
+      match: (p) =>
+        p === "/sites" || p === "/sites/new" || p === "/sites/defaults",
+    },
+  ];
+
+  const platformItems: NavItemDef[] = [
+    {
+      key: "audit",
+      title: "审计日志",
+      url: "/audit",
+      icon: ScrollText,
+      match: (p) => p.startsWith("/audit"),
+    },
+    {
+      key: "system",
+      title: "服务与自检",
+      url: "/system",
+      icon: Activity,
+      match: (p) => p.startsWith("/system"),
+      ...(statusDegraded
+        ? { statusPill: { label: "异常", tone: "warning" as const } }
+        : updateAvailable
+          ? { statusPill: { label: "有更新", tone: "info" as const } }
+          : {}),
+    },
+    {
+      key: "settings",
+      title: "系统设置",
+      url: "/settings/collection-policy",
+      icon: Settings2,
+      match: (p) =>
+        p === "/settings" ||
+        (p.startsWith("/settings/") && !p.startsWith("/settings/accounts")),
+    },
+  ];
+
+  function renderGroup(label: string, items: readonly NavItemDef[]) {
+    return (
+      <SidebarGroup key={label}>
+        <SidebarGroupLabel>{label}</SidebarGroupLabel>
+        <SidebarGroupContent>
+          <SidebarMenu className="gap-0.5">
+            {items.map((item) => {
+              const active = item.match(pathname);
+              const tooltipLabel =
+                item.badge && item.badge > 0
+                  ? `${item.title}（${item.badge}）`
+                  : item.statusPill
+                    ? `${item.title} · ${item.statusPill.label}`
+                    : item.title;
+              const collapsedDotTone =
+                item.statusPill?.tone === "warning"
+                  ? "bg-amber-500"
+                  : item.statusPill?.tone === "info"
+                    ? "bg-sky-500"
+                    : item.badge && item.badge > 0
+                      ? "bg-amber-500"
+                      : null;
+              return (
+                <SidebarMenuItem key={item.key}>
+                  <SidebarMenuButton
+                    tooltip={tooltipLabel}
+                    isActive={active}
+                    aria-current={active ? "page" : undefined}
+                    className="relative"
+                    render={<Link global to={item.url} viewTransition={false} />}
+                  >
+                    <item.icon />
+                    <span>{item.title}</span>
+                    {collapsedDotTone && (
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          "pointer-events-none absolute top-1.5 right-1.5 hidden size-1.5 rounded-full ring-2 ring-sidebar group-data-[collapsible=icon]:block",
+                          collapsedDotTone,
+                        )}
+                      />
+                    )}
+                    {item.statusPill && (
+                      <StatusPill
+                        tone={item.statusPill.tone}
+                        dot={false}
+                        className="ml-auto px-1.5 py-0 text-[11px] group-data-[collapsible=icon]:hidden"
+                      >
+                        {item.statusPill.label}
+                      </StatusPill>
+                    )}
+                  </SidebarMenuButton>
+                  {item.badge !== undefined && item.badge > 0 && (
+                    <SidebarMenuBadge className="rounded-full bg-primary/10 px-1.5 text-xs font-semibold text-primary tabular-nums">
+                      {item.badge}
+                    </SidebarMenuBadge>
+                  )}
+                </SidebarMenuItem>
+              );
+            })}
+          </SidebarMenu>
+        </SidebarGroupContent>
+      </SidebarGroup>
+    );
+  }
+
   return (
     <Sidebar collapsible="icon" {...props}>
       <SidebarHeader>
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton
-              aria-label={systemName}
-              tooltip={systemName}
-              className="data-[slot=sidebar-menu-button]:p-1.5!"
-              render={<Link global to="/" />}
-            >
-              <WalletCards className="size-5!" />
-              <span
-                className="min-w-0 truncate text-base font-semibold group-data-[collapsible=icon]:hidden"
-              >
-                {systemName}
-              </span>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        </SidebarMenu>
+        <WorkspaceSwitcher />
       </SidebarHeader>
-      <div data-sidebar-scroll-body className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain">
-        <SidebarContent className="flex-none overflow-visible lg:flex-1 lg:overflow-auto group-data-[collapsible=icon]:gap-1 group-data-[collapsible=icon]:py-2 group-data-[collapsible=icon]:[&_[data-slot=sidebar-group]]:py-0">
-          <nav aria-label="主导航">
-            <NavMain items={items.slice(0, 4)} pathname={pathname} />
-          </nav>
-          <nav aria-label="查看范围">
-            <SidebarGroup>
-              <SidebarGroupContent>
-                <SidebarMenu>
-                  <WorkspaceSwitcher
-                    open={siteMenu.open}
-                    onOpenChange={open => setSiteMenu({ context: siteMenuContext, open })}
-                  />
-                </SidebarMenu>
-              </SidebarGroupContent>
-            </SidebarGroup>
-          </nav>
-        </SidebarContent>
-        <SidebarFooter className="mt-auto shrink-0">
-          <nav aria-label="全局管理">
-            <NavSecondary
-              items={items.slice(5)}
-              pathname={pathname}
-              notice={statusNotice ?? null}
-              updateAvailable={updateAvailable}
-              label="全局管理"
-              className="p-0"
-            />
-          </nav>
-          <nav aria-label="设置导航" className="border-t border-sidebar-border pt-2">
-            <NavSecondary
-              items={items.slice(4, 5)}
-              pathname={pathname}
-              label={selection.clientId ? "当前网站" : undefined}
-              className="p-0"
-            />
-          </nav>
-          <NavUser name={username} pending={logoutPending} onLogout={onLogout} />
-        </SidebarFooter>
-      </div>
+
+      <SidebarContent>
+        {siteBase && renderGroup("当前网站", siteNavItems)}
+        {renderGroup(siteBase ? "全局控制台" : "日常运营", operationItems)}
+        {renderGroup("渠道与商户", channelItems)}
+        {renderGroup("平台与安全", platformItems)}
+      </SidebarContent>
+
+      <SidebarFooter>
+        <NavUser
+          name={username}
+          pending={logoutPending}
+          onLogout={onLogout}
+        />
+      </SidebarFooter>
+
+      <SidebarRail />
     </Sidebar>
   );
 }

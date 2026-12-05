@@ -33,15 +33,19 @@ export function SettingsSummary({ title, description, badge, topContent, rows, e
           </Link>}
         </CardAction>}
       </CardHeader>
-      <CardContent className={topContent ? "flex min-w-0 flex-col gap-4" : undefined}>
-        {topContent}
-        <dl className="flex min-w-0 flex-col divide-y divide-border/70">
-          {rows.map(([label, value]) => <div key={label} className="grid min-w-0 grid-cols-1 items-baseline gap-x-6 gap-y-1 py-2.5 first:pt-0 last:pb-0 sm:grid-cols-[12rem_minmax(0,1fr)]">
-            <dt className="text-sm text-muted-foreground">{label}</dt>
-            <dd className="min-w-0 max-w-full break-words text-sm tabular-nums">{value ?? "未设置"}</dd>
-          </div>)}
-        </dl>
-      </CardContent>
+      {(topContent || rows.length > 0) && (
+        <CardContent className={topContent ? "flex min-w-0 flex-col gap-4" : undefined}>
+          {topContent}
+          {rows.length > 0 && (
+            <dl className="flex min-w-0 flex-col divide-y divide-border/70">
+              {rows.map(([label, value]) => <div key={label} className="grid min-w-0 grid-cols-1 items-baseline gap-x-6 gap-y-1 py-2.5 first:pt-0 last:pb-0 sm:grid-cols-[12rem_minmax(0,1fr)]">
+                <dt className="text-sm text-muted-foreground">{label}</dt>
+                <dd className="min-w-0 max-w-full break-words text-sm tabular-nums">{value ?? "未设置"}</dd>
+              </div>)}
+            </dl>
+          )}
+        </CardContent>
+      )}
     </Card>
   );
 }

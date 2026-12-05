@@ -32,6 +32,7 @@ export function SiteConfigurationConflicts({ conflicts, choices, onChoose, onApp
                 aria-labelledby={id + conflict.path}
                 variant="outline"
                 orientation="vertical"
+                spacing={0}
                 className="w-full"
                 disabled={disabled}
                 value={choices[conflict.path] ? [choices[conflict.path]!] : []}

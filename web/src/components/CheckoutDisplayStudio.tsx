@@ -61,6 +61,7 @@ import { CheckoutBrandAccentPicker } from "@/components/CheckoutBrandAccentPicke
 import { CheckoutLocalePicker } from "@/components/CheckoutLocalePicker";
 import { CheckoutLogoUpload } from "@/components/CheckoutLogoUpload";
 import { CheckoutDisplayTemplateActions } from "@/components/CheckoutDisplayTemplateActions";
+import { useCompactViewport } from "@/components/admin/mobile-filter-sheet";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -88,6 +89,14 @@ import {
   InputGroupButton,
   InputGroupTextarea,
 } from "@/components/ui/input-group";
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
@@ -428,6 +437,20 @@ export function CheckoutDisplayStudio({
   onCacheSite: (site: Site, signal?: AbortSignal) => Promise<Site>;
 }) {
   const studioId = useId();
+  const compactViewport = useCompactViewport();
+  const [stackedStudio, setStackedStudio] = useState(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(max-width: 63.999rem)").matches
+      : false,
+  );
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(max-width: 63.999rem)");
+    const onChange = () => setStackedStudio(mq.matches);
+    onChange();
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
   const run = useOperationWait();
   const setFeedback = useSuccessToast();
   const studioBodyRef = useRef<HTMLDivElement>(null);
@@ -458,7 +481,13 @@ export function CheckoutDisplayStudio({
   );
   const [previewState, setPreviewState] =
     useState<CheckoutPreviewState>("UNPAID");
-  const [viewport, setViewport] = useState<CheckoutPreviewViewport>("desktop");
+  const [viewport, setViewport] = useState<CheckoutPreviewViewport>(() =>
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(max-width: 639px)").matches
+      ? "mobile"
+      : "desktop",
+  );
   const [previewTheme, setPreviewTheme] =
     useState<CheckoutPreviewTheme>("auto");
   const [mobilePane, setMobilePane] = useState<"preview" | "inspector">("preview");
@@ -1306,7 +1335,7 @@ export function CheckoutDisplayStudio({
       }}
     >
       <div
-        className="checkout-studio-topbar flex min-h-13 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-border bg-background px-3 py-2 lg:flex-nowrap lg:px-4"
+        className="checkout-studio-topbar flex min-h-13 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-border bg-background px-3 py-2 xl:flex-nowrap xl:px-4"
         data-checkout-studio-topbar
       >
         <div className="checkout-studio-topbar-brand order-1 flex min-w-0 items-center gap-2">
@@ -1329,12 +1358,12 @@ export function CheckoutDisplayStudio({
             orientation="vertical"
             className="h-4 shrink-0 data-vertical:self-auto"
           />
-          <div className="flex min-w-0 items-baseline gap-2">
+          <div className="flex min-w-0 items-baseline gap-1.5 sm:gap-2">
             <h1 className="shrink-0 text-sm font-semibold tracking-tight text-foreground">
               收银台展示
             </h1>
             <span
-              className="hidden min-w-0 truncate text-xs text-muted-foreground xl:inline"
+              className="min-w-0 truncate text-xs text-muted-foreground"
               title={saved.configuration.name}
             >
               {saved.configuration.name}
@@ -1343,38 +1372,69 @@ export function CheckoutDisplayStudio({
         </div>
 
         <div
-          className="checkout-studio-topbar-controls order-3 flex min-w-0 max-w-full basis-full flex-wrap items-center justify-between gap-2 lg:order-2 lg:basis-auto lg:flex-nowrap lg:justify-center"
+          className={cn(
+            "checkout-studio-topbar-controls order-3 flex min-w-0 max-w-full basis-full items-center justify-between gap-1.5 sm:flex-wrap sm:gap-2 xl:order-2 xl:basis-auto xl:flex-nowrap xl:justify-center",
+          )}
           data-checkout-studio-controls
         >
-          <ToggleGroup
-            value={[previewState]}
-            onValueChange={(values) => {
-              const next = values[0] as CheckoutPreviewState | undefined;
-              if (next) setPreviewState(next);
-            }}
-            variant="outline"
-            size="sm"
-            spacing={0}
-            aria-label="预览订单状态"
-            className="min-w-0 max-w-full overflow-x-auto"
-          >
-            {CHECKOUT_PREVIEW_STATES.map((item) => (
-              <ToggleGroupItem
-                key={item.value}
-                value={item.value}
-                className="shrink-0 whitespace-nowrap"
+          {compactViewport ? (
+            <Select
+              items={CHECKOUT_PREVIEW_STATES.map((item) => ({
+                value: item.value,
+                label: item.label,
+              }))}
+              value={previewState}
+              onValueChange={(next) => {
+                if (next) setPreviewState(next as CheckoutPreviewState);
+              }}
+            >
+              <SelectTrigger
+                aria-label="预览订单状态"
+                className="h-9 min-w-0 flex-1 bg-background"
               >
-                {item.label}
-              </ToggleGroupItem>
-            ))}
-          </ToggleGroup>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent align="start">
+                <SelectGroup>
+                  {CHECKOUT_PREVIEW_STATES.map((item) => (
+                    <SelectItem key={item.value} value={item.value}>
+                      {item.label}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          ) : (
+            <ToggleGroup
+              value={[previewState]}
+              onValueChange={(values) => {
+                const next = values[0] as CheckoutPreviewState | undefined;
+                if (next) setPreviewState(next);
+              }}
+              variant="outline"
+              size="sm"
+              spacing={0}
+              aria-label="预览订单状态"
+              className="min-w-0 max-w-full overflow-x-auto"
+            >
+              {CHECKOUT_PREVIEW_STATES.map((item) => (
+                <ToggleGroupItem
+                  key={item.value}
+                  value={item.value}
+                  className="shrink-0 whitespace-nowrap"
+                >
+                  {item.label}
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
+          )}
 
           <Separator
             orientation="vertical"
             className="hidden h-4 shrink-0 data-vertical:self-auto lg:block"
           />
 
-          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 lg:shrink-0 lg:flex-nowrap">
+          <div className="flex shrink-0 items-center gap-1.5">
             <ToggleGroup
               value={[viewport]}
               onValueChange={(values) => {
@@ -1389,17 +1449,21 @@ export function CheckoutDisplayStudio({
             >
               <ToggleGroupItem
                 value="desktop"
-                className="shrink-0 whitespace-nowrap"
+                aria-label={compactViewport ? "桌面预览" : undefined}
+                title="桌面预览"
+                className="shrink-0 whitespace-nowrap max-sm:px-2!"
               >
-                <Monitor data-icon="inline-start" aria-hidden="true" />
-                <span>桌面</span>
+                <Monitor data-icon={compactViewport ? undefined : "inline-start"} className="size-3.5" aria-hidden="true" />
+                <span className="sr-only sm:not-sr-only">桌面</span>
               </ToggleGroupItem>
               <ToggleGroupItem
                 value="mobile"
-                className="shrink-0 whitespace-nowrap"
+                aria-label={compactViewport ? "手机预览" : undefined}
+                title="手机预览"
+                className="shrink-0 whitespace-nowrap max-sm:px-2!"
               >
-                <Smartphone data-icon="inline-start" aria-hidden="true" />
-                <span>手机</span>
+                <Smartphone data-icon={compactViewport ? undefined : "inline-start"} className="size-3.5" aria-hidden="true" />
+                <span className="sr-only sm:not-sr-only">手机</span>
               </ToggleGroupItem>
             </ToggleGroup>
 
@@ -1422,7 +1486,7 @@ export function CheckoutDisplayStudio({
                 title="跟随后台主题"
                 className="shrink-0 px-2"
               >
-                <Monitor className="size-3.5" aria-hidden="true" />
+                <SunMoon className="size-3.5" aria-hidden="true" />
               </ToggleGroupItem>
               <ToggleGroupItem
                 value="light"
@@ -1444,7 +1508,7 @@ export function CheckoutDisplayStudio({
           </div>
         </div>
 
-        <div className="checkout-studio-topbar-actions order-2 flex shrink-0 items-center gap-2 lg:order-3">
+        <div className="checkout-studio-topbar-actions order-2 flex shrink-0 items-center gap-1.5 sm:gap-2 xl:order-3">
           <CheckoutDisplayTemplateActions
             currentSiteId={saved.client_id}
             currentDisplay={draftNormalized}
@@ -1483,86 +1547,63 @@ export function CheckoutDisplayStudio({
             className="hidden h-4 shrink-0 data-vertical:self-auto lg:block"
           />
           {dirty ? (
-            <Badge variant="warning">未保存</Badge>
+            <Badge variant="warning" className="max-sm:hidden">未保存</Badge>
           ) : (
-            <span className="hidden text-xs text-muted-foreground sm:inline">
+            <span className="hidden text-xs text-muted-foreground xl:inline">
               已同步
             </span>
           )}
-          {dirty && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={busy || requiresReview}
-              onClick={() => {
-                setDraftDisplay(
-                  normalizeDisplay(
-                    structuredClone(saved.configuration.policy.display),
-                  ),
-                );
-                setConfirmedDetailEnabled(
-                  Boolean(
-                    saved.configuration.policy.display.checkout_confirmed_detail,
-                  ),
-                );
-                setNameChecked(false);
-                setLogoResetToken((token) => token + 1);
-                save.reset();
-                setFeedback("");
-              }}
-            >
-              <Undo2 aria-hidden="true" data-icon="inline-start" />
-              撤销
-            </Button>
+          {!stackedStudio && (
+            <>
+              {dirty && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="hidden lg:inline-flex"
+                  disabled={busy || requiresReview}
+                  onClick={() => {
+                    setDraftDisplay(
+                      normalizeDisplay(
+                        structuredClone(saved.configuration.policy.display),
+                      ),
+                    );
+                    setConfirmedDetailEnabled(
+                      Boolean(
+                        saved.configuration.policy.display.checkout_confirmed_detail,
+                      ),
+                    );
+                    setNameChecked(false);
+                    setLogoResetToken((token) => token + 1);
+                    save.reset();
+                    setFeedback("");
+                  }}
+                >
+                  <Undo2 aria-hidden="true" data-icon="inline-start" />
+                  撤销
+                </Button>
+              )}
+              <Button
+                type="submit"
+                size="sm"
+                className="hidden lg:inline-flex"
+                disabled={busy || logoProcessing || requiresReview || !dirty}
+                title={
+                  logoProcessing
+                    ? "正在压缩 Logo，完成后即可保存"
+                    : "保存配置（Ctrl/Cmd + S）"
+                }
+              >
+                {save.isPending ? (
+                  <Spinner aria-hidden="true" data-icon="inline-start" />
+                ) : (
+                  <Save aria-hidden="true" data-icon="inline-start" />
+                )}
+                {save.isPending ? "保存中…" : "保存配置"}
+              </Button>
+            </>
           )}
-          <Button
-            type="submit"
-            size="sm"
-            disabled={busy || logoProcessing || requiresReview || !dirty}
-            title={
-              logoProcessing
-                ? "正在压缩 Logo，完成后即可保存"
-                : "保存配置（Ctrl/Cmd + S）"
-            }
-          >
-            {save.isPending ? (
-              <Spinner aria-hidden="true" data-icon="inline-start" />
-            ) : (
-              <Save aria-hidden="true" data-icon="inline-start" />
-            )}
-            {save.isPending ? "保存中…" : "保存配置"}
-          </Button>
         </div>
-      </div>
-
-      <div
-        className="checkout-studio-mobile-switch flex shrink-0 items-center justify-center border-b border-border bg-muted/30 px-3 py-1.5 lg:hidden"
-        data-checkout-studio-mobile-switch
-      >
-        <ToggleGroup
-          value={[mobilePane]}
-          onValueChange={(values) => {
-            const next = values[0];
-            if (next === "preview" || next === "inspector") {
-              setMobilePane(next);
-            }
-          }}
-          variant="outline"
-          size="sm"
-          spacing={0}
-          aria-label="切换预览或配置视图"
-          className="grid w-full max-w-xs grid-cols-2"
-        >
-          <ToggleGroupItem value="preview" className="w-full justify-center">
-            <Eye data-icon="inline-start" aria-hidden="true" />
-            <span>预览</span>
-          </ToggleGroupItem>
-          <ToggleGroupItem value="inspector" className="w-full justify-center">
-            <SlidersHorizontal data-icon="inline-start" aria-hidden="true" />
-            <span>配置</span>
-          </ToggleGroupItem>
-        </ToggleGroup>
       </div>
 
       <div className="sr-only" aria-live="polite">
@@ -1848,7 +1889,7 @@ export function CheckoutDisplayStudio({
                     >
                       <Move className="size-3.5" aria-hidden="true" />
                     </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end">
+                    <DropdownMenuContent align="end" className="w-44">
                       <DropdownMenuGroup>
                         <DropdownMenuItem onClick={() => dockPanel("left")}>
                           <PanelLeft aria-hidden="true" />
@@ -2444,6 +2485,93 @@ export function CheckoutDisplayStudio({
             </div>
           );
         })()}
+      </div>
+
+      {/* Unified mobile/tablet (< 64rem) bottom dock: pane switcher + undo + save */}
+      <div
+        className="checkout-studio-mobile-bottombar fixed inset-x-0 bottom-0 z-30 flex items-center justify-between gap-2 border-t border-border bg-background/95 px-3 pt-2 backdrop-blur-md supports-[backdrop-filter]:bg-background/85 lg:hidden"
+        data-checkout-studio-mobile-switch
+      >
+        <ToggleGroup
+          value={[mobilePane]}
+          onValueChange={(values) => {
+            const next = values[0];
+            if (next === "preview" || next === "inspector") {
+              setMobilePane(next);
+            }
+          }}
+          variant="outline"
+          size="sm"
+          spacing={0}
+          aria-label="切换预览或配置视图"
+          className="grid shrink-0 grid-cols-2"
+        >
+          <ToggleGroupItem
+            value="preview"
+            className="min-h-9 min-w-16 justify-center bg-muted/50 px-2.5 text-xs text-muted-foreground aria-pressed:bg-background aria-pressed:font-medium aria-pressed:text-foreground aria-pressed:shadow-xs dark:aria-pressed:bg-zinc-800"
+          >
+            <Eye data-icon="inline-start" aria-hidden="true" />
+            <span>预览</span>
+          </ToggleGroupItem>
+          <ToggleGroupItem
+            value="inspector"
+            className="min-h-9 min-w-16 justify-center bg-muted/50 px-2.5 text-xs text-muted-foreground aria-pressed:bg-background aria-pressed:font-medium aria-pressed:text-foreground aria-pressed:shadow-xs dark:aria-pressed:bg-zinc-800"
+          >
+            <SlidersHorizontal data-icon="inline-start" aria-hidden="true" />
+            <span>配置</span>
+          </ToggleGroupItem>
+        </ToggleGroup>
+
+        {stackedStudio && (
+          <div className="flex min-w-0 items-center justify-end gap-1.5">
+            {dirty && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-9 shrink-0 px-2.5"
+                disabled={busy || requiresReview}
+                onClick={() => {
+                  setDraftDisplay(
+                    normalizeDisplay(
+                      structuredClone(saved.configuration.policy.display),
+                    ),
+                  );
+                  setConfirmedDetailEnabled(
+                    Boolean(
+                      saved.configuration.policy.display.checkout_confirmed_detail,
+                    ),
+                  );
+                  setNameChecked(false);
+                  setLogoResetToken((token) => token + 1);
+                  save.reset();
+                  setFeedback("");
+                }}
+              >
+                <Undo2 aria-hidden="true" data-icon="inline-start" />
+                撤销
+              </Button>
+            )}
+            <Button
+              type="submit"
+              size="sm"
+              className="min-h-9 shrink-0 px-3"
+              disabled={busy || logoProcessing || requiresReview || !dirty}
+              title={
+                logoProcessing
+                  ? "正在压缩 Logo，完成后即可保存"
+                  : "保存配置（Ctrl/Cmd + S）"
+              }
+            >
+              {save.isPending ? (
+                <Spinner aria-hidden="true" data-icon="inline-start" />
+              ) : (
+                <Save aria-hidden="true" data-icon="inline-start" />
+              )}
+              <span className="truncate">{save.isPending ? "保存中…" : "保存配置"}</span>
+            </Button>
+          </div>
+        )}
       </div>
     </form>
   );

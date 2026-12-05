@@ -1,228 +1,347 @@
+import { useEffect, useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import {
+  ChevronsUpDown,
+  Globe,
+  Plus,
+  RotateCw,
+  Settings2,
+  WalletCards,
+} from "lucide-react";
+import { useLocation } from "react-router";
+import { api, result } from "@/api/client";
+import { useSystemName } from "@/branding";
 import { siteChoiceLabel } from "@/lib/site-choice-label";
-import { useEffect, useId, useState } from "react";
-import { BellOff, Check, ChevronRight, CirclePause, ListFilter } from "lucide-react";
-import { useWorkspaceSwitcher } from "@/hooks/use-workspace-switcher";
-import { Link } from "@/navigation";
-import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
-import { Button } from "@/components/ui/button";
-import { Spinner } from "@/components/ui/spinner";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-import { InlineEmpty } from "@/components/admin-empty";
-import { ErrorNotice, Loading } from "@/components/request-state";
-import { RequestNoticeBanner } from "@/components/request-notice-banner";
-import { RequestNoticeProvider } from "@/lib/request-notices";
+import { useNavigate } from "@/navigation";
+import { useWorkspace } from "@/workspace";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import {
-  Collapsible,
-  CollapsibleTrigger,
-  CollapsibleContent,
-} from "@/components/ui/collapsible";
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from "@/components/ui/command";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
-  SidebarMenuItem,
+  SidebarMenu,
   SidebarMenuButton,
-  SidebarMenuSub,
-  SidebarMenuSubItem,
-  SidebarMenuSubButton,
+  SidebarMenuItem,
   useSidebar,
 } from "@/components/ui/sidebar";
+import { Skeleton } from "@/components/ui/skeleton";
 
-export function WorkspaceSwitcher({
-  open,
-  onOpenChange,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-}) {
-  const currentNameId = useId();
-  const sidebar = useSidebar();
-  const icon = !sidebar.isMobile && sidebar.state === "collapsed";
-  const [popoverOpen, setPopoverOpen] = useState(false);
-  const visible = sidebar.isMobile ? sidebar.openMobile : sidebar.open;
-  const { clientId, site, pending, location, sites, entries, selectedName, switching, pendingName, metadataError, linkProps, retrySites } =
-    useWorkspaceSwitcher(icon ? popoverOpen : open && visible);
-  useEffect(() => { setPopoverOpen(false); }, [location.key, icon]);
+export function WorkspaceSwitcher() {
+  const systemName = useSystemName();
+  const { isMobile, state } = useSidebar();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const { clientId, site } = useWorkspace();
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState("");
 
-  const menu = (
-        <SidebarMenuSub className="mx-0 translate-x-0 border-0 px-0 py-1" aria-label="查看范围列表">
-          <SidebarMenuSubItem>
-            <SidebarMenuSubButton
-              isActive={!clientId}
-              aria-busy={switching && pending.selectedClientId === null}
-              aria-current={!clientId ? "location" : undefined}
-              className="workspace-site-choice h-8 translate-x-0"
-              render={<Link {...linkProps(null)} />}
-            >
-              {switching && pending.selectedClientId === null
-                ? <Spinner aria-hidden="true" />
-                : <Check aria-hidden="true" className={cn(clientId && "invisible")} />}
-              <span className="min-w-0 flex-1 truncate">全部网站</span>
-            </SidebarMenuSubButton>
-          </SidebarMenuSubItem>
-          {entries.map(value => {
-            const label = siteChoiceLabel(value, entries);
-            const selected = value.client_id === clientId;
-            const loading = switching && value.client_id === pending.selectedClientId;
-            const paused = value.configuration.accepting_orders === false;
-            const notificationsOff = value.configuration.notifications_enabled === false;
-            const status = [paused && "暂停接单", notificationsOff && "通知关闭"].filter(Boolean).join(" · ");
-            const hasStatus = Boolean(status);
-            const statusId = hasStatus
-              ? `${currentNameId}-${encodeURIComponent(value.client_id)}-status`
-              : undefined;
-            const choice = (
-                <SidebarMenuSubButton
-                  isActive={selected}
-                  aria-busy={loading}
-                  aria-label={label}
-                  aria-describedby={statusId}
-                  aria-current={selected ? "location" : undefined}
-                  className="workspace-site-choice h-8 translate-x-0"
-                  render={<Link {...linkProps(value.client_id)} />}
-                >
-                  {loading
-                    ? <Spinner aria-hidden="true" />
-                    : <Check aria-hidden="true" className={cn(!selected && "invisible")} />}
-                  <span className="min-w-0 flex-1 truncate">{label}</span>
-                  {hasStatus && (
-                    <span aria-hidden="true" className="flex shrink-0 items-center gap-1.5 text-muted-foreground [&>svg]:size-3.5">
-                      {paused && <CirclePause />}
-                      {notificationsOff && <BellOff />}
-                    </span>
-                  )}
-                </SidebarMenuSubButton>
-            );
-            return (
-              <SidebarMenuSubItem key={value.client_id}>
-                {hasStatus ? (
-                  <Tooltip>
-                    <TooltipTrigger render={choice} />
-                    <TooltipContent role="tooltip" side="right" align="start">
-                      <span className="flex min-w-0 flex-col gap-1">
-                        <span className="break-words">{label}</span>
-                        <span>{status}</span>
-                      </span>
-                    </TooltipContent>
-                  </Tooltip>
-                ) : choice}
-                {hasStatus && <span id={statusId} className="sr-only">{status}</span>}
-              </SidebarMenuSubItem>
-            );
-          })}
-          {sites.isPending && (
-            <SidebarMenuSubItem className="p-2">
-              <Loading label="正在加载网站…" />
-            </SidebarMenuSubItem>
-          )}
-          {sites.error && (
-            <SidebarMenuSubItem className="py-2 empty:hidden">
-              <ErrorNotice
-                scope="page"
-                error={sites.error}
-                retry={retrySites}
-              />
-            </SidebarMenuSubItem>
-          )}
-          {sites.data && !entries.length && (
-            <SidebarMenuSubItem className="p-2">
-              <InlineEmpty>暂无网站</InlineEmpty>
-            </SidebarMenuSubItem>
-          )}
-          {sites.hasNextPage && !sites.isFetchNextPageError && (
-            <SidebarMenuSubItem>
-              <Button
-                variant="ghost"
-                size="sm"
-                className="w-full justify-start"
-                disabled={sites.isFetching}
-                onClick={() => void sites.fetchNextPage({ cancelRefetch: false })}
-              >
-                {sites.isFetchingNextPage ? "正在加载更多…" : sites.isFetching ? "正在刷新网站…" : "加载更多网站"}
-              </Button>
-            </SidebarMenuSubItem>
-          )}
-        </SidebarMenuSub>
-  );
-  const metadata = <>
-      <span role="status" className="sr-only">{switching ? `正在切换到${pendingName}…` : ""}</span>
-      {metadataError && (
-        <div className="px-2 py-1 empty:hidden">
-          <ErrorNotice
-            scope="page"
-            error={metadataError}
-            retry={() => void site?.refetch({ cancelRefetch: false })}
-          />
-        </div>
-      )}
-  </>;
-  if (icon) return <SidebarMenuItem>
-    <Popover open={popoverOpen} onOpenChange={setPopoverOpen}>
-      <Tooltip disabled={popoverOpen}>
-        <PopoverTrigger
-          render={
-            <TooltipTrigger
-              render={
-                <SidebarMenuButton
-                  aria-label={`切换查看范围，当前${selectedName}`}
-                />
-              }
-            />
-          }
-        >
-          <ListFilter />
-          <span className="sr-only">查看范围</span>
-        </PopoverTrigger>
-        <TooltipContent side="right" align="center">
-          {`查看范围 · ${selectedName}`}
-        </TooltipContent>
-      </Tooltip>
-      <PopoverContent side="right" align="start" className="max-h-[min(32rem,calc(100dvh-2rem))] overflow-y-auto overscroll-contain">
-        <PopoverTitle>查看范围</PopoverTitle>
-        <p className="text-xs text-muted-foreground">当前：{selectedName}</p>
-        <RequestNoticeProvider>
-          <RequestNoticeBanner showRuntimeLink={false} />
-          {metadata}
-          {menu}
-        </RequestNoticeProvider>
-      </PopoverContent>
-    </Popover>
-  </SidebarMenuItem>;
-  const content = (
-    <Collapsible
-      open={open}
-      onOpenChange={onOpenChange}
-      render={<SidebarMenuItem />}
-      className="group/collapsible"
-    >
-      <CollapsibleTrigger
-        render={
-          <SidebarMenuButton
-            tooltip="查看范围"
-            aria-label={`查看范围 ${selectedName}，${open ? "收起" : "展开"}`}
-            aria-describedby={currentNameId}
-          />
+  const sitesQuery = useQuery({
+    queryKey: ["sites", "switcher"],
+    queryFn: ({ signal }) =>
+      result(api.listSites({ query: { limit: 100 }, signal })),
+    enabled: open,
+    staleTime: 30_000,
+  });
+
+  useEffect(() => {
+    setOpen(false);
+  }, [location.key]);
+
+  function handleOpenChange(next: boolean) {
+    setOpen(next);
+    if (!next) setSearch("");
+  }
+
+  const sites = sitesQuery.data?.data ?? [];
+  const sortedSites = useMemo(
+    () =>
+      [...sites].sort((a, b) => {
+        if (a.configuration.accepting_orders !== b.configuration.accepting_orders) {
+          return a.configuration.accepting_orders ? -1 : 1;
         }
-      >
-        <ListFilter />
-        <span className="shrink-0">查看范围</span>
-        <span
-          id={currentNameId}
-          data-current-workspace
-          className="min-w-0 flex-1 truncate text-right text-xs text-muted-foreground"
-          title={selectedName}
-        >
-          {selectedName}
-        </span>
-        <ChevronRight aria-hidden="true" className="transition-transform motion-reduce:transition-none group-data-open/collapsible:rotate-90" />
-      </CollapsibleTrigger>
-      {sidebar.isMobile && <div className="px-2 py-1 empty:hidden">
-        <RequestNoticeBanner showRuntimeLink={false} />
-      </div>}
-      {metadata}
-      <CollapsibleContent>
-        {menu}
-      </CollapsibleContent>
-    </Collapsible>
+        return a.configuration.name.localeCompare(b.configuration.name, "zh-CN");
+      }),
+    [sites],
   );
-  // Overlay recovery stays in the active focus scope, with one notice for its reads.
-  return sidebar.isMobile ? <RequestNoticeProvider>{content}</RequestNoticeProvider> : content;
+
+  const activeSite = site?.data?.data;
+  const activeLabel = clientId
+    ? (activeSite?.configuration.name ?? clientId)
+    : "全局控制台";
+  const primaryTitle = clientId ? activeLabel : systemName;
+  const secondaryLabel = clientId
+    ? activeSite?.configuration.accepting_orders === false
+      ? `${systemName} · 已暂停`
+      : `${systemName} · 单站工作区`
+    : "全局控制台";
+  const siteAccepting = activeSite?.configuration.accepting_orders ?? true;
+  const normalizedSearch = search.trim().toLowerCase();
+
+  function switchToGlobalPath(): string {
+    if (!clientId) return "/";
+    const local = location.pathname.replace(/^\/sites\/[^/]+/i, "").replace(/\/+$/, "") || "/";
+    if (local === "/orders" || local === "/work-items" || local === "/notifications") {
+      return `${local}${location.search}`;
+    }
+    return "/";
+  }
+
+  function switchToSitePath(targetClientId: string): string {
+    const base = `/sites/${encodeURIComponent(targetClientId)}`;
+    if (clientId) {
+      const local = location.pathname.replace(/^\/sites\/[^/]+/i, "").replace(/\/+$/, "") || "/";
+      if (local === "/orders" || local === "/work-items" || local === "/notifications") {
+        return `${base}${local}${location.search}`;
+      }
+      if (
+        local === "/settings/basic" ||
+        local === "/settings/collection" ||
+        local === "/settings/orders" ||
+        local === "/settings/integration" ||
+        local === "/settings/display"
+      ) {
+        return `${base}${local}`;
+      }
+      return base;
+    }
+    const normalized = location.pathname.replace(/\/+$/, "") || "/";
+    if (normalized === "/orders" || normalized === "/work-items" || normalized === "/notifications") {
+      return `${base}${normalized}${location.search}`;
+    }
+    return base;
+  }
+
+  function selectTarget(path: string) {
+    handleOpenChange(false);
+    void navigate(path, { global: true });
+  }
+
+  const isCollapsedRail = !isMobile && state === "collapsed";
+
+  return (
+    <SidebarMenu>
+      <SidebarMenuItem>
+        <Popover open={open} onOpenChange={handleOpenChange}>
+          <PopoverTrigger
+            render={
+              <SidebarMenuButton
+                size="lg"
+                tooltip={`${systemName} · ${activeLabel}`}
+                aria-label={`${systemName}，当前空间：${activeLabel}`}
+                className="rounded-lg transition-colors hover:bg-sidebar-accent/70 data-popup-open:bg-sidebar-accent data-popup-open:text-sidebar-accent-foreground"
+              />
+            }
+          >
+            {clientId ? (
+              <div className="relative flex aspect-square size-8 shrink-0 items-center justify-center rounded-lg bg-sidebar-accent text-sidebar-accent-foreground ring-1 ring-border">
+                <Globe className="size-4" aria-hidden="true" />
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "absolute -right-0.5 -bottom-0.5 size-2 rounded-full ring-2 ring-sidebar",
+                    siteAccepting ? "bg-emerald-500" : "bg-muted-foreground/50",
+                  )}
+                />
+              </div>
+            ) : (
+              <div className="flex aspect-square size-8 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground shadow-xs ring-1 ring-inset ring-foreground/10">
+                <WalletCards className="size-4" aria-hidden="true" />
+              </div>
+            )}
+            <div className="grid flex-1 text-left text-sm leading-tight group-data-[collapsible=icon]:hidden">
+              <span className="truncate font-semibold tracking-tight">
+                {primaryTitle}
+              </span>
+              <span className="truncate text-[11px] text-muted-foreground">
+                {secondaryLabel}
+              </span>
+            </div>
+            <ChevronsUpDown
+              aria-hidden="true"
+              className="ml-auto size-3.5 shrink-0 text-muted-foreground/75 transition-colors group-hover/menu-button:text-foreground group-data-[collapsible=icon]:hidden"
+            />
+          </PopoverTrigger>
+          <PopoverContent
+            align="start"
+            side={isCollapsedRail ? "right" : "bottom"}
+            sideOffset={isCollapsedRail ? 8 : 6}
+            className={cn(
+              "max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-xl border border-border bg-popover p-0 shadow-2xl ring-1 ring-foreground/10",
+              isCollapsedRail ? "w-68" : "w-(--anchor-width) min-w-58",
+            )}
+          >
+            <Command className="rounded-xl! p-0 [&_[data-slot=command-input-wrapper]]:border-b [&_[data-slot=command-input-wrapper]]:border-border/70 [&_[data-slot=command-input-wrapper]]:p-0 [&_[data-slot=input-group]]:h-10! [&_[data-slot=input-group]]:rounded-none! [&_[data-slot=input-group]]:border-0! [&_[data-slot=input-group]]:bg-transparent! [&_[data-slot=input-group]]:px-2! [&_[data-slot=input-group]]:ring-0! dark:[&_[data-slot=input-group]]:bg-transparent!">
+              <CommandInput
+                value={search}
+                onValueChange={setSearch}
+                placeholder="搜索网站或 Client ID…"
+                className="text-base md:text-[13px]"
+              />
+              <CommandList className="max-h-[min(27rem,calc(100dvh-11rem))] scroll-py-1.5 p-1.5 [scrollbar-width:thin] [&::-webkit-scrollbar]:block [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-border">
+                <CommandEmpty className="py-6 text-center text-xs text-muted-foreground">
+                  未找到匹配的控制台或网站
+                </CommandEmpty>
+
+                <CommandGroup heading="工作空间" className="p-0 **:[[cmdk-group-heading]]:px-2 **:[[cmdk-group-heading]]:pt-1 **:[[cmdk-group-heading]]:pb-1.5 **:[[cmdk-group-heading]]:text-[11px]">
+                  <CommandItem
+                    value="全局控制台 全部网站 gateway global"
+                    data-checked={!clientId}
+                    onSelect={() => selectTarget(switchToGlobalPath())}
+                    className="gap-2.5 rounded-lg px-2 py-2"
+                  >
+                    <div
+                      className={cn(
+                        "flex size-7 shrink-0 items-center justify-center rounded-md transition-colors",
+                        !clientId
+                          ? "bg-primary text-primary-foreground shadow-xs"
+                          : "border border-border/70 bg-muted/60 text-muted-foreground",
+                      )}
+                    >
+                      <WalletCards className="size-3.5" aria-hidden="true" />
+                    </div>
+                    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <span className="truncate text-[13px] leading-tight font-medium">
+                        全局控制台
+                      </span>
+                      <span className="truncate text-[11px] leading-tight text-muted-foreground">
+                        跨全部网站汇总与渠道运维
+                      </span>
+                    </div>
+                  </CommandItem>
+                </CommandGroup>
+
+                {sitesQuery.isPending ? (
+                  <div className="mt-1.5 flex flex-col gap-1 border-t border-border/70 px-1 pt-2 pb-1" aria-busy="true">
+                    <div className="px-1.5 py-1 text-[11px] font-medium text-muted-foreground">
+                      商户网站
+                    </div>
+                    <Skeleton className="h-8 w-full rounded-lg" />
+                    <Skeleton className="h-8 w-full rounded-lg" />
+                    <Skeleton className="h-8 w-full rounded-lg" />
+                  </div>
+                ) : sitesQuery.isError ? (
+                  <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-border/70 px-2 pt-3 pb-2 text-xs text-muted-foreground">
+                    <span>网站列表读取失败</span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => void sitesQuery.refetch()}
+                    >
+                      <RotateCw data-icon="inline-start" />
+                      重试
+                    </Button>
+                  </div>
+                ) : sortedSites.length > 0 ? (
+                  <CommandGroup
+                    heading={`商户网站 · ${sortedSites.length}`}
+                    className="mt-1.5 border-t border-border/70 p-0 pt-1.5 **:[[cmdk-group-heading]]:px-2 **:[[cmdk-group-heading]]:pt-1 **:[[cmdk-group-heading]]:pb-1.5 **:[[cmdk-group-heading]]:text-[11px]"
+                  >
+                    {sortedSites.map((entry) => {
+                      const selected = entry.client_id === clientId;
+                      const active = entry.configuration.accepting_orders;
+                      const displayLabel = siteChoiceLabel(entry, sortedSites);
+                      const matchedById =
+                        normalizedSearch.length > 0 &&
+                        entry.client_id.toLowerCase().includes(normalizedSearch) &&
+                        !entry.configuration.name
+                          .toLowerCase()
+                          .includes(normalizedSearch);
+                      return (
+                        <CommandItem
+                          key={entry.client_id}
+                          value={`${entry.configuration.name} ${entry.client_id}`}
+                          data-checked={selected}
+                          title={`${entry.configuration.name} (${entry.client_id})`}
+                          onSelect={() =>
+                            selectTarget(switchToSitePath(entry.client_id))
+                          }
+                          className="gap-2.5 rounded-lg px-2 py-1.5"
+                        >
+                          <div
+                            className={cn(
+                              "relative flex size-6 shrink-0 items-center justify-center rounded-md",
+                              selected
+                                ? "bg-foreground text-background"
+                                : "border border-border/60 bg-muted/50 text-muted-foreground",
+                            )}
+                          >
+                            <Globe className="size-3.5" aria-hidden="true" />
+                            <span
+                              aria-hidden="true"
+                              className={cn(
+                                "absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full ring-[1.5px] ring-popover transition-colors group-data-selected/command-item:ring-muted",
+                                active
+                                  ? "bg-emerald-500"
+                                  : "bg-muted-foreground/45",
+                              )}
+                            />
+                          </div>
+                          <div className="flex min-w-0 flex-1 flex-col">
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <span className="truncate text-[13px] font-medium">
+                                {displayLabel}
+                              </span>
+                              {!active && (
+                                <Badge
+                                  variant="outline"
+                                  className="h-4 shrink-0 rounded px-1 py-0 text-[10px] font-normal text-muted-foreground"
+                                >
+                                  已暂停
+                                </Badge>
+                              )}
+                            </div>
+                            {matchedById && (
+                              <span className="truncate font-mono text-[10px] text-muted-foreground">
+                                {entry.client_id}
+                              </span>
+                            )}
+                          </div>
+                        </CommandItem>
+                      );
+                    })}
+                  </CommandGroup>
+                ) : (
+                  <div className="px-2 py-4 text-center text-xs text-muted-foreground">
+                    暂未接入任何商户网站
+                  </div>
+                )}
+              </CommandList>
+
+              <div className="grid grid-cols-2 gap-1 border-t border-border/70 bg-muted/30 p-1.5">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-7.5 justify-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground hover:bg-background hover:text-foreground hover:shadow-xs dark:hover:bg-muted"
+                  onClick={() => selectTarget("/sites/new")}
+                >
+                  <Plus className="size-3.5" aria-hidden="true" />
+                  <span>新建网站</span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-7.5 justify-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground hover:bg-background hover:text-foreground hover:shadow-xs dark:hover:bg-muted"
+                  onClick={() => selectTarget("/sites")}
+                >
+                  <Settings2 className="size-3.5" aria-hidden="true" />
+                  <span>全部网站</span>
+                </Button>
+              </div>
+            </Command>
+          </PopoverContent>
+        </Popover>
+      </SidebarMenuItem>
+    </SidebarMenu>
+  );
 }

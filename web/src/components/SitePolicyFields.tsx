@@ -191,6 +191,7 @@ export function SitePolicyFields({
   onChange,
   errors = {},
   section,
+  showNotificationPolicy = true,
   expandedNotificationPolicy = false,
   disabled = false,
   secondsDraft,
@@ -200,6 +201,7 @@ export function SitePolicyFields({
   logoResetToken = 0,
 }: {
   section?: string | undefined;
+  showNotificationPolicy?: boolean;
   expandedNotificationPolicy?: boolean;
   disabled?: boolean;
   value: SitePolicy;
@@ -403,6 +405,7 @@ export function SitePolicyFields({
                   .join(" ")
               }
               type="number"
+              inputMode="numeric"
               min={1}
               step={1}
               value={value.orders.pending_order_limit ?? ""}
@@ -623,11 +626,15 @@ export function SitePolicyFields({
                   id={displayId + "-help-label"}
                   label="帮助链接文案"
                   placeholder={`默认：${DEFAULT_CHECKOUT_HELP_LABEL}`}
-                  hint="仅在配置帮助链接后展示；留空使用“商家帮助”。"
+                  hint={
+                    value.display.checkout_help_url?.trim()
+                      ? "留空使用“商家帮助”。"
+                      : "需先填写上方“帮助链接”后，该文案才会生效。"
+                  }
                   maxLength={CHECKOUT_HELP_LABEL_MAX_LENGTH}
                   value={value.display.checkout_help_label ?? ""}
                   error={error("display.checkout_help_label")}
-                  disabled={disabled}
+                  disabled={disabled || !value.display.checkout_help_url?.trim()}
                   multiline={false}
                   onChange={(text) =>
                     change((p) => {
@@ -661,7 +668,7 @@ export function SitePolicyFields({
                           ? error(`display.${item.toggleKey}`)
                           : undefined)
                       }
-                      disabled={disabled}
+                      disabled={disabled || adjustmentDependencyOff}
                       disabledLabel={item.optionalToggle ? "默认关闭" : "已关闭"}
                       enabled={
                         item.optionalToggle
@@ -714,7 +721,7 @@ export function SitePolicyFields({
           </Tabs>
         </FieldSet>
       )}
-      {(!section || section === "integration") && (
+      {showNotificationPolicy && (!section || section === "integration") && (
         <Collapsible
           open={notificationPolicyOpen}
           onOpenChange={setAdvanced}
@@ -790,30 +797,38 @@ export function SitePolicyFields({
                   })
                 }
               />
-              <NumberField
-                label="首次重试间隔（秒）"
-                error={error("notification_delivery.retry_base_seconds")}
-                value={value.notification_delivery.retry_base_seconds}
-                min={1}
-                max={3600}
-                onChange={(n) =>
-                  change((p) => {
-                    p.notification_delivery.retry_base_seconds = n;
-                  })
-                }
-              />
-              <NumberField
-                label="最大重试间隔（秒）"
-                error={error("notification_delivery.retry_maximum_seconds")}
-                value={value.notification_delivery.retry_maximum_seconds}
-                min={1}
-                max={86400}
-                onChange={(n) =>
-                  change((p) => {
-                    p.notification_delivery.retry_maximum_seconds = n;
-                  })
-                }
-              />
+              {value.notification_delivery.maximum_attempts > 1 ? (
+                <>
+                  <NumberField
+                    label="首次重试间隔（秒）"
+                    error={error("notification_delivery.retry_base_seconds")}
+                    value={value.notification_delivery.retry_base_seconds}
+                    min={1}
+                    max={3600}
+                    onChange={(n) =>
+                      change((p) => {
+                        p.notification_delivery.retry_base_seconds = n;
+                      })
+                    }
+                  />
+                  <NumberField
+                    label="最大重试间隔（秒）"
+                    error={error("notification_delivery.retry_maximum_seconds")}
+                    value={value.notification_delivery.retry_maximum_seconds}
+                    min={1}
+                    max={86400}
+                    onChange={(n) =>
+                      change((p) => {
+                        p.notification_delivery.retry_maximum_seconds = n;
+                      })
+                    }
+                  />
+                </>
+              ) : (
+                <FieldDescription className="sm:col-span-2">
+                  最多发送 1 次时不触发自动重试，因此无需配置重试间隔。
+                </FieldDescription>
+              )}
             </FieldSet>
           </CollapsibleContent>
         </Collapsible>
@@ -855,6 +870,7 @@ function NumberField({
         aria-invalid={!!fieldError}
         required
         type="number"
+        inputMode="numeric"
         min={min}
         max={max}
         step={1}
