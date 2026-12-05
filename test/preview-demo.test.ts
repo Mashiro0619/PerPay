@@ -160,8 +160,12 @@ describe("isolated documentation preview", () => {
         "audit preview queries and exports must not mutate payment state");
       assert.equal((await app.request(base + "/test-payments", { method: "POST", headers, body: "{}" })).status, 403);
       assert.equal((await app.request("/admin/sites/" + clientId + "/orders", { headers })).status, 200);
-      // An unavailable update is honest: no fabricated successful online version check.
-      assert.equal((await app.request("/api/admin/v1/system/update", { headers: { cookie } })).status, 503);
+      // A disabled offline update check is honest without emitting 503 console noise.
+      const offlineUpdate = await app.request("/api/admin/v1/system/update", { headers: { cookie } });
+      assert.equal(offlineUpdate.status, 200);
+      const offlineUpdateBody = await offlineUpdate.json() as { data: { status: string; reason: string } };
+      assert.equal(offlineUpdateBody.data.status, "disabled");
+      assert.ok(offlineUpdateBody.data.reason.length > 0);
       const qr = await app.request("/api/public/v1/checkouts/" + demo.checkout + "/qr.svg");
       assert.equal(qr.status, 200);
       assert.equal(await qr.text(), renderCollectionCodeSvg(DEMO_QR_TEXT));

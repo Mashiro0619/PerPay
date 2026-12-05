@@ -68,6 +68,8 @@ const retryHttp = demo.database.read(db => db.prepare(`SELECT delivery.delivery_
 const details = {
   orderLong: "/orders/" + demo.scenarios.lifecycle.longDescription,
   orderPaid: "/orders/" + demo.scenarios.lifecycle.fullEvidence,
+  orderExpired: "/orders/" + demo.scenarios.lifecycle.expired,
+  orderDisputed: "/orders/" + demo.scenarios.lifecycle.disputed,
   notificationDns: "/notifications/" + demo.scenarios.notifications.deliveries.dnsRetry,
   notificationHttp: "/notifications/" + retryHttp.id,
   notificationPending: "/notifications/" + demo.scenarios.notifications.deliveries.pending,

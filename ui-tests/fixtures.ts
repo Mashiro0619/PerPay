@@ -42,9 +42,27 @@ export { expect };
 export async function login(page: Page, manifest: Manifest) {
   await page.context().addCookies(manifest.sessionCookies.map(cookie => ({ ...cookie, url: manifest.origin, httpOnly: !cookie.name.includes("csrf"), sameSite: "Strict" })));
   await page.goto(manifest.origin + "/admin/");
-  await expect(page.locator("[data-content-width]")).toBeVisible();
+  await expect(page.locator("main")).toBeVisible();
 }
 const measurements = new WeakMap<TestInfo, number>();
+let cachedGitMeta: { source: string; sourceDiff: string } | null = null;
+function gitMeta() {
+  if (!cachedGitMeta) {
+    cachedGitMeta = {
+      source: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
+      sourceDiff: createHash("sha256")
+        .update(
+          execFileSync(
+            "git",
+            ["-c", "core.safecrlf=false", "diff", "--binary", "HEAD", "--", "src", "web", "scripts"],
+            { stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 },
+          ),
+        )
+        .digest("hex"),
+    };
+  }
+  return cachedGitMeta;
+}
 export async function record(page: Page, info: TestInfo, extra = {}) {
   if ((extra as { javascript?: boolean }).javascript !== false) {
     await page.clock.runFor(50);
@@ -62,8 +80,8 @@ export async function record(page: Page, info: TestInfo, extra = {}) {
       const r = e.getBoundingClientRect(); return r.width > 0 && (r.right > document.documentElement.clientWidth + 1 || r.left < -1) && getComputedStyle(e).position !== "fixed";
     }).slice(0, 24).map(e => ({ tag: e.tagName, class: e.getAttribute("class"), text: e.textContent?.slice(0, 60), width: e.getBoundingClientRect().width, right: e.getBoundingClientRect().right })) }));
   const path = info.outputPath(`measurement-${sequence}.json`);
-  writeFileSync(path, JSON.stringify({ ...extra, source: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
-    sourceDiff: createHash("sha256").update(execFileSync("git", ["-c", "core.safecrlf=false", "diff", "--binary", "HEAD", "--", "src", "web", "scripts"], { stdio: ["ignore", "pipe", "ignore"] })).digest("hex"),
+  const { source, sourceDiff } = gitMeta();
+  writeFileSync(path, JSON.stringify({ ...extra, source, sourceDiff,
     adminBuild: createHash("sha256").update(readFileSync("web-dist/admin/index.html")).digest("hex"),
     checkoutBuild: createHash("sha256").update(readFileSync("web-dist/checkout/.vite/manifest.json")).digest("hex"),
     browser: page.context().browser()?.version(), requestedViewport: page.viewportSize(), url: page.url(), ...geometry }, null, 2));

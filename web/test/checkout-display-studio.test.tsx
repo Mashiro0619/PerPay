@@ -1055,6 +1055,10 @@ describe("SitePolicyFields copy toggles", () => {
       await screen.findByText("新网站默认设置");
       await user.click(screen.getByRole("tab", { name: "收银台展示" }));
       const saveDefaultsBtn = screen.getByRole("button", { name: "保存默认设置" });
+      expect(saveDefaultsBtn).toBeDisabled();
+
+      const checkoutNameInput = screen.getByLabelText("收银台名称");
+      await user.type(checkoutNameInput, " 改");
       expect(saveDefaultsBtn).toBeEnabled();
 
       fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [file] } });

@@ -115,9 +115,13 @@ describe("HTTP activity capture at the real application boundary", () => {
       test.activity.flush();
       const captured = test.activities().find(event => event.route === "/api/admin/v1/orders/:orderId")!;
       assert.equal(Number(captured.is_aggregate), 0); assert.equal(captured.site_id, "default"); assert.equal(captured.subject_id, order.orderId);
-      const core = test.database.read(db => db.prepare(`SELECT event.actor_type, context.source_address, context.activity_id FROM audit_events event
+      const core = test.database.read(db => db.prepare(`SELECT event.actor_type, context.source_address, context.user_agent, context.activity_id FROM audit_events event
         JOIN audit_event_context context USING(event_id) WHERE event.action = 'orders.checkout_expired' AND event.subject_id = ?`).get(order.orderId))!;
-      assert.equal(core.actor_type, "SYSTEM"); assert.equal(core.source_address, "203.0.113.20"); assert.equal(core.activity_id, captured.activity_id);
+      assert.equal(core.actor_type, "SYSTEM");
+      assert.equal(core.source_address, null);
+      assert.equal(core.user_agent, null);
+      assert.equal(captured.source_address, "203.0.113.20");
+      assert.equal(core.activity_id, captured.activity_id);
     } finally { test.close(); }
   });
 

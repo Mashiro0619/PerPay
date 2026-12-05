@@ -135,11 +135,12 @@ describe("reconciliation reminder visibility", () => {
       assert.equal(resolvedJson.data.status, "RESOLVED");
       assert.equal(resolvedJson.data.reminder_ignored, false);
 
-      // Verify work_items audit category & safe details.
-      const auditResponse = await fixture.app.request("/api/admin/v1/audit-events?category=reconciliation&action=work_items.ignore_all", { headers });
+      // Verify work_items audit category, single-item projected action & safe details.
+      const auditResponse = await fixture.app.request("/api/admin/v1/audit-events?category=reconciliation&action=work_items.ignore", { headers });
       assert.equal(auditResponse.status, 200, await auditResponse.clone().text());
       const auditEvents = (await auditResponse.json()) as { data: Array<{ event_id: string; action: string; category: string }> };
       assert.ok(auditEvents.data.length >= 1);
+      assert.equal(auditEvents.data[0]?.action, "work_items.ignore");
       assert.equal(auditEvents.data[0]?.category, "reconciliation");
       const auditDetailRes = await fixture.app.request(`/api/admin/v1/audit-events/core/${auditEvents.data[0]!.event_id}`, { headers });
       assert.equal(auditDetailRes.status, 200);

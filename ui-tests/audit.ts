@@ -51,7 +51,7 @@ export async function screenshot(page: Page, info: TestInfo, id: string) {
   const path = info.outputPath(id + ".png");
   // Full-page capture can change viewport metrics for a tall background page.
   // Fixed readers must be captured at their actual viewport size.
-  const fixedDetail = await page.locator("[data-overlay-content]:visible, [data-technical-dialog]:visible").count() > 0;
+  const fixedDetail = await page.locator('[data-overlay-content]:visible, [data-technical-dialog]:visible, [role="dialog"]:visible').count() > 0;
   await page.screenshot({ path, fullPage: !fixedDetail });
   await info.attach(id, { path, contentType: "image/png" });
 }

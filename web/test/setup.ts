@@ -40,6 +40,14 @@ Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
   configurable: true,
   value() {},
 });
+if (typeof Element.prototype.getAnimations !== "function") {
+  Object.defineProperty(Element.prototype, "getAnimations", {
+    configurable: true,
+    value() {
+      return [];
+    },
+  });
+}
 
 beforeEach(() => {
   sessionStorage.removeItem("perpay:sidebar-sites");
