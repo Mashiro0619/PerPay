@@ -1,6 +1,5 @@
 import * as React from "react"
 import { cn } from "cn"
-import { createRafCoalescer } from "@/lib/raf-coalesce"
 
 function Table({
   className,
@@ -11,61 +10,14 @@ function Table({
   containerLabel?: string
   containerLabelledBy?: string
 }) {
-  const containerRef = React.useRef<HTMLDivElement>(null)
-  const tableRef = React.useRef<HTMLTableElement>(null)
-  const [overflowing, setOverflowing] = React.useState(false)
-  const regionLabel =
-    containerLabel ??
-    (!containerLabelledBy && props["aria-label"]
-      ? `${props["aria-label"]}横向滚动区域`
-      : undefined)
-  const wantsScrollRegion = Boolean(regionLabel || containerLabelledBy)
-
-  React.useLayoutEffect(() => {
-    if (!wantsScrollRegion) {
-      setOverflowing(false)
-      return
-    }
-    const container = containerRef.current
-    const table = tableRef.current
-    if (!container) return
-    const measure = () => {
-      const next = container.scrollWidth > container.clientWidth + 1
-      setOverflowing((prev) => (prev === next ? prev : next))
-    }
-    const coalesced = createRafCoalescer(measure)
-    measure()
-    const observer =
-      typeof ResizeObserver === "undefined"
-        ? null
-        : new ResizeObserver(coalesced.schedule)
-    observer?.observe(container)
-    if (table) observer?.observe(table)
-    window.addEventListener("resize", coalesced.schedule)
-    return () => {
-      coalesced.cancel()
-      observer?.disconnect()
-      window.removeEventListener("resize", coalesced.schedule)
-    }
-  }, [wantsScrollRegion])
-
-  const isScrollRegion = wantsScrollRegion && overflowing
   return (
     <div
-      ref={containerRef}
       data-slot="table-container"
-      tabIndex={isScrollRegion ? 0 : undefined}
-      role={isScrollRegion ? "region" : undefined}
-      aria-label={isScrollRegion ? regionLabel : undefined}
-      aria-labelledby={isScrollRegion ? containerLabelledBy : undefined}
-      className={cn(
-        "relative w-full overflow-x-auto",
-        isScrollRegion &&
-          "focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
-      )}
+      aria-label={containerLabel}
+      aria-labelledby={containerLabelledBy}
+      className="relative w-full overflow-x-auto"
     >
       <table
-        ref={tableRef}
         data-slot="table"
         className={cn("w-full caption-bottom text-sm", className)}
         {...props}
@@ -112,7 +64,7 @@ function TableRow({ className, ...props }: React.ComponentProps<"tr">) {
     <tr
       data-slot="table-row"
       className={cn(
-        "border-b transition-colors hover:bg-muted/50 has-aria-expanded:bg-muted/50 data-[state=selected]:bg-accent",
+        "border-b transition-colors hover:bg-muted/50 has-aria-expanded:bg-muted/50 data-[state=selected]:bg-muted",
         className
       )}
       {...props}
@@ -120,17 +72,12 @@ function TableRow({ className, ...props }: React.ComponentProps<"tr">) {
   )
 }
 
-function TableHead({
-  className,
-  scope = "col",
-  ...props
-}: React.ComponentProps<"th">) {
+function TableHead({ className, ...props }: React.ComponentProps<"th">) {
   return (
     <th
       data-slot="table-head"
-      scope={scope}
       className={cn(
-        "min-h-10 px-2 py-2 text-left align-middle font-medium whitespace-nowrap text-foreground [&:has([role=checkbox])]:pr-0",
+        "h-9 px-2 text-left align-middle text-xs font-medium whitespace-nowrap text-muted-foreground [&:has([role=checkbox])]:pr-0",
         className
       )}
       {...props}

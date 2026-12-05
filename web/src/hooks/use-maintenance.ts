@@ -35,9 +35,16 @@ export function useMaintenanceMonitor() {
       return !maintenanceJobRequiresLogin(latest) || latest?.id !== restoreSessionHold;
     },
     staleTime: 0,
+    refetchOnWindowFocus: true,
     refetchInterval: current => {
       const restore = heldRestoreJob(current.state.data, restoreSessionHold);
-      return current.state.data?.active || restore?.status === "QUEUED" || restore?.status === "RUNNING" ? 1_000 : 15_000;
+      if (current.state.data?.active || restore?.status === "QUEUED" || restore?.status === "RUNNING") {
+        return 1_000;
+      }
+      const pathname = typeof window !== "undefined" ? window.location.pathname : "";
+      const onMaintenancePage =
+        pathname.includes("/settings/backup") || pathname.includes("/settings/archives");
+      return onMaintenancePage ? 15_000 : 60_000;
     },
     retry: false,
   });

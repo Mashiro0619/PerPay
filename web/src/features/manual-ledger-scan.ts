@@ -85,10 +85,14 @@ export function useManualLedgerScan(data: SystemStatus | undefined) {
     ? localRequest : serverRequest;
   const capability = data?.ledger.manual_scan;
   const demo = isReadOnlyDemo();
-  const unavailableReason = demo ? null
+  const schedulerUnattached =
+    capability?.unavailable_reason === "not_configured" &&
+    Boolean(data?.configured && data?.ledger.enabled);
+  const unavailableReason = demo ? "只读演示模式下不可触发实时查账。"
     : (data?.alipay_accounts?.length ?? 0) > 1 ? "请在下方选择对应支付宝账号查账。"
-    : !capability ? "手动查账状态暂不可用，请刷新。"
-      : !capability.available ? manualScanUnavailable[capability.unavailable_reason ?? "stopped"] : null;
+    : !capability ? "当前环境未启用实时查账调度。"
+      : schedulerUnattached ? "当前环境未启用实时查账调度。"
+        : !capability.available ? manualScanUnavailable[capability.unavailable_reason ?? "stopped"] : null;
   const submitting = sameSource && submission.isPending;
   const disabled = demo || !capability?.available || submitting || manualScanActive(request) || remaining > 0;
   const submit = () => {

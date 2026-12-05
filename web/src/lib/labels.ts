@@ -13,6 +13,7 @@ const labels: Record<string, string> = {
   KEEP_EXISTING: "保留已有流水", ACKNOWLEDGE_ISOLATED: "确认隔离并关闭冲突", CONFIRM_VARIANT: "已确认账单变动",
   healthy: "运行正常", running: "运行中", catching_up: "查询历史账单", degraded: "运行异常", idle: "等待执行", stopped: "已停止",
   UNALLOCATED: "未分配", CANDIDATE: "可能匹配", ALLOCATED: "已分配", CONFLICT: "存在冲突", ISOLATED: "已隔离", IGNORED: "已忽略",
+  NATIVE_JSON_V1: "原生 JSON", EPAY_V1: "易支付 V1", EPAY_V2: "易支付 V2",
 };
 
 export function label(value: string | null | undefined): string { return value ? labels[value] ?? value : "—"; }

@@ -33,13 +33,18 @@ function definitelyRejected(error: unknown) {
   );
 }
 
+export type TestPaymentValidation = {
+  field: "site" | "amount";
+  message: string;
+};
+
 export function useTestPaymentRequest(active: boolean) {
   const [clientId, setClientId] = useState("");
   const [fixedClientId, setFixedClientId] = useState<string | null>(null);
   const ownerScope = useRef<string | null>(null);
   const requestedScope = useRef<string | null>(null);
   const [amount, setAmount] = useState("0.01");
-  const [validation, setValidation] = useState<Error | null>(null);
+  const [validation, setValidation] = useState<TestPaymentValidation | null>(null);
   const [generation, setGeneration] = useState(0);
   const [recovery, setRecovery] = useState<AdminTestPaymentRequest | null>(
     null,
@@ -136,7 +141,7 @@ export function useTestPaymentRequest(active: boolean) {
     window.addEventListener("beforeunload", beforeUnload);
     return () => window.removeEventListener("beforeunload", beforeUnload);
   }, [pending, recovery]);
-  function submit(): "submitted" | "blocked" | "invalid" {
+  function submit(): "submitted" | "blocked" | "invalid-site" | "invalid-amount" {
     if (
       sending.current ||
       pending ||
@@ -146,13 +151,19 @@ export function useTestPaymentRequest(active: boolean) {
       return "blocked";
     let body = unresolved.current;
     if (!body) {
+      if (!clientId) {
+        setValidation({ field: "site", message: "请选择业务网站。" });
+        return "invalid-site";
+      }
       try {
-        if (!clientId) throw new Error("请选择业务网站。");
         const cents = parseAmount(amount);
         body = { api_client_id: clientId, amount_cents: cents, test_payment_id: key.current({ clientId, cents }) };
       } catch (error) {
-        setValidation(error as Error);
-        return "invalid";
+        setValidation({
+          field: "amount",
+          message: error instanceof Error ? error.message : "请输入有效的测试金额。",
+        });
+        return "invalid-amount";
       }
     }
     setValidation(null);

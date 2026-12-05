@@ -1,8 +1,6 @@
 import * as React from "react"
 import { AlertDialog as AlertDialogPrimitive } from "@base-ui/react/alert-dialog"
 import { cn } from "cn"
-import { useOverlayViewport } from "@/hooks/use-overlay-viewport"
-import { useToastFooterRef } from "@/lib/toast-layout"
 
 import { Button } from "@/components/ui/button"
 
@@ -30,7 +28,7 @@ function AlertDialogOverlay({
     <AlertDialogPrimitive.Backdrop
       data-slot="alert-dialog-overlay"
       className={cn(
-        "fixed inset-0 isolate z-50 bg-black/10 supports-backdrop-filter:backdrop-blur-xs",
+        "fixed inset-0 isolate z-50 bg-(--overlay-scrim) transition-opacity duration-(--motion-base) ease-(--motion-ease-enter) supports-backdrop-filter:backdrop-blur-[2px] data-starting-style:opacity-0 data-ending-style:opacity-0 data-ending-style:duration-(--motion-fast) data-ending-style:ease-(--motion-ease-exit)",
         className
       )}
       {...props}
@@ -41,27 +39,21 @@ function AlertDialogOverlay({
 function AlertDialogContent({
   className,
   size = "default",
-  portalProps,
-  style,
   ...props
 }: AlertDialogPrimitive.Popup.Props & {
   size?: "default" | "sm"
-  portalProps?: Pick<AlertDialogPrimitive.Portal.Props, "keepMounted" | "hidden" | "inert">
 }) {
-  const viewportStyle = useOverlayViewport()
   return (
-    <AlertDialogPortal {...portalProps}>
+    <AlertDialogPortal>
       <AlertDialogOverlay />
       <AlertDialogPrimitive.Popup
         data-slot="alert-dialog-content"
-        data-overlay-viewport="dialog"
         data-size={size}
         className={cn(
-          "group/alert-dialog-content fixed top-1/2 left-1/2 z-50 grid w-full -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl bg-popover p-4 text-popover-foreground ring-1 ring-foreground/10 outline-none data-[size=default]:max-w-xs data-[size=sm]:max-w-xs data-[size=default]:sm:max-w-sm",
+          "group/alert-dialog-content fixed top-1/2 left-1/2 z-50 grid w-full -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl bg-popover p-4 text-popover-foreground shadow-2xl ring-1 ring-foreground/10 outline-none transition-[opacity,translate,scale,transform] duration-(--motion-base) ease-(--motion-ease-enter) data-[size=default]:max-w-xs data-[size=sm]:max-w-xs data-[size=default]:sm:max-w-sm data-starting-style:opacity-0 data-starting-style:scale-[0.965] data-starting-style:-translate-y-[calc(50%-0.5rem)] data-ending-style:opacity-0 data-ending-style:scale-[0.975] data-ending-style:duration-(--motion-fast) data-ending-style:ease-(--motion-ease-exit)",
           className
         )}
         {...props}
-        style={state => ({ ...viewportStyle, ...(typeof style === "function" ? style(state) : style) })}
       />
     </AlertDialogPortal>
   )
@@ -85,16 +77,13 @@ function AlertDialogHeader({
 
 function AlertDialogFooter({
   className,
-  ref,
   ...props
 }: React.ComponentProps<"div">) {
-  const footerRef = useToastFooterRef(ref)
   return (
     <div
-      ref={footerRef}
       data-slot="alert-dialog-footer"
       className={cn(
-        "-mx-4 -mb-4 flex flex-col gap-2 rounded-b-xl border-t bg-muted/50 p-4 group-data-[size=sm]/alert-dialog-content:grid group-data-[size=sm]/alert-dialog-content:grid-cols-2 sm:flex-row sm:justify-end",
+        "-mx-4 -mb-4 flex flex-col-reverse gap-2 rounded-b-xl border-t bg-muted/50 p-4 group-data-[size=sm]/alert-dialog-content:grid group-data-[size=sm]/alert-dialog-content:grid-cols-2 sm:flex-row sm:justify-end",
         className
       )}
       {...props}
@@ -104,15 +93,13 @@ function AlertDialogFooter({
 
 function AlertDialogMedia({
   className,
-  variant = "default",
   ...props
-}: React.ComponentProps<"div"> & { variant?: "default" | "warning" }) {
+}: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="alert-dialog-media"
       className={cn(
-        "mb-2 inline-flex size-10 items-center justify-center rounded-md sm:group-data-[size=default]/alert-dialog-content:row-span-2 *:[svg:not([class*='size-'])]:size-6",
-        variant === "warning" ? "bg-warning text-warning-foreground" : "bg-muted",
+        "mb-2 inline-flex size-10 items-center justify-center rounded-md bg-muted sm:group-data-[size=default]/alert-dialog-content:row-span-2 *:[svg:not([class*='size-'])]:size-6",
         className
       )}
       {...props}

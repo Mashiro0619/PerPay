@@ -12,10 +12,11 @@ export function useSiteOverview(
   range: 7 | 30 | 90,
   pageSize: 10 | 30 = 10,
   sortBy: SiteOverviewSort = "client_id",
+  enabled = true,
 ) {
   const queryClient = useQueryClient();
   const options = siteOverviewQueryOptions(range, pageSize, sortBy);
-  const query = useInfiniteQuery(options);
+  const query = useInfiniteQuery({ ...options, enabled });
   const pages = query.data?.pages ?? [];
   const sites = pages.flatMap((page) => page.data);
   const mixedPeriods = hasMixedPeriods(pages);

@@ -6,41 +6,27 @@ import { cn } from "cn"
 
 import { Separator } from "@/components/ui/separator"
 
-const ItemGroupListContext = React.createContext(false)
-
-function ItemGroup({
-  className,
-  role = "list",
-  children,
-  ...props
-}: React.ComponentProps<"div">) {
+function ItemGroup({ className, ...props }: React.ComponentProps<"div">) {
   return (
-    <ItemGroupListContext value={role === "list"}>
-      <div
-        role={role}
-        data-slot="item-group"
-        className={cn(
-          "group/item-group flex w-full flex-col gap-4 has-data-[size=sm]:gap-2.5 has-data-[size=xs]:gap-2",
-          className
-        )}
-        {...props}
-      >
-        {children}
-      </div>
-    </ItemGroupListContext>
+    <div
+      data-slot="item-group"
+      className={cn(
+        "group/item-group flex w-full flex-col gap-4 has-data-[size=sm]:gap-2.5 has-data-[size=xs]:gap-2",
+        className
+      )}
+      {...props}
+    />
   )
 }
 
 function ItemSeparator({
   className,
-  role = "none",
   ...props
 }: React.ComponentProps<typeof Separator>) {
   return (
     <Separator
       data-slot="item-separator"
       orientation="horizontal"
-      role={role}
       className={cn("my-2", className)}
       {...props}
     />
@@ -48,7 +34,7 @@ function ItemSeparator({
 }
 
 const itemVariants = cva(
-  "group/item flex w-full flex-wrap items-center rounded-lg border text-sm transition-colors duration-100 outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring [a]:transition-colors [a]:hover:bg-muted",
+  "group/item flex w-full flex-wrap items-center rounded-lg border text-sm transition-colors duration-100 outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 [a]:transition-colors [a]:hover:bg-muted",
   {
     variants: {
       variant: {
@@ -59,7 +45,7 @@ const itemVariants = cva(
       size: {
         default: "gap-2.5 px-3 py-2.5",
         sm: "gap-2.5 px-3 py-2.5",
-        xs: "gap-2 px-2.5 py-2 in-data-[slot=dropdown-menu-content]:p-0",
+        xs: "gap-2 px-2.5 py-2 in-data-[slot=dropdown-menu-content]:p-0 in-data-[slot=menu-content]:p-0",
       },
     },
     defaultVariants: {
@@ -76,12 +62,10 @@ function Item({
   render,
   ...props
 }: useRender.ComponentProps<"div"> & VariantProps<typeof itemVariants>) {
-  const inList = React.useContext(ItemGroupListContext)
   return useRender({
     defaultTagName: "div",
     props: mergeProps<"div">(
       {
-        role: inList && !render && props.role === undefined ? "listitem" : undefined,
         className: cn(itemVariants({ variant, size, className })),
       },
       props

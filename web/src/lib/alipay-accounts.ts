@@ -1,3 +1,4 @@
+import type { StatusTone } from "@/components/admin/status-pill";
 import {
   api,
   queryClient,
@@ -89,4 +90,45 @@ export function accountHealth(account: AlipayAccount): string {
   )
     return "查账中";
   return account.health.last_success_at ? "查账正常" : "等待查账";
+}
+
+export function isAccountProductionReady(account: AlipayAccount): boolean {
+  return (
+    account.environment === "PRODUCTION" &&
+    account.enabled &&
+    account.configured &&
+    account.health?.collection_ready === true
+  );
+}
+
+export function accountStateTone(account: AlipayAccount): StatusTone {
+  if (account.environment !== "PRODUCTION") return "neutral";
+  if (!account.configured) return "warning";
+  if (!account.enabled) return "neutral";
+  return account.health?.collection_ready === true ? "success" : "warning";
+}
+
+export function accountHealthTone(account: AlipayAccount): StatusTone {
+  if (account.environment !== "PRODUCTION" || !account.configured || !account.health) {
+    return "neutral";
+  }
+  const compensationContinuing =
+    account.health.last_error_code === "compensation_continuation";
+  if (
+    (account.health.last_error_code && !compensationContinuing) ||
+    account.health.state === "degraded" ||
+    account.health.state === "failed"
+  ) {
+    return "danger";
+  }
+  if (compensationContinuing) {
+    return account.health.collection_ready ? "info" : "warning";
+  }
+  if (
+    account.health.state === "running" ||
+    account.health.state === "catching_up"
+  ) {
+    return "info";
+  }
+  return account.health.last_success_at ? "success" : "neutral";
 }
