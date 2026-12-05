@@ -1,15 +1,17 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { keepPreviousData, useIsFetching, useMutation, useQuery } from "@tanstack/react-query";
 import { useLocation, useParams, useSearchParams } from "react-router";
 import { beijingDate, createdDateRange } from "../../../src/shared/created-dates";
-import { Archive, Download, Trash2 } from "lucide-react";
+import { Archive, Download, RefreshCw, Trash2 } from "lucide-react";
 import { ApiError, queryClient } from "@/api/client";
 import {
   deleteHistoryArchive, downloadHistoryArchive, getArchivedOrder, getHistoryArchive, getHistoryArchiveRecords,
   historyArchiveKey, historyArchivesKey, listHistoryArchives,
   type ArchiveOrderSummary, type HistoryArchiveRecord, type HistoryArchiveSummary,
 } from "@/api/history-archives";
-import { Link, useNavigate } from "@/navigation";
+import { Link, useDetailBack, useNavigate } from "@/navigation";
+import { useListReturnRestoration } from "@/lib/list-return";
+import { MobileHeaderActions } from "@/components/site-header";
 import { count, dateTime, money } from "@/lib/format";
 import { ShortId } from "@/components/short-id";
 import { useCursor } from "@/lib/cursor";
@@ -18,12 +20,12 @@ import { useMaintenanceAction, useMaintenanceJobs } from "@/hooks/use-maintenanc
 import { MaintenanceConfirmation, MaintenanceJobResult } from "@/components/maintenance-operation";
 import { BusinessTable, type BusinessColumn } from "@/components/business-table";
 import { CursorPagination } from "@/components/cursor-pagination";
-import { DetailNavigation, DetailPage, TechnicalDetails } from "@/components/detail/DetailPrimitives";
+import { TechnicalDetails } from "@/components/detail/DetailPrimitives";
 import { FieldList } from "@/components/record/FieldList";
 import { StatusBadge } from "@/components/business-status";
 import { useSuccessToast } from "@/components/Feedback";
-import { PageHeading } from "@/components/page-heading";
-import { PageHeaderActions } from "@/components/page-header-actions";
+import { SingleDatePicker } from "@/components/admin/date-range-filter";
+import { PageHeader, PageShell } from "@/components/admin/page-shell";
 import { RefreshButton } from "@/components/refresh-button";
 import { ErrorNotice, Loading, QueryView } from "@/components/request-state";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/admin-empty";
@@ -33,9 +35,8 @@ import {
 } from "@/components/admin-dialog";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
-import { ButtonGroup } from "@/components/ui/button-group";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
@@ -128,32 +129,17 @@ function RetryArchiveDeletion({ archive }: { archive: HistoryArchiveSummary }) {
 }
 
 function ArchiveCreator({ blocked }: { blocked: boolean }) {
+  const formId = useId();
   const [before, setBefore] = useState("");
   const [dateError, setDateError] = useState("");
   const [open, setOpen] = useState(false);
   const [request, setRequest] = useState<{ operation_id: string; kind: "ARCHIVE"; before: string } | null>(null);
   const operation = useMaintenanceAction(() => setOpen(false));
-  const dateInput = useRef<HTMLInputElement>(null);
-  useEffect(() => { dateInput.current?.setCustomValidity(dateError); }, [dateError]);
-  function changeDate(input: HTMLInputElement) {
-    const value = input.value;
-    if (/^\d{5,}-/.test(value)) {
-      input.value = before;
-      setDateError("年份最多四位，请重新输入或选择日期。");
-      return;
-    }
-    setBefore(value);
-    if (!value) {
-      setDateError("");
-    } else if (dateError) {
-      setDateError(archiveDateError(value));
-    }
-  }
   function confirmArchive() {
     if (operation.unknown) { setOpen(true); return; }
     const error = archiveDateError(before);
     setDateError(error);
-    if (error) { dateInput.current?.focus(); return; }
+    if (error) return;
     operation.reset();
     setRequest({ operation_id: crypto.randomUUID(), kind: "ARCHIVE", before });
     setOpen(true);
@@ -164,24 +150,41 @@ function ArchiveCreator({ blocked }: { blocked: boolean }) {
       <CardDescription>将截止日期前、已结束且无待处理事项的数据移入归档，减少主库和日常备份体积。</CardDescription>
     </CardHeader>
     <CardContent className="flex min-w-0 flex-col gap-4">
-      <form noValidate onSubmit={event => { event.preventDefault(); confirmArchive(); }}>
+      <form id={formId} noValidate onSubmit={event => { event.preventDefault(); confirmArchive(); }}>
         <FieldGroup>
           <Field className="max-w-sm" data-invalid={!!dateError} data-disabled={blocked || operation.pending || operation.unknown}>
             <FieldLabel htmlFor="archive-before">归档截止日期（北京时间，不含当天）</FieldLabel>
-            <Input ref={dateInput} id="archive-before" name="before" type="date" required min="1970-01-01" max={beijingDate()} value={before}
-              disabled={blocked || operation.pending || operation.unknown} aria-invalid={!!dateError}
-              aria-describedby={dateError ? "archive-before-description archive-before-error" : "archive-before-description"}
-              onBlur={() => { if (before) setDateError(archiveDateError(before)); }}
-              onChange={event => changeDate(event.currentTarget)} />
+            <SingleDatePicker
+              id="archive-before"
+              value={before}
+              maxDateStr={beijingDate()}
+              disabled={blocked || operation.pending || operation.unknown}
+              placeholder="选择归档截止日期…"
+              onChange={(val) => {
+                setBefore(val);
+                setDateError(archiveDateError(val));
+              }}
+            />
             <FieldDescription id="archive-before-description">只归档此日期之前、已结束且无待处理事项的记录。</FieldDescription>
             {dateError && <FieldError id="archive-before-error">{dateError}</FieldError>}
           </Field>
-          <Field orientation="horizontal"><Button type="submit" variant="outline" disabled={operation.pending || (blocked && !operation.unknown)}>
-            <Archive data-icon="inline-start" />{operation.unknown ? "查询归档任务" : "创建历史归档"}
-          </Button></Field>
         </FieldGroup>
       </form>
     </CardContent>
+    <CardFooter className="settings-save-footer flex-wrap items-center justify-between gap-2">
+      {blocked && !operation.unknown && (
+        <FieldDescription>当前有其他维护任务正在执行，完成后可创建归档。</FieldDescription>
+      )}
+      <Button
+        form={formId}
+        type="submit"
+        variant="outline"
+        className="ml-auto max-sm:min-h-9"
+        disabled={operation.pending || (!operation.unknown && (blocked || !before))}
+      >
+        <Archive data-icon="inline-start" />{operation.unknown ? "查询归档任务" : "创建历史归档"}
+      </Button>
+    </CardFooter>
   </Card>
     <MaintenanceConfirmation open={open} onOpenChange={setOpen} title="创建这份历史归档？"
       description={<>将 {request?.before} 零点之前符合条件的历史记录移入独立归档，随后缩小在线数据库。归档期间业务暂不可用，完成后自动恢复。归档文件长期保留，可在本页查看和下载。</>}
@@ -194,20 +197,57 @@ function ArchiveCreator({ blocked }: { blocked: boolean }) {
 function ArchiveList() {
   const archives = useQuery({ queryKey: historyArchivesKey, queryFn: ({ signal }) => listHistoryArchives(signal) });
   const maintenance = useMaintenanceJobs();
-  return <DetailPage>
-    <PageHeading title="历史归档" description="归档长期保留，可查看、下载，或手动永久删除。" />
-    <PageHeaderActions><RefreshButton busy={archives.isFetching || maintenance.isFetching} onClick={() => { void archives.refetch(); void maintenance.refetch(); }} /></PageHeaderActions>
-    <DetailNavigation global back={{ to: "/settings/backup", label: "返回备份设置" }} />
+  const [dismissedJobId, setDismissedJobId] = useState<string | null>(null);
+  const back = useDetailBack("/settings/backup", "返回备份设置", { global: true });
+  const { returnState, clearRecent } = useListReturnRestoration({
+    ready: Boolean(archives.data),
+  });
+  const refreshing = archives.isFetching || maintenance.isFetching;
+  const visibleLatest =
+    maintenance.latest &&
+    maintenance.latest.kind === "ARCHIVE" &&
+    maintenance.latest.id !== dismissedJobId
+      ? maintenance.latest
+      : null;
+  const visibleJob = maintenance.active ?? visibleLatest;
+  const hasArchives = (archives.data?.length ?? 0) > 0;
+  return <PageShell width="lg">
+    <MobileHeaderActions>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        aria-label="刷新"
+        title="刷新"
+        disabled={refreshing}
+        onClick={() => { clearRecent(); void archives.refetch(); void maintenance.refetch(); }}
+      >
+        <RefreshCw aria-hidden="true" className={refreshing ? "animate-spin" : undefined} />
+      </Button>
+    </MobileHeaderActions>
+    <PageHeader
+      back={back}
+      title="历史冷数据归档"
+      description="归档文件长期独立保存，可随时浏览归档订单、下载 SQLite 归档包或手动永久销毁。"
+      hideActionsOnMobile
+      actions={<RefreshButton variant="outline" busy={refreshing} onClick={() => { clearRecent(); void archives.refetch(); void maintenance.refetch(); }} />}
+    />
     <ErrorNotice error={maintenance.error} retry={() => { void maintenance.refetch(); }} />
-    <MaintenanceJobResult job={maintenance.active ?? maintenance.latest} />
+    <MaintenanceJobResult
+      job={visibleJob}
+      onDismiss={visibleLatest && !maintenance.active ? () => setDismissedJobId(visibleLatest.id) : undefined}
+    />
     <Card size="sm">
-      <CardHeader><CardTitle role="heading" aria-level={2}>归档文件</CardTitle><CardDescription>已删除的归档保留删除记录。</CardDescription></CardHeader>
+      <CardHeader>
+        <CardTitle role="heading" aria-level={2}>归档文件</CardTitle>
+        {hasArchives && <CardDescription>已删除的归档保留删除记录。</CardDescription>}
+      </CardHeader>
       <CardContent className="min-w-0">
-        <QueryView query={archives}>{items => items.length ? <BusinessTable id="history-archives" items={items} columns={items.some(archive => archive.deletion_pending) ? archiveColumns : archiveColumns.filter(column => column.id !== "actions")} rowId={archive => archive.archive_id} columnsMenu={false} density="compact" embedded aria-label="历史归档列表" /> : <Empty><EmptyHeader><EmptyTitle>暂无历史归档</EmptyTitle><EmptyDescription>选择截止日期并创建归档后，文件会显示在这里。</EmptyDescription></EmptyHeader></Empty>}</QueryView>
+        <QueryView query={archives}>{items => items.length ? <BusinessTable id="history-archives" items={items} columns={items.some(archive => archive.deletion_pending) ? archiveColumns : archiveColumns.filter(column => column.id !== "actions")} rowId={archive => archive.archive_id} returnState={returnState} columnsMenu={false} density="compact" embedded aria-label="历史归档列表" /> : <Empty><EmptyHeader><EmptyTitle>暂无历史归档</EmptyTitle><EmptyDescription>选择截止日期并创建归档后，文件会显示在这里。</EmptyDescription></EmptyHeader></Empty>}</QueryView>
       </CardContent>
     </Card>
     <ArchiveCreator blocked={maintenance.blocked} />
-  </DetailPage>;
+  </PageShell>;
 }
 
 function ArchiveActions({ archive }: { archive: HistoryArchiveSummary }) {
@@ -265,10 +305,18 @@ function ArchiveActions({ archive }: { archive: HistoryArchiveSummary }) {
     void navigate("/settings/archives");
   }
   return <>
-    <ButtonGroup aria-label="归档操作">
+    <div className="flex flex-wrap items-center gap-2" role="group" aria-label="归档操作">
       <Button variant="outline" disabled={downloading || remove.isPending} onClick={() => { void downloadFile(); }}>{downloading ? <Spinner data-icon="inline-start" /> : <Download data-icon="inline-start" />}下载归档</Button>
-      <Button ref={deleteTrigger} variant="outline" disabled={downloading || remove.isPending} onClick={() => { if (!unknown) remove.reset(); setConfirmationText(""); setConfirmation(archive); }}><Trash2 data-icon="inline-start" />永久删除</Button>
-    </ButtonGroup>
+      <Button
+        ref={deleteTrigger}
+        variant="outline"
+        className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+        disabled={downloading || remove.isPending}
+        onClick={() => { if (!unknown) remove.reset(); setConfirmationText(""); setConfirmation(archive); }}
+      >
+        <Trash2 data-icon="inline-start" />永久删除
+      </Button>
+    </div>
     <ErrorNotice error={downloadError} />
     <AlertDialog open={confirmation !== null} onOpenChange={(open, event) => { if (!open && remove.isPending) event.cancel(); else if (!open) setConfirmation(null); }}>
       <AlertDialogContent finalFocus={() => deleteTrigger.current}>
@@ -291,7 +339,7 @@ function ArchiveActions({ archive }: { archive: HistoryArchiveSummary }) {
   </>;
 }
 
-function ArchivedOrders({ archiveId, items }: { archiveId: string; items: ArchiveOrderSummary[] }) {
+function ArchivedOrders({ archiveId, items, returnState }: { archiveId: string; items: ArchiveOrderSummary[]; returnState?: { recordId: string; phase: "flash" | "recent" } | null }) {
   const location = useLocation();
   const columns: BusinessColumn<ArchiveOrderSummary>[] = [
     { id: "order", label: "订单", layout: "identity", hideable: false, cell: order => <div className="flex min-w-0 flex-col gap-1"><Link global to={archivePath(archiveId) + "/orders/" + encodeURIComponent(order.order_id) + location.search} state={location.state} className="text-primary underline-offset-4 hover:underline">{order.merchant_order_no}</Link><span className="text-xs text-muted-foreground">{order.product_name}</span></div> },
@@ -300,18 +348,41 @@ function ArchivedOrders({ archiveId, items }: { archiveId: string; items: Archiv
     { id: "status", label: "收款状态", layout: "status", hideable: false, summaryDefault: true, cell: order => <StatusBadge value={order.payment_status} /> },
     { id: "created", label: "创建时间", layout: "datetime", hideable: false, summaryDefault: true, cell: order => dateTime(order.created_at) },
   ];
-  return items.length ? <BusinessTable id="archived-orders" items={items} columns={columns} rowId={order => order.order_id} columnsMenu={false} density="compact" embedded aria-label="归档订单列表" /> : <Empty><EmptyHeader><EmptyTitle>没有归档订单</EmptyTitle><EmptyDescription>此归档中没有订单记录。</EmptyDescription></EmptyHeader></Empty>;
+  return items.length ? <BusinessTable id="archived-orders" items={items} columns={columns} rowId={order => order.order_id} returnState={returnState} columnsMenu={false} density="compact" embedded aria-label="归档订单列表" /> : <Empty><EmptyHeader><EmptyTitle>没有归档订单</EmptyTitle><EmptyDescription>此归档中没有订单记录。</EmptyDescription></EmptyHeader></Empty>;
 }
 
 function ArchiveDetail({ archiveId }: { archiveId: string }) {
   const cursor = useCursor();
+  const back = useDetailBack("/settings/archives", "返回历史归档", { global: true });
   const archive = useQuery({ queryKey: [...historyArchiveKey(archiveId), "orders", cursor.cursor], queryFn: ({ signal }) => getHistoryArchive(archiveId, cursor.cursor ?? null, signal) });
   const recordsFetching = useIsFetching({ queryKey: [...historyArchiveKey(archiveId), "records"] });
+  const { returnState, clearRecent } = useListReturnRestoration({
+    ready: Boolean(archive.data),
+    notifyWhenMissing: false,
+  });
+  const refreshing = archive.isFetching || recordsFetching > 0;
   const unavailable = archive.error instanceof ApiError && [404, 410].includes(archive.error.status);
-  return <DetailPage>
-    <PageHeading title="归档详情" />
-    <PageHeaderActions><RefreshButton busy={archive.isFetching || recordsFetching > 0} onClick={() => { void archive.refetch(); void queryClient.invalidateQueries({ queryKey: [...historyArchiveKey(archiveId), "records"] }); }} /></PageHeaderActions>
-    <DetailNavigation global back={{ to: "/settings/archives", label: "返回历史归档" }} identifier={archiveId} identifierLabel="归档编号" />
+  return <PageShell width="lg">
+    <MobileHeaderActions>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        aria-label="刷新"
+        title="刷新"
+        disabled={refreshing}
+        onClick={() => { clearRecent(); void archive.refetch(); void queryClient.invalidateQueries({ queryKey: [...historyArchiveKey(archiveId), "records"] }); }}
+      >
+        <RefreshCw aria-hidden="true" className={refreshing ? "animate-spin" : undefined} />
+      </Button>
+    </MobileHeaderActions>
+    <PageHeader
+      back={back}
+      eyebrow={<span className="font-mono text-xs text-muted-foreground">归档编号 #{archiveId}</span>}
+      title="归档详情"
+      hideActionsOnMobile
+      actions={<RefreshButton variant="outline" busy={refreshing} onClick={() => { clearRecent(); void archive.refetch(); void queryClient.invalidateQueries({ queryKey: [...historyArchiveKey(archiveId), "records"] }); }} />}
+    />
     {unavailable ? <ErrorNotice error={archive.error} /> : <QueryView query={archive}>{data => <>
       <Card size="sm"><CardHeader><CardTitle role="heading" aria-level={2}>归档信息</CardTitle><CardDescription>长期保留，只有手动永久删除才会移除归档文件。</CardDescription></CardHeader><CardContent className="flex min-w-0 flex-col gap-4">
         <FieldList items={[
@@ -325,16 +396,20 @@ function ArchiveDetail({ archiveId }: { archiveId: string }) {
         <ArchiveActions archive={data.archive} />
         <TechnicalDetails title="文件校验信息" data={{ archive_id: data.archive.archive_id, sha256: data.archive.sha256, size_bytes: data.archive.size_bytes }} />
       </CardContent></Card>
-      <ArchiveContents archiveId={archiveId} orderPage={data} pending={archive.isFetching} />
+      <ArchiveContents archiveId={archiveId} orderPage={data} pending={archive.isFetching} returnState={returnState} />
     </>}</QueryView>}
-  </DetailPage>;
+  </PageShell>;
 }
 
-function ArchiveContents({ archiveId, orderPage, pending }: { archiveId: string; orderPage: Awaited<ReturnType<typeof getHistoryArchive>>; pending: boolean }) {
+function ArchiveContents({ archiveId, orderPage, pending, returnState }: { archiveId: string; orderPage: Awaited<ReturnType<typeof getHistoryArchive>>; pending: boolean; returnState?: { recordId: string; phase: "flash" | "recent" } | null }) {
   const location = useLocation();
   const [search, setSearch] = useSearchParams();
   const cursor = useCursor();
-  const requestedView = search.get("view") ?? (orderPage.archive.order_count === 0 ? "records" : "orders");
+  const hasOrders = orderPage.archive.order_count > 0;
+  if (!hasOrders) {
+    return <ArchiveRecords archiveId={archiveId} />;
+  }
+  const requestedView = search.get("view") ?? "orders";
   const view = requestedView === "records" ? "records" : "orders";
   return <Tabs value={view} onValueChange={value => {
     setSearch(current => {
@@ -344,10 +419,10 @@ function ArchiveContents({ archiveId, orderPage, pending }: { archiveId: string;
       return next;
     }, { replace: true, state: location.state });
   }}>
-    <TabsList aria-label="归档内容"><TabsTrigger value="orders">订单</TabsTrigger><TabsTrigger value="records">全部记录</TabsTrigger></TabsList>
+    <TabsList className="mobile-tabs-scroll" aria-label="归档内容"><TabsTrigger value="orders">订单 ({count(orderPage.archive.order_count)})</TabsTrigger><TabsTrigger value="records">全部记录</TabsTrigger></TabsList>
     <TabsContent value="orders">
       <Card size="sm"><CardHeader><CardTitle role="heading" aria-level={2}>归档订单</CardTitle><CardDescription>共 {count(orderPage.archive.order_count)} 笔订单。</CardDescription></CardHeader><CardContent className="flex min-w-0 flex-col gap-4">
-        <ArchivedOrders archiveId={archiveId} items={orderPage.orders} />
+        <ArchivedOrders archiveId={archiveId} items={orderPage.orders} returnState={returnState} />
         <CursorPagination page={cursor.page} count={orderPage.orders.length} hasNext={orderPage.next_cursor !== null} pending={pending} previousLabel={cursor.previousLabel} onPrevious={cursor.previous} onNext={() => cursor.next(orderPage.next_cursor)} />
       </CardContent></Card>
     </TabsContent>
@@ -379,19 +454,21 @@ function ArchiveRecords({ archiveId }: { archiveId: string }) {
         const choices = [{ value: "", label: "全部类型 · " + count(data.tables.reduce((total, item) => total + item.count, 0)) + " 条" },
           ...data.tables.map(item => ({ value: item.table, label: archiveTableLabel(item.table) + " · " + count(item.count) + " 条" }))];
         return <div className="flex min-w-0 flex-col gap-4">
-          <FieldGroup><Field className="max-w-sm"><FieldLabel htmlFor="archive-record-table">数据类型</FieldLabel>
-            <Select items={choices} value={table} onValueChange={value => {
-              setSearch(current => {
-                const next = new URLSearchParams(current);
-                if (value) next.set("table", value); else next.delete("table");
-                next.delete("records_cursor"); next.delete("records_cursor_page");
-                return next;
-              }, { replace: true, state: location.state });
-            }}>
-              <SelectTrigger id="archive-record-table" className="w-full"><SelectValue /></SelectTrigger>
-              <SelectContent align="start"><SelectGroup>{choices.map(choice => <SelectItem key={choice.value} value={choice.value}>{choice.label}</SelectItem>)}</SelectGroup></SelectContent>
-            </Select>
-          </Field></FieldGroup>
+          {(data.tables.length > 1 || Boolean(table)) && (
+            <FieldGroup><Field className="max-w-sm"><FieldLabel htmlFor="archive-record-table">数据类型</FieldLabel>
+              <Select items={choices} value={table} onValueChange={value => {
+                setSearch(current => {
+                  const next = new URLSearchParams(current);
+                  if (value) next.set("table", value); else next.delete("table");
+                  next.delete("records_cursor"); next.delete("records_cursor_page");
+                  return next;
+                }, { replace: true, state: location.state });
+              }}>
+                <SelectTrigger id="archive-record-table" className="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent align="start"><SelectGroup>{choices.map(choice => <SelectItem key={choice.value} value={choice.value}>{choice.label}</SelectItem>)}</SelectGroup></SelectContent>
+              </Select>
+            </Field></FieldGroup>
+          )}
           {records.isPlaceholderData ? <Loading label="正在读取归档记录…" /> : data.records.length ? <BusinessTable id="archive-records" items={data.records} columns={recordColumns} rowId={record => record.table + ":" + record.key} columnsMenu={false} density="compact" embedded aria-label="全部归档记录列表" /> : <Empty><EmptyHeader><EmptyTitle>没有归档记录</EmptyTitle><EmptyDescription>当前类型下没有记录。</EmptyDescription></EmptyHeader></Empty>}
           <CursorPagination page={cursor.page} count={data.records.length} hasNext={data.next_cursor !== null} pending={records.isFetching} previousLabel={cursor.previousLabel} onPrevious={cursor.previous} onNext={() => cursor.next(data.next_cursor)} />
         </div>;
@@ -402,12 +479,30 @@ function ArchiveRecords({ archiveId }: { archiveId: string }) {
 
 function ArchivedOrderDetail({ archiveId, orderId }: { archiveId: string; orderId: string }) {
   const location = useLocation();
+  const back = useDetailBack(archivePath(archiveId) + location.search, "返回归档", { global: true });
   const order = useQuery({ queryKey: [...historyArchiveKey(archiveId), "order", orderId], queryFn: ({ signal }) => getArchivedOrder(archiveId, orderId, signal) });
   const unavailable = order.error instanceof ApiError && [404, 410].includes(order.error.status);
-  return <DetailPage>
-    <PageHeading title="归档订单详情" />
-    <PageHeaderActions><RefreshButton busy={order.isFetching} onClick={() => { void order.refetch(); }} /></PageHeaderActions>
-    <DetailNavigation global back={{ to: archivePath(archiveId) + location.search, state: location.state, label: "返回归档" }} identifier={orderId} identifierLabel="订单编号" />
+  return <PageShell width="lg">
+    <MobileHeaderActions>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        aria-label="刷新"
+        title="刷新"
+        disabled={order.isFetching}
+        onClick={() => { void order.refetch(); }}
+      >
+        <RefreshCw aria-hidden="true" className={order.isFetching ? "animate-spin" : undefined} />
+      </Button>
+    </MobileHeaderActions>
+    <PageHeader
+      back={back}
+      eyebrow={<span className="font-mono text-xs text-muted-foreground">订单编号 #{orderId}</span>}
+      title="归档订单详情"
+      hideActionsOnMobile
+      actions={<RefreshButton variant="outline" busy={order.isFetching} onClick={() => { void order.refetch(); }} />}
+    />
     {unavailable ? <ErrorNotice error={order.error} /> : <QueryView query={order}>{data => <>
       <Card size="sm"><CardHeader><CardTitle role="heading" aria-level={2}>订单信息</CardTitle><CardDescription>归档时保存的订单记录。</CardDescription></CardHeader><CardContent>
         <FieldList items={[
@@ -417,15 +512,19 @@ function ArchivedOrderDetail({ archiveId, orderId }: { archiveId: string; orderI
           { label: "收款状态", value: <StatusBadge value={data.order.payment_status} /> },
           { label: "请求金额", kind: "money", value: money(data.order.requested_amount_cents) },
           { label: "应付金额", kind: "money", value: money(data.order.payable_amount_cents) },
-          { label: "实收金额", kind: "money", value: money(data.order.received_amount_cents) },
-          { label: "退款状态", value: <StatusBadge value={data.order.refund_status} /> },
+          ...(data.order.payment_status !== "UNPAID" || (data.order.received_amount_cents ?? 0) > 0
+            ? [{ label: "实收金额", kind: "money" as const, value: money(data.order.received_amount_cents) }]
+            : []),
+          ...(data.order.refund_status && data.order.refund_status !== "NONE"
+            ? [{ label: "退款状态", value: <StatusBadge value={data.order.refund_status} /> }]
+            : []),
           { label: "创建时间", kind: "time", value: dateTime(data.order.created_at) },
           { label: "最后更新时间", kind: "time", value: dateTime(data.order.updated_at) },
         ]} />
       </CardContent></Card>
       <Card size="sm"><CardHeader><CardTitle role="heading" aria-level={2}>关联记录</CardTitle><CardDescription>共 {count(data.records.length)} 条归档记录，包含订单及其相关业务记录。</CardDescription></CardHeader><CardContent><TechnicalDetails title="查看完整归档记录" data={data.records} /></CardContent></Card>
     </>}</QueryView>}
-  </DetailPage>;
+  </PageShell>;
 }
 
 export default function HistoryArchives() {

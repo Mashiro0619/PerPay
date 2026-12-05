@@ -5,10 +5,11 @@ import { api, ApiError, result, type RuntimeSettings } from "@/api/client";
 import { useSession } from "@/auth";
 import { useDirtyDraft } from "@/drafts";
 import { isOperationResultUnknown, useOperationWait } from "@/hooks/use-operation-wait";
-import { Link } from "@/navigation";
+import { Link, useDetailBack } from "@/navigation";
 import { MIN_ADMIN_PASSWORD_CHARACTERS, validatePassword } from "@/lib/format";
 import { useOverlayCloseGuard, useOverlayContext } from "@/lib/overlay-context";
 import { AdministratorSessions } from "@/components/administrator-sessions";
+import { PageHeader, PageShell } from "@/components/admin/page-shell";
 import { PageHeading } from "@/components/page-heading";
 import { SettingsSummary } from "@/components/settings-summary";
 import { OverlayFormActions } from "@/components/overlay-actions";
@@ -16,7 +17,6 @@ import { ErrorNotice } from "@/components/request-state";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Field, FieldLabel, FieldLegend, FieldDescription, FieldError, FieldSet, FieldGroup } from "@/components/ui/field";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
@@ -39,16 +39,32 @@ export function SecuritySettings({ settings }: { settings: RuntimeSettings }) {
       description="启用后仅允许列表中的 IP 或网段访问管理后台。"
       rows={[
         ["状态", <Badge variant={settings.admin_access.enabled ? "success" : "outline"}>{settings.admin_access.enabled ? "已启用" : "未启用"}</Badge>],
-        ["允许的 IP / 网段", settings.admin_access.cidrs.length
-          ? <ul aria-label="已保存的白名单规则" className="flex min-w-0 flex-col gap-1">{settings.admin_access.cidrs.map(cidr => <li key={cidr} className="wrap-anywhere font-mono text-xs">{cidr}</li>)}</ul>
-          : <span className="text-muted-foreground">未配置规则</span>],
+        ...(settings.admin_access.enabled || settings.admin_access.cidrs.length > 0
+          ? [[
+              settings.admin_access.enabled ? "允许的 IP / 网段" : "暂存的 IP / 网段",
+              settings.admin_access.cidrs.length ? (
+                <div className="flex min-w-0 flex-col gap-1.5">
+                  {!settings.admin_access.enabled && (
+                    <span className="text-xs text-muted-foreground">已暂存，启用后生效</span>
+                  )}
+                  <ul aria-label="已保存的白名单规则" className="flex min-w-0 flex-col gap-1">
+                    {settings.admin_access.cidrs.map(cidr => (
+                      <li key={cidr} className="wrap-anywhere font-mono text-xs">{cidr}</li>
+                    ))}
+                  </ul>
+                </div>
+              ) : (
+                <span className="text-muted-foreground">未配置规则</span>
+              ),
+            ] as const]
+          : []),
       ]}
       editTo="/settings/security/access"
     />
     <SettingsSummary
       title="登录密码"
       description="修改后所有设备都需重新登录。"
-      rows={[["登录方式", "管理员密码"]]}
+      rows={[]}
       editTo="/settings/security/password"
       editLabel="修改"
     />
@@ -59,7 +75,7 @@ export function SecuritySettings({ settings }: { settings: RuntimeSettings }) {
       </CardHeader>
       <CardContent>
         <ItemGroup className="gap-0 overflow-hidden rounded-lg border">
-          <div role="listitem" className="min-w-0">
+          <div className="min-w-0">
             <Item
               size="sm"
               className="rounded-none border-0"
@@ -85,7 +101,7 @@ export function SecuritySettings({ settings }: { settings: RuntimeSettings }) {
             </Item>
           </div>
           <ItemSeparator className="my-0" />
-          <div role="listitem" className="min-w-0">
+          <div className="min-w-0">
             <Item
               size="sm"
               className="rounded-none border-0"
@@ -111,7 +127,7 @@ export function SecuritySettings({ settings }: { settings: RuntimeSettings }) {
             </Item>
           </div>
           <ItemSeparator className="my-0" />
-          <div role="listitem" className="min-w-0">
+          <div className="min-w-0">
             <Item
               size="sm"
               className="rounded-none border-0"
@@ -147,16 +163,38 @@ export function SecuritySettings({ settings }: { settings: RuntimeSettings }) {
 }
 
 export function PasswordEditorPage() {
-  return <><PageHeading title="修改密码" /><PasswordForm /></>;
+  const overlay = useOverlayContext();
+  const back = useDetailBack("/settings/security", "返回登录与访问安全", { global: true });
+  if (overlay) {
+    return (
+      <>
+        <PageHeading title="修改密码" />
+        <PasswordForm />
+      </>
+    );
+  }
+  return (
+    <PageShell width="sm" data-settings-section="security">
+      <PageHeader
+        back={back}
+        title="修改密码"
+        description="修改后所有设备都需重新登录。"
+        keepDescriptionOnMobile
+      />
+      <PasswordForm hideHeading />
+    </PageShell>
+  );
 }
 
-function PasswordForm() {
+function PasswordForm({ hideHeading = false }: { hideHeading?: boolean } = {}) {
   const overlay = useOverlayContext();
   const formId = useId();
   const [current, setCurrent] = useState("");
   const [password, setPassword] = useState("");
   const [confirmation, setConfirmation] = useState("");
-  const [visible, setVisible] = useState(false);
+  const [currentVisible, setCurrentVisible] = useState(false);
+  const [passwordVisible, setPasswordVisible] = useState(false);
+  const [confirmationVisible, setConfirmationVisible] = useState(false);
   const [validation, setValidation] = useState<Error | null>(null);
   const [invalidField, setInvalidField] = useState<
     "current" | "password" | "confirmation" | null
@@ -184,7 +222,9 @@ function PasswordForm() {
       setCurrent("");
       setPassword("");
       setConfirmation("");
-      setVisible(false);
+      setCurrentVisible(false);
+      setPasswordVisible(false);
+      setConfirmationVisible(false);
       session.forget();
     },
     onSettled: () => {
@@ -231,7 +271,9 @@ function PasswordForm() {
     submitting.current = true;
     setInvalidField(null);
     setValidation(null);
-    setVisible(false);
+    setCurrentVisible(false);
+    setPasswordVisible(false);
+    setConfirmationVisible(false);
     change.mutate({ current, next: password });
   }
   function edited() {
@@ -243,17 +285,19 @@ function PasswordForm() {
   return (
     <form id={formId} noValidate onSubmit={submit} className="min-w-0">
       <Card>
-        <CardHeader>
-          {!overlay && <CardTitle role="heading" aria-level={2}>
-            修改密码
-          </CardTitle>}
-          <CardDescription>修改后所有设备都需重新登录。</CardDescription>
-        </CardHeader>
+        {!hideHeading && (
+          <CardHeader>
+            {!overlay && <CardTitle role="heading" aria-level={2}>
+              修改密码
+            </CardTitle>}
+            <CardDescription>修改后所有设备都需重新登录。</CardDescription>
+          </CardHeader>
+        )}
         <CardContent>
           <FieldSet disabled={change.isPending || resultUnknown}>
             <FieldLegend className="sr-only">修改管理员密码</FieldLegend>
             <FieldGroup>
-              <FieldGroup className="settings-fields">
+              <FieldGroup className="max-w-md">
                 <Field data-invalid={currentInvalid} data-disabled={change.isPending || resultUnknown || undefined}>
                   <FieldLabel htmlFor="current-password">当前密码</FieldLabel>
                   <InputGroup>
@@ -261,7 +305,7 @@ function PasswordForm() {
                       ref={currentField}
                       id="current-password"
                       name="current-password"
-                      type={visible ? "text" : "password"}
+                      type={currentVisible ? "text" : "password"}
                       autoComplete="current-password"
                       autoCorrect="off"
                       autoCapitalize="none"
@@ -280,12 +324,12 @@ function PasswordForm() {
                       <InputGroupButton
                         size="icon-xs"
                         type="button"
-                        aria-label="显示密码"
-                        aria-pressed={visible}
+                        aria-label="显示当前密码"
+                        aria-pressed={currentVisible}
                         disabled={change.isPending || resultUnknown}
-                        onClick={() => setVisible((value) => !value)}
+                        onClick={() => setCurrentVisible((value) => !value)}
                       >
-                        {visible ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
+                        {currentVisible ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
                       </InputGroupButton>
                     </InputGroupAddon>
                   </InputGroup>
@@ -297,36 +341,50 @@ function PasswordForm() {
                 </Field>
                 <Field data-invalid={invalidField === "password"} data-disabled={change.isPending || resultUnknown || undefined}>
                   <FieldLabel htmlFor="new-password">新密码</FieldLabel>
-                  <Input
-                    id="new-password"
-                    name="new-password"
-                    type={visible ? "text" : "password"}
-                    autoComplete="new-password"
-                    autoCorrect="off"
-                    autoCapitalize="none"
-                    spellCheck={false}
-                    enterKeyHint="next"
-                    required
-                    value={password}
-                    onBlur={() => {
-                      if (!password) return;
-                      const err = validatePassword(password);
-                      if (err) {
-                        setInvalidField("password");
-                        setValidation(new Error(err));
+                  <InputGroup>
+                    <InputGroupInput
+                      id="new-password"
+                      name="new-password"
+                      type={passwordVisible ? "text" : "password"}
+                      autoComplete="new-password"
+                      autoCorrect="off"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      enterKeyHint="next"
+                      required
+                      value={password}
+                      onBlur={() => {
+                        if (!password) return;
+                        const err = validatePassword(password);
+                        if (err) {
+                          setInvalidField("password");
+                          setValidation(new Error(err));
+                        }
+                      }}
+                      onChange={(event) => {
+                        setPassword(event.target.value);
+                        edited();
+                      }}
+                      aria-invalid={invalidField === "password"}
+                      aria-describedby={
+                        invalidField === "password"
+                          ? "password-hint new-password-error"
+                          : "password-hint"
                       }
-                    }}
-                    onChange={(event) => {
-                      setPassword(event.target.value);
-                      edited();
-                    }}
-                    aria-invalid={invalidField === "password"}
-                    aria-describedby={
-                      invalidField === "password"
-                        ? "password-hint new-password-error"
-                        : "password-hint"
-                    }
-                  />
+                    />
+                    <InputGroupAddon align="inline-end">
+                      <InputGroupButton
+                        size="icon-xs"
+                        type="button"
+                        aria-label="显示新密码"
+                        aria-pressed={passwordVisible}
+                        disabled={change.isPending || resultUnknown}
+                        onClick={() => setPasswordVisible((value) => !value)}
+                      >
+                        {passwordVisible ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
+                      </InputGroupButton>
+                    </InputGroupAddon>
+                  </InputGroup>
                   <FieldDescription id="password-hint">
                     至少 {MIN_ADMIN_PASSWORD_CHARACTERS} 个字符。
                   </FieldDescription>
@@ -340,35 +398,49 @@ function PasswordForm() {
                   <FieldLabel htmlFor="confirm-password">
                     再次输入新密码
                   </FieldLabel>
-                  <Input
-                    id="confirm-password"
-                    name="confirm-password"
-                    type={visible ? "text" : "password"}
-                    autoComplete="new-password"
-                    autoCorrect="off"
-                    autoCapitalize="none"
-                    spellCheck={false}
-                    enterKeyHint="done"
-                    required
-                    value={confirmation}
-                    onBlur={() => {
-                      if (!confirmation) return;
-                      if (password && confirmation !== password) {
-                        setInvalidField("confirmation");
-                        setValidation(new Error("两次输入的密码不一致。"));
+                  <InputGroup>
+                    <InputGroupInput
+                      id="confirm-password"
+                      name="confirm-password"
+                      type={confirmationVisible ? "text" : "password"}
+                      autoComplete="new-password"
+                      autoCorrect="off"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      enterKeyHint="done"
+                      required
+                      value={confirmation}
+                      onBlur={() => {
+                        if (!confirmation) return;
+                        if (password && confirmation !== password) {
+                          setInvalidField("confirmation");
+                          setValidation(new Error("两次输入的密码不一致。"));
+                        }
+                      }}
+                      onChange={(event) => {
+                        setConfirmation(event.target.value);
+                        edited();
+                      }}
+                      aria-invalid={invalidField === "confirmation"}
+                      aria-describedby={
+                        invalidField === "confirmation"
+                          ? "confirm-password-error"
+                          : undefined
                       }
-                    }}
-                    onChange={(event) => {
-                      setConfirmation(event.target.value);
-                      edited();
-                    }}
-                    aria-invalid={invalidField === "confirmation"}
-                    aria-describedby={
-                      invalidField === "confirmation"
-                        ? "confirm-password-error"
-                        : undefined
-                    }
-                  />
+                    />
+                    <InputGroupAddon align="inline-end">
+                      <InputGroupButton
+                        size="icon-xs"
+                        type="button"
+                        aria-label="显示确认密码"
+                        aria-pressed={confirmationVisible}
+                        disabled={change.isPending || resultUnknown}
+                        onClick={() => setConfirmationVisible((value) => !value)}
+                      >
+                        {confirmationVisible ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
+                      </InputGroupButton>
+                    </InputGroupAddon>
+                  </InputGroup>
                   {invalidField === "confirmation" && (
                     <FieldError id="confirm-password-error">
                       {validation?.message}
@@ -392,7 +464,7 @@ function PasswordForm() {
           <Button
             form={formId}
             type="submit"
-            disabled={change.isPending || resultUnknown}
+            disabled={change.isPending || resultUnknown || !current || !password || !confirmation}
           >
             {change.isPending ? (
               <Spinner aria-hidden="true" data-icon="inline-start" />

@@ -3,22 +3,12 @@ import { SiteManagementCards } from "@/components/site-management-cards";
 import { ArrowLeft, Globe, Monitor, Receipt, Save, Wallet, Webhook } from "lucide-react";
 import { CopyValue } from "@/components/copy-value";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { SelectionMotionGroup, SelectionMotionIndicator } from "@/components/selection-motion";
-import { useIsMobile } from "@/hooks/use-mobile";
+import { PageHeader, PageShell } from "@/components/admin/page-shell";
+import { StickyDirtyBar, useFormSaveShortcut } from "@/components/admin/sticky-dirty-bar";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useLocation, useNavigation, useParams } from "react-router";
 import { PageHeading } from "@/components/page-heading";
-import { PageHeaderActions } from "@/components/page-header-actions";
-import { RefreshButton } from "@/components/refresh-button";
 import { DetailPage } from "@/components/detail/DetailPrimitives";
 import { ActionBar } from "@/components/record/ActionBar";
 import { FieldList } from "@/components/record/FieldList";
@@ -27,6 +17,7 @@ import { ScrollingTabs } from "@/components/scrolling-tabs";
 import { OverlaySummary } from "@/components/overlay-actions";
 import { overviewQueries, overviewRange } from "@/api/workspace-queries";
 import { count, dateTime, money } from "@/lib/format";
+import { cn } from "@/lib/utils";
 import type { IntegrationProtocol } from "@/api/integration";
 import {
   api,
@@ -54,7 +45,6 @@ import { mergeSiteConfiguration, resolveSiteConflicts, type SiteConflictChoices 
 import { latestEditorSnapshot, siteEditorKey, siteEditorQueryOptions } from "@/lib/site-editor-query";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button, buttonVariants } from "@/components/ui/button";
-import { ButtonGroup } from "@/components/ui/button-group";
 import { Badge } from "@/components/ui/badge";
 import {
   Item,
@@ -102,10 +92,10 @@ export default function Sites() {
   return <SiteManagementCards />;
 }
 const siteSections = [
-  { value: "basic", label: "基本信息", description: "配置网站名称、接单状态与对外识别的网站 ID。", icon: Globe },
+  { value: "basic", label: "基本设置", description: "配置网站名称、接单状态与对外识别的网站 ID。", icon: Globe },
   { value: "collection", label: "收款账号", description: "分配可用于本站收款的支付宝账号与分配策略。", icon: Wallet },
-  { value: "orders", label: "订单设置", description: "控制收银台有效期、金额加价规则与待付款订单上限。", icon: Receipt },
-  { value: "integration", label: "接入与通知", description: "管理付款回调、返回域名、重试策略以及原生 API / 易支付接入。", icon: Webhook },
+  { value: "orders", label: "交易规则", description: "控制收银台有效期、金额加价规则与待付款订单上限。", icon: Receipt },
+  { value: "integration", label: "接口与密钥", description: "管理付款回调、返回域名、重试策略以及原生 API / 易支付接入。", icon: Webhook },
   { value: "display", label: "收银台展示", description: "自定义本站收银台的展示模块与状态文案。", icon: Monitor },
 ] as const;
 
@@ -127,11 +117,9 @@ function readReturnToSection(state: unknown): (typeof SITE_RETURN_SECTIONS)[numb
 export function SiteSettingsPage() {
   const { clientId, section = "basic" } = useParams();
   const location = useLocation();
-  const navigate = useNavigate();
-  const isMobile = useIsMobile();
   const query = useQuery(siteEditorQueryOptions(clientId));
   const selected = siteSections.find(item => item.value === section);
-  if (!selected) return <ErrorNotice error={new Error("网站设置分组不存在")} />;
+  if (!selected) return <PageShell width="md"><ErrorNotice error={new Error("网站设置分组不存在")} /></PageShell>;
   const isNotFound =
     query.error instanceof ApiError &&
     query.error.status === 404 &&
@@ -184,97 +172,30 @@ export function SiteSettingsPage() {
     );
   }
   if (isNotFound) {
-    return <ErrorNotice scope="page" error={query.error} retry={() => { void query.refetch(); }} />;
+    return <PageShell width="md"><ErrorNotice scope="page" error={query.error} retry={() => { void query.refetch(); }} /></PageShell>;
   }
-  const changeSection = (value: string | null) => {
-    if (!value) return;
-    const target = "/sites/" + encodeURIComponent(clientId!) + "/settings/" + value;
-    if (value === "display") {
-      void navigate(target, { state: { returnToSection: section } });
-    } else {
-      void navigate(target);
-    }
-  };
-  const paneContent = (
-    <div className="settings-pane">
-      <QueryView query={query}>{({ site, configuration }) => (
-        <SiteEditor
-          key={site.client_id + ":" + section}
-          initial={site}
-          configuration={configuration}
-          section={section}
-          embedded
+  return (
+    <PageShell width="xl" data-site-settings-section={section}>
+      <div className="flex min-w-0 max-w-3xl flex-col gap-6">
+        <PageHeader
+          title={selected.label}
+          description={selected.description}
+          className="max-sm:sr-only"
         />
-      )}</QueryView>
-    </div>
+        <QueryView query={query}>
+          {({ site, configuration }) => (
+            <SiteEditor
+              key={site.client_id + ":" + section}
+              initial={site}
+              configuration={configuration}
+              section={section}
+              embedded
+            />
+          )}
+        </QueryView>
+      </div>
+    </PageShell>
   );
-  return <div className="admin-settings-layout @container/settings flex w-full min-w-0 flex-col gap-4" data-site-settings-section={section}>
-    <PageHeading title="网站设置" />
-    <Tabs
-      orientation="horizontal"
-      value={section}
-      onValueChange={changeSection}
-      className={isMobile ? "min-w-0 gap-4" : "settings-shell"}
-    >
-      {isMobile ? (
-        <Select
-          value={section}
-          onValueChange={changeSection}
-          items={siteSections.map(item => ({ value: item.value, label: item.label }))}
-        >
-          <SelectTrigger aria-label="网站设置分组" className="w-full">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent alignItemWithTrigger={false}>
-            <SelectGroup>
-              {siteSections.map(item => {
-                const Icon = item.icon;
-                return <SelectItem key={item.value} value={item.value}><Icon />{item.label}</SelectItem>;
-              })}
-            </SelectGroup>
-          </SelectContent>
-        </Select>
-      ) : (
-        <div className="settings-rail">
-          <ScrollingTabs>
-            <SelectionMotionGroup>
-              <TabsList
-                aria-label="网站设置分组"
-                variant="line"
-                activateOnFocus={false}
-                data-selection-motion="underline"
-                className="settings-rail-list"
-              >
-                {siteSections.map(item => {
-                  const Icon = item.icon;
-                  return (
-                    <TabsTrigger key={item.value} value={item.value} className="settings-rail-item">
-                      <SelectionMotionIndicator active={section === item.value} variant="underline" />
-                      <Icon data-icon="inline-start" aria-hidden="true" />
-                      <span>{item.label}</span>
-                    </TabsTrigger>
-                  );
-                })}
-              </TabsList>
-            </SelectionMotionGroup>
-          </ScrollingTabs>
-        </div>
-      )}
-      <TabsContent
-        value={section}
-        className="min-w-0"
-        render={
-          isMobile
-            ? ({ role: _role, tabIndex: _tabIndex, "aria-labelledby": _labelledBy, ...panelProps }) => (
-                <div {...panelProps} />
-              )
-            : undefined
-        }
-      >
-        {paneContent}
-      </TabsContent>
-    </Tabs>
-  </div>;
 }
 
 export function SiteSummaryOverlay() {
@@ -297,11 +218,6 @@ export function SiteSummaryOverlay() {
     ].filter(Boolean).join(" · ");
     return <DetailPage>
       <PageHeading title={current.configuration.name} />
-      <PageHeaderActions><RefreshButton disabled={site.isFetching || analytics.isFetching || work.isFetching} busy={site.isFetching || analytics.isFetching || work.isFetching} onClick={() => {
-        void site.refetch();
-        void analytics.refetch();
-        void work.refetch();
-      }} /></PageHeaderActions>
       <OverlaySummary>
         {/* The placeholder keeps the height of the amount, so the fixed area does not move when it arrives. */}
         <RecordSummary label="网站概况" size={period ? "amount" : "phrase"}
@@ -547,7 +463,7 @@ function SiteEditor({
     networkMode: "always",
     retry: false,
     mutationFn: async () => {
-      if (timeoutError) throw new Error(timeoutError);
+      if (draft.notifications_enabled && timeoutError) throw new Error(timeoutError);
       if (!saved) throw new Error("未找到对应的网站信息，请刷新后重试。");
       void queryClient.invalidateQueries({ queryKey: siteEditorKey(saved.client_id), refetchType: "none" });
       return run(signal => result(api.updateSite({
@@ -774,6 +690,7 @@ function SiteEditor({
       ? "暂停后续通知发送，正在发送的通知可能完成。"
       : "",
     saved &&
+    (saved.configuration.notifications_enabled || draft.notifications_enabled) &&
     saved.configuration.notification_origin !== draft.notification_origin
       ? "修改后，后续通知将按新通知域名校验，旧地址可能无法发送。"
       : "",
@@ -819,7 +736,7 @@ function SiteEditor({
         form={formId}
         type="submit"
         className="h-auto min-h-8 max-w-full whitespace-normal"
-        disabled={busy || logoProcessing || requiresReview}
+        disabled={!dirty || busy || logoProcessing || requiresReview}
         aria-busy={save.isPending}
         title={logoProcessing ? "正在压缩 Logo，完成后即可保存" : undefined}
       >
@@ -839,20 +756,26 @@ function SiteEditor({
   const secretActionName = (purpose: "api" | "webhook") =>
     (secretConfigured(purpose) === false ? "生成" : "更换") + (purpose === "api" ? " API 密钥" : "通知签名密钥");
   const standaloneTabs = !embedded && Boolean(saved);
+  useFormSaveShortcut(
+    dirty && !busy && !logoProcessing && !requiresReview,
+    () => {
+      formRef.current?.requestSubmit();
+    },
+  );
   const editorMainContent = (
     <>
       <ErrorNotice error={save.error || (action.variables === "delete" || !visible("integration") ? action.error : null)} />
       <ErrorNotice error={reload.error} />
       {requiresReview && (
-        <Alert role="alert">
+        <Alert role="alert" className="rounded-xl px-4 py-3">
           <AlertTitle>{writeResultUnknown ? "操作结果待确认" : requiresConfigurationReview ? "业务网站配置已变更" : "核对密钥操作结果"}</AlertTitle>
-          <AlertDescription>
-            <p>{writeResultUnknown
+          <AlertDescription className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+            <span className="min-w-0">{writeResultUnknown
               ? "输入和操作前的版本已保留。请读取最新配置核对结果，再继续保存、更换或删除。"
               : requiresConfigurationReview
               ? "你的修改已保留。读取最新配置将合并无冲突项，冲突需核对；不会自动保存或重试密钥操作。"
-              : "重新读取密钥状态后，可查看已保存的密钥。未保存的配置会保留。"}</p>
-            <Button ref={reloadTrigger} variant="outline" size="sm" className="h-auto min-h-8 max-w-full whitespace-normal py-1.5" disabled={busy} onClick={() => reload.mutate()}>
+              : "重新读取密钥状态后，可查看已保存的密钥。未保存的配置会保留。"}</span>
+            <Button ref={reloadTrigger} variant="outline" size="sm" className="h-auto min-h-8 max-w-full shrink-0 self-start whitespace-normal py-1.5 sm:self-center" disabled={busy} onClick={() => reload.mutate()}>
               {reload.isPending && <Spinner aria-hidden="true" data-icon="inline-start" />}
               {reload.isPending ? "正在读取…" : requiresConfigurationReview ? "读取最新配置并核对" : "重新读取密钥状态"}
             </Button>
@@ -879,7 +802,7 @@ function SiteEditor({
         onSubmit={(event) => {
           event.preventDefault();
           if (busy || logoProcessing || requiresReview) return;
-          if (timeoutError) {
+          if (draft.notifications_enabled && timeoutError) {
             setTimeoutSubmitted(true);
             requestAnimationFrame(() => {
               formRef.current
@@ -895,11 +818,13 @@ function SiteEditor({
         <FieldSet disabled={busy || requiresReview}>
           <FieldLegend className="sr-only">网站配置</FieldLegend>
           <Card size="sm" data-site-editor-card={section}>
-            <CardHeader>
-              <CardTitle role="heading" aria-level={2}>{sectionTitle}</CardTitle>
-              {sectionDescription && <CardDescription>{sectionDescription}</CardDescription>}
-              {sectionBadge && <CardAction>{sectionBadge}</CardAction>}
-            </CardHeader>
+            {(!embedded || section === "integration") && (
+              <CardHeader>
+                <CardTitle role="heading" aria-level={2}>{sectionTitle}</CardTitle>
+                {sectionDescription && <CardDescription>{sectionDescription}</CardDescription>}
+                {sectionBadge && <CardAction>{sectionBadge}</CardAction>}
+              </CardHeader>
+            )}
             <CardContent>
               <FieldGroup>
                 {visible("basic") && (
@@ -956,7 +881,9 @@ function SiteEditor({
                                 更换网站 ID
                               </Button>
                             </div>
-                            <CopyValue value={saved.api_client_id ?? saved.client_id} label="复制网站 ID" />
+                            <div className="font-mono text-xs">
+                              <CopyValue value={saved.api_client_id ?? saved.client_id} label="复制网站 ID" />
+                            </div>
                             {dirty && (
                               <span className="text-xs text-muted-foreground">
                                 请先保存或撤销当前配置修改，再更换网站 ID。
@@ -998,19 +925,21 @@ function SiteEditor({
                     </Field>
                     <div className="flex min-w-0 flex-col gap-2">
                       <FieldGroup className="settings-fields">
-                        <SiteTextField
-                          label="通知域名"
-                          fullWidth
-                          type="url"
-                          placeholder="https://notify.example.com"
-                          value={draft.notification_origin ?? ""}
-                          error={errors["configuration.notification_origin"]}
-                          onChange={(text) =>
-                            change((p) => {
-                              p.notification_origin = text || null;
-                            })
-                          }
-                        />
+                        {draft.notifications_enabled && (
+                          <SiteTextField
+                            label="通知域名"
+                            fullWidth
+                            type="url"
+                            placeholder="https://notify.example.com"
+                            value={draft.notification_origin ?? ""}
+                            error={errors["configuration.notification_origin"]}
+                            onChange={(text) =>
+                              change((p) => {
+                                p.notification_origin = text || null;
+                              })
+                            }
+                          />
+                        )}
                         <SiteTextField
                           label="返回域名"
                           fullWidth
@@ -1026,10 +955,12 @@ function SiteEditor({
                         />
                       </FieldGroup>
                       <FieldDescription>
-                        例如通知地址为 https://shop.example.com/payment/notify，通知域名填 https://shop.example.com。不含路径、端口或通配符。
+                        {draft.notifications_enabled
+                          ? "例如通知地址为 https://shop.example.com/payment/notify，通知域名填 https://shop.example.com。不含路径、端口或通配符。"
+                          : "异步通知当前已关闭，仅需按需配置买家付款后的同步跳转返回域名（不含路径、端口或通配符）。"}
                       </FieldDescription>
                     </div>
-                    <Separator />
+                    {draft.notifications_enabled && <Separator />}
                   </>
                 )}
                 {visible("collection") && (
@@ -1043,7 +974,8 @@ function SiteEditor({
                 )}
                 <SitePolicyFields
                   section={section === "all" ? undefined : section}
-                  expandedNotificationPolicy={!!timeoutError}
+                  showNotificationPolicy={draft.notifications_enabled}
+                  expandedNotificationPolicy={draft.notifications_enabled && !!timeoutError}
                   disabled={busy || requiresReview}
                   value={draft.policy}
                   secondsDraft={timeoutRaw}
@@ -1063,9 +995,27 @@ function SiteEditor({
                 />
               </FieldGroup>
             </CardContent>
-            <CardFooter className="settings-save-footer">{formActions}</CardFooter>
+            <CardFooter
+              className={cn(
+                "settings-save-footer",
+                dirty && !requiresReview && "max-md:hidden",
+              )}
+            >
+              {formActions}
+            </CardFooter>
           </Card>
         </FieldSet>
+        {!requiresReview && (
+          <StickyDirtyBar
+            dirty={dirty}
+            pending={save.isPending}
+            disabled={busy || logoProcessing}
+            formId={formId}
+            onReset={resetDraft}
+            saveLabel="保存业务网站"
+            className="mt-4"
+          />
+        )}
       </form>
       {saved && visible("integration") && (
         <SiteIntegrationAssistant
@@ -1104,7 +1054,9 @@ function SiteEditor({
                   更换网站 ID
                 </Button>
               </div>
-              <CopyValue value={saved.api_client_id ?? saved.client_id} label="复制网站 ID" />
+              <div className="font-mono text-xs">
+                <CopyValue value={saved.api_client_id ?? saved.client_id} label="复制网站 ID" />
+              </div>
               {dirty && (
                 <span className="text-xs text-muted-foreground">
                   请先保存或撤销当前配置修改，再更换网站 ID。
@@ -1122,14 +1074,19 @@ function SiteEditor({
               </Alert>
             )}
             <ItemGroup className="gap-0 overflow-hidden rounded-lg border bg-muted/15">
-              <div role="listitem" className="min-w-0">
-                <Item role="group" aria-labelledby={formId + "-api-key-label"} size="sm" className="rounded-none border-0">
+              <div className="min-w-0">
+                <Item
+                  role="group"
+                  aria-labelledby={formId + "-api-key-label"}
+                  size="sm"
+                  className="flex-col items-stretch rounded-none border-0 sm:flex-row sm:items-center"
+                >
                   <ItemContent>
                     <ItemTitle id={formId + "-api-key-label"}>API 密钥</ItemTitle>
-                    <ItemDescription className="text-xs">用于服务端原生 API 下单、查单与关单请求签名。</ItemDescription>
+                    <ItemDescription className="line-clamp-none text-xs">用于服务端原生 API 下单、查单与关单请求签名。</ItemDescription>
                   </ItemContent>
-                  <ItemActions>
-                    <ButtonGroup aria-label="API 密钥操作">
+                  <ItemActions className="self-start sm:self-center">
+                    <div role="group" aria-label="API 密钥操作" className="flex flex-wrap items-center gap-2">
                       {secretConfigured("api") === true && (
                         <Button
                           variant="outline"
@@ -1144,24 +1101,50 @@ function SiteEditor({
                       <Button
                         variant="outline"
                         size="sm"
+                        className={secretConfigured("api") === true ? "text-destructive hover:bg-destructive/10 hover:text-destructive dark:text-red-300 dark:hover:text-red-200" : undefined}
                         disabled={busy || requiresReview || secretConfigured("api") === undefined}
                         onClick={event => { secretOrigin.current = event.currentTarget; action.reset(); setConfirmation("api"); }}
                       >
                         {secretActionName("api")}
                       </Button>
-                    </ButtonGroup>
+                    </div>
                   </ItemActions>
                 </Item>
               </div>
               <ItemSeparator className="my-0" />
-              <div role="listitem" className="min-w-0">
-                <Item role="group" aria-labelledby={formId + "-webhook-key-label"} size="sm" className="rounded-none border-0">
+              <div
+                className={cn(
+                  "min-w-0",
+                  !saved.configuration.notifications_enabled &&
+                    !draft.notifications_enabled &&
+                    "bg-muted/25 opacity-75",
+                )}
+              >
+                <Item
+                  role="group"
+                  aria-labelledby={formId + "-webhook-key-label"}
+                  size="sm"
+                  className="flex-col items-stretch rounded-none border-0 sm:flex-row sm:items-center"
+                >
                   <ItemContent>
-                    <ItemTitle id={formId + "-webhook-key-label"}>通知签名密钥</ItemTitle>
-                    <ItemDescription className="text-xs">用于业务网站校验 PerPay 异步付款通知签名。</ItemDescription>
+                    <ItemTitle id={formId + "-webhook-key-label"} className="flex flex-wrap items-center gap-2">
+                      <span>通知签名密钥</span>
+                      {!saved.configuration.notifications_enabled &&
+                        !draft.notifications_enabled && (
+                          <Badge variant="outline" className="h-4 px-1.5 text-[10px] font-normal">
+                            通知已关闭
+                          </Badge>
+                        )}
+                    </ItemTitle>
+                    <ItemDescription className="line-clamp-none text-xs">
+                      {!saved.configuration.notifications_enabled &&
+                      !draft.notifications_enabled
+                        ? "当前未开启异步通知；如需开启原生 API 回调，可提前生成并配置该密钥。"
+                        : "用于业务网站校验 PerPay 异步付款通知签名。"}
+                    </ItemDescription>
                   </ItemContent>
-                  <ItemActions>
-                    <ButtonGroup aria-label="通知签名密钥操作">
+                  <ItemActions className="self-start sm:self-center">
+                    <div role="group" aria-label="通知签名密钥操作" className="flex flex-wrap items-center gap-2">
                       {secretConfigured("webhook") === true && (
                         <Button
                           variant="outline"
@@ -1176,12 +1159,13 @@ function SiteEditor({
                       <Button
                         variant="outline"
                         size="sm"
+                        className={secretConfigured("webhook") === true ? "text-destructive hover:bg-destructive/10 hover:text-destructive dark:text-red-300 dark:hover:text-red-200" : undefined}
                         disabled={busy || requiresReview || secretConfigured("webhook") === undefined}
                         onClick={event => { secretOrigin.current = event.currentTarget; action.reset(); setConfirmation("webhook"); }}
                       >
                         {secretActionName("webhook")}
                       </Button>
-                    </ButtonGroup>
+                    </div>
                   </ItemActions>
                 </Item>
               </div>

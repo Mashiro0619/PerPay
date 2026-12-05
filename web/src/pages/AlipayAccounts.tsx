@@ -1,17 +1,35 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { onlineManager, useMutation, useQuery } from "@tanstack/react-query";
 import { useLocation, useParams } from "react-router";
-import { ChevronDown, KeyRound, MoreHorizontal, Plus, RefreshCw } from "lucide-react";
-import { api, ApiError, queryClient, result, type AlipayAccountInput } from "@/api/client";
+import {
+  ArrowRight,
+  CheckCircle2,
+  ChevronDown,
+  Circle,
+  Info,
+  KeyRound,
+  MoreHorizontal,
+  Plus,
+  QrCode,
+  RefreshCw,
+  ShieldCheck,
+  Wallet,
+} from "lucide-react";
+import { api, ApiError, queryClient, refreshOperationalData, result, type AlipayAccountInput } from "@/api/client";
+import { isReadOnlyDemo } from "@/demo-mode";
 import { useDirtyDraft, useOperationNavigation } from "@/drafts";
+import { manualScanActive, manualScanUnavailable } from "@/lib/manual-ledger-scan";
 import { useFixedOperation } from "@/lib/fixed-operation";
 import { useOperationKey } from "@/lib/idempotency";
 import { isOperationResultUnknown, useOperationWait } from "@/hooks/use-operation-wait";
-import { Link, useNavigate } from "@/navigation";
+import { useListReturnRestoration } from "@/lib/list-return";
+import { Link, useDetailBack, useNavigate } from "@/navigation";
 import {
   accountHealth,
+  accountHealthTone,
   accountSaved,
   accountState,
+  accountStateTone,
   alipayAccountKey,
   alipayAccountsKey,
   alipayAccountsQuery,
@@ -20,19 +38,19 @@ import {
 import { alipayApplicationUrl } from "@/lib/application-key";
 import { cn } from "@/lib/utils";
 import { dateTime } from "@/lib/format";
-import { PageHeading } from "@/components/page-heading";
-import { BusinessTable, type BusinessColumn } from "@/components/business-table";
-import { ListIdentity, ListSummary, ListSummaryField } from "@/components/list-primitives";
+import { MobileHeaderActions } from "@/components/admin/mobile-chrome-context";
+import { CopyableText, PageHeader, PageRefreshButton, PageShell } from "@/components/admin/page-shell";
+import { StickyDirtyBar, useFormSaveShortcut } from "@/components/admin/sticky-dirty-bar";
+import { StatusPill } from "@/components/admin/status-pill";
+import { SiteHoverLink } from "@/components/admin/entity-hover-cards";
 import { OverlayActions } from "@/components/overlay-actions";
-import { ScrollingTabs } from "@/components/scrolling-tabs";
 import { useOverlayCloseGuard, useOverlayContext } from "@/lib/overlay-context";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { CollectionCodeField } from "@/components/CollectionCodeField";
 import { CopyValue } from "@/components/copy-value";
 import { SitePicker } from "@/components/site-picker";
 import { ErrorNotice, QueryView } from "@/components/request-state";
-import { useSuccessToast } from "@/components/Feedback";
+import { useErrorToast, useSuccessToast } from "@/components/Feedback";
 import { OperationRecoveryNotice } from "@/components/operation-recovery-notice";
 import { OperationNavigationDialog } from "@/components/operation-navigation-dialog";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -80,8 +98,10 @@ import {
 } from "@/components/ui/collapsible";
 import {
   Empty,
+  EmptyContent,
   EmptyDescription,
   EmptyHeader,
+  EmptyMedia,
   EmptyTitle,
 } from "@/components/ui/empty";
 import {
@@ -97,67 +117,378 @@ import {
 
 export default function AlipayAccountsPage() {
   const { accountId } = useParams();
-  return (
-    <div
-      className="admin-settings-layout flex min-w-0 flex-col gap-5"
-      data-alipay-accounts
-    >
-      <PageHeading title="支付宝账号" />
-      {accountId ? (
+  const accounts = useQuery({
+    ...alipayAccountsQuery,
+    enabled: !accountId,
+  });
+  const detailHeaderQuery = useQuery({
+    queryKey: alipayAccountKey(accountId ?? ""),
+    queryFn: async ({ signal }): Promise<{ data: AlipayAccount }> =>
+      result(api.getAlipayAccount({ path: { accountId: accountId! }, signal })),
+    enabled: Boolean(accountId && accountId !== "new"),
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+  });
+
+  const detailBack = useDetailBack("/settings/accounts", "返回收款渠道", { global: true });
+
+  if (accountId) {
+    const activeAccount =
+      accountId !== "new" ? detailHeaderQuery.data?.data : undefined;
+    return (
+      <PageShell width="sm" data-alipay-accounts>
+        <PageHeader
+          back={detailBack}
+          eyebrow={
+            activeAccount ? (
+              <span className="inline-flex min-w-0 max-w-full items-center gap-1 font-mono text-xs text-muted-foreground">
+                <span className="shrink-0">账号 ID</span>
+                <CopyableText value={activeAccount.id} label="复制账号 ID">
+                  {activeAccount.id}
+                </CopyableText>
+              </span>
+            ) : undefined
+          }
+          title={
+            accountId === "new"
+              ? "添加支付宝收款账号"
+              : (activeAccount?.name ?? "支付宝渠道配置")
+          }
+          badge={
+            activeAccount ? (
+              <StatusPill tone={accountStateTone(activeAccount)}>
+                {accountState(activeAccount)}
+              </StatusPill>
+            ) : undefined
+          }
+          description="配置个人或商家收款码与开放平台应用密钥，所有接入网站均可按策略调用。"
+        />
         <AlipayAccountDetail accountId={accountId} />
-      ) : (
-        <AlipayAccountList />
-      )}
-    </div>
+      </PageShell>
+    );
+  }
+
+  return (
+    <PageShell width="xl" data-alipay-accounts>
+      <MobileHeaderActions>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          aria-label="刷新渠道状态"
+          title="刷新状态"
+          disabled={accounts.isFetching}
+          onClick={() => void accounts.refetch()}
+        >
+          <RefreshCw aria-hidden="true" className={cn(accounts.isFetching && "animate-spin")} />
+        </Button>
+        <Link
+          global
+          to="/settings/accounts/new"
+          aria-label="添加支付宝账号"
+          title="添加支付宝账号"
+          className={buttonVariants({ variant: "ghost", size: "icon" })}
+        >
+          <Plus aria-hidden="true" />
+        </Link>
+      </MobileHeaderActions>
+      <PageHeader
+        title="收款渠道（支付宝账号）"
+        description="统一管理支付宝收款码、开放平台 RSA2 查账密钥、实时轮询心跳与关联网站。"
+        hideActionsOnMobile
+        actions={
+          <>
+            <PageRefreshButton
+              busy={accounts.isFetching}
+              onClick={() => void accounts.refetch()}
+              label="刷新状态"
+            />
+            <Link
+              global
+              to="/settings/accounts/new"
+              className={buttonVariants({ size: "sm" })}
+            >
+              <Plus data-icon="inline-start" />
+              添加支付宝账号
+            </Link>
+          </>
+        }
+      />
+      <AlipayAccountList />
+    </PageShell>
   );
 }
 
-export function AlipayAccountList({ onSelect }: { onSelect?: (id: string) => void }) {
+function ChannelCardScanButton({ account }: { account: AlipayAccount }) {
+  const successToast = useSuccessToast();
+  const errorToast = useErrorToast();
+  const scan = useMutation({
+    networkMode: "always",
+    mutationFn: () =>
+      result(api.requestLedgerScan({ body: { alipay_account_id: account.id } })),
+    onSuccess: () => {
+      successToast(`已触发「${account.name}」立即查账`);
+      void refreshOperationalData();
+      void queryClient.invalidateQueries({ queryKey: alipayAccountsKey });
+    },
+    onError: (err) => {
+      errorToast(err instanceof Error ? err.message : "立即查账请求失败，请稍后重试。");
+    },
+  });
+
+  if (!account.configured || account.environment !== "PRODUCTION") return null;
+
+  const demo = isReadOnlyDemo();
+  const capability = account.manual_scan;
+  const active = manualScanActive(capability?.request);
+  const schedulerUnattached = Boolean(account.health && !capability);
+  const unavailable = schedulerUnattached || (capability ? !capability.available : false);
+  const reason = demo
+    ? "只读演示模式下不可触发实时查账。"
+    : active
+      ? "该账号正在执行查账，请稍候。"
+      : schedulerUnattached || (capability?.unavailable_reason === "not_configured" && account.configured)
+        ? "当前环境未启用实时查账调度。"
+        : unavailable
+          ? manualScanUnavailable[capability?.unavailable_reason ?? "stopped"]
+          : undefined;
+  const disabled = demo || scan.isPending || active || unavailable;
+
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size="xs"
+      className="max-md:min-h-9 max-md:px-3 max-md:text-xs"
+      disabled={disabled}
+      title={reason ?? undefined}
+      onClick={() => scan.mutate()}
+    >
+      {scan.isPending || active ? (
+        <Spinner data-icon="inline-start" />
+      ) : (
+        <RefreshCw data-icon="inline-start" />
+      )}
+      {active ? "查账处理中…" : "立即查账"}
+    </Button>
+  );
+}
+
+export function AlipayAccountList({
+  onSelect,
+}: {
+  onSelect?: (id: string) => void;
+}) {
   const accounts = useQuery(alipayAccountsQuery);
-  const titleId = useId();
-  const addClassName = "h-auto max-w-full whitespace-normal py-1.5";
-  const columns: BusinessColumn<AlipayAccount>[] = [
-    { id: "name", label: "账号", layout: "identity", hideable: false, cell: account => onSelect
-      ? <Button variant="link" className="h-auto justify-start p-0" onClick={() => onSelect(account.id)}>{account.name}</Button>
-      : <Link data-row-link to={"/settings/accounts/" + encodeURIComponent(account.id)}>{account.name}</Link> },
-    { id: "status", label: "状态", layout: "status", summaryDefault: true, cell: account => <Badge variant={account.enabled && account.configured ? "success" : "warning"}>{accountState(account)}</Badge> },
-    { id: "health", label: "查账", layout: "status", summaryDefault: true, cell: account => {
-      const label = accountHealth(account);
-      return <Badge variant={account.health?.collection_ready ? "secondary" : "outline"}>{label}</Badge>;
-    } },
-    { id: "app", label: "App ID", cell: account => account.app_id ? <span className="font-mono text-xs">{account.app_id}</span> : <span className="text-muted-foreground">未配置</span> },
-    { id: "sites", label: "关联网站", layout: "number", cell: account => account.sites.length ? (
-      <Tooltip>
-        <TooltipTrigger render={<Badge variant="secondary" tabIndex={0} className="tabular-nums" />}>
-          {account.sites.length} 个网站
-        </TooltipTrigger>
-        <TooltipContent>{account.sites.map(site => site.name).join("、")}</TooltipContent>
-      </Tooltip>
-    ) : <span className="text-muted-foreground">未分配</span> },
-    { id: "actions", label: "操作", layout: "actions", hideable: false, cell: account => onSelect
-      ? <Button variant="outline" size="sm" aria-label={"配置" + account.name} onClick={() => onSelect(account.id)}>配置</Button>
-      : <Link to={"/settings/accounts/" + encodeURIComponent(account.id)} className={buttonVariants({ variant: "outline", size: "sm" })} aria-label={"配置" + account.name}>配置</Link> },
-  ];
-  return <Card size="sm" className="min-w-0" data-account-list aria-labelledby={titleId}>
-    <CardHeader className="min-w-0">
-      <CardTitle id={titleId} role="heading" aria-level={2}>支付宝账号</CardTitle>
-      <CardDescription>每个账号分别保存收款码和开放平台应用信息，再分配给业务网站。</CardDescription>
-      <CardAction className="max-w-full">
-        {onSelect ? <Button className={addClassName} onClick={() => onSelect("new")}><Plus data-icon="inline-start" /><span className="min-w-0">添加支付宝账号</span></Button> : <Link to="/settings/accounts/new" className={cn(buttonVariants(), addClassName)}><Plus data-icon="inline-start" /><span className="min-w-0">添加支付宝账号</span></Link>}
-      </CardAction>
-    </CardHeader>
-    <CardContent>
-      <QueryView query={accounts}>{({ data }) => data.length ? <BusinessTable id="alipay-accounts" items={data} columns={columns} rowId={account => account.id} density="compact" columnsMenu={false} aria-label="支付宝账号列表"
-        renderSummary={(account, context) => <div className="w-full min-w-0" data-management-summary="account">
-          <ListSummary identity={<ListIdentity>{columns[0]!.cell(account, context)}</ListIdentity>} aside={columns[5]!.cell(account, context)}>
-            {columns.slice(1, 3).map(column => <ListSummaryField key={column.id} label={column.label}>
-              {column.cell(account, context)}
-            </ListSummaryField>)}
-          </ListSummary>
-        </div>}
-      /> : <Empty><EmptyHeader><EmptyTitle>还没有支付宝账号</EmptyTitle><EmptyDescription>先添加一个账号，完成应用密钥、开放平台信息和收款码配置。</EmptyDescription></EmptyHeader></Empty>}</QueryView>
-    </CardContent>
-  </Card>;
+  const { recordAttrs, rememberBeforeLeave } = useListReturnRestoration({
+    ready: Boolean(accounts.data) && !onSelect,
+  });
+
+  return (
+    <QueryView query={accounts}>
+      {({ data }) =>
+        data.length === 0 ? (
+          <Card className="py-10" data-account-list>
+            <Empty>
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <Wallet />
+                </EmptyMedia>
+                <EmptyTitle>还没有添加支付宝收款账号</EmptyTitle>
+                <EmptyDescription>
+                  添加一个支付宝账号并完成开放平台密钥与收款码配置后，即可为全部业务网站自动收款与查账。
+                </EmptyDescription>
+              </EmptyHeader>
+              <EmptyContent>
+                {onSelect ? (
+                  <Button onClick={() => onSelect("new")}>
+                    <Plus data-icon="inline-start" />
+                    添加第一个支付宝账号
+                  </Button>
+                ) : (
+                  <Link
+                    global
+                    to="/settings/accounts/new"
+                    className={buttonVariants()}
+                  >
+                    <Plus data-icon="inline-start" />
+                    添加第一个支付宝账号
+                  </Link>
+                )}
+              </EmptyContent>
+            </Empty>
+          </Card>
+        ) : (
+          <div
+            className="grid grid-cols-1 gap-4 lg:grid-cols-2"
+            data-account-list
+          >
+            {data.map((account) => {
+              const isHistorical = account.environment !== "PRODUCTION";
+              const healthText = accountHealth(account);
+
+              return (
+                <Card
+                  key={account.id}
+                  size="sm"
+                  {...(!onSelect ? recordAttrs(account.id) : undefined)}
+                  className="justify-between transition-shadow hover:shadow-sm"
+                >
+                  <CardHeader>
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/8 text-primary">
+                          <Wallet className="size-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <CardTitle className="truncate">
+                            {onSelect ? (
+                              <Button
+                                type="button"
+                                variant="link"
+                                className="h-auto p-0 text-base font-semibold text-foreground"
+                                onClick={() => onSelect(account.id)}
+                              >
+                                {account.name}
+                              </Button>
+                            ) : (
+                              <Link
+                                global
+                                to={`/settings/accounts/${encodeURIComponent(account.id)}`}
+                                onClick={() => rememberBeforeLeave(account.id, undefined, account.name)}
+                                className="hover:underline"
+                              >
+                                {account.name}
+                              </Link>
+                            )}
+                          </CardTitle>
+                          <CardDescription className="truncate font-mono text-xs">
+                            {account.app_id
+                              ? `AppID: ${account.app_id}`
+                              : "开放平台 App ID 待配置"}
+                          </CardDescription>
+                        </div>
+                      </div>
+
+                      <StatusPill tone={accountStateTone(account)}>
+                        {accountState(account)}
+                      </StatusPill>
+                    </div>
+                  </CardHeader>
+
+                  <CardContent className="flex flex-col gap-3">
+                    {isHistorical ? (
+                      <p className="rounded-lg bg-muted/35 px-3 py-2 text-xs text-muted-foreground">
+                        旧版测试环境账号已停用，仅保留历史订单与账单记录。
+                      </p>
+                    ) : (
+                      <div
+                        className={cn(
+                          "grid gap-2 rounded-lg bg-muted/35 p-2.5 text-xs",
+                          account.configured ? "grid-cols-3" : "grid-cols-2",
+                        )}
+                      >
+                        <div className="flex min-w-0 flex-col gap-0.5">
+                          <span className="flex items-center gap-1 truncate text-[11px] text-muted-foreground">
+                            <QrCode className="size-3 shrink-0" /> 收款码
+                          </span>
+                          <span className="truncate font-medium text-foreground">
+                            {account.code_payload ? "已解析就绪" : "待上传"}
+                          </span>
+                        </div>
+                        <div className="flex min-w-0 flex-col gap-0.5">
+                          <span className="flex items-center gap-1 truncate text-[11px] text-muted-foreground">
+                            <ShieldCheck className="size-3 shrink-0" /> 密钥
+                          </span>
+                          <span className="truncate font-medium text-foreground">
+                            {account.pending_application_key
+                              ? "待激活"
+                              : account.application_public_key &&
+                                  account.platform_public_key
+                                ? "双向已配对"
+                                : "待配对"}
+                          </span>
+                        </div>
+                        {account.configured && (
+                          <div className="flex min-w-0 flex-col gap-0.5">
+                            <span className="truncate text-[11px] text-muted-foreground">查账心跳</span>
+                            <span className="truncate font-medium text-foreground">
+                              {healthText}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Assigned Merchant Sites (omit placeholder when unconfigured & unassigned) */}
+                    {(account.configured || account.sites.length > 0) && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                        <span className="text-muted-foreground">服务网站：</span>
+                        {account.sites.length > 0 ? (
+                          account.sites.map((s) => (
+                            <Badge
+                              key={s.client_id}
+                              variant="secondary"
+                              className="font-normal"
+                            >
+                              <SiteHoverLink
+                                clientId={s.client_id}
+                                name={s.name}
+                                className="hover:underline"
+                              />
+                            </Badge>
+                          ))
+                        ) : (
+                          <span className="text-muted-foreground">暂未分配</span>
+                        )}
+                      </div>
+                    )}
+                  </CardContent>
+
+                  <CardFooter className="justify-between border-t bg-muted/15 py-2.5">
+                    <div className="flex items-center gap-2">
+                      {!onSelect && <ChannelCardScanButton account={account} />}
+                      {account.configured && !isHistorical && account.health?.last_success_at && (
+                        <span className="hidden text-[11px] text-muted-foreground tabular-nums sm:inline">
+                          最近成功 {dateTime(account.health.last_success_at)}
+                        </span>
+                      )}
+                    </div>
+
+                    {onSelect ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        onClick={() => onSelect(account.id)}
+                      >
+                        {isHistorical ? "查看记录" : account.configured ? "配置渠道" : "继续配置"}
+                        <ArrowRight data-icon="inline-end" />
+                      </Button>
+                    ) : (
+                      <Link
+                        global
+                        to={`/settings/accounts/${encodeURIComponent(account.id)}`}
+                        onClick={() => rememberBeforeLeave(account.id, undefined, account.name)}
+                        className={buttonVariants({
+                          variant: "outline",
+                          size: "xs",
+                          className: "max-md:min-h-9 max-md:px-3 max-md:text-xs",
+                        })}
+                      >
+                        {isHistorical ? "查看记录" : account.configured ? "配置渠道" : "继续配置"}
+                        <ArrowRight data-icon="inline-end" />
+                      </Link>
+                    )}
+                  </CardFooter>
+                </Card>
+              );
+            })}
+          </div>
+        )
+      }
+    </QueryView>
+  );
 }
 
 export function AlipayAccountDetail({
@@ -248,15 +579,34 @@ const accountSections = [["basic", "基本信息"], ["application", "应用信�
 function AccountPanel({ tabbed, value, children }: { tabbed: boolean; value: string; children: ReactNode }) {
   return tabbed ? <TabsContent value={value} keepMounted data-account-panel={value}><FieldGroup>{children}</FieldGroup></TabsContent> : <>{children}</>;
 }
-function AccountFormFooter({ tabbed, children }: { tabbed: boolean; children: ReactNode }) {
-  return tabbed ? <>{children}</> : <CardFooter className="flex flex-wrap gap-2">{children}</CardFooter>;
+function AccountFormFooter({
+  tabbed,
+  hideOnMobile = false,
+  children,
+}: {
+  tabbed: boolean;
+  hideOnMobile?: boolean;
+  children: ReactNode;
+}) {
+  return tabbed ? (
+    <>{children}</>
+  ) : (
+    <CardFooter
+      className={cn(
+        "flex flex-wrap justify-end gap-2",
+        hideOnMobile && "max-md:hidden",
+      )}
+    >
+      {children}
+    </CardFooter>
+  );
 }
 function AccountPublicKeyField({ value, title = "应用公钥", copyLabel = "复制应用公钥" }: { value: string; title?: string; copyLabel?: string }) {
   const id = useId();
   return <Field data-account-public-key>
     <FieldLabel htmlFor={id}>{title}</FieldLabel>
-    <InputGroup>
-      <InputGroupTextarea id={id} value={value} readOnly rows={3} className="settings-long-text min-w-0 resize-y" spellCheck={false} />
+    <InputGroup className="min-w-0 max-w-full overflow-hidden">
+      <InputGroupTextarea id={id} value={value} readOnly rows={3} className="settings-long-text min-w-0 max-w-full resize-y" spellCheck={false} />
       <InputGroupAddon align="block-end" className="justify-end">
         <CopyValue value={value} label={copyLabel} buttonOnly inputGroup tooltip />
       </InputGroupAddon>
@@ -267,15 +617,17 @@ function AccountPublicKeyField({ value, title = "应用公钥", copyLabel = "复
 
 function AccountSiteSettings() {
   const navigate = useNavigate();
-  return <Collapsible className="flex min-w-0 flex-col gap-3">
+  return <Collapsible className="flex min-w-0 flex-col pt-1">
     <div className="flex flex-wrap gap-2">
-      <CollapsibleTrigger render={<Button type="button" variant="outline" size="sm" />}>
+      <CollapsibleTrigger render={<Button type="button" variant="secondary" size="sm" />}>
         分配给已有网站
       </CollapsibleTrigger>
-      <Link to="/sites/new" className={buttonVariants({ variant: "outline", size: "sm" })}>添加网站</Link>
+      <Link to="/sites/new" className={buttonVariants({ variant: "secondary", size: "sm" })}>+ 添加网站</Link>
     </div>
     <CollapsibleContent>
-      <SitePicker value="" onChange={clientId => navigate("/sites/" + clientId + "/settings/collection")} />
+      <div className="pt-3">
+        <SitePicker value="" onChange={clientId => navigate("/sites/" + clientId + "/settings/collection")} />
+      </div>
     </CollapsibleContent>
   </Collapsible>;
 }
@@ -348,8 +700,17 @@ export function AlipayAccountEditor({
   const dirty =
     JSON.stringify(draft) !== JSON.stringify(accountConfiguration(saved)) ||
     privateKey !== "";
-  const creating = tabbed && saved === null;
-  const readyToCheck = !tabbed || !!(draft.app_id.trim() && draft.platform_public_key.trim() && (privateKey.trim() || saved?.application_public_key));
+  const creating = saved === null;
+  const readyToCheck = Boolean(
+    draft.app_id.trim() &&
+      draft.platform_public_key.trim() &&
+      (privateKey.trim() || saved?.application_public_key),
+  );
+  const savedReadyToCheck = Boolean(
+    saved?.app_id &&
+      saved.platform_public_key &&
+      saved.application_public_key,
+  );
   const showFormActions = (!tabbed || panel !== "usage" || dirty) && !(tabbed && !historical && panel === "application" && saved?.pending_application_key && !dirty);
   const clear = useDirtyDraft(dirty);
   const clearActivationDraft = useDirtyDraft(activationKey !== "");
@@ -625,6 +986,17 @@ export function AlipayAccountEditor({
     else void navigate("/settings/accounts");
   }
   const saving = save.isPending || creation.isPending;
+  const primarySaveLabel = saving
+    ? "正在保存…"
+    : creating
+      ? readyToCheck
+        ? "创建并测试连接"
+        : tabbed
+          ? "创建账号并继续"
+          : "创建账号"
+      : readyToCheck
+        ? "保存并测试连接"
+        : "保存配置";
   const saveError = saved ? save.error : creation.error;
   const busy = saving || key.isPending || remove.isPending || check.isPending || reload.isPending;
   const refreshLocked = busy || decoding || !!creation.recovery;
@@ -634,6 +1006,27 @@ export function AlipayAccountEditor({
   }, [onRefreshLockChange, refreshLocked]);
   const requiresReview = needsReload !== null || review !== null;
   const editingBlocked = busy || requiresReview || !!creation.recovery;
+  const canStickySave =
+    !overlay &&
+    !historical &&
+    saved !== null &&
+    showFormActions &&
+    !creation.recovery &&
+    !needsReload &&
+    !review;
+
+  function resetAccountDraft() {
+    setDraft(accountConfiguration(saved));
+    setPrivateKey("");
+    setSavedMessage("");
+  }
+
+  useFormSaveShortcut(
+    canStickySave && dirty && !editingBlocked && !decoding,
+    () => {
+      form.current?.requestSubmit();
+    },
+  );
   const navigation = useOperationNavigation(creation.isPending || !!creation.recovery,
     () => !creationConfirmed.current && (creation.isBusy() || !!creation.recovery));
   // A confirmed create/delete may navigate before React Query clears isPending.
@@ -712,38 +1105,35 @@ export function AlipayAccountEditor({
     !saved.platform_public_key && { label: "支付宝公钥", panel: "application", field: "alipay-platform-key" },
     !saved.code_payload && { label: "收款码", panel: "collection", field: null },
   ].filter((gap): gap is { label: string; panel: string; field: string | null } => !!gap) : [];
-  const nextSetupGap = setupGaps[0];
   const collectionReady = saved?.health?.collection_ready === true;
   const showSetupNotice = !historical && (!saved || setupGaps.length > 0 || (saved.enabled && !collectionReady));
   const setupStatus = !saved ? "先创建支付宝账号" : setupGaps.length ? "待补充：" + setupGaps.map(gap => gap.label).join("、")
     : "暂不可收款";
   const editorBody = (
     <>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-lg font-medium">
-          {saved?.name ?? "添加支付宝账号"}
-        </h2>
-        {onBack ? (
+      {onBack && (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-lg font-medium">
+            {saved?.name ?? "添加支付宝账号"}
+          </h2>
           <Button variant="ghost" disabled={creation.isPending} onClick={() => creation.recovery ? setLeavingCreation(true) : onBack()}>
             返回账号列表
           </Button>
-        ) : !overlay ? (
-          <Link
-            to="/settings/accounts"
-            className={buttonVariants({ variant: "ghost" })}
-          >
-            返回账号列表
-          </Link>
-        ) : null}
-      </div>
-      {tabbed && <ScrollingTabs selection={{
-        items: accountSections.filter(([value]) => value !== "usage" || saved !== null).map(([value, label]) => ({ value, label })),
-        value: panel,
-        onValueChange: setPanel,
-        label: "支付宝账号配置分组",
-      }}><TabsList aria-label="支付宝账号配置分组" variant="line" activateOnFocus={false} className="min-w-max">
-        {accountSections.filter(([value]) => value !== "usage" || saved !== null).map(([value, label]) => <TabsTrigger key={value} value={value}>{label}</TabsTrigger>)}
-      </TabsList></ScrollingTabs>}
+        </div>
+      )}
+      {tabbed && (
+        <div className="mobile-tabs-scroll">
+          <TabsList aria-label="支付宝账号配置分组">
+            {accountSections
+              .filter(([value]) => value !== "usage" || saved !== null)
+              .map(([value, sectionLabel]) => (
+                <TabsTrigger key={value} value={value}>
+                  {sectionLabel}
+                </TabsTrigger>
+              ))}
+          </TabsList>
+        </div>
+      )}
       <ErrorNotice error={requiresReview || creation.recovery ? null : error} />
       {creation.recovery && <>
         <OperationRecoveryNotice heading="创建结果待确认" operationId={creation.recovery.body.operation_id} error={creation.error} conflict={creation.conflict} />
@@ -753,11 +1143,11 @@ export function AlipayAccountEditor({
           {creation.isPending ? "正在重试…" : "重试上一次操作"}
         </Button></OverlayActions>
       </>}
-      {needsReload && !review && <Alert role="alert">
+      {needsReload && !review && <Alert role="alert" className="rounded-xl px-4 py-3">
         <AlertTitle>{needsReload === "unknown" ? "操作结果待核对" : "账号配置已在其他页面或设备中更新"}</AlertTitle>
-        <AlertDescription>
-          <p>{needsReload === "unknown" ? "你的输入已保留。请重新读取账号，核对操作是否完成后再继续。" : "你的修改已保留，重新读取后可继续操作。"}</p>
-          <Button variant="outline" disabled={busy} onClick={() => reload.mutate()}>
+        <AlertDescription className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+          <span className="min-w-0">{needsReload === "unknown" ? "你的输入已保留。请重新读取账号，核对操作是否完成后再继续。" : "你的修改已保留，重新读取后可继续操作。"}</span>
+          <Button variant="outline" size="sm" className="shrink-0 self-start sm:self-center" disabled={busy} onClick={() => reload.mutate()}>
             {reload.isPending && <Spinner aria-hidden="true" data-icon="inline-start" />}
             {reload.isPending ? "正在读取…" : "重新读取账号"}
           </Button>
@@ -771,7 +1161,7 @@ export function AlipayAccountEditor({
             <FieldDescription className="whitespace-pre-wrap break-all">服务器值：{typeof conflict.remote === "boolean" ? conflict.remote ? "开启" : "关闭" : conflict.remote || "未填写"}</FieldDescription>
             <FieldDescription className="whitespace-pre-wrap break-all">我的值：{typeof conflict.local === "boolean" ? conflict.local ? "开启" : "关闭" : conflict.local || "未填写"}</FieldDescription>
             {!!review.account.pending_application_key && ["app_id", "platform_public_key", "private_key"].includes(conflict.field) && <FieldDescription>服务器有待启用密钥，请先采用服务器配置，再处理该密钥。</FieldDescription>}
-            <ToggleGroup aria-label={accountFieldLabels[conflict.field] + "冲突处理"} variant="outline" className="max-w-full flex-wrap"
+            <ToggleGroup aria-label={accountFieldLabels[conflict.field] + "冲突处理"} variant="outline" spacing={0} className="max-w-full flex-wrap"
               value={choices[conflict.field] ? [choices[conflict.field]!] : []} onValueChange={value => {
                 const next = value[0];
                 setChoices(previous => ({ ...previous, [conflict.field]: next === "local" || next === "remote" ? next : undefined }));
@@ -793,37 +1183,151 @@ export function AlipayAccountEditor({
       </Card>}
       <ErrorNotice error={reload.error} />
       {historical && (
-        <Alert>
+        <Alert className="rounded-xl px-4 py-3">
+          <Info aria-hidden="true" />
           <AlertTitle>旧版测试账号已停用</AlertTitle>
-          <AlertDescription>
-            <p>历史记录仍可查看。请添加状态为“已上线”的支付宝应用账号用于收款和查账。</p>
-            <Link to="/settings/accounts/new">添加支付宝账号</Link>
+          <AlertDescription className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+            <span className="min-w-0">历史记录仍可查看。请添加状态为“已上线”的支付宝应用账号用于收款和查账。</span>
+            <Link
+              to="/settings/accounts/new"
+              className={cn(
+                buttonVariants({ variant: "outline", size: "xs" }),
+                "shrink-0 self-start no-underline hover:no-underline sm:self-center",
+              )}
+            >
+              添加支付宝账号
+            </Link>
           </AlertDescription>
         </Alert>
       )}
-      {showSetupNotice && <Alert role="status">
-        <AlertTitle>{setupStatus}</AlertTitle>
-        <AlertDescription>
-          {!saved ? <p>填写账号名称并创建，再生成应用密钥、配置支付宝应用和收款码。</p>
-            : nextSetupGap ? <>
-              <p>账号补齐配置并通过查账后，才会接收新订单。</p>
-              <Button type="button" variant="outline" disabled={busy} onClick={() => {
-                setPanel(nextSetupGap.panel);
-                requestAnimationFrame(() => {
-                  const target = nextSetupGap.field ? document.getElementById(nextSetupGap.field)
-                    : form.current?.querySelector<HTMLElement>('[data-account-panel="collection"] input, [data-account-panel="collection"] button');
-                  target?.focus(); target?.scrollIntoView({ block: "nearest" });
-                });
-              }}>继续配置{nextSetupGap.label}</Button>
-            </> : <>
-              <p>请查看运行状态，核对查账连接和最近一次查账结果。</p>
-              <Link to="/system" className={buttonVariants({ variant: "outline" })}>查看运行状态</Link>
-            </>}
-          {dirty && saved && <p>以上为已保存的配置，当前修改尚未保存。</p>}
-        </AlertDescription>
-      </Alert>}
+      {showSetupNotice && (saved && setupGaps.length > 0 ? (() => {
+        const readinessSteps = [
+          {
+            key: "name",
+            label: "1. 账号名称",
+            done: Boolean(saved.name),
+            panel: "basic",
+            field: "alipay-name",
+          },
+          {
+            key: "app_id",
+            label: "2. App ID",
+            done: Boolean(saved.app_id),
+            panel: "application",
+            field: "alipay-app-id",
+          },
+          {
+            key: "app_key",
+            label: "3. 应用密钥",
+            done: Boolean(saved.application_public_key),
+            panel: "application",
+            field: "alipay-app-id",
+          },
+          {
+            key: "platform_key",
+            label: "4. 支付宝公钥",
+            done: Boolean(saved.platform_public_key),
+            panel: "application",
+            field: "alipay-platform-key",
+          },
+          {
+            key: "code",
+            label: "5. 收款码",
+            done: Boolean(saved.code_payload),
+            panel: "collection",
+            field: null,
+          },
+        ] as const;
+        const remainingCount = readinessSteps.filter((step) => !step.done).length;
+        return (
+        <Card size="sm" role="status" data-account-readiness>
+          <CardHeader>
+            <CardTitle className="flex flex-wrap items-center gap-2 text-sm">
+              <span>配置就绪度</span>
+              <StatusPill tone="warning">
+                还差 {remainingCount} 项
+              </StatusPill>
+            </CardTitle>
+            <CardDescription>
+              补齐以下配置并通过查账测试后即可接收新订单{dirty ? "（当前有未保存修改）" : ""}。
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {readinessSteps.map((step) => (
+                <Button
+                  key={step.key}
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => {
+                    if (tabbed) setPanel(step.panel);
+                    requestAnimationFrame(() => {
+                      const target = step.field
+                        ? document.getElementById(step.field)
+                        : form.current?.querySelector<HTMLElement>(
+                            '[data-account-collection] input, [data-account-collection] button',
+                          );
+                      target?.focus();
+                      target?.scrollIntoView({ block: "nearest" });
+                    });
+                  }}
+                  className={cn(
+                    "h-auto justify-start gap-2 rounded-lg px-3 py-2 text-left text-xs font-normal",
+                    step.done
+                      ? "border-emerald-500/25 bg-emerald-500/5 text-foreground"
+                      : "border-dashed text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {step.done ? (
+                    <CheckCircle2 className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                  ) : (
+                    <Circle className="size-3.5 shrink-0 text-amber-500" aria-hidden="true" />
+                  )}
+                  <span className="min-w-0 truncate">{step.label}</span>
+                </Button>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+        );
+      })() : (
+        <Alert role="status" className="rounded-xl px-4 py-3">
+          <Info aria-hidden="true" />
+          <AlertTitle>{setupStatus}</AlertTitle>
+          <AlertDescription
+            className={cn(
+              "flex flex-col gap-2",
+              saved && "sm:flex-row sm:items-center sm:justify-between sm:gap-4",
+            )}
+          >
+            {!saved ? (
+              <span>填写账号名称并创建，再生成应用密钥、配置支付宝应用和收款码。</span>
+            ) : (
+              <>
+                <span className="min-w-0">
+                  请查看运行状态，核对查账连接和最近一次查账结果。
+                  {dirty ? "（以上为已保存的配置，当前修改尚未保存。）" : ""}
+                </span>
+                <Link
+                  global
+                  to="/system"
+                  className={cn(
+                    buttonVariants({ variant: "outline", size: "xs" }),
+                    "shrink-0 self-start no-underline hover:no-underline sm:self-center",
+                  )}
+                >
+                  查看运行状态
+                </Link>
+              </>
+            )}
+          </AlertDescription>
+        </Alert>
+      ))}
       {savedMessage && (
-        <Alert role="status">
+        <Alert role="status" className="rounded-xl px-4 py-3">
+          <CheckCircle2 aria-hidden="true" />
           <AlertTitle>{savedMessage}</AlertTitle>
         </Alert>
       )}
@@ -854,6 +1358,7 @@ export function AlipayAccountEditor({
       <form
         id={formId}
         ref={form}
+        className="min-w-0"
         onInvalidCapture={event => {
           if (!tabbed || !(event.target instanceof HTMLElement)) return;
           const nextPanel = event.target.closest<HTMLElement>("[data-account-panel]")?.dataset.accountPanel;
@@ -864,7 +1369,7 @@ export function AlipayAccountEditor({
         }}
         onSubmit={(event) => {
           event.preventDefault();
-          submitSave(!creating && readyToCheck);
+          submitSave(readyToCheck);
         }}
       >
         <FieldSet disabled={editingBlocked || historical}>
@@ -898,7 +1403,7 @@ export function AlipayAccountEditor({
                   />
                   {errors.name && <FieldError id="alipay-name-error">{errors.name}</FieldError>}
                 </Field>
-                <Field orientation="horizontal" data-disabled={editingBlocked || historical || undefined}>
+                <Field orientation="horizontal" className="settings-toggle-card" data-disabled={editingBlocked || historical || undefined}>
                   <FieldContent className="min-w-0">
                     <FieldLabel htmlFor="alipay-enabled">接收新订单</FieldLabel>
                     <FieldDescription>
@@ -941,6 +1446,7 @@ export function AlipayAccountEditor({
                     />
                     {errors.app_id && <FieldError id="alipay-app-id-error">{errors.app_id}</FieldError>}
                   </Field>
+                  <Separator />
                   {pending && <Alert role="alert">
                     <AlertTitle>新应用密钥待启用</AlertTitle>
                     <AlertDescription>当前仍使用原密钥。上传下面的待启用应用公钥，再填入支付宝提供的公钥并验证启用。</AlertDescription>
@@ -1006,14 +1512,14 @@ export function AlipayAccountEditor({
                   </div>}
                   <FieldDescription>应用私钥保存在服务器，无需上传到支付宝。</FieldDescription>
                 </FieldSet>
-                {!pending && <Collapsible open={privateKeyOpen} onOpenChange={setPrivateKeyOpen} className="flex min-w-0 flex-col gap-2">
+                {!pending && !historical && <Collapsible open={privateKeyOpen} onOpenChange={setPrivateKeyOpen} className="flex min-w-0 flex-col">
                   <CollapsibleTrigger
                     render={<Button type="button" variant="outline" className="h-auto max-w-full justify-between whitespace-normal py-1.5" />}
                   >
                     <span className="min-w-0">导入已有应用私钥（可选）</span>
-                    <ChevronDown aria-hidden="true" data-icon="inline-end" className={cn("transition-transform motion-reduce:transition-none", privateKeyOpen && "rotate-180")} />
+                    <ChevronDown aria-hidden="true" data-icon="inline-end" className={cn("transition-transform duration-(--motion-fast) ease-(--motion-ease-move) motion-reduce:transition-none", privateKeyOpen && "rotate-180")} />
                   </CollapsibleTrigger>
-                  <FieldDescription>推荐由系统生成应用密钥；仅使用自己已有的密钥时才需要导入。</FieldDescription>
+                  <FieldDescription className="mt-2">推荐由系统生成应用密钥；仅使用自己已有的密钥时才需要导入。</FieldDescription>
                   <CollapsibleContent>
                     <Field className="pt-4" data-invalid={!!errors.private_key} data-disabled={editingBlocked || historical || undefined}>
                       <FieldLabel htmlFor="alipay-private-key">
@@ -1054,7 +1560,7 @@ export function AlipayAccountEditor({
                 </Collapsible>}
                 </AccountPanel>
                 <AccountPanel tabbed={tabbed} value="collection">
-                <FieldSet>
+                <FieldSet data-account-collection>
                   <FieldLegend>收款码</FieldLegend>
                   {!historical && <FieldDescription>
                     支持支付宝收款码或经营码。可以先保存草稿，填写收款码后再接收订单。
@@ -1084,56 +1590,79 @@ export function AlipayAccountEditor({
                 </AccountPanel>
               </FieldGroup>
             </CardContent>
-            <AccountFormFooter tabbed={tabbed}>
+            {!historical && (
+            <AccountFormFooter tabbed={tabbed} hideOnMobile={canStickySave && dirty}>
               {showFormActions && !creation.recovery && (
-              <OverlayActions className={tabbed ? "w-full" : undefined}>
-              <Button form={formId} type="submit" className={tabbed ? "h-auto min-h-8 min-w-0 whitespace-normal py-1.5 max-sm:flex-1" : undefined} disabled={editingBlocked || decoding || historical || (!saved && creation.conflict)}>
-                {saving && <Spinner data-icon="inline-start" />}
-                <span className="min-w-0">{saving ? "正在保存…" : creating ? "创建账号并继续" : readyToCheck ? "保存并测试连接" : "保存配置"}</span>
-              </Button>
-              {tabbed ? <DropdownMenu onOpenChange={open => { if (open) invalidDraftField.current = null; }}>
-                <DropdownMenuTrigger render={<Button type="button" variant="outline" size="icon" aria-label="更多账号操作" disabled={editingBlocked || historical} />}>
-                  <MoreHorizontal aria-hidden="true" />
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" side="top" aria-label="更多账号操作"
-                  finalFocus={() => invalidDraftField.current?.isConnected
-                    ? invalidDraftField.current
-                    : !form.current?.contains(document.activeElement)}>
-                  <DropdownMenuGroup>
-                    <DropdownMenuItem disabled={editingBlocked || decoding || historical || (!dirty && !!saved)} onClick={saveDraft}>
-                      保存草稿
-                    </DropdownMenuItem>
-                    {saved && <DropdownMenuItem disabled={editingBlocked || dirty || historical} onClick={() => check.mutate(saved.id)}>
-                      <RefreshCw aria-hidden="true" />重新测试连接
-                    </DropdownMenuItem>}
-                  </DropdownMenuGroup>
-                </DropdownMenuContent>
-              </DropdownMenu> : <>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={editingBlocked || decoding || historical || (!dirty && !!saved)}
-                onClick={saveDraft}
-              >
-                保存草稿
-              </Button>
-              {saved && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  disabled={editingBlocked || dirty || historical}
-                  onClick={() => check.mutate(saved.id)}
-                >
-                  <RefreshCw data-icon="inline-start" />
-                  重新测试连接
-                </Button>
+              <OverlayActions className={tabbed ? "w-full" : "justify-end"}>
+              {tabbed ? (
+                <>
+                  <DropdownMenu onOpenChange={open => { if (open) invalidDraftField.current = null; }}>
+                    <DropdownMenuTrigger render={<Button type="button" variant="outline" size="icon" aria-label="更多账号操作" disabled={editingBlocked} />}>
+                      <MoreHorizontal aria-hidden="true" />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" side="top" aria-label="更多账号操作"
+                      finalFocus={() => invalidDraftField.current?.isConnected
+                        ? invalidDraftField.current
+                        : !form.current?.contains(document.activeElement)}>
+                      <DropdownMenuGroup>
+                        <DropdownMenuItem disabled={editingBlocked || decoding || (!dirty && !!saved)} onClick={saveDraft}>
+                          保存草稿
+                        </DropdownMenuItem>
+                        {saved && savedReadyToCheck && <DropdownMenuItem disabled={editingBlocked || dirty} onClick={() => check.mutate(saved.id)}>
+                          <RefreshCw aria-hidden="true" />重新测试连接
+                        </DropdownMenuItem>}
+                      </DropdownMenuGroup>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                  <Button form={formId} type="submit" className="h-auto min-h-8 min-w-0 whitespace-normal py-1.5 max-sm:flex-1" disabled={editingBlocked || decoding || (!saved && creation.conflict)}>
+                    {saving && <Spinner data-icon="inline-start" />}
+                    <span className="min-w-0">{primarySaveLabel}</span>
+                  </Button>
+                </>
+              ) : (
+                <>
+                  {saved && savedReadyToCheck && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      disabled={editingBlocked || dirty}
+                      onClick={() => check.mutate(saved.id)}
+                    >
+                      <RefreshCw data-icon="inline-start" />
+                      重新测试连接
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={editingBlocked || decoding || (!dirty && !!saved)}
+                    onClick={saveDraft}
+                  >
+                    保存草稿
+                  </Button>
+                  <Button form={formId} type="submit" disabled={editingBlocked || decoding || (!saved && creation.conflict)}>
+                    {saving && <Spinner data-icon="inline-start" />}
+                    <span className="min-w-0">{primarySaveLabel}</span>
+                  </Button>
+                </>
               )}
-              </>}
               </OverlayActions>
               )}
             </AccountFormFooter>
+            )}
           </Card>
         </FieldSet>
+        {canStickySave && (
+          <StickyDirtyBar
+            dirty={dirty}
+            pending={saving}
+            disabled={editingBlocked || decoding}
+            formId={formId}
+            onReset={resetAccountDraft}
+            saveLabel={primarySaveLabel}
+            className="mt-4"
+          />
+        )}
       </form>
       <OperationNavigationDialog
         navigation={leavingCreation ? { blocked: true, hasDrafts: dirty, stay: () => setLeavingCreation(false),
@@ -1143,28 +1672,63 @@ export function AlipayAccountEditor({
       />
       {saved && (
         <AccountPanel tabbed={tabbed} value="usage">
-        <Card data-account-usage-card>
-          <CardHeader>
+        <Card data-account-usage-card data-settings-summary>
+          <CardHeader data-settings-summary-header>
             <CardTitle>使用情况</CardTitle>
+            <CardDescription>核对实时查账健康度、最近连接测试与已分配的业务网站。</CardDescription>
             {!historical && <CardAction className="max-w-full">
-              <Link to="/system" className={cn(buttonVariants({ variant: "outline" }), "h-auto max-w-full whitespace-normal py-1.5")}>查看运行状态</Link>
+              <Link global to="/system" className={buttonVariants({ variant: "outline", size: "sm" })}>查看运行状态</Link>
             </CardAction>}
           </CardHeader>
           <CardContent className="flex min-w-0 flex-col gap-4">
-            <dl className="flex min-w-0 flex-wrap gap-x-6 gap-y-3">
-              <div className="flex flex-wrap items-center gap-2"><dt className="text-muted-foreground">账号状态</dt><dd><Badge variant="outline">{accountState(saved)}</Badge></dd></div>
-              <div className="flex flex-wrap items-center gap-2"><dt className="text-muted-foreground">查账连接</dt><dd><Badge variant="outline">{accountHealth(saved)}</Badge></dd></div>
-              {!historical && <div className="flex flex-wrap items-center gap-2"><dt className="text-muted-foreground">收款状态</dt><dd><Badge variant="outline">{setupGaps.length ? "配置未完成" : !saved.enabled ? "已暂停新订单" : collectionReady ? "当前可收款" : "暂不可收款"}</Badge></dd></div>}
-              <div className="flex flex-wrap items-center gap-2"><dt className="text-muted-foreground">更新于</dt><dd>{dateTime(saved.updated_at)}</dd></div>
-            </dl>
-            {lastCheck && <div className="flex min-w-0 flex-col gap-1">
-              <dl className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-                <dt className="text-sm text-muted-foreground">最近连接测试</dt>
-                <dd><Badge variant={lastCheck.ok ? "outline" : "destructive"}>{lastCheck.ok ? "通过" : "未通过"}</Badge></dd>
-                <dd className="text-sm text-muted-foreground"><time dateTime={lastCheck.checked_at}>{dateTime(lastCheck.checked_at)}</time></dd>
-              </dl>
-              <p className="text-sm text-muted-foreground">{lastCheck.message}</p>
-            </div>}
+            <div className="settings-metric-grid">
+              <div className="settings-metric-tile">
+                <span className="settings-metric-label">账号状态</span>
+                <div className="pt-0.5">
+                  <StatusPill tone={accountStateTone(saved)}>
+                    {accountState(saved)}
+                  </StatusPill>
+                </div>
+              </div>
+              <div className="settings-metric-tile">
+                <span className="settings-metric-label">查账连接</span>
+                <div className="pt-0.5">
+                  <StatusPill tone={accountHealthTone(saved)}>
+                    {accountHealth(saved)}
+                  </StatusPill>
+                </div>
+              </div>
+              {!historical && (
+                <div className="settings-metric-tile">
+                  <span className="settings-metric-label">收款状态</span>
+                  <div className="pt-0.5">
+                    <StatusPill tone={setupGaps.length ? "warning" : !saved.enabled ? "neutral" : collectionReady ? "success" : "warning"}>
+                      {setupGaps.length ? "配置未完成" : !saved.enabled ? "已暂停新订单" : collectionReady ? "当前可收款" : "暂不可收款"}
+                    </StatusPill>
+                  </div>
+                </div>
+              )}
+              <div className="settings-metric-tile">
+                <span className="settings-metric-label">最后更新</span>
+                <span className="settings-metric-value">{dateTime(saved.updated_at)}</span>
+              </div>
+            </div>
+            {lastCheck && (
+              <div className="flex min-w-0 flex-col gap-1 rounded-lg border bg-muted/20 px-3.5 py-2.5">
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-medium text-foreground">最近连接测试</span>
+                    <StatusPill tone={lastCheck.ok ? "success" : "danger"}>
+                      {lastCheck.ok ? "通过" : "未通过"}
+                    </StatusPill>
+                  </div>
+                  <time className="text-xs text-muted-foreground tabular-nums" dateTime={lastCheck.checked_at}>
+                    {dateTime(lastCheck.checked_at)}
+                  </time>
+                </div>
+                <p className="text-xs leading-relaxed text-muted-foreground">{lastCheck.message}</p>
+              </div>
+            )}
             {dirty && <p className="text-sm text-muted-foreground">以上为已保存的配置，当前修改尚未保存。</p>}
             <div className="flex min-w-0 flex-col gap-2">
             <p className="text-sm text-muted-foreground">关联网站 · {saved.sites.length} 个</p>
@@ -1183,7 +1747,15 @@ export function AlipayAccountEditor({
             ) : (
               <p className="text-sm text-muted-foreground">尚未分配给网站。</p>
             )}
-            {!historical && <AccountSiteSettings key={saved.id} />}
+            {!historical && saved.configured && saved.enabled ? (
+              <AccountSiteSettings key={saved.id} />
+            ) : !historical ? (
+              <p className="text-xs text-muted-foreground">
+                {saved.configured
+                  ? "账号已暂停接收新订单，恢复启用后方可分配给其他网站。"
+                  : "补齐开放平台密钥与收款码后，即可分配给业务网站使用。"}
+              </p>
+            ) : null}
             </div>
             <Separator />
             <Item size="xs" className="px-0">
@@ -1235,6 +1807,7 @@ export function AlipayAccountEditor({
           <AlertDialogFooter>
             <AlertDialogCancel disabled={busy}>取消</AlertDialogCancel>
             <AlertDialogAction
+              variant={confirmation === "delete" ? "destructive" : "default"}
               disabled={editingBlocked}
               aria-busy={busy || undefined}
               onClick={(event) => {
