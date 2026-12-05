@@ -7,6 +7,7 @@ import {
   resolveCheckoutLocale,
 } from "../../shared/checkout-i18n.ts";
 import type { PublicCheckoutProjection } from "../../orders/model.ts";
+import { WEB_ASSET_URLS } from "./assets.ts";
 import { checkoutFrontend } from "./checkout-frontend.ts";
 import {
   initialCheckoutState,
@@ -170,7 +171,9 @@ export function renderCheckoutPage(input: CheckoutPageInput): string {
       ? '<link rel="icon" type="image/png" href="' +
         escapeHtml(`${initial.logoBaseUrl}?v=${logoVersion}`) +
         '">'
-      : "";
+      : '<link rel="icon" type="image/svg+xml" href="' +
+        escapeHtml(WEB_ASSET_URLS.defaultFavicon) +
+        '">';
   const qrPreloadTag =
     initialVisualState === "UNPAID" && initial.qrAvailable && initial.qrUrl
       ? '<link rel="preload" as="image" href="' + escapeHtml(initial.qrUrl) + '" fetchpriority="high">'
@@ -254,7 +257,9 @@ export function renderCheckoutRejection(
   return '<!doctype html><html lang="' + escapeHtml(locale) + '"><head><meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width, initial-scale=1">' +
     '<meta name="text-scale" content="scale"><meta name="color-scheme" content="light dark">' +
-    '<title>' + message + '</title><style nonce="' + escapeHtml(cspNonce) + '">' +
+    '<title>' + message + '</title><link rel="icon" type="image/svg+xml" href="' +
+    escapeHtml(WEB_ASSET_URLS.defaultFavicon) +
+    '"><style nonce="' + escapeHtml(cspNonce) + '">' +
     ':root{color-scheme:light dark;font-family:system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;background:#fff;color:#171717;--muted:#525252;--border:#d4d4d4;--focus:#525252}' +
     '*{box-sizing:border-box}body{margin:0;min-width:320px;min-height:100svh;display:grid;place-items:center;padding:24px}' +
     'main{width:100%;max-width:30rem}h1{margin:8px 0 16px;font-size:1.5rem;line-height:1.4;overflow-wrap:anywhere}p{margin:0 0 16px;line-height:1.7;color:var(--muted)}' +

@@ -88,7 +88,7 @@ export const DEFAULT_CHECKOUT_HELP_LABEL = "商家帮助" as const;
 
 export const DEFAULT_CHECKOUT_COPY = Object.freeze({
   paymentInstructionsDesktop:
-    "打开支付宝“扫一扫”，严格按 {amount} 付款，切勿修改金额。",
+    "打开支付宝「扫一扫」，严格按 {amount} 付款，切勿修改金额。",
   expiredDetail:
     "如已完成付款，请点击“刷新付款状态”；若仍未确认，请联系商家，勿重复付款。",
   disputedDetail: "请勿重复付款，联系商家核对付款记录即可。",

@@ -19,6 +19,7 @@ import {
   AlertCircle,
   ArrowLeft,
   Ban,
+  Check,
   CheckCircle2,
   Clock,
   Copy,
@@ -140,6 +141,7 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
     [launchingAlipay, setLaunchingAlipay] = useState(false),
     [launchHint, setLaunchHint] = useState(""),
     [copyToast, setCopyToast] = useState(""),
+    [copiedField, setCopiedField] = useState<"amount" | "orderNo" | null>(null),
     [autoReturnLeft, setAutoReturnLeft] = useState<number | null>(null),
     [autoReturnCancelled, setAutoReturnCancelled] = useState(false),
     [manualLocale, setManualLocale] = useState<ResolvedCheckoutLocale | null>(null);
@@ -248,19 +250,27 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
     systemName,
     messages.qr,
   );
-  function showCopyToast(message: string) {
+  function showCopyToast(message: string, field: "amount" | "orderNo" | null = null) {
     if (!mounted.current) return;
     download.clearMessage();
     setCopyToast(message);
+    setCopiedField(field);
     if (copyToastTimer.current !== null) window.clearTimeout(copyToastTimer.current);
     copyToastTimer.current = window.setTimeout(() => {
       copyToastTimer.current = null;
-      if (mounted.current) setCopyToast("");
+      if (mounted.current) {
+        setCopyToast("");
+        setCopiedField(null);
+      }
     }, 2400);
   }
-  async function handleCopyValue(value: string, successMessage: string) {
+  async function handleCopyValue(
+    value: string,
+    successMessage: string,
+    field: "amount" | "orderNo",
+  ) {
     const copied = await copyCheckoutAmount(value);
-    showCopyToast(copied ? successMessage : messages.copyUnsupported);
+    showCopyToast(copied ? successMessage : messages.copyUnsupported, copied ? field : null);
   }
   useEffect(() => {
     if (!canPay) {
@@ -1083,7 +1093,7 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
                           <Button
                             type="button"
                             variant="ghost"
-                            className="checkout-copy-trigger h-auto min-h-0 min-w-0 max-w-full rounded-md border-0 bg-transparent! p-0 text-[2.25rem] leading-none font-semibold tracking-tight whitespace-nowrap tabular-nums text-foreground hover:bg-transparent! lg:text-[2.5rem]"
+                            className="group checkout-copy-trigger inline-flex h-auto min-h-0 min-w-0 max-w-full items-center justify-center rounded-md border-0 bg-transparent! p-0 text-[2.25rem] leading-none font-semibold tracking-tight whitespace-nowrap tabular-nums text-foreground hover:bg-transparent! lg:text-[2.5rem]"
                             data-payable-amount
                             data-checkout-money-digits={amountIntegerDigits}
                             aria-label={messages.copyAmountAria(formattedAmount)}
@@ -1092,10 +1102,22 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
                               void handleCopyValue(
                                 exactPayableText,
                                 messages.copyAmountSuccess(formattedAmount),
+                                "amount",
                               )
                             }
                           >
                             {formattedAmount}
+                            {copiedField === "amount" ? (
+                              <Check
+                                className="ml-[0.18em] size-[0.36em] shrink-0 text-emerald-600 dark:text-emerald-400"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <Copy
+                                className="ml-[0.18em] size-[0.36em] shrink-0 text-muted-foreground/55 transition-colors group-hover:text-muted-foreground"
+                                aria-hidden="true"
+                              />
+                            )}
                           </Button>
                         ) : (
                           <strong
@@ -1341,7 +1363,7 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
                                 type="button"
                                 variant="ghost"
                                 className={cn(
-                                  "checkout-copy-trigger block h-auto min-h-0 min-w-0 max-w-full border-0 bg-transparent! p-0 text-[length:inherit] leading-[inherit] break-all whitespace-normal text-right font-medium text-foreground tabular-nums hover:bg-transparent!",
+                                  "group checkout-copy-trigger block h-auto min-h-0 min-w-0 max-w-full border-0 bg-transparent! p-0 text-[length:inherit] leading-[inherit] break-all whitespace-normal text-right font-medium text-foreground tabular-nums hover:bg-transparent!",
                                   useTwoColumns && "md:text-left",
                                 )}
                                 data-merchant-order-no
@@ -1351,10 +1373,22 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
                                   void handleCopyValue(
                                     order.merchant_order_no,
                                     messages.copyOrderNoSuccess,
+                                    "orderNo",
                                   )
                                 }
                               >
                                 {order.merchant_order_no}
+                                {copiedField === "orderNo" ? (
+                                  <Check
+                                    className="ml-1 inline-block size-3 shrink-0 align-[-0.125em] text-emerald-600 dark:text-emerald-400"
+                                    aria-hidden="true"
+                                  />
+                                ) : (
+                                  <Copy
+                                    className="ml-1 inline-block size-3 shrink-0 align-[-0.125em] text-muted-foreground/55 transition-colors group-hover:text-muted-foreground"
+                                    aria-hidden="true"
+                                  />
+                                )}
                               </Button>
                             </dd>
                           </div>

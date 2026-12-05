@@ -374,9 +374,9 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
     },
     instructions: {
       desktop: (amount) =>
-        `打开支付宝“扫一扫”，严格按 ${amount} 付款，切勿修改金额。`,
+        `打开支付宝「扫一扫」，严格按 ${amount} 付款，切勿修改金额。`,
       mobileLaunch: (amount) =>
-        `点“打开支付宝”或扫码，严格按 ${amount} 付款`,
+        `点「打开支付宝」或扫码，严格按 ${amount} 付款`,
       mobileScan: (amount) =>
         `点击二维码放大保存后用支付宝扫码，严格按 ${amount} 付款`,
     },
