@@ -139,7 +139,12 @@ import {
 import { SettingsFieldError } from "../settings/validation.ts";
 import { collectionCodeError } from "../shared/collection-code.ts";
 import { APP_VERSION } from "../version.ts";
-import { OfficialUpdateChecker, UpdateCheckUnavailable } from "../update/checker.ts";
+import {
+  OfficialUpdateChecker,
+  UpdateCheckUnavailable,
+  type OfficialUpdateChannel,
+  type OfficialUpdateResult,
+} from "../update/checker.ts";
 import { SelfUpdateError, SelfUpdateService, selfUpdateApplyRequestSchema } from "../update/self-update.ts";
 import { PublicCheckoutRateLimiter } from "./public-checkout-rate-limit.ts";
 import { parseStrictJson, StrictJsonError } from "./strict-json.ts";
@@ -149,7 +154,7 @@ import {
   renderCheckoutRejection,
 } from "./web/checkout.ts";
 import { CollectionCodeRenderError, CollectionCodeSvgCache } from "./web/collection-code.ts";
-import { WEB_ASSET_PATHS, webAsset } from "./web/assets.ts";
+import { WEB_ASSET_PATHS, WEB_ASSET_URLS, webAsset } from "./web/assets.ts";
 import { loadAdminFrontend } from "./web/admin.ts";
 import { type HttpErrorCode } from "./error-codes.ts";
 import { systemAnalytics } from "./system-analytics.ts";
@@ -279,7 +284,9 @@ export interface AppDependencies {
   readonly startedAt: Date;
   readonly clock?: (() => number) | undefined;
   readonly demoMode?: boolean;
-  readonly updateChecker?: (Pick<OfficialUpdateChecker, "check"> & Partial<Pick<OfficialUpdateChecker, "refreshAfterSeconds">>) | undefined;
+  readonly updateChecker?: ({
+    check(channel?: OfficialUpdateChannel, options?: { refresh?: boolean }): Promise<OfficialUpdateResult>;
+  } & Partial<Pick<OfficialUpdateChecker, "refreshAfterSeconds">>) | undefined;
   readonly selfUpdate?: (Pick<SelfUpdateService, "status" | "apply"> & Partial<Pick<SelfUpdateService, "guardMaintenanceStart">>) | undefined;
   readonly backupHealth?: (() => BackupHealth | PromiseLike<BackupHealth>) | undefined;
   readonly ledger?: LedgerStore | undefined;
@@ -450,7 +457,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   app.use("*", httpActivityMiddleware<AppEnvironment>({
     database: dependencies.database, recorder: dependencies.activity, clock: dependencies.clock,
     requestId: context => context.get("requestId"), sourceAddress: context => remoteAddress(context, dependencies.config.trustedProxy),
-    isStaticAsset: path => path.startsWith("/admin/assets/") || path.startsWith("/assets/") ||
+    isStaticAsset: path => path === "/favicon.ico" || path.startsWith("/admin/assets/") || path.startsWith("/assets/") ||
       adminFrontend?.assets.has(path) === true || WEB_ASSET_PATHS.some(asset => asset === path),
   }));
 
@@ -567,6 +574,11 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       return context.body(asset.body);
     });
   }
+
+  app.get("/favicon.ico", (context) => {
+    context.header("cache-control", "public, max-age=86400");
+    return context.redirect(WEB_ASSET_URLS.defaultFavicon, 302);
+  });
 
   app.get("/", (context) => context.redirect("/admin/", 302));
   const serveAdmin: MiddlewareHandler<AppEnvironment> = async (context) => {
@@ -4492,12 +4504,14 @@ function serializeWebhookDeliverySummary(summary: WebhookDeliverySummary, remind
     reminder_ignored: reminderIgnored,
     is_latest: summary.isLatest,
     redelivery_blocked_reason: summary.redeliveryBlockedReason,
+    last_http_status: summary.lastHttpStatus,
     event: {
       event_type: summary.eventType,
       order_id: summary.orderId,
     },
     target: {
       format: summary.targetFormat,
+      target_url: summary.targetUrl,
       url_fingerprint: summary.targetUrlFingerprint,
     },
   };

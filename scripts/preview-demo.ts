@@ -24,7 +24,7 @@ import { createApp, type AppDependencies } from "../src/http/app.ts";
 import { SettingsError } from "../src/settings/store.ts";
 import { systemAnalytics } from "../src/http/system-analytics.ts";
 import { renderCollectionCodeSvg } from "../src/http/web/collection-code.ts";
-import { OfficialUpdateChecker, UpdateCheckUnavailable } from "../src/update/checker.ts";
+import { OfficialUpdateChecker } from "../src/update/checker.ts";
 import { ActivityRecorder } from "../src/audit/activity.ts";
 import { createAsyncBackupHealthProvider } from "../src/backup/health.ts";
 import { createApplicationHost } from "../src/maintenance/host.ts";
@@ -542,7 +542,14 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
           reconciliationHealth: () => ({ ...healthy(), pendingOrders: systemAnalytics(currentDb, 7, liveNow()).pending.orders, continuationPending: false }),
           webhookHealth: () => ({ ...healthy(), pendingDeliveries: currentWebhooks.counts().pending, deadLetters: currentWebhooks.counts().dead }),
           // Official metadata checks never start payment transports.
-          updateChecker: options.updateChecker ?? { check: async () => { throw new UpdateCheckUnavailable(3600); } },
+          updateChecker: options.updateChecker ?? {
+            check: async () => ({
+              status: "disabled" as const,
+              current_version: APP_VERSION,
+              checked_at: new Date(liveNow()).toISOString(),
+              reason: "当前预览环境未启用官方更新检查。",
+            }),
+          },
         };
         const app = createApp({ ...dependencies, demoMode: !options.interactive });
         // Payer pages always retain the demo bootstrap and disabled payment probes.

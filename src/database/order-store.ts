@@ -1314,7 +1314,10 @@ function insertOrderEvent(
       remoteAddressHash: input.audit?.remoteAddressHash,
       action: input.type === "CREATED" ? "orders.created" : input.type === "CHECKOUT_CLOSED" ? "orders.checkout_closed" : "orders.checkout_expired",
       outcome: "SUCCESS", subjectType: "order", subjectId: input.orderId,
-      context: auditSiteContext(connection, String(order.api_client_id)),
+      context: {
+        ...auditSiteContext(connection, String(order.api_client_id)),
+        ...(automatic ? { sourceAddress: null, userAgent: null } : {}),
+      },
       details: {
         order_id: input.orderId,
         order_version: input.sequence,

@@ -31,14 +31,15 @@ export function overviewQueries(clientId: string | null, range: 7 | 30 | 90) {
     }),
     orders: queryOptions({
       queryKey: ["orders", "recent", clientId] as QueryKey,
-      queryFn: ({ signal }) => result(api.listAdministratorOrders({ query: { limit: 5, ...(clientId ? { api_client_id: clientId } : {}) }, signal })),
+      queryFn: ({ signal }) => result(api.listAdministratorOrders({ query: { limit: 8, ...(clientId ? { api_client_id: clientId } : {}) }, signal })),
       refetchInterval: 60_000,
       refetchIntervalInBackground: false,
       refetchOnMount: "always",
     }),
     work: queryOptions({
       queryKey: ["work-items", "recent", clientId, "priority"] as QueryKey,
-      queryFn: ({ signal }) => result(api.listAdministratorWorkItems({ query: { limit: 4, sort_by: "priority", sort_order: "desc", ...(clientId ? { api_client_id: clientId } : {}) }, signal })),
+      queryFn: ({ signal }) => result(api.listAdministratorWorkItems({ query: { limit: 6, sort_by: "priority", sort_order: "desc", ...(clientId ? { api_client_id: clientId } : {}) }, signal })),
+      enabled: Boolean(clientId),
       refetchInterval: 60_000,
       refetchIntervalInBackground: false,
       refetchOnMount: "always",
@@ -88,17 +89,18 @@ export function orderFilters(search: URLSearchParams) {
   };
 }
 
-export function ordersQuery(clientId: string | null, list: ListRead<OrderSort>, cursor: string | undefined, payment: PaymentStatus | undefined, checkout: CheckoutStatus | undefined, accountId?: string) {
+export function ordersQuery(clientId: string | null, list: ListRead<OrderSort>, cursor: string | undefined, payment: PaymentStatus | undefined, checkout: CheckoutStatus | undefined, accountId?: string, filterClientId?: string) {
   const api = workspaceApi(clientId);
+  const effectiveClientId = clientId ?? (filterClientId || null);
   return queryOptions({
-    ...retainListData(["orders", clientId, payment, checkout, accountId], list.query),
-    queryKey: ["orders", payment, checkout, cursor, list.scope, clientId, accountId] as QueryKey,
+    ...retainListData(["orders", clientId, filterClientId, payment, checkout, accountId], list.query),
+    queryKey: ["orders", payment, checkout, cursor, list.scope, clientId, accountId, filterClientId] as QueryKey,
     queryFn: ({ signal }) => result(api.listAdministratorOrders({
       signal,
       query: {
         limit: 20,
         ...list.apiQuery,
-        ...(clientId ? { api_client_id: clientId } : {}),
+        ...(effectiveClientId ? { api_client_id: effectiveClientId } : {}),
         ...(payment ? { payment_status: payment } : {}),
         ...(checkout ? { checkout_status: checkout } : {}),
         ...(accountId ? { alipay_account_id: accountId } : {}),
@@ -113,17 +115,18 @@ export function notificationStatus(search: URLSearchParams): WebhookDeliveryStat
   return ["PENDING", "LEASED", "RETRY_WAIT", "ACKNOWLEDGED", "DEAD_LETTER"].includes(status ?? "") ? status as WebhookDeliveryStatus : undefined;
 }
 
-export function notificationsQuery(clientId: string | null, list: ListRead<NotificationSort>, cursor: string | undefined, status: WebhookDeliveryStatus | undefined) {
+export function notificationsQuery(clientId: string | null, list: ListRead<NotificationSort>, cursor: string | undefined, status: WebhookDeliveryStatus | undefined, filterClientId?: string) {
   const api = workspaceApi(clientId);
+  const effectiveClientId = clientId ?? (filterClientId || null);
   return queryOptions({
-    ...retainListData(["notifications", clientId, status], list.query),
-    queryKey: ["notifications", status, cursor, list.scope, clientId] as QueryKey,
+    ...retainListData(["notifications", clientId, filterClientId, status], list.query),
+    queryKey: ["notifications", status, cursor, list.scope, clientId, filterClientId] as QueryKey,
     queryFn: ({ signal }) => result(api.listWebhookDeliveries({
       signal,
       query: {
         limit: 20,
         ...list.apiQuery,
-        ...(clientId ? { api_client_id: clientId } : {}),
+        ...(effectiveClientId ? { api_client_id: effectiveClientId } : {}),
         ...(status ? { status } : {}),
         ...(cursor ? { cursor } : {}),
       },

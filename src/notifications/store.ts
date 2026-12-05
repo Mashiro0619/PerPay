@@ -152,10 +152,12 @@ export interface WebhookDeliveryPage {
 export interface WebhookDeliverySummary {
   readonly isLatest: boolean;
   readonly redeliveryBlockedReason: "payment_confirmation_revoked" | null;
+  readonly lastHttpStatus: number | null;
   readonly delivery: WebhookDelivery;
   readonly eventType: string;
   readonly orderId: string;
   readonly targetFormat: WebhookTargetFormat;
+  readonly targetUrl: string;
   readonly targetUrlFingerprint: string;
 }
 
@@ -1154,7 +1156,11 @@ export class WebhookStore {
       const rows = connection
         .prepare(
           `SELECT delivery.*, outbox.event_type, outbox.aggregate_id,
-                  target.target_format, target.url_fingerprint,
+                  target.target_format, target.target_url, target.url_fingerprint,
+                  (SELECT attempt.http_status FROM webhook_attempts AS attempt
+                    WHERE attempt.delivery_id = delivery.delivery_id
+                      AND attempt.outcome != 'STARTED'
+                    ORDER BY attempt.attempt_number DESC LIMIT 1) AS last_http_status,
                   (SELECT newer.delivery_id FROM webhook_deliveries AS newer
                     WHERE newer.outbox_event_id = delivery.outbox_event_id
                       AND newer.target_id = delivery.target_id ORDER BY newer.generation DESC LIMIT 1) AS latest_delivery_id,
@@ -1176,10 +1182,14 @@ export class WebhookStore {
         deliveries: pageRows.map((row) => ({
           isLatest: row.latest_delivery_id === row.delivery_id,
           redeliveryBlockedReason: row.redelivery_blocked_reason,
+          lastHttpStatus: row.last_http_status === null
+            ? null
+            : toSafeInteger(row.last_http_status, "webhook HTTP status"),
           delivery: mapDelivery(row),
           eventType: row.event_type,
           orderId: row.aggregate_id,
           targetFormat: row.target_format,
+          targetUrl: row.target_url,
           targetUrlFingerprint: row.url_fingerprint,
         })),
         nextCursor: hasMore && last
@@ -1251,9 +1261,11 @@ interface DeliveryRow {
 interface DeliverySummaryRow extends DeliveryRow {
   readonly latest_delivery_id: string;
   readonly redelivery_blocked_reason: "payment_confirmation_revoked" | null;
+  readonly last_http_status: bigint | number | null;
   readonly event_type: string;
   readonly aggregate_id: string;
   readonly target_format: WebhookTargetFormat;
+  readonly target_url: string;
   readonly url_fingerprint: string;
 }
 

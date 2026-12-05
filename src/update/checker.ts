@@ -23,6 +23,15 @@ export interface OfficialUpdate {
   readonly checked_at: string;
 }
 
+export interface OfficialUpdateDisabled {
+  readonly status: "disabled";
+  readonly current_version: string;
+  readonly checked_at: string;
+  readonly reason: string;
+}
+
+export type OfficialUpdateResult = OfficialUpdate | OfficialUpdateDisabled;
+
 interface PublishedRelease {
   readonly version: string;
   readonly url: string;

@@ -9099,12 +9099,16 @@ components:
         orders:
           type: object
           additionalProperties: false
-          required: [created, unpaid, confirmed, disputed, closed, expired]
+          required: [created, unpaid, confirmed, disputed, ever_confirmed, closed, expired]
           properties:
             created: { type: integer, minimum: 0 }
             unpaid: { type: integer, minimum: 0 }
             confirmed: { type: integer, minimum: 0 }
             disputed: { type: integer, minimum: 0 }
+            ever_confirmed:
+              type: integer
+              minimum: 0
+              description: 时间窗口内新建且曾确认过收款的订单数（包含当前有效确认与后续转为争议的订单）。
             closed: { type: integer, minimum: 0 }
             expired: { type: integer, minimum: 0 }
         confirmations:
@@ -10198,7 +10202,29 @@ components:
       additionalProperties: false
       required: [data]
       properties:
-        data: { $ref: '#/components/schemas/OfficialUpdate' }
+        data:
+          oneOf:
+            - { $ref: '#/components/schemas/OfficialUpdate' }
+            - { $ref: '#/components/schemas/OfficialUpdateDisabled' }
+    OfficialUpdateDisabled:
+      type: object
+      additionalProperties: false
+      required: [status, current_version, checked_at, reason]
+      properties:
+        status:
+          type: string
+          enum: [disabled]
+          description: 当前运行环境未启用官方在线更新检查
+        current_version: { type: string, pattern: '^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$', maxLength: 64 }
+        checked_at:
+          type: string
+          format: date-time
+          description: 服务端返回禁用状态的时间
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: 未启用在线更新检查的原因说明
     OfficialUpdate:
       type: object
       additionalProperties: false
@@ -12869,6 +12895,11 @@ components:
               description: Latest delivery for the event and target, independent of pagination. Writes still revalidate eligibility.
             redelivery_blocked_reason:
               $ref: '#/components/schemas/WebhookRedeliveryBlockedReason'
+            last_http_status:
+              type: [integer, 'null']
+              minimum: 100
+              maximum: 599
+              description: 最近一次已完成投递尝试的对端 HTTP 状态码；尚无响应时为 null。
             order_summary:
               anyOf:
                 - { $ref: '#/components/schemas/OrderIdentitySummary' }
@@ -12883,9 +12914,10 @@ components:
             target:
               type: object
               additionalProperties: false
-              required: [format, url_fingerprint]
+              required: [format, target_url, url_fingerprint]
               properties:
                 format: { type: string, enum: [NATIVE_JSON_V1, EPAY_V1, EPAY_V2] }
+                target_url: { $ref: '#/components/schemas/NotifyUrl' }
                 url_fingerprint: { $ref: '#/components/schemas/Sha256Fingerprint' }
       unevaluatedProperties: false
     WebhookDeliveryPageEnvelope:

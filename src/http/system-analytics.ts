@@ -18,6 +18,7 @@ export interface SystemAnalytics {
     readonly unpaid: number;
     readonly confirmed: number;
     readonly disputed: number;
+    readonly ever_confirmed: number;
     readonly closed: number;
     readonly expired: number;
   };
@@ -108,6 +109,7 @@ function readAnalytics(
       SUM(CASE WHEN payment_status = 'UNPAID' THEN 1 ELSE 0 END) AS unpaid,
       SUM(CASE WHEN payment_status = 'CONFIRMED' THEN 1 ELSE 0 END) AS confirmed,
       SUM(CASE WHEN payment_status = 'DISPUTED' THEN 1 ELSE 0 END) AS disputed,
+      SUM(CASE WHEN payment_status IN ('CONFIRMED', 'DISPUTED') THEN 1 ELSE 0 END) AS ever_confirmed,
       SUM(CASE WHEN checkout_status = 'CLOSED' THEN 1 ELSE 0 END) AS closed,
       SUM(CASE WHEN checkout_status = 'EXPIRED' OR (checkout_status = 'OPEN' AND expires_at <= ?) THEN 1 ELSE 0 END) AS expired
     FROM payment_orders
@@ -217,6 +219,7 @@ function readAnalytics(
       unpaid: integer(orders.unpaid),
       confirmed: integer(orders.confirmed),
       disputed: integer(orders.disputed),
+      ever_confirmed: integer(orders.ever_confirmed),
       closed: integer(orders.closed),
       expired: integer(orders.expired),
     },

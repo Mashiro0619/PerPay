@@ -144,9 +144,19 @@ const CORE_CATEGORY = `CASE
   WHEN action LIKE 'backup.%' OR action LIKE 'maintenance.%' OR action LIKE 'history.archive.%' OR action = 'system.update_requested' THEN 'maintenance'
   ELSE 'other' END`;
 const ACTIVITY_CATEGORY = `CASE WHEN action LIKE 'backup.%' OR action LIKE 'maintenance.%' OR action LIKE 'history.archive.%' OR action = 'system.update_requested' THEN 'maintenance' WHEN source_type = 'HTTP' THEN 'requests' WHEN source_type = 'BACKGROUND' THEN 'background' WHEN source_type = 'MAINTENANCE' THEN 'maintenance' ELSE 'other' END`;
+const CORE_ACTION = `CASE
+  WHEN e.action = 'work_items.ignore_all'
+   AND (
+     json_extract(e.details_json, '$.ignore_scope') = 'single'
+     OR (json_extract(e.details_json, '$.ignore_scope') = 'selected'
+         AND json_extract(e.details_json, '$.selected_count') = 1)
+   ) THEN 'work_items.ignore'
+  WHEN e.action = 'work_items.ignore_all'
+   AND json_extract(e.details_json, '$.ignore_scope') = 'selected' THEN 'work_items.ignore_selected'
+  ELSE e.action END`;
 function coreProjection(includeEvidence: boolean): string {
   return `SELECT 'core' AS source, e.sequence, e.event_id, e.occurred_at, e.occurred_at AS first_occurred_at, e.occurred_at AS last_occurred_at,
-    ${CORE_CATEGORY} AS category, e.action, e.outcome, e.actor_type, e.actor_id, e.subject_type, e.subject_id,
+    ${CORE_CATEGORY} AS category, ${CORE_ACTION} AS action, e.outcome, e.actor_type, e.actor_id, e.subject_type, e.subject_id,
     e.request_id, c.activity_id, COALESCE(c.site_id, CASE WHEN e.subject_type = 'website' AND e.subject_id != 'defaults' THEN e.subject_id END) AS site_id,
     c.site_name, c.source_address, c.user_agent, CASE WHEN c.event_id IS NOT NULL THEN 1 ELSE 0 END AS context_recorded,
     'CORE' AS source_type, 1 AS event_count, 0 AS is_aggregate, NULL AS duration_ms,
@@ -317,7 +327,7 @@ export function queryAuditEvent(database: ReadDatabase, source: string, eventId:
     const activityId = textOrNull(row.activity_id);
     const related: AuditRelatedEvent[] = [];
     if (activityId) {
-      const core = db.prepare("SELECT 'core' AS source, e.event_id, e.action, e.occurred_at, e.outcome FROM audit_events e JOIN audit_event_context c USING(event_id) WHERE c.activity_id = ? ORDER BY e.sequence").all(activityId) as AuditRow[];
+      const core = db.prepare(`SELECT 'core' AS source, e.event_id, ${CORE_ACTION} AS action, e.occurred_at, e.outcome FROM audit_events e JOIN audit_event_context c USING(event_id) WHERE c.activity_id = ? ORDER BY e.sequence`).all(activityId) as AuditRow[];
       const activities = db.prepare("SELECT 'activity' AS source, event_id, action, occurred_at, outcome FROM activity_events WHERE activity_id = ? AND occurred_at >= ? ORDER BY sequence").all(activityId, Math.max(0, now - ACTIVITY_RETENTION_DAYS * DAY)) as AuditRow[];
       related.push(...[...core, ...activities].filter(entry => entry.source !== source || entry.event_id !== eventId).map(relatedProjection));
     }
@@ -327,7 +337,7 @@ export function queryAuditEvent(database: ReadDatabase, source: string, eventId:
       if (!Array.isArray(explicitIds) || explicitIds.length > 10_000 || explicitIds.some(id => typeof id !== "string" || id.length > 128)) throw unavailable();
       const ids = [...new Set(explicitIds as string[])];
       if (ids.length > 0) {
-        const explicit = db.prepare(`SELECT 'core' AS source, event_id, action, occurred_at, outcome FROM audit_events WHERE event_id IN (${ids.map(() => "?").join(",")})`).all(...ids) as AuditRow[];
+        const explicit = db.prepare(`SELECT 'core' AS source, e.event_id, ${CORE_ACTION} AS action, e.occurred_at, e.outcome FROM audit_events e WHERE e.event_id IN (${ids.map(() => "?").join(",")})`).all(...ids) as AuditRow[];
         const seen = new Set(related.map(entry => entry.source + ":" + entry.event_id));
         for (const entry of explicit) if (!seen.has("core:" + String(entry.event_id))) related.push(relatedProjection(entry));
       }
@@ -382,7 +392,7 @@ function rememberFact(map: Map<string, MetadataFact>, key: string, fact: Metadat
 }
 function metadataProjection(source: AuditSource): string {
   return source === "core"
-    ? `SELECT e.sequence, e.event_id, e.occurred_at, e.action, ${CORE_CATEGORY} AS category,
+    ? `SELECT e.sequence, e.event_id, e.occurred_at, ${CORE_ACTION} AS action, ${CORE_CATEGORY} AS category,
         COALESCE(c.site_id, CASE WHEN e.subject_type = 'website' AND e.subject_id != 'defaults' THEN e.subject_id END) AS site_id, c.site_name
         FROM audit_events e LEFT JOIN audit_event_context c USING(event_id)`
     : `SELECT sequence, event_id, occurred_at, action, ${ACTIVITY_CATEGORY} AS category, site_id, site_name FROM activity_events`;

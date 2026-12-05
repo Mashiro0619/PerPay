@@ -290,6 +290,7 @@ export type SystemAnalytics = {
         unpaid: number;
         confirmed: number;
         disputed: number;
+        ever_confirmed: number;
         closed: number;
         expired: number;
     };
@@ -712,7 +713,13 @@ export type AdminLoginEnvelope = {
     };
 };
 export type OfficialUpdateEnvelope = {
-    data: OfficialUpdate;
+    data: OfficialUpdate | OfficialUpdateDisabled;
+};
+export type OfficialUpdateDisabled = {
+    status: 'disabled';
+    current_version: string;
+    checked_at: string;
+    reason: string;
 };
 export type OfficialUpdate = {
     status: 'update_available' | 'up_to_date' | 'ahead';
@@ -1717,6 +1724,7 @@ export type WebhookDeliverySummary = WebhookDeliveryFields & {
     reminder_ignored?: boolean;
     is_latest: boolean;
     redelivery_blocked_reason?: WebhookRedeliveryBlockedReason;
+    last_http_status?: number | null;
     order_summary?: OrderIdentitySummary | null;
     event: {
         event_type: string;
@@ -1724,6 +1732,7 @@ export type WebhookDeliverySummary = WebhookDeliveryFields & {
     };
     target: {
         format: 'NATIVE_JSON_V1' | 'EPAY_V1' | 'EPAY_V2';
+        target_url: NotifyUrl;
         url_fingerprint: Sha256Fingerprint;
     };
 };
