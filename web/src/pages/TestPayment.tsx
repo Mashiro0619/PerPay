@@ -1,50 +1,47 @@
+import { useId, useLayoutEffect, useMemo, useRef, type FormEvent } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { AlertCircle } from "lucide-react";
+import { api, result } from "@/api/client";
+import { isAccountProductionReady } from "@/lib/alipay-accounts";
 import { SitePicker } from "@/components/site-picker";
-import { useId, useLayoutEffect, useRef, type FormEvent } from "react";
-import { ArrowLeft, AlertCircle } from "lucide-react";
-import { Link } from "@/navigation";
+import { Link, useDetailBack } from "@/navigation";
+import { useWorkspace } from "@/workspace";
 import { useCurrentTestPayment } from "@/lib/test-payment-request";
-import { useOverlayCloseGuard, useOverlayContext } from "@/lib/overlay-context";
-import { OverlayActions } from "@/components/overlay-actions";
+import { PageHeader, PageShell } from "@/components/admin/page-shell";
 import { CopyValue } from "@/components/copy-value";
+import { ErrorNotice, QueryView } from "@/components/request-state";
+import { TestPaymentResult } from "@/components/test-payment-result";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { Card, CardContent, CardFooter } from "@/components/ui/card";
 import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
-import { ErrorNotice, QueryView } from "@/components/request-state";
-import { TestPaymentResult } from "@/components/test-payment-result";
-import { Button, buttonVariants } from "@/components/ui/button";
-import { Spinner } from "@/components/ui/spinner";
-import {
-  InputGroup,
-  InputGroupInput,
-  InputGroupAddon,
-  InputGroupText,
-} from "@/components/ui/input-group";
-import {
-  Field,
-  FieldLabel,
-  FieldTitle,
-  FieldDescription,
-  FieldError,
-  FieldGroup,
-} from "@/components/ui/field";
-import {
-  Card,
-  CardHeader,
-  CardTitle,
-  CardContent,
-  CardFooter,
-} from "@/components/ui/card";
-import { Alert, AlertTitle, AlertDescription } from "@/components/ui/alert";
 import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
-  DialogFooter,
 } from "@/components/admin-dialog";
+import {
+  Field,
+  FieldDescription,
+  FieldError,
+  FieldGroup,
+  FieldLabel,
+  FieldTitle,
+} from "@/components/ui/field";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupInput,
+  InputGroupText,
+} from "@/components/ui/input-group";
+import { Spinner } from "@/components/ui/spinner";
 
 type TestPaymentDialogProps = {
   open: boolean;
@@ -53,21 +50,16 @@ type TestPaymentDialogProps = {
 };
 
 export default function TestPayment() {
+  const back = useDetailBack("/", "返回概览");
   return (
-    <div className="flex w-full min-w-0 flex-col gap-4">
-      <Link
-        to="/"
-        className={buttonVariants({
-          variant: "ghost",
-          size: "sm",
-          className: "w-fit",
-        })}
-      >
-        <ArrowLeft data-icon="inline-start" />
-        收款概览
-      </Link>
+    <PageShell width="sm" className="max-w-2xl">
+      <PageHeader
+        title="发起测试收款"
+        description="创建一笔真实支付宝测试订单，完整验证收银台展示、开放平台自动查账与商户回调链路。"
+        back={back}
+      />
       <TestPaymentForm />
-    </div>
+    </PageShell>
   );
 }
 
@@ -75,44 +67,167 @@ export function TestPaymentDialog(props: TestPaymentDialogProps) {
   return <TestPaymentForm dialog={props} />;
 }
 
-/** The same request and form are presented by the workspace's single overlay. */
 export function TestPaymentOverlay() {
-  const request = useCurrentTestPayment();
-  useOverlayCloseGuard(() => request.isSubmitting());
-  return <TestPaymentForm overlay />;
+  return <TestPaymentForm />;
 }
 
-function TestPaymentForm({ dialog, overlay = false }: { dialog?: TestPaymentDialogProps; overlay?: boolean }) {
-  const presentation = useOverlayContext();
+function TestPaymentForm({ dialog }: { dialog?: TestPaymentDialogProps }) {
+  const { site: workspaceSite } = useWorkspace();
   const request = useCurrentTestPayment();
   const { amount, validation, recovery, create, status, canCreate, startNew } =
     request;
+  const siteTrigger = useRef<HTMLButtonElement>(null);
   const amountField = useRef<HTMLInputElement>(null);
   const focusNewAmount = useRef(false);
-  const dialogTitle = useRef<HTMLHeadingElement>(null);
   const formId = useId();
   const errorId = useId();
   const recoveryHintId = useId();
+
+  const sitesQuery = useQuery({
+    queryKey: ["sites", "combobox"],
+    queryFn: ({ signal }) =>
+      result(api.listSites({ query: { limit: 100 }, signal })),
+    enabled: !request.fixedClientId && !recovery && !create.data,
+    staleTime: 30_000,
+  });
+
+  const activeSite = useMemo(() => {
+    if (request.fixedClientId) {
+      const currentSite = workspaceSite?.data?.data;
+      return currentSite?.client_id === request.fixedClientId
+        ? currentSite
+        : undefined;
+    }
+    return sitesQuery.data?.data.find((s) => s.client_id === request.clientId);
+  }, [request.fixedClientId, request.clientId, sitesQuery.data, workspaceSite?.data?.data]);
+
+  const noSites =
+    !request.fixedClientId &&
+    sitesQuery.isSuccess &&
+    (sitesQuery.data?.data.length ?? 0) === 0;
+
+  const sitePaused = Boolean(activeSite && !activeSite.configuration.accepting_orders);
+  const siteAccountIds = activeSite?.configuration.collection?.accounts.map(
+    (entry) => entry.account_id,
+  );
+  const siteNoAccounts = Boolean(
+    activeSite && (!siteAccountIds || siteAccountIds.length === 0),
+  );
+  const siteAccountsUnavailable = useMemo(() => {
+    if (!activeSite || !siteAccountIds?.length) return false;
+    const accounts = status.data?.data.alipay_accounts;
+    if (!accounts) return false;
+    const byId = new Map(accounts.map((acc) => [acc.id, acc]));
+    return !siteAccountIds.some((id) => {
+      const acc = byId.get(id);
+      return acc ? isAccountProductionReady(acc) : false;
+    });
+  }, [activeSite, siteAccountIds, status.data]);
+
+  const preflightBlocked =
+    !recovery &&
+    (noSites || sitePaused || siteNoAccounts || siteAccountsUnavailable);
+  const formLocked =
+    create.isPending || (!recovery && (!canCreate || noSites));
+  const siteValidation = validation?.field === "site" ? validation : null;
+  const amountValidation = validation?.field === "amount" ? validation : null;
+
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (request.submit() === "invalid") amountField.current?.focus();
+    if (preflightBlocked) return;
+    const outcome = request.submit();
+    if (outcome === "invalid-site") siteTrigger.current?.focus();
+    else if (outcome === "invalid-amount") amountField.current?.focus();
   }
 
   const order = create.data?.data;
+
   function startNewPayment() {
     focusNewAmount.current = true;
     startNew();
   }
+
   useLayoutEffect(() => {
     if (focusNewAmount.current && !order && amountField.current) {
       focusNewAmount.current = false;
       amountField.current.focus();
     }
   }, [order, status.data, recovery]);
+
   const form = (
     <form id={formId} onSubmit={submit}>
       <FieldGroup>
-        {request.fixedClientId ? <Field><FieldTitle>本次操作所属网站</FieldTitle><FieldDescription className="break-all">{request.fixedClientId}</FieldDescription></Field> : <SitePicker value={request.clientId} onChange={request.editSite} disabled={create.isPending || !!recovery || !!create.data} />}
+        {request.fixedClientId ? (
+          <Field>
+            <FieldTitle>所属商户网站</FieldTitle>
+            <FieldDescription className={activeSite ? "font-medium text-foreground" : "font-mono break-all"}>
+              {activeSite
+                ? activeSite.configuration.name
+                : request.fixedClientId}
+            </FieldDescription>
+          </Field>
+        ) : (
+          <SitePicker
+            value={request.clientId}
+            onChange={request.editSite}
+            disabled={formLocked || !!recovery || !!create.data}
+            invalid={Boolean(siteValidation)}
+            errorMessage={siteValidation?.message}
+            triggerRef={siteTrigger}
+          />
+        )}
+
+        {!recovery && noSites && (
+          <Alert>
+            <AlertCircle />
+            <AlertTitle>尚未创建商户网站</AlertTitle>
+            <AlertDescription>
+              发起测试收款前需至少接入一个商户网站。
+              <Link global to="/sites/new" className="ml-1 underline underline-offset-4">
+                前往新建商户网站
+              </Link>
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {!recovery && sitePaused && activeSite && (
+          <Alert variant="destructive">
+            <AlertCircle />
+            <AlertTitle>所选网站已暂停接单</AlertTitle>
+            <AlertDescription>
+              暂停期间无法创建测试订单，请先恢复接单。
+              <Link
+                global
+                to={`/sites/${encodeURIComponent(activeSite.client_id)}/settings/basic`}
+                className="ml-1 underline underline-offset-4"
+              >
+                前往网站基础设置
+              </Link>
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {!recovery && !sitePaused && (siteNoAccounts || siteAccountsUnavailable) && activeSite && (
+          <Alert variant="destructive">
+            <AlertCircle />
+            <AlertTitle>
+              {siteNoAccounts ? "该网站尚未分配收款账号" : "该网站的收款账号当前不可用"}
+            </AlertTitle>
+            <AlertDescription>
+              {siteNoAccounts
+                ? "请先为该网站分配可用的支付宝正式环境收款账号。"
+                : "已分配的收款账号已停用、未完成配置或查账尚未就绪。"}
+              <Link
+                global
+                to={`/sites/${encodeURIComponent(activeSite.client_id)}/settings/collection`}
+                className="ml-1 underline underline-offset-4"
+              >
+                前往收款分配设置
+              </Link>
+            </AlertDescription>
+          </Alert>
+        )}
+
         {recovery && (
           <Alert role="alert">
             <AlertCircle />
@@ -122,9 +237,10 @@ function TestPaymentForm({ dialog, overlay = false }: { dialog?: TestPaymentDial
             </AlertDescription>
           </Alert>
         )}
-        <Field data-invalid={!!validation} data-disabled={create.isPending || undefined}>
+
+        <Field data-invalid={!!amountValidation} data-disabled={formLocked || undefined}>
           <FieldLabel htmlFor="test-payment-amount">测试金额（元）</FieldLabel>
-          <InputGroup>
+          <InputGroup className="w-full md:max-w-xs">
             <InputGroupAddon align="inline-start">
               <InputGroupText>¥</InputGroupText>
             </InputGroupAddon>
@@ -136,48 +252,58 @@ function TestPaymentForm({ dialog, overlay = false }: { dialog?: TestPaymentDial
               autoComplete="off"
               required
               value={amount}
-              disabled={create.isPending}
+              disabled={formLocked}
               readOnly={!!recovery}
               onChange={(event) => request.editAmount(event.target.value)}
-              aria-invalid={!!validation}
+              aria-invalid={!!amountValidation}
               aria-describedby={
                 recovery
                   ? recoveryHintId
-                  : validation
+                  : amountValidation
                     ? "test-payment-hint " + errorId
                     : "test-payment-hint"
               }
             />
           </InputGroup>
-          <FieldDescription
-            id={recovery ? recoveryHintId : "test-payment-hint"}
-          >
+          {!recovery && !formLocked && (
+            <div className="flex flex-wrap gap-1.5 pt-1 md:hidden">
+              {["0.01", "0.10", "1.00"].map((preset) => (
+                <Button
+                  key={preset}
+                  type="button"
+                  size="sm"
+                  variant={amount.trim() === preset ? "secondary" : "outline"}
+                  className="h-8 rounded-full px-3 text-xs tabular-nums"
+                  onClick={() => request.editAmount(preset)}
+                >
+                  ¥{preset}
+                </Button>
+              ))}
+            </div>
+          )}
+          <FieldDescription id={recovery ? recoveryHintId : "test-payment-hint"}>
             {recovery
               ? "请先找回本笔订单，再创建新订单。"
-              : "真实付款，以收银台金额为准。"}
+              : "将生成真实收款订单，若触发并发防撞策略可能自动附加 +0.01 元尾数。"}
           </FieldDescription>
-          {validation && (
-            <FieldError id={errorId}>{validation.message}</FieldError>
+          {amountValidation && (
+            <FieldError id={errorId}>{amountValidation.message}</FieldError>
           )}
         </Field>
+
         {recovery ? (
           <>
             <Field>
               <FieldTitle>商户订单号</FieldTitle>
-              <CopyValue
-                value={"test-" + recovery.test_payment_id}
-                label="复制商户订单号"
-              />
+              <CopyValue value={"test-" + recovery.test_payment_id} label="复制商户订单号" />
               <FieldDescription>
                 刷新或退出前请复制编号，稍后可在订单列表核查。
               </FieldDescription>
             </Field>
             {create.error && (
               <Collapsible>
-                <CollapsibleTrigger
-                  render={<Button variant="ghost" size="sm" />}
-                >
-                  失败详情
+                <CollapsibleTrigger render={<Button variant="ghost" size="sm" />}>
+                  查看错误详情
                 </CollapsibleTrigger>
                 <CollapsibleContent>
                   <ErrorNotice error={create.error} />
@@ -185,14 +311,11 @@ function TestPaymentForm({ dialog, overlay = false }: { dialog?: TestPaymentDial
               </Collapsible>
             )}
             <Link
-              className={buttonVariants({
-                variant: "link",
-                size: "sm",
-                className: "w-fit",
-              })}
-              to="/orders"
+              className={buttonVariants({ variant: "link", size: "sm", className: "w-fit px-0" })}
+              to={`/orders?q=${encodeURIComponent("test-" + recovery.test_payment_id)}`}
+              viewTransition={false}
             >
-              查看订单列表
+              前往交易订单列表核查 →
             </Link>
           </>
         ) : (
@@ -201,17 +324,33 @@ function TestPaymentForm({ dialog, overlay = false }: { dialog?: TestPaymentDial
       </FieldGroup>
     </form>
   );
+
   const content = (
     <div className="flex flex-col gap-4">
       {!recovery && (
         <QueryView query={status}>
           {({ data }) =>
             data.status === "not_ready" ? (
-              <Alert>
+              <Alert variant="destructive">
                 <AlertCircle />
+                <AlertTitle>当前收款链路尚未就绪</AlertTitle>
                 <AlertDescription>
-                  暂不可收款，请<Link to="/settings">完成配置</Link>或查看
-                  <Link to="/system">运行状态</Link>。
+                  {!data.configured
+                    ? "系统尚未完成首次收款账号配置。"
+                    : !data.database.ok
+                      ? "数据库连接异常。"
+                      : data.reconciliation && !data.reconciliation.confirmation_ready
+                        ? "自动查账或对账服务尚未进入就绪状态。"
+                        : "暂无可用的支付宝正式环境收款账号。"}
+                  请先检查
+                  <Link global to="/settings/accounts" viewTransition={false} className="mx-1 underline underline-offset-4">
+                    收款渠道
+                  </Link>
+                  或
+                  <Link global to="/system" viewTransition={false} className="mx-1 underline underline-offset-4">
+                    服务状态
+                  </Link>
+                  。
                 </AlertDescription>
               </Alert>
             ) : null
@@ -221,68 +360,65 @@ function TestPaymentForm({ dialog, overlay = false }: { dialog?: TestPaymentDial
       {(recovery || status.data) && form}
     </div>
   );
+
   const primaryAction = (
     <Button
       type="submit"
       form={formId}
-      disabled={create.isPending || (!recovery && !canCreate)}
+      disabled={
+        create.isPending ||
+        (!recovery &&
+          (!canCreate ||
+            preflightBlocked ||
+            (!request.fixedClientId && !request.clientId)))
+      }
     >
-      {create.isPending && (
-        <Spinner aria-hidden="true" data-icon="inline-start" />
-      )}
+      {create.isPending && <Spinner aria-hidden="true" data-icon="inline-start" />}
       {recovery ? "重试上一次操作" : "创建测试订单"}
     </Button>
   );
 
-  if (overlay) return order ? <TestPaymentResult workspaceClientId={request.fixedClientId}
-    created={order} onNew={startNewPayment} onClose={presentation?.requestClose} /> : <>
-    <div className="min-w-0" data-test-payment-fields>{content}</div>
-    <OverlayActions>
-      <Button variant="outline" disabled={create.isPending} onClick={presentation?.requestClose}>{recovery ? "暂时关闭" : "取消"}</Button>
-      {primaryAction}
-    </OverlayActions>
-  </>;
-
-  if (dialog)
+  if (dialog) {
     return (
       <Dialog
         open={dialog.open}
-        onOpenChange={(open, event) => {
-          if (!open && request.isSubmitting()) event.cancel();
-          else dialog.onOpenChange(open);
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && create.isPending) return;
+          dialog.onOpenChange(nextOpen);
         }}
       >
         <DialogContent
-          initialFocus={dialogTitle}
-          finalFocus={dialog.finalFocus}
+          data-private-surface=""
+          className="md:max-w-lg"
           showCloseButton={!create.isPending}
+          finalFocus={dialog.finalFocus}
         >
           <DialogHeader>
-            <DialogTitle ref={dialogTitle} tabIndex={-1}>
-              测试收款
-            </DialogTitle>
-            <DialogDescription className="sr-only">
-              创建一笔测试收款订单以验证收银台与查账流程。
+            <DialogTitle>{order ? "测试订单状态" : "发起测试收款"}</DialogTitle>
+            <DialogDescription>
+              {order
+                ? "下方将实时同步该笔测试订单的付款与自动对账结果。"
+                : request.fixedClientId
+                  ? "填写测试金额，为当前商户网站创建一笔真实小额收款订单。"
+                  : "选择接入网站并填写测试金额，验证完整支付与查账回调链路。"}
             </DialogDescription>
           </DialogHeader>
           {order ? (
-            <TestPaymentResult workspaceClientId={request.fixedClientId}
+            <TestPaymentResult
+              workspaceClientId={request.fixedClientId}
               created={order}
               onNew={startNewPayment}
               onClose={() => dialog.onOpenChange(false)}
             />
           ) : (
             <>
-              <div className="-mx-4 min-h-0 overflow-auto px-4 pb-1">
-                {content}
-              </div>
+              <div className="min-w-0 py-1">{content}</div>
               <DialogFooter>
                 <Button
+                  type="button"
                   variant="outline"
                   disabled={create.isPending}
-                  onClick={() => {
-                    if (!request.isSubmitting()) dialog.onOpenChange(false);
-                  }}
+                  onClick={() => dialog.onOpenChange(false)}
                 >
                   {recovery ? "暂时关闭" : "取消"}
                 </Button>
@@ -293,23 +429,20 @@ function TestPaymentForm({ dialog, overlay = false }: { dialog?: TestPaymentDial
         </DialogContent>
       </Dialog>
     );
-  return (
+  }
+
+  return order ? (
     <Card>
-      {order ? (
-        <TestPaymentResult workspaceClientId={request.fixedClientId} created={order} onNew={startNewPayment} />
-      ) : (
-        <>
-          <CardHeader>
-            <CardTitle role="heading" aria-level={2}>
-              创建测试订单
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="w-full min-w-0 max-w-xl" data-test-payment-fields>{content}</div>
-          </CardContent>
-          <CardFooter>{primaryAction}</CardFooter>
-        </>
-      )}
+      <TestPaymentResult
+        workspaceClientId={request.fixedClientId}
+        created={order}
+        onNew={startNewPayment}
+      />
+    </Card>
+  ) : (
+    <Card>
+      <CardContent>{content}</CardContent>
+      <CardFooter className="justify-end">{primaryAction}</CardFooter>
     </Card>
   );
 }

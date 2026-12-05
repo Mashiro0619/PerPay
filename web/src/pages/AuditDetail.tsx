@@ -1,123 +1,418 @@
+import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { Check, Copy, RefreshCw } from "lucide-react";
 import { useParams } from "react-router";
-import type { AuditEventDetail } from "../../../src/shared/audit";
-import { auditEventQuery, auditMetadataQuery } from "@/api/audit";
-import { auditActionLabel, auditClientLabel, auditContextUnavailable, auditDuration, auditEventHref, auditSubjectLabel } from "@/lib/audit";
-import { useDetailBack } from "@/navigation";
-import { AuditActor, AuditAggregation, AuditCaptureNotice, AuditChanges, AuditRecordLink, AuditRecordType, AuditResult, AuditSite } from "@/components/audit-record";
-import { DetailNavigation, DetailPage, TechnicalDetails } from "@/components/detail/DetailPrimitives";
-import { OverlaySummary } from "@/components/overlay-actions";
-import { PageHeading } from "@/components/page-heading";
-import { PageHeaderActions } from "@/components/page-header-actions";
-import { Disclosure } from "@/components/record/Disclosure";
-import { FieldList } from "@/components/record/FieldList";
-import { RecordNotice, RecordSummary, type SectionLink } from "@/components/record/RecordSummary";
-import { Section, Sections } from "@/components/record/Sections";
-import { RecordTime } from "@/components/record/Timeline";
-import { RefreshButton } from "@/components/refresh-button";
-import { ErrorNotice, QueryView } from "@/components/request-state";
+import { auditEventQuery } from "@/api/audit";
 import { apiErrorMessage } from "@/lib/api-errors";
+import {
+  auditActionLabel,
+  auditClientLabel,
+  auditContextUnavailable,
+  auditDuration,
+  auditSubjectLabel,
+} from "@/lib/audit";
+import { dateTime } from "@/lib/format";
+import { Link, useDetailBack } from "@/navigation";
+import {
+  BackLink,
+  DetailTwoColumn,
+  MetaRow,
+  PageHeader,
+  PageRefreshButton,
+  PageShell,
+} from "@/components/admin/page-shell";
+import { MobileHeaderActions, MobileHeaderBack } from "@/components/site-header";
+import { StatusPill } from "@/components/admin/status-pill";
+import { AuditActor, AuditChanges, AuditSite } from "@/components/audit-record";
+import { ErrorNotice, QueryView } from "@/components/request-state";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { toast } from "@/components/ui/toast";
+import { cn } from "@/lib/utils";
 
 export default function AuditDetail() {
   const { source = "", eventId = "" } = useParams();
-  return <AuditDetailView key={`${source}:${eventId}`} source={source} eventId={eventId} />;
-}
+  const valid = (source === "core" || source === "activity") && Boolean(eventId);
+  const back = useDetailBack("/audit", "返回审计日志");
+  const globalBack = { ...back, global: true as const };
+  const [detailsCopied, setDetailsCopied] = useState(false);
+  const copyTimer = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+    };
+  }, []);
 
-function failureReason(event: AuditEventDetail): string {
-  if (typeof event.details.reason === "string" && event.details.reason) return event.details.reason;
-  return typeof event.details.error_code === "string"
-    ? apiErrorMessage(event.details.error_code, null, event.http_status ?? 500) : "这条历史记录未保存具体原因。";
-}
+  function copyDetailsJson(text: string) {
+    if (!navigator.clipboard?.writeText) {
+      toast.add({ title: "当前浏览器不支持自动复制", type: "error", timeout: 3000 });
+      return;
+    }
+    void navigator.clipboard.writeText(text).then(
+      () => {
+        setDetailsCopied(true);
+        toast.add({ title: "已复制附加元数据 JSON", type: "success", timeout: 2400 });
+        if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+        copyTimer.current = window.setTimeout(() => setDetailsCopied(false), 1800);
+      },
+      () => {
+        toast.add({ title: "复制失败，请手动选中复制", type: "error", timeout: 3000 });
+      },
+    );
+  }
 
-function AuditDetailView({ source, eventId }: { source: string; eventId: string }) {
-  const valid = (source === "core" || source === "activity") && !!eventId;
-  const event = useQuery({ ...auditEventQuery(source === "activity" ? "activity" : "core", eventId), enabled: valid });
-  const metadata = useQuery(auditMetadataQuery());
-  const back = useDetailBack("/audit", "审计日志");
-  const refreshing = event.isFetching || metadata.isFetching;
-  const refresh = <RefreshButton busy={refreshing} disabled={!valid || refreshing} onClick={() => { void event.refetch(); void metadata.refetch(); }} />;
-  return <DetailPage>
-    {/* Until the event is read, the overlay shows its route title as the heading. */}
-    {event.data && <PageHeading title={auditActionLabel(event.data.data.action)} eyebrow={event.data.data.site_id ? event.data.data.site_name || event.data.data.site_id : undefined} />}
-    <DetailNavigation back={back} global>
-      <PageHeaderActions>{refresh}</PageHeaderActions>
-    </DetailNavigation>
-    {metadata.data && <AuditCaptureNotice capture={metadata.data.data.capture} compact />}
-    <ErrorNotice error={metadata.error} retry={() => { void metadata.refetch(); }} retainedData={!!metadata.data} />
-    {!valid ? <ErrorNotice error={new Error("日志地址无效，请返回审计日志列表。")} /> : <QueryView query={event}>
-      {({ data }) => <AuditRecord event={data} siteDeleted={metadata.data?.data.sites.some(site => site.site_id === data.site_id && site.deleted) ?? false} />}
-    </QueryView>}
-  </DetailPage>;
-}
+  const eventQuery = useQuery({
+    ...auditEventQuery(source === "activity" ? "activity" : "core", eventId),
+    enabled: valid,
+  });
 
-function AuditRecord({ event, siteDeleted }: { event: AuditEventDetail; siteDeleted: boolean }) {
-  const http = event.source_type === "HTTP";
-  const related = event.related_events.length > 0 || event.related_activity_available === false;
-  const relatedCount = event.related_events.length > 0 ? { count: event.related_events.length } : {};
-  const sections: SectionLink[] = [
-    { id: "overview", label: "操作信息" },
-    ...(event.is_aggregate ? [{ id: "aggregate", label: "同类合并" }] : []),
-    ...(event.changes.length > 0 ? [{ id: "changes", label: "配置变更" }] : []),
-    ...(related ? [{ id: "related", label: "关联日志", ...relatedCount }] : []),
-  ];
-  return <>
-    <OverlaySummary>
-      {/* The record has no amount or status phrase of its own, so its badges lead the summary. */}
-      <RecordSummary label="日志概况"
-        status={<><AuditResult outcome={event.outcome} source_type={event.source_type} http_status={event.http_status} is_aggregate={event.is_aggregate} action={event.action} /><AuditRecordType event={event} /></>}
-        meta={[<><RecordTime value={event.occurred_at} /> · <AuditActor event={event} /></>]}
-        nav={sections} />
-    </OverlaySummary>
-    {event.outcome === "FAILURE" && <RecordNotice tone="danger">
-      <p className="font-medium">失败原因</p>
-      <p>{failureReason(event)}</p>
-    </RecordNotice>}
-    <Sections>
-      <Section id="overview" title="操作信息">
-        <FieldList items={[
-          { label: event.is_aggregate ? "汇总时间" : "发生时间", value: <RecordTime value={event.occurred_at} />, kind: "time" },
-          { label: "执行者", value: <AuditActor event={event} /> },
-          { label: "关联网站", value: <AuditSite event={event} deleted={siteDeleted} record /> },
-          { label: "操作对象", value: event.subject_type === "alipay_account" && event.subject_id
-            ? <AuditRecordLink to={"/settings/accounts/" + encodeURIComponent(event.subject_id)}>查看支付宝账号</AuditRecordLink>
-            : auditSubjectLabel(event.subject_type) },
-          { label: "来源 IP", value: event.source_address ?? auditContextUnavailable(event), kind: event.source_address ? "id" : "text", copy: event.source_address },
-          { label: "设备 / 客户端", value: auditClientLabel(event) },
-          http && { label: "HTTP 方法", value: event.http_method ?? auditContextUnavailable(event) },
-          http && { label: "HTTP 状态", value: event.http_status ?? auditContextUnavailable(event) },
-          http && { label: "接口路径", value: event.route ?? auditContextUnavailable(event), kind: event.route ? "id" : "text" },
-          !event.is_aggregate && event.duration_ms !== null && { label: "耗时", value: auditDuration(event.duration_ms) },
-          { label: "日志编号", value: event.event_id, kind: "id", copy: event.event_id },
-        ]} />
-        {event.user_agent && <Disclosure label="设备信息">
-          <p className="font-mono text-xs leading-5 text-muted-foreground wrap-anywhere">{event.user_agent}</p>
-        </Disclosure>}
-      </Section>
-      <AuditAggregation event={event} />
-      <AuditChanges changes={event.changes} category={event.category} />
-      {related && <Section id="related" title="关联日志" {...relatedCount}>
-        {event.related_activity_available === false && <p className="text-[0.8125rem] leading-5 text-muted-foreground">关联活动当前不可用，可能已超过保留期或未完整记录；这不影响当前核心审计记录。</p>}
-        {event.related_events.length > 0 && <ul className="flex min-w-0 flex-col gap-3">
-          {event.related_events.map(item => <li key={`${item.source}:${item.event_id}`} className="flex min-w-0 flex-col gap-0.5 text-sm leading-5">
-            <AuditRecordLink to={auditEventHref(item)}>{auditActionLabel(item.action)}</AuditRecordLink>
-            <p className="text-[0.8125rem] text-muted-foreground"><RecordTime value={item.occurred_at} /> · {item.source === "core" ? "核心审计" : "活动记录"} · {item.outcome === "SUCCESS" ? "成功" : "失败"}</p>
-          </li>)}
-        </ul>}
-      </Section>}
-    </Sections>
-    {/* The record has no footer, so its only technical entry closes the content. */}
-    <TechnicalDetails
-      title="审计日志技术信息"
-      data={{ action: event.action, category: event.category, source: event.source, source_type: event.source_type, sequence: event.sequence,
-        subject_type: event.subject_type, subject_id: event.subject_id, context_recorded: event.context_recorded, duration_ms: event.duration_ms,
-        request: { source_address: event.source_address, user_agent: event.user_agent, http_method: event.http_method, route: event.route, http_status: event.http_status }, details: event.details,
-        changes: event.changes.map(change => change.kind === "redacted_change" ? { field: change.field, kind: change.kind, configured_before: change.configured_before, configured_after: change.configured_after } : change) }}
-      identifiers={[["日志编号", event.event_id], ["对象编号", event.subject_id], ["请求编号", event.request_id], [event.is_aggregate ? "汇总组编号" : "关联活动编号", event.activity_id], ["事件哈希", event.event_hash], ["前一事件哈希", event.previous_hash], ["请求上下文标识", event.context_fingerprint], ["历史来源哈希", event.remote_address_hash]]}>
-      <div className="flex flex-col gap-2 text-xs text-muted-foreground">
-        {event.is_aggregate && <p>同类合并记录，不对应单次请求。</p>}
-        <p>客户端名称根据 User-Agent 识别，原文保留于下方请求信息。</p>
-        {event.related_events.length > 0 && <p>同一请求可能产生不同类别的日志；关联记录不表示操作执行了多次。</p>}
-      </div>
-    </TechnicalDetails>
-  </>;
+  return (
+    <PageShell width="lg">
+      <MobileHeaderBack back={globalBack} />
+      {valid && (
+        <MobileHeaderActions>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label="刷新"
+            title="刷新"
+            disabled={eventQuery.isFetching}
+            onClick={() => void eventQuery.refetch()}
+          >
+            <RefreshCw
+              aria-hidden="true"
+              className={cn(eventQuery.isFetching && "animate-spin")}
+            />
+          </Button>
+        </MobileHeaderActions>
+      )}
+      {!valid ? (
+        <div className="flex flex-col items-start gap-4">
+          <div className="hidden md:flex">
+            <BackLink back={globalBack} />
+          </div>
+          <ErrorNotice error={new Error("日志地址无效，请返回审计日志列表。")} />
+        </div>
+      ) : (
+        <>
+        {!eventQuery.data && (
+          <div className="hidden md:flex">
+            <BackLink back={globalBack} />
+          </div>
+        )}
+        <QueryView query={eventQuery}>
+          {({ data: event }) => {
+            const failReason =
+              event.outcome === "FAILURE"
+                ? typeof event.details.reason === "string" && event.details.reason
+                  ? event.details.reason
+                  : typeof event.details.error_code === "string"
+                    ? apiErrorMessage(
+                        event.details.error_code,
+                        null,
+                        event.http_status ?? 500,
+                      )
+                    : "未记录详细原因"
+                : null;
+            const isHttp =
+              event.source_type === "HTTP" ||
+              Boolean(event.http_method || event.route || event.http_status !== null);
+            const detailEntries = Object.entries(event.details);
+            const avgDurationMs =
+              event.is_aggregate && event.duration_ms !== null && event.event_count > 0
+                ? event.duration_ms / event.event_count
+                : null;
+
+            return (
+              <div className="flex flex-col gap-6">
+                <PageHeader
+                  back={{ ...back, global: true }}
+                  eyebrow={
+                    <span className="font-mono text-xs text-muted-foreground">
+                      {event.source === "core" ? "核心审计" : "活动记录"} #{event.event_id}
+                    </span>
+                  }
+                  title={auditActionLabel(event.action)}
+                  badge={
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <StatusPill
+                        tone={event.outcome === "SUCCESS" ? "success" : "danger"}
+                      >
+                        {event.outcome === "SUCCESS" ? "执行成功" : "失败 / 拦截"}
+                      </StatusPill>
+                      {event.is_aggregate && (
+                        <Badge variant="secondary" className="tabular-nums font-normal">
+                          同类合并 · {event.event_count.toLocaleString("zh-CN")} 次
+                        </Badge>
+                      )}
+                    </div>
+                  }
+                  description={
+                    event.is_aggregate
+                      ? `发生时段：${dateTime(event.first_occurred_at)} ~ ${dateTime(event.last_occurred_at)}`
+                      : `发生时间：${dateTime(event.occurred_at)}`
+                  }
+                  keepDescriptionOnMobile
+                  hideActionsOnMobile
+                  actions={
+                    <PageRefreshButton
+                      busy={eventQuery.isFetching}
+                      onClick={() => void eventQuery.refetch()}
+                    />
+                  }
+                />
+
+                <DetailTwoColumn
+                  main={
+                    <>
+                      {failReason && (
+                        <Alert variant="destructive" className="rounded-xl px-4 py-3">
+                          <AlertTitle>失败或拒绝原因</AlertTitle>
+                          <AlertDescription>{failReason}</AlertDescription>
+                        </Alert>
+                      )}
+                      <Card>
+                        <CardHeader>
+                          <CardTitle>{isHttp ? "请求与执行上下文" : "执行上下文"}</CardTitle>
+                        </CardHeader>
+                        <CardContent className="divide-y">
+                          <MetaRow
+                            label="执行者"
+                            value={<AuditActor event={event} />}
+                          />
+                          <MetaRow
+                            label="操作对象"
+                            value={auditSubjectLabel(event.subject_type)}
+                          />
+                          {event.subject_id && (
+                            <MetaRow
+                              label="对象编号"
+                              value={
+                                event.subject_type?.toUpperCase() === "ORDER" ? (
+                                  <Link
+                                    global
+                                    to={`/orders/${encodeURIComponent(event.subject_id)}`}
+                                    className="font-mono underline underline-offset-4 hover:text-primary"
+                                  >
+                                    {event.subject_id}
+                                  </Link>
+                                ) : (
+                                  event.subject_id
+                                )
+                              }
+                              mono
+                              copyValue={event.subject_id}
+                            />
+                          )}
+                          {event.site_id && (
+                            <MetaRow
+                              label="关联网站"
+                              value={<AuditSite event={event} record />}
+                            />
+                          )}
+                          {(isHttp || event.source_address) && (
+                            <MetaRow
+                              label="来源 IP"
+                              value={
+                                event.source_address ??
+                                auditContextUnavailable(event)
+                              }
+                              mono
+                              copyValue={event.source_address}
+                            />
+                          )}
+                          {(isHttp || event.user_agent) && (
+                            <MetaRow
+                              label="客户端"
+                              value={auditClientLabel(event)}
+                            />
+                          )}
+                          {(event.http_method || event.route) && (
+                            <MetaRow
+                              label="HTTP 路由"
+                              value={`${event.http_method ?? ""} ${event.route ?? ""}`.trim()}
+                              mono
+                              multiline
+                            />
+                          )}
+                          {event.http_status !== null && (
+                            <MetaRow
+                              label="HTTP 状态码"
+                              value={`HTTP ${event.http_status}`}
+                              mono
+                            />
+                          )}
+                          {event.is_aggregate ? (
+                            <>
+                              <MetaRow
+                                label="合并次数"
+                                value={`${event.event_count.toLocaleString("zh-CN")} 次`}
+                              />
+                              <MetaRow
+                                label="首次发生"
+                                value={dateTime(event.first_occurred_at)}
+                              />
+                              <MetaRow
+                                label="最后发生"
+                                value={dateTime(event.last_occurred_at)}
+                              />
+                              {event.duration_ms !== null && (
+                                <MetaRow
+                                  label="累计耗时"
+                                  value={auditDuration(event.duration_ms)}
+                                />
+                              )}
+                              {avgDurationMs !== null && (
+                                <MetaRow
+                                  label="平均耗时"
+                                  value={auditDuration(avgDurationMs)}
+                                />
+                              )}
+                            </>
+                          ) : (
+                            event.duration_ms !== null && (
+                              <MetaRow
+                                label={isHttp ? "处理耗时" : "执行耗时"}
+                                value={auditDuration(event.duration_ms)}
+                              />
+                            )
+                          )}
+                          {event.user_agent && (
+                            <MetaRow
+                              label="User-Agent"
+                              value={event.user_agent}
+                              mono
+                              multiline
+                              copyValue={event.user_agent}
+                            />
+                          )}
+                        </CardContent>
+                      </Card>
+
+                      {event.changes.length > 0 && (
+                        <Card>
+                          <CardContent>
+                            <AuditChanges
+                              changes={event.changes}
+                              category={event.category}
+                            />
+                          </CardContent>
+                        </Card>
+                      )}
+
+                      {event.related_events.length > 0 && (
+                        <Card>
+                          <CardHeader>
+                            <CardTitle>关联事件 ({event.related_events.length})</CardTitle>
+                          </CardHeader>
+                          <CardContent className="divide-y">
+                            {event.related_events.map((rel) => (
+                              <div
+                                key={`${rel.source}:${rel.event_id}`}
+                                className="flex flex-wrap items-center justify-between gap-2 py-2.5 first:pt-0 last:pb-0 text-sm"
+                              >
+                                <div className="flex min-w-0 items-center gap-2">
+                                  <Link
+                                    global
+                                    to={`/audit/${rel.source}/${encodeURIComponent(rel.event_id)}`}
+                                    className="truncate font-medium underline underline-offset-4"
+                                  >
+                                    {auditActionLabel(rel.action)}
+                                  </Link>
+                                  <StatusPill
+                                    tone={rel.outcome === "SUCCESS" ? "success" : "danger"}
+                                    dot={false}
+                                  >
+                                    {rel.outcome === "SUCCESS" ? "成功" : "失败"}
+                                  </StatusPill>
+                                </div>
+                                <span className="text-xs text-muted-foreground tabular-nums">
+                                  {dateTime(rel.occurred_at)}
+                                </span>
+                              </div>
+                            ))}
+                          </CardContent>
+                        </Card>
+                      )}
+
+                      {detailEntries.length > 0 && (() => {
+                        const detailsJson = JSON.stringify(event.details, null, 2);
+                        return (
+                          <Card>
+                            <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+                              <CardTitle>附加元数据</CardTitle>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="xs"
+                                className="max-md:min-h-9 max-md:px-3"
+                                onClick={() => copyDetailsJson(detailsJson)}
+                              >
+                                {detailsCopied ? (
+                                  <Check data-icon="inline-start" className="text-emerald-600 dark:text-emerald-400" />
+                                ) : (
+                                  <Copy data-icon="inline-start" />
+                                )}
+                                {detailsCopied ? "已复制" : "复制 JSON"}
+                              </Button>
+                            </CardHeader>
+                            <CardContent>
+                              <pre
+                                tabIndex={0}
+                                aria-label="附加元数据 JSON"
+                                className="max-h-72 overflow-auto rounded-lg bg-muted p-3 font-mono text-xs leading-relaxed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                              >
+                                {detailsJson}
+                              </pre>
+                            </CardContent>
+                          </Card>
+                        );
+                      })()}
+                    </>
+                  }
+                  rail={
+                    <Card size="sm">
+                      <CardHeader>
+                        <CardTitle>
+                          {event.source === "core" ? "防篡改校验摘要" : "记录标识"}
+                        </CardTitle>
+                      </CardHeader>
+                      <CardContent className="divide-y">
+                        <MetaRow
+                          label="日志编号"
+                          value={event.event_id}
+                          mono
+                          copyValue={event.event_id}
+                        />
+                        {event.request_id && (
+                          <MetaRow
+                            label="请求编号"
+                            value={event.request_id}
+                            mono
+                            copyValue={event.request_id}
+                          />
+                        )}
+                        {(event.source === "core" || event.event_hash) && (
+                          <MetaRow
+                            label="事件哈希"
+                            value={event.event_hash ?? "—"}
+                            mono
+                            copyValue={event.event_hash}
+                          />
+                        )}
+                      </CardContent>
+                    </Card>
+                  }
+                />
+              </div>
+            );
+          }}
+        </QueryView>
+        </>
+      )}
+    </PageShell>
+  );
 }

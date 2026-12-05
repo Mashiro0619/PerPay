@@ -63,7 +63,8 @@ export function useRefundMark(order: AdminOrderDetail) {
   const action: RecordAction | null = mark.marked || eligible
     ? {
         label: mark.marked ? "撤销退款标记" : "标记已退款",
-        onSelect: (trigger) => open(!mark.marked, trigger),
+        onSelect: (trigger) =>
+          open(!mark.marked, trigger, order.payment.status === "DISPUTED"),
       }
     : null;
   const dialog = draft && (
