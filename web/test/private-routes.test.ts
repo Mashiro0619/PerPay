@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isPrivateRoute } from "../src/navigation";
-import { stripAdminBasePath } from "../src/lib/private-routes";
+import { isPrivateRoute, stripAdminBasePath } from "../src/lib/private-routes";
 
 describe("sensitive route snapshots", () => {
   it.each([

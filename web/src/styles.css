@@ -2,5 +2,4 @@
 @import "tw-animate-css";
 @import "./vendor/shadcn-tailwind.css";
 @import "./styles/theme.css";
-@import "./styles/motion.css";
 @import "./styles/primitives.css";

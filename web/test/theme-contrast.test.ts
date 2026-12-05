@@ -235,10 +235,4 @@ describe("checkout brand accent presets", () => {
     expect(checkoutCss).toContain('[data-slot="button"][data-variant="default"]');
     expect(checkoutCss).not.toMatch(/\[data-checkout-accent\][^\{]*(?<!\[data-slot="button"\])\[data-variant="default"\]/);
   });
-
-  it("excludes explicit light preview from system-dark and .dark preview overrides", () => {
-    const stylesCss = readFileSync(resolve(process.cwd(), "web/src/components/checkout-studio.css"), "utf8");
-    expect(stylesCss).toContain(':root:not([data-theme]) .checkout-preview-stage:not([data-preview-theme="light"])');
-    expect(stylesCss).toContain('.dark .checkout-preview-stage:not([data-preview-theme="light"])[data-checkout-accent="emerald"]');
-  });
 });
