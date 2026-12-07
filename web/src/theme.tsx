@@ -179,10 +179,10 @@ export function ThemeControl({
     }
   }
   const choices = <DropdownMenuRadioGroup value={preference} onValueChange={(value) => applyThemePreference(value as ThemePreference)}>
-    {localizedModes.map((mode) => <DropdownMenuRadioItem key={mode.value} value={mode.value} closeOnClick><mode.icon />{mode.label}</DropdownMenuRadioItem>)}
+    {localizedModes.map((mode) => <DropdownMenuRadioItem key={mode.value} value={mode.value} closeOnClick><mode.icon aria-hidden="true" />{mode.label}</DropdownMenuRadioItem>)}
   </DropdownMenuRadioGroup>;
   if (submenu) return <DropdownMenuSub>
-    <DropdownMenuSubTrigger aria-label={labels.ariaCurrent(activeMode.label)}><Icon />{labels.label}</DropdownMenuSubTrigger>
+    <DropdownMenuSubTrigger aria-label={labels.ariaCurrent(activeMode.label)}><Icon aria-hidden="true" />{labels.label}</DropdownMenuSubTrigger>
     <DropdownMenuSubContent className="w-44 max-w-[calc(100dvw-2rem)]">{choices}</DropdownMenuSubContent>
   </DropdownMenuSub>;
   return (
@@ -200,6 +200,7 @@ export function ThemeControl({
           <Icon
             key={preference}
             data-icon="inline-start"
+            aria-hidden="true"
             className={animateIcon ? "admin-icon-pop" : undefined}
           />
           <span className="sr-only sm:not-sr-only">{labels.label}</span>

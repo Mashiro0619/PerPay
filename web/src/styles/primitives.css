@@ -79,6 +79,11 @@
 }
 
 @media (pointer: coarse) and (max-width: 767px) {
+  #checkout-root header [data-slot="button"],
+  #root header [data-slot="button"] {
+    min-height: 2.25rem;
+    min-width: 2.25rem;
+  }
   #checkout-root header [data-slot="button"] {
     min-height: 2.5rem;
   }

@@ -1,4 +1,4 @@
-import { queryOptions } from "@tanstack/react-query";
+import { keepPreviousData, queryOptions } from "@tanstack/react-query";
 import { api, result } from "./client";
 import type { AuditEventDetail, AuditEventPage, AuditFilters, AuditMetadata, AuditSource } from "../../../src/shared/audit";
 
@@ -36,8 +36,9 @@ export function auditEventsQuery(filters: AuditFilters, cursor?: string) {
     queryKey: [...auditListKey(filters), cursor ?? null],
     queryFn: ({ signal }): Promise<AuditEventPage> => result(api.listAuditEvents({
       signal,
-      query: { ...filters, limit: 20, ...(cursor ? { cursor } : {}) },
+      query: { ...filters, limit: 50, ...(cursor ? { cursor } : {}) },
     })),
+    placeholderData: keepPreviousData,
     // Keep the user's snapshot when returning from a detail or another window.
     // An explicit refresh invalidates this filter's pages and returns to page one.
     staleTime: Infinity,

@@ -1,0 +1,107 @@
+import { useEffect, useId, useState } from "react";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Field, FieldError, FieldLabel } from "@/components/ui/field";
+import { Spinner } from "@/components/ui/spinner";
+import { Textarea } from "@/components/ui/textarea";
+
+export function ConfirmDialog({
+  open,
+  onOpenChange,
+  title,
+  description,
+  confirmLabel = "确认",
+  cancelLabel = "取消",
+  destructive = false,
+  pending = false,
+  reasonLabel,
+  reasonPlaceholder = "填写操作说明…",
+  reasonRequired = false,
+  reasonMaxLength = 500,
+  onConfirm,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  title: string;
+  description: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  destructive?: boolean;
+  pending?: boolean;
+  reasonLabel?: string;
+  reasonPlaceholder?: string;
+  reasonRequired?: boolean;
+  reasonMaxLength?: number;
+  onConfirm: (reason: string) => void | Promise<void>;
+}) {
+  const reasonId = useId();
+  const [reason, setReason] = useState("");
+  const [touched, setTouched] = useState(false);
+
+  useEffect(() => {
+    if (!open) {
+      setReason("");
+      setTouched(false);
+    }
+  }, [open]);
+
+  const invalid = Boolean(reasonLabel && reasonRequired && touched && !reason.trim());
+
+  const handleConfirm = () => {
+    if (reasonLabel && reasonRequired && !reason.trim()) {
+      setTouched(true);
+      return;
+    }
+    void Promise.resolve(onConfirm(reason.trim())).catch(() => undefined);
+  };
+
+  return (
+    <AlertDialog open={open} onOpenChange={(next) => !pending && onOpenChange(next)}>
+      <AlertDialogContent className="data-[size=default]:sm:max-w-md">
+        <AlertDialogHeader>
+          <AlertDialogTitle>{title}</AlertDialogTitle>
+          <AlertDialogDescription>{description}</AlertDialogDescription>
+        </AlertDialogHeader>
+        {reasonLabel && (
+          <Field data-invalid={invalid || undefined}>
+            <FieldLabel htmlFor={reasonId}>
+              {reasonLabel}
+              {reasonRequired ? " *" : "（可选）"}
+            </FieldLabel>
+            <Textarea
+              id={reasonId}
+              rows={3}
+              maxLength={reasonMaxLength}
+              value={reason}
+              onChange={(event) => setReason(event.target.value)}
+              onBlur={() => setTouched(true)}
+              placeholder={reasonPlaceholder}
+              aria-invalid={invalid || undefined}
+              disabled={pending}
+            />
+            {invalid && <FieldError>请填写操作原因后再继续。</FieldError>}
+          </Field>
+        )}
+        <AlertDialogFooter>
+          <AlertDialogCancel disabled={pending}>{cancelLabel}</AlertDialogCancel>
+          <AlertDialogAction
+            variant={destructive ? "destructive" : "default"}
+            disabled={pending}
+            onClick={() => handleConfirm()}
+          >
+            {pending && <Spinner data-icon="inline-start" aria-hidden="true" />}
+            {confirmLabel}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}

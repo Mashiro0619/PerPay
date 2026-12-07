@@ -3,19 +3,26 @@ import { cn } from "cn"
 
 function Table({
   className,
+  containerClassName,
   containerLabel,
   containerLabelledBy,
+  containerTabIndex,
   ...props
 }: React.ComponentProps<"table"> & {
+  containerClassName?: string
   containerLabel?: string
   containerLabelledBy?: string
+  containerTabIndex?: number
 }) {
+  const hasLabel = Boolean(containerLabel || containerLabelledBy)
   return (
     <div
       data-slot="table-container"
+      role={hasLabel ? "region" : undefined}
       aria-label={containerLabel}
       aria-labelledby={containerLabelledBy}
-      className="relative w-full overflow-x-auto"
+      tabIndex={containerTabIndex}
+      className={cn("relative w-full overflow-x-auto", containerClassName)}
     >
       <table
         data-slot="table"

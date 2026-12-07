@@ -1,4 +1,5 @@
 const PRIVATE_ROUTE_SEGMENTS = new Set([
+  "accounts",
   "settings",
   "sites",
   "test-payment",

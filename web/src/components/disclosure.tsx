@@ -1,0 +1,74 @@
+import { useState, type ReactNode } from "react";
+import { ChevronRightIcon } from "lucide-react";
+import { cn } from "cn";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
+
+/**
+ * Calm progressive-disclosure wrapper keeping rarely needed backend details
+ * (UUIDs, hashes, raw payloads, backoff knobs, reversed matches) out of sight until asked.
+ */
+export function Disclosure({
+  label,
+  hint,
+  defaultOpen = false,
+  variant = "quiet",
+  children,
+  className,
+}: {
+  label: ReactNode;
+  hint?: ReactNode;
+  defaultOpen?: boolean;
+  variant?: "quiet" | "bordered";
+  children: ReactNode;
+  className?: string;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+
+  return (
+    <Collapsible
+      open={open}
+      onOpenChange={setOpen}
+      className={cn(
+        variant === "bordered" && "overflow-hidden rounded-lg border bg-card",
+        className,
+      )}
+    >
+      <CollapsibleTrigger
+        className={cn(
+          "group/disc flex w-full cursor-pointer items-center justify-between gap-2 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          variant === "quiet"
+            ? "rounded-md py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+            : "rounded-lg px-4 py-3 text-sm font-medium text-foreground hover:bg-muted/40 data-panel-open:rounded-b-none",
+        )}
+      >
+        <span className="inline-flex min-w-0 items-center gap-1.5">
+          <ChevronRightIcon
+            aria-hidden="true"
+            className="size-3.5 shrink-0 text-muted-foreground transition-transform duration-(--motion-fast) group-data-[panel-open]/disc:rotate-90"
+          />
+          <span className="truncate">{label}</span>
+        </span>
+        {hint && (
+          <span className="shrink-0 text-xs font-normal text-muted-foreground tabular-nums">
+            {hint}
+          </span>
+        )}
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <div
+          className={cn(
+            variant === "quiet"
+              ? "pt-2 pb-1"
+              : "border-t px-4 py-3.5",
+          )}
+        >
+          {children}
+        </div>
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}

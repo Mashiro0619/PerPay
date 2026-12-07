@@ -4,6 +4,73 @@ import { cn } from "cn"
 import { CheckIcon, CopyIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { toast } from "@/components/ui/toast"
+
+const JSON_TOKEN_RE =
+  /("(?:\\u[0-9a-fA-F]{4}|\\[^u]|[^\\"])*")(\s*:)?|\b(true|false)\b|\b(null)\b|(-?\d+(?:\.\d*)?(?:[eE][+-]?\d+)?)|([{}[\],:])/g
+
+function highlightJsonText(source: string): React.ReactNode {
+  // Guard very large payloads so main-thread rendering remains instantaneous.
+  if (source.length > 40_000) return source
+  const out: React.ReactNode[] = []
+  let last = 0
+  let match: RegExpExecArray | null
+  let key = 0
+  JSON_TOKEN_RE.lastIndex = 0
+  while ((match = JSON_TOKEN_RE.exec(source)) !== null) {
+    if (match.index > last) out.push(source.slice(last, match.index))
+    const [full, str, colon, bool, nil, num, punct] = match
+    if (str !== undefined) {
+      if (colon !== undefined) {
+        out.push(
+          <span key={key++} className="code-tok-key">
+            {str}
+          </span>
+        )
+        out.push(
+          <span key={key++} className="code-tok-punct">
+            {colon}
+          </span>
+        )
+      } else {
+        out.push(
+          <span key={key++} className="code-tok-str">
+            {str}
+          </span>
+        )
+      }
+    } else if (bool !== undefined) {
+      out.push(
+        <span key={key++} className="code-tok-bool">
+          {bool}
+        </span>
+      )
+    } else if (nil !== undefined) {
+      out.push(
+        <span key={key++} className="code-tok-null">
+          {nil}
+        </span>
+      )
+    } else if (num !== undefined) {
+      out.push(
+        <span key={key++} className="code-tok-num">
+          {num}
+        </span>
+      )
+    } else if (punct !== undefined) {
+      out.push(
+        <span key={key++} className="code-tok-punct">
+          {punct}
+        </span>
+      )
+    } else {
+      out.push(full)
+    }
+    last = match.index + full.length
+  }
+  if (last < source.length) out.push(source.slice(last))
+  return out
+}
 
 const codeBlockVariants = cva(
   "group/code-block relative flex w-full min-w-0 flex-col overflow-hidden rounded-lg text-sm has-[>[data-slot=code-block-content]:focus-visible]:ring-3 has-[>[data-slot=code-block-content]:focus-visible]:ring-ring data-[size=sm]:text-xs",
@@ -139,7 +206,14 @@ function CodeBlockCopyButton({
           navigator.clipboard
             .writeText(value)
             .then(() => {
-              if (current === request.current) setState("success")
+              if (current === request.current) {
+                setState("success")
+                toast.add({
+                  title: copiedLabel === "已复制" ? "已复制到剪贴板" : copiedLabel,
+                  type: "success",
+                  timeout: 1400,
+                })
+              }
             })
             .catch(() => {
               if (current === request.current) setState("error")
@@ -170,21 +244,16 @@ function CodeBlockCopyButton({
 function CodeBlockContent({
   className,
   children,
-  style,
   wrap = false,
   lineNumbers = false,
-  startLine = 1,
+  language,
   ...props
-}: React.ComponentProps<"pre"> & {
+}: Omit<React.ComponentProps<"pre">, "style"> & {
   wrap?: boolean
   lineNumbers?: boolean
-  startLine?: number
+  language?: "json" | "text"
 }) {
-  const inlineStyle =
-    lineNumbers && startLine !== 1
-      ? { counterReset: `line ${startLine - 1}`, ...style }
-      : style
-
+  const isJson = language === "json"
   return (
     <pre
       data-slot="code-block-content"
@@ -192,7 +261,6 @@ function CodeBlockContent({
       data-numbered={lineNumbers || undefined}
       dir="ltr"
       tabIndex={0}
-      style={inlineStyle}
       className={cn(
         "min-h-0 min-w-0 scroll-fade-x overflow-auto px-3 py-3 text-start font-mono leading-relaxed outline-none group-has-data-[slot=code-block-footer]/code-block:pb-2 group-has-data-[slot=code-block-header]/code-block:pt-2 group-data-[size=sm]/code-block:px-2.5 group-data-[size=sm]/code-block:py-2 group-data-[size=sm]/code-block:group-has-data-[slot=code-block-header]/code-block:pt-1.5 data-numbered:[counter-reset:line_0] data-wrap:scroll-fade-y data-wrap:wrap-break-word data-wrap:whitespace-pre-wrap",
         className
@@ -208,9 +276,13 @@ function CodeBlockContent({
               .replace(/\n$/, "")
               .split("\n")
               .map((line, index) => (
-                <CodeBlockLine key={index}>{line}</CodeBlockLine>
+                <CodeBlockLine key={index}>
+                  {isJson ? highlightJsonText(line) : line}
+                </CodeBlockLine>
               ))
-          : children}
+          : isJson && typeof children === "string"
+            ? <span className="min-w-0">{highlightJsonText(children)}</span>
+            : children}
       </code>
     </pre>
   )

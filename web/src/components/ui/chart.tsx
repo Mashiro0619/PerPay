@@ -187,24 +187,36 @@ function ChartTooltipContent({
                       <itemConfig.icon />
                     ) : (
                       !hideIndicator && (
-                        <div
+                        <svg
+                          aria-hidden="true"
+                          viewBox="0 0 10 10"
                           className={cn(
-                            "shrink-0 rounded-[2px] border-(--color-border) bg-(--color-bg)",
-                            {
-                              "h-2.5 w-2.5": indicator === "dot",
-                              "w-1": indicator === "line",
-                              "w-0 border-[1.5px] border-dashed bg-transparent":
-                                indicator === "dashed",
-                              "my-0.5": nestLabel && indicator === "dashed",
-                            }
+                            "shrink-0",
+                            indicator === "dot" && "size-2.5",
+                            indicator === "line" && "h-3 w-1",
+                            indicator === "dashed" && "h-3 w-1",
+                            nestLabel && indicator === "dashed" && "my-0.5",
                           )}
-                          style={
-                            {
-                              "--color-bg": indicatorColor,
-                              "--color-border": indicatorColor,
-                            } as React.CSSProperties
-                          }
-                        />
+                        >
+                          {indicator === "dashed" ? (
+                            <line
+                              x1="5"
+                              y1="0"
+                              x2="5"
+                              y2="10"
+                              stroke={indicatorColor ?? "currentColor"}
+                              strokeWidth="2.5"
+                              strokeDasharray="2 2"
+                            />
+                          ) : (
+                            <rect
+                              width="10"
+                              height="10"
+                              rx={indicator === "dot" ? 2 : 1}
+                              fill={indicatorColor ?? "currentColor"}
+                            />
+                          )}
+                        </svg>
                       )
                     )}
                     <div
@@ -220,7 +232,7 @@ function ChartTooltipContent({
                         </span>
                       </div>
                       {item.value != null && (
-                        <span className="font-mono font-medium text-foreground tabular-nums">
+                        <span className="font-medium text-foreground tabular-nums">
                           {typeof item.value === "number"
                             ? item.value.toLocaleString()
                             : String(item.value)}
@@ -279,12 +291,9 @@ function ChartLegendContent({
               {itemConfig?.icon && !hideIcon ? (
                 <itemConfig.icon />
               ) : (
-                <div
-                  className="h-2 w-2 shrink-0 rounded-[2px]"
-                  style={{
-                    backgroundColor: item.color,
-                  }}
-                />
+                <svg aria-hidden="true" viewBox="0 0 8 8" className="size-2 shrink-0">
+                  <rect width="8" height="8" rx="2" fill={item.color ?? "currentColor"} />
+                </svg>
               )}
               {itemConfig?.label}
             </div>

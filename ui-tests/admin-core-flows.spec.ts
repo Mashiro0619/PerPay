@@ -1,0 +1,273 @@
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import type { Page } from "@playwright/test";
+import { audit } from "./audit";
+import { expect, login, record, test } from "./fixtures";
+
+const CAPTURE_DIR = process.env.PERPAY_CAPTURE_DIR;
+
+async function capture(page: Page, name: string, fullPage = false) {
+  if (!CAPTURE_DIR) return;
+  mkdirSync(CAPTURE_DIR, { recursive: true });
+  await page.evaluate(() => document.fonts.ready);
+  await page.waitForTimeout(120);
+  await page.screenshot({ path: join(CAPTURE_DIR, `${name}.png`), fullPage });
+}
+
+function watchRuntimeErrors(page: Page) {
+  const errors: string[] = [];
+  page.on("pageerror", (err) => errors.push(`pageerror: ${err.message}`));
+  page.on("console", (msg) => {
+    if (msg.type() === "error") errors.push(`console.error: ${msg.text()}`);
+  });
+  return errors;
+}
+
+async function setTheme(page: Page, mode: "light" | "dark") {
+  await page.evaluate((m) => {
+    (window as Window & { perpayTheme?: { setPreference: (v: "light" | "dark") => void } }).perpayTheme?.setPreference(m);
+  }, mode);
+  await page.waitForTimeout(80);
+}
+
+async function waitPageReady(page: Page) {
+  await expect(page.locator("main h1").first()).toBeVisible();
+  await page.waitForFunction(
+    () => document.querySelectorAll('main [data-slot="skeleton"]').length === 0,
+    null,
+    { timeout: 10_000 },
+  ).catch(() => undefined);
+  await page.clock.runFor(60);
+  await page.evaluate(() => document.fonts.ready);
+}
+
+test.describe("admin core flows & visual verification", () => {
+  test("unauthenticated login screen renders cleanly on desktop & mobile (light/dark)", async ({
+    page,
+    manifest,
+  }, info) => {
+    const errors = watchRuntimeErrors(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`${manifest.origin}/admin/login`);
+    await expect(page.getByRole("heading", { name: "登录控制台" })).toBeVisible();
+    await setTheme(page, "light");
+    await record(page, info, { route: "/login", mode: "desktop-light" });
+    await audit(page, info, "login-desktop-light");
+    await capture(page, "01-login-desktop-light");
+
+    await setTheme(page, "dark");
+    await audit(page, info, "login-desktop-dark");
+    await capture(page, "01-login-desktop-dark");
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await setTheme(page, "light");
+    await record(page, info, { route: "/login", mode: "mobile-light" });
+    await capture(page, "01-login-mobile-light");
+    const unexpected = errors.filter((e) => !e.includes("status of 401"));
+    expect(unexpected).toEqual([]);
+  });
+
+  test("overview, hybrid detail sheet -> full page, command palette, scope switch & inline settings", async ({
+    page,
+    manifest,
+  }, info) => {
+    const errors = watchRuntimeErrors(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await login(page, manifest);
+    await waitPageReady(page);
+
+    // Overview desktop light & dark
+    await setTheme(page, "light");
+    await expect(page.locator(".recharts-surface").first()).toBeVisible();
+    await record(page, info, { route: "/", mode: "desktop-light" });
+    await audit(page, info, "overview-desktop-light");
+    await capture(page, "02-overview-desktop-light", true);
+
+    await setTheme(page, "dark");
+    await audit(page, info, "overview-desktop-dark");
+    await capture(page, "02-overview-desktop-dark", true);
+
+    await setTheme(page, "light");
+
+    // Orders list -> strict single-line 48px rows -> click row opens right-side DetailSheet -> expand to full page
+    await page.goto(`${manifest.origin}/admin/orders`);
+    await waitPageReady(page);
+    await capture(page, "03-orders-desktop-light");
+
+    const rowHeights = await page.evaluate(() =>
+      [...document.querySelectorAll('table tbody tr')].map((tr) =>
+        Math.round(tr.getBoundingClientRect().height),
+      ),
+    );
+    expect(rowHeights.length).toBeGreaterThan(0);
+    for (const h of rowHeights) {
+      expect(h, `desktop order table row must keep compact 2-line density (~58-64px), got ${h}`).toBeLessThanOrEqual(72);
+      expect(h).toBeGreaterThanOrEqual(42);
+    }
+
+    await page.locator("table tbody tr").first().click();
+    const sheet = page.locator('[data-slot="sheet-content"]');
+    await expect(sheet).toBeVisible();
+    await expect(sheet.getByRole("link", { name: "在新页面展开完整详情" })).toBeVisible();
+    await page.waitForTimeout(180);
+    await capture(page, "04-order-sheet-desktop-light");
+
+    await sheet.getByRole("link", { name: "在新页面展开完整详情" }).click();
+    await waitPageReady(page);
+    expect(page.url()).toContain("/admin/orders/");
+    await capture(page, "05-order-detail-desktop-light", true);
+
+    // Command palette (Ctrl+K)
+    await page.keyboard.press("Control+k");
+    await expect(page.locator('[data-slot="command-input"]')).toBeVisible();
+    await page.keyboard.type("审计");
+    await page.keyboard.press("Enter");
+    await waitPageReady(page);
+    expect(page.url()).toContain("/admin/audit");
+    await capture(page, "06-audit-desktop-light");
+
+    // Site settings inline view + Checkout Studio live preview (note preview-demo is readonly mode)
+    const siteSettingsRoute = manifest.routes.find((r) => r.endsWith("/settings"));
+    expect(siteSettingsRoute).toBeTruthy();
+    await page.goto(`${manifest.origin}/admin${siteSettingsRoute}`);
+    await waitPageReady(page);
+    const nameInput = page.locator("#ss-name");
+    await expect(nameInput).toBeVisible();
+    if (await nameInput.isEnabled()) {
+      const originalName = await nameInput.inputValue();
+      await nameInput.fill(`${originalName} 测试`);
+      const dirtyRegion = page.getByRole("region", { name: "未保存更改操作栏" });
+      await expect(dirtyRegion).toBeVisible();
+      await dirtyRegion.getByRole("button", { name: "放弃" }).click();
+      await expect(dirtyRegion).toBeHidden();
+    }
+
+    // Checkout Studio standalone route via SiteContextBar (isolated viewport & theme preview controls stay interactive even in readonly mode)
+    await page.getByRole("navigation", { name: "单站点导航" }).getByRole("link", { name: "收银台" }).click();
+    await waitPageReady(page);
+    const preview = page.getByLabel("收银台实时效果预览");
+    await expect(preview).toBeVisible();
+    await capture(page, "07-checkout-studio-desktop-light");
+    await page.getByRole("button", { name: "深色预览" }).click();
+    await expect(preview).toHaveAttribute("data-preview-theme", "dark");
+    await capture(page, "07-checkout-studio-preview-dark");
+    await page.getByRole("button", { name: "手机端预览" }).click();
+    await capture(page, "07-checkout-studio-mobile-dark");
+
+    // Work items, Notifications, Ledger, Reconciliation, Sites, Accounts, System, Settings screenshots
+    for (const [slug, path] of [
+      ["08-work-items-desktop-light", "/work-items"],
+      ["09-notifications-desktop-light", "/notifications"],
+      ["10-ledger-desktop-light", "/ledger"],
+      ["11-reconciliation-desktop-light", "/reconciliation"],
+      ["12-sites-desktop-light", "/sites"],
+      ["13-accounts-desktop-light", "/accounts"],
+      ["14-system-desktop-light", "/system"],
+      ["15-settings-desktop-light", "/settings"],
+      ["16-settings-security-desktop-light", "/settings/security"],
+    ] as const) {
+      await page.goto(`${manifest.origin}/admin${path}`);
+      await waitPageReady(page);
+      await record(page, info, { route: path, mode: "desktop-light" });
+      await capture(page, slug);
+    }
+
+    // Conflict side-by-side detail check
+    await page.goto(`${manifest.origin}/admin${manifest.details.conflictDuplicateOpen}`);
+    await waitPageReady(page);
+    await capture(page, "17-conflict-detail-desktop-light");
+
+    // Account detail page
+    await page.goto(`${manifest.origin}/admin/accounts`);
+    await waitPageReady(page);
+    const cfgLink = page.getByRole("link", { name: "配置" }).first();
+    if (await cfgLink.isVisible()) {
+      await cfgLink.click();
+      await waitPageReady(page);
+      await capture(page, "18-account-detail-desktop-light");
+    }
+
+    // Mobile responsive spot check (390x844, light & dark)
+    await page.setViewportSize({ width: 390, height: 844 });
+    for (const [slug, path] of [
+      ["19-overview-mobile-light", "/"],
+      ["20-orders-mobile-light", "/orders"],
+      ["21-sites-mobile-light", "/sites"],
+      ["22-settings-mobile-light", "/settings"],
+    ] as const) {
+      await page.goto(`${manifest.origin}/admin${path}`);
+      await waitPageReady(page);
+      await record(page, info, { route: path, mode: "mobile-light" });
+      await capture(page, slug);
+    }
+    await setTheme(page, "dark");
+    await page.goto(`${manifest.origin}/admin/`);
+    await waitPageReady(page);
+    await capture(page, "19-overview-mobile-dark");
+
+    expect(errors).toEqual([]);
+  });
+
+  test("toolbar controls keep exact 32px desktop and 36px mobile heights across list views", async ({
+    page,
+    manifest,
+  }) => {
+    await login(page, manifest);
+    const listPaths = ["/orders", "/work-items", "/notifications", "/ledger", "/reconciliation", "/sites", "/audit"];
+
+    for (const [label, width, expectedHeight] of [
+      ["desktop", 1440, 32],
+      ["mobile", 390, 36],
+    ] as const) {
+      await page.setViewportSize({ width, height: 900 });
+      for (const path of listPaths) {
+        await page.goto(`${manifest.origin}/admin${path}`);
+        await waitPageReady(page);
+        const mismatches = await page.evaluate((targetH) => {
+          const items = [
+            ...document.querySelectorAll(
+              'main [data-slot="input-group"], main [data-slot="select-trigger"]',
+            ),
+          ];
+          const bad: string[] = [];
+          for (const el of items) {
+            const rect = el.getBoundingClientRect();
+            if (rect.width === 0 || rect.height === 0) continue;
+            if (Math.abs(rect.height - targetH) > 1) {
+              bad.push(`${el.getAttribute("data-slot")}=${rect.height.toFixed(1)}px`);
+            }
+          }
+          return bad;
+        }, expectedHeight);
+        expect(mismatches, `${label} ${path} expected ${expectedHeight}px`).toEqual([]);
+      }
+    }
+  });
+
+  test("all manifest routes render without errors or horizontal overflow", async ({
+    page,
+    manifest,
+  }, info) => {
+    const errors = watchRuntimeErrors(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await login(page, manifest);
+
+    const allRoutes = [
+      ...new Set([
+        ...manifest.routes,
+        "/audit",
+        "/archives",
+        "/accounts",
+        "/settings/admin-access",
+        "/settings/site-defaults",
+      ]),
+    ];
+
+    for (const route of allRoutes) {
+      await page.goto(`${manifest.origin}/admin${route}`);
+      await waitPageReady(page);
+      await record(page, info, { route });
+    }
+    expect(errors).toEqual([]);
+  });
+});

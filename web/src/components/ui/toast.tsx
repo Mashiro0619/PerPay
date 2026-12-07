@@ -131,16 +131,16 @@ function ToastClose({
 
 function ToastIcon({ type }: { type: string | undefined }) {
   if (type === "success") {
-    return <CircleCheckIcon className="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+    return <CircleCheckIcon className="size-4 shrink-0 text-success-foreground" aria-hidden="true" />
   }
   if (type === "info") {
-    return <InfoIcon className="size-4 shrink-0 text-sky-600 dark:text-sky-400" aria-hidden="true" />
+    return <InfoIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
   }
   if (type === "warning") {
-    return <TriangleAlertIcon className="size-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+    return <TriangleAlertIcon className="size-4 shrink-0 text-warning-foreground" aria-hidden="true" />
   }
   if (type === "error") {
-    return <OctagonXIcon className="size-4 shrink-0 text-destructive" aria-hidden="true" />
+    return <OctagonXIcon className="size-4 shrink-0 text-danger-foreground" aria-hidden="true" />
   }
   if (type === "loading") {
     return <Spinner className="size-4 shrink-0" aria-hidden="true" />

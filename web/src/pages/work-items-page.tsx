@@ -1,0 +1,1463 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { Link, useNavigate, useSearchParams } from "react-router";
+import {
+  ArrowUpRightIcon,
+  CheckCircle2Icon,
+  ChevronDownIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  ChevronUpIcon,
+  EyeIcon,
+  EyeOffIcon,
+  InboxIcon,
+} from "lucide-react";
+import { cn } from "cn";
+import {
+  refreshOperationalData,
+  type AdminWorkItem,
+  type AdminWorkItemTypeFilter,
+} from "@/api/client";
+import { ConfirmDialog } from "@/components/confirm-dialog";
+import { DetailSheet } from "@/components/detail-sheet";
+import { ErrorState } from "@/components/error-state";
+import { FacetedFilter } from "@/components/faceted-filter";
+import { PageShell } from "@/components/page-header";
+import {
+  PageToolbar,
+  TOOLBAR_CONTROL_CLS,
+  ToolbarResetButton,
+  ToolbarSearch,
+  ToolbarSelect,
+} from "@/components/page-toolbar";
+import { SelectionBar } from "@/components/selection-bar";
+import { StatusPill } from "@/components/status-badge";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Kbd } from "@/components/ui/kbd";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Spinner } from "@/components/ui/spinner";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { toast } from "@/components/ui/toast";
+import { useAuth } from "@/context/auth";
+import { useWorkspace } from "@/context/workspace";
+import { NotificationDetailView } from "@/features/notifications/notification-detail-view";
+import {
+  ConflictDetailView,
+  ExceptionDetailView,
+} from "@/features/reconciliation/reconciliation-views";
+import { useCursorPagination } from "@/hooks/use-cursor-pagination";
+import { useScrollFade } from "@/hooks/use-scroll-fade";
+import { compactDateTime, count, money, preciseDateTime, shortId } from "@/lib/format";
+import { useOperationKey } from "@/lib/idempotency";
+import {
+  CONFLICT_TYPE_LABEL,
+  EXCEPTION_TYPE_LABEL,
+  WORK_ITEM_TYPE_LABEL,
+  webhookErrorLabel,
+  webhookEventLabel,
+} from "@/lib/labels";
+import { workItemDetailPath } from "@/lib/scope";
+import {
+  fetchWorkItems,
+  ignoreAllWorkItems,
+  ignoreSelectedWorkItems,
+  restoreWorkItem,
+} from "@/lib/site-api";
+
+type WorkItemVisibility = "ACTIVE" | "IGNORED";
+type WorkItemSortKey = "priority" | "actionable_at" | "created_at";
+
+const TONE_DOT_CLS: Record<"danger" | "warning" | "muted", string> = {
+  danger: "bg-danger-foreground",
+  warning: "bg-warning-foreground",
+  muted: "bg-muted-foreground/60",
+};
+
+const TYPE_TABS: ReadonlyArray<{ value: AdminWorkItemTypeFilter; label: string }> = [
+  { value: "ALL", label: "全部" },
+  { value: "FINANCIAL_EXCEPTION", label: "账务异常" },
+  { value: "LEDGER_CONFLICT", label: "账本冲突" },
+  { value: "NOTIFICATION_FAILURE", label: "通知失败" },
+];
+
+const SORT_ITEMS: ReadonlyArray<{ value: WorkItemSortKey; label: string }> = [
+  { value: "priority", label: "按优先级" },
+  { value: "actionable_at", label: "按触发时间" },
+  { value: "created_at", label: "按创建时间" },
+];
+
+function parseTypeFilter(raw: string | null): AdminWorkItemTypeFilter {
+  if (
+    raw === "FINANCIAL_EXCEPTION" ||
+    raw === "LEDGER_CONFLICT" ||
+    raw === "NOTIFICATION_FAILURE"
+  ) {
+    return raw;
+  }
+  return "ALL";
+}
+
+function parseVisibility(raw: string | null): WorkItemVisibility {
+  return raw === "IGNORED" ? "IGNORED" : "ACTIVE";
+}
+
+function parseSort(raw: string | null): WorkItemSortKey {
+  return raw === "actionable_at" || raw === "created_at" ? raw : "priority";
+}
+
+function itemKey(item: Pick<AdminWorkItem, "type" | "resource_id">): string {
+  return `${item.type}:${item.resource_id}`;
+}
+
+function itemSummary(item: AdminWorkItem): {
+  title: string;
+  tone: "danger" | "warning" | "muted";
+  diag?: string;
+} {
+  if (item.type === "FINANCIAL_EXCEPTION") {
+    return {
+      title: EXCEPTION_TYPE_LABEL[item.exception_type] ?? item.exception_type,
+      tone: item.ended ? "muted" : "warning",
+    };
+  }
+  if (item.type === "LEDGER_CONFLICT") {
+    return {
+      title: CONFLICT_TYPE_LABEL[item.conflict_type] ?? item.conflict_type,
+      tone: item.ended ? "muted" : "danger",
+    };
+  }
+  const retrying = item.status === "RETRY_WAIT";
+  const diagParts = [
+    item.last_error_code ? webhookErrorLabel(item.last_error_code) : null,
+    item.attempt_count > 0 ? `${item.attempt_count} 次` : null,
+  ].filter(Boolean);
+  return {
+    title: `${retrying ? "待重试" : "通知失败"} · ${webhookEventLabel(item.event_type)}`,
+    tone: item.ended ? "muted" : retrying ? "warning" : "danger",
+    diag: diagParts.length > 0 ? diagParts.join(" · ") : undefined,
+  };
+}
+
+function itemRefText(item: AdminWorkItem): string {
+  if (item.order_summary?.merchant_order_no) return item.order_summary.merchant_order_no;
+  if (item.type === "LEDGER_CONFLICT" && item.external_event_id) {
+    return shortId(item.external_event_id);
+  }
+  return shortId(item.resource_id);
+}
+
+function itemScopeCaption(
+  item: AdminWorkItem,
+  siteId: string | null,
+  siteName: (id?: string | null) => string,
+): string | null {
+  if (siteId) return null;
+  if (item.order_summary?.site_name) return item.order_summary.site_name;
+  if (item.order_summary?.api_client_id) return siteName(item.order_summary.api_client_id);
+  if (item.type === "LEDGER_CONFLICT" || item.type === "FINANCIAL_EXCEPTION") return "全局账本";
+  return "未关联站点";
+}
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  if (
+    target.closest(
+      "input, textarea, select, [contenteditable='true'], [role='dialog'], [role='alertdialog']",
+    )
+  ) {
+    return true;
+  }
+  return Boolean(
+    document.querySelector(
+      '[data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="dropdown-menu-content"], [data-slot="select-content"], [data-slot="popover-content"], [data-slot="context-menu-content"], [data-slot="sheet-content"]',
+    ),
+  );
+}
+
+/** Matches Tailwind v4 `@4xl/main` (`56rem`) honoring OS/browser root font-size scaling. */
+function splitMinPx(): number {
+  if (typeof document === "undefined") return 896;
+  const fs = parseFloat(window.getComputedStyle(document.documentElement).fontSize);
+  return (Number.isFinite(fs) && fs > 0 ? fs : 16) * 56;
+}
+
+function readMainContentWidth(): number | null {
+  if (typeof document === "undefined") return null;
+  const el = document.getElementById("main-content");
+  if (!el) return null;
+  const cs = window.getComputedStyle(el);
+  const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+  return el.clientWidth - padX;
+}
+
+function useDesktopSplit(): boolean {
+  const [matches, setMatches] = useState(() => {
+    const w = readMainContentWidth();
+    if (w !== null) return w >= splitMinPx();
+    return typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(min-width: 1200px)").matches
+      : true;
+  });
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const el = document.getElementById("main-content");
+    if (el && typeof ResizeObserver !== "undefined") {
+      const update = () => {
+        const w = readMainContentWidth();
+        if (w !== null) setMatches(w >= splitMinPx());
+      };
+      update();
+      const ro = new ResizeObserver(update);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    if (typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(min-width: 1200px)");
+    const onChange = () => setMatches(mq.matches);
+    onChange();
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+  return matches;
+}
+
+export function WorkItemsPage() {
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { demoReadOnly } = useAuth();
+  const { siteId, sites, siteName, workItemsSummary } = useWorkspace();
+  const getOpKey = useOperationKey();
+
+  const visibility = parseVisibility(searchParams.get("visibility"));
+  const typeFilter = parseTypeFilter(searchParams.get("type"));
+  const siteFilter = !siteId ? (searchParams.get("site") ?? "ALL") : "ALL";
+  const q = searchParams.get("q") ?? "";
+  const sortBy = parseSort(searchParams.get("sort"));
+
+  const isSiteScoped = Boolean(siteId) || siteFilter !== "ALL";
+  const effectiveTypeFilter: AdminWorkItemTypeFilter =
+    isSiteScoped && typeFilter === "LEDGER_CONFLICT" ? "ALL" : typeFilter;
+
+  const cursorOwner = `${siteId ?? "all"}|${visibility}|${effectiveTypeFilter}|${siteFilter}|${q}|${sortBy}`;
+  const paging = useCursorPagination(cursorOwner);
+  const tabScrollRef = useScrollFade<HTMLDivElement>(effectiveTypeFilter);
+
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [ignoreAllOpen, setIgnoreAllOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const [splitKey, setSplitKey] = useState<string | null>(null);
+  const [mobileSheetKey, setMobileSheetKey] = useState<string | null>(null);
+  const lastSplitIndexRef = useRef(0);
+  const lastMobileIndexRef = useRef(0);
+  const prevOwnerRef = useRef(cursorOwner);
+
+  const isDesktopSplit = useDesktopSplit();
+  const queueRailRef = useRef<HTMLDivElement | null>(null);
+  const inspectorBodyRef = useRef<HTMLDivElement | null>(null);
+  const rowBtnRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const shouldScrollActiveRef = useRef(false);
+
+  const currentCursor = paging.cursor;
+
+  const patchParams = (updates: Record<string, string | undefined>) => {
+    const next = new URLSearchParams(searchParams);
+    for (const [k, v] of Object.entries(updates)) {
+      if (
+        !v ||
+        v === "ALL" ||
+        (k === "visibility" && v === "ACTIVE") ||
+        (k === "sort" && v === "priority")
+      ) {
+        next.delete(k);
+      } else {
+        next.set(k, v);
+      }
+    }
+    setSearchParams(next, { replace: true });
+    paging.reset();
+    setSelected(new Set());
+    setSplitKey(null);
+    setMobileSheetKey(null);
+    lastSplitIndexRef.current = 0;
+    lastMobileIndexRef.current = 0;
+  };
+
+  useEffect(() => {
+    if (prevOwnerRef.current !== cursorOwner) {
+      prevOwnerRef.current = cursorOwner;
+      setSelected(new Set());
+      setSplitKey(null);
+      setMobileSheetKey(null);
+      lastSplitIndexRef.current = 0;
+      lastMobileIndexRef.current = 0;
+    }
+  }, [cursorOwner]);
+
+  useEffect(() => {
+    setIgnoreAllOpen(false);
+  }, [siteId]);
+
+  // Promote an open mobile DetailSheet into the desktop split pane when widening viewport.
+  useEffect(() => {
+    if (isDesktopSplit && mobileSheetKey) {
+      setSplitKey(mobileSheetKey);
+      setMobileSheetKey(null);
+      shouldScrollActiveRef.current = true;
+    }
+  }, [isDesktopSplit, mobileSheetKey]);
+
+  const visibleTypeTabs = useMemo(
+    () => (isSiteScoped ? TYPE_TABS.filter((t) => t.value !== "LEDGER_CONFLICT") : TYPE_TABS),
+    [isSiteScoped],
+  );
+
+  const tabCountFor = (val: AdminWorkItemTypeFilter): number | null => {
+    if (isSiteScoped || visibility !== "ACTIVE" || !workItemsSummary) return null;
+    if (val === "ALL") return workItemsSummary.total;
+    if (val === "FINANCIAL_EXCEPTION") return workItemsSummary.financial_exceptions;
+    if (val === "LEDGER_CONFLICT") return workItemsSummary.ledger_conflicts;
+    return workItemsSummary.notification_failures;
+  };
+
+  const sortOptions = useMemo(
+    () =>
+      SORT_ITEMS.map((item) =>
+        item.value === "priority" && visibility === "IGNORED"
+          ? { value: item.value, label: "按忽略时间" }
+          : item,
+      ),
+    [visibility],
+  );
+
+  const query = useQuery({
+    queryKey: [
+      "work-items",
+      siteId ?? "all",
+      visibility,
+      effectiveTypeFilter,
+      siteFilter,
+      q,
+      sortBy,
+      currentCursor ?? null,
+    ],
+    placeholderData: keepPreviousData,
+    queryFn: ({ signal }) =>
+      fetchWorkItems(
+        siteId,
+        {
+          visibility,
+          type: effectiveTypeFilter,
+          ...(q.trim() ? { q: q.trim() } : {}),
+          ...(!siteId && siteFilter !== "ALL" ? { api_client_id: siteFilter } : {}),
+          sort_by: visibility === "IGNORED" && sortBy === "priority" ? "ignored_at" : sortBy,
+          sort_order: "desc",
+          limit: 50,
+          ...(currentCursor ? { cursor: currentCursor } : {}),
+        },
+        signal,
+      ),
+  });
+
+  const rows = query.data?.data ?? [];
+  const nextCursor = query.data?.page.next_cursor ?? null;
+
+  // Prune selected IDs removed by inline resolution or background refetch (prevents dead batch button).
+  useEffect(() => {
+    if (selected.size === 0) return;
+    const present = new Set(rows.map(itemKey));
+    let stale = false;
+    for (const key of selected) {
+      if (!present.has(key)) {
+        stale = true;
+        break;
+      }
+    }
+    if (stale) {
+      setSelected(new Set([...selected].filter((k) => present.has(k))));
+    }
+  }, [rows, selected]);
+
+  // Smart auto-advance: resolving/ignoring item #N selects next item (#N, or last item) instead of jumping to #0.
+  useEffect(() => {
+    if (rows.length === 0) {
+      setSplitKey(null);
+      setMobileSheetKey(null);
+      return;
+    }
+    if (isDesktopSplit) {
+      const idx = splitKey ? rows.findIndex((r) => itemKey(r) === splitKey) : -1;
+      if (idx >= 0) {
+        lastSplitIndexRef.current = idx;
+      } else {
+        const targetIdx = splitKey
+          ? Math.min(lastSplitIndexRef.current, rows.length - 1)
+          : 0;
+        if (splitKey) shouldScrollActiveRef.current = true;
+        setSplitKey(itemKey(rows[targetIdx]!));
+        lastSplitIndexRef.current = targetIdx;
+      }
+    }
+    if (mobileSheetKey) {
+      const mIdx = rows.findIndex((r) => itemKey(r) === mobileSheetKey);
+      if (mIdx >= 0) {
+        lastMobileIndexRef.current = mIdx;
+      } else {
+        const targetIdx = Math.min(lastMobileIndexRef.current, rows.length - 1);
+        setMobileSheetKey(itemKey(rows[targetIdx]!));
+        lastMobileIndexRef.current = targetIdx;
+      }
+    }
+  }, [rows, splitKey, mobileSheetKey, isDesktopSplit]);
+
+  // Reset right inspector scroll & scroll active row into view on keyboard step or auto-advance.
+  useEffect(() => {
+    if (inspectorBodyRef.current) {
+      inspectorBodyRef.current.scrollTop = 0;
+    }
+    if (!splitKey || !shouldScrollActiveRef.current) return;
+    shouldScrollActiveRef.current = false;
+    const btn = rowBtnRefs.current.get(splitKey);
+    if (!btn) return;
+    const scroller = btn.closest<HTMLElement>(".overflow-y-auto");
+    if (scroller) {
+      const br = btn.getBoundingClientRect();
+      const sr = scroller.getBoundingClientRect();
+      if (br.top < sr.top) {
+        scroller.scrollTop += br.top - sr.top;
+      } else if (br.bottom > sr.bottom) {
+        scroller.scrollTop += br.bottom - sr.bottom;
+      }
+    }
+    if (queueRailRef.current && queueRailRef.current.contains(document.activeElement)) {
+      btn.focus({ preventScroll: true });
+    }
+  }, [splitKey]);
+
+  const splitIndex = splitKey ? rows.findIndex((r) => itemKey(r) === splitKey) : -1;
+  const splitItem = splitIndex >= 0 ? rows[splitIndex] : null;
+
+  const mobileIndex = mobileSheetKey ? rows.findIndex((r) => itemKey(r) === mobileSheetKey) : -1;
+  const mobileItem = mobileIndex >= 0 ? rows[mobileIndex] : null;
+
+  const siteOptions = useMemo(
+    () => [
+      { value: "ALL", label: "全部网站" },
+      ...sites.map((s) => ({ value: s.client_id, label: s.configuration.name })),
+    ],
+    [sites],
+  );
+
+  const canSelect = !demoReadOnly && visibility === "ACTIVE";
+  const selectedRows = useMemo(
+    () => rows.filter((r) => selected.has(itemKey(r))),
+    [rows, selected],
+  );
+  const allSelected = canSelect && rows.length > 0 && selectedRows.length === rows.length;
+  const someSelected = canSelect && selectedRows.length > 0 && !allSelected;
+
+  const toggleAll = () => {
+    if (!canSelect) return;
+    if (allSelected) setSelected(new Set());
+    else setSelected(new Set(rows.map(itemKey)));
+  };
+
+  const toggleOne = (key: string) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const handleIgnoreSingle = async (item: AdminWorkItem) => {
+    if (demoReadOnly || busy) return;
+    setBusy(true);
+    try {
+      const items = [{ type: item.type, resource_id: item.resource_id }];
+      const opId = getOpKey({
+        kind: "ignore-single",
+        siteId: siteId ?? null,
+        type: item.type,
+        id: item.resource_id,
+      });
+      await ignoreSelectedWorkItems(siteId, {
+        operation_id: opId,
+        ...(!siteId && siteFilter !== "ALL" ? { api_client_id: siteFilter } : {}),
+        items,
+      });
+      toast.add({ title: "已忽略提醒，已自动切换下一条", type: "success" });
+      getOpKey.reset();
+      await refreshOperationalData();
+    } catch (err) {
+      toast.add({
+        title: "忽略失败",
+        description: err instanceof Error ? err.message : undefined,
+        type: "error",
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleIgnoreSelected = async () => {
+    const items = selectedRows
+      .map((r) => ({ type: r.type, resource_id: r.resource_id }))
+      .sort((a, b) => `${a.type}:${a.resource_id}`.localeCompare(`${b.type}:${b.resource_id}`));
+    if (items.length === 0) return;
+
+    setBusy(true);
+    try {
+      const opId = getOpKey({
+        kind: "ignore-selected",
+        siteId: siteId ?? null,
+        siteFilter: !siteId ? siteFilter : null,
+        items,
+      });
+      const res = await ignoreSelectedWorkItems(siteId, {
+        operation_id: opId,
+        ...(!siteId && siteFilter !== "ALL" ? { api_client_id: siteFilter } : {}),
+        items,
+      });
+      toast.add({ title: `已忽略 ${res.data.ignored_count} 条事项`, type: "success" });
+      getOpKey.reset();
+      setSelected(new Set());
+      await refreshOperationalData();
+    } catch (err) {
+      toast.add({
+        title: "批量忽略失败",
+        description: err instanceof Error ? err.message : undefined,
+        type: "error",
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleIgnoreAll = async () => {
+    setBusy(true);
+    try {
+      const opId = getOpKey({
+        kind: "ignore-all",
+        siteId: siteId ?? null,
+        typeFilter: effectiveTypeFilter,
+        siteFilter: !siteId ? siteFilter : null,
+        q: q.trim(),
+      });
+      const res = await ignoreAllWorkItems(siteId, {
+        operation_id: opId,
+        type: effectiveTypeFilter,
+        ...(!siteId && siteFilter !== "ALL" ? { api_client_id: siteFilter } : {}),
+        ...(q.trim() ? { q: q.trim() } : {}),
+      });
+      toast.add({ title: `已忽略 ${res.data.ignored_count} 条匹配提醒`, type: "success" });
+      getOpKey.reset();
+      setIgnoreAllOpen(false);
+      setSelected(new Set());
+      await refreshOperationalData();
+    } catch (err) {
+      toast.add({
+        title: "忽略失败",
+        description: err instanceof Error ? err.message : undefined,
+        type: "error",
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRestore = async (item: AdminWorkItem) => {
+    if (demoReadOnly || busy) return;
+    setBusy(true);
+    try {
+      const opId = getOpKey({
+        kind: "restore",
+        siteId: siteId ?? null,
+        type: item.type,
+        id: item.resource_id,
+      });
+      await restoreWorkItem(siteId, item.type, item.resource_id, opId);
+      toast.add({ title: "已恢复提醒", type: "success" });
+      getOpKey.reset();
+      await refreshOperationalData();
+    } catch (err) {
+      toast.add({
+        title: "恢复失败",
+        description: err instanceof Error ? err.message : undefined,
+        type: "error",
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const actionsRef = useRef({ handleIgnoreSingle, handleRestore, toggleOne });
+  actionsRef.current = { handleIgnoreSingle, handleRestore, toggleOne };
+
+  // Keyboard triage workbench for desktop split inbox: J/K (or ↑/↓), X select, I ignore/restore, O open full page.
+  useEffect(() => {
+    if (!isDesktopSplit || rows.length === 0 || mobileSheetKey !== null) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return;
+      if (isEditableElement(event.target)) return;
+      const key = event.key.toLowerCase();
+      if (key === "j" || event.key === "ArrowDown") {
+        if (splitIndex < rows.length - 1) {
+          event.preventDefault();
+          shouldScrollActiveRef.current = true;
+          const next = splitIndex < 0 ? 0 : splitIndex + 1;
+          lastSplitIndexRef.current = next;
+          setSplitKey(itemKey(rows[next]!));
+        }
+      } else if (key === "k" || event.key === "ArrowUp") {
+        if (splitIndex > 0) {
+          event.preventDefault();
+          shouldScrollActiveRef.current = true;
+          const prev = splitIndex - 1;
+          lastSplitIndexRef.current = prev;
+          setSplitKey(itemKey(rows[prev]!));
+        }
+      } else if (key === "x" && canSelect && splitItem) {
+        event.preventDefault();
+        actionsRef.current.toggleOne(itemKey(splitItem));
+      } else if (key === "i" && !demoReadOnly && splitItem && !splitItem.ended) {
+        event.preventDefault();
+        if (visibility === "ACTIVE") void actionsRef.current.handleIgnoreSingle(splitItem);
+        else void actionsRef.current.handleRestore(splitItem);
+      } else if (key === "o" && splitItem) {
+        event.preventDefault();
+        void navigate(workItemDetailPath(splitItem, siteId), {
+          state: { from: "work-items" },
+        });
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isDesktopSplit, rows, splitIndex, splitItem, mobileSheetKey, canSelect, demoReadOnly, visibility, navigate, siteId]);
+
+  const renderDetailContent = (item: AdminWorkItem) => {
+    if (item.type === "FINANCIAL_EXCEPTION") {
+      return (
+        <ExceptionDetailView
+          key={item.resource_id}
+          exceptionId={item.resource_id}
+          siteId={siteId}
+          mode="sheet"
+        />
+      );
+    }
+    if (item.type === "LEDGER_CONFLICT") {
+      return (
+        <ConflictDetailView
+          key={item.resource_id}
+          conflictId={item.resource_id}
+          mode="sheet"
+        />
+      );
+    }
+    return (
+      <NotificationDetailView
+        key={item.resource_id}
+        deliveryId={item.resource_id}
+        siteId={siteId}
+        mode="sheet"
+      />
+    );
+  };
+
+  const dirty = (!siteId && siteFilter !== "ALL") || q !== "";
+  const hasPrev = paging.hasPrev;
+  const hasNext = Boolean(nextCursor);
+
+  return (
+    <PageShell width="xl">
+      {/* Type pill tabs paired with visibility toggle & ignore-all action */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Tabs
+          value={effectiveTypeFilter}
+          onValueChange={(next) => patchParams({ type: String(next) })}
+          className="max-w-full min-w-0"
+        >
+          <TabsList
+            ref={tabScrollRef}
+            className="admin-scroll-fade flex-nowrap overflow-x-auto **:data-[slot=badge]:h-5 **:data-[slot=badge]:min-w-5 **:data-[slot=badge]:rounded-full **:data-[slot=badge]:px-1.5"
+          >
+            {visibleTypeTabs.map((t) => {
+              const badgeCount = tabCountFor(t.value);
+              return (
+                <TabsTrigger key={t.value} value={t.value} className="shrink-0">
+                  <span>{t.label}</span>
+                  {badgeCount !== null && badgeCount > 0 && (
+                    <Badge
+                      variant="outline"
+                      className="bg-background text-xs text-foreground tabular-nums"
+                    >
+                      {badgeCount > 99 ? "99+" : count(badgeCount)}
+                    </Badge>
+                  )}
+                </TabsTrigger>
+              );
+            })}
+          </TabsList>
+        </Tabs>
+        <div className="ml-auto flex shrink-0 items-center gap-2">
+          <ToggleGroup
+            value={[visibility]}
+            onValueChange={(vals) => {
+              const next = vals[0];
+              if (next === "ACTIVE" || next === "IGNORED") {
+                patchParams({ visibility: next });
+              }
+            }}
+            variant="outline"
+            size="sm"
+            spacing={0}
+            aria-label="切换待处理与已忽略"
+          >
+            <ToggleGroupItem value="ACTIVE" className="h-9 px-3 md:h-8">
+              待处理
+            </ToggleGroupItem>
+            <ToggleGroupItem value="IGNORED" className="h-9 px-3 md:h-8">
+              已忽略
+            </ToggleGroupItem>
+          </ToggleGroup>
+          {canSelect && rows.length > 0 && (
+            <Button
+              type="button"
+              variant="outline"
+              className={TOOLBAR_CONTROL_CLS}
+              disabled={busy}
+              onClick={() => setIgnoreAllOpen(true)}
+            >
+              全部忽略
+            </Button>
+          )}
+        </div>
+      </div>
+
+      <PageToolbar
+        end={
+          <ToolbarSelect
+            value={sortBy}
+            onChange={(v) => patchParams({ sort: v })}
+            items={sortOptions}
+            ariaLabel="排序方式"
+          />
+        }
+      >
+        <ToolbarSearch
+          value={q}
+          onChange={(v) => patchParams({ q: v || undefined })}
+          placeholder="搜索单号、流水或错误…"
+          ariaLabel="搜索待处理事项"
+        />
+        {!siteId && (
+          <FacetedFilter
+            label="网站"
+            value={siteFilter}
+            allValue="ALL"
+            options={siteOptions}
+            hideIfSingle
+            onChange={(v) =>
+              patchParams({
+                site: v,
+                type:
+                  v !== "ALL" && typeFilter === "LEDGER_CONFLICT"
+                    ? "ALL"
+                    : effectiveTypeFilter,
+              })
+            }
+          />
+        )}
+        <ToolbarResetButton
+          visible={dirty}
+          onReset={() => patchParams({ site: undefined, q: undefined })}
+        />
+      </PageToolbar>
+
+      {query.error && <ErrorState error={query.error} onRetry={() => void query.refetch()} />}
+
+      {(!query.error || rows.length > 0) && (
+        <>
+          {!query.isPending && rows.length === 0 ? (
+            <div className="flex min-h-[320px] flex-col items-center justify-center gap-2 rounded-lg border bg-card px-6 py-16 text-center">
+              <span className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
+                {visibility === "ACTIVE" && !hasPrev && !dirty && effectiveTypeFilter === "ALL" ? (
+                  <CheckCircle2Icon className="size-5 text-success-foreground" aria-hidden="true" />
+                ) : (
+                  <InboxIcon className="size-5" aria-hidden="true" />
+                )}
+              </span>
+              <h2 className="mt-1 text-sm font-semibold text-foreground">
+                {hasPrev
+                  ? "当前页已无记录"
+                  : dirty || effectiveTypeFilter !== "ALL"
+                    ? visibility === "ACTIVE"
+                      ? "没有匹配的待处理事项"
+                      : "没有匹配的已忽略事项"
+                    : visibility === "ACTIVE"
+                      ? "收件箱已清空"
+                      : "没有已忽略的事项"}
+              </h2>
+              <p className="max-w-xs text-xs leading-relaxed text-muted-foreground">
+                {hasPrev
+                  ? "该页数据可能已被处理或移除，可返回上一页继续查看。"
+                  : dirty || effectiveTypeFilter !== "ALL"
+                    ? "尝试调整搜索关键词、网站或类型筛选条件。"
+                    : visibility === "ACTIVE"
+                      ? "所有收款对账、账本副本与回调通知均运转正常。"
+                      : "被忽略的提醒会保存在此处，随时可以恢复。"}
+              </p>
+              {hasPrev ? (
+                <div className="mt-2 flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setSelected(new Set());
+                      setSplitKey(null);
+                      paging.goPrev();
+                    }}
+                  >
+                    <ChevronLeftIcon data-icon="inline-start" aria-hidden="true" />
+                    返回上一页
+                  </Button>
+                  {paging.pageIndex > 2 && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        setSelected(new Set());
+                        setSplitKey(null);
+                        paging.reset();
+                      }}
+                    >
+                      回到第一页
+                    </Button>
+                  )}
+                </div>
+              ) : dirty || effectiveTypeFilter !== "ALL" ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="mt-2"
+                  onClick={() =>
+                    patchParams({ type: undefined, site: undefined, q: undefined })
+                  }
+                >
+                  重置筛选
+                </Button>
+              ) : null}
+            </div>
+          ) : (
+            <>
+              {/* Linear-style 2-pane split triage workbench (sidebar-aware @4xl/main) */}
+              <div className="relative hidden min-h-[460px] overflow-hidden rounded-lg border bg-card @4xl/main:grid @4xl/main:grid-cols-[336px_minmax(0,1fr)] @5xl/main:grid-cols-[372px_minmax(0,1fr)]">
+                {query.isFetching && !query.isPending && (
+                  <div
+                    aria-hidden="true"
+                    className="admin-progress-line pointer-events-none absolute inset-x-0 top-0 z-10 h-[2px]"
+                  />
+                )}
+
+                {/* Left queue rail */}
+                <div
+                  ref={queueRailRef}
+                  className="flex min-w-0 flex-col border-r border-border/75 bg-muted/15"
+                >
+                  <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3 text-xs text-muted-foreground">
+                    {canSelect ? (
+                      <label className="inline-flex cursor-pointer items-center gap-2 select-none">
+                        <Checkbox
+                          checked={allSelected}
+                          indeterminate={someSelected}
+                          disabled={query.isPending || rows.length === 0}
+                          onCheckedChange={toggleAll}
+                          aria-label="全选当前页"
+                        />
+                        <span className="tabular-nums">
+                          {selectedRows.length > 0
+                            ? `已选 ${selectedRows.length} 项`
+                            : `当前 ${rows.length} 条`}
+                        </span>
+                      </label>
+                    ) : (
+                      <span className="tabular-nums">当前 {rows.length} 条</span>
+                    )}
+                    <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+                      <Kbd className="border border-border/70 bg-background text-foreground/85">J</Kbd>
+                      <Kbd className="border border-border/70 bg-background text-foreground/85">K</Kbd>
+                      <span>切换</span>
+                    </span>
+                  </div>
+
+                  <div className="max-h-[calc(100dvh-16rem)] min-h-[420px] flex-1 divide-y divide-border/70 overflow-y-auto">
+                    {query.isPending
+                      ? Array.from({ length: 7 }).map((_, idx) => (
+                          <div key={`wsk-${idx}`} className="flex flex-col gap-2 px-3.5 py-3">
+                            <Skeleton className="h-4 w-40" />
+                            <Skeleton className="h-3 w-52" />
+                          </div>
+                        ))
+                      : rows.map((row, idx) => {
+                          const key = itemKey(row);
+                          const active = splitKey === key;
+                          const checked = canSelect && selected.has(key);
+                          const summary = itemSummary(row);
+                          const refText = itemRefText(row);
+                          const scopeLabel = itemScopeCaption(row, siteId, siteName);
+                          const ts = visibility === "IGNORED" ? row.ignored_at : row.actionable_at;
+                          const secondaryLeft = [summary.diag, scopeLabel]
+                            .filter(Boolean)
+                            .join(" · ");
+
+                          return (
+                            <div
+                              key={key}
+                              className={cn(
+                                "flex items-stretch border-l-2 border-l-transparent transition-colors",
+                                active
+                                  ? "border-l-foreground bg-card dark:bg-muted/45"
+                                  : "hover:bg-muted/40",
+                              )}
+                            >
+                              {canSelect && (
+                                <div className="flex shrink-0 items-start pt-2.5 pr-2 pl-3">
+                                  <Checkbox
+                                    checked={checked}
+                                    onCheckedChange={() => toggleOne(key)}
+                                    aria-label={`选择 ${summary.title} ${refText}`}
+                                  />
+                                </div>
+                              )}
+                              <Button
+                                ref={(el) => {
+                                  if (el) rowBtnRefs.current.set(key, el);
+                                  else rowBtnRefs.current.delete(key);
+                                }}
+                                type="button"
+                                variant="ghost"
+                                aria-current={active ? "true" : undefined}
+                                onClick={() => {
+                                  lastSplitIndexRef.current = idx;
+                                  setSplitKey(key);
+                                }}
+                                className={cn(
+                                  "flex h-auto min-w-0 flex-1 flex-col items-stretch justify-start gap-0.5 rounded-none border-0 py-2.5 pr-3 text-left font-normal whitespace-normal hover:bg-transparent focus-visible:bg-muted/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                                  canSelect ? "pl-0" : "pl-3",
+                                )}
+                              >
+                                <span className="flex items-center justify-between gap-2">
+                                  <span className="inline-flex min-w-0 items-center gap-1.5 text-sm font-medium text-foreground">
+                                    <span
+                                      aria-hidden="true"
+                                      className={cn(
+                                        "size-1.5 shrink-0 rounded-full",
+                                        TONE_DOT_CLS[summary.tone],
+                                      )}
+                                    />
+                                    <span className="truncate">{summary.title}</span>
+                                  </span>
+                                  {row.order_summary ? (
+                                    <span className="shrink-0 text-xs font-semibold text-foreground tabular-nums">
+                                      {money(row.order_summary.payable_amount_cents)}
+                                    </span>
+                                  ) : row.ended ? (
+                                    <Badge variant="outline" className="h-4 px-1 text-[10px]">
+                                      已结束
+                                    </Badge>
+                                  ) : null}
+                                </span>
+                                <span className="flex items-center justify-between gap-2 pl-3 text-xs text-muted-foreground tabular-nums">
+                                  <span className="truncate font-mono text-[11.5px]">
+                                    {refText}
+                                  </span>
+                                  <span title={preciseDateTime(ts)} className="shrink-0 text-[11px]">
+                                    {compactDateTime(ts)}
+                                  </span>
+                                </span>
+                                {secondaryLeft && (
+                                  <span className="truncate pl-3 text-[11px] text-muted-foreground">
+                                    {secondaryLeft}
+                                  </span>
+                                )}
+                              </Button>
+                            </div>
+                          );
+                        })}
+                  </div>
+
+                  {(hasPrev || hasNext) && (
+                    <div className="flex items-center justify-between border-t border-border/70 px-3 py-2 text-xs text-muted-foreground">
+                      <span className="tabular-nums">第 {paging.pageIndex} 页</span>
+                      <div className="flex items-center gap-1">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-xs"
+                          aria-label="上一页"
+                          disabled={!hasPrev || query.isFetching}
+                          onClick={() => {
+                            setSelected(new Set());
+                            setSplitKey(null);
+                            paging.goPrev();
+                          }}
+                        >
+                          <ChevronLeftIcon aria-hidden="true" />
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-xs"
+                          aria-label="下一页"
+                          disabled={!hasNext || query.isFetching}
+                          onClick={() => {
+                            if (!nextCursor) return;
+                            setSelected(new Set());
+                            setSplitKey(null);
+                            paging.goNext(nextCursor);
+                          }}
+                        >
+                          <ChevronRightIcon aria-hidden="true" />
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Right live inspector pane (`@container` enables side-by-side Order ⇄ Ledger cards!) */}
+                <div className="@container flex min-w-0 flex-col bg-card">
+                  {isDesktopSplit && splitItem ? (
+                    <>
+                      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border/70 px-4">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <StatusPill
+                            label={WORK_ITEM_TYPE_LABEL[splitItem.type] ?? splitItem.type}
+                            tone={itemSummary(splitItem).tone}
+                            size="xs"
+                          />
+                          <span className="truncate font-mono text-xs text-muted-foreground">
+                            {itemRefText(splitItem)}
+                          </span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1">
+                          {splitIndex >= 0 && (
+                            <span className="mr-1 text-xs text-muted-foreground tabular-nums">
+                              {splitIndex + 1} / {rows.length}
+                            </span>
+                          )}
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon-xs"
+                                  aria-label="上一条"
+                                  disabled={splitIndex <= 0}
+                                  onClick={() => {
+                                    if (splitIndex > 0) {
+                                      shouldScrollActiveRef.current = true;
+                                      lastSplitIndexRef.current = splitIndex - 1;
+                                      setSplitKey(itemKey(rows[splitIndex - 1]!));
+                                    }
+                                  }}
+                                />
+                              }
+                            >
+                              <ChevronUpIcon aria-hidden="true" />
+                            </TooltipTrigger>
+                            <TooltipContent className="inline-flex items-center gap-1.5">
+                              <span>上一条</span>
+                              <Kbd>K</Kbd>
+                            </TooltipContent>
+                          </Tooltip>
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon-xs"
+                                  aria-label="下一条"
+                                  disabled={splitIndex < 0 || splitIndex >= rows.length - 1}
+                                  onClick={() => {
+                                    if (splitIndex >= 0 && splitIndex < rows.length - 1) {
+                                      shouldScrollActiveRef.current = true;
+                                      lastSplitIndexRef.current = splitIndex + 1;
+                                      setSplitKey(itemKey(rows[splitIndex + 1]!));
+                                    }
+                                  }}
+                                />
+                              }
+                            >
+                              <ChevronDownIcon aria-hidden="true" />
+                            </TooltipTrigger>
+                            <TooltipContent className="inline-flex items-center gap-1.5">
+                              <span>下一条</span>
+                              <Kbd>J</Kbd>
+                            </TooltipContent>
+                          </Tooltip>
+                          {!demoReadOnly && visibility === "ACTIVE" && !splitItem.ended && (
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="xs"
+                                    disabled={busy}
+                                    onClick={() => void handleIgnoreSingle(splitItem)}
+                                    className="text-muted-foreground hover:text-foreground"
+                                  />
+                                }
+                              >
+                                {busy ? (
+                                  <Spinner data-icon="inline-start" aria-hidden="true" />
+                                ) : (
+                                  <EyeOffIcon data-icon="inline-start" aria-hidden="true" />
+                                )}
+                                忽略
+                              </TooltipTrigger>
+                              <TooltipContent className="inline-flex items-center gap-1.5">
+                                <span>忽略提醒并切下一条</span>
+                                <Kbd>I</Kbd>
+                              </TooltipContent>
+                            </Tooltip>
+                          )}
+                          {!demoReadOnly && visibility === "IGNORED" && !splitItem.ended && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              disabled={busy}
+                              onClick={() => void handleRestore(splitItem)}
+                            >
+                              {busy ? (
+                                <Spinner data-icon="inline-start" aria-hidden="true" />
+                              ) : (
+                                <EyeIcon data-icon="inline-start" aria-hidden="true" />
+                              )}
+                              恢复提醒
+                            </Button>
+                          )}
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <Button
+                                  variant="ghost"
+                                  size="xs"
+                                  className="text-muted-foreground hover:text-foreground"
+                                  render={
+                                    <Link
+                                      to={workItemDetailPath(splitItem, siteId)}
+                                      state={{ from: "work-items" }}
+                                    />
+                                  }
+                                  nativeButton={false}
+                                />
+                              }
+                            >
+                              展开完整页
+                              <ArrowUpRightIcon data-icon="inline-end" aria-hidden="true" />
+                            </TooltipTrigger>
+                            <TooltipContent className="inline-flex items-center gap-1.5">
+                              <span>打开完整详情页</span>
+                              <Kbd>O</Kbd>
+                            </TooltipContent>
+                          </Tooltip>
+                        </div>
+                      </div>
+                      <div
+                        ref={inspectorBodyRef}
+                        className="max-h-[calc(100dvh-16rem)] flex-1 overflow-y-auto p-5"
+                      >
+                        {renderDetailContent(splitItem)}
+                      </div>
+                    </>
+                  ) : (
+                    <div className="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center text-muted-foreground">
+                      {query.isPending ? (
+                        <Spinner aria-hidden="true" />
+                      ) : (
+                        <span className="text-xs">从左侧选择一条待处理事项查看详情</span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Mobile & narrower tablet card stack (< @4xl/main) */}
+              <div className="flex flex-col gap-2 @4xl/main:hidden">
+                {!query.isPending && canSelect && rows.length > 0 && (
+                  <div className="flex items-center justify-between gap-2 px-1 py-0.5 text-xs text-muted-foreground">
+                    <label className="inline-flex cursor-pointer items-center gap-2 select-none">
+                      <Checkbox
+                        checked={allSelected}
+                        indeterminate={someSelected}
+                        onCheckedChange={toggleAll}
+                        aria-label="全选当前页"
+                      />
+                      <span className="tabular-nums">全选当前页（{rows.length}）</span>
+                    </label>
+                    {selectedRows.length > 0 && (
+                      <span className="font-medium text-foreground tabular-nums">
+                        已选 {selectedRows.length} 项
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {query.isPending
+                  ? Array.from({ length: 4 }).map((_, idx) => (
+                      <div
+                        key={`mwsk-${idx}`}
+                        className="flex flex-col gap-2 rounded-lg border bg-card p-3.5"
+                      >
+                        <Skeleton className="h-4 w-36" />
+                        <Skeleton className="h-3.5 w-48" />
+                      </div>
+                    ))
+                  : rows.map((row, idx) => {
+                      const key = itemKey(row);
+                      const checked = canSelect && selected.has(key);
+                      const s = itemSummary(row);
+                      const refText = itemRefText(row);
+                      const scopeLabel = itemScopeCaption(row, siteId, siteName);
+                      const amountCents = row.order_summary?.payable_amount_cents ?? null;
+                      const ts = visibility === "IGNORED" ? row.ignored_at : row.actionable_at;
+                      const canRestoreRow = !demoReadOnly && visibility === "IGNORED" && !row.ended;
+                      return (
+                        <div
+                          key={key}
+                          className={cn(
+                            "flex flex-col overflow-hidden rounded-lg border bg-card transition-colors",
+                            checked && "border-foreground/30 bg-muted/35",
+                          )}
+                        >
+                          <div className="flex items-stretch">
+                            {canSelect && (
+                              <div className="flex shrink-0 items-start pt-3.5 pr-2.5 pl-3.5">
+                                <Checkbox
+                                  checked={checked}
+                                  onCheckedChange={() => toggleOne(key)}
+                                  aria-label={`选择 ${s.title} ${refText}`}
+                                />
+                              </div>
+                            )}
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              onClick={() => {
+                                lastMobileIndexRef.current = idx;
+                                setMobileSheetKey(key);
+                              }}
+                              className={cn(
+                                "flex h-auto min-w-0 flex-1 flex-col items-stretch justify-start gap-1.5 rounded-none border-0 py-3 pr-3.5 text-left font-normal whitespace-normal hover:bg-muted/35 active:bg-muted/50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                                canSelect ? "pl-0" : "pl-3.5",
+                              )}
+                            >
+                              <span className="flex items-center justify-between gap-2">
+                                <StatusPill
+                                  label={s.title}
+                                  tone={s.tone}
+                                  size="xs"
+                                  className="min-w-0 shrink [&>span:last-child]:truncate"
+                                />
+                                {amountCents !== null && (
+                                  <span className="shrink-0 text-sm font-semibold text-foreground tabular-nums">
+                                    {money(amountCents)}
+                                  </span>
+                                )}
+                              </span>
+                              <span className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                                <span className="truncate font-mono">{refText}</span>
+                                {scopeLabel && (
+                                  <span className="max-w-[116px] shrink-0 truncate">
+                                    {scopeLabel}
+                                  </span>
+                                )}
+                              </span>
+                              <span className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                                <span className="truncate">{s.diag ?? ""}</span>
+                                <span className="ml-auto shrink-0 tabular-nums">
+                                  {visibility === "IGNORED"
+                                    ? `忽略于 ${compactDateTime(ts)}`
+                                    : compactDateTime(ts)}
+                                </span>
+                                {row.ended && (
+                                  <Badge variant="outline" className="text-xs">
+                                    已结束
+                                  </Badge>
+                                )}
+                              </span>
+                            </Button>
+                          </div>
+                          {canRestoreRow && (
+                            <div className="flex justify-end border-t border-border/70 px-3.5 py-2">
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="xs"
+                                disabled={busy}
+                                onClick={() => void handleRestore(row)}
+                              >
+                                {busy ? (
+                                  <Spinner data-icon="inline-start" aria-hidden="true" />
+                                ) : (
+                                  <EyeIcon data-icon="inline-start" aria-hidden="true" />
+                                )}
+                                恢复提醒
+                              </Button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+
+                {(hasPrev || hasNext) && (
+                  <div className="flex items-center justify-between px-1 pt-1 text-xs text-muted-foreground">
+                    <span className="tabular-nums">第 {paging.pageIndex} 页</span>
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={!hasPrev || query.isFetching}
+                        onClick={() => {
+                          setSelected(new Set());
+                          paging.goPrev();
+                        }}
+                      >
+                        <ChevronLeftIcon data-icon="inline-start" aria-hidden="true" />
+                        上一页
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={!hasNext || query.isFetching}
+                        onClick={() => {
+                          if (!nextCursor) return;
+                          setSelected(new Set());
+                          paging.goNext(nextCursor);
+                        }}
+                      >
+                        下一页
+                        <ChevronRightIcon data-icon="inline-end" aria-hidden="true" />
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+        </>
+      )}
+
+      <SelectionBar
+        count={canSelect ? selectedRows.length : 0}
+        onClear={() => setSelected(new Set())}
+        disabled={busy}
+      >
+        <Button
+          type="button"
+          size="sm"
+          disabled={busy || selectedRows.length === 0}
+          onClick={() => void handleIgnoreSelected()}
+        >
+          {busy ? (
+            <Spinner data-icon="inline-start" aria-hidden="true" />
+          ) : (
+            <EyeOffIcon data-icon="inline-start" aria-hidden="true" />
+          )}
+          忽略已选
+        </Button>
+      </SelectionBar>
+
+      <ConfirmDialog
+        open={ignoreAllOpen}
+        onOpenChange={setIgnoreAllOpen}
+        title="忽略当前筛选的全部提醒"
+        description="忽略后仅隐藏待处理提醒，不会修改底层订单、流水或异常状态，随时可在「已忽略」中恢复。"
+        confirmLabel="全部忽略"
+        pending={busy}
+        onConfirm={handleIgnoreAll}
+      />
+
+      {/* Mobile / tablet overlay DetailSheet */}
+      <DetailSheet
+        open={mobileItem !== null}
+        onOpenChange={(open) => !open && setMobileSheetKey(null)}
+        scrollResetKey={mobileSheetKey}
+        title={mobileItem ? itemSummary(mobileItem).title : "详情"}
+        description={mobileItem ? itemRefText(mobileItem) : undefined}
+        position={
+          mobileIndex >= 0 ? { current: mobileIndex + 1, total: rows.length } : null
+        }
+        fullPageTo={mobileItem ? workItemDetailPath(mobileItem, siteId) : undefined}
+        fullPageState={{ from: "work-items" }}
+        hasPrev={mobileIndex > 0}
+        hasNext={mobileIndex >= 0 && mobileIndex < rows.length - 1}
+        onPrev={() => {
+          if (mobileIndex > 0) {
+            lastMobileIndexRef.current = mobileIndex - 1;
+            setMobileSheetKey(itemKey(rows[mobileIndex - 1]!));
+          }
+        }}
+        onNext={() => {
+          if (mobileIndex >= 0 && mobileIndex < rows.length - 1) {
+            lastMobileIndexRef.current = mobileIndex + 1;
+            setMobileSheetKey(itemKey(rows[mobileIndex + 1]!));
+          }
+        }}
+        footer={
+          !demoReadOnly && mobileItem && !mobileItem.ended ? (
+            visibility === "ACTIVE" ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={() => void handleIgnoreSingle(mobileItem)}
+              >
+                {busy ? (
+                  <Spinner data-icon="inline-start" aria-hidden="true" />
+                ) : (
+                  <EyeOffIcon data-icon="inline-start" aria-hidden="true" />
+                )}
+                忽略提醒
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={() => void handleRestore(mobileItem)}
+              >
+                {busy ? (
+                  <Spinner data-icon="inline-start" aria-hidden="true" />
+                ) : (
+                  <EyeIcon data-icon="inline-start" aria-hidden="true" />
+                )}
+                恢复提醒
+              </Button>
+            )
+          ) : undefined
+        }
+      >
+        {mobileItem && renderDetailContent(mobileItem)}
+      </DetailSheet>
+    </PageShell>
+  );
+}

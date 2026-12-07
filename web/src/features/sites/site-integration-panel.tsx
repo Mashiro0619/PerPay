@@ -1,0 +1,973 @@
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Link } from "react-router";
+import {
+  AlertCircleIcon,
+  CheckCircle2Icon,
+  DownloadIcon,
+  EyeIcon,
+  FlaskConicalIcon,
+  PencilIcon,
+  RefreshCwIcon,
+} from "lucide-react";
+import { cn } from "cn";
+import { api, queryClient, result, type Site } from "@/api/client";
+import {
+  exportSiteIntegration,
+  getSiteEpay,
+  rotateEpaySecret,
+  saveSiteEpay,
+  siteEpayKey,
+  viewEpaySecret,
+  type EpaySecret,
+  type IntegrationProtocol,
+} from "@/api/integration";
+import { ConfirmDialog } from "@/components/confirm-dialog";
+import { CopyText } from "@/components/copy-text";
+import { MetaRow } from "@/components/detail-layout";
+import { Disclosure } from "@/components/disclosure";
+import { ErrorState } from "@/components/error-state";
+import { SecretDialog } from "@/components/secret-dialog";
+import { StatusPill } from "@/components/status-badge";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  CodeBlock,
+  CodeBlockActions,
+  CodeBlockContent,
+  CodeBlockCopyButton,
+  CodeBlockHeader,
+  CodeBlockTitle,
+} from "@/components/ui/code-block";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Spinner } from "@/components/ui/spinner";
+import { Switch } from "@/components/ui/switch";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { toast } from "@/components/ui/toast";
+import { useAuth } from "@/context/auth";
+import { sitesKey, useWorkspace } from "@/context/workspace";
+import { triggerBlobDownload } from "@/lib/download";
+import { shortId } from "@/lib/format";
+import { useOperationKey } from "@/lib/idempotency";
+import { siteBasePath } from "@/lib/scope";
+
+interface EndpointSpec {
+  readonly method: string;
+  readonly path: string;
+  readonly purpose: string;
+}
+
+const PROTOCOL_ENDPOINTS: Record<IntegrationProtocol, ReadonlyArray<EndpointSpec>> = {
+  native: [
+    { method: "POST", path: "/api/v1/orders", purpose: "创建收款订单" },
+    { method: "GET", path: "/api/v1/orders/{orderId}", purpose: "按系统订单号查询" },
+    {
+      method: "GET",
+      path: "/api/v1/orders/by-merchant-no/{merchantOrderNo}",
+      purpose: "按商户单号查询",
+    },
+    { method: "POST", path: "/api/v1/orders/{orderId}/actions/close", purpose: "关闭待付收银台" },
+  ],
+  epay_v1: [
+    { method: "GET/POST", path: "/submit.php", purpose: "页面跳转支付" },
+    { method: "POST", path: "/mapi.php", purpose: "服务端接口下单" },
+    { method: "GET/POST", path: "/api.php", purpose: "订单与商户查询" },
+  ],
+  epay_v2: [
+    { method: "GET/POST", path: "/api/pay/submit", purpose: "页面跳转支付" },
+    { method: "POST", path: "/api/pay/create", purpose: "服务端接口下单" },
+    { method: "GET/POST", path: "/api/pay/query", purpose: "查询单笔订单" },
+    { method: "GET/POST", path: "/api/merchant/info", purpose: "查询商户信息" },
+    { method: "GET/POST", path: "/api/merchant/orders", purpose: "查询订单列表" },
+  ],
+};
+
+interface SecretModalState {
+  title: string;
+  secret: string;
+  secretLabel?: string;
+  publicKey?: string | null;
+  notice?: string;
+}
+
+const PROTOCOL_OPTIONS: ReadonlyArray<{ value: IntegrationProtocol; label: string }> = [
+  { value: "native", label: "原生 API" },
+  { value: "epay_v1", label: "易支付 V1" },
+  { value: "epay_v2", label: "易支付 V2" },
+];
+
+const PROTOCOL_LABEL: Record<IntegrationProtocol, string> = {
+  native: "原生 HMAC API",
+  epay_v1: "易支付 V1（MD5）",
+  epay_v2: "易支付 V2（RSA）",
+};
+
+/**
+ * Protocol-scoped integration workspace: pick ONE protocol (原生 API / 易支付 V1 / 易支付 V2)
+ * and see only its status switch, gateway, ID/PID, secrets, and export trigger.
+ */
+export function SiteIntegrationPanel({
+  site,
+  onSiteUpdated,
+}: {
+  site: Site;
+  onSiteUpdated: (updated: Site) => void;
+}) {
+  const { demoReadOnly } = useAuth();
+  const { openTestPayment } = useWorkspace();
+  const getOpKey = useOperationKey();
+
+  const [protocol, setProtocol] = useState<IntegrationProtocol>("native");
+  const [secretModal, setSecretModal] = useState<SecretModalState | null>(null);
+  const [rotateTarget, setRotateTarget] = useState<
+    | { kind: "api_secret" | "webhook_secret"; label: string }
+    | { kind: EpaySecret; label: string }
+    | null
+  >(null);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+
+  const [renameOpen, setRenameOpen] = useState(false);
+  const [nextApiClientId, setNextApiClientId] = useState(site.api_client_id ?? site.client_id);
+  const [renameError, setRenameError] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState(false);
+
+  const [notifyUrl, setNotifyUrl] = useState(
+    site.configuration.notification_origin
+      ? `${site.configuration.notification_origin}/webhook/perpay`
+      : "",
+  );
+  const [returnUrl, setReturnUrl] = useState(
+    site.configuration.return_origin ? `${site.configuration.return_origin}/paid` : "",
+  );
+  const [exporting, setExporting] = useState(false);
+
+  const epayQuery = useQuery({
+    queryKey: siteEpayKey(site.client_id),
+    queryFn: ({ signal }) => getSiteEpay(site.client_id, signal),
+  });
+
+  const epay = epayQuery.data;
+  const publicClientId = site.api_client_id ?? site.client_id;
+  const gatewayOrigin = epay?.public_origin?.replace(/\/$/, "") || window.location.origin;
+  const hasNotifyOrigin = Boolean(site.configuration.notification_origin?.trim());
+  const hasAccounts = (site.configuration.collection?.accounts.length ?? 0) > 0;
+  const activeProtocolEnabled =
+    protocol === "native" ||
+    (protocol === "epay_v1" ? Boolean(epay?.v1_enabled) : Boolean(epay?.v2_enabled));
+
+  const envSnippet =
+    protocol === "native"
+      ? [
+          `PERPAY_GATEWAY_URL=${gatewayOrigin}`,
+          `PERPAY_CLIENT_ID=${publicClientId}`,
+          `PERPAY_API_SECRET=<点击上方「查看」获取>`,
+          `PERPAY_WEBHOOK_SECRET=<点击上方「查看」获取>`,
+          ``,
+          `# 签名请求头：`,
+          `# X-PerPay-Signature-Version`,
+          `# X-PerPay-Client-Id`,
+          `# X-PerPay-Timestamp`,
+          `# X-PerPay-Nonce`,
+          `# X-PerPay-Signature`,
+        ].join("\n")
+      : protocol === "epay_v1"
+        ? [
+            `EPAY_API_URL=${gatewayOrigin}/`,
+            `EPAY_PID=${epay?.pid ?? "<商户 PID>"}`,
+            `EPAY_KEY=<点击上方「查看」获取 V1 商户密钥>`,
+          ].join("\n")
+        : [
+            `EPAY_V2_API_URL=${gatewayOrigin}`,
+            `EPAY_V2_PID=${epay?.pid ?? "<商户 PID>"}`,
+            `EPAY_V2_MERCHANT_PRIVATE_KEY=<点击上方「查看」获取商户私钥>`,
+            `EPAY_V2_PLATFORM_PUBLIC_KEY=<点击上方「查看」获取平台公钥>`,
+          ].join("\n");
+
+  const handleViewSiteSecret = async (kind: "api_secret" | "webhook_secret", title: string) => {
+    setBusyKey(kind);
+    try {
+      const res =
+        kind === "api_secret"
+          ? await result(api.viewSiteApiSecret({ path: { clientId: site.client_id }, body: {} }))
+          : await result(
+              api.viewSiteWebhookSecret({ path: { clientId: site.client_id }, body: {} }),
+            );
+      setSecretModal({ title, secret: res.data.secret });
+    } catch (err) {
+      toast.add({
+        title: "读取密钥失败",
+        description: err instanceof Error ? err.message : undefined,
+        type: "error",
+      });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleViewEpaySecret = async (purpose: EpaySecret, title: string) => {
+    setBusyKey(purpose);
+    try {
+      const controller = new AbortController();
+      const data = await viewEpaySecret(site.client_id, purpose, controller.signal);
+      setSecretModal({
+        title,
+        secret: data.secret,
+        publicKey: data.public_key,
+      });
+    } catch (err) {
+      toast.add({
+        title: "读取密钥失败",
+        description: err instanceof Error ? err.message : undefined,
+        type: "error",
+      });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleConfirmRotate = async () => {
+    if (!rotateTarget) return;
+    setBusyKey(rotateTarget.kind);
+    try {
+      if (rotateTarget.kind === "api_secret") {
+        const res = await result(
+          api.rotateSiteApiSecret({
+            path: { clientId: site.client_id },
+            body: { revision: site.revision },
+          }),
+        );
+        onSiteUpdated(res.data.site);
+        setSecretModal({
+          title: "新的 API 签名密钥",
+          secret: res.data.secret,
+          notice: "旧密钥已立即失效，请同步更新业务网站配置。",
+        });
+      } else if (rotateTarget.kind === "webhook_secret") {
+        const res = await result(
+          api.rotateSiteWebhookSecret({
+            path: { clientId: site.client_id },
+            body: { revision: site.revision },
+          }),
+        );
+        onSiteUpdated(res.data.site);
+        setSecretModal({
+          title: "新的回调通知密钥",
+          secret: res.data.secret,
+          notice: "新发出的回调请求将使用此密钥签名。",
+        });
+      } else if (epay) {
+        const controller = new AbortController();
+        const updated = await rotateEpaySecret(
+          site.client_id,
+          rotateTarget.kind,
+          epay.revision,
+          controller.signal,
+        );
+        queryClient.setQueryData(siteEpayKey(site.client_id), updated);
+        toast.add({
+          title: `${rotateTarget.label}已轮换`,
+          description: "可点击「查看」复制新密钥。",
+          type: "success",
+        });
+      }
+      setRotateTarget(null);
+    } catch (err) {
+      toast.add({
+        title: "轮换失败",
+        description: err instanceof Error ? err.message : undefined,
+        type: "error",
+      });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleToggleEpay = async (field: "v1_enabled" | "v2_enabled", checked: boolean) => {
+    if (!epay) return;
+    setBusyKey(field);
+    try {
+      const controller = new AbortController();
+      const updated = await saveSiteEpay(
+        site.client_id,
+        {
+          revision: epay.revision,
+          v1_enabled: field === "v1_enabled" ? checked : epay.v1_enabled,
+          v2_enabled: field === "v2_enabled" ? checked : epay.v2_enabled,
+        },
+        controller.signal,
+      );
+      queryClient.setQueryData(siteEpayKey(site.client_id), updated);
+      toast.add({ title: "协议开关已保存", type: "success" });
+    } catch (err) {
+      toast.add({
+        title: "保存失败",
+        description: err instanceof Error ? err.message : undefined,
+        type: "error",
+      });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleRenameClientId = async () => {
+    const trimmed = nextApiClientId.trim();
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$/.test(trimmed)) {
+      setRenameError("须为 3–64 位字母、数字、点、下划线或连字符，且以字母或数字开头。");
+      return;
+    }
+    setRenaming(true);
+    setRenameError(null);
+    try {
+      const opId = getOpKey({ clientId: site.client_id, revision: site.revision, trimmed });
+      const res = await result(
+        api.changeSiteClientId({
+          path: { clientId: site.client_id },
+          body: { operation_id: opId, revision: site.revision, client_id: trimmed },
+        }),
+      );
+      onSiteUpdated(res.data);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: sitesKey }),
+        queryClient.invalidateQueries({ queryKey: ["sites-overview-page"] }),
+        queryClient.invalidateQueries({ queryKey: ["site-overview"] }),
+      ]);
+      toast.add({ title: "公开 API Client ID 已更新", type: "success" });
+      setRenameOpen(false);
+    } catch (err) {
+      setRenameError(err instanceof Error ? err.message : "修改失败。");
+    } finally {
+      setRenaming(false);
+    }
+  };
+
+  const handleExport = async () => {
+    if (!epay) return;
+    if (!notifyUrl.trim()) {
+      toast.add({ title: "请填写业务网站异步通知地址", type: "warning" });
+      return;
+    }
+    setExporting(true);
+    try {
+      const controller = new AbortController();
+      const blob = await exportSiteIntegration(
+        site.client_id,
+        {
+          protocol,
+          site_revision: site.revision,
+          epay_revision: epay.revision,
+          notify_url: notifyUrl.trim(),
+          ...(returnUrl.trim() ? { return_url: returnUrl.trim() } : {}),
+        },
+        controller.signal,
+      );
+      triggerBlobDownload(blob, `${site.client_id}-${protocol}-integration.txt`);
+      toast.add({ title: "对接配置已导出", type: "success" });
+    } catch (err) {
+      toast.add({
+        title: "导出失败",
+        description: err instanceof Error ? err.message : undefined,
+        type: "error",
+      });
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-5">
+      {/* Protocol switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <ToggleGroup
+          value={[protocol]}
+          onValueChange={(vals) => {
+            const next = vals[0];
+            if (next === "native" || next === "epay_v1" || next === "epay_v2") {
+              setProtocol(next);
+            }
+          }}
+          variant="outline"
+          size="sm"
+          spacing={0}
+          aria-label="选择接入协议"
+        >
+          {PROTOCOL_OPTIONS.map((opt) => {
+            const enabled =
+              opt.value === "native"
+                ? true
+                : opt.value === "epay_v1"
+                  ? Boolean(epay?.v1_enabled)
+                  : Boolean(epay?.v2_enabled);
+            return (
+              <ToggleGroupItem key={opt.value} value={opt.value} className="gap-1.5 px-3">
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "size-1.5 rounded-full",
+                    enabled ? "bg-success-foreground" : "bg-muted-foreground/40",
+                  )}
+                />
+                {opt.label}
+              </ToggleGroupItem>
+            );
+          })}
+        </ToggleGroup>
+        <div className="flex flex-wrap items-center gap-2">
+          {protocol === "native" ? (
+            <StatusPill label="默认启用" tone="success" size="xs" />
+          ) : epay ? (
+            <StatusPill
+              label={
+                (protocol === "epay_v1" ? epay.v1_enabled : epay.v2_enabled) ? "已启用" : "未启用"
+              }
+              tone={
+                (protocol === "epay_v1" ? epay.v1_enabled : epay.v2_enabled) ? "success" : "muted"
+              }
+              size="xs"
+            />
+          ) : null}
+          {!demoReadOnly && (
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              onClick={() => openTestPayment(site.client_id)}
+            >
+              <FlaskConicalIcon data-icon="inline-start" aria-hidden="true" />
+              发起测试收款
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {/* Setup readiness strip */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/25 px-4 py-2.5 text-xs">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+          <span className="inline-flex items-center gap-1.5 text-foreground">
+            {site.configuration.accepting_orders ? (
+              <CheckCircle2Icon className="size-3.5 text-success-foreground" aria-hidden="true" />
+            ) : (
+              <AlertCircleIcon className="size-3.5 text-warning-foreground" aria-hidden="true" />
+            )}
+            {site.configuration.accepting_orders ? "接单已开启" : "当前暂停接单"}
+          </span>
+          <span className="inline-flex items-center gap-1.5 text-foreground">
+            {hasAccounts ? (
+              <CheckCircle2Icon className="size-3.5 text-success-foreground" aria-hidden="true" />
+            ) : (
+              <AlertCircleIcon className="size-3.5 text-warning-foreground" aria-hidden="true" />
+            )}
+            {hasAccounts
+              ? `已绑定 ${site.configuration.collection?.accounts.length ?? 0} 个收款账号`
+              : "未绑定收款账号"}
+          </span>
+          <span className="inline-flex items-center gap-1.5 text-foreground">
+            {hasNotifyOrigin ? (
+              <CheckCircle2Icon className="size-3.5 text-success-foreground" aria-hidden="true" />
+            ) : (
+              <AlertCircleIcon className="size-3.5 text-warning-foreground" aria-hidden="true" />
+            )}
+            {hasNotifyOrigin ? "回调域名已配置" : "未配置回调域名"}
+          </span>
+          {protocol !== "native" && epay && (
+            <span className="inline-flex items-center gap-1.5 text-foreground">
+              {activeProtocolEnabled ? (
+                <CheckCircle2Icon className="size-3.5 text-success-foreground" aria-hidden="true" />
+              ) : (
+                <AlertCircleIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
+              )}
+              {activeProtocolEnabled ? "协议已启用" : "协议开关未开启"}
+            </span>
+          )}
+        </div>
+        {!hasNotifyOrigin && (
+          <Link
+            to={`${siteBasePath(site.client_id)}/settings`}
+            className="shrink-0 font-medium text-foreground underline underline-offset-4"
+          >
+            前往基本信息配置
+          </Link>
+        )}
+      </div>
+
+      {/* Active protocol panel */}
+      {protocol === "native" ? (
+        <div className="overflow-hidden rounded-lg border bg-card">
+          <div className="flex flex-col gap-1 border-b border-border/70 px-5 py-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-col gap-0.5">
+                <h3 className="text-sm font-semibold text-foreground">原生 HMAC 接口</h3>
+                <p className="text-xs text-muted-foreground">
+                  推荐使用：标准 REST 下单与 HMAC-SHA256 异步回调验签。
+                </p>
+              </div>
+              {!demoReadOnly && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  onClick={() => {
+                    setNextApiClientId(publicClientId);
+                    setRenameError(null);
+                    setRenameOpen(true);
+                  }}
+                >
+                  <PencilIcon data-icon="inline-start" aria-hidden="true" />
+                  修改 Client ID
+                </Button>
+              )}
+            </div>
+            <div className="pt-2">
+              <MetaRow label="API Client ID" value={<CopyText subtle value={publicClientId} />} />
+              {site.api_client_id && site.api_client_id !== site.client_id && (
+                <MetaRow label="系统站点 ID" value={<CopyText subtle value={site.client_id} />} />
+              )}
+              {epay?.public_origin && (
+                <MetaRow label="网关地址" value={<CopyText subtle value={epay.public_origin} />} />
+              )}
+            </div>
+          </div>
+
+          <div className="divide-y divide-border/70">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5">
+              <div className="flex flex-col gap-0.5">
+                <span className="text-[13.5px] font-medium text-foreground">API 签名密钥</span>
+                <span className="text-xs text-muted-foreground">
+                  {site.secrets.api_secret ? "已生成 · 用于签发下单请求" : "尚未生成"}
+                </span>
+              </div>
+              {!demoReadOnly && (
+                <div className="flex items-center gap-1.5">
+                  {site.secrets.api_secret && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      disabled={busyKey !== null}
+                      onClick={() => void handleViewSiteSecret("api_secret", "API 签名密钥")}
+                    >
+                      {busyKey === "api_secret" ? (
+                        <Spinner data-icon="inline-start" aria-hidden="true" />
+                      ) : (
+                        <EyeIcon data-icon="inline-start" aria-hidden="true" />
+                      )}
+                      查看
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    disabled={busyKey !== null}
+                    onClick={() =>
+                      setRotateTarget({ kind: "api_secret", label: "API 签名密钥" })
+                    }
+                  >
+                    <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
+                    {site.secrets.api_secret ? "轮换" : "生成"}
+                  </Button>
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5">
+              <div className="flex flex-col gap-0.5">
+                <span className="text-[13.5px] font-medium text-foreground">
+                  回调通知密钥（Webhook）
+                </span>
+                <span className="text-xs text-muted-foreground">
+                  {site.secrets.webhook_secret ? "已生成 · 用于验证异步回调签名" : "尚未生成"}
+                </span>
+              </div>
+              {!demoReadOnly && (
+                <div className="flex items-center gap-1.5">
+                  {site.secrets.webhook_secret && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      disabled={busyKey !== null}
+                      onClick={() =>
+                        void handleViewSiteSecret("webhook_secret", "回调通知密钥")
+                      }
+                    >
+                      {busyKey === "webhook_secret" ? (
+                        <Spinner data-icon="inline-start" aria-hidden="true" />
+                      ) : (
+                        <EyeIcon data-icon="inline-start" aria-hidden="true" />
+                      )}
+                      查看
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    disabled={busyKey !== null}
+                    onClick={() =>
+                      setRotateTarget({ kind: "webhook_secret", label: "回调通知密钥" })
+                    }
+                  >
+                    <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
+                    {site.secrets.webhook_secret ? "轮换" : "生成"}
+                  </Button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      ) : epayQuery.isPending ? (
+        <Skeleton className="h-44 w-full rounded-xl" />
+      ) : epayQuery.error || !epay ? (
+        <ErrorState error={epayQuery.error} onRetry={() => void epayQuery.refetch()} />
+      ) : protocol === "epay_v1" ? (
+        <div className="overflow-hidden rounded-lg border bg-card">
+          <div className="flex items-center justify-between gap-4 border-b border-border/70 px-5 py-4">
+            <div className="flex flex-col gap-0.5">
+              <FieldLabel htmlFor="epay-v1" className="text-sm font-semibold text-foreground">
+                启用易支付 V1（MD5）
+              </FieldLabel>
+              <span className="text-xs text-muted-foreground">
+                兼容绝大多数传统彩虹易支付商城插件，直接填写网关、PID 与商户密钥即可。
+              </span>
+            </div>
+            <Switch
+              id="epay-v1"
+              checked={epay.v1_enabled}
+              disabled={demoReadOnly || busyKey !== null}
+              onCheckedChange={(c) => void handleToggleEpay("v1_enabled", Boolean(c))}
+            />
+          </div>
+          <div className="border-b border-border/70 px-5 py-3">
+            {epay.public_origin && (
+              <MetaRow label="网关地址" value={<CopyText subtle value={epay.public_origin} />} />
+            )}
+            <MetaRow label="商户 PID" value={<CopyText subtle value={epay.pid} />} />
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5">
+            <div className="flex items-center gap-2">
+              <span className="text-[13.5px] font-medium text-foreground">V1 商户密钥</span>
+              <Badge variant="outline" className="h-5 font-mono text-[10.5px]">
+                v{epay.v1_key_version}
+              </Badge>
+            </div>
+            {!demoReadOnly && (
+              <div className="flex items-center gap-1.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={busyKey !== null}
+                  onClick={() => void handleViewEpaySecret("epay_v1", "V1 商户密钥")}
+                >
+                  {busyKey === "epay_v1" ? (
+                    <Spinner data-icon="inline-start" aria-hidden="true" />
+                  ) : (
+                    <EyeIcon data-icon="inline-start" aria-hidden="true" />
+                  )}
+                  查看
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  disabled={busyKey !== null}
+                  onClick={() => setRotateTarget({ kind: "epay_v1", label: "V1 商户密钥" })}
+                >
+                  <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
+                  轮换
+                </Button>
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="overflow-hidden rounded-lg border bg-card">
+          <div className="flex items-center justify-between gap-4 border-b border-border/70 px-5 py-4">
+            <div className="flex flex-col gap-0.5">
+              <FieldLabel htmlFor="epay-v2" className="text-sm font-semibold text-foreground">
+                启用易支付 V2（RSA）
+              </FieldLabel>
+              <span className="text-xs text-muted-foreground">
+                使用非对称 RSA 密钥对进行双向验签，安全性高于 V1 MD5。
+              </span>
+            </div>
+            <Switch
+              id="epay-v2"
+              checked={epay.v2_enabled}
+              disabled={demoReadOnly || busyKey !== null}
+              onCheckedChange={(c) => void handleToggleEpay("v2_enabled", Boolean(c))}
+            />
+          </div>
+          <div className="border-b border-border/70 px-5 py-3">
+            {epay.public_origin && (
+              <MetaRow label="网关地址" value={<CopyText subtle value={epay.public_origin} />} />
+            )}
+            <MetaRow label="商户 PID" value={<CopyText subtle value={epay.pid} />} />
+          </div>
+          <div className="divide-y divide-border/70">
+            {(
+              [
+                {
+                  key: "epay_merchant",
+                  label: "V2 商户密钥对",
+                  hint: "商户私钥用于业务端发起请求签名",
+                  ver: epay.merchant_key_version,
+                },
+                {
+                  key: "epay_platform",
+                  label: "V2 平台密钥对",
+                  hint: "平台公钥用于验证异步回调签名",
+                  ver: epay.platform_key_version,
+                },
+              ] as const
+            ).map((item) => (
+              <div
+                key={item.key}
+                className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5"
+              >
+                <div className="flex flex-col gap-0.5">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[13.5px] font-medium text-foreground">{item.label}</span>
+                    <Badge variant="outline" className="h-5 font-mono text-[10.5px]">
+                      v{item.ver}
+                    </Badge>
+                  </div>
+                  <span className="text-xs text-muted-foreground">{item.hint}</span>
+                </div>
+                {!demoReadOnly && (
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      disabled={busyKey !== null}
+                      onClick={() => void handleViewEpaySecret(item.key, item.label)}
+                    >
+                      {busyKey === item.key ? (
+                        <Spinner data-icon="inline-start" aria-hidden="true" />
+                      ) : (
+                        <EyeIcon data-icon="inline-start" aria-hidden="true" />
+                      )}
+                      查看
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      disabled={busyKey !== null}
+                      onClick={() => setRotateTarget({ kind: item.key, label: item.label })}
+                    >
+                      <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
+                      轮换
+                    </Button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Quick endpoint reference & placeholder snippet */}
+      <Disclosure
+        variant="bordered"
+        label={`${PROTOCOL_LABEL[protocol]} 接口速查与配置模板`}
+        hint={`${PROTOCOL_ENDPOINTS[protocol].length} 个接口`}
+      >
+        <div className="flex flex-col gap-4">
+          <div className="divide-y divide-border/70 overflow-hidden rounded-lg border bg-card">
+            {PROTOCOL_ENDPOINTS[protocol].map((ep) => (
+              <div
+                key={ep.path}
+                className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
+              >
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <Badge variant="secondary" className="h-5 shrink-0 font-mono text-[10.5px]">
+                    {ep.method}
+                  </Badge>
+                  <CopyText
+                    subtle
+                    value={`${gatewayOrigin}${ep.path}`}
+                    display={ep.path}
+                    label="接口地址"
+                    className="text-foreground"
+                  />
+                </div>
+                <span className="shrink-0 text-muted-foreground">{ep.purpose}</span>
+              </div>
+            ))}
+          </div>
+          <CodeBlock size="sm">
+            <CodeBlockHeader>
+              <CodeBlockTitle>.env 示例（不含真实密钥）</CodeBlockTitle>
+              <CodeBlockActions>
+                <CodeBlockCopyButton value={envSnippet} />
+              </CodeBlockActions>
+            </CodeBlockHeader>
+            <CodeBlockContent wrap>{envSnippet}</CodeBlockContent>
+          </CodeBlock>
+        </div>
+      </Disclosure>
+
+      {/* Scoped export checklist inside a calm bordered Disclosure */}
+      <Disclosure
+        variant="bordered"
+        label={`导出 ${PROTOCOL_LABEL[protocol]} 对接清单`}
+        hint={hasNotifyOrigin ? "纯文本 .txt" : "需先配置回调域名"}
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleExport();
+          }}
+        >
+          <FieldGroup>
+            {!hasNotifyOrigin && (
+              <p className="flex flex-wrap items-center gap-1.5 rounded-md border border-warning-foreground/25 bg-warning/20 px-3 py-2 text-xs text-foreground">
+                <AlertCircleIcon
+                  className="size-3.5 shrink-0 text-warning-foreground"
+                  aria-hidden="true"
+                />
+                <span>导出前请先在</span>
+                <Link
+                  to={`${siteBasePath(site.client_id)}/settings`}
+                  className="font-medium underline underline-offset-4"
+                >
+                  基本信息
+                </Link>
+                <span>中填写并保存“回调通知域名”。</span>
+              </p>
+            )}
+            {epayQuery.error && (
+              <ErrorState error={epayQuery.error} onRetry={() => void epayQuery.refetch()} />
+            )}
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <Field>
+                <FieldLabel htmlFor="exp-notify">异步通知 URL *</FieldLabel>
+                <Input
+                  id="exp-notify"
+                  type="url"
+                  value={notifyUrl}
+                  disabled={demoReadOnly || exporting}
+                  onChange={(e) => setNotifyUrl(e.target.value)}
+                  placeholder="https://shop.example.com/notify"
+                />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="exp-return">同步回跳 URL（可选）</FieldLabel>
+                <Input
+                  id="exp-return"
+                  type="url"
+                  value={returnUrl}
+                  disabled={demoReadOnly || exporting}
+                  onChange={(e) => setReturnUrl(e.target.value)}
+                  placeholder="https://shop.example.com/paid"
+                />
+              </Field>
+            </div>
+            <div>
+              <Button
+                type="submit"
+                variant="outline"
+                size="sm"
+                disabled={demoReadOnly || exporting || !epay || !hasNotifyOrigin}
+              >
+                {exporting ? (
+                  <Spinner data-icon="inline-start" aria-hidden="true" />
+                ) : (
+                  <DownloadIcon data-icon="inline-start" aria-hidden="true" />
+                )}
+                下载配置文本
+              </Button>
+            </div>
+          </FieldGroup>
+        </form>
+      </Disclosure>
+
+      <SecretDialog
+        open={secretModal !== null}
+        onOpenChange={(open) => !open && setSecretModal(null)}
+        title={secretModal?.title ?? "密钥"}
+        secret={secretModal?.secret ?? null}
+        secretLabel={secretModal?.secretLabel}
+        publicKey={secretModal?.publicKey}
+        notice={secretModal?.notice}
+      />
+
+      <ConfirmDialog
+        open={rotateTarget !== null}
+        onOpenChange={(open) => !open && setRotateTarget(null)}
+        title={`轮换${rotateTarget?.label ?? "密钥"}`}
+        description="轮换后旧密钥将立即失效，使用旧密钥签名的请求会被拒绝。请确认可及时更新业务端配置。"
+        confirmLabel="确认轮换"
+        destructive
+        pending={busyKey !== null}
+        onConfirm={handleConfirmRotate}
+      />
+
+      <Dialog open={renameOpen} onOpenChange={(o) => !renaming && setRenameOpen(o)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader className="min-w-0 pr-8">
+            <DialogTitle className="leading-snug">修改公开 API Client ID</DialogTitle>
+            <DialogDescription>
+              仅修改业务请求签名时使用的公开标识，历史订单与后台路由仍使用系统站点 ID（
+              <span className="font-mono">{shortId(site.client_id)}</span>）。
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              void handleRenameClientId();
+            }}
+            className="flex flex-col gap-4"
+          >
+            <Field data-invalid={Boolean(renameError) || undefined}>
+              <FieldLabel htmlFor="rename-cid">新的公开 Client ID</FieldLabel>
+              <Input
+                id="rename-cid"
+                value={nextApiClientId}
+                className="font-mono"
+                disabled={renaming}
+                aria-invalid={Boolean(renameError) || undefined}
+                onChange={(e) => {
+                  setNextApiClientId(e.target.value);
+                  if (renameError) setRenameError(null);
+                }}
+              />
+              <FieldDescription>
+                3–64 位字母、数字、<code className="font-mono text-foreground">.</code>、
+                <code className="font-mono text-foreground">_</code> 或{" "}
+                <code className="font-mono text-foreground">-</code>。
+              </FieldDescription>
+              {renameError && <FieldError>{renameError}</FieldError>}
+            </Field>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={renaming}
+                onClick={() => setRenameOpen(false)}
+              >
+                取消
+              </Button>
+              <Button type="submit" disabled={renaming}>
+                {renaming && <Spinner data-icon="inline-start" aria-hidden="true" />}
+                保存修改
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

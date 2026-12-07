@@ -29,12 +29,12 @@ function PopoverContent({
         alignOffset={alignOffset}
         side={side}
         sideOffset={sideOffset}
-        className="isolate z-50"
+        className="isolate z-55"
       >
         <PopoverPrimitive.Popup
           data-slot="popover-content"
           className={cn(
-            "z-50 flex max-h-(--available-height) w-72 max-w-[calc(100vw-1rem)] origin-(--transform-origin) flex-col gap-2.5 overflow-y-auto rounded-lg bg-popover p-2.5 text-sm text-popover-foreground shadow-lg ring-1 ring-foreground/10 outline-hidden transition-[opacity,translate,scale,transform] duration-(--motion-base) ease-(--motion-ease-enter) data-starting-style:opacity-0 data-starting-style:scale-[0.96] data-[side=bottom]:data-starting-style:-translate-y-1 data-[side=top]:data-starting-style:translate-y-1 data-[side=left]:data-starting-style:translate-x-1 data-[side=right]:data-starting-style:-translate-x-1 data-[side=inline-start]:data-starting-style:translate-x-1 data-[side=inline-end]:data-starting-style:-translate-x-1 data-ending-style:opacity-0 data-ending-style:scale-[0.98] data-ending-style:duration-(--motion-fast) data-ending-style:ease-(--motion-ease-exit)",
+            "z-55 flex max-h-(--available-height) w-72 max-w-[calc(100vw-1rem)] origin-(--transform-origin) flex-col gap-2.5 overflow-y-auto rounded-lg bg-popover p-2.5 text-sm text-popover-foreground shadow-lg ring-1 ring-foreground/10 outline-hidden transition-[opacity,translate,scale,transform] duration-(--motion-base) ease-(--motion-ease-enter) data-starting-style:opacity-0 data-starting-style:scale-[0.96] data-[side=bottom]:data-starting-style:-translate-y-1 data-[side=top]:data-starting-style:translate-y-1 data-[side=left]:data-starting-style:translate-x-1 data-[side=right]:data-starting-style:-translate-x-1 data-[side=inline-start]:data-starting-style:translate-x-1 data-[side=inline-end]:data-starting-style:-translate-x-1 data-ending-style:opacity-0 data-ending-style:scale-[0.98] data-ending-style:duration-(--motion-fast) data-ending-style:ease-(--motion-ease-exit)",
             className
           )}
           {...props}

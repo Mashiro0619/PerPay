@@ -35,6 +35,107 @@ export function dateTime(value: string | number | null | undefined): string {
   return Number.isNaN(date.getTime()) ? "—" : timeFormatter.format(date);
 }
 
+const beijingPartsFormatter = new Intl.DateTimeFormat("en-CA", {
+  timeZone: BUSINESS_TIME_ZONE,
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+
+function beijingDateParts(date: Date) {
+  const map: Record<string, string> = {};
+  for (const part of beijingPartsFormatter.formatToParts(date)) {
+    if (part.type !== "literal") map[part.type] = part.value;
+  }
+  const hour = map.hour === "24" ? "00" : (map.hour ?? "00");
+  return {
+    year: map.year ?? "",
+    month: map.month ?? "",
+    day: map.day ?? "",
+    ymd: `${map.year}-${map.month}-${map.day}`,
+    hm: `${hour}:${map.minute ?? "00"}`,
+  };
+}
+
+/**
+ * Compact timestamp for high-density tables & inbox rails (always in Asia/Shanghai):
+ * - Same day: `今天 HH:mm`
+ * - Yesterday: `昨天 HH:mm`
+ * - Same calendar year: `MM/DD HH:mm`
+ * - Earlier/future year: `YYYY/MM/DD HH:mm`
+ * Always pair with `preciseDateTime(value)` in `title` for exact second-level lookup.
+ */
+export function compactDateTime(
+  value: string | number | null | undefined,
+  now: Date | number = Date.now(),
+): string {
+  if (value === null || value === undefined) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  const nowDate = now instanceof Date ? now : new Date(now);
+  const target = beijingDateParts(date);
+  const current = beijingDateParts(nowDate);
+  if (target.ymd === current.ymd) return `今天 ${target.hm}`;
+  const yesterday = beijingDateParts(new Date(nowDate.getTime() - 86_400_000));
+  if (target.ymd === yesterday.ymd) return `昨天 ${target.hm}`;
+  if (target.year === current.year) return `${target.month}/${target.day} ${target.hm}`;
+  return `${target.year}/${target.month}/${target.day} ${target.hm}`;
+}
+
+/** Same-day Beijing time `HH:mm:ss` when sharing date with a baseline timestamp. */
+export function compactTimelineTime(
+  value: string | number | null | undefined,
+  reference: string | number | null | undefined,
+): string {
+  const full = preciseDateTime(value);
+  if (full === "—" || reference === null || reference === undefined) return full;
+  const d = new Date(value as string | number);
+  const r = new Date(reference);
+  if (Number.isNaN(d.getTime()) || Number.isNaN(r.getTime())) return full;
+  if (beijingDateParts(d).ymd === beijingDateParts(r).ymd) {
+    return full.slice(11);
+  }
+  return full;
+}
+
+/** Exact signed currency delta label without float noise (e.g. `+¥0.02`, `-¥1.00`, `¥0.00`). */
+export function signedMoneyDelta(cents: number): string {
+  if (cents === 0) return "¥0.00";
+  return `${cents > 0 ? "+" : "-"}${money(Math.abs(cents))}`;
+}
+
+/** Platform-aware keyboard shortcut label (unified across sidebar, DirtyBar & tooltips). */
+export function isApplePlatform(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /mac|iphone|ipad|ipod/i.test(navigator.userAgent);
+}
+
+export function shortcutLabel(key: string): string {
+  const upper = key.toUpperCase();
+  return isApplePlatform() ? `⌘${upper}` : `Ctrl ${upper}`;
+}
+
+/**
+ * Exact decimal amount string parser to signed cents (no float multiplication hazard).
+ * Used for incoming raw provider text like `"-29.02"`, `"1,234.5"`, `"¥10.00"`.
+ */
+export function parseSignedDecimalToCents(raw: string | null | undefined): number | null {
+  if (!raw) return null;
+  const cleaned = raw.replaceAll(",", "").replace(/^[¥￥\s]+|\s+$/g, "");
+  const match = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(cleaned);
+  if (!match) return null;
+  const sign = match[1] === "-" ? -1 : 1;
+  const whole = Number(match[2]);
+  const fracRaw = match[3] ?? "";
+  if (fracRaw.length > 2) return null;
+  const cents = whole * 100 + Number(fracRaw.padEnd(2, "0"));
+  if (!Number.isSafeInteger(cents)) return null;
+  return sign * cents;
+}
+
 const preciseTimeFormatter = new Intl.DateTimeFormat("zh-CN", {
   timeZone: BUSINESS_TIME_ZONE,
   year: "numeric",

@@ -1,0 +1,262 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { api, queryClient } from "../src/api/client";
+import { App } from "../src/App";
+import { exportOrdersCsv } from "../src/lib/site-api";
+
+function setMeta(name: string, content: string) {
+  let meta = document.querySelector<HTMLMetaElement>(`meta[name="${name}"]`);
+  if (!meta) {
+    meta = document.createElement("meta");
+    meta.name = name;
+    document.head.append(meta);
+  }
+  meta.content = content;
+}
+
+afterEach(() => {
+  delete document.documentElement.dataset.perpayDemo;
+  window.history.replaceState({}, "", "/");
+});
+
+describe("admin auth & first-run setup flows", () => {
+  it("renders login screen with data-admin-auth when unauthenticated", async () => {
+    setMeta("perpay-initialized", "true");
+    vi.spyOn(api, "getAdministratorSession").mockResolvedValue({
+      data: undefined,
+      error: { error: { code: "session_invalid", message: "unauthorized", request_id: "r1" } },
+      response: new Response(null, { status: 401 }),
+    } as never);
+
+    window.history.replaceState({}, "", "/admin/orders");
+    render(
+      <QueryClientProvider client={queryClient}>
+        <App basename="/admin" />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByRole("heading", { name: "登录控制台" })).toBeInTheDocument();
+    expect(document.querySelector("[data-admin-auth]")).not.toBeNull();
+  });
+
+  it("validates empty login password without calling API", async () => {
+    setMeta("perpay-initialized", "true");
+    vi.spyOn(api, "getAdministratorSession").mockResolvedValue({
+      data: undefined,
+      error: undefined,
+      response: new Response(null, { status: 401 }),
+    } as never);
+    const loginSpy = vi.spyOn(api, "loginAdministrator");
+
+    window.history.replaceState({}, "", "/admin/login");
+    render(
+      <QueryClientProvider client={queryClient}>
+        <App basename="/admin" />
+      </QueryClientProvider>,
+    );
+
+    await screen.findByRole("heading", { name: "登录控制台" });
+    await userEvent.click(screen.getByRole("button", { name: "登录" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("请输入管理员密码");
+    expect(loginSpy).not.toHaveBeenCalled();
+  });
+
+  it("renders first-run setup form including setup token when required", async () => {
+    setMeta("perpay-initialized", "false");
+    setMeta("perpay-setup-token-required", "true");
+
+    const setupSpy = vi.spyOn(api, "setupAdministrator").mockResolvedValue({
+      data: undefined,
+      error: undefined,
+      response: new Response(null, { status: 204 }),
+    } as never);
+    const loginSpy = vi.spyOn(api, "loginAdministrator").mockResolvedValue({
+      data: {
+        data: {
+          username: "admin",
+          csrf_token: "tok",
+          idle_expires_at: "2026-12-06T12:00:00Z",
+          absolute_expires_at: "2026-12-07T00:00:00Z",
+        },
+      },
+      error: undefined,
+      response: new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    } as never);
+
+    vi.spyOn(api, "listSites").mockResolvedValue({
+      data: { data: [], page: { next_cursor: null } },
+      response: new Response("{}", { status: 200, headers: { "content-type": "application/json" } }),
+    } as never);
+    vi.spyOn(api, "getAdministratorSystemStatus").mockResolvedValue({
+      data: undefined,
+      response: new Response(null, { status: 503 }),
+    } as never);
+    vi.spyOn(api, "getRuntimeSettings").mockResolvedValue({
+      data: undefined,
+      response: new Response(null, { status: 503 }),
+    } as never);
+    vi.spyOn(api, "getAdministratorWorkItemSummary").mockResolvedValue({
+      data: { data: { total: 0 } },
+      response: new Response("{}", { status: 200, headers: { "content-type": "application/json" } }),
+    } as never);
+    vi.spyOn(api, "getAdministratorSystemAnalytics").mockResolvedValue({
+      data: undefined,
+      response: new Response(null, { status: 503 }),
+    } as never);
+    vi.spyOn(api, "listAdministratorWorkItems").mockResolvedValue({
+      data: { data: [], page: { next_cursor: null } },
+      response: new Response("{}", { status: 200, headers: { "content-type": "application/json" } }),
+    } as never);
+    vi.spyOn(api, "listAdministratorOrders").mockResolvedValue({
+      data: { data: [], page: { next_cursor: null } },
+      response: new Response("{}", { status: 200, headers: { "content-type": "application/json" } }),
+    } as never);
+
+    window.history.replaceState({}, "", "/admin/");
+    render(
+      <QueryClientProvider client={queryClient}>
+        <App basename="/admin" />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByRole("heading", { name: "初始化管理员" })).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("初始化口令"), "setup-secret-1");
+    await userEvent.type(screen.getByLabelText("设置密码"), "strong-pass-123");
+    await userEvent.type(screen.getByLabelText("确认密码"), "mismatch");
+    await userEvent.click(screen.getByRole("button", { name: "完成初始化并进入" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("两次输入的密码不一致");
+
+    await userEvent.clear(screen.getByLabelText("确认密码"));
+    await userEvent.type(screen.getByLabelText("确认密码"), "strong-pass-123");
+    await userEvent.click(screen.getByRole("button", { name: "完成初始化并进入" }));
+
+    await waitFor(() => {
+      expect(setupSpy).toHaveBeenCalledWith({
+        body: { password: "strong-pass-123", setup_token: "setup-secret-1" },
+      });
+      expect(loginSpy).toHaveBeenCalledWith({
+        body: { password: "strong-pass-123", remember_me: false },
+      });
+    });
+  });
+
+  it("transitions immediately from login screen to authenticated shell without reload", async () => {
+    setMeta("perpay-initialized", "true");
+    // Prime unrelated cache entry to prove clearNonSessionCache drops stale data without detaching sessionKey observer.
+    queryClient.setQueryData(["stale-probe"], { leaked: true });
+
+    vi.spyOn(api, "getAdministratorSession").mockResolvedValue({
+      data: undefined,
+      response: new Response(null, { status: 401 }),
+    } as never);
+    vi.spyOn(api, "loginAdministrator").mockResolvedValue({
+      data: {
+        data: {
+          username: "admin",
+          csrf_token: "tok-fresh",
+          idle_expires_at: "2026-12-06T12:00:00Z",
+          absolute_expires_at: "2026-12-07T00:00:00Z",
+        },
+      },
+      error: undefined,
+      response: new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    } as never);
+    vi.spyOn(api, "listSites").mockResolvedValue({
+      data: { data: [], page: { next_cursor: null } },
+      response: new Response("{}", { status: 200, headers: { "content-type": "application/json" } }),
+    } as never);
+    vi.spyOn(api, "getAdministratorSystemStatus").mockResolvedValue({
+      data: undefined,
+      response: new Response(null, { status: 503 }),
+    } as never);
+    vi.spyOn(api, "getRuntimeSettings").mockResolvedValue({
+      data: undefined,
+      response: new Response(null, { status: 503 }),
+    } as never);
+    vi.spyOn(api, "getAdministratorWorkItemSummary").mockResolvedValue({
+      data: { data: { total: 0 } },
+      response: new Response("{}", { status: 200, headers: { "content-type": "application/json" } }),
+    } as never);
+    vi.spyOn(api, "getAdministratorSystemAnalytics").mockResolvedValue({
+      data: undefined,
+      response: new Response(null, { status: 503 }),
+    } as never);
+    vi.spyOn(api, "listAdministratorWorkItems").mockResolvedValue({
+      data: { data: [], page: { next_cursor: null } },
+      response: new Response("{}", { status: 200, headers: { "content-type": "application/json" } }),
+    } as never);
+    vi.spyOn(api, "listAdministratorOrders").mockResolvedValue({
+      data: { data: [], page: { next_cursor: null } },
+      response: new Response("{}", { status: 200, headers: { "content-type": "application/json" } }),
+    } as never);
+
+    window.history.replaceState({}, "", "/admin/login");
+    render(
+      <QueryClientProvider client={queryClient}>
+        <App basename="/admin" />
+      </QueryClientProvider>,
+    );
+
+    await screen.findByRole("heading", { name: "登录控制台" });
+    await userEvent.type(screen.getByLabelText("管理员密码"), "123456");
+    await userEvent.click(screen.getByRole("button", { name: "登录" }));
+
+    await waitFor(() => {
+      expect(document.querySelector("[data-admin-auth]")).toBeNull();
+      expect(window.location.pathname).toBe("/admin");
+    });
+    expect(queryClient.getQueryData(["stale-probe"])).toBeUndefined();
+  });
+
+  it("shows read-only demo alert on login screen when demo marker is set", async () => {
+    document.documentElement.dataset.perpayDemo = "readonly";
+    setMeta("perpay-initialized", "true");
+    vi.spyOn(api, "getAdministratorSession").mockResolvedValue({
+      data: undefined,
+      response: new Response(null, { status: 401 }),
+    } as never);
+
+    window.history.replaceState({}, "", "/admin/login");
+    render(
+      <QueryClientProvider client={queryClient}>
+        <App basename="/admin" />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText(/只读演示实例/)).toBeInTheDocument();
+  });
+
+  it("routes site-scoped CSV order exports through global endpoint for demo compatibility", async () => {
+    const spy = vi.spyOn(api, "exportAdministratorOrders").mockResolvedValue({
+      data: "order_id\n1\n",
+      response: new Response("order_id\n1\n", {
+        status: 200,
+        headers: { "content-type": "text/csv; charset=utf-8" },
+      }),
+    } as never);
+
+    const blob = await exportOrdersCsv("store", {
+      created_from: "2026-10-01",
+      created_to: "2026-10-15",
+    });
+    expect(blob.type).toContain("text/csv");
+    expect(spy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: expect.objectContaining({
+          api_client_id: "store",
+          created_from: "2026-10-01",
+          created_to: "2026-10-15",
+        }),
+      }),
+    );
+  });
+});

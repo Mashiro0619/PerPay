@@ -28,7 +28,7 @@ function SheetOverlay({ className, ...props }: SheetPrimitive.Backdrop.Props) {
     <SheetPrimitive.Backdrop
       data-slot="sheet-overlay"
       className={cn(
-        "fixed inset-0 z-50 bg-(--overlay-scrim) transition-opacity duration-(--motion-base) ease-(--motion-ease-enter) data-ending-style:opacity-0 data-starting-style:opacity-0 data-ending-style:duration-(--motion-fast) data-ending-style:ease-(--motion-ease-exit) supports-backdrop-filter:backdrop-blur-[2px]",
+        "fixed inset-0 isolate z-50 bg-(--overlay-scrim) transition-opacity duration-(--motion-base) ease-(--motion-ease-enter) data-ending-style:opacity-0 data-starting-style:opacity-0 data-ending-style:duration-(--motion-fast) data-ending-style:ease-(--motion-ease-exit) supports-backdrop-filter:backdrop-blur-[2px]",
         className
       )}
       {...props}
@@ -70,8 +70,7 @@ function SheetContent({
               />
             }
           >
-            <XIcon
-            />
+            <XIcon aria-hidden="true" />
             <span className="sr-only">关闭</span>
           </SheetPrimitive.Close>
         )}

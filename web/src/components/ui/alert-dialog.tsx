@@ -28,7 +28,7 @@ function AlertDialogOverlay({
     <AlertDialogPrimitive.Backdrop
       data-slot="alert-dialog-overlay"
       className={cn(
-        "fixed inset-0 isolate z-50 bg-(--overlay-scrim) transition-opacity duration-(--motion-base) ease-(--motion-ease-enter) supports-backdrop-filter:backdrop-blur-[2px] data-starting-style:opacity-0 data-ending-style:opacity-0 data-ending-style:duration-(--motion-fast) data-ending-style:ease-(--motion-ease-exit)",
+        "fixed inset-0 isolate z-52 bg-(--overlay-scrim) transition-opacity duration-(--motion-base) ease-(--motion-ease-enter) supports-backdrop-filter:backdrop-blur-[2px] data-starting-style:opacity-0 data-ending-style:opacity-0 data-ending-style:duration-(--motion-fast) data-ending-style:ease-(--motion-ease-exit)",
         className
       )}
       {...props}
@@ -50,7 +50,7 @@ function AlertDialogContent({
         data-slot="alert-dialog-content"
         data-size={size}
         className={cn(
-          "group/alert-dialog-content fixed top-1/2 left-1/2 z-50 grid w-full -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl bg-popover p-4 text-popover-foreground shadow-2xl ring-1 ring-foreground/10 outline-none transition-[opacity,translate,scale,transform] duration-(--motion-base) ease-(--motion-ease-enter) data-[size=default]:max-w-xs data-[size=sm]:max-w-xs data-[size=default]:sm:max-w-sm data-starting-style:opacity-0 data-starting-style:scale-[0.965] data-starting-style:-translate-y-[calc(50%-0.5rem)] data-ending-style:opacity-0 data-ending-style:scale-[0.975] data-ending-style:duration-(--motion-fast) data-ending-style:ease-(--motion-ease-exit)",
+          "group/alert-dialog-content fixed top-1/2 left-1/2 z-52 grid max-h-[calc(100dvh-2rem)] w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto overscroll-contain rounded-xl bg-popover p-4 text-popover-foreground shadow-2xl ring-1 ring-foreground/10 outline-none transition-[opacity,translate,scale,transform] duration-(--motion-base) ease-(--motion-ease-enter) data-[size=default]:max-w-[calc(100%-2rem)] data-[size=sm]:max-w-xs data-[size=default]:sm:max-w-sm data-starting-style:opacity-0 data-starting-style:scale-[0.965] data-starting-style:-translate-y-[calc(50%-0.5rem)] data-ending-style:opacity-0 data-ending-style:scale-[0.975] data-ending-style:duration-(--motion-fast) data-ending-style:ease-(--motion-ease-exit)",
           className
         )}
         {...props}

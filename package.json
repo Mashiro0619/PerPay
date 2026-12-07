@@ -43,6 +43,8 @@
   "devDependencies": {
     "@axe-core/playwright": "4.14.1",
     "@base-ui/react": "1.9.0",
+    "@fontsource-variable/geist-mono": "5.3.0",
+    "@fontsource-variable/inter": "5.3.0",
     "@hey-api/openapi-ts": "0.99.0",
     "@playwright/test": "1.65.2",
     "@tailwindcss/vite": "4.3.5",

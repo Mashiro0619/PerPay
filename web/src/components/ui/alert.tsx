@@ -3,13 +3,13 @@ import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "cn"
 
 const alertVariants = cva(
-  "group/alert relative grid w-full gap-0.5 rounded-lg border px-2.5 py-2 text-left text-sm has-data-[slot=alert-action]:relative has-data-[slot=alert-action]:pr-18 has-[>svg]:grid-cols-[auto_1fr] has-[>svg]:gap-x-2 *:[svg]:row-span-2 *:[svg]:translate-y-0.5 *:[svg]:text-current *:[svg:not([class*='size-'])]:size-4",
+  "group/alert relative grid w-full gap-0.5 rounded-lg border px-3 py-2.5 text-left text-sm has-[>svg]:grid-cols-[auto_1fr] has-[>svg]:gap-x-2.5 has-data-[slot=alert-action]:sm:grid-cols-[1fr_auto] has-data-[slot=alert-action]:has-[>svg]:sm:grid-cols-[auto_1fr_auto] has-data-[slot=alert-action]:sm:gap-x-3 *:[svg]:row-span-2 *:[svg]:translate-y-0.5 *:[svg]:text-current *:[svg:not([class*='size-'])]:size-4",
   {
     variants: {
       variant: {
         default: "bg-card text-card-foreground",
         destructive:
-          "border-destructive/30 bg-card text-destructive *:data-[slot=alert-description]:text-foreground/85 dark:text-red-300 dark:*:data-[slot=alert-description]:text-red-100/85 *:[svg]:text-current",
+          "border-danger-foreground/25 bg-card text-danger-foreground *:data-[slot=alert-description]:text-foreground/85 *:[svg]:text-current",
         success:
           "border-success-foreground/20 bg-success text-success-foreground *:data-[slot=alert-description]:text-success-foreground *:[svg]:text-current",
         warning:
@@ -74,7 +74,10 @@ function AlertAction({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="alert-action"
-      className={cn("absolute top-2 right-2", className)}
+      className={cn(
+        "col-start-1 mt-2 flex shrink-0 flex-wrap items-center gap-2 group-has-[>svg]/alert:col-start-2 sm:col-start-2 sm:row-span-2 sm:row-start-1 sm:mt-0 sm:self-center sm:justify-self-end sm:group-has-[>svg]/alert:col-start-3",
+        className
+      )}
       {...props}
     />
   )

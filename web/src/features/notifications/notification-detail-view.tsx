@@ -1,0 +1,615 @@
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Link } from "react-router";
+import {
+  AlertTriangleIcon,
+  ArrowUpRightIcon,
+  Code2Icon,
+  EyeIcon,
+  EyeOffIcon,
+  RefreshCwIcon,
+  SendIcon,
+} from "lucide-react";
+import { cn } from "cn";
+import { refreshOperationalData, type WebhookAttempt } from "@/api/client";
+import { ConfirmDialog } from "@/components/confirm-dialog";
+import { CopyText } from "@/components/copy-text";
+import { MetaRow, MobileBackLink, SectionBlock } from "@/components/detail-layout";
+import { Disclosure } from "@/components/disclosure";
+import { ErrorState } from "@/components/error-state";
+import { JsonDialog } from "@/components/json-dialog";
+import { StatusDot, StatusPill } from "@/components/status-badge";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  CodeBlock,
+  CodeBlockActions,
+  CodeBlockContent,
+  CodeBlockCopyButton,
+  CodeBlockHeader,
+  CodeBlockTitle,
+} from "@/components/ui/code-block";
+import { Separator } from "@/components/ui/separator";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Spinner } from "@/components/ui/spinner";
+import { toast } from "@/components/ui/toast";
+import { useAuth } from "@/context/auth";
+import { useWorkspace } from "@/context/workspace";
+import { preciseDateTime, shortId } from "@/lib/format";
+import { useOperationKey } from "@/lib/idempotency";
+import {
+  formatBytes,
+  WEBHOOK_FORMAT_LABEL,
+  WEBHOOK_OUTCOME_META,
+  WEBHOOK_STATUS_META,
+  webhookErrorLabel,
+  webhookEventLabel,
+} from "@/lib/labels";
+import { scopedPath } from "@/lib/scope";
+import {
+  fetchWebhookAttempts,
+  fetchWebhookDelivery,
+  ignoreSelectedWorkItems,
+  redeliverWebhook,
+  restoreWorkItem,
+  retryWebhook,
+} from "@/lib/site-api";
+
+export function NotificationDetailView({
+  deliveryId,
+  siteId = null,
+  mode = "page",
+  backTo,
+  backLabel = "返回回调通知",
+  onSelectId,
+}: {
+  deliveryId: string;
+  siteId?: string | null;
+  mode?: "sheet" | "page";
+  backTo?: string;
+  backLabel?: string;
+  /** Switch active delivery inside DetailSheet without leaving the list page. */
+  onSelectId?: (nextDeliveryId: string) => void;
+}) {
+  const { demoReadOnly } = useAuth();
+  const { siteName } = useWorkspace();
+  const getOpKey = useOperationKey();
+  const [retrying, setRetrying] = useState(false);
+  const [toggling, setToggling] = useState(false);
+  const [redeliverOpen, setRedeliverOpen] = useState(false);
+  const [redelivering, setRedelivering] = useState(false);
+  const [jsonOpen, setJsonOpen] = useState(false);
+
+  const detailQuery = useQuery({
+    queryKey: ["notification-detail", siteId ?? "all", deliveryId],
+    queryFn: ({ signal }) => fetchWebhookDelivery(siteId, deliveryId, signal),
+  });
+
+  const attemptsQuery = useQuery({
+    queryKey: ["notification-attempts", siteId ?? "all", deliveryId],
+    enabled: Boolean(detailQuery.data?.data),
+    queryFn: ({ signal }) => fetchWebhookAttempts(siteId, deliveryId, signal),
+  });
+
+  if (detailQuery.isPending) {
+    if (mode === "page") {
+      return (
+        <div className="flex flex-col gap-6">
+          {backTo && <MobileBackLink to={backTo} label={backLabel} />}
+          <div className="flex flex-col gap-2">
+            <Skeleton className="h-4 w-24" />
+            <Skeleton className="h-8 w-52" />
+            <Skeleton className="h-4 w-72" />
+          </div>
+          <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_336px]">
+            <Skeleton className="h-48 w-full rounded-xl" />
+            <Skeleton className="h-64 w-full rounded-xl" />
+          </div>
+        </div>
+      );
+    }
+    return (
+      <div className="flex flex-col gap-4">
+        <Skeleton className="h-24 w-full rounded-xl" />
+        <Skeleton className="h-40 w-full rounded-xl" />
+      </div>
+    );
+  }
+
+  if (detailQuery.error || !detailQuery.data?.data) {
+    return (
+      <div className="flex flex-col gap-4">
+        {mode === "page" && backTo && <MobileBackLink to={backTo} label={backLabel} />}
+        <ErrorState
+          error={detailQuery.error ?? new Error("找不到该通知记录。")}
+          onRetry={() => void detailQuery.refetch()}
+        />
+      </div>
+    );
+  }
+
+  const detail = detailQuery.data.data;
+  const { delivery, event, target } = detail;
+  const attempts: readonly WebhookAttempt[] = attemptsQuery.data?.data ?? [];
+  const statusMeta = WEBHOOK_STATUS_META[delivery.status] ?? {
+    label: delivery.status,
+    tone: "muted" as const,
+  };
+  const canRetry = delivery.status === "RETRY_WAIT" || delivery.status === "PENDING";
+  const canRedeliver = !detail.redelivery_blocked_reason && delivery.status !== "LEASED";
+  const reminderIgnored = Boolean(detail.reminder_ignored);
+  const canToggleReminder =
+    !demoReadOnly &&
+    detail.is_latest &&
+    (delivery.status === "DEAD_LETTER" || delivery.status === "RETRY_WAIT" || reminderIgnored);
+  const formatLabel = WEBHOOK_FORMAT_LABEL[target.format] ?? target.format;
+  const resolvedSite = target.site_name ?? siteName(target.api_client_id);
+
+  const handleRetry = async () => {
+    setRetrying(true);
+    try {
+      await retryWebhook(siteId, deliveryId);
+      toast.add({ title: "已安排立即重试", type: "success" });
+      await refreshOperationalData();
+    } catch (err) {
+      toast.add({
+        title: "重试失败",
+        description: err instanceof Error ? err.message : undefined,
+        type: "error",
+      });
+    } finally {
+      setRetrying(false);
+    }
+  };
+
+  const handleRedeliver = async (reason: string) => {
+    setRedelivering(true);
+    try {
+      const opId = getOpKey({ deliveryId, reason });
+      await redeliverWebhook(siteId, deliveryId, { redelivery_id: opId, reason });
+      toast.add({ title: "已生成新的补发投递", type: "success" });
+      setRedeliverOpen(false);
+      getOpKey.reset();
+      await refreshOperationalData();
+    } catch (err) {
+      toast.add({
+        title: "补发失败",
+        description: err instanceof Error ? err.message : undefined,
+        type: "error",
+      });
+    } finally {
+      setRedelivering(false);
+    }
+  };
+
+  const toggleReminder = async () => {
+    setToggling(true);
+    try {
+      const opId = getOpKey({ deliveryId, ignore: !reminderIgnored });
+      if (reminderIgnored) {
+        await restoreWorkItem(siteId, "NOTIFICATION_FAILURE", deliveryId, opId);
+        toast.add({ title: "已恢复待处理提醒", type: "success" });
+      } else {
+        await ignoreSelectedWorkItems(siteId, {
+          operation_id: opId,
+          items: [{ type: "NOTIFICATION_FAILURE", resource_id: deliveryId }],
+        });
+        toast.add({ title: "已忽略此提醒", type: "success" });
+      }
+      getOpKey.reset();
+      await refreshOperationalData();
+    } catch (err) {
+      toast.add({
+        title: "操作失败",
+        description: err instanceof Error ? err.message : undefined,
+        type: "error",
+      });
+    } finally {
+      setToggling(false);
+    }
+  };
+
+  const payloadText = JSON.stringify(event.payload, null, 2);
+
+  const actionControls = (
+    <div className="flex shrink-0 flex-wrap items-center gap-2">
+      {canRetry && !demoReadOnly && (
+        <Button size="sm" disabled={retrying} onClick={() => void handleRetry()}>
+          {retrying ? (
+            <Spinner data-icon="inline-start" aria-hidden="true" />
+          ) : (
+            <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
+          )}
+          立即重试
+        </Button>
+      )}
+      {canRedeliver && !demoReadOnly && (
+        <Button
+          variant={canRetry ? "outline" : "default"}
+          size="sm"
+          onClick={() => setRedeliverOpen(true)}
+        >
+          <SendIcon data-icon="inline-start" aria-hidden="true" />
+          重新补发
+        </Button>
+      )}
+      {canToggleReminder && (
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={toggling}
+          onClick={() => void toggleReminder()}
+        >
+          {toggling ? (
+            <Spinner data-icon="inline-start" aria-hidden="true" />
+          ) : reminderIgnored ? (
+            <EyeIcon data-icon="inline-start" aria-hidden="true" />
+          ) : (
+            <EyeOffIcon data-icon="inline-start" aria-hidden="true" />
+          )}
+          {reminderIgnored ? "恢复提醒" : "忽略提醒"}
+        </Button>
+      )}
+      <Button
+        variant="outline"
+        size="sm"
+        render={<Link to={scopedPath(`/orders/${encodeURIComponent(event.order_id)}`, siteId)} />}
+        nativeButton={false}
+      >
+        关联订单
+        <ArrowUpRightIcon data-icon="inline-end" aria-hidden="true" />
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        className="text-muted-foreground hover:text-foreground"
+        onClick={() => setJsonOpen(true)}
+      >
+        <Code2Icon data-icon="inline-start" aria-hidden="true" />
+        原始数据
+      </Button>
+    </div>
+  );
+
+  const alerts = (
+    <>
+      {detail.redelivery_blocked_reason && (
+        <Alert variant="destructive">
+          <AlertTriangleIcon aria-hidden="true" />
+          <AlertTitle>禁止补发此通知</AlertTitle>
+          <AlertDescription>
+            原付款确认已被撤销，系统已阻止重发成功回调，请先核对订单当前状态。
+          </AlertDescription>
+        </Alert>
+      )}
+      {!detail.is_latest && detail.latest_delivery_id && (
+        <Alert>
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+            <span>已有更新的补发投递记录。</span>
+            {onSelectId ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={() => onSelectId(detail.latest_delivery_id!)}
+              >
+                查看最新投递
+              </Button>
+            ) : (
+              <Button
+                variant="outline"
+                size="xs"
+                render={
+                  <Link
+                    to={scopedPath(
+                      `/notifications/${encodeURIComponent(detail.latest_delivery_id)}`,
+                      siteId,
+                    )}
+                  />
+                }
+                nativeButton={false}
+              >
+                查看最新投递
+              </Button>
+            )}
+          </AlertDescription>
+        </Alert>
+      )}
+    </>
+  );
+
+  const attemptsSection = (
+    <SectionBlock
+      title="投递尝试记录"
+      description={<span className="tabular-nums">共 {delivery.attempt_count} 次尝试</span>}
+    >
+      {attemptsQuery.isPending ? (
+        <Skeleton className="h-20 w-full rounded-xl" />
+      ) : attemptsQuery.error ? (
+        <ErrorState error={attemptsQuery.error} onRetry={() => void attemptsQuery.refetch()} />
+      ) : attempts.length === 0 ? (
+        <div className="rounded-lg border border-dashed px-4 py-6 text-center text-xs text-muted-foreground">
+          尚未发出首次网络请求。
+        </div>
+      ) : (
+        <div className="divide-y divide-border/70 overflow-hidden rounded-lg border bg-card">
+          {attempts.map((a) => {
+            const oMeta = WEBHOOK_OUTCOME_META[a.outcome] ?? {
+              label: a.outcome,
+              tone: "muted" as const,
+            };
+            const latency =
+              a.finished_at && a.started_at
+                ? Math.max(0, new Date(a.finished_at).getTime() - new Date(a.started_at).getTime())
+                : null;
+            return (
+              <div key={a.attempt_id} className="flex flex-col gap-1.5 px-4 py-3 text-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                      #{a.attempt_number}
+                    </span>
+                    <StatusDot label={oMeta.label} tone={oMeta.tone} className="text-[13px]" />
+                    {a.http_status !== null && (
+                      <Badge
+                        variant="outline"
+                        className={cn(
+                          "h-5 font-mono text-[11px] tabular-nums",
+                          a.http_status >= 200 && a.http_status < 300
+                            ? "border-success-foreground/25 text-success-foreground"
+                            : "border-danger-foreground/25 text-danger-foreground",
+                        )}
+                      >
+                        HTTP {a.http_status}
+                      </Badge>
+                    )}
+                  </div>
+                  <span className="text-xs text-muted-foreground tabular-nums">
+                    {preciseDateTime(a.started_at)}
+                    {latency !== null ? ` · ${latency} ms` : ""}
+                  </span>
+                </div>
+                {(a.error_code ||
+                  a.ack_code ||
+                  a.request_method ||
+                  a.connected_address ||
+                  a.response_bytes !== null) && (
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                    {a.error_code && (
+                      <span className="text-danger-foreground wrap-anywhere" title={a.error_code}>
+                        错误：{webhookErrorLabel(a.error_code)}
+                      </span>
+                    )}
+                    {a.ack_code && (
+                      <span className="wrap-anywhere">
+                        应答：<span className="font-mono">{a.ack_code}</span>
+                      </span>
+                    )}
+                    {a.request_method && <span className="font-mono">{a.request_method}</span>}
+                    {a.connected_address && (
+                      <span className="font-mono wrap-anywhere">{a.connected_address}</span>
+                    )}
+                    {a.response_bytes !== null && (
+                      <span className="tabular-nums">{formatBytes(a.response_bytes)}</span>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </SectionBlock>
+  );
+
+  const payloadDisclosure = (
+    <Disclosure variant="bordered" label="查看回调内容" hint={event.event_type}>
+      <CodeBlock size="sm">
+        <CodeBlockHeader>
+          <CodeBlockTitle>JSON</CodeBlockTitle>
+          <CodeBlockActions>
+            <CodeBlockCopyButton value={payloadText} />
+          </CodeBlockActions>
+        </CodeBlockHeader>
+        <CodeBlockContent language="json" wrap className="max-h-72">
+          {payloadText}
+        </CodeBlockContent>
+      </CodeBlock>
+    </Disclosure>
+  );
+
+  const hasTopFacts = Boolean(
+    delivery.requested_by_type === "ADMIN" || delivery.last_error_code || delivery.reason,
+  );
+
+  const metaCard = (
+    <div className="flex flex-col gap-3 rounded-lg border bg-card p-4 sm:p-5">
+      {hasTopFacts && (
+        <>
+          <div className="flex flex-col">
+            {delivery.requested_by_type === "ADMIN" && (
+              <MetaRow label="触发来源" value="管理员补发" />
+            )}
+            {delivery.last_error_code && (
+              <MetaRow
+                label="最近错误"
+                value={
+                  <span className="text-danger-foreground" title={delivery.last_error_code}>
+                    {webhookErrorLabel(delivery.last_error_code)}
+                  </span>
+                }
+                wrap
+              />
+            )}
+            {delivery.reason && <MetaRow label="补发原因" value={delivery.reason} multiline />}
+          </div>
+          <Separator className="bg-border/70" />
+        </>
+      )}
+      <div className="flex flex-col">
+        <MetaRow label="创建时间" value={preciseDateTime(delivery.created_at)} tabular />
+        {delivery.next_attempt_at && (
+          <MetaRow label="下次重试" value={preciseDateTime(delivery.next_attempt_at)} tabular />
+        )}
+        {delivery.acknowledged_at && (
+          <MetaRow label="送达时间" value={preciseDateTime(delivery.acknowledged_at)} tabular />
+        )}
+        {delivery.dead_lettered_at && (
+          <MetaRow label="失败时间" value={preciseDateTime(delivery.dead_lettered_at)} tabular />
+        )}
+      </div>
+      <Disclosure label="技术标识">
+        <div className="flex flex-col">
+          <MetaRow label="允许域名" value={target.allowed_origin} mono wrap />
+          <MetaRow label="投递批次" value={`第 ${delivery.generation} 批`} tabular />
+          <MetaRow
+            label="投递 ID"
+            value={<CopyText subtle value={delivery.delivery_id} label="投递 ID" truncate />}
+          />
+          <MetaRow
+            label="事件 ID"
+            value={<CopyText subtle value={event.event_id} label="事件 ID" truncate />}
+          />
+          {delivery.predecessor_delivery_id && (
+            <MetaRow
+              label="前序投递"
+              value={
+                onSelectId ? (
+                  <Button
+                    type="button"
+                    variant="link"
+                    size="xs"
+                    className="h-auto p-0 font-mono text-xs underline underline-offset-4"
+                    onClick={() => onSelectId(delivery.predecessor_delivery_id!)}
+                  >
+                    {shortId(delivery.predecessor_delivery_id)}
+                  </Button>
+                ) : (
+                  <Link
+                    to={scopedPath(
+                      `/notifications/${encodeURIComponent(delivery.predecessor_delivery_id)}`,
+                      siteId,
+                    )}
+                    className="font-mono text-xs underline underline-offset-4"
+                  >
+                    {shortId(delivery.predecessor_delivery_id)}
+                  </Link>
+                )
+              }
+            />
+          )}
+        </div>
+      </Disclosure>
+    </div>
+  );
+
+  return (
+    <>
+      {mode === "page" ? (
+        <div className="flex flex-col gap-6">
+          <header className="flex flex-col gap-3 border-b border-border/75 pb-5">
+            {backTo && <MobileBackLink to={backTo} label={backLabel} />}
+            <div className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
+              <div className="flex min-w-0 flex-col gap-1.5">
+                <p className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                  <span>回调通知</span>
+                  <span
+                    aria-hidden="true"
+                    className="inline-block size-0.5 shrink-0 rounded-full bg-muted-foreground/55"
+                  />
+                  <span>{resolvedSite}</span>
+                  <span
+                    aria-hidden="true"
+                    className="inline-block size-0.5 shrink-0 rounded-full bg-muted-foreground/55"
+                  />
+                  <span>{formatLabel}</span>
+                </p>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <h1 className="text-[22px] leading-tight font-semibold tracking-[-0.025em] text-foreground md:text-2xl">
+                    {webhookEventLabel(event.event_type)}
+                  </h1>
+                  <StatusPill
+                    spec={statusMeta}
+                    pulse={delivery.status === "PENDING" || delivery.status === "LEASED"}
+                  />
+                  {!detail.is_latest && <Badge variant="secondary">历史批次</Badge>}
+                  {reminderIgnored && <Badge variant="secondary">已忽略提醒</Badge>}
+                </div>
+                <p className="break-all font-mono text-xs text-muted-foreground">
+                  {target.target_url}
+                </p>
+              </div>
+              {actionControls}
+            </div>
+          </header>
+
+          <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_336px] xl:gap-8">
+            <div className="flex min-w-0 flex-col gap-6">
+              {alerts}
+              {attemptsSection}
+              {payloadDisclosure}
+            </div>
+            <aside className="order-first min-w-0 self-start xl:sticky xl:top-[calc(var(--header-height)+1rem)] xl:order-none">
+              {metaCard}
+            </aside>
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-5">
+          <div className="flex flex-col gap-3 border-b border-border/75 pb-4">
+            <div className="flex flex-wrap items-center gap-2">
+              <StatusPill
+                spec={statusMeta}
+                size="xs"
+                pulse={delivery.status === "PENDING" || delivery.status === "LEASED"}
+              />
+              <span className="text-xs text-muted-foreground">
+                {formatLabel} · {resolvedSite}
+              </span>
+              {!detail.is_latest && (
+                <Badge variant="outline" className="h-5 text-xs">
+                  历史批次
+                </Badge>
+              )}
+              {reminderIgnored && (
+                <Badge variant="secondary" className="h-5 text-xs">
+                  已忽略提醒
+                </Badge>
+              )}
+            </div>
+            <p className="break-all font-mono text-xs text-muted-foreground">
+              {target.target_url}
+            </p>
+            {actionControls}
+          </div>
+          {alerts}
+          {metaCard}
+          {attemptsSection}
+          {payloadDisclosure}
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={redeliverOpen}
+        onOpenChange={setRedeliverOpen}
+        title="重新补发通知"
+        description="将基于相同回调内容新建一次投递尝试，并记录在审计日志中。"
+        confirmLabel="确认补发"
+        pending={redelivering}
+        reasonLabel="补发原因"
+        reasonRequired
+        reasonPlaceholder="例如：业务端回调接口已修复"
+        onConfirm={handleRedeliver}
+      />
+
+      <JsonDialog
+        open={jsonOpen}
+        onOpenChange={setJsonOpen}
+        title="通知原始数据"
+        value={{ detail, attempts }}
+      />
+    </>
+  );
+}
