@@ -61,7 +61,6 @@ export function CommandPalette() {
   const { preference, setPreference } = useThemePreference();
   const [query, setQuery] = useState("");
   const scanningRef = useRef(false);
-  const openConflicts = status?.work_items?.ledger_conflicts ?? 0;
   const manualScan = status?.ledger.manual_scan;
   const canManualScan = manualScan ? manualScan.available : true;
   const manualScanReason = manualScan?.unavailable_reason
@@ -223,11 +222,6 @@ export function CommandPalette() {
             >
               <LandmarkIcon aria-hidden="true" />
               <span>流水对账</span>
-              {openConflicts > 0 && (
-                <CommandShortcut className="tabular-nums">
-                  {openConflicts > 99 ? "99+" : openConflicts} 冲突
-                </CommandShortcut>
-              )}
             </CommandItem>
             <CommandItem
               keywords={["sites", "clients", "merchant"]}

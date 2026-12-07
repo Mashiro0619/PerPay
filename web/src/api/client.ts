@@ -100,8 +100,12 @@ client.setConfig({
   fetch: (input, init) => {
     const unattended =
       input instanceof Request && input.headers.get("X-PerPay-Unattended") === "1";
+    const isLogout =
+      input instanceof Request &&
+      new URL(input.url).pathname.endsWith("/session/logout");
     const baseSignal = input instanceof Request ? input.signal : init?.signal;
     const mergedSignal =
+      !isLogout &&
       baseSignal &&
       baseSignal !== sessionController.signal &&
       typeof AbortSignal !== "undefined" &&
@@ -120,6 +124,10 @@ client.setConfig({
 
 client.interceptors.request.use((request) => {
   request.signal.throwIfAborted();
+  const reqPath = new URL(request.url).pathname;
+  if (loggingOut && !reqPath.endsWith("/session/logout")) {
+    throw new DOMException("正在退出登录，已取消并发后台请求。", "AbortError");
+  }
   requestGenerations.set(request, sessionGeneration);
   if (!isSameOriginUrl(request.url, window.location.href)) {
     throw new Error("管理请求不能发送到其他业务网站。");

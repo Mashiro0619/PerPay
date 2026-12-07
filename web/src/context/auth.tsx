@@ -173,13 +173,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(async () => {
     setLoggingOut(true);
+    const logoutController = new AbortController();
     try {
       await queryClient.cancelQueries();
-      await result(api.logoutAdministratorSession({ body: {} }));
+      invalidateSessionRequests();
+      await result(
+        api.logoutAdministratorSession({
+          body: {},
+          signal: logoutController.signal,
+        }),
+      );
     } catch {
       // Clear local client state even if session already expired server-side.
     } finally {
-      invalidateSessionRequests();
       clearNonSessionCache();
       queryClient.setQueryData<AdminSession | null>(sessionKey, null);
       setExpiredNotice(null);
