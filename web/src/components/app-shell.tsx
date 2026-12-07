@@ -75,6 +75,7 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar";
 import { useAuth } from "@/context/auth";
+import { useDraftNavigation } from "@/context/drafts";
 import { useWorkspace } from "@/context/workspace";
 import { shortId, shortcutLabel } from "@/lib/format";
 import { scopedPath, siteBasePath, stripSiteScope, switchScopePath } from "@/lib/scope";
@@ -362,6 +363,7 @@ function WorkspaceBrandSwitcher() {
 function NavUser() {
   const navigate = useNavigate();
   const { session, logout } = useAuth();
+  const { allowNextNavigation } = useDraftNavigation();
   const { isMobile, setOpenMobile } = useSidebar();
   const username = session?.username ?? "admin";
   const initials = username.slice(0, 2).toUpperCase();
@@ -425,7 +427,10 @@ function NavUser() {
                 variant="destructive"
                 onClick={() => {
                   setOpenMobile(false);
-                  void logout().then(() => navigate("/login", { replace: true }));
+                  void logout().then(() => {
+                    allowNextNavigation();
+                    void navigate("/login", { replace: true });
+                  });
                 }}
               >
                 <LogOutIcon aria-hidden="true" />

@@ -65,8 +65,9 @@ export function DetailSheet({
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const resetToken = scrollResetKey ?? fullPageTo ?? title;
 
-  // Retain last open content while closing so slide-out animations never flash empty placeholders ("—").
-  const snapshotRef = useRef({
+  // Retain last open content while closing so slide-out animations never flash empty placeholders ("—"),
+  // then drop the snapshot once closed so closed children are not retained in memory.
+  const liveView = {
     title,
     description,
     headerBadge,
@@ -75,29 +76,12 @@ export function DetailSheet({
     fullPageState,
     children,
     footer,
-  });
+  };
+  const snapshotRef = useRef<typeof liveView | null>(null);
   if (open) {
-    snapshotRef.current = {
-      title,
-      description,
-      headerBadge,
-      position,
-      fullPageTo,
-      fullPageState,
-      children,
-      footer,
-    };
+    snapshotRef.current = liveView;
   }
-  const view = open ? {
-    title,
-    description,
-    headerBadge,
-    position,
-    fullPageTo,
-    fullPageState,
-    children,
-    footer,
-  } : snapshotRef.current;
+  const view = open ? liveView : (snapshotRef.current ?? liveView);
 
   useEffect(() => {
     if (open && bodyRef.current) {
@@ -119,7 +103,9 @@ export function DetailSheet({
   useEffect(() => {
     if (!open || (!onPrev && !onNext && !fullPageTo)) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return;
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.isComposing) {
+        return;
+      }
       const target = event.target as HTMLElement | null;
       if (
         target &&
@@ -155,7 +141,14 @@ export function DetailSheet({
   }, [open, hasPrev, hasNext, onPrev, onNext, fullPageTo, fullPageState, navigate]);
 
   return (
-    <Sheet open={open} onOpenChange={onOpenChange} onOpenChangeComplete={onOpenChangeComplete}>
+    <Sheet
+      open={open}
+      onOpenChange={onOpenChange}
+      onOpenChangeComplete={(nextOpen) => {
+        if (!nextOpen) snapshotRef.current = null;
+        onOpenChangeComplete?.(nextOpen);
+      }}
+    >
       <SheetContent
         side="right"
         showCloseButton={false}

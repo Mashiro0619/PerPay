@@ -183,6 +183,7 @@ export function SystemPage() {
     if (!prev || serverActiveJob?.id === prev.id) return;
     if (trackedJobId === prev.id) return;
     if (serverLatestJob && maintenanceJobRequiresLogin(serverLatestJob)) return;
+    setRestoreSessionHold(null);
     void Promise.all([
       queryClient.invalidateQueries({ queryKey: ["backup-files"] }),
       queryClient.invalidateQueries({ queryKey: statusKey }),

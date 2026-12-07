@@ -47,6 +47,7 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
+import { useDraftNavigation } from "@/context/drafts";
 import { accountsKey, statusKey, useWorkspace } from "@/context/workspace";
 import { alipayApplicationUrl } from "@/lib/application-key";
 import { compactDateTime, preciseDateTime, shortId } from "@/lib/format";
@@ -114,7 +115,16 @@ export function AccountDetailPage() {
   const lastAccountIdRef = useRef<string | null>(null);
   const activeIdRef = useRef(accountId);
   activeIdRef.current = accountId;
+  const qrDecodeAbortRef = useRef<AbortController | null>(null);
+  const { allowNextNavigation } = useDraftNavigation();
   const isDirtyRef = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      qrDecodeAbortRef.current?.abort();
+      qrDecodeAbortRef.current = null;
+    };
+  }, [accountId]);
 
   const isDirty = useMemo(() => {
     if (!account || draftOwnerId !== account.id || draftOwnerId !== accountId) return false;
@@ -202,20 +212,28 @@ export function AccountDetailPage() {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
+    qrDecodeAbortRef.current?.abort();
+    const controller = new AbortController();
+    qrDecodeAbortRef.current = controller;
+    const targetAccountId = account?.id ?? accountId;
     setDecodingQr(true);
     try {
-      const controller = new AbortController();
       const decoded = await decodeQrImage(file, controller.signal);
+      if (controller.signal.aborted || activeIdRef.current !== targetAccountId) return;
       setCodePayload(decoded);
       toast.add({ title: "已识别收款码内容，记得保存更改", type: "success" });
     } catch (err) {
+      if (controller.signal.aborted || activeIdRef.current !== targetAccountId) return;
       toast.add({
         title: "二维码识别失败",
         description: err instanceof Error ? err.message : undefined,
         type: "error",
       });
     } finally {
-      setDecodingQr(false);
+      if (qrDecodeAbortRef.current === controller) {
+        qrDecodeAbortRef.current = null;
+        setDecodingQr(false);
+      }
     }
   };
 
@@ -396,13 +414,16 @@ export function AccountDetailPage() {
           body: { revision: account.revision },
         }),
       );
-      queryClient.removeQueries({ queryKey: ["alipay-account", account.id] });
-      await Promise.all([
+      const deletedId = account.id;
+      const deletedName = account.name;
+      toast.add({ title: `已删除账号「${deletedName}」`, type: "success" });
+      allowNextNavigation();
+      void navigate("/accounts", { replace: true });
+      queryClient.removeQueries({ queryKey: ["alipay-account", deletedId] });
+      void Promise.all([
         queryClient.invalidateQueries({ queryKey: accountsKey }),
         queryClient.invalidateQueries({ queryKey: statusKey }),
       ]);
-      toast.add({ title: `已删除账号「${account.name}」`, type: "success" });
-      void navigate("/accounts", { replace: true });
     } catch (err) {
       toast.add({
         title: "删除失败",

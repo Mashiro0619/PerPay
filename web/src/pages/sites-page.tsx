@@ -191,11 +191,14 @@ export function SitesPage() {
     [allRows],
   );
   const nextCursor = query.data?.page.next_cursor ?? null;
+  const isPaginated = totalSites > allRows.length || hasPrev || Boolean(nextCursor);
   const dirty = q !== "" || sortBy !== "amount" || statusTab !== "all";
 
-  // Stepped monochrome portfolio breakdown for top 4 sites + "其他"
+  // Stepped monochrome portfolio breakdown for top 4 sites + "其他" (only when all sites are loaded in amount order)
   const portfolio = useMemo(() => {
-    if (allRows.length <= 1 || totalAmount <= 0 || q.trim() !== "") return null;
+    if (isPaginated || sortBy !== "amount" || allRows.length <= 1 || totalAmount <= 0 || q.trim() !== "") {
+      return null;
+    }
     const sorted = [...allRows]
       .filter((r) => r.confirmed_amount_cents > 0)
       .sort((a, b) => b.confirmed_amount_cents - a.confirmed_amount_cents);
@@ -232,7 +235,7 @@ export function SitesPage() {
       });
     }
     return { segments, legend };
-  }, [allRows, totalAmount, q]);
+  }, [isPaginated, sortBy, allRows, totalAmount, q]);
 
   const listColumns = useMemo<ColumnDef<SiteOverviewRow>[]>(
     () => [
@@ -418,15 +421,15 @@ export function SitesPage() {
           >
             <TabsTrigger value="all" className="shrink-0">
               全部
-              {renderTabCount(allRows.length, statusTab === "all")}
+              {renderTabCount(totalSites, statusTab === "all")}
             </TabsTrigger>
             <TabsTrigger value="accepting" className="shrink-0">
               接单中
-              {renderTabCount(acceptingCount, statusTab === "accepting")}
+              {!isPaginated && renderTabCount(acceptingCount, statusTab === "accepting")}
             </TabsTrigger>
             <TabsTrigger value="paused" className="shrink-0">
               已暂停
-              {renderTabCount(pausedCount, statusTab === "paused")}
+              {!isPaginated && renderTabCount(pausedCount, statusTab === "paused")}
             </TabsTrigger>
           </TabsList>
         </Tabs>

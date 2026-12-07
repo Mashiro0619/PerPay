@@ -35,6 +35,8 @@ interface WorkspaceContextValue {
   readonly activeSite: Site | null;
   readonly sites: readonly Site[];
   readonly sitesLoading: boolean;
+  readonly sitesLoaded: boolean;
+  readonly sitesHasMore: boolean;
   readonly accounts: readonly AlipayAccount[];
   readonly status: SystemStatus | null;
   readonly statusError: unknown;
@@ -121,12 +123,16 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     queryFn: ({ signal }) => result(api.getRuntimeSettings({ signal })),
   });
 
+  const sitesHasMore = Boolean(sitesQuery.data?.page.next_cursor);
+
   const workItemsSummaryQuery = useQuery({
     queryKey: workItemsSummaryKey(siteId),
     enabled:
       enabled &&
       siteId !== null &&
-      (!sitesQuery.isSuccess || sitesQuery.data.data.some((s) => s.client_id === siteId)),
+      (!sitesQuery.isSuccess ||
+        sitesHasMore ||
+        sitesQuery.data.data.some((s) => s.client_id === siteId)),
     staleTime: 20_000,
     refetchInterval: 45_000,
     queryFn: ({ signal }) => fetchWorkItemsSummary(siteId, signal),
@@ -180,6 +186,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       activeSite,
       sites,
       sitesLoading: sitesQuery.isPending,
+      sitesLoaded: sitesQuery.isSuccess,
+      sitesHasMore,
       accounts,
       status: statusQuery.data?.data ?? null,
       statusError: statusQuery.isError ? statusQuery.error : null,
@@ -208,6 +216,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       activeSite,
       sites,
       sitesQuery.isPending,
+      sitesQuery.isSuccess,
+      sitesHasMore,
       accounts,
       statusQuery.data,
       statusQuery.isPending,

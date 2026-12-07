@@ -379,7 +379,23 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
     setActiveId(null);
     lastMetaRef.current = null;
     const params = new URLSearchParams(searchParams);
-    params.delete("q");
+    for (const key of [
+      "q",
+      "dir",
+      "state",
+      "assoc",
+      "account",
+      "reversals",
+      "min",
+      "max",
+      "from",
+      "to",
+      "sort",
+      "order",
+      "mstatus",
+    ]) {
+      params.delete(key);
+    }
     if (next === defaultTab) params.delete("tab");
     else params.set("tab", next);
     setSearchParams(params, { replace: true });
@@ -402,7 +418,7 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
       sortOrder,
       currentCursor ?? null,
     ],
-    enabled: tab === "entries",
+    enabled: tab === "entries" && rawTabParam !== "exceptions" && rawTabParam !== "conflicts",
     placeholderData: keepPreviousData,
     queryFn: ({ signal }) =>
       result(

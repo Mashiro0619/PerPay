@@ -1,4 +1,4 @@
-import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from "react";
+import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   createBrowserRouter,
   Navigate,
@@ -158,11 +158,11 @@ class AdminErrorBoundary extends Component<
 
 function SiteScopeGuard({ children }: { children: ReactNode }) {
   const { clientId = "" } = useParams();
-  const { sites, sitesLoading } = useWorkspace();
+  const { sites, sitesLoaded, sitesHasMore } = useWorkspace();
   if (clientId === "settings" || clientId === "new" || clientId === "defaults") {
     return <NotFoundPage />;
   }
-  if (!sitesLoading && sites.length > 0 && !sites.some((s) => s.client_id === clientId)) {
+  if (sitesLoaded && !sitesHasMore && !sites.some((s) => s.client_id === clientId)) {
     return <NotFoundPage />;
   }
   return <>{children}</>;
@@ -201,11 +201,13 @@ function AdminLayout() {
   }
 
   return (
-    <AppShell>
-      <Suspense fallback={<RouteFallback />}>
-        <Outlet />
-      </Suspense>
-    </AppShell>
+    <DraftProvider>
+      <AppShell>
+        <Suspense fallback={<RouteFallback />}>
+          <Outlet />
+        </Suspense>
+      </AppShell>
+    </DraftProvider>
   );
 }
 
@@ -213,9 +215,7 @@ function AdminRoot() {
   return (
     <AuthProvider>
       <WorkspaceProvider>
-        <DraftProvider>
-          <AdminLayout />
-        </DraftProvider>
+        <AdminLayout />
       </WorkspaceProvider>
     </AuthProvider>
   );
@@ -373,14 +373,30 @@ function createAdminRouter(basename: string) {
 export function App({ basename }: { basename?: string } = {}) {
   const resolvedBase =
     basename ?? (import.meta.env.BASE_URL?.replace(/\/+$/, "") || "/admin");
-  const [router] = useState(() => createAdminRouter(resolvedBase));
+  const [routerEntry, setRouterEntry] = useState(() => ({
+    basename: resolvedBase,
+    router: createAdminRouter(resolvedBase),
+  }));
+  const disposedRouterRef = useRef<ReturnType<typeof createAdminRouter> | null>(null);
+
+  useEffect(() => {
+    const current = routerEntry.router;
+    if (routerEntry.basename !== resolvedBase || disposedRouterRef.current === current) {
+      setRouterEntry({ basename: resolvedBase, router: createAdminRouter(resolvedBase) });
+      return;
+    }
+    return () => {
+      disposedRouterRef.current = current;
+      current.dispose();
+    };
+  }, [resolvedBase, routerEntry]);
 
   return (
     <TooltipProvider>
       <Toaster>
         <DocumentTitleSync />
         <AdminErrorBoundary>
-          <RouterProvider router={router} />
+          <RouterProvider router={routerEntry.router} />
         </AdminErrorBoundary>
       </Toaster>
     </TooltipProvider>

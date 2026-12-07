@@ -175,7 +175,7 @@ function isEditableElement(target: EventTarget | null): boolean {
   if (target.isContentEditable) return true;
   if (
     target.closest(
-      "input, textarea, select, [contenteditable='true'], [role='dialog'], [role='alertdialog']",
+      "input, textarea, select, [contenteditable='true'], [role='dialog'], [role='alertdialog'], [role='combobox'], [role='listbox'], [role='menu'], [data-slot='select-trigger']",
     )
   ) {
     return true;
@@ -375,10 +375,11 @@ export function WorkItemsPage() {
 
   const rows = query.data?.data ?? [];
   const nextCursor = query.data?.page.next_cursor ?? null;
+  const isPlaceholder = query.isPlaceholderData;
 
   // Prune selected IDs removed by inline resolution or background refetch (prevents dead batch button).
   useEffect(() => {
-    if (selected.size === 0) return;
+    if (isPlaceholder || selected.size === 0) return;
     const present = new Set(rows.map(itemKey));
     let stale = false;
     for (const key of selected) {
@@ -390,10 +391,11 @@ export function WorkItemsPage() {
     if (stale) {
       setSelected(new Set([...selected].filter((k) => present.has(k))));
     }
-  }, [rows, selected]);
+  }, [isPlaceholder, rows, selected]);
 
   // Smart auto-advance: resolving/ignoring item #N selects next item (#N, or last item) instead of jumping to #0.
   useEffect(() => {
+    if (isPlaceholder) return;
     if (rows.length === 0) {
       setSplitKey(null);
       setMobileSheetKey(null);
@@ -422,7 +424,7 @@ export function WorkItemsPage() {
         lastMobileIndexRef.current = targetIdx;
       }
     }
-  }, [rows, splitKey, mobileSheetKey, isDesktopSplit]);
+  }, [isPlaceholder, rows, splitKey, mobileSheetKey, isDesktopSplit]);
 
   // Reset right inspector scroll & scroll active row into view on keyboard step or auto-advance.
   useEffect(() => {
@@ -448,10 +450,11 @@ export function WorkItemsPage() {
     }
   }, [splitKey]);
 
-  const splitIndex = splitKey ? rows.findIndex((r) => itemKey(r) === splitKey) : -1;
+  const splitIndex = !isPlaceholder && splitKey ? rows.findIndex((r) => itemKey(r) === splitKey) : -1;
   const splitItem = splitIndex >= 0 ? rows[splitIndex] : null;
 
-  const mobileIndex = mobileSheetKey ? rows.findIndex((r) => itemKey(r) === mobileSheetKey) : -1;
+  const mobileIndex =
+    !isPlaceholder && mobileSheetKey ? rows.findIndex((r) => itemKey(r) === mobileSheetKey) : -1;
   const mobileItem = mobileIndex >= 0 ? rows[mobileIndex] : null;
 
   const siteOptions = useMemo(
@@ -611,12 +614,16 @@ export function WorkItemsPage() {
 
   // Keyboard triage workbench for desktop split inbox: J/K (or ↑/↓), X select, I ignore/restore, O open full page.
   useEffect(() => {
-    if (!isDesktopSplit || rows.length === 0 || mobileSheetKey !== null) return;
+    if (!isDesktopSplit || isPlaceholder || rows.length === 0 || mobileSheetKey !== null) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return;
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.isComposing) {
+        return;
+      }
       if (isEditableElement(event.target)) return;
+      const inInspector =
+        event.target instanceof Node && Boolean(inspectorBodyRef.current?.contains(event.target));
       const key = event.key.toLowerCase();
-      if (key === "j" || event.key === "ArrowDown") {
+      if (key === "j" || (event.key === "ArrowDown" && !inInspector)) {
         if (splitIndex < rows.length - 1) {
           event.preventDefault();
           shouldScrollActiveRef.current = true;
@@ -624,7 +631,7 @@ export function WorkItemsPage() {
           lastSplitIndexRef.current = next;
           setSplitKey(itemKey(rows[next]!));
         }
-      } else if (key === "k" || event.key === "ArrowUp") {
+      } else if (key === "k" || (event.key === "ArrowUp" && !inInspector)) {
         if (splitIndex > 0) {
           event.preventDefault();
           shouldScrollActiveRef.current = true;
@@ -648,7 +655,19 @@ export function WorkItemsPage() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isDesktopSplit, rows, splitIndex, splitItem, mobileSheetKey, canSelect, demoReadOnly, visibility, navigate, siteId]);
+  }, [
+    isDesktopSplit,
+    isPlaceholder,
+    rows,
+    splitIndex,
+    splitItem,
+    mobileSheetKey,
+    canSelect,
+    demoReadOnly,
+    visibility,
+    navigate,
+    siteId,
+  ]);
 
   const renderDetailContent = (item: AdminWorkItem) => {
     if (item.type === "FINANCIAL_EXCEPTION") {
@@ -920,7 +939,7 @@ export function WorkItemsPage() {
                         <Checkbox
                           checked={allSelected}
                           indeterminate={someSelected}
-                          disabled={query.isPending || rows.length === 0}
+                          disabled={query.isPending || isPlaceholder || rows.length === 0}
                           onCheckedChange={toggleAll}
                           aria-label="全选当前页"
                         />
@@ -974,6 +993,7 @@ export function WorkItemsPage() {
                                 <div className="flex shrink-0 items-start pt-2.5 pr-2 pl-3">
                                   <Checkbox
                                     checked={checked}
+                                    disabled={isPlaceholder}
                                     onCheckedChange={() => toggleOne(key)}
                                     aria-label={`选择 ${summary.title} ${refText}`}
                                   />
@@ -986,6 +1006,7 @@ export function WorkItemsPage() {
                                 }}
                                 type="button"
                                 variant="ghost"
+                                disabled={isPlaceholder}
                                 aria-current={active ? "true" : undefined}
                                 onClick={() => {
                                   lastSplitIndexRef.current = idx;
@@ -1226,7 +1247,7 @@ export function WorkItemsPage() {
                     </>
                   ) : (
                     <div className="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center text-muted-foreground">
-                      {query.isPending ? (
+                      {query.isPending || isPlaceholder ? (
                         <Spinner aria-hidden="true" />
                       ) : (
                         <span className="text-xs">从左侧选择一条待处理事项查看详情</span>
@@ -1244,6 +1265,7 @@ export function WorkItemsPage() {
                       <Checkbox
                         checked={allSelected}
                         indeterminate={someSelected}
+                        disabled={isPlaceholder}
                         onCheckedChange={toggleAll}
                         aria-label="全选当前页"
                       />
@@ -1275,13 +1297,15 @@ export function WorkItemsPage() {
                       const scopeLabel = itemScopeCaption(row, siteId, siteName);
                       const amountCents = row.order_summary?.payable_amount_cents ?? null;
                       const ts = visibility === "IGNORED" ? row.ignored_at : row.actionable_at;
-                      const canRestoreRow = !demoReadOnly && visibility === "IGNORED" && !row.ended;
+                      const canRestoreRow =
+                        !isPlaceholder && !demoReadOnly && visibility === "IGNORED" && !row.ended;
                       return (
                         <div
                           key={key}
                           className={cn(
                             "flex flex-col overflow-hidden rounded-lg border bg-card transition-colors",
                             checked && "border-foreground/30 bg-muted/35",
+                            isPlaceholder && "opacity-60",
                           )}
                         >
                           <div className="flex items-stretch">
@@ -1289,6 +1313,7 @@ export function WorkItemsPage() {
                               <div className="flex shrink-0 items-start pt-3.5 pr-2.5 pl-3.5">
                                 <Checkbox
                                   checked={checked}
+                                  disabled={isPlaceholder}
                                   onCheckedChange={() => toggleOne(key)}
                                   aria-label={`选择 ${s.title} ${refText}`}
                                 />
@@ -1297,6 +1322,7 @@ export function WorkItemsPage() {
                             <Button
                               type="button"
                               variant="ghost"
+                              disabled={isPlaceholder}
                               onClick={() => {
                                 lastMobileIndexRef.current = idx;
                                 setMobileSheetKey(key);

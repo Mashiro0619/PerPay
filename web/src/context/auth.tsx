@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -78,6 +79,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     queryFn: async ({ signal }): Promise<AdminSession | null> => {
       try {
         const res = await api.getAdministratorSession({ signal });
+        if (res.error instanceof Error && res.error.name === "AbortError") {
+          throw res.error;
+        }
+        if (signal.aborted) {
+          throw new DOMException("The operation was aborted.", "AbortError");
+        }
         if (res.response?.status === 401) return null;
         if (!res.response?.ok || !res.data?.data) {
           throw new ApiError(res.response, res.error);
@@ -171,26 +178,36 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [clearNonSessionCache],
   );
 
-  const logout = useCallback(async () => {
-    setLoggingOut(true);
-    const logoutController = new AbortController();
-    try {
-      await queryClient.cancelQueries();
-      invalidateSessionRequests();
-      await result(
-        api.logoutAdministratorSession({
-          body: {},
-          signal: logoutController.signal,
-        }),
-      );
-    } catch {
-      // Clear local client state even if session already expired server-side.
-    } finally {
-      clearNonSessionCache();
-      queryClient.setQueryData<AdminSession | null>(sessionKey, null);
-      setExpiredNotice(null);
-      setLoggingOut(false);
-    }
+  const logoutPromiseRef = useRef<Promise<void> | null>(null);
+
+  const logout = useCallback(() => {
+    if (logoutPromiseRef.current) return logoutPromiseRef.current;
+    const task = (async () => {
+      setLoggingOut(true);
+      const logoutController = new AbortController();
+      const timeoutId = window.setTimeout(() => logoutController.abort(), 5_000);
+      try {
+        await queryClient.cancelQueries();
+        invalidateSessionRequests();
+        await result(
+          api.logoutAdministratorSession({
+            body: {},
+            signal: logoutController.signal,
+          }),
+        );
+      } catch {
+        // Clear local client state even if session already expired server-side or timed out.
+      } finally {
+        window.clearTimeout(timeoutId);
+        clearNonSessionCache();
+        queryClient.setQueryData<AdminSession | null>(sessionKey, null);
+        setExpiredNotice(null);
+        setLoggingOut(false);
+        logoutPromiseRef.current = null;
+      }
+    })();
+    logoutPromiseRef.current = task;
+    return task;
   }, [clearNonSessionCache]);
 
   const retrySession = useCallback(() => {

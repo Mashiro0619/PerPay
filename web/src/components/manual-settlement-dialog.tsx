@@ -71,7 +71,7 @@ export function ManualSettlementDialog({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const getOpKey = useOperationKey();
   const paging = useCursorPagination(
-    `${open ? "1" : "0"}|${mode}|${orderId ?? ""}|${ledgerEntryId ?? ""}|${view}|${debouncedQ}`,
+    `${open ? "1" : "0"}|${siteId ?? ""}|${mode}|${orderId ?? ""}|${ledgerEntryId ?? ""}|${view}|${debouncedQ}`,
   );
   const currentCursor = paging.cursor;
 
@@ -156,10 +156,17 @@ export function ManualSettlementDialog({
   });
 
   const activeQuery = mode === "pick-ledger" ? ledgerCandidatesQuery : orderCandidatesQuery;
+  const isPlaceholder = activeQuery.isPlaceholderData;
   const ledgerRows: readonly ManualSettlementLedgerCandidate[] =
     ledgerCandidatesQuery.data?.data ?? [];
   const orderRows: readonly ManualSettlementOrderCandidate[] =
     orderCandidatesQuery.data?.data ?? [];
+  const selectedInCurrentRows =
+    !isPlaceholder &&
+    Boolean(selectedId) &&
+    (mode === "pick-ledger"
+      ? ledgerRows.some((r) => r.ledger_entry.ledger_entry_id === selectedId)
+      : orderRows.some((r) => r.order.order_id === selectedId));
   const nextCursor =
     mode === "pick-ledger"
       ? (ledgerCandidatesQuery.data?.page.next_cursor ?? null)
@@ -256,6 +263,7 @@ export function ManualSettlementDialog({
                         key={entry.ledger_entry_id}
                         type="button"
                         variant="ghost"
+                        disabled={isPlaceholder}
                         aria-pressed={checked}
                         onClick={() => setSelectedId(entry.ledger_entry_id)}
                         className={cn(
@@ -302,6 +310,7 @@ export function ManualSettlementDialog({
                       key={order.order_id}
                       type="button"
                       variant="ghost"
+                      disabled={isPlaceholder}
                       aria-pressed={checked}
                       onClick={() => setSelectedId(order.order_id)}
                       className={cn(
@@ -397,7 +406,7 @@ export function ManualSettlementDialog({
           </Button>
           <Button
             type="button"
-            disabled={!selectedId || submitting}
+            disabled={!selectedInCurrentRows || submitting}
             onClick={() => void handleConfirm()}
           >
             {submitting ? (

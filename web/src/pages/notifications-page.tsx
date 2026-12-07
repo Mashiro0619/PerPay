@@ -698,8 +698,13 @@ export function NotificationsPage() {
         open={batchRedeliverOpen}
         onOpenChange={setBatchRedeliverOpen}
         title={`批量新建补发（${redeliverableIds.length} 条）`}
-        description="系统将为每条可补发的投递失败记录创建新的投递批次，已被撤销确认的订单将自动跳过。"
+        description={
+          redeliverableIds.length === 0
+            ? "所选记录已无符合补发条件的投递失败项，请关闭后重新选择。"
+            : "系统将为每条可补发的投递失败记录创建新的投递批次，已被撤销确认的订单将自动跳过。"
+        }
         confirmLabel="确认补发"
+        confirmDisabled={redeliverableIds.length === 0}
         pending={batchBusy}
         reasonLabel="补发原因"
         reasonRequired

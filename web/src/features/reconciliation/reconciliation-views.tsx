@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
 import {
@@ -594,6 +594,9 @@ export function ConflictDetailView({
   const [resolveAction, setResolveAction] = useState<
     "KEEP_EXISTING" | "ACKNOWLEDGE_ISOLATED" | null
   >(null);
+  const lastResolveActionRef = useRef<"KEEP_EXISTING" | "ACKNOWLEDGE_ISOLATED" | null>(null);
+  if (resolveAction) lastResolveActionRef.current = resolveAction;
+  const dialogResolveAction = resolveAction ?? lastResolveActionRef.current;
   const [resolving, setResolving] = useState(false);
   const [toggling, setToggling] = useState(false);
   const [jsonOpen, setJsonOpen] = useState(false);
@@ -1079,9 +1082,9 @@ export function ConflictDetailView({
       <ConfirmDialog
         open={resolveAction !== null}
         onOpenChange={(open) => !open && setResolveAction(null)}
-        title={resolveAction === "KEEP_EXISTING" ? "保留既有入账记录" : "确认隔离异常记录"}
+        title={dialogResolveAction === "KEEP_EXISTING" ? "保留既有入账记录" : "确认隔离异常记录"}
         description={
-          resolveAction === "KEEP_EXISTING"
+          dialogResolveAction === "KEEP_EXISTING"
             ? "保留账本内原有流水不变，并忽略本次拉取的重复或变动副本。"
             : "将该异常原始记录保持隔离状态，不参与自动对账与入账。"
         }

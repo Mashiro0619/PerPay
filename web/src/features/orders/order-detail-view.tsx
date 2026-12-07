@@ -678,7 +678,7 @@ export function OrderDetailView({
                     type="button"
                     variant="link"
                     size="xs"
-                    disabled={busy}
+                    disabled={reminderBusyId !== null}
                     className="h-auto p-0 text-inherit underline opacity-85 hover:opacity-100"
                     onClick={() =>
                       void handleToggleExceptionReminder(ex.exception_id, ex.reminder_ignored)
@@ -778,7 +778,10 @@ export function OrderDetailView({
             const canRedeliver =
               !item.redelivery_blocked_reason &&
               (d.status === "DEAD_LETTER" || d.status === "ACKNOWLEDGED");
-            const lastHttp = item.attempts[0]?.http_status ?? null;
+            const lastHttp =
+              [...item.attempts].reverse().find((a) => a.outcome !== "STARTED")?.http_status ??
+              item.attempts.at(-1)?.http_status ??
+              null;
             return (
               <div key={d.delivery_id} className="flex flex-col gap-2 px-4 py-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">

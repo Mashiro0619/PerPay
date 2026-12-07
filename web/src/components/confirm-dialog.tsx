@@ -22,6 +22,7 @@ export function ConfirmDialog({
   cancelLabel = "取消",
   destructive = false,
   pending = false,
+  confirmDisabled = false,
   reasonLabel,
   reasonPlaceholder = "填写操作说明…",
   reasonRequired = false,
@@ -36,6 +37,7 @@ export function ConfirmDialog({
   cancelLabel?: string;
   destructive?: boolean;
   pending?: boolean;
+  confirmDisabled?: boolean;
   reasonLabel?: string;
   reasonPlaceholder?: string;
   reasonRequired?: boolean;
@@ -94,7 +96,7 @@ export function ConfirmDialog({
           <AlertDialogCancel disabled={pending}>{cancelLabel}</AlertDialogCancel>
           <AlertDialogAction
             variant={destructive ? "destructive" : "default"}
-            disabled={pending}
+            disabled={pending || confirmDisabled}
             onClick={() => handleConfirm()}
           >
             {pending && <Spinner data-icon="inline-start" aria-hidden="true" />}

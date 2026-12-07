@@ -46,6 +46,9 @@ export function DraftProvider({ children }: { children: ReactNode }) {
 
   const allowNextNavigation = useCallback(() => {
     bypassRef.current = true;
+    queueMicrotask(() => {
+      bypassRef.current = false;
+    });
   }, []);
 
   const blocker = useBlocker(({ currentLocation, nextLocation }) => {
@@ -100,7 +103,6 @@ export function DraftProvider({ children }: { children: ReactNode }) {
         cancelLabel="留在当前页"
         destructive
         onConfirm={() => {
-          draftsRef.current.clear();
           if (blocker.state === "blocked") {
             blocker.proceed();
           }

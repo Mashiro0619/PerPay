@@ -265,11 +265,13 @@ export function SiteSettingsPage() {
           body: { revision: site.revision },
         }),
       );
-      queryClient.removeQueries({ queryKey: ["site", site.client_id] });
-      await invalidateSiteConsumers(site.client_id);
-      toast.add({ title: `已删除网站「${site.configuration.name}」`, type: "success" });
+      const deletedId = site.client_id;
+      const deletedName = site.configuration.name;
+      toast.add({ title: `已删除网站「${deletedName}」`, type: "success" });
       allowNextNavigation();
       void navigate("/sites", { replace: true });
+      queryClient.removeQueries({ queryKey: ["site", deletedId] });
+      void invalidateSiteConsumers(deletedId);
     } catch (err) {
       toast.add({
         title: "删除失败",

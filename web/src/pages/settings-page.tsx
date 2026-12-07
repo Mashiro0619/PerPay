@@ -575,6 +575,7 @@ function SecurityAndAccessSection({
 }) {
   const navigate = useNavigate();
   const { forceSignedOut } = useAuth();
+  const { allowNextNavigation } = useDraftNavigation();
 
   // Password form state
   const [currentPassword, setCurrentPassword] = useState("");
@@ -729,6 +730,7 @@ function SecurityAndAccessSection({
     try {
       await result(api.revokeAllAdministratorSessions({ body: {} }));
       setRevokeAllOpen(false);
+      allowNextNavigation();
       forceSignedOut("已撤销全部设备会话，请重新登录。");
       void navigate("/login", { replace: true });
     } catch (e) {

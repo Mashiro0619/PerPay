@@ -28,6 +28,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { useAuth } from "@/context/auth";
+import { useDraftNavigation } from "@/context/drafts";
 import { useWorkspace } from "@/context/workspace";
 import { scopedPath, stripSiteScope, switchScopePath } from "@/lib/scope";
 import { getSystemHealthBadges } from "@/lib/system-health";
@@ -53,6 +54,7 @@ export function MobileBottomNav() {
   const location = useLocation();
   const navigate = useNavigate();
   const { demoReadOnly, logout } = useAuth();
+  const { allowNextNavigation } = useDraftNavigation();
   const { siteId, activeSite, sites, status, workItemCount, openTestPayment } = useWorkspace();
   const [moreOpen, setMoreOpen] = useState(false);
 
@@ -269,7 +271,10 @@ export function MobileBottomNav() {
               className="flex-1"
               onClick={() => {
                 setMoreOpen(false);
-                void logout().then(() => navigate("/login", { replace: true }));
+                void logout().then(() => {
+                  allowNextNavigation();
+                  void navigate("/login", { replace: true });
+                });
               }}
             >
               <LogOutIcon data-icon="inline-start" aria-hidden="true" />
