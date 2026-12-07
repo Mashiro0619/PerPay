@@ -158,7 +158,7 @@ export function LedgerDetailView({
       <AlertTriangleIcon aria-hidden="true" />
       <AlertTitle>多份拉取副本内容不一致</AlertTitle>
       <AlertDescription>
-        同一支付宝外部流水号在不同应用或批次中返回了不同字段，请在下方逐份对比并前往账本冲突处理。
+        同一外部流水号在不同批次中返回了不一致的字段，请前往账本冲突核对。
       </AlertDescription>
     </Alert>
   );
@@ -311,9 +311,9 @@ export function LedgerDetailView({
   // Only show multi-source duplicate table when there are actually multiple pulled copies
   const sourcesSection = entry.sources.length > 1 && (
     <SectionBlock
-      title={`来源副本（${entry.sources.length}）`}
+      title={`来源副本 · ${entry.sources.length}`}
       description={
-        entry.content_consistent ? "全部副本内容一致" : "检测到字段差异，差异单元格已高亮标注"
+        entry.content_consistent ? "全部副本内容一致" : "检测到字段差异"
       }
     >
       <div className="overflow-hidden rounded-lg border bg-card">

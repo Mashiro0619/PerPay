@@ -1,15 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useParams, useSearchParams } from "react-router";
-import { DownloadIcon, RefreshCwIcon, XIcon } from "lucide-react";
+import { DownloadIcon, SlidersHorizontalIcon, XIcon } from "lucide-react";
 import { cn } from "cn";
 import {
   auditEventsQuery,
-  auditListKey,
   auditMetadataQuery,
   readAuditFilters,
 } from "@/api/audit";
-import { api, csvResult, queryClient } from "@/api/client";
+import { api, csvResult } from "@/api/client";
 import { CopyText } from "@/components/copy-text";
 import { DataTable, type ColumnDef } from "@/components/data-table";
 import { MobileBackLink } from "@/components/detail-layout";
@@ -23,6 +22,7 @@ import {
   ToolbarDateRange,
   ToolbarResetButton,
   ToolbarSearch,
+  ToolbarSelect,
 } from "@/components/page-toolbar";
 import { StatusPill } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
@@ -35,7 +35,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -62,7 +62,7 @@ import {
 } from "../../../src/shared/audit";
 import { createdDatePreset } from "../../../src/shared/created-dates";
 
-type AuditSourceTab = "core" | "all" | "activity";
+type AuditSourceTab = "admin" | "core" | "activity";
 
 const ACTIVITY_ONLY_CATEGORIES = new Set<AuditCategory>(["requests", "background"]);
 const ACTIVITY_SUPPORTED_CATEGORIES = new Set<AuditCategory>([
@@ -118,26 +118,25 @@ function daysBetweenInclusive(fromIso: string, toIso: string): number {
 export function AuditPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const explicitSource = searchParams.get("source");
+  const explicitActor = searchParams.get("actor_type");
   const isAllView = searchParams.get("view") === "all";
   const activeTab: AuditSourceTab =
     explicitSource === "activity"
       ? "activity"
-      : explicitSource === "core"
+      : explicitSource === "core" || isAllView || (explicitActor && explicitActor !== "ADMIN")
         ? "core"
-        : isAllView
-          ? "all"
-          : "core";
+        : "admin";
 
   // Normalize half-bound date ranges so `?created_from=YYYY-MM-DD` never hits backend 422.
   const filters = useMemo(() => {
     const parsed = readAuditFilters(searchParams);
     const normalizedFrom = parsed.created_from ?? parsed.created_to;
     const normalizedTo = parsed.created_to ?? parsed.created_from;
-    const source: AuditSource | undefined =
-      activeTab === "core" ? "core" : activeTab === "activity" ? "activity" : undefined;
+    const source: AuditSource = activeTab === "activity" ? "activity" : "core";
     return {
       ...parsed,
       source,
+      ...(activeTab === "admin" ? { actor_type: "ADMIN" as const } : {}),
       ...(normalizedFrom && normalizedTo
         ? { created_from: normalizedFrom, created_to: normalizedTo }
         : {}),
@@ -177,12 +176,19 @@ export function AuditPage() {
     next.delete("source");
     next.delete("view");
     next.delete("action");
-    if (nextTab === "all") next.set("view", "all");
-    else if (nextTab === "activity") next.set("source", "activity");
+    if (nextTab === "admin") {
+      next.delete("actor_type");
+    } else if (nextTab === "core") {
+      next.set("source", "core");
+    } else {
+      next.set("source", "activity");
+    }
     // Drop incompatible category filter so switching tabs never lands on a guaranteed-empty table.
     const cat = next.get("category") as AuditCategory | null;
     if (cat) {
-      if (nextTab === "core" && ACTIVITY_ONLY_CATEGORIES.has(cat)) next.delete("category");
+      if ((nextTab === "admin" || nextTab === "core") && ACTIVITY_ONLY_CATEGORIES.has(cat)) {
+        next.delete("category");
+      }
       if (nextTab === "activity" && !ACTIVITY_SUPPORTED_CATEGORIES.has(cat)) {
         next.delete("category");
       }
@@ -193,7 +199,6 @@ export function AuditPage() {
 
   const rows: readonly AuditEventItem[] = listQuery.data?.data ?? [];
   const nextCursor = listQuery.data?.page.next_cursor ?? null;
-  const snapshotAt = listQuery.data?.page.snapshot_at ?? null;
   const retention = metaQuery.data?.data.retention;
 
   const activeIndex = active
@@ -211,9 +216,8 @@ export function AuditPage() {
 
   const categoryOptions = useMemo(() => {
     const allowed = AUDIT_CATEGORIES.filter((c) => {
-      if (activeTab === "core") return !ACTIVITY_ONLY_CATEGORIES.has(c);
-      if (activeTab === "activity") return ACTIVITY_SUPPORTED_CATEGORIES.has(c);
-      return true;
+      if (activeTab === "admin" || activeTab === "core") return !ACTIVITY_ONLY_CATEGORIES.has(c);
+      return ACTIVITY_SUPPORTED_CATEGORIES.has(c);
     });
     return [
       { value: "ALL", label: "全部分类" },
@@ -226,7 +230,9 @@ export function AuditPage() {
     const list = metaQuery.data?.data.actions ?? [];
     const filtered = list.filter((item) => {
       if (filters.category && item.category !== filters.category) return false;
-      if (activeTab === "core" && ACTIVITY_ONLY_CATEGORIES.has(item.category)) return false;
+      if ((activeTab === "admin" || activeTab === "core") && ACTIVITY_ONLY_CATEGORIES.has(item.category)) {
+        return false;
+      }
       if (activeTab === "activity" && !ACTIVITY_SUPPORTED_CATEGORIES.has(item.category)) {
         return false;
       }
@@ -269,16 +275,6 @@ export function AuditPage() {
   const captureMeta = capture
     ? (HEALTH_STATE_META[capture.state] ?? { label: capture.state, tone: "muted" as const })
     : null;
-
-  const handleRefresh = async () => {
-    const wasPaged = paging.hasPrev;
-    paging.reset();
-    // Avoid refetching an immediately-unmounted cursor page when returning to page 1.
-    await queryClient.invalidateQueries({
-      queryKey: wasPaged ? [...auditListKey(filters), null] : auditListKey(filters),
-      refetchType: "active",
-    });
-  };
 
   const exportDays = daysBetweenInclusive(exportRange.from, exportRange.to);
   const exportTooLong = exportDays > 366;
@@ -371,7 +367,7 @@ export function AuditPage() {
                     {label}
                   </span>
                 )}
-                {activeTab === "all" && r.source === "activity" && !isHttp && (
+                {r.source === "activity" && !isHttp && (
                   <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-[10px] text-muted-foreground">
                     {AUDIT_SOURCE_LABEL[r.source_type] ?? "活动"}
                   </span>
@@ -404,10 +400,25 @@ export function AuditPage() {
       {
         id: "actor",
         header: "主体",
-        className: "w-[96px]",
+        className: "w-[88px]",
         cell: (r) => (
           <span className="block truncate text-xs text-foreground/85">
             {ACTOR_TYPE_LABEL[r.actor_type] ?? r.actor_type}
+          </span>
+        ),
+      },
+      {
+        id: "outcome",
+        header: "结果",
+        className: "w-[68px]",
+        cell: (r) => (
+          <span
+            className={cn(
+              "text-xs",
+              r.outcome === "SUCCESS" ? "text-muted-foreground" : "font-medium text-danger-foreground",
+            )}
+          >
+            {r.outcome === "SUCCESS" ? "成功" : "失败"}
           </span>
         ),
       },
@@ -459,13 +470,26 @@ export function AuditPage() {
     filters.category ||
       filters.action ||
       filters.outcome ||
-      filters.actor_type ||
+      (activeTab !== "admin" && filters.actor_type) ||
       filters.site_id ||
       filters.source_address ||
       filters.created_from ||
       filters.created_to ||
       filters.q,
   );
+  const extraFilterCount =
+    (filters.action ? 1 : 0) +
+    (filters.outcome ? 1 : 0) +
+    (activeTab !== "admin" && filters.actor_type ? 1 : 0) +
+    (filters.site_id ? 1 : 0);
+
+  const resetAllFilters = () => {
+    const next = new URLSearchParams();
+    if (activeTab === "core") next.set("source", "core");
+    else if (activeTab === "activity") next.set("source", "activity");
+    paging.reset();
+    setSearchParams(next, { replace: true });
+  };
 
   const activeTitle = activeRow ? auditActionLabel(activeRow.action) : shortId(active?.event_id);
   const activeDesc = activeRow
@@ -476,7 +500,7 @@ export function AuditPage() {
 
   return (
     <PageShell width="xl">
-      {/* Source pill tabs paired with snapshot status, Refresh & Export */}
+      {/* Source pill tabs paired with Export */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Tabs
           value={activeTab}
@@ -484,11 +508,11 @@ export function AuditPage() {
           className="max-w-full min-w-0"
         >
           <TabsList ref={tabScrollRef} className="admin-scroll-fade flex-nowrap overflow-x-auto">
-            <TabsTrigger value="core" className="shrink-0">
-              关键操作
+            <TabsTrigger value="admin" className="shrink-0">
+              管理操作
             </TabsTrigger>
-            <TabsTrigger value="all" className="shrink-0">
-              全部记录
+            <TabsTrigger value="core" className="shrink-0">
+              全部审计
             </TabsTrigger>
             <TabsTrigger value="activity" className="shrink-0">
               接口请求
@@ -497,14 +521,6 @@ export function AuditPage() {
         </Tabs>
 
         <div className="ml-auto flex shrink-0 flex-wrap items-center gap-2">
-          {snapshotAt && (
-            <span
-              title={`快照时间：${preciseDateTime(snapshotAt)}（点击刷新获取最新事件）`}
-              className="hidden text-xs text-muted-foreground tabular-nums lg:inline"
-            >
-              快照于 {compactDateTime(snapshotAt)}
-            </span>
-          )}
           {capture && captureDegraded && captureMeta && (
             <Popover>
               <PopoverTrigger
@@ -566,20 +582,6 @@ export function AuditPage() {
             type="button"
             variant="outline"
             className={TOOLBAR_CONTROL_CLS}
-            disabled={listQuery.isFetching}
-            onClick={() => void handleRefresh()}
-          >
-            <RefreshCwIcon
-              data-icon="inline-start"
-              aria-hidden="true"
-              className={listQuery.isFetching ? "animate-spin" : undefined}
-            />
-            刷新
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            className={TOOLBAR_CONTROL_CLS}
             onClick={() => {
               if (filters.created_from) {
                 setExportRange({
@@ -612,38 +614,88 @@ export function AuditPage() {
           options={categoryOptions}
           onChange={(v) => setParam({ category: v, action: undefined })}
         />
-        {actionOptions.length > 1 && (
-          <FacetedFilter
-            label="动作"
-            value={filters.action ?? "ALL"}
-            allValue="ALL"
-            options={actionOptions}
-            onChange={(v) => setParam({ action: v })}
-          />
-        )}
-        <FacetedFilter
-          label="结果"
-          value={filters.outcome ?? "ALL"}
-          allValue="ALL"
-          options={OUTCOME_OPTIONS}
-          onChange={(v) => setParam({ outcome: v })}
+        <ToolbarDateRange
+          from={filters.created_from}
+          to={filters.created_to}
+          onChange={(f, t) => setParam({ created_from: f, created_to: t })}
+          label="日期范围"
         />
-        <FacetedFilter
-          label="主体"
-          value={filters.actor_type ?? "ALL"}
-          allValue="ALL"
-          options={ACTOR_OPTIONS}
-          onChange={(v) => setParam({ actor_type: v })}
-        />
-        {(metaSites.length > 0 || filters.site_id) && (
-          <FacetedFilter
-            label="网站"
-            value={filters.site_id ?? "ALL"}
-            allValue="ALL"
-            options={siteOptions}
-            onChange={(v) => setParam({ site_id: v })}
-          />
-        )}
+        <Popover>
+          <PopoverTrigger
+            render={
+              <Button
+                type="button"
+                variant="outline"
+                className={cn(
+                  TOOLBAR_CONTROL_CLS,
+                  "gap-1.5 border-dashed bg-background px-2.5 text-xs font-normal",
+                  extraFilterCount > 0 && "border-solid border-foreground/40 bg-accent/50",
+                )}
+              />
+            }
+          >
+            <SlidersHorizontalIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
+            <span>更多筛选</span>
+            {extraFilterCount > 0 && (
+              <Badge
+                variant="secondary"
+                className="h-4.5 min-w-4.5 rounded-sm px-1 font-mono text-[11px] tabular-nums"
+              >
+                {extraFilterCount}
+              </Badge>
+            )}
+          </PopoverTrigger>
+          <PopoverContent align="start" className="w-72 p-3.5">
+            <FieldGroup className="gap-3">
+              {actionOptions.length > 1 && (
+                <Field>
+                  <FieldLabel className="text-xs">具体动作</FieldLabel>
+                  <ToolbarSelect
+                    value={filters.action ?? "ALL"}
+                    items={actionOptions}
+                    ariaLabel="按具体动作筛选"
+                    className="w-full"
+                    onChange={(v) => setParam({ action: v })}
+                  />
+                </Field>
+              )}
+              <Field>
+                <FieldLabel className="text-xs">执行结果</FieldLabel>
+                <ToolbarSelect
+                  value={filters.outcome ?? "ALL"}
+                  items={OUTCOME_OPTIONS}
+                  ariaLabel="按执行结果筛选"
+                  className="w-full"
+                  onChange={(v) => setParam({ outcome: v })}
+                />
+              </Field>
+              {activeTab !== "admin" && (
+                <Field>
+                  <FieldLabel className="text-xs">操作主体</FieldLabel>
+                  <ToolbarSelect
+                    value={filters.actor_type ?? "ALL"}
+                    items={ACTOR_OPTIONS}
+                    ariaLabel="按操作主体筛选"
+                    className="w-full"
+                    onChange={(v) => setParam({ actor_type: v })}
+                  />
+                </Field>
+              )}
+              {(metaSites.length > 0 || filters.site_id) && (
+                <Field>
+                  <FieldLabel className="text-xs">关联网站</FieldLabel>
+                  <ToolbarSelect
+                    value={filters.site_id ?? "ALL"}
+                    items={siteOptions}
+                    ariaLabel="按关联网站筛选"
+                    className="w-full"
+                    onChange={(v) => setParam({ site_id: v })}
+                  />
+                </Field>
+              )}
+            </FieldGroup>
+          </PopoverContent>
+        </Popover>
         {filters.source_address && (
           <Button
             type="button"
@@ -658,22 +710,7 @@ export function AuditPage() {
             <XIcon className="size-3 text-muted-foreground" aria-hidden="true" />
           </Button>
         )}
-        <ToolbarDateRange
-          from={filters.created_from}
-          to={filters.created_to}
-          onChange={(f, t) => setParam({ created_from: f, created_to: t })}
-          label="日期范围"
-        />
-        <ToolbarResetButton
-          visible={hasFilters}
-          onReset={() => {
-            const next = new URLSearchParams();
-            if (activeTab === "all") next.set("view", "all");
-            else if (activeTab === "activity") next.set("source", "activity");
-            paging.reset();
-            setSearchParams(next, { replace: true });
-          }}
-        />
+        <ToolbarResetButton visible={hasFilters} onReset={resetAllFilters} />
       </PageToolbar>
 
       {listQuery.error && (
@@ -692,21 +729,28 @@ export function AuditPage() {
           rowClassName="h-auto"
           cellClassName="h-auto py-2.5"
           footerSummary={
-            activeTab === "core"
-              ? "关键操作记录长期保留"
-              : retention
+            activeTab === "activity"
+              ? retention
                 ? `接口请求记录保留最近 ${retention.activity_days} 天`
                 : undefined
+              : "审计记录长期保留"
           }
           emptyTitle={hasFilters ? "没有匹配的审计事件" : "暂无审计事件"}
           emptyDescription={
-            activeTab === "core"
-              ? hasFilters
-                ? "尝试放宽筛选条件，或切换到「全部记录」查看接口请求日志。"
-                : "关键管理操作、密钥查看与资金核销事件会永久记录在此。"
-              : hasFilters
-                ? "尝试调整分类、动作、主体或日期范围。"
-                : "系统活动与接口访问记录会展示在此。"
+            hasFilters
+              ? "当前筛选条件下没有匹配的审计事件。"
+              : activeTab === "admin"
+                ? "管理员登录、配置修改、密钥操作与人工确认等记录会展示在此。"
+                : activeTab === "core"
+                  ? "所有永久审计事件会展示在此。"
+                  : "系统活动与接口访问记录会展示在此。"
+          }
+          emptyAction={
+            hasFilters ? (
+              <Button type="button" variant="outline" size="sm" onClick={resetAllFilters}>
+                重置筛选
+              </Button>
+            ) : undefined
           }
           pagination={{
             hasPrev: paging.hasPrev,

@@ -115,9 +115,9 @@ interface DailyPoint {
 }
 
 const RANGE_ITEMS: Array<{ value: RangeDays; label: string }> = [
-  { value: "90", label: "近 90 天" },
-  { value: "30", label: "近 30 天" },
   { value: "7", label: "近 7 天" },
+  { value: "30", label: "近 30 天" },
+  { value: "90", label: "近 90 天" },
 ];
 
 const METRIC_ITEMS: Array<{ value: MetricMode; label: string; short: string }> = [
@@ -793,16 +793,18 @@ export function OverviewPage() {
             </CardAction>
           </CardHeader>
           <CardFooter className="mt-auto flex-col items-stretch gap-2 border-t-0 bg-transparent py-0 text-xs">
-            {dailyStats && dailyStats.sparkValues.length >= 2 && (
-              <MiniSparkline values={dailyStats.sparkValues} className="h-6" />
-            )}
-            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-muted-foreground tabular-nums">
+            <div className="flex h-5 items-end">
+              {dailyStats && dailyStats.sparkValues.length >= 2 && (
+                <MiniSparkline values={dailyStats.sparkValues} className="h-5" />
+              )}
+            </div>
+            <div className="flex min-h-6 flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-muted-foreground tabular-nums">
               <span className="font-medium text-foreground">
                 {avgTicketCents !== null ? `笔均 ${money(avgTicketCents)}` : `近 ${range} 天确认汇总`}
               </span>
               <span>
                 {analytics
-                  ? `按确认时间 · 待付 ${count(analytics.pending.orders)}`
+                  ? `待付 ${count(analytics.pending.orders)} 笔`
                   : analyticsQuery.error
                     ? "指标加载失败"
                     : "加载中…"}
@@ -853,32 +855,34 @@ export function OverviewPage() {
             </CardAction>
           </CardHeader>
           <CardFooter className="mt-auto flex-col items-stretch gap-2 border-t-0 bg-transparent py-0 text-xs">
-            {analytics && (
-              <ProportionalBar
-                height={4}
-                segments={[
-                  {
-                    key: "confirmed",
-                    label: "已确认",
-                    value: analytics.orders.confirmed,
-                    className: "fill-foreground",
-                  },
-                  {
-                    key: "disputed",
-                    label: "有争议",
-                    value: analytics.orders.disputed,
-                    className: "fill-danger-foreground",
-                  },
-                  {
-                    key: "unpaid",
-                    label: "未付款",
-                    value: analytics.orders.unpaid,
-                    className: "fill-muted-foreground/30",
-                  },
-                ]}
-              />
-            )}
-            <div className="flex flex-col gap-0.5 tabular-nums">
+            <div className="flex h-5 items-end pb-1">
+              {analytics && (
+                <ProportionalBar
+                  height={4}
+                  segments={[
+                    {
+                      key: "confirmed",
+                      label: "已确认",
+                      value: analytics.orders.confirmed,
+                      className: "fill-foreground",
+                    },
+                    {
+                      key: "disputed",
+                      label: "有争议",
+                      value: analytics.orders.disputed,
+                      className: "fill-danger-foreground",
+                    },
+                    {
+                      key: "unpaid",
+                      label: "未付款",
+                      value: analytics.orders.unpaid,
+                      className: "fill-muted-foreground/30",
+                    },
+                  ]}
+                />
+              )}
+            </div>
+            <div className="flex min-h-6 flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-muted-foreground tabular-nums">
               <span className="truncate font-medium text-foreground">
                 {analytics
                   ? analytics.orders.disputed > 0
@@ -886,17 +890,12 @@ export function OverviewPage() {
                     : `已确认 ${count(analytics.orders.confirmed)} 笔`
                   : "订单统计"}
               </span>
-              <span className="truncate text-muted-foreground">
-                {analytics ? (
-                  <>
-                    未付款 {count(analytics.orders.unpaid)} 笔
-                    <span className="hidden @[210px]/card:inline"> · 按下单时间</span>
-                  </>
-                ) : analyticsQuery.error ? (
-                  "指标加载失败"
-                ) : (
-                  "加载中…"
-                )}
+              <span className="truncate">
+                {analytics
+                  ? `未付 ${count(analytics.orders.unpaid)} 笔`
+                  : analyticsQuery.error
+                    ? "指标加载失败"
+                    : "加载中…"}
               </span>
             </div>
           </CardFooter>
@@ -909,7 +908,7 @@ export function OverviewPage() {
               <Link
                 to={scopedPath("/notifications", siteId)}
                 className="inline-flex min-h-6 items-center gap-1 whitespace-nowrap text-[11.5px] text-muted-foreground transition-colors hover:text-foreground sm:text-xs"
-                title="统计周期内已终态回调的送达比例（含后续已补发的旧失败批次）"
+                title="统计周期内已终态回调的送达比例（按周期投递批次统计，含后续已补发的旧失败批次）"
               >
                 <span>回调送达率</span>
                 <ArrowUpRightIcon
@@ -945,40 +944,42 @@ export function OverviewPage() {
             </CardAction>
           </CardHeader>
           <CardFooter className="mt-auto flex-col items-stretch gap-2 border-t-0 bg-transparent py-0 text-xs">
-            {analytics && (
-              <ProportionalBar
-                height={4}
-                segments={[
-                  {
-                    key: "ack",
-                    label: "已送达",
-                    value: analytics.notifications.acknowledged,
-                    className: "fill-foreground",
-                  },
-                  {
-                    key: "pending",
-                    label: "周期内待发",
-                    value: analytics.notifications.pending,
-                    className: "fill-warning-foreground",
-                  },
-                  {
-                    key: "failed",
-                    label: "周期内失败",
-                    value: analytics.notifications.failed,
-                    className: "fill-danger-foreground",
-                  },
-                ]}
-              />
-            )}
-            <div className="flex flex-col gap-0.5 tabular-nums">
+            <div className="flex h-5 items-end pb-1">
+              {analytics && (
+                <ProportionalBar
+                  height={4}
+                  segments={[
+                    {
+                      key: "ack",
+                      label: "已送达",
+                      value: analytics.notifications.acknowledged,
+                      className: "fill-foreground",
+                    },
+                    {
+                      key: "pending",
+                      label: "周期内待发",
+                      value: analytics.notifications.pending,
+                      className: "fill-warning-foreground",
+                    },
+                    {
+                      key: "failed",
+                      label: "周期内失败",
+                      value: analytics.notifications.failed,
+                      className: "fill-danger-foreground",
+                    },
+                  ]}
+                />
+              )}
+            </div>
+            <div className="flex min-h-6 flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-muted-foreground tabular-nums">
               <span className="truncate font-medium text-foreground">
                 {analytics
                   ? `已送达 ${count(analytics.notifications.acknowledged)} 笔`
                   : "异步通知"}
               </span>
-              <span className="truncate text-muted-foreground">
+              <span className="truncate">
                 {analytics
-                  ? `当前待发 ${count(analytics.pending.notifications)} · 周期批次`
+                  ? `待发 ${count(analytics.pending.notifications)} 笔`
                   : analyticsQuery.error
                     ? "指标加载失败"
                     : "加载中…"}
@@ -1008,42 +1009,40 @@ export function OverviewPage() {
               )}
             </CardTitle>
             <CardAction>
-              {!workItemsLoading && (
-                <StatusPill
-                  size="xs"
-                  label={workItemCount > 0 ? "待核对" : "已清空"}
-                  tone={workItemCount > 0 ? "warning" : "success"}
-                />
+              {!workItemsLoading && workItemCount === 0 && (
+                <StatusPill size="xs" label="已清空" tone="success" />
               )}
             </CardAction>
           </CardHeader>
           <CardFooter className="mt-auto flex-col items-stretch gap-2 border-t-0 bg-transparent py-0 text-xs">
-            {!workItemsLoading && !siteId && workItemsSummary && (
-              <ProportionalBar
-                height={4}
-                segments={[
-                  {
-                    key: "exceptions",
-                    label: "账务异常",
-                    value: workItemsSummary.financial_exceptions,
-                    className: "fill-warning-foreground",
-                  },
-                  {
-                    key: "conflicts",
-                    label: "账本冲突",
-                    value: workItemsSummary.ledger_conflicts,
-                    className: "fill-danger-foreground",
-                  },
-                  {
-                    key: "webhooks",
-                    label: "通知失败",
-                    value: workItemsSummary.notification_failures,
-                    className: "fill-foreground/65",
-                  },
-                ]}
-              />
-            )}
-            <div className="flex flex-col gap-0.5 tabular-nums">
+            <div className="flex h-5 items-end pb-1">
+              {!workItemsLoading && !siteId && workItemsSummary && (
+                <ProportionalBar
+                  height={4}
+                  segments={[
+                    {
+                      key: "exceptions",
+                      label: "账务异常",
+                      value: workItemsSummary.financial_exceptions,
+                      className: "fill-warning-foreground",
+                    },
+                    {
+                      key: "conflicts",
+                      label: "账本冲突",
+                      value: workItemsSummary.ledger_conflicts,
+                      className: "fill-danger-foreground",
+                    },
+                    {
+                      key: "webhooks",
+                      label: "通知失败",
+                      value: workItemsSummary.notification_failures,
+                      className: "fill-foreground/65",
+                    },
+                  ]}
+                />
+              )}
+            </div>
+            <div className="flex min-h-6 items-center tabular-nums">
               {workItemsLoading ? (
                 <span className="text-muted-foreground">加载中…</span>
               ) : !siteId && workItemsSummary ? (
@@ -1181,9 +1180,9 @@ export function OverviewPage() {
               aria-label="统计时间范围"
               className="hidden *:data-[slot=toggle-group-item]:px-3! @[820px]/card:flex"
             >
-              <ToggleGroupItem value="90">近 90 天</ToggleGroupItem>
-              <ToggleGroupItem value="30">近 30 天</ToggleGroupItem>
               <ToggleGroupItem value="7">近 7 天</ToggleGroupItem>
+              <ToggleGroupItem value="30">近 30 天</ToggleGroupItem>
+              <ToggleGroupItem value="90">近 90 天</ToggleGroupItem>
             </ToggleGroup>
 
             <Select
@@ -1659,18 +1658,18 @@ export function OverviewPage() {
                             <StatusPill spec={st} size="xs" pulse={isLivePending} />
                           </TableCell>
                           <TableCell className="text-right tabular-nums">
-                            <div className="inline-flex items-baseline gap-1.5">
+                            <div className="flex flex-col items-end">
+                              <span className="text-sm font-medium text-foreground">
+                                {money(row.payable_amount_cents)}
+                              </span>
                               {offset !== 0 && (
                                 <span
                                   title={`原价 ${money(row.requested_amount_cents)}`}
-                                  className="text-[11px] text-muted-foreground"
+                                  className="text-xs text-muted-foreground"
                                 >
                                   {signedMoneyDelta(offset)}
                                 </span>
                               )}
-                              <span className="font-medium text-foreground">
-                                {money(row.payable_amount_cents)}
-                              </span>
                             </div>
                           </TableCell>
                           <TableCell

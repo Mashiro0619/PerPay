@@ -23,7 +23,6 @@ import {
   type DashboardChartType,
   type SitePolicy,
 } from "@/api/client";
-import { BrandMark } from "@/components/brand-mark";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { SettingsSectionRow } from "@/components/detail-layout";
 import { DirtyBar } from "@/components/dirty-bar";
@@ -91,11 +90,10 @@ const NAV_ITEMS: ReadonlyArray<{ value: SettingsGroup; label: string }> = [
 const CHART_TYPE_OPTIONS: ReadonlyArray<{
   value: DashboardChartType;
   label: string;
-  hint: string;
 }> = [
-  { value: "AREA", label: "趋势", hint: "强调按日波动" },
-  { value: "BAR", label: "柱状", hint: "强调单日对比" },
-  { value: "CUMULATIVE", label: "累计", hint: "强调周期累加" },
+  { value: "AREA", label: "趋势" },
+  { value: "BAR", label: "柱状" },
+  { value: "CUMULATIVE", label: "累计" },
 ];
 
 function MiniChartWireframe({ type }: { type: DashboardChartType }) {
@@ -428,7 +426,7 @@ function DisplaySection({
           title="实例品牌"
           description="展示在登录页、侧边栏顶部与浏览器标签页。"
         >
-          <div className="flex max-w-lg flex-col gap-3">
+          <div className="max-w-lg">
             <Field>
               <FieldLabel htmlFor="ds-sysname">系统名称</FieldLabel>
               <Input
@@ -436,27 +434,10 @@ function DisplaySection({
                 maxLength={40}
                 value={systemName}
                 disabled={locked}
+                placeholder="PerPay"
                 onChange={(e) => setSystemName(e.target.value)}
               />
             </Field>
-            {/* Quiet live micro-preview of browser tab + sidebar brand pill */}
-            <div
-              aria-hidden="true"
-              className="flex flex-wrap items-center gap-3 rounded-lg border bg-muted/25 px-3.5 py-2.5 text-xs select-none"
-            >
-              <div className="flex min-w-0 items-center gap-2 rounded-md border bg-background px-2.5 py-1 shadow-2xs">
-                <span className="size-1.5 shrink-0 rounded-full bg-foreground/60" />
-                <span className="max-w-[160px] truncate text-[11px] text-foreground">
-                  总览 · {systemName.trim() || "PerPay"}
-                </span>
-              </div>
-              <div className="flex min-w-0 items-center gap-2 rounded-md border bg-card px-2.5 py-1">
-                <BrandMark size="sm" className="size-4 rounded-[4px]" />
-                <span className="max-w-[140px] truncate text-[11px] font-semibold tracking-tight text-foreground">
-                  {systemName.trim() || "PerPay"}
-                </span>
-              </div>
-            </div>
           </div>
         </SettingsSectionRow>
 
@@ -497,9 +478,6 @@ function DisplaySection({
                       <MiniChartWireframe type={opt.value} />
                     </span>
                     <span className="text-xs font-medium">{opt.label}</span>
-                    <span className="hidden text-[10.5px] text-muted-foreground sm:inline">
-                      {opt.hint}
-                    </span>
                   </ToggleGroupItem>
                 );
               })}
@@ -511,7 +489,7 @@ function DisplaySection({
           title="兜底提示文案"
           description="买家打开已失效或不完整的收银台链接时显示。"
         >
-          <div className="flex max-w-lg flex-col gap-3">
+          <div className="max-w-lg">
             <Field>
               <div className="flex items-center justify-between gap-2">
                 <FieldLabel htmlFor="ds-notfound">收银台链接失效提示</FieldLabel>
@@ -523,7 +501,7 @@ function DisplaySection({
                       : "text-muted-foreground",
                   )}
                 >
-                  {notFoundDetail.length === 0 ? "默认文案 · 0/200" : `${notFoundDetail.length}/200`}
+                  {notFoundDetail.length}/200
                 </span>
               </div>
               <Textarea
@@ -536,15 +514,6 @@ function DisplaySection({
                 onChange={(e) => setNotFoundDetail(e.target.value)}
               />
             </Field>
-            <div
-              aria-hidden="true"
-              className="rounded-lg border border-dashed bg-muted/25 px-4 py-3 text-center select-none"
-            >
-              <p className="text-xs font-medium text-foreground">收银台链接无效</p>
-              <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground wrap-anywhere">
-                {notFoundDetail.trim() || "链接已失效或不完整，请向商家获取新链接。"}
-              </p>
-            </div>
           </div>
         </SettingsSectionRow>
       </div>
@@ -915,7 +884,7 @@ function SecurityAndAccessSection({
             sessionsQuery.isPending || sessionsQuery.error ? (
               "活跃设备"
             ) : (
-              <span className="tabular-nums">活跃设备（{sessions.length}）</span>
+              <span className="tabular-nums">活跃设备 · {sessions.length}</span>
             )
           }
           description="空闲 30 分钟后自动失效，可远程下线异常设备。"
@@ -926,39 +895,34 @@ function SecurityAndAccessSection({
             <ErrorState error={sessionsQuery.error} onRetry={() => void sessionsQuery.refetch()} />
           ) : (
             <div className="overflow-hidden rounded-lg border bg-card">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/35 px-4 py-2.5">
-                <span className="text-xs font-medium text-muted-foreground tabular-nums">
-                  共 {sessions.length} 个已登录会话
-                </span>
-                {!disabled && sessions.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {otherCount > 0 && (
-                      <>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="xs"
-                          disabled={revokeBusy !== null}
-                          onClick={() => setRevokeOthersOpen(true)}
-                        >
-                          下线其他
-                        </Button>
-                        <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-border" />
-                      </>
-                    )}
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      className="text-danger-foreground hover:bg-danger/40 hover:text-danger-foreground"
-                      disabled={revokeBusy !== null}
-                      onClick={() => setRevokeAllOpen(true)}
-                    >
-                      全部退出（含当前）
-                    </Button>
-                  </div>
-                )}
-              </div>
+              {!disabled && sessions.length > 0 && (
+                <div className="flex flex-wrap items-center justify-end gap-1.5 border-b border-border/70 bg-muted/35 px-4 py-2">
+                  {otherCount > 0 && (
+                    <>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        disabled={revokeBusy !== null}
+                        onClick={() => setRevokeOthersOpen(true)}
+                      >
+                        下线其他
+                      </Button>
+                      <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-border" />
+                    </>
+                  )}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    className="text-danger-foreground hover:bg-danger/40 hover:text-danger-foreground"
+                    disabled={revokeBusy !== null}
+                    onClick={() => setRevokeAllOpen(true)}
+                  >
+                    全部退出（含当前）
+                  </Button>
+                </div>
+              )}
               <div className="divide-y divide-border/70">
                 {sessions.map((sess) => {
                   const dev = sessionDevice(sess.user_agent);
@@ -1835,7 +1799,7 @@ function BackupAndAdvancedSection({
                     setObsSeconds(clamped * 60);
                   }}
                 />
-                <FieldDescription>订单完结后仍可打开收银台查看结果（1 分钟至 7 天）。</FieldDescription>
+                <FieldDescription>范围 1–10080 分钟（最长 7 天）。</FieldDescription>
               </Field>
             </div>
           </Disclosure>

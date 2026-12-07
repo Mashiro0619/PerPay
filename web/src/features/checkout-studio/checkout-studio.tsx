@@ -174,33 +174,33 @@ type ToggleKey = keyof Pick<
 
 const TOGGLE_GROUPS: ReadonlyArray<{
   heading: string;
-  items: ReadonlyArray<{ key: ToggleKey; label: string; hint: string }>;
+  items: ReadonlyArray<{ key: ToggleKey; label: string }>;
 }> = [
   {
     heading: "顶部与品牌",
     items: [
-      { key: "checkout_show_brand", label: "品牌抬头与 Logo", hint: "顶部展示收银台名称与图标" },
-      { key: "checkout_show_theme_toggle", label: "主题切换按钮", hint: "允许买家切换浅色/深色" },
-      { key: "checkout_show_locale_toggle", label: "语言切换按钮", hint: "允许买家手动切换简/繁/英" },
+      { key: "checkout_show_brand", label: "品牌抬头与 Logo" },
+      { key: "checkout_show_theme_toggle", label: "主题切换按钮" },
+      { key: "checkout_show_locale_toggle", label: "语言切换按钮" },
     ],
   },
   {
     heading: "付款信息",
     items: [
-      { key: "checkout_show_product_name", label: "商品名称", hint: "展示订单标题" },
-      { key: "checkout_show_merchant_order_no", label: "商户订单号", hint: "方便买家联系客服核对" },
-      { key: "checkout_show_countdown", label: "过期倒计时", hint: "待付款页显示剩余有效时间" },
-      { key: "checkout_show_amount_adjustment", label: "尾数微调提示", hint: "应付金额与原价不同时说明原因" },
+      { key: "checkout_show_product_name", label: "商品名称" },
+      { key: "checkout_show_merchant_order_no", label: "商户订单号" },
+      { key: "checkout_show_countdown", label: "过期倒计时" },
+      { key: "checkout_show_amount_adjustment", label: "尾数微调提示" },
     ],
   },
   {
     heading: "操作与引导",
     items: [
-      { key: "checkout_show_alipay_launch", label: "移动端唤起支付宝", hint: "手机端显示一键跳转支付宝按钮" },
-      { key: "checkout_show_payment_instructions", label: "扫码付款指引", hint: "二维码下方展示操作说明" },
-      { key: "checkout_show_expired_detail", label: "过期页说明文案", hint: "超时后提示勿重复付款" },
-      { key: "checkout_show_disputed_detail", label: "争议页说明文案", hint: "金额异常时提示联系商家" },
-      { key: "checkout_show_closed_detail", label: "关闭页说明文案", hint: "订单手动关闭后的提示" },
+      { key: "checkout_show_alipay_launch", label: "移动端唤起支付宝" },
+      { key: "checkout_show_payment_instructions", label: "扫码付款指引" },
+      { key: "checkout_show_expired_detail", label: "过期页说明文案" },
+      { key: "checkout_show_disputed_detail", label: "争议页说明文案" },
+      { key: "checkout_show_closed_detail", label: "关闭页说明文案" },
     ],
   },
 ];
@@ -257,7 +257,6 @@ export function CheckoutStudio({
     });
     toast.add({
       title: "已恢复默认收银台外观",
-      description: "已保留显示名称；保存前可随时点击「放弃」撤回。",
       type: "info",
       timeout: 2400,
     });
@@ -307,7 +306,7 @@ export function CheckoutStudio({
       const b64 = await processCheckoutLogoFile(file);
       if (logoReqRef.current !== reqId) return;
       patch({ checkout_logo_png_base64: b64 });
-      toast.add({ title: "Logo 已加载，记得保存更改", type: "success" });
+      toast.add({ title: "Logo 已更新", type: "success" });
     } catch (err) {
       if (logoReqRef.current !== reqId) return;
       toast.add({
@@ -338,9 +337,15 @@ export function CheckoutStudio({
     <div className={cn("grid grid-cols-1 gap-6", !compact && "@4xl/main:grid-cols-12")}>
       {/* Left: Clean 3-tab inspector */}
       <div className={cn("flex min-w-0 flex-col gap-4", !compact && "@4xl/main:col-span-5")}>
-        <Tabs value={section} onValueChange={setSection}>
+        <Tabs
+          value={section}
+          onValueChange={(next) => {
+            setSection(next);
+            if (next === "brand") setPreviewState("UNPAID");
+          }}
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <TabsList className="min-w-0 flex-1 basis-[230px]">
+            <TabsList className="min-w-0 flex-1">
               <TabsTrigger value="brand" className="flex-1 whitespace-nowrap">
                 品牌与布局
               </TabsTrigger>
@@ -359,16 +364,17 @@ export function CheckoutStudio({
                 )}
               </TabsTrigger>
             </TabsList>
-            {!disabled && (
-              <div className="ml-auto flex shrink-0 items-center gap-1">
-                {siteId && (
-                  <CheckoutTemplateMenu
-                    currentSiteId={siteId}
-                    currentDisplay={display}
-                    disabled={disabled}
-                    onApply={(next) => onChange(next)}
-                  />
-                )}
+            {!disabled &&
+              (siteId ? (
+                <CheckoutTemplateMenu
+                  currentSiteId={siteId}
+                  currentDisplay={display}
+                  disabled={disabled}
+                  onApply={(next) => onChange(next)}
+                  onResetDefaults={resetDefaults}
+                  resetDisabled={isAlreadyDefault}
+                />
+              ) : (
                 <Button
                   type="button"
                   variant="ghost"
@@ -381,8 +387,7 @@ export function CheckoutStudio({
                   <RotateCcwIcon data-icon="inline-start" aria-hidden="true" />
                   恢复默认
                 </Button>
-              </div>
-            )}
+              ))}
           </div>
 
           <TabsContent value="brand" className="pt-3">
@@ -675,9 +680,6 @@ export function CheckoutStudio({
                       onChange={(e) => patch({ checkout_help_label: e.target.value || null })}
                       placeholder="商家帮助"
                     />
-                    {!hasHelpUrl && (
-                      <FieldDescription>填写帮助链接后生效。</FieldDescription>
-                    )}
                   </Field>
                 </div>
               </FieldGroup>
@@ -701,14 +703,11 @@ export function CheckoutStudio({
                         <Field
                           key={item.key}
                           orientation="horizontal"
-                          className="items-center justify-between gap-4 py-3"
+                          className="items-center justify-between gap-4 py-2.5"
                         >
-                          <div className="flex min-w-0 flex-col gap-0.5">
-                            <FieldLabel htmlFor={`cd-${item.key}`} className="text-sm font-medium">
-                              {item.label}
-                            </FieldLabel>
-                            <span className="text-xs text-muted-foreground">{item.hint}</span>
-                          </div>
+                          <FieldLabel htmlFor={`cd-${item.key}`} className="text-sm font-medium">
+                            {item.label}
+                          </FieldLabel>
                           <Switch
                             id={`cd-${item.key}`}
                             checked={Boolean(display[item.key])}
@@ -756,7 +755,7 @@ export function CheckoutStudio({
                     maxLength={CHECKOUT_TEXT_MAX_LENGTH}
                     value={display.checkout_payment_instructions ?? ""}
                     disabled={disabled || !display.checkout_show_payment_instructions}
-                    placeholder="留空使用默认文案，支持 {amount} 占位符"
+                    placeholder="支持 {amount} 占位符"
                     onFocus={() => setPreviewState("UNPAID")}
                     onChange={(e) =>
                       patch({ checkout_payment_instructions: e.target.value || null })
@@ -829,7 +828,7 @@ export function CheckoutStudio({
                     maxLength={CHECKOUT_TEXT_MAX_LENGTH}
                     value={display.checkout_confirmed_detail ?? ""}
                     disabled={disabled}
-                    placeholder="留空使用默认文案"
+                    placeholder="系统默认"
                     onFocus={() => setPreviewState("CONFIRMED")}
                     onChange={(e) => patch({ checkout_confirmed_detail: e.target.value || null })}
                   />
@@ -844,7 +843,7 @@ export function CheckoutStudio({
                     maxLength={CHECKOUT_TEXT_MAX_LENGTH}
                     value={display.checkout_expired_detail ?? ""}
                     disabled={disabled || !display.checkout_show_expired_detail}
-                    placeholder="留空使用默认文案"
+                    placeholder="系统默认"
                     onFocus={() => setPreviewState("EXPIRED")}
                     onChange={(e) => patch({ checkout_expired_detail: e.target.value || null })}
                   />
@@ -862,7 +861,7 @@ export function CheckoutStudio({
                     maxLength={CHECKOUT_TEXT_MAX_LENGTH}
                     value={display.checkout_disputed_detail ?? ""}
                     disabled={disabled || !display.checkout_show_disputed_detail}
-                    placeholder="留空使用默认文案"
+                    placeholder="系统默认"
                     onFocus={() => setPreviewState("DISPUTED")}
                     onChange={(e) => patch({ checkout_disputed_detail: e.target.value || null })}
                   />
@@ -880,7 +879,7 @@ export function CheckoutStudio({
                     maxLength={CHECKOUT_TEXT_MAX_LENGTH}
                     value={display.checkout_closed_detail ?? ""}
                     disabled={disabled || !display.checkout_show_closed_detail}
-                    placeholder="留空使用默认文案"
+                    placeholder="系统默认"
                     onFocus={() => setPreviewState("CLOSED")}
                     onChange={(e) => patch({ checkout_closed_detail: e.target.value || null })}
                   />

@@ -49,7 +49,6 @@ import {
   DropdownMenuContent,
   DropdownMenuGroup,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -140,6 +139,7 @@ function buildBreadcrumbs(
   pathname: string,
   siteId: string | null,
   activeSiteName: string | null,
+  activeAccountName: string | null,
   fromState?: string,
 ): Crumb[] {
   const fromWorkItems = fromState === "work-items";
@@ -238,7 +238,7 @@ function buildBreadcrumbs(
   if (pathname === "/sites/new") return [{ label: "业务网站", to: "/sites" }, { label: "新建网站" }];
   if (pathname === "/accounts") return [{ label: "收款账号" }];
   if (pathname.startsWith("/accounts/"))
-    return [{ label: "收款账号", to: "/accounts" }, { label: "账号配置" }];
+    return [{ label: "收款账号", to: "/accounts" }, { label: activeAccountName ?? "账号配置" }];
   if (pathname === "/audit") return [{ label: "审计日志" }];
   if (pathname.startsWith("/audit/"))
     return [{ label: "审计日志", to: "/audit" }, { label: "事件详情" }];
@@ -388,27 +388,11 @@ function NavUser() {
             <EllipsisVerticalIcon className="ml-auto" aria-hidden="true" />
           </DropdownMenuTrigger>
           <DropdownMenuContent
-            className="min-w-56"
+            className="min-w-44"
             side={isMobile ? "bottom" : "right"}
             align="end"
             sideOffset={4}
           >
-            <DropdownMenuGroup>
-              <DropdownMenuLabel className="p-0 font-normal">
-                <div className="flex items-center gap-2 px-1.5 py-1.5 text-left text-sm">
-                  <Avatar className="size-8 rounded-lg">
-                    <AvatarFallback className="rounded-lg text-xs font-medium">
-                      {initials}
-                    </AvatarFallback>
-                  </Avatar>
-                  <div className="grid flex-1 text-left text-sm leading-tight">
-                    <span className="truncate font-medium">{username}</span>
-                    <span className="truncate text-xs text-muted-foreground">实例管理员</span>
-                  </div>
-                </div>
-              </DropdownMenuLabel>
-            </DropdownMenuGroup>
-            <DropdownMenuSeparator />
             <DropdownMenuGroup>
               <DropdownMenuItem
                 onClick={() => {
@@ -659,9 +643,22 @@ function SiteHeader({
 }) {
   const location = useLocation();
   const { demoReadOnly } = useAuth();
-  const { siteId, activeSite, setCommandOpen } = useWorkspace();
+  const { siteId, activeSite, accounts, setCommandOpen } = useWorkspace();
   const { state: sidebarState } = useSidebar();
   const fromState = (location.state as { from?: string } | null)?.from;
+
+  const activeAccountName = useMemo(() => {
+    if (!location.pathname.startsWith("/accounts/")) return null;
+    const rawId = location.pathname.slice("/accounts/".length).split("/")[0];
+    if (!rawId) return null;
+    let decodedId = rawId;
+    try {
+      decodedId = decodeURIComponent(rawId);
+    } catch {
+      // ignore malformed URI sequence
+    }
+    return accounts.find((a) => a.id === decodedId)?.name ?? null;
+  }, [location.pathname, accounts]);
 
   const crumbs = useMemo(
     () =>
@@ -669,9 +666,10 @@ function SiteHeader({
         location.pathname,
         siteId,
         activeSite?.configuration.name ?? null,
+        activeAccountName,
         fromState,
       ),
-    [location.pathname, siteId, activeSite, fromState],
+    [location.pathname, siteId, activeSite, activeAccountName, fromState],
   );
 
   const singleGlobalTitle = !siteId && crumbs.length === 1 && promoteHeading;

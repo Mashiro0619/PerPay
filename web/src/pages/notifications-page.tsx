@@ -328,7 +328,10 @@ export function NotificationsPage() {
         header: "单号与事件",
         cell: (row) => {
           const orderNo = row.order_summary?.merchant_order_no ?? shortId(row.event.order_id);
-          const formatLabel = WEBHOOK_FORMAT_LABEL[row.target.format] ?? row.target.format;
+          const showNonDefaultFormat = row.target.format !== "NATIVE_JSON_V1";
+          const formatLabel = showNonDefaultFormat
+            ? (WEBHOOK_FORMAT_LABEL[row.target.format] ?? row.target.format)
+            : null;
           const siteLabel = !siteId
             ? (row.order_summary?.site_name ?? siteName(row.order_summary?.api_client_id))
             : null;
@@ -355,11 +358,15 @@ export function NotificationsPage() {
               </div>
               <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
                 <span className="truncate">{webhookEventLabel(row.event.event_type)}</span>
-                <span
-                  aria-hidden="true"
-                  className="inline-block size-0.5 shrink-0 rounded-full bg-muted-foreground/55"
-                />
-                <span className="shrink-0">{formatLabel}</span>
+                {formatLabel && (
+                  <>
+                    <span
+                      aria-hidden="true"
+                      className="inline-block size-0.5 shrink-0 rounded-full bg-muted-foreground/55"
+                    />
+                    <span className="shrink-0">{formatLabel}</span>
+                  </>
+                )}
                 {siteLabel && (
                   <>
                     <span
@@ -547,8 +554,28 @@ export function NotificationsPage() {
           emptyTitle={filtered ? "没有匹配的回调通知" : "暂无回调通知"}
           emptyDescription={
             filtered
-              ? "尝试调整状态标签、日期范围或搜索关键词。"
+              ? "当前筛选条件下没有匹配的回调通知。"
               : "订单状态变化并配置了回调地址后，投递记录会显示在此。"
+          }
+          emptyAction={
+            filtered ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() =>
+                  patchParams({
+                    status: undefined,
+                    q: undefined,
+                    site: undefined,
+                    from: undefined,
+                    to: undefined,
+                  })
+                }
+              >
+                重置筛选
+              </Button>
+            ) : undefined
           }
           pagination={{
             hasPrev: paging.hasPrev,
@@ -574,7 +601,10 @@ export function NotificationsPage() {
               label: row.status,
               tone: "muted" as const,
             };
-            const formatLabel = WEBHOOK_FORMAT_LABEL[row.target.format] ?? row.target.format;
+            const formatLabel =
+              row.target.format !== "NATIVE_JSON_V1"
+                ? (WEBHOOK_FORMAT_LABEL[row.target.format] ?? row.target.format)
+                : null;
             const errText = row.last_error_code ? webhookErrorLabel(row.last_error_code) : null;
             return (
               <div className="flex flex-col gap-1.5">
@@ -597,8 +627,8 @@ export function NotificationsPage() {
                 </div>
                 <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
                   <span className="truncate tabular-nums">
-                    {webhookEventLabel(row.event.event_type)} · {formatLabel} · {row.attempt_count}{" "}
-                    次
+                    {webhookEventLabel(row.event.event_type)}
+                    {formatLabel ? ` · ${formatLabel}` : ""} · {row.attempt_count} 次
                   </span>
                   {!siteId && (
                     <span className="max-w-[110px] shrink-0 truncate">

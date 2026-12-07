@@ -4,7 +4,7 @@ export interface SystemHealthBadgeState {
   readonly waitingFirstBackup: boolean;
   readonly impaired: boolean;
   readonly failedAccountsCount: number;
-  readonly badgeLabel: "关注" | "待备份" | null;
+  readonly badgeLabel: "关注" | null;
 }
 
 /** Single source of truth for desktop sidebar and mobile bottom-nav system health indicators. */
@@ -47,6 +47,6 @@ export function getSystemHealthBadges(status: SystemStatus | null | undefined): 
     waitingFirstBackup,
     impaired,
     failedAccountsCount,
-    badgeLabel: impaired ? "关注" : waitingFirstBackup ? "待备份" : null,
+    badgeLabel: impaired ? "关注" : null,
   };
 }

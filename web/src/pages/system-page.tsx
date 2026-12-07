@@ -105,7 +105,6 @@ export function SystemPage() {
   const [deleteBackupTarget, setDeleteBackupTarget] = useState<ManagedBackupFile | null>(null);
 
   const [updateChannel, setUpdateChannel] = useState<"stable" | "prerelease">("stable");
-  const [refreshingUpdate, setRefreshingUpdate] = useState(false);
   const [refreshingStatus, setRefreshingStatus] = useState(false);
 
   const maintenanceQuery = useQuery<MaintenanceState>({
@@ -319,40 +318,25 @@ export function SystemPage() {
   const handleRefreshAll = async () => {
     setRefreshingStatus(true);
     try {
-      await Promise.all([
+      const tasks: Promise<unknown>[] = [
         queryClient.refetchQueries({ queryKey: statusKey }),
         queryClient.refetchQueries({ queryKey: maintenanceKey }),
         queryClient.refetchQueries({ queryKey: ["backup-files"] }),
-      ]);
+      ];
+      if (!restoreHold && official?.status !== "disabled") {
+        tasks.push(
+          result(api.checkOfficialUpdate({ query: { channel: updateChannel, refresh: true } }))
+            .then((res) => {
+              queryClient.setQueryData(["official-update", updateChannel], res);
+            })
+            .catch(() => {
+              // Surface through officialUpdateQuery if unavailable.
+            }),
+        );
+      }
+      await Promise.all(tasks);
     } finally {
       setRefreshingStatus(false);
-    }
-  };
-
-  const handleForceCheckUpdate = async () => {
-    setRefreshingUpdate(true);
-    try {
-      const res = await result(
-        api.checkOfficialUpdate({ query: { channel: updateChannel, refresh: true } }),
-      );
-      queryClient.setQueryData(["official-update", updateChannel], res);
-      if (res.data.status === "disabled") {
-        toast.add({
-          title: "当前环境已禁用版本检查",
-          description: OFFICIAL_UPDATE_DISABLED_LABEL[res.data.reason] ?? res.data.reason,
-          type: "info",
-        });
-      } else {
-        toast.add({ title: "已完成版本检查", type: "success" });
-      }
-    } catch (err) {
-      toast.add({
-        title: "检查更新失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setRefreshingUpdate(false);
     }
   };
 
@@ -381,21 +365,23 @@ export function SystemPage() {
       label: status.webhook.state,
       tone: "muted" as const,
     };
-    const dbBackupOk =
-      status.database.ok &&
-      (status.backup.status === "healthy" || status.backup.status === "disabled");
     const waitingFirstBackup =
       status.database.ok &&
       status.backup.status !== "healthy" &&
       status.backup.status !== "disabled" &&
       status.backup.last_success_at === null &&
       status.backup.last_error_at === null;
+    const dbBackupOk =
+      status.database.ok &&
+      (status.backup.status === "healthy" ||
+        status.backup.status === "disabled" ||
+        waitingFirstBackup);
     const dbMeta = !status.database.ok
       ? { label: "数据库异常", tone: "danger" as const }
       : status.backup.status === "healthy" || status.backup.status === "disabled"
         ? { label: "正常", tone: "success" as const }
         : waitingFirstBackup
-          ? { label: "待首次备份", tone: "warning" as const }
+          ? { label: "待首次备份", tone: "muted" as const }
           : { label: "备份异常", tone: "warning" as const };
 
     const backupFlags: string[] = [];
@@ -638,43 +624,30 @@ export function SystemPage() {
       {status && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card px-4 py-3 shadow-xs sm:px-5">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
-            <div className="flex items-center gap-2">
-              <StatusPill
-                label={
-                  !status.database.ok
-                    ? "数据库异常"
-                    : healthyCount < serviceRows.length
-                      ? `${healthyCount}/${serviceRows.length} 项服务正常`
-                      : failedAccountsCount > 0
-                        ? `收款账号连接异常 (${failedAccountsCount})`
-                        : openWorkItemsTotal > 0
-                          ? `服务正常 · ${count(openWorkItemsTotal)} 项待处理`
-                          : `${healthyCount}/${serviceRows.length} 项服务正常`
-                }
-                tone={
-                  !status.database.ok || failedAccountsCount > 0
-                    ? "danger"
-                    : healthyCount === serviceRows.length && !hasAttention
-                      ? "success"
-                      : "warning"
-                }
-                size="xs"
-              />
-              <Badge variant="outline" className="h-5 font-mono text-[11px] tabular-nums">
-                {official?.current_version ?? status.version}
-              </Badge>
-            </div>
+            <StatusPill
+              label={
+                !status.database.ok
+                  ? "数据库异常"
+                  : healthyCount < serviceRows.length
+                    ? `${healthyCount}/${serviceRows.length} 项服务正常`
+                    : failedAccountsCount > 0
+                      ? `收款账号连接异常 (${failedAccountsCount})`
+                      : openWorkItemsTotal > 0
+                        ? `服务正常 · ${count(openWorkItemsTotal)} 项待处理`
+                        : `${healthyCount}/${serviceRows.length} 项服务正常`
+              }
+              tone={
+                !status.database.ok || failedAccountsCount > 0
+                  ? "danger"
+                  : healthyCount === serviceRows.length && !hasAttention
+                    ? "success"
+                    : "warning"
+              }
+              size="xs"
+            />
             <span className="text-muted-foreground tabular-nums">
               实例 <span className="font-mono">{shortId(status.instance_id)}</span>
             </span>
-            {status.backup.retained_count !== null && (
-              <span className="text-muted-foreground tabular-nums">
-                现存备份 {count(status.backup.retained_count)} 份
-                {status.backup.backup_size_bytes !== null
-                  ? ` · 最新 ${formatBytes(status.backup.backup_size_bytes)}`
-                  : ""}
-              </span>
-            )}
           </div>
           <Button
             type="button"
@@ -689,7 +662,7 @@ export function SystemPage() {
               aria-hidden="true"
               className={refreshingStatus ? "animate-spin" : undefined}
             />
-            刷新状态
+            刷新
           </Button>
         </div>
       )}
@@ -802,68 +775,20 @@ export function SystemPage() {
         </div>
 
         <div className="flex min-w-0 flex-col @5xl/main:col-span-4">
-          <SectionBlock
-            title="版本与更新"
-            className="flex-1"
-            action={
-              <ToggleGroup
-                value={[updateChannel]}
-                onValueChange={(vals) => {
-                  const next = vals[0];
-                  if (next === "stable" || next === "prerelease") setUpdateChannel(next);
-                }}
-                variant="outline"
-                size="sm"
-                spacing={0}
-                aria-label="切换更新通道"
-              >
-                <ToggleGroupItem value="stable" className="h-7 px-2.5 text-xs">
-                  稳定版
-                </ToggleGroupItem>
-                <ToggleGroupItem value="prerelease" className="h-7 px-2.5 text-xs">
-                  预览版
-                </ToggleGroupItem>
-              </ToggleGroup>
-            }
-          >
+          <SectionBlock title="版本与更新" className="flex-1">
             <div className="flex flex-1 flex-col gap-3.5 rounded-lg border bg-card p-4 sm:p-5">
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex min-w-0 flex-col gap-0.5">
-                  <span className="text-xs text-muted-foreground">当前版本</span>
-                  <span className="font-mono text-lg font-semibold tracking-tight text-foreground wrap-anywhere tabular-nums">
-                    {official?.current_version ?? status?.version ?? "—"}
-                  </span>
-                </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  disabled={
-                    refreshingUpdate ||
-                    Boolean(restoreHold) ||
-                    official?.status === "disabled"
-                  }
-                  title={
-                    official?.status === "disabled"
-                      ? (OFFICIAL_UPDATE_DISABLED_LABEL[official.reason] ?? official.reason)
-                      : undefined
-                  }
-                  onClick={() => void handleForceCheckUpdate()}
-                >
-                  {refreshingUpdate ? (
-                    <Spinner data-icon="inline-start" aria-hidden="true" />
-                  ) : (
-                    <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
-                  )}
-                  检查
-                </Button>
+              <div className="flex min-w-0 flex-col gap-0.5">
+                <span className="text-xs text-muted-foreground">当前版本</span>
+                <span className="font-mono text-lg font-semibold tracking-tight text-foreground wrap-anywhere tabular-nums">
+                  {official?.current_version ?? status?.version ?? "—"}
+                </span>
               </div>
 
               {officialUpdateQuery.isPending ? (
                 <Skeleton className="h-14 w-full rounded-lg" />
               ) : officialUpdateQuery.error ? (
                 <p className="text-xs text-muted-foreground">
-                  暂无法获取官方发布信息，可稍后点击检查重试。
+                  暂无法获取官方发布信息。
                 </p>
               ) : official?.status === "disabled" ? (
                 <p className="rounded-lg bg-muted/45 px-3 py-2 text-xs text-muted-foreground">
@@ -929,6 +854,28 @@ export function SystemPage() {
                   </CodeBlock>
                 </Disclosure>
               )}
+
+              <div className="mt-auto flex items-center justify-between gap-2 border-t border-border/60 pt-3 text-xs text-muted-foreground">
+                <span>更新通道</span>
+                <ToggleGroup
+                  value={[updateChannel]}
+                  onValueChange={(vals) => {
+                    const next = vals[0];
+                    if (next === "stable" || next === "prerelease") setUpdateChannel(next);
+                  }}
+                  variant="outline"
+                  size="sm"
+                  spacing={0}
+                  aria-label="切换更新通道"
+                >
+                  <ToggleGroupItem value="stable" className="h-6 px-2 text-[11px]">
+                    稳定版
+                  </ToggleGroupItem>
+                  <ToggleGroupItem value="prerelease" className="h-6 px-2 text-[11px]">
+                    预览版
+                  </ToggleGroupItem>
+                </ToggleGroup>
+              </div>
             </div>
           </SectionBlock>
         </div>
@@ -936,7 +883,7 @@ export function SystemPage() {
 
       {/* Bottom data management: 备份文件 */}
       <SectionBlock
-        title={backupsQuery.data ? `备份文件（${count(backupItems.length)}）` : "备份文件"}
+        title={backupsQuery.data ? `备份文件 · ${count(backupItems.length)}` : "备份文件"}
         className="pt-1"
         action={
           !demoReadOnly && !restoreHold ? (
@@ -973,7 +920,7 @@ export function SystemPage() {
               ) : undefined
             }
             emptyTitle="暂无备份文件"
-            emptyDescription="恢复前系统会自动保存安全快照；可随时点击右上角创建即时备份。"
+            emptyDescription="恢复前系统会自动保存安全快照。"
             renderMobileCard={(f) => (
               <div className="flex flex-col gap-1.5">
                 <div className="flex items-start justify-between gap-2">

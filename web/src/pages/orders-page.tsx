@@ -4,12 +4,7 @@ import { useSearchParams } from "react-router";
 import { DownloadIcon } from "lucide-react";
 import type { AdminOrderSummary, CheckoutStatus, PaymentStatus } from "@/api/client";
 import { CopyText } from "@/components/copy-text";
-import {
-  ColumnToggleButton,
-  DataTable,
-  useHiddenColumns,
-  type ColumnDef,
-} from "@/components/data-table";
+import { DataTable, type ColumnDef } from "@/components/data-table";
 import { DetailSheet } from "@/components/detail-sheet";
 import { ErrorState } from "@/components/error-state";
 import { FacetedFilter } from "@/components/faceted-filter";
@@ -245,17 +240,6 @@ export function OrdersPage() {
         },
       },
       {
-        id: "account",
-        header: "收款账号",
-        defaultHidden: true,
-        className: "w-[136px]",
-        cell: (row) => (
-          <span className="block truncate text-xs text-muted-foreground">
-            {row.alipay_account_name ?? (row.alipay_account_id ? shortId(row.alipay_account_id) : "—")}
-          </span>
-        ),
-      },
-      {
         id: "status",
         header: "状态",
         className: "w-[120px]",
@@ -325,19 +309,6 @@ export function OrdersPage() {
         },
       },
       {
-        id: "received",
-        header: "实收金额",
-        align: "right",
-        sortKey: "received_amount_cents",
-        defaultHidden: true,
-        className: "w-[108px]",
-        cell: (row) => (
-          <span className="text-sm text-muted-foreground tabular-nums">
-            {money(row.payment.received_amount_cents)}
-          </span>
-        ),
-      },
-      {
         id: "created_at",
         header: "创建时间",
         align: "right",
@@ -355,8 +326,6 @@ export function OrdersPage() {
     ];
     return cols;
   }, [siteId, siteName]);
-
-  const { hidden, toggle } = useHiddenColumns(columns);
 
   const siteOptions = useMemo(
     () => [
@@ -470,26 +439,23 @@ export function OrdersPage() {
 
       <PageToolbar
         end={
-          <div className="flex items-center gap-1.5">
-            <Button
-              type="button"
-              variant="outline"
-              size="icon-sm"
-              className="sm:hidden"
-              aria-label="导出 CSV"
-              onClick={() => {
-                if (createdFrom) {
-                  setExportRange({ from: createdFrom, to: createdTo ?? createdFrom });
-                } else {
-                  setExportRange(createdDatePreset(30));
-                }
-                setExportOpen(true);
-              }}
-            >
-              <DownloadIcon aria-hidden="true" />
-            </Button>
-            <ColumnToggleButton columns={columns} hiddenIds={hidden} onToggle={toggle} />
-          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="icon-sm"
+            className="sm:hidden"
+            aria-label="导出 CSV"
+            onClick={() => {
+              if (createdFrom) {
+                setExportRange({ from: createdFrom, to: createdTo ?? createdFrom });
+              } else {
+                setExportRange(createdDatePreset(30));
+              }
+              setExportOpen(true);
+            }}
+          >
+            <DownloadIcon aria-hidden="true" />
+          </Button>
         }
       >
         <ToolbarSearch
@@ -543,7 +509,6 @@ export function OrdersPage() {
           tableLabel="订单列表"
           rows={rows}
           columns={columns}
-          hiddenColumnIds={hidden}
           getRowId={(r) => r.order_id}
           loading={query.isPending}
           activeRowId={activeOrderId}
@@ -553,11 +518,32 @@ export function OrdersPage() {
           sortBy={sortBy}
           sortOrder={sortOrder}
           onSortChange={handleSort}
-          emptyTitle="没有符合条件的订单"
+          emptyTitle={dirty || tab !== "all" ? "没有符合条件的订单" : "暂无订单"}
           emptyDescription={
             dirty || tab !== "all"
-              ? "尝试切换状态标签或清空筛选条件。"
+              ? "当前筛选条件下没有匹配的订单。"
               : "等待业务网站创建订单。"
+          }
+          emptyAction={
+            dirty || tab !== "all" ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() =>
+                  patchParams({
+                    tab: undefined,
+                    q: undefined,
+                    site: undefined,
+                    account: undefined,
+                    from: undefined,
+                    to: undefined,
+                  })
+                }
+              >
+                重置筛选
+              </Button>
+            ) : undefined
           }
           footerSummary={
             rows.length > 0 ? `本页应付合计 ${money(pagePayableSubtotal)}` : undefined

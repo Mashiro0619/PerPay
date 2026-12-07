@@ -10,7 +10,6 @@ import {
   ZapIcon,
 } from "lucide-react";
 import { refreshOperationalData, type Order } from "@/api/client";
-import { StatusPill } from "@/components/status-badge";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -37,7 +36,6 @@ import { useAuth } from "@/context/auth";
 import { useWorkspace } from "@/context/workspace";
 import { money, parseAmount, preciseDateTime, safeCheckoutUrl } from "@/lib/format";
 import { useOperationKey } from "@/lib/idempotency";
-import { orderPrimaryStatus } from "@/lib/labels";
 import { scopedPath } from "@/lib/scope";
 import { createTestPayment, fetchOrderDetail, orderCheckoutRedirectUrl } from "@/lib/site-api";
 import { CopyText } from "./copy-text";
@@ -168,7 +166,6 @@ export function TestPaymentForm({
       liveOrder.alipay_account_id ??
       "—";
     const receivedCents = liveOrder.payment.received_amount_cents;
-    const statusSpec = orderPrimaryStatus(liveOrder.payment.status, liveOrder.checkout.status);
     const orderHref = scopedPath(`/orders/${encodeURIComponent(created.order_id)}`, targetScope);
 
     const statusTitle = confirmed
@@ -241,10 +238,7 @@ export function TestPaymentForm({
             aria-hidden="true"
             className={confirmed ? "text-success-foreground" : undefined}
           />
-          <AlertTitle className="flex flex-wrap items-center justify-between gap-2">
-            <span>{statusTitle}</span>
-            <StatusPill spec={statusSpec} size="xs" pulse={canPay} />
-          </AlertTitle>
+          <AlertTitle>{statusTitle}</AlertTitle>
           <AlertDescription>{statusDesc}</AlertDescription>
         </Alert>
 

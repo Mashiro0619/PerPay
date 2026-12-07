@@ -11,15 +11,11 @@ import {
   InboxIcon,
   LandmarkIcon,
   LayoutGridIcon,
-  MonitorIcon,
-  MoonIcon,
   PaletteIcon,
-  PanelLeftIcon,
   PlusIcon,
   ReceiptTextIcon,
   RefreshCwIcon,
   SettingsIcon,
-  SunIcon,
   ZapIcon,
 } from "lucide-react";
 import { api, refreshOperationalData, result } from "@/api/client";
@@ -34,15 +30,12 @@ import {
   CommandSeparator,
   CommandShortcut,
 } from "@/components/ui/command";
-import { Kbd } from "@/components/ui/kbd";
-import { useSidebar } from "@/components/ui/sidebar";
 import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
 import { useWorkspace } from "@/context/workspace";
-import { resourceIdPattern, shortId, shortcutLabel } from "@/lib/format";
+import { resourceIdPattern, shortId } from "@/lib/format";
 import { MANUAL_SCAN_UNAVAILABLE_LABEL } from "@/lib/labels";
 import { scopedPath, siteBasePath, switchScopePath } from "@/lib/scope";
-import { useThemePreference } from "@/theme";
 
 export function CommandPalette() {
   const location = useLocation();
@@ -57,8 +50,6 @@ export function CommandPalette() {
     setCommandOpen,
     openTestPayment,
   } = useWorkspace();
-  const { toggleSidebar } = useSidebar();
-  const { preference, setPreference } = useThemePreference();
   const [query, setQuery] = useState("");
   const scanningRef = useRef(false);
   const manualScan = status?.ledger.manual_scan;
@@ -296,10 +287,10 @@ export function CommandPalette() {
             </>
           )}
 
-          <CommandSeparator />
-          <CommandGroup heading="快捷操作">
-            {!demoReadOnly && (
-              <>
+          {!demoReadOnly && (
+            <>
+              <CommandSeparator />
+              <CommandGroup heading="快捷操作">
                 <CommandItem
                   keywords={["test", "payment", "pay", "checkout", "sandbox", "测试"]}
                   onSelect={() => {
@@ -331,65 +322,9 @@ export function CommandPalette() {
                   <PlusIcon aria-hidden="true" />
                   <span>新建业务网站</span>
                 </CommandItem>
-              </>
-            )}
-            <CommandItem
-              keywords={["sidebar", "toggle", "nav", "collapse", "侧边栏"]}
-              onSelect={() => {
-                toggleSidebar();
-                close();
-              }}
-            >
-              <PanelLeftIcon aria-hidden="true" />
-              <span>切换侧边栏</span>
-              <CommandShortcut>{shortcutLabel("B")}</CommandShortcut>
-            </CommandItem>
-            <CommandItem
-              keywords={["light", "theme", "appearance", "浅色"]}
-              onSelect={() => {
-                setPreference("light");
-                close();
-              }}
-            >
-              <SunIcon aria-hidden="true" />
-              <span>切换浅色主题</span>
-              {preference === "light" && (
-                <CommandShortcut>
-                  <CheckIcon className="size-3.5 text-foreground" aria-hidden="true" />
-                </CommandShortcut>
-              )}
-            </CommandItem>
-            <CommandItem
-              keywords={["dark", "theme", "appearance", "深色"]}
-              onSelect={() => {
-                setPreference("dark");
-                close();
-              }}
-            >
-              <MoonIcon aria-hidden="true" />
-              <span>切换深色主题</span>
-              {preference === "dark" && (
-                <CommandShortcut>
-                  <CheckIcon className="size-3.5 text-foreground" aria-hidden="true" />
-                </CommandShortcut>
-              )}
-            </CommandItem>
-            <CommandItem
-              keywords={["system", "auto", "theme", "appearance", "跟随"]}
-              onSelect={() => {
-                setPreference("system");
-                close();
-              }}
-            >
-              <MonitorIcon aria-hidden="true" />
-              <span>主题跟随系统</span>
-              {preference === "system" && (
-                <CommandShortcut>
-                  <CheckIcon className="size-3.5 text-foreground" aria-hidden="true" />
-                </CommandShortcut>
-              )}
-            </CommandItem>
-          </CommandGroup>
+              </CommandGroup>
+            </>
+          )}
 
           {trimmed.length >= 2 && (
             <>
@@ -422,23 +357,6 @@ export function CommandPalette() {
             </>
           )}
         </CommandList>
-        <div
-          aria-hidden="true"
-          className="hidden items-center justify-between border-t bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground md:flex"
-        >
-          <span className="inline-flex items-center gap-1.5">
-            <Kbd className="border bg-background">↑</Kbd>
-            <Kbd className="border bg-background">↓</Kbd>
-            <span>选择</span>
-            <span className="mx-1 inline-block size-0.5 shrink-0 rounded-full bg-muted-foreground/55" />
-            <Kbd className="border bg-background">Enter</Kbd>
-            <span>打开</span>
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <Kbd className="border bg-background">Esc</Kbd>
-            <span>关闭</span>
-          </span>
-        </div>
       </Command>
     </CommandDialog>
   );

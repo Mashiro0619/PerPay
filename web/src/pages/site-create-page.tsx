@@ -161,7 +161,6 @@ export function SiteCreatePage() {
         backTo="/sites"
         backLabel="返回业务网站"
         title="新建业务网站"
-        subtitle="已载入全局默认策略，创建后直接跳转获取 API 密钥"
       />
 
       <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col border-t border-border/75 pt-4">
@@ -275,14 +274,10 @@ export function SiteCreatePage() {
 
         <SettingsSectionRow
           title="订单与回调策略"
-          description="已预填全局默认值，按需展开覆盖。"
+          description="默认继承全局配置，按需展开覆盖。"
           className="border-b-0"
         >
-          <Disclosure
-            variant="bordered"
-            label="自定义订单与回调策略"
-            hint="默认继承全局配置"
-          >
+          <Disclosure variant="bordered" label="自定义订单与回调策略">
             <div className="flex flex-col gap-5">
               <OrderPolicyCard
                 value={policy.orders}

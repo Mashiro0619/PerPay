@@ -952,11 +952,6 @@ export function WorkItemsPage() {
                     ) : (
                       <span className="tabular-nums">当前 {rows.length} 条</span>
                     )}
-                    <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
-                      <Kbd className="border border-border/70 bg-background text-foreground/85">J</Kbd>
-                      <Kbd className="border border-border/70 bg-background text-foreground/85">K</Kbd>
-                      <span>切换</span>
-                    </span>
                   </div>
 
                   <div className="max-h-[calc(100dvh-16rem)] min-h-[420px] flex-1 divide-y divide-border/70 overflow-y-auto">
@@ -1216,7 +1211,8 @@ export function WorkItemsPage() {
                               render={
                                 <Button
                                   variant="ghost"
-                                  size="xs"
+                                  size="icon-xs"
+                                  aria-label="打开完整详情页"
                                   className="text-muted-foreground hover:text-foreground"
                                   render={
                                     <Link
@@ -1228,8 +1224,7 @@ export function WorkItemsPage() {
                                 />
                               }
                             >
-                              展开完整页
-                              <ArrowUpRightIcon data-icon="inline-end" aria-hidden="true" />
+                              <ArrowUpRightIcon aria-hidden="true" />
                             </TooltipTrigger>
                             <TooltipContent className="inline-flex items-center gap-1.5">
                               <span>打开完整详情页</span>
@@ -1246,12 +1241,8 @@ export function WorkItemsPage() {
                       </div>
                     </>
                   ) : (
-                    <div className="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center text-muted-foreground">
-                      {query.isPending || isPlaceholder ? (
-                        <Spinner aria-hidden="true" />
-                      ) : (
-                        <span className="text-xs">从左侧选择一条待处理事项查看详情</span>
-                      )}
+                    <div className="flex flex-1 flex-col items-center justify-center p-8 text-center text-muted-foreground">
+                      {(query.isPending || isPlaceholder) && <Spinner aria-hidden="true" />}
                     </div>
                   )}
                 </div>

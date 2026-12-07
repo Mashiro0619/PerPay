@@ -145,7 +145,7 @@ export function DataTable<T>({
   onSortChange,
   pagination,
   footerSummary,
-  showSinglePageCount = true,
+  showSinglePageCount = false,
   emptyTitle = "暂无记录",
   emptyDescription = "当前筛选条件下没有匹配的数据。",
   emptyAction,

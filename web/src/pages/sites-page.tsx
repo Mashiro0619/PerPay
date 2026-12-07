@@ -2,7 +2,6 @@ import { useMemo } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import {
-  ArrowRightIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   GlobeIcon,
@@ -74,9 +73,9 @@ interface SiteOverviewRow {
 }
 
 const RANGE_OPTIONS: ReadonlyArray<{ value: RangeDays; label: string }> = [
-  { value: "90", label: "近 90 天" },
-  { value: "30", label: "近 30 天" },
   { value: "7", label: "近 7 天" },
+  { value: "30", label: "近 30 天" },
+  { value: "90", label: "近 90 天" },
 ];
 
 const SORT_ITEMS: ReadonlyArray<{ value: SortKey; label: string }> = [
@@ -300,9 +299,11 @@ export function SitesPage() {
                 <span className="font-medium text-foreground">
                   {money(row.confirmed_amount_cents)}
                 </span>
-                <span className="text-[11px] text-muted-foreground">{share}</span>
+                {totalSites > 1 && (
+                  <span className="text-[11px] text-muted-foreground">{share}</span>
+                )}
               </div>
-              <ShareBar ratio={ratio} height={4} className="w-28" />
+              {totalSites > 1 && <ShareBar ratio={ratio} height={4} className="w-28" />}
             </div>
           );
         },
@@ -350,12 +351,12 @@ export function SitesPage() {
         id: "actions",
         header: "",
         align: "right",
-        className: "w-[132px]",
+        className: "w-[72px]",
         cell: (row) => {
           const baseTo = siteBasePath(row.client_id);
           return (
             <div
-              className="inline-flex items-center justify-end gap-1"
+              className="inline-flex items-center justify-end"
               onClick={(e) => e.stopPropagation()}
             >
               <Button
@@ -367,22 +368,12 @@ export function SitesPage() {
               >
                 设置
               </Button>
-              <Button
-                variant="ghost"
-                size="xs"
-                className="font-medium text-foreground"
-                render={<Link to={baseTo} />}
-                nativeButton={false}
-              >
-                进入
-                <ArrowRightIcon data-icon="inline-end" aria-hidden="true" />
-              </Button>
             </div>
           );
         },
       },
     ],
-    [range, totalAmount],
+    [range, totalAmount, totalSites],
   );
 
   const renderTabCount = (n: number, active: boolean) =>
@@ -481,7 +472,7 @@ export function SitesPage() {
             <span className="text-xs text-muted-foreground tabular-nums">
               共 {count(totalSites)} 个站点 · {totalSites > allRows.length ? "本页 " : ""}
               {count(totalConfirmedCount)} 笔确认
-              {totalWorkItems > 0 ? ` · ${count(totalWorkItems)} 条待处理` : ""}
+              {totalWorkItems > 0 ? ` · 站点待处理 ${count(totalWorkItems)} 条` : ""}
             </span>
           </div>
           <ProportionalBar
@@ -551,7 +542,7 @@ export function SitesPage() {
             updateParams({ q: v || null });
             resetCursors();
           }}
-          placeholder="搜索网站名称或 Client ID…"
+          placeholder="搜索网站名称或站点标识…"
           ariaLabel="搜索业务网站"
         />
         <ToolbarResetButton
@@ -591,17 +582,31 @@ export function SitesPage() {
                     ? "该页数据可能已被移除，可返回上一页继续查看。"
                     : allRows.length === 0 && !q
                       ? "创建业务网站即可获取专属接口密钥与独立收银台外观。"
-                      : "尝试切换状态标签、翻页或清空搜索关键词。"}
+                      : "当前筛选条件下没有匹配的业务网站。"}
                 </EmptyDescription>
               </EmptyHeader>
-              {!hasPrev && allRows.length === 0 && !q && !demoReadOnly && (
+              {!hasPrev && allRows.length === 0 && !q && !demoReadOnly ? (
                 <EmptyContent>
                   <Button size="sm" render={<Link to="/sites/new" />} nativeButton={false}>
                     <PlusIcon data-icon="inline-start" aria-hidden="true" />
                     新建网站
                   </Button>
                 </EmptyContent>
-              )}
+              ) : dirty ? (
+                <EmptyContent>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      updateParams({ q: null, sort: null, status: null });
+                      resetCursors();
+                    }}
+                  >
+                    重置筛选
+                  </Button>
+                </EmptyContent>
+              ) : null}
             </Empty>
           </Card>
           {(hasPrev || Boolean(nextCursor)) && (
@@ -675,8 +680,10 @@ export function SitesPage() {
                     {money(row.confirmed_amount_cents)}
                   </span>
                   <span className="text-xs text-muted-foreground">
-                    确认 {count(row.confirmed_count)} · 占比{" "}
-                    {formatShareLabel(row.confirmed_amount_cents, totalAmount)}
+                    确认 {count(row.confirmed_count)}
+                    {totalSites > 1
+                      ? ` · 占比 ${formatShareLabel(row.confirmed_amount_cents, totalAmount)}`
+                      : ""}
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
@@ -761,18 +768,52 @@ export function SitesPage() {
                           </span>
                         )}
                       </div>
-                      <StatusPill
-                        label={row.accepting_orders ? "接单中" : "已暂停"}
-                        tone={row.accepting_orders ? "success" : "muted"}
-                        size="xs"
-                        className="shrink-0"
-                      />
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <StatusPill
+                          label={row.accepting_orders ? "接单中" : "已暂停"}
+                          tone={row.accepting_orders ? "success" : "muted"}
+                          size="xs"
+                          className="shrink-0"
+                        />
+                        <DropdownMenu>
+                          <DropdownMenuTrigger
+                            render={
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon-xs"
+                                className="text-muted-foreground hover:text-foreground"
+                                aria-label={`${row.name} 配置菜单`}
+                              />
+                            }
+                          >
+                            <MoreHorizontalIcon aria-hidden="true" />
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end" className="min-w-36">
+                            <DropdownMenuItem
+                              onClick={() => void navigate(`${baseTo}/settings`)}
+                            >
+                              基本信息与接入
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                              onClick={() => void navigate(`${baseTo}/settings/checkout`)}
+                            >
+                              收银台外观
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                              onClick={() => void navigate(`${baseTo}/settings/integration`)}
+                            >
+                              接口与密钥
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      </div>
                     </div>
 
                     {/* Metric block */}
                     <div
                       className={cn(
-                        "flex flex-col gap-3 px-5 pb-4",
+                        "flex flex-col gap-3 px-5 pb-5",
                         isSingleCard && "@2xl/main:w-1/2 @2xl/main:justify-center @2xl/main:pt-5",
                       )}
                     >
@@ -804,64 +845,13 @@ export function SitesPage() {
                           <span>
                             确认 {count(row.confirmed_count)} · 待付 {count(row.pending_orders)}
                           </span>
-                          <span className="font-medium text-foreground">占比 {shareLabel}</span>
+                          {totalSites > 1 && (
+                            <span className="font-medium text-foreground">占比 {shareLabel}</span>
+                          )}
                         </div>
-                        <ShareBar ratio={ratio} height={6} />
+                        {totalSites > 1 && <ShareBar ratio={ratio} height={6} />}
                       </div>
                     </div>
-                  </div>
-
-                  {/* Calm hairline footer */}
-                  <div className="mt-auto flex items-center justify-between gap-2 border-t border-border/70 bg-muted/15 px-5 py-2.5">
-                    <div className="-ml-2 flex items-center gap-1">
-                      <DropdownMenu>
-                        <DropdownMenuTrigger
-                          render={
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="xs"
-                              className="text-muted-foreground hover:text-foreground"
-                              aria-label={`${row.name} 更多操作`}
-                            />
-                          }
-                        >
-                          <MoreHorizontalIcon data-icon="inline-start" aria-hidden="true" />
-                          <span>配置</span>
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="start" className="min-w-36">
-                          <DropdownMenuItem
-                            onClick={() => void navigate(`${baseTo}/settings`)}
-                          >
-                            基本信息与接入
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            onClick={() => void navigate(`${baseTo}/settings/checkout`)}
-                          >
-                            收银台外观
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            onClick={() => void navigate(`${baseTo}/settings/integration`)}
-                          >
-                            接口与密钥
-                          </DropdownMenuItem>
-                        </DropdownMenuContent>
-                      </DropdownMenu>
-                    </div>
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      className="-mr-2 font-medium text-foreground"
-                      render={<Link to={baseTo} />}
-                      nativeButton={false}
-                    >
-                      进入工作区
-                      <ArrowRightIcon
-                        data-icon="inline-end"
-                        aria-hidden="true"
-                        className="transition-transform duration-(--motion-fast) group-hover/site:translate-x-0.5"
-                      />
-                    </Button>
                   </div>
                 </Card>
               );

@@ -135,9 +135,9 @@ describe("admin-customizable checkout display and copy", () => {
   it("shows concise micro-adjustment badge and places anti-error instructions inside the payment column", () => {
     const { container } = render(<CheckoutApp initial={makeInitial(makeOrder())} />);
     expect(container.querySelector("[data-checkout-amount-hint]")).toHaveTextContent(
-      "已微调 +¥0.01 核销",
+      "尾数微调 +¥0.01",
     );
-    expect(container.querySelector("[data-checkout-breakdown]")).toHaveTextContent("自动核对微调");
+    expect(container.querySelector("[data-checkout-breakdown]")).toHaveTextContent("尾数微调");
     const payment = container.querySelector("[data-checkout-payment]")!;
     expect(payment).toContainElement(
       container.querySelector("[data-checkout-payment-instructions]"),

@@ -46,6 +46,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useAuth } from "@/context/auth";
 import { useDraftNavigation } from "@/context/drafts";
 import { accountsKey, statusKey, useWorkspace } from "@/context/workspace";
@@ -92,6 +93,7 @@ export function AccountDetailPage() {
   const [qrZoomOpen, setQrZoomOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [editingPlatformKey, setEditingPlatformKey] = useState(false);
 
   const syncFromAccount = (acc: AlipayAccount) => {
     setDraftOwnerId(acc.id);
@@ -101,6 +103,7 @@ export function AccountDetailPage() {
     setCodePayload(acc.code_payload ?? "");
     setPlatformPublicKey(acc.platform_public_key ?? "");
     setPrivateKey("");
+    setEditingPlatformKey(false);
   };
 
   useEffect(() => {
@@ -110,6 +113,7 @@ export function AccountDetailPage() {
     setPublicKeyOpen(false);
     setQrZoomOpen(false);
     setDeleteOpen(false);
+    setEditingPlatformKey(false);
   }, [accountId]);
 
   const lastAccountIdRef = useRef<string | null>(null);
@@ -538,52 +542,71 @@ export function AccountDetailPage() {
             </>
           }
           actions={
-            !demoReadOnly ? (
+            !demoReadOnly && account.configured && !isLegacySandbox ? (
               <>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  title={
+                {(() => {
+                  const checkReason =
                     manualScan?.unavailable_reason === "demo_read_only"
                       ? "本地演示环境未连接支付宝，无法检测连接"
-                      : undefined
-                  }
-                  disabled={
-                    checking ||
-                    !account.configured ||
-                    isLegacySandbox ||
-                    manualScan?.unavailable_reason === "demo_read_only"
-                  }
-                  onClick={() => void handleCheck()}
-                >
-                  {checking ? (
-                    <Spinner data-icon="inline-start" aria-hidden="true" />
+                      : null;
+                  const checkBtn = (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={checking || Boolean(checkReason)}
+                      onClick={() => void handleCheck()}
+                    >
+                      {checking ? (
+                        <Spinner data-icon="inline-start" aria-hidden="true" />
+                      ) : (
+                        <CheckCircle2Icon data-icon="inline-start" aria-hidden="true" />
+                      )}
+                      测试连接
+                    </Button>
+                  );
+                  return checkReason ? (
+                    <Tooltip>
+                      <TooltipTrigger render={<span className="inline-flex" tabIndex={0} />}>
+                        {checkBtn}
+                      </TooltipTrigger>
+                      <TooltipContent>{checkReason}</TooltipContent>
+                    </Tooltip>
                   ) : (
-                    <CheckCircle2Icon data-icon="inline-start" aria-hidden="true" />
-                  )}
-                  测试连接
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  title={globalScanBlocked ?? undefined}
-                  disabled={
-                    scanning ||
-                    !account.configured ||
-                    !account.enabled ||
-                    Boolean(globalScanBlocked)
-                  }
-                  onClick={() => void handleScan()}
-                >
-                  {scanning || globalScanInFlight ? (
-                    <Spinner data-icon="inline-start" aria-hidden="true" />
+                    checkBtn
+                  );
+                })()}
+                {(() => {
+                  const scanReason = !account.enabled
+                    ? "账号已停用，启用后可手动查账"
+                    : globalScanBlocked;
+                  const scanBtn = (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={scanning || Boolean(scanReason)}
+                      onClick={() => void handleScan()}
+                    >
+                      {scanning || globalScanInFlight ? (
+                        <Spinner data-icon="inline-start" aria-hidden="true" />
+                      ) : (
+                        <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
+                      )}
+                      {globalScanInFlight ? "查账中…" : "立即查账"}
+                    </Button>
+                  );
+                  return scanReason ? (
+                    <Tooltip>
+                      <TooltipTrigger render={<span className="inline-flex" tabIndex={0} />}>
+                        {scanBtn}
+                      </TooltipTrigger>
+                      <TooltipContent>{scanReason}</TooltipContent>
+                    </Tooltip>
                   ) : (
-                    <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
-                  )}
-                  {globalScanInFlight ? "查账中…" : "立即查账"}
-                </Button>
+                    scanBtn
+                  );
+                })()}
               </>
             ) : undefined
           }
@@ -733,8 +756,9 @@ export function AccountDetailPage() {
                     {codePayload && !demoReadOnly && (
                       <Button
                         type="button"
-                        variant="ghost"
+                        variant="outline"
                         size="xs"
+                        className="text-muted-foreground hover:text-foreground"
                         disabled={inputDisabled}
                         onClick={() => setCodePayload("")}
                       >
@@ -766,7 +790,20 @@ export function AccountDetailPage() {
 
           <SettingsSectionRow
             title="应用密钥与验签"
-            description="私钥加密存储在本地服务端，不回显明文。"
+            description={
+              <>
+                私钥加密存储在本地服务端，不回显明文。
+                <a
+                  href={alipayApplicationUrl(appId || account.app_id)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="ml-1 inline-flex items-center gap-0.5 text-foreground underline underline-offset-4 hover:opacity-80"
+                >
+                  支付宝开放平台
+                  <ExternalLinkIcon className="size-3" aria-hidden="true" />
+                </a>
+              </>
+            }
           >
             <div id="ac-keys" className="flex flex-col gap-4">
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card px-4 py-3.5">
@@ -791,22 +828,6 @@ export function AccountDetailPage() {
                   )}
                 </div>
                 <div className="flex shrink-0 flex-wrap items-center gap-2">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="text-muted-foreground hover:text-foreground"
-                    render={
-                      <a
-                        href={alipayApplicationUrl(appId || account.app_id)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      />
-                    }
-                    nativeButton={false}
-                  >
-                    开放平台
-                    <ExternalLinkIcon data-icon="inline-end" aria-hidden="true" />
-                  </Button>
                   {account.application_public_key && (
                     <Button
                       type="button"
@@ -898,18 +919,58 @@ export function AccountDetailPage() {
               )}
 
               <FieldGroup>
-                <Field>
-                  <FieldLabel htmlFor="ac-pub">支付宝公钥（用于验签）</FieldLabel>
-                  <Textarea
+                {account.platform_public_key &&
+                !editingPlatformKey &&
+                platformPublicKey.trim() === account.platform_public_key ? (
+                  <div
                     id="ac-pub"
-                    rows={3}
-                    value={platformPublicKey}
-                    disabled={inputDisabled}
-                    onChange={(e) => setPlatformPublicKey(e.target.value)}
-                    placeholder="粘贴支付宝开放平台提供的支付宝公钥（支持纯 Base64 或 PEM）…"
-                    className="font-mono text-xs"
-                  />
-                </Field>
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card px-4 py-3"
+                  >
+                    <div className="flex min-w-0 flex-col gap-0.5">
+                      <span className="text-sm font-medium text-foreground">
+                        支付宝公钥已配置
+                      </span>
+                      <span className="truncate font-mono text-xs text-muted-foreground">
+                        {shortId(account.platform_public_key.replace(/-----[^-]+-----|\s+/g, ""))}
+                      </span>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setEditingPlatformKey(true)}
+                    >
+                      {inputDisabled ? "查看" : "修改"}
+                    </Button>
+                  </div>
+                ) : (
+                  <Field>
+                    <div className="flex items-center justify-between gap-2">
+                      <FieldLabel htmlFor="ac-pub">支付宝公钥（用于验签）</FieldLabel>
+                      {account.platform_public_key &&
+                        platformPublicKey.trim() === account.platform_public_key && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="xs"
+                            className="text-muted-foreground"
+                            onClick={() => setEditingPlatformKey(false)}
+                          >
+                            收起
+                          </Button>
+                        )}
+                    </div>
+                    <Textarea
+                      id="ac-pub"
+                      rows={3}
+                      value={platformPublicKey}
+                      disabled={inputDisabled}
+                      onChange={(e) => setPlatformPublicKey(e.target.value)}
+                      placeholder="粘贴支付宝开放平台提供的支付宝公钥（支持纯 Base64 或 PEM）…"
+                      className="font-mono text-xs"
+                    />
+                  </Field>
+                )}
 
                 {!account.application_public_key && !demoReadOnly && (
                   <Field>
@@ -930,10 +991,7 @@ export function AccountDetailPage() {
             </div>
           </SettingsSectionRow>
 
-          <SettingsSectionRow
-            title="已绑定网站"
-            description="点击跳转到对应网站的收款路由设置。"
-          >
+          <SettingsSectionRow title="已绑定网站">
             {account.sites.length === 0 ? (
               <p className="text-sm text-muted-foreground">暂无业务网站使用此账号收款。</p>
             ) : (
@@ -956,19 +1014,14 @@ export function AccountDetailPage() {
           {!demoReadOnly && (
             <SettingsSectionRow
               title={<span className="text-danger-foreground">危险操作</span>}
-              description={
-                account.deletable
-                  ? "删除后无法恢复该账号配置与私钥。"
-                  : "请先在已绑定网站解除路由引用并等待未完成业务结束。"
-              }
             >
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-danger-foreground/25 bg-danger/10 px-4 py-3.5">
                 <div className="flex min-w-0 flex-col gap-0.5">
                   <span className="text-[13.5px] font-medium text-foreground">删除此收款账号</span>
                   <span className="text-xs text-muted-foreground">
                     {account.deletable
-                      ? "操作不可撤销，本地加密私钥将一并销毁。"
-                      : "请先在已绑定网站解除路由引用后再删除。"}
+                      ? "删除后无法恢复，本地加密私钥将一并销毁。"
+                      : "请先在已绑定网站解除路由引用并等待未完成业务结束。"}
                   </span>
                 </div>
                 <Button

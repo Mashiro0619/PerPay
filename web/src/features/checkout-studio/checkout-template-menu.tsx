@@ -1,6 +1,6 @@
 import { useId, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { BookmarkPlusIcon, CopyIcon, DownloadIcon, LayersIcon } from "lucide-react";
+import { BookmarkPlusIcon, CopyIcon, DownloadIcon, LayersIcon, RotateCcwIcon } from "lucide-react";
 import { api, queryClient, result, type Site } from "@/api/client";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -98,11 +98,15 @@ export function CheckoutTemplateMenu({
   currentDisplay,
   disabled = false,
   onApply,
+  onResetDefaults,
+  resetDisabled = false,
 }: {
   currentSiteId: string;
   currentDisplay: SiteCheckoutDisplay;
   disabled?: boolean;
   onApply: (next: SiteCheckoutDisplay) => void;
+  onResetDefaults?: () => void;
+  resetDisabled?: boolean;
 }) {
   const idPrefix = useId();
   const { sites } = useWorkspace();
@@ -146,7 +150,6 @@ export function CheckoutTemplateMenu({
     onApply(mergeDisplayTemplate(currentDisplay, sourceDisplay, { includeLogo, includeIdentity }));
     toast.add({
       title: `已从「${selectedSourceSite.configuration.name}」套用外观`,
-      description: "请检查实时预览，确认后点击「保存更改」生效。",
       type: "success",
     });
     setModal(null);
@@ -159,7 +162,6 @@ export function CheckoutTemplateMenu({
     onApply(mergeDisplayTemplate(currentDisplay, sourceDisplay, { includeLogo, includeIdentity }));
     toast.add({
       title: "已套用新站点默认外观模板",
-      description: "请检查实时预览，确认后点击「保存更改」生效。",
       type: "success",
     });
     setModal(null);
@@ -301,6 +303,17 @@ export function CheckoutTemplateMenu({
               保存为新站点默认
             </DropdownMenuItem>
           </DropdownMenuGroup>
+          {onResetDefaults && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuGroup>
+                <DropdownMenuItem disabled={resetDisabled} onClick={onResetDefaults}>
+                  <RotateCcwIcon aria-hidden="true" />
+                  恢复默认外观
+                </DropdownMenuItem>
+              </DropdownMenuGroup>
+            </>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
 

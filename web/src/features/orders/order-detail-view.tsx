@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
 import {
@@ -143,6 +143,11 @@ export function OrderDetailView({
   const [retryingId, setRetryingId] = useState<string | null>(null);
   const [reminderBusyId, setReminderBusyId] = useState<string | null>(null);
   const [jsonOpen, setJsonOpen] = useState(false);
+  const [noteExpanded, setNoteExpanded] = useState(false);
+
+  useEffect(() => {
+    setNoteExpanded(false);
+  }, [orderId]);
 
   const detailQuery = useQuery({
     queryKey: ["order-detail", siteId ?? "all", orderId],
@@ -434,7 +439,7 @@ export function OrderDetailView({
     <div className="flex shrink-0 flex-wrap items-center gap-2">
       {canManualSettle && !demoReadOnly && (
         <Button
-          variant={highlightManualSettle ? "default" : "outline"}
+          variant={highlightManualSettle ? "default" : "secondary"}
           size="sm"
           onClick={() => setManualOpen(true)}
         >
@@ -444,19 +449,14 @@ export function OrderDetailView({
       )}
       {!isTerminal && (
         <Button
-          variant="outline"
+          variant="ghost"
           size="sm"
+          className="text-muted-foreground hover:text-foreground"
           render={<a href={checkoutUrl} target="_blank" rel="noopener noreferrer" />}
           nativeButton={false}
         >
           <ExternalLinkIcon data-icon="inline-start" aria-hidden="true" />
           打开收银台
-        </Button>
-      )}
-      {isTerminal && canRefundMark && order.refund_mark.marked && !demoReadOnly && (
-        <Button variant="outline" size="sm" onClick={openRefundDialog}>
-          <TagIcon data-icon="inline-start" aria-hidden="true" />
-          编辑退款标记
         </Button>
       )}
       <DropdownMenu>
@@ -477,7 +477,7 @@ export function OrderDetailView({
                 预览收银台页
               </DropdownMenuItem>
             )}
-            {canRefundMark && (!isTerminal || !order.refund_mark.marked) && !demoReadOnly && (
+            {canRefundMark && !demoReadOnly && (
               <DropdownMenuItem onClick={openRefundDialog}>
                 <TagIcon aria-hidden="true" />
                 {order.refund_mark.marked ? "编辑退款标记" : "标记已退款"}
@@ -638,8 +638,8 @@ export function OrderDetailView({
         : "已登记线下退款。核对完成后可忽略对应异常提醒，完整处理记录将保留在订单历史中。";
     }
     return reversedOnly
-      ? "原收款关联已撤销，请核对付款人、交易凭证与金额；确认属于本订单后可点击「人工确认收款」重新关联，如已退款请先在「…」中登记已退款。"
-      : "请核对付款人、交易凭证与实收金额；确认归属后可人工关联核销，如已线下退款请在「…」中标记已退款。";
+      ? "原收款关联已撤销，请核对付款人、交易凭证与金额后重新确认收款或登记线下退款。"
+      : "请核对付款人、交易凭证与实收金额，确认归属后重新关联或登记线下退款。";
   })();
 
   const disputeBanner = (order.payment.status === "DISPUTED" || openExceptions.length > 0) && (
@@ -975,17 +975,47 @@ export function OrderDetailView({
 
       <Separator className="bg-border/70" />
       <div className="flex flex-col">
-        <MetaRow
-          label="商户单号"
-          value={<CopyText subtle value={order.merchant_order_no} label="商户单号" />}
-        />
-        <MetaRow label="所属网站" value={resolvedSiteName} />
+        {mode === "sheet" && (
+          <>
+            <MetaRow
+              label="商户单号"
+              value={<CopyText subtle value={order.merchant_order_no} label="商户单号" />}
+            />
+            <MetaRow label="所属网站" value={resolvedSiteName} />
+          </>
+        )}
         <MetaRow
           label="收款账号"
           value={order.alipay_account_name ?? order.alipay_account_id ?? "—"}
         />
         <MetaRow label={primaryTimestamp.label} value={primaryTimestamp.value} tabular />
-        {order.note && <MetaRow label="订单备注" value={order.note} multiline />}
+        {order.note && (() => {
+          const isLongNote = order.note.length > 120 || order.note.split("\n").length > 3;
+          return (
+            <MetaRow
+              label="订单备注"
+              multiline
+              value={
+                isLongNote ? (
+                  <div className="flex flex-col items-end gap-1">
+                    <span className={cn(!noteExpanded && "line-clamp-3")}>{order.note}</span>
+                    <Button
+                      type="button"
+                      variant="link"
+                      size="xs"
+                      className="h-auto p-0 text-xs text-muted-foreground hover:text-foreground"
+                      onClick={() => setNoteExpanded((v) => !v)}
+                    >
+                      {noteExpanded ? "收起" : "展开全部"}
+                    </Button>
+                  </div>
+                ) : (
+                  order.note
+                )
+              }
+            />
+          );
+        })()}
       </div>
 
       {(order.refund_mark.marked || order.refund_mark_history.length > 0) && (

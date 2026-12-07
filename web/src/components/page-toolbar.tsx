@@ -5,7 +5,6 @@ import type { DateRange } from "react-day-picker";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
-import { Kbd } from "@/components/ui/kbd";
 import {
   InputGroup,
   InputGroupAddon,
@@ -78,7 +77,6 @@ export function ToolbarSearch({
   className?: string;
 }) {
   const [draft, setDraft] = useState(value);
-  const [focused, setFocused] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const timerRef = useRef<number | null>(null);
   const onChangeRef = useRef(onChange);
@@ -159,8 +157,6 @@ export function ToolbarSearch({
         ref={inputRef}
         data-toolbar-search=""
         value={draft}
-        onFocus={() => setFocused(true)}
-        onBlur={() => setFocused(false)}
         onChange={(event) => setDraft(event.target.value)}
         onKeyDown={(event) => {
           if (event.key === "Enter" && !event.nativeEvent.isComposing && draft !== value) {
@@ -187,7 +183,7 @@ export function ToolbarSearch({
         aria-label={ariaLabel}
         className="h-full pr-1.5 text-base md:text-sm"
       />
-      {draft ? (
+      {draft && (
         <InputGroupAddon align="inline-end">
           <InputGroupButton
             size="icon-xs"
@@ -205,15 +201,6 @@ export function ToolbarSearch({
             <XIcon aria-hidden="true" />
           </InputGroupButton>
         </InputGroupAddon>
-      ) : (
-        enableSlashShortcut &&
-        !focused && (
-          <InputGroupAddon align="inline-end" className="hidden shrink-0 pl-1 md:flex">
-            <Kbd aria-hidden="true" className="h-4.5 min-w-4.5 px-1 text-[10px]">
-              /
-            </Kbd>
-          </InputGroupAddon>
-        )
       )}
     </InputGroup>
   );

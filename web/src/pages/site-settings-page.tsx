@@ -466,11 +466,9 @@ export function SiteSettingsPage() {
                         })
                       }
                     />
-                    <FieldDescription>
-                      {draft.notifications_enabled
-                        ? "已开启回调通知，请填写业务站点 HTTPS 域名以便正常投递。"
-                        : "可提前填写域名；关闭上方「启用回调通知」开关时不会发送回调。"}
-                    </FieldDescription>
+                    {!draft.notifications_enabled && (
+                      <FieldDescription>关闭回调通知时不会发送请求。</FieldDescription>
+                    )}
                   </Field>
                   <Field>
                     <FieldLabel htmlFor="ss-return-origin">付款回跳域名</FieldLabel>
@@ -507,13 +505,12 @@ export function SiteSettingsPage() {
               {!demoReadOnly && (
                 <SettingsSectionRow
                   title={<span className="text-danger-foreground">危险操作</span>}
-                  description="移除此网站配置与全部 API 凭证；历史订单与审计日志仍保留。"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-danger-foreground/25 bg-danger/10 px-4 py-3.5">
                     <div className="flex min-w-0 flex-col gap-0.5">
                       <span className="text-[13.5px] font-medium text-foreground">删除此业务网站</span>
                       <span className="text-xs text-muted-foreground">
-                        操作不可撤销，API 密钥与易支付 PID 将立即失效。
+                        操作不可撤销，API 密钥与易支付 PID 将立即失效；历史订单与审计日志仍保留。
                       </span>
                     </div>
                     <Button

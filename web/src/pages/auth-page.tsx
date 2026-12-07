@@ -237,11 +237,11 @@ export function AuthPage() {
               <h1 className="text-2xl font-semibold tracking-[-0.03em] text-foreground">
                 {isSetup ? "初始化管理员" : "登录控制台"}
               </h1>
-              <p className="text-sm text-muted-foreground">
-                {isSetup
-                  ? "设置实例管理员密码以开始配置收款与业务网站。"
-                  : `输入密码以进入 ${systemName} 管理后台。`}
-              </p>
+              {isSetup && (
+                <p className="text-sm text-muted-foreground">
+                  设置实例管理员密码以开始配置收款与业务网站。
+                </p>
+              )}
             </div>
 
             {expiredNotice && !isSetup && (

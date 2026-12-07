@@ -1,7 +1,13 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link, Navigate, useSearchParams } from "react-router";
-import { AlertTriangleIcon, ArrowUpRightIcon, CircleDollarSignIcon, RefreshCwIcon } from "lucide-react";
+import {
+  AlertTriangleIcon,
+  ArrowUpRightIcon,
+  JapaneseYenIcon,
+  RefreshCwIcon,
+  SlidersHorizontalIcon,
+} from "lucide-react";
 import { cn } from "cn";
 import {
   api,
@@ -23,6 +29,7 @@ import {
   ToolbarDateRange,
   ToolbarResetButton,
   ToolbarSearch,
+  ToolbarSelect,
 } from "@/components/page-toolbar";
 import { StatusPill } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
@@ -170,7 +177,7 @@ function AmountRangeFilter({
           />
         }
       >
-        <CircleDollarSignIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
+        <JapaneseYenIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
         <span>金额</span>
         {summaryLabel && (
           <Badge variant="secondary" className="h-4.5 rounded-sm px-1.5 font-mono text-[11px] tabular-nums">
@@ -900,7 +907,6 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
       {actionableCount > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/80 bg-muted/30 px-3.5 py-2 text-xs">
           <span className="text-muted-foreground tabular-nums">
-            当前有{" "}
             {openExceptions > 0 && (
               <span className="font-medium text-foreground">{openExceptions} 项账务异常</span>
             )}
@@ -908,7 +914,7 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
             {openConflicts > 0 && (
               <span className="font-medium text-foreground">{openConflicts} 项同步冲突</span>
             )}
-            ，已统一收口至「待处理」逐条核对。
+            待核对
           </span>
           <div className="flex items-center gap-1.5">
             {openExceptions > 0 && (
@@ -948,62 +954,112 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
           }
           ariaLabel="搜索流水与收款关联"
         />
-        {tab === "entries" && (
-          <>
-            <FacetedFilter
-              label="方向"
-              value={direction}
-              allValue="ALL"
-              options={DIRECTION_OPTIONS}
-              onChange={(v) => patchParams({ direction: v })}
-            />
-            <FacetedFilter
-              label="状态"
-              value={state}
-              allValue="ALL"
-              options={STATE_OPTIONS}
-              onChange={(v) => patchParams({ state: v })}
-            />
-            <FacetedFilter
-              label="关联"
-              value={assoc}
-              allValue="ALL"
-              options={ASSOC_OPTIONS}
-              onChange={(v) => patchParams({ assoc: v })}
-            />
-            <FacetedFilter
-              label="撤销"
-              value={hasReversals ? "YES" : "ALL"}
-              allValue="ALL"
-              options={REVERSAL_OPTIONS}
-              onChange={(v) => patchParams({ rev: v })}
-            />
-            <AmountRangeFilter
-              minCents={minAmountCents}
-              maxCents={maxAmountCents}
-              onApply={(min, max) =>
-                patchParams({
-                  min: min !== undefined ? String(min) : undefined,
-                  max: max !== undefined ? String(max) : undefined,
-                })
-              }
-            />
-            <FacetedFilter
-              label="收款账号"
-              value={accountFilter}
-              allValue="ALL"
-              options={accountOptions}
-              hideIfSingle
-              onChange={(v) => patchParams({ account: v })}
-            />
-            <ToolbarDateRange
-              from={occurredFrom}
-              to={occurredTo}
-              onChange={(f, t) => patchParams({ from: f, to: t })}
-              label="入账日期"
-            />
-          </>
-        )}
+        {tab === "entries" && (() => {
+          const extraFilterCount =
+            (direction !== "ALL" ? 1 : 0) +
+            (assoc !== "ALL" ? 1 : 0) +
+            (hasReversals ? 1 : 0) +
+            (accountFilter !== "ALL" ? 1 : 0);
+          return (
+            <>
+              <FacetedFilter
+                label="状态"
+                value={state}
+                allValue="ALL"
+                options={STATE_OPTIONS}
+                onChange={(v) => patchParams({ state: v })}
+              />
+              <AmountRangeFilter
+                minCents={minAmountCents}
+                maxCents={maxAmountCents}
+                onApply={(min, max) =>
+                  patchParams({
+                    min: min !== undefined ? String(min) : undefined,
+                    max: max !== undefined ? String(max) : undefined,
+                  })
+                }
+              />
+              <ToolbarDateRange
+                from={occurredFrom}
+                to={occurredTo}
+                onChange={(f, t) => patchParams({ from: f, to: t })}
+                label="入账日期"
+              />
+              <Popover>
+                <PopoverTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className={cn(
+                        TOOLBAR_CONTROL_CLS,
+                        "gap-1.5 border-dashed bg-background px-2.5 text-xs font-normal",
+                        extraFilterCount > 0 && "border-solid border-foreground/40 bg-accent/50",
+                      )}
+                    />
+                  }
+                >
+                  <SlidersHorizontalIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                  <span>更多筛选</span>
+                  {extraFilterCount > 0 && (
+                    <Badge
+                      variant="secondary"
+                      className="h-4.5 min-w-4.5 rounded-sm px-1 font-mono text-[11px] tabular-nums"
+                    >
+                      {extraFilterCount}
+                    </Badge>
+                  )}
+                </PopoverTrigger>
+                <PopoverContent align="start" className="w-72 p-3.5">
+                  <FieldGroup className="gap-3">
+                    <Field>
+                      <FieldLabel className="text-xs">收支方向</FieldLabel>
+                      <ToolbarSelect
+                        value={direction}
+                        items={DIRECTION_OPTIONS}
+                        ariaLabel="按收支方向筛选"
+                        className="w-full"
+                        onChange={(v) => patchParams({ direction: v })}
+                      />
+                    </Field>
+                    <Field>
+                      <FieldLabel className="text-xs">订单关联</FieldLabel>
+                      <ToolbarSelect
+                        value={assoc}
+                        items={ASSOC_OPTIONS}
+                        ariaLabel="按订单关联筛选"
+                        className="w-full"
+                        onChange={(v) => patchParams({ assoc: v })}
+                      />
+                    </Field>
+                    <Field>
+                      <FieldLabel className="text-xs">撤销记录</FieldLabel>
+                      <ToolbarSelect
+                        value={hasReversals ? "YES" : "ALL"}
+                        items={REVERSAL_OPTIONS}
+                        ariaLabel="按撤销记录筛选"
+                        className="w-full"
+                        onChange={(v) => patchParams({ rev: v })}
+                      />
+                    </Field>
+                    {accountOptions.length > 2 && (
+                      <Field>
+                        <FieldLabel className="text-xs">收款账号</FieldLabel>
+                        <ToolbarSelect
+                          value={accountFilter}
+                          items={accountOptions}
+                          ariaLabel="按收款账号筛选"
+                          className="w-full"
+                          onChange={(v) => patchParams({ account: v })}
+                        />
+                      </Field>
+                    )}
+                  </FieldGroup>
+                </PopoverContent>
+              </Popover>
+            </>
+          );
+        })()}
         {tab === "matches" && (
           <FacetedFilter
             label="状态"
@@ -1057,7 +1113,32 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
               onSortChange={handleSort}
               emptyTitle={dirty ? "没有匹配的流水记录" : "暂无流水记录"}
               emptyDescription={
-                dirty ? "尝试放宽方向、状态、日期或关键词筛选。" : "同步到新的支付宝账单后会展示在此处。"
+                dirty ? "当前筛选条件下没有匹配的流水记录。" : "同步到新的支付宝账单后会展示在此处。"
+              }
+              emptyAction={
+                dirty ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() =>
+                      patchParams({
+                        q: undefined,
+                        direction: undefined,
+                        state: undefined,
+                        assoc: undefined,
+                        rev: undefined,
+                        min: undefined,
+                        max: undefined,
+                        account: undefined,
+                        from: undefined,
+                        to: undefined,
+                      })
+                    }
+                  >
+                    重置筛选
+                  </Button>
+                ) : undefined
               }
               pagination={{
                 hasPrev: paging.hasPrev,
@@ -1152,7 +1233,19 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
               cellClassName="h-auto py-2.5"
               emptyTitle={dirty ? "没有匹配的收款关联" : "暂无收款关联"}
               emptyDescription={
-                dirty ? "尝试切换状态筛选或清空搜索关键词。" : "自动匹配或人工确认的收款记录将展示在此。"
+                dirty ? "当前筛选条件下没有匹配的收款关联。" : "自动匹配或人工确认的收款记录将展示在此。"
+              }
+              emptyAction={
+                dirty ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => patchParams({ q: undefined, mstatus: undefined })}
+                  >
+                    重置筛选
+                  </Button>
+                ) : undefined
               }
               pagination={{
                 hasPrev: paging.hasPrev,

@@ -520,7 +520,7 @@
   font-size: min(var(--checkout-money-size, 2.25rem), calc((100cqi - 0.25rem) / var(--checkout-money-width)));
 }
 button[data-payable-amount][data-checkout-money-digits] {
-  font-size: min(var(--checkout-money-size, 2.25rem), calc((100cqi - 0.25rem) / (var(--checkout-money-width) + 0.65)));
+  font-size: min(var(--checkout-money-size, 2.25rem), calc((100cqi - 0.25rem) / (var(--checkout-money-width) + 1.25)));
 }
 
 .checkout-qr-amount[data-checkout-money-digits] {

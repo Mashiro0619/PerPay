@@ -16,7 +16,6 @@ import {
   ReceiptTextIcon,
   SettingsIcon,
   SlidersHorizontalIcon,
-  ZapIcon,
 } from "lucide-react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
@@ -53,9 +52,9 @@ function isDrillDownRoute(pathname: string): boolean {
 export function MobileBottomNav() {
   const location = useLocation();
   const navigate = useNavigate();
-  const { demoReadOnly, logout } = useAuth();
+  const { logout } = useAuth();
   const { allowNextNavigation } = useDraftNavigation();
-  const { siteId, activeSite, sites, status, workItemCount, openTestPayment } = useWorkspace();
+  const { siteId, activeSite, sites, status, workItemCount } = useWorkspace();
   const [moreOpen, setMoreOpen] = useState(false);
 
   const { impaired: hasRealSystemIssue } = getSystemHealthBadges(status);
@@ -249,21 +248,6 @@ export function MobileBottomNav() {
             })}
           </div>
           <div className="mt-2 flex items-center gap-2 border-t pt-3">
-            {!demoReadOnly && status?.configured && (
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                className="flex-1"
-                onClick={() => {
-                  setMoreOpen(false);
-                  openTestPayment(siteId ?? undefined);
-                }}
-              >
-                <ZapIcon data-icon="inline-start" aria-hidden="true" />
-                测试收款
-              </Button>
-            )}
             <Button
               type="button"
               variant="outline"

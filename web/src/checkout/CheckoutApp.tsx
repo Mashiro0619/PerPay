@@ -1142,6 +1142,7 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
                               )
                             }
                           >
+                            <span aria-hidden="true" className="w-[0.56em] shrink-0" />
                             {formattedAmount}
                             {copiedField === "amount" ? (
                               <Check
@@ -1258,7 +1259,7 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
                             </div>
                             {showOpenInstructions && (
                               <p
-                                className="mx-auto max-w-[21rem] text-center text-xs leading-relaxed text-balance text-muted-foreground"
+                                className="mx-auto max-w-[24rem] text-center text-xs leading-relaxed text-pretty text-muted-foreground"
                                 data-checkout-payment-instructions
                               >
                                 {customPaymentInstructions ? (

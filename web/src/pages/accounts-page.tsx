@@ -3,18 +3,16 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router";
 import {
   AlertCircleIcon,
-  ArrowRightIcon,
   CheckCircle2Icon,
+  ChevronRightIcon,
   CircleDashedIcon,
   CreditCardIcon,
   PlusIcon,
-  RefreshCwIcon,
 } from "lucide-react";
 import { cn } from "cn";
 import {
   api,
   queryClient,
-  refreshOperationalData,
   result,
   type AlipayAccount,
 } from "@/api/client";
@@ -49,14 +47,10 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
-import { accountsKey, statusKey, useWorkspace } from "@/context/workspace";
+import { accountsKey, statusKey } from "@/context/workspace";
 import { compactDateTime, preciseDateTime } from "@/lib/format";
 import { useOperationKey } from "@/lib/idempotency";
-import {
-  ALIPAY_ENV_LABEL,
-  HEALTH_STATE_META,
-  MANUAL_SCAN_UNAVAILABLE_LABEL,
-} from "@/lib/labels";
+import { ALIPAY_ENV_LABEL, HEALTH_STATE_META } from "@/lib/labels";
 import { siteBasePath } from "@/lib/scope";
 
 export function accountReadinessItems(acc: AlipayAccount) {
@@ -81,7 +75,6 @@ export function accountReadinessItems(acc: AlipayAccount) {
 export function AccountsPage() {
   const navigate = useNavigate();
   const { demoReadOnly } = useAuth();
-  const { status } = useWorkspace();
   const getOpKey = useOperationKey();
 
   const [createOpen, setCreateOpen] = useState(false);
@@ -89,8 +82,6 @@ export function AccountsPage() {
   const [appId, setAppId] = useState("");
   const [createError, setCreateError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
-  const [checkingId, setCheckingId] = useState<string | null>(null);
-  const [scanningId, setScanningId] = useState<string | null>(null);
   const [zoomQr, setZoomQr] = useState<{ name: string; payload: string } | null>(null);
 
   const query = useQuery({
@@ -99,12 +90,6 @@ export function AccountsPage() {
   });
 
   const accounts: readonly AlipayAccount[] = query.data?.data ?? [];
-  const manualScan = status?.ledger.manual_scan;
-  const globalScanInFlight = Boolean(status?.ledger.in_flight || manualScan?.request);
-  const globalScanBlockedReason =
-    manualScan && !manualScan.available
-      ? (MANUAL_SCAN_UNAVAILABLE_LABEL[manualScan.unavailable_reason ?? ""] ?? "当前暂不可手动查账")
-      : null;
 
   const handleCreate = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -139,48 +124,6 @@ export function AccountsPage() {
       setCreateError(err instanceof Error ? err.message : "添加失败。");
     } finally {
       setCreating(false);
-    }
-  };
-
-  const handleCheck = async (accountId: string) => {
-    setCheckingId(accountId);
-    try {
-      const res = await result(api.checkAlipayAccount({ path: { accountId }, body: {} }));
-      toast.add({
-        title: res.data.ok ? "支付宝连接验证通过" : "连接验证未通过",
-        description: res.data.message,
-        type: res.data.ok ? "success" : "warning",
-      });
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: accountsKey }),
-        queryClient.invalidateQueries({ queryKey: ["alipay-account", accountId] }),
-        queryClient.invalidateQueries({ queryKey: statusKey }),
-      ]);
-    } catch (err) {
-      toast.add({
-        title: "检测失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setCheckingId(null);
-    }
-  };
-
-  const handleScan = async (accountId: string) => {
-    setScanningId(accountId);
-    try {
-      await result(api.requestLedgerScan({ body: { alipay_account_id: accountId } }));
-      toast.add({ title: "已提交该账号即时查账", type: "success" });
-      await refreshOperationalData();
-    } catch (err) {
-      toast.add({
-        title: "查账失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setScanningId(null);
     }
   };
 
@@ -283,18 +226,17 @@ export function AccountsPage() {
               const detailTo = `/accounts/${encodeURIComponent(acc.id)}`;
               const readiness = accountReadinessItems(acc);
               const doneCount = readiness.filter((r) => r.done).length;
-              const demoUnconnected = status?.ledger.manual_scan?.unavailable_reason === "demo_read_only";
-              const scanDisabled =
-                scanningId === acc.id ||
-                !acc.configured ||
-                !acc.enabled ||
-                isLegacySandbox ||
-                Boolean(globalScanBlockedReason);
+              const showReadiness = !acc.configured;
+              const hasSidePanel = showReadiness || acc.sites.length > 0;
 
               return (
                 <Card
                   key={acc.id}
-                  className="admin-card-interactive group/acc flex flex-col gap-0 overflow-hidden py-0 shadow-xs"
+                  onClick={(e) => {
+                    if ((e.target as HTMLElement).closest("a,button")) return;
+                    void navigate(detailTo);
+                  }}
+                  className="admin-card-interactive group/acc flex cursor-pointer flex-col gap-0 overflow-hidden py-0 shadow-xs"
                 >
                   <div
                     className={cn(
@@ -404,135 +346,90 @@ export function AccountsPage() {
                           )}
                         </div>
                       </div>
-                      <StatusPill spec={readyMeta} size="xs" className="shrink-0" />
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <StatusPill spec={readyMeta} size="xs" className="shrink-0" />
+                        <ChevronRightIcon
+                          aria-hidden="true"
+                          className="size-4 text-muted-foreground/60 transition-transform duration-(--motion-fast) group-hover/acc:translate-x-0.5 group-hover/acc:text-foreground"
+                        />
+                      </div>
                     </div>
 
                     {/* Readiness & bound sites panel (side column on wide single-account hero) */}
-                    <div
-                      className={cn(
-                        "flex flex-col gap-3 px-4 pb-4 sm:px-5",
-                        isSingle &&
-                          "@3xl/main:w-96 @3xl/main:shrink-0 @3xl/main:justify-center @3xl/main:border-l @3xl/main:border-border/70 @3xl/main:bg-muted/15 @3xl/main:py-5",
-                      )}
-                    >
-                      <div className="flex flex-col gap-1.5">
-                        <div className="flex items-center justify-between text-[11px] text-muted-foreground tabular-nums">
-                          <span>接入就绪项</span>
-                          <span className="font-mono">
-                            {doneCount}/{readiness.length}
-                          </span>
-                        </div>
-                        <div className="flex flex-wrap gap-1.5">
-                          {readiness.map((item) => (
-                            <span
-                              key={item.key}
-                              className={cn(
-                                "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px]",
-                                item.done
-                                  ? "border-border/70 bg-background text-foreground"
-                                  : "border-dashed border-warning-foreground/35 bg-warning/15 text-warning-foreground",
-                              )}
-                            >
-                              {item.done ? (
-                                <CheckCircle2Icon
-                                  className="size-3 text-success-foreground"
-                                  aria-hidden="true"
-                                />
-                              ) : (
-                                <CircleDashedIcon className="size-3" aria-hidden="true" />
-                              )}
-                              {item.label}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-
-                      {acc.sites.length > 0 && (
-                        <div className="flex flex-col gap-1.5">
-                          <span className="text-[11px] text-muted-foreground tabular-nums">
-                            已绑定网站（{acc.sites.length}）
-                          </span>
-                          <div className="flex flex-wrap gap-1.5">
-                            {acc.sites.slice(0, isSingle ? 8 : 4).map((s) => (
-                              <Badge
-                                key={s.client_id}
-                                variant="secondary"
-                                title={`管理 ${s.name} 收款路由`}
-                                className="h-5 max-w-full truncate text-[11px] font-normal hover:bg-secondary/80"
-                                render={
-                                  <Link to={`${siteBasePath(s.client_id)}/settings/collection`} />
-                                }
-                              >
-                                {s.name}
-                              </Badge>
-                            ))}
-                            {acc.sites.length > (isSingle ? 8 : 4) && (
-                              <Badge
-                                variant="secondary"
-                                className="h-5 text-[11px] font-normal tabular-nums"
-                              >
-                                +{acc.sites.length - (isSingle ? 8 : 4)}
-                              </Badge>
-                            )}
+                    {hasSidePanel && (
+                      <div
+                        className={cn(
+                          "flex flex-col gap-3 px-4 pb-4 sm:px-5",
+                          isSingle &&
+                            "@3xl/main:w-96 @3xl/main:shrink-0 @3xl/main:justify-center @3xl/main:border-l @3xl/main:border-border/70 @3xl/main:bg-muted/15 @3xl/main:py-5",
+                        )}
+                      >
+                        {showReadiness && (
+                          <div className="flex flex-col gap-1.5">
+                            <div className="flex items-center justify-between text-[11px] text-muted-foreground tabular-nums">
+                              <span>待完成配置</span>
+                              <span className="font-mono">
+                                {doneCount}/{readiness.length}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {readiness.map((item) => (
+                                <span
+                                  key={item.key}
+                                  className={cn(
+                                    "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px]",
+                                    item.done
+                                      ? "border-border/70 bg-background text-foreground"
+                                      : "border-dashed border-warning-foreground/35 bg-warning/15 text-warning-foreground",
+                                  )}
+                                >
+                                  {item.done ? (
+                                    <CheckCircle2Icon
+                                      className="size-3 text-success-foreground"
+                                      aria-hidden="true"
+                                    />
+                                  ) : (
+                                    <CircleDashedIcon className="size-3" aria-hidden="true" />
+                                  )}
+                                  {item.label}
+                                </span>
+                              ))}
+                            </div>
                           </div>
-                        </div>
-                      )}
-                    </div>
-                  </div>
+                        )}
 
-                  <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-border/70 bg-muted/15 px-4 py-2.5 sm:px-5">
-                    {!demoReadOnly ? (
-                      <div className="-ml-2 flex items-center gap-1">
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="xs"
-                          className="text-muted-foreground hover:text-foreground"
-                          title={demoUnconnected ? "本地演示环境未连接支付宝，无法检测连接" : undefined}
-                          disabled={checkingId === acc.id || !acc.configured || isLegacySandbox || demoUnconnected}
-                          onClick={() => void handleCheck(acc.id)}
-                        >
-                          {checkingId === acc.id ? (
-                            <Spinner data-icon="inline-start" aria-hidden="true" />
-                          ) : (
-                            <CheckCircle2Icon data-icon="inline-start" aria-hidden="true" />
-                          )}
-                          测试连接
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="xs"
-                          title={globalScanBlockedReason ?? undefined}
-                          className="text-muted-foreground hover:text-foreground"
-                          disabled={scanDisabled}
-                          onClick={() => void handleScan(acc.id)}
-                        >
-                          {scanningId === acc.id || globalScanInFlight ? (
-                            <Spinner data-icon="inline-start" aria-hidden="true" />
-                          ) : (
-                            <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
-                          )}
-                          {globalScanInFlight ? "查账中" : "查账"}
-                        </Button>
+                        {acc.sites.length > 0 && (
+                          <div className="flex flex-col gap-1.5">
+                            <span className="text-[11px] text-muted-foreground tabular-nums">
+                              已绑定网站 · {acc.sites.length}
+                            </span>
+                            <div className="flex flex-wrap gap-1.5">
+                              {acc.sites.slice(0, isSingle ? 8 : 4).map((s) => (
+                                <Badge
+                                  key={s.client_id}
+                                  variant="secondary"
+                                  title={`管理 ${s.name} 收款路由`}
+                                  className="h-5 max-w-full truncate text-[11px] font-normal hover:bg-secondary/80"
+                                  render={
+                                    <Link to={`${siteBasePath(s.client_id)}/settings/collection`} />
+                                  }
+                                >
+                                  {s.name}
+                                </Badge>
+                              ))}
+                              {acc.sites.length > (isSingle ? 8 : 4) && (
+                                <Badge
+                                  variant="secondary"
+                                  className="h-5 text-[11px] font-normal tabular-nums"
+                                >
+                                  +{acc.sites.length - (isSingle ? 8 : 4)}
+                                </Badge>
+                              )}
+                            </div>
+                          </div>
+                        )}
                       </div>
-                    ) : (
-                      <span />
                     )}
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      className="-mr-2 font-medium text-foreground"
-                      render={<Link to={detailTo} />}
-                      nativeButton={false}
-                    >
-                      配置账号
-                      <ArrowRightIcon
-                        data-icon="inline-end"
-                        aria-hidden="true"
-                        className="transition-transform duration-(--motion-fast) group-hover/acc:translate-x-0.5"
-                      />
-                    </Button>
                   </div>
                 </Card>
               );

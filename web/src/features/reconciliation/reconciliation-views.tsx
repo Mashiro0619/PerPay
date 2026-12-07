@@ -867,9 +867,9 @@ export function ConflictDetailView({
       title={isSingleRecordView ? "隔离记录字段" : "逐字段差异对比"}
       description={
         isSingleRecordView
-          ? "该记录因格式或关键字段缺失被隔离，异常字段已标红"
+          ? "该记录因格式或关键字段缺失被隔离"
           : attentionRows.length > 0
-            ? `${attentionRows.length} 项存在差异或异常（已置顶标红）· ${matchingRows.length} 项一致`
+            ? `${attentionRows.length} 项差异 · ${matchingRows.length} 项一致`
             : "当前对照字段均一致"
       }
     >

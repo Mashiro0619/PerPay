@@ -268,11 +268,9 @@ export function CheckoutLivePreview({
 
   const paymentHeader = (
     <div className="flex flex-wrap items-center justify-center gap-1.5">
-      <span className="inline-flex items-center gap-1 text-xs font-semibold text-foreground">
+      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
         {state === "UNPAID" ? (
-          <span className="inline-flex size-4.5 items-center justify-center">
-            <AlipayLogo />
-          </span>
+          <AlipayLogo className="size-4 md:size-4" />
         ) : StateIcon ? (
           <span
             className={cn(
@@ -301,6 +299,7 @@ export function CheckoutLivePreview({
   const amountHero = (
     <div className="flex flex-col items-center gap-1">
       <div className="flex items-center justify-center gap-1">
+        {state === "UNPAID" && <span aria-hidden="true" className="size-3 shrink-0" />}
         <span className="text-2xl font-semibold tracking-tight text-foreground tabular-nums">
           {SAMPLE_AMOUNT}
         </span>

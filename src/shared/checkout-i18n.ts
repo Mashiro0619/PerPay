@@ -383,7 +383,7 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
       mobileLaunch: (amount) =>
         `点「打开支付宝」或扫码，严格按 ${amount} 付款`,
       mobileScan: (amount) =>
-        `点击二维码放大保存后用支付宝扫码，严格按 ${amount} 付款`,
+        `保存二维码后用支付宝扫一扫，严格按 ${amount} 付款`,
     },
     summary: {
       regionLabel: "订单信息",
@@ -391,8 +391,8 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
       product: "商品",
       merchantOrderNo: "商家订单号",
       originalAmount: "商品原价",
-      adjustment: "自动核对微调",
-      adjustmentBadge: (offset) => `已微调 +${offset} 核销`,
+      adjustment: "尾数微调",
+      adjustmentBadge: (offset) => `尾数微调 +${offset}`,
       actualPayable: "实际应付",
       refundFullTitle: "订单已有全额退款记录",
       refundPartialTitle: "订单已有部分退款记录",
@@ -553,7 +553,7 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
       mobileLaunch: (amount) =>
         `點「開啟支付寶」或掃碼，嚴格按 ${amount} 付款`,
       mobileScan: (amount) =>
-        `點擊 QR Code 放大儲存後用支付寶掃碼，嚴格按 ${amount} 付款`,
+        `儲存 QR Code 後用支付寶掃一掃，嚴格按 ${amount} 付款`,
     },
     summary: {
       regionLabel: "訂單資訊",
@@ -561,8 +561,8 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
       product: "商品",
       merchantOrderNo: "商家訂單編號",
       originalAmount: "商品原價",
-      adjustment: "自動核對微調",
-      adjustmentBadge: (offset) => `已微調 +${offset} 核銷`,
+      adjustment: "尾數微調",
+      adjustmentBadge: (offset) => `尾數微調 +${offset}`,
       actualPayable: "實際應付",
       refundFullTitle: "訂單已有全額退款紀錄",
       refundPartialTitle: "訂單已有部分退款紀錄",
@@ -723,7 +723,7 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
       mobileLaunch: (amount) =>
         `Tap "Open Alipay" or scan to pay the exact amount ${amount}.`,
       mobileScan: (amount) =>
-        `Tap the QR code to save and scan in Alipay for the exact amount ${amount}.`,
+        `Save the QR code and scan in Alipay for the exact amount ${amount}.`,
     },
     summary: {
       regionLabel: "Order summary",

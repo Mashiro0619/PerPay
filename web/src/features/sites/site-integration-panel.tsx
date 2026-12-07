@@ -28,7 +28,6 @@ import { MetaRow } from "@/components/detail-layout";
 import { Disclosure } from "@/components/disclosure";
 import { ErrorState } from "@/components/error-state";
 import { SecretDialog } from "@/components/secret-dialog";
-import { StatusPill } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -170,8 +169,8 @@ export function SiteIntegrationPanel({
       ? [
           `PERPAY_GATEWAY_URL=${gatewayOrigin}`,
           `PERPAY_CLIENT_ID=${publicClientId}`,
-          `PERPAY_API_SECRET=<点击上方「查看」获取>`,
-          `PERPAY_WEBHOOK_SECRET=<点击上方「查看」获取>`,
+          `PERPAY_API_SECRET=<YOUR_API_SECRET>`,
+          `PERPAY_WEBHOOK_SECRET=<YOUR_WEBHOOK_SECRET>`,
           ``,
           `# 签名请求头：`,
           `# X-PerPay-Signature-Version`,
@@ -183,14 +182,14 @@ export function SiteIntegrationPanel({
       : protocol === "epay_v1"
         ? [
             `EPAY_API_URL=${gatewayOrigin}/`,
-            `EPAY_PID=${epay?.pid ?? "<商户 PID>"}`,
-            `EPAY_KEY=<点击上方「查看」获取 V1 商户密钥>`,
+            `EPAY_PID=${epay?.pid ?? "<YOUR_EPAY_PID>"}`,
+            `EPAY_KEY=<YOUR_EPAY_KEY>`,
           ].join("\n")
         : [
             `EPAY_V2_API_URL=${gatewayOrigin}`,
-            `EPAY_V2_PID=${epay?.pid ?? "<商户 PID>"}`,
-            `EPAY_V2_MERCHANT_PRIVATE_KEY=<点击上方「查看」获取商户私钥>`,
-            `EPAY_V2_PLATFORM_PUBLIC_KEY=<点击上方「查看」获取平台公钥>`,
+            `EPAY_V2_PID=${epay?.pid ?? "<YOUR_EPAY_PID>"}`,
+            `EPAY_V2_MERCHANT_PRIVATE_KEY=<YOUR_MERCHANT_PRIVATE_KEY>`,
+            `EPAY_V2_PLATFORM_PUBLIC_KEY=<YOUR_PLATFORM_PUBLIC_KEY>`,
           ].join("\n");
 
   const handleViewSiteSecret = async (kind: "api_secret" | "webhook_secret", title: string) => {
@@ -422,32 +421,17 @@ export function SiteIntegrationPanel({
             );
           })}
         </ToggleGroup>
-        <div className="flex flex-wrap items-center gap-2">
-          {protocol === "native" ? (
-            <StatusPill label="默认启用" tone="success" size="xs" />
-          ) : epay ? (
-            <StatusPill
-              label={
-                (protocol === "epay_v1" ? epay.v1_enabled : epay.v2_enabled) ? "已启用" : "未启用"
-              }
-              tone={
-                (protocol === "epay_v1" ? epay.v1_enabled : epay.v2_enabled) ? "success" : "muted"
-              }
-              size="xs"
-            />
-          ) : null}
-          {!demoReadOnly && (
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              onClick={() => openTestPayment(site.client_id)}
-            >
-              <FlaskConicalIcon data-icon="inline-start" aria-hidden="true" />
-              发起测试收款
-            </Button>
-          )}
-        </div>
+        {!demoReadOnly && (
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            onClick={() => openTestPayment(site.client_id)}
+          >
+            <FlaskConicalIcon data-icon="inline-start" aria-hidden="true" />
+            发起测试收款
+          </Button>
+        )}
       </div>
 
       {/* Setup readiness strip */}
@@ -479,16 +463,6 @@ export function SiteIntegrationPanel({
             )}
             {hasNotifyOrigin ? "回调域名已配置" : "未配置回调域名"}
           </span>
-          {protocol !== "native" && epay && (
-            <span className="inline-flex items-center gap-1.5 text-foreground">
-              {activeProtocolEnabled ? (
-                <CheckCircle2Icon className="size-3.5 text-success-foreground" aria-hidden="true" />
-              ) : (
-                <AlertCircleIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
-              )}
-              {activeProtocolEnabled ? "协议已启用" : "协议开关未开启"}
-            </span>
-          )}
         </div>
         {!hasNotifyOrigin && (
           <Link
