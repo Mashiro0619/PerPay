@@ -1,0 +1,405 @@
+import { useId, useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { BookmarkPlusIcon, CopyIcon, DownloadIcon, LayersIcon } from "lucide-react";
+import { api, queryClient, result, type Site } from "@/api/client";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Spinner } from "@/components/ui/spinner";
+import { toast } from "@/components/ui/toast";
+import { useWorkspace } from "@/context/workspace";
+import {
+  CHECKOUT_BRAND_ACCENT_LABELS,
+  CHECKOUT_DESKTOP_LAYOUT_LABELS,
+  type SiteCheckoutDisplay,
+} from "../../../../src/shared/checkout-display";
+import { CHECKOUT_LOCALE_LABELS } from "../../../../src/shared/checkout-i18n";
+import { normalizeSiteDisplay } from "./checkout-preview";
+
+type TemplateModal = "copy-site" | "apply-defaults" | "save-defaults" | null;
+
+function mergeDisplayTemplate(
+  target: SiteCheckoutDisplay,
+  source: SiteCheckoutDisplay,
+  options: { includeLogo: boolean; includeIdentity: boolean },
+): SiteCheckoutDisplay {
+  return {
+    ...source,
+    checkout_logo_png_base64: options.includeLogo
+      ? source.checkout_logo_png_base64
+      : target.checkout_logo_png_base64,
+    checkout_name: options.includeIdentity ? source.checkout_name : target.checkout_name,
+    checkout_help_url: options.includeIdentity ? source.checkout_help_url : target.checkout_help_url,
+    checkout_help_label: options.includeIdentity
+      ? source.checkout_help_label
+      : target.checkout_help_label,
+  };
+}
+
+function DisplaySummaryBadges({ display }: { display: SiteCheckoutDisplay }) {
+  const layout =
+    CHECKOUT_DESKTOP_LAYOUT_LABELS[display.checkout_desktop_layout] ??
+    display.checkout_desktop_layout;
+  const accent =
+    CHECKOUT_BRAND_ACCENT_LABELS[display.checkout_brand_accent] ?? display.checkout_brand_accent;
+  const locale = CHECKOUT_LOCALE_LABELS[display.checkout_locale] ?? display.checkout_locale;
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      <Badge variant="outline" className="text-[11px]">
+        布局：{layout}
+      </Badge>
+      <Badge variant="outline" className="text-[11px]">
+        主题色：{accent}
+      </Badge>
+      <Badge variant="outline" className="text-[11px]">
+        语言：{locale}
+      </Badge>
+      <Badge variant="outline" className="text-[11px]">
+        {display.checkout_logo_png_base64 ? "含自定义 Logo" : "默认图标"}
+      </Badge>
+    </div>
+  );
+}
+
+/**
+ * Multi-site Checkout Studio template actions:
+ * - Copy appearance from another site
+ * - Apply global new-site default template
+ * - Save current appearance as global new-site default
+ */
+export function CheckoutTemplateMenu({
+  currentSiteId,
+  currentDisplay,
+  disabled = false,
+  onApply,
+}: {
+  currentSiteId: string;
+  currentDisplay: SiteCheckoutDisplay;
+  disabled?: boolean;
+  onApply: (next: SiteCheckoutDisplay) => void;
+}) {
+  const idPrefix = useId();
+  const { sites } = useWorkspace();
+  const otherSites = useMemo(
+    () => sites.filter((s) => s.client_id !== currentSiteId),
+    [sites, currentSiteId],
+  );
+
+  const [modal, setModal] = useState<TemplateModal>(null);
+  const [sourceSiteId, setSourceSiteId] = useState<string>("");
+  const [includeLogo, setIncludeLogo] = useState(true);
+  const [includeIdentity, setIncludeIdentity] = useState(false);
+  const [savingDefaults, setSavingDefaults] = useState(false);
+
+  const defaultsQuery = useQuery({
+    queryKey: ["site-defaults"],
+    enabled: modal === "apply-defaults" || modal === "save-defaults",
+    queryFn: ({ signal }) => result(api.getSiteDefaults({ signal })),
+  });
+
+  const selectedSourceSite: Site | undefined = useMemo(
+    () => otherSites.find((s) => s.client_id === sourceSiteId) ?? otherSites[0],
+    [otherSites, sourceSiteId],
+  );
+
+  const openModal = (next: Exclude<TemplateModal, null>) => {
+    setIncludeLogo(true);
+    setIncludeIdentity(false);
+    if (next === "copy-site") {
+      setSourceSiteId(otherSites[0]?.client_id ?? "");
+    }
+    setModal(next);
+  };
+
+  const handleApplyFromSite = () => {
+    if (!selectedSourceSite) return;
+    const sourceDisplay = normalizeSiteDisplay(selectedSourceSite.configuration.policy.display);
+    onApply(mergeDisplayTemplate(currentDisplay, sourceDisplay, { includeLogo, includeIdentity }));
+    toast.add({
+      title: `已从「${selectedSourceSite.configuration.name}」套用外观`,
+      description: "请检查实时预览，确认后点击「保存更改」生效。",
+      type: "success",
+    });
+    setModal(null);
+  };
+
+  const handleApplyDefaults = () => {
+    const defaultsData = defaultsQuery.data?.data;
+    if (!defaultsData) return;
+    const sourceDisplay = normalizeSiteDisplay(defaultsData.policy.display);
+    onApply(mergeDisplayTemplate(currentDisplay, sourceDisplay, { includeLogo, includeIdentity }));
+    toast.add({
+      title: "已套用新站点默认外观模板",
+      description: "请检查实时预览，确认后点击「保存更改」生效。",
+      type: "success",
+    });
+    setModal(null);
+  };
+
+  const handleSaveAsDefaults = async () => {
+    const defaultsData = defaultsQuery.data?.data;
+    if (!defaultsData) return;
+    setSavingDefaults(true);
+    try {
+      const targetDisplay = normalizeSiteDisplay(defaultsData.policy.display);
+      const nextDisplay = mergeDisplayTemplate(targetDisplay, currentDisplay, {
+        includeLogo,
+        includeIdentity,
+      });
+      const res = await result(
+        api.updateSiteDefaults({
+          body: {
+            revision: defaultsData.revision,
+            policy: {
+              ...defaultsData.policy,
+              display: nextDisplay,
+            },
+          },
+        }),
+      );
+      queryClient.setQueryData(["site-defaults"], res);
+      toast.add({
+        title: "已保存为新站点默认外观",
+        description: "后续新建业务网站将默认沿用此收银台外观。",
+        type: "success",
+      });
+      setModal(null);
+    } catch (err) {
+      toast.add({
+        title: "保存默认模板失败",
+        description: err instanceof Error ? err.message : undefined,
+        type: "error",
+      });
+    } finally {
+      setSavingDefaults(false);
+    }
+  };
+
+  const optionVerb = modal === "save-defaults" ? "保存" : "复制";
+  const optionFields = (
+    <FieldGroup>
+      <Field orientation="horizontal" className="items-start gap-2.5">
+        <Checkbox
+          id={`${idPrefix}-logo`}
+          checked={includeLogo}
+          disabled={savingDefaults}
+          onCheckedChange={(c) => setIncludeLogo(Boolean(c))}
+        />
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <FieldLabel htmlFor={`${idPrefix}-logo`} className="cursor-pointer text-[13px]">
+            同时{optionVerb}商户 Logo
+          </FieldLabel>
+          <FieldDescription className="text-xs">
+            {modal === "save-defaults"
+              ? "取消勾选时保留现有新站点默认 Logo。"
+              : "取消勾选时保留当前网站已上传的 Logo。"}
+          </FieldDescription>
+        </div>
+      </Field>
+      <Field orientation="horizontal" className="items-start gap-2.5">
+        <Checkbox
+          id={`${idPrefix}-identity`}
+          checked={includeIdentity}
+          disabled={savingDefaults}
+          onCheckedChange={(c) => setIncludeIdentity(Boolean(c))}
+        />
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <FieldLabel htmlFor={`${idPrefix}-identity`} className="cursor-pointer text-[13px]">
+            同时{optionVerb}收银台名称与帮助链接
+          </FieldLabel>
+          <FieldDescription className="text-xs">
+            {modal === "save-defaults"
+              ? "默认不覆盖新站点默认模板中的名称与帮助链接。"
+              : "默认保留当前网站专属名称与客服链接，避免误覆盖。"}
+          </FieldDescription>
+        </div>
+      </Field>
+    </FieldGroup>
+  );
+
+  return (
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger
+          render={
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              disabled={disabled}
+              className="shrink-0 text-muted-foreground hover:text-foreground"
+            />
+          }
+        >
+          <LayersIcon data-icon="inline-start" aria-hidden="true" />
+          模板
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-52">
+          <DropdownMenuGroup>
+            {otherSites.length > 0 && (
+              <DropdownMenuItem onClick={() => openModal("copy-site")}>
+                <CopyIcon aria-hidden="true" />
+                从其他网站复制外观
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuItem onClick={() => openModal("apply-defaults")}>
+              <DownloadIcon aria-hidden="true" />
+              套用新站点默认模板
+            </DropdownMenuItem>
+          </DropdownMenuGroup>
+          <DropdownMenuSeparator />
+          <DropdownMenuGroup>
+            <DropdownMenuItem onClick={() => openModal("save-defaults")}>
+              <BookmarkPlusIcon aria-hidden="true" />
+              保存为新站点默认
+            </DropdownMenuItem>
+          </DropdownMenuGroup>
+        </DropdownMenuContent>
+      </DropdownMenu>
+
+      <Dialog open={modal !== null} onOpenChange={(o) => !savingDefaults && !o && setModal(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader className="min-w-0 pr-8">
+            <DialogTitle className="leading-snug">
+              {modal === "copy-site"
+                ? "从其他网站复制收银台外观"
+                : modal === "apply-defaults"
+                  ? "套用新站点默认模板"
+                  : "保存为新站点默认外观"}
+            </DialogTitle>
+            <DialogDescription>
+              {modal === "copy-site"
+                ? "将所选网站的收银台外观载入当前草稿，保存前可随时预览调整。"
+                : modal === "apply-defaults"
+                  ? "从全局「查账与默认」配置载入收银台外观模板到当前草稿。"
+                  : "仅更新全局默认收银台外观，不影响其他已创建网站的现有配置。"}
+            </DialogDescription>
+          </DialogHeader>
+
+          {modal === "copy-site" && (
+            <div className="flex flex-col gap-4">
+              <Field>
+                <FieldLabel htmlFor={`${idPrefix}-source-site`}>来源网站</FieldLabel>
+                <Select
+                  value={selectedSourceSite?.client_id ?? ""}
+                  items={otherSites.map((s) => ({
+                    value: s.client_id,
+                    label: s.configuration.name,
+                  }))}
+                  onValueChange={(v) => {
+                    if (typeof v === "string") setSourceSiteId(v);
+                  }}
+                >
+                  <SelectTrigger id={`${idPrefix}-source-site`} className="w-full">
+                    <SelectValue placeholder="选择来源网站" />
+                  </SelectTrigger>
+                  <SelectContent align="start" alignItemWithTrigger={false}>
+                    <SelectGroup>
+                      {otherSites.map((s) => (
+                        <SelectItem key={s.client_id} value={s.client_id}>
+                          {s.configuration.name}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              </Field>
+              {selectedSourceSite && (
+                <DisplaySummaryBadges
+                  display={normalizeSiteDisplay(selectedSourceSite.configuration.policy.display)}
+                />
+              )}
+              {optionFields}
+            </div>
+          )}
+
+          {(modal === "apply-defaults" || modal === "save-defaults") && (
+            <div className="flex flex-col gap-4">
+              {defaultsQuery.isPending ? (
+                <Skeleton className="h-16 w-full rounded-lg" />
+              ) : defaultsQuery.error || !defaultsQuery.data?.data ? (
+                <p className="text-xs text-danger-foreground">
+                  读取新站点默认模板失败，请关闭后重试。
+                </p>
+              ) : (
+                <>
+                  <DisplaySummaryBadges
+                    display={
+                      modal === "save-defaults"
+                        ? currentDisplay
+                        : normalizeSiteDisplay(defaultsQuery.data.data.policy.display)
+                    }
+                  />
+                  {optionFields}
+                </>
+              )}
+            </div>
+          )}
+
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={savingDefaults}
+              onClick={() => setModal(null)}
+            >
+              取消
+            </Button>
+            {modal === "copy-site" ? (
+              <Button
+                type="button"
+                disabled={!selectedSourceSite}
+                onClick={handleApplyFromSite}
+              >
+                套用到草稿
+              </Button>
+            ) : modal === "apply-defaults" ? (
+              <Button
+                type="button"
+                disabled={!defaultsQuery.data?.data}
+                onClick={handleApplyDefaults}
+              >
+                套用到草稿
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                disabled={savingDefaults || !defaultsQuery.data?.data}
+                onClick={() => void handleSaveAsDefaults()}
+              >
+                {savingDefaults && <Spinner data-icon="inline-start" aria-hidden="true" />}
+                保存为默认
+              </Button>
+            )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}

@@ -42,11 +42,11 @@ import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
 import {
   money,
-  parseSignedDecimalToCents,
   preciseDateTime,
   shortId,
   signedMoneyDelta,
 } from "@/lib/format";
+import { buildConflictComparison, type ConflictComparisonRow } from "@/lib/conflict-comparison";
 import { useOperationKey } from "@/lib/idempotency";
 import {
   auditFieldLabel,
@@ -96,14 +96,6 @@ function readDetailString(details: Record<string, unknown> | undefined, key: str
 function readDetailNumber(details: Record<string, unknown> | undefined, key: string): number | null {
   const v = details?.[key];
   return typeof v === "number" && Number.isFinite(v) ? v : null;
-}
-
-function formatDateTimeWithMs(iso: string, showMs: boolean): string {
-  const base = preciseDateTime(iso);
-  if (!showMs || base === "—") return base;
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return base;
-  return `${base}.${String(d.getMilliseconds()).padStart(3, "0")}`;
 }
 
 function formatTimeDelta(fromIso: string, toIso: string): string | null {
@@ -707,113 +699,10 @@ export function ConflictDetailView({
     }
   };
 
-  const normalizeDirection = (raw: string | null | undefined): "CREDIT" | "DEBIT" | null => {
-    if (!raw) return null;
-    const key = raw.trim().toUpperCase();
-    if (key === "CREDIT" || key === "收入" || key === "IN") return "CREDIT";
-    if (key === "DEBIT" || key === "支出" || key === "OUT") return "DEBIT";
-    return null;
-  };
-
-  const formatIncomingDirection = (raw: string | null | undefined): string => {
-    if (!raw) return "—";
-    const norm = normalizeDirection(raw);
-    return norm ? (LEDGER_DIRECTION_LABEL[norm] ?? raw) : raw;
-  };
-
-  const formatIncomingAmount = (
-    raw: string | null | undefined,
-    directionRaw: string | null | undefined,
-  ): string => {
-    if (!raw) return "—";
-    const parsed = parseSignedDecimalToCents(raw);
-    if (parsed !== null) {
-      if (parsed < 0) return `-${money(Math.abs(parsed))}`;
-      if (normalizeDirection(directionRaw) === "DEBIT") return `-${money(parsed)}`;
-      return money(parsed);
-    }
-    return raw;
-  };
-
-  const existingPrecision =
-    readDetailNumber(conflict.details, "existing_occurred_at_precision_milliseconds") ??
-    existing?.occurred_at_precision_milliseconds ??
-    1000;
-  const incomingPrecision =
-    readDetailNumber(conflict.details, "incoming_occurred_at_precision_milliseconds") ?? 1000;
-  const showMilliseconds =
-    existingPrecision < 1000 ||
-    incomingPrecision < 1000 ||
-    Boolean(incoming?.occurred_at_text && /\.\d{1,3}/.test(incoming.occurred_at_text));
-
-  const formatIncomingTime = (raw: string | null | undefined): string => {
-    if (!raw) return "—";
-    const trimmed = raw.trim();
-    if (/^\d{4}-\d{2}-\d{2}[T ]/.test(trimmed)) {
-      const hasZone = /(?:[zZ]|[+-]\d{2}:?\d{2})$/.test(trimmed);
-      const normalized = hasZone ? trimmed : `${trimmed.replace(" ", "T")}+08:00`;
-      const parsed = Date.parse(normalized);
-      if (!Number.isNaN(parsed)) {
-        return formatDateTimeWithMs(new Date(parsed).toISOString(), showMilliseconds);
-      }
-    }
-    return raw;
-  };
-
-  const allDiffRows: Array<{ label: string; before: string; after: string }> = [
-    {
-      label: "外部流水号",
-      before: existing?.external_event_id ?? "—",
-      after: incoming?.external_event_id ?? "—",
-    },
-    {
-      label: "金额",
-      before: existing
-        ? `${existing.direction === "DEBIT" ? "-" : ""}${money(existing.amount_cents)}`
-        : "—",
-      after: formatIncomingAmount(incoming?.amount_text, incoming?.direction_text),
-    },
-    {
-      label: "方向",
-      before: existing ? (LEDGER_DIRECTION_LABEL[existing.direction] ?? existing.direction) : "—",
-      after: formatIncomingDirection(incoming?.direction_text),
-    },
-    {
-      label: "入账时间",
-      before: existing ? formatDateTimeWithMs(existing.occurred_at, showMilliseconds) : "—",
-      after: formatIncomingTime(incoming?.occurred_at_text),
-    },
-    ...(showMilliseconds
-      ? [
-          {
-            label: "时间精度",
-            before: existing ? `${existingPrecision} ms` : "—",
-            after: incoming ? `${incomingPrecision} ms` : "—",
-          },
-        ]
-      : []),
-    {
-      label: "支付宝业务号",
-      before: existing?.alipay_order_no ?? "—",
-      after: incoming?.alipay_order_no ?? "—",
-    },
-    {
-      label: "商户订单号",
-      before: existing?.merchant_order_no ?? "—",
-      after: incoming?.merchant_order_no ?? "—",
-    },
-    {
-      label: "对方账户",
-      before: existing?.other_account ?? "—",
-      after: incoming?.other_account ?? "—",
-    },
-    {
-      label: "备注",
-      before: existing?.trans_memo ?? "—",
-      after: incoming?.trans_memo ?? "—",
-    },
-  ];
-  const diffRows = allDiffRows.filter((r) => r.before !== "—" || r.after !== "—");
+  const comparisonRows = buildConflictComparison(detail);
+  const canCompareBoth = Boolean(existing && incoming);
+  const attentionRows = comparisonRows.filter((r) => r.differs || r.invalid);
+  const matchingRows = comparisonRows.filter((r) => !r.differs && !r.invalid);
   const isSingleRecordView = !existing && Boolean(incoming);
 
   const existingRawPageId = readDetailString(conflict.details, "existing_raw_page_id");
@@ -857,11 +746,12 @@ export function ConflictDetailView({
   );
 
   const variantCard = isRawVariant && (existingFp || incomingFp || existingRawPageId || incomingRawPageId) && (
-    <SectionBlock
-      title="拉取内容核对"
-      description="同一时间段两次从支付宝拉取的账单内容摘要存在差异"
+    <Disclosure
+      variant="bordered"
+      label="拉取内容核对（摘要与页指纹）"
+      hint="同一时段两次拉取结果存在差异"
     >
-      <div className="rounded-lg border bg-card px-4 py-3">
+      <div className="flex flex-col">
         {existingRawPageId && (
           <MetaRow
             label="已有原始页 ID"
@@ -893,61 +783,111 @@ export function ConflictDetailView({
           />
         )}
       </div>
-    </SectionBlock>
+    </Disclosure>
   );
 
-  const diffSection = (existing || incoming) && diffRows.length > 0 && (
+  const renderComparisonTable = (rows: readonly ConflictComparisonRow[], tableLabel: string) => (
+    <div className="overflow-hidden rounded-lg border bg-card">
+      <Table containerLabel={tableLabel}>
+        <TableHeader className="bg-muted">
+          <TableRow className="hover:bg-transparent">
+            <TableHead className="w-28 pl-4 text-xs sm:w-32">字段</TableHead>
+            {isSingleRecordView ? (
+              <TableHead className="pr-4 text-xs">本次收到原始值</TableHead>
+            ) : (
+              <>
+                <TableHead className="text-xs">本次收到新值</TableHead>
+                <TableHead className="pr-4 text-xs">已有入账旧值</TableHead>
+              </>
+            )}
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {rows.map((r) => {
+            const flagged = r.differs || r.invalid;
+            return (
+              <TableRow
+                key={r.name}
+                className={cn(flagged && "bg-danger/15 hover:bg-danger/25")}
+              >
+                <TableCell className="pl-4 text-xs text-muted-foreground">
+                  <span className="inline-flex flex-wrap items-center gap-1.5">
+                    <span className={cn(flagged && "font-medium text-foreground")}>{r.name}</span>
+                    {r.invalid ? (
+                      <Badge variant="destructive" className="h-4 px-1 text-[10px]">
+                        异常
+                      </Badge>
+                    ) : r.differs && canCompareBoth ? (
+                      <Badge
+                        variant="outline"
+                        className="h-4 border-danger-foreground/30 px-1 text-[10px] text-danger-foreground"
+                      >
+                        差异
+                      </Badge>
+                    ) : null}
+                  </span>
+                </TableCell>
+                {isSingleRecordView ? (
+                  <TableCell
+                    className={cn(
+                      "pr-4 font-mono text-xs whitespace-normal break-all",
+                      r.invalid && "font-medium text-danger-foreground",
+                    )}
+                  >
+                    {r.incoming ?? "未提供"}
+                  </TableCell>
+                ) : (
+                  <>
+                    <TableCell
+                      className={cn(
+                        "font-mono text-xs whitespace-normal break-all",
+                        flagged && "font-medium text-danger-foreground",
+                      )}
+                    >
+                      {r.incoming ?? "—"}
+                    </TableCell>
+                    <TableCell className="pr-4 font-mono text-xs whitespace-normal break-all text-foreground/85">
+                      {r.existing ?? "—"}
+                    </TableCell>
+                  </>
+                )}
+              </TableRow>
+            );
+          })}
+        </TableBody>
+      </Table>
+    </div>
+  );
+
+  const diffSection = (existing || incoming) && comparisonRows.length > 0 && (
     <SectionBlock
-      title={isSingleRecordView ? "隔离记录字段" : "字段对比"}
+      title={isSingleRecordView ? "隔离记录字段" : "逐字段差异对比"}
       description={
         isSingleRecordView
-          ? "该记录因格式或关键字段缺失被直接隔离，账本中无对应既有记录"
-          : "差异字段已使用柔和高亮标出，双方均为空的字段已折叠"
+          ? "该记录因格式或关键字段缺失被隔离，异常字段已标红"
+          : attentionRows.length > 0
+            ? `${attentionRows.length} 项存在差异或异常（已置顶标红）· ${matchingRows.length} 项一致`
+            : "当前对照字段均一致"
       }
     >
-      <div className="overflow-hidden rounded-lg border bg-card">
-        <Table containerLabel={isSingleRecordView ? "隔离原始记录" : "账本冲突对比"}>
-          <TableHeader className="bg-muted">
-            <TableRow className="hover:bg-transparent">
-              <TableHead className="w-24 pl-4 text-xs sm:w-28">字段</TableHead>
-              {isSingleRecordView ? (
-                <TableHead className="pr-4 text-xs">新拉取原始值</TableHead>
-              ) : (
-                <>
-                  <TableHead className="text-xs">已有记录</TableHead>
-                  <TableHead className="pr-4 text-xs">新拉取记录</TableHead>
-                </>
-              )}
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {diffRows.map((r) => {
-              const differs = Boolean(existing && incoming && r.before !== r.after);
-              return (
-                <TableRow
-                  key={r.label}
-                  className={cn(differs && "bg-warning/45 hover:bg-warning/60")}
-                >
-                  <TableCell className="pl-4 text-xs text-muted-foreground">{r.label}</TableCell>
-                  {isSingleRecordView ? (
-                    <TableCell className="pr-4 font-mono text-xs whitespace-normal break-all">
-                      {r.after}
-                    </TableCell>
-                  ) : (
-                    <>
-                      <TableCell className="font-mono text-xs whitespace-normal break-all">
-                        {r.before}
-                      </TableCell>
-                      <TableCell className="pr-4 font-mono text-xs whitespace-normal break-all">
-                        {r.after}
-                      </TableCell>
-                    </>
-                  )}
-                </TableRow>
-              );
-            })}
-          </TableBody>
-        </Table>
+      <div className="flex flex-col gap-3">
+        {canCompareBoth ? (
+          <>
+            {attentionRows.length > 0 &&
+              renderComparisonTable(attentionRows, "账本冲突差异字段对比")}
+            {matchingRows.length > 0 && (
+              <Disclosure
+                variant="bordered"
+                label={`一致字段（${matchingRows.length}）`}
+                defaultOpen={attentionRows.length === 0}
+              >
+                {renderComparisonTable(matchingRows, "账本冲突一致字段对照")}
+              </Disclosure>
+            )}
+          </>
+        ) : (
+          renderComparisonTable(comparisonRows, "隔离原始记录字段")
+        )}
       </div>
     </SectionBlock>
   );

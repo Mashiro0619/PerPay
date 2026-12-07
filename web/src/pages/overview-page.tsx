@@ -357,8 +357,18 @@ const KPI_CARD_BASE =
 export function OverviewPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { siteId, accounts, status, settings, siteName, workItemCount, workItemsSummary, workItemsLoading } =
-    useWorkspace();
+  const {
+    siteId,
+    sites,
+    accounts,
+    status,
+    settings,
+    siteName,
+    workItemCount,
+    workItemsSummary,
+    workItemsLoading,
+    openTestPayment,
+  } = useWorkspace();
 
   const range = parseRange(searchParams.get("range"));
   const metric = parseMetric(searchParams.get("metric"));
@@ -608,27 +618,108 @@ export function OverviewPage() {
   return (
     <div className="admin-panel-enter flex flex-1 flex-col gap-4 md:gap-5">
       {status && !status.configured && !siteId && (
-        <Alert>
-          <AlertTitle>尚未完成首次收款配置</AlertTitle>
-          <AlertDescription>
-            添加支付宝收款账号并绑定业务网站后，即可开始接收订单与自动对账。
-          </AlertDescription>
-          <AlertAction className="flex items-center gap-2">
-            <Button
-              size="xs"
-              variant={hasReadyAccount ? "outline" : "default"}
-              render={<Link to="/accounts" />}
-              nativeButton={false}
-            >
-              配置账号
-            </Button>
-            {hasReadyAccount && (
-              <Button size="xs" render={<Link to="/sites/new" />} nativeButton={false}>
-                新建网站
-              </Button>
-            )}
-          </AlertAction>
-        </Alert>
+        <Card className="gap-4 py-4 shadow-xs sm:py-5">
+          <CardHeader className="gap-1">
+            <CardTitle className="text-base">3 步完成首次收款配置</CardTitle>
+            <CardDescription>
+              按顺序配置支付宝收款账号与业务网站后，即可发起测试收款并开启自动对账。
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="grid grid-cols-1 gap-3 @3xl/main:grid-cols-3">
+            {[
+              {
+                step: 1,
+                done: hasReadyAccount,
+                current: !hasReadyAccount,
+                title: "配置支付宝收款账号",
+                desc: hasReadyAccount
+                  ? "已存在可用的支付宝收款账号。"
+                  : "填写 AppID 与密钥，让系统能够自动查询收款账单。",
+                cta: hasReadyAccount ? "管理账号" : "前往配置账号",
+                to: "/accounts",
+              },
+              {
+                step: 2,
+                done: sites.length > 0,
+                current: hasReadyAccount && sites.length === 0,
+                title: "新建并绑定业务网站",
+                desc:
+                  sites.length > 0
+                    ? `已创建 ${sites.length} 个业务网站，请确保其已绑定收款账号。`
+                    : "创建业务网站并获取 API / 易支付接入凭证与独立收银台。",
+                cta: sites.length > 0 ? "查看网站" : "新建业务网站",
+                to: sites.length > 0 ? "/sites" : "/sites/new",
+              },
+              {
+                step: 3,
+                done: false,
+                current: hasReadyAccount && sites.length > 0,
+                title: "发起一笔测试收款",
+                desc: "用 ¥0.01 小额订单验证扫码收银台、查账入账与回调链路。",
+                cta: "发起测试收款",
+                onClick: () => openTestPayment(),
+                disabled: !hasReadyAccount || sites.length === 0,
+              },
+            ].map((item) => (
+              <div
+                key={item.step}
+                className={cn(
+                  "flex flex-col justify-between gap-3 rounded-lg border p-3.5",
+                  item.current ? "border-foreground/35 bg-muted/35" : "bg-card",
+                )}
+              >
+                <div className="flex items-start gap-2.5">
+                  {item.done ? (
+                    <CheckCircle2Icon
+                      className="mt-0.5 size-4 shrink-0 text-success-foreground"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        "mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-full border font-mono text-[10px] font-semibold tabular-nums",
+                        item.current
+                          ? "border-foreground bg-foreground text-background"
+                          : "border-border text-muted-foreground",
+                      )}
+                    >
+                      {item.step}
+                    </span>
+                  )}
+                  <div className="flex min-w-0 flex-col gap-0.5">
+                    <span className="text-sm font-medium text-foreground">{item.title}</span>
+                    <span className="text-xs leading-relaxed text-muted-foreground">
+                      {item.desc}
+                    </span>
+                  </div>
+                </div>
+                <div>
+                  {"onClick" in item && item.onClick ? (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant={item.current ? "default" : "outline"}
+                      disabled={item.disabled}
+                      onClick={item.onClick}
+                    >
+                      {item.cta}
+                    </Button>
+                  ) : (
+                    <Button
+                      size="xs"
+                      variant={item.current ? "default" : "outline"}
+                      render={<Link to={item.to!} />}
+                      nativeButton={false}
+                    >
+                      {item.cta}
+                    </Button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
       )}
 
       {coreServiceImpaired && status && (

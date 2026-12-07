@@ -56,6 +56,7 @@ import {
   type PreviewTheme,
   type PreviewViewport,
 } from "./checkout-preview";
+import { CheckoutTemplateMenu } from "./checkout-template-menu";
 
 const LOCALE_ITEMS = CHECKOUT_LOCALES.map((loc) => ({
   value: loc,
@@ -209,11 +210,13 @@ export function CheckoutStudio({
   onChange,
   disabled = false,
   compact = false,
+  siteId,
 }: {
   value: SitePolicy["display"];
   onChange: (next: SiteCheckoutDisplay) => void;
   disabled?: boolean;
   compact?: boolean;
+  siteId?: string;
 }) {
   const display = normalizeSiteDisplay(value);
   const displayRef = useRef(display);
@@ -357,18 +360,28 @@ export function CheckoutStudio({
               </TabsTrigger>
             </TabsList>
             {!disabled && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                disabled={isAlreadyDefault}
-                onClick={resetDefaults}
-                title="恢复默认外观（保留显示名称）"
-                className="shrink-0 text-muted-foreground hover:text-foreground"
-              >
-                <RotateCcwIcon data-icon="inline-start" aria-hidden="true" />
-                恢复默认
-              </Button>
+              <div className="flex shrink-0 items-center gap-1">
+                {siteId && (
+                  <CheckoutTemplateMenu
+                    currentSiteId={siteId}
+                    currentDisplay={display}
+                    disabled={disabled}
+                    onApply={(next) => onChange(next)}
+                  />
+                )}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  disabled={isAlreadyDefault}
+                  onClick={resetDefaults}
+                  title="恢复默认外观（保留显示名称）"
+                  className="shrink-0 text-muted-foreground hover:text-foreground"
+                >
+                  <RotateCcwIcon data-icon="inline-start" aria-hidden="true" />
+                  恢复默认
+                </Button>
+              </div>
             )}
           </div>
 

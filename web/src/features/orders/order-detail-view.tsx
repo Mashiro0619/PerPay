@@ -7,6 +7,8 @@ import {
   BanIcon,
   Code2Icon,
   ExternalLinkIcon,
+  EyeIcon,
+  EyeOffIcon,
   Link2Icon,
   MoreHorizontalIcon,
   RefreshCwIcon,
@@ -88,8 +90,10 @@ import {
   closeOrder,
   fetchOrderDeliveries,
   fetchOrderDetail,
+  ignoreAllWorkItems,
   orderCheckoutRedirectUrl,
   redeliverWebhook,
+  restoreWorkItem,
   retryWebhook,
   setOrderRefundMark,
   submitReverseMatch,
@@ -137,6 +141,7 @@ export function OrderDetailView({
   const [redeliverId, setRedeliverId] = useState<string | null>(null);
   const [redelivering, setRedelivering] = useState(false);
   const [retryingId, setRetryingId] = useState<string | null>(null);
+  const [reminderBusyId, setReminderBusyId] = useState<string | null>(null);
   const [jsonOpen, setJsonOpen] = useState(false);
 
   const detailQuery = useQuery({
@@ -596,6 +601,47 @@ export function OrderDetailView({
     );
   };
 
+  const handleToggleExceptionReminder = async (exceptionId: string, currentlyIgnored: boolean) => {
+    setReminderBusyId(exceptionId);
+    try {
+      const opId = getOpKey({ exceptionId, ignore: !currentlyIgnored });
+      if (currentlyIgnored) {
+        await restoreWorkItem(siteId, "FINANCIAL_EXCEPTION", exceptionId, opId);
+        toast.add({ title: "已恢复异常提醒", type: "success" });
+      } else {
+        await ignoreAllWorkItems(siteId, {
+          operation_id: opId,
+          type: "FINANCIAL_EXCEPTION",
+          resource_id: exceptionId,
+        });
+        toast.add({ title: "已忽略此异常提醒", type: "success" });
+      }
+      getOpKey.reset();
+      await refreshOperationalData();
+    } catch (err) {
+      toast.add({
+        title: "更新提醒状态失败",
+        description: err instanceof Error ? err.message : undefined,
+        type: "error",
+      });
+    } finally {
+      setReminderBusyId(null);
+    }
+  };
+
+  const disputeGuidance = (() => {
+    if (order.payment.status !== "DISPUTED") return null;
+    const reversedOnly = activeMatches.length === 0 && reversedMatches.length > 0;
+    if (order.refund_mark.marked) {
+      return reversedOnly
+        ? "原收款关联已撤销且已登记线下退款。核对完成后可忽略对应异常提醒，完整记录将保留在订单历史中。"
+        : "已登记线下退款。核对完成后可忽略对应异常提醒，完整处理记录将保留在订单历史中。";
+    }
+    return reversedOnly
+      ? "原收款关联已撤销，请核对付款人、交易凭证与金额；确认属于本订单后可点击「人工确认收款」重新关联，如已退款请先在「…」中登记已退款。"
+      : "请核对付款人、交易凭证与实收金额；确认归属后可人工关联核销，如已线下退款请在「…」中标记已退款。";
+  })();
+
   const disputeBanner = (order.payment.status === "DISPUTED" || openExceptions.length > 0) && (
     <Alert variant="destructive">
       <AlertTriangleIcon aria-hidden="true" />
@@ -604,29 +650,71 @@ export function OrderDetailView({
           ? "该订单存在收款争议"
           : `存在 ${openExceptions.length} 条待处理异常`}
       </AlertTitle>
-      <AlertDescription className="flex flex-col gap-1.5">
-        {openExceptions.map((ex) => (
-          <div key={ex.exception_id} className="flex items-center justify-between gap-2">
-            <span>{EXCEPTION_TYPE_LABEL[ex.exception_type] ?? ex.exception_type}</span>
-            <Button
-              variant="link"
-              size="xs"
-              className="h-auto p-0 text-inherit underline"
-              render={
-                <Link
-                  to={scopedPath(
-                    `/reconciliation/exceptions/${encodeURIComponent(ex.exception_id)}`,
-                    siteId,
-                  )}
-                />
-              }
-              nativeButton={false}
+      <AlertDescription className="flex flex-col gap-2">
+        {disputeGuidance && <p className="text-xs leading-relaxed">{disputeGuidance}</p>}
+        {openExceptions.map((ex) => {
+          const canToggleReminder =
+            !demoReadOnly &&
+            (ex.reminder_ignored ||
+              (ex.exception_type !== "UNMATCHED_DEBIT" &&
+                ex.exception_type !== "UNLINKED_REFUND"));
+          const busy = reminderBusyId === ex.exception_id;
+          return (
+            <div
+              key={ex.exception_id}
+              className="flex flex-wrap items-center justify-between gap-2 border-t border-current/15 pt-1.5 first:border-t-0 first:pt-0"
             >
-              去处理
-              <ArrowUpRightIcon data-icon="inline-end" aria-hidden="true" />
-            </Button>
-          </div>
-        ))}
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium">
+                <span>{EXCEPTION_TYPE_LABEL[ex.exception_type] ?? ex.exception_type}</span>
+                {ex.reminder_ignored && (
+                  <Badge variant="outline" className="h-4 border-current/30 px-1 text-[10px] text-inherit">
+                    已忽略提醒
+                  </Badge>
+                )}
+              </span>
+              <div className="flex items-center gap-2">
+                {canToggleReminder && (
+                  <Button
+                    type="button"
+                    variant="link"
+                    size="xs"
+                    disabled={busy}
+                    className="h-auto p-0 text-inherit underline opacity-85 hover:opacity-100"
+                    onClick={() =>
+                      void handleToggleExceptionReminder(ex.exception_id, ex.reminder_ignored)
+                    }
+                  >
+                    {busy ? (
+                      <Spinner data-icon="inline-start" aria-hidden="true" />
+                    ) : ex.reminder_ignored ? (
+                      <EyeIcon data-icon="inline-start" aria-hidden="true" />
+                    ) : (
+                      <EyeOffIcon data-icon="inline-start" aria-hidden="true" />
+                    )}
+                    {ex.reminder_ignored ? "恢复提醒" : "忽略提醒"}
+                  </Button>
+                )}
+                <Button
+                  variant="link"
+                  size="xs"
+                  className="h-auto p-0 text-inherit underline"
+                  render={
+                    <Link
+                      to={scopedPath(
+                        `/reconciliation/exceptions/${encodeURIComponent(ex.exception_id)}`,
+                        siteId,
+                      )}
+                    />
+                  }
+                  nativeButton={false}
+                >
+                  去处理
+                  <ArrowUpRightIcon data-icon="inline-end" aria-hidden="true" />
+                </Button>
+              </div>
+            </div>
+          );
+        })}
       </AlertDescription>
     </Alert>
   );

@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { CheckIcon, Link2Icon, SearchIcon } from "lucide-react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, Link2Icon, SearchIcon } from "lucide-react";
 import { cn } from "cn";
 import {
   api,
@@ -26,6 +26,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
+import { useCursorPagination } from "@/hooks/use-cursor-pagination";
 import { dateTime, money, shortId } from "@/lib/format";
 import { useOperationKey } from "@/lib/idempotency";
 import { submitManualSettlement } from "@/lib/site-api";
@@ -69,6 +70,10 @@ export function ManualSettlementDialog({
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const getOpKey = useOperationKey();
+  const paging = useCursorPagination(
+    `${open ? "1" : "0"}|${mode}|${orderId ?? ""}|${ledgerEntryId ?? ""}|${view}|${debouncedQ}`,
+  );
+  const currentCursor = paging.cursor;
 
   useEffect(() => {
     if (!open) {
@@ -91,17 +96,26 @@ export function ManualSettlementDialog({
 
   useEffect(() => {
     setSelectedId("");
-  }, [view, debouncedQ]);
+  }, [view, debouncedQ, currentCursor]);
 
   const ledgerCandidatesQuery = useQuery({
-    queryKey: ["manual-settlement-ledger", siteId ?? "all", orderId, view, debouncedQ],
+    queryKey: [
+      "manual-settlement-ledger",
+      siteId ?? "all",
+      orderId,
+      view,
+      debouncedQ,
+      currentCursor ?? null,
+    ],
     enabled: open && mode === "pick-ledger" && Boolean(orderId),
+    placeholderData: keepPreviousData,
     queryFn: ({ signal }) => {
       const query = {
         order_id: orderId!,
         view,
         limit: 20,
         ...(debouncedQ ? { q: debouncedQ } : {}),
+        ...(currentCursor ? { cursor: currentCursor } : {}),
       };
       if (siteId) {
         return result(
@@ -117,8 +131,15 @@ export function ManualSettlementDialog({
   });
 
   const orderCandidatesQuery = useQuery({
-    queryKey: ["manual-settlement-orders", ledgerEntryId, view, debouncedQ],
+    queryKey: [
+      "manual-settlement-orders",
+      ledgerEntryId,
+      view,
+      debouncedQ,
+      currentCursor ?? null,
+    ],
     enabled: open && mode === "pick-order" && Boolean(ledgerEntryId),
+    placeholderData: keepPreviousData,
     queryFn: ({ signal }) =>
       result(
         api.listManualSettlementOrders({
@@ -127,6 +148,7 @@ export function ManualSettlementDialog({
             view,
             limit: 20,
             ...(debouncedQ ? { q: debouncedQ } : {}),
+            ...(currentCursor ? { cursor: currentCursor } : {}),
           },
           signal,
         }),
@@ -138,6 +160,10 @@ export function ManualSettlementDialog({
     ledgerCandidatesQuery.data?.data ?? [];
   const orderRows: readonly ManualSettlementOrderCandidate[] =
     orderCandidatesQuery.data?.data ?? [];
+  const nextCursor =
+    mode === "pick-ledger"
+      ? (ledgerCandidatesQuery.data?.page.next_cursor ?? null)
+      : (orderCandidatesQuery.data?.page.next_cursor ?? null);
 
   const handleConfirm = async () => {
     const resolvedOrderId = orderId ?? selectedId;
@@ -313,13 +339,36 @@ export function ManualSettlementDialog({
           </div>
           )}
 
-          {!activeQuery.error &&
-            !activeQuery.isPending &&
-            (mode === "pick-ledger" ? ledgerRows.length : orderRows.length) >= 20 && (
-              <p className="text-xs text-muted-foreground">
-                当前仅展示前 20 条候选记录，未找到时可输入单号、流水号或金额关键词缩小范围。
-              </p>
-            )}
+          {!activeQuery.error && (paging.hasPrev || Boolean(nextCursor)) && (
+            <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+              <span className="tabular-nums">
+                第 {paging.pageIndex} 页 · 本页{" "}
+                {mode === "pick-ledger" ? ledgerRows.length : orderRows.length} 条
+              </span>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={!paging.hasPrev || activeQuery.isFetching}
+                  onClick={paging.goPrev}
+                >
+                  <ChevronLeftIcon data-icon="inline-start" aria-hidden="true" />
+                  上一页
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={!nextCursor || activeQuery.isFetching}
+                  onClick={() => paging.goNext(nextCursor)}
+                >
+                  下一页
+                  <ChevronRightIcon data-icon="inline-end" aria-hidden="true" />
+                </Button>
+              </div>
+            </div>
+          )}
 
           <Field>
             <FieldLabel htmlFor={reasonId}>备注说明（可选）</FieldLabel>

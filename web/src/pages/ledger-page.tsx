@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link, Navigate, useSearchParams } from "react-router";
-import { AlertTriangleIcon, ArrowUpRightIcon, RefreshCwIcon } from "lucide-react";
+import { AlertTriangleIcon, ArrowUpRightIcon, CircleDollarSignIcon, RefreshCwIcon } from "lucide-react";
 import { cn } from "cn";
 import {
   api,
@@ -27,7 +27,16 @@ import {
 import { StatusPill } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import {
+  Popover,
+  PopoverContent,
+  PopoverDescription,
+  PopoverHeader,
+  PopoverTitle,
+  PopoverTrigger,
+} from "@/components/ui/popover";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "@/components/ui/toast";
@@ -81,6 +90,182 @@ const MATCH_STATUS_OPTIONS = [
   { value: "REVERSED", label: "已撤销" },
 ] as const;
 
+const REVERSAL_OPTIONS = [
+  { value: "ALL", label: "全部记录" },
+  { value: "YES", label: "含撤销记录" },
+] as const;
+
+function parseCentsParam(raw: string | null): number | undefined {
+  if (!raw || !/^\d+$/.test(raw)) return undefined;
+  const n = Number(raw);
+  return Number.isSafeInteger(n) && n >= 0 && n <= 999_999_999_999 ? n : undefined;
+}
+
+function centsToYuanInput(cents: number | undefined): string {
+  if (cents === undefined) return "";
+  return (cents / 100).toFixed(2).replace(/\.?0+$/, "");
+}
+
+function parseYuanToCents(raw: string): number | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const match = /^(0|[1-9]\d{0,9})(?:\.(\d{1,2}))?$/.exec(trimmed);
+  if (!match) {
+    throw new Error("请输入有效金额（最多两位小数，例如 10 或 19.99）。");
+  }
+  const cents = Number(match[1]) * 100 + Number((match[2] ?? "").padEnd(2, "0"));
+  if (!Number.isSafeInteger(cents) || cents < 0 || cents > 999_999_999_999) {
+    throw new Error("金额超出允许范围。");
+  }
+  return cents;
+}
+
+function AmountRangeFilter({
+  minCents,
+  maxCents,
+  onApply,
+}: {
+  minCents?: number;
+  maxCents?: number;
+  onApply: (min: number | undefined, max: number | undefined) => void;
+}) {
+  const id = useId();
+  const [open, setOpen] = useState(false);
+  const [minText, setMinText] = useState("");
+  const [maxText, setMaxText] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const active = minCents !== undefined || maxCents !== undefined;
+
+  const summaryLabel =
+    minCents !== undefined && maxCents !== undefined
+      ? `${money(minCents)}–${money(maxCents)}`
+      : minCents !== undefined
+        ? `≥ ${money(minCents)}`
+        : maxCents !== undefined
+          ? `≤ ${money(maxCents)}`
+          : null;
+
+  return (
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        if (next) {
+          setMinText(centsToYuanInput(minCents));
+          setMaxText(centsToYuanInput(maxCents));
+          setError(null);
+        }
+        setOpen(next);
+      }}
+    >
+      <PopoverTrigger
+        render={
+          <Button
+            type="button"
+            variant="outline"
+            className={cn(
+              TOOLBAR_CONTROL_CLS,
+              "gap-1.5 border-dashed bg-background px-2.5 text-xs font-normal",
+              active && "border-solid border-foreground/40 bg-accent/50",
+            )}
+          />
+        }
+      >
+        <CircleDollarSignIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
+        <span>金额</span>
+        {summaryLabel && (
+          <Badge variant="secondary" className="h-4.5 rounded-sm px-1.5 font-mono text-[11px] tabular-nums">
+            {summaryLabel}
+          </Badge>
+        )}
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-72 gap-3 p-3.5">
+        <PopoverHeader>
+          <PopoverTitle className="text-sm">按金额范围筛选</PopoverTitle>
+          <PopoverDescription className="text-xs">单位为元，最多两位小数，留空不限。</PopoverDescription>
+        </PopoverHeader>
+        <form
+          className="flex flex-col gap-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            try {
+              const min = parseYuanToCents(minText);
+              const max = parseYuanToCents(maxText);
+              if (min !== undefined && max !== undefined && min > max) {
+                setError("最低金额不能大于最高金额。");
+                return;
+              }
+              onApply(min, max);
+              setOpen(false);
+            } catch (err) {
+              setError(err instanceof Error ? err.message : "金额格式无效。");
+            }
+          }}
+        >
+          <FieldGroup>
+            <div className="grid grid-cols-2 gap-2.5">
+              <Field data-invalid={Boolean(error) || undefined}>
+                <FieldLabel htmlFor={`${id}-min`} className="text-xs">
+                  最低（元）
+                </FieldLabel>
+                <Input
+                  id={`${id}-min`}
+                  inputMode="decimal"
+                  placeholder="不限"
+                  value={minText}
+                  onChange={(e) => {
+                    setMinText(e.target.value);
+                    if (error) setError(null);
+                  }}
+                  className="h-8 font-mono text-xs tabular-nums"
+                />
+              </Field>
+              <Field data-invalid={Boolean(error) || undefined}>
+                <FieldLabel htmlFor={`${id}-max`} className="text-xs">
+                  最高（元）
+                </FieldLabel>
+                <Input
+                  id={`${id}-max`}
+                  inputMode="decimal"
+                  placeholder="不限"
+                  value={maxText}
+                  onChange={(e) => {
+                    setMaxText(e.target.value);
+                    if (error) setError(null);
+                  }}
+                  className="h-8 font-mono text-xs tabular-nums"
+                />
+              </Field>
+            </div>
+            {error && <FieldError>{error}</FieldError>}
+          </FieldGroup>
+          <div className="flex items-center justify-between gap-2 pt-0.5">
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              disabled={!active && !minText && !maxText}
+              onClick={() => {
+                onApply(undefined, undefined);
+                setOpen(false);
+              }}
+            >
+              清空
+            </Button>
+            <div className="flex items-center gap-1.5">
+              <Button type="button" variant="outline" size="xs" onClick={() => setOpen(false)}>
+                取消
+              </Button>
+              <Button type="submit" size="xs">
+                应用
+              </Button>
+            </div>
+          </div>
+        </form>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 function resolveTab(raw: string | null, fallback: LedgerHubTab): LedgerHubTab {
   if (raw === "entries" || raw === "matches") {
     return raw;
@@ -126,6 +311,9 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
       : "ALL"
   ) as "ALL" | "MATCHED" | "UNMATCHED" | "MULTIPLE";
   const accountFilter = searchParams.get("account") ?? "ALL";
+  const hasReversals = searchParams.get("rev") === "YES";
+  const minAmountCents = parseCentsParam(searchParams.get("min"));
+  const maxAmountCents = parseCentsParam(searchParams.get("max"));
   const rawFrom = searchParams.get("from") ?? undefined;
   const rawTo = searchParams.get("to") ?? undefined;
   const occurredFrom = rawFrom ?? rawTo;
@@ -145,6 +333,9 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
     state,
     assoc,
     accountFilter,
+    hasReversals ? "1" : "0",
+    minAmountCents ?? "",
+    maxAmountCents ?? "",
     occurredFrom ?? "",
     occurredTo ?? "",
     sortBy,
@@ -202,6 +393,9 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
       state,
       assoc,
       accountFilter,
+      hasReversals,
+      minAmountCents ?? null,
+      maxAmountCents ?? null,
       occurredFrom ?? null,
       occurredTo ?? null,
       sortBy,
@@ -218,6 +412,9 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
             ...(direction !== "ALL" ? { direction } : {}),
             ...(state !== "ALL" ? { state } : {}),
             ...(assoc !== "ALL" ? { association_status: assoc } : {}),
+            ...(hasReversals ? { has_reversals: true } : {}),
+            ...(minAmountCents !== undefined ? { min_amount_cents: minAmountCents } : {}),
+            ...(maxAmountCents !== undefined ? { max_amount_cents: maxAmountCents } : {}),
             ...(accountFilter !== "ALL" ? { alipay_account_id: accountFilter } : {}),
             ...(occurredFrom && occurredTo
               ? { occurred_from: occurredFrom, occurred_to: occurredTo }
@@ -552,6 +749,9 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
       (direction !== "ALL" ||
         state !== "ALL" ||
         assoc !== "ALL" ||
+        hasReversals ||
+        minAmountCents !== undefined ||
+        maxAmountCents !== undefined ||
         accountFilter !== "ALL" ||
         Boolean(occurredFrom || occurredTo))) ||
     (tab === "matches" && matchStatus !== "ALL");
@@ -633,14 +833,23 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
                     </div>
                   )}
                   {ledgerHealth.diagnostics?.latest_failure && (
-                    <div className="rounded-md bg-danger/50 p-2 text-danger-foreground">
+                    <div className="flex flex-col gap-1 rounded-md bg-danger/50 p-2.5 text-danger-foreground">
                       <div className="font-medium wrap-anywhere">
                         {SCAN_KIND_LABEL[ledgerHealth.diagnostics.latest_failure.scan_kind] ??
                           ledgerHealth.diagnostics.latest_failure.scan_kind}{" "}
                         · {ledgerHealth.diagnostics.latest_failure.error_code}
                       </div>
-                      <div className="mt-0.5 wrap-anywhere">
+                      <div className="wrap-anywhere">
                         {ledgerHealth.diagnostics.latest_failure.reason}
+                      </div>
+                      <div className="mt-0.5 flex flex-col gap-0.5 border-t border-danger-foreground/20 pt-1 text-[11px] opacity-90 tabular-nums">
+                        <span>
+                          账单窗口：{preciseDateTime(ledgerHealth.diagnostics.latest_failure.window_start)} –{" "}
+                          {preciseDateTime(ledgerHealth.diagnostics.latest_failure.window_end)}
+                        </span>
+                        <span>
+                          失败时间：{preciseDateTime(ledgerHealth.diagnostics.latest_failure.occurred_at)}
+                        </span>
                       </div>
                     </div>
                   )}
@@ -747,6 +956,23 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
               onChange={(v) => patchParams({ assoc: v })}
             />
             <FacetedFilter
+              label="撤销"
+              value={hasReversals ? "YES" : "ALL"}
+              allValue="ALL"
+              options={REVERSAL_OPTIONS}
+              onChange={(v) => patchParams({ rev: v })}
+            />
+            <AmountRangeFilter
+              minCents={minAmountCents}
+              maxCents={maxAmountCents}
+              onApply={(min, max) =>
+                patchParams({
+                  min: min !== undefined ? String(min) : undefined,
+                  max: max !== undefined ? String(max) : undefined,
+                })
+              }
+            />
+            <FacetedFilter
               label="收款账号"
               value={accountFilter}
               allValue="ALL"
@@ -780,6 +1006,9 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
                 direction: undefined,
                 state: undefined,
                 assoc: undefined,
+                rev: undefined,
+                min: undefined,
+                max: undefined,
                 account: undefined,
                 from: undefined,
                 to: undefined,

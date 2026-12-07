@@ -22,6 +22,7 @@ import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
+import { useDraftNavigation } from "@/context/drafts";
 import { accountsKey, sitesKey, statusKey, workItemsSummaryKey } from "@/context/workspace";
 import { normalizeSiteDisplay } from "@/features/checkout-studio/checkout-preview";
 import { CheckoutStudio } from "@/features/checkout-studio/checkout-studio";
@@ -70,8 +71,12 @@ export function SiteSettingsPage() {
   const { clientId = "", section: rawSection } = useParams();
   const navigate = useNavigate();
   const { demoReadOnly } = useAuth();
+  const { allowNextNavigation } = useDraftNavigation();
   const checkoutMode = isCheckoutStudioRoute(rawSection);
   const navKey = parseNavSection(rawSection);
+  const settingsBase = `${siteBasePath(clientId)}/settings`;
+  const allowSameSiteSettings = (nextPath: string) =>
+    nextPath === settingsBase || nextPath.startsWith(`${settingsBase}/`);
 
   const siteQuery = useQuery({
     queryKey: ["site", clientId],
@@ -263,6 +268,7 @@ export function SiteSettingsPage() {
       queryClient.removeQueries({ queryKey: ["site", site.client_id] });
       await invalidateSiteConsumers(site.client_id);
       toast.add({ title: `已删除网站「${site.configuration.name}」`, type: "success" });
+      allowNextNavigation();
       void navigate("/sites", { replace: true });
     } catch (err) {
       toast.add({
@@ -308,6 +314,7 @@ export function SiteSettingsPage() {
     return (
       <PageShell width="xl">
         <CheckoutStudio
+          siteId={site.client_id}
           value={draft.policy.display}
           disabled={formDisabled}
           onChange={(display) =>
@@ -317,6 +324,7 @@ export function SiteSettingsPage() {
         <DirtyBar
           dirty={isDirty && !demoReadOnly}
           saving={saving}
+          allowPathname={allowSameSiteSettings}
           message={
             hasNonDisplayChanges
               ? "收银台外观及其他站点配置有未保存的更改"
@@ -583,6 +591,7 @@ export function SiteSettingsPage() {
       <DirtyBar
         dirty={isDirty && !demoReadOnly}
         saving={saving}
+        allowPathname={allowSameSiteSettings}
         message="站点配置有未保存的更改"
         onSave={() => void handleSave()}
         onReset={handleReset}

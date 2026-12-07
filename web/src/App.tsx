@@ -1,5 +1,11 @@
-import { Component, lazy, Suspense, useEffect, type ReactNode } from "react";
-import { BrowserRouter, Navigate, Route, Routes, useParams } from "react-router";
+import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from "react";
+import {
+  createBrowserRouter,
+  Navigate,
+  Outlet,
+  RouterProvider,
+  useParams,
+} from "react-router";
 import { useSystemName } from "@/branding";
 import { AppShell } from "@/components/app-shell";
 import { ErrorState } from "@/components/error-state";
@@ -9,6 +15,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Toaster } from "@/components/ui/toast";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { AuthProvider, useAuth } from "@/context/auth";
+import { DraftProvider } from "@/context/drafts";
 import { WorkspaceProvider, useWorkspace } from "@/context/workspace";
 import { AuthPage } from "@/pages/auth-page";
 
@@ -161,7 +168,7 @@ function SiteScopeGuard({ children }: { children: ReactNode }) {
   return <>{children}</>;
 }
 
-function AdminRoutes() {
+function AdminLayout() {
   const { initialized, session, sessionError, retrySession, loading, restoreHold } = useAuth();
 
   if (loading) {
@@ -196,81 +203,184 @@ function AdminRoutes() {
   return (
     <AppShell>
       <Suspense fallback={<RouteFallback />}>
-        <Routes>
-          <Route path="/login" element={<Navigate to="/" replace />} />
-          <Route path="/setup" element={<Navigate to="/" replace />} />
-
-          <Route path="/" element={<OverviewPage />} />
-          <Route path="/work-items" element={<WorkItemsPage />} />
-          <Route path="/orders" element={<OrdersPage />} />
-          <Route path="/orders/:orderId" element={<OrderDetailPage />} />
-          <Route path="/notifications" element={<NotificationsPage />} />
-          <Route path="/notifications/:deliveryId" element={<NotificationDetailPage />} />
-          <Route path="/ledger" element={<LedgerPage />} />
-          <Route path="/ledger/:ledgerEntryId" element={<LedgerDetailPage />} />
-
-          <Route path="/reconciliation" element={<ReconciliationPage />} />
-          <Route path="/reconciliation/exceptions/:exceptionId" element={<ExceptionDetailPage />} />
-          <Route path="/reconciliation/conflicts/:conflictId" element={<ConflictDetailPage />} />
-          <Route path="/reconciliation/matches/:paymentMatchId" element={<MatchDetailPage />} />
-          <Route path="/reconciliation/candidates/:candidateId" element={<CandidateDetailPage />} />
-          <Route path="/reconciliation/ledger/:ledgerEntryId" element={<ReconciliationLedgerPage />} />
-
-          <Route path="/sites" element={<SitesPage />} />
-          <Route path="/sites/new" element={<SiteCreatePage />} />
-          <Route path="/sites/defaults" element={<Navigate to="/settings/site-defaults" replace />} />
-          <Route path="/sites/settings/*" element={<NotFoundPage />} />
-          <Route path="/sites/:clientId" element={<SiteScopeGuard><OverviewPage /></SiteScopeGuard>} />
-          <Route path="/sites/:clientId/work-items" element={<SiteScopeGuard><WorkItemsPage /></SiteScopeGuard>} />
-          <Route path="/sites/:clientId/orders" element={<SiteScopeGuard><OrdersPage /></SiteScopeGuard>} />
-          <Route path="/sites/:clientId/orders/:orderId" element={<SiteScopeGuard><OrderDetailPage /></SiteScopeGuard>} />
-          <Route path="/sites/:clientId/notifications" element={<SiteScopeGuard><NotificationsPage /></SiteScopeGuard>} />
-          <Route path="/sites/:clientId/notifications/:deliveryId" element={<SiteScopeGuard><NotificationDetailPage /></SiteScopeGuard>} />
-          <Route path="/sites/:clientId/reconciliation/exceptions/:exceptionId" element={<SiteScopeGuard><ExceptionDetailPage /></SiteScopeGuard>} />
-          <Route path="/sites/:clientId/reconciliation/matches/:paymentMatchId" element={<SiteScopeGuard><MatchDetailPage /></SiteScopeGuard>} />
-          <Route path="/sites/:clientId/reconciliation/candidates/:candidateId" element={<SiteScopeGuard><CandidateDetailPage /></SiteScopeGuard>} />
-          <Route path="/sites/:clientId/reconciliation/ledger/:ledgerEntryId" element={<SiteScopeGuard><ReconciliationLedgerPage /></SiteScopeGuard>} />
-          <Route path="/sites/:clientId/settings" element={<SiteScopeGuard><SiteSettingsPage /></SiteScopeGuard>} />
-          <Route path="/sites/:clientId/settings/:section" element={<SiteScopeGuard><SiteSettingsPage /></SiteScopeGuard>} />
-
-          <Route path="/accounts" element={<AccountsPage />} />
-          <Route path="/accounts/:accountId" element={<AccountDetailPage />} />
-
-          <Route path="/audit" element={<AuditPage />} />
-          <Route path="/audit/:source/:eventId" element={<AuditDetailPage />} />
-          <Route path="/system" element={<SystemPage />} />
-
-          <Route path="/settings" element={<SettingsPage />} />
-          <Route path="/settings/accounts" element={<Navigate to="/accounts" replace />} />
-          <Route path="/settings/onboarding/accounts" element={<Navigate to="/accounts" replace />} />
-          <Route path="/settings/onboarding/sites" element={<Navigate to="/sites/new" replace />} />
-          <Route path="/settings/onboarding/check" element={<Navigate to="/system" replace />} />
-          <Route path="/settings/:tab" element={<SettingsPage />} />
-
-          <Route path="/test-payment" element={<TestPaymentPage />} />
-          <Route path="*" element={<NotFoundPage />} />
-        </Routes>
+        <Outlet />
       </Suspense>
     </AppShell>
+  );
+}
+
+function AdminRoot() {
+  return (
+    <AuthProvider>
+      <WorkspaceProvider>
+        <DraftProvider>
+          <AdminLayout />
+        </DraftProvider>
+      </WorkspaceProvider>
+    </AuthProvider>
+  );
+}
+
+function createAdminRouter(basename: string) {
+  return createBrowserRouter(
+    [
+      {
+        element: <AdminRoot />,
+        children: [
+          { path: "/login", element: <Navigate to="/" replace /> },
+          { path: "/setup", element: <Navigate to="/" replace /> },
+
+          { path: "/", element: <OverviewPage /> },
+          { path: "/work-items", element: <WorkItemsPage /> },
+          { path: "/orders", element: <OrdersPage /> },
+          { path: "/orders/:orderId", element: <OrderDetailPage /> },
+          { path: "/notifications", element: <NotificationsPage /> },
+          { path: "/notifications/:deliveryId", element: <NotificationDetailPage /> },
+          { path: "/ledger", element: <LedgerPage /> },
+          { path: "/ledger/:ledgerEntryId", element: <LedgerDetailPage /> },
+
+          { path: "/reconciliation", element: <ReconciliationPage /> },
+          { path: "/reconciliation/exceptions/:exceptionId", element: <ExceptionDetailPage /> },
+          { path: "/reconciliation/conflicts/:conflictId", element: <ConflictDetailPage /> },
+          { path: "/reconciliation/matches/:paymentMatchId", element: <MatchDetailPage /> },
+          { path: "/reconciliation/candidates/:candidateId", element: <CandidateDetailPage /> },
+          { path: "/reconciliation/ledger/:ledgerEntryId", element: <ReconciliationLedgerPage /> },
+
+          { path: "/sites", element: <SitesPage /> },
+          { path: "/sites/new", element: <SiteCreatePage /> },
+          { path: "/sites/defaults", element: <Navigate to="/settings/site-defaults" replace /> },
+          { path: "/sites/settings/*", element: <NotFoundPage /> },
+          {
+            path: "/sites/:clientId",
+            element: (
+              <SiteScopeGuard>
+                <OverviewPage />
+              </SiteScopeGuard>
+            ),
+          },
+          {
+            path: "/sites/:clientId/work-items",
+            element: (
+              <SiteScopeGuard>
+                <WorkItemsPage />
+              </SiteScopeGuard>
+            ),
+          },
+          {
+            path: "/sites/:clientId/orders",
+            element: (
+              <SiteScopeGuard>
+                <OrdersPage />
+              </SiteScopeGuard>
+            ),
+          },
+          {
+            path: "/sites/:clientId/orders/:orderId",
+            element: (
+              <SiteScopeGuard>
+                <OrderDetailPage />
+              </SiteScopeGuard>
+            ),
+          },
+          {
+            path: "/sites/:clientId/notifications",
+            element: (
+              <SiteScopeGuard>
+                <NotificationsPage />
+              </SiteScopeGuard>
+            ),
+          },
+          {
+            path: "/sites/:clientId/notifications/:deliveryId",
+            element: (
+              <SiteScopeGuard>
+                <NotificationDetailPage />
+              </SiteScopeGuard>
+            ),
+          },
+          {
+            path: "/sites/:clientId/reconciliation/exceptions/:exceptionId",
+            element: (
+              <SiteScopeGuard>
+                <ExceptionDetailPage />
+              </SiteScopeGuard>
+            ),
+          },
+          {
+            path: "/sites/:clientId/reconciliation/matches/:paymentMatchId",
+            element: (
+              <SiteScopeGuard>
+                <MatchDetailPage />
+              </SiteScopeGuard>
+            ),
+          },
+          {
+            path: "/sites/:clientId/reconciliation/candidates/:candidateId",
+            element: (
+              <SiteScopeGuard>
+                <CandidateDetailPage />
+              </SiteScopeGuard>
+            ),
+          },
+          {
+            path: "/sites/:clientId/reconciliation/ledger/:ledgerEntryId",
+            element: (
+              <SiteScopeGuard>
+                <ReconciliationLedgerPage />
+              </SiteScopeGuard>
+            ),
+          },
+          {
+            path: "/sites/:clientId/settings",
+            element: (
+              <SiteScopeGuard>
+                <SiteSettingsPage />
+              </SiteScopeGuard>
+            ),
+          },
+          {
+            path: "/sites/:clientId/settings/:section",
+            element: (
+              <SiteScopeGuard>
+                <SiteSettingsPage />
+              </SiteScopeGuard>
+            ),
+          },
+
+          { path: "/accounts", element: <AccountsPage /> },
+          { path: "/accounts/:accountId", element: <AccountDetailPage /> },
+
+          { path: "/audit", element: <AuditPage /> },
+          { path: "/audit/:source/:eventId", element: <AuditDetailPage /> },
+          { path: "/system", element: <SystemPage /> },
+
+          { path: "/settings", element: <SettingsPage /> },
+          { path: "/settings/accounts", element: <Navigate to="/accounts" replace /> },
+          { path: "/settings/onboarding/accounts", element: <Navigate to="/accounts" replace /> },
+          { path: "/settings/onboarding/sites", element: <Navigate to="/sites/new" replace /> },
+          { path: "/settings/onboarding/check", element: <Navigate to="/system" replace /> },
+          { path: "/settings/:tab", element: <SettingsPage /> },
+
+          { path: "/test-payment", element: <TestPaymentPage /> },
+          { path: "*", element: <NotFoundPage /> },
+        ],
+      },
+    ],
+    { basename },
   );
 }
 
 export function App({ basename }: { basename?: string } = {}) {
   const resolvedBase =
     basename ?? (import.meta.env.BASE_URL?.replace(/\/+$/, "") || "/admin");
+  const [router] = useState(() => createAdminRouter(resolvedBase));
 
   return (
     <TooltipProvider>
       <Toaster>
         <DocumentTitleSync />
         <AdminErrorBoundary>
-          <BrowserRouter basename={resolvedBase}>
-            <AuthProvider>
-              <WorkspaceProvider>
-                <AdminRoutes />
-              </WorkspaceProvider>
-            </AuthProvider>
-          </BrowserRouter>
+          <RouterProvider router={router} />
         </AdminErrorBoundary>
       </Toaster>
     </TooltipProvider>

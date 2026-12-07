@@ -56,6 +56,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
+import { useDraftNavigation } from "@/context/drafts";
 import { settingsKey, statusKey, useWorkspace } from "@/context/workspace";
 import { normalizeSiteDisplay } from "@/features/checkout-studio/checkout-preview";
 import { CheckoutStudio } from "@/features/checkout-studio/checkout-studio";
@@ -251,6 +252,7 @@ export function SettingsPage() {
   const navigate = useNavigate();
   const group = parseGroup(rawTab);
   const { demoReadOnly } = useAuth();
+  const { allowNextNavigation } = useDraftNavigation();
   const { settings, settingsError, refetchSettings } = useWorkspace();
   const [activeDirty, setActiveDirty] = useState(false);
   const [pendingGroup, setPendingGroup] = useState<SettingsGroup | null>(null);
@@ -262,6 +264,7 @@ export function SettingsPage() {
 
   const goToGroup = (next: SettingsGroup) => {
     setActiveDirty(false);
+    allowNextNavigation();
     void navigate(groupToPath(next), { replace: true });
   };
 

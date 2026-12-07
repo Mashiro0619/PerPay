@@ -4,6 +4,7 @@ import { RotateCcwIcon, SaveIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { Spinner } from "@/components/ui/spinner";
+import { useRegisterDraft } from "@/context/drafts";
 import { shortcutLabel } from "@/lib/format";
 
 let activeDirtyBarCount = 0;
@@ -19,6 +20,7 @@ export function DirtyBar({
   disabled = false,
   message = "有未保存的更改",
   saveLabel = "保存更改",
+  allowPathname,
   onSave,
   onReset,
 }: {
@@ -27,11 +29,13 @@ export function DirtyBar({
   disabled?: boolean;
   message?: string;
   saveLabel?: string;
+  allowPathname?: (nextPathname: string) => boolean;
   onSave: () => void;
   onReset: () => void;
 }) {
   const onSaveRef = useRef(onSave);
   onSaveRef.current = onSave;
+  useRegisterDraft(dirty, { message, allowPathname });
 
   useEffect(() => {
     if (!dirty) return;
