@@ -3,8 +3,11 @@
   const media = window.matchMedia("(prefers-color-scheme: dark)");
   const listeners = new Set();
   const valid = (value) => value === "light" || value === "dark" || value === "system";
+  const allowStored = document.documentElement.dataset.themeToggle !== "false";
   let stored = null;
-  try { stored = window.localStorage.getItem(key); } catch {}
+  if (allowStored) {
+    try { stored = window.localStorage.getItem(key); } catch {}
+  }
   let preference = stored === "light" || stored === "dark" ? stored : "system";
   function apply() {
     const systemTheme = media.matches ? "dark" : "light";
@@ -33,6 +36,7 @@
   });
   media.addEventListener("change", () => { apply(); });
   window.addEventListener("storage", (event) => {
+    if (!allowStored) return;
     if (event.key === key || event.key === null) {
       preference = event.newValue === "light" || event.newValue === "dark" ? event.newValue : "system";
       apply();

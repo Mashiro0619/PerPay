@@ -524,14 +524,15 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
         } : undefined;
         // Health is explicitly simulated; no scheduler, provider client or webhook transport runs.
         const healthy = () => ({ enabled: true, state: "healthy" as const, inFlight: false, lastAttemptAt: liveNow() - 3000, lastSuccessAt: liveNow() - 2000, lastErrorCode: null, consecutiveFailures: 0, paymentRevision: currentSettings.instanceSnapshot().paymentRevision });
+        const currentBackupHealth = createAsyncBackupHealthProvider({
+          backupDirectory: config.backupDir,
+          dataDirectory: config.dataDir,
+        });
         const dependencies: AppDependencies = {
           config, database: currentDb, activity: currentActivity, identity: currentIdentity, settings: currentSettings,
           sites: currentSites, orders: currentOrders, ledger: currentLedger, reconciliation: currentReconciliation,
           webhookStore: currentWebhooks, retryWebhookDelivery, maintenance,
-          backupHealth: createAsyncBackupHealthProvider({
-            backupDirectory: config.backupDir,
-            dataDirectory: config.dataDir,
-          }),
+          backupHealth: currentBackupHealth,
           startedAt: new Date(capturedAt - 8 * DAY), clock: liveNow, demoMode: true,
           runtimeStatus: () => ({ configured: true, transitioning: false,
             paymentRevision: currentSettings.instanceSnapshot().paymentRevision, activeProviderAccountKey: providerAccountKey,
@@ -582,9 +583,10 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
           return new Response(renderCollectionCodeSvg(DEMO_QR_TEXT), { headers });
         });
         preview.all("*", context => (context.req.path.startsWith("/checkout/") || context.req.path.startsWith("/api/public/") ? publicApp : app).fetch(context.req.raw, context.env));
-        return { app: preview, activity: currentActivity, close: async () => {
+        return { app: preview, activity: currentActivity, backupHealth: currentBackupHealth, close: async () => {
           for (const timer of pendingRetryTimers) clearTimeout(timer);
           pendingRetryTimers.clear();
+          await currentBackupHealth.stop();
           currentActivity.stop();
           currentDb.close();
           activity = undefined;

@@ -87,9 +87,7 @@ export function acquireDatabaseMaintenanceLock(
 }
 
 export function readDatabaseMaintenanceLock(databasePath: string): DatabaseMaintenanceLockRecord {
-  return readFileLock(databaseMaintenanceLockPath(databasePath), LABEL, MAX_OPERATION_LENGTH, {
-    maxBytes: Number.MAX_SAFE_INTEGER,
-  });
+  return readFileLock(databaseMaintenanceLockPath(databasePath), LABEL, MAX_OPERATION_LENGTH);
 }
 
 /** Removes a stale lock only when the caller supplies its exact recorded token. */

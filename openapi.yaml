@@ -12005,7 +12005,7 @@ components:
               default: true
             checkout_show_theme_toggle:
               type: boolean
-              default: true
+              default: false
             checkout_show_payment_instructions:
               type: boolean
               default: true

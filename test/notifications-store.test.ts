@@ -580,6 +580,76 @@ describe("WebhookStore", () => {
       assert.equal(database.integrityCheck().ok, true);
     });
   });
+
+  it("matches exact HTTP status codes and 'HTTP <code>' searches without substring false positives", async () => {
+    await withWebhookContext(({ store }) => {
+      assert.equal(store.materialize(10, DELIVERY_TIME), 1);
+      const leased = store.claimNext({
+        clientId: API_CLIENT_ID,
+        now: DELIVERY_TIME,
+        leaseMilliseconds: 30_000,
+        maximumAttempts: 5,
+      });
+      assert.ok(leased);
+      store.completeAttempt({
+        deliveryId: leased.delivery.deliveryId,
+        attemptId: leased.attempt.attemptId,
+        leaseToken: leased.attempt.leaseToken,
+        outcome: "RETRYABLE_FAILURE",
+        now: DELIVERY_TIME + 500,
+        maximumAttempts: 5,
+        retryBaseMilliseconds: 60_000,
+        retryMaximumMilliseconds: 60_000,
+        httpStatus: 502,
+        responseBytes: 12,
+        responseFingerprint: "a".repeat(64),
+        resolvedAddressesFingerprint: "b".repeat(64),
+        connectedAddress: "203.0.113.10",
+        errorCode: "http_status_rejected",
+      });
+
+      const search = (q: string) =>
+        store.listDeliveries({ limit: 10, query: { q, sortBy: "created_at", sortOrder: "desc" } }).deliveries.length;
+
+      assert.equal(search("502"), 1);
+      assert.equal(search("HTTP 502"), 1);
+      assert.equal(search("http 502"), 1);
+      // Partial digits must NOT falsely match HTTP 502.
+      assert.equal(search("50"), 0);
+      assert.equal(search("02"), 0);
+      assert.equal(search("200"), 0);
+
+      // Once a later attempt succeeds with 200, searching 502 no longer matches and 200 matches.
+      const leased2 = store.claimNext({
+        clientId: API_CLIENT_ID,
+        now: DELIVERY_TIME + 61_000,
+        leaseMilliseconds: 30_000,
+        maximumAttempts: 5,
+      });
+      assert.ok(leased2);
+      store.completeAttempt({
+        deliveryId: leased2.delivery.deliveryId,
+        attemptId: leased2.attempt.attemptId,
+        leaseToken: leased2.attempt.leaseToken,
+        outcome: "ACKNOWLEDGED",
+        now: DELIVERY_TIME + 61_500,
+        maximumAttempts: 5,
+        retryBaseMilliseconds: 60_000,
+        retryMaximumMilliseconds: 60_000,
+        httpStatus: 200,
+        responseBytes: 2,
+        responseFingerprint: "c".repeat(64),
+        resolvedAddressesFingerprint: "b".repeat(64),
+        connectedAddress: "203.0.113.10",
+        ackCode: "acknowledged",
+      });
+      assert.equal(search("200"), 1);
+      assert.equal(search("HTTP 200"), 1);
+      assert.equal(search("502"), 0);
+      assert.equal(search("20"), 0);
+      assert.equal(search("00"), 0);
+    });
+  });
 });
 
 interface WebhookTestContext {

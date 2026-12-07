@@ -292,7 +292,7 @@ function parseDisplay(value: unknown): NonNullable<CheckoutViewOrder["display"]>
     show_countdown: parseOptionalBoolean(item.show_countdown),
     show_amount_adjustment: parseOptionalBoolean(item.show_amount_adjustment),
     show_alipay_launch: parseOptionalBoolean(item.show_alipay_launch),
-    show_theme_toggle: parseOptionalBoolean(item.show_theme_toggle),
+    show_theme_toggle: parseOptionalBoolean(item.show_theme_toggle, false),
     show_payment_instructions: parseOptionalBoolean(item.show_payment_instructions),
     show_expired_detail: parseOptionalBoolean(item.show_expired_detail),
     show_disputed_detail: parseOptionalBoolean(item.show_disputed_detail),

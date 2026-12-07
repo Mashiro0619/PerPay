@@ -1132,7 +1132,8 @@ export class WebhookStore {
         : "delivery." + query.sortBy;
       const position = input.cursor?.position ?? (input.cursor ? {value: input.cursor.createdAt, keys: [input.cursor.deliveryId]} : null);
       const seek = listKeyset(expression, ["delivery.delivery_id"], query.sortOrder, position, query.sortBy === "next_attempt_at");
-      const search = listSearch(
+      const httpStatusMatch = /^(?:http\s*)?([1-5]\d{2})$/i.exec(query.q.trim());
+      const textSearch = listSearch(
         [
           "delivery.delivery_id",
           "delivery.outbox_event_id",
@@ -1141,10 +1142,19 @@ export class WebhookStore {
           "orders.product_name",
           "target.target_url",
           "delivery.last_error_code",
-          "CAST((SELECT attempt.http_status FROM webhook_attempts AS attempt WHERE attempt.delivery_id = delivery.delivery_id AND attempt.outcome != 'STARTED' ORDER BY attempt.attempt_number DESC LIMIT 1) AS TEXT)",
         ],
         query.q,
       );
+      const httpStatusPredicate =
+        "(SELECT attempt.http_status FROM webhook_attempts AS attempt WHERE attempt.delivery_id = delivery.delivery_id AND attempt.outcome != 'STARTED' ORDER BY attempt.attempt_number DESC LIMIT 1) = ?";
+      const search = httpStatusMatch
+        ? {
+            where: textSearch.where
+              ? `(${textSearch.where} OR ${httpStatusPredicate})`
+              : httpStatusPredicate,
+            parameters: [...textSearch.parameters, Number(httpStatusMatch[1])],
+          }
+        : textSearch;
       const dates = listCreatedDates("delivery.created_at", query.createdFrom, query.createdTo);
       const where = [seek.where, search.where, dates.where].filter(Boolean);
       const parameters: Array<string | number> = [...seek.parameters, ...search.parameters, ...dates.parameters];

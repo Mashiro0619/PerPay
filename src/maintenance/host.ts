@@ -11,6 +11,7 @@ export interface HostedApplication {
   close(): Promise<void>;
   database?: AppDatabase;
   activity?: ActivityRecorder;
+  backupHealth?: { readonly invalidate?: () => void };
 }
 
 const MAINTENANCE_CORE_ACTIONS: Readonly<Record<string, string>> = {
@@ -37,6 +38,9 @@ export async function createApplicationHost(config: AppConfig, start: (maintenan
       { dataDir: config.dataDir, backupDir: config.backupDir, masterKey: config.masterKey }, progress),
     completed: job => {
       if (maintenance.paused) return;
+      if (job.kind === "BACKUP" || job.kind === "DELETE_BACKUP") {
+        current.backupHealth?.invalidate?.();
+      }
       const outcome = job.status === "SUCCEEDED" ? "SUCCESS" : "FAILURE";
       const coreAction = MAINTENANCE_CORE_ACTIONS[job.kind];
       const coreEventIds: string[] = [];

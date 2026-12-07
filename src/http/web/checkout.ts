@@ -164,10 +164,14 @@ export function renderCheckoutPage(input: CheckoutPageInput): string {
     initialVisualState === "UNPAID" && initial.qrAvailable && initial.qrUrl
       ? '<link rel="preload" as="image" href="' + escapeHtml(initial.qrUrl) + '" fetchpriority="high">'
       : "";
+  const showThemeToggle = orderDisplay?.show_theme_toggle ?? false;
+  const themeToggleAttr = showThemeToggle ? "" : ' data-theme-toggle="false"';
   return (
     '<!doctype html><html lang="' +
     escapeHtml(resolvedLocale) +
-    '"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="text-scale" content="scale"><meta name="color-scheme" content="light dark"><meta name="theme-color" content="#ffffff"><meta name="robots" content="noindex, nofollow, noarchive"><title>' +
+    '"' +
+    themeToggleAttr +
+    '><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="text-scale" content="scale"><meta name="color-scheme" content="light dark"><meta name="theme-color" content="#ffffff"><meta name="robots" content="noindex, nofollow, noarchive"><title>' +
     escapeHtml(title) +
     '</title>' +
     faviconTag +

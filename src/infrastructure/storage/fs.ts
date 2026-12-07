@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import {
   closeSync,
   createReadStream,
@@ -7,13 +7,9 @@ import {
   openSync,
   readFileSync,
   readSync,
-  renameSync,
   rmSync,
-  writeSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-
-import { hardenExistingPrivateFile, PRIVATE_FILE_MODE } from "./permissions.ts";
+import { resolve } from "node:path";
 
 export function isFileSystemError(error: unknown, code: string): boolean {
   return error instanceof Error && "code" in error && error.code === code;
@@ -89,37 +85,6 @@ export function removeSqliteSidecars(path: string): void {
 export function removeSqliteArtifacts(path: string): void {
   rmSync(path, { force: true });
   removeSqliteSidecars(path);
-}
-
-export function atomicWriteFileSync(
-  targetPath: string,
-  content: string | Uint8Array,
-  prefix = ".tmp",
-): void {
-  const directory = dirname(targetPath);
-  const temporaryPath = join(directory, `${prefix}-${randomUUID()}.tmp`);
-  const payload = typeof content === "string" ? Buffer.from(content, "utf8") : content;
-  const fd = openSync(temporaryPath, "wx", PRIVATE_FILE_MODE);
-  try {
-    let written = 0;
-    while (written < payload.length) {
-      written += writeSync(fd, payload, written, payload.length - written);
-    }
-    fsyncSync(fd);
-  } catch (error) {
-    rmSync(temporaryPath, { force: true });
-    throw error;
-  } finally {
-    closeSync(fd);
-  }
-  try {
-    hardenExistingPrivateFile(temporaryPath);
-    renameSync(temporaryPath, targetPath);
-    syncDirectory(directory);
-  } catch (error) {
-    rmSync(temporaryPath, { force: true });
-    throw error;
-  }
 }
 
 const MASTER_KEY_HEX_PATTERN = /^[0-9a-fA-F]{64}$/u;

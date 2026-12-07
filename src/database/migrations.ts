@@ -379,7 +379,6 @@ export const UPGRADE_MIGRATIONS: readonly Migration[] = Object.freeze([
       DROP TRIGGER IF EXISTS provider_raw_events_no_delete;
       DROP TRIGGER IF EXISTS provider_raw_pages_no_delete;
       DROP INDEX IF EXISTS ingest_runs_retention_idx;
-      DROP TABLE IF EXISTS ledger_request_checkpoints;
       DROP TABLE IF EXISTS ledger_retention_state;
 
       CREATE TABLE provider_raw_pages_v53 (

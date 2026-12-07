@@ -164,15 +164,6 @@ export interface RawErrorEvidence extends Omit<RawPageEvidence, "signatureVerifi
   readonly signatureVerified: boolean | null;
 }
 
-export class LedgerPageReconfirmationRequiredError extends Error {
-  readonly code = "pagination_reconfirmation_required";
-
-  constructor() {
-    super("retired provider request requires another matching signed response");
-    this.name = "LedgerPageReconfirmationRequiredError";
-  }
-}
-
 export interface RecordLedgerPageInput {
   readonly ingestRunId: string;
   readonly page: AccountLogPage | AccountLogPageInput;

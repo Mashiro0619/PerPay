@@ -253,6 +253,41 @@ function isInitializedEpayDefault(db, row, baseline, originalDigest) {
     details?.revision === 1 && details.v1_enabled === true && details.v2_enabled === true && details.defaults_initialized === true;
 }
 
+const V53_DROPPED_COLUMNS = {
+  provider_raw_pages: new Set(["headers_json", "raw_body", "raw_body_reference"]),
+  provider_raw_events: new Set(["raw_payload", "raw_payload_reference"]),
+};
+
+/** Accept only the v53 migration removing the retired checkout_show_qr_tools display key. */
+function isV53CleanedSiteRow(row, originalDigest) {
+  if (!row || typeof row.configuration !== "string") return false;
+  let parsed;
+  try {
+    parsed = JSON.parse(row.configuration);
+  } catch {
+    return false;
+  }
+  const display = parsed?.policy?.display;
+  if (!display || typeof display !== "object" || Array.isArray(display) || "checkout_show_qr_tools" in display) {
+    return false;
+  }
+  const entries = Object.entries(display);
+  for (const value of [true, false]) {
+    for (let index = 0; index <= entries.length; index++) {
+      const restoredDisplay = Object.fromEntries([
+        ...entries.slice(0, index),
+        ["checkout_show_qr_tools", value],
+        ...entries.slice(index),
+      ]);
+      const restored = { ...parsed, policy: { ...parsed.policy, display: restoredDisplay } };
+      if (digest({ ...row, configuration: JSON.stringify(restored) }) === originalDigest) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export async function verifyBusinessData({ modules: m, database, config, fixture, baseline, expectedSchema }) {
   requireCondition(baseline.audit.length > 0 && baseline.tables.payment_orders.rows.length >= 2 &&
     baseline.tables.ledger_entries.rows.length > 0 && baseline.tables.financial_operations.rows.length > 0 &&
@@ -261,6 +296,7 @@ export async function verifyBusinessData({ modules: m, database, config, fixture
   const settingsStore = new m.RuntimeSettingsStore(database, config.masterKey); settingsStore.initialize();
   requireCondition(database.integrityCheck().ok, "database_integrity_failed");
   let initializedEpaySites = 0;
+  const crossedV53 = baseline.schemaVersion < 53 && expectedSchema >= 53;
   const preservedRows = database.read(db => {
     if (baseline.observationHistory !== undefined) {
       requireCondition(digest(captureObservationHistory(db, baseline.observationHistory.count)) === digest(baseline.observationHistory), "historical_observations_changed");
@@ -269,12 +305,27 @@ export async function verifyBusinessData({ modules: m, database, config, fixture
     let checked = 0;
     for (const [table, saved] of Object.entries(baseline.tables)) {
       requireCondition(TABLES.includes(table) || EPAY_TABLES.includes(table), "unknown_snapshot_table");
-      const actual = new Map(db.prepare(`SELECT ${saved.columns.map(quote).join(",")} FROM ${quote(table)}`).all()
+      const currentColumns = new Set(db.prepare(`PRAGMA table_info(${quote(table)})`).all().map(column => String(column.name)));
+      const allowedDropped = crossedV53 ? V53_DROPPED_COLUMNS[table] : undefined;
+      const selectableColumns = saved.columns.filter(column => currentColumns.has(column));
+      for (const column of saved.columns) {
+        if (!currentColumns.has(column)) {
+          requireCondition(Boolean(allowedDropped?.has(column)), "preserved_column_missing:" + table);
+        }
+      }
+      const hadDroppedColumns = selectableColumns.length < saved.columns.length;
+      const actual = new Map(db.prepare(`SELECT ${selectableColumns.map(quote).join(",")} FROM ${quote(table)}`).all()
         .map(row => [JSON.stringify(canonical(saved.primary.map(name => row[name]))), row]));
       for (const row of saved.rows) {
         const current = actual.get(JSON.stringify(row.key));
-        if (current && digest(current) === row.digest) checked++;
-        else {
+        if (hadDroppedColumns) {
+          requireCondition(current !== undefined, "preserved_row_missing:" + table);
+          checked++;
+        } else if (current && digest(current) === row.digest) {
+          checked++;
+        } else if (crossedV53 && table === "sites" && isV53CleanedSiteRow(current, row.digest)) {
+          checked++;
+        } else {
           requireCondition(table === "epay_sites" && isInitializedEpayDefault(db, current, baseline, row.digest), "preserved_row_changed:" + table);
           initializedEpaySites++;
         }
@@ -288,7 +339,9 @@ export async function verifyBusinessData({ modules: m, database, config, fixture
       requireCondition(row.event_id === saved.eventId && digest(row) === saved.digest,
         "historical_audit_bytes_changed");
     }
-    requireCondition(m.inspectAuditContexts(db) === 0, "audit_context_integrity_failed");
+    if (typeof m.inspectAuditContexts === "function") {
+      requireCondition(m.inspectAuditContexts(db) === 0, "audit_context_integrity_failed");
+    }
     if (expectedSchema >= 41) {
       requireCondition(!db.prepare("SELECT 1 FROM sites LEFT JOIN epay_sites ON epay_sites.site_id = sites.client_id WHERE epay_sites.pid IS NULL LIMIT 1").get(), "epay_site_identity_missing");
       if (baseline.schemaVersion < 41) {

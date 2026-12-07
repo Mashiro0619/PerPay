@@ -118,4 +118,60 @@ describe("isolated cross-version business fixture", () => {
       rmSync(directory, { recursive: true, force: true });
     }
   });
+
+  it("verifies v52-to-v53 snapshots with dropped raw payload columns and removed checkout_show_qr_tools", async () => {
+    const { createHash } = await import("node:crypto");
+    const canonical = value => {
+      if (typeof value === "bigint") return { integer: value.toString() };
+      if (value instanceof Uint8Array) return { bytes: Buffer.from(value).toString("hex") };
+      if (Array.isArray(value)) return value.map(canonical);
+      if (value && typeof value === "object") return Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])]));
+      return value;
+    };
+    const hashRow = row => createHash("sha256").update(JSON.stringify(canonical(row))).digest("hex");
+    const directory = mkdtempSync(join(tmpdir(), "perpay-upgrade-fixture-"));
+    const m = await loadImageModules(fileURLToPath(new URL("../src/", import.meta.url)), ".ts");
+    const config = m.loadConfig({ PERPAY_MASTER_KEY: "44".repeat(32), PERPAY_DATA_DIR: join(directory, "data"), PERPAY_BACKUP_DIR: join(directory, "backups"), PERPAY_PUBLIC_URL: "http://127.0.0.1:6190" });
+    let database;
+    try {
+      database = await m.AppDatabase.open(config.databasePath, { masterKey: config.masterKey });
+      const seeded = await seedBusinessData({ modules: m, database, config });
+      const v52Baseline = structuredClone(captureSnapshot(database, seeded.fixture, "1.1.0"));
+      v52Baseline.schemaVersion = 52;
+      v52Baseline.tables.provider_raw_pages.columns.push("headers_json", "raw_body", "raw_body_reference");
+      v52Baseline.tables.provider_raw_events.columns.push("raw_payload", "raw_payload_reference");
+      const siteRow = database.read(db => db.prepare("SELECT * FROM sites WHERE client_id = ?").get(seeded.siteId));
+      const parsedConfig = JSON.parse(siteRow.configuration);
+      parsedConfig.policy.display.checkout_show_qr_tools = true;
+      v52Baseline.tables.sites.rows[0].digest = hashRow({ ...siteRow, configuration: JSON.stringify(parsedConfig) });
+      const withoutInspect = { ...m, inspectAuditContexts: undefined };
+      const verified = await verifyBusinessData({
+        modules: withoutInspect, database, config, fixture: seeded.fixture,
+        baseline: v52Baseline, expectedSchema: m.DATABASE_COMPATIBILITY.maximum,
+      });
+      assert.equal(verified.ok, true);
+
+      // Unexpected non-v53 column removal must still fail.
+      const unexpectedDrop = structuredClone(v52Baseline);
+      unexpectedDrop.tables.payment_orders.columns.push("unexpected_missing_col");
+      await assert.rejects(verifyBusinessData({
+        modules: m, database, config, fixture: seeded.fixture,
+        baseline: unexpectedDrop, expectedSchema: m.DATABASE_COMPATIBILITY.maximum,
+      }), /preserved_column_missing:payment_orders/);
+
+      // Tampering with site name must still fail even across v52 -> v53.
+      const tamperedSite = structuredClone(v52Baseline);
+      parsedConfig.name = "Tampered Name";
+      tamperedSite.tables.sites.rows[0].digest = hashRow({ ...siteRow, configuration: JSON.stringify(parsedConfig) });
+      await assert.rejects(verifyBusinessData({
+        modules: m, database, config, fixture: seeded.fixture,
+        baseline: tamperedSite, expectedSchema: m.DATABASE_COMPATIBILITY.maximum,
+      }), /preserved_row_changed:sites/);
+    } finally {
+      database?.close();
+      assert.equal(dirname(resolve(directory)), resolve(tmpdir()));
+      assert.match(directory, /perpay-upgrade-fixture-/);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
 });

@@ -10,6 +10,7 @@ import {
   readdirSync,
   unlinkSync,
   writeSync,
+  type Stats,
 } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -158,13 +159,22 @@ export function parseLockFileContents(path: string, label: string, maxOperationL
   return parseFileLockRecord(parsed, label, maxOperationLength);
 }
 
+function statSettledLockFile(path: string): Stats {
+  // Staged lock publication briefly links the temporary file before unlinking it (nlink === 2).
+  let stat = lstatSync(path);
+  for (let attempt = 0; attempt < 3 && stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 2; attempt++) {
+    stat = lstatSync(path);
+  }
+  return stat;
+}
+
 export function readFileLock(
   path: string,
   label: string,
   maxOperationLength: number,
   options: { readonly sizeError?: string | undefined; readonly maxBytes?: number | undefined } = {},
 ): FileLockRecord {
-  const stat = lstatSync(path);
+  const stat = statSettledLockFile(path);
   const maxBytes = options.maxBytes ?? MAX_LOCK_BYTES;
   if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1 || stat.size < 1 || stat.size > maxBytes) {
     throw new Error(options.sizeError ?? `${label} is not an ordinary file`);
@@ -189,9 +199,9 @@ export function inspectFileLock(path: string, now: number, options: InspectFileL
       cleanupEligible: Boolean(options.unreadableCleanupEligible && ageMilliseconds !== null && ageMilliseconds > staleMs),
     });
   };
-  let before: ReturnType<typeof lstatSync>;
+  let before: Stats;
   try {
-    before = lstatSync(path);
+    before = statSettledLockFile(path);
   } catch (error) {
     if (isFileSystemError(error, "ENOENT")) {
       return Object.freeze({ status: "missing", record: null, ageMilliseconds: null, cleanupEligible: false });
@@ -297,16 +307,20 @@ export function acquireFileLock(
 
 function publishExclusiveLock(path: string, bytes: Buffer, label: string): FileLockIdentity {
   const handle = openSync(path, "wx", 0o600);
+  let closed = false;
   try {
     writeAllSync(handle, bytes, label);
     fsyncSync(handle);
     const stat = fstatSync(handle, { bigint: true });
     closeSync(handle);
+    closed = true;
     hardenExistingPrivateFile(path);
     syncDirectory(dirname(path));
     return { device: stat.dev, inode: stat.ino, modifiedAtMilliseconds: Number(stat.mtimeMs) };
   } catch (error) {
-    try { closeSync(handle); } catch { /* Already closed. */ }
+    if (!closed) {
+      try { closeSync(handle); } catch { /* Already closed. */ }
+    }
     try {
       unlinkSync(path);
       syncDirectory(dirname(path));

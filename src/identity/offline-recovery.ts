@@ -6,6 +6,7 @@ import { openIntegrityDatabase } from "../database/connection.ts";
 import { inspectDatabaseIntegrity } from "../database/database.ts";
 import { ADMIN_USERNAME, IdentityReadTransaction } from "../database/identity-store.ts";
 import { acquireDatabaseMaintenanceLock } from "../database/maintenance-lock.ts";
+import { DATABASE_COMPATIBILITY } from "../version.ts";
 import {
   hardenExistingPrivateDirectory,
   hardenProcessFileCreation,
@@ -107,6 +108,15 @@ export function assertRecoverable(database: DatabaseSync): void {
     throw new AdminRecoveryError(
       "数据库版本不匹配或完整性检查失败。请使用与实例一致的镜像版本，未作修改。",
       { cause: integrity.failure },
+    );
+  }
+  const schemaRow = database
+    .prepare("SELECT COALESCE(MAX(version), 0) AS version FROM schema_migrations")
+    .get() as { version: bigint | number } | undefined;
+  const schemaVersion = Number(schemaRow?.version ?? 0);
+  if (schemaVersion < DATABASE_COMPATIBILITY.maximum) {
+    throw new AdminRecoveryError(
+      `数据库架构版本为 v${schemaVersion}，离线恢复工具要求先启动当前版本（架构 v${DATABASE_COMPATIBILITY.maximum}）完成迁移后再执行，未作修改。`,
     );
   }
   const admin = new IdentityReadTransaction(database).adminIdentity();

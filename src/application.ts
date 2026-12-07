@@ -21,6 +21,7 @@ export interface RunningApplication {
   readonly database: AppDatabase;
   readonly identity: IdentityService;
   readonly activity: ActivityRecorder;
+  readonly backupHealth?: { readonly invalidate?: () => void };
   /** The HTTP host drains its requests before closing the application. */
   close(): Promise<void>;
 }
@@ -140,7 +141,7 @@ export async function startApplication(
 
     let closing: Promise<void> | undefined;
     return {
-      app, database, identity, activity: recorder,
+      app, database, identity, activity: recorder, backupHealth: health,
       close() {
         closing ??= (async () => {
           recorder.record({ action: "system.stopping", sourceType: "INTERNAL", actorType: "SYSTEM" });
