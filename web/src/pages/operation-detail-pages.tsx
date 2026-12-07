@@ -65,7 +65,6 @@ export function LedgerDetailPage() {
 export function ExceptionDetailPage() {
   const { exceptionId = "" } = useParams();
   const { siteId } = useWorkspace();
-  const fromWorkItems = (useLocation().state as { from?: string } | null)?.from === "work-items";
   return (
     <PageShell width="md">
       <ExceptionDetailView
@@ -73,12 +72,8 @@ export function ExceptionDetailPage() {
         exceptionId={exceptionId}
         siteId={siteId}
         mode="page"
-        backTo={
-          fromWorkItems || siteId
-            ? scopedPath("/work-items", siteId)
-            : "/ledger?tab=exceptions"
-        }
-        backLabel={fromWorkItems || siteId ? "返回待处理" : "返回账务异常"}
+        backTo={scopedPath("/work-items?type=FINANCIAL_EXCEPTION", siteId)}
+        backLabel="返回待处理"
       />
     </PageShell>
   );
@@ -86,15 +81,14 @@ export function ExceptionDetailPage() {
 
 export function ConflictDetailPage() {
   const { conflictId = "" } = useParams();
-  const fromWorkItems = (useLocation().state as { from?: string } | null)?.from === "work-items";
   return (
     <PageShell width="lg">
       <ConflictDetailView
         key={conflictId}
         conflictId={conflictId}
         mode="page"
-        backTo={fromWorkItems ? "/work-items" : "/ledger?tab=conflicts"}
-        backLabel={fromWorkItems ? "返回待处理" : "返回账本冲突"}
+        backTo="/work-items?type=LEDGER_CONFLICT"
+        backLabel="返回待处理"
       />
     </PageShell>
   );
@@ -123,9 +117,9 @@ export function CandidateDetailPage() {
   return (
     <PageShell width="md">
       <DetailPageHeader
-        backTo={siteId ? scopedPath("/work-items", siteId) : "/ledger?tab=exceptions"}
-        backLabel="返回"
-        title="候选匹配"
+        backTo={scopedPath("/work-items?type=FINANCIAL_EXCEPTION", siteId)}
+        backLabel="返回待处理"
+        title="自动匹配候选项"
       />
       <CandidateDetailView
         key={`${siteId ?? "all"}:${candidateId}`}
@@ -141,15 +135,27 @@ export function ReconciliationLedgerPage() {
   const [searchParams] = useSearchParams();
   const { siteId } = useWorkspace();
   const orderId = searchParams.get("order_id") ?? undefined;
+  if (!siteId) {
+    return (
+      <PageShell width="lg">
+        <LedgerDetailView
+          key={ledgerEntryId}
+          ledgerEntryId={ledgerEntryId}
+          mode="page"
+          backTo="/ledger"
+        />
+      </PageShell>
+    );
+  }
   return (
-    <PageShell width="md">
+    <PageShell width="lg">
       <DetailPageHeader
-        backTo={siteId ? scopedPath("/work-items", siteId) : "/ledger"}
-        backLabel={siteId ? "返回待处理" : "返回流水对账"}
-        title="对账流水视图"
+        backTo={scopedPath("/orders", siteId)}
+        backLabel="返回订单"
+        title="流水详情"
       />
       <ReconciliationLedgerView
-        key={`${siteId ?? "all"}:${ledgerEntryId}:${orderId ?? ""}`}
+        key={`${siteId}:${ledgerEntryId}:${orderId ?? ""}`}
         ledgerEntryId={ledgerEntryId}
         orderId={orderId}
         siteId={siteId}

@@ -2,7 +2,6 @@ import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "
 import { Link, useLocation, useNavigate } from "react-router";
 import {
   ActivityIcon,
-  ArrowLeftIcon,
   BellIcon,
   BookOpenCheckIcon,
   CheckIcon,
@@ -22,6 +21,7 @@ import {
   SettingsIcon,
   SlidersHorizontalIcon,
   WalletCardsIcon,
+  ZapIcon,
 } from "lucide-react";
 import { cn } from "cn";
 import { useSystemName } from "@/branding";
@@ -78,6 +78,7 @@ import { useAuth } from "@/context/auth";
 import { useWorkspace } from "@/context/workspace";
 import { shortId, shortcutLabel } from "@/lib/format";
 import { scopedPath, siteBasePath, stripSiteScope, switchScopePath } from "@/lib/scope";
+import { getSystemHealthBadges } from "@/lib/system-health";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ThemeControl } from "@/theme";
 import { CommandPalette } from "./command-palette";
@@ -214,25 +215,21 @@ function buildBreadcrumbs(
   }
   if (pathname.startsWith("/reconciliation/exceptions/")) {
     return [
-      fromWorkItems
-        ? { label: "待处理", to: "/work-items" }
-        : { label: "流水对账", to: "/ledger?tab=exceptions" },
+      { label: "待处理", to: "/work-items?type=FINANCIAL_EXCEPTION" },
       { label: "账务异常" },
     ];
   }
   if (pathname.startsWith("/reconciliation/conflicts/")) {
     return [
-      fromWorkItems
-        ? { label: "待处理", to: "/work-items" }
-        : { label: "流水对账", to: "/ledger?tab=conflicts" },
-      { label: "账本冲突" },
+      { label: "待处理", to: "/work-items?type=LEDGER_CONFLICT" },
+      { label: "同步冲突" },
     ];
   }
   if (pathname.startsWith("/reconciliation/matches/")) {
     return [{ label: "流水对账", to: "/ledger?tab=matches" }, { label: "收款关联" }];
   }
   if (pathname.startsWith("/reconciliation/candidates/")) {
-    return [{ label: "流水对账", to: "/ledger?tab=exceptions" }, { label: "候选匹配" }];
+    return [{ label: "待处理", to: "/work-items?type=FINANCIAL_EXCEPTION" }, { label: "候选匹配" }];
   }
   if (pathname.startsWith("/reconciliation/")) {
     return [{ label: "流水对账", to: "/ledger" }, { label: "记录详情" }];
@@ -296,7 +293,7 @@ function WorkspaceBrandSwitcher() {
       <PopoverContent align="start" sideOffset={6} className="w-64 overflow-hidden p-0">
         <Command ref={cmdRef} tabIndex={searchable ? undefined : -1}>
           {searchable && <CommandInput placeholder="切换业务网站…" />}
-          <CommandList className="admin-vscroll-fade max-h-80">
+          <CommandList aria-label="工作区列表" className="admin-vscroll-fade max-h-72 pb-2">
             <CommandEmpty>未找到匹配的网站</CommandEmpty>
             <CommandGroup heading="工作区">
               <CommandItem value="全部网站 global all" onSelect={() => selectScope(null)}>
@@ -338,8 +335,8 @@ function WorkspaceBrandSwitcher() {
               </>
             )}
           </CommandList>
-          <div className="flex flex-col gap-0.5 border-t bg-muted/20 p-1">
-            {!demoReadOnly && (
+          {!demoReadOnly && (
+            <div className="flex flex-col gap-0.5 border-t bg-muted/20 p-1">
               <Button
                 type="button"
                 variant="ghost"
@@ -354,26 +351,8 @@ function WorkspaceBrandSwitcher() {
                 <PlusIcon data-icon="inline-start" className="text-muted-foreground" aria-hidden="true" />
                 <span>新建业务网站</span>
               </Button>
-            )}
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="h-8 w-full justify-start gap-2 rounded-md px-2 text-sm font-normal text-foreground"
-              onClick={() => {
-                setOpen(false);
-                setOpenMobile(false);
-                void navigate("/sites");
-              }}
-            >
-              <SlidersHorizontalIcon
-                data-icon="inline-start"
-                className="text-muted-foreground"
-                aria-hidden="true"
-              />
-              <span>管理全部网站</span>
-            </Button>
-          </div>
+            </div>
+          )}
         </Command>
       </PopoverContent>
     </Popover>
@@ -460,9 +439,9 @@ function NavUser() {
   );
 }
 
-function AppSidebar({ shortcutDisplay }: { shortcutDisplay: string }) {
+function AppSidebar() {
   const location = useLocation();
-  const { siteId, status, workItemCount, setCommandOpen } = useWorkspace();
+  const { siteId, status, workItemCount } = useWorkspace();
   const { setOpenMobile } = useSidebar();
 
   const closeMobile = () => setOpenMobile(false);
@@ -501,36 +480,7 @@ function AppSidebar({ shortcutDisplay }: { shortcutDisplay: string }) {
     [siteId, location.pathname, workItemCount],
   );
 
-  // Match the exact non-ignored conflict count displayed in LedgerPage's conflicts tab.
-  const openConflicts = status?.work_items?.ledger_conflicts ?? 0;
-
-  // Distinguish genuine runtime/backup impairment ("关注") from fresh-instance awaiting first backup ("待备份").
-  const waitingFirstBackup = Boolean(
-    status &&
-      status.backup.status !== "healthy" &&
-      status.backup.status !== "disabled" &&
-      !status.backup.last_success_at &&
-      !status.backup.last_error_at &&
-      !status.backup.recovery_required &&
-      !status.backup.clock_moved_backwards &&
-      !status.backup.configuration_mismatch,
-  );
-  const systemImpaired = Boolean(
-    status &&
-      status.configured &&
-      (!status.database.ok ||
-        status.status === "not_ready" ||
-        status.ledger.state === "degraded" ||
-        status.ledger.state === "stopped" ||
-        status.reconciliation.state === "degraded" ||
-        status.reconciliation.state === "stopped" ||
-        status.webhook.state === "degraded" ||
-        status.webhook.state === "stopped" ||
-        (status.backup.status !== "healthy" &&
-          status.backup.status !== "disabled" &&
-          !waitingFirstBackup)),
-  );
-  const systemBadgeLabel = systemImpaired ? "关注" : waitingFirstBackup ? "待备份" : null;
+  const { impaired: systemImpaired, badgeLabel: systemBadgeLabel } = getSystemHealthBadges(status);
 
   const mainMenu = (
     <SidebarMenu>
@@ -594,24 +544,6 @@ function AppSidebar({ shortcutDisplay }: { shortcutDisplay: string }) {
       </SidebarHeader>
 
       <SidebarContent>
-        {siteId && (
-          <SidebarGroup className="pb-0">
-            <SidebarGroupContent>
-              <SidebarMenu>
-                <SidebarMenuItem>
-                  <SidebarMenuButton
-                    className="text-sidebar-foreground/70 hover:text-sidebar-foreground"
-                    render={<Link to={switchScopePath(location.pathname, null)} onClick={closeMobile} />}
-                  >
-                    <ArrowLeftIcon aria-hidden="true" />
-                    <span>返回全部网站</span>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-              </SidebarMenu>
-            </SidebarGroupContent>
-          </SidebarGroup>
-        )}
-
         {/* NavMain — matches official dashboard-01 */}
         <SidebarGroup>
           {siteId && <SidebarGroupLabel>当前站点</SidebarGroupLabel>}
@@ -627,18 +559,12 @@ function AppSidebar({ shortcutDisplay }: { shortcutDisplay: string }) {
             <SidebarMenu>
               <SidebarMenuItem>
                 <SidebarMenuButton
-                  isActive={isSection("/ledger") || isSection("/reconciliation")}
-                  className={openConflicts > 0 ? "pr-8" : undefined}
+                  isActive={isSection("/ledger") || isSection("/reconciliation/matches")}
                   render={<Link to="/ledger" onClick={closeMobile} />}
                 >
                   <LandmarkIcon aria-hidden="true" />
                   <span>流水对账</span>
                 </SidebarMenuButton>
-                {openConflicts > 0 && (
-                  <SidebarMenuBadge className="text-sidebar-foreground/70">
-                    {openConflicts > 99 ? "99+" : openConflicts}
-                  </SidebarMenuBadge>
-                )}
               </SidebarMenuItem>
               <SidebarMenuItem>
                 <SidebarMenuButton
@@ -706,24 +632,6 @@ function AppSidebar({ shortcutDisplay }: { shortcutDisplay: string }) {
                   <span>系统设置</span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
-              <SidebarMenuItem>
-                <SidebarMenuButton
-                  type="button"
-                  className="pr-14"
-                  onClick={() => {
-                    closeMobile();
-                    setCommandOpen(true);
-                  }}
-                >
-                  <SearchIcon aria-hidden="true" />
-                  <span>搜索</span>
-                </SidebarMenuButton>
-                <SidebarMenuBadge>
-                  <Kbd aria-hidden="true" className="border bg-background text-[10px]">
-                    {shortcutDisplay}
-                  </Kbd>
-                </SidebarMenuBadge>
-              </SidebarMenuItem>
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
@@ -747,7 +655,7 @@ function SiteHeader({
 }) {
   const location = useLocation();
   const { demoReadOnly } = useAuth();
-  const { siteId, activeSite, setCommandOpen } = useWorkspace();
+  const { siteId, activeSite, status, setCommandOpen, openTestPayment } = useWorkspace();
   const { state: sidebarState } = useSidebar();
   const fromState = (location.state as { from?: string } | null)?.from;
 
@@ -843,20 +751,30 @@ function SiteHeader({
               <span className="hidden sm:inline">只读演示</span>
             </Badge>
           )}
-          {sidebarState === "collapsed" && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="hidden h-8 gap-2 px-2.5 text-muted-foreground hover:text-foreground md:inline-flex"
+            aria-label={`快速搜索（${shortcutDisplay}）`}
+            onClick={() => setCommandOpen(true)}
+          >
+            <SearchIcon className="size-3.5" aria-hidden="true" />
+            <span className="text-xs">搜索…</span>
+            <Kbd aria-hidden="true" className="border bg-muted/50 text-[10px]">
+              {shortcutDisplay}
+            </Kbd>
+          </Button>
+          {!demoReadOnly && status?.configured && (
             <Button
               type="button"
-              variant="ghost"
+              variant="outline"
               size="sm"
-              className="hidden h-8 gap-1.5 px-2 text-muted-foreground hover:text-foreground md:inline-flex"
-              title="快速搜索"
-              onClick={() => setCommandOpen(true)}
+              className="hidden h-8 gap-1.5 px-2.5 text-xs lg:inline-flex"
+              onClick={() => openTestPayment(siteId ?? undefined)}
             >
-              <SearchIcon className="size-3.5" aria-hidden="true" />
-              <span className="text-xs">搜索</span>
-              <Kbd aria-hidden="true" className="border bg-background text-[10px]">
-                {shortcutDisplay}
-              </Kbd>
+              <ZapIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
+              <span>测试收款</span>
             </Button>
           )}
           <Button
@@ -870,7 +788,7 @@ function SiteHeader({
             <SearchIcon aria-hidden="true" />
           </Button>
           <ContentWidthControl />
-          <ThemeControl />
+          <ThemeControl iconOnly />
         </div>
       </div>
     </header>
@@ -889,7 +807,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   return (
     <ContentWidthProvider>
       <SidebarProvider defaultOpen={defaultSidebarOpen}>
-        <AppSidebar shortcutDisplay={shortcutDisplay} />
+        <AppSidebar />
         <SidebarInset className="min-w-0">
           <main className="flex min-w-0 flex-1 flex-col">
             <SiteHeader

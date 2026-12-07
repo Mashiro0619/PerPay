@@ -46,7 +46,7 @@ export function switchScopePath(pathname: string, nextClientId: string | null): 
     if (sub.startsWith("/orders")) return "/orders";
     if (sub.startsWith("/work-items")) return "/work-items";
     if (sub.startsWith("/notifications")) return "/notifications";
-    if (sub.startsWith("/reconciliation")) return "/ledger?tab=exceptions";
+    if (sub.startsWith("/reconciliation")) return "/work-items";
     if (sub.startsWith("/settings")) return "/sites";
     return "/";
   }

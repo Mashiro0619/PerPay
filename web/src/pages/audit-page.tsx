@@ -484,13 +484,13 @@ export function AuditPage() {
         >
           <TabsList ref={tabScrollRef} className="admin-scroll-fade flex-nowrap overflow-x-auto">
             <TabsTrigger value="core" className="shrink-0">
-              核心审计
+              关键操作
             </TabsTrigger>
             <TabsTrigger value="all" className="shrink-0">
               全部记录
             </TabsTrigger>
             <TabsTrigger value="activity" className="shrink-0">
-              接口与后台
+              接口请求
             </TabsTrigger>
           </TabsList>
         </Tabs>
@@ -692,16 +692,16 @@ export function AuditPage() {
           cellClassName="h-auto py-2.5"
           footerSummary={
             activeTab === "core"
-              ? "核心审计长期保留"
+              ? "关键操作记录长期保留"
               : retention
-                ? `接口与后台活动保留最近 ${retention.activity_days} 天`
+                ? `接口请求记录保留最近 ${retention.activity_days} 天`
                 : undefined
           }
           emptyTitle={hasFilters ? "没有匹配的审计事件" : "暂无审计事件"}
           emptyDescription={
             activeTab === "core"
               ? hasFilters
-                ? "尝试放宽筛选条件，或切换到「全部记录」查看接口与后台活动。"
+                ? "尝试放宽筛选条件，或切换到「全部记录」查看接口请求日志。"
                 : "关键管理操作、密钥查看与资金核销事件会永久记录在此。"
               : hasFilters
                 ? "尝试调整分类、动作、主体或日期范围。"
@@ -852,7 +852,7 @@ export function AuditPage() {
             )}
             {retention && activeTab !== "core" && (
               <FieldDescription>
-                提示：接口与后台活动日志仅保留最近 {retention.activity_days} 天；核心审计长期保留。
+                提示：接口请求日志仅保留最近 {retention.activity_days} 天；关键操作记录长期保留。
               </FieldDescription>
             )}
           </Field>

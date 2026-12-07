@@ -60,6 +60,7 @@ import {
   CANDIDATE_STATUS_LABEL,
   CHECKOUT_STATUS_META,
   CONFLICT_ACTION_LABEL,
+  conflictReasonLabel,
   CONFLICT_STATUS_META,
   CONFLICT_TYPE_HINT,
   CONFLICT_TYPE_LABEL,
@@ -872,7 +873,7 @@ export function ConflictDetailView({
       <AlertDescription className="flex flex-col gap-1">
         {diagnosticHint && <span>{diagnosticHint}</span>}
         {detailReason && (
-          <span className="font-mono text-xs text-foreground/85">原因：{detailReason}</span>
+          <span className="text-xs text-foreground/85">原因：{conflictReasonLabel(detailReason)}</span>
         )}
       </AlertDescription>
     </Alert>
@@ -880,8 +881,8 @@ export function ConflictDetailView({
 
   const variantCard = isRawVariant && (existingFp || incomingFp || existingRawPageId || incomingRawPageId) && (
     <SectionBlock
-      title="原始页指纹对比"
-      description="同一查询窗口两次拉取返回的语义指纹存在差异"
+      title="拉取内容核对"
+      description="同一时间段两次从支付宝拉取的账单内容摘要存在差异"
     >
       <div className="rounded-lg border bg-card px-4 py-3">
         {existingRawPageId && (
@@ -1527,8 +1528,8 @@ export function CandidateDetailView({
             value={<CopyText subtle value={c.candidate_id} label="候选 ID" truncate />}
           />
           <MetaRow
-            label="槽位 ID"
-            value={<CopyText subtle value={c.slot_id} label="槽位 ID" truncate />}
+            label="对账时段编号"
+            value={<CopyText subtle value={c.slot_id} label="对账时段编号" truncate />}
           />
           <MetaRow
             label="候选指纹"

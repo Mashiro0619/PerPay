@@ -7,6 +7,7 @@ import {
   stripAdminBasePath,
 } from "./lib/private-routes";
 import { Button } from "./components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "./components/ui/tooltip";
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -117,11 +118,14 @@ export function ThemeControl({
   className,
   menuClassName,
   submenu = false,
+  iconOnly = false,
   labels = DEFAULT_THEME_LABELS,
 }: {
   className?: string;
   menuClassName?: string;
   submenu?: boolean;
+  /** Compact icon-only trigger (used in admin topbar to match sibling icon buttons). */
+  iconOnly?: boolean;
   labels?: ThemeControlLabels;
 }) {
   const preference = useSyncExternalStore(
@@ -185,26 +189,45 @@ export function ThemeControl({
     <DropdownMenuSubTrigger aria-label={labels.ariaCurrent(activeMode.label)}><Icon aria-hidden="true" />{labels.label}</DropdownMenuSubTrigger>
     <DropdownMenuSubContent className="w-44 max-w-[calc(100dvw-2rem)]">{choices}</DropdownMenuSubContent>
   </DropdownMenuSub>;
+  const triggerButton = (
+    <Button
+      type="button"
+      variant="ghost"
+      size={iconOnly ? "icon" : "default"}
+      aria-label={labels.ariaCurrent(activeMode.label)}
+      className={
+        iconOnly ? undefined : "max-sm:size-8 max-sm:justify-center max-sm:gap-0! max-sm:px-0!"
+      }
+    />
+  );
+
   return (
     <div className={className}>
       <DropdownMenu>
-        <DropdownMenuTrigger
-          render={
-            <Button
-              variant="ghost"
-              aria-label={labels.ariaCurrent(activeMode.label)}
-              className="max-sm:size-8 max-sm:justify-center max-sm:gap-0! max-sm:px-0!"
+        {iconOnly ? (
+          <Tooltip>
+            <TooltipTrigger render={<DropdownMenuTrigger render={triggerButton} />}>
+              <Icon
+                key={preference}
+                aria-hidden="true"
+                className={animateIcon ? "admin-icon-pop" : undefined}
+              />
+            </TooltipTrigger>
+            <TooltipContent side="bottom">
+              {labels.label}（{activeMode.label}）
+            </TooltipContent>
+          </Tooltip>
+        ) : (
+          <DropdownMenuTrigger render={triggerButton}>
+            <Icon
+              key={preference}
+              data-icon="inline-start"
+              aria-hidden="true"
+              className={animateIcon ? "admin-icon-pop" : undefined}
             />
-          }
-        >
-          <Icon
-            key={preference}
-            data-icon="inline-start"
-            aria-hidden="true"
-            className={animateIcon ? "admin-icon-pop" : undefined}
-          />
-          <span className="sr-only sm:not-sr-only">{labels.label}</span>
-        </DropdownMenuTrigger>
+            <span className="sr-only sm:not-sr-only">{labels.label}</span>
+          </DropdownMenuTrigger>
+        )}
         <DropdownMenuContent align="end" className={menuClassName}>
           {choices}
         </DropdownMenuContent>

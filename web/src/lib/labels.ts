@@ -123,14 +123,26 @@ export const EXCEPTION_TYPE_LABEL: Record<FinancialException["exception_type"], 
 };
 
 export const CONFLICT_TYPE_LABEL: Record<LedgerConflictType, string> = {
-  RAW_PAGE_VARIANT: "原始页内容变动",
-  DUPLICATE_EXTERNAL_ID: "重复流水号",
+  RAW_PAGE_VARIANT: "拉取页内容变动",
+  DUPLICATE_EXTERNAL_ID: "重复流水号内容冲突",
   MISSING_EXTERNAL_ID: "缺少流水号",
   INVALID_AMOUNT: "金额格式异常",
   INVALID_TIMESTAMP: "时间格式异常",
   INVALID_DIRECTION: "收支方向异常",
   INVALID_SHAPE: "记录结构异常",
 };
+
+const CONFLICT_REASON_TRANSLATIONS: Record<string, string> = {
+  "same external ID has a different normalized semantic fingerprint":
+    "同一外部流水号在不同批次中返回的金额、时间或账户等关键字段不一致",
+  "same external ID has a different declared timestamp precision":
+    "同一外部流水号在不同批次中返回的时间精度不一致",
+};
+
+export function conflictReasonLabel(raw: string | null | undefined): string {
+  if (!raw) return "—";
+  return CONFLICT_REASON_TRANSLATIONS[raw.trim()] ?? raw;
+}
 
 export const CONFLICT_TYPE_HINT: Record<LedgerConflictType, string> = {
   RAW_PAGE_VARIANT:

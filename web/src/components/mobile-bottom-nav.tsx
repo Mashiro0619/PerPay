@@ -4,6 +4,7 @@ import {
   ActivityIcon,
   BellIcon,
   BookOpenCheckIcon,
+  CheckIcon,
   CreditCardIcon,
   GlobeIcon,
   InboxIcon,
@@ -15,6 +16,7 @@ import {
   ReceiptTextIcon,
   SettingsIcon,
   SlidersHorizontalIcon,
+  ZapIcon,
 } from "lucide-react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
@@ -28,6 +30,7 @@ import {
 import { useAuth } from "@/context/auth";
 import { useWorkspace } from "@/context/workspace";
 import { scopedPath, stripSiteScope, switchScopePath } from "@/lib/scope";
+import { getSystemHealthBadges } from "@/lib/system-health";
 
 function isDrillDownRoute(pathname: string): boolean {
   const inner = stripSiteScope(pathname);
@@ -43,35 +46,18 @@ function isDrillDownRoute(pathname: string): boolean {
 
 /**
  * Native-feeling frosted mobile bottom tab bar (`< md`).
- * Auto-hides on drill-down detail views so reading stays unobstructed.
+ * Keeps all 5 tab positions consistent across global and single-site scope, and surfaces
+ * workspace switching + test payment directly inside the "更多" sheet.
  */
 export function MobileBottomNav() {
   const location = useLocation();
   const navigate = useNavigate();
-  const { logout } = useAuth();
-  const { siteId, activeSite, status, workItemCount } = useWorkspace();
+  const { demoReadOnly, logout } = useAuth();
+  const { siteId, activeSite, sites, status, workItemCount, openTestPayment } = useWorkspace();
   const [moreOpen, setMoreOpen] = useState(false);
 
-  const openConflicts = status?.work_items?.ledger_conflicts ?? 0;
-  const hasRealSystemIssue = Boolean(
-    status &&
-      status.configured &&
-      (!status.database.ok ||
-        status.status === "not_ready" ||
-        status.ledger.state === "degraded" ||
-        status.ledger.state === "stopped" ||
-        status.reconciliation.state === "degraded" ||
-        status.reconciliation.state === "stopped" ||
-        status.webhook.state === "degraded" ||
-        status.webhook.state === "stopped" ||
-        Boolean(status.backup.recovery_required) ||
-        Boolean(status.backup.clock_moved_backwards) ||
-        Boolean(status.backup.configuration_mismatch) ||
-        Boolean(status.backup.last_error_at)),
-  );
-  const moreHasIndicator = hasRealSystemIssue || (Boolean(siteId) && openConflicts > 0);
+  const { impaired: hasRealSystemIssue } = getSystemHealthBadges(status);
 
-  // Reset open drawer state whenever navigating across routes (incl. browser back/forward).
   useEffect(() => {
     setMoreOpen(false);
   }, [location.pathname]);
@@ -80,19 +66,33 @@ export function MobileBottomNav() {
 
   const inner = stripSiteScope(location.pathname);
 
-  const tabs = siteId
-    ? [
-        { to: scopedPath("/", siteId), label: "总览", active: inner === "/", icon: LayoutDashboardIcon },
-        { to: scopedPath("/work-items", siteId), label: "待处理", active: inner.startsWith("/work-items"), icon: InboxIcon, badge: workItemCount },
-        { to: scopedPath("/orders", siteId), label: "订单", active: inner.startsWith("/orders"), icon: ReceiptTextIcon },
-        { to: scopedPath("/notifications", siteId), label: "通知", active: inner.startsWith("/notifications"), icon: BellIcon },
-      ]
-    : [
-        { to: "/", label: "总览", active: inner === "/", icon: LayoutDashboardIcon },
-        { to: "/work-items", label: "待处理", active: inner.startsWith("/work-items"), icon: InboxIcon, badge: workItemCount },
-        { to: "/orders", label: "订单", active: inner.startsWith("/orders"), icon: ReceiptTextIcon },
-        { to: "/ledger", label: "流水", active: inner.startsWith("/ledger") || inner.startsWith("/reconciliation"), icon: LandmarkIcon },
-      ];
+  const tabs = [
+    {
+      to: scopedPath("/", siteId),
+      label: "总览",
+      active: inner === "/",
+      icon: LayoutDashboardIcon,
+    },
+    {
+      to: scopedPath("/work-items", siteId),
+      label: "待处理",
+      active: inner.startsWith("/work-items"),
+      icon: InboxIcon,
+      badge: workItemCount,
+    },
+    {
+      to: scopedPath("/orders", siteId),
+      label: "订单",
+      active: inner.startsWith("/orders"),
+      icon: ReceiptTextIcon,
+    },
+    {
+      to: scopedPath("/notifications", siteId),
+      label: "通知",
+      active: inner.startsWith("/notifications"),
+      icon: BellIcon,
+    },
+  ];
 
   const moreActive = !tabs.some((t) => t.active);
 
@@ -101,20 +101,20 @@ export function MobileBottomNav() {
       ? [
           { to: scopedPath("/settings/checkout", siteId), label: "收银台", icon: PaletteIcon },
           { to: scopedPath("/settings", siteId), label: "接入与设置", icon: SlidersHorizontalIcon },
-          { to: "/ledger", label: "流水对账", icon: LandmarkIcon, badge: openConflicts > 0 ? openConflicts : undefined },
-          { to: "/sites", label: "业务网站", icon: GlobeIcon },
-          { to: "/accounts", label: "收款账号", icon: CreditCardIcon },
-          { to: switchScopePath(location.pathname, null), label: "全部网站", icon: LayoutDashboardIcon },
         ]
-      : [
-          { to: "/notifications", label: "回调通知", icon: BellIcon },
-          { to: "/sites", label: "业务网站", icon: GlobeIcon },
-          { to: "/accounts", label: "收款账号", icon: CreditCardIcon },
-        ]),
+      : []),
+    { to: "/ledger", label: "流水对账", icon: LandmarkIcon },
+    { to: "/sites", label: "业务网站", icon: GlobeIcon },
+    { to: "/accounts", label: "收款账号", icon: CreditCardIcon },
     { to: "/audit", label: "审计日志", icon: BookOpenCheckIcon },
     { to: "/system", label: "系统运维", icon: ActivityIcon, dot: hasRealSystemIssue },
     { to: "/settings", label: "系统设置", icon: SettingsIcon },
   ];
+
+  const switchWorkspace = (nextSiteId: string | null) => {
+    setMoreOpen(false);
+    void navigate(switchScopePath(location.pathname, nextSiteId));
+  };
 
   return (
     <>
@@ -164,10 +164,10 @@ export function MobileBottomNav() {
           >
             <span className="relative flex size-6 items-center justify-center transition-transform duration-(--motion-instant) group-active/tab:scale-90">
               <MoreHorizontalIcon className="size-5" aria-hidden="true" />
-              {moreHasIndicator && (
+              {hasRealSystemIssue && (
                 <span
                   aria-hidden="true"
-                  className="absolute top-0.5 right-0 size-1.5 rounded-full bg-foreground"
+                  className="absolute top-0.5 right-0 size-1.5 rounded-full bg-warning-foreground"
                 />
               )}
             </span>
@@ -177,13 +177,51 @@ export function MobileBottomNav() {
       </nav>
 
       <Sheet open={moreOpen} onOpenChange={setMoreOpen}>
-        <SheetContent side="bottom" className="rounded-t-2xl px-4 pt-3 pb-[calc(1.25rem+env(safe-area-inset-bottom))]">
+        <SheetContent
+          side="bottom"
+          className="rounded-t-2xl px-4 pt-3 pb-[calc(1.25rem+env(safe-area-inset-bottom))]"
+        >
           <SheetHeader className="pr-8 pb-2 text-left">
             <SheetTitle className="truncate text-base">
               {siteId ? (activeSite?.configuration.name ?? "当前站点") : "更多功能"}
             </SheetTitle>
-            <SheetDescription className="sr-only">选择需要打开的管理页面或快捷操作</SheetDescription>
+            <SheetDescription className="sr-only">选择需要打开的管理页面、切换工作区或快捷操作</SheetDescription>
           </SheetHeader>
+
+          {sites.length > 0 && (
+            <div className="mb-2 flex flex-col gap-1.5 border-b pb-3">
+              <span className="text-[11px] font-medium text-muted-foreground">切换工作区</span>
+              <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={siteId === null ? "default" : "outline"}
+                  className="shrink-0"
+                  onClick={() => switchWorkspace(null)}
+                >
+                  {siteId === null && <CheckIcon data-icon="inline-start" aria-hidden="true" />}
+                  全部网站
+                </Button>
+                {sites.map((site) => {
+                  const active = siteId === site.client_id;
+                  return (
+                    <Button
+                      key={site.client_id}
+                      type="button"
+                      size="xs"
+                      variant={active ? "default" : "outline"}
+                      className="max-w-[160px] shrink-0"
+                      onClick={() => switchWorkspace(site.client_id)}
+                    >
+                      {active && <CheckIcon data-icon="inline-start" aria-hidden="true" />}
+                      <span className="truncate">{site.configuration.name}</span>
+                    </Button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-cols-3 gap-2 py-2">
             {moreLinks.map((item) => {
               const Icon = item.icon;
@@ -196,11 +234,6 @@ export function MobileBottomNav() {
                 >
                   <span className="relative inline-flex items-center justify-center">
                     <Icon className="size-4.5 text-foreground/80" aria-hidden="true" />
-                    {"badge" in item && item.badge !== undefined && item.badge > 0 && (
-                      <span className="absolute -top-1.5 -right-3 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-foreground px-1 text-[10px] leading-none font-semibold text-background tabular-nums">
-                        {item.badge > 99 ? "99+" : item.badge}
-                      </span>
-                    )}
                     {"dot" in item && item.dot && (
                       <span
                         aria-hidden="true"
@@ -214,6 +247,21 @@ export function MobileBottomNav() {
             })}
           </div>
           <div className="mt-2 flex items-center gap-2 border-t pt-3">
+            {!demoReadOnly && status?.configured && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                className="flex-1"
+                onClick={() => {
+                  setMoreOpen(false);
+                  openTestPayment(siteId ?? undefined);
+                }}
+              >
+                <ZapIcon data-icon="inline-start" aria-hidden="true" />
+                测试收款
+              </Button>
+            )}
             <Button
               type="button"
               variant="outline"

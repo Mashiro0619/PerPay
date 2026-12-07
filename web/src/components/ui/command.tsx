@@ -94,11 +94,13 @@ function CommandInput({
 
 function CommandList({
   className,
+  "aria-label": ariaLabel = "搜索结果",
   ...props
 }: React.ComponentProps<typeof CommandPrimitive.List>) {
   return (
     <CommandPrimitive.List
       data-slot="command-list"
+      aria-label={ariaLabel}
       className={cn(
         "no-scrollbar max-h-72 scroll-py-2 overflow-x-hidden overflow-y-auto pb-1.5 outline-none",
         className

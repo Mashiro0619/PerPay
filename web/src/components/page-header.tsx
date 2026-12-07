@@ -7,8 +7,8 @@ const WIDTH_CLS: Record<PageWidth, string> = {
   flush: "w-full",
   xl: "w-full",
   lg: "w-full",
-  md: "w-full max-w-5xl",
-  sm: "w-full max-w-3xl",
+  md: "mx-auto w-full max-w-5xl",
+  sm: "mx-auto w-full max-w-3xl",
 };
 
 /** Intentional width container giving editorial pages comfortable line length without boxing. */

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { Link, useSearchParams } from "react-router";
+import { Link, Navigate, useSearchParams } from "react-router";
 import { AlertTriangleIcon, ArrowUpRightIcon, RefreshCwIcon } from "lucide-react";
 import { cn } from "cn";
 import {
@@ -9,8 +9,6 @@ import {
   result,
   type AdminLedgerEntryState,
   type AdminLedgerSummary,
-  type FinancialException,
-  type LedgerConflict,
   type PaymentMatchDetail,
 } from "@/api/client";
 import { CopyText } from "@/components/copy-text";
@@ -36,19 +34,12 @@ import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
 import { useWorkspace } from "@/context/workspace";
 import { LedgerDetailView } from "@/features/ledger/ledger-detail-view";
-import {
-  ConflictDetailView,
-  ExceptionDetailView,
-  MatchDetailView,
-} from "@/features/reconciliation/reconciliation-views";
+import { MatchDetailView } from "@/features/reconciliation/reconciliation-views";
 import { useCursorPagination } from "@/hooks/use-cursor-pagination";
 import { useScrollFade } from "@/hooks/use-scroll-fade";
 import { compactDateTime, money, preciseDateTime, shortId } from "@/lib/format";
 import {
   ALIPAY_ENV_LABEL,
-  CONFLICT_STATUS_META,
-  CONFLICT_TYPE_LABEL,
-  EXCEPTION_TYPE_LABEL,
   formatRelativeAge,
   HEALTH_STATE_META,
   LEDGER_DIRECTION_LABEL,
@@ -59,7 +50,7 @@ import {
   SCAN_KIND_LABEL,
 } from "@/lib/labels";
 
-export type LedgerHubTab = "entries" | "exceptions" | "conflicts" | "matches";
+export type LedgerHubTab = "entries" | "matches";
 
 const DIRECTION_OPTIONS = [
   { value: "ALL", label: "全部方向" },
@@ -84,13 +75,6 @@ const ASSOC_OPTIONS = [
   { value: "MULTIPLE", label: "多次关联" },
 ] as const;
 
-const CONFLICT_STATUS_OPTIONS = [
-  { value: "ALL", label: "全部状态" },
-  { value: "OPEN", label: "待处理" },
-  { value: "RESOLVED", label: "已解决" },
-  { value: "IGNORED", label: "已忽略" },
-] as const;
-
 const MATCH_STATUS_OPTIONS = [
   { value: "ALL", label: "全部状态" },
   { value: "SETTLED", label: "已关联" },
@@ -98,7 +82,7 @@ const MATCH_STATUS_OPTIONS = [
 ] as const;
 
 function resolveTab(raw: string | null, fallback: LedgerHubTab): LedgerHubTab {
-  if (raw === "entries" || raw === "exceptions" || raw === "conflicts" || raw === "matches") {
+  if (raw === "entries" || raw === "matches") {
     return raw;
   }
   return fallback;
@@ -114,15 +98,16 @@ function ledgerStateSpec(st: string) {
 }
 
 /**
- * Unified 流水对账 hub combining Alipay ledger entries, financial exceptions,
- * ledger conflicts, and payment matches under one 4-tab view (`/reconciliation` redirects to `?tab=exceptions`).
+ * Pure ledger & payment-match query console (`支付宝流水` + `收款关联`).
+ * Exceptions & conflicts live exclusively in `/work-items` to keep inbox vs ledger boundaries clear.
  */
 export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubTab }) {
   const [searchParams, setSearchParams] = useSearchParams();
   const { demoReadOnly } = useAuth();
   const { accounts, status, siteName } = useWorkspace();
 
-  const tab = resolveTab(searchParams.get("tab"), defaultTab);
+  const rawTabParam = searchParams.get("tab");
+  const tab = resolveTab(rawTabParam, defaultTab);
   const q = searchParams.get("q") ?? "";
 
   const direction = (
@@ -148,12 +133,6 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
   const sortBy: "occurred_at" | "amount_cents" =
     searchParams.get("sort") === "amount_cents" ? "amount_cents" : "occurred_at";
   const sortOrder: "asc" | "desc" = searchParams.get("order") === "asc" ? "asc" : "desc";
-  const rawCStatus = searchParams.get("cstatus");
-  const conflictStatus = (
-    rawCStatus === "ALL" || rawCStatus === "RESOLVED" || rawCStatus === "IGNORED"
-      ? rawCStatus
-      : "OPEN"
-  ) as "OPEN" | "RESOLVED" | "IGNORED" | "ALL";
   const rawMStatus = searchParams.get("mstatus");
   const matchStatus = (
     rawMStatus === "SETTLED" || rawMStatus === "REVERSED" ? rawMStatus : "ALL"
@@ -170,7 +149,6 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
     occurredTo ?? "",
     sortBy,
     sortOrder,
-    conflictStatus,
     matchStatus,
   ].join("|");
   const paging = useCursorPagination(ownerKey);
@@ -187,8 +165,7 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
         !v ||
         v === "ALL" ||
         (k === "sort" && v === "occurred_at") ||
-        (k === "order" && v === "desc") ||
-        (k === "cstatus" && v === "OPEN")
+        (k === "order" && v === "desc")
       ) {
         next.delete(k);
       } else {
@@ -255,48 +232,9 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
       ),
   });
 
-  const exceptionsQuery = useQuery({
-    queryKey: ["recon-exceptions", q, currentCursor ?? null],
-    enabled: tab === "exceptions",
-    placeholderData: keepPreviousData,
-    queryFn: ({ signal }) =>
-      result(
-        api.listOpenFinancialExceptions({
-          query: {
-            ...(q.trim() ? { q: q.trim() } : {}),
-            sort_by: "created_at",
-            sort_order: "desc",
-            limit: 50,
-            ...(currentCursor ? { cursor: currentCursor } : {}),
-          },
-          signal,
-        }),
-      ),
-  });
-
-  const conflictsQuery = useQuery({
-    queryKey: ["recon-conflicts", conflictStatus, q, currentCursor ?? null],
-    enabled: tab === "conflicts",
-    placeholderData: keepPreviousData,
-    queryFn: ({ signal }) =>
-      result(
-        api.listLedgerConflicts({
-          query: {
-            status: conflictStatus,
-            ...(q.trim() ? { q: q.trim() } : {}),
-            sort_by: "created_at",
-            sort_order: "desc",
-            limit: 50,
-            ...(currentCursor ? { cursor: currentCursor } : {}),
-          },
-          signal,
-        }),
-      ),
-  });
-
   const matchesQuery = useQuery({
     queryKey: ["recon-matches", matchStatus, q, currentCursor ?? null],
-    enabled: tab === "matches",
+    enabled: tab === "matches" && rawTabParam !== "exceptions" && rawTabParam !== "conflicts",
     placeholderData: keepPreviousData,
     queryFn: ({ signal }) =>
       result(
@@ -514,148 +452,6 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
     [],
   );
 
-  const exceptionCols = useMemo<ColumnDef<FinancialException>[]>(
-    () => [
-      {
-        id: "type",
-        header: "异常类型",
-        className: "w-[190px]",
-        cell: (r) => (
-          <StatusPill
-            label={EXCEPTION_TYPE_LABEL[r.exception_type] ?? r.exception_type}
-            tone={r.status === "OPEN" ? "warning" : "success"}
-            size="xs"
-          />
-        ),
-      },
-      {
-        id: "order",
-        header: "关联订单",
-        className: "w-[210px]",
-        cell: (r) => {
-          const no = r.context?.order_summary?.merchant_order_no;
-          if (!no && !r.order_id) return <span className="text-xs text-muted-foreground">—</span>;
-          return (
-            <CopyText
-              subtle
-              truncate={!no}
-              value={no ?? r.order_id!}
-              label={no ? "商户单号" : "订单 ID"}
-              className="max-w-[200px] text-xs text-foreground"
-            />
-          );
-        },
-      },
-      {
-        id: "ledger",
-        header: "关联流水",
-        className: "w-[180px]",
-        cell: (r) => {
-          const full = r.context?.ledger_entry_summary?.external_event_id ?? r.ledger_entry_id;
-          if (!full) return <span className="text-xs text-muted-foreground">—</span>;
-          return (
-            <CopyText
-              subtle
-              truncate
-              value={full}
-              label="流水号"
-              className="max-w-[172px] text-xs text-muted-foreground"
-            />
-          );
-        },
-      },
-      {
-        id: "amount",
-        header: "金额",
-        align: "right",
-        className: "w-[132px]",
-        cell: (r) => {
-          const lAmt = r.context?.ledger_entry_summary?.amount_cents ?? null;
-          const oAmt = r.context?.order_summary?.payable_amount_cents ?? null;
-          if (lAmt !== null && oAmt !== null && lAmt !== oAmt) {
-            return (
-              <div className="flex flex-col items-end tabular-nums">
-                <span className="text-sm font-semibold text-foreground">{money(lAmt)}</span>
-                <span className="text-[11px] text-warning-foreground">应付 {money(oAmt)}</span>
-              </div>
-            );
-          }
-          return (
-            <span className="text-sm font-semibold tabular-nums">{money(lAmt ?? oAmt)}</span>
-          );
-        },
-      },
-      {
-        id: "created_at",
-        header: "发现时间",
-        align: "right",
-        className: "w-[120px]",
-        cell: (r) => (
-          <span
-            title={preciseDateTime(r.created_at)}
-            className="text-xs text-muted-foreground tabular-nums"
-          >
-            {compactDateTime(r.created_at)}
-          </span>
-        ),
-      },
-    ],
-    [],
-  );
-
-  const conflictCols = useMemo<ColumnDef<LedgerConflict>[]>(
-    () => [
-      {
-        id: "type",
-        header: "冲突类型",
-        className: "w-[200px]",
-        cell: (r) => (
-          <span className="block max-w-[190px] truncate font-medium text-foreground">
-            {CONFLICT_TYPE_LABEL[r.conflict_type] ?? r.conflict_type}
-          </span>
-        ),
-      },
-      {
-        id: "external",
-        header: "外部流水号",
-        className: "w-[220px]",
-        cell: (r) => (
-          <CopyText
-            subtle
-            truncate
-            value={r.external_event_id ?? r.conflict_id}
-            label={r.external_event_id ? "外部流水号" : "冲突 ID"}
-            className="max-w-[210px] text-xs text-foreground"
-          />
-        ),
-      },
-      {
-        id: "status",
-        header: "状态",
-        className: "w-[110px]",
-        cell: (r) => {
-          const m = CONFLICT_STATUS_META[r.status] ?? { label: r.status, tone: "muted" as const };
-          return <StatusPill spec={m} size="xs" />;
-        },
-      },
-      {
-        id: "created_at",
-        header: "记录时间",
-        align: "right",
-        className: "w-[120px]",
-        cell: (r) => (
-          <span
-            title={preciseDateTime(r.created_at)}
-            className="text-xs text-muted-foreground tabular-nums"
-          >
-            {compactDateTime(r.created_at)}
-          </span>
-        ),
-      },
-    ],
-    [],
-  );
-
   const matchCols = useMemo<ColumnDef<PaymentMatchDetail>[]>(
     () => [
       {
@@ -727,28 +523,18 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
   );
 
   const entryRows = entriesQuery.data?.data ?? [];
-  const exceptionRows = exceptionsQuery.data?.data ?? [];
-  const conflictRows = conflictsQuery.data?.data ?? [];
   const matchRows = matchesQuery.data?.data ?? [];
 
   const activeIds = useMemo(
     () =>
       tab === "entries"
         ? entryRows.map((r) => r.ledger_entry_id)
-        : tab === "exceptions"
-          ? exceptionRows.map((r) => r.exception_id)
-          : tab === "conflicts"
-            ? conflictRows.map((r) => r.conflict_id)
-            : matchRows.map((r) => r.payment_match_id),
-    [tab, entryRows, exceptionRows, conflictRows, matchRows],
+        : matchRows.map((r) => r.payment_match_id),
+    [tab, entryRows, matchRows],
   );
   const activeIndex = activeId ? activeIds.indexOf(activeId) : -1;
   const activeEntry =
     tab === "entries" && activeIndex >= 0 ? entryRows[activeIndex] : undefined;
-  const activeException =
-    tab === "exceptions" && activeIndex >= 0 ? exceptionRows[activeIndex] : undefined;
-  const activeConflict =
-    tab === "conflicts" && activeIndex >= 0 ? conflictRows[activeIndex] : undefined;
   const activeMatch =
     tab === "matches" && activeIndex >= 0 ? matchRows[activeIndex] : undefined;
 
@@ -756,13 +542,9 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
   const activeFullPage =
     encodedActiveId && tab === "entries"
       ? `/ledger/${encodedActiveId}`
-      : encodedActiveId && tab === "exceptions"
-        ? `/reconciliation/exceptions/${encodedActiveId}`
-        : encodedActiveId && tab === "conflicts"
-          ? `/reconciliation/conflicts/${encodedActiveId}`
-          : encodedActiveId && tab === "matches"
-            ? `/reconciliation/matches/${encodedActiveId}`
-            : undefined;
+      : encodedActiveId && tab === "matches"
+        ? `/reconciliation/matches/${encodedActiveId}`
+        : undefined;
 
   const dirty =
     q !== "" ||
@@ -772,12 +554,25 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
         assoc !== "ALL" ||
         accountFilter !== "ALL" ||
         Boolean(occurredFrom || occurredTo))) ||
-    (tab === "conflicts" && conflictStatus !== "OPEN") ||
     (tab === "matches" && matchStatus !== "ALL");
+
+  if (rawTabParam === "exceptions") {
+    return <Navigate to="/work-items?type=FINANCIAL_EXCEPTION" replace />;
+  }
+  if (rawTabParam === "conflicts") {
+    return <Navigate to="/work-items?type=LEDGER_CONFLICT" replace />;
+  }
+
+  const actionableCount = openExceptions + openConflicts;
+  const scanLabel = scanRunning
+    ? "查账中…"
+    : tab === "entries" && accountFilter !== "ALL"
+      ? "查此账号"
+      : "立即查账";
 
   return (
     <PageShell width="xl">
-      {/* Unified pill tabs paired with sync status & scan button (no duplicate h1) */}
+      {/* Pure ledger tabs paired with sync status & scan trigger */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Tabs
           value={tab}
@@ -787,28 +582,6 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
           <TabsList ref={tabScrollRef} className="admin-scroll-fade flex-nowrap overflow-x-auto">
             <TabsTrigger value="entries" className="shrink-0">
               支付宝流水
-            </TabsTrigger>
-            <TabsTrigger value="exceptions" className="shrink-0">
-              账务异常
-              {openExceptions > 0 && (
-                <Badge
-                  variant="outline"
-                  className="ml-1.5 h-4 min-w-4 rounded-full bg-background px-1 text-xs font-medium text-foreground tabular-nums"
-                >
-                  {openExceptions > 99 ? "99+" : openExceptions}
-                </Badge>
-              )}
-            </TabsTrigger>
-            <TabsTrigger value="conflicts" className="shrink-0">
-              账本冲突
-              {openConflicts > 0 && (
-                <Badge
-                  variant="outline"
-                  className="ml-1.5 h-4 min-w-4 rounded-full bg-background px-1 text-xs font-medium text-foreground tabular-nums"
-                >
-                  {openConflicts > 99 ? "99+" : openConflicts}
-                </Badge>
-              )}
             </TabsTrigger>
             <TabsTrigger value="matches" className="shrink-0">
               收款关联
@@ -893,52 +666,62 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
               ) : (
                 <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
               )}
-              {scanRunning ? "查账中…" : "立即查账"}
+              {scanLabel}
             </Button>
           )}
         </div>
       </div>
 
-      <PageToolbar
-        end={
-          tab === "exceptions" || tab === "conflicts" ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              className={cn(
-                TOOLBAR_CONTROL_CLS,
-                "hidden px-2.5 text-xs text-muted-foreground hover:text-foreground sm:inline-flex",
-              )}
-              render={
-                <Link
-                  to={
-                    tab === "exceptions"
-                      ? "/work-items?type=FINANCIAL_EXCEPTION"
-                      : "/work-items?type=LEDGER_CONFLICT"
-                  }
-                />
-              }
-              nativeButton={false}
-            >
-              在待处理中逐条核对
-              <ArrowUpRightIcon data-icon="inline-end" aria-hidden="true" />
-            </Button>
-          ) : undefined
-        }
-      >
+      {actionableCount > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/80 bg-muted/30 px-3.5 py-2 text-xs">
+          <span className="text-muted-foreground tabular-nums">
+            当前有{" "}
+            {openExceptions > 0 && (
+              <span className="font-medium text-foreground">{openExceptions} 项账务异常</span>
+            )}
+            {openExceptions > 0 && openConflicts > 0 && "、"}
+            {openConflicts > 0 && (
+              <span className="font-medium text-foreground">{openConflicts} 项同步冲突</span>
+            )}
+            ，已统一收口至「待处理」逐条核对。
+          </span>
+          <div className="flex items-center gap-1.5">
+            {openExceptions > 0 && (
+              <Button
+                variant="outline"
+                size="xs"
+                render={<Link to="/work-items?type=FINANCIAL_EXCEPTION" />}
+                nativeButton={false}
+              >
+                处理异常
+                <ArrowUpRightIcon data-icon="inline-end" aria-hidden="true" />
+              </Button>
+            )}
+            {openConflicts > 0 && (
+              <Button
+                variant="outline"
+                size="xs"
+                render={<Link to="/work-items?type=LEDGER_CONFLICT" />}
+                nativeButton={false}
+              >
+                处理冲突
+                <ArrowUpRightIcon data-icon="inline-end" aria-hidden="true" />
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+
+      <PageToolbar>
         <ToolbarSearch
           value={q}
           onChange={(v) => patchParams({ q: v || undefined })}
           placeholder={
             tab === "entries"
               ? "搜索流水号、对方账户或备注…"
-              : tab === "exceptions"
-                ? "搜索异常 ID、订单 ID 或类型…"
-                : tab === "conflicts"
-                  ? "搜索外部流水号、冲突 ID 或类型…"
-                  : "搜索商户单号、流水号…"
+              : "搜索商户单号、流水号…"
           }
-          ariaLabel="搜索流水与对账记录"
+          ariaLabel="搜索流水与收款关联"
         />
         {tab === "entries" && (
           <>
@@ -979,15 +762,6 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
             />
           </>
         )}
-        {tab === "conflicts" && (
-          <FacetedFilter
-            label="状态"
-            value={conflictStatus}
-            allValue="ALL"
-            options={CONFLICT_STATUS_OPTIONS}
-            onChange={(v) => patchParams({ cstatus: v })}
-          />
-        )}
         {tab === "matches" && (
           <FacetedFilter
             label="状态"
@@ -1010,12 +784,8 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
                 from: undefined,
                 to: undefined,
               });
-            } else if (tab === "conflicts") {
-              patchParams({ q: undefined, cstatus: undefined });
-            } else if (tab === "matches") {
-              patchParams({ q: undefined, mstatus: undefined });
             } else {
-              patchParams({ q: undefined });
+              patchParams({ q: undefined, mstatus: undefined });
             }
           }}
         />
@@ -1119,135 +889,6 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
         </>
       )}
 
-      {tab === "exceptions" && (
-        <>
-          {exceptionsQuery.error && (
-            <ErrorState
-              error={exceptionsQuery.error}
-              onRetry={() => void exceptionsQuery.refetch()}
-            />
-          )}
-          {!(exceptionsQuery.error && exceptionRows.length === 0) && (
-            <DataTable
-              tableLabel="账务异常列表"
-              rows={exceptionRows}
-              columns={exceptionCols}
-              getRowId={(r) => r.exception_id}
-              loading={exceptionsQuery.isPending}
-              activeRowId={activeId}
-              onRowClick={(r) => setActiveId(r.exception_id)}
-              rowClassName="h-auto"
-              cellClassName="h-auto py-2.5"
-              emptyTitle={q ? "没有匹配的账务异常" : "暂无待处理账务异常"}
-              emptyDescription={
-                q ? "尝试调整搜索关键词。" : "所有已同步流水均已完成自动核销或已处理。"
-              }
-              pagination={{
-                hasPrev: paging.hasPrev,
-                hasNext: Boolean(exceptionsQuery.data?.page.next_cursor),
-                pageNumber: paging.pageIndex,
-                loading: exceptionsQuery.isFetching,
-                onPrev: paging.goPrev,
-                onNext: () => paging.goNext(exceptionsQuery.data?.page.next_cursor),
-                onFirst: paging.reset,
-              }}
-              renderMobileCard={(r) => {
-                const lAmt = r.context?.ledger_entry_summary?.amount_cents ?? null;
-                const oAmt = r.context?.order_summary?.payable_amount_cents ?? null;
-                return (
-                  <div className="flex flex-col gap-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <StatusPill
-                        label={EXCEPTION_TYPE_LABEL[r.exception_type] ?? r.exception_type}
-                        tone={r.status === "OPEN" ? "warning" : "success"}
-                        size="xs"
-                      />
-                      <span className="shrink-0 text-sm font-semibold tabular-nums">
-                        {lAmt !== null && oAmt !== null && lAmt !== oAmt
-                          ? `${money(lAmt)} / ${money(oAmt)}`
-                          : money(lAmt ?? oAmt)}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                      <span className="truncate font-mono">
-                        {r.context?.order_summary?.merchant_order_no ??
-                          shortId(
-                            r.context?.ledger_entry_summary?.external_event_id ??
-                              r.ledger_entry_id ??
-                              r.exception_id,
-                          )}
-                      </span>
-                      <span title={preciseDateTime(r.created_at)} className="shrink-0 tabular-nums">
-                        {compactDateTime(r.created_at)}
-                      </span>
-                    </div>
-                  </div>
-                );
-              }}
-            />
-          )}
-        </>
-      )}
-
-      {tab === "conflicts" && (
-        <>
-          {conflictsQuery.error && (
-            <ErrorState
-              error={conflictsQuery.error}
-              onRetry={() => void conflictsQuery.refetch()}
-            />
-          )}
-          {!(conflictsQuery.error && conflictRows.length === 0) && (
-            <DataTable
-              tableLabel="账本冲突列表"
-              rows={conflictRows}
-              columns={conflictCols}
-              getRowId={(r) => r.conflict_id}
-              loading={conflictsQuery.isPending}
-              activeRowId={activeId}
-              onRowClick={(r) => setActiveId(r.conflict_id)}
-              emptyTitle={dirty ? "没有匹配的账本冲突" : "暂无账本冲突"}
-              emptyDescription={
-                dirty ? "尝试切换状态筛选或清空搜索关键词。" : "当前状态下没有重复或内容变动的流水记录。"
-              }
-              pagination={{
-                hasPrev: paging.hasPrev,
-                hasNext: Boolean(conflictsQuery.data?.page.next_cursor),
-                pageNumber: paging.pageIndex,
-                loading: conflictsQuery.isFetching,
-                onPrev: paging.goPrev,
-                onNext: () => paging.goNext(conflictsQuery.data?.page.next_cursor),
-                onFirst: paging.reset,
-              }}
-              renderMobileCard={(r) => {
-                const m = CONFLICT_STATUS_META[r.status] ?? {
-                  label: r.status,
-                  tone: "muted" as const,
-                };
-                return (
-                  <div className="flex flex-col gap-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="truncate text-sm font-medium text-foreground">
-                        {CONFLICT_TYPE_LABEL[r.conflict_type] ?? r.conflict_type}
-                      </span>
-                      <StatusPill spec={m} size="xs" />
-                    </div>
-                    <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                      <span className="truncate font-mono">
-                        {shortId(r.external_event_id ?? r.conflict_id)}
-                      </span>
-                      <span title={preciseDateTime(r.created_at)} className="shrink-0 tabular-nums">
-                        {compactDateTime(r.created_at)}
-                      </span>
-                    </div>
-                  </div>
-                );
-              }}
-            />
-          )}
-        </>
-      )}
-
       {tab === "matches" && (
         <>
           {matchesQuery.error && (
@@ -1314,45 +955,25 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
         const computedTitle =
           tab === "entries" && activeEntry
             ? (activeEntry.other_account ?? activeEntry.memo ?? shortId(activeEntry.external_event_id))
-            : tab === "exceptions" && activeException
-              ? (EXCEPTION_TYPE_LABEL[activeException.exception_type] ?? activeException.exception_type)
-              : tab === "conflicts" && activeConflict
-                ? (CONFLICT_TYPE_LABEL[activeConflict.conflict_type] ?? activeConflict.conflict_type)
-                : tab === "matches" && activeMatch
-                  ? activeMatch.order.merchant_order_no
-                  : null;
+            : tab === "matches" && activeMatch
+              ? activeMatch.order.merchant_order_no
+              : null;
         const computedDesc =
           tab === "entries" && activeEntry
             ? shortId(activeEntry.external_event_id)
-            : tab === "exceptions" && activeException
-              ? (activeException.context?.order_summary?.merchant_order_no ??
-                shortId(
-                  activeException.context?.ledger_entry_summary?.external_event_id ??
-                    activeException.exception_id,
-                ))
-              : tab === "conflicts" && activeConflict
-                ? shortId(activeConflict.external_event_id ?? activeConflict.conflict_id)
-                : tab === "matches" && activeMatch
-                  ? `${money(activeMatch.ledger_entry.amount_cents)} · ${MATCH_EVIDENCE_LABEL[activeMatch.evidence_type] ?? activeMatch.evidence_type}`
-                  : undefined;
+            : tab === "matches" && activeMatch
+              ? `${money(activeMatch.ledger_entry.amount_cents)} · ${MATCH_EVIDENCE_LABEL[activeMatch.evidence_type] ?? activeMatch.evidence_type}`
+              : undefined;
         if (activeId && computedTitle) {
           lastMetaRef.current = { id: activeId, title: computedTitle, description: computedDesc };
         }
         const cached = activeId && lastMetaRef.current?.id === activeId ? lastMetaRef.current : null;
-        const fallbackTitle =
-          tab === "entries"
-            ? "流水详情"
-            : tab === "exceptions"
-              ? "账务异常"
-              : tab === "conflicts"
-                ? "账本冲突核对"
-                : "收款关联";
+        const fallbackTitle = tab === "entries" ? "流水详情" : "收款关联";
         return (
           <DetailSheet
             open={activeId !== null}
             onOpenChange={(open) => !open && setActiveId(null)}
             scrollResetKey={activeId}
-            wide={tab === "conflicts"}
             title={computedTitle ?? cached?.title ?? fallbackTitle}
             description={computedDesc ?? cached?.description ?? (activeId ? shortId(activeId) : undefined)}
             position={activeIndex >= 0 ? { current: activeIndex + 1, total: activeIds.length } : null}
@@ -1369,22 +990,6 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
             <div className="@container">
               {activeId && tab === "entries" && (
                 <LedgerDetailView key={activeId} ledgerEntryId={activeId} mode="sheet" />
-              )}
-              {activeId && tab === "exceptions" && (
-                <ExceptionDetailView
-                  key={activeId}
-                  exceptionId={activeId}
-                  mode="sheet"
-                  hideSheetHeading
-                />
-              )}
-              {activeId && tab === "conflicts" && (
-                <ConflictDetailView
-                  key={activeId}
-                  conflictId={activeId}
-                  mode="sheet"
-                  hideSheetHeading
-                />
               )}
               {activeId && tab === "matches" && (
                 <MatchDetailView key={activeId} paymentMatchId={activeId} mode="sheet" />
