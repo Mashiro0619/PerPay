@@ -71,7 +71,7 @@ describe("offline administrator recovery", () => {
       assert.equal(storedContext.user_agent, null);
       assert.equal(storedContext.site_id, null);
       assert.equal(audit.context_json.includes("新密码甲乙丙"), false);
-      identity.store.read((transaction) => transaction.assertAuditChain());
+      assert.equal(reopened.integrityCheck().ok, true);
     } finally { reopened.close(); }
   });
 

@@ -20,7 +20,7 @@ export interface AuditRouteDependencies<E extends Env> {
   readonly onExportGenerated: (context: Context<E>, summary: AuditExportSummary) => void | Promise<void>;
   /** Read the live collector, since a failed database write cannot update persisted status. */
   readonly captureState?: (() => RawAuditCaptureState | null | undefined | Promise<RawAuditCaptureState | null | undefined>) | undefined;
-  /** Flush pending buffered activity or import spool files before querying so recent events appear immediately. */
+  /** Flush pending buffered activity before querying so recent events appear immediately. */
   readonly beforeRead?: (() => void | Promise<void>) | undefined;
   readonly clock?: (() => number) | undefined;
 }

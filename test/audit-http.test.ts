@@ -171,7 +171,7 @@ describe("administrator audit HTTP", () => {
   it("reads current capture failures from the live hook rather than a persisted successful snapshot", async () => {
     const test = auditQueryFixture();
     try {
-      let capture: RawAuditCaptureState = { state: "healthy", bufferedEvents: 0, droppedEvents: 0, writeFailures: 0, lastFlushAt: AUDIT_TEST_NOW, lastErrorCode: null, spoolLastImportAt: null, spoolFailures: 0, spoolGapCount: 0 };
+      let capture: RawAuditCaptureState = { state: "healthy", bufferedEvents: 0, droppedEvents: 0, writeFailures: 0, lastFlushAt: AUDIT_TEST_NOW, lastErrorCode: null };
       const app = new Hono();
       mountAuditRoutes(app, { database: test.database, adminSession: async (_context, next) => { await next(); }, exportGuard: async (_context, next) => { await next(); },
         readExportBody: async context => auditExportSchema.parse(await context.req.json()), onExportGenerated: () => {}, captureState: () => capture, clock: () => AUDIT_TEST_NOW });
@@ -186,15 +186,14 @@ describe("administrator audit HTTP", () => {
     } finally { test.close(); }
   });
 
-  it("flushes pending activity and syncs external audit sources immediately on read", async () => {
+  it("flushes pending activity immediately on read without repeating flush on cursor pagination", async () => {
     const test = await fixture();
     const recorder = new ActivityRecorder({ database: test.database, clock: () => test.now });
-    let synced = 0;
     try {
       const app = createApp({
         config: test.config, database: test.database, identity: test.identity, settings: test.settings,
         orders: test.orders, sites: test.sites, startedAt: new Date(test.now), clock: () => test.now,
-        activity: recorder, syncAuditSources: () => { synced += 1; },
+        activity: recorder,
       });
       const loginResponse = await app.request("/api/admin/v1/session/login", {
         method: "POST",
@@ -207,21 +206,18 @@ describe("administrator audit HTTP", () => {
       // Without waiting for the 5s timer or calling recorder.flush(), the just-completed request is already queryable.
       const listed = await app.request("/api/admin/v1/audit-events?source=activity&category=requests&limit=1", { headers: { cookie } }, test.network);
       assert.equal(listed.status, 200);
-      assert.equal(synced, 1);
       const page = await listed.json() as AuditEventPage;
       assert.equal(page.data.length, 1);
       assert.ok(page.page.next_cursor);
       assert.equal(recorder.status().bufferedEvents, 1, "only the audit list request itself remains buffered until the next flush");
-      // Cursor-pinned pagination reads historical snapshot without repeating external sync.
+      // Cursor-pinned pagination reads historical snapshot without repeating flush.
       const next = await app.request(
         `/api/admin/v1/audit-events?source=activity&category=requests&limit=1&cursor=${encodeURIComponent(page.page.next_cursor)}`,
         { headers: { cookie } },
         test.network,
       );
       assert.equal(next.status, 200);
-      assert.equal(synced, 1);
       const all = await app.request("/api/admin/v1/audit-events?source=activity&category=requests", { headers: { cookie } }, test.network);
-      assert.equal(synced, 2);
       assert.ok(((await all.json()) as AuditEventPage).data.some(row => row.route === "/api/admin/v1/session"));
     } finally { recorder.stop(); test.close(); }
   });

@@ -82,10 +82,7 @@ export type AuditEventDetail = {
         [key: string]: AuditJsonValue;
     };
     changes: Array<AuditChange>;
-    event_hash: string | null;
-    previous_hash: string | null;
     context_fingerprint: string | null;
-    remote_address_hash: string | null;
     related_events: Array<AuditRelatedEvent>;
     related_activity_available: boolean | null;
 };
@@ -107,9 +104,6 @@ export type AuditCaptureState = {
     write_failures: number;
     last_flush_at: string | null;
     last_error_code: string | null;
-    spool_last_import_at: string | null;
-    spool_failures: number;
-    spool_gap_count: number;
 };
 export type AuditMetadata = {
     actions: Array<{

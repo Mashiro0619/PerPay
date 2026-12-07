@@ -160,14 +160,14 @@ function coreProjection(includeEvidence: boolean): string {
     e.request_id, c.activity_id, COALESCE(c.site_id, CASE WHEN e.subject_type = 'website' AND e.subject_id != 'defaults' THEN e.subject_id END) AS site_id,
     c.site_name, c.source_address, c.user_agent, CASE WHEN c.event_id IS NOT NULL THEN 1 ELSE 0 END AS context_recorded,
     'CORE' AS source_type, 1 AS event_count, 0 AS is_aggregate, NULL AS duration_ms,
-    NULL AS http_method, NULL AS route, NULL AS http_status${includeEvidence ? ", e.details_json, c.context_json, e.event_hash, e.previous_hash, c.context_fingerprint, e.remote_address_hash, '[]' AS core_event_ids_json" : ""}
+    NULL AS http_method, NULL AS route, NULL AS http_status${includeEvidence ? ", e.details_json, c.context_json, c.context_fingerprint, '[]' AS core_event_ids_json" : ""}
     FROM audit_events e LEFT JOIN audit_event_context c ON c.event_id = e.event_id`;
 }
 function activityProjection(includeEvidence: boolean): string {
   return `SELECT 'activity' AS source, sequence, event_id, occurred_at, COALESCE(first_occurred_at, occurred_at) AS first_occurred_at, last_occurred_at,
     ${ACTIVITY_CATEGORY} AS category, action, outcome, actor_type, actor_id, subject_type, subject_id,
     request_id, activity_id, site_id, site_name, source_address, user_agent, 1 AS context_recorded,
-    source_type, event_count, is_aggregate, duration_ms, http_method, route, http_status${includeEvidence ? ", details_json, NULL AS context_json, NULL AS event_hash, NULL AS previous_hash, NULL AS context_fingerprint, NULL AS remote_address_hash, core_event_ids_json" : ""}
+    source_type, event_count, is_aggregate, duration_ms, http_method, route, http_status${includeEvidence ? ", details_json, NULL AS context_json, NULL AS context_fingerprint, core_event_ids_json" : ""}
     FROM activity_events`;
 }
 type AuditRow = Record<string, unknown>;
@@ -344,7 +344,7 @@ export function queryAuditEvent(database: ReadDatabase, source: string, eventId:
     }
     related.sort((left, right) => right.occurred_at.localeCompare(left.occurred_at) || right.source.localeCompare(left.source) || right.event_id.localeCompare(left.event_id));
     return { ...item(row), details: safeDetails(row.details_json), changes: changes(row.context_json),
-      event_hash: textOrNull(row.event_hash), previous_hash: textOrNull(row.previous_hash), context_fingerprint: textOrNull(row.context_fingerprint), remote_address_hash: textOrNull(row.remote_address_hash),
+      context_fingerprint: textOrNull(row.context_fingerprint),
       related_events: related, related_activity_available: activityId === null ? null : source === "activity" || related.some(entry => entry.source === "activity") };
   });
 }
@@ -352,16 +352,14 @@ export interface RawAuditCaptureState {
   readonly state: "healthy" | "degraded";
   readonly bufferedEvents: number; readonly droppedEvents: number; readonly writeFailures: number;
   readonly lastDroppedAt?: number | null;
-  readonly lastFlushAt: number | null; readonly lastErrorCode: string | null; readonly spoolLastImportAt: number | null;
-  readonly spoolFailures: number; readonly spoolGapCount: number;
+  readonly lastFlushAt: number | null; readonly lastErrorCode: string | null;
 }
 export function projectAuditCaptureState(value: RawAuditCaptureState | null | undefined): AuditCaptureState {
   if (!value) return { state: "unavailable", buffered_events: 0, dropped_events: 0, write_failures: 0,
-    last_dropped_at: null, last_flush_at: null, last_error_code: null, spool_last_import_at: null, spool_failures: 0, spool_gap_count: 0 };
+    last_dropped_at: null, last_flush_at: null, last_error_code: null };
   return { state: value.state, buffered_events: safeInteger(value.bufferedEvents), dropped_events: safeInteger(value.droppedEvents), write_failures: safeInteger(value.writeFailures),
     last_dropped_at: value.lastDroppedAt == null ? null : iso(value.lastDroppedAt),
-    last_flush_at: value.lastFlushAt === null ? null : iso(value.lastFlushAt), last_error_code: value.lastErrorCode,
-    spool_last_import_at: value.spoolLastImportAt === null ? null : iso(value.spoolLastImportAt), spool_failures: safeInteger(value.spoolFailures), spool_gap_count: safeInteger(value.spoolGapCount) };
+    last_flush_at: value.lastFlushAt === null ? null : iso(value.lastFlushAt), last_error_code: value.lastErrorCode };
 }
 interface MetadataFact {
   readonly sequence: number; readonly eventId: string; readonly occurredAt: number;
@@ -502,14 +500,14 @@ export function exportAuditEvents(database: ReadDatabase, input: unknown, now = 
     return { boundary, rows: selectRows(db, filters, boundary, null, MAX_AUDIT_EXPORT_ROWS + 1, true, now) };
   });
   if (result.rows.length > MAX_AUDIT_EXPORT_ROWS) throw new ListQueryError("导出结果超过 10,000 条，请缩小筛选范围");
-  const header = ["来源", "记录编号", "首次发生时间", "最后发生时间", "类别", "动作", "结果", "操作者类型", "操作者", "关联类型", "关联编号", "业务网站ID", "业务网站名称", "来源IP", "设备User-Agent", "请求ID", "内部活动ID", "次数", "累计耗时ms", "HTTP方法", "路由", "HTTP状态", "安全详情", "字段变化", "事件哈希", "前一事件哈希", "上下文指纹"];
+  const header = ["来源", "记录编号", "首次发生时间", "最后发生时间", "类别", "动作", "结果", "操作者类型", "操作者", "关联类型", "关联编号", "业务网站ID", "业务网站名称", "来源IP", "设备User-Agent", "请求ID", "内部活动ID", "次数", "累计耗时ms", "HTTP方法", "路由", "HTTP状态", "安全详情", "字段变化", "上下文指纹"];
   const rows = result.rows.map(row => {
     const entry = item(row);
     return [entry.source === "core" ? "核心审计" : "运行活动", entry.event_id, csvTimestamp(entry.first_occurred_at), csvTimestamp(entry.last_occurred_at), AUDIT_CATEGORY_LABELS[entry.category], entry.action,
       entry.outcome === "SUCCESS" ? "成功" : "失败", entry.actor_type, entry.actor_id ?? "", entry.subject_type ?? "", entry.subject_id ?? "", entry.site_id ?? "", entry.site_name ?? "",
       entry.source_address ?? "", entry.user_agent ?? "", entry.request_id ?? "", entry.activity_id ?? "", String(entry.event_count), entry.duration_ms === null ? "" : String(entry.duration_ms),
       entry.http_method ?? "", entry.route ?? "", entry.http_status === null ? "" : String(entry.http_status), JSON.stringify(safeDetails(row.details_json)), JSON.stringify(changes(row.context_json)),
-      textOrNull(row.event_hash) ?? "", textOrNull(row.previous_hash) ?? "", textOrNull(row.context_fingerprint) ?? ""];
+      textOrNull(row.context_fingerprint) ?? ""];
   });
   const { q, ...safeFilters } = filters;
   return { csv: "\uFEFF" + [header, ...rows].map(row => row.map(csvCell).join(",")).join("\r\n") + "\r\n",

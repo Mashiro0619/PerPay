@@ -1009,7 +1009,7 @@ function createSchema(connection: DatabaseSync): void {
     CREATE TABLE audit_events (
       sequence INTEGER PRIMARY KEY, event_id TEXT, occurred_at INTEGER, actor_type TEXT, actor_id TEXT,
       action TEXT, outcome TEXT, subject_type TEXT, subject_id TEXT, request_id TEXT, remote_address_hash TEXT,
-      details_json TEXT, previous_hash TEXT, event_hash TEXT
+      details_json TEXT
     );
   `);
   connection.exec(migrations.find((migration) => migration.version === 23)!.sql);

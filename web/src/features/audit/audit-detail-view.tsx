@@ -117,8 +117,6 @@ export function AuditDetailView({
   const techDetails = allDetails.filter(([k]) => TECH_DETAIL_KEY_RE.test(k));
   const hasIntegrityInfo = Boolean(
     ev.request_id ||
-      ev.event_hash ||
-      ev.previous_hash ||
       ev.context_fingerprint ||
       techDetails.length > 0,
   );
@@ -487,18 +485,6 @@ export function AuditDetailView({
               <MetaRow
                 label="请求号"
                 value={<CopyText subtle value={ev.request_id} label="请求号" truncate />}
-              />
-            )}
-            {ev.event_hash && (
-              <MetaRow
-                label="事件哈希"
-                value={<CopyText subtle value={ev.event_hash} label="事件哈希" truncate />}
-              />
-            )}
-            {ev.previous_hash && (
-              <MetaRow
-                label="前序哈希"
-                value={<CopyText subtle value={ev.previous_hash} label="前序哈希" truncate />}
               />
             )}
             {ev.context_fingerprint && (

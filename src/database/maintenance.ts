@@ -1,7 +1,5 @@
-import { randomUUID } from "node:crypto";
-import { ActivitySpoolWriter } from "../audit/spool.ts";
+import { createHash, randomUUID } from "node:crypto";
 import { safeErrorCode } from "../audit/activity.ts";
-import { artifactAuditTarget, lockAuditTarget, type MaintenanceAuditTarget } from "../audit/maintenance-target.ts";
 import { verifyAlipayAccountSecrets } from "../alipay-accounts/integrity.ts";
 import {
   constants as fsConstants,
@@ -2046,6 +2044,47 @@ function assertNoLiveApplicationLease(path: string, now: number): void {
   }
 }
 
+export interface MaintenanceLogTarget {
+  readonly subjectType: string;
+  readonly subjectId: string;
+  readonly details: Readonly<Record<string, unknown>>;
+}
+
+export function lockLogTarget(kind: "backup" | "database" | "publication", record: { readonly token: string; readonly createdAt: string }): MaintenanceLogTarget {
+  const unreadable = record.token === "unreadable-lock-cleared";
+  const fingerprint = unreadable ? null : createHash("sha256").update(record.token).digest("hex");
+  return {
+    subjectType: "maintenance_lock",
+    subjectId: `${kind}:${fingerprint ?? "unreadable"}`,
+    details: { lock_kind: kind, lock_fingerprint: fingerprint, lock_created_at: record.createdAt, lock_readable: !unreadable },
+  };
+}
+
+export function artifactLogTarget(kind: "backup" | "restore_quarantine", artifact: {
+  readonly name: string;
+  readonly sha256: string | null;
+  readonly sizeBytes?: number | null;
+  readonly schemaVersion?: number | null;
+  readonly instanceId?: string | null;
+}): MaintenanceLogTarget {
+  const prefix = kind === "backup" ? "backup" : "quarantine";
+  return {
+    subjectType: kind,
+    subjectId: artifact.name,
+    details: {
+      [`${prefix}_name`]: artifact.name,
+      [`${prefix}_sha256`]: artifact.sha256,
+      ...(artifact.sizeBytes !== undefined ? { [`${prefix}_size_bytes`]: artifact.sizeBytes } : {}),
+      ...(artifact.schemaVersion !== undefined ? { schema_version: artifact.schemaVersion } : {}),
+      ...(artifact.instanceId !== undefined ? { instance_id: artifact.instanceId } : {}),
+    },
+  };
+}
+
+export function emitMaintenanceLog(entry: Record<string, unknown>): void {
+  try { process.stderr.write(`${JSON.stringify({ event: "maintenance_audit", ...entry })}\n`); } catch { /* Best-effort CLI audit log. */ }
+}
+
 export async function runMaintenanceCommand(arguments_: readonly string[], environment: NodeJS.ProcessEnv = process.env): Promise<void> {
   const command = arguments_[0] ?? "unknown";
   const actions: Record<string, string> = { "clear-stale-publication-lock": "maintenance.publication_lock.clear",
@@ -2054,32 +2093,36 @@ export async function runMaintenanceCommand(arguments_: readonly string[], envir
     "list-migration-backups": "maintenance.backups.list", "list-pre-restore-quarantines": "maintenance.quarantine.list",
     "inspect-maintenance-lock": "maintenance.lock.inspect", "inspect-publication-lock": "maintenance.publication_lock.inspect",
     "inspect-storage": "maintenance.storage.inspect", "compact-database": "maintenance.database.compact" };
-  const activity = new ActivitySpoolWriter({ backupDirectory: environment.PERPAY_BACKUP_DIR ?? "/backups", dataDirectory: environment.PERPAY_DATA_DIR ?? "/data", kind: "maintenance" });
   const action = actions[command] ?? "maintenance.command.invalid";
   const startedAt = Date.now(), operationId = randomUUID();
-  let targets: readonly MaintenanceAuditTarget[] = [];
+  let targets: readonly MaintenanceLogTarget[] = [];
   const details = { command: action, operation_id: operationId,
     force_unreadable_lock: arguments_.includes("--force-unreadable-lock"), force_abandon_lease: arguments_.includes("--force-abandon-maintenance-lease"),
     finalize_interrupted_restore: arguments_.includes("--finalize-interrupted-fresh-restore") };
   try {
     await executeCommand(arguments_, environment, value => { targets = value; });
-    // One event per target avoids truncating large prune results to the spool's
-    // bounded array/detail size. operation_id ties the records to one command.
-    for (const target of targets.length ? targets : [undefined]) activity.record({ action, outcome: "SUCCESS",
-      durationMs: Math.max(0, Date.now() - startedAt), subjectType: target?.subjectType, subjectId: target?.subjectId,
-      details: { ...details, ...target?.details } }, { permanent: true, instanceId: target?.instanceId ?? null });
+    for (const target of targets.length ? targets : [undefined]) {
+      emitMaintenanceLog({
+        level: "info", action, outcome: "SUCCESS", duration_ms: Math.max(0, Date.now() - startedAt),
+        subject_type: target?.subjectType ?? null, subject_id: target?.subjectId ?? null,
+        details: { ...details, ...target?.details },
+      });
+    }
   } catch (error) {
-    activity.record({ action, outcome: "FAILURE", durationMs: Math.max(0, Date.now() - startedAt),
-      details: { ...details, error_code: safeErrorCode(error) } }, { permanent: true });
+    emitMaintenanceLog({
+      level: "error", action, outcome: "FAILURE", duration_ms: Math.max(0, Date.now() - startedAt),
+      subject_type: null, subject_id: null,
+      details: { ...details, error_code: safeErrorCode(error) },
+    });
     throw error;
-  } finally { activity.close(); }
+  }
 }
 
-async function executeCommand(arguments_: readonly string[], environment: NodeJS.ProcessEnv, setTargets: (targets: readonly MaintenanceAuditTarget[]) => void): Promise<void> {
+async function executeCommand(arguments_: readonly string[], environment: NodeJS.ProcessEnv, setTargets: (targets: readonly MaintenanceLogTarget[]) => void): Promise<void> {
   hardenProcessFileCreation();
   const dataDirectory = environment.PERPAY_DATA_DIR ?? "/data";
   const backupDirectory = environment.PERPAY_BACKUP_DIR ?? "/backups";
-  const output = <T>(result: T, project: (value: T) => readonly MaintenanceAuditTarget[]) => {
+  const output = <T>(result: T, project: (value: T) => readonly MaintenanceLogTarget[]) => {
     setTargets(project(result));
     process.stdout.write(`${JSON.stringify(result)}\n`);
   };
@@ -2090,7 +2133,7 @@ async function executeCommand(arguments_: readonly string[], environment: NodeJS
   }
   if (arguments_.length === 2 && arguments_[0] === "compact-database" && arguments_[1] === "--confirm-stopped-services") {
     output(compactDatabase({ dataDirectory, masterKey: resolveMaintenanceMasterKey(environment, "compaction"), confirmStoppedServices: true }), result => [{
-      subjectType: "instance", subjectId: result.instanceId, instanceId: result.instanceId,
+      subjectType: "instance", subjectId: result.instanceId,
       details: { database_bytes_before: result.before.totalBytes, database_bytes_after: result.after.totalBytes, reclaimed_bytes: result.reclaimedBytes },
     }]);
     return;
@@ -2113,7 +2156,7 @@ async function executeCommand(arguments_: readonly string[], environment: NodeJS
       backupDirectory,
       confirmNoMaintenanceProcess: true,
       forceUnreadableLock: true,
-    }), result => [lockAuditTarget("publication", result)]);
+    }), result => [lockLogTarget("publication", result)]);
     return;
   }
   if (
@@ -2126,7 +2169,7 @@ async function executeCommand(arguments_: readonly string[], environment: NodeJS
       backupDirectory,
       lockToken: arguments_[1],
       confirmNoMaintenanceProcess: true,
-    }), result => [lockAuditTarget("publication", result)]);
+    }), result => [lockLogTarget("publication", result)]);
     return;
   }
   if (
@@ -2140,7 +2183,7 @@ async function executeCommand(arguments_: readonly string[], environment: NodeJS
       backupDirectory,
       confirmNoMaintenanceProcess: true,
       forceUnreadableLock: true,
-    }), result => [lockAuditTarget("database", result)]);
+    }), result => [lockLogTarget("database", result)]);
     return;
   }
   if (
@@ -2156,7 +2199,7 @@ async function executeCommand(arguments_: readonly string[], environment: NodeJS
       lockToken: arguments_[1],
       confirmNoMaintenanceProcess: true,
       forceAbandonMaintenanceLease: true,
-    }), result => [lockAuditTarget("database", result)]);
+    }), result => [lockLogTarget("database", result)]);
     return;
   }
   if (
@@ -2172,7 +2215,7 @@ async function executeCommand(arguments_: readonly string[], environment: NodeJS
       lockToken: arguments_[1],
       confirmNoMaintenanceProcess: true,
       finalizeInterruptedFreshRestore: true,
-    }), result => [lockAuditTarget("database", result)]);
+    }), result => [lockLogTarget("database", result)]);
     return;
   }
   if (
@@ -2187,7 +2230,7 @@ async function executeCommand(arguments_: readonly string[], environment: NodeJS
       lockToken: arguments_[1],
       confirmNoMaintenanceProcess: true,
       forceAbandonMaintenanceLease: false,
-    }), result => [lockAuditTarget("database", result)]);
+    }), result => [lockLogTarget("database", result)]);
     return;
   }
   if (arguments_.length === 1 && arguments_[0] === "list-migration-backups") {
@@ -2212,7 +2255,7 @@ async function executeCommand(arguments_: readonly string[], environment: NodeJS
       quarantineName: arguments_[1],
       expectedSha256: arguments_[2],
       confirmDeletePreRestoreQuarantine: true,
-    }), result => [artifactAuditTarget("restore_quarantine", result.deleted)]);
+    }), result => [artifactLogTarget("restore_quarantine", result.deleted)]);
     return;
   }
   if (
@@ -2230,7 +2273,7 @@ async function executeCommand(arguments_: readonly string[], environment: NodeJS
     }), result => {
       const details = { deleted_count: result.deleted.length, retained_count: result.kept.length };
       return result.deleted.length ? result.deleted.map(artifact => {
-        const target = artifactAuditTarget("restore_quarantine", artifact);
+        const target = artifactLogTarget("restore_quarantine", artifact);
         return { ...target, details: { ...target.details, ...details } };
       }) : [{ subjectType: "restore_quarantine_collection", subjectId: "pre-restore-quarantines", details }];
     });
@@ -2248,9 +2291,9 @@ async function executeCommand(arguments_: readonly string[], environment: NodeJS
       confirmReplaceCurrentDatabase: true,
       masterKey: resolveMaintenanceMasterKey(environment),
     }), result => {
-      const target = artifactAuditTarget("backup", { name: result.backupName, sha256: result.sha256,
+      const target = artifactLogTarget("backup", { name: result.backupName, sha256: result.sha256,
         schemaVersion: result.restoredSchemaVersion, instanceId: result.instanceId });
-      return [{ ...target, instanceId: result.instanceId, details: { ...target.details,
+      return [{ ...target, details: { ...target.details,
         quarantined_database_name: result.quarantinedDatabaseName, restore_completed: true } }];
     });
     return;

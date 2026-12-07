@@ -7347,10 +7347,7 @@ components:
         - "http_status"
         - "details"
         - "changes"
-        - "event_hash"
-        - "previous_hash"
         - "context_fingerprint"
-        - "remote_address_hash"
         - "related_events"
         - "related_activity_available"
       properties:
@@ -7483,19 +7480,7 @@ components:
           type: "array"
           items:
             $ref: "#/components/schemas/AuditChange"
-        event_hash:
-          type:
-            - "string"
-            - "null"
-        previous_hash:
-          type:
-            - "string"
-            - "null"
         context_fingerprint:
-          type:
-            - "string"
-            - "null"
-        remote_address_hash:
           type:
             - "string"
             - "null"
@@ -7551,9 +7536,6 @@ components:
         - "write_failures"
         - "last_flush_at"
         - "last_error_code"
-        - "spool_last_import_at"
-        - "spool_failures"
-        - "spool_gap_count"
       properties:
         state:
           type: "string"
@@ -7582,17 +7564,6 @@ components:
           type:
             - "string"
             - "null"
-        spool_last_import_at:
-          type:
-            - "string"
-            - "null"
-          format: "date-time"
-        spool_failures:
-          type: "integer"
-          minimum: 0
-        spool_gap_count:
-          type: "integer"
-          minimum: 0
     AuditMetadata:
       type: "object"
       additionalProperties: false

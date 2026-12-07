@@ -20,16 +20,14 @@
  * Spool input comes from an actual deletion of our own verified backup copy.
  */
 import assert from "node:assert/strict";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { loadImageModules, seedBusinessData, recordLedgerIncome } from "./upgrade-fixture.mjs";
 
-const SCENARIOS = ["payment-before-commit", "payment-after-commit", "webhook-before-ack-commit",
-  "spool-before-import-commit", "spool-after-import-commit", "webhook-after-claim", "spool-after-publish"];
+const SCENARIOS = ["payment-before-commit", "payment-after-commit", "webhook-before-ack-commit", "webhook-after-claim"];
 const [command, scenario] = process.argv.slice(2);
 if (command === "--help") {
   console.log(JSON.stringify({ commands: ["prepare", "crash", "verify"], scenarios: SCENARIOS,
@@ -92,7 +90,6 @@ async function main() {
   const dist = resolve(process.env.PERPAY_VALIDATION_DIST_DIR ?? "/app/dist");
   const modules = await loadImageModules(dist);
   Object.assign(modules, await import(pathToFileURL(join(dist, "audit/activity.js")).href),
-    await import(pathToFileURL(join(dist, "audit/spool.js")).href),
     await import(pathToFileURL(join(dist, "notifications/model.js")).href),
     await import(pathToFileURL(join(dist, "database/maintenance.js")).href));
   const config = modules.loadConfig(context.environment);
@@ -120,13 +117,13 @@ async function main() {
 }
 
 function coreFacts(database) {
-  return database.read(db => db.prepare("SELECT event_id, event_hash FROM audit_events ORDER BY sequence").all()
-    .map(row => ({ event_id: row.event_id, event_hash: row.event_hash })));
+  return database.read(db => db.prepare("SELECT event_id, action, details_json FROM audit_events ORDER BY sequence").all()
+    .map(row => ({ event_id: row.event_id, action: row.action, details_json: row.details_json })));
 }
 function assertCorePrefix(database, before) {
   const after = coreFacts(database);
   assert.ok(before.length > 0, "Core-audit baseline must not be vacuous");
-  assert.deepEqual(after.slice(0, before.length), before, "Previously committed audit IDs/hashes changed");
+  assert.deepEqual(after.slice(0, before.length), before, "Previously committed audit records changed");
 }
 function paymentEvidence(database, state) {
   return database.read(db => ({
@@ -183,72 +180,39 @@ async function prepare(args) {
   const database = await modules.AppDatabase.open(config.databasePath, { masterKey: config.masterKey });
   const state = { runId: args.runId, scenario, applicationVersion: modules.APP_VERSION, preparedAt: Date.now() };
   try {
-    if (scenario.startsWith("spool-")) {
-      const settings = new modules.RuntimeSettingsStore(database, config.masterKey);
-      settings.initialize();
-      const identity = new modules.IdentityService(database);
-      await identity.initialize();
-      await identity.setupAdmin(randomBytes(32).toString("base64url"), { requestId: "recovery-spool-setup" });
-      state.quarantineName = `perpay.sqlite3.before-restore-${new Date().toISOString().replaceAll(":", "-")}-${randomUUID()}`;
-      const backup = await database.backupDetailed(join(config.dataDir, state.quarantineName));
-      state.quarantineSha256 = backup.sha256;
+    const seeded = await seedBusinessData({ modules, database, config, prefix: "linux-recovery" });
+    state.accountId = seeded.accountId; state.siteId = seeded.siteId;
+    if (scenario.startsWith("payment-")) {
+      const order = seeded.services.orders.forSite(seeded.siteId).create(modules.createOrderRequestSchema.parse({
+        idempotency_key: randomUUID(), merchant_order_no: "recovery-" + randomUUID(), amount_cents: 78123,
+        product_name: "Isolated interrupted settlement", notify_url: seeded.services.sites.get(seeded.siteId).configuration.notification_origin + "/notify",
+      })).order;
+      state.orderId = order.orderId;
+      const occurredAt = Math.ceil(Math.max(Date.now() + 1000, order.createdAt + 1000) / 1000) * 1000;
+      const { entry } = recordLedgerIncome(seeded.services.ledger, { providerAccountKey: seeded.providerAccountKey,
+        amountCents: order.payableAmountCents, occurredAt, observedAt: occurredAt + 5 });
+      state.ledgerEntryId = entry.ledgerEntryId;
+      state.financialNow = occurredAt + 10;
+      state.baseline = serializable(paymentEvidence(database, state));
+      assert.equal(state.baseline.order.payment_status, "UNPAID");
+      assert.equal(state.baseline.ledger.state, "UNALLOCATED");
+      for (const key of ["matches", "operations", "outbox", "audit"]) assert.equal(state.baseline[key].length, 0);
     } else {
-      const seeded = await seedBusinessData({ modules, database, config, prefix: "linux-recovery" });
-      state.accountId = seeded.accountId; state.siteId = seeded.siteId;
-      if (scenario.startsWith("payment-")) {
-        const order = seeded.services.orders.forSite(seeded.siteId).create(modules.createOrderRequestSchema.parse({
-          idempotency_key: randomUUID(), merchant_order_no: "recovery-" + randomUUID(), amount_cents: 78123,
-          product_name: "Isolated interrupted settlement", notify_url: seeded.services.sites.get(seeded.siteId).configuration.notification_origin + "/notify",
-        })).order;
-        state.orderId = order.orderId;
-        const occurredAt = Math.ceil(Math.max(Date.now() + 1000, order.createdAt + 1000) / 1000) * 1000;
-        const { entry } = recordLedgerIncome(seeded.services.ledger, { providerAccountKey: seeded.providerAccountKey,
-          amountCents: order.payableAmountCents, occurredAt, observedAt: occurredAt + 5 });
-        state.ledgerEntryId = entry.ledgerEntryId;
-        state.financialNow = occurredAt + 10;
-        state.baseline = serializable(paymentEvidence(database, state));
-        assert.equal(state.baseline.order.payment_status, "UNPAID");
-        assert.equal(state.baseline.ledger.state, "UNALLOCATED");
-        for (const key of ["matches", "operations", "outbox", "audit"]) assert.equal(state.baseline[key].length, 0);
-      } else {
-        const pending = database.read(db => db.prepare("SELECT delivery_id FROM webhook_deliveries WHERE status='PENDING' ORDER BY created_at,delivery_id").all());
-        assert.equal(pending.length, 1, "Notification seed must have exactly one pending delivery");
-        const detail = seeded.services.webhooks.delivery(pending[0].delivery_id);
-        state.orderId = detail.event.orderId; state.deliveryId = detail.delivery.deliveryId;
-        state.eventId = detail.event.eventId; state.payloadFingerprint = detail.event.payloadFingerprint;
-        state.baseline = webhookEvidence(detail);
-      }
+      const pending = database.read(db => db.prepare("SELECT delivery_id FROM webhook_deliveries WHERE status='PENDING' ORDER BY created_at,delivery_id").all());
+      assert.equal(pending.length, 1, "Notification seed must have exactly one pending delivery");
+      const detail = seeded.services.webhooks.delivery(pending[0].delivery_id);
+      state.orderId = detail.event.orderId; state.deliveryId = detail.delivery.deliveryId;
+      state.eventId = detail.event.eventId; state.payloadFingerprint = detail.event.payloadFingerprint;
+      state.baseline = webhookEvidence(detail);
     }
     state.coreBaseline = coreFacts(database);
     assert.ok(state.coreBaseline.length > 0);
     assert.equal(database.integrityCheck().ok, true);
   } finally { database.close(); }
-  if (scenario.startsWith("spool-") && scenario !== "spool-after-publish") {
-    await deleteOwnQuarantine(args, state);
-    Object.assign(state, spoolEvent(args, state));
-  }
   privateJson(args.statePath, state, true);
   emit("recovery_prepared", { application_version: state.applicationVersion, order_id: state.orderId,
     ledger_entry_id: state.ledgerEntryId, delivery_id: state.deliveryId, event_id: state.eventId,
     core_audit_baseline_count: state.coreBaseline.length });
-}
-
-async function deleteOwnQuarantine(args, state) {
-  assert.equal(basename(state.quarantineName), state.quarantineName);
-  await args.modules.runMaintenanceCommand(["delete-pre-restore-quarantine", state.quarantineName,
-    state.quarantineSha256, "--confirm-delete-pre-restore-quarantine"], args.environment);
-  assert.equal(fs.existsSync(join(args.config.dataDir, state.quarantineName)), false);
-}
-function spoolEvent(args, state) {
-  const root = args.modules.activitySpoolPath(args.config.backupDir);
-  const events = fs.readdirSync(root).flatMap(source => fs.readdirSync(join(root, source))
-    .filter(file => /^event-\d{12}-[a-f0-9-]{36}\.json$/.test(file)).map(file => ({ path: join(root, source, file), value: json(join(root, source, file)) })))
-    .filter(({ value }) => value.activity.action === "maintenance.quarantine.delete" && value.activity.subjectId === state.quarantineName);
-  assert.equal(events.length, 1, "Real maintenance deletion must publish exactly one event");
-  const { path, value } = events[0];
-  assert.equal(value.permanent, true); assert.equal(value.activity.outcome, "SUCCESS");
-  return { eventId: value.eventId, sourceId: value.sourceId, sourceSequence: value.sequence,
-    spoolPath: path, spoolSha256: createHash("sha256").update(fs.readFileSync(path)).digest("hex") };
 }
 
 function webhookEvidence(detail) {
@@ -284,25 +248,6 @@ function receiver(args, sites, webhooks) {
 }
 
 async function crash(args) {
-  if (scenario === "spool-after-publish") {
-    let published = null, ready = false;
-    const rename = fs.renameSync, fsync = fs.fsyncSync;
-    fs.renameSync = (from, to) => {
-      rename(from, to);
-      if (String(to).startsWith(args.modules.activitySpoolPath(args.config.backupDir) + sep) && /^event-/.test(basename(String(to)))) published = String(to);
-    };
-    fs.fsyncSync = fd => {
-      fsync(fd);
-      if (!ready && published && fs.fstatSync(fd).isDirectory()) {
-        ready = true;
-        const event = spoolEvent(args, args.state);
-        boundary(args, { stage: "event_file_and_directory_synced_before_source_metadata", ...event });
-      }
-    };
-    syncBuiltinESMExports();
-    await deleteOwnQuarantine(args, args.state);
-    throw new Error("Durable spool publication hook was not reached (requires Linux directory fsync)");
-  }
   const database = await args.modules.AppDatabase.open(args.config.databasePath, { masterKey: args.config.masterKey });
   try {
     if (scenario.startsWith("payment-")) {
@@ -318,7 +263,7 @@ async function crash(args) {
         return result;
       };
       new args.modules.ReconciliationStore(database).reconcileEntry(args.state.ledgerEntryId, Math.max(Date.now(), args.state.financialNow));
-    } else if (scenario.startsWith("webhook-")) {
+    } else {
       const services = restoredServices(args, database), { webhooks, sites } = services;
       const nextAttempt = database.read(db => Number(db.prepare("SELECT next_attempt_at FROM webhook_deliveries WHERE delivery_id=?").get(args.state.deliveryId).next_attempt_at));
       assert.ok(nextAttempt - Date.now() < 10_000, "Prepared notification is not due soon");
@@ -334,32 +279,10 @@ async function crash(args) {
       }
       await new args.modules.SiteWebhookProcessor({ sites, webhooks,
         transport: () => receiver(args, sites, webhooks) }).processOne();
-    } else {
-      const realWrite = database.write.bind(database);
-      const imported = connection => !!connection.prepare("SELECT event_id FROM activity_external_receipts WHERE event_id=?").get(args.state.eventId);
-      database.write = operation => {
-        const result = realWrite(connection => {
-          const value = operation(connection);
-          if (scenario === "spool-before-import-commit" && imported(connection)) boundary(args, { stage: "receipt_activity_core_and_cursor_written_transaction_uncommitted", eventId: args.state.eventId });
-          return value;
-        });
-        if (scenario === "spool-after-import-commit" && database.read(imported)) boundary(args, { stage: "receipt_activity_core_and_cursor_commit_complete", eventId: args.state.eventId });
-        return result;
-      };
-      const recorder = new args.modules.ActivityRecorder({ database });
-      await new args.modules.ActivitySpoolImporter({ database, recorder, backupDirectory: args.config.backupDir }).poll();
     }
   } finally { database.close(); }
 }
 
-function spoolEvidence(database, state) {
-  return database.read(db => ({
-    receipt: db.prepare("SELECT event_id,source_id,source_sequence,core_event_id FROM activity_external_receipts WHERE event_id=?").all(state.eventId),
-    core: db.prepare("SELECT event_id,action,subject_id FROM audit_events WHERE json_extract(details_json,'$.external_event_id')=?").all(state.eventId),
-    activity: db.prepare("SELECT event_id,external_event_id FROM activity_events WHERE external_event_id=?").all(state.eventId),
-    cursor: db.prepare("SELECT source_id,last_sequence,gap_count FROM activity_import_sources WHERE source_id=?").get(state.sourceId),
-  }));
-}
 async function verify(args) {
   const database = await openAfterCrash(args);
   let evidence;
@@ -405,32 +328,6 @@ async function verify(args) {
       assert.equal(count, 1);
       assert.equal((await new args.modules.SiteWebhookProcessor({ sites, webhooks, transport: () => receiver(args, sites, webhooks) }).processOne()).processed, false);
       evidence = { before, after, receiver_observations: observations, delivery_count: count };
-    } else {
-      const state = { ...args.state, ...(scenario === "spool-after-publish" ? args.boundary : {}) };
-      assert.equal(fs.existsSync(join(args.config.dataDir, state.quarantineName)), false, "Maintenance deletion did not complete");
-      assert.deepEqual(spoolEvent(args, state), { eventId: state.eventId, sourceId: state.sourceId, sourceSequence: state.sourceSequence,
-        spoolPath: state.spoolPath, spoolSha256: state.spoolSha256 }, "Published immutable spool file changed");
-      const before = spoolEvidence(database, state);
-      const committed = scenario === "spool-after-import-commit";
-      for (const key of ["receipt", "core", "activity"]) assert.equal(before[key].length, committed ? 1 : 0, `Unexpected pre-recovery ${key} count`);
-      const recorder = new args.modules.ActivityRecorder({ database });
-      const importer = new args.modules.ActivitySpoolImporter({ database, recorder, backupDirectory: args.config.backupDir });
-      await importer.poll(); await importer.poll(); await importer.stop();
-      // A fresh importer must also preserve deduplication after process-local cursors reset.
-      const restarted = new args.modules.ActivitySpoolImporter({ database, recorder, backupDirectory: args.config.backupDir });
-      await restarted.poll(); await restarted.stop();
-      const after = spoolEvidence(database, state);
-      for (const key of ["receipt", "core", "activity"]) assert.equal(after[key].length, 1, `Spool ${key} was lost or duplicated`);
-      assert.equal(after.receipt[0].core_event_id, after.core[0].event_id);
-      assert.equal(after.core[0].action, "maintenance.quarantine.delete"); assert.equal(after.core[0].subject_id, state.quarantineName);
-      assert.equal(Number(after.cursor.last_sequence), state.sourceSequence); assert.equal(Number(after.cursor.gap_count), 0);
-      if (committed) assert.deepEqual(after, before, "Committed import changed during replay");
-      if (scenario === "spool-after-publish") {
-        assert.equal(recorder.status().state, "degraded");
-        assert.equal(recorder.status().lastErrorCode, "activity_spool_metadata_missing", "Unknown publisher tail must remain visible");
-      } else assert.equal(recorder.status().state, "healthy");
-      evidence = { before, after, capture: recorder.status(), spool_sha256: state.spoolSha256 };
-      recorder.stop();
     }
     assertCorePrefix(database, args.state.coreBaseline);
     const integrity = database.integrityCheck(); assert.equal(integrity.ok, true);

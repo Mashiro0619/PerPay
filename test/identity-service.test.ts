@@ -8,7 +8,7 @@ import { describe, it } from "node:test";
 
 import { loadConfig } from "../src/config.ts";
 import { AppDatabase } from "../src/database/database.ts";
-import { ANONYMOUS_PASSWORD_BURST, ANONYMOUS_PASSWORD_INTERVAL_MS, AUTH_FAILURE_THRESHOLD, appendAuditEvent } from "../src/database/identity-store.ts";
+import { ANONYMOUS_PASSWORD_BURST, ANONYMOUS_PASSWORD_INTERVAL_MS, AUTH_FAILURE_THRESHOLD } from "../src/database/identity-store.ts";
 import { PasswordInputError } from "../src/identity/crypto.ts";
 import { IDENTITY_LIMITS, IdentityError, IdentityService } from "../src/identity/service.ts";
 
@@ -131,7 +131,7 @@ describe("IdentityService", () => {
 
       const audit = test.identity.store.read((transaction) => transaction.auditEvents());
       assert.equal(audit.length, 1);
-      assert.equal(audit[0]?.previousHash, null);
+      assert.equal(audit[0]?.sequence, 1);
       const closedSource = "192.0.2.12";
       await assert.rejects(
         test.identity.setupAdmin("\ud800".repeat(12), { sourceAddress: closedSource }),
@@ -954,9 +954,19 @@ describe("IdentityService", () => {
     }
   });
 
-  it("refuses startup when the persisted audit chain has been altered", async () => {
+  it("enforces append-only triggers on audit_events and detects context tampering", async () => {
     const test = await fixture();
     try {
+      assert.throws(
+        () => test.database.write((connection) =>
+          connection.prepare("UPDATE audit_events SET details_json = ? WHERE sequence = 1").run('{"tampered":true}')),
+        /audit events are append-only/,
+      );
+      assert.throws(
+        () => test.database.write((connection) =>
+          connection.prepare("DELETE FROM audit_events WHERE sequence = 1").run()),
+        /audit events are append-only/,
+      );
       test.database.write((connection) => {
         const trigger = connection.prepare(
           `SELECT sql FROM sqlite_schema
@@ -973,119 +983,10 @@ describe("IdentityService", () => {
       assert.equal(integrity.schema, "ok");
       assert.ok(integrity.domainViolations >= 1);
       assert.equal(integrity.ok, false);
-      await assert.rejects(test.identity.initialize(), /audit event hash verification failed/);
-    } finally {
-      test.close();
-    }
-  });
-
-  it("detects a deleted audit tail through the database checkpoint and rejects its backup", async () => {
-    const test = await fixture();
-    try {
-      test.database.write((connection) => {
-        const trigger = connection.prepare(
-          `SELECT sql FROM sqlite_schema
-            WHERE type = 'trigger' AND name = 'audit_events_no_delete'`,
-        ).get() as { sql: string } | undefined;
-        assert.ok(trigger?.sql);
-        connection.exec("DROP TRIGGER audit_events_no_delete");
-        assert.throws(() => connection.prepare("DELETE FROM audit_events WHERE sequence = (SELECT MAX(sequence) FROM audit_events)").run(), /FOREIGN KEY/);
-        const contextTrigger = connection.prepare("SELECT sql FROM sqlite_schema WHERE type = 'trigger' AND name = 'audit_event_context_no_delete'").get() as { sql: string };
-        assert.throws(() => connection.prepare("DELETE FROM audit_event_context WHERE event_id = (SELECT event_id FROM audit_events ORDER BY sequence DESC LIMIT 1)").run(), /append-only/);
-        connection.exec("DROP TRIGGER audit_event_context_no_delete");
-        connection.prepare("DELETE FROM audit_event_context WHERE event_id = (SELECT event_id FROM audit_events ORDER BY sequence DESC LIMIT 1)").run();
-        connection.exec(contextTrigger.sql);
-        const deleted = connection.prepare(
-          "DELETE FROM audit_events WHERE sequence = (SELECT MAX(sequence) FROM audit_events)",
-        ).run();
-        assert.equal(Number(deleted.changes), 1);
-        connection.exec(trigger.sql);
-      });
-
-      const integrity = test.database.integrityCheck();
-      assert.equal(integrity.schema, "ok");
-      assert.equal(integrity.foreignKeyViolations, 0);
-      assert.ok(integrity.domainViolations >= 1);
-      assert.equal(integrity.ok, false);
-      await assert.rejects(
-        test.identity.initialize(),
-        /audit chain anchor verification failed/,
-      );
       await assert.rejects(
         test.database.backupDetailed(join(test.directory, "tampered-audit.sqlite3")),
         /backup verification failed/,
       );
-    } finally {
-      test.close();
-    }
-  });
-
-  it("enforces the audit checkpoint transition and rolls back a failed append", async () => {
-    const test = await fixture();
-    try {
-      const before = test.database.read((connection) => ({
-        events: Number((connection.prepare(
-          "SELECT COUNT(*) AS count FROM audit_events",
-        ).get() as { count: bigint | number }).count),
-        anchor: { ...(connection.prepare(
-          `SELECT event_count, last_sequence, last_event_hash
-             FROM audit_chain_state WHERE singleton_key = 1`,
-        ).get() as Record<string, unknown>) },
-      }));
-
-      assert.throws(
-        () => test.database.write((connection) => connection.exec(
-          `INSERT INTO audit_chain_state(
-             singleton_key, event_count, last_sequence, last_event_hash
-           ) VALUES (1, 0, NULL, NULL)`,
-        )),
-        /audit chain state is a singleton/,
-      );
-      assert.throws(
-        () => test.database.write((connection) =>
-          connection.exec("DELETE FROM audit_chain_state WHERE singleton_key = 1")),
-        /audit chain state cannot be deleted/,
-      );
-      assert.throws(
-        () => test.database.write((connection) =>
-          connection.exec("UPDATE audit_chain_state SET event_count = event_count")),
-        /audit chain state transition is invalid/,
-      );
-
-      test.database.write((connection) => connection.exec(`
-        CREATE TRIGGER injected_audit_checkpoint_failure
-        BEFORE UPDATE ON audit_chain_state
-        BEGIN
-          SELECT RAISE(ABORT, 'injected audit checkpoint failure');
-        END;
-      `));
-      try {
-        assert.throws(
-          () => test.database.write((connection) => appendAuditEvent(connection, {
-            occurredAt: test.clock.now + 1,
-            actorType: "SYSTEM",
-            action: "audit.checkpoint.failure_probe",
-            outcome: "FAILURE",
-            details: { injected: true },
-          })),
-          /injected audit checkpoint failure/,
-        );
-      } finally {
-        test.database.write((connection) =>
-          connection.exec("DROP TRIGGER injected_audit_checkpoint_failure"));
-      }
-
-      const after = test.database.read((connection) => ({
-        events: Number((connection.prepare(
-          "SELECT COUNT(*) AS count FROM audit_events",
-        ).get() as { count: bigint | number }).count),
-        anchor: { ...(connection.prepare(
-          `SELECT event_count, last_sequence, last_event_hash
-             FROM audit_chain_state WHERE singleton_key = 1`,
-        ).get() as Record<string, unknown>) },
-      }));
-      assert.deepEqual(after, before);
-      assert.equal(test.database.integrityCheck().ok, true);
     } finally {
       test.close();
     }

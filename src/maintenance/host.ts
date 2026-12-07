@@ -1,14 +1,23 @@
 import type { HttpBindings } from "@hono/node-server";
 import type { AppConfig } from "../config.ts";
 import type { ActivityRecorder } from "../audit/activity.ts";
+import type { AppDatabase } from "../database/database.ts";
+import { appendAuditEvent } from "../database/identity-store.ts";
 import { MaintenanceController } from "./controller.ts";
 import { runMaintenanceWorker } from "./worker-client.ts";
 
 export interface HostedApplication {
   app: { fetch(request: Request, environment?: Partial<HttpBindings>): Response | Promise<Response> };
   close(): Promise<void>;
+  database?: AppDatabase;
   activity?: ActivityRecorder;
 }
+
+const MAINTENANCE_CORE_ACTIONS: Readonly<Record<string, string>> = {
+  BACKUP: "backup.run_once",
+  DELETE_BACKUP: "backup.delete",
+  RESTORE: "backup.restore",
+};
 
 /** Replaces the whole application after offline maintenance without closing its HTTP listener. */
 export async function createApplicationHost(config: AppConfig, start: (maintenance: MaintenanceController) => Promise<HostedApplication>) {
@@ -28,9 +37,30 @@ export async function createApplicationHost(config: AppConfig, start: (maintenan
       { dataDir: config.dataDir, backupDir: config.backupDir, masterKey: config.masterKey }, progress),
     completed: job => {
       if (maintenance.paused) return;
+      const outcome = job.status === "SUCCEEDED" ? "SUCCESS" : "FAILURE";
+      const coreAction = MAINTENANCE_CORE_ACTIONS[job.kind];
+      const coreEventIds: string[] = [];
+      if (coreAction && current.database) {
+        try {
+          const backupName = typeof job.result?.backup_name === "string" ? job.result.backup_name : undefined;
+          const appended = current.database.write(connection => appendAuditEvent(connection, {
+            occurredAt: Date.now(),
+            actorType: "SYSTEM",
+            action: coreAction,
+            outcome,
+            subjectType: backupName ? "backup" : "maintenance",
+            subjectId: backupName ?? job.id,
+            details: { operation_id: job.id, kind: job.kind, status: job.status, ...job.result },
+            context: { siteId: null, siteName: null },
+          }));
+          coreEventIds.push(appended.eventId);
+        } catch (error) {
+          console.error(JSON.stringify({ level: "error", event: "maintenance_audit_write_failed", kind: job.kind, message: error instanceof Error ? error.message : "unknown_error" }));
+        }
+      }
       current.activity?.record({ action: "maintenance.completed", sourceType: "INTERNAL", actorType: "SYSTEM",
-        outcome: job.status === "SUCCEEDED" ? "SUCCESS" : "FAILURE", subjectType: "maintenance", subjectId: job.id,
-        details: { kind: job.kind, status: job.status, ...job.result } });
+        outcome, subjectType: "maintenance", subjectId: job.id,
+        details: { kind: job.kind, status: job.status, ...job.result }, coreEventIds });
     },
   });
   current = await start(maintenance);

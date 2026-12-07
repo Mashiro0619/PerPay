@@ -3,10 +3,6 @@ import type { DatabaseSync } from "node:sqlite";
 
 import type { AppDatabase } from "./database.ts";
 import { auditContextAvailable, currentAuditContext, serializeAuditContext, type AuditContextInput } from "../audit/context.ts";
-import {
-  assertAuditChainIntegrity,
-  calculateAuditEventHash,
-} from "./audit-chain.ts";
 
 const MAX_AUDIT_DETAILS_BYTES = 8 * 1024;
 
@@ -81,8 +77,6 @@ export interface AuditInput {
 export interface AuditEvent {
   readonly sequence: number;
   readonly eventId: string;
-  readonly eventHash: string;
-  readonly previousHash: string | null;
 }
 
 export class IdentityStore {
@@ -243,23 +237,15 @@ export class IdentityReadTransaction {
 
   auditEvents(): readonly AuditEvent[] {
     const rows = this.connection
-      .prepare("SELECT sequence, event_id, event_hash, previous_hash FROM audit_events ORDER BY sequence")
+      .prepare("SELECT sequence, event_id FROM audit_events ORDER BY sequence")
       .all() as Array<{
       sequence: number | bigint;
       event_id: string;
-      event_hash: string;
-      previous_hash: string | null;
     }>;
     return rows.map((row) => ({
       sequence: Number(row.sequence),
       eventId: row.event_id,
-      eventHash: row.event_hash,
-      previousHash: row.previous_hash,
     }));
-  }
-
-  assertAuditChain(): void {
-    assertAuditChainIntegrity(this.connection);
   }
 }
 
@@ -715,7 +701,7 @@ export class IdentityTransaction extends IdentityReadTransaction {
 }
 
 /**
- * Appends one audit-chain entry inside an existing database transaction.
+ * Appends one core audit entry inside an existing database transaction.
  * Domain stores use this helper when their state change and its audit fact
  * must commit or roll back together.
  */
@@ -731,32 +717,14 @@ export function appendAuditEvent(
     requestId: input.context?.requestId ?? requestId,
   }) : null;
   const detailsJson = serializeAuditDetails({ ...(input.details ?? {}), ...(context ? { context_fingerprint: context.fingerprint } : {}) });
-  const previous = connection
-    .prepare("SELECT event_hash FROM audit_events ORDER BY sequence DESC LIMIT 1")
-    .get() as { event_hash: string } | undefined;
-  const previousHash = previous?.event_hash ?? null;
   const eventId = randomUUID();
-  const eventHash = calculateAuditEventHash({
-    eventId,
-    occurredAt: input.occurredAt,
-    actorType: input.actorType,
-    actorId: input.actorId ?? null,
-    action: input.action,
-    outcome: input.outcome,
-    subjectType: input.subjectType ?? null,
-    subjectId: input.subjectId ?? null,
-    requestId: requestId ?? null,
-    remoteAddressHash: input.remoteAddressHash ?? null,
-    detailsJson,
-    previousHash,
-  });
   const result = connection
     .prepare(
       `INSERT INTO audit_events(
          event_id, occurred_at, actor_type, actor_id, action, outcome,
          subject_type, subject_id, request_id, remote_address_hash,
-         details_json, previous_hash, event_hash
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         details_json
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       eventId,
@@ -770,8 +738,6 @@ export function appendAuditEvent(
       requestId ?? null,
       input.remoteAddressHash ?? null,
       detailsJson,
-      previousHash,
-      eventHash,
     );
   if (Number(result.changes) !== 1) throw new Error("audit event was not appended");
   if (context) {
@@ -781,7 +747,7 @@ export function appendAuditEvent(
     scope?.coreEventIds.push(eventId);
   }
   const sequence = Number(result.lastInsertRowid);
-  return { sequence, eventId, eventHash, previousHash };
+  return { sequence, eventId };
 }
 
 function authFailureDelay(failureCount: number): number {

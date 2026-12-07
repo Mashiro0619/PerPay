@@ -78,10 +78,7 @@ export interface AuditEventDetail extends AuditEventItem {
   /** Explicitly allowed metadata only; never a raw request or response body. */
   readonly details: Readonly<Record<string, AuditJsonValue>>;
   readonly changes: readonly AuditChange[];
-  readonly event_hash: string | null;
-  readonly previous_hash: string | null;
   readonly context_fingerprint: string | null;
-  readonly remote_address_hash: string | null;
   readonly related_events: readonly AuditRelatedEvent[];
   /** Null means no request association was recorded; false may include retention or capture gaps. */
   readonly related_activity_available: boolean | null;
@@ -103,9 +100,6 @@ export interface AuditCaptureState {
   readonly write_failures: number;
   readonly last_flush_at: string | null;
   readonly last_error_code: string | null;
-  readonly spool_last_import_at: string | null;
-  readonly spool_failures: number;
-  readonly spool_gap_count: number;
 }
 export interface AuditMetadata {
   readonly actions: readonly { readonly action: string; readonly category: AuditCategory }[];

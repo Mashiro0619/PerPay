@@ -23,7 +23,7 @@ import { performance } from "node:perf_hooks";
 import { DatabaseSync, backup as sqliteBackup } from "node:sqlite";
 
 import { migrations, migrationChecksum, type Migration } from "./migrations.ts";
-import { inspectAuditChain } from "./audit-chain.ts";
+import { inspectAuditContexts } from "../audit/context.ts";
 import { countAdminOperationViolations } from "./admin-operation-integrity.ts";
 import { settledPaymentIdentitySql } from "../reconciliation/payment-identity.ts";
 import { migrateSiteData } from "../sites/migrations/data.ts";
@@ -2792,7 +2792,7 @@ function migrationSchemaCatalog(connection: DatabaseSync): string {
 }
 
 function countCryptographicDomainViolations(connection: DatabaseSync): number {
-  return inspectAuditChain(connection).violations +
+  return inspectAuditContexts(connection) +
     countOrderCryptographicDomainViolations(connection) +
     countLedgerCryptographicDomainViolations(connection) +
     countReconciliationCryptographicDomainViolations(connection) +

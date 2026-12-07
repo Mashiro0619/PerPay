@@ -5274,6 +5274,163 @@ export const migrations: readonly Migration[] = [
       CREATE TRIGGER site_defaults_revision_guard BEFORE UPDATE ON site_defaults
       WHEN NEW.singleton_key != OLD.singleton_key OR NEW.revision != OLD.revision + 1 OR NEW.updated_at < OLD.updated_at
       BEGIN SELECT RAISE(ABORT, 'site defaults revision is invalid'); END;
+
+      DROP TRIGGER IF EXISTS audit_events_linear_chain;
+      DROP TRIGGER IF EXISTS audit_events_update_chain_state;
+      DROP INDEX IF EXISTS audit_events_previous_hash_unique;
+      DROP TABLE IF EXISTS audit_chain_state;
+
+      CREATE TABLE audit_event_context_v53_stage (
+        event_id TEXT PRIMARY KEY,
+        activity_id TEXT,
+        source_address TEXT,
+        user_agent TEXT,
+        site_id TEXT,
+        site_name TEXT,
+        context_json TEXT NOT NULL,
+        context_fingerprint TEXT NOT NULL
+      ) STRICT;
+      INSERT INTO audit_event_context_v53_stage
+        SELECT event_id, activity_id, source_address, user_agent, site_id, site_name, context_json, context_fingerprint
+          FROM audit_event_context;
+      DROP TABLE audit_event_context;
+
+      CREATE TABLE audit_events_v53 (
+        sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_id TEXT NOT NULL UNIQUE CHECK (length(event_id) = 36),
+        occurred_at INTEGER NOT NULL CHECK (occurred_at >= 0),
+        actor_type TEXT NOT NULL CHECK (
+          actor_type IN ('SYSTEM', 'ANONYMOUS', 'ADMIN', 'API_CLIENT')
+        ),
+        actor_id TEXT CHECK (actor_id IS NULL OR length(actor_id) BETWEEN 1 AND 128),
+        action TEXT NOT NULL CHECK (length(action) BETWEEN 1 AND 100),
+        outcome TEXT NOT NULL CHECK (outcome IN ('SUCCESS', 'FAILURE')),
+        subject_type TEXT CHECK (subject_type IS NULL OR length(subject_type) BETWEEN 1 AND 128),
+        subject_id TEXT CHECK (subject_id IS NULL OR length(subject_id) BETWEEN 1 AND 128),
+        request_id TEXT CHECK (request_id IS NULL OR length(request_id) BETWEEN 1 AND 128),
+        remote_address_hash TEXT CHECK (
+          remote_address_hash IS NULL OR
+          (
+            length(remote_address_hash) = 64 AND
+            remote_address_hash = lower(remote_address_hash) AND
+            remote_address_hash NOT GLOB '*[^0-9a-f]*'
+          )
+        ),
+        details_json TEXT NOT NULL CHECK (
+          json_valid(details_json) AND length(details_json) <= 8192
+        )
+      ) STRICT;
+
+      INSERT INTO audit_events_v53 (
+        sequence, event_id, occurred_at, actor_type, actor_id, action, outcome,
+        subject_type, subject_id, request_id, remote_address_hash, details_json
+      )
+      SELECT
+        sequence, event_id, occurred_at, actor_type, actor_id, action, outcome,
+        subject_type, subject_id, request_id, remote_address_hash, details_json
+      FROM audit_events;
+
+      DROP TABLE audit_events;
+      ALTER TABLE audit_events_v53 RENAME TO audit_events;
+
+      CREATE TRIGGER audit_events_no_update
+      BEFORE UPDATE ON audit_events
+      BEGIN
+        SELECT RAISE(ABORT, 'audit events are append-only');
+      END;
+
+      CREATE TRIGGER audit_events_no_delete
+      BEFORE DELETE ON audit_events
+      BEGIN
+        SELECT RAISE(ABORT, 'audit events are append-only');
+      END;
+
+      CREATE TABLE audit_event_context (
+        event_id TEXT PRIMARY KEY REFERENCES audit_events(event_id),
+        activity_id TEXT,
+        source_address TEXT CHECK (source_address IS NULL OR length(source_address) BETWEEN 1 AND 45),
+        user_agent TEXT CHECK (user_agent IS NULL OR length(CAST(user_agent AS BLOB)) BETWEEN 1 AND 1024),
+        site_id TEXT,
+        site_name TEXT,
+        context_json TEXT NOT NULL CHECK (json_valid(context_json) AND length(CAST(context_json AS BLOB)) <= 65536),
+        context_fingerprint TEXT NOT NULL CHECK (length(context_fingerprint) = 64),
+        CHECK (activity_id IS json_extract(context_json, '$.activity_id')),
+        CHECK (source_address IS json_extract(context_json, '$.source_address')),
+        CHECK (user_agent IS json_extract(context_json, '$.user_agent')),
+        CHECK (site_id IS json_extract(context_json, '$.site_id')),
+        CHECK (site_name IS json_extract(context_json, '$.site_name'))
+      ) STRICT;
+      INSERT INTO audit_event_context
+        SELECT event_id, activity_id, source_address, user_agent, site_id, site_name, context_json, context_fingerprint
+          FROM audit_event_context_v53_stage;
+      DROP TABLE audit_event_context_v53_stage;
+
+      CREATE TRIGGER audit_event_context_no_update BEFORE UPDATE ON audit_event_context
+        BEGIN SELECT RAISE(ABORT, 'audit context is append-only'); END;
+      CREATE TRIGGER audit_event_context_no_delete BEFORE DELETE ON audit_event_context
+        BEGIN SELECT RAISE(ABORT, 'audit context is append-only'); END;
+      CREATE INDEX audit_event_context_activity_idx ON audit_event_context(activity_id);
+      CREATE INDEX audit_event_context_source_idx ON audit_event_context(source_address, event_id);
+      CREATE INDEX audit_event_context_site_idx ON audit_event_context(site_id, event_id);
+      CREATE INDEX audit_events_time_idx ON audit_events(occurred_at, sequence);
+      CREATE INDEX audit_events_action_time_idx ON audit_events(action, occurred_at, sequence);
+      CREATE INDEX audit_events_outcome_time_idx ON audit_events(outcome, occurred_at, sequence);
+      CREATE INDEX audit_events_actor_time_idx ON audit_events(actor_type, actor_id, occurred_at, sequence);
+      CREATE INDEX audit_events_request_idx ON audit_events(request_id, sequence);
+
+      DROP INDEX IF EXISTS activity_external_receipts_retention_idx;
+      DROP TABLE IF EXISTS activity_external_receipts;
+      DROP TABLE IF EXISTS activity_import_sources;
+      DELETE FROM activity_capture_state WHERE key = 'spool-retired';
+
+      CREATE TABLE activity_events_v53 (
+        sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_id TEXT NOT NULL UNIQUE,
+        activity_id TEXT NOT NULL,
+        request_id TEXT,
+        occurred_at INTEGER NOT NULL CHECK (occurred_at >= 0),
+        first_occurred_at INTEGER CHECK (first_occurred_at IS NULL OR (first_occurred_at >= 0 AND first_occurred_at <= occurred_at)),
+        last_occurred_at INTEGER NOT NULL CHECK (last_occurred_at >= occurred_at),
+        source_type TEXT NOT NULL CHECK (source_type IN ('HTTP', 'BACKGROUND', 'MAINTENANCE', 'INTERNAL')),
+        actor_type TEXT NOT NULL CHECK (actor_type IN ('SYSTEM', 'ANONYMOUS', 'ADMIN', 'API_CLIENT')),
+        actor_id TEXT,
+        action TEXT NOT NULL,
+        outcome TEXT NOT NULL CHECK (outcome IN ('SUCCESS', 'FAILURE')),
+        subject_type TEXT,
+        subject_id TEXT,
+        site_id TEXT,
+        site_name TEXT,
+        source_address TEXT,
+        user_agent TEXT,
+        http_method TEXT,
+        route TEXT,
+        http_status INTEGER CHECK (http_status IS NULL OR http_status BETWEEN 100 AND 599),
+        duration_ms INTEGER NOT NULL DEFAULT 0 CHECK (duration_ms >= 0),
+        event_count INTEGER NOT NULL DEFAULT 1 CHECK (event_count >= 1),
+        is_aggregate INTEGER NOT NULL DEFAULT 0 CHECK (is_aggregate IN (0, 1)),
+        details_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(details_json)),
+        core_event_ids_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(core_event_ids_json)),
+        aggregation_key TEXT UNIQUE
+      );
+      INSERT INTO activity_events_v53 (
+        sequence, event_id, activity_id, request_id, occurred_at, first_occurred_at, last_occurred_at,
+        source_type, actor_type, actor_id, action, outcome, subject_type, subject_id, site_id, site_name,
+        source_address, user_agent, http_method, route, http_status, duration_ms, event_count, is_aggregate,
+        details_json, core_event_ids_json, aggregation_key
+      )
+      SELECT
+        sequence, event_id, activity_id, request_id, occurred_at, first_occurred_at, last_occurred_at,
+        source_type, actor_type, actor_id, action, outcome, subject_type, subject_id, site_id, site_name,
+        source_address, user_agent, http_method, route, http_status, duration_ms, event_count, is_aggregate,
+        details_json, core_event_ids_json, aggregation_key
+      FROM activity_events;
+      DROP TABLE activity_events;
+      ALTER TABLE activity_events_v53 RENAME TO activity_events;
+      CREATE INDEX activity_events_time_idx ON activity_events(occurred_at DESC, sequence DESC);
+      CREATE INDEX activity_events_action_time_idx ON activity_events(action, occurred_at DESC, sequence DESC);
+      CREATE INDEX activity_events_site_time_idx ON activity_events(site_id, occurred_at DESC, sequence DESC);
+      CREATE INDEX activity_events_activity_idx ON activity_events(activity_id, sequence);
+      CREATE INDEX activity_events_source_time_idx ON activity_events(source_address, occurred_at DESC, sequence DESC);
     `,
   },
 ] as const;

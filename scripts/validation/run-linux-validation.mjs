@@ -12,8 +12,7 @@ import { DATABASE_COMPATIBILITY } from "../../src/version.ts";
 const scripts = dirname(fileURLToPath(import.meta.url));
 const owner = "perpay-linux-upgrade-validation";
 const candidateSchema = DATABASE_COMPATIBILITY.maximum;
-const scenarios = ["payment-before-commit", "payment-after-commit", "webhook-after-claim", "webhook-before-ack-commit",
-  "spool-after-publish", "spool-before-import-commit", "spool-after-import-commit"];
+const scenarios = ["payment-before-commit", "payment-after-commit", "webhook-after-claim", "webhook-before-ack-commit"];
 const options = Object.fromEntries(process.argv.slice(2).map(argument => {
   const match = /^--([a-z][a-z0-9-]*)=(.+)$/.exec(argument);
   assert.ok(match, "Use --name=value options"); return [match[1], match[2]];

@@ -256,7 +256,6 @@ const ledgerConflictResolutionSchema = z.object({
 export interface AppDependencies {
   readonly maintenance?: MaintenanceController | undefined;
   readonly activity?: ActivityRecorder | undefined;
-  readonly syncAuditSources?: (() => void | Promise<void>) | undefined;
   readonly alipayAccounts?: AlipayAccountService | undefined;
   readonly accountHealth?: ((accountId: string) => { state: string; lastSuccessAt: number | null; lastErrorCode: string | null; collectionReady: boolean }) | undefined;
   readonly sites?: SiteStore | undefined;
@@ -811,8 +810,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   mountAuditRoutes(app, {
     database: dependencies.database, adminSession, clock: dependencies.clock,
     captureState: () => dependencies.activity?.status(),
-    beforeRead: async () => {
-      await dependencies.syncAuditSources?.();
+    beforeRead: () => {
       dependencies.activity?.flushPending();
     },
     exportGuard: async (context, next) => {

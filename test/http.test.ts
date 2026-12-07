@@ -1183,7 +1183,7 @@ describe("order HTTP contract", () => {
         "reconciliation_not_ready",
       );
 
-      collectionNow += settings.instanceSnapshot().provider!.maximumSuccessAgeMilliseconds + 1;
+      collectionNow += settings.instanceView().collection_policy.maximum_success_age_seconds * 1_000 + 1;
       collectionState = "degraded";
       collectionLastErrorCode = "remote_authorization_failed";
       collectionConsecutiveFailures = 4;
@@ -1316,7 +1316,7 @@ describe("order HTTP contract", () => {
 
       reconciliationState = "degraded";
       reconciliationLastSuccessAt =
-        collectionNow - settings.instanceSnapshot().provider!.maximumSuccessAgeMilliseconds - 1;
+        collectionNow - settings.instanceView().collection_policy.maximum_success_age_seconds * 1_000 - 1;
       const staleReconciliation = await ready.request(target, {
         method: "POST",
         headers: {

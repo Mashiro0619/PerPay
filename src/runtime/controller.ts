@@ -224,7 +224,7 @@ export class RuntimeController {
       this.#accountTransitions.delete(accountId);
       this.#pausedAccountHealth.delete(accountId);
       if (!this.#snapshot || this.#transitioning || this.#stopped) return;
-      await this.#applyMultiAccountSnapshot(this.#snapshot);
+      await this.#applyMultiAccountSnapshot(this.#snapshot, true);
     });
     this.#mutation = operation;
     return operation;
@@ -289,7 +289,13 @@ export class RuntimeController {
     return {
       enabled: true,
       paymentRevision: this.#snapshot?.paymentRevision ?? 0,
-      state: health.some(item => item.state === "degraded") ? "degraded" : health.some(item => item.inFlight) ? "running" : "idle",
+      state: health.some(item => item.state === "degraded")
+        ? "degraded"
+        : health.some(item => item.inFlight)
+          ? "running"
+          : health.some(item => item.state === "healthy")
+            ? "healthy"
+            : "idle",
       inFlight: health.some(item => item.inFlight),
       lastAttemptAt: maximumTimestamp(health.map(item => item.lastAttemptAt)),
       lastSuccessAt: maximumTimestamp(health.map(item => item.lastSuccessAt)),
@@ -633,7 +639,7 @@ export class RuntimeController {
       activeProviderAccountKey: account.providerAccountKey, paymentRevision: account.revision }, account.providerAccountKey, account.id);
   }
 
-  async #applyMultiAccountSnapshot(snapshot: InstanceRuntimeSettingsSnapshot): Promise<void> {
+  async #applyMultiAccountSnapshot(snapshot: InstanceRuntimeSettingsSnapshot, forceInitializeOrders = false): Promise<void> {
     const accounts = this.#accounts();
     const previous = this.#snapshot;
     const paymentChanged = previous === null || previous.paymentRevision !== snapshot.paymentRevision;
@@ -650,7 +656,7 @@ export class RuntimeController {
       this.#transitioning = true;
     }
     try {
-      if (paymentChanged) this.#orders.initialize();
+      if (paymentChanged || forceInitializeOrders) this.#orders.initialize();
       for (const [id, worker] of workersToStop) {
         worker.manualScanner.invalidate();
         await worker.scheduler.stop();

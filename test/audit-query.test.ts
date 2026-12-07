@@ -180,11 +180,9 @@ describe("unified audit queries", () => {
       assert.equal(detail.user_agent, null);
       assert.deepEqual(detail.changes, []);
       assert.deepEqual(detail.details, { revision: 7 });
-      assert.equal(detail.remote_address_hash, "a".repeat(64));
-      assert.equal(detail.event_hash, old.eventHash);
       assert.equal(detail.site_id, "site_legacy");
       assert.equal(queryAuditEvents(test.database, query(), now).data.length, 1);
-      assert.equal(test.connection.prepare("SELECT event_hash FROM audit_events WHERE event_id = ?").get(old.eventId)?.event_hash, old.eventHash);
+      assert.equal(test.connection.prepare("SELECT remote_address_hash FROM audit_events WHERE event_id = ?").get(old.eventId)?.remote_address_hash, "a".repeat(64));
     } finally { test.close(); }
   });
 
@@ -273,12 +271,12 @@ describe("unified audit queries", () => {
       assert.deepEqual(queryAuditEvents(test.database, query(), now).data.map(row => row.event_id), [current.eventId, core.eventId]);
       assert.throws(() => queryAuditEvent(test.database, "activity", expired.eventId, now), (error: unknown) => error instanceof AuditQueryError && error.status === 404);
       assert.equal(queryAuditEvent(test.database, "core", core.eventId, now).related_activity_available, false);
-      const capture = projectAuditCaptureState({ state: "degraded", bufferedEvents: 2, droppedEvents: 3, writeFailures: 4, lastFlushAt: now - 1, lastErrorCode: "activity_write_failed", spoolLastImportAt: null, spoolFailures: 5, spoolGapCount: 6 });
+      const capture = projectAuditCaptureState({ state: "degraded", bufferedEvents: 2, droppedEvents: 3, writeFailures: 4, lastFlushAt: now - 1, lastErrorCode: "activity_write_failed" });
       const meta = queryAuditMetadata(test.database, capture, now);
       assert.deepEqual(meta.retention, { activity_days: 30, core: "indefinite" });
       assert.deepEqual(meta.sites, [{ site_id: "deleted-shop", site_name: "已删除商店", deleted: true }]);
       assert.equal(meta.capture.dropped_events, 3);
-      assert.equal(meta.capture.spool_gap_count, 6);
+      assert.equal(meta.capture.write_failures, 4);
     } finally { test.close(); }
   });
 

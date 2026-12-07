@@ -1,7 +1,6 @@
 import { AlipayAccountService } from "./alipay-accounts/service.ts";
 import { AlipayAccountStore } from "./alipay-accounts/store.ts";
 import { ActivityRecorder } from "./audit/activity.ts";
-import { ActivitySpoolImporter } from "./audit/spool.ts";
 import { createAsyncBackupHealthProvider } from "./backup/health.ts";
 import type { AppConfig } from "./config.ts";
 import { AppDatabase } from "./database/database.ts";
@@ -35,7 +34,6 @@ export async function startApplication(
   const startedAt = new Date();
   const database = await AppDatabase.open(config.databasePath, { masterKey: config.masterKey });
   let activity: ActivityRecorder | undefined;
-  let activityImporter: ActivitySpoolImporter | undefined;
   let ledgerRetention: LedgerRetentionScheduler | undefined;
   let runtime: RuntimeController | undefined;
   let backupHealth: ReturnType<typeof createAsyncBackupHealthProvider> | undefined;
@@ -44,7 +42,6 @@ export async function startApplication(
     ledgerRetention?.stop();
     const results = await Promise.allSettled([
       runtime?.stop(),
-      activityImporter?.stop(),
       backupHealth?.stop(),
     ]);
     const failures = results
@@ -57,8 +54,6 @@ export async function startApplication(
     maintenance?.prepareDatabase(database);
     const recorder = new ActivityRecorder({ database });
     activity = recorder;
-    const importer = new ActivitySpoolImporter({ database, recorder, backupDirectory: config.backupDir });
-    activityImporter = importer;
     const health = createAsyncBackupHealthProvider({
       backupDirectory: config.backupDir,
       dataDirectory: config.dataDir,
@@ -107,12 +102,11 @@ export async function startApplication(
       onApplied: () => controller.apply(settingsStore.instanceSnapshot()),
     });
 
-    await identity.initialize({ verifyAuditChain: false });
+    await identity.initialize();
     settings.initialize();
     await controller.start(settingsStore.instanceSnapshot());
     recorder.prune();
     recorder.start();
-    importer.start();
     retention.start();
     health.start(error => logError("backup_health_check_failed", error));
 
@@ -120,7 +114,6 @@ export async function startApplication(
       config,
       database,
       activity: recorder,
-      syncAuditSources: () => importer.poll(),
       identity,
       ...(maintenance ? { maintenance } : {}),
       onSetupToken: token => console.log(JSON.stringify({

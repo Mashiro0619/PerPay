@@ -15,6 +15,7 @@ import type { ReconciliationStore } from "../src/reconciliation/store.ts";
 function fixture(now = 180_007) {
   const connection = new DatabaseSync(":memory:");
   connection.exec(ACTIVITY_SCHEMA_SQL);
+  connection.exec("DROP INDEX IF EXISTS activity_external_receipts_retention_idx; DROP TABLE IF EXISTS activity_external_receipts; DROP TABLE IF EXISTS activity_import_sources;");
   const state = { now, fail: false };
   const database = {
     read<T>(operation: (db: DatabaseSync) => T): T { return operation(connection); },
@@ -264,18 +265,16 @@ describe("bounded operational activity recorder", () => {
     } finally { state.fail = false; recorder.stop(); connection.close(); }
   });
 
-  it("prunes at most one bounded batch and preserves permanent import receipts", () => {
+  it("prunes at most one bounded batch per invocation", () => {
     const { connection, database, state } = fixture(ACTIVITY_RETENTION_MILLISECONDS + 1_000_000);
     const recorder = new ActivityRecorder({ database, clock: () => state.now });
     try {
       const statement = connection.prepare("INSERT INTO activity_events(event_id, activity_id, occurred_at, last_occurred_at, source_type, actor_type, action, outcome) VALUES (?, ?, 1, 1, 'INTERNAL', 'SYSTEM', 'old.event', 'SUCCESS')");
       for (let index = 0; index < 600; index += 1) statement.run(`event-${index}`, `activity-${index}`);
-      connection.prepare("INSERT INTO activity_external_receipts VALUES ('permanent', 'producer', 1, 1, 1, 'core-event')").run();
       recorder.prune();
       assert.equal((connection.prepare("SELECT COUNT(*) AS n FROM activity_events").get() as { n: number }).n, 100);
       recorder.prune();
       assert.equal((connection.prepare("SELECT COUNT(*) AS n FROM activity_events").get() as { n: number }).n, 0);
-      assert.ok(connection.prepare("SELECT 1 FROM activity_external_receipts WHERE event_id = 'permanent'").get());
     } finally { recorder.stop(); connection.close(); }
   });
 

@@ -109,7 +109,7 @@ function captureObservationHistory(db, maximum = Number.MAX_SAFE_INTEGER) {
 /** Recovery scenarios may import these helpers; importing this file performs no I/O. */
 export async function loadImageModules(distDirectory = "/app/dist", extension = ".js") {
   requireCondition([".js", ".ts"].includes(extension), "invalid_module_extension");
-  const names = ["config", "database/database", "database/audit-chain", "identity/service", "identity/crypto",
+  const names = ["config", "database/database", "audit/context", "identity/service", "identity/crypto",
     "settings/store", "settings/service", "settings/model", "alipay-accounts/service", "orders/service", "orders/model",
     "ledger/store", "reconciliation/store", "notifications/store", "notifications/site-processor", "security/api-signature", "version"];
   return Object.assign({}, ...await Promise.all(names.map(name => import(pathToFileURL(join(distDirectory, name + extension)).href))));
@@ -215,8 +215,9 @@ export function captureSnapshot(database, fixture, imageVersion) {
       rows.sort((left, right) => JSON.stringify(canonical(left.key)).localeCompare(JSON.stringify(canonical(right.key))));
       tables[table] = { columns: names, primary, rows: canonical(rows) };
     }
-    const audit = db.prepare("SELECT * FROM audit_events ORDER BY sequence").all().map(row => ({
-      sequence: Number(row.sequence), eventId: String(row.event_id), eventHash: String(row.event_hash), previousHash: row.previous_hash, digest: digest(row) }));
+    const audit = db.prepare(`SELECT sequence, event_id, occurred_at, actor_type, actor_id, action, outcome,
+      subject_type, subject_id, request_id, remote_address_hash, details_json FROM audit_events ORDER BY sequence`).all().map(row => ({
+      sequence: Number(row.sequence), eventId: String(row.event_id), digest: digest(row) }));
     return { format: 1, imageVersion, schemaVersion,
       instanceId: database.instanceId(), accountId: fixture.accountId, siteId: fixture.siteId,
       orders: Object.fromEntries(Object.entries(fixture.orders).map(([kind, order]) => [kind, { orderId: order.orderId, checkoutTokenFingerprint: digest(order.checkoutToken) }])),
@@ -279,14 +280,15 @@ export async function verifyBusinessData({ modules: m, database, config, fixture
         }
       }
     }
-    const audit = db.prepare("SELECT * FROM audit_events WHERE sequence <= ? ORDER BY sequence").all(baseline.audit.at(-1)?.sequence ?? 0);
+    const audit = db.prepare(`SELECT sequence, event_id, occurred_at, actor_type, actor_id, action, outcome,
+      subject_type, subject_id, request_id, remote_address_hash, details_json FROM audit_events WHERE sequence <= ? ORDER BY sequence`).all(baseline.audit.at(-1)?.sequence ?? 0);
     requireCondition(audit.length === baseline.audit.length, "historical_audit_count_changed");
     for (let index = 0; index < audit.length; index++) {
       const saved = baseline.audit[index], row = audit[index];
-      requireCondition(row.event_id === saved.eventId && row.event_hash === saved.eventHash && row.previous_hash === saved.previousHash && digest(row) === saved.digest,
+      requireCondition(row.event_id === saved.eventId && digest(row) === saved.digest,
         "historical_audit_bytes_changed");
     }
-    requireCondition(m.inspectAuditChain(db).violations === 0, "audit_chain_integrity_failed");
+    requireCondition(m.inspectAuditContexts(db) === 0, "audit_context_integrity_failed");
     if (expectedSchema >= 41) {
       requireCondition(!db.prepare("SELECT 1 FROM sites LEFT JOIN epay_sites ON epay_sites.site_id = sites.client_id WHERE epay_sites.pid IS NULL LIMIT 1").get(), "epay_site_identity_missing");
       if (baseline.schemaVersion < 41) {
@@ -320,7 +322,7 @@ export async function verifyBusinessData({ modules: m, database, config, fixture
   const delivery = new m.WebhookStore(database).delivery(fixture.deliveryId);
   requireCondition(delivery?.delivery.status === "PENDING" && delivery.attempts.length === 0 && delivery.event.eventId === fixture.eventId, "pending_notification_changed");
   return { ok: true, imageVersion: m.APP_VERSION, schemaVersion: expectedSchema, instanceId: baseline.instanceId,
-    preservedRows, initializedEpaySites, historicalAuditEvents: baseline.audit.length, historicalAuditHead: baseline.audit.at(-1)?.eventHash ?? null,
+    preservedRows, initializedEpaySites, historicalAuditEvents: baseline.audit.length, historicalAuditHead: baseline.audit.at(-1)?.eventId ?? null,
     originalAdminPasswordVerified: true, originalCredentialsVerified: true, originalCheckoutTokensVerified: true,
     paidOrderId: fixture.orders.paid.orderId, openOrderId: fixture.orders.open.orderId, pendingDeliveryId: fixture.deliveryId,
     networkUsed: false, verifiedAt: new Date().toISOString() };
@@ -451,7 +453,7 @@ export async function runUpgradeFixture(arguments_ = process.argv.slice(2), envi
       writeFileSync(snapshotPath, JSON.stringify({ runId: isolation.runId, ...snapshot }) + "\n", { mode: 0o600, flag: "wx" });
       return { ok: true, mode, runId: isolation.runId, imageVersion: m.APP_VERSION, schemaVersion: snapshot.schemaVersion,
         instanceId: snapshot.instanceId, accountId: snapshot.accountId, siteId: snapshot.siteId,
-        orders: snapshot.orders, historicalAuditEvents: snapshot.audit.length, historicalAuditHead: snapshot.audit.at(-1)?.eventHash ?? null,
+        orders: snapshot.orders, historicalAuditEvents: snapshot.audit.length, historicalAuditHead: snapshot.audit.at(-1)?.eventId ?? null,
         notificationStatus: "PENDING", observationHistory: snapshot.observationHistory,
         databaseBytes: statSync(config.databasePath).size, maxRssKiB: process.resourceUsage().maxRSS, networkUsed: false };
     }
@@ -465,7 +467,7 @@ export async function runUpgradeFixture(arguments_ = process.argv.slice(2), envi
       writeFileSync(upgradedSnapshotPath, JSON.stringify({ runId: isolation.runId, ...snapshot }) + "\n", { mode: 0o600, flag: "wx" });
       return { ok: true, mode, runId: isolation.runId, imageVersion: m.APP_VERSION, schemaVersion: snapshot.schemaVersion,
         newOrderId: advanced.orders.upgraded.orderId, newLedgerEntryId: advanced.upgradedLedgerEntryId,
-        newPaymentMatchId: advanced.upgradedPaymentMatchId, historicalAuditEvents: snapshot.audit.length, historicalAuditHead: snapshot.audit.at(-1)?.eventHash ?? null,
+        newPaymentMatchId: advanced.upgradedPaymentMatchId, historicalAuditEvents: snapshot.audit.length, historicalAuditHead: snapshot.audit.at(-1)?.eventId ?? null,
         checkpoint: "upgraded", networkUsed: false };
     }
     const result = await verifyBusinessData({ modules: m, database, config, fixture, baseline, expectedSchema });

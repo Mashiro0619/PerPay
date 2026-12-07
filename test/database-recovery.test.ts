@@ -1,7 +1,7 @@
 import { createLegacySettingsDatabase } from "./legacy-settings-fixture.ts";
 import { seedFixedSite } from "./fixed-site-fixture.ts";
 import assert from "node:assert/strict";
-import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import fs, { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -12,7 +12,6 @@ import { describe, it } from "node:test";
 import { AlipayAccountStore } from "../src/alipay-accounts/store.ts";
 import { loadConfig, type AppConfig } from "../src/config.ts";
 import { AppDatabase, inspectDatabaseIntegrity } from "../src/database/database.ts";
-import { calculateAuditEventHash } from "../src/database/audit-chain.ts";
 import { migrationChecksum, migrations } from "../src/database/migrations.ts";
 import { IdentityService } from "../src/identity/service.ts";
 import {
@@ -653,14 +652,9 @@ describe("database recovery boundaries", () => {
           schemaVersion: Number((connection.prepare(
             "SELECT MAX(version) AS version FROM schema_migrations",
           ).get() as { version: bigint | number }).version),
-          anchor: connection.prepare(
-            `SELECT event_count, last_sequence, last_event_hash
-               FROM audit_chain_state WHERE singleton_key = 1`,
-          ).get() as {
-            event_count: bigint | number;
-            last_sequence: bigint | number;
-            last_event_hash: string;
-          },
+          auditEvents: connection.prepare(
+            "SELECT sequence, event_id FROM audit_events ORDER BY sequence",
+          ).all() as Array<{ sequence: bigint | number; event_id: string }>,
           orderEvents: connection.prepare(
             "SELECT event_id, details_json, details_fingerprint FROM order_events ORDER BY event_id",
           ).all() as Array<{
@@ -683,14 +677,8 @@ describe("database recovery boundaries", () => {
         }));
 
         assert.equal(state.schemaVersion, DATABASE_COMPATIBILITY.maximum);
-        assert.deepEqual(
-          {
-            eventCount: Number(state.anchor.event_count),
-            lastSequence: Number(state.anchor.last_sequence),
-            lastEventHash: state.anchor.last_event_hash,
-          },
-          { eventCount: 2, lastSequence: 2, lastEventHash: fixture.auditEventHash },
-        );
+        assert.equal(state.auditEvents.length, 2);
+        assert.equal(Number(state.auditEvents[1]!.sequence), 2);
         assert.equal(state.orderEvents.length, 3);
         assert.deepEqual(
           state.orderEvents.map((event) => event.event_id),
@@ -1252,20 +1240,7 @@ function createVersionTwoDatabase(databasePath: string): void {
 
     const now = 1_800_000_000_000;
     const auditEventId = "22222222-2222-4222-8222-222222222222";
-    const auditEventHash = calculateAuditEventHash({
-      eventId: auditEventId,
-      occurredAt: now,
-      actorType: "SYSTEM",
-      actorId: null,
-      action: "fixture.created",
-      outcome: "SUCCESS",
-      subjectType: null,
-      subjectId: null,
-      requestId: null,
-      remoteAddressHash: null,
-      detailsJson: "{}",
-      previousHash: null,
-    });
+    const auditEventHash = createHash("sha256").update(`v2:${auditEventId}:${now}`).digest("hex");
     connection
       .prepare(
         `INSERT INTO admin_identity(
@@ -2312,20 +2287,7 @@ function createVersionEightEvidenceDatabase(databasePath: string): {
       occurrence.milliseconds,
     );
 
-    const firstAuditEventHash = calculateAuditEventHash({
-      eventId: auditEventId,
-      occurredAt: completedAt,
-      actorType: "SYSTEM",
-      actorId: null,
-      action: "fixture.v8.created",
-      outcome: "SUCCESS",
-      subjectType: null,
-      subjectId: null,
-      requestId: null,
-      remoteAddressHash: null,
-      detailsJson: '{"schema":8}',
-      previousHash: null,
-    });
+    const firstAuditEventHash = createHash("sha256").update(`v8-1:${auditEventId}:${completedAt}`).digest("hex");
     connection.prepare(
       `INSERT INTO audit_events(
          event_id, occurred_at, actor_type, actor_id, action, outcome,
@@ -2334,20 +2296,7 @@ function createVersionEightEvidenceDatabase(databasePath: string): {
        ) VALUES (?, ?, 'SYSTEM', NULL, 'fixture.v8.created', 'SUCCESS',
                  NULL, NULL, NULL, NULL, '{"schema":8}', NULL, ?)`,
     ).run(auditEventId, completedAt, firstAuditEventHash);
-    const auditEventHash = calculateAuditEventHash({
-      eventId: secondAuditEventId,
-      occurredAt: completedAt + 1,
-      actorType: "SYSTEM",
-      actorId: null,
-      action: "fixture.v8.completed",
-      outcome: "SUCCESS",
-      subjectType: null,
-      subjectId: null,
-      requestId: null,
-      remoteAddressHash: null,
-      detailsJson: '{"schema":8,"step":2}',
-      previousHash: firstAuditEventHash,
-    });
+    const auditEventHash = createHash("sha256").update(`v8-2:${secondAuditEventId}:${completedAt + 1}`).digest("hex");
     connection.prepare(
       `INSERT INTO audit_events(
          event_id, occurred_at, actor_type, actor_id, action, outcome,

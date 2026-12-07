@@ -8,8 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import { AlipayAccountStore } from "../src/alipay-accounts/store.ts";
 import { migrateAlipayAccounts } from "../src/alipay-accounts/migration.ts";
-import { auditChanges, createAuditContext, MAX_AUDIT_CONTEXT_BYTES, runWithAuditContext, type StoredAuditContext } from "../src/audit/context.ts";
-import { inspectAuditChain } from "../src/database/audit-chain.ts";
+import { auditChanges, createAuditContext, inspectAuditContexts, MAX_AUDIT_CONTEXT_BYTES, runWithAuditContext, type StoredAuditContext } from "../src/audit/context.ts";
 import { AppDatabase } from "../src/database/database.ts";
 import { appendAuditEvent } from "../src/database/identity-store.ts";
 import { migrationChecksum, migrations } from "../src/database/migrations.ts";
@@ -59,23 +58,27 @@ describe("permanent audit context and transaction integrity", () => {
           if (migration.postApply === "migrate_alipay_accounts_v1") migrateAlipayAccounts(db, MASTER_KEY);
           db.prepare("INSERT INTO schema_migrations VALUES (?, ?, ?, ?)").run(migration.version, migration.name, migrationChecksum(migration), new Date().toISOString());
         }
-        appendAuditEvent(db, { occurredAt: 1_790_000_000_000, actorType: "SYSTEM", action: "legacy.event", outcome: "SUCCESS", details: { revision: 1, label: "旧链字节" } });
-        appendAuditEvent(db, { occurredAt: 1_790_000_000_001, actorType: "ADMIN", actorId: "admin", action: "legacy.event", outcome: "FAILURE", requestId: "legacy-request", details: { reason: "test" } });
+        db.prepare(`INSERT INTO audit_events(event_id, occurred_at, actor_type, actor_id, action, outcome, subject_type, subject_id, request_id, remote_address_hash, details_json, previous_hash, event_hash)
+          VALUES (?, 1790000000000, 'SYSTEM', NULL, 'legacy.event', 'SUCCESS', NULL, NULL, NULL, NULL, '{"revision":1,"label":"旧链字节"}', NULL, ?)`).run(randomUUID(), "a".repeat(64));
+        db.prepare(`INSERT INTO audit_events(event_id, occurred_at, actor_type, actor_id, action, outcome, subject_type, subject_id, request_id, remote_address_hash, details_json, previous_hash, event_hash)
+          VALUES (?, 1790000000001, 'ADMIN', 'admin', 'legacy.event', 'FAILURE', NULL, NULL, 'legacy-request', NULL, '{"reason":"test"}', ?, ?)`).run(randomUUID(), "a".repeat(64), "b".repeat(64));
       });
-      const before = legacy.connection.prepare("SELECT * FROM audit_events ORDER BY sequence").all();
-      assert.equal(inspectAuditChain(legacy.connection).violations, 0);
+      const before = legacy.connection.prepare(`SELECT sequence, event_id, occurred_at, actor_type, actor_id, action, outcome,
+        subject_type, subject_id, request_id, remote_address_hash, details_json FROM audit_events ORDER BY sequence`).all();
+      assert.equal(inspectAuditContexts(legacy.connection), 0);
       assert.ok(before.every(row => !String(row.details_json).includes("context_fingerprint")));
       legacy.owner.close();
       upgraded = await AppDatabase.open(path, { masterKey: MASTER_KEY });
       assert.deepEqual(upgraded.read(db => db.prepare("SELECT * FROM audit_events ORDER BY sequence").all()), before);
       assert.equal(Number(upgraded.read(db => db.prepare("SELECT COUNT(*) AS n FROM audit_event_context").get()!.n)), 0);
-      assert.equal(upgraded.read(db => inspectAuditChain(db).violations), 0);
+      assert.equal(upgraded.read(db => inspectAuditContexts(db)), 0);
       const backupPath = `${path}.pre-migration-v38-to-v${DATABASE_COMPATIBILITY.maximum}.sqlite3`;
       assert.equal(existsSync(backupPath), true);
       const backup = new DatabaseSync(backupPath, { readOnly: true, readBigInts: true });
       try {
         assert.equal(backup.prepare("SELECT max(version) AS version FROM schema_migrations").get()!.version, 38n);
-        assert.deepEqual(backup.prepare("SELECT * FROM audit_events ORDER BY sequence").all(), before);
+        assert.deepEqual(backup.prepare(`SELECT sequence, event_id, occurred_at, actor_type, actor_id, action, outcome,
+          subject_type, subject_id, request_id, remote_address_hash, details_json FROM audit_events ORDER BY sequence`).all(), before);
       }
       finally { backup.close(); }
       const context = createAuditContext({ actorType: "ADMIN", actorId: "admin", requestId: "after-upgrade", sourceAddress: "2001:db8::1", userAgent: "Browser/1" });
@@ -87,11 +90,11 @@ describe("permanent audit context and transaction integrity", () => {
   });
 
   for (const corruption of ["update", "delete", "drop-table"] as const) {
-    it(`detects ${corruption} of context independently of the unchanged event hash`, async () => {
+    it(`detects ${corruption} of context independently of the unchanged event row`, async () => {
       await withDatabase(database => {
         const event = runWithAuditContext(createAuditContext({ sourceAddress: "192.0.2.10", userAgent: "Browser/1" }), () => database.write(db =>
           appendAuditEvent(db, { occurredAt: Date.now(), actorType: "SYSTEM", action: "context.test", outcome: "SUCCESS" })));
-        const before = database.read(db => db.prepare("SELECT event_hash, details_json FROM audit_events WHERE event_id = ?").get(event.eventId));
+        const before = database.read(db => db.prepare("SELECT details_json FROM audit_events WHERE event_id = ?").get(event.eventId));
         database.write(db => {
           if (corruption === "drop-table") { db.exec("DROP TABLE audit_event_context"); return; }
           const triggerName = corruption === "update" ? "audit_event_context_no_update" : "audit_event_context_no_delete";
@@ -104,8 +107,8 @@ describe("permanent audit context and transaction integrity", () => {
           mutate();
           db.exec(trigger.sql);
         });
-        assert.deepEqual(database.read(db => db.prepare("SELECT event_hash, details_json FROM audit_events WHERE event_id = ?").get(event.eventId)), before);
-        assert.ok(database.read(db => inspectAuditChain(db).violations) > 0);
+        assert.deepEqual(database.read(db => db.prepare("SELECT details_json FROM audit_events WHERE event_id = ?").get(event.eventId)), before);
+        assert.ok(database.read(db => inspectAuditContexts(db)) > 0);
         assert.equal(database.integrityCheck().ok, false);
       });
     });
@@ -129,7 +132,7 @@ describe("permanent audit context and transaction integrity", () => {
       assert.equal(context.changes.find(change => change.field === "provider_private_key")?.kind, "redacted_change");
       assert.equal(context.changes.find(change => change.field === "api_secret")?.kind, "redacted_change");
       for (const secret of ["PRIVATE-BEFORE", "PRIVATE-AFTER", "SECRET-BEFORE", "SECRET-AFTER", "NESTED-PRIVATE", "password", "secret=", "#token"]) assert.equal(json.includes(secret), false);
-      assert.equal(database.read(db => inspectAuditChain(db).violations), 0);
+      assert.equal(database.read(db => inspectAuditContexts(db)), 0);
     });
   });
 

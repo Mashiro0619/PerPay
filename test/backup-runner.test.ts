@@ -306,7 +306,8 @@ describe("local backup state and scheduling", () => {
       });
       assert.equal(restored, true);
       assert.equal(JSON.parse(output).backupName, backupName);
-      assert.deepEqual(JSON.parse(warnings), {
+      const warningEntries = warnings.trim().split(/\r?\n/).map(line => JSON.parse(line) as Record<string, unknown>);
+      assert.deepEqual(warningEntries.find(entry => entry.event === "backup_restore_policy_skipped"), {
         level: "warn",
         event: "backup_restore_policy_skipped",
         message: "Restore is using startup backup interval and retention settings without reading the current database policy.",
@@ -346,7 +347,8 @@ describe("local backup state and scheduling", () => {
       PERPAY_MASTER_KEY: RESTORE_MASTER_KEY_HEX,
       PERPAY_BACKUP_INTERVAL_SECONDS: "7200", PERPAY_BACKUP_KEEP_COUNT: "3",
     }, fake.operations));
-    assert.equal(JSON.parse(warnings).event, "backup_restore_policy_skipped");
+    const warningEntries = warnings.trim().split(/\r?\n/).map(line => JSON.parse(line) as Record<string, unknown>);
+    assert.ok(warningEntries.some(entry => entry.event === "backup_restore_policy_skipped"));
   });
 
   it("rejects run-once and retries schedule without backing up when the current policy cannot be read", async context => {

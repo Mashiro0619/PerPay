@@ -533,22 +533,6 @@ export function AuditPage() {
                     <span>写入失败</span>
                     <span className="font-mono tabular-nums">{capture.write_failures}</span>
                   </div>
-                  {capture.spool_failures > 0 && (
-                    <div className="flex justify-between text-muted-foreground">
-                      <span>脱机队列失败</span>
-                      <span className="font-mono text-danger-foreground tabular-nums">
-                        {capture.spool_failures}
-                      </span>
-                    </div>
-                  )}
-                  {capture.spool_gap_count > 0 && (
-                    <div className="flex justify-between text-muted-foreground">
-                      <span>采样缺口</span>
-                      <span className="font-mono text-warning-foreground tabular-nums">
-                        {capture.spool_gap_count}
-                      </span>
-                    </div>
-                  )}
                   {capture.last_error_code && (
                     <div className="flex justify-between gap-2 text-muted-foreground">
                       <span className="shrink-0">最近错误</span>

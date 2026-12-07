@@ -51,7 +51,7 @@ export async function createConfiguredHttpServices(options: ConfiguredHttpOption
   });
   const database = await AppDatabase.open(config.databasePath, { masterKey: config.masterKey });
   const identity = new IdentityService(database, options.identityClock ?? Date.now);
-  await identity.initialize({ verifyAuditChain: false });
+  await identity.initialize();
   await identity.setupAdmin(HTTP_TEST_ADMIN_PASSWORD);
 
   const settingsStore = new RuntimeSettingsStore(database, config.masterKey);
