@@ -38,7 +38,6 @@ function isDrillDownRoute(pathname: string): boolean {
   if (/^\/reconciliation\/[^/]+/.test(inner)) return true;
   if (/^\/accounts\/[^/]+/.test(inner)) return true;
   if (/^\/audit\/[^/]+/.test(inner)) return true;
-  if (/^\/archives\/[^/]+/.test(inner)) return true;
   return false;
 }
 

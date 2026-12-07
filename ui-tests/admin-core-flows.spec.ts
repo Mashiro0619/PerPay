@@ -256,7 +256,6 @@ test.describe("admin core flows & visual verification", () => {
       ...new Set([
         ...manifest.routes,
         "/audit",
-        "/archives",
         "/accounts",
         "/settings/admin-access",
         "/settings/site-defaults",

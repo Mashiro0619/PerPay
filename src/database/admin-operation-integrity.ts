@@ -26,13 +26,12 @@ export function countAdminOperationViolations(connection: DatabaseSync): number 
     if (!details.operation_id) { violations += 1; continue; }
     audits.set(details.operation_id, [...(audits.get(details.operation_id) ?? []), row]);
   }
-  if (connection.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'archived_admin_operation_keys'").get()) {
-    for (const row of connection.prepare("SELECT operation_id, audit_event_id FROM archived_admin_operation_keys").iterate()) {
-      const linked = audits.get(String(row.operation_id));
-      if (linked?.length !== 1 || linked[0]?.event_id !== row.audit_event_id) violations += 1;
-      audits.delete(String(row.operation_id));
-    }
-  }
+  const hasRetiredArchives = Boolean(
+    (connection.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'system_metadata'").get() &&
+      connection.prepare("SELECT 1 FROM system_metadata WHERE key = 'legacy_history_archived' AND value = '1'").get()) ||
+    (connection.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'history_archives'").get() &&
+      connection.prepare("SELECT 1 FROM history_archives LIMIT 1").get()),
+  );
   const membership = connection.prepare("SELECT kind, item_id FROM admin_work_item_operations WHERE operation_id = ? ORDER BY kind, item_id");
   const markEvent = connection.prepare("SELECT order_id, version, marked, note FROM admin_refund_mark_events WHERE operation_id = ?");
   for (const op of connection.prepare("SELECT * FROM admin_operation_log").iterate() as Iterable<OperationRow>) {
@@ -86,7 +85,7 @@ export function countAdminOperationViolations(connection: DatabaseSync): number 
     if (audit?.subject_id !== (event?.order_id ?? op.operation_id) || JSON.stringify(result) !== JSON.stringify(expected) || op.request_fingerprint !== adminFingerprint(request)) violations += 1;
     for (const member of members) if (!resourceExists(connection, member.kind, member.item_id)) violations += 1;
   }
-  violations += audits.size;
+  if (!hasRetiredArchives) violations += audits.size;
   const count = (sql: string) => Number((connection.prepare(sql).get() as { count: number | bigint }).count);
   violations += count(`SELECT COUNT(*) AS count FROM admin_work_item_states AS state JOIN admin_operation_log AS op ON op.operation_id = state.operation_id
     WHERE state.updated_at != op.created_at OR op.action != CASE state.ignored WHEN 1 THEN 'work_items.ignore_all' ELSE 'work_items.restore' END

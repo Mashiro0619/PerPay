@@ -7,7 +7,6 @@ import type { AppDatabase } from "../database/database.ts";
 import { pruneIngestHistory, type IngestRetentionResult } from "./retention.ts";
 import { reconsiderRetiredResponse } from "./request-checkpoints.ts";
 import { hasEvidencePayloads, readEvidencePayload, storeEvidencePayload } from "./evidence-payloads.ts";
-import { findArchivedLedgerEntry, isArchivedOperation } from "../archive/keys.ts";
 import { appendAuditEvent } from "../database/identity-store.ts";
 import type { AccountLogDetail } from "../infrastructure/alipay/types.ts";
 import {
@@ -1094,9 +1093,6 @@ export class LedgerStore {
         });
       }
 
-      if (isArchivedOperation(connection, "LEDGER_CONFLICT", { operationId: input.conflictOperationId, operationKey: `admin:${input.conflictOperationId}` })) {
-        throw new LedgerConflictError("ledger_conflict_operation_conflict", "此流水处理操作已归档，操作编号不能再次使用");
-      }
       const conflict = readConflict(connection, input.conflictId);
       if (conflict === null) {
         throw new LedgerConflictError(
@@ -1796,18 +1792,6 @@ function normalizeAndInsert(
     rawEvent.providerAccountKey,
     rawEvent.externalEventId,
   );
-  const archived = existing ? undefined : findArchivedLedgerEntry(connection, rawEvent.providerAccountKey, rawEvent.externalEventId);
-  if (archived) {
-    if (archived.semanticFingerprint === semantics) return { kind: "archived_duplicate", ledgerEntryId: archived.ledgerEntryId, archiveId: archived.archiveId, rawEventId: rawEvent.rawEventId };
-    const conflict = insertConflict(connection, {
-      providerAccountKey: rawEvent.providerAccountKey, conflictType: "DUPLICATE_EXTERNAL_ID", rawPageId: rawEvent.rawPageId,
-      rawEventId: rawEvent.rawEventId, existingLedgerEntryId: null, externalEventId: rawEvent.externalEventId,
-      existingSemanticFingerprint: archived.semanticFingerprint, incomingSemanticFingerprint: semantics,
-      details: { reason: "已归档流水的内容与本次查询结果不一致", archived_ledger_entry_id: archived.ledgerEntryId, archive_id: archived.archiveId },
-      fingerprintParts: ["DUPLICATE_EXTERNAL_ID", rawEvent.externalEventId, archived.semanticFingerprint, semantics], now,
-    });
-    return { kind: "conflict", conflict, rawEventId: rawEvent.rawEventId };
-  }
   if (existing) {
     const precisionOnlyDifference =
       existing.occurredAt === occurredAt &&
@@ -2170,9 +2154,6 @@ function insertConflictOperation(
     readonly now: number;
   },
 ): LedgerConflictOperation {
-  if (isArchivedOperation(connection, "LEDGER_CONFLICT", { operationId: input.conflictOperationId, operationKey: input.operationKey })) {
-    throw new LedgerConflictError("ledger_conflict_operation_conflict", "此流水处理操作已归档，操作编号不能再次使用");
-  }
   const requestJson = JSON.stringify(ledgerConflictOperationEvidence(input.request));
   if (Buffer.byteLength(requestJson, "utf8") > 8192) {
     throw new RangeError("ledger conflict operation request exceeds the persistence limit");

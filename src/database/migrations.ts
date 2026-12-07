@@ -5084,4 +5084,55 @@ export const migrations: readonly Migration[] = [
       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at;
     `,
   },
+  {
+    version: 53,
+    name: "v1_2_schema_cleanup",
+    sql: `
+      INSERT INTO system_metadata (key, value, updated_at)
+      SELECT 'legacy_history_archived', '1', strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+       WHERE EXISTS (SELECT 1 FROM history_archives)
+      ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = excluded.updated_at;
+
+      DROP TRIGGER IF EXISTS alipay_accounts_archived_history_guard;
+      DROP TRIGGER IF EXISTS sites_archived_history_guard;
+      DROP TRIGGER IF EXISTS admin_operation_log_archived_identity_guard;
+      DROP TRIGGER IF EXISTS financial_operations_archived_identity_guard;
+      DROP TRIGGER IF EXISTS ledger_conflict_operations_archived_identity_guard;
+      DROP TRIGGER IF EXISTS amount_slots_archived_cooldown_guard;
+
+      DROP TRIGGER IF EXISTS amount_slots_generation_step;
+      CREATE TRIGGER amount_slots_generation_step
+        BEFORE INSERT ON amount_slots
+        WHEN NEW.generation != COALESCE((
+          SELECT MAX(generation) FROM amount_slots
+           WHERE alipay_account_id = NEW.alipay_account_id
+             AND payable_amount_cents = NEW.payable_amount_cents
+        ), 0) + 1
+        BEGIN SELECT RAISE(ABORT, 'amount slot generation must advance exactly once'); END;
+
+      DROP INDEX IF EXISTS ledger_request_checkpoints_archive_idx;
+      DROP TRIGGER IF EXISTS ledger_request_checkpoints_retirement_insert;
+      CREATE TRIGGER ledger_request_checkpoints_retirement_insert
+      BEFORE INSERT ON ledger_request_checkpoints
+      WHEN NOT EXISTS (SELECT 1 FROM ledger_retention_state WHERE singleton_key = 1 AND pruning = 1)
+      BEGIN
+        SELECT RAISE(ABORT, 'request checkpoints originate from retired observations');
+      END;
+
+      DROP TRIGGER IF EXISTS ledger_request_checkpoints_no_delete;
+      CREATE TRIGGER ledger_request_checkpoints_no_delete
+      BEFORE DELETE ON ledger_request_checkpoints
+      BEGIN
+        SELECT RAISE(ABORT, 'retired request stability checkpoints cannot be deleted');
+      END;
+
+      DROP TABLE IF EXISTS ledger_request_archive_watermarks;
+      DROP TABLE IF EXISTS archived_operation_keys;
+      DROP TABLE IF EXISTS archived_admin_operation_keys;
+      DROP TABLE IF EXISTS archived_amount_slot_anchors;
+      DROP TABLE IF EXISTS archived_ledger_keys;
+      DROP TABLE IF EXISTS archived_order_keys;
+      DROP TABLE IF EXISTS history_archives;
+    `,
+  },
 ] as const;

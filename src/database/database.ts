@@ -3,8 +3,6 @@ import { readAdminAccess } from "../settings/admin-access.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { reconfirmedOrderResolutionSql } from "../reconciliation/dispute-schema.ts";
 import { countEvidencePayloadViolations, hasEvidencePayloads } from "../ledger/evidence-payloads.ts";
-import { findArchivedLedgerEntry } from "../archive/keys.ts";
-import { countArchivedLedgerEvidenceViolations } from "../archive/ledger-integrity.ts";
 import {
   closeSync,
   existsSync,
@@ -1254,16 +1252,19 @@ function countIdentityDomainViolations(connection: DatabaseSync): number {
   );
 }
 
+function hasLegacyHistoryArchiveFlag(connection: DatabaseSync): boolean {
+  if (!tableExists(connection, "system_metadata")) return false;
+  return (
+    connection.prepare("SELECT 1 FROM system_metadata WHERE key = 'legacy_history_archived' AND value = '1'").get() !== undefined ||
+    (tableExists(connection, "history_archives") &&
+      connection.prepare("SELECT 1 FROM history_archives LIMIT 1").get() !== undefined)
+  );
+}
+
 function countOrderDomainViolations(connection: DatabaseSync): number {
   if (!tableExists(connection, "payment_orders")) return 0;
   const amountAccountPartition = columnExists(connection, "amount_slots", "alipay_account_id") ? "alipay_account_id, " : "";
-  const hasArchivedSlots = tableExists(connection, "archived_amount_slot_anchors");
-  const archivedSlotProjection = hasArchivedSlots ? `,
-    COALESCE((SELECT generation FROM archived_amount_slot_anchors AS anchor
-      WHERE anchor.alipay_account_id = amount_slots.alipay_account_id AND anchor.payable_amount_cents = amount_slots.payable_amount_cents), 0) AS archived_generation,
-    COALESCE((SELECT released_at FROM archived_amount_slot_anchors AS anchor
-      WHERE anchor.alipay_account_id = amount_slots.alipay_account_id AND anchor.payable_amount_cents = amount_slots.payable_amount_cents), 0) AS archived_released_at` :
-    ", 0 AS archived_generation, 0 AS archived_released_at";
+  const legacyArchived = hasLegacyHistoryArchiveFlag(connection);
   // Multi-account orders select an immutable profile explicitly. Only the old
   // singleton path requires an active profile shared by the whole instance.
   const legacyProfilePredicate = amountAccountPartition
@@ -1327,11 +1328,11 @@ function countOrderDomainViolations(connection: DatabaseSync): number {
                  ) AS previous_generation,
                  LAG(released_at) OVER (
                    PARTITION BY ${amountAccountPartition}payable_amount_cents ORDER BY generation
-                 ) AS previous_released_at${archivedSlotProjection}
+                 ) AS previous_released_at
                FROM amount_slots
              ) AS ordered
             WHERE
-              (ordered.position = 1 AND (ordered.generation != ordered.archived_generation + 1 OR ordered.archived_released_at > ordered.occupied_from)) OR
+              (ordered.position = 1 AND ${legacyArchived ? "ordered.generation < 1" : "ordered.generation != 1"}) OR
               (
                 ordered.position > 1 AND
                 (
@@ -2110,8 +2111,8 @@ function countReconciliationDomainViolations(connection: DatabaseSync): number {
              UNION ALL
 
              SELECT 'payment_match_event_sequence' AS subject
-              WHERE (SELECT COUNT(*) FROM payment_match_events) ${tableExists(connection, "history_archives") ? "+ (SELECT COALESCE(SUM(payment_match_event_count), 0) FROM history_archives)" : ""} !=
-                    ${tableExists(connection, "history_archives") ? "COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'payment_match_events'), 0)" : "(SELECT COALESCE(MAX(event_sequence), 0) FROM payment_match_events)"}
+              WHERE (SELECT COUNT(*) FROM payment_match_events) ${hasLegacyHistoryArchiveFlag(connection) ? ">" : "!="}
+                    (SELECT COALESCE(MAX(event_sequence), 0) FROM payment_match_events)
            )`,
         "payment match event",
       )
@@ -2977,17 +2978,6 @@ function countLedgerCryptographicDomainViolations(connection: DatabaseSync): num
   }
   const sharedEvidence = hasEvidencePayloads(connection);
   violations += countEvidencePayloadViolations(connection);
-  violations += countArchivedLedgerEvidenceViolations(connection);
-  if (tableExists(connection, "archived_ledger_keys")) {
-    for (const row of connection.prepare(`SELECT provider_account_key, external_event_id, existing_semantic_fingerprint,
-        json_extract(details_json, '$.archived_ledger_entry_id') AS archived_ledger_entry_id,
-        json_extract(details_json, '$.archive_id') AS archive_id
-      FROM ledger_conflicts WHERE conflict_type = 'DUPLICATE_EXTERNAL_ID' AND existing_ledger_entry_id IS NULL`).iterate()) {
-      const archived = typeof row.external_event_id === "string" ? findArchivedLedgerEntry(connection, String(row.provider_account_key), row.external_event_id) : undefined;
-      if (!archived || archived.ledgerEntryId !== row.archived_ledger_entry_id || archived.archiveId !== row.archive_id ||
-          archived.semanticFingerprint !== row.existing_semantic_fingerprint) violations++;
-    }
-  }
   for (const row of connection
     .prepare(
       `SELECT provider_account_key, window_start, window_end, page_no, page_size,

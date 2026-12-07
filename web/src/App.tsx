@@ -75,9 +75,6 @@ const AuditPage = lazy(() =>
 const AuditDetailPage = lazy(() =>
   import("@/pages/audit-page").then((m) => ({ default: m.AuditDetailPage })),
 );
-const ArchiveDetailPage = lazy(() =>
-  import("@/pages/archive-detail-page").then((m) => ({ default: m.ArchiveDetailPage })),
-);
 const SystemPage = lazy(() =>
   import("@/pages/system-page").then((m) => ({ default: m.SystemPage })),
 );
@@ -228,9 +225,7 @@ function AdminRoutes() {
 
           <Route path="/audit" element={<AuditPage />} />
           <Route path="/audit/:source/:eventId" element={<AuditDetailPage />} />
-          <Route path="/archives" element={<Navigate to="/system?tab=archives" replace />} />
-          <Route path="/archives/:archiveId" element={<ArchiveDetailPage />} />
-          <Route path="/system" element={<SystemPage defaultTab="status" />} />
+          <Route path="/system" element={<SystemPage />} />
 
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="/settings/accounts" element={<Navigate to="/accounts" replace />} />

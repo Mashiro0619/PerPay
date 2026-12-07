@@ -364,8 +364,8 @@ describe("checkout enhancements HTTP & SSR integration", () => {
             connection.prepare("SELECT max(version) AS version FROM schema_migrations").get(),
           ) as { version: bigint }).version,
         );
-        assert.equal(newestVersion, 52);
         assert.equal(newestVersion, DATABASE_COMPATIBILITY.maximum);
+        assert.ok(newestVersion >= 52);
         const schemaMarker = upgraded.read((connection) =>
           connection.prepare("SELECT value FROM system_metadata WHERE key = 'site_display_schema_version'").get(),
         ) as { value: string } | undefined;

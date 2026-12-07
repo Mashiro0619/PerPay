@@ -441,7 +441,6 @@ export type RecordSegmentPageResult =
 export type PageNormalizationResult =
   | { readonly kind: "created"; readonly entry: LedgerEntry; readonly rawEventId: string }
   | { readonly kind: "duplicate"; readonly entry: LedgerEntry; readonly rawEventId: string }
-  | { readonly kind: "archived_duplicate"; readonly ledgerEntryId: string; readonly archiveId: string; readonly rawEventId: string }
   | { readonly kind: "conflict"; readonly conflict: LedgerConflict; readonly rawEventId: string }
   | { readonly kind: "isolated"; readonly conflict: LedgerConflict; readonly rawEventId: string };
 

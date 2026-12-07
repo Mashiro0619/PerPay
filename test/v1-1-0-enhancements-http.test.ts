@@ -631,7 +631,7 @@ describe("v1.1.0 pre-release enhancements (backend & HTTP)", () => {
     }
   });
 
-  it("rejects HEAD on backup and archive downloads without opening files or recording audit events", async () => {
+  it("rejects HEAD on backup downloads without opening files or recording audit events", async () => {
     const { f, app, cookie } = await createAdminHarness();
     try {
       mkdirSync(f.config.backupDir, { recursive: true });
@@ -645,17 +645,10 @@ describe("v1.1.0 pre-release enhancements (backend & HTTP)", () => {
       assert.equal(backupHead.status, 405);
       assert.equal(backupHead.headers.get("allow"), "GET");
 
-      const archiveHead = await app.request(
-        `/api/admin/v1/archives/${randomUUID()}/download`,
-        { method: "HEAD", headers: { cookie } },
-      );
-      assert.equal(archiveHead.status, 405);
-      assert.equal(archiveHead.headers.get("allow"), "GET");
-
       const audits = f.database.read((conn) =>
         conn
           .prepare(
-            "SELECT count(*) AS count FROM audit_events WHERE action IN ('backup.download_requested', 'history.archive.download_requested')",
+            "SELECT count(*) AS count FROM audit_events WHERE action = 'backup.download_requested'",
           )
           .get() as { count: number | bigint },
       );

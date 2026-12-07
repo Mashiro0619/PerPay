@@ -3,7 +3,6 @@ import type { AppDatabase } from "../database/database.ts";
 import { parseAmountCents, parseDirection, parseOccurredAtWithPrecision, semanticFingerprint } from "./model.ts";
 import { retainRequestCheckpoints } from "./request-checkpoints.ts";
 import { compactEvidencePayloads } from "./evidence-payloads.ts";
-import { findArchivedLedgerEntry } from "../archive/keys.ts";
 
 export const INGEST_RETENTION_MILLISECONDS = 7 * 24 * 60 * 60 * 1_000;
 export const INGEST_RETENTION_INTERVAL_MILLISECONDS = 60 * 60 * 1_000;
@@ -197,9 +196,6 @@ function retainOriginalOrUnresolvedEvents(connection: DatabaseSync): void {
   const retain = connection.prepare("DELETE FROM ingest_retention_batch WHERE ingest_run_id = ?");
   for (const event of events) {
     if (retainedRuns.has(event.ingest_run_id)) continue;
-    if (event.canonical_fingerprint === null && event.external_event_id !== null) {
-      event.canonical_fingerprint = findArchivedLedgerEntry(connection, event.provider_account_key, event.external_event_id)?.semanticFingerprint ?? null;
-    }
     if (event.canonical_event_id === event.raw_event_id || Number(event.has_conflict) !== 0 || !isKnownDuplicate(event)) {
       retain.run(event.ingest_run_id);
       retainedRuns.add(event.ingest_run_id);

@@ -78,8 +78,6 @@ function subjectEntityPath(subjectType: string | null, subjectId: string | null)
       return `/sites/${id}/settings`;
     case "alipay_account":
       return `/accounts/${id}`;
-    case "history_archive":
-      return `/archives/${id}`;
     default:
       return null;
   }

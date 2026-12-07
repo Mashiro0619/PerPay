@@ -53,7 +53,7 @@ export class MaintenanceController {
     this.#jobs.set(job.id, { request, job });
     while (this.#jobs.size > 20) this.#jobs.delete(this.#jobs.keys().next().value!);
     this.#active = this.#latest = job;
-    const exclusive = request.kind === "ARCHIVE" || request.kind === "RESTORE";
+    const exclusive = request.kind === "RESTORE";
     if (exclusive) {
       this.#paused = true;
       this.#observer = {

@@ -2,7 +2,6 @@ import { useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import {
   ActivityIcon,
-  ArchiveIcon,
   BellIcon,
   BookOpenCheckIcon,
   CheckIcon,
@@ -257,13 +256,6 @@ export function CommandPalette() {
             >
               <ActivityIcon aria-hidden="true" />
               <span>系统运维</span>
-            </CommandItem>
-            <CommandItem
-              keywords={["archives", "history"]}
-              onSelect={() => go("/system?tab=archives")}
-            >
-              <ArchiveIcon aria-hidden="true" />
-              <span>历史归档</span>
             </CommandItem>
             <CommandItem
               keywords={["settings", "config", "security"]}

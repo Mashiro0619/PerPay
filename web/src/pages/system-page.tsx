@@ -1,9 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Link, useNavigate, useSearchParams } from "react-router";
+import { Link, useNavigate } from "react-router";
 import {
   AlertTriangleIcon,
-  ArchiveIcon,
   ArrowUpCircleIcon,
   CheckCircle2Icon,
   CopyIcon,
@@ -18,21 +17,12 @@ import {
   SendIcon,
   Trash2Icon,
 } from "lucide-react";
-import { cn } from "cn";
 import {
   api,
   queryClient,
-  refreshOperationalData,
   result,
   setRestoreSessionHold,
 } from "@/api/client";
-import {
-  deleteHistoryArchive,
-  downloadHistoryArchive,
-  historyArchivesKey,
-  listHistoryArchives,
-  type HistoryArchiveSummary,
-} from "@/api/history-archives";
 import {
   downloadManagedBackupFile,
   getMaintenanceJob,
@@ -65,14 +55,6 @@ import {
   CodeBlockTitle,
 } from "@/components/ui/code-block";
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuGroup,
@@ -80,11 +62,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
@@ -102,7 +81,6 @@ import {
   OFFICIAL_UPDATE_DISABLED_LABEL,
   SCAN_KIND_LABEL,
 } from "@/lib/labels";
-import { createdDatePreset } from "../../../src/shared/created-dates";
 import { isReleaseVersion } from "../../../src/shared/release-version";
 
 function buildOneLineUpgradeCommand(version: string): string {
@@ -112,19 +90,8 @@ function buildOneLineUpgradeCommand(version: string): string {
   return `sed -i 's|^x-perpay-image:.*|x-perpay-image: \\&perpay-image ghcr.io/mashiro0619/perpay:${version}|' docker-compose.yml && docker compose pull && docker compose up -d`;
 }
 
-type SystemLegacyTab = "status" | "backups" | "archives" | "update";
-type DataTab = "backups" | "archives";
-
-function parseDataTab(raw: string | null, defaultTab: SystemLegacyTab): DataTab {
-  if (raw === "archives") return "archives";
-  if (raw === "backups") return "backups";
-  return defaultTab === "archives" ? "archives" : "backups";
-}
-
-export function SystemPage({ defaultTab = "status" }: { defaultTab?: SystemLegacyTab }) {
+export function SystemPage() {
   const navigate = useNavigate();
-  const [searchParams, setSearchParams] = useSearchParams();
-  const dataTab = parseDataTab(searchParams.get("tab"), defaultTab);
   const { demoReadOnly, restoreHold, forceSignedOut } = useAuth();
   const { status, statusError, refetchStatus } = useWorkspace();
   const getOpKey = useOperationKey();
@@ -137,26 +104,8 @@ export function SystemPage({ defaultTab = "status" }: { defaultTab?: SystemLegac
   const [restoreTarget, setRestoreTarget] = useState<ManagedBackupFile | null>(null);
   const [deleteBackupTarget, setDeleteBackupTarget] = useState<ManagedBackupFile | null>(null);
 
-  const [archiveDialogOpen, setArchiveDialogOpen] = useState(false);
-  const [archiveBefore, setArchiveBefore] = useState(() => createdDatePreset(90).from);
-  const [deleteArchiveTarget, setDeleteArchiveTarget] = useState<HistoryArchiveSummary | null>(
-    null,
-  );
-  const [downloadingArchive, setDownloadingArchive] = useState<string | null>(null);
-
   const [updateChannel, setUpdateChannel] = useState<"stable" | "prerelease">("stable");
   const [refreshingUpdate, setRefreshingUpdate] = useState(false);
-
-  const setDataTab = (next: string) => {
-    const t: DataTab = next === "archives" ? "archives" : "backups";
-    if (defaultTab === "archives" && t === "backups") {
-      void navigate("/system?tab=backups", { replace: true });
-      return;
-    }
-    const params = new URLSearchParams(searchParams);
-    params.set("tab", t);
-    setSearchParams(params, { replace: true });
-  };
 
   const maintenanceQuery = useQuery<MaintenanceState>({
     queryKey: maintenanceKey,
@@ -166,14 +115,8 @@ export function SystemPage({ defaultTab = "status" }: { defaultTab?: SystemLegac
 
   const backupsQuery = useQuery({
     queryKey: ["backup-files"],
-    enabled: dataTab === "backups" && !restoreHold,
+    enabled: !restoreHold,
     queryFn: ({ signal }) => listManagedBackupFiles(signal),
-  });
-
-  const archivesQuery = useQuery({
-    queryKey: historyArchivesKey,
-    enabled: dataTab === "archives" && !restoreHold,
-    queryFn: ({ signal }) => listHistoryArchives(signal),
   });
 
   const officialUpdateQuery = useQuery({
@@ -211,9 +154,7 @@ export function SystemPage({ defaultTab = "status" }: { defaultTab?: SystemLegac
             await Promise.all([
               queryClient.invalidateQueries({ queryKey: maintenanceKey }),
               queryClient.invalidateQueries({ queryKey: ["backup-files"] }),
-              queryClient.invalidateQueries({ queryKey: historyArchivesKey }),
               queryClient.invalidateQueries({ queryKey: statusKey }),
-              ...(job.kind === "ARCHIVE" ? [refreshOperationalData()] : []),
             ]);
           }
         }
@@ -243,9 +184,7 @@ export function SystemPage({ defaultTab = "status" }: { defaultTab?: SystemLegac
     if (serverLatestJob && maintenanceJobRequiresLogin(serverLatestJob)) return;
     void Promise.all([
       queryClient.invalidateQueries({ queryKey: ["backup-files"] }),
-      queryClient.invalidateQueries({ queryKey: historyArchivesKey }),
       queryClient.invalidateQueries({ queryKey: statusKey }),
-      ...(prev.kind === "ARCHIVE" ? [refreshOperationalData()] : []),
     ]);
   }, [serverActiveJob, serverLatestJob, trackedJobId]);
 
@@ -364,73 +303,6 @@ export function SystemPage({ defaultTab = "status" }: { defaultTab?: SystemLegac
       setTrackedJobId(job.id);
       setDeleteBackupTarget(null);
       toast.add({ title: "已提交删除备份任务", type: "info" });
-    } catch (err) {
-      toast.add({
-        title: "删除失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setJobBusy(false);
-    }
-  };
-
-  const handleStartArchive = async () => {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(archiveBefore)) {
-      toast.add({ title: "请选择有效的归档截止日期", type: "warning" });
-      return;
-    }
-    setJobBusy(true);
-    try {
-      const controller = new AbortController();
-      const opId = getOpKey({ kind: "ARCHIVE", before: archiveBefore });
-      const job = await startMaintenance(
-        { operation_id: opId, kind: "ARCHIVE", before: archiveBefore },
-        controller.signal,
-      );
-      getOpKey.reset();
-      setTrackedJob(job);
-      setTrackedJobId(job.id);
-      setArchiveDialogOpen(false);
-      toast.add({ title: "历史归档任务已启动", type: "info" });
-    } catch (err) {
-      toast.add({
-        title: "启动归档失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setJobBusy(false);
-    }
-  };
-
-  const handleDownloadArchive = async (a: HistoryArchiveSummary) => {
-    setDownloadingArchive(a.archive_id);
-    try {
-      const controller = new AbortController();
-      const blob = await downloadHistoryArchive(a.archive_id, controller.signal);
-      triggerBlobDownload(blob, `perpay-archive-${a.archive_id.slice(0, 8)}.sqlite3`);
-      toast.add({ title: "归档下载已开始", type: "success" });
-    } catch (err) {
-      toast.add({
-        title: "下载失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setDownloadingArchive(null);
-    }
-  };
-
-  const handleDeleteArchive = async () => {
-    if (!deleteArchiveTarget) return;
-    setJobBusy(true);
-    try {
-      const controller = new AbortController();
-      await deleteHistoryArchive(deleteArchiveTarget, controller.signal);
-      toast.add({ title: "归档已删除", type: "success" });
-      setDeleteArchiveTarget(null);
-      await archivesQuery.refetch();
     } catch (err) {
       toast.add({
         title: "删除失败",
@@ -720,116 +592,10 @@ export function SystemPage({ defaultTab = "status" }: { defaultTab?: SystemLegac
     [downloadingBackup, demoReadOnly, restoreHold, jobBusy],
   );
 
-  const archiveCols = useMemo<ColumnDef<HistoryArchiveSummary>[]>(
-    () => [
-      {
-        id: "id",
-        header: "归档编号",
-        cell: (a) => <span className="font-mono text-xs font-medium">{shortId(a.archive_id)}</span>,
-      },
-      {
-        id: "before",
-        header: "数据截止",
-        align: "right",
-        className: "w-[120px]",
-        cell: (a) => <span className="text-xs tabular-nums">{dateTime(a.before).slice(0, 10)}</span>,
-      },
-      {
-        id: "counts",
-        header: "订单 / 流水",
-        align: "right",
-        className: "w-[126px]",
-        cell: (a) => (
-          <span className="text-xs text-muted-foreground tabular-nums">
-            {count(a.order_count)} / {count(a.ledger_count)}
-          </span>
-        ),
-      },
-      {
-        id: "size",
-        header: "大小",
-        align: "right",
-        className: "w-[92px]",
-        cell: (a) => (
-          <span className="text-xs text-muted-foreground tabular-nums">
-            {formatBytes(a.size_bytes)}
-          </span>
-        ),
-      },
-      {
-        id: "status",
-        header: "状态",
-        className: "w-[92px]",
-        cell: (a) => (
-          <StatusPill
-            label={a.status === "AVAILABLE" ? "可用" : "已删除"}
-            tone={a.status === "AVAILABLE" ? "success" : "muted"}
-            size="xs"
-          />
-        ),
-      },
-      {
-        id: "actions",
-        header: "",
-        align: "right",
-        className: "w-[136px]",
-        cell: (a) =>
-          a.status === "AVAILABLE" ? (
-            <div className="flex items-center justify-end gap-1">
-              <Button
-                variant="ghost"
-                size="xs"
-                render={<Link to={`/archives/${encodeURIComponent(a.archive_id)}`} />}
-                nativeButton={false}
-              >
-                浏览
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                aria-label={`下载归档 ${shortId(a.archive_id)}`}
-                disabled={downloadingArchive === a.archive_id}
-                onClick={() => void handleDownloadArchive(a)}
-              >
-                {downloadingArchive === a.archive_id ? (
-                  <Spinner aria-hidden="true" />
-                ) : (
-                  <DownloadIcon aria-hidden="true" />
-                )}
-              </Button>
-              {!demoReadOnly && !restoreHold && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label={`删除归档 ${shortId(a.archive_id)}`}
-                  className="text-muted-foreground hover:bg-danger/50 hover:text-danger-foreground"
-                  disabled={jobBusy}
-                  onClick={() => setDeleteArchiveTarget(a)}
-                >
-                  <Trash2Icon aria-hidden="true" />
-                </Button>
-              )}
-            </div>
-          ) : null,
-      },
-    ],
-    [downloadingArchive, demoReadOnly, restoreHold, jobBusy],
-  );
-
   const backupItems = backupsQuery.data?.data.items ?? [];
-  const archiveItems = archivesQuery.data ?? [];
   const backupTotalBytes = useMemo(
     () => backupItems.reduce((sum, f) => sum + (f.size_bytes ?? 0), 0),
     [backupItems],
-  );
-  const archiveTotalBytes = useMemo(
-    () =>
-      archiveItems
-        .filter((a) => a.status === "AVAILABLE")
-        .reduce((sum, a) => sum + (a.size_bytes ?? 0), 0),
-    [archiveItems],
   );
   const criticalBackupAlerts = Boolean(
     status &&
@@ -1116,249 +882,112 @@ export function SystemPage({ defaultTab = "status" }: { defaultTab?: SystemLegac
         </div>
       </div>
 
-      {/* Bottom 2-tab data management: 备份文件 | 历史归档 */}
-      <Tabs value={dataTab} onValueChange={setDataTab} className="pt-1">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <TabsList className="admin-scroll-fade flex-nowrap overflow-x-auto">
-            <TabsTrigger value="backups" className="gap-1.5">
-              备份文件
-              {backupsQuery.data && (
-                <Badge
-                  variant="outline"
-                  className={cn(
-                    "h-4 min-w-4 rounded-full px-1 text-[11px] font-medium tabular-nums",
-                    dataTab === "backups"
-                      ? "bg-background text-foreground"
-                      : "border-transparent bg-muted text-muted-foreground",
-                  )}
-                >
-                  {count(backupItems.length)}
-                </Badge>
+      {/* Bottom data management: 备份文件 */}
+      <SectionBlock
+        title={backupsQuery.data ? `备份文件（${count(backupItems.length)}）` : "备份文件"}
+        className="pt-1"
+        action={
+          !demoReadOnly && !restoreHold ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={jobBusy}
+              onClick={() => void handleStartBackup()}
+            >
+              {jobBusy ? (
+                <Spinner data-icon="inline-start" aria-hidden="true" />
+              ) : (
+                <DatabaseBackupIcon data-icon="inline-start" aria-hidden="true" />
               )}
-            </TabsTrigger>
-            <TabsTrigger value="archives" className="gap-1.5">
-              历史归档
-              {archivesQuery.data && (
-                <Badge
-                  variant="outline"
-                  className={cn(
-                    "h-4 min-w-4 rounded-full px-1 text-[11px] font-medium tabular-nums",
-                    dataTab === "archives"
-                      ? "bg-background text-foreground"
-                      : "border-transparent bg-muted text-muted-foreground",
+              立即备份
+            </Button>
+          ) : undefined
+        }
+      >
+        {backupsQuery.error && (
+          <ErrorState error={backupsQuery.error} onRetry={() => void backupsQuery.refetch()} />
+        )}
+        {(!backupsQuery.error || backupItems.length > 0) && (
+          <DataTable
+            tableLabel="备份文件列表"
+            rows={backupItems}
+            columns={backupCols}
+            getRowId={(f) => f.name}
+            loading={backupsQuery.isPending && !restoreHold}
+            footerSummary={
+              backupItems.length > 0 ? (
+                <span className="tabular-nums">共占用 {formatBytes(backupTotalBytes)}</span>
+              ) : undefined
+            }
+            emptyTitle="暂无备份文件"
+            emptyDescription="恢复前系统会自动保存安全快照；可随时点击右上角创建即时备份。"
+            renderMobileCard={(f) => (
+              <div className="flex flex-col gap-1.5">
+                <div className="flex items-start justify-between gap-2">
+                  <span title={f.name} className="min-w-0 truncate font-mono text-xs font-medium">
+                    {f.name}
+                  </span>
+                  {f.safety_backup && (
+                    <Badge variant="secondary" className="h-5 shrink-0 text-[10.5px]">
+                      安全快照
+                    </Badge>
                   )}
-                >
-                  {count(archiveItems.length)}
-                </Badge>
-              )}
-            </TabsTrigger>
-          </TabsList>
-          <div className="flex shrink-0 items-center gap-2">
-            {dataTab === "backups" && !demoReadOnly && !restoreHold && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={jobBusy}
-                onClick={() => void handleStartBackup()}
-              >
-                {jobBusy ? (
-                  <Spinner data-icon="inline-start" aria-hidden="true" />
-                ) : (
-                  <DatabaseBackupIcon data-icon="inline-start" aria-hidden="true" />
-                )}
-                立即备份
-              </Button>
-            )}
-            {dataTab === "archives" && !demoReadOnly && !restoreHold && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={jobBusy}
-                onClick={() => setArchiveDialogOpen(true)}
-              >
-                <ArchiveIcon data-icon="inline-start" aria-hidden="true" />
-                创建归档
-              </Button>
-            )}
-          </div>
-        </div>
-
-        <TabsContent value="backups" className="pt-3">
-          {backupsQuery.error && (
-            <ErrorState error={backupsQuery.error} onRetry={() => void backupsQuery.refetch()} />
-          )}
-          {(!backupsQuery.error || backupItems.length > 0) && (
-            <DataTable
-              tableLabel="备份文件列表"
-              rows={backupItems}
-              columns={backupCols}
-              getRowId={(f) => f.name}
-              loading={backupsQuery.isPending && !restoreHold}
-              footerSummary={
-                backupItems.length > 0 ? (
-                  <span className="tabular-nums">共占用 {formatBytes(backupTotalBytes)}</span>
-                ) : undefined
-              }
-              emptyTitle="暂无备份文件"
-              emptyDescription="恢复前系统会自动保存安全快照；可随时点击右上角创建即时备份。"
-              renderMobileCard={(f) => (
-                <div className="flex flex-col gap-1.5">
-                  <div className="flex items-start justify-between gap-2">
-                    <span title={f.name} className="min-w-0 truncate font-mono text-xs font-medium">
-                      {f.name}
-                    </span>
-                    {f.safety_backup && (
-                      <Badge variant="secondary" className="h-5 shrink-0 text-[10.5px]">
-                        安全快照
-                      </Badge>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground tabular-nums">
-                    <span>
-                      {formatBytes(f.size_bytes)} · {dateTime(f.created_at)}
-                    </span>
-                    {f.sha256 && <CopyText subtle value={f.sha256} truncate className="text-xs" />}
-                  </div>
                 </div>
-              )}
-              renderMobileActions={(f) => (
-                <>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    disabled={!f.sha256 || downloadingBackup === f.name}
-                    onClick={() => void handleDownloadBackup(f)}
-                  >
-                    {downloadingBackup === f.name ? (
-                      <Spinner data-icon="inline-start" aria-hidden="true" />
-                    ) : (
-                      <DownloadIcon data-icon="inline-start" aria-hidden="true" />
-                    )}
-                    下载
-                  </Button>
-                  {!demoReadOnly && !restoreHold && (
-                    <>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="xs"
-                        disabled={!f.sha256 || jobBusy}
-                        onClick={() => setRestoreTarget(f)}
-                      >
-                        <RotateCcwIcon data-icon="inline-start" aria-hidden="true" />
-                        恢复
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="xs"
-                        className="ml-auto text-danger-foreground hover:bg-danger/50 hover:text-danger-foreground"
-                        disabled={!f.sha256 || jobBusy}
-                        onClick={() => setDeleteBackupTarget(f)}
-                      >
-                        <Trash2Icon data-icon="inline-start" aria-hidden="true" />
-                        删除
-                      </Button>
-                    </>
-                  )}
-                </>
-              )}
-            />
-          )}
-        </TabsContent>
-
-        <TabsContent value="archives" className="pt-3">
-          {archivesQuery.error && (
-            <ErrorState error={archivesQuery.error} onRetry={() => void archivesQuery.refetch()} />
-          )}
-          {(!archivesQuery.error || archiveItems.length > 0) && (
-            <DataTable
-              tableLabel="历史归档列表"
-              rows={archiveItems}
-              columns={archiveCols}
-              getRowId={(a) => a.archive_id}
-              loading={archivesQuery.isPending && !restoreHold}
-              footerSummary={
-                archiveItems.length > 0 ? (
-                  <span className="tabular-nums">可用总计 {formatBytes(archiveTotalBytes)}</span>
-                ) : undefined
-              }
-              isRowClickable={(a) => a.status === "AVAILABLE"}
-              onRowClick={(a) =>
-                a.status === "AVAILABLE" &&
-                void navigate(`/archives/${encodeURIComponent(a.archive_id)}`)
-              }
-              emptyTitle="暂无历史归档"
-              emptyDescription="将指定日期前的已完结订单与流水迁入只读归档，保持主库轻快。"
-              renderMobileCard={(a) => (
-                <div className="flex flex-col gap-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate font-mono text-xs font-medium">
-                      {shortId(a.archive_id)}
-                    </span>
-                    <StatusPill
-                      label={a.status === "AVAILABLE" ? "可用" : "已删除"}
-                      tone={a.status === "AVAILABLE" ? "success" : "muted"}
-                      size="xs"
-                    />
-                  </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground tabular-nums">
-                    <span>截止 {dateTime(a.before).slice(0, 10)}</span>
-                    <span>
-                      {count(a.order_count)} 订单 · {count(a.ledger_count)} 流水 ·{" "}
-                      {formatBytes(a.size_bytes)}
-                    </span>
-                  </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground tabular-nums">
+                  <span>
+                    {formatBytes(f.size_bytes)} · {dateTime(f.created_at)}
+                  </span>
+                  {f.sha256 && <CopyText subtle value={f.sha256} truncate className="text-xs" />}
                 </div>
-              )}
-              renderMobileActions={(a) =>
-                a.status === "AVAILABLE" ? (
+              </div>
+            )}
+            renderMobileActions={(f) => (
+              <>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={!f.sha256 || downloadingBackup === f.name}
+                  onClick={() => void handleDownloadBackup(f)}
+                >
+                  {downloadingBackup === f.name ? (
+                    <Spinner data-icon="inline-start" aria-hidden="true" />
+                  ) : (
+                    <DownloadIcon data-icon="inline-start" aria-hidden="true" />
+                  )}
+                  下载
+                </Button>
+                {!demoReadOnly && !restoreHold && (
                   <>
-                    <Button
-                      variant="outline"
-                      size="xs"
-                      render={<Link to={`/archives/${encodeURIComponent(a.archive_id)}`} />}
-                      nativeButton={false}
-                    >
-                      浏览
-                    </Button>
                     <Button
                       type="button"
                       variant="outline"
                       size="xs"
-                      disabled={downloadingArchive === a.archive_id}
-                      onClick={() => void handleDownloadArchive(a)}
+                      disabled={!f.sha256 || jobBusy}
+                      onClick={() => setRestoreTarget(f)}
                     >
-                      {downloadingArchive === a.archive_id ? (
-                        <Spinner data-icon="inline-start" aria-hidden="true" />
-                      ) : (
-                        <DownloadIcon data-icon="inline-start" aria-hidden="true" />
-                      )}
-                      下载
+                      <RotateCcwIcon data-icon="inline-start" aria-hidden="true" />
+                      恢复
                     </Button>
-                    {!demoReadOnly && !restoreHold && (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="xs"
-                        className="ml-auto text-danger-foreground hover:bg-danger/50 hover:text-danger-foreground"
-                        disabled={jobBusy}
-                        onClick={() => setDeleteArchiveTarget(a)}
-                      >
-                        <Trash2Icon data-icon="inline-start" aria-hidden="true" />
-                        删除
-                      </Button>
-                    )}
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      className="ml-auto text-danger-foreground hover:bg-danger/50 hover:text-danger-foreground"
+                      disabled={!f.sha256 || jobBusy}
+                      onClick={() => setDeleteBackupTarget(f)}
+                    >
+                      <Trash2Icon data-icon="inline-start" aria-hidden="true" />
+                      删除
+                    </Button>
                   </>
-                ) : null
-              }
-            />
-          )}
-        </TabsContent>
-      </Tabs>
+                )}
+              </>
+            )}
+          />
+        )}
+      </SectionBlock>
 
       <ConfirmDialog
         open={restoreTarget !== null}
@@ -1381,90 +1010,6 @@ export function SystemPage({ defaultTab = "status" }: { defaultTab?: SystemLegac
         pending={jobBusy}
         onConfirm={handleConfirmDeleteBackup}
       />
-
-      <ConfirmDialog
-        open={deleteArchiveTarget !== null}
-        onOpenChange={(o) => !o && setDeleteArchiveTarget(null)}
-        title="删除历史归档"
-        description="确认永久删除该归档文件？删除后不可恢复。"
-        confirmLabel="确认删除"
-        destructive
-        pending={jobBusy}
-        onConfirm={handleDeleteArchive}
-      />
-
-      <Dialog open={archiveDialogOpen} onOpenChange={(o) => !jobBusy && setArchiveDialogOpen(o)}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader className="min-w-0 pr-8">
-            <DialogTitle className="leading-snug">创建历史归档</DialogTitle>
-            <DialogDescription>
-              将此日期之前的已完结订单与流水移入独立只读归档文件。
-            </DialogDescription>
-          </DialogHeader>
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              void handleStartArchive();
-            }}
-            className="flex flex-col gap-4"
-          >
-            <Field>
-              <FieldLabel htmlFor="arch-before">截止日期（YYYY-MM-DD）</FieldLabel>
-              <Input
-                id="arch-before"
-                type="date"
-                value={archiveBefore}
-                disabled={jobBusy}
-                className="font-mono"
-                onChange={(e) => setArchiveBefore(e.target.value)}
-              />
-              <div className="flex flex-wrap gap-1.5 pt-1">
-                {(
-                  [
-                    { days: 90, label: "90 天前" },
-                    { days: 180, label: "180 天前" },
-                    { days: 365, label: "1 年前" },
-                  ] as const
-                ).map((preset) => {
-                  const targetDate = createdDatePreset(preset.days).from;
-                  const active = archiveBefore === targetDate;
-                  return (
-                    <Button
-                      key={preset.days}
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      aria-pressed={active}
-                      disabled={jobBusy}
-                      className={cn(
-                        active && "border-foreground bg-accent font-medium text-accent-foreground",
-                      )}
-                      onClick={() => setArchiveBefore(targetDate)}
-                    >
-                      {preset.label}
-                    </Button>
-                  );
-                })}
-              </div>
-              <FieldDescription>未终结的待付款或争议订单不会被移出主库。</FieldDescription>
-            </Field>
-            <DialogFooter>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={jobBusy}
-                onClick={() => setArchiveDialogOpen(false)}
-              >
-                取消
-              </Button>
-              <Button type="submit" disabled={jobBusy}>
-                {jobBusy && <Spinner data-icon="inline-start" aria-hidden="true" />}
-                开始归档
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
     </PageShell>
   );
 }

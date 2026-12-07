@@ -1,6 +1,5 @@
 import { AlipayAccountService } from "./alipay-accounts/service.ts";
 import { AlipayAccountStore } from "./alipay-accounts/store.ts";
-import { recoverDeletedHistoryArchives } from "./archive/store.ts";
 import { ActivityRecorder } from "./audit/activity.ts";
 import { ActivitySpoolImporter } from "./audit/spool.ts";
 import { createAsyncBackupHealthProvider } from "./backup/health.ts";
@@ -28,7 +27,7 @@ export interface RunningApplication {
   close(): Promise<void>;
 }
 
-/** Creates a fresh set of services after startup, archiving, or database restore. */
+/** Creates a fresh set of services after startup or database restore. */
 export async function startApplication(
   config: AppConfig,
   maintenance?: MaintenanceController,
@@ -56,9 +55,6 @@ export async function startApplication(
 
   try {
     maintenance?.prepareDatabase(database);
-    for (const failure of recoverDeletedHistoryArchives(database, config.dataDir).failed) {
-      console.error(JSON.stringify({ level: "error", event: "history_archive_recovery_failed", ...failure }));
-    }
     const recorder = new ActivityRecorder({ database });
     activity = recorder;
     const importer = new ActivitySpoolImporter({ database, recorder, backupDirectory: config.backupDir });

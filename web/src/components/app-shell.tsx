@@ -128,7 +128,6 @@ function isTopLevelHeaderRoute(pathname: string, siteId: string | null): boolean
     pathname === "/accounts" ||
     pathname === "/audit" ||
     pathname === "/system" ||
-    pathname === "/archives" ||
     pathname === "/settings" ||
     /^\/settings\/[^/]+$/.test(pathname) ||
     pathname === "/test-payment"
@@ -245,13 +244,6 @@ function buildBreadcrumbs(
   if (pathname === "/audit") return [{ label: "审计日志" }];
   if (pathname.startsWith("/audit/"))
     return [{ label: "审计日志", to: "/audit" }, { label: "事件详情" }];
-  if (pathname === "/archives") return [{ label: "系统运维", to: "/system" }, { label: "历史归档" }];
-  if (pathname.startsWith("/archives/"))
-    return [
-      { label: "系统运维", to: "/system" },
-      { label: "历史归档", to: "/system?tab=archives" },
-      { label: "归档内容" },
-    ];
   if (pathname === "/system") return [{ label: "系统运维" }];
   if (pathname.startsWith("/settings")) return [{ label: "系统设置" }];
   if (pathname === "/test-payment") return [{ label: "测试收款" }];
@@ -684,7 +676,7 @@ function AppSidebar({ shortcutDisplay }: { shortcutDisplay: string }) {
               </SidebarMenuItem>
               <SidebarMenuItem>
                 <SidebarMenuButton
-                  isActive={isSection("/system") || isSection("/archives")}
+                  isActive={isSection("/system")}
                   className={systemBadgeLabel ? "pr-16" : undefined}
                   render={<Link to="/system" onClick={closeMobile} />}
                 >

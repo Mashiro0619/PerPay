@@ -103,14 +103,6 @@ const messages: Record<string, string> = {
   alipay_account_app_conflict: "该开放平台 AppID 已被其他收款账号使用。",
   alipay_account_not_configured: "收款账号尚未配置完成，请补齐收款码与密钥。",
   alipay_settings_moved: "收款账号配置已迁移至「收款账号」管理页。",
-  // Archives
-  archive_not_found: "找不到该历史归档，请刷新列表。",
-  archive_deleted: "该历史归档已被删除。",
-  archive_changed: "归档文件在下载前发生变化，请刷新后重试。",
-  archive_empty: "所选截止日期前没有可归档的已完结订单。",
-  archive_order_not_found: "该归档中未找到对应订单记录。",
-  archive_delete_pending: "该归档正在删除中，请稍候刷新。",
-  order_archived: "该订单已迁入历史归档，请前往归档详情查看。",
   // ePay
   epay_not_configured: "请先完成该网站的回调域名及易支付配置后再操作。",
   epay_revision_conflict: "易支付配置已在其他页面更新，请刷新后重试。",

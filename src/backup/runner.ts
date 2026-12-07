@@ -48,7 +48,6 @@ import {
 } from "./repository.ts";
 import { syncDirectory } from "../database/maintenance-lock.ts";
 import {
-  archiveDatabaseHistory,
   clearStalePublicationLock,
   inspectPublicationLock,
 } from "../database/maintenance.ts";
@@ -980,15 +979,6 @@ export async function runManagedMaintenance(
           subject: result => ({ subjectType: "backup", subjectId: result.name }),
           summarize: result => ({ backup_name: result.name, backup_sha256: result.sha256 }) });
       return { backup_name: deleted.name };
-    }
-    if (request.kind === "ARCHIVE") {
-      return await activity.run("maintenance.history.archive", { operation_id: request.operation_id, before: request.before },
-        () => withBackupLock(config, "archive-history", undefined, () => {
-          progress("ARCHIVING", "正在归档历史数据并释放数据库空间");
-          const result = archiveDatabaseHistory({ dataDirectory: config.dataDirectory, masterKey: config.masterKey!,
-            before: Date.parse(`${request.before}T00:00:00+08:00`), confirmStoppedServices: true });
-          return { archive_id: result.archive.archive_id };
-        }));
     }
 
     const result: MaintenanceResult = {};

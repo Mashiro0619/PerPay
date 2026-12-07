@@ -14,7 +14,7 @@
 | 数据库备份、恢复与迁移 | [备份与恢复](#启用与验证备份) · [恢复数据库](#恢复数据库) · [异地保存与新服务器恢复](#主密钥与备份的异地保存) |
 | 管理员账号与访问恢复 | [忘记管理员密码](#忘记管理员密码) · [管理员 IP 白名单与离线恢复](#管理员-ip-白名单与离线恢复) |
 | 查账异常排查与核实 | [采集持续失败](#采集持续失败) · [收银台手动核实](#收银台手动核实) |
-| 运行监控、空间维护与审计 | [状态与外部监控](#查看状态) · [数据库空间与压实](#数据库空间与压实) · [历史归档](#历史归档) · [审计日志](#审计日志与采集状态) |
+| 运行监控、空间维护与审计 | [状态与外部监控](#查看状态) · [数据库空间与压实](#数据库空间与压实) · [审计日志](#审计日志与采集状态) |
 | 异常中断后的维护锁处理 | [清理遗留维护锁](#清理遗留维护锁) |
 
 ---
@@ -62,7 +62,7 @@
 
 - **重复收款关联检查**：同一笔支付宝付款仅允许确认一张订单。若旧版本更换过 App ID 并导致同一笔流水关联至多张订单，新版启动会拒绝继续。升级前需在旧版 **对账 → 支付宝流水** 筛选「多笔关联」，撤销重复关联并重新备份后再升级。
 - **旧版沙箱账号**：升级后仅保留历史查询能力，无法继续收款；请新建正式已上线应用的收款账号并切换站点绑定。
-- **数据库兼容范围**：1.1.0 的数据库结构版本为 52，兼容的结构版本为 24—52。若曾使用结构版本 37 且因删除账号导致关联损坏，请先按 [RC1 发布说明](releases/v1.0.0-rc.1.md#升级与恢复) 完成恢复再升级。
+- **数据库兼容范围**：1.2.0 的数据库结构版本为 53，兼容的结构版本为 24—53。若曾使用结构版本 37 且因删除账号导致关联损坏，请先按 [RC1 发布说明](releases/v1.0.0-rc.1.md#升级与恢复) 完成恢复再升级。
 
 ---
 
@@ -141,7 +141,7 @@ docker compose --profile maintenance run --rm maintenance restore BACKUP_NAME SH
 
 ### 主密钥与备份的异地保存
 
-为防范单机故障，建议定期使用 [age](https://github.com/FiloSottile/age) 将备份、历史归档和原主密钥加密导出至异地设备或离线介质。
+为防范单机故障，建议定期使用 [age](https://github.com/FiloSottile/age) 将备份和原主密钥加密导出至异地设备或离线介质。
 
 <a id="准备-age-恢复身份"></a>
 
@@ -192,11 +192,6 @@ age-keygen -y perpay-recovery.agekey
     age -r "$recipient" -o "$export_directory/perpay-backups.tar.age.part"
   mv "$export_directory/perpay-backups.tar.age.part" "$export_directory/perpay-backups.tar.age"
 
-  docker compose --profile maintenance run --rm --no-deps -T --entrypoint sh maintenance \
-    -ceu 'mkdir -p /data/archives; tar -cf - -C /data archives' |
-    age -r "$recipient" -o "$export_directory/perpay-archives.tar.age.part"
-  mv "$export_directory/perpay-archives.tar.age.part" "$export_directory/perpay-archives.tar.age"
-
   if [ "$key_source" = secrets ]; then
     key_file=perpay-master-key.tar.age
     docker compose --profile maintenance run --rm --no-deps -T --entrypoint tar maintenance \
@@ -217,7 +212,7 @@ age-keygen -y perpay-recovery.agekey
 
   (
     cd "$export_directory"
-    sha256sum perpay-backups.tar.age perpay-archives.tar.age "$key_file" perpay-version.txt > SHA256SUMS
+    sha256sum perpay-backups.tar.age "$key_file" perpay-version.txt > SHA256SUMS
   )
   printf '加密导出目录：%s\n' "$export_directory"
 )
@@ -227,7 +222,7 @@ age-keygen -y perpay-recovery.agekey
 
 ### 全新服务器恢复
 
-迁移至新服务器或演练恢复时，将同一次导出的 5 个文件（`perpay-backups.tar.age`、`perpay-archives.tar.age`、主密钥 `.age`、`perpay-version.txt`、`SHA256SUMS`）放入新服务器的空目录。先以备份对应的原版本恢复，验证无误后再升级。以下以项目名 `perpay-recovery` 为例：
+迁移至新服务器或演练恢复时，将同一次导出的 4 个文件（`perpay-backups.tar.age`、主密钥 `.age`、`perpay-version.txt`、`SHA256SUMS`）放入新服务器的空目录。先以备份对应的原版本恢复，验证无误后再升级。以下以项目名 `perpay-recovery` 为例：
 
 1. **下载对应版本配置并校验文件**：
 
@@ -260,13 +255,11 @@ age-keygen -y perpay-recovery.agekey
      docker compose -p perpay-recovery run --rm --no-deps -T --entrypoint sh backup -ceu 'umask 077; tar -xf - -C /backups; test -w /backups'
    ```
 
-4. **恢复数据库并导入历史归档**：
+4. **恢复数据库**：
 
    ```sh
    docker compose -p perpay-recovery --profile maintenance run --rm --no-deps maintenance list-backups
    docker compose -p perpay-recovery --profile maintenance run --rm --no-deps maintenance restore BACKUP_NAME SHA256 --confirm-replace-current-database
-   age --decrypt -i /安全路径/perpay-recovery.agekey perpay-archives.tar.age |
-     docker compose -p perpay-recovery run --rm --no-deps -T --entrypoint sh app -ceu 'umask 077; tar -xf - -C /data; test -d /data/archives'
    ```
 
 5. **停服状态下检查数据库完整性**（核对 `integrity_check` 为 `ok` 且订单数与预期一致）：
@@ -382,14 +375,6 @@ PerPay 会自动去重并压缩账单原文，同时每小时清理 7 天前的�
    ```
 
    使用环境变量 `PERPAY_MASTER_KEY` 时，需在命令中附加 `-e PERPAY_MASTER_KEY`。
-
-### 历史归档
-
-如需减小在线数据库体积，可进入 **系统设置 → 备份与恢复 → 历史归档**：
-
-1. 选择截止日期（北京时间，不含当日），点击 **创建历史归档**。
-2. 系统短暂暂停业务，将截止日期前已完全完结的订单、流水和通知归档至数据目录的 `archives` 子目录，并压实在线库（未付款、争议或未决异常记录保留在在线库）。
-3. 历史归档永久保存、不会自动清理，可在后台查看、下载或通过输入「永久删除」手动移除。命令行支持 `archive-history --before YYYY-MM-DD --confirm-stopped-services`（前提与压实一致）。
 
 ### 审计日志与采集状态
 
