@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import { ActivityRecorder, ACTIVITY_RETENTION_MILLISECONDS } from "../src/audit/activity.ts";
-import { ACTIVITY_SCHEMA_SQL } from "../src/audit/activity-schema.ts";
+import { BASELINE_V53_SQL } from "../src/database/baseline-v53.ts";
 import { createAuditContext, currentAuditContext, runWithAuditContext } from "../src/audit/context.ts";
 import { WebhookScheduler } from "../src/notifications/scheduler.ts";
 import type { WebhookProcessResult } from "../src/notifications/service.ts";
@@ -14,8 +14,7 @@ import type { ReconciliationStore } from "../src/reconciliation/store.ts";
 
 function fixture(now = 180_007) {
   const connection = new DatabaseSync(":memory:");
-  connection.exec(ACTIVITY_SCHEMA_SQL);
-  connection.exec("DROP INDEX IF EXISTS activity_external_receipts_retention_idx; DROP TABLE IF EXISTS activity_external_receipts; DROP TABLE IF EXISTS activity_import_sources;");
+  connection.exec(BASELINE_V53_SQL);
   const state = { now, fail: false };
   const database = {
     read<T>(operation: (db: DatabaseSync) => T): T { return operation(connection); },

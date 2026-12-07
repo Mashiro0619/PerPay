@@ -46,7 +46,7 @@ import {
 import { acquireDatabaseMaintenanceLock } from "../src/database/maintenance-lock.ts";
 import { DATABASE_COMPATIBILITY } from "../src/version.ts";
 import { RuntimeSettingsStore } from "../src/settings/store.ts";
-import { createLegacySettingsDatabase } from "./legacy-settings-fixture.ts";
+import { createV1Database } from "./v1-schema-fixture.ts";
 
 const instanceId = "c".repeat(32);
 const sha256 = "d236906afac4baaba89924427135f1f0f5d22fbb1c46a0e176e276aabb215add";
@@ -940,7 +940,7 @@ describe("local backup state and scheduling", () => {
       const config = configuration();
       const path = join(config.dataDirectory, "perpay.sqlite3");
       const backupPath = join(config.backupDirectory, backupName);
-      const legacy = createLegacySettingsDatabase(path);
+      const legacy = createV1Database(path, { schemaVersion: 51 });
       let backup: LocalBackup;
       try {
         new RuntimeSettingsStore(legacy.owner, RESTORE_MASTER_KEY).initialize();
@@ -949,7 +949,7 @@ describe("local backup state and scheduling", () => {
       } finally {
         legacy.owner.close();
       }
-      assert.equal(backup.schemaVersion, 33);
+      assert.equal(backup.schemaVersion, 51);
       assert.ok(backup.schemaVersion >= DATABASE_COMPATIBILITY.minimum);
       assert.ok(backup.schemaVersion < DATABASE_COMPATIBILITY.maximum);
 

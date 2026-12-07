@@ -3,11 +3,9 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import { deflateSync } from "node:zlib";
 import { AppDatabase } from "../src/database/database.ts";
-import { migrationChecksum, migrations } from "../src/database/migrations.ts";
 import { createApp } from "../src/http/app.ts";
 import { createOrderRequestSchema } from "../src/orders/model.ts";
 import { siteDisplayToPublic } from "../src/shared/checkout-display.ts";
@@ -16,6 +14,7 @@ import { siteDisplaySchema } from "../src/sites/model.ts";
 import { DATABASE_COMPATIBILITY } from "../src/version.ts";
 import { seedFixedSite } from "./fixed-site-fixture.ts";
 import { createSitePaymentFixture } from "./site-payment-fixture.ts";
+import { createV1Database } from "./v1-schema-fixture.ts";
 
 function crc32(bytes: Uint8Array): number {
   let crc = 0xffffffff;
@@ -299,53 +298,11 @@ describe("checkout enhancements HTTP & SSR integration", () => {
     const databasePath = join(directory, "database.sqlite3");
     const now = 2_000_000_000_000;
     try {
-      const legacy = new DatabaseSync(databasePath, { enableForeignKeyConstraints: true, readBigInts: true });
+      const legacy = createV1Database(databasePath, { schemaVersion: 51 });
       try {
-        legacy.exec(`
-          PRAGMA journal_mode = WAL;
-          CREATE TABLE schema_migrations (
-            version INTEGER PRIMARY KEY,
-            name TEXT NOT NULL,
-            checksum TEXT NOT NULL,
-            applied_at INTEGER NOT NULL
-          );
-        `);
-        const insertMigration = legacy.prepare(
-          "INSERT INTO schema_migrations (version, name, checksum, applied_at) VALUES (?, ?, ?, ?)",
-        );
-        for (const migration of migrations) {
-          if (migration.version > 51) continue;
-          legacy.exec("BEGIN IMMEDIATE");
-          try {
-            legacy.exec(migration.sql);
-            insertMigration.run(migration.version, migration.name, migrationChecksum(migration), now);
-            legacy.exec("COMMIT");
-          } catch (error) {
-            legacy.exec("ROLLBACK");
-            throw error;
-          }
-        }
-        legacy.prepare(
-          "INSERT INTO checkout_token_keys(key_version, key_material, activated_at, retired_at) VALUES (1, ?, ?, NULL)",
-        ).run(randomBytes(32), now);
-        const owner = {
-          instanceId: () => "11111111-1111-4111-8111-111111111111",
-          read: <T>(fn: (c: DatabaseSync) => T) => fn(legacy),
-          write: <T>(fn: (c: DatabaseSync) => T) => {
-            legacy.exec("BEGIN IMMEDIATE");
-            try {
-              const result = fn(legacy);
-              legacy.exec("COMMIT");
-              return result;
-            } catch (error) {
-              legacy.exec("ROLLBACK");
-              throw error;
-            }
-          },
-        };
-        seedFixedSite(owner as unknown as AppDatabase, "site_v51", now);
+        seedFixedSite(legacy.owner, "site_v51", now);
       } finally {
-        legacy.close();
+        legacy.owner.close();
       }
 
       const upgraded = await AppDatabase.open(databasePath, {

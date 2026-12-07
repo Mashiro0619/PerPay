@@ -3,7 +3,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { AppDatabase } from "../src/database/database.ts";
-import { SITE_API_CLIENT_IDS_SCHEMA_SQL } from "../src/sites/migrations/api-client-ids.ts";
 import { countSiteDomainViolations } from "../src/sites/integrity.ts";
 import { SiteStore } from "../src/sites/store.ts";
 import { SiteWebhookProcessor } from "../src/notifications/site-processor.ts";
@@ -14,8 +13,6 @@ import { enableNotifications, withHttpFixture } from "./reconciliation-http-fixt
 const audit = { actorId: "admin" };
 function prepared() {
   const fixture = createSiteFixture();
-  fixture.migrate();
-  fixture.connection.exec(SITE_API_CLIENT_IDS_SCHEMA_SQL);
   const store = fixture.store();
   const create = (client_id: string) => ({ operation_id: randomUUID(), client_id, configuration: {
     name: client_id, accepting_orders: true, notifications_enabled: false, notification_origin: null, return_origin: null, policy: store.defaults().policy,

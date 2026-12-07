@@ -86,12 +86,12 @@ npm run test:ui -- --project core
 
 [run-linux-validation.mjs](../../scripts/validation/run-linux-validation.mjs) 针对预构建的本地 Linux 镜像执行升级、备份恢复与故障注入测试。宿主机需具备支持版本的 Node.js 与同架构 Docker，镜像须携带版本与 40 位 Commit SHA 的 OCI 标签。
 
-- **升级基线**：固定起点为 RC1（Schema v38），目标版本为候选镜像对应的 [DATABASE_COMPATIBILITY.maximum](../../src/version.ts)。
+- **升级基线**：固定起点为 `1.1.0`（Schema v52），目标版本为候选镜像对应的 [DATABASE_COMPATIBILITY.maximum](../../src/version.ts)。
 
 ```sh
 node scripts/validation/run-linux-validation.mjs \
   --phase=all \
-  --rc1-image=perpay-validation:rc1 \
+  --baseline-image=ghcr.io/mashiro0619/perpay:1.1.0 \
   --candidate-image=perpay-validation:candidate \
   --output=./.scratch/linux-validation
 ```
@@ -99,8 +99,8 @@ node scripts/validation/run-linux-validation.mjs \
 | 参数 | 覆盖内容 |
 | --- | --- |
 | `--phase=all` | 依次运行升级、崩溃恢复与存储专项 |
-| `--phase=upgrade` | RC1 → 候选版本迁移（先校验站点 ID 与审计哈希链，再执行业务写入、备份与同版本恢复） |
-| `--phase=recovery` | `SIGKILL` 故障注入恢复验证（可省略 `--rc1-image`） |
+| `--phase=upgrade` | `1.1.0` → 候选版本迁移（先校验站点 ID 与审计上下文指纹，再执行业务写入、备份与同版本恢复） |
+| `--phase=recovery` | `SIGKILL` 故障注入恢复验证（可省略 `--baseline-image`） |
 | `--phase=storage` | 容器存储权限专项（与容器 CI 对齐） |
 | `--scenarios=...` | 逗号分隔指定恢复场景（可选值见脚本内 `scenarios` 定义） |
 

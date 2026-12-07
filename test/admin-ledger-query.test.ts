@@ -3,7 +3,6 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { describe, it } from "node:test";
 import type { DatabaseSync } from "node:sqlite";
 
-import { migrations } from "../src/database/migrations.ts";
 import { OrderStore } from "../src/database/order-store.ts";
 import type { AccountLogDetail } from "../src/infrastructure/alipay/types.ts";
 import {
@@ -23,7 +22,6 @@ import { ListQueryError } from "../src/shared/list-query.ts";
 import { createSiteFixture } from "./site-fixture.ts";
 import type { AppDatabase } from "../src/database/database.ts";
 import { AlipayAccountService, AlipayAccountStore } from "../src/alipay-accounts/index.ts";
-import { migrateAlipayAccounts } from "../src/alipay-accounts/migration.ts";
 
 const BASE = Date.parse("2026-10-19T16:00:00.000Z");
 const ENVIRONMENT = "PRODUCTION" as const;
@@ -88,10 +86,8 @@ function recorder(ledger: LedgerStore, key: () => string, tick: () => number) {
   };
 }
 
-function fixture(indexes = true, initialTime = Date.now()) {
+function fixture(_indexes = true, initialTime = Date.now()) {
   const f = createSiteFixture();
-  f.migrate();
-  if (indexes) f.connection.exec(migrations.find(migration => migration.version === 35)!.sql);
   const ledger = new LedgerStore(f.owner);
   let clock = initialTime, key = "";
   const tick = () => ++clock;
@@ -145,10 +141,26 @@ function providerTimestamp(milliseconds: number, fractional = false) {
 
 function migrateAccountQueries(f: ReturnType<typeof fixture>) {
   f.owner.write(db => {
-    db.exec(migrations.find(migration => migration.version === 36)!.sql);
-    db.exec(migrations.find(migration => migration.version === 37)!.sql);
-    migrateAlipayAccounts(db, f.masterKey);
-    db.exec(migrations.find(migration => migration.version === 38)!.sql);
+    const rows = db.prepare(`
+      SELECT binding.provider_account_key,
+             COALESCE(MIN(activation.activated_at), binding.bound_at) AS created_at,
+             COALESCE(MIN(activation.sequence), 2147483647) AS seq
+        FROM provider_account_bindings AS binding
+        LEFT JOIN provider_account_activations AS activation
+          ON activation.provider_account_key = binding.provider_account_key
+       WHERE binding.provider_account_key NOT IN (SELECT provider_account_key FROM alipay_account_generations)
+       GROUP BY binding.provider_account_key
+       ORDER BY seq ASC, created_at ASC, binding.provider_account_key ASC
+    `).all() as Array<{ provider_account_key: string; created_at: bigint | number }>;
+    const insert = db.prepare(
+      "INSERT INTO alipay_account_generations (provider_account_key, account_id, created_at) VALUES (?, 'default', ?)",
+    );
+    let lastCreated = -1;
+    for (const row of rows) {
+      const createdAt = Math.max(Number(row.created_at), lastCreated + 1);
+      lastCreated = createdAt;
+      insert.run(row.provider_account_key, createdAt);
+    }
   });
 }
 
@@ -922,36 +934,7 @@ describe("administrator grouped ledger queries", () => {
     ];
     for (const invalid of queries) assert.throws(() => readAdminLedgerPage(unavailable, { environment: ENVIRONMENT, ...invalid }), ListQueryError);
   });
-
-  it("adds only query indexes when upgrading an existing schema-34 ledger", () => {
-    const f = fixture(false);
-    try {
-      f.activate();
-      const entry = f.entry({ id: "before-index-upgrade" });
-      const order = f.order("before-index-upgrade");
-      f.settle(order.orderId, entry.ledgerEntryId);
-      const before = financialSnapshot(f.connection);
-      const beforeSchema = databaseSchema(f.connection);
-      const beforePage = readAdminLedgerPage(f.owner, { environment: ENVIRONMENT });
-      f.owner.write(db => db.exec(migrations.find(migration => migration.version === 35)!.sql));
-      assert.deepEqual(financialSnapshot(f.connection), before);
-      assert.deepEqual(readAdminLedgerPage(f.owner, { environment: ENVIRONMENT }), beforePage);
-      const afterSchema = databaseSchema(f.connection);
-      assert.deepEqual(afterSchema.filter(object => beforeSchema.some(previous => previous.name === object.name)), beforeSchema);
-      assert.deepEqual(afterSchema.filter(object => !beforeSchema.some(previous => previous.name === object.name)).map(object => [object.type, object.name]), [
-        ["index", "ledger_conflicts_entry_history_idx"],
-        ["index", "ledger_entries_external_group_idx"],
-        ["index", "ledger_entries_provider_occurrence_list_idx"],
-        ["index", "payment_matches_ledger_history_idx"],
-      ]);
-      assert.deepEqual(f.connection.prepare("PRAGMA foreign_key_check").all(), []);
-    } finally { f.close(); }
-  });
 });
-
-function databaseSchema(connection: DatabaseSync) {
-  return connection.prepare("SELECT type, name, sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY type, name").all();
-}
 
 function financialSnapshot(connection: DatabaseSync) {
   return Object.fromEntries([

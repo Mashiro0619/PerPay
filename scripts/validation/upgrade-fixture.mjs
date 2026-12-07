@@ -432,7 +432,7 @@ export async function runUpgradeFixture(arguments_ = process.argv.slice(2), envi
   const config = m.loadConfig(environment);
   requireCondition(config.databasePath === "/data/perpay.sqlite3", "unexpected_database_path");
   if (mode === "seed") {
-    requireCondition((flags.length === 0 || flags.length === 1 && flags[0] === "--storage-history") && m.APP_VERSION === "1.0.0-rc.1" && m.DATABASE_COMPATIBILITY.maximum === 38, "seed_requires_actual_rc1_image");
+    requireCondition((flags.length === 0 || flags.length === 1 && flags[0] === "--storage-history") && m.APP_VERSION === "1.1.0" && m.DATABASE_COMPATIBILITY.maximum === 52, "seed_requires_actual_v1_1_image");
     requireCondition(!existsSync(config.databasePath) && !existsSync(privatePath) && !existsSync(snapshotPath), "refusing_existing_fixture_data");
   } else {
     requireCondition(existsSync(config.databasePath), "verification_requires_existing_database");
@@ -448,7 +448,7 @@ export async function runUpgradeFixture(arguments_ = process.argv.slice(2), envi
       const seeded = await seedBusinessData({ modules: m, database, config });
       if (flags.includes("--storage-history")) growObservationHistory({ modules: m, database, providerAccountKey: seeded.providerAccountKey });
       const snapshot = captureSnapshot(database, seeded.fixture, m.APP_VERSION);
-      requireCondition(snapshot.schemaVersion === 38, "seed_schema_is_not_38");
+      requireCondition(snapshot.schemaVersion === 52, "seed_schema_is_not_52");
       writeFileSync(privatePath, JSON.stringify({ runId: isolation.runId, ...seeded.fixture }) + "\n", { mode: 0o600, flag: "wx" });
       writeFileSync(snapshotPath, JSON.stringify({ runId: isolation.runId, ...snapshot }) + "\n", { mode: 0o600, flag: "wx" });
       return { ok: true, mode, runId: isolation.runId, imageVersion: m.APP_VERSION, schemaVersion: snapshot.schemaVersion,

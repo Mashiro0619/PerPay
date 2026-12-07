@@ -10,10 +10,13 @@ import { createApp } from "../src/http/app.ts";
 import { IdentityService } from "../src/identity/service.ts";
 import { OrderService } from "../src/orders/service.ts";
 import { RuntimeSettingsService, RuntimeSettingsStore } from "../src/settings/index.ts";
-import { LedgerManualScanner } from "../src/runtime/ledger-manual-scan.ts";
+import {
+  LedgerManualScanner,
+  type LedgerManualScanRequest,
+  type LedgerManualScanStatus,
+} from "../src/runtime/ledger-manual-scan.ts";
 import type { LedgerIngestScheduler } from "../src/ledger/scheduler.ts";
 import type { LedgerScanResult } from "../src/ledger/service.ts";
-import type { LedgerManualScanRequest, LedgerManualScanStatus } from "../src/shared/ledger-manual-scan.ts";
 
 test("manual scan is an authenticated, CSRF-protected strict administrator action with observable results", async t => {
   const directory = mkdtempSync(join(tmpdir(), "perpay-manual-scan-http-"));

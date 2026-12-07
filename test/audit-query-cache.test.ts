@@ -51,10 +51,14 @@ describe("audit query bounds and metadata catalog", () => {
   it("only reads new sequences after initialization, keeping delayed history and current website names", () => {
     const test = auditQueryFixture();
     try {
-      test.connection.exec("CREATE TABLE sites(client_id TEXT PRIMARY KEY, configuration TEXT NOT NULL, deleted_at INTEGER)");
       test.core({ occurredAt: now - 50 * DAY, context: { siteId: "retired", siteName: "历史名称" } });
       test.activity({ siteId: "live", siteName: "记录中的旧名称" });
-      test.connection.prepare("INSERT INTO sites VALUES(?, ?, NULL)").run("live", JSON.stringify({ name: "当前名称" }));
+      test.connection.prepare(
+        "INSERT INTO api_client_config (client_id, secret_fingerprint, key_version, enabled, created_at, updated_at) VALUES (?, NULL, NULL, 0, ?, ?)",
+      ).run("live", now - 10 * DAY, now - 10 * DAY);
+      test.connection.prepare(
+        "INSERT INTO sites (client_id, revision, configuration, created_at, updated_at, deleted_at) VALUES (?, 0, ?, ?, ?, NULL)",
+      ).run("live", JSON.stringify({ name: "当前名称" }), now - 10 * DAY, now - 10 * DAY);
       const observed = observe(test.connection);
       assert.deepEqual(queryAuditMetadata(observed.database, undefined, now).sites.map(site => site.site_name).sort(), ["历史名称", "当前名称"].sort());
       observed.reads.length = 0;
@@ -63,7 +67,9 @@ describe("audit query bounds and metadata catalog", () => {
       const watermark = Number(test.connection.prepare("SELECT MAX(sequence) AS n FROM audit_events").get()!.n);
       test.core({ action: "legacy.delayed", occurredAt: now - 60 * DAY, context: { siteId: "delayed", siteName: "延迟导入网站" } });
       test.activity({ action: "expired.new", occurredAt: now - 31 * DAY, siteId: "expired" });
-      test.connection.prepare("UPDATE sites SET configuration=?, deleted_at=? WHERE client_id='live'").run(JSON.stringify({ name: "改名且已删除" }), now);
+      test.connection.prepare(
+        "UPDATE sites SET revision = 1, configuration = ?, updated_at = ?, deleted_at = ? WHERE client_id = 'live'",
+      ).run(JSON.stringify({ name: "改名且已删除" }), now, now);
       const updated = queryAuditMetadata(observed.database, undefined, now + 2);
       assert.ok(updated.actions.some(action => action.action === "legacy.delayed"));
       assert.equal(updated.actions.some(action => action.action === "expired.new"), false);

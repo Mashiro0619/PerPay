@@ -678,27 +678,6 @@ export interface SemanticFingerprintFacts {
   readonly otherAccount: string | null;
 }
 
-/**
- * The v4 ledger did not persist timestamp precision. Keep its identity
- * algorithm available solely for validating and backing up those databases.
- */
-export function legacySemanticFingerprintV1(input: SemanticFingerprintFacts): string {
-  return sha256(
-    JSON.stringify([
-      "perpay:ledger-semantic:v1",
-      input.externalEventId,
-      input.occurredAt,
-      input.amountCents,
-      input.direction,
-      input.currency ?? "CNY",
-      input.alipayOrderNo,
-      input.merchantOrderNo,
-      input.transMemo,
-      input.otherAccount,
-    ]),
-  );
-}
-
 export function semanticFingerprint(input: SemanticFingerprintFacts & {
   readonly occurredAtPrecisionMilliseconds: 1 | 10 | 100 | 1_000;
 }): string {

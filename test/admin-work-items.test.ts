@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { migrations } from "../src/database/migrations.ts";
+import { BASELINE_V53_SQL } from "../src/database/baseline-v53.ts";
 import { AdminOperationError } from "../src/database/admin-operation-store.ts";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1012,7 +1012,19 @@ function createSchema(connection: DatabaseSync): void {
       details_json TEXT
     );
   `);
-  connection.exec(migrations.find((migration) => migration.version === 23)!.sql);
+  const template = new DatabaseSync(":memory:");
+  try {
+    template.exec(BASELINE_V53_SQL);
+    const objects = template.prepare(`
+      SELECT sql FROM sqlite_schema
+       WHERE sql IS NOT NULL
+         AND tbl_name IN ('admin_operation_log', 'admin_work_item_operations', 'admin_work_item_states', 'admin_refund_marks', 'admin_refund_mark_events')
+       ORDER BY CASE type WHEN 'table' THEN 1 WHEN 'index' THEN 2 WHEN 'trigger' THEN 3 ELSE 4 END, name
+    `).all() as Array<{ sql: string }>;
+    for (const object of objects) connection.exec(`${object.sql};`);
+  } finally {
+    template.close();
+  }
 }
 
 function seedFixture(connection: DatabaseSync): void {

@@ -557,6 +557,22 @@ function inspectLocalBackupWithIdentity(
     if (journal?.journal_mode.toLowerCase() !== "delete") {
       throw new Error("backup must use self-contained DELETE journal mode");
     }
+    const quick = database.prepare("PRAGMA quick_check").get() as { quick_check: string } | undefined;
+    if (
+      quick?.quick_check === "ok" &&
+      database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'").get() !== undefined
+    ) {
+      const quickSchema = database.prepare("SELECT max(version) AS version FROM schema_migrations").get() as
+        | { version: bigint | number | null }
+        | undefined;
+      const version = Number(quickSchema?.version ?? Number.NaN);
+      if (Number.isSafeInteger(version) && version >= 1 && version < DATABASE_COMPATIBILITY.minimum) {
+        throw new Error(
+          `backup schema ${version} is outside application compatibility ` +
+          `${DATABASE_COMPATIBILITY.minimum}-${DATABASE_COMPATIBILITY.maximum}`,
+        );
+      }
+    }
     assertDatabaseIntegrity(database, "backup failed application integrity checks");
     const schema = database.prepare("SELECT max(version) AS version FROM schema_migrations").get() as
       | { version: bigint | number | null }

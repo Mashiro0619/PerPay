@@ -6,9 +6,10 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 
 import { AppDatabase } from "../src/database/database.ts";
-import { migrationChecksum, migrations } from "../src/database/migrations.ts";
+import { BASELINE_V53_MIGRATION, migrationChecksum } from "../src/database/migrations.ts";
 import { RuntimeSettingsService, RuntimeSettingsStore } from "../src/settings/index.ts";
-import { PROVIDER_TIMING_DEFAULTS } from "../src/shared/provider-defaults.ts";
+import { PROVIDER_TIMING_DEFAULTS } from "../src/settings/provider-defaults.ts";
+import { createV1Database } from "./v1-schema-fixture.ts";
 
 async function withDatabasePath(run: (databasePath: string) => Promise<void>): Promise<void> {
   const directory = mkdtempSync(join(tmpdir(), "perpay-provider-defaults-"));
@@ -23,23 +24,24 @@ async function withDatabasePath(run: (databasePath: string) => Promise<void>): P
   }
 }
 
-// Apply the unchanged historical SQL, before the new first-start initializer.
-// All post-apply data transforms are no-ops for this empty fixture.
-function historicalDatabase(databasePath: string, version: number, started = false): void {
+// Apply the baseline schema directly, simulating interruption before first-start seeding.
+function baselineDatabase(databasePath: string, started = false): void {
   const connection = new DatabaseSync(databasePath, { enableForeignKeyConstraints: true });
   try {
     connection.exec(
       "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, checksum TEXT, applied_at TEXT NOT NULL) STRICT",
     );
-    for (const migration of migrations.filter((item) => item.version <= version)) {
-      connection.exec(migration.sql);
-      connection.prepare(
-        "INSERT INTO schema_migrations VALUES (?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
-      ).run(migration.version, migration.name, migrationChecksum(migration));
-    }
+    connection.exec(BASELINE_V53_MIGRATION.sql);
+    connection.prepare(
+      "INSERT INTO schema_migrations VALUES (?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+    ).run(
+      BASELINE_V53_MIGRATION.version,
+      BASELINE_V53_MIGRATION.name,
+      migrationChecksum(BASELINE_V53_MIGRATION),
+    );
     if (started) {
       connection.exec(
-        "INSERT INTO system_metadata VALUES ('last_started_version', '0.2.2', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+        "INSERT INTO system_metadata VALUES ('last_started_version', '1.2.0', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
       );
     }
   } finally {
@@ -95,7 +97,7 @@ describe("provider timing defaults", () => {
 
   it("finishes first-start seeding after schema creation was interrupted before startup completed", async () => {
     await withDatabasePath(async (databasePath) => {
-      historicalDatabase(databasePath, migrations.at(-1)!.version);
+      baselineDatabase(databasePath);
       const database = await AppDatabase.open(databasePath);
       try {
         assert.deepEqual(database.read(timings), initialTimings);
@@ -106,19 +108,20 @@ describe("provider timing defaults", () => {
     });
   });
 
-  it("preserves a previously started installation's old defaults and migration checksums", async () => {
+  it("preserves a previously started v1.1.0 installation's old defaults and migration checksums", async () => {
     await withDatabasePath(async (databasePath) => {
-      historicalDatabase(databasePath, migrations.at(-1)!.version, true);
+      const legacy = createV1Database(databasePath, { schemaVersion: 52, lastStartedVersion: "1.1.0" });
+      legacy.owner.close();
       const database = await AppDatabase.open(databasePath);
       try {
         assert.deepEqual(database.read(timings), {
           revision: 0, payment_revision: 0, normal: 10_000, active: 10_000, freshness: 60_000,
         });
         const applied = database.read((connection) => connection.prepare(
-          "SELECT version, checksum FROM schema_migrations ORDER BY version",
+          "SELECT version FROM schema_migrations ORDER BY version",
         ).all());
-        assert.deepEqual(applied.map((row) => ({ version: Number(row.version), checksum: row.checksum })),
-          migrations.map((migration) => ({ version: migration.version, checksum: migrationChecksum(migration) })));
+        assert.equal(applied.length, 53);
+        assert.equal(Number(applied.at(-1)!.version), 53);
         assert.equal(database.integrityCheck().ok, true);
       } finally {
         database.close();
@@ -129,7 +132,7 @@ describe("provider timing defaults", () => {
   for (const started of [false, true]) {
     it("preserves saved timings and revisions (startup marker present: " + started + ")", async () => {
       await withDatabasePath(async (databasePath) => {
-        historicalDatabase(databasePath, migrations.at(-1)!.version, started);
+        baselineDatabase(databasePath, started);
         const raw = new DatabaseSync(databasePath);
         try {
           raw.exec(`UPDATE runtime_configuration

@@ -26,7 +26,7 @@ jobs:
     env:
       IMAGE: perpay-validation:${{ github.sha }}-${{ matrix.architecture }}
       ARCHITECTURE: ${{ matrix.architecture }}
-      RC1_IMAGE: ghcr.io/mashiro0619/perpay:1.0.0-rc.1@sha256:5c2fbd8f8d8382ba4ecd49dab3e42f0cf770a33dcd808ef65af9a1fda772f59c
+      BASELINE_IMAGE: ghcr.io/mashiro0619/perpay:1.1.0
     steps:
       - name: Check out source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -73,9 +73,9 @@ jobs:
       - name: Validate historical upgrade with the production temporary storage limits
         run: |
           set -euo pipefail
-          docker pull --platform "linux/${ARCHITECTURE}" "$RC1_IMAGE"
+          docker pull --platform "linux/${ARCHITECTURE}" "$BASELINE_IMAGE"
           node scripts/validation/run-linux-validation.mjs --phase=storage \
-            --rc1-image="$RC1_IMAGE" --candidate-image="$IMAGE" \
+            --baseline-image="$BASELINE_IMAGE" --candidate-image="$IMAGE" \
             --output=.scratch/container-storage-validation
 
       - name: Preserve storage validation evidence

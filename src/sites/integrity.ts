@@ -2,14 +2,36 @@ import type { DatabaseSync } from "node:sqlite";
 import { siteClientIdSchema, siteConfigurationSchema, sitePolicySchema } from "./model.ts";
 import { countSiteClientIdViolations } from "./client-id-integrity.ts";
 
-/** Domain validation for schema 34; older compatible backups have no site tables. */
+function stripLegacyQrTools(display: unknown): void {
+  if (!display || typeof display !== "object" || Array.isArray(display)) return;
+  const record = display as Record<string, unknown>;
+  if (typeof record.checkout_show_qr_tools === "boolean") {
+    delete record.checkout_show_qr_tools;
+  }
+}
+
+function isPreV53Schema(connection: DatabaseSync): boolean {
+  if (!connection.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'schema_migrations'").get()) {
+    return false;
+  }
+  const row = connection.prepare("SELECT COALESCE(MAX(version), 0) AS version FROM schema_migrations").get() as { version: number | bigint };
+  const version = Number(row.version);
+  return version >= 51 && version < 53;
+}
+
+/** Domain validation for sites; accepts legacy checkout_show_qr_tools only on v51/v52 pre-upgrade backups. */
 export function countSiteDomainViolations(connection: DatabaseSync): number {
   if (!connection.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sites'").get()) return 0;
+  const allowLegacyQrTools = isPreV53Schema(connection);
   let violations = 0;
   const templates = connection.prepare("SELECT policy FROM site_defaults").all() as Array<{ policy: string }>;
   if (templates.length !== 1) violations++;
   for (const row of templates) {
-    try { if (!sitePolicySchema.safeParse(JSON.parse(row.policy)).success) violations++; }
+    try {
+      const raw = JSON.parse(row.policy) as Record<string, unknown>;
+      if (allowLegacyQrTools && raw && typeof raw === "object") stripLegacyQrTools(raw.display);
+      if (!sitePolicySchema.safeParse(raw).success) violations++;
+    }
     catch { violations++; }
   }
   const sites = connection.prepare("SELECT client_id, configuration, deleted_at FROM sites").all() as Array<{ client_id: string; configuration: string; deleted_at: number | bigint | null }>;
@@ -19,7 +41,11 @@ export function countSiteDomainViolations(connection: DatabaseSync): number {
   for (const row of sites) {
     if (!siteClientIdSchema.safeParse(row.client_id).success) violations++;
     try {
-      const parsed = siteConfigurationSchema.safeParse(JSON.parse(row.configuration));
+      const raw = JSON.parse(row.configuration) as Record<string, unknown>;
+      if (allowLegacyQrTools && raw && typeof raw === "object" && raw.policy && typeof raw.policy === "object") {
+        stripLegacyQrTools((raw.policy as Record<string, unknown>).display);
+      }
+      const parsed = siteConfigurationSchema.safeParse(raw);
       if (!parsed.success) violations++;
       else if (accountsAvailable) {
         if (!parsed.data.collection) violations++;

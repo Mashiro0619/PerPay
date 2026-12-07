@@ -3,8 +3,12 @@ import { SiteWebhookProcessor, type SiteRetryWebhookInput } from "../notificatio
 import type { AlipayAccountSnapshot } from "../alipay-accounts/model.ts";
 import type { SiteStore } from "../sites/store.ts";
 import { CheckoutVerifier } from "./checkout-verification.ts";
-import { LedgerManualScanner } from "./ledger-manual-scan.ts";
-import type { LedgerManualScanRequest, LedgerManualScanStatus, LedgerManualScanUnavailableReason } from "../shared/ledger-manual-scan.ts";
+import {
+  LedgerManualScanner,
+  type LedgerManualScanRequest,
+  type LedgerManualScanStatus,
+  type LedgerManualScanUnavailableReason,
+} from "./ledger-manual-scan.ts";
 import { ledgerScanGate } from "../ledger/scan-gate.ts";
 import type { AppDatabase } from "../database/database.ts";
 import {

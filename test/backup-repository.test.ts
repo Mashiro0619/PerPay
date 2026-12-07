@@ -32,12 +32,13 @@ import {
 import {
   AppDatabase,
   createVerifiedDatabaseBackup,
-  inspectDatabaseIntegrity,
 } from "../src/database/database.ts";
-import { migrationChecksum, migrations } from "../src/database/migrations.ts";
 import { DATABASE_COMPATIBILITY } from "../src/version.ts";
 import { RuntimeSettingsStore } from "../src/settings/store.ts";
-import { createLegacySettingsDatabase } from "./legacy-settings-fixture.ts";
+import {
+  createUnsupportedPreV1Database,
+  createV1Database,
+} from "./v1-schema-fixture.ts";
 
 const RESTORE_MASTER_KEY = Buffer.alloc(32, 0x41);
 
@@ -487,7 +488,7 @@ describe("local SQLite backup repository", () => {
     const path = join(config.dataDirectory, "perpay.sqlite3");
     const backupName = "perpay.sqlite3.backup-2026-08-17T09-00-00.000Z-12345678-1234-4123-8123-123456789abc.sqlite3";
     const backupPath = join(config.backupDirectory, backupName);
-    const legacy = createLegacySettingsDatabase(path);
+    const legacy = createV1Database(path, { schemaVersion: 51 });
     let backup: LocalBackup;
     try {
       new RuntimeSettingsStore(legacy.owner, RESTORE_MASTER_KEY).initialize();
@@ -496,7 +497,7 @@ describe("local SQLite backup repository", () => {
     } finally {
       legacy.owner.close();
     }
-    assert.equal(backup.schemaVersion, 33);
+    assert.equal(backup.schemaVersion, 51);
     assert.ok(backup.schemaVersion >= DATABASE_COMPATIBILITY.minimum);
     assert.ok(backup.schemaVersion < DATABASE_COMPATIBILITY.maximum);
 
@@ -532,31 +533,13 @@ describe("local SQLite backup repository", () => {
     const config = { ...configuration(), masterKey: RESTORE_MASTER_KEY };
     const path = join(config.dataDirectory, "perpay.sqlite3");
     const current = await AppDatabase.open(path, { masterKey: RESTORE_MASTER_KEY });
-    const leaseSchema = current.read(connection =>
-      String(connection.prepare("SELECT sql FROM sqlite_schema WHERE name = 'app_lease'").get()!.sql));
     current.close();
     const before = readFileSync(path);
     const dataFiles = readdirSync(config.dataDirectory);
     const backupName = "perpay.sqlite3.backup-2026-08-17T09-00-00.000Z-12345678-1234-4123-8123-123456789abc.sqlite3";
     const backupPath = join(config.backupDirectory, backupName);
     const schemaVersion = DATABASE_COMPATIBILITY.minimum - 1;
-    const source = new DatabaseSync(backupPath, { enableForeignKeyConstraints: true, readBigInts: true });
-    try {
-      source.exec(leaseSchema);
-      source.exec("CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, checksum TEXT, applied_at TEXT NOT NULL) STRICT;");
-      for (const migration of migrations.filter(item => item.version <= schemaVersion)) {
-        source.exec(migration.sql);
-        source.prepare("INSERT INTO schema_migrations VALUES (?, ?, ?, ?)").run(
-          migration.version, migration.name, migrationChecksum(migration), new Date().toISOString(),
-        );
-      }
-      source.prepare("INSERT INTO checkout_token_keys(key_version, key_material, activated_at, retired_at) VALUES (1, ?, ?, NULL)")
-        .run(Buffer.alloc(32, 0x73), Date.now());
-      const integrity = inspectDatabaseIntegrity(source);
-      assert.equal(integrity.ok, true, JSON.stringify(integrity));
-    } finally {
-      source.close();
-    }
+    createUnsupportedPreV1Database(backupPath, schemaVersion, "DELETE");
     const sourceBytes = readFileSync(backupPath);
     const digest = createHash("sha256").update(sourceBytes).digest("hex");
     assert.throws(

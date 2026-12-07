@@ -165,6 +165,7 @@ describe("website transactional store", () => {
     const f = prepared();
     try {
       const site = f.store.create(f.input(), audit);
+      f.connection.prepare("UPDATE epay_credentials SET retired_at = created_at WHERE site_id = ? AND retired_at IS NULL").run(site.clientId);
       const configuration = { ...site.configuration, notifications_enabled: true, notification_origin: "https://notify.example.com", return_origin: "https://shop.example.com" };
       assert.throws(() => f.store.update(site.clientId, { revision: 0, configuration }, audit), SiteError);
       f.store.rotateSecret(site.clientId, "webhook_secret", 0, audit);

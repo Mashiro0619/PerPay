@@ -7,18 +7,16 @@ import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import { AlipayAccountStore } from "../src/alipay-accounts/store.ts";
-import { migrateAlipayAccounts } from "../src/alipay-accounts/migration.ts";
+import { createV1Database } from "./v1-schema-fixture.ts";
 import { auditChanges, createAuditContext, inspectAuditContexts, MAX_AUDIT_CONTEXT_BYTES, runWithAuditContext, type StoredAuditContext } from "../src/audit/context.ts";
 import { AppDatabase } from "../src/database/database.ts";
 import { appendAuditEvent } from "../src/database/identity-store.ts";
-import { migrationChecksum, migrations } from "../src/database/migrations.ts";
 import { createOrderRequestSchema, fingerprintCreateOrderRequest } from "../src/orders/model.ts";
 import { OrderService } from "../src/orders/service.ts";
 import { adminAccessInputSchema } from "../src/settings/admin-access.ts";
 import { RuntimeSettingsStore } from "../src/settings/store.ts";
 import { SiteStore } from "../src/sites/store.ts";
 import { DATABASE_COMPATIBILITY } from "../src/version.ts";
-import { createPreAccountDatabase } from "./legacy-settings-fixture.ts";
 import { privatePem, platformPem } from "./application-key-fixture.ts";
 import { withHttpFixture } from "./reconciliation-http-fixture.ts";
 
@@ -46,18 +44,13 @@ function latestContext(database: AppDatabase, action: string): StoredAuditContex
 }
 
 describe("permanent audit context and transaction integrity", () => {
-  it("upgrades a real schema 38 database without changing any historical audit bytes", async () => {
+  it("upgrades a real v1.1.0 (schema 52) database without changing historical audit payload bytes", async () => {
     const directory = mkdtempSync(join(tmpdir(), "perpay-audit-core-upgrade-"));
     const path = join(directory, "perpay.sqlite3");
-    const legacy = createPreAccountDatabase(path);
+    const legacy = createV1Database(path, { schemaVersion: 52 });
     let upgraded: AppDatabase | undefined;
     try {
       legacy.owner.write(db => {
-        for (const migration of migrations.filter(item => item.version >= 37 && item.version <= 38)) {
-          db.exec(migration.sql);
-          if (migration.postApply === "migrate_alipay_accounts_v1") migrateAlipayAccounts(db, MASTER_KEY);
-          db.prepare("INSERT INTO schema_migrations VALUES (?, ?, ?, ?)").run(migration.version, migration.name, migrationChecksum(migration), new Date().toISOString());
-        }
         db.prepare(`INSERT INTO audit_events(event_id, occurred_at, actor_type, actor_id, action, outcome, subject_type, subject_id, request_id, remote_address_hash, details_json, previous_hash, event_hash)
           VALUES (?, 1790000000000, 'SYSTEM', NULL, 'legacy.event', 'SUCCESS', NULL, NULL, NULL, NULL, '{"revision":1,"label":"旧链字节"}', NULL, ?)`).run(randomUUID(), "a".repeat(64));
         db.prepare(`INSERT INTO audit_events(event_id, occurred_at, actor_type, actor_id, action, outcome, subject_type, subject_id, request_id, remote_address_hash, details_json, previous_hash, event_hash)
@@ -72,11 +65,11 @@ describe("permanent audit context and transaction integrity", () => {
       assert.deepEqual(upgraded.read(db => db.prepare("SELECT * FROM audit_events ORDER BY sequence").all()), before);
       assert.equal(Number(upgraded.read(db => db.prepare("SELECT COUNT(*) AS n FROM audit_event_context").get()!.n)), 0);
       assert.equal(upgraded.read(db => inspectAuditContexts(db)), 0);
-      const backupPath = `${path}.pre-migration-v38-to-v${DATABASE_COMPATIBILITY.maximum}.sqlite3`;
+      const backupPath = `${path}.pre-migration-v52-to-v${DATABASE_COMPATIBILITY.maximum}.sqlite3`;
       assert.equal(existsSync(backupPath), true);
       const backup = new DatabaseSync(backupPath, { readOnly: true, readBigInts: true });
       try {
-        assert.equal(backup.prepare("SELECT max(version) AS version FROM schema_migrations").get()!.version, 38n);
+        assert.equal(backup.prepare("SELECT max(version) AS version FROM schema_migrations").get()!.version, 52n);
         assert.deepEqual(backup.prepare(`SELECT sequence, event_id, occurred_at, actor_type, actor_id, action, outcome,
           subject_type, subject_id, request_id, remote_address_hash, details_json FROM audit_events ORDER BY sequence`).all(), before);
       }

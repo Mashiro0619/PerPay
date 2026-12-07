@@ -230,7 +230,8 @@ describe("AppDatabase", () => {
       const database = await AppDatabase.open(databasePath);
       database.close();
       const raw = new DatabaseSync(databasePath);
-      raw.prepare("UPDATE schema_migrations SET checksum = 'changed' WHERE version = 1").run();
+      const updated = raw.prepare("UPDATE schema_migrations SET checksum = 'changed' WHERE version = (SELECT MAX(version) FROM schema_migrations)").run();
+      assert.equal(Number(updated.changes), 1);
       raw.close();
       await assert.rejects(() => AppDatabase.open(databasePath), /migration checksum mismatch/);
       assert.equal(existsSync(`${databasePath}-wal`), false);
@@ -263,56 +264,40 @@ describe("AppDatabase", () => {
     const directory = mkdtempSync(join(tmpdir(), "perpay-atomic-migration-"));
     const databasePath = join(directory, "database.sqlite3");
     try {
-      const { createPreAccountDatabase } = await import("./legacy-settings-fixture.ts");
-      const { RuntimeSecretCipher } = await import("../src/settings/crypto.ts");
-      const masterKey = Buffer.alloc(32, 0x22);
-      const fixture = createPreAccountDatabase(databasePath);
+      const { createV1Database } = await import("./v1-schema-fixture.ts");
+      const { UPGRADE_MIGRATIONS } = await import("../src/database/migrations.ts");
+      const fixture = createV1Database(databasePath, { schemaVersion: 51 });
+      fixture.owner.close();
+
+      // Inject invalid SQL into v53 so v52 runs first inside the batch and v53 fails.
+      const v53 = UPGRADE_MIGRATIONS.find((migration) => migration.version === 53) as { sql: string };
+      const originalSql = v53.sql;
+      v53.sql = `${originalSql}\nTHIS IS NOT VALID SQL;`;
       try {
-        const instanceId = fixture.owner.instanceId();
-        const cipher = new RuntimeSecretCipher(masterKey, instanceId);
-        const guard = cipher.createGuard();
-        const secret = cipher.encrypt("provider_private_key", 1, Buffer.from("legacy-private-key", "utf8"));
-        fixture.owner.write((connection) => {
-          connection.prepare(
-            `INSERT INTO runtime_master_key_guard(singleton_key, cipher_version, nonce, ciphertext, authentication_tag, created_at)
-             VALUES (1, ?, ?, ?, ?, ?)`,
-          ).run(guard.cipherVersion, guard.nonce, guard.ciphertext, guard.authenticationTag, Date.now());
-          connection.prepare(
-            `INSERT INTO runtime_secrets(secret_name, secret_version, cipher_version, nonce, ciphertext, authentication_tag, secret_fingerprint, updated_at)
-             VALUES ('provider_private_key', 1, ?, ?, ?, ?, ?, ?)`,
-          ).run(secret.cipherVersion, secret.nonce, secret.ciphertext, secret.authenticationTag, "a".repeat(64), Date.now());
-        });
+        await assert.rejects(() => AppDatabase.open(databasePath), /database migration 53/u);
       } finally {
-        fixture.owner.close();
+        v53.sql = originalSql;
       }
 
-      // Roll the seeded DB back to schema 35 so both v36 and v37 are pending.
-      const legacy = new DatabaseSync(databasePath, { readBigInts: true });
-      try {
-        legacy.exec("ALTER TABLE admin_sessions DROP COLUMN user_agent; ALTER TABLE admin_sessions DROP COLUMN source_address; DELETE FROM schema_migrations WHERE version = 36;");
-      } finally {
-        legacy.close();
-      }
-
-      // Opening without masterKey runs v36 inside the batch and fails on v37 (multiple_alipay_accounts).
-      await assert.rejects(() => AppDatabase.open(databasePath), /database migration 37/u);
-
-      // Verify v36 was rolled back atomically along with v37 — schema stays at v35!
+      // Verify v52 was rolled back atomically along with v53 — schema stays at v51!
       const inspect = new DatabaseSync(databasePath, { readOnly: true, readBigInts: true });
       try {
         const maxVersion = Number((inspect.prepare("SELECT max(version) AS version FROM schema_migrations").get() as { version: bigint }).version);
-        assert.equal(maxVersion, 35);
-        const columns = (inspect.prepare("PRAGMA table_info(admin_sessions)").all() as Array<{ name: string }>).map(row => row.name);
-        assert.equal(columns.includes("user_agent"), false);
-        assert.equal(columns.includes("source_address"), false);
+        assert.equal(maxVersion, 51);
+        const marker = inspect.prepare("SELECT value FROM system_metadata WHERE key = 'site_display_schema_version'").get();
+        assert.equal(marker, undefined);
       } finally {
         inspect.close();
       }
 
-      // Supplying the valid masterKey subsequently upgrades the untouched v35 DB cleanly.
-      const upgraded = await AppDatabase.open(databasePath, { masterKey });
+      // Reopening with valid v53 subsequently upgrades the untouched v51 DB cleanly.
+      const upgraded = await AppDatabase.open(databasePath);
       try {
         assert.equal(upgraded.integrityCheck().ok, true);
+        assert.equal(
+          upgraded.read((connection) => Number((connection.prepare("SELECT max(version) AS version FROM schema_migrations").get() as { version: bigint }).version)),
+          53,
+        );
       } finally {
         upgraded.close();
       }

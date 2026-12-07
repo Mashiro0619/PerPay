@@ -15,20 +15,20 @@ async function runPhase(phase, maximum) {
   assert.ok(start >= 0 && end > start, "upgrade and storage phases must remain inspectable");
   const schemaDeclaration = source.match(/^const candidateSchema = .+;$/m)?.[0] ?? "";
   const calls = [];
-  const report = { images: { rc1: { id: "rc1" }, candidate: { id: "candidate" } } };
+  const report = { images: { baseline: { id: "baseline" }, candidate: { id: "candidate" } } };
   const context = {
     DATABASE_COMPATIBILITY: { ...DATABASE_COMPATIBILITY, maximum },
     report,
     group: async name => ({ name, data: name + "-data", backups: name + "-backups", state: name + "-state", secrets: name + "-secrets" }),
     fixture: async (image, volumes, label, ...args) => {
       if (args[0] === "verify") assert.equal(args.find(value => value.startsWith("--schema=")),
-        `--schema=${image === "rc1" ? 38 : maximum}`, "verification image schema mismatch");
+        `--schema=${image === "baseline" ? 52 : maximum}`, "verification image schema mismatch");
       calls.push({ kind: "fixture", image, label, args });
       return { ok: true };
     },
     backup: async (image, volumes, label) => {
       calls.push({ kind: "backup", image, label });
-      return { label, schema: image === "rc1" ? 38 : maximum };
+      return { label, schema: image === "baseline" ? 52 : maximum };
     },
     restore: async (image, volumes, label, saved) => { calls.push({ kind: "restore", image, label, schema: saved.schema }); },
     application: async (image, volumes, label, checkpoint) => { calls.push({ kind: "application", image, label, checkpoint }); },
@@ -38,16 +38,16 @@ async function runPhase(phase, maximum) {
   return { calls, report };
 }
 
-test("upgrade verifies the declared candidate schema before and after restore while keeping the exact RC1 baseline", async () => {
+test("upgrade verifies the declared candidate schema before and after restore while keeping the exact v1.1.0 baseline", async () => {
   for (const maximum of [DATABASE_COMPATIBILITY.maximum, DATABASE_COMPATIBILITY.maximum + 1]) {
     const { calls, report } = await runPhase("upgrade", maximum);
     const verifies = calls.filter(call => call.kind === "fixture" && call.args[0] === "verify");
     assert.deepEqual(verifies.map(call => [call.image, call.args.find(value => value.startsWith("--schema="))]),
-      [["rc1", "--schema=38"], ["candidate", `--schema=${maximum}`], ["candidate", `--schema=${maximum}`], ["rc1", "--schema=38"]]);
-    assert.deepEqual(calls.filter(call => call.kind === "restore").map(call => call.schema), [maximum, 38]);
-    assert.equal(report.backups.beforeUpgrade.schema, 38);
+      [["baseline", "--schema=52"], ["candidate", `--schema=${maximum}`], ["candidate", `--schema=${maximum}`], ["baseline", "--schema=52"]]);
+    assert.deepEqual(calls.filter(call => call.kind === "restore").map(call => call.schema), [maximum, 52]);
+    assert.equal(report.backups.beforeUpgrade.schema, 52);
     assert.equal(report.backups.afterUpgrade.schema, maximum);
-    assert.ok(calls.some(call => call.kind === "application" && call.image === "rc1" && call.checkpoint === "base"));
+    assert.ok(calls.some(call => call.kind === "application" && call.image === "baseline" && call.checkpoint === "base"));
     assert.ok(calls.some(call => call.label === `verify-restored${maximum}`));
   }
 });
@@ -55,7 +55,7 @@ test("upgrade verifies the declared candidate schema before and after restore wh
 test("storage validates and restores the declared candidate schema without changing the historical data seed", async () => {
   for (const maximum of [DATABASE_COMPATIBILITY.maximum, DATABASE_COMPATIBILITY.maximum + 1]) {
     const { calls, report } = await runPhase("storage", maximum);
-    assert.deepEqual(calls[0], { kind: "fixture", image: "rc1", label: "rc1-storage-seed", args: ["seed", "--storage-history"] });
+    assert.deepEqual(calls[0], { kind: "fixture", image: "baseline", label: "v1-1-storage-seed", args: ["seed", "--storage-history"] });
     const verifies = calls.filter(call => call.kind === "fixture" && call.args[0] === "verify");
     assert.deepEqual(verifies.map(call => call.args.find(value => value.startsWith("--schema="))), [`--schema=${maximum}`, `--schema=${maximum}`]);
     assert.ok(verifies.every(call => call.image === "candidate" && call.args.includes("--checkpoint=base")));
