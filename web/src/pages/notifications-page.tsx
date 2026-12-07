@@ -77,8 +77,12 @@ function parseNotifySort(raw: string | null): NotifySortKey {
   return raw === "attempt_count" || raw === "next_attempt_at" ? raw : "created_at";
 }
 
-function isRetryableStatus(status: WebhookDeliveryStatus): boolean {
-  return status === "DEAD_LETTER" || status === "RETRY_WAIT" || status === "PENDING";
+function isRetryableRow(row: WebhookDeliverySummary): boolean {
+  return row.is_latest && row.status === "RETRY_WAIT";
+}
+
+function isBatchRedeliverableRow(row: WebhookDeliverySummary): boolean {
+  return !row.redelivery_blocked_reason && row.status === "DEAD_LETTER";
 }
 
 function renderHttpResultCell(row: WebhookDeliverySummary) {
@@ -239,9 +243,12 @@ export function NotificationsPage() {
     () => rows.filter((r) => selected.has(r.delivery_id)),
     [rows, selected],
   );
-  const selectedIdsArray = useMemo(() => selectedRows.map((r) => r.delivery_id), [selectedRows]);
   const retryableIds = useMemo(
-    () => selectedRows.filter((r) => isRetryableStatus(r.status)).map((r) => r.delivery_id),
+    () => selectedRows.filter(isRetryableRow).map((r) => r.delivery_id),
+    [selectedRows],
+  );
+  const redeliverableIds = useMemo(
+    () => selectedRows.filter(isBatchRedeliverableRow).map((r) => r.delivery_id),
     [selectedRows],
   );
 
@@ -270,8 +277,8 @@ export function NotificationsPage() {
   };
 
   const handleBatchRedeliver = async (reason: string) => {
-    if (selectedIdsArray.length === 0) return;
-    const sortedIds = [...selectedIdsArray].sort();
+    if (redeliverableIds.length === 0) return;
+    const sortedIds = [...redeliverableIds].sort();
     setBatchBusy(true);
     try {
       const opId = getOpKey({ siteId: siteId ?? null, ids: sortedIds, reason });
@@ -454,8 +461,9 @@ export function NotificationsPage() {
       >
         <TabsList ref={tabScrollRef} className="admin-scroll-fade flex-nowrap overflow-x-auto">
           {STATUS_TABS.map((t) => {
-            const badgeCount =
-              t.value === "DEAD_LETTER"
+            const badgeCount = dirty
+              ? 0
+              : t.value === "DEAD_LETTER"
                 ? globalDeadLetters
                 : t.value === "PENDING"
                   ? globalPending
@@ -466,6 +474,11 @@ export function NotificationsPage() {
                 {badgeCount > 0 && (
                   <Badge
                     variant="outline"
+                    title={
+                      t.value === "DEAD_LETTER"
+                        ? "当前最新批次失败条数（列表可能包含历史补发前的旧批次）"
+                        : undefined
+                    }
                     className="h-5 min-w-5 rounded-full bg-background px-1.5 text-xs text-foreground tabular-nums"
                   >
                     {badgeCount > 99 ? "99+" : count(badgeCount)}
@@ -648,7 +661,7 @@ export function NotificationsPage() {
             disabled={batchBusy || retryableIds.length === 0}
             title={
               retryableIds.length === 0
-                ? "当前所选均为已送达或发送中记录，可使用“补发”创建新批次"
+                ? "仅「等待重试」状态的最新批次支持立即重试"
                 : undefined
             }
             onClick={() => void handleBatchRetry()}
@@ -658,18 +671,25 @@ export function NotificationsPage() {
             ) : (
               <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
             )}
-            {retryableIds.length > 0 && retryableIds.length < selectedIdsArray.length
-              ? `重试 (${retryableIds.length})`
-              : "重试"}
+            {retryableIds.length > 0 && retryableIds.length < selectedRows.length
+              ? `立即重试 (${retryableIds.length})`
+              : "立即重试"}
           </Button>
           <Button
             type="button"
             size="sm"
-            disabled={batchBusy}
+            disabled={batchBusy || redeliverableIds.length === 0}
+            title={
+              redeliverableIds.length === 0
+                ? "批量补发仅支持未禁用的「投递失败」记录（已送达记录请在详情页单条补发）"
+                : undefined
+            }
             onClick={() => setBatchRedeliverOpen(true)}
           >
             <SendIcon data-icon="inline-start" aria-hidden="true" />
-            补发
+            {redeliverableIds.length > 0 && redeliverableIds.length < selectedRows.length
+              ? `新建补发 (${redeliverableIds.length})`
+              : "新建补发"}
           </Button>
         </SelectionBar>
       )}
@@ -677,8 +697,8 @@ export function NotificationsPage() {
       <ConfirmDialog
         open={batchRedeliverOpen}
         onOpenChange={setBatchRedeliverOpen}
-        title={`批量补发 ${selected.size} 条通知`}
-        description="系统将为每条可补发的记录创建新的投递批次，已被撤销确认的订单将自动跳过。"
+        title={`批量新建补发（${redeliverableIds.length} 条）`}
+        description="系统将为每条可补发的投递失败记录创建新的投递批次，已被撤销确认的订单将自动跳过。"
         confirmLabel="确认补发"
         pending={batchBusy}
         reasonLabel="补发原因"

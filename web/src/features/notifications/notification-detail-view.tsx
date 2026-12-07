@@ -136,8 +136,14 @@ export function NotificationDetailView({
     label: delivery.status,
     tone: "muted" as const,
   };
-  const canRetry = delivery.status === "RETRY_WAIT" || delivery.status === "PENDING";
-  const canRedeliver = !detail.redelivery_blocked_reason && delivery.status !== "LEASED";
+  const canRetry = detail.is_latest && delivery.status === "RETRY_WAIT";
+  const canRedeliver =
+    !detail.redelivery_blocked_reason &&
+    (delivery.status === "DEAD_LETTER" || delivery.status === "ACKNOWLEDGED");
+  const payloadOrderNo =
+    typeof (event.payload as Record<string, unknown> | null)?.merchant_order_no === "string"
+      ? String((event.payload as Record<string, unknown>).merchant_order_no)
+      : null;
   const reminderIgnored = Boolean(detail.reminder_ignored);
   const canToggleReminder =
     !demoReadOnly &&
@@ -231,7 +237,7 @@ export function NotificationDetailView({
           onClick={() => setRedeliverOpen(true)}
         >
           <SendIcon data-icon="inline-start" aria-hidden="true" />
-          重新补发
+          新建补发
         </Button>
       )}
       {canToggleReminder && (
@@ -527,8 +533,10 @@ export function NotificationDetailView({
                   <span>{formatLabel}</span>
                 </p>
                 <div className="flex flex-wrap items-center gap-2.5">
-                  <h1 className="text-[22px] leading-tight font-semibold tracking-[-0.025em] text-foreground md:text-2xl">
-                    {webhookEventLabel(event.event_type)}
+                  <h1 className="min-w-0 text-[22px] leading-tight font-semibold tracking-[-0.025em] text-foreground wrap-anywhere md:text-2xl">
+                    {payloadOrderNo
+                      ? `${payloadOrderNo} · ${webhookEventLabel(event.event_type)}`
+                      : `${webhookEventLabel(event.event_type)} · ${shortId(event.order_id)}`}
                   </h1>
                   <StatusPill
                     spec={statusMeta}

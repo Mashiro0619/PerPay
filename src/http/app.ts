@@ -273,7 +273,9 @@ export interface AppDependencies {
   readonly updateChecker?: {
     check(channel?: OfficialUpdateChannel, options?: { refresh?: boolean }): Promise<OfficialUpdateResult>;
   } | undefined;
-  readonly backupHealth?: (() => BackupHealth | PromiseLike<BackupHealth>) | undefined;
+  readonly backupHealth?:
+    | ((() => BackupHealth | PromiseLike<BackupHealth>) & { readonly invalidate?: () => void })
+    | undefined;
   readonly ledger?: LedgerStore | undefined;
   readonly ledgerNextRunAt?: (() => number | null) | undefined;
   readonly ledgerManualScan?: ((accountId?: string) => LedgerManualScanStatus) | undefined;
@@ -777,13 +779,26 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
 
   const adminSession = requireAdminSession(dependencies.identity, dependencies.config.secureCookies);
 
+  let invalidatedBackupJobId: string | null = null;
+  const syncBackupHealthForJob = (job: { readonly id: string; readonly kind: string; readonly status: string } | null | undefined) => {
+    if (!job || job.status !== "SUCCEEDED") return;
+    if (job.kind !== "BACKUP" && job.kind !== "DELETE_BACKUP" && job.kind !== "RESTORE") return;
+    if (invalidatedBackupJobId === job.id) return;
+    invalidatedBackupJobId = job.id;
+    dependencies.backupHealth?.invalidate?.();
+  };
+
   app.get("/api/admin/v1/maintenance/jobs", adminSession, context => {
     if (!dependencies.maintenance) throw new MaintenanceError(503, "maintenance_unavailable", "维护服务尚未启动");
-    return context.json({ data: dependencies.maintenance.state() });
+    const state = dependencies.maintenance.state();
+    syncBackupHealthForJob(state.latest);
+    return context.json({ data: state });
   });
   app.get("/api/admin/v1/maintenance/jobs/:id", adminSession, context => {
     if (!dependencies.maintenance) throw new MaintenanceError(503, "maintenance_unavailable", "维护服务尚未启动");
-    return context.json({ data: dependencies.maintenance.get(context.req.param("id")) });
+    const job = dependencies.maintenance.get(context.req.param("id"));
+    syncBackupHealthForJob(job);
+    return context.json({ data: job });
   });
   app.post("/api/admin/v1/maintenance/jobs", adminSession, async context => {
     requireSameOrigin(context, dependencies.config.publicOrigin);

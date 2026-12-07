@@ -14,6 +14,7 @@ export type * from "./generated/types.gen";
 export const sessionKey = ["session"] as const;
 let sessionGeneration = 0;
 let sessionController = new AbortController();
+let loggingOut = false;
 const requestGenerations = new WeakMap<Request, number>();
 const mutationGenerations = new WeakMap<object, number>();
 let restoreSessionHold: string | null = null;
@@ -36,6 +37,10 @@ export function setRestoreSessionHold(operationId: string | null): void {
 
 export function getSessionRequestGeneration(): number {
   return sessionGeneration;
+}
+
+export function setLoggingOut(active: boolean): void {
+  loggingOut = active;
 }
 
 export function invalidateSessionRequests(): void {
@@ -95,9 +100,21 @@ client.setConfig({
   fetch: (input, init) => {
     const unattended =
       input instanceof Request && input.headers.get("X-PerPay-Unattended") === "1";
-    if (!unattended) return globalThis.fetch(input, init);
-    const lowPriorityInit: PriorityRequestInit = { ...init, priority: "low" };
-    return globalThis.fetch(input, lowPriorityInit);
+    const baseSignal = input instanceof Request ? input.signal : init?.signal;
+    const mergedSignal =
+      baseSignal &&
+      baseSignal !== sessionController.signal &&
+      typeof AbortSignal !== "undefined" &&
+      typeof AbortSignal.any === "function"
+        ? AbortSignal.any([sessionController.signal, baseSignal])
+        : baseSignal;
+    if (!unattended && mergedSignal === baseSignal) return globalThis.fetch(input, init);
+    const nextInit: PriorityRequestInit = {
+      ...init,
+      ...(mergedSignal !== baseSignal ? { signal: mergedSignal } : {}),
+      ...(unattended ? { priority: "low" } : {}),
+    };
+    return globalThis.fetch(input, nextInit);
   },
 });
 
@@ -134,7 +151,12 @@ client.interceptors.request.use((request) => {
 client.interceptors.response.use((response, request) => {
   requireCurrentGeneration(requestGenerations.get(request));
   request.signal.throwIfAborted();
-  if (response.status === 401 && restoreSessionHold === null && !/\/session(?:\/login)?$|\/setup$/.test(new URL(request.url).pathname)) {
+  if (
+    response.status === 401 &&
+    !loggingOut &&
+    restoreSessionHold === null &&
+    !/\/session(?:\/(?:login|logout))?$|\/setup$/.test(new URL(request.url).pathname)
+  ) {
     window.dispatchEvent(new Event("perpay:session-expired"));
   }
   return response;

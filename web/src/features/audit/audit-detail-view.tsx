@@ -128,7 +128,7 @@ export function AuditDetailView({
       : null;
 
   return (
-    <div className="flex flex-col gap-5">
+    <div className="flex min-w-0 flex-col gap-5">
       <div className="flex flex-col gap-2 border-b border-border/75 pb-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
@@ -316,7 +316,7 @@ export function AuditDetailView({
               label="所属网站"
               value={
                 <Link
-                  to={`/sites/${encodeURIComponent(ev.site_id)}/overview`}
+                  to={`/sites/${encodeURIComponent(ev.site_id)}`}
                   className="text-foreground underline-offset-4 hover:underline"
                 >
                   {ev.site_name ?? shortId(ev.site_id)}
@@ -502,7 +502,9 @@ export function AuditDetailView({
                 <MetaRow
                   key={k}
                   label={label}
-                  labelClassName={label === k ? "font-mono text-xs" : undefined}
+                  labelClassName={
+                    label === k ? "max-w-[48%] shrink font-mono text-xs wrap-anywhere" : undefined
+                  }
                   value={
                     typeof v === "string" && v.length > 8 ? (
                       <CopyText subtle value={v} label={label} truncate />

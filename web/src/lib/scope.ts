@@ -11,7 +11,9 @@ export function scopedPath(path: string, clientId: string | null | undefined): s
   return `${siteBasePath(clientId)}${normalized}`;
 }
 
-/** Extract current site scope `clientId` when browsing `/sites/:clientId/**` (excluding `/sites/new` and `/sites/defaults`). */
+const RESERVED_SITE_SEGMENTS = new Set(["new", "defaults", "settings"]);
+
+/** Extract current site scope `clientId` when browsing `/sites/:clientId/**` (excluding reserved segments). */
 export function extractSiteScope(pathname: string): string | null {
   const match = /^\/sites\/([^/]+)(?:\/|$)/.exec(pathname);
   if (!match?.[1]) return null;
@@ -21,7 +23,7 @@ export function extractSiteScope(pathname: string): string | null {
   } catch {
     return null;
   }
-  if (raw === "new" || raw === "defaults") return null;
+  if (RESERVED_SITE_SEGMENTS.has(raw)) return null;
   return raw;
 }
 

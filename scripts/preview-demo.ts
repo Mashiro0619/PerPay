@@ -537,6 +537,7 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
             paymentRevision: currentSettings.instanceSnapshot().paymentRevision, activeProviderAccountKey: providerAccountKey,
             scanIntervalMilliseconds: 60_000, maximumSuccessAgeMilliseconds: 120_000 }),
           ledgerHealth: healthy,
+          ledgerManualScan: () => ({ available: false, unavailable_reason: "demo_read_only", request: null }),
           accountHealth: () => ({ state: "healthy", lastSuccessAt: liveNow() - 2000, lastErrorCode: null, collectionReady: true }),
           reconciliationHealth: () => ({ ...healthy(), pendingOrders: systemAnalytics(currentDb, 7, liveNow()).pending.orders, continuationPending: false }),
           webhookHealth: () => ({ ...healthy(), pendingDeliveries: currentWebhooks.counts().pending, deadLetters: currentWebhooks.counts().dead }),

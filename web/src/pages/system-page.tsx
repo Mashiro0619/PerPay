@@ -106,6 +106,7 @@ export function SystemPage() {
 
   const [updateChannel, setUpdateChannel] = useState<"stable" | "prerelease">("stable");
   const [refreshingUpdate, setRefreshingUpdate] = useState(false);
+  const [refreshingStatus, setRefreshingStatus] = useState(false);
 
   const maintenanceQuery = useQuery<MaintenanceState>({
     queryKey: maintenanceKey,
@@ -314,6 +315,19 @@ export function SystemPage() {
     }
   };
 
+  const handleRefreshAll = async () => {
+    setRefreshingStatus(true);
+    try {
+      await Promise.all([
+        queryClient.refetchQueries({ queryKey: statusKey }),
+        queryClient.refetchQueries({ queryKey: maintenanceKey }),
+        queryClient.refetchQueries({ queryKey: ["backup-files"] }),
+      ]);
+    } finally {
+      setRefreshingStatus(false);
+    }
+  };
+
   const handleForceCheckUpdate = async () => {
     setRefreshingUpdate(true);
     try {
@@ -321,7 +335,15 @@ export function SystemPage() {
         api.checkOfficialUpdate({ query: { channel: updateChannel, refresh: true } }),
       );
       queryClient.setQueryData(["official-update", updateChannel], res);
-      toast.add({ title: "已完成版本检查", type: "success" });
+      if (res.data.status === "disabled") {
+        toast.add({
+          title: "当前环境已禁用版本检查",
+          description: OFFICIAL_UPDATE_DISABLED_LABEL[res.data.reason] ?? res.data.reason,
+          type: "info",
+        });
+      } else {
+        toast.add({ title: "已完成版本检查", type: "success" });
+      }
     } catch (err) {
       toast.add({
         title: "检查更新失败",
@@ -399,7 +421,7 @@ export function SystemPage() {
         summary: `最近同步 ${formatRelativeAge(status.ledger.last_success_age_milliseconds)} · 连续失败 ${status.ledger.consecutive_failures} 次`,
         link:
           ledgerConflicts > 0
-            ? { to: "/ledger?tab=conflicts", label: `冲突 ${count(ledgerConflicts)}` }
+            ? { to: "/work-items?type=LEDGER_CONFLICT", label: `待处理冲突 ${count(ledgerConflicts)}` }
             : { to: "/ledger", label: "查看流水" },
         error: status.ledger.diagnostics?.latest_failure
           ? `${SCAN_KIND_LABEL[status.ledger.diagnostics.latest_failure.scan_kind] ?? status.ledger.diagnostics.latest_failure.scan_kind} · ${status.ledger.diagnostics.latest_failure.reason}`
@@ -416,8 +438,8 @@ export function SystemPage() {
         summary: `最近运行 ${formatRelativeAge(status.reconciliation.last_success_age_milliseconds)} · 待付订单 ${count(status.reconciliation.pending_orders)}`,
         link:
           financialExceptions > 0
-            ? { to: "/ledger?tab=exceptions", label: `异常 ${count(financialExceptions)}` }
-            : { to: "/orders?tab=pending", label: "待付订单" },
+            ? { to: "/work-items?type=FINANCIAL_EXCEPTION", label: `待处理异常 ${count(financialExceptions)}` }
+            : { to: "/orders?tab=unpaid", label: "待付订单" },
         error: status.reconciliation.last_error_code
           ? `错误码：${status.reconciliation.last_error_code}`
           : null,
@@ -431,12 +453,12 @@ export function SystemPage() {
         summary:
           status.webhook.dead_letters > 0
             ? `待投递 ${count(status.webhook.pending_deliveries)} · 连续错误 ${status.webhook.consecutive_failures} 次`
-            : `待投递 ${count(status.webhook.pending_deliveries)} · 活跃死信 0 · 连续错误 ${status.webhook.consecutive_failures} 次`,
+            : `待投递 ${count(status.webhook.pending_deliveries)} · 失败通知 0 · 连续错误 ${status.webhook.consecutive_failures} 次`,
         link:
           status.webhook.dead_letters > 0
             ? {
                 to: "/notifications?status=DEAD_LETTER",
-                label: `活跃死信 ${count(status.webhook.dead_letters)}`,
+                label: `失败通知 ${count(status.webhook.dead_letters)}`,
               }
             : { to: "/notifications", label: "通知队列" },
         error: status.webhook.last_error_code
@@ -456,7 +478,12 @@ export function SystemPage() {
     ];
   }, [status]);
 
+  const failedAccountsCount = (status?.alipay_accounts ?? []).filter(
+    (a) => a.enabled && a.configured && a.last_check && !a.last_check.ok,
+  ).length;
+  const openWorkItemsTotal = status?.work_items?.total ?? 0;
   const healthyCount = serviceRows.filter((s) => s.ok).length;
+  const hasAttention = failedAccountsCount > 0 || openWorkItemsTotal > 0;
 
   const backupCols = useMemo<ColumnDef<ManagedBackupFile>[]>(
     () => [
@@ -612,11 +639,21 @@ export function SystemPage() {
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
             <div className="flex items-center gap-2">
               <StatusPill
-                label={`${healthyCount}/${serviceRows.length} 项服务正常`}
-                tone={
+                label={
                   !status.database.ok
+                    ? "数据库异常"
+                    : healthyCount < serviceRows.length
+                      ? `${healthyCount}/${serviceRows.length} 项服务正常`
+                      : failedAccountsCount > 0
+                        ? `收款账号连接异常 (${failedAccountsCount})`
+                        : openWorkItemsTotal > 0
+                          ? `服务正常 · ${count(openWorkItemsTotal)} 项待处理`
+                          : `${healthyCount}/${serviceRows.length} 项服务正常`
+                }
+                tone={
+                  !status.database.ok || failedAccountsCount > 0
                     ? "danger"
-                    : healthyCount === serviceRows.length
+                    : healthyCount === serviceRows.length && !hasAttention
                       ? "success"
                       : "warning"
                 }
@@ -642,10 +679,15 @@ export function SystemPage() {
             type="button"
             variant="ghost"
             size="xs"
+            disabled={refreshingStatus}
             className="text-muted-foreground hover:text-foreground"
-            onClick={() => void refetchStatus()}
+            onClick={() => void handleRefreshAll()}
           >
-            <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
+            <RefreshCwIcon
+              data-icon="inline-start"
+              aria-hidden="true"
+              className={refreshingStatus ? "animate-spin" : undefined}
+            />
             刷新状态
           </Button>
         </div>
@@ -795,7 +837,16 @@ export function SystemPage() {
                   type="button"
                   variant="outline"
                   size="xs"
-                  disabled={refreshingUpdate || Boolean(restoreHold)}
+                  disabled={
+                    refreshingUpdate ||
+                    Boolean(restoreHold) ||
+                    official?.status === "disabled"
+                  }
+                  title={
+                    official?.status === "disabled"
+                      ? (OFFICIAL_UPDATE_DISABLED_LABEL[official.reason] ?? official.reason)
+                      : undefined
+                  }
                   onClick={() => void handleForceCheckUpdate()}
                 >
                   {refreshingUpdate ? (

@@ -205,8 +205,9 @@ export function OrderDetailView({
   const isTerminal = order.payment.status === "CONFIRMED" || isTerminalUnpaid;
   const canClose = isLivePending;
   const canRefundMark =
-    (order.payment.status === "CONFIRMED" || order.payment.status === "DISPUTED") &&
-    order.payment.received_amount_cents !== null;
+    order.refund_mark.marked ||
+    ((order.payment.status === "CONFIRMED" || order.payment.status === "DISPUTED") &&
+      (order.payment.received_amount_cents ?? 0) > 0);
   const canManualSettle = order.payment.status !== "CONFIRMED";
   const openExceptions = order.reconciliation.exceptions.filter((e) => e.status === "OPEN");
   const hasOffset = order.payable_amount_cents !== order.requested_amount_cents;
@@ -661,8 +662,10 @@ export function OrderDetailView({
               label: d.status,
               tone: "muted" as const,
             };
-            const canRetry = d.status === "RETRY_WAIT" || d.status === "PENDING";
-            const canRedeliver = !item.redelivery_blocked_reason && d.status !== "LEASED";
+            const canRetry = item.is_latest && d.status === "RETRY_WAIT";
+            const canRedeliver =
+              !item.redelivery_blocked_reason &&
+              (d.status === "DEAD_LETTER" || d.status === "ACKNOWLEDGED");
             const lastHttp = item.attempts[0]?.http_status ?? null;
             return (
               <div key={d.delivery_id} className="flex flex-col gap-2 px-4 py-3">

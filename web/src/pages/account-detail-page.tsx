@@ -84,6 +84,7 @@ export function AccountDetailPage() {
   const [checking, setChecking] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [keyBusy, setKeyBusy] = useState(false);
+  const [rotateKeyOpen, setRotateKeyOpen] = useState(false);
   const [activateOpen, setActivateOpen] = useState(false);
   const [activatePubKey, setActivatePubKey] = useState("");
   const [publicKeyOpen, setPublicKeyOpen] = useState(false);
@@ -102,6 +103,7 @@ export function AccountDetailPage() {
   };
 
   useEffect(() => {
+    setRotateKeyOpen(false);
     setActivateOpen(false);
     setActivatePubKey("");
     setPublicKeyOpen(false);
@@ -287,25 +289,36 @@ export function AccountDetailPage() {
     }
   };
 
-  const handleRegeneratePending = async () => {
-    if (!account?.pending_application_key) return;
+  const handleStartRotateKey = async () => {
+    if (!account?.application_key_fingerprint) return;
     setKeyBusy(true);
     try {
+      const changeId =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
       const res = await result(
         api.regenerateAlipayAccountApplicationKey({
           path: { accountId: account.id },
           body: {
             revision: account.revision,
-            change_id: account.pending_application_key.change_id,
-            base_fingerprint: account.pending_application_key.fingerprint,
+            change_id: changeId,
+            base_fingerprint: account.application_key_fingerprint,
           },
         }),
       );
       applyAccount(res.data, true);
-      toast.add({ title: "已重新生成待启用公钥", type: "success" });
+      setRotateKeyOpen(false);
+      toast.add({
+        title: res.data.pending_application_key ? "已生成待启用新密钥" : "已更换应用密钥对",
+        description: res.data.pending_application_key
+          ? "请先将新应用公钥上传至支付宝开放平台，再点击「验证并启用」。"
+          : undefined,
+        type: "success",
+      });
     } catch (err) {
       toast.add({
-        title: "重新生成失败",
+        title: "更换密钥失败",
         description: err instanceof Error ? err.message : undefined,
         type: "error",
       });
@@ -430,10 +443,12 @@ export function AccountDetailPage() {
   }
 
   const pendingKey = account.pending_application_key;
-  const inputDisabled = demoReadOnly || saving;
+  const isLegacySandbox = account.environment === "SANDBOX";
+  const inputDisabled = demoReadOnly || saving || isLegacySandbox;
   const mutationBusy = saving || keyBusy || deleting;
   const readiness = accountReadinessItems(account);
   const missingReadiness = readiness.filter((r) => !r.done);
+  const checkFailed = Boolean(account.last_check && !account.last_check.ok);
   const manualScan = status?.ledger.manual_scan;
   const globalScanInFlight = Boolean(status?.ledger.in_flight || manualScan?.request);
   const globalScanBlocked =
@@ -450,8 +465,26 @@ export function AccountDetailPage() {
           title={account.name}
           badge={
             <StatusPill
-              label={!account.enabled ? "已停用" : account.configured ? "已就绪" : "待完善"}
-              tone={!account.enabled ? "muted" : account.configured ? "success" : "warning"}
+              label={
+                isLegacySandbox
+                  ? "旧沙箱账号"
+                  : !account.enabled
+                    ? "已停用"
+                    : !account.configured
+                      ? "待完善"
+                      : checkFailed
+                        ? "连接异常"
+                        : "已就绪"
+              }
+              tone={
+                isLegacySandbox || checkFailed
+                  ? "danger"
+                  : !account.enabled
+                    ? "muted"
+                    : account.configured
+                      ? "success"
+                      : "warning"
+              }
             />
           }
           subtitle={
@@ -490,7 +523,17 @@ export function AccountDetailPage() {
                   type="button"
                   variant="outline"
                   size="sm"
-                  disabled={checking || !account.configured}
+                  title={
+                    manualScan?.unavailable_reason === "demo_read_only"
+                      ? "本地演示环境未连接支付宝，无法检测连接"
+                      : undefined
+                  }
+                  disabled={
+                    checking ||
+                    !account.configured ||
+                    isLegacySandbox ||
+                    manualScan?.unavailable_reason === "demo_read_only"
+                  }
                   onClick={() => void handleCheck()}
                 >
                   {checking ? (
@@ -524,6 +567,15 @@ export function AccountDetailPage() {
             ) : undefined
           }
         />
+
+        {isLegacySandbox && (
+          <Alert variant="destructive">
+            <AlertTitle>旧版沙箱账号已停止支持</AlertTitle>
+            <AlertDescription>
+              当前版本仅支持支付宝正式环境账号。请新建正式环境收款账号并将业务网站迁移过去，本记录仅供历史查阅。
+            </AlertDescription>
+          </Alert>
+        )}
 
         {account.last_check && !account.last_check.ok && (
           <Alert variant="destructive">
@@ -679,7 +731,12 @@ export function AccountDetailPage() {
                     onClick={() => setQrZoomOpen(true)}
                     className="h-auto shrink-0 self-start rounded-lg border bg-white p-2 hover:bg-white hover:ring-2 hover:ring-ring/40"
                   >
-                    <QrCode value={codePayload.trim()} className="size-20" label="收款码预览" />
+                    <QrCode
+                      value={codePayload.trim()}
+                      className="size-20"
+                      label="收款码预览"
+                      decorative
+                    />
                   </Button>
                 )}
               </div>
@@ -739,12 +796,19 @@ export function AccountDetailPage() {
                       查看公钥
                     </Button>
                   )}
-                  {!demoReadOnly && !pendingKey && (
+                  {!demoReadOnly && !pendingKey && !isLegacySandbox && (
                     <Button
                       type="button"
+                      variant={account.application_public_key ? "outline" : "default"}
                       size="sm"
                       disabled={mutationBusy}
-                      onClick={() => void handleGenerateKey()}
+                      onClick={() => {
+                        if (account.application_public_key) {
+                          setRotateKeyOpen(true);
+                        } else {
+                          void handleGenerateKey();
+                        }
+                      }}
                     >
                       {keyBusy && <Spinner data-icon="inline-start" aria-hidden="true" />}
                       {account.application_public_key ? "更换密钥对" : "生成密钥对"}
@@ -792,21 +856,11 @@ export function AccountDetailPage() {
                         size="sm"
                         disabled={mutationBusy}
                         onClick={() => {
-                          setActivatePubKey(platformPublicKey || account.platform_public_key || "");
+                          setActivatePubKey("");
                           setActivateOpen(true);
                         }}
                       >
                         验证并启用
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={mutationBusy}
-                        onClick={() => void handleRegeneratePending()}
-                      >
-                        {keyBusy && <Spinner data-icon="inline-start" aria-hidden="true" />}
-                        重新生成
                       </Button>
                       <Button
                         type="button"
@@ -1009,6 +1063,16 @@ export function AccountDetailPage() {
             <DialogFooter showCloseButton />
           </DialogContent>
         </Dialog>
+
+        <ConfirmDialog
+          open={rotateKeyOpen}
+          onOpenChange={setRotateKeyOpen}
+          title="更换应用密钥对"
+          description="系统将先生成一组待启用新密钥，当前线上收款不会中断。你需要将新应用公钥上传至支付宝开放平台，再点击「验证并启用」完成切换。"
+          confirmLabel="生成新密钥"
+          pending={keyBusy}
+          onConfirm={handleStartRotateKey}
+        />
 
         <ConfirmDialog
           open={deleteOpen}

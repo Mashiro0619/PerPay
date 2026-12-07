@@ -261,24 +261,34 @@ export function AccountsPage() {
             )}
           >
             {accounts.map((acc) => {
-              const readyMeta = !acc.enabled
-                ? { label: "已停用", tone: "muted" as const }
-                : acc.configured
-                  ? { label: "已就绪", tone: "success" as const }
-                  : { label: "待完善", tone: "warning" as const };
+              const checkFailed = Boolean(acc.last_check && !acc.last_check.ok);
+              const isLegacySandbox = acc.environment === "SANDBOX";
+              const readyMeta = isLegacySandbox
+                ? { label: "旧沙箱账号", tone: "danger" as const }
+                : !acc.enabled
+                  ? { label: "已停用", tone: "muted" as const }
+                  : !acc.configured
+                    ? { label: "待完善", tone: "warning" as const }
+                    : checkFailed
+                      ? { label: "连接异常", tone: "danger" as const }
+                      : { label: "已就绪", tone: "success" as const };
               const hMeta = acc.health
-                ? (HEALTH_STATE_META[acc.health.state] ?? {
-                    label: acc.health.state,
-                    tone: "muted" as const,
-                  })
+                ? checkFailed
+                  ? { label: "连接异常", tone: "danger" as const }
+                  : (HEALTH_STATE_META[acc.health.state] ?? {
+                      label: acc.health.state,
+                      tone: "muted" as const,
+                    })
                 : null;
               const detailTo = `/accounts/${encodeURIComponent(acc.id)}`;
               const readiness = accountReadinessItems(acc);
               const doneCount = readiness.filter((r) => r.done).length;
+              const demoUnconnected = status?.ledger.manual_scan?.unavailable_reason === "demo_read_only";
               const scanDisabled =
                 scanningId === acc.id ||
                 !acc.configured ||
                 !acc.enabled ||
+                isLegacySandbox ||
                 Boolean(globalScanBlockedReason);
 
               return (
@@ -317,6 +327,7 @@ export function AccountsPage() {
                               border={1}
                               className="size-full"
                               label={`${acc.name} 收款码`}
+                              decorative
                             />
                           </Button>
                         ) : (
@@ -477,7 +488,8 @@ export function AccountsPage() {
                           variant="ghost"
                           size="xs"
                           className="text-muted-foreground hover:text-foreground"
-                          disabled={checkingId === acc.id || !acc.configured}
+                          title={demoUnconnected ? "本地演示环境未连接支付宝，无法检测连接" : undefined}
+                          disabled={checkingId === acc.id || !acc.configured || isLegacySandbox || demoUnconnected}
                           onClick={() => void handleCheck(acc.id)}
                         >
                           {checkingId === acc.id ? (

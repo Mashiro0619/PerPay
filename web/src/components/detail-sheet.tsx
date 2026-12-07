@@ -65,6 +65,40 @@ export function DetailSheet({
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const resetToken = scrollResetKey ?? fullPageTo ?? title;
 
+  // Retain last open content while closing so slide-out animations never flash empty placeholders ("—").
+  const snapshotRef = useRef({
+    title,
+    description,
+    headerBadge,
+    position,
+    fullPageTo,
+    fullPageState,
+    children,
+    footer,
+  });
+  if (open) {
+    snapshotRef.current = {
+      title,
+      description,
+      headerBadge,
+      position,
+      fullPageTo,
+      fullPageState,
+      children,
+      footer,
+    };
+  }
+  const view = open ? {
+    title,
+    description,
+    headerBadge,
+    position,
+    fullPageTo,
+    fullPageState,
+    children,
+    footer,
+  } : snapshotRef.current;
+
   useEffect(() => {
     if (open && bodyRef.current) {
       bodyRef.current.scrollTop = 0;
@@ -137,21 +171,21 @@ export function DetailSheet({
           <div className="flex min-w-0 flex-1 flex-col gap-1">
             <div className="flex min-w-0 items-center gap-2">
               <SheetTitle className="truncate text-base font-semibold tracking-tight">
-                {title}
+                {view.title}
               </SheetTitle>
-              {headerBadge}
+              {view.headerBadge}
             </div>
-            <SheetDescription className={description ? "truncate text-xs" : "sr-only"}>
-              {description ?? title}
+            <SheetDescription className={view.description ? "truncate text-xs" : "sr-only"}>
+              {view.description ?? view.title}
             </SheetDescription>
           </div>
           <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
-            {position && position.total > 0 && position.current > 0 && (
+            {view.position && view.position.total > 0 && view.position.current > 0 && (
               <span
-                aria-label={`第 ${position.current} 条，共 ${position.total} 条`}
+                aria-label={`第 ${view.position.current} 条，共 ${view.position.total} 条`}
                 className="mr-1 hidden text-xs text-muted-foreground tabular-nums sm:inline"
               >
-                {position.current} / {position.total}
+                {view.position.current} / {view.position.total}
               </span>
             )}
             {(onPrev || onNext) && (
@@ -200,13 +234,13 @@ export function DetailSheet({
                 </Tooltip>
               </>
             )}
-            {fullPageTo && (
+            {view.fullPageTo && (
               <Tooltip>
                 <TooltipTrigger
                   render={
                     <Link
-                      to={fullPageTo}
-                      state={fullPageState}
+                      to={view.fullPageTo}
+                      state={view.fullPageState}
                       aria-label="在新页面展开完整详情"
                       className={buttonVariants({ variant: "ghost", size: "icon-sm" })}
                     />
@@ -238,14 +272,14 @@ export function DetailSheet({
 
         <div
           ref={bodyRef}
-          className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-4 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:px-5 sm:pt-5 sm:pb-[calc(1.25rem+env(safe-area-inset-bottom))]"
+          className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-4 pt-4 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:px-5 sm:pt-5 sm:pb-[calc(1.25rem+env(safe-area-inset-bottom))]"
         >
-          {children}
+          {view.children}
         </div>
 
-        {footer && (
+        {view.footer && (
           <div className="flex shrink-0 items-center justify-end gap-2 border-t bg-muted/50 px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:px-5">
-            {footer}
+            {view.footer}
           </div>
         )}
       </SheetContent>

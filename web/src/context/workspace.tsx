@@ -123,7 +123,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const workItemsSummaryQuery = useQuery({
     queryKey: workItemsSummaryKey(siteId),
-    enabled: enabled && siteId !== null,
+    enabled:
+      enabled &&
+      siteId !== null &&
+      (!sitesQuery.isSuccess || sitesQuery.data.data.some((s) => s.client_id === siteId)),
     staleTime: 20_000,
     refetchInterval: 45_000,
     queryFn: ({ signal }) => fetchWorkItemsSummary(siteId, signal),

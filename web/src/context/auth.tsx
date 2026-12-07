@@ -17,6 +17,7 @@ import {
   queryClient,
   result,
   sessionKey,
+  setLoggingOut,
   subscribeRestoreSessionHold,
 } from "@/api/client";
 import { isReadOnlyDemo, previewInstanceChanged } from "@/demo-mode";
@@ -171,7 +172,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const logout = useCallback(async () => {
+    setLoggingOut(true);
     try {
+      await queryClient.cancelQueries();
       await result(api.logoutAdministratorSession({ body: {} }));
     } catch {
       // Clear local client state even if session already expired server-side.
@@ -180,6 +183,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       clearNonSessionCache();
       queryClient.setQueryData<AdminSession | null>(sessionKey, null);
       setExpiredNotice(null);
+      setLoggingOut(false);
     }
   }, [clearNonSessionCache]);
 

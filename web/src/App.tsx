@@ -1,5 +1,5 @@
 import { Component, lazy, Suspense, useEffect, type ReactNode } from "react";
-import { BrowserRouter, Navigate, Route, Routes } from "react-router";
+import { BrowserRouter, Navigate, Route, Routes, useParams } from "react-router";
 import { useSystemName } from "@/branding";
 import { AppShell } from "@/components/app-shell";
 import { ErrorState } from "@/components/error-state";
@@ -9,7 +9,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Toaster } from "@/components/ui/toast";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { AuthProvider, useAuth } from "@/context/auth";
-import { WorkspaceProvider } from "@/context/workspace";
+import { WorkspaceProvider, useWorkspace } from "@/context/workspace";
 import { AuthPage } from "@/pages/auth-page";
 
 const OverviewPage = lazy(() =>
@@ -149,6 +149,18 @@ class AdminErrorBoundary extends Component<
   }
 }
 
+function SiteScopeGuard({ children }: { children: ReactNode }) {
+  const { clientId = "" } = useParams();
+  const { sites, sitesLoading } = useWorkspace();
+  if (clientId === "settings" || clientId === "new" || clientId === "defaults") {
+    return <NotFoundPage />;
+  }
+  if (!sitesLoading && sites.length > 0 && !sites.some((s) => s.client_id === clientId)) {
+    return <NotFoundPage />;
+  }
+  return <>{children}</>;
+}
+
 function AdminRoutes() {
   const { initialized, session, sessionError, retrySession, loading, restoreHold } = useAuth();
 
@@ -207,18 +219,19 @@ function AdminRoutes() {
           <Route path="/sites" element={<SitesPage />} />
           <Route path="/sites/new" element={<SiteCreatePage />} />
           <Route path="/sites/defaults" element={<Navigate to="/settings/site-defaults" replace />} />
-          <Route path="/sites/:clientId" element={<OverviewPage />} />
-          <Route path="/sites/:clientId/work-items" element={<WorkItemsPage />} />
-          <Route path="/sites/:clientId/orders" element={<OrdersPage />} />
-          <Route path="/sites/:clientId/orders/:orderId" element={<OrderDetailPage />} />
-          <Route path="/sites/:clientId/notifications" element={<NotificationsPage />} />
-          <Route path="/sites/:clientId/notifications/:deliveryId" element={<NotificationDetailPage />} />
-          <Route path="/sites/:clientId/reconciliation/exceptions/:exceptionId" element={<ExceptionDetailPage />} />
-          <Route path="/sites/:clientId/reconciliation/matches/:paymentMatchId" element={<MatchDetailPage />} />
-          <Route path="/sites/:clientId/reconciliation/candidates/:candidateId" element={<CandidateDetailPage />} />
-          <Route path="/sites/:clientId/reconciliation/ledger/:ledgerEntryId" element={<ReconciliationLedgerPage />} />
-          <Route path="/sites/:clientId/settings" element={<SiteSettingsPage />} />
-          <Route path="/sites/:clientId/settings/:section" element={<SiteSettingsPage />} />
+          <Route path="/sites/settings/*" element={<NotFoundPage />} />
+          <Route path="/sites/:clientId" element={<SiteScopeGuard><OverviewPage /></SiteScopeGuard>} />
+          <Route path="/sites/:clientId/work-items" element={<SiteScopeGuard><WorkItemsPage /></SiteScopeGuard>} />
+          <Route path="/sites/:clientId/orders" element={<SiteScopeGuard><OrdersPage /></SiteScopeGuard>} />
+          <Route path="/sites/:clientId/orders/:orderId" element={<SiteScopeGuard><OrderDetailPage /></SiteScopeGuard>} />
+          <Route path="/sites/:clientId/notifications" element={<SiteScopeGuard><NotificationsPage /></SiteScopeGuard>} />
+          <Route path="/sites/:clientId/notifications/:deliveryId" element={<SiteScopeGuard><NotificationDetailPage /></SiteScopeGuard>} />
+          <Route path="/sites/:clientId/reconciliation/exceptions/:exceptionId" element={<SiteScopeGuard><ExceptionDetailPage /></SiteScopeGuard>} />
+          <Route path="/sites/:clientId/reconciliation/matches/:paymentMatchId" element={<SiteScopeGuard><MatchDetailPage /></SiteScopeGuard>} />
+          <Route path="/sites/:clientId/reconciliation/candidates/:candidateId" element={<SiteScopeGuard><CandidateDetailPage /></SiteScopeGuard>} />
+          <Route path="/sites/:clientId/reconciliation/ledger/:ledgerEntryId" element={<SiteScopeGuard><ReconciliationLedgerPage /></SiteScopeGuard>} />
+          <Route path="/sites/:clientId/settings" element={<SiteScopeGuard><SiteSettingsPage /></SiteScopeGuard>} />
+          <Route path="/sites/:clientId/settings/:section" element={<SiteScopeGuard><SiteSettingsPage /></SiteScopeGuard>} />
 
           <Route path="/accounts" element={<AccountsPage />} />
           <Route path="/accounts/:accountId" element={<AccountDetailPage />} />

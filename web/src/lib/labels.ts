@@ -165,7 +165,7 @@ export const BACKUP_ERROR_STAGE_LABEL: Record<string, string> = {
 };
 
 export const MANUAL_SCAN_UNAVAILABLE_LABEL: Record<string, string> = {
-  demo_read_only: "只读演示模式不支持手动查账",
+  demo_read_only: "本地演示环境未连接支付宝，暂不支持手动查账",
   not_configured: "尚未完成收款账号密钥配置",
   account_disabled: "该收款账号已停用",
   transitioning: "查账服务正在启动或切换状态，请稍候",
