@@ -21,7 +21,6 @@ import {
   SettingsIcon,
   SlidersHorizontalIcon,
   WalletCardsIcon,
-  ZapIcon,
 } from "lucide-react";
 import { cn } from "cn";
 import { useSystemName } from "@/branding";
@@ -660,7 +659,7 @@ function SiteHeader({
 }) {
   const location = useLocation();
   const { demoReadOnly } = useAuth();
-  const { siteId, activeSite, status, setCommandOpen, openTestPayment } = useWorkspace();
+  const { siteId, activeSite, setCommandOpen } = useWorkspace();
   const { state: sidebarState } = useSidebar();
   const fromState = (location.state as { from?: string } | null)?.from;
 
@@ -770,18 +769,6 @@ function SiteHeader({
               {shortcutDisplay}
             </Kbd>
           </Button>
-          {!demoReadOnly && status?.configured && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="hidden h-8 gap-1.5 px-2.5 text-xs lg:inline-flex"
-              onClick={() => openTestPayment(siteId ?? undefined)}
-            >
-              <ZapIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
-              <span>测试收款</span>
-            </Button>
-          )}
           <Button
             type="button"
             variant="ghost"

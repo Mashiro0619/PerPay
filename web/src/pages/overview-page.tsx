@@ -1047,41 +1047,31 @@ export function OverviewPage() {
               {workItemsLoading ? (
                 <span className="text-muted-foreground">加载中…</span>
               ) : !siteId && workItemsSummary ? (
-                <>
-                  <span className="font-medium text-foreground">
-                    {workItemCount > 0 ? "点击分类快速核对" : "当前无积压异常"}
-                  </span>
-                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-muted-foreground">
-                    <Link
-                      to="/work-items?type=FINANCIAL_EXCEPTION"
-                      className="inline-flex min-h-6 items-center gap-1 transition-colors hover:text-foreground hover:underline"
-                    >
-                      <span aria-hidden="true" className="size-1.5 rounded-full bg-warning-foreground" />
-                      异常 {count(workItemsSummary.financial_exceptions)}
-                    </Link>
-                    <Link
-                      to="/work-items?type=LEDGER_CONFLICT"
-                      className="inline-flex min-h-6 items-center gap-1 transition-colors hover:text-foreground hover:underline"
-                    >
-                      <span aria-hidden="true" className="size-1.5 rounded-full bg-danger-foreground" />
-                      冲突 {count(workItemsSummary.ledger_conflicts)}
-                    </Link>
-                    <Link
-                      to="/work-items?type=NOTIFICATION_FAILURE"
-                      className="inline-flex min-h-6 items-center gap-1 transition-colors hover:text-foreground hover:underline"
-                    >
-                      <span aria-hidden="true" className="size-1.5 rounded-full bg-foreground/65" />
-                      通知 {count(workItemsSummary.notification_failures)}
-                    </Link>
-                  </div>
-                </>
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-muted-foreground">
+                  <Link
+                    to="/work-items?type=FINANCIAL_EXCEPTION"
+                    className="inline-flex min-h-6 items-center gap-1 transition-colors hover:text-foreground hover:underline"
+                  >
+                    <span aria-hidden="true" className="size-1.5 rounded-full bg-warning-foreground" />
+                    异常 {count(workItemsSummary.financial_exceptions)}
+                  </Link>
+                  <Link
+                    to="/work-items?type=LEDGER_CONFLICT"
+                    className="inline-flex min-h-6 items-center gap-1 transition-colors hover:text-foreground hover:underline"
+                  >
+                    <span aria-hidden="true" className="size-1.5 rounded-full bg-danger-foreground" />
+                    冲突 {count(workItemsSummary.ledger_conflicts)}
+                  </Link>
+                  <Link
+                    to="/work-items?type=NOTIFICATION_FAILURE"
+                    className="inline-flex min-h-6 items-center gap-1 transition-colors hover:text-foreground hover:underline"
+                  >
+                    <span aria-hidden="true" className="size-1.5 rounded-full bg-foreground/65" />
+                    通知 {count(workItemsSummary.notification_failures)}
+                  </Link>
+                </div>
               ) : (
-                <>
-                  <span className="font-medium text-foreground">
-                    {workItemCount > 0 ? "需要人工核对处理" : "当前无积压异常"}
-                  </span>
-                  <span className="text-muted-foreground">未忽略的异常与失败通知</span>
-                </>
+                <span className="text-muted-foreground">未忽略的异常与失败通知</span>
               )}
             </div>
           </CardFooter>
@@ -1281,9 +1271,6 @@ export function OverviewPage() {
                     </>
                   )}
                 </div>
-                <span className="hidden text-muted-foreground @[680px]/card:inline">
-                  {isCumulative ? "悬停查看当日与累计明细" : "悬停查看每日明细"}
-                </span>
               </>
             ) : metric === "orders" ? (
               <>
