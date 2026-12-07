@@ -652,19 +652,23 @@ function assertNoSqliteSidecars(path: string): void {
   }
 }
 
-function parseFilenameTimestamp(value: string): number {
+export function parseBackupFilenameTimestamp(value: string): string | null {
   const iso = value.replace(
     /T(\d{2})-(\d{2})-(\d{2})\.(\d{3})Z$/u,
     "T$1:$2:$3.$4Z",
   );
   const timestamp = Date.parse(iso);
-  if (!Number.isSafeInteger(timestamp) || timestamp < 0) {
+  if (!Number.isSafeInteger(timestamp) || timestamp < 0) return null;
+  const canonical = new Date(timestamp).toISOString();
+  return canonical.replaceAll(":", "-") === value ? canonical : null;
+}
+
+function parseFilenameTimestamp(value: string): number {
+  const canonical = parseBackupFilenameTimestamp(value);
+  if (canonical === null) {
     throw new Error("backup timestamp is invalid");
   }
-  if (new Date(timestamp).toISOString().replaceAll(":", "-") !== value) {
-    throw new Error("backup timestamp is not canonical");
-  }
-  return timestamp;
+  return Date.parse(canonical);
 }
 
 function backupCreatedAt(name: string): string {

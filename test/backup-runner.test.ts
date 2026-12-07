@@ -447,66 +447,6 @@ describe("local backup state and scheduling", () => {
       "schema_version",
       "instance_id",
     ]);
-
-    const fileOutput = await captureStandardOutput(() =>
-      runBackupCommand(["list-backup-files"], environment, fake.operations));
-    const files = JSON.parse(fileOutput) as {
-      files: readonly Record<string, unknown>[];
-    };
-    assert.deepEqual(Object.keys(files.files[0]!), [
-      "name",
-      "created_at",
-      "status",
-      "sha256",
-      "size_bytes",
-      "schema_version",
-      "instance_id",
-      "error",
-    ]);
-  });
-
-  it("requires explicit confirmation before deleting one exact backup file", async () => {
-    const config = configuration();
-    const environment = {
-      PERPAY_DATA_DIR: config.dataDirectory,
-      PERPAY_BACKUP_DIR: config.backupDirectory,
-      PERPAY_BACKUP_INTERVAL_SECONDS: "86400",
-      PERPAY_BACKUP_KEEP_COUNT: "7",
-    };
-    let deletionCalls = 0;
-    const artifact = Object.freeze({
-      ...fakeBackupRecord(), status: "invalid" as const,
-      schemaVersion: null, instanceId: null, error: "damaged backup",
-    });
-    const fake = fakeOperations(config, {
-      listArtifacts: () => [artifact],
-      deleteArtifact(_directory, name, expectedSha256, protectedName) {
-        deletionCalls += 1;
-        assert.equal(name, backupName);
-        assert.equal(expectedSha256, sha256);
-        assert.equal(protectedName, undefined);
-        return artifact;
-      },
-    });
-    await assert.rejects(
-      runBackupCommand(["delete-backup-file", backupName, sha256], environment, fake.operations),
-      /usage/u,
-    );
-    assert.equal(deletionCalls, 0);
-
-    const output = JSON.parse(await captureStandardOutput(() => runBackupCommand([
-      "delete-backup-file",
-      backupName,
-      sha256,
-      "--confirm-delete-backup-file",
-    ], environment, fake.operations))) as {
-      deleted: { name: string; sha256: string; status: string };
-    };
-    assert.deepEqual(
-      { name: output.deleted.name, sha256: output.deleted.sha256, status: output.deleted.status },
-      { name: backupName, sha256, status: "invalid" },
-    );
-    assert.equal(deletionCalls, 1);
   });
 
   it("tracks one verified cycle and reports healthy persisted state", async () => {
@@ -1153,7 +1093,6 @@ describe("local backup lock", () => {
         ["health"],
         ["inspect-lock"],
         ["list-backups"],
-        ["list-backup-files"],
       ] as const) {
         await captureStandardOutput(() => runBackupCommand(command, environment));
       }

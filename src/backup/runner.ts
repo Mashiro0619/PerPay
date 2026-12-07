@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { z } from "zod";
 
 import {
   loadBackupConfig,
@@ -44,7 +45,7 @@ import {
   type LocalBackupArtifact,
   type LocalBackupRetentionResult,
 } from "./repository.ts";
-import { syncDirectory } from "../database/maintenance-lock.ts";
+import { isFileSystemError, syncDirectory } from "../infrastructure/storage/fs.ts";
 import {
   artifactLogTarget,
   clearStalePublicationLock,
@@ -69,33 +70,37 @@ const QUARANTINE_UNREADABLE_ARGUMENT = "--quarantine-unreadable-current";
 const CLEAR_LOCK_CONFIRMATION_ARGUMENT = "--confirm-no-backup-process";
 const CLEAR_PUBLICATION_LOCK_CONFIRMATION_ARGUMENT = "--confirm-no-maintenance-process";
 const FORCE_UNREADABLE_LOCK_ARGUMENT = "--force-unreadable-lock";
-const DELETE_BACKUP_FILE_CONFIRMATION_ARGUMENT = "--confirm-delete-backup-file";
-const BACKUP_STATE_KEYS = Object.freeze([
-  "backupName",
-  "backupRequired",
-  "backupSha256",
-  "backupSizeBytes",
-  "instanceId",
-  "intervalMilliseconds",
-  "keepCount",
-  "lastAttemptAt",
-  "lastErrorAt",
-  "lastErrorStage",
-  "lastSuccessAt",
-  "retainedCount",
-  "schemaVersion",
-  "version",
-]);
-const BACKUP_FAILURE_STAGES = new Set<BackupFailureStage>([
-  "state",
-  "database_backup",
-  "verification",
-  "retention",
-  "restore",
-  "unknown",
-]);
 const INSTANCE_ID_PATTERN = /^[0-9a-f]{32}$/u;
 const SHA256_PATTERN = /^[0-9a-f]{64}$/u;
+const nullableNonnegativeInt = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).nullable();
+const backupStateSchema = z.object({
+  version: z.literal(BACKUP_STATE_VERSION),
+  intervalMilliseconds: z.number().int().min(60 * 60 * 1_000).max(7 * 24 * 60 * 60 * 1_000).nullable(),
+  keepCount: z.number().int().min(1).max(365).nullable(),
+  lastAttemptAt: nullableNonnegativeInt,
+  lastSuccessAt: nullableNonnegativeInt,
+  lastErrorAt: nullableNonnegativeInt,
+  lastErrorStage: z.enum(["state", "database_backup", "verification", "retention", "restore", "unknown"]).nullable(),
+  backupName: z.string().max(255).regex(LOCAL_BACKUP_NAME_PATTERN).nullable(),
+  backupRequired: z.boolean(),
+  backupSha256: z.string().regex(SHA256_PATTERN).nullable(),
+  backupSizeBytes: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).nullable(),
+  instanceId: z.string().regex(INSTANCE_ID_PATTERN).nullable(),
+  schemaVersion: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).nullable(),
+  retainedCount: z.number().int().min(1).max(4_096).nullable(),
+}).strict().refine(
+  (record) => {
+    const hasBackup =
+      record.backupName !== null &&
+      record.backupSha256 !== null &&
+      record.backupSizeBytes !== null &&
+      record.instanceId !== null &&
+      record.schemaVersion !== null &&
+      record.retainedCount !== null;
+    return (record.lastSuccessAt !== null) === hasBackup &&
+      (record.lastErrorAt === null) === (record.lastErrorStage === null);
+  },
+);
 
 export type BackupFailureStage =
   | "state"
@@ -379,28 +384,6 @@ async function executeBackupCommand(
     })}\n`);
     return 0;
   }
-  if (arguments_.length === 1 && command === "list-backup-files") {
-    const artifacts = await withBackupLock(config, "list-backup-files", undefined, () =>
-      operations.listArtifacts(config.backupDirectory, Date.now()));
-    process.stdout.write(`${JSON.stringify({
-      files: artifacts.map(serializeBackupArtifact),
-    })}\n`);
-    return 0;
-  }
-  if (
-    arguments_.length === 4 &&
-    command === "delete-backup-file" &&
-    arguments_[1] !== undefined &&
-    arguments_[2] !== undefined &&
-    arguments_[3] === DELETE_BACKUP_FILE_CONFIRMATION_ARGUMENT
-  ) {
-    const deleted = await deleteTrackedBackup(config, arguments_[1]!, arguments_[2]!, operations);
-    setTarget(artifactLogTarget("backup", deleted));
-    process.stdout.write(`${JSON.stringify({
-      deleted: serializeBackupArtifact(deleted),
-    })}\n`);
-    return 0;
-  }
   if (
     arguments_.length === 3 &&
     command === "clear-lock" &&
@@ -518,8 +501,7 @@ async function executeBackupCommand(
   }
   throw new Error(
     "usage: backup-runner <schedule|run-once|health|inspect-lock|inspect-publication-lock|" +
-    "list-backups|list-backup-files|" +
-    `delete-backup-file NAME SHA256 ${DELETE_BACKUP_FILE_CONFIRMATION_ARGUMENT}|` +
+    "list-backups|" +
     `clear-lock LOCK_TOKEN ${CLEAR_LOCK_CONFIRMATION_ARGUMENT}|` +
     `clear-lock ${FORCE_UNREADABLE_LOCK_ARGUMENT} ${CLEAR_LOCK_CONFIRMATION_ARGUMENT}|` +
     `clear-stale-publication-lock LOCK_TOKEN ${CLEAR_PUBLICATION_LOCK_CONFIRMATION_ARGUMENT}|` +
@@ -1050,9 +1032,9 @@ function countBackupFiles(backupDirectory: string): number {
 
 function backupCommandAction(command: string): string {
   const actions: Record<string, string> = { schedule: "backup.scheduler", "run-once": "backup.run_once", health: "backup.health",
-    restore: "backup.restore", "delete-backup-file": "backup.delete", "clear-lock": "backup.lock.clear",
+    restore: "backup.restore", "clear-lock": "backup.lock.clear",
     "clear-stale-publication-lock": "maintenance.publication_lock.clear", "list-backups": "backup.list",
-    "list-backup-files": "backup.files.list", "inspect-lock": "backup.lock.inspect", "inspect-publication-lock": "maintenance.publication_lock.inspect" };
+    "inspect-lock": "backup.lock.inspect", "inspect-publication-lock": "maintenance.publication_lock.inspect" };
   return actions[command] ?? "backup.command.invalid";
 }
 
@@ -1249,39 +1231,7 @@ function writeBackupState(backupDirectory: string, state: BackupState): void {
 }
 
 function isBackupState(value: unknown): value is BackupState {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
-  const record = value as Record<string, unknown>;
-  if (Object.keys(record).sort().join(",") !== BACKUP_STATE_KEYS.join(",")) return false;
-  if (
-    record.version !== BACKUP_STATE_VERSION ||
-    typeof record.backupRequired !== "boolean" ||
-    !isNullableBackupInterval(record.intervalMilliseconds) ||
-    !isNullableKeepCount(record.keepCount) ||
-    !isNullableTimestamp(record.lastAttemptAt) ||
-    !isNullableTimestamp(record.lastSuccessAt) ||
-    !isNullableTimestamp(record.lastErrorAt) ||
-    !isNullableFailureStage(record.lastErrorStage) ||
-    !isNullableBackupName(record.backupName) ||
-    !isNullableFingerprint(record.backupSha256) ||
-    !isNullablePositiveInteger(record.backupSizeBytes, Number.MAX_SAFE_INTEGER) ||
-    !isNullableInstanceId(record.instanceId) ||
-    !isNullablePositiveInteger(record.retainedCount, 4_096) ||
-    !(record.schemaVersion === null ||
-      (Number.isSafeInteger(record.schemaVersion) && Number(record.schemaVersion) >= 1))
-  ) {
-    return false;
-  }
-  const hasSuccess = record.lastSuccessAt !== null;
-  const hasBackup =
-    record.backupName !== null &&
-    record.backupSha256 !== null &&
-    record.backupSizeBytes !== null &&
-    record.instanceId !== null &&
-    record.schemaVersion !== null &&
-    record.retainedCount !== null;
-  if (hasSuccess !== hasBackup) return false;
-  if ((record.lastErrorAt === null) !== (record.lastErrorStage === null)) return false;
-  return true;
+  return backupStateSchema.safeParse(value).success;
 }
 
 function inspectLastBackupAvailability(directoryInput: string, state: BackupState): boolean {
@@ -1374,70 +1324,6 @@ function serializeBackup(backup: LocalBackup): Readonly<Record<string, unknown>>
   });
 }
 
-function serializeBackupArtifact(
-  artifact: LocalBackupArtifact,
-): Readonly<Record<string, unknown>> {
-  return Object.freeze({
-    name: artifact.name,
-    created_at: artifact.createdAt,
-    status: artifact.status,
-    sha256: artifact.sha256,
-    size_bytes: artifact.sizeBytes,
-    schema_version: artifact.schemaVersion,
-    instance_id: artifact.instanceId,
-    error: artifact.error,
-  });
-}
-
-function isNullableTimestamp(value: unknown): boolean {
-  return value === null || (Number.isSafeInteger(value) && Number(value) >= 0);
-}
-
-function isNullableBackupInterval(value: unknown): boolean {
-  return value === null || (
-    Number.isSafeInteger(value) &&
-    Number(value) >= 60 * 60 * 1_000 &&
-    Number(value) <= 7 * 24 * 60 * 60 * 1_000
-  );
-}
-
-function isNullableKeepCount(value: unknown): boolean {
-  return value === null || (
-    Number.isSafeInteger(value) &&
-    Number(value) >= 1 &&
-    Number(value) <= 365
-  );
-}
-
-function isNullablePositiveInteger(value: unknown, maximum: number): boolean {
-  return value === null || (
-    Number.isSafeInteger(value) &&
-    Number(value) >= 1 &&
-    Number(value) <= maximum
-  );
-}
-
-function isNullableBackupName(value: unknown): boolean {
-  return value === null || (
-    typeof value === "string" &&
-    value.length <= 255 &&
-    LOCAL_BACKUP_NAME_PATTERN.test(value)
-  );
-}
-
-function isNullableFailureStage(value: unknown): value is BackupFailureStage | null {
-  return value === null ||
-    (typeof value === "string" && BACKUP_FAILURE_STAGES.has(value as BackupFailureStage));
-}
-
-function isNullableFingerprint(value: unknown): boolean {
-  return value === null || (typeof value === "string" && SHA256_PATTERN.test(value));
-}
-
-function isNullableInstanceId(value: unknown): boolean {
-  return value === null || (typeof value === "string" && INSTANCE_ID_PATTERN.test(value));
-}
-
 function waitFor(milliseconds: number, signal: AbortSignal): Promise<void> {
   if (signal.aborted) return Promise.resolve();
   return new Promise((resolvePromise) => {
@@ -1449,10 +1335,6 @@ function waitFor(milliseconds: number, signal: AbortSignal): Promise<void> {
       resolvePromise();
     }
   });
-}
-
-function isFileSystemError(error: unknown, code: string): boolean {
-  return error instanceof Error && "code" in error && error.code === code;
 }
 
 const entryPoint = process.argv[1];

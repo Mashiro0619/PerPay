@@ -88,7 +88,7 @@ describe("database migration backup maintenance", () => {
       process.execPath,
       [
         "--experimental-strip-types",
-        resolve("src/database/maintenance.ts"),
+        resolve("src/backup/runner.ts"),
         "clear-stale-publication-lock",
         "--force-unreadable-lock",
         "--confirm-no-maintenance-process",

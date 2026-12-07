@@ -16,6 +16,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 
+import { inspectFileLock } from "../infrastructure/storage/file-lock.ts";
 import {
   isFileSystemError,
   loadMasterKeyFromEnvOrFile,
@@ -588,21 +589,13 @@ export function inspectPublicationLock(
 ): PublicationLockInspection {
   if (!Number.isSafeInteger(now) || now < 0) throw new RangeError("maintenance clock is invalid");
   const directory = inspectBackupDirectory(backupDirectory);
-  const anchor = publicationLockAnchor(directory);
-  let record: DatabaseMaintenanceLockRecord;
-  try {
-    record = readDatabaseMaintenanceLock(anchor);
-  } catch (error) {
-    if (isFileSystemError(error, "ENOENT")) {
-      return Object.freeze({ status: "missing", record: null, ageMilliseconds: null, cleanupEligible: false });
-    }
-    return Object.freeze({ status: "unreadable", record: null, ageMilliseconds: null, cleanupEligible: false });
-  }
-  const ageMilliseconds = now - Date.parse(record.createdAt);
-  const status = ageMilliseconds < 0
-    ? "future"
-    : ageMilliseconds > DATABASE_MAINTENANCE_LOCK_STALE_MILLISECONDS ? "stale" : "active";
-  return Object.freeze({ status, record, ageMilliseconds, cleanupEligible: status === "stale" });
+  const inspected = inspectFileLock(databaseMaintenanceLockPath(publicationLockAnchor(directory)), now, {
+    label: "database maintenance lock",
+    maxOperationLength: 128,
+    staleMilliseconds: DATABASE_MAINTENANCE_LOCK_STALE_MILLISECONDS,
+    clockErrorLabel: "maintenance clock",
+  });
+  return inspected as PublicationLockInspection;
 }
 
 export interface ClearStalePublicationLockOptions {
@@ -2087,11 +2080,11 @@ export function emitMaintenanceLog(entry: Record<string, unknown>): void {
 
 export async function runMaintenanceCommand(arguments_: readonly string[], environment: NodeJS.ProcessEnv = process.env): Promise<void> {
   const command = arguments_[0] ?? "unknown";
-  const actions: Record<string, string> = { "clear-stale-publication-lock": "maintenance.publication_lock.clear",
+  const actions: Record<string, string> = {
     "clear-stale-maintenance-lock": "maintenance.lock.clear", "delete-pre-restore-quarantine": "maintenance.quarantine.delete",
     "prune-pre-restore-quarantines": "maintenance.quarantine.prune", "restore-migration-backup": "maintenance.restore",
     "list-migration-backups": "maintenance.backups.list", "list-pre-restore-quarantines": "maintenance.quarantine.list",
-    "inspect-maintenance-lock": "maintenance.lock.inspect", "inspect-publication-lock": "maintenance.publication_lock.inspect",
+    "inspect-maintenance-lock": "maintenance.lock.inspect",
     "inspect-storage": "maintenance.storage.inspect", "compact-database": "maintenance.database.compact" };
   const action = actions[command] ?? "maintenance.command.invalid";
   const startedAt = Date.now(), operationId = randomUUID();
@@ -2140,36 +2133,6 @@ async function executeCommand(arguments_: readonly string[], environment: NodeJS
   }
   if (arguments_.length === 1 && arguments_[0] === "inspect-maintenance-lock") {
     process.stdout.write(`${JSON.stringify(inspectMaintenanceLock(dataDirectory))}\n`);
-    return;
-  }
-  if (arguments_.length === 1 && arguments_[0] === "inspect-publication-lock") {
-    process.stdout.write(`${JSON.stringify(inspectPublicationLock(backupDirectory))}\n`);
-    return;
-  }
-  if (
-    arguments_.length === 3 &&
-    arguments_[0] === "clear-stale-publication-lock" &&
-    arguments_[1] === "--force-unreadable-lock" &&
-    arguments_[2] === "--confirm-no-maintenance-process"
-  ) {
-    output(clearStalePublicationLock({
-      backupDirectory,
-      confirmNoMaintenanceProcess: true,
-      forceUnreadableLock: true,
-    }), result => [lockLogTarget("publication", result)]);
-    return;
-  }
-  if (
-    arguments_.length === 3 &&
-    arguments_[0] === "clear-stale-publication-lock" &&
-    arguments_[1] !== undefined &&
-    arguments_[2] === "--confirm-no-maintenance-process"
-  ) {
-    output(clearStalePublicationLock({
-      backupDirectory,
-      lockToken: arguments_[1],
-      confirmNoMaintenanceProcess: true,
-    }), result => [lockLogTarget("publication", result)]);
     return;
   }
   if (
@@ -2299,15 +2262,13 @@ async function executeCommand(arguments_: readonly string[], environment: NodeJS
     return;
   }
   throw new Error(
-    `usage: maintenance <inspect-storage|compact-database --confirm-stopped-services|list-migration-backups|inspect-maintenance-lock|inspect-publication-lock|` +
+    `usage: maintenance <inspect-storage|compact-database --confirm-stopped-services|list-migration-backups|inspect-maintenance-lock|` +
     `list-pre-restore-quarantines|delete-pre-restore-quarantine NAME SHA256 ` +
     `--confirm-delete-pre-restore-quarantine|prune-pre-restore-quarantines KEEP_COUNT ` +
     `--confirm-prune-pre-restore-quarantines|` +
     `clear-stale-maintenance-lock LOCK_TOKEN --confirm-no-maintenance-process ` +
     `[--force-abandon-maintenance-lease|--finalize-interrupted-fresh-restore]|` +
     `clear-stale-maintenance-lock --force-unreadable-lock --confirm-no-maintenance-process|` +
-    `clear-stale-publication-lock LOCK_TOKEN --confirm-no-maintenance-process|` +
-    `clear-stale-publication-lock --force-unreadable-lock --confirm-no-maintenance-process|` +
     `restore-migration-backup BACKUP_NAME ${RESTORE_CONFIRMATION_ARGUMENT}>`,
   );
 }

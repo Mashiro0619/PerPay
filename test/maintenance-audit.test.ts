@@ -64,29 +64,21 @@ async function captureLogs(operation: () => Promise<unknown>): Promise<Maintenan
 }
 
 describe("structured CLI maintenance audit logs", () => {
-  it("logs verified restore and foreign-backup deletion targets to stderr without leaking secrets", async () => {
+  it("logs verified restore targets to stderr without leaking secrets", async () => {
     const test = fixture();
-    const foreignBackup = { ...backup, instanceId: "f".repeat(32), status: "verified" as const, error: "private diagnostic is not projected" };
     const logs = await captureLogs(async () => {
-      await runBackupCommand(["delete-backup-file", backupName, sha256, "--confirm-delete-backup-file"], test.env, operations({
-        listArtifacts: () => [foreignBackup],
-        deleteArtifact: () => foreignBackup,
-      }));
       await runBackupCommand(["restore", backupName, sha256, "--confirm-replace-current-database"], test.env, operations());
     });
-    assert.equal(logs.length, 2);
-    for (const entry of logs) {
-      assert.equal(entry.outcome, "SUCCESS");
-      assert.equal(entry.subject_id, backupName);
-      assert.equal(entry.details.backup_name, backupName);
-      assert.equal(entry.details.backup_sha256, sha256);
-      assert.equal(JSON.stringify(entry).includes(masterKey), false);
-      assert.equal(JSON.stringify(entry).includes("private diagnostic"), false);
-    }
-    const restored = logs.find(entry => entry.action === "backup.restore")!;
+    assert.equal(logs.length, 1);
+    const restored = logs[0]!;
+    assert.equal(restored.action, "backup.restore");
+    assert.equal(restored.outcome, "SUCCESS");
+    assert.equal(restored.subject_id, backupName);
+    assert.equal(restored.details.backup_name, backupName);
+    assert.equal(restored.details.backup_sha256, sha256);
+    assert.equal(JSON.stringify(restored).includes(masterKey), false);
     assert.equal(restored.details.quarantined_database_name, "preserved-current-database");
     assert.equal(restored.details.restore_completed, true);
-    assert.equal(logs.find(entry => entry.action === "backup.delete")?.details.instance_id, "f".repeat(32));
   });
 
   it("does not echo unverified targets before validation and retains verified selection on failure", async () => {
@@ -112,7 +104,7 @@ describe("structured CLI maintenance audit logs", () => {
     const publication = acquireDatabaseMaintenanceLock(join(test.backupDirectory, ".perpay-source-publication"), "secret-operation-text", old);
     const backupLock = acquireBackupLock({ dataDirectory: test.dataDirectory, backupDirectory: test.backupDirectory, intervalMilliseconds: 86400000, keepCount: 7 }, "secret-operation-text", old);
     const logs = await captureLogs(async () => {
-      await runMaintenanceCommand(["clear-stale-publication-lock", publication.token, "--confirm-no-maintenance-process"], test.env);
+      await runBackupCommand(["clear-stale-publication-lock", publication.token, "--confirm-no-maintenance-process"], test.env, operations());
       await runBackupCommand(["clear-lock", backupLock.record.token, "--confirm-no-backup-process"], test.env, operations());
     });
     assert.equal(logs.length, 2);

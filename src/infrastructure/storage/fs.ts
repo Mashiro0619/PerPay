@@ -13,13 +13,32 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
-import { syncDirectory } from "../../database/maintenance-lock.ts";
 import { hardenExistingPrivateFile, PRIVATE_FILE_MODE } from "./permissions.ts";
-
-export { syncDirectory };
 
 export function isFileSystemError(error: unknown, code: string): boolean {
   return error instanceof Error && "code" in error && error.code === code;
+}
+
+export function syncDirectory(directory: string): void {
+  try {
+    const handle = openSync(directory, "r");
+    try {
+      fsyncSync(handle);
+    } finally {
+      closeSync(handle);
+    }
+  } catch (error) {
+    if (
+      process.platform === "win32" &&
+      (isFileSystemError(error, "EACCES") ||
+        isFileSystemError(error, "EBADF") ||
+        isFileSystemError(error, "EINVAL") ||
+        isFileSystemError(error, "EPERM"))
+    ) {
+      return;
+    }
+    throw error;
+  }
 }
 
 export function syncFile(path: string): void {

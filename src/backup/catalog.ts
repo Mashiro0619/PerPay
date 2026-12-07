@@ -2,7 +2,12 @@ import { createHash } from "node:crypto";
 import { constants as fsConstants, createReadStream } from "node:fs";
 import { lstat, open, opendir, type FileHandle } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
-import { LOCAL_BACKUP_NAME_PATTERN, RESTORE_SAFETY_BACKUP_SUFFIX } from "./repository.ts";
+import { isFileSystemError } from "../infrastructure/storage/fs.ts";
+import {
+  LOCAL_BACKUP_NAME_PATTERN,
+  RESTORE_SAFETY_BACKUP_SUFFIX,
+  parseBackupFilenameTimestamp,
+} from "./repository.ts";
 
 const MAXIMUM_BACKUP_FILES = 4_096;
 const MAXIMUM_DIRECTORY_ENTRIES = 16_384;
@@ -91,7 +96,7 @@ async function readCatalog(directory: string, fingerprints: Map<string, FileFing
       if (match?.[1] === undefined || names.has(entry.name)) continue;
       names.add(entry.name);
       if (names.size > MAXIMUM_BACKUP_FILES) throw new Error("too many backup files");
-      const createdAt = filenameTimestamp(match[1]);
+      const createdAt = parseBackupFilenameTimestamp(match[1]);
       if (createdAt === null) continue;
       const path = resolve(directory, entry.name);
       if (basename(entry.name) !== entry.name || dirname(path) !== directory) {
@@ -171,21 +176,13 @@ async function assertDirectoryIdentity(directory: string, expected: DirectoryIde
   }
 }
 
-function filenameTimestamp(value: string): string | null {
-  const iso = value.replace(/T(\d{2})-(\d{2})-(\d{2})\.(\d{3})Z$/u, "T$1:$2:$3.$4Z");
-  const timestamp = Date.parse(iso);
-  if (!Number.isSafeInteger(timestamp) || timestamp < 0) return null;
-  const canonical = new Date(timestamp).toISOString();
-  return canonical.replaceAll(":", "-") === value ? canonical : null;
-}
-
 export async function openBackupDownload(
   backupDirectory: string,
   name: string,
   expectedSha256?: string,
 ): Promise<OpenedBackupDownload> {
   const match = LOCAL_BACKUP_NAME_PATTERN.exec(name);
-  if (match?.[1] === undefined || filenameTimestamp(match[1]) === null || basename(name) !== name) {
+  if (match?.[1] === undefined || parseBackupFilenameTimestamp(match[1]) === null || basename(name) !== name) {
     throw new BackupDownloadError(404, "backup_not_found", "备份文件不存在。");
   }
   const directory = resolve(backupDirectory);
@@ -303,8 +300,4 @@ async function hashFileHandle(handle: FileHandle): Promise<string> {
     position += bytesRead;
   }
   return hash.digest("hex");
-}
-
-function isFileSystemError(error: unknown, code: string): boolean {
-  return error instanceof Error && "code" in error && error.code === code;
 }

@@ -1,37 +1,26 @@
-import { randomUUID } from "node:crypto";
-import {
-  closeSync,
-  fstatSync,
-  fsyncSync,
-  lstatSync,
-  openSync,
-  readFileSync,
-  unlinkSync,
-  writeSync,
-} from "node:fs";
-import { dirname, resolve } from "node:path";
+import { resolve } from "node:path";
 
 import {
-  hardenExistingPrivateFile,
-  hardenProcessFileCreation,
-} from "../infrastructure/storage/permissions.ts";
+  FILE_LOCK_STALE_MILLISECONDS,
+  acquireFileLock,
+  hasFileLock,
+  inspectOrdinaryLockFile,
+  readFileLock,
+  unlinkLockWithIdentity,
+  type FileLockRecord,
+} from "../infrastructure/storage/file-lock.ts";
+import { syncDirectory } from "../infrastructure/storage/fs.ts";
+
+export { syncDirectory };
 
 const LOCK_SUFFIX = ".maintenance-lock";
-const LOCK_FORMAT_VERSION = 1;
+const LABEL = "database maintenance lock";
+const MAX_OPERATION_LENGTH = 128;
+
 /** A lock older than one maintenance window is reported as stale. */
-export const DATABASE_MAINTENANCE_LOCK_STALE_MILLISECONDS = 7 * 60 * 60 * 1_000;
+export const DATABASE_MAINTENANCE_LOCK_STALE_MILLISECONDS = FILE_LOCK_STALE_MILLISECONDS;
 
-interface LockIdentity {
-  readonly device: bigint;
-  readonly inode: bigint;
-}
-
-export interface DatabaseMaintenanceLockRecord {
-  readonly formatVersion: 1;
-  readonly token: string;
-  readonly operation: string;
-  readonly createdAt: string;
-}
+export type DatabaseMaintenanceLockRecord = FileLockRecord;
 
 export interface DatabaseMaintenanceLock {
   readonly path: string;
@@ -45,14 +34,7 @@ export function databaseMaintenanceLockPath(databasePath: string): string {
 
 /** Returns true for any lock directory entry, including malformed or replaced locks. */
 export function hasDatabaseMaintenanceLock(databasePath: string): boolean {
-  const path = databaseMaintenanceLockPath(databasePath);
-  try {
-    lstatSync(path);
-    return true;
-  } catch (error) {
-    if (isFileSystemError(error, "ENOENT")) return false;
-    throw error;
-  }
+  return hasFileLock(databaseMaintenanceLockPath(databasePath));
 }
 
 export function assertDatabaseMaintenanceIdle(databasePath: string): void {
@@ -67,9 +49,7 @@ export function assertDatabaseMaintenanceIdle(databasePath: string): void {
   } catch {
     // Preserve the fail-closed startup error for malformed or replaced locks.
   }
-  throw new Error(
-    `${detail}; the application will not start until it finishes`,
-  );
+  throw new Error(`${detail}; the application will not start until it finishes`);
 }
 
 export function acquireDatabaseMaintenanceLock(
@@ -77,36 +57,23 @@ export function acquireDatabaseMaintenanceLock(
   operation: string,
   now: number,
 ): DatabaseMaintenanceLock {
-  hardenProcessFileCreation();
-  if (operation.length < 1 || operation.length > 128 || /[\u0000-\u001f\u007f]/u.test(operation)) {
-    throw new TypeError("database maintenance operation is invalid");
-  }
-  const createdAt = new Date(now);
-  if (!Number.isSafeInteger(now) || now < 0 || Number.isNaN(createdAt.getTime())) {
-    throw new RangeError("maintenance clock is invalid");
-  }
-
-  const path = databaseMaintenanceLockPath(databasePath);
-  const token = randomUUID();
-  let handle: number;
-  try {
-    handle = openSync(path, "wx", 0o600);
-  } catch (error) {
-    if (isFileSystemError(error, "EEXIST")) {
-      let record: DatabaseMaintenanceLockRecord;
-      try {
-        record = readDatabaseMaintenanceLock(databasePath);
-      } catch (readError) {
+  const lock = acquireFileLock(databaseMaintenanceLockPath(databasePath), operation, now, {
+    label: LABEL,
+    maxOperationLength: MAX_OPERATION_LENGTH,
+    operationErrorLabel: "database maintenance operation",
+    clockErrorLabel: "maintenance clock",
+    onExists(record, readError) {
+      if (record === null) {
         throw new Error(
           "database maintenance lock already exists and is unreadable; stop all maintenance processes and clear it explicitly",
           { cause: readError },
         );
       }
-      const createdAtMilliseconds = Date.parse(record.createdAt);
-      if (now < createdAtMilliseconds) {
+      const createdAt = Date.parse(record.createdAt);
+      if (now < createdAt) {
         throw new Error("database maintenance lock clock is ahead of the current clock");
       }
-      if (now - createdAtMilliseconds > DATABASE_MAINTENANCE_LOCK_STALE_MILLISECONDS) {
+      if (now - createdAt > DATABASE_MAINTENANCE_LOCK_STALE_MILLISECONDS) {
         throw new Error(
           `database maintenance lock already exists and is stale; stop all maintenance processes and clear it explicitly with token ${record.token}`,
         );
@@ -114,121 +81,14 @@ export function acquireDatabaseMaintenanceLock(
       throw new Error(
         "database maintenance lock already exists; another maintenance operation may be running",
       );
-    }
-    throw error;
-  }
-
-  let identity: LockIdentity;
-  try {
-    const record: DatabaseMaintenanceLockRecord = Object.freeze({
-      formatVersion: LOCK_FORMAT_VERSION,
-      token,
-      operation,
-      createdAt: createdAt.toISOString(),
-    });
-    const bytes = Buffer.from(`${JSON.stringify(record)}\n`, "utf8");
-    let offset = 0;
-    while (offset < bytes.byteLength) {
-      const written = writeSync(handle, bytes, offset, bytes.byteLength - offset);
-      if (written < 1) throw new Error("database maintenance lock write made no progress");
-      offset += written;
-    }
-    fsyncSync(handle);
-    const stat = fstatSync(handle, { bigint: true });
-    identity = { device: stat.dev, inode: stat.ino };
-  } catch (error) {
-    closeSync(handle);
-    try {
-      unlinkSync(path);
-      syncDirectory(dirname(path));
-    } catch {
-      // Preserve the original creation failure.
-    }
-    throw error;
-  }
-  closeSync(handle);
-  hardenExistingPrivateFile(path);
-  syncDirectory(dirname(path));
-
-  let released = false;
-  return Object.freeze({
-    path,
-    token,
-    release(): void {
-      if (released) return;
-      const stat = lstatSync(path, { bigint: true });
-      if (
-        stat.isSymbolicLink() ||
-        !stat.isFile() ||
-        stat.nlink !== 1n ||
-        stat.dev !== identity.device ||
-        stat.ino !== identity.inode
-      ) {
-        throw new Error("database maintenance lock identity changed while it was held");
-      }
-      const record = readDatabaseMaintenanceLock(databasePath);
-      if (record.token !== token) {
-        throw new Error("database maintenance lock token changed while it was held");
-      }
-      const finalStat = lstatSync(path, { bigint: true });
-      if (
-        finalStat.isSymbolicLink() ||
-        !finalStat.isFile() ||
-        finalStat.nlink !== 1n ||
-        finalStat.dev !== identity.device ||
-        finalStat.ino !== identity.inode
-      ) {
-        throw new Error("database maintenance lock identity changed while it was released");
-      }
-      unlinkSync(path);
-      syncDirectory(dirname(path));
-      released = true;
     },
   });
+  return Object.freeze({ path: lock.path, token: lock.token, release: lock.release });
 }
 
-export function readDatabaseMaintenanceLock(
-  databasePath: string,
-): DatabaseMaintenanceLockRecord {
-  const path = databaseMaintenanceLockPath(databasePath);
-  const stat = lstatSync(path);
-  if (stat.isSymbolicLink() || !stat.isFile() || stat.size < 1 || stat.nlink !== 1) {
-    throw new Error("database maintenance lock is not an ordinary file");
-  }
-  hardenExistingPrivateFile(path);
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
-  } catch {
-    throw new Error("database maintenance lock is unreadable");
-  }
-  if (
-    parsed === null ||
-    typeof parsed !== "object" ||
-    Array.isArray(parsed) ||
-    Object.keys(parsed).sort().join(",") !== "createdAt,formatVersion,operation,token"
-  ) {
-    throw new Error("database maintenance lock has an invalid shape");
-  }
-  const value = parsed as Record<string, unknown>;
-  if (
-    value.formatVersion !== LOCK_FORMAT_VERSION ||
-    typeof value.token !== "string" ||
-    !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(
-      value.token,
-    ) ||
-    typeof value.operation !== "string" ||
-    value.operation.length < 1 ||
-    typeof value.createdAt !== "string" ||
-    !Number.isFinite(Date.parse(value.createdAt))
-  ) {
-    throw new Error("database maintenance lock has invalid fields");
-  }
-  return Object.freeze({
-    formatVersion: 1,
-    token: value.token,
-    operation: value.operation,
-    createdAt: value.createdAt,
+export function readDatabaseMaintenanceLock(databasePath: string): DatabaseMaintenanceLockRecord {
+  return readFileLock(databaseMaintenanceLockPath(databasePath), LABEL, MAX_OPERATION_LENGTH, {
+    maxBytes: Number.MAX_SAFE_INTEGER,
   });
 }
 
@@ -237,82 +97,29 @@ export function forceReleaseDatabaseMaintenanceLock(
   databasePath: string,
   expectedToken: string,
 ): DatabaseMaintenanceLockRecord {
-  const before = lstatSync(databaseMaintenanceLockPath(databasePath), { bigint: true });
-  if (before.isSymbolicLink() || !before.isFile() || before.nlink !== 1n) {
-    throw new Error("database maintenance lock is not an ordinary file");
-  }
+  const path = databaseMaintenanceLockPath(databasePath);
+  const before = inspectOrdinaryLockFile(path, `${LABEL} is not an ordinary file`);
   const record = readDatabaseMaintenanceLock(databasePath);
   if (record.token !== expectedToken) {
     throw new Error("database maintenance lock token does not match");
   }
-  const path = databaseMaintenanceLockPath(databasePath);
-  const stat = lstatSync(path, { bigint: true });
-  if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1n) {
-    throw new Error("database maintenance lock is not an ordinary file");
-  }
-  if (stat.dev !== before.dev || stat.ino !== before.ino) {
-    throw new Error("database maintenance lock identity changed while it was being cleared");
-  }
-  unlinkSync(path);
-  syncDirectory(dirname(path));
+  inspectOrdinaryLockFile(path, `${LABEL} is not an ordinary file`);
+  unlinkLockWithIdentity(path, before, "database maintenance lock identity changed while it was being cleared");
   return record;
 }
 
 /**
- * Clears a lock whose record could not be completed (for example, a process
- * died between creating the file and writing its JSON). The caller must have
+ * Clears a lock whose record could not be completed. The caller must have
  * independently verified that no maintenance process remains.
  */
-export function forceClearUnreadableDatabaseMaintenanceLock(
-  databasePath: string,
-): void {
+export function forceClearUnreadableDatabaseMaintenanceLock(databasePath: string): void {
   const path = databaseMaintenanceLockPath(databasePath);
-  const before = lstatSync(path, { bigint: true });
-  if (before.isSymbolicLink() || !before.isFile() || before.nlink !== 1n) {
-    throw new Error("database maintenance lock is not an ordinary file");
-  }
+  const before = inspectOrdinaryLockFile(path, `${LABEL} is not an ordinary file`);
   try {
     readDatabaseMaintenanceLock(databasePath);
   } catch {
-    const after = lstatSync(path, { bigint: true });
-    if (
-      after.isSymbolicLink() ||
-      !after.isFile() ||
-      after.nlink !== 1n ||
-      after.dev !== before.dev ||
-      after.ino !== before.ino
-    ) {
-      throw new Error("database maintenance lock identity changed while it was being cleared");
-    }
-    unlinkSync(path);
-    syncDirectory(dirname(path));
+    unlinkLockWithIdentity(path, before, "database maintenance lock identity changed while it was being cleared");
     return;
   }
   throw new Error("database maintenance lock is readable; use its exact token to clear it");
-}
-
-export function syncDirectory(directory: string): void {
-  try {
-    const handle = openSync(directory, "r");
-    try {
-      fsyncSync(handle);
-    } finally {
-      closeSync(handle);
-    }
-  } catch (error) {
-    if (
-      process.platform === "win32" &&
-      (isFileSystemError(error, "EACCES") ||
-        isFileSystemError(error, "EBADF") ||
-        isFileSystemError(error, "EINVAL") ||
-        isFileSystemError(error, "EPERM"))
-    ) {
-      return;
-    }
-    throw error;
-  }
-}
-
-function isFileSystemError(error: unknown, code: string): boolean {
-  return error instanceof Error && "code" in error && error.code === code;
 }
