@@ -5111,21 +5111,7 @@ export const migrations: readonly Migration[] = [
         BEGIN SELECT RAISE(ABORT, 'amount slot generation must advance exactly once'); END;
 
       DROP INDEX IF EXISTS ledger_request_checkpoints_archive_idx;
-      DROP TRIGGER IF EXISTS ledger_request_checkpoints_retirement_insert;
-      CREATE TRIGGER ledger_request_checkpoints_retirement_insert
-      BEFORE INSERT ON ledger_request_checkpoints
-      WHEN NOT EXISTS (SELECT 1 FROM ledger_retention_state WHERE singleton_key = 1 AND pruning = 1)
-      BEGIN
-        SELECT RAISE(ABORT, 'request checkpoints originate from retired observations');
-      END;
-
-      DROP TRIGGER IF EXISTS ledger_request_checkpoints_no_delete;
-      CREATE TRIGGER ledger_request_checkpoints_no_delete
-      BEFORE DELETE ON ledger_request_checkpoints
-      BEGIN
-        SELECT RAISE(ABORT, 'retired request stability checkpoints cannot be deleted');
-      END;
-
+      DROP TABLE IF EXISTS ledger_request_checkpoints;
       DROP TABLE IF EXISTS ledger_request_archive_watermarks;
       DROP TABLE IF EXISTS archived_operation_keys;
       DROP TABLE IF EXISTS archived_admin_operation_keys;
@@ -5431,6 +5417,404 @@ export const migrations: readonly Migration[] = [
       CREATE INDEX activity_events_site_time_idx ON activity_events(site_id, occurred_at DESC, sequence DESC);
       CREATE INDEX activity_events_activity_idx ON activity_events(activity_id, sequence);
       CREATE INDEX activity_events_source_time_idx ON activity_events(source_address, occurred_at DESC, sequence DESC);
+
+      DROP TRIGGER IF EXISTS ingest_run_page_observations_retired;
+      DROP TRIGGER IF EXISTS ingest_runs_no_delete;
+      DROP TRIGGER IF EXISTS ingest_segments_no_delete;
+      DROP TRIGGER IF EXISTS ingest_run_page_observations_no_delete;
+      DROP TRIGGER IF EXISTS ingest_run_page_observations_rejected_variant_valid_insert;
+      DROP TRIGGER IF EXISTS ingest_run_page_observations_transition_valid_insert;
+      DROP TRIGGER IF EXISTS ingest_run_page_observations_valid_insert;
+      DROP TRIGGER IF EXISTS ledger_conflicts_valid_insert;
+      DROP TRIGGER IF EXISTS ledger_entries_valid_insert;
+      DROP TRIGGER IF EXISTS provider_raw_events_valid_insert;
+      DROP TRIGGER IF EXISTS provider_raw_events_no_delete;
+      DROP TRIGGER IF EXISTS provider_raw_pages_no_delete;
+      DROP INDEX IF EXISTS ingest_runs_retention_idx;
+      DROP TABLE IF EXISTS ledger_request_checkpoints;
+      DROP TABLE IF EXISTS ledger_retention_state;
+
+      CREATE TABLE provider_raw_pages_v53 (
+        raw_page_id TEXT PRIMARY KEY CHECK (length(raw_page_id) = 36),
+        ingest_run_id TEXT NOT NULL REFERENCES ingest_runs(ingest_run_id),
+        provider_account_key TEXT NOT NULL CHECK (
+          length(provider_account_key) BETWEEN 1 AND 128 AND
+          instr(provider_account_key, char(0)) = 0
+        ),
+        window_start TEXT NOT NULL CHECK (length(window_start) BETWEEN 1 AND 64),
+        window_end TEXT NOT NULL CHECK (length(window_end) BETWEEN 1 AND 64),
+        page_no INTEGER NOT NULL CHECK (page_no >= 1),
+        page_size INTEGER NOT NULL CHECK (page_size BETWEEN 1 AND 2000),
+        total_size INTEGER NOT NULL CHECK (total_size >= 0),
+        has_more INTEGER NOT NULL CHECK (has_more IN (0, 1)),
+        request_fingerprint TEXT NOT NULL CHECK (
+          length(request_fingerprint) = 64 AND
+          request_fingerprint = lower(request_fingerprint) AND
+          request_fingerprint NOT GLOB '*[^0-9a-f]*'
+        ),
+        response_fingerprint TEXT NOT NULL CHECK (
+          length(response_fingerprint) = 64 AND
+          response_fingerprint = lower(response_fingerprint) AND
+          response_fingerprint NOT GLOB '*[^0-9a-f]*'
+        ),
+        http_status INTEGER NOT NULL CHECK (http_status BETWEEN 100 AND 599),
+        trace_id TEXT CHECK (trace_id IS NULL OR length(trace_id) BETWEEN 1 AND 256),
+        signature_verified INTEGER NOT NULL CHECK (signature_verified IN (0, 1)),
+        received_at INTEGER NOT NULL CHECK (received_at >= 0),
+        UNIQUE (provider_account_key, request_fingerprint, response_fingerprint),
+        CHECK (provider_account_key IS NOT NULL)
+      ) STRICT;
+
+      INSERT INTO provider_raw_pages_v53 (
+        raw_page_id, ingest_run_id, provider_account_key, window_start, window_end,
+        page_no, page_size, total_size, has_more, request_fingerprint, response_fingerprint,
+        http_status, trace_id, signature_verified, received_at
+      )
+      SELECT
+        raw_page_id, ingest_run_id, provider_account_key, window_start, window_end,
+        page_no, page_size, total_size, has_more, request_fingerprint, response_fingerprint,
+        http_status, trace_id, signature_verified, received_at
+      FROM provider_raw_pages;
+
+      DROP TABLE provider_raw_pages;
+      ALTER TABLE provider_raw_pages_v53 RENAME TO provider_raw_pages;
+
+      CREATE INDEX provider_raw_pages_request_idx
+      ON provider_raw_pages(provider_account_key, request_fingerprint, received_at);
+
+      CREATE INDEX provider_raw_pages_run_idx
+      ON provider_raw_pages(ingest_run_id, page_no, received_at);
+
+      CREATE TRIGGER provider_raw_pages_valid_insert
+      BEFORE INSERT ON provider_raw_pages
+      WHEN NOT EXISTS (
+        SELECT 1
+          FROM ingest_runs AS run
+         WHERE run.ingest_run_id = NEW.ingest_run_id
+           AND run.provider_account_key = NEW.provider_account_key
+           AND run.page_size = NEW.page_size
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'provider raw page must match its originating run');
+      END;
+
+      CREATE TRIGGER provider_raw_pages_no_update
+      BEFORE UPDATE ON provider_raw_pages
+      BEGIN
+        SELECT RAISE(ABORT, 'provider raw pages are immutable');
+      END;
+
+      CREATE TRIGGER provider_raw_pages_no_delete
+      BEFORE DELETE ON provider_raw_pages
+      BEGIN
+        SELECT RAISE(ABORT, 'provider raw pages cannot be deleted');
+      END;
+
+      CREATE TABLE provider_raw_events_v53 (
+        raw_event_id TEXT PRIMARY KEY CHECK (length(raw_event_id) = 36),
+        raw_page_id TEXT NOT NULL REFERENCES provider_raw_pages(raw_page_id),
+        provider_account_key TEXT NOT NULL CHECK (length(provider_account_key) BETWEEN 1 AND 128),
+        ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
+        external_event_id TEXT CHECK (
+          external_event_id IS NULL OR length(external_event_id) BETWEEN 1 AND 256
+        ),
+        occurred_at_text TEXT CHECK (
+          occurred_at_text IS NULL OR length(occurred_at_text) BETWEEN 1 AND 128
+        ),
+        amount_text TEXT CHECK (amount_text IS NULL OR length(amount_text) BETWEEN 1 AND 128),
+        direction_text TEXT CHECK (direction_text IS NULL OR length(direction_text) BETWEEN 1 AND 64),
+        alipay_order_no TEXT CHECK (alipay_order_no IS NULL OR length(alipay_order_no) BETWEEN 1 AND 128),
+        merchant_order_no TEXT CHECK (merchant_order_no IS NULL OR length(merchant_order_no) BETWEEN 1 AND 128),
+        trans_memo TEXT CHECK (trans_memo IS NULL OR length(trans_memo) <= 1024),
+        other_account TEXT CHECK (other_account IS NULL OR length(other_account) <= 256),
+        payload_fingerprint TEXT NOT NULL CHECK (
+          length(payload_fingerprint) = 64 AND
+          payload_fingerprint = lower(payload_fingerprint) AND
+          payload_fingerprint NOT GLOB '*[^0-9a-f]*'
+        ),
+        observed_at INTEGER NOT NULL CHECK (observed_at >= 0),
+        UNIQUE (raw_page_id, ordinal)
+      ) STRICT;
+
+      INSERT INTO provider_raw_events_v53 (
+        raw_event_id, raw_page_id, provider_account_key, ordinal,
+        external_event_id, occurred_at_text, amount_text, direction_text,
+        alipay_order_no, merchant_order_no, trans_memo, other_account,
+        payload_fingerprint, observed_at
+      )
+      SELECT
+        raw_event_id, raw_page_id, provider_account_key, ordinal,
+        external_event_id, occurred_at_text, amount_text, direction_text,
+        alipay_order_no, merchant_order_no, trans_memo, other_account,
+        payload_fingerprint, observed_at
+      FROM provider_raw_events;
+
+      DROP TABLE provider_raw_events;
+      ALTER TABLE provider_raw_events_v53 RENAME TO provider_raw_events;
+
+      CREATE INDEX provider_raw_events_external_idx
+      ON provider_raw_events(provider_account_key, external_event_id, observed_at);
+
+      CREATE TRIGGER provider_raw_events_valid_insert
+      BEFORE INSERT ON provider_raw_events
+      WHEN NOT EXISTS (
+        SELECT 1
+          FROM provider_raw_pages AS page
+         WHERE page.raw_page_id = NEW.raw_page_id
+           AND page.provider_account_key = NEW.provider_account_key
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'provider raw event must share its page account');
+      END;
+
+      CREATE TRIGGER provider_raw_events_require_processed_leaf_insert
+      BEFORE INSERT ON provider_raw_events
+      WHEN NOT EXISTS (
+        SELECT 1 FROM ingest_run_page_observations AS observation
+         WHERE observation.raw_page_id = NEW.raw_page_id
+           AND observation.observation_kind = 'ACCEPTED_LEAF'
+           AND observation.disposition = 'PROCESSED'
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'provider raw events require a processed accepted leaf');
+      END;
+
+      CREATE TRIGGER provider_raw_events_no_update
+      BEFORE UPDATE ON provider_raw_events
+      BEGIN
+        SELECT RAISE(ABORT, 'provider raw events are immutable');
+      END;
+
+      CREATE TRIGGER provider_raw_events_no_delete
+      BEFORE DELETE ON provider_raw_events
+      BEGIN
+        SELECT RAISE(ABORT, 'provider raw events cannot be deleted');
+      END;
+
+      CREATE TABLE ingest_errors_v53 (
+        ingest_error_id TEXT PRIMARY KEY CHECK (length(ingest_error_id) = 36),
+        ingest_run_id TEXT NOT NULL REFERENCES ingest_runs(ingest_run_id),
+        provider_account_key TEXT NOT NULL CHECK (length(provider_account_key) BETWEEN 1 AND 128),
+        page_no INTEGER CHECK (page_no IS NULL OR page_no >= 1),
+        error_kind TEXT NOT NULL CHECK (length(error_kind) BETWEEN 1 AND 64),
+        error_code TEXT NOT NULL CHECK (length(error_code) BETWEEN 1 AND 128),
+        retryable INTEGER NOT NULL CHECK (retryable IN (0, 1)),
+        http_status INTEGER CHECK (http_status IS NULL OR http_status BETWEEN 100 AND 599),
+        response_fingerprint TEXT CHECK (
+          response_fingerprint IS NULL OR
+          (length(response_fingerprint) = 64 AND response_fingerprint = lower(response_fingerprint) AND response_fingerprint NOT GLOB '*[^0-9a-f]*')
+        ),
+        trace_id TEXT CHECK (trace_id IS NULL OR length(trace_id) BETWEEN 1 AND 256),
+        signature_verified INTEGER CHECK (signature_verified IS NULL OR signature_verified IN (0, 1)),
+        details_json TEXT NOT NULL CHECK (
+          json_valid(details_json) AND json_type(details_json) = 'object' AND length(CAST(details_json AS BLOB)) <= 8192
+        ),
+        occurred_at INTEGER NOT NULL CHECK (occurred_at >= 0),
+        CHECK (
+          (http_status IS NULL AND response_fingerprint IS NULL AND trace_id IS NULL AND signature_verified IS NULL) OR
+          (http_status IS NOT NULL AND response_fingerprint IS NOT NULL)
+        )
+      ) STRICT;
+
+      INSERT INTO ingest_errors_v53 (
+        ingest_error_id, ingest_run_id, provider_account_key, page_no,
+        error_kind, error_code, retryable, http_status, response_fingerprint,
+        trace_id, signature_verified, details_json, occurred_at
+      )
+      SELECT
+        ingest_error_id, ingest_run_id, provider_account_key, page_no,
+        error_kind, error_code, retryable, http_status, response_fingerprint,
+        trace_id, signature_verified, details_json, occurred_at
+      FROM ingest_errors;
+
+      DROP TABLE ingest_errors;
+      ALTER TABLE ingest_errors_v53 RENAME TO ingest_errors;
+
+      CREATE INDEX ingest_errors_run_idx
+      ON ingest_errors(ingest_run_id, occurred_at, ingest_error_id);
+
+      CREATE TRIGGER ingest_errors_valid_insert
+      BEFORE INSERT ON ingest_errors
+      WHEN NOT EXISTS (
+        SELECT 1 FROM ingest_runs AS run
+         WHERE run.ingest_run_id = NEW.ingest_run_id
+           AND run.provider_account_key = NEW.provider_account_key
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'ingest error must share its run account');
+      END;
+
+      CREATE TRIGGER ingest_errors_no_update
+      BEFORE UPDATE ON ingest_errors
+      BEGIN
+        SELECT RAISE(ABORT, 'ingest errors are append-only');
+      END;
+
+      CREATE TRIGGER ingest_errors_no_delete
+      BEFORE DELETE ON ingest_errors
+      BEGIN
+        SELECT RAISE(ABORT, 'ingest errors cannot be deleted');
+      END;
+
+      DROP TABLE IF EXISTS ledger_evidence_cleanup_state;
+      DROP TABLE IF EXISTS ledger_evidence_payloads;
+
+      DROP TRIGGER IF EXISTS ingest_runs_no_delete;
+      CREATE TRIGGER ingest_runs_no_delete
+      BEFORE DELETE ON ingest_runs
+      BEGIN
+        SELECT RAISE(ABORT, 'ingest runs cannot be deleted');
+      END;
+
+      DROP TRIGGER IF EXISTS ingest_segments_no_delete;
+      CREATE TRIGGER ingest_segments_no_delete
+      BEFORE DELETE ON ingest_segments
+      BEGIN
+        SELECT RAISE(ABORT, 'ingest segments cannot be deleted');
+      END;
+
+      DROP TRIGGER IF EXISTS ingest_run_page_observations_no_delete;
+      CREATE TRIGGER ingest_run_page_observations_no_delete
+      BEFORE DELETE ON ingest_run_page_observations
+      BEGIN
+        SELECT RAISE(ABORT, 'ingest page observations cannot be deleted');
+      END;
+
+      CREATE TRIGGER ingest_run_page_observations_rejected_variant_valid_insert
+      BEFORE INSERT ON ingest_run_page_observations
+      WHEN NEW.disposition = 'REJECTED_VARIANT' AND NOT EXISTS (
+        SELECT 1
+          FROM ingest_runs AS run
+          JOIN ingest_segments AS segment
+            ON segment.ingest_segment_id = NEW.ingest_segment_id
+          JOIN provider_raw_pages AS page ON page.raw_page_id = NEW.raw_page_id
+          JOIN ledger_conflicts AS conflict ON conflict.raw_page_id = page.raw_page_id
+         WHERE run.ingest_run_id = NEW.ingest_run_id
+           AND segment.ingest_run_id = run.ingest_run_id
+           AND run.status = 'RUNNING'
+           AND segment.state = 'PENDING'
+           AND conflict.provider_account_key = run.provider_account_key
+           AND conflict.conflict_type = 'RAW_PAGE_VARIANT'
+           AND conflict.incoming_semantic_fingerprint = page.response_fingerprint
+           AND conflict.existing_semantic_fingerprint IS NOT page.response_fingerprint
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'rejected provider variant lacks matching conflict evidence');
+      END;
+
+      CREATE TRIGGER ingest_run_page_observations_transition_valid_insert
+      BEFORE INSERT ON ingest_run_page_observations
+      WHEN EXISTS (
+        SELECT 1
+          FROM provider_raw_pages AS incoming
+         WHERE incoming.raw_page_id = NEW.raw_page_id
+           AND NEW.disposition != CASE
+             WHEN (
+               SELECT previous_page.response_fingerprint
+                 FROM ingest_run_page_observations AS previous_observation
+                 JOIN provider_raw_pages AS previous_page
+                   ON previous_page.raw_page_id = previous_observation.raw_page_id
+                WHERE previous_page.provider_account_key = incoming.provider_account_key
+                  AND previous_page.request_fingerprint = incoming.request_fingerprint
+                ORDER BY previous_observation.observation_sequence DESC
+                LIMIT 1
+             ) IS NULL THEN 'PROCESSED'
+             WHEN (
+               SELECT previous_page.response_fingerprint
+                 FROM ingest_run_page_observations AS previous_observation
+                 JOIN provider_raw_pages AS previous_page
+                   ON previous_page.raw_page_id = previous_observation.raw_page_id
+                WHERE previous_page.provider_account_key = incoming.provider_account_key
+                  AND previous_page.request_fingerprint = incoming.request_fingerprint
+                ORDER BY previous_observation.observation_sequence DESC
+                LIMIT 1
+             ) = incoming.response_fingerprint THEN 'PROCESSED'
+             ELSE 'REJECTED_VARIANT'
+           END
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'ingest page observation transition is invalid');
+      END;
+
+      CREATE TRIGGER ingest_run_page_observations_valid_insert
+      BEFORE INSERT ON ingest_run_page_observations
+      WHEN NOT EXISTS (
+        SELECT 1
+          FROM ingest_runs AS run
+          JOIN ingest_segments AS segment ON segment.ingest_segment_id = NEW.ingest_segment_id
+          JOIN provider_raw_pages AS page ON page.raw_page_id = NEW.raw_page_id
+         WHERE run.ingest_run_id = NEW.ingest_run_id
+           AND segment.ingest_run_id = run.ingest_run_id
+           AND run.provider_account_key = page.provider_account_key
+           AND segment.window_start = page.window_start
+           AND segment.window_end = page.window_end
+           AND run.page_size = page.page_size
+           AND page.page_no = 1
+           AND NEW.http_status = page.http_status
+           AND NEW.signature_verified = 1
+           AND page.signature_verified = 1
+           AND (
+             (NEW.observation_kind = 'OVERSIZED_PROBE' AND page.has_more = 1) OR
+             (NEW.observation_kind = 'ACCEPTED_LEAF' AND page.has_more = 0)
+           )
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'ingest page observation must match its run and page');
+      END;
+
+      CREATE TRIGGER ledger_conflicts_valid_insert
+      BEFORE INSERT ON ledger_conflicts
+      WHEN
+        (NEW.raw_page_id IS NOT NULL AND NOT EXISTS (
+          SELECT 1 FROM provider_raw_pages AS page
+           WHERE page.raw_page_id = NEW.raw_page_id
+             AND page.provider_account_key = NEW.provider_account_key
+        )) OR
+        (NEW.raw_event_id IS NOT NULL AND NOT EXISTS (
+          SELECT 1 FROM provider_raw_events AS raw
+           WHERE raw.raw_event_id = NEW.raw_event_id
+             AND raw.provider_account_key = NEW.provider_account_key
+        )) OR
+        (NEW.existing_ledger_entry_id IS NOT NULL AND NOT EXISTS (
+          SELECT 1 FROM ledger_entries AS entry
+           WHERE entry.ledger_entry_id = NEW.existing_ledger_entry_id
+             AND entry.provider_account_key = NEW.provider_account_key
+        ))
+      BEGIN
+        SELECT RAISE(ABORT, 'ledger conflict references a different provider account');
+      END;
+
+      CREATE TRIGGER ledger_entries_valid_insert
+      BEFORE INSERT ON ledger_entries
+      WHEN NOT EXISTS (
+        SELECT 1
+          FROM provider_raw_events AS raw
+         WHERE raw.raw_event_id = NEW.raw_event_id
+           AND raw.provider_account_key = NEW.provider_account_key
+           AND raw.external_event_id = NEW.external_event_id
+           AND NEW.occurred_at_precision_ms = CASE
+                 WHEN instr(trim(raw.occurred_at_text), '.') = 0 THEN 1000
+                 WHEN substr(
+                        trim(raw.occurred_at_text),
+                        instr(trim(raw.occurred_at_text), '.') + 1,
+                        3
+                      ) GLOB '[0-9][0-9][0-9]' THEN 1
+                 WHEN substr(
+                        trim(raw.occurred_at_text),
+                        instr(trim(raw.occurred_at_text), '.') + 1,
+                        2
+                      ) GLOB '[0-9][0-9]' THEN 10
+                 WHEN substr(
+                        trim(raw.occurred_at_text),
+                        instr(trim(raw.occurred_at_text), '.') + 1,
+                        1
+                      ) GLOB '[0-9]' THEN 100
+                 ELSE 1000
+               END
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'normalized ledger entry must match its raw event identity');
+      END;
     `,
   },
 ] as const;

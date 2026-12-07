@@ -19,8 +19,7 @@ import {
   type LedgerScanResult,
 } from "../src/ledger/service.ts";
 import { LedgerStore } from "../src/ledger/store.ts";
-import { readEvidencePayload } from "../src/ledger/evidence-payloads.ts";
-import { parseOccurredAt } from "../src/ledger/model.ts";
+import { parseOccurredAt, responseFingerprint } from "../src/ledger/model.ts";
 
 const NOW = Date.parse("2026-08-14T12:00:00+08:00");
 const PROVIDER_IDENTITY = {
@@ -435,12 +434,11 @@ describe("LedgerIngestService", () => {
       assert.deepEqual(
         database.read((connection) => {
           const row = connection.prepare(
-            "SELECT http_status, signature_verified, raw_body, raw_body_reference FROM ingest_errors",
-          ).get() as { http_status: bigint; signature_verified: bigint; raw_body: Uint8Array; raw_body_reference: string | null };
-          return [Number(row.http_status), Number(row.signature_verified),
-            Buffer.from(readEvidencePayload(connection, row.raw_body, row.raw_body_reference)).toString()];
+            "SELECT http_status, signature_verified, response_fingerprint FROM ingest_errors",
+          ).get() as { http_status: bigint; signature_verified: bigint; response_fingerprint: string };
+          return [Number(row.http_status), Number(row.signature_verified), row.response_fingerprint];
         }),
-        [200, 1, '{"page":1,"total":1}'],
+        [200, 1, responseFingerprint(Buffer.from('{"page":1,"total":1}', "utf8"))],
       );
     });
   });
@@ -545,9 +543,9 @@ describe("LedgerIngestService", () => {
       assert.equal(result.status, "FAILED");
       assert.equal(store.getCursor()?.nextPageNo, 1);
       const stored = database.read((connection) => connection.prepare(
-        "SELECT raw_body, details_json FROM ingest_errors",
-      ).get() as { raw_body: Uint8Array | null; details_json: string });
-      assert.equal(stored.raw_body, null);
+        "SELECT response_fingerprint, details_json FROM ingest_errors",
+      ).get() as { response_fingerprint: string | null; details_json: string });
+      assert.equal(stored.response_fingerprint, null);
       assert.equal((JSON.parse(stored.details_json) as { evidence_omitted: boolean }).evidence_omitted, true);
       assert.equal(store.getRun(result.ingestRunId ?? "")?.status, "RUNNING");
     });

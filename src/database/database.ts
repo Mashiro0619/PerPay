@@ -1,8 +1,7 @@
 import { HealthProbeCache } from "../infrastructure/health-probe-cache.ts";
 import { readAdminAccess } from "../settings/admin-access.ts";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { reconfirmedOrderResolutionSql } from "../reconciliation/dispute-schema.ts";
-import { countEvidencePayloadViolations, hasEvidencePayloads } from "../ledger/evidence-payloads.ts";
 import {
   closeSync,
   existsSync,
@@ -596,36 +595,54 @@ async function migrate(
   const versions = new Set(rows.map((row) => row.version));
   const pendingMigrations = migrations.filter((migration) => !versions.has(migration.version));
   if (pendingMigrations.length > 0) {
-    // Commit all pending migrations atomically in a single transaction so a mid-upgrade
-    // failure in a later version never leaves an earlier migration committed on disk.
-    connection.exec("BEGIN IMMEDIATE");
+    // Table rebuilds in v53 drop parent tables referenced by foreign keys; follow
+    // SQLite's documented rebuild pattern (foreign_keys = OFF outside txn +
+    // PRAGMA foreign_key_check before COMMIT).
+    const needsTableRebuild = pendingMigrations.some((migration) => migration.version === 53);
+    if (needsTableRebuild) connection.exec("PRAGMA foreign_keys = OFF;");
     try {
-      for (const migration of pendingMigrations) {
-        try {
-          connection.exec(migration.sql);
-          if (migration.postApply === "upgrade_ledger_semantic_fingerprints_v2") {
-            upgradeLedgerSemanticFingerprints(connection);
-          } else if (migration.postApply === "backfill_evidence_fingerprints_v1") {
-            backfillEvidenceFingerprints(connection);
-          } else if (migration.postApply === "normalize_fixed_accounts_v1") {
-            normalizeFixedAccounts(connection);
-          } else if (migration.postApply === "migrate_websites_v1") {
-            migrateSiteData(connection, masterKey);
-          } else if (migration.postApply === "migrate_alipay_accounts_v1") {
-            migrateAlipayAccounts(connection, masterKey);
+      // Commit all pending migrations atomically in a single transaction so a mid-upgrade
+      // failure in a later version never leaves an earlier migration committed on disk.
+      connection.exec("BEGIN IMMEDIATE");
+      try {
+        for (const migration of pendingMigrations) {
+          try {
+            connection.exec(migration.sql);
+            if (migration.postApply === "upgrade_ledger_semantic_fingerprints_v2") {
+              upgradeLedgerSemanticFingerprints(connection);
+            } else if (migration.postApply === "backfill_evidence_fingerprints_v1") {
+              backfillEvidenceFingerprints(connection);
+            } else if (migration.postApply === "normalize_fixed_accounts_v1") {
+              normalizeFixedAccounts(connection);
+            } else if (migration.postApply === "migrate_websites_v1") {
+              migrateSiteData(connection, masterKey);
+            } else if (migration.postApply === "migrate_alipay_accounts_v1") {
+              migrateAlipayAccounts(connection, masterKey);
+            }
+            insert.run(migration.version, migration.name, migrationChecksum(migration));
+          } catch (error) {
+            throw new Error(`database migration ${migration.version} (${migration.name}) failed`, { cause: error });
           }
-          insert.run(migration.version, migration.name, migrationChecksum(migration));
-        } catch (error) {
-          throw new Error(`database migration ${migration.version} (${migration.name}) failed`, { cause: error });
         }
+        if (needsTableRebuild) {
+          const fkViolations = connection.prepare("PRAGMA foreign_key_check").all();
+          if (fkViolations.length > 0) {
+            throw new Error(`database migration foreign key check failed (${fkViolations.length} violation(s))`);
+          }
+        }
+        // A long migration batch owns SQLite's write lock, so renew in that same
+        // transaction immediately before publishing the migrated schema.
+        renewStartupLease();
+        connection.exec("COMMIT");
+      } catch (error) {
+        if (connection.isTransaction) connection.exec("ROLLBACK");
+        throw error;
       }
-      // A long migration batch owns SQLite's write lock, so renew in that same
-      // transaction immediately before publishing the migrated schema.
-      renewStartupLease();
-      connection.exec("COMMIT");
-    } catch (error) {
-      if (connection.isTransaction) connection.exec("ROLLBACK");
-      throw error;
+    } finally {
+      if (needsTableRebuild) {
+        connection.exec("PRAGMA foreign_keys = ON;");
+        assertPragmaNumber(connection, "foreign_keys", 1);
+      }
     }
   }
 }
@@ -1569,23 +1586,17 @@ function countLedgerDomainViolations(connection: DatabaseSync): number {
                 grouped.maximum_attempt != grouped.attempt_count OR
                 grouped.distinct_attempts != grouped.attempt_count`
     : "";
-  const hasIngestRetention = tableExists(connection, "ledger_retention_state");
-  const retiredObservationCount = hasIngestRetention
-    ? " + COALESCE((SELECT deleted_observations FROM ledger_retention_state WHERE singleton_key = 1), 0)"
-    : "";
-  const retentionStateIntegrity = hasIngestRetention
-    ? `UNION ALL SELECT 'ledger_retention_state' AS subject
-         WHERE (SELECT COUNT(*) FROM ledger_retention_state WHERE singleton_key = 1 AND pruning = 0) != 1`
-    : "";
   const observationSequenceIntegrity = hasPageStability
     ? `
          UNION ALL
 
          SELECT 'ingest_page_observation_sequence' AS subject
-          WHERE (SELECT COUNT(*) FROM ingest_run_page_observations)${retiredObservationCount} !=
-                (SELECT COALESCE(MAX(observation_sequence), 0)
-                   FROM ingest_run_page_observations)
-         ${retentionStateIntegrity}`
+          WHERE EXISTS (
+                  SELECT 1 FROM ingest_run_page_observations
+                   WHERE observation_sequence < 1
+                )
+             OR (SELECT COUNT(DISTINCT observation_sequence) FROM ingest_run_page_observations) !=
+                (SELECT COUNT(*) FROM ingest_run_page_observations)`
     : "";
   const observationTransitionIntegrity = hasPageStability
     ? `
@@ -2976,12 +2987,10 @@ function countLedgerCryptographicDomainViolations(connection: DatabaseSync): num
   ) {
     return violations;
   }
-  const sharedEvidence = hasEvidencePayloads(connection);
-  violations += countEvidencePayloadViolations(connection);
   for (const row of connection
     .prepare(
       `SELECT provider_account_key, window_start, window_end, page_no, page_size,
-              request_fingerprint, raw_body, response_fingerprint${sharedEvidence ? ", raw_body_reference" : ""}
+              request_fingerprint
          FROM provider_raw_pages`,
     )
     .iterate() as Iterable<{
@@ -2991,9 +3000,6 @@ function countLedgerCryptographicDomainViolations(connection: DatabaseSync): num
       page_no: bigint | number;
       page_size: bigint | number;
       request_fingerprint: string;
-      raw_body: Uint8Array;
-      response_fingerprint: string;
-      raw_body_reference?: string | null;
     }>) {
     const pageNo = Number(row.page_no);
     const pageSize = Number(row.page_size);
@@ -3009,12 +3015,6 @@ function countLedgerCryptographicDomainViolations(connection: DatabaseSync): num
     ) !== row.request_fingerprint) {
       violations += 1;
     }
-    if (!evidenceFingerprintMatches(row.raw_body, row.response_fingerprint, row.raw_body_reference)) violations += 1;
-  }
-  for (const row of connection
-    .prepare(`SELECT raw_payload, payload_fingerprint${sharedEvidence ? ", raw_payload_reference" : ""} FROM provider_raw_events`)
-    .iterate() as Iterable<{ raw_payload: Uint8Array; payload_fingerprint: string; raw_payload_reference?: string | null }>) {
-    if (!evidenceFingerprintMatches(row.raw_payload, row.payload_fingerprint, row.raw_payload_reference)) violations += 1;
   }
   const hasPageObservationStability =
     columnExists(connection, "ingest_run_page_observations", "disposition") &&
@@ -3529,19 +3529,6 @@ function countLedgerCryptographicDomainViolations(connection: DatabaseSync): num
         });
     if (expected !== row.semantic_fingerprint) violations += 1;
   }
-  for (const row of connection
-    .prepare(
-      `SELECT raw_body, response_fingerprint${sharedEvidence ? ", raw_body_reference" : ""}
-         FROM ingest_errors
-        WHERE raw_body IS NOT NULL`,
-    )
-    .iterate() as Iterable<{
-      raw_body: Uint8Array;
-      response_fingerprint: string | null;
-      raw_body_reference?: string | null;
-    }>) {
-    if (!evidenceFingerprintMatches(row.raw_body, row.response_fingerprint, row.raw_body_reference)) violations += 1;
-  }
   return violations;
 }
 
@@ -3955,16 +3942,6 @@ function requireIntegrityString(value: unknown, label: string): string {
 
 function nullableIntegrityString(value: unknown, label: string): string | null {
   return value === null ? null : requireIntegrityString(value, label);
-}
-
-function evidenceFingerprintMatches(value: Uint8Array, expected: string | null, reference: string | null | undefined): boolean {
-  return reference == null ? fingerprintMatches(value, expected) : value.byteLength === 0 && reference === expected;
-}
-
-function fingerprintMatches(value: Uint8Array, expected: string | null): boolean {
-  return value instanceof Uint8Array &&
-    expected !== null &&
-    createHash("sha256").update(value).digest("hex") === expected;
 }
 
 interface CheckoutTokenKeyRow {

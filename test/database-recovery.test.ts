@@ -25,7 +25,6 @@ import {
   semanticFingerprint,
 } from "../src/ledger/model.ts";
 import { LedgerStore } from "../src/ledger/store.ts";
-import { readEvidencePayload } from "../src/ledger/evidence-payloads.ts";
 import { deriveCheckoutToken, digestCheckoutToken } from "../src/orders/checkout-token.ts";
 import { fingerprintCollectionCodeProfile } from "../src/orders/collection-profile.ts";
 import { createOrderRequestSchema, orderEventDetailsFingerprint } from "../src/orders/model.ts";
@@ -1399,10 +1398,14 @@ async function createVersionTwelveTerminalConflictDatabase(
             ? "INSERT OR IGNORE"
             : "INSERT";
           if (table === "provider_raw_pages" || table === "provider_raw_events") {
-            const body = table === "provider_raw_pages" ? "raw_body" : "raw_payload";
             const save = connection.prepare(`${insert} INTO main.${table}(${columns}) VALUES (${columnNames.map(() => "?").join(", ")})`);
             for (const row of evidenceSource.prepare(`SELECT * FROM ${table}`).iterate()) {
-              row[body] = Buffer.from(readEvidencePayload(evidenceSource, row[body] as Uint8Array, row[`${body}_reference`] as string | null));
+              if (table === "provider_raw_pages") {
+                row.raw_body = Buffer.alloc(0);
+                row.headers_json = "{}";
+              } else {
+                row.raw_payload = Buffer.alloc(0);
+              }
               save.run(...columnNames.map(column => row[column]!));
             }
           } else {

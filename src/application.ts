@@ -8,7 +8,6 @@ import { EpayStore } from "./epay/store.ts";
 import { createApp } from "./http/app.ts";
 import { IdentityService } from "./identity/service.ts";
 import { LedgerStore } from "./ledger/index.ts";
-import { LedgerRetentionScheduler } from "./ledger/retention-scheduler.ts";
 import type { MaintenanceController } from "./maintenance/controller.ts";
 import { WebhookStore } from "./notifications/index.ts";
 import { OrderService } from "./orders/service.ts";
@@ -34,12 +33,10 @@ export async function startApplication(
   const startedAt = new Date();
   const database = await AppDatabase.open(config.databasePath, { masterKey: config.masterKey });
   let activity: ActivityRecorder | undefined;
-  let ledgerRetention: LedgerRetentionScheduler | undefined;
   let runtime: RuntimeController | undefined;
   let backupHealth: ReturnType<typeof createAsyncBackupHealthProvider> | undefined;
 
   async function stopBackground(): Promise<void> {
-    ledgerRetention?.stop();
     const results = await Promise.allSettled([
       runtime?.stop(),
       backupHealth?.stop(),
@@ -61,12 +58,6 @@ export async function startApplication(
     backupHealth = health;
     const identity = new IdentityService(database);
     const ledger = new LedgerStore(database);
-    const retention = new LedgerRetentionScheduler({
-      prune: () => ledger.pruneIngestHistory(),
-      onPruned: result => console.log(JSON.stringify({ level: "info", event: "ingest_history_pruned", ...result })),
-      onError: error => logError("ingest_history_prune_failed", error),
-    });
-    ledgerRetention = retention;
     const reconciliation = new ReconciliationStore(database);
     const webhooks = new WebhookStore(database);
     const settingsStore = new RuntimeSettingsStore(database, config.masterKey);
@@ -107,7 +98,6 @@ export async function startApplication(
     await controller.start(settingsStore.instanceSnapshot());
     recorder.prune();
     recorder.start();
-    retention.start();
     health.start(error => logError("backup_health_check_failed", error));
 
     const app = createApp({

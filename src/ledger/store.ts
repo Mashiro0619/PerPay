@@ -4,9 +4,6 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 
 import type { AppDatabase } from "../database/database.ts";
-import { pruneIngestHistory, type IngestRetentionResult } from "./retention.ts";
-import { reconsiderRetiredResponse } from "./request-checkpoints.ts";
-import { hasEvidencePayloads, readEvidencePayload, storeEvidencePayload } from "./evidence-payloads.ts";
 import { appendAuditEvent } from "../database/identity-store.ts";
 import type { AccountLogDetail } from "../infrastructure/alipay/types.ts";
 import {
@@ -14,7 +11,6 @@ import {
   LEDGER_MAX_RAW_EVENT_BYTES,
   LEDGER_MAX_RAW_PAGE_BYTES,
   LedgerNormalizationError,
-  LedgerPageReconfirmationRequiredError,
   conflictFingerprint,
   ledgerConflictOperationEvidence,
   ledgerConflictOperationFingerprint,
@@ -271,7 +267,6 @@ interface ConflictSummaryRow {
 
 interface PreparedRawEvent {
   readonly rawEventId: string;
-  readonly rawPayload: Uint8Array;
   readonly payloadFingerprint: string;
   readonly externalEventId: string | null;
   readonly occurredAtText: string | null;
@@ -286,8 +281,6 @@ interface PreparedRawEvent {
 
 interface PreparedErrorEvidence {
   readonly httpStatus: number;
-  readonly headersJson: string;
-  readonly rawBody: Uint8Array;
   readonly responseFingerprint: string;
   readonly traceId: string | null;
   readonly signatureVerified: boolean | null;
@@ -296,7 +289,6 @@ interface PreparedErrorEvidence {
 interface PreparedSegmentPage {
   readonly now: number;
   readonly evidence: RawPageEvidence;
-  readonly rawBody: Uint8Array;
   readonly headersJson: string;
   readonly responseHash: string;
 }
@@ -308,12 +300,6 @@ interface RetainedSegmentPage {
   /** True only when this response has not yet been accepted by a terminal segment. */
   readonly shouldNormalize: boolean;
   readonly previousVariantRawPageId: string | null;
-}
-
-interface RetiredRequestReconfirmation {
-  readonly observation: "reconfirmation_required";
-  readonly requestFingerprint: string;
-  readonly previousResponseFingerprint: string;
 }
 
 type PageObservationDisposition = "PROCESSED" | "REJECTED_VARIANT";
@@ -337,10 +323,6 @@ export class LedgerStore {
 
   constructor(database: DatabaseOwner) {
     this.#database = database;
-  }
-
-  pruneIngestHistory(now = Date.now()): IngestRetentionResult {
-    return pruneIngestHistory(this.#database, now);
   }
 
   /** Permanently binds and activates one immutable ledger source generation. */
@@ -544,7 +526,7 @@ export class LedgerStore {
     const retryIntervalMilliseconds = validateRetryIntervalMilliseconds(
       input.retryIntervalMilliseconds ?? DEFAULT_RETRY_INTERVAL_MILLISECONDS,
     );
-    const result = this.#database.write<RecordSegmentPageResult | null>((connection) => {
+    return this.#database.write<RecordSegmentPageResult>((connection) => {
       const run = requireRun(connection, input.ingestRunId);
       if (run.status !== "RUNNING") throw new Error("ingest run is already terminal");
       const segment = requireSegment(connection, input.ingestSegmentId);
@@ -580,10 +562,6 @@ export class LedgerStore {
         prepared,
         observationKind,
       );
-      if (retained.observation === "reconfirmation_required") {
-        recordRetiredRequestReconfirmation(connection, run, segment, retained, prepared, retryIntervalMilliseconds);
-        return null;
-      }
       if (!retained.newlyObserved) {
         throw new Error("pending ingest segment already observed this provider page");
       }
@@ -714,9 +692,6 @@ export class LedgerStore {
         rootCompleted,
       };
     });
-    // The checkpoint and retry evidence must commit before reporting the retry.
-    if (result === null) throw new LedgerPageReconfirmationRequiredError();
-    return result;
   }
 
   getNextPendingSegment(ingestRunId: string): IngestSegment | null {
@@ -789,16 +764,14 @@ export class LedgerStore {
       if (run.status !== "RUNNING") throw new Error("ingest run is already terminal");
       const cursor = requireCursor(connection, run.providerAccountKey, scanLaneForKind(run.scanKind));
       const now = clampIngestWriteTime(connection, run, cursor, requestedNow);
-      const sharedEvidence = hasEvidencePayloads(connection);
-      const storedEvidence = errorEvidence ? storeEvidencePayload(connection, errorEvidence.rawBody) : null;
       const inserted = connection
         .prepare(
           `INSERT INTO ingest_errors(
              ingest_error_id, ingest_run_id, provider_account_key, page_no,
-             error_kind, error_code, retryable, http_status, headers_json,
-             raw_body, response_fingerprint, trace_id, signature_verified,
-             details_json, occurred_at${sharedEvidence ? ", raw_body_reference" : ""}
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${sharedEvidence ? ", ?" : ""})`,
+             error_kind, error_code, retryable, http_status,
+             response_fingerprint, trace_id, signature_verified,
+             details_json, occurred_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           randomUUID(),
@@ -809,8 +782,6 @@ export class LedgerStore {
           input.errorCode,
           input.retryable ? 1 : 0,
           errorEvidence?.httpStatus ?? null,
-          errorEvidence?.headersJson ?? null,
-          storedEvidence?.body ?? null,
           errorEvidence?.responseFingerprint ?? null,
           errorEvidence?.traceId ?? null,
           errorEvidence?.signatureVerified === null || errorEvidence === null
@@ -818,8 +789,7 @@ export class LedgerStore {
             : errorEvidence.signatureVerified ? 1 : 0,
           detailsJson,
           now,
-          ...(sharedEvidence ? [storedEvidence?.reference ?? null] : []),
-      );
+        );
       assertChangedOnce(inserted.changes, "ingest error insert");
       if (retryIntervalMilliseconds !== null) {
         recordIngestScheduleFailure(connection, {
@@ -912,15 +882,6 @@ export class LedgerStore {
 
   getRun(ingestRunId: string): IngestRun | null {
     return this.#database.read((connection) => readRun(connection, ingestRunId));
-  }
-
-  getRawPageBody(rawPageId: string): Uint8Array | null {
-    return this.#database.read((connection) => {
-      const row = connection
-        .prepare(`SELECT raw_body${hasEvidencePayloads(connection) ? ", raw_body_reference" : ""} FROM provider_raw_pages WHERE raw_page_id = ?`)
-        .get(rawPageId) as { raw_body: Uint8Array; raw_body_reference?: string | null } | undefined;
-      return row ? readEvidencePayload(connection, row.raw_body, row.raw_body_reference) : null;
-    });
   }
 
   getLedgerEntry(providerAccountKey: string, externalEventId: string): LedgerEntry | null {
@@ -1624,16 +1585,14 @@ function insertRawEvent(
   now: number,
 ): RawEventRecord & PreparedRawEvent {
   const prepared = prepareRawEvent(detail);
-  const sharedEvidence = hasEvidencePayloads(connection);
-  const storedEvidence = storeEvidencePayload(connection, prepared.rawPayload);
   const inserted = connection
     .prepare(
       `INSERT INTO provider_raw_events(
          raw_event_id, raw_page_id, provider_account_key, ordinal,
          external_event_id, occurred_at_text, amount_text, direction_text,
          alipay_order_no, merchant_order_no, trans_memo, other_account, payload_fingerprint,
-         raw_payload, observed_at${sharedEvidence ? ", raw_payload_reference" : ""}
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${sharedEvidence ? ", ?" : ""})`,
+         observed_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       prepared.rawEventId,
@@ -1649,9 +1608,7 @@ function insertRawEvent(
       prepared.transMemo,
       prepared.otherAccount,
       prepared.payloadFingerprint,
-      storedEvidence.body,
       now,
-      ...(sharedEvidence ? [storedEvidence.reference] : []),
     );
   assertChangedOnce(inserted.changes, "provider raw event insert");
   return {
@@ -1709,7 +1666,6 @@ function prepareRawEvent(detail: AccountLogDetail): PreparedRawEvent {
 
   return {
     rawEventId: randomUUID(),
-    rawPayload,
     payloadFingerprint: payloadFingerprint(rawPayload),
     externalEventId,
     occurredAtText,
@@ -2407,7 +2363,6 @@ function prepareSegmentPage(input: RecordSegmentPageInput): PreparedSegmentPage 
   return {
     now,
     evidence,
-    rawBody,
     headersJson: serializeHeaders(evidence.headers),
     responseHash: responseFingerprint(rawBody),
   };
@@ -2465,7 +2420,7 @@ function retainSegmentPage(
   page: RecordSegmentPageInput["page"],
   prepared: PreparedSegmentPage,
   observationKind: SegmentObservationKind,
-): RetainedSegmentPage | RetiredRequestReconfirmation {
+): RetainedSegmentPage {
   const requestHash = requestFingerprint(
     run.providerAccountKey,
     segment.windowStart,
@@ -2480,14 +2435,6 @@ function retainSegmentPage(
     requestHash,
     prepared.responseHash,
   );
-  if (latest === null && existingExact === null) {
-    const previousResponseFingerprint = reconsiderRetiredResponse(
-      connection, run.providerAccountKey, requestHash, prepared.responseHash, prepared.now, segment.windowEnd,
-    );
-    if (previousResponseFingerprint !== null) {
-      return { observation: "reconfirmation_required", requestFingerprint: requestHash, previousResponseFingerprint };
-    }
-  }
   if (existingExact !== null) {
     if (
       existingExact.windowStart !== segment.windowStart ||
@@ -2506,16 +2453,14 @@ function retainSegmentPage(
   let retainedPage = existingExact;
   if (retainedPage === null) {
     const rawPageId = randomUUID();
-    const sharedEvidence = hasEvidencePayloads(connection);
-    const storedEvidence = storeEvidencePayload(connection, prepared.rawBody);
     const inserted = connection
       .prepare(
         `INSERT INTO provider_raw_pages(
            raw_page_id, ingest_run_id, provider_account_key, window_start,
            window_end, page_no, page_size, total_size, has_more,
            request_fingerprint, response_fingerprint, http_status,
-           headers_json, raw_body, trace_id, signature_verified, received_at${sharedEvidence ? ", raw_body_reference" : ""}
-         ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${sharedEvidence ? ", ?" : ""})`,
+           trace_id, signature_verified, received_at
+         ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         rawPageId,
@@ -2529,12 +2474,9 @@ function retainSegmentPage(
         requestHash,
         prepared.responseHash,
         prepared.evidence.httpStatus,
-        prepared.headersJson,
-        storedEvidence.body,
         prepared.evidence.traceId,
         1,
         prepared.now,
-        ...(sharedEvidence ? [storedEvidence.reference] : []),
       );
     assertChangedOnce(inserted.changes, "provider raw segment page insert");
     retainedPage = requireRawPage(connection, rawPageId);
@@ -2749,41 +2691,6 @@ function hasPendingSegments(connection: DatabaseSync, ingestRunId: string): bool
     )
     .get(ingestRunId) as { pending: bigint | number };
   return Number(row.pending) === 1;
-}
-
-function recordRetiredRequestReconfirmation(
-  connection: DatabaseSync,
-  run: IngestRun,
-  segment: IngestSegment,
-  request: RetiredRequestReconfirmation,
-  prepared: PreparedSegmentPage,
-  retryIntervalMilliseconds: number,
-): void {
-  const sharedEvidence = hasEvidencePayloads(connection);
-  const storedEvidence = storeEvidencePayload(connection, prepared.rawBody);
-  connection.prepare(`INSERT INTO ingest_errors(
-    ingest_error_id, ingest_run_id, provider_account_key, page_no, error_kind, error_code, retryable,
-    http_status, headers_json, raw_body, response_fingerprint, trace_id, signature_verified, details_json, occurred_at${sharedEvidence ? ", raw_body_reference" : ""}
-  ) VALUES (?, ?, ?, 1, 'pagination', 'pagination_reconfirmation_required', 1, ?, ?, ?, ?, ?, 1, ?, ?${sharedEvidence ? ", ?" : ""})`).run(
-    randomUUID(), run.ingestRunId, run.providerAccountKey, prepared.evidence.httpStatus,
-    prepared.headersJson, storedEvidence.body, prepared.responseHash, prepared.evidence.traceId,
-    JSON.stringify({ ingest_segment_id: segment.ingestSegmentId, window_start: segment.windowStart,
-      window_end: segment.windowEnd, request_fingerprint: request.requestFingerprint,
-      previous_response_fingerprint: request.previousResponseFingerprint,
-      incoming_response_fingerprint: prepared.responseHash }), prepared.now,
-    ...(sharedEvidence ? [storedEvidence.reference] : []),
-  );
-  recordIngestScheduleFailure(connection, {
-    providerAccountKey: run.providerAccountKey, errorCode: "pagination_reconfirmation_required", retryable: true,
-    intervalMilliseconds: Math.min(retryIntervalMilliseconds, PAGINATION_VARIANT_RETRY_MAXIMUM_MILLISECONDS),
-    retryAfterSeconds: null, now: prepared.now,
-  });
-  const cursor = requireCursor(connection, run.providerAccountKey, scanLaneForKind(run.scanKind));
-  const yielded = connection.prepare(`UPDATE ledger_cursors SET updated_at = ?, version = version + 1
-    WHERE provider_account_key = ? AND scan_lane = ? AND version = ? AND complete = 0`).run(
-      Math.max(prepared.now, cursor.updatedAt), cursor.providerAccountKey, cursor.scanLane, cursor.version,
-    );
-  assertChangedOnce(yielded.changes, "ledger cursor yield for retired request confirmation");
 }
 
 function failPaginationVariant(
@@ -3212,10 +3119,9 @@ function prepareErrorEvidence(evidence: RawErrorEvidence | undefined): PreparedE
   if (evidence.traceId !== null && (evidence.traceId.length < 1 || evidence.traceId.length > 256)) {
     throw new RangeError("provider error trace ID is invalid");
   }
+  serializeHeaders(evidence.headers);
   return {
     httpStatus: evidence.httpStatus,
-    headersJson: serializeHeaders(evidence.headers),
-    rawBody,
     responseFingerprint: responseFingerprint(rawBody),
     traceId: evidence.traceId,
     signatureVerified: evidence.signatureVerified,

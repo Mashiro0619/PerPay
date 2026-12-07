@@ -63,8 +63,8 @@ describe("persisted ingestion diagnostics", () => {
         assert.equal(store.getRun(recovered.ingestRunId!)?.status, "COMPLETED");
         assert.equal(new Set(windows).size, 1);
         assert.deepEqual(readLedgerFailureDiagnostic(database, "primary"), { consecutiveFailures: 0, latestFailure: null });
-        const evidence = database.read(c => c.prepare("SELECT count(*) AS count, sum(raw_body IS NOT NULL) AS bodies FROM ingest_errors").get()) as { count: bigint; bodies: bigint };
-        assert.equal(Number(evidence.count), 3); assert.equal(Number(evidence.bodies), 3);
+        const evidence = database.read(c => c.prepare("SELECT count(*) AS count, sum(response_fingerprint IS NOT NULL) AS fingerprints FROM ingest_errors").get()) as { count: bigint; fingerprints: bigint };
+        assert.equal(Number(evidence.count), 3); assert.equal(Number(evidence.fingerprints), 3);
       } finally { database.close(); rmSync(directory, { recursive: true, force: true }); }
     });
   }

@@ -293,7 +293,7 @@ describe("LedgerStore segment ingestion", () => {
       assert.equal(split.cursor.complete, false);
       assert.equal(split.cursor.nextPageNo, 1);
       assert.equal(split.run.status, "RUNNING");
-      assert.deepEqual(Array.from(store.getRawPageBody(split.page.rawPageId) ?? []), Array.from(probeBody));
+      assert.equal(split.page.responseFingerprint, responseFingerprint(probeBody));
 
       const leftResult = store.recordSegmentPage({
         ingestRunId: run.ingestRunId,
@@ -754,7 +754,7 @@ describe("LedgerStore segment ingestion", () => {
       assert.equal(variant.cursor.lastEventOccurredAt, cursorBeforeVariant?.lastEventOccurredAt);
       assert.equal(store.getLedgerEntry("primary", "variant-new-event"), null);
       assert.equal(store.listOpenConflicts()[0]?.conflictType, "RAW_PAGE_VARIANT");
-      assert.equal(Buffer.from(store.getRawPageBody(variant.page.rawPageId) ?? []).toString(), variantBody);
+      assert.equal(variant.page.responseFingerprint, responseFingerprint(Buffer.from(variantBody, "utf8")));
       assert.deepEqual(
         database.read((connection) => (connection.prepare(
           `SELECT disposition
@@ -975,14 +975,13 @@ describe("LedgerStore segment ingestion", () => {
              raw_event_id, raw_page_id, provider_account_key, ordinal,
              external_event_id, occurred_at_text, amount_text, direction_text,
              alipay_order_no, merchant_order_no, trans_memo, other_account,
-             payload_fingerprint, raw_payload, observed_at
+             payload_fingerprint, observed_at
            ) VALUES (?, ?, 'primary', 0, NULL, NULL, NULL, NULL,
-                     NULL, NULL, NULL, NULL, ?, ?, ?)`,
+                     NULL, NULL, NULL, NULL, ?, ?)`,
         ).run(
           "20000000-0000-4000-8000-000000000001",
           rejected.page.rawPageId,
           payloadFingerprint(rawPayload),
-          rawPayload,
           STARTED_AT + 5_000,
         )),
         /raw events require a processed accepted leaf/,
@@ -1095,7 +1094,7 @@ describe("LedgerStore segment ingestion", () => {
     });
   });
 
-  it("detects a gap in the global observation sequence", async () => {
+  it("allows monotonic gaps in observation sequence left by previously pruned legacy databases", async () => {
     await withLedgerStore(async ({ database, store }) => {
       const run = store.startIngestRun({ ...WINDOW, pageSize: 1, now: STARTED_AT });
       recordOnlyLeaf(
@@ -1121,8 +1120,8 @@ describe("LedgerStore segment ingestion", () => {
       const integrity = database.integrityCheck();
       assert.equal(integrity.schema, "ok");
       assert.equal(integrity.foreignKeyViolations, 0);
-      assert.ok(integrity.domainViolations >= 1);
-      assert.equal(integrity.ok, false);
+      assert.equal(integrity.domainViolations, 0);
+      assert.equal(integrity.ok, true);
     });
   });
 
@@ -1936,9 +1935,9 @@ describe("LedgerStore segment ingestion", () => {
       });
       assert.throws(
         () => database.write((connection) => connection.prepare(
-          "UPDATE provider_raw_pages SET raw_body = x'00' WHERE raw_page_id = ?",
+          "UPDATE provider_raw_pages SET trace_id = 'tampered' WHERE raw_page_id = ?",
         ).run(split.page.rawPageId)),
-        /ledger evidence may only move unchanged bytes to shared storage/,
+        /provider raw pages are immutable/,
       );
       const failed = store.recordIngestError({
         ingestRunId: run.ingestRunId,
@@ -2005,8 +2004,8 @@ describe("LedgerStore segment ingestion", () => {
              raw_page_id, ingest_run_id, provider_account_key, window_start,
              window_end, page_no, page_size, total_size, has_more,
              request_fingerprint, response_fingerprint, http_status,
-             headers_json, raw_body, trace_id, signature_verified, received_at
-           ) VALUES (?, ?, 'primary', ?, ?, 1, 1, 0, 0, ?, ?, 200, '{}', ?, NULL, 1, ?)`,
+             trace_id, signature_verified, received_at
+           ) VALUES (?, ?, 'primary', ?, ?, 1, 1, 0, 0, ?, ?, 200, NULL, 1, ?)`,
         ).run(
           "00000000-0000-4000-8000-000000000001",
           run.ingestRunId,
@@ -2014,7 +2013,6 @@ describe("LedgerStore segment ingestion", () => {
           WINDOW.end,
           requestFingerprint("primary", WINDOW.start, WINDOW.end, 1, 1),
           responseFingerprint(rawBody),
-          rawBody,
           STARTED_AT + 1_000,
         );
       });
@@ -2113,15 +2111,12 @@ describe("LedgerStore segment ingestion", () => {
         for (const trigger of triggerSql) connection.exec(`DROP TRIGGER ${trigger.name}`);
         connection.prepare(
           `UPDATE provider_raw_pages
-              SET raw_body = x'00',
-                  raw_body_reference = NULL,
-                  request_fingerprint =
+              SET request_fingerprint =
                     CASE substr(request_fingerprint, 1, 1)
                       WHEN '0' THEN '1' || substr(request_fingerprint, 2)
                       ELSE '0' || substr(request_fingerprint, 2)
                     END`,
         ).run();
-        connection.prepare("UPDATE provider_raw_events SET raw_payload = x'00', raw_payload_reference = NULL").run();
         connection.prepare(
           `UPDATE ledger_entries
               SET semantic_fingerprint =
@@ -2134,14 +2129,13 @@ describe("LedgerStore segment ingestion", () => {
                     ELSE 1
                   END`,
         ).run();
-        connection.prepare("UPDATE ingest_errors SET raw_body = x'00', raw_body_reference = NULL").run();
         for (const trigger of triggerSql) connection.exec(trigger.sql);
       });
 
       const integrity = database.integrityCheck();
       assert.equal(integrity.schema, "ok");
       assert.equal(integrity.foreignKeyViolations, 0);
-      assert.equal(integrity.domainViolations, 6);
+      assert.equal(integrity.domainViolations, 3);
       assert.equal(integrity.ok, false);
     });
   });
@@ -2252,8 +2246,8 @@ function insertSyntheticRawPage(
        raw_page_id, ingest_run_id, provider_account_key, window_start,
        window_end, page_no, page_size, total_size, has_more,
        request_fingerprint, response_fingerprint, http_status,
-       headers_json, raw_body, trace_id, signature_verified, received_at
-     ) VALUES (?, ?, 'primary', ?, ?, 1, 1, 0, 0, ?, ?, 200, '{}', ?, NULL, 1, ?)`,
+       trace_id, signature_verified, received_at
+     ) VALUES (?, ?, 'primary', ?, ?, 1, 1, 0, 0, ?, ?, 200, NULL, 1, ?)`,
   ).run(
     input.rawPageId,
     input.ingestRunId,
@@ -2261,7 +2255,6 @@ function insertSyntheticRawPage(
     input.windowEnd,
     requestFingerprint("primary", input.windowStart, input.windowEnd, 1, 1),
     responseFingerprint(body),
-    body,
     input.now,
   );
 }
