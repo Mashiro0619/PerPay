@@ -81,6 +81,7 @@ import { scopedPath, siteBasePath, stripSiteScope, switchScopePath } from "@/lib
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ThemeControl } from "@/theme";
 import { CommandPalette } from "./command-palette";
+import { AdminContent, ContentWidthControl, ContentWidthProvider } from "./content-width";
 import { MobileBottomNav } from "./mobile-bottom-nav";
 import { StatusPill } from "./status-badge";
 import { TestPaymentDialog } from "./test-payment-dialog";
@@ -868,6 +869,7 @@ function SiteHeader({
           >
             <SearchIcon aria-hidden="true" />
           </Button>
+          <ContentWidthControl />
           <ThemeControl />
         </div>
       </div>
@@ -885,33 +887,32 @@ export function AppShell({ children }: { children: ReactNode }) {
   const promoteHeading = isTopLevelHeaderRoute(location.pathname, siteId);
 
   return (
-    <SidebarProvider defaultOpen={defaultSidebarOpen}>
-      <AppSidebar shortcutDisplay={shortcutDisplay} />
-      <SidebarInset className="min-w-0">
-        <main className="flex min-w-0 flex-1 flex-col">
-          <SiteHeader
-            isOverview={overview}
-            promoteHeading={promoteHeading}
-            shortcutDisplay={shortcutDisplay}
-          />
-          <div
-            id="main-content"
-            data-route-stage=""
-            className="
-              @container/main flex min-w-0 flex-1 flex-col px-4 pt-4
-              pb-[calc(1.75rem+var(--admin-mobile-nav-height)+var(--admin-bottom-bar-height)+var(--admin-dirty-bar-offset)+env(safe-area-inset-bottom))]
-              md:pt-6 md:pb-[calc(2rem+var(--admin-bottom-bar-height)+var(--admin-dirty-bar-offset)+env(safe-area-inset-bottom))]
-              lg:px-6
-            "
-          >
-            {children}
-          </div>
-        </main>
-      </SidebarInset>
+    <ContentWidthProvider>
+      <SidebarProvider defaultOpen={defaultSidebarOpen}>
+        <AppSidebar shortcutDisplay={shortcutDisplay} />
+        <SidebarInset className="min-w-0">
+          <main className="flex min-w-0 flex-1 flex-col">
+            <SiteHeader
+              isOverview={overview}
+              promoteHeading={promoteHeading}
+              shortcutDisplay={shortcutDisplay}
+            />
+            <AdminContent
+              className="
+                pt-4
+                pb-[calc(1.75rem+var(--admin-mobile-nav-height)+var(--admin-bottom-bar-height)+var(--admin-dirty-bar-offset)+env(safe-area-inset-bottom))]
+                md:pt-6 md:pb-[calc(2rem+var(--admin-bottom-bar-height)+var(--admin-dirty-bar-offset)+env(safe-area-inset-bottom))]
+              "
+            >
+              {children}
+            </AdminContent>
+          </main>
+        </SidebarInset>
 
-      <MobileBottomNav />
-      <CommandPalette />
-      <TestPaymentDialog />
-    </SidebarProvider>
+        <MobileBottomNav />
+        <CommandPalette />
+        <TestPaymentDialog />
+      </SidebarProvider>
+    </ContentWidthProvider>
   );
 }

@@ -1,0 +1,121 @@
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
+import { Maximize2, Minimize2 } from "lucide-react";
+import { cn } from "cn";
+import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+
+export type ContentWidth = "compact" | "full";
+export const CONTENT_WIDTH_KEY = "perpay:content-width";
+
+const normalize = (value: string | null): ContentWidth => (value === "full" ? "full" : "compact");
+
+function storedWidth(): ContentWidth {
+  try {
+    return normalize(localStorage.getItem(CONTENT_WIDTH_KEY));
+  } catch {
+    return "compact";
+  }
+}
+
+const WidthContext = createContext<{
+  mode: ContentWidth;
+  toggle: () => void;
+} | null>(null);
+
+/** Browser-only presentation preference, deliberately outside all business query state. */
+export function ContentWidthProvider({ children }: { children: ReactNode }) {
+  const [mode, setMode] = useState<ContentWidth>(storedWidth);
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== CONTENT_WIDTH_KEY) return;
+      try {
+        if (event.storageArea !== localStorage) return;
+      } catch {
+        return;
+      }
+      setMode(event.key === null ? "compact" : normalize(event.newValue));
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
+
+  const toggle = useCallback(() => {
+    const next: ContentWidth = mode === "compact" ? "full" : "compact";
+    setMode(next);
+    try {
+      localStorage.setItem(CONTENT_WIDTH_KEY, next);
+    } catch {
+      /* The current page still works when storage is unavailable. */
+    }
+  }, [mode]);
+
+  const value = useMemo(() => ({ mode, toggle }), [mode, toggle]);
+  return <WidthContext value={value}>{children}</WidthContext>;
+}
+
+function useContentWidth() {
+  const value = useContext(WidthContext);
+  if (!value) throw new Error("Content width requires its administrator provider");
+  return value;
+}
+
+export function AdminContent({
+  children,
+  className,
+}: {
+  children: ReactNode;
+  className?: string;
+}) {
+  const { mode } = useContentWidth();
+  return (
+    <div className="flex min-w-0 flex-1 flex-col px-4 lg:px-6">
+      <div
+        id="main-content"
+        data-route-stage=""
+        data-content-width={mode}
+        className={cn(
+          "@container/main mx-auto flex w-full min-w-0 flex-1 flex-col",
+          mode === "compact" ? "max-w-7xl" : "max-w-none",
+          className,
+        )}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
+export function ContentWidthControl() {
+  const { mode, toggle } = useContentWidth();
+  const label = mode === "compact" ? "切换为全屏布局" : "切换为收缩布局";
+  const Icon = mode === "compact" ? Maximize2 : Minimize2;
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="hidden lg:inline-flex"
+            aria-label={label}
+            onClick={toggle}
+            data-content-width-toggle=""
+          />
+        }
+      >
+        <Icon aria-hidden="true" />
+      </TooltipTrigger>
+      <TooltipContent side="bottom">{label}</TooltipContent>
+    </Tooltip>
+  );
+}

@@ -269,4 +269,40 @@ test.describe("admin core flows & visual verification", () => {
     }
     expect(errors).toEqual([]);
   });
+
+  test("desktop content width defaults to compact centered and toggles to full layout", async ({
+    page,
+    manifest,
+  }) => {
+    const errors = watchRuntimeErrors(page);
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await login(page, manifest);
+    await waitPageReady(page);
+
+    const mainContent = page.locator("#main-content");
+    await expect(mainContent).toHaveAttribute("data-content-width", "compact");
+    const compactWidth = await mainContent.evaluate((el) => Math.round(el.getBoundingClientRect().width));
+    expect(compactWidth).toBeLessThanOrEqual(1281);
+
+    const toggle = page.getByRole("button", { name: "切换为全屏布局" });
+    await expect(toggle).toBeVisible();
+    await toggle.click();
+
+    await expect(mainContent).toHaveAttribute("data-content-width", "full");
+    await expect(page.getByRole("button", { name: "切换为收缩布局" })).toBeVisible();
+    const fullWidth = await mainContent.evaluate((el) => Math.round(el.getBoundingClientRect().width));
+    expect(fullWidth).toBeGreaterThan(compactWidth + 100);
+    expect(await page.evaluate(() => localStorage.getItem("perpay:content-width"))).toBe("full");
+
+    await page.reload();
+    await waitPageReady(page);
+    await expect(mainContent).toHaveAttribute("data-content-width", "full");
+    await page.getByRole("button", { name: "切换为收缩布局" }).click();
+    await expect(mainContent).toHaveAttribute("data-content-width", "compact");
+    expect(await page.evaluate(() => localStorage.getItem("perpay:content-width"))).toBe("compact");
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.locator("[data-content-width-toggle]")).toBeHidden();
+    expect(errors).toEqual([]);
+  });
 });

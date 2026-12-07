@@ -23,7 +23,7 @@ export function PageShell({
 }) {
   return (
     <div
-      data-content-width={width}
+      data-page-width={width}
       className={cn("admin-panel-enter flex flex-col gap-4 md:gap-5", WIDTH_CLS[width], className)}
     >
       {children}
