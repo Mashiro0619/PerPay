@@ -335,9 +335,9 @@ export function CheckoutStudio({
   };
 
   return (
-    <div className={cn("grid grid-cols-1 gap-6", !compact && "@5xl/main:grid-cols-12")}>
+    <div className={cn("grid grid-cols-1 gap-6", !compact && "@4xl/main:grid-cols-12")}>
       {/* Left: Clean 3-tab inspector */}
-      <div className={cn("flex min-w-0 flex-col gap-4", !compact && "@5xl/main:col-span-5")}>
+      <div className={cn("flex min-w-0 flex-col gap-4", !compact && "@4xl/main:col-span-5")}>
         <Tabs value={section} onValueChange={setSection}>
           <div className="flex items-center gap-2">
             <TabsList className="min-w-0 flex-1">
@@ -899,7 +899,7 @@ export function CheckoutStudio({
         className={cn(
           "order-first min-w-0 self-start",
           !compact &&
-            "@5xl/main:sticky @5xl/main:top-[calc(var(--header-height)+1rem)] @5xl/main:order-none @5xl/main:col-span-7",
+            "@4xl/main:sticky @4xl/main:top-[calc(var(--header-height)+1rem)] @4xl/main:order-none @4xl/main:col-span-7",
         )}
       >
         <div className="overflow-hidden rounded-lg border bg-card">

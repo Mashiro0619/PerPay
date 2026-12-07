@@ -193,8 +193,8 @@ test("desktop checkout renders card and compact layouts cleanly when configured"
         expect(Math.abs(separatorBox.y - cardBox.y)).toBeLessThanOrEqual(2);
         expect(Math.abs(separatorBox.y + separatorBox.height - (cardBox.y + cardBox.height))).toBeLessThanOrEqual(2);
         const noteBox = (await page.locator("[data-checkout-payment-instructions]").boundingBox())!;
-        expect(Math.abs(noteBox.y - (summaryBox.y + summaryBox.height))).toBeLessThanOrEqual(1);
-        expect(Math.abs(noteBox.y + noteBox.height - (cardBox.y + cardBox.height))).toBeLessThanOrEqual(2);
+        expect(noteBox.x).toBeGreaterThanOrEqual(summaryBox.x + summaryBox.width - 2);
+        expect(noteBox.y).toBeGreaterThanOrEqual(qrBox.y + qrBox.height - 2);
       } else {
         expect(cardBox.width).toBeLessThanOrEqual(442);
         expect(qrBox.width).toBe(208);
@@ -229,13 +229,11 @@ test("desktop checkout renders card and compact layouts cleanly when configured"
   await page.keyboard.press("Escape");
   await expect(qrTrigger).toBeFocused();
 
-  await qrTrigger.click({ button: "right" });
-  const menu = page.locator("[data-qr-context-menu]");
-  await expect(menu).toBeVisible();
-  await expect(menu.getByRole("menuitem", { name: "放大二维码" })).toBeVisible();
-  await expect(menu.getByRole("menuitem", { name: "复制二维码" })).toBeVisible();
+  // Visible inline QR actions right below QR (no right-click context menu hijacking).
+  const inlineActions = page.locator("[data-checkout-qr-actions]");
+  await expect(inlineActions.getByRole("button", { name: "放大二维码" })).toBeVisible();
   const downloadPromise = page.waitForEvent("download");
-  await menu.getByRole("menuitem", { name: "保存二维码" }).click();
+  await inlineActions.getByRole("button", { name: "保存二维码" }).click();
   expect((await downloadPromise).suggestedFilename()).toMatch(/\.png$/);
   const mainQrAfter = (await page.locator("[data-qr-image]").boundingBox())!;
   expect(Math.abs(mainQrAfter.y - mainQrBefore.y)).toBeLessThanOrEqual(0.5);

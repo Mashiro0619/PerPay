@@ -180,6 +180,8 @@ export interface CheckoutMessages {
     readonly openAlipay: string;
     readonly queryOpen: string;
     readonly queryTerminal: string;
+    readonly queryDisputed: string;
+    readonly queryClosed: string;
     readonly retryOrder: string;
     readonly reloadPage: string;
   };
@@ -222,6 +224,7 @@ export interface CheckoutMessages {
     readonly merchantOrderNo: string;
     readonly originalAmount: string;
     readonly adjustment: string;
+    readonly adjustmentBadge: (offset: string) => string;
     readonly actualPayable: string;
     readonly refundFullTitle: string;
     readonly refundPartialTitle: string;
@@ -339,12 +342,14 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
       openAlipay: "打开支付宝",
       queryOpen: "我已付款，查询状态",
       queryTerminal: "刷新付款状态",
+      queryDisputed: "刷新核实结果",
+      queryClosed: "已付款？刷新确认",
       retryOrder: "重新获取订单",
       reloadPage: "刷新页面",
     },
     qr: {
-      triggerAria: "放大付款二维码（右键可复制或保存）",
-      triggerTitle: "点击放大，右键可复制或保存",
+      triggerAria: "放大付款二维码",
+      triggerTitle: "点击放大付款二维码",
       alt: "用于支付此订单的支付宝付款二维码",
       dialogTitle: "付款二维码",
       dialogCloseAria: "关闭二维码",
@@ -387,6 +392,7 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
       merchantOrderNo: "商家订单号",
       originalAmount: "商品原价",
       adjustment: "自动核对微调",
+      adjustmentBadge: (offset) => `已微调 +${offset} 核销`,
       actualPayable: "实际应付",
       refundFullTitle: "订单已有全额退款记录",
       refundPartialTitle: "订单已有部分退款记录",
@@ -506,12 +512,14 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
       openAlipay: "開啟支付寶",
       queryOpen: "我已付款，查詢狀態",
       queryTerminal: "重新整理付款狀態",
+      queryDisputed: "重新整理核實結果",
+      queryClosed: "已付款？重新整理確認",
       retryOrder: "重新取得訂單",
       reloadPage: "重新整理頁面",
     },
     qr: {
-      triggerAria: "放大付款 QR Code（右鍵可複製或儲存）",
-      triggerTitle: "點擊放大，右鍵可複製或儲存",
+      triggerAria: "放大付款 QR Code",
+      triggerTitle: "點擊放大付款 QR Code",
       alt: "用於支付此訂單的支付寶付款 QR Code",
       dialogTitle: "付款 QR Code",
       dialogCloseAria: "關閉 QR Code",
@@ -554,6 +562,7 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
       merchantOrderNo: "商家訂單編號",
       originalAmount: "商品原價",
       adjustment: "自動核對微調",
+      adjustmentBadge: (offset) => `已微調 +${offset} 核銷`,
       actualPayable: "實際應付",
       refundFullTitle: "訂單已有全額退款紀錄",
       refundPartialTitle: "訂單已有部分退款紀錄",
@@ -673,12 +682,14 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
       openAlipay: "Open Alipay",
       queryOpen: "I've paid, check status",
       queryTerminal: "Refresh payment status",
+      queryDisputed: "Refresh review status",
+      queryClosed: "Already paid? Refresh",
       retryOrder: "Retry loading order",
       reloadPage: "Refresh page",
     },
     qr: {
-      triggerAria: "Enlarge Alipay QR code (right-click to copy or save)",
-      triggerTitle: "Click to enlarge; right-click to copy or save",
+      triggerAria: "Enlarge Alipay QR code",
+      triggerTitle: "Click to enlarge QR code",
       alt: "Alipay payment QR code for this order",
       dialogTitle: "Payment QR code",
       dialogCloseAria: "Close QR code",
@@ -721,6 +732,7 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
       merchantOrderNo: "Order number",
       originalAmount: "Subtotal",
       adjustment: "Matching adjustment",
+      adjustmentBadge: (offset) => `+${offset} for auto-matching`,
       actualPayable: "Total due",
       refundFullTitle: "Full refund recorded",
       refundPartialTitle: "Partial refund recorded",

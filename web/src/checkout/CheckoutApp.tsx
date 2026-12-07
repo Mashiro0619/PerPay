@@ -43,14 +43,6 @@ import {
 import { Badge } from "../components/ui/badge";
 import { Alert, AlertDescription, AlertTitle } from "../components/ui/alert";
 import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuGroup,
-  ContextMenuItem,
-  ContextMenuSeparator,
-  ContextMenuTrigger,
-} from "../components/ui/context-menu";
-import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuRadioGroup,
@@ -101,12 +93,14 @@ function LocaleControl({
           render={
             <Button
               variant="ghost"
+              size="icon-sm"
               aria-label={labels.ariaCurrent(currentLabel)}
+              title={labels.ariaCurrent(currentLabel)}
             />
           }
         >
-          <Languages data-icon="inline-start" aria-hidden="true" />
-          <span className="sr-only sm:not-sr-only">{labels.label}</span>
+          <Languages aria-hidden="true" />
+          <span className="sr-only">{labels.label}</span>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className={menuClassName}>
           <DropdownMenuRadioGroup
@@ -443,7 +437,9 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
   const retryAllowed =
     state.visual !== "NOT_FOUND" &&
     (!order ||
-      ["UNPAID", "EXPIRED", "CLOSED", "UNAVAILABLE", "RATE_LIMITED"].includes(state.visual));
+      ["UNPAID", "EXPIRED", "CLOSED", "DISPUTED", "UNAVAILABLE", "RATE_LIMITED"].includes(
+        state.visual,
+      ));
   const blocked = state.busy || state.unavailable || state.retryAt > Date.now();
   const reloadPath = initial.apiUrl.startsWith("/api/public/v1/checkouts/")
     ? "/checkout/" + initial.apiUrl.slice("/api/public/v1/checkouts/".length)
@@ -650,9 +646,7 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
   const desktopLayout = display.desktop_layout;
   const useTwoColumns = hasSummaryPanel && desktopLayout !== "compact";
   const isSplitDesktop = desktopLayout === "split" && useTwoColumns;
-  const hasRightFooterNote = Boolean(
-    useTwoColumns && (terminalNoteText || showOpenInstructions),
-  );
+  const hasRightFooterNote = Boolean(useTwoColumns && terminalNoteText);
 
   const desktopWidth = isSplitDesktop
     ? "max-w-[27.5rem] md:max-w-none md:px-0 md:py-0"
@@ -758,7 +752,7 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
                     variant: "default",
                     size: "lg",
                     className:
-                      "checkout-query-action h-auto min-h-9 w-full rounded-lg py-1.5 text-sm font-medium md:hidden",
+                      "checkout-query-action checkout-alipay-launch h-auto min-h-9 w-full rounded-lg py-1.5 text-sm font-medium",
                   })}
                   data-alipay-launch
                   onClick={handleDirectAlipayLaunch}
@@ -770,7 +764,7 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
                 <Button
                   variant="default"
                   size="lg"
-                  className="checkout-query-action h-auto min-h-9 w-full rounded-lg py-1.5 text-sm font-medium md:hidden"
+                  className="checkout-query-action checkout-alipay-launch h-auto min-h-9 w-full rounded-lg py-1.5 text-sm font-medium"
                   disabled={launchingAlipay || state.unavailable}
                   aria-busy={launchingAlipay || undefined}
                   data-alipay-launch
@@ -812,7 +806,11 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
                     ? messages.actions.retryOrder
                     : canPay
                       ? messages.actions.queryOpen
-                      : messages.actions.queryTerminal}
+                      : state.visual === "DISPUTED"
+                        ? messages.actions.queryDisputed
+                        : state.visual === "CLOSED"
+                          ? messages.actions.queryClosed
+                          : messages.actions.queryTerminal}
                 </Button>
               ) : (
                 <a
@@ -883,9 +881,9 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
             </span>
           </span>
         )}
-        {(statusBadge || showLocaleToggle || showThemeToggle) && (
+        {((!order && statusBadge) || showLocaleToggle || showThemeToggle) && (
           <div className={cn("flex shrink-0 items-center gap-2", !showBrand && "ml-auto")}>
-            {statusBadge && (
+            {!order && statusBadge && (
               <div
                 className="flex shrink-0 items-center"
                 data-checkout-status
@@ -904,6 +902,7 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
             )}
             {showThemeToggle && (
               <ThemeControl
+                iconOnly
                 className="checkout-theme-control shrink-0"
                 menuClassName="checkout-theme-menu"
                 labels={messages.theme}
@@ -1000,6 +999,11 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
                         <span>{headingText}</span>
                       </h1>
                     </CardTitle>
+                    {statusBadge && (
+                      <div className="flex shrink-0 items-center" data-checkout-status>
+                        {statusBadge}
+                      </div>
+                    )}
                   </CardHeader>
                 ) : awaitingStartup ? (
                   <CardHeader
@@ -1023,6 +1027,11 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
                           <span>{headingText}</span>
                         </h1>
                       </CardTitle>
+                      {statusBadge && (
+                        <div className="flex shrink-0 items-center" data-checkout-status>
+                          {statusBadge}
+                        </div>
+                      )}
                     </div>
                     <CardDescription className="max-w-sm text-center text-balance leading-relaxed">
                       {messages.loadingDescription}
@@ -1049,6 +1058,11 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
                         <span>{headingText}</span>
                       </h1>
                     </CardTitle>
+                    {statusBadge && (
+                      <div className="flex shrink-0 items-center" data-checkout-status>
+                        {statusBadge}
+                      </div>
+                    )}
                   </CardHeader>
                 ) : (
                   <CardHeader className="checkout-terminal-header flex flex-col items-center gap-2.5 px-0 text-center md:gap-2.5 md:px-8">
@@ -1093,7 +1107,7 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
                           <Button
                             type="button"
                             variant="ghost"
-                            className="group checkout-copy-trigger inline-flex h-auto min-h-0 min-w-0 max-w-full items-center justify-center rounded-md border-0 bg-transparent! p-0 text-[2.25rem] leading-none font-semibold tracking-tight whitespace-nowrap tabular-nums text-foreground hover:bg-transparent! lg:text-[2.5rem]"
+                            className="group checkout-copy-trigger inline-flex h-auto min-h-0 min-w-0 max-w-full items-center justify-center rounded-lg border-0 bg-transparent! px-1.5 py-0.5 text-[2.25rem] leading-none font-semibold tracking-tight whitespace-nowrap tabular-nums text-foreground hover:bg-muted/60! lg:text-[2.5rem]"
                             data-payable-amount
                             data-checkout-money-digits={amountIntegerDigits}
                             aria-label={messages.copyAmountAria(formattedAmount)}
@@ -1109,12 +1123,12 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
                             {formattedAmount}
                             {copiedField === "amount" ? (
                               <Check
-                                className="ml-[0.18em] size-[0.36em] shrink-0 text-emerald-600 dark:text-emerald-400"
+                                className="ml-[0.18em] size-[0.38em] shrink-0 text-emerald-600 dark:text-emerald-400"
                                 aria-hidden="true"
                               />
                             ) : (
                               <Copy
-                                className="ml-[0.18em] size-[0.36em] shrink-0 text-muted-foreground/55 transition-colors group-hover:text-muted-foreground"
+                                className="ml-[0.18em] size-[0.38em] shrink-0 text-muted-foreground transition-colors group-hover:text-foreground"
                                 aria-hidden="true"
                               />
                             )}
@@ -1129,13 +1143,14 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
                           </strong>
                         )}
                       </div>
-                      {customAdjustmentHint && (
+                      {showAdjustmentDetails && (
                         <Badge
-                          variant="warning"
-                          className="h-auto max-w-full whitespace-normal px-3 py-1 text-center leading-snug"
+                          variant={customAdjustmentHint ? "warning" : "secondary"}
+                          className="h-auto max-w-full whitespace-normal px-2.5 py-0.5 text-center text-xs leading-snug tabular-nums"
                           data-checkout-amount-hint
                         >
-                          {customAdjustmentHint}
+                          {customAdjustmentHint ??
+                            messages.summary.adjustmentBadge(formattedAdjustment)}
                         </Badge>
                       )}
                     </div>
@@ -1159,76 +1174,88 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
                             </AlertDescription>
                           </Alert>
                         ) : (
-                          <div className="flex flex-col items-center gap-1.5 md:gap-2">
-                            <ContextMenu>
-                              <ContextMenuTrigger
-                                render={<div className="checkout-qr-frame" />}
+                          <div className="flex flex-col items-center gap-2">
+                            <div className="checkout-qr-frame">
+                              <Button
+                                ref={qrTriggerButton}
+                                type="button"
+                                variant="ghost"
+                                className="checkout-qr-trigger h-auto min-h-0 border-0 bg-transparent! p-0 hover:bg-transparent!"
+                                aria-haspopup="dialog"
+                                aria-label={messages.qr.triggerAria}
+                                title={messages.qr.triggerTitle}
+                                data-qr-trigger
+                                onClick={(event) => openQrDialog(event.currentTarget)}
                               >
-                                <Button
-                                  ref={qrTriggerButton}
-                                  type="button"
-                                  variant="ghost"
-                                  className="checkout-qr-trigger h-auto min-h-0 border-0 bg-transparent! p-0 hover:bg-transparent!"
-                                  aria-haspopup="dialog"
-                                  aria-label={messages.qr.triggerAria}
-                                  title={messages.qr.triggerTitle}
-                                  data-qr-trigger
-                                  onClick={(event) => openQrDialog(event.currentTarget)}
-                                >
-                                  <img
-                                    ref={qrImage}
-                                    src={qrSource}
-                                    width={240}
-                                    height={240}
-                                    fetchPriority="high"
-                                    className="block h-auto max-w-full bg-white"
-                                    alt={messages.qr.alt}
-                                    data-qr-image
-                                    onLoad={() => setQrFailed(false)}
-                                    onError={() => {
-                                      setQrFailed(true);
-                                      setExpanded(false);
-                                    }}
-                                  />
-                                </Button>
-                              </ContextMenuTrigger>
-                              <ContextMenuContent
-                                className="checkout-qr-context-menu"
-                                data-qr-context-menu
+                                <img
+                                  ref={qrImage}
+                                  src={qrSource}
+                                  width={240}
+                                  height={240}
+                                  fetchPriority="high"
+                                  className="block h-auto max-w-full bg-white"
+                                  alt={messages.qr.alt}
+                                  data-qr-image
+                                  onLoad={() => setQrFailed(false)}
+                                  onError={() => {
+                                    setQrFailed(true);
+                                    setExpanded(false);
+                                  }}
+                                />
+                              </Button>
+                            </div>
+                            <div
+                              className="flex flex-wrap items-center justify-center gap-1.5"
+                              data-checkout-qr-actions
+                            >
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="xs"
+                                className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+                                disabled={download.busy || download.copying || state.unavailable}
+                                aria-busy={download.busy || undefined}
+                                onClick={download.save}
                               >
-                                <ContextMenuGroup>
-                                  <ContextMenuItem
-                                    onClick={() => openQrDialog(qrTriggerButton.current)}
-                                  >
-                                    <Maximize aria-hidden="true" />
-                                    {messages.qr.zoom}
-                                  </ContextMenuItem>
-                                  <ContextMenuSeparator />
-                                  <ContextMenuItem
-                                    disabled={
-                                      download.copying ||
-                                      download.busy ||
-                                      state.unavailable
-                                    }
-                                    onClick={download.copy}
-                                  >
-                                    <Copy aria-hidden="true" />
-                                    {messages.qr.copy}
-                                  </ContextMenuItem>
-                                  <ContextMenuItem
-                                    disabled={
-                                      download.busy ||
-                                      download.copying ||
-                                      state.unavailable
-                                    }
-                                    onClick={download.save}
-                                  >
-                                    <Download aria-hidden="true" />
-                                    {messages.qr.save}
-                                  </ContextMenuItem>
-                                </ContextMenuGroup>
-                              </ContextMenuContent>
-                            </ContextMenu>
+                                {download.busy ? (
+                                  <Spinner aria-hidden="true" data-icon="inline-start" />
+                                ) : (
+                                  <Download aria-hidden="true" data-icon="inline-start" />
+                                )}
+                                {messages.qr.save}
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="xs"
+                                className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+                                onClick={(event) => openQrDialog(event.currentTarget)}
+                              >
+                                <Maximize aria-hidden="true" data-icon="inline-start" />
+                                {messages.qr.zoom}
+                              </Button>
+                            </div>
+                            {showOpenInstructions && (
+                              <p
+                                className="mx-auto max-w-[21rem] text-center text-xs leading-relaxed text-balance text-muted-foreground"
+                                data-checkout-payment-instructions
+                              >
+                                {customPaymentInstructions ? (
+                                  customPaymentInstructions
+                                ) : (
+                                  <>
+                                    <span className="checkout-instructions-touch">
+                                      {canLaunchAlipay
+                                        ? messages.instructions.mobileLaunch(formattedAmount)
+                                        : messages.instructions.mobileScan(formattedAmount)}
+                                    </span>
+                                    <span className="checkout-instructions-desktop">
+                                      {messages.instructions.desktop(formattedAmount)}
+                                    </span>
+                                  </>
+                                )}
+                              </p>
+                            )}
                             {expanded && (
                               <CheckoutQrDialog
                                 open={expanded}
@@ -1259,40 +1286,6 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
                   </CardContent>
                 )}
               </div>
-              {showOpenInstructions && (
-                <div
-                  className={cn(
-                    "-mt-1 px-(--card-spacing) text-center text-xs leading-snug text-muted-foreground md:mt-0 md:leading-relaxed",
-                    useTwoColumns &&
-                      "checkout-summary-note md:col-start-1 md:row-start-2 md:row-span-2 md:flex md:flex-col md:justify-end md:px-6 md:pt-0 md:pb-6 md:text-left md:text-[0.8125rem] lg:px-8 lg:pb-8",
-                  )}
-                  data-checkout-payment-instructions
-                >
-                  <div className={cn(useTwoColumns && "md:border-t md:border-border/70 md:pt-4")}>
-                    <p
-                      className={cn(
-                        "mx-auto max-w-[22rem] text-balance",
-                        useTwoColumns && "md:mx-0 md:max-w-none md:text-pretty",
-                      )}
-                    >
-                      {customPaymentInstructions ? (
-                        customPaymentInstructions
-                      ) : (
-                        <>
-                          <span className="md:hidden">
-                            {canLaunchAlipay
-                              ? messages.instructions.mobileLaunch(formattedAmount)
-                              : messages.instructions.mobileScan(formattedAmount)}
-                          </span>
-                          <span className="hidden md:inline">
-                            {messages.instructions.desktop(formattedAmount)}
-                          </span>
-                        </>
-                      )}
-                    </p>
-                  </div>
-                </div>
-              )}
           {actions}
           {terminalNoteText && (
             <div
@@ -1355,44 +1348,66 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
                             </dd>
                           </div>
                         )}
-                        {hasOrderNumber && (
-                          <div className={cn("checkout-receipt-row flex items-baseline justify-between gap-3", useTwoColumns && "md:flex-col md:items-stretch md:gap-1")}>
-                            <dt className="shrink-0 text-xs text-muted-foreground">{messages.summary.merchantOrderNo}</dt>
-                            <dd className={cn("checkout-receipt-value flex min-w-0 justify-end", useTwoColumns && "md:justify-start")}>
-                              <Button
-                                type="button"
-                                variant="ghost"
+                        {hasOrderNumber && (() => {
+                          const isLongOrderNo = order.merchant_order_no.length > 22;
+                          return (
+                            <div
+                              className={cn(
+                                "checkout-receipt-row flex gap-1",
+                                isLongOrderNo
+                                  ? "flex-col items-stretch"
+                                  : "items-baseline justify-between gap-3",
+                                useTwoColumns && "md:flex-col md:items-stretch md:gap-1",
+                              )}
+                            >
+                              <dt className="shrink-0 text-xs text-muted-foreground">
+                                {messages.summary.merchantOrderNo}
+                              </dt>
+                              <dd
                                 className={cn(
-                                  "group checkout-copy-trigger block h-auto min-h-0 min-w-0 max-w-full border-0 bg-transparent! p-0 text-[length:inherit] leading-[inherit] break-all whitespace-normal text-right font-medium text-foreground tabular-nums hover:bg-transparent!",
-                                  useTwoColumns && "md:text-left",
+                                  "checkout-receipt-value flex min-w-0",
+                                  isLongOrderNo ? "justify-start" : "justify-end",
+                                  useTwoColumns && "md:justify-start",
                                 )}
-                                data-merchant-order-no
-                                aria-label={messages.copyOrderNoAria(order.merchant_order_no)}
-                                title={messages.copyOrderNoTitle}
-                                onClick={() =>
-                                  void handleCopyValue(
-                                    order.merchant_order_no,
-                                    messages.copyOrderNoSuccess,
-                                    "orderNo",
-                                  )
-                                }
                               >
-                                {order.merchant_order_no}
-                                {copiedField === "orderNo" ? (
-                                  <Check
-                                    className="ml-1 inline-block size-3 shrink-0 align-[-0.125em] text-emerald-600 dark:text-emerald-400"
-                                    aria-hidden="true"
-                                  />
-                                ) : (
-                                  <Copy
-                                    className="ml-1 inline-block size-3 shrink-0 align-[-0.125em] text-muted-foreground/55 transition-colors group-hover:text-muted-foreground"
-                                    aria-hidden="true"
-                                  />
-                                )}
-                              </Button>
-                            </dd>
-                          </div>
-                        )}
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  className={cn(
+                                    "group checkout-copy-trigger block h-auto min-h-0 min-w-0 max-w-full border-0 bg-transparent! p-0 leading-[inherit] break-all whitespace-normal font-medium text-foreground tabular-nums hover:bg-transparent!",
+                                    isLongOrderNo
+                                      ? "font-mono text-xs text-left"
+                                      : "text-[length:inherit] text-right",
+                                    useTwoColumns && "md:text-left",
+                                  )}
+                                  data-merchant-order-no
+                                  aria-label={messages.copyOrderNoAria(order.merchant_order_no)}
+                                  title={messages.copyOrderNoTitle}
+                                  onClick={() =>
+                                    void handleCopyValue(
+                                      order.merchant_order_no,
+                                      messages.copyOrderNoSuccess,
+                                      "orderNo",
+                                    )
+                                  }
+                                >
+                                  {order.merchant_order_no}
+                                  {copiedField === "orderNo" ? (
+                                    <Check
+                                      className="ml-1 inline-block size-3 shrink-0 align-[-0.125em] text-emerald-600 dark:text-emerald-400"
+                                      aria-hidden="true"
+                                    />
+                                  ) : (
+                                    <Copy
+                                      className="ml-1 inline-block size-3 shrink-0 align-[-0.125em] text-muted-foreground transition-colors group-hover:text-foreground"
+                                      aria-hidden="true"
+                                    />
+                                  )}
+                                </Button>
+                              </dd>
+                            </div>
+                          );
+                        })()}
                       </dl>
                     )}
                     {showAdjustmentDetails && (

@@ -49,15 +49,34 @@ describe("observing payment after checkout ends", () => {
     expect(fetch.mock.calls.map(([, options]) => options.method)).toEqual(["GET", "GET"]);
   });
 
-  it.each(["EXPIRED", "CLOSED"] as const)("offers manual GET queries for an initially %s checkout without a return link", async status => {
+  it.each([
+    ["EXPIRED", "刷新付款状态"],
+    ["CLOSED", "已付款？刷新确认"],
+  ] as const)("offers manual GET queries for an initially %s checkout without a return link", async (status, buttonName) => {
     const value = initial(status);
     const fetch = vi.fn(async (_url: URL, _options?: RequestInit) => response(value.checkout!));
     vi.stubGlobal("fetch", fetch);
     render(<CheckoutApp initial={value} />);
     expect(screen.queryByRole("button", { name: "保存二维码" })).not.toBeInTheDocument();
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "刷新付款状态" })); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: buttonName })); });
     expect(fetch).toHaveBeenCalledWith(expect.any(URL), expect.objectContaining({ method: "GET" }));
     expect(String(fetch.mock.calls[0]?.[0])).toMatch(/\/checkouts\/pct1_observation$/);
+  });
+
+  it("offers manual GET refresh on DISPUTED checkouts so buyers can re-check review outcomes", async () => {
+    const base = initial("CLOSED");
+    const disputedOrder: CheckoutViewOrder = {
+      ...base.checkout!,
+      payment: { status: "DISPUTED", basis: "NONE", received_amount_cents: 1001 },
+    };
+    const value: CheckoutInitial = { ...base, checkout: disputedOrder };
+    const fetch = vi.fn(async (_url: URL, _options?: RequestInit) => response(disputedOrder));
+    vi.stubGlobal("fetch", fetch);
+    render(<CheckoutApp initial={value} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "刷新核实结果" }));
+    });
+    expect(fetch).toHaveBeenCalledWith(expect.any(URL), expect.objectContaining({ method: "GET" }));
   });
 
   it("uses the current anchored clock at send time when OPEN locally expires between ticks", async () => {

@@ -183,9 +183,9 @@ describe("checkout payment layout", () => {
     );
     expect(amountRow).not.toHaveClass("flex-col");
     expect(screen.queryByText(/请勿修改|扫码付款/)).not.toBeInTheDocument();
-    const banner = screen.getByRole("banner");
+    const payment = container.querySelector("[data-checkout-payment]") as HTMLElement;
     const summary = screen.getByRole("region", { name: "订单信息" });
-    const timer = within(banner).getByRole("timer");
+    const timer = within(payment).getByRole("timer");
     expect(timer.closest("[data-checkout-status]")).not.toBeNull();
     expect(within(summary).queryByRole("timer")).toBeNull();
     expect(container.querySelectorAll("[data-countdown]")).toHaveLength(1);
@@ -300,7 +300,7 @@ describe("checkout desktop composition", () => {
     expect(payment).not.toContainElement(summary);
     expect(container.querySelectorAll("[data-qr-image]")).toHaveLength(1);
     expect(container.querySelectorAll("[data-payable-amount]")).toHaveLength(1);
-    expect(screen.getByRole("banner").querySelectorAll("[data-countdown]")).toHaveLength(1);
+    expect(payment.querySelectorAll("[data-countdown]")).toHaveLength(1);
     expect(summary.querySelectorAll("[data-countdown]")).toHaveLength(0);
     expect(container.querySelectorAll("[data-countdown]")).toHaveLength(1);
     expect(
@@ -1000,7 +1000,7 @@ describe("checkout merchant actions", () => {
         screen.queryByRole("link", { name: "商家帮助" }),
       ).not.toBeInTheDocument();
       expect(container.querySelector("[data-checkout-help]")).toBeNull();
-      expect(screen.getByRole("button", { name: "刷新付款状态" })).toBeVisible();
+      expect(screen.getByRole("button", { name: "已付款？刷新确认" })).toBeVisible();
     },
   );
 
@@ -1321,16 +1321,16 @@ describe("mobile one-click Alipay launch", () => {
       }),
     );
 
-    // Before the first poll completes, a deferred button is rendered (md:hidden for mobile)
+    // Before the first poll completes, a deferred button is rendered (coarse-pointer / narrow viewport class)
     const deferredButton = screen.getByRole("button", { name: "打开支付宝" });
-    expect(deferredButton).toHaveClass("md:hidden");
+    expect(deferredButton).toHaveClass("checkout-alipay-launch");
 
     // After the 1500ms initial poll returns collection_code_payload, it upgrades to a direct <a> scheme link
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1500);
     });
     const link = screen.getByRole("link", { name: "打开支付宝" });
-    expect(link).toHaveClass("md:hidden");
+    expect(link).toHaveClass("checkout-alipay-launch");
     expect(link).toHaveAttribute(
       "href",
       "alipays://platformapi/startapp?saId=10000007&qrcode=https%3A%2F%2Fqr.alipay.com%2Ffkx12345",

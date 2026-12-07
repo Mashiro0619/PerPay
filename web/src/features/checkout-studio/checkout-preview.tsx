@@ -5,8 +5,10 @@ import {
   ClockIcon,
   CopyIcon,
   DownloadIcon,
+  ExternalLinkIcon,
   InfoIcon,
   LanguagesIcon,
+  MaximizeIcon,
   MoonIcon,
   RefreshCwIcon,
   SunIcon,
@@ -100,16 +102,12 @@ export function CheckoutLivePreview({
         ? `打開支付寶「掃一掃」，嚴格按 ${SAMPLE_AMOUNT} 付款，切勿修改金額。`
         : `打开支付宝「扫一扫」，严格按 ${SAMPLE_AMOUNT} 付款，切勿修改金额。`;
 
-  const adjustmentHint = display.checkout_adjustment_hint?.trim()
+  const adjustmentBadge = display.checkout_adjustment_hint?.trim()
     ? formatCheckoutTemplate(display.checkout_adjustment_hint.trim(), {
         amount: SAMPLE_AMOUNT,
         offset: SAMPLE_OFFSET,
       })
-    : resolvedLocale === "en"
-      ? `Original ${SAMPLE_ORIGINAL} (${SAMPLE_OFFSET} added for auto-matching)`
-      : resolvedLocale === "zh-TW"
-        ? `原價 ${SAMPLE_ORIGINAL}，已自動微調 ${SAMPLE_OFFSET} 用於精準核銷`
-        : `原价 ${SAMPLE_ORIGINAL}，已自动微调 ${SAMPLE_OFFSET} 用于精准核销`;
+    : msg.summary.adjustmentBadge("¥0.01");
 
   const stateMeta = {
     UNPAID: {
@@ -181,9 +179,8 @@ export function CheckoutLivePreview({
       )}
       <div className="flex shrink-0 items-center gap-1 text-muted-foreground">
         {display.checkout_show_locale_toggle && (
-          <span className="inline-flex items-center gap-1 rounded-md border border-border px-1.5 py-0.5 text-[10px]">
+          <span className="inline-flex size-5 items-center justify-center rounded-md border border-border">
             <LanguagesIcon className="size-3" aria-hidden="true" />
-            {resolvedLocale === "en" ? "EN" : resolvedLocale === "zh-TW" ? "繁" : "简"}
           </span>
         )}
         {display.checkout_show_theme_toggle && (
@@ -200,69 +197,46 @@ export function CheckoutLivePreview({
   );
 
   const summaryPane = (
-    <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center gap-1.5">
-        <span
-          className={cn(
-            "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium",
-            stateMeta.toneCls,
-          )}
-        >
-          <StateIcon className="size-2.5" aria-hidden="true" />
-          {stateMeta.badge}
-        </span>
-        {state === "UNPAID" && display.checkout_show_countdown && (
-          <span className="font-mono text-[10px] text-muted-foreground tabular-nums">
-            14:28
-          </span>
-        )}
-      </div>
-
-      <div className="flex flex-col gap-0.5">
-        <span className="text-[10px] text-muted-foreground">
-          {resolvedLocale === "en"
-            ? "Amount due"
-            : resolvedLocale === "zh-TW"
-              ? "應付金額"
-              : "应付金额"}
-        </span>
-        <div className="flex items-center gap-1.5">
-          <span className="text-2xl font-semibold tracking-tight text-foreground tabular-nums">
-            {SAMPLE_AMOUNT}
-          </span>
-          {state === "UNPAID" && (
-            <span className="inline-flex size-5 items-center justify-center rounded border border-border text-muted-foreground">
-              <CopyIcon className="size-2.5" aria-hidden="true" />
-            </span>
-          )}
-        </div>
-        {display.checkout_show_amount_adjustment && (
-          <p className="text-[10px] leading-relaxed text-muted-foreground">
-            {adjustmentHint}
-          </p>
-        )}
+    <div className="flex flex-col gap-2.5">
+      <div className="text-[10px] font-semibold tracking-wider text-muted-foreground">
+        {msg.summary.heading}
       </div>
 
       {(display.checkout_show_product_name || display.checkout_show_merchant_order_no) && (
-        <div className="flex flex-col gap-1.5 border-t border-border pt-2.5 text-[11px]">
+        <div className="flex flex-col gap-1.5 text-[11px]">
           {display.checkout_show_product_name && (
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-muted-foreground">
-                {resolvedLocale === "en" ? "Item" : "商品"}
-              </span>
+            <div className="flex flex-col gap-0.5">
+              <span className="text-[10px] text-muted-foreground">{msg.summary.product}</span>
               <span className="truncate font-medium text-foreground">{productName}</span>
             </div>
           )}
           {display.checkout_show_merchant_order_no && (
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-muted-foreground">
-                {resolvedLocale === "en" ? "Order" : resolvedLocale === "zh-TW" ? "單號" : "单号"}
+            <div className="flex flex-col gap-0.5">
+              <span className="text-[10px] text-muted-foreground">
+                {msg.summary.merchantOrderNo}
               </span>
               <span className="truncate font-mono text-[10px] text-foreground tabular-nums">
                 {orderNo}
               </span>
             </div>
           )}
+        </div>
+      )}
+
+      {state === "UNPAID" && display.checkout_show_amount_adjustment && (
+        <div className="flex flex-col gap-1 border-t border-border pt-2 text-[10px] tabular-nums">
+          <div className="flex items-center justify-between gap-2 text-muted-foreground">
+            <span>{msg.summary.originalAmount}</span>
+            <span className="text-foreground">{SAMPLE_ORIGINAL}</span>
+          </div>
+          <div className="flex items-center justify-between gap-2 text-muted-foreground">
+            <span>{msg.summary.adjustment}</span>
+            <span className="text-foreground">{SAMPLE_OFFSET}</span>
+          </div>
+          <div className="flex items-center justify-between gap-2 border-t border-dashed border-border pt-1 font-semibold text-foreground">
+            <span>{msg.summary.actualPayable}</span>
+            <span>{SAMPLE_AMOUNT}</span>
+          </div>
         </div>
       )}
 
@@ -275,11 +249,76 @@ export function CheckoutLivePreview({
     </div>
   );
 
+  const paymentHeader = (
+    <div className="flex flex-wrap items-center justify-center gap-1.5">
+      <span className="inline-flex items-center gap-1 text-xs font-semibold text-foreground">
+        <span
+          className={cn(
+            "inline-flex size-4.5 items-center justify-center rounded-md",
+            stateMeta.toneCls,
+          )}
+        >
+          <StateIcon className="size-3" aria-hidden="true" />
+        </span>
+        {stateMeta.heading}
+      </span>
+      {(state !== "UNPAID" || display.checkout_show_countdown) && (
+        <span
+          className={cn(
+            "inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums",
+            stateMeta.toneCls,
+          )}
+        >
+          {state === "UNPAID" ? `${msg.countdownPrefix}14:28` : stateMeta.badge}
+        </span>
+      )}
+    </div>
+  );
+
+  const amountHero = (
+    <div className="flex flex-col items-center gap-1">
+      <div className="flex items-center justify-center gap-1">
+        <span className="text-2xl font-semibold tracking-tight text-foreground tabular-nums">
+          {SAMPLE_AMOUNT}
+        </span>
+        {state === "UNPAID" && (
+          <CopyIcon className="size-3 text-muted-foreground" aria-hidden="true" />
+        )}
+      </div>
+      {state === "UNPAID" && display.checkout_show_amount_adjustment && (
+        <span className="rounded-full bg-secondary px-2 py-0.5 text-[10px] leading-snug text-secondary-foreground tabular-nums">
+          {adjustmentBadge}
+        </span>
+      )}
+    </div>
+  );
+
+  const terminalActionLabel =
+    state === "DISPUTED"
+      ? msg.actions.queryDisputed
+      : state === "CLOSED"
+        ? msg.actions.queryClosed
+        : state === "EXPIRED"
+          ? msg.actions.queryTerminal
+          : null;
+
   const actionPane =
     state === "UNPAID" ? (
-      <div className="flex flex-col items-center gap-2.5 text-center">
-        <div className="rounded-xl border border-border bg-white p-2.5 shadow-xs">
-          <QrCode value={SAMPLE_QR} className="size-28" label="收款码预览" />
+      <div className="flex w-full flex-col items-center gap-2 text-center">
+        {paymentHeader}
+        {amountHero}
+        <div className="rounded-xl border border-border bg-white p-2 shadow-xs">
+          <QrCode value={SAMPLE_QR} className="size-24" label="收款码预览" />
+        </div>
+        <div className="flex items-center justify-center gap-2 text-[10px] text-muted-foreground">
+          <span className="inline-flex items-center gap-1">
+            <DownloadIcon className="size-2.5" aria-hidden="true" />
+            {msg.qr.save}
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <MaximizeIcon className="size-2.5" aria-hidden="true" />
+            {msg.qr.zoom}
+          </span>
         </div>
         {display.checkout_show_payment_instructions && (
           <p className="max-w-56 text-[10px] leading-relaxed text-muted-foreground">
@@ -288,59 +327,42 @@ export function CheckoutLivePreview({
         )}
         <div className="flex w-full flex-col gap-1.5 pt-0.5">
           {display.checkout_show_alipay_launch && viewport === "mobile" && (
-            <div className="flex h-7 w-full items-center justify-center rounded-lg bg-primary text-[11px] font-medium text-primary-foreground">
-              {resolvedLocale === "en"
-                ? "Open Alipay"
-                : resolvedLocale === "zh-TW"
-                  ? "打開支付寶付款"
-                  : "打开支付宝付款"}
+            <div className="flex h-7 w-full items-center justify-center gap-1 rounded-lg bg-primary text-[11px] font-medium text-primary-foreground">
+              <ExternalLinkIcon className="size-2.5" aria-hidden="true" />
+              {msg.actions.openAlipay}
             </div>
           )}
-          <div className="flex w-full items-center gap-1.5">
-            <div
-              className={cn(
-                "flex h-7 flex-1 items-center justify-center gap-1 rounded-lg px-2 text-[10px] font-medium",
-                display.checkout_show_alipay_launch && viewport === "mobile"
-                  ? "border border-border bg-background text-foreground"
-                  : "bg-primary text-primary-foreground",
-              )}
-            >
-              <RefreshCwIcon className="size-2.5" aria-hidden="true" />
-              {resolvedLocale === "en"
-                ? "Check status"
-                : resolvedLocale === "zh-TW"
-                  ? "我已付款，重新整理"
-                  : "我已付款，刷新"}
-            </div>
-            <div className="flex h-7 items-center justify-center gap-1 rounded-lg border border-border bg-background px-2 text-[10px] text-foreground">
-              <DownloadIcon className="size-2.5" aria-hidden="true" />
-            </div>
+          <div
+            className={cn(
+              "flex h-7 w-full items-center justify-center gap-1 rounded-lg px-2 text-[10px] font-medium",
+              display.checkout_show_alipay_launch && viewport === "mobile"
+                ? "border border-border bg-secondary text-secondary-foreground"
+                : "bg-primary text-primary-foreground",
+            )}
+          >
+            <RefreshCwIcon className="size-2.5" aria-hidden="true" />
+            {msg.actions.queryOpen}
           </div>
         </div>
       </div>
     ) : (
-      <div className="flex flex-col items-center justify-center gap-2 py-6 text-center">
-        <span
-          className={cn(
-            "inline-flex size-9 items-center justify-center rounded-full",
-            stateMeta.toneCls,
-          )}
-        >
-          <StateIcon className="size-4.5" aria-hidden="true" />
-        </span>
-        <div className="text-xs font-semibold text-foreground">{stateMeta.heading}</div>
+      <div className="flex w-full flex-col items-center justify-center gap-2 py-4 text-center">
+        {paymentHeader}
+        {amountHero}
         {stateMeta.detail && (
           <p className="max-w-56 text-[10px] leading-relaxed text-muted-foreground wrap-anywhere">
             {stateMeta.detail}
           </p>
         )}
+        {terminalActionLabel && (
+          <div className="mt-1 flex h-7 w-full max-w-44 items-center justify-center gap-1 rounded-lg border border-border bg-secondary px-2 text-[10px] font-medium text-secondary-foreground">
+            <RefreshCwIcon className="size-2.5" aria-hidden="true" />
+            {terminalActionLabel}
+          </div>
+        )}
         {state === "CONFIRMED" && display.checkout_auto_return_seconds && (
           <span className="mt-1 rounded-full bg-primary/10 px-2 py-0.5 text-[10px] text-foreground tabular-nums">
-            {resolvedLocale === "en"
-              ? `Redirecting in ${display.checkout_auto_return_seconds}s…`
-              : resolvedLocale === "zh-TW"
-                ? `${display.checkout_auto_return_seconds} 秒後自動返回商家…`
-                : `${display.checkout_auto_return_seconds} 秒后自动返回商家…`}
+            {msg.actions.returnMerchantCountdown(display.checkout_auto_return_seconds)}
           </span>
         )}
       </div>
@@ -419,8 +441,8 @@ export function CheckoutLivePreview({
             <div className="rounded-xl border border-border bg-card p-4 shadow-xs">
               {headerBar}
               <div className="flex flex-col gap-3">
-                {summaryPane}
-                <div className="border-t border-border pt-3">{actionPane}</div>
+                {actionPane}
+                <div className="border-t border-border pt-3">{summaryPane}</div>
               </div>
             </div>
             {display.checkout_help_url?.trim() && (

@@ -202,6 +202,16 @@
   border: 1px solid transparent;
 }
 
+.checkout-theme-control button {
+  width: 2rem;
+  height: 2rem;
+  min-width: 2rem;
+  min-height: 2rem;
+  padding: 0;
+  gap: 0;
+  margin: 0;
+  border-radius: 0.5rem;
+}
 .checkout-theme-control button:not([aria-expanded="true"]) {
   border-color: transparent;
   background-color: color-mix(in oklab, var(--muted) 85%, transparent);
@@ -210,18 +220,6 @@
 .checkout-theme-control button[aria-expanded="true"] {
   border-color: transparent;
   background-color: var(--accent);
-}
-@media (max-width: 639px) {
-  .checkout-theme-control button {
-    width: 2rem;
-    height: 2rem;
-    min-width: 2rem;
-    min-height: 2rem;
-    padding: 0;
-    gap: 0;
-    margin: 0;
-    border-radius: 0.5rem;
-  }
 }
 @media (min-width: 768px) {
   .checkout-brand {
@@ -609,7 +607,6 @@ button[data-payable-amount][data-checkout-money-digits] {
     margin-left: auto;
     margin-right: clamp(0px, calc((100% - 26rem) / 2), 4rem);
   }
-  [data-checkout-page][data-split-active="true"] [data-checkout-payment-instructions],
   [data-checkout-page][data-split-active="true"] [data-checkout-terminal-note] {
     grid-column: 1;
     grid-row: 4;
@@ -744,6 +741,25 @@ button[data-payable-amount][data-checkout-money-digits] {
   white-space: normal;
   overflow-wrap: anywhere;
 }
+.checkout-query-action:disabled {
+  opacity: 0.72;
+}
+
+/* Show direct Alipay launch & touch instructions on narrow screens OR coarse-pointer touch devices (phones & tablets). */
+.checkout-instructions-desktop {
+  display: none;
+}
+@media (min-width: 768px) and (pointer: fine) {
+  .checkout-alipay-launch {
+    display: none;
+  }
+  .checkout-instructions-touch {
+    display: none;
+  }
+  .checkout-instructions-desktop {
+    display: inline;
+  }
+}
 
 .checkout-qr-dialog[data-overlay-viewport="dialog"] {
   /* The enlarged code must be scannable the moment it appears. */
@@ -815,42 +831,18 @@ button[data-payable-amount][data-checkout-money-digits] {
   box-shadow: 0 10px 28px -10px oklch(0 0 0 / 28%);
 }
 .checkout-action-feedback:not(.sr-only) {
-  margin-top: 0.125rem;
+  margin-top: 0.25rem;
   font-size: 0.75rem;
   line-height: 1.45;
+  text-align: center;
 }
 @media (min-width: 768px) {
-  .checkout-action-feedback:not(.sr-only) {
-    position: fixed;
-    bottom: max(1.25rem, env(safe-area-inset-bottom));
-    left: 50%;
-    transform: translateX(-50%);
-    z-index: 40;
-    pointer-events: none;
-    margin-top: 0;
-    width: max-content;
-    max-width: min(26rem, calc(100vw - 2rem));
-    border-radius: 1rem;
-    border: 1px solid var(--border);
-    background-color: var(--popover);
-    color: var(--popover-foreground);
-    padding: 0.5rem 0.9375rem;
-    font-weight: 500;
-    line-height: 1.4;
-    box-shadow: 0 10px 28px -10px oklch(0 0 0 / 28%);
-    transition: opacity 160ms ease;
-  }
-  .checkout-stage:has([data-qr-toast]) .checkout-action-feedback:not(.sr-only) {
-    opacity: 0;
-  }
-  [data-checkout-page][data-split-active="true"] .checkout-action-feedback:not(.sr-only),
   [data-checkout-page][data-split-active="true"] .checkout-qr-toast {
     left: 75%;
     max-width: min(26rem, calc(50vw - 3rem));
   }
 }
 @media (min-width: 768px) and (max-width: 1199px) {
-  [data-checkout-page][data-split-active="true"]:has([data-checkout-help]) .checkout-action-feedback:not(.sr-only),
   [data-checkout-page][data-split-active="true"]:has([data-checkout-help]) .checkout-qr-toast {
     bottom: 3rem;
   }

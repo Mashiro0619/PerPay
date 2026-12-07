@@ -110,7 +110,7 @@ export const siteDisplaySchema = z.object({
   checkout_show_countdown: z.boolean().default(true),
   checkout_show_amount_adjustment: z.boolean().default(true),
   checkout_show_alipay_launch: z.boolean().default(true),
-  checkout_show_theme_toggle: z.boolean().default(true),
+  checkout_show_theme_toggle: z.boolean().default(false),
   checkout_show_payment_instructions: z.boolean().default(true),
   checkout_show_expired_detail: z.boolean().default(true),
   checkout_show_disputed_detail: z.boolean().default(true),

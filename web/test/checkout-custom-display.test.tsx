@@ -113,23 +113,35 @@ describe("admin-customizable checkout display and copy", () => {
     expect(container.querySelector("[data-payable-amount]")).toHaveTextContent("¥19.01");
     unmount();
 
-    // Hiding only the brand keeps the right header group right-aligned with ml-auto.
+    // Hiding only the brand keeps the right header controls right-aligned with ml-auto and places status in payment header.
     const brandHiddenOnly = render(
-      <CheckoutApp initial={makeInitial(makeOrder({}, { show_brand: false, show_countdown: true }))} />,
+      <CheckoutApp
+        initial={makeInitial(
+          makeOrder({}, { show_brand: false, show_countdown: true, show_theme_toggle: true }),
+        )}
+      />,
     );
     expect(brandHiddenOnly.container.querySelector(".checkout-brand")).toBeNull();
-    expect(brandHiddenOnly.container.querySelector("[data-checkout-status]")?.parentElement).toHaveClass("ml-auto");
+    expect(
+      brandHiddenOnly.container.querySelector(".checkout-theme-control")?.parentElement,
+    ).toHaveClass("ml-auto");
+    expect(
+      brandHiddenOnly.container.querySelector(".checkout-pay-header [data-checkout-status]"),
+    ).not.toBeNull();
     brandHiddenOnly.unmount();
   });
 
-  it("omits the redundant default offset pill while keeping the breakdown ledger", () => {
+  it("shows concise micro-adjustment badge and places anti-error instructions inside the payment column", () => {
     const { container } = render(<CheckoutApp initial={makeInitial(makeOrder())} />);
-    expect(container.querySelector("[data-checkout-amount-hint]")).toBeNull();
-    expect(container.querySelector("[data-checkout-breakdown]")).toHaveTextContent("自动核对微调");
-    expect(container.querySelector("[data-checkout-payment-instructions]")).toHaveClass(
-      "md:col-start-1",
-      "md:row-start-2",
+    expect(container.querySelector("[data-checkout-amount-hint]")).toHaveTextContent(
+      "已微调 +¥0.01 核销",
     );
+    expect(container.querySelector("[data-checkout-breakdown]")).toHaveTextContent("自动核对微调");
+    const payment = container.querySelector("[data-checkout-payment]")!;
+    expect(payment).toContainElement(
+      container.querySelector("[data-checkout-payment-instructions]"),
+    );
+    expect(payment).toContainElement(container.querySelector("[data-checkout-qr-actions]"));
   });
 
   it("supports split, card, and compact desktop checkout layouts", () => {
@@ -265,7 +277,7 @@ describe("admin-customizable checkout display and copy", () => {
       "border-b",
     );
     expect(
-      container.querySelector(".checkout-topbar [data-checkout-status]"),
+      container.querySelector(".checkout-pay-header [data-checkout-status]"),
     ).not.toBeNull();
     expect(container.querySelector(".checkout-pay-header")).toHaveClass(
       "justify-center",
@@ -276,7 +288,7 @@ describe("admin-customizable checkout display and copy", () => {
     expect(container.querySelector("[data-alipay-launch]")).toHaveClass(
       "w-full",
       "rounded-lg",
-      "md:hidden",
+      "checkout-alipay-launch",
     );
     expect(container.querySelector("[data-checkout-summary]")).toHaveClass(
       "rounded-2xl",
