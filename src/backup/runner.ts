@@ -458,7 +458,7 @@ async function executeBackupCommand(
       }
       const selectedTarget = artifactAuditTarget("backup", selected);
       setTarget(selectedTarget);
-      let state = restoredBackupState(config, selected, startedAt, true);
+      let state = restoredBackupState(config, selected, startedAt);
       // Protect the selected recovery point before replacing the database. If
       // the process dies after publication, restart retention cannot delete it.
       writeBackupState(config.backupDirectory, state);
@@ -1008,7 +1008,7 @@ export async function runManagedMaintenance(
           result.safety_backup_name = safety.name;
           preserveRestoreSafetyBackup(config.backupDirectory, safety.name);
           signal.throwIfAborted();
-          let state = { ...restoredBackupState(config, selected, startedAt, true), retainedCount: countBackupFiles(config.backupDirectory) };
+          let state = { ...restoredBackupState(config, selected, startedAt), retainedCount: countBackupFiles(config.backupDirectory) };
           writeBackupState(config.backupDirectory, state);
           try {
             progress("RESTORING", "正在恢复所选备份");
@@ -1154,21 +1154,6 @@ export function inspectBackupHealth(
   });
 }
 
-export function inspectPersistedBackupHealth(
-  backupDirectory: string,
-  now: number,
-): BackupHealth {
-  const state = readBackupState(backupDirectory);
-  if (state.intervalMilliseconds === null) {
-    throw new Error("backup state has no scheduling policy");
-  }
-  return inspectBackupHealth({
-    backupDirectory,
-    intervalMilliseconds: state.intervalMilliseconds,
-    ...(state.keepCount === null ? {} : { keepCount: state.keepCount }),
-  }, now);
-}
-
 function readBackupState(backupDirectory: string): BackupState {
   const path = backupStatePath(backupDirectory);
   let raw: string;
@@ -1241,7 +1226,6 @@ function restoredBackupState(
   config: BackupConfig,
   backup: LocalBackup,
   now: number,
-  failed: boolean,
 ): BackupState {
   return Object.freeze({
     version: BACKUP_STATE_VERSION,
@@ -1249,8 +1233,8 @@ function restoredBackupState(
     keepCount: config.keepCount,
     lastAttemptAt: now,
     lastSuccessAt: now,
-    lastErrorAt: failed ? now : null,
-    lastErrorStage: failed ? "restore" : null,
+    lastErrorAt: now,
+    lastErrorStage: "restore",
     backupName: backup.name,
     backupRequired: true,
     backupSha256: backup.sha256,

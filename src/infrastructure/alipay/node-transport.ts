@@ -11,6 +11,11 @@ import {
   type StartHostnameResolution,
 } from "../network/cancellable-dns.ts";
 import {
+  blockedIpv4Addresses,
+  globallyRoutedIpv6Addresses,
+  runWithDeadline,
+} from "../network/public-address.ts";
+import {
   MAX_PROVIDER_RESPONSE_BYTES,
   type RawV3Response,
   type SignedV3Request,
@@ -37,10 +42,7 @@ const FORBIDDEN_REQUEST_HEADERS = new Set([
   "upgrade",
 ]);
 const MAX_REQUEST_BODY_BYTES = 2 * 1024 * 1024;
-const blockedIpv4Addresses = createBlockedIpv4AddressList();
-const blockedIpv6Addresses = createBlockedIpv6AddressList();
-const globalIpv6Addresses = new BlockList();
-globalIpv6Addresses.addSubnet("2000::", 3, "ipv6");
+const blockedIpv6Addresses = createBlockedProviderIpv6AddressList();
 const pendingAddressLookups = new WeakMap<
   StartHostnameResolution,
   Map<string, PendingAddressLookup>
@@ -519,78 +521,23 @@ function withDeadline<T>(
   signal: AbortSignal | undefined,
   dependencies: NodeV3TransportDependencies,
 ): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    let settled = false;
-    let timer: NodeJS.Timeout | null = null;
-    const finish = (callback: () => void) => {
-      if (settled) return;
-      settled = true;
-      if (timer) dependencies.cancelTimeout(timer);
-      signal?.removeEventListener("abort", onAbort);
-      callback();
-    };
-    const onAbort = () => finish(() => reject(abortError()));
-    const remainingMilliseconds = Math.floor(deadline - dependencies.now());
-    if (remainingMilliseconds < 1) {
-      finish(() => reject(timeoutError()));
-      return;
-    }
-    timer = dependencies.scheduleTimeout(
-      () => finish(() => reject(timeoutError())),
-      remainingMilliseconds,
-    );
-    timer.unref();
-    operation.then(
-      (value) => finish(() => resolve(value)),
-      (error: unknown) => finish(() => reject(error)),
-    );
-    if (signal?.aborted) {
-      onAbort();
-      return;
-    }
-    signal?.addEventListener("abort", onAbort, { once: true });
+  return runWithDeadline(operation, deadline, signal, dependencies, {
+    onTimeout: timeoutError,
+    onAbort: abortError,
   });
 }
 
 export function isPublicAddress(address: string, family: number): boolean {
   if (isIP(address) !== family) return false;
   if (family === 4) return !blockedIpv4Addresses.check(address, "ipv4");
-  return !blockedIpv6Addresses.check(address, "ipv6") &&
-    globalIpv6Addresses.check(address, "ipv6");
+  if (family !== 6) return false;
+  return globallyRoutedIpv6Addresses.check(address, "ipv6") &&
+    !blockedIpv6Addresses.check(address, "ipv6");
 }
 
-function createBlockedIpv4AddressList(): BlockList {
+function createBlockedProviderIpv6AddressList(): BlockList {
   const blocked = new BlockList();
   for (const [network, prefix] of [
-    ["0.0.0.0", 8],
-    ["10.0.0.0", 8],
-    ["100.64.0.0", 10],
-    ["127.0.0.0", 8],
-    ["169.254.0.0", 16],
-    ["172.16.0.0", 12],
-    ["192.0.0.0", 24],
-    ["192.0.2.0", 24],
-    ["192.88.99.0", 24],
-    ["192.168.0.0", 16],
-    ["198.18.0.0", 15],
-    ["198.51.100.0", 24],
-    ["203.0.113.0", 24],
-    ["224.0.0.0", 4],
-    ["240.0.0.0", 4],
-  ] as const) {
-    blocked.addSubnet(network, prefix, "ipv4");
-  }
-  return blocked;
-}
-
-function createBlockedIpv6AddressList(): BlockList {
-  const blocked = new BlockList();
-  for (const [network, prefix] of [
-    ["::", 128],
-    ["::1", 128],
-    ["::ffff:0:0", 96],
-    ["64:ff9b:1::", 48],
-    ["100::", 64],
     ["2001::", 32],
     ["2001:2::", 48],
     ["2001:10::", 28],
@@ -598,9 +545,6 @@ function createBlockedIpv6AddressList(): BlockList {
     ["2001:db8::", 32],
     ["2002::", 16],
     ["3fff::", 20],
-    ["fc00::", 7],
-    ["fe80::", 10],
-    ["ff00::", 8],
   ] as const) {
     blocked.addSubnet(network, prefix, "ipv6");
   }

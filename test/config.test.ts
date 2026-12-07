@@ -21,11 +21,9 @@ describe("deployment configuration", () => {
     assert.deepEqual(config.trustedProxy.cidrs, []);
     assert.deepEqual(config.masterKey, Buffer.from(MASTER_KEY, "hex"));
     assert.equal(config.masterKey.byteLength, 32);
-    assert.equal(config.backupIntervalMilliseconds, 86_400_000);
     assert.match(config.databasePath, /perpay\.sqlite3$/u);
     assert.deepEqual(Object.keys(config).sort(), [
       "backupDir",
-      "backupIntervalMilliseconds",
       "dataDir",
       "databasePath",
       "host",
@@ -227,25 +225,16 @@ describe("deployment configuration", () => {
     }
   });
 
-  it("validates the configured port and backup interval", () => {
+  it("validates the configured port", () => {
     const config = loadConfig({
       PERPAY_MASTER_KEY: MASTER_KEY,
       PERPAY_PORT: "26190",
-      PERPAY_BACKUP_INTERVAL_SECONDS: "7200",
     });
     assert.equal(config.port, 26190);
-    assert.equal(config.backupIntervalMilliseconds, 7_200_000);
 
     assert.throws(
       () => loadConfig({ PERPAY_MASTER_KEY: MASTER_KEY, PERPAY_PORT: "0" }),
       /PERPAY_PORT/u,
-    );
-    assert.throws(
-      () => loadConfig({
-        PERPAY_MASTER_KEY: MASTER_KEY,
-        PERPAY_BACKUP_INTERVAL_SECONDS: "3599",
-      }),
-      /PERPAY_BACKUP_INTERVAL_SECONDS/u,
     );
   });
 });

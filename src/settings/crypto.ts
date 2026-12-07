@@ -1,7 +1,6 @@
 import {
   createCipheriv,
   createDecipheriv,
-  createHash,
   hkdfSync,
   randomBytes,
   timingSafeEqual,
@@ -94,13 +93,6 @@ export class RuntimeSecretCipher {
       // Authentication failure and a mismatched guard have the same operator action.
     }
     throw new Error("PERPAY_MASTER_KEY does not match this database or its key guard is damaged");
-  }
-
-  fingerprint(): string {
-    return createHash("sha256")
-      .update("perpay:master-key-fingerprint:v1\0", "utf8")
-      .update(this.#key)
-      .digest("hex");
   }
 
   #aad(name: string, version: number): Buffer {

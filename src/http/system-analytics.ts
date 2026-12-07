@@ -47,21 +47,20 @@ export interface SystemAnalytics {
   }[];
 }
 
-interface CountRow {
-  readonly count: number | bigint;
-}
-
-interface AmountRow extends CountRow {
-  readonly amount_cents: number | bigint | null;
-}
-
 interface DailyRow {
   readonly date: string;
   readonly orders_created: number | bigint;
+  readonly orders_unpaid: number | bigint;
+  readonly orders_confirmed: number | bigint;
+  readonly orders_disputed: number | bigint;
+  readonly orders_ever_confirmed: number | bigint;
+  readonly orders_closed: number | bigint;
+  readonly orders_expired: number | bigint;
   readonly confirmations: number | bigint;
   readonly confirmed_amount_cents: number | bigint | null;
   readonly notifications_acknowledged: number | bigint;
   readonly notifications_failed: number | bigint;
+  readonly notifications_pending: number | bigint;
 }
 
 function integer(value: number | bigint | null | undefined): number {
@@ -103,62 +102,36 @@ function readAnalytics(
   clientId: string | null,
   now: number,
 ): SystemAnalytics {
-  const orders = connection.prepare(`
-    SELECT
-      COUNT(*) AS created,
-      SUM(CASE WHEN payment_status = 'UNPAID' THEN 1 ELSE 0 END) AS unpaid,
-      SUM(CASE WHEN payment_status = 'CONFIRMED' THEN 1 ELSE 0 END) AS confirmed,
-      SUM(CASE WHEN payment_status = 'DISPUTED' THEN 1 ELSE 0 END) AS disputed,
-      SUM(CASE WHEN payment_status IN ('CONFIRMED', 'DISPUTED') THEN 1 ELSE 0 END) AS ever_confirmed,
-      SUM(CASE WHEN checkout_status = 'CLOSED' THEN 1 ELSE 0 END) AS closed,
-      SUM(CASE WHEN checkout_status = 'EXPIRED' OR (checkout_status = 'OPEN' AND expires_at <= ?) THEN 1 ELSE 0 END) AS expired
-    FROM payment_orders
-    WHERE created_at >= ? AND created_at < ?
-      AND (? IS NULL OR api_client_id = ?)
-  `).get(now, start, end, clientId, clientId) as Record<string, number | bigint | null>;
-
-  // Every confirmation has an immutable outbox snapshot, including historical
-  // orders created before websites existed. A later re-confirmation can change
-  // the order's current received amount without changing earlier daily totals.
-  const confirmations = connection.prepare(`
-    SELECT COUNT(*) AS count,
-           COALESCE(SUM(json_extract(events.payload_json, '$.received_amount_cents')), 0) AS amount_cents
-      FROM outbox_events AS events
-      JOIN payment_orders AS orders ON orders.order_id = events.aggregate_id
-     WHERE events.event_type = 'PAYMENT_CONFIRMED'
-       AND events.created_at >= ? AND events.created_at < ?
-       AND (? IS NULL OR orders.api_client_id = ?)
-  `).get(start, end, clientId, clientId) as unknown as AmountRow;
-
-  const notifications = connection.prepare(`
-    SELECT
-      SUM(CASE WHEN status = 'ACKNOWLEDGED' THEN 1 ELSE 0 END) AS acknowledged,
-      SUM(CASE WHEN status = 'DEAD_LETTER' THEN 1 ELSE 0 END) AS failed,
-      SUM(CASE WHEN status IN ('PENDING', 'LEASED', 'RETRY_WAIT') THEN 1 ELSE 0 END) AS pending
-      FROM webhook_deliveries
-     WHERE created_at >= ? AND created_at < ?
-       AND (? IS NULL OR target_id IN (SELECT target_id FROM webhook_targets WHERE api_client_id = ?))
-  `).get(start, end, clientId, clientId) as Record<string, number | bigint | null>;
-
   const pending = connection.prepare(`
     SELECT
       (SELECT COUNT(*) FROM payment_orders
         WHERE checkout_status = 'OPEN' AND payment_status = 'UNPAID'
           AND expires_at > ?
           AND (? IS NULL OR api_client_id = ?)) AS orders,
-      (SELECT COUNT(*) FROM financial_exceptions
-         WHERE status = 'OPEN' AND exception_type NOT IN ('UNMATCHED_DEBIT', 'UNLINKED_REFUND')
-           AND (? IS NULL OR order_id IN (SELECT order_id FROM payment_orders WHERE api_client_id = ?))) AS exceptions,
-      CASE WHEN ? IS NULL THEN (SELECT COUNT(*) FROM ledger_conflicts WHERE status = 'OPEN') ELSE NULL END AS conflicts,
+      (SELECT COUNT(*) FROM financial_exceptions AS ex
+         WHERE ex.status = 'OPEN' AND ex.exception_type NOT IN ('UNMATCHED_DEBIT', 'UNLINKED_REFUND')
+           AND (? IS NULL OR ex.order_id IN (SELECT order_id FROM payment_orders WHERE api_client_id = ?))) AS exceptions,
+      CASE WHEN ? IS NULL THEN (
+        SELECT COUNT(*) FROM ledger_conflicts AS lc
+         WHERE lc.status = 'OPEN'
+      ) ELSE NULL END AS conflicts,
       (SELECT COUNT(*) FROM webhook_deliveries
         WHERE status IN ('PENDING', 'LEASED', 'RETRY_WAIT')
            AND (? IS NULL OR target_id IN (SELECT target_id FROM webhook_targets WHERE api_client_id = ?))) AS notifications
   `).get(now, clientId, clientId, clientId, clientId, clientId, clientId, clientId) as Record<string, number | bigint | null>;
 
+  // Single range scan per table: derive both period totals and daily series from grouped CTEs.
+  // Every confirmation has an immutable outbox snapshot, including historical orders.
   const dailyRows = connection.prepare(`
     WITH order_daily AS (
       SELECT strftime('%Y-%m-%d', created_at / 1000, 'unixepoch', '+08:00') AS date,
-             COUNT(*) AS orders_created
+             COUNT(*) AS orders_created,
+             SUM(CASE WHEN payment_status = 'UNPAID' THEN 1 ELSE 0 END) AS orders_unpaid,
+             SUM(CASE WHEN payment_status = 'CONFIRMED' THEN 1 ELSE 0 END) AS orders_confirmed,
+             SUM(CASE WHEN payment_status = 'DISPUTED' THEN 1 ELSE 0 END) AS orders_disputed,
+             SUM(CASE WHEN payment_status IN ('CONFIRMED', 'DISPUTED') THEN 1 ELSE 0 END) AS orders_ever_confirmed,
+             SUM(CASE WHEN payment_status = 'UNPAID' AND checkout_status = 'CLOSED' THEN 1 ELSE 0 END) AS orders_closed,
+             SUM(CASE WHEN payment_status = 'UNPAID' AND (checkout_status = 'EXPIRED' OR (checkout_status = 'OPEN' AND expires_at <= ?)) THEN 1 ELSE 0 END) AS orders_expired
         FROM payment_orders
        WHERE created_at >= ? AND created_at < ?
          AND (? IS NULL OR api_client_id = ?)
@@ -176,7 +149,8 @@ function readAnalytics(
     ), notification_daily AS (
       SELECT strftime('%Y-%m-%d', created_at / 1000, 'unixepoch', '+08:00') AS date,
              SUM(CASE WHEN status = 'ACKNOWLEDGED' THEN 1 ELSE 0 END) AS notifications_acknowledged,
-             SUM(CASE WHEN status = 'DEAD_LETTER' THEN 1 ELSE 0 END) AS notifications_failed
+             SUM(CASE WHEN status = 'DEAD_LETTER' THEN 1 ELSE 0 END) AS notifications_failed,
+             SUM(CASE WHEN status IN ('PENDING', 'LEASED', 'RETRY_WAIT') THEN 1 ELSE 0 END) AS notifications_pending
         FROM webhook_deliveries
        WHERE created_at >= ? AND created_at < ?
          AND (? IS NULL OR target_id IN (SELECT target_id FROM webhook_targets WHERE api_client_id = ?))
@@ -184,18 +158,53 @@ function readAnalytics(
     )
     SELECT COALESCE(order_daily.date, confirmation_daily.date, notification_daily.date) AS date,
            COALESCE(order_daily.orders_created, 0) AS orders_created,
+           COALESCE(order_daily.orders_unpaid, 0) AS orders_unpaid,
+           COALESCE(order_daily.orders_confirmed, 0) AS orders_confirmed,
+           COALESCE(order_daily.orders_disputed, 0) AS orders_disputed,
+           COALESCE(order_daily.orders_ever_confirmed, 0) AS orders_ever_confirmed,
+           COALESCE(order_daily.orders_closed, 0) AS orders_closed,
+           COALESCE(order_daily.orders_expired, 0) AS orders_expired,
            COALESCE(confirmation_daily.confirmations, 0) AS confirmations,
            COALESCE(confirmation_daily.confirmed_amount_cents, 0) AS confirmed_amount_cents,
            COALESCE(notification_daily.notifications_acknowledged, 0) AS notifications_acknowledged,
-           COALESCE(notification_daily.notifications_failed, 0) AS notifications_failed
+           COALESCE(notification_daily.notifications_failed, 0) AS notifications_failed,
+           COALESCE(notification_daily.notifications_pending, 0) AS notifications_pending
       FROM order_daily
       FULL OUTER JOIN confirmation_daily ON confirmation_daily.date = order_daily.date
       FULL OUTER JOIN notification_daily
         ON notification_daily.date = COALESCE(order_daily.date, confirmation_daily.date)
      ORDER BY date
-  `).all(start, end, clientId, clientId, start, end, clientId, clientId, start, end, clientId, clientId) as unknown as DailyRow[];
+  `).all(now, start, end, clientId, clientId, start, end, clientId, clientId, start, end, clientId, clientId) as unknown as DailyRow[];
 
-  const byDate = new Map(dailyRows.map((row) => [row.date, row]));
+  let ordersCreated = 0;
+  let ordersUnpaid = 0;
+  let ordersConfirmed = 0;
+  let ordersDisputed = 0;
+  let ordersEverConfirmed = 0;
+  let ordersClosed = 0;
+  let ordersExpired = 0;
+  let confirmationsCount = 0;
+  let confirmationsAmountCents = 0;
+  let notificationsAcknowledged = 0;
+  let notificationsFailed = 0;
+  let notificationsPending = 0;
+  const byDate = new Map<string, DailyRow>();
+  for (const row of dailyRows) {
+    byDate.set(row.date, row);
+    ordersCreated += integer(row.orders_created);
+    ordersUnpaid += integer(row.orders_unpaid);
+    ordersConfirmed += integer(row.orders_confirmed);
+    ordersDisputed += integer(row.orders_disputed);
+    ordersEverConfirmed += integer(row.orders_ever_confirmed);
+    ordersClosed += integer(row.orders_closed);
+    ordersExpired += integer(row.orders_expired);
+    confirmationsCount += integer(row.confirmations);
+    confirmationsAmountCents += integer(row.confirmed_amount_cents);
+    notificationsAcknowledged += integer(row.notifications_acknowledged);
+    notificationsFailed += integer(row.notifications_failed);
+    notificationsPending += integer(row.notifications_pending);
+  }
+
   const daily = Array.from({ length: days }, (_, index) => {
     const timestamp = start + index * DAY_MILLISECONDS;
     const date = dateKey(timestamp);
@@ -215,22 +224,22 @@ function readAnalytics(
     from: new Date(start).toISOString(),
     to: new Date(end).toISOString(),
     orders: {
-      created: integer(orders.created),
-      unpaid: integer(orders.unpaid),
-      confirmed: integer(orders.confirmed),
-      disputed: integer(orders.disputed),
-      ever_confirmed: integer(orders.ever_confirmed),
-      closed: integer(orders.closed),
-      expired: integer(orders.expired),
+      created: ordersCreated,
+      unpaid: ordersUnpaid,
+      confirmed: ordersConfirmed,
+      disputed: ordersDisputed,
+      ever_confirmed: ordersEverConfirmed,
+      closed: ordersClosed,
+      expired: ordersExpired,
     },
     confirmations: {
-      count: integer(confirmations.count),
-      amount_cents: integer(confirmations.amount_cents),
+      count: confirmationsCount,
+      amount_cents: confirmationsAmountCents,
     },
     notifications: {
-      acknowledged: integer(notifications.acknowledged),
-      failed: integer(notifications.failed),
-      pending: integer(notifications.pending),
+      acknowledged: notificationsAcknowledged,
+      failed: notificationsFailed,
+      pending: notificationsPending,
     },
     pending: {
       orders: integer(pending.orders),

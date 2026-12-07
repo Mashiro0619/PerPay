@@ -21,7 +21,7 @@ describe("web asset build manifest", () => {
     for (const path of WEB_ASSET_PATHS) {
       assert.match(
         path,
-        /^\/assets\/(?:app\/[0-9a-f]{64}\/alipay\.png|checkout\/(?:assets\/[\w.-]+-[\w-]+\.(?:js|css|woff2)|theme-[0-9a-f]+\.js))$/,
+        /^\/assets\/(?:app\/[0-9a-f]{64}\/favicon\.svg|checkout\/(?:assets\/[\w.-]+-[\w-]+\.(?:js|css|woff2)|theme-[0-9a-f]+\.js))$/,
       );
       const asset = webAsset(path);
       assert.ok(asset);
@@ -46,17 +46,6 @@ describe("web asset build manifest", () => {
     assert.ok(
       WEB_ASSET_PATHS.every((path) => !/\.(?:cjs|map|tsx?|json)$/.test(path)),
     );
-  });
-  it("retains the original content-addressed icon without unrelated image changes", () => {
-    const asset = webAsset(WEB_ASSET_URLS.alipayIcon);
-    assert.ok(asset);
-    assert.equal(asset.contentType, "image/png");
-    assert.ok(asset.body instanceof Uint8Array);
-    assert.deepEqual(
-      [...asset.body.slice(0, 8)],
-      [137, 80, 78, 71, 13, 10, 26, 10],
-    );
-    assert.ok(asset.body.byteLength < 16 * 1024);
   });
   it("builds official theme styles with a no-JavaScript dark fallback", () => {
     const css = text(WEB_ASSET_URLS.checkoutStylesheet);

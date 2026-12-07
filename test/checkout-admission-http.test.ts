@@ -43,7 +43,10 @@ describe("checkout page admission", () => {
         assert.match(html, /请向商家获取新的付款链接/);
         assert.match(html, /prefers-color-scheme:dark/);
         assert.match(html, /收银台不存在/);
-        assert.doesNotMatch(html, /invalid-token-do-not-echo|<script|<link|\/assets\//);
+        assert.doesNotMatch(
+          html.replace(/<link rel="icon" type="image\/svg\+xml" href="\/assets\/app\/[0-9a-f]{64}\/favicon\.svg">/, ""),
+          /invalid-token-do-not-echo|<script|<link|\/assets\//,
+        );
         for (let i = 0; i < 118; i++) assert.equal((await request(`invalid-${i}`)).status, 404);
         for (const token of ["bad", canonical]) {
           const denied = await request(token);

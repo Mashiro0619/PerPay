@@ -66,10 +66,9 @@ export async function startApplication(
     const health = createAsyncBackupHealthProvider({
       backupDirectory: config.backupDir,
       dataDirectory: config.dataDir,
-      intervalMilliseconds: config.backupIntervalMilliseconds,
     });
     backupHealth = health;
-    const identity = new IdentityService(database, config);
+    const identity = new IdentityService(database);
     const ledger = new LedgerStore(database);
     const retention = new LedgerRetentionScheduler({
       prune: () => ledger.pruneIngestHistory(),
@@ -80,7 +79,7 @@ export async function startApplication(
     const reconciliation = new ReconciliationStore(database);
     const webhooks = new WebhookStore(database);
     const settingsStore = new RuntimeSettingsStore(database, config.masterKey);
-    const accountStore = new AlipayAccountStore(database, config.masterKey);
+    const accountStore = settingsStore.accountStore() ?? new AlipayAccountStore(database, config.masterKey);
     const sites = settingsStore.siteStore();
     if (!sites) throw new Error("schema 34 website configuration is required");
     let settings!: RuntimeSettingsService;
@@ -88,7 +87,7 @@ export async function startApplication(
       accounts: () => accountStore.snapshots(), available: id => controller.accountHealth(id).collectionReady,
     });
     const controller = new RuntimeController({
-      epay: new EpayStore(database, config.masterKey),
+      epay: settingsStore.epayStore() ?? new EpayStore(database, config.masterKey),
       database,
       activity: recorder,
       orders,
@@ -118,7 +117,7 @@ export async function startApplication(
       onApplied: () => controller.apply(settingsStore.instanceSnapshot()),
     });
 
-    await identity.initialize();
+    await identity.initialize({ verifyAuditChain: false });
     settings.initialize();
     await controller.start(settingsStore.instanceSnapshot());
     recorder.prune();

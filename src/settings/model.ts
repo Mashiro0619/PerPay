@@ -47,8 +47,6 @@ export const productionProviderEnvironmentSchema = z.literal("PRODUCTION", {
   error: "PerPay 仅支持已上线支付宝应用的正式环境，不支持沙箱接入。",
 });
 
-export const DEFAULT_CHECKOUT_KEY_ROTATION_DAYS = 90;
-export const DEFAULT_CHECKOUT_TERMINAL_OBSERVATION_SECONDS = 86_400;
 export const DEFAULT_BACKUP_INTERVAL_SECONDS = 86_400;
 export const DEFAULT_BACKUP_KEEP_COUNT = 7;
 

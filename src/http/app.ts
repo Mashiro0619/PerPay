@@ -284,9 +284,9 @@ export interface AppDependencies {
   readonly startedAt: Date;
   readonly clock?: (() => number) | undefined;
   readonly demoMode?: boolean;
-  readonly updateChecker?: ({
+  readonly updateChecker?: {
     check(channel?: OfficialUpdateChannel, options?: { refresh?: boolean }): Promise<OfficialUpdateResult>;
-  } & Partial<Pick<OfficialUpdateChecker, "refreshAfterSeconds">>) | undefined;
+  } | undefined;
   readonly selfUpdate?: (Pick<SelfUpdateService, "status" | "apply"> & Partial<Pick<SelfUpdateService, "guardMaintenanceStart">>) | undefined;
   readonly backupHealth?: (() => BackupHealth | PromiseLike<BackupHealth>) | undefined;
   readonly ledger?: LedgerStore | undefined;
@@ -530,8 +530,8 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       ? probeOperations.read(JSON.stringify([
           runtime.activeProviderAccountKey, runtime.paymentRevision, runtime.transitioning,
           dependencies.settings?.status().revision ?? null,
-        ]), () => operationalSummaries(dependencies, true))
-      : operationalSummaries(dependencies, false);
+        ]), () => operationalSummaries(dependencies, true, false))
+      : operationalSummaries(dependencies, false, false);
     const configured = dependencies.identity.isInitialized() && runtime.configured;
     const ready = database.ok && configured && !runtime.transitioning &&
       collection.ready && confirmation.ready;
@@ -822,42 +822,16 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       kind: job.kind,
       ...(request.kind === "ARCHIVE" ? { before: request.before } : {}),
     };
-    try {
-      dependencies.database.write(connection => {
-        const recorded = connection.prepare(
-          "SELECT 1 FROM (SELECT subject_id FROM audit_events WHERE action = 'maintenance.requested' ORDER BY occurred_at DESC, sequence DESC LIMIT 50) WHERE subject_id = ? LIMIT 1",
-        ).get(job.id);
-        if (recorded) return;
-        appendAuditEvent(connection, {
-          occurredAt: dependencies.clock?.() ?? Date.now(),
-          actorType: "ADMIN",
-          actorId: session.session.username,
-          action: "maintenance.requested",
-          outcome: "SUCCESS",
-          subjectType: "maintenance",
-          subjectId: job.id,
-          requestId: context.get("requestId"),
-          context: { siteId: null, siteName: null },
-          details,
-        });
-      });
-    } catch (error) {
-      console.error(JSON.stringify({
-        level: "error",
-        event: "maintenance_request_audit_failed",
-        request_id: context.get("requestId"),
-        error_type: error instanceof Error ? error.name : "unknown_error",
-      }));
-      dependencies.activity?.record({
-        action: "maintenance.requested",
-        sourceType: "HTTP",
-        actorType: "ADMIN",
-        actorId: session.session.username,
-        subjectType: "maintenance",
-        subjectId: job.id,
-        details,
-      });
-    }
+    recordDeduplicatedAdminAudit(dependencies, context, {
+      actorId: session.session.username,
+      action: "maintenance.requested",
+      subjectType: "maintenance",
+      subjectId: job.id,
+      dedupeSql: "SELECT 1 FROM (SELECT subject_id FROM audit_events WHERE action = 'maintenance.requested' ORDER BY occurred_at DESC, sequence DESC LIMIT 50) WHERE subject_id = ? LIMIT 1",
+      dedupeKey: job.id,
+      failureEvent: "maintenance_request_audit_failed",
+      details,
+    });
     return context.json({ data: job }, 202);
   });
 
@@ -1060,42 +1034,16 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     };
     const scanSubjectType = body.alipay_account_id ? "alipay_account" : "ledger";
     const scanSubjectId = body.alipay_account_id ?? request.id;
-    try {
-      dependencies.database.write(connection => {
-        const recorded = connection.prepare(
-          "SELECT 1 FROM (SELECT details_json FROM audit_events WHERE action = 'ledger.manual_scan_requested' ORDER BY occurred_at DESC, sequence DESC LIMIT 50) WHERE json_extract(details_json, '$.scan_request_id') = ? LIMIT 1",
-        ).get(request.id);
-        if (recorded) return;
-        appendAuditEvent(connection, {
-          occurredAt: dependencies.clock?.() ?? Date.now(),
-          actorType: "ADMIN",
-          actorId: session.session.username,
-          action: "ledger.manual_scan_requested",
-          outcome: "SUCCESS",
-          subjectType: scanSubjectType,
-          subjectId: scanSubjectId,
-          requestId: context.get("requestId"),
-          context: { siteId: null, siteName: null },
-          details: scanDetails,
-        });
-      });
-    } catch (error) {
-      console.error(JSON.stringify({
-        level: "error",
-        event: "ledger_manual_scan_audit_failed",
-        request_id: context.get("requestId"),
-        error_type: error instanceof Error ? error.name : "unknown_error",
-      }));
-      dependencies.activity?.record({
-        action: "ledger.manual_scan_requested",
-        sourceType: "HTTP",
-        actorType: "ADMIN",
-        actorId: session.session.username,
-        subjectType: scanSubjectType,
-        subjectId: scanSubjectId,
-        details: scanDetails,
-      });
-    }
+    recordDeduplicatedAdminAudit(dependencies, context, {
+      actorId: session.session.username,
+      action: "ledger.manual_scan_requested",
+      subjectType: scanSubjectType,
+      subjectId: scanSubjectId,
+      dedupeSql: "SELECT 1 FROM (SELECT details_json FROM audit_events WHERE action = 'ledger.manual_scan_requested' ORDER BY occurred_at DESC, sequence DESC LIMIT 50) WHERE json_extract(details_json, '$.scan_request_id') = ? LIMIT 1",
+      dedupeKey: request.id,
+      failureEvent: "ledger_manual_scan_audit_failed",
+      details: scanDetails,
+    });
     return context.json({ data: request }, 202);
   });
 
@@ -1111,7 +1059,6 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     }
     try {
       const data = await updateChecker.check(channel, { refresh: refresh === "true" });
-      context.header("x-perpay-update-refresh-after", String(updateChecker.refreshAfterSeconds?.(channel) ?? 0));
       return context.json({ data });
     } catch (error) {
       if (!(error instanceof UpdateCheckUnavailable)) throw error;
@@ -1138,42 +1085,16 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       previous_version: job.previous_version,
       create_backup: request.create_backup,
     };
-    try {
-      dependencies.database.write(connection => {
-        const recorded = connection.prepare(
-          "SELECT 1 FROM (SELECT subject_id FROM audit_events WHERE action = 'system.update_requested' ORDER BY occurred_at DESC, sequence DESC LIMIT 50) WHERE subject_id = ? LIMIT 1",
-        ).get(job.id);
-        if (recorded) return;
-        appendAuditEvent(connection, {
-          occurredAt: dependencies.clock?.() ?? Date.now(),
-          actorType: "ADMIN",
-          actorId: session.session.username,
-          action: "system.update_requested",
-          outcome: "SUCCESS",
-          subjectType: "instance",
-          subjectId: job.id,
-          requestId: context.get("requestId"),
-          context: { siteId: null, siteName: null },
-          details: updateDetails,
-        });
-      });
-    } catch (error) {
-      console.error(JSON.stringify({
-        level: "error",
-        event: "system_update_request_audit_failed",
-        request_id: context.get("requestId"),
-        error_type: error instanceof Error ? error.name : "unknown_error",
-      }));
-      dependencies.activity?.record({
-        action: "system.update_requested",
-        sourceType: "HTTP",
-        actorType: "ADMIN",
-        actorId: session.session.username,
-        subjectType: "instance",
-        subjectId: job.id,
-        details: updateDetails,
-      });
-    }
+    recordDeduplicatedAdminAudit(dependencies, context, {
+      actorId: session.session.username,
+      action: "system.update_requested",
+      subjectType: "instance",
+      subjectId: job.id,
+      dedupeSql: "SELECT 1 FROM (SELECT subject_id FROM audit_events WHERE action = 'system.update_requested' ORDER BY occurred_at DESC, sequence DESC LIMIT 50) WHERE subject_id = ? LIMIT 1",
+      dedupeKey: job.id,
+      failureEvent: "system_update_request_audit_failed",
+      details: updateDetails,
+    });
     return context.json({ data: job }, 202);
   });
 
@@ -3206,9 +3127,59 @@ interface OperationalSummaries {
   readonly unavailable: boolean;
 }
 
+function recordDeduplicatedAdminAudit(
+  dependencies: AppDependencies,
+  context: Context<AppEnvironment>,
+  input: {
+    readonly actorId: string;
+    readonly action: string;
+    readonly subjectType: string;
+    readonly subjectId: string;
+    readonly dedupeSql: string;
+    readonly dedupeKey: string;
+    readonly failureEvent: string;
+    readonly details: Record<string, unknown>;
+  },
+): void {
+  try {
+    dependencies.database.write((connection) => {
+      if (connection.prepare(input.dedupeSql).get(input.dedupeKey)) return;
+      appendAuditEvent(connection, {
+        occurredAt: dependencies.clock?.() ?? Date.now(),
+        actorType: "ADMIN",
+        actorId: input.actorId,
+        action: input.action,
+        outcome: "SUCCESS",
+        subjectType: input.subjectType,
+        subjectId: input.subjectId,
+        requestId: context.get("requestId"),
+        context: { siteId: null, siteName: null },
+        details: input.details,
+      });
+    });
+  } catch (error) {
+    console.error(JSON.stringify({
+      level: "error",
+      event: input.failureEvent,
+      request_id: context.get("requestId"),
+      error_type: error instanceof Error ? error.name : "unknown_error",
+    }));
+    dependencies.activity?.record({
+      action: input.action,
+      sourceType: "HTTP",
+      actorType: "ADMIN",
+      actorId: input.actorId,
+      subjectType: input.subjectType,
+      subjectId: input.subjectId,
+      details: input.details,
+    });
+  }
+}
+
 function operationalSummaries(
   dependencies: AppDependencies,
   databaseReady: boolean,
+  includeWorkItems = true,
 ): OperationalSummaries {
   if (!databaseReady) {
     return { conflicts: null, exceptions: null, workItems: null, unavailable: false };
@@ -3236,10 +3207,12 @@ function operationalSummaries(
     }
   }
   let workItems: AdminWorkItemSummary | null = null;
-  try {
-    workItems = adminWorkItemSummary(dependencies.database);
-  } catch {
-    unavailable = true;
+  if (includeWorkItems) {
+    try {
+      workItems = adminWorkItemSummary(dependencies.database);
+    } catch {
+      unavailable = true;
+    }
   }
   return { conflicts, exceptions, workItems, unavailable };
 }
@@ -3676,7 +3649,6 @@ function webhookStoreStatus(
 ): 404 | 409 | 503 {
   switch (code) {
     case "webhook_delivery_not_found":
-    case "webhook_event_not_found":
       return 404;
     case "webhook_operation_conflict":
     case "webhook_delivery_state_conflict":
@@ -3698,8 +3670,6 @@ function webhookStoreMessage(error: WebhookStoreError): string {
   switch (error.code) {
     case "webhook_delivery_not_found":
       return "通知投递不存在";
-    case "webhook_event_not_found":
-      return "通知事件不存在";
     case "webhook_operation_conflict":
       return "重新发送的操作编号已用于不同的通知请求";
     case "webhook_delivery_state_conflict":

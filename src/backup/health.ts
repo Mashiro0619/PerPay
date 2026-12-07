@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
+import { DEFAULT_BACKUP_INTERVAL_SECONDS } from "../settings/model.ts";
+import { sha256FileStream } from "../infrastructure/storage/fs.ts";
 import { lstat } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 
@@ -19,7 +19,7 @@ const STREAM_HIGH_WATER_MARK_BYTES = 256 * 1_024;
 export interface AsyncBackupHealthConfig {
   readonly backupDirectory: string;
   readonly dataDirectory?: string | undefined;
-  readonly intervalMilliseconds: number;
+  readonly intervalMilliseconds?: number | undefined;
   readonly keepCount?: number | undefined;
 }
 
@@ -224,6 +224,7 @@ async function inspectAndVerify(
   const policy = config.dataDirectory === undefined ? null : readBackupPolicy(config.dataDirectory);
   const metadata = inspectBackupHealth({
     ...config,
+    intervalMilliseconds: config.intervalMilliseconds ?? DEFAULT_BACKUP_INTERVAL_SECONDS * 1_000,
     ...(policy ?? {}),
   }, now);
   if (
@@ -290,10 +291,7 @@ async function hashBackupContent(
   clock: () => number,
 ): Promise<ContentVerification | null> {
   try {
-    const hash = createHash("sha256");
-    const stream = createReadStream(path, { highWaterMark: STREAM_HIGH_WATER_MARK_BYTES });
-    for await (const chunk of stream) hash.update(chunk);
-    const digest = hash.digest("hex");
+    const digest = await sha256FileStream(path, { highWaterMark: STREAM_HIGH_WATER_MARK_BYTES });
     const after = await inspectFile(path);
     if (!sameIdentity(before, after)) return null;
     return { path, expectedSha256, identity: after, checkedAt: clock(), valid: digest === expectedSha256 };

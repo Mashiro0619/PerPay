@@ -81,7 +81,6 @@ const messages: Record<string, string> = {
   webhook_signing_key_unavailable: "通知签名密钥暂不可用，请检查通知设置。",
   update_check_unavailable:
     "暂时无法检查官方更新，请稍后重试。此检查不影响收款。",
-  update_check_rate_limited: "检查过于频繁，请稍后重试。",
   self_update_unavailable:
     "在线更新伴生服务未启用或暂时不可用，请使用升级助手中的手动命令，或检查 updater 容器状态。",
   update_in_progress: "已有在线更新任务正在执行，请等待当前更新完成。",
@@ -117,7 +116,6 @@ const messages: Record<string, string> = {
   order_archived: "该订单已迁入历史归档，请前往归档详情查看。",
   // ePay
   epay_not_configured: "请先完成该网站的回调域名及易支付配置后再操作。",
-  epay_order_conflict: "易支付订单号冲突，请更换商户单号。",
   epay_revision_conflict: "易支付配置已在其他页面更新，请刷新后重试。",
   epay_secret_missing: "易支付密钥尚未生成，请先启用并轮换密钥。",
   // Maintenance / Backup / Audit / Ledger
@@ -130,7 +128,6 @@ const messages: Record<string, string> = {
   audit_event_not_found: "找不到该审计日志记录。",
   audit_query_unavailable: "审计日志查询服务暂不可用，请稍后重试。",
   ledger_scan_unavailable: "当前无法发起手动查账，请确认收款账号已就绪且无正在运行的扫描。",
-  webhook_event_not_found: "找不到对应的回调事件记录。",
   webhook_signing_key_rollback: "不允许回滚到旧版回调签名密钥。",
   // Auth / Demo / Security
   admin_ip_not_allowed: "当前来源 IP 不在管理员访问白名单内。",

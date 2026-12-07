@@ -1,9 +1,56 @@
 import { BlockList, isIP } from "node:net";
 
-const blockedIpv4Addresses = createBlockedIpv4AddressList();
+export const blockedIpv4Addresses = createBlockedIpv4AddressList();
 const blockedIpv6Addresses = createBlockedIpv6AddressList();
-const globallyRoutedIpv6Addresses = new BlockList();
+export const globallyRoutedIpv6Addresses = new BlockList();
 globallyRoutedIpv6Addresses.addSubnet("2000::", 3, "ipv6");
+
+export function runWithDeadline<T>(
+  operation: Promise<T>,
+  deadline: number,
+  signal: AbortSignal | undefined,
+  clock: {
+    readonly now: () => number;
+    readonly scheduleTimeout: (callback: () => void, delayMilliseconds: number) => NodeJS.Timeout;
+    readonly cancelTimeout: (timer: NodeJS.Timeout) => void;
+  },
+  errors: {
+    readonly onTimeout: () => Error;
+    readonly onAbort: () => Error;
+    readonly cancelOperation?: (() => void) | undefined;
+  },
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    let timer: NodeJS.Timeout | null = null;
+    const finish = (callback: () => void) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clock.cancelTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      callback();
+    };
+    const stop = (error: Error) =>
+      finish(() => {
+        errors.cancelOperation?.();
+        reject(error);
+      });
+    const onAbort = () => stop(errors.onAbort());
+    const remainingMilliseconds = Math.floor(deadline - clock.now());
+    if (remainingMilliseconds < 1) {
+      stop(errors.onTimeout());
+      return;
+    }
+    timer = clock.scheduleTimeout(() => stop(errors.onTimeout()), remainingMilliseconds);
+    timer.unref();
+    operation.then(
+      (value) => finish(() => resolve(value)),
+      (error: unknown) => finish(() => reject(error)),
+    );
+    if (signal?.aborted) onAbort();
+    else signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
 
 const dnsLabelPattern = /^(?:[a-z0-9]|[a-z0-9][a-z0-9-]{0,61}[a-z0-9])$/i;
 

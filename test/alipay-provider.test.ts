@@ -4,8 +4,6 @@ import { describe, it } from "node:test";
 
 import {
   AlipayProviderError,
-  FakeLedgerProvider,
-  FakeV3Transport,
   NodeV3Transport,
   classifyHttpResponse,
   isPublicAddress,
@@ -13,6 +11,7 @@ import {
   type AccountLogPage,
   type RawV3Response,
 } from "../src/infrastructure/alipay/index.ts";
+import { FakeLedgerProvider, FakeV3Transport } from "./fixtures/alipay-fake.ts";
 import { AlipayLedgerProvider } from "./fixtures/alipay-legacy-provider.ts";
 import { signV3Request, verifyV3Response } from "./fixtures/alipay-legacy-v3.ts";
 
@@ -71,7 +70,7 @@ describe("V3 signing boundary", () => {
         { method: "GET", path: "/v3/example#fragment" },
         { appId: "app", privateKey: applicationPrivateKeyPem },
       ),
-      (error: unknown) => error instanceof AlipayProviderError && error.code === "request_signing_failed",
+      (error: unknown) => error instanceof AlipayProviderError && error.code === "configuration_invalid",
     );
   });
 
@@ -85,7 +84,7 @@ describe("V3 signing boundary", () => {
           { appId: "app", privateKey: invalidKey },
         ),
         (error: unknown) =>
-          error instanceof AlipayProviderError && error.code === "request_signing_failed",
+          error instanceof AlipayProviderError && error.code === "configuration_invalid",
       );
     }
   });

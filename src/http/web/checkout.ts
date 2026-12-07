@@ -14,10 +14,6 @@ import {
   merchantReturnUrl,
   type CheckoutInitial,
 } from "../../shared/checkout-view.ts";
-export const CHECKOUT_PAGE_ASSETS = Object.freeze({
-  checkoutStylesheet: checkoutFrontend?.styles[0] ?? "",
-  checkoutScript: checkoutFrontend?.script ?? "",
-});
 export type CheckoutPageErrorStatus = 404 | 429 | 503;
 
 export interface CheckoutPageInitialError {
@@ -66,16 +62,6 @@ export function checkoutQrPath(checkoutToken: string): string {
 
 export function checkoutLogoPath(checkoutToken: string): string {
   return `${checkoutApiPath(checkoutToken)}/logo.png`;
-}
-
-export function deriveCheckoutVisualState(
-  checkout: PublicCheckoutProjection,
-): CheckoutVisualState {
-  if (checkout.payment.status === "DISPUTED") return "DISPUTED";
-  if (checkout.payment.status === "CONFIRMED") return "CONFIRMED";
-  if (checkout.checkout.status === "CLOSED") return "CLOSED";
-  if (checkout.checkout.status === "EXPIRED") return "EXPIRED";
-  return "UNPAID";
 }
 
 export function renderCheckoutPage(input: CheckoutPageInput): string {

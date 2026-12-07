@@ -49,6 +49,9 @@ export function siteOverview(database: AppDatabase, values: URLSearchParams, now
             client_id: string;
             api_client_id: string;
             configuration: string;
+            confirmed_count?: number | bigint;
+            confirmed_amount?: number | bigint;
+            work_count?: number | bigint;
         }>;
         if (sortBy === "amount") {
             const acceptingExpr = "CASE WHEN json_extract(site.configuration,'$.accepting_orders') = 1 THEN 1 ELSE 0 END";
@@ -60,7 +63,8 @@ export function siteOverview(database: AppDatabase, values: URLSearchParams, now
                     ${CONFIRMATION_TOTALS_SQL}
                     GROUP BY o.api_client_id
                 )
-                SELECT site.client_id, ${publicId} AS api_client_id, site.configuration
+                SELECT site.client_id, ${publicId} AS api_client_id, site.configuration,
+                       coalesce(ct.n, 0) AS confirmed_count, coalesce(ct.amount, 0) AS confirmed_amount
                   FROM sites AS site
                   ${publicJoin}
                   LEFT JOIN confirmed_totals AS ct ON ct.api_client_id = site.client_id
@@ -93,7 +97,9 @@ export function siteOverview(database: AppDatabase, values: URLSearchParams, now
                     ${CONFIRMATION_TOTALS_SQL}
                     GROUP BY o.api_client_id
                 )
-                SELECT site.client_id, ${publicId} AS api_client_id, site.configuration
+                SELECT site.client_id, ${publicId} AS api_client_id, site.configuration,
+                       coalesce(ct.n, 0) AS confirmed_count, coalesce(ct.amount, 0) AS confirmed_amount,
+                       coalesce(wt.n, 0) AS work_count
                   FROM sites AS site
                   ${publicJoin}
                   LEFT JOIN work_totals AS wt ON wt.api_client_id = site.client_id
@@ -123,8 +129,12 @@ export function siteOverview(database: AppDatabase, values: URLSearchParams, now
         }
         const selected = rows.slice(0, limit), ids = JSON.stringify(selected.map(row => row.client_id));
         const pending = db.prepare("SELECT api_client_id, count(*) AS n FROM payment_orders WHERE checkout_status = 'OPEN' AND payment_status = 'UNPAID' AND expires_at > ? AND api_client_id IN (SELECT value FROM json_each(?)) GROUP BY api_client_id").all(now, ids);
-        const confirmed = db.prepare(CONFIRMATION_TOTALS_SQL + " AND o.api_client_id IN (SELECT value FROM json_each(?)) GROUP BY o.api_client_id").all(start, end, ids);
-        const work = db.prepare(WORK_ITEMS_CTE + " SELECT o.api_client_id, count(*) AS n FROM work_items w JOIN payment_orders o ON o.order_id = w.order_id WHERE w.ignored = 0 AND w.actionable = 1 AND o.api_client_id IN (SELECT value FROM json_each(?)) GROUP BY o.api_client_id").all(ids);
+        const confirmed = sortBy === "client_id"
+            ? db.prepare(CONFIRMATION_TOTALS_SQL + " AND o.api_client_id IN (SELECT value FROM json_each(?)) GROUP BY o.api_client_id").all(start, end, ids)
+            : [];
+        const work = sortBy === "work_items"
+            ? []
+            : db.prepare(WORK_ITEMS_CTE + " SELECT o.api_client_id, count(*) AS n FROM work_items w JOIN payment_orders o ON o.order_id = w.order_id WHERE w.ignored = 0 AND w.actionable = 1 AND o.api_client_id IN (SELECT value FROM json_each(?)) GROUP BY o.api_client_id").all(ids);
         const totals = db.prepare(`
             SELECT
                 (SELECT count(*) FROM sites WHERE deleted_at IS NULL) AS total_sites,
@@ -141,8 +151,10 @@ export function siteOverview(database: AppDatabase, values: URLSearchParams, now
         const data = selected.map(row => {
             const config = siteConfigurationSchema.parse(JSON.parse(row.configuration));
             return { client_id: row.client_id, api_client_id: row.api_client_id, name: config.name, accepting_orders: config.accepting_orders, notifications_enabled: config.notifications_enabled,
-                confirmed_count: Number(c.get(row.client_id)?.n ?? 0), confirmed_amount_cents: Number(c.get(row.client_id)?.amount ?? 0),
-                pending_orders: Number(p.get(row.client_id)?.n ?? 0), work_items: Number(w.get(row.client_id)?.n ?? 0) };
+                confirmed_count: sortBy === "client_id" ? Number(c.get(row.client_id)?.n ?? 0) : Number(row.confirmed_count ?? 0),
+                confirmed_amount_cents: sortBy === "client_id" ? Number(c.get(row.client_id)?.amount ?? 0) : Number(row.confirmed_amount ?? 0),
+                pending_orders: Number(p.get(row.client_id)?.n ?? 0),
+                work_items: sortBy === "work_items" ? Number(row.work_count ?? 0) : Number(w.get(row.client_id)?.n ?? 0) };
         });
         const last = data.at(-1);
         const nextCursor = rows.length > limit && last

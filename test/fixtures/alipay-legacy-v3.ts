@@ -82,7 +82,7 @@ export function signV3Request(input: V3RequestInput, options: V3SignerOptions): 
   } catch (error) {
     throw new AlipayProviderError({
       kind: "configuration",
-      code: "request_signing_failed",
+      code: "configuration_invalid",
       message: "provider request signing configuration is invalid",
       cause: error,
     });
@@ -293,7 +293,7 @@ function requireSafeAuthPart(value: string, name: string): string {
 function signingError(message: string): AlipayProviderError {
   return new AlipayProviderError({
     kind: "configuration",
-    code: "request_signing_failed",
+    code: "configuration_invalid",
     message,
   });
 }

@@ -13,6 +13,7 @@ import { performance } from "node:perf_hooks";
 import {
   isPublicWebhookAddress,
   isValidWebhookDnsHostname,
+  runWithDeadline,
 } from "../infrastructure/network/public-address.ts";
 import {
   startHostnameResolution,
@@ -795,34 +796,10 @@ async function withDeadline<T>(
   dependencies: Dependencies,
   cancelOperation?: (() => void) | undefined,
 ): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    let settled = false;
-    let timer: NodeJS.Timeout | null = null;
-    const finish = (callback: () => void) => {
-      if (settled) return;
-      settled = true;
-      if (timer) dependencies.cancelTimeout(timer);
-      signal?.removeEventListener("abort", onAbort);
-      callback();
-    };
-    const stop = (error: WebhookTransportError) => finish(() => {
-      cancelOperation?.();
-      reject(error);
-    });
-    const onAbort = () => stop(cancelledError());
-    const remaining = Math.floor(deadline - dependencies.now());
-    if (remaining < 1) {
-      stop(timeoutError());
-      return;
-    }
-    timer = dependencies.scheduleTimeout(() => stop(timeoutError()), remaining);
-    timer.unref();
-    operation.then(
-      (value) => finish(() => resolve(value)),
-      (error) => finish(() => reject(error)),
-    );
-    if (signal?.aborted) onAbort();
-    else signal?.addEventListener("abort", onAbort, { once: true });
+  return runWithDeadline(operation, deadline, signal, dependencies, {
+    onTimeout: timeoutError,
+    onAbort: cancelledError,
+    cancelOperation,
   });
 }
 

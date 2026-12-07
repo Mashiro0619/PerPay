@@ -113,7 +113,3 @@ export interface AuditMetadata {
   readonly capture: AuditCaptureState;
   readonly retention: { readonly activity_days: 30; readonly core: "indefinite" };
 }
-export interface AuditExportInput extends AuditFilters {
-  readonly created_from: string;
-  readonly created_to: string;
-}

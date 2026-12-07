@@ -1,8 +1,8 @@
-import { lstatSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { z } from "zod";
 
+import { loadMasterKeyFromEnvOrFile } from "../infrastructure/storage/fs.ts";
 import { pathsOverlap } from "../infrastructure/storage/path-separation.ts";
 
 const rawBackupConfigSchema = z.object({
@@ -56,48 +56,9 @@ export function loadBackupConfig(
 export function loadBackupRestoreMasterKey(
   environment: NodeJS.ProcessEnv = process.env,
 ): Buffer {
-  const configured = environment.PERPAY_MASTER_KEY?.trim();
-  if (configured !== undefined && configured.length > 0) {
-    if (!/^[0-9a-fA-F]{64}$/u.test(configured)) {
-      throw new Error(
-        "backup restore configuration validation failed: PERPAY_MASTER_KEY must contain 64 hexadecimal characters",
-      );
-    }
-    return Buffer.from(configured, "hex");
-  }
-  const secretsDirectory = environment.PERPAY_SECRETS_DIR?.trim();
-  if (secretsDirectory === undefined || secretsDirectory.length === 0) {
-    throw new Error(
+  return loadMasterKeyFromEnvOrFile(environment, {
+    errorPrefix: "backup restore configuration validation failed",
+    missingMessage:
       "deployment master key is required to restore a backup; set PERPAY_MASTER_KEY or PERPAY_SECRETS_DIR/master-key",
-    );
-  }
-  const path = resolve(secretsDirectory, "master-key");
-  let stat;
-  try {
-    stat = lstatSync(path);
-  } catch (error) {
-    if (isFileSystemError(error, "ENOENT")) {
-      throw new Error(
-        "backup restore configuration validation failed: secrets/master-key is missing",
-        { cause: error },
-      );
-    }
-    throw error;
-  }
-  if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1) {
-    throw new Error(
-      "backup restore configuration validation failed: secrets/master-key must be a private ordinary file",
-    );
-  }
-  const value = readFileSync(path, "utf8").trim();
-  if (!/^[0-9a-fA-F]{64}$/u.test(value)) {
-    throw new Error(
-      "backup restore configuration validation failed: secrets/master-key must contain 64 hexadecimal characters",
-    );
-  }
-  return Buffer.from(value, "hex");
-}
-
-function isFileSystemError(error: unknown, code: string): boolean {
-  return error instanceof Error && "code" in error && error.code === code;
+  });
 }

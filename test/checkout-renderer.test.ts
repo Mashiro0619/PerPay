@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { WEB_ASSET_URLS } from "../src/http/web/assets.ts";
 import {
-  CHECKOUT_PAGE_ASSETS,
   checkoutApiPath,
   checkoutQrPath,
-  deriveCheckoutVisualState,
   renderCheckoutPage,
 } from "../src/http/web/checkout.ts";
 import { initialCheckoutState } from "../src/shared/checkout-view.ts";
@@ -71,10 +70,10 @@ describe("public checkout SSR", () => {
     assert.doesNotMatch(html, /<footer|金额需完全一致，付款后自动确认收款/);
     assert.match(checkoutText(html), /刷新页面/);
     assert.ok(
-      html.includes('href="' + CHECKOUT_PAGE_ASSETS.checkoutStylesheet + '"'),
+      html.includes('href="' + WEB_ASSET_URLS.checkoutStylesheet + '"'),
     );
     assert.ok(
-      html.includes('src="' + CHECKOUT_PAGE_ASSETS.checkoutScript + '"'),
+      html.includes('src="' + WEB_ASSET_URLS.checkoutScript + '"'),
     );
     assert.match(html, /<script type="module" src="\/assets\/checkout\//);
     assert.doesNotMatch(
@@ -193,7 +192,6 @@ describe("public checkout SSR", () => {
       qrImageUrl: "/qr.svg",
       initialError: null,
     });
-    assert.equal(deriveCheckoutVisualState(confirmed), "CONFIRMED");
     assert.equal(readCheckoutInitial(html).checkout?.refund.status, "PARTIAL");
     assert.match(checkoutText(html), /付款成功/);
     assert.match(checkoutText(html), /订单已有部分退款记录/);

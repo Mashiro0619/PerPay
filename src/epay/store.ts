@@ -48,7 +48,7 @@ interface NativeSecretRow {
   nonce: Uint8Array; ciphertext: Uint8Array; authentication_tag: Uint8Array;
 }
 
-export type EpayErrorCode = "epay_revision_conflict" | "epay_secret_missing" | "epay_not_configured" | "epay_order_conflict";
+export type EpayErrorCode = "epay_revision_conflict" | "epay_secret_missing" | "epay_not_configured";
 export class EpayError extends Error {
   readonly code: EpayErrorCode;
   constructor(code: EpayErrorCode, message: string) {

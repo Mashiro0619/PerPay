@@ -53,7 +53,6 @@ test("official update checks require a session and never gate login or collectio
     const response = await app.request("/api/admin/v1/system/update", { headers });
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("cache-control"), "no-store");
-    assert.equal(response.headers.get("x-perpay-update-refresh-after"), "0");
     const result = await response.json() as { data: OfficialUpdate };
     assert.equal(result.data.status, "update_available");
     assert.equal(result.data.current_version, CURRENT_VERSION);
@@ -90,13 +89,11 @@ test("official update checks require a session and never gate login or collectio
     clock += 30_000;
     const cached = await app.request("/api/admin/v1/system/update?channel=stable&refresh=false", { headers });
     assert.equal(cached.status, 200);
-    assert.equal(cached.headers.get("x-perpay-update-refresh-after"), "0");
     assert.deepEqual(await cached.json(), stableResult);
     assert.equal(requests, 3);
 
     const refreshed = await app.request("/api/admin/v1/system/update?channel=stable&refresh=true", { headers });
     assert.equal(refreshed.status, 200);
-    assert.equal(refreshed.headers.get("x-perpay-update-refresh-after"), "0");
     const refreshedResult = await refreshed.json() as { data: OfficialUpdate };
     assert.equal(refreshedResult.data.checked_at, new Date(clock).toISOString());
     assert.deepEqual(Object.keys(refreshedResult.data).sort(), Object.keys(result.data).sort());
@@ -140,7 +137,6 @@ test("official update checks require a session and never gate login or collectio
     } });
     const fixtureResult = await fixtureApp.request("/api/admin/v1/system/update?refresh=true", { headers });
     assert.equal(fixtureResult.status, 200, "check-only fixtures remain supported");
-    assert.equal(fixtureResult.headers.get("x-perpay-update-refresh-after"), "0");
     assert.deepEqual(await fixtureResult.json(), result);
     assert.equal((await app.request("/api/admin/v1/session", { headers })).status, 200);
     assert.equal((await app.request("/healthz")).status, 200);

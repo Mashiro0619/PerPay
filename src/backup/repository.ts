@@ -1,11 +1,6 @@
-import { createHash } from "node:crypto";
 import {
-  closeSync,
   existsSync,
-  fsyncSync,
   lstatSync,
-  openSync,
-  readSync,
   readdirSync,
   rmSync,
   unlinkSync,
@@ -13,13 +8,19 @@ import {
 } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 
+import {
+  removeSqliteSidecars,
+  sha256FileSync as sha256File,
+  syncDirectory,
+  syncFile,
+} from "../infrastructure/storage/fs.ts";
+
 import type { BackupConfig } from "./config.ts";
 import {
   createOperationalBackup,
   restoreOperationalBackup,
   type RestoreOperationalBackupResult,
 } from "../database/maintenance.ts";
-import { syncDirectory } from "../database/maintenance-lock.ts";
 import { assertDatabaseIntegrity } from "../database/database.ts";
 import { openIntegrityDatabase } from "../database/connection.ts";
 import {
@@ -100,8 +101,7 @@ export const RESTORE_SAFETY_BACKUP_SUFFIX = ".restore-safety";
 export function preserveRestoreSafetyBackup(backupDirectory: string, backupName: string): void {
   const path = `${resolveBackupPath(backupDirectory, backupName)}${RESTORE_SAFETY_BACKUP_SUFFIX}`;
   writeFileSync(path, "Restore safety backup\n", { flag: "wx", mode: 0o600 });
-  const handle = openSync(path, "r+");
-  try { fsyncSync(handle); } finally { closeSync(handle); }
+  syncFile(path);
   syncDirectory(resolve(backupDirectory));
 }
 
@@ -128,19 +128,34 @@ export async function createLocalBackup(
   const path = resolveBackupPath(config.backupDirectory, created.name);
   try {
     options.signal?.throwIfAborted();
-    const inspected = inspectLocalBackup(config.backupDirectory, created.name, now);
-    if (inspected.sha256 !== created.sha256) {
-      throw new Error("published backup SHA-256 differs from the online backup result");
+    if (
+      created.schemaVersion < DATABASE_COMPATIBILITY.minimum ||
+      created.schemaVersion > DATABASE_COMPATIBILITY.maximum
+    ) {
+      throw new Error("backup schema version is not supported by this application release");
     }
-    if (inspected.schemaVersion !== created.schemaVersion) {
-      throw new Error("published backup schema differs from the online backup result");
+    if (created.instanceId === null || !INSTANCE_ID_PATTERN.test(created.instanceId)) {
+      throw new Error("backup application instance identity is missing or invalid");
     }
     if (
       options.expectedInstanceId !== undefined &&
-      inspected.instanceId !== options.expectedInstanceId
+      created.instanceId !== options.expectedInstanceId
     ) {
       throw new Error("application instance identity changed");
     }
+    const createdTimestampMatch = LOCAL_BACKUP_NAME_PATTERN.exec(created.name);
+    if (!createdTimestampMatch?.[1]) {
+      throw new Error("published backup name is invalid");
+    }
+    const inspected: LocalBackup = Object.freeze({
+      name: created.name,
+      path,
+      createdAt: new Date(parseFilenameTimestamp(createdTimestampMatch[1])).toISOString(),
+      schemaVersion: created.schemaVersion,
+      instanceId: created.instanceId,
+      sizeBytes: created.sizeBytes,
+      sha256: created.sha256,
+    });
     options.signal?.throwIfAborted();
     keep = true;
     return inspected;
@@ -397,13 +412,6 @@ export function pruneLocalBackups(
   }));
 
   for (const entry of verifiedForDeletion) {
-    assertFileIdentity(
-      resolveBackupPath(directory, entry.backup.name),
-      entry.identity,
-      "backup",
-    );
-  }
-  for (const entry of verifiedForDeletion) {
     const path = resolveBackupPath(directory, entry.backup.name);
     assertFileIdentity(path, entry.identity, "backup");
     unlinkSync(path);
@@ -638,32 +646,10 @@ function assertFileIdentity(path: string, expected: FileIdentity, label: string)
   }
 }
 
-function sha256File(path: string): string {
-  const hash = createHash("sha256");
-  const handle = openSync(path, "r");
-  const buffer = Buffer.allocUnsafe(64 * 1024);
-  try {
-    for (;;) {
-      const bytes = readSync(handle, buffer, 0, buffer.byteLength, null);
-      if (bytes === 0) break;
-      hash.update(buffer.subarray(0, bytes));
-    }
-  } finally {
-    closeSync(handle);
-  }
-  return hash.digest("hex");
-}
-
 function assertNoSqliteSidecars(path: string): void {
   for (const sidecar of [`${path}-wal`, `${path}-shm`, `${path}-journal`]) {
     if (existsSync(sidecar)) throw new Error("backup is not a self-contained SQLite database");
   }
-}
-
-function removeSqliteSidecars(path: string): void {
-  rmSync(`${path}-wal`, { force: true });
-  rmSync(`${path}-shm`, { force: true });
-  rmSync(`${path}-journal`, { force: true });
 }
 
 function parseFilenameTimestamp(value: string): number {

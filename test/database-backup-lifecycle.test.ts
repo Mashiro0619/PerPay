@@ -3,13 +3,10 @@ import { spawnSync } from "node:child_process";
 import fs, {
   copyFileSync,
   existsSync,
-  linkSync,
   mkdtempSync,
   mkdirSync,
   rmSync,
-  symlinkSync,
 } from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, it } from "node:test";
@@ -19,16 +16,11 @@ import { AppDatabase, assertDatabaseIntegrity, DatabaseIntegrityCheckError, insp
 import { openIntegrityDatabase } from "../src/database/connection.ts";
 import {
   createOperationalBackup,
-  deleteBackupArtifact,
   deletePreRestoreQuarantine,
-  listBackupArtifacts,
   listPreRestoreQuarantines,
-  pruneOperationalBackups,
   prunePreRestoreQuarantines,
   restoreOperationalBackup,
 } from "../src/database/maintenance.ts";
-import { acquireDatabaseMaintenanceLock } from "../src/database/maintenance-lock.ts";
-import { DATABASE_COMPATIBILITY } from "../src/version.ts";
 import { RuntimeSettingsStore } from "../src/settings/store.ts";
 
 const directories: string[] = [];
@@ -127,58 +119,6 @@ describe("database backup artifact lifecycle", () => {
       assert.equal(result.failure, undefined);
       assert.throws(() => assertDatabaseIntegrity(database, "backup verification failed"), /domain_violations=[1-9]/);
     } finally { owner.close(); }
-  });
-
-  it("classifies every recognized artifact and returns bounded deterministic metadata", async () => {
-    const directory = temporaryDirectory();
-    const database = await openTestDatabase(join(directory, "perpay.sqlite3"));
-    let operational: Awaited<ReturnType<typeof createOperationalBackup>>;
-    try {
-      operational = await createOperationalBackup({
-        dataDirectory: directory,
-        now: Date.parse("2026-08-16T02:03:04.005Z"),
-      });
-      await database.backupDetailed(join(
-        directory,
-        `perpay.sqlite3.pre-migration-v${DATABASE_COMPATIBILITY.maximum}-to-v${DATABASE_COMPATIBILITY.maximum + 1}.sqlite3`,
-      ));
-    } finally {
-      database.close();
-    }
-    const quarantineName =
-      `perpay.sqlite3.before-restore-2026-08-16T03-04-05.006Z-${UUIDS[0]}`;
-    copyFileSync(join(directory, operational.name), join(directory, quarantineName));
-    fs.writeFileSync(join(directory, "perpay.sqlite3-wal"), "not-an-artifact");
-    fs.writeFileSync(join(directory, ".perpay.sqlite3.restore-not-staging.tmp"), "ignored");
-
-    const artifacts = listBackupArtifacts(directory);
-
-    assert.deepEqual(
-      artifacts.map(({ name, classification }) => ({ name, classification })),
-      [
-        { name: operational.name, classification: "operational" },
-        {
-          name: `perpay.sqlite3.pre-migration-v${DATABASE_COMPATIBILITY.maximum}-to-v${DATABASE_COMPATIBILITY.maximum + 1}.sqlite3`,
-          classification: "migration",
-        },
-        { name: quarantineName, classification: "pre-restore-quarantine" },
-      ],
-    );
-    for (const artifact of artifacts) {
-      assert.equal(Number.isSafeInteger(artifact.sizeBytes), true);
-      assert.ok(artifact.sizeBytes > 0);
-      assert.equal(artifact.schemaVersion, DATABASE_COMPATIBILITY.maximum);
-      assert.match(artifact.modifiedAt, /^\d{4}-\d{2}-\d{2}T/u);
-      assert.match(artifact.sha256, /^[0-9a-f]{64}$/u);
-      assert.deepEqual(Object.keys(artifact).sort(), [
-        "classification",
-        "modifiedAt",
-        "name",
-        "schemaVersion",
-        "sha256",
-        "sizeBytes",
-      ]);
-    }
   });
 
   it("lists a damaged quarantine and removes it only with its exact digest", async () => {
@@ -297,16 +237,6 @@ describe("database backup artifact lifecycle", () => {
     assert.deepEqual(retained.deleted.map(({ name }) => name), [oldName]);
     assert.equal(existsSync(join(directory, oldName)), false);
     assert.equal(existsSync(join(directory, newestName)), true);
-
-    fs.writeFileSync(join(directory, newestName), Buffer.from("corrupt but unrelated"));
-    const operational = pruneOperationalBackups({
-      dataDirectory: directory,
-      keepCount: 1,
-      confirmPruneOperationalBackups: true,
-      now: Date.parse("2026-08-16T15:00:00.000Z"),
-    });
-    assert.deepEqual(operational.kept.map(({ name }) => name), [second.name]);
-    assert.deepEqual(operational.deleted.map(({ name }) => name), [first.name]);
   });
 
   it("exposes quarantine listing and cleanup through the maintenance CLI", async () => {
@@ -352,285 +282,6 @@ describe("database backup artifact lifecycle", () => {
     );
     assert.equal(deleted.status, 0, deleted.stderr);
     assert.equal(existsSync(join(directory, quarantineName)), false);
-  });
-
-  it("deletes only an exact verified ordinary one-link self-contained SQLite artifact", async (context) => {
-    const directory = temporaryDirectory();
-    const databasePath = join(directory, "perpay.sqlite3");
-    const database = await AppDatabase.open(databasePath);
-    let backup: Awaited<ReturnType<typeof createOperationalBackup>>;
-    try {
-      backup = await createOperationalBackup({ dataDirectory: directory });
-    } finally {
-      database.close();
-    }
-    const backupPath = join(directory, backup.name);
-
-    assert.throws(() => deleteBackupArtifact({
-      dataDirectory: directory,
-      artifactName: backup.name,
-      expectedSha256: backup.sha256,
-      confirmDeleteBackupArtifact: false,
-    }), /explicit confirmation/);
-    assert.throws(() => deleteBackupArtifact({
-      dataDirectory: directory,
-      artifactName: `../${backup.name}`,
-      expectedSha256: backup.sha256,
-      confirmDeleteBackupArtifact: true,
-    }), /name is invalid/);
-    assert.throws(() => deleteBackupArtifact({
-      dataDirectory: directory,
-      artifactName: backup.name,
-      expectedSha256: "0".repeat(64),
-      confirmDeleteBackupArtifact: true,
-    }), /does not match/);
-
-    fs.writeFileSync(`${backupPath}-wal`, "sidecar");
-    assert.throws(() => deleteBackupArtifact({
-      dataDirectory: directory,
-      artifactName: backup.name,
-      expectedSha256: backup.sha256,
-      confirmDeleteBackupArtifact: true,
-    }), /not self-contained/);
-    rmSync(`${backupPath}-wal`);
-
-    const hardlinkName = operationalName("2026-08-16T04-00-00.000Z", UUIDS[0]);
-    linkSync(backupPath, join(directory, hardlinkName));
-    assert.throws(() => deleteBackupArtifact({
-      dataDirectory: directory,
-      artifactName: hardlinkName,
-      expectedSha256: backup.sha256,
-      confirmDeleteBackupArtifact: true,
-    }), /ordinary file with one link/);
-    rmSync(join(directory, hardlinkName));
-
-    const symlinkName = operationalName("2026-08-16T05-00-00.000Z", UUIDS[1]);
-    try {
-      symlinkSync(backupPath, join(directory, symlinkName), "file");
-      assert.throws(() => deleteBackupArtifact({
-        dataDirectory: directory,
-        artifactName: symlinkName,
-        expectedSha256: backup.sha256,
-        confirmDeleteBackupArtifact: true,
-      }), /ordinary file/);
-      rmSync(join(directory, symlinkName));
-    } catch (error) {
-      if (isFileSystemError(error, "EPERM") || isFileSystemError(error, "EACCES")) {
-        context.diagnostic("file symlink creation is unavailable on this host");
-      } else {
-        throw error;
-      }
-    }
-
-    const deleted = deleteBackupArtifact({
-      dataDirectory: directory,
-      artifactName: backup.name,
-      expectedSha256: backup.sha256,
-      confirmDeleteBackupArtifact: true,
-    });
-    assert.equal(deleted.deleted.name, backup.name);
-    assert.equal(existsSync(backupPath), false);
-    assert.equal(existsSync(databasePath), true);
-  });
-
-  it("rejects a same-path content race before unlinking", async () => {
-    const directory = temporaryDirectory();
-    const database = await AppDatabase.open(join(directory, "perpay.sqlite3"));
-    let backup: Awaited<ReturnType<typeof createOperationalBackup>>;
-    try {
-      backup = await createOperationalBackup({ dataDirectory: directory });
-    } finally {
-      database.close();
-    }
-    const backupPath = resolve(directory, backup.name);
-    const originalReadSync = fs.readSync;
-    let changed = false;
-    const hookedReadSync = ((...arguments_: Parameters<typeof fs.readSync>) => {
-      const result = Reflect.apply(originalReadSync, fs, arguments_);
-      if (!changed) {
-        changed = true;
-        fs.appendFileSync(backupPath, Buffer.from([0]));
-      }
-      return result;
-    }) as typeof fs.readSync;
-    assert.equal(Reflect.set(fs, "readSync", hookedReadSync), true);
-    syncBuiltinESMExports();
-    try {
-      assert.throws(() => deleteBackupArtifact({
-        dataDirectory: directory,
-        artifactName: backup.name,
-        expectedSha256: backup.sha256,
-        confirmDeleteBackupArtifact: true,
-      }), /changed while it was being copied/);
-    } finally {
-      assert.equal(Reflect.set(fs, "readSync", originalReadSync), true);
-      syncBuiltinESMExports();
-    }
-    assert.equal(changed, true);
-    assert.equal(existsSync(backupPath), true);
-  });
-
-  it("prunes operational backups newest-first without touching other artifact classes", async () => {
-    const directory = temporaryDirectory();
-    const databasePath = join(directory, "perpay.sqlite3");
-    const database = await AppDatabase.open(databasePath);
-    const backups: Awaited<ReturnType<typeof createOperationalBackup>>[] = [];
-    try {
-      for (const now of [
-        Date.parse("2026-08-16T01:00:00.000Z"),
-        Date.parse("2026-08-16T03:00:00.000Z"),
-        Date.parse("2026-08-16T02:00:00.000Z"),
-      ]) {
-        backups.push(await createOperationalBackup({ dataDirectory: directory, now }));
-      }
-      await database.backupDetailed(join(
-        directory,
-        `perpay.sqlite3.pre-migration-v${DATABASE_COMPATIBILITY.maximum}-to-v${DATABASE_COMPATIBILITY.maximum + 1}.sqlite3`,
-      ));
-    } finally {
-      database.close();
-    }
-    const quarantineName =
-      `perpay.sqlite3.before-restore-2026-08-16T04-00-00.000Z-${UUIDS[0]}`;
-    copyFileSync(join(directory, backups[0]!.name), join(directory, quarantineName));
-
-    assert.throws(() => pruneOperationalBackups({
-      dataDirectory: directory,
-      keepCount: 0,
-      confirmPruneOperationalBackups: true,
-    }), /keep count/);
-    assert.throws(() => pruneOperationalBackups({
-      dataDirectory: directory,
-      keepCount: 1,
-      confirmPruneOperationalBackups: false,
-    }), /explicit confirmation/);
-
-    const result = pruneOperationalBackups({
-      dataDirectory: directory,
-      keepCount: 1,
-      confirmPruneOperationalBackups: true,
-    });
-    assert.deepEqual(result.kept.map(({ name }) => name), [backups[1]!.name]);
-    assert.deepEqual(result.deleted.map(({ name }) => name), [
-      backups[2]!.name,
-      backups[0]!.name,
-    ]);
-    assert.equal(existsSync(join(directory, backups[1]!.name)), true);
-    assert.equal(existsSync(join(directory, backups[2]!.name)), false);
-    assert.equal(existsSync(join(directory, backups[0]!.name)), false);
-    assert.equal(existsSync(join(directory, quarantineName)), true);
-    assert.equal(
-      existsSync(join(
-        directory,
-        `perpay.sqlite3.pre-migration-v${DATABASE_COMPATIBILITY.maximum}-to-v${DATABASE_COMPATIBILITY.maximum + 1}.sqlite3`,
-      )),
-      true,
-    );
-  });
-
-  it("does not select a concurrently created backup and cannot overlap restore maintenance", async () => {
-    const directory = temporaryDirectory();
-    const databasePath = join(directory, "perpay.sqlite3");
-    const database = await AppDatabase.open(databasePath);
-    const oldBackups: Awaited<ReturnType<typeof createOperationalBackup>>[] = [];
-    try {
-      oldBackups.push(await createOperationalBackup({
-        dataDirectory: directory,
-        now: Date.parse("2026-08-16T01:00:00.000Z"),
-      }));
-      oldBackups.push(await createOperationalBackup({
-        dataDirectory: directory,
-        now: Date.parse("2026-08-16T02:00:00.000Z"),
-      }));
-    } finally {
-      database.close();
-    }
-    const concurrentName = operationalName("2026-08-16T03-00-00.000Z", UUIDS[2]);
-    const originalUnlinkSync = fs.unlinkSync;
-    let concurrentCreated = false;
-    const hookedUnlinkSync = ((path: fs.PathLike) => {
-      if (!concurrentCreated && String(path).includes(".backup-")) {
-        concurrentCreated = true;
-        copyFileSync(join(directory, oldBackups[1]!.name), join(directory, concurrentName));
-      }
-      return originalUnlinkSync(path);
-    }) as typeof fs.unlinkSync;
-    assert.equal(Reflect.set(fs, "unlinkSync", hookedUnlinkSync), true);
-    syncBuiltinESMExports();
-    try {
-      pruneOperationalBackups({
-        dataDirectory: directory,
-        keepCount: 1,
-        confirmPruneOperationalBackups: true,
-      });
-    } finally {
-      assert.equal(Reflect.set(fs, "unlinkSync", originalUnlinkSync), true);
-      syncBuiltinESMExports();
-    }
-    assert.equal(concurrentCreated, true);
-    assert.equal(existsSync(join(directory, concurrentName)), true);
-
-    const lock = acquireDatabaseMaintenanceLock(databasePath, "restore-race-test", Date.now());
-    try {
-      assert.throws(() => pruneOperationalBackups({
-        dataDirectory: directory,
-        keepCount: 1,
-        confirmPruneOperationalBackups: true,
-      }), /maintenance lock already exists/);
-      assert.equal(existsSync(join(directory, concurrentName)), true);
-    } finally {
-      lock.release();
-    }
-  });
-
-  it("publishes an online backup while retention maintenance is excluded", async () => {
-    const directory = temporaryDirectory();
-    const database = await AppDatabase.open(join(directory, "perpay.sqlite3"));
-    try {
-      await createOperationalBackup({
-        dataDirectory: directory,
-        now: Date.parse("2026-08-16T01:00:00.000Z"),
-      });
-
-      const originalLinkSync = fs.linkSync;
-      let pruneBlocked = false;
-      const hookedLinkSync = ((source: fs.PathLike, target: fs.PathLike) => {
-        const result = originalLinkSync(source, target);
-        if (
-          !pruneBlocked &&
-          String(source).includes(".creating-") &&
-          operationalNamePattern().test(String(target).split(/[\\/]/u).at(-1) ?? "")
-        ) {
-          assert.throws(() => pruneOperationalBackups({
-            dataDirectory: directory,
-            keepCount: 1,
-            confirmPruneOperationalBackups: true,
-          }), /maintenance lock already exists/);
-          pruneBlocked = true;
-        }
-        return result;
-      }) as typeof fs.linkSync;
-      assert.equal(Reflect.set(fs, "linkSync", hookedLinkSync), true);
-      syncBuiltinESMExports();
-      try {
-        await createOperationalBackup({
-          dataDirectory: directory,
-          now: Date.parse("2026-08-16T02:00:00.000Z"),
-        });
-      } finally {
-        assert.equal(Reflect.set(fs, "linkSync", originalLinkSync), true);
-        syncBuiltinESMExports();
-      }
-      assert.equal(pruneBlocked, true);
-      assert.equal(
-        listBackupArtifacts(directory).filter(({ classification }) =>
-          classification === "operational"
-        ).length,
-        2,
-      );
-    } finally {
-      database.close();
-    }
   });
 
   it("keeps ordinary backup commands on the dedicated backup runner", async () => {
@@ -682,10 +333,7 @@ describe("database backup artifact lifecycle", () => {
     } finally {
       database.close();
     }
-    assert.deepEqual(
-      listBackupArtifacts(directory).map(({ name }) => name),
-      [backup.name],
-    );
+    assert.equal(existsSync(join(directory, backup.name)), true);
 
     const restored = restoreOperationalBackup({
       dataDirectory: directory,
@@ -727,12 +375,4 @@ function longTemporaryDirectory(minimumLength: number): string {
 
 function operationalName(timestamp: string, uuid: string): string {
   return `perpay.sqlite3.backup-${timestamp}-${uuid}.sqlite3`;
-}
-
-function operationalNamePattern(): RegExp {
-  return /^perpay\.sqlite3\.backup-.+\.sqlite3$/u;
-}
-
-function isFileSystemError(error: unknown, code: string): boolean {
-  return error instanceof Error && "code" in error && error.code === code;
 }

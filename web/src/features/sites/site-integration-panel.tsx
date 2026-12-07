@@ -86,9 +86,9 @@ const PROTOCOL_ENDPOINTS: Record<IntegrationProtocol, ReadonlyArray<EndpointSpec
   epay_v2: [
     { method: "GET/POST", path: "/api/pay/submit", purpose: "页面跳转支付" },
     { method: "POST", path: "/api/pay/create", purpose: "服务端接口下单" },
-    { method: "GET/POST", path: "/api/pay/query", purpose: "查询单笔订单" },
-    { method: "GET/POST", path: "/api/merchant/info", purpose: "查询商户信息" },
-    { method: "GET/POST", path: "/api/merchant/orders", purpose: "查询订单列表" },
+    { method: "POST", path: "/api/pay/query", purpose: "查询单笔订单" },
+    { method: "POST", path: "/api/merchant/info", purpose: "查询商户信息" },
+    { method: "POST", path: "/api/merchant/orders", purpose: "查询订单列表" },
   ],
 };
 

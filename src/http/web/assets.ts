@@ -25,7 +25,6 @@ function staticAsset(fileName: string, contentType: string): AssetSource {
 }
 
 const sources = Object.freeze({
-  alipayIcon: staticAsset("alipay.png", "image/png"),
   defaultFavicon: staticAsset("favicon.svg", "image/svg+xml"),
 });
 
@@ -35,7 +34,6 @@ function contentAddress(source: AssetSource): string {
 }
 
 export const WEB_ASSET_URLS = Object.freeze({
-  alipayIcon: contentAddress(sources.alipayIcon),
   defaultFavicon: contentAddress(sources.defaultFavicon),
   checkoutStylesheet: checkoutFrontend?.styles[0] ?? "",
   checkoutScript: checkoutFrontend?.script ?? "",

@@ -12,6 +12,7 @@ import { SettingsError } from "./store.ts";
 export interface ProviderKeyVerificationOptions {
   readonly signal?: AbortSignal | undefined;
   readonly requestId?: string | undefined;
+  readonly includeKeyUnchangedNote?: boolean | undefined;
 }
 
 export type ProviderKeyVerifier = (
@@ -90,7 +91,7 @@ export async function verifyProviderApplicationKey(
     }
     throw new SettingsError(
       "provider_application_key_verification_failed",
-      message + " 当前密钥未更换。",
+      options.includeKeyUnchangedNote === false ? message : message + " 当前密钥未更换。",
     );
   }
 }

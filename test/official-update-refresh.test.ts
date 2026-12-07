@@ -19,7 +19,6 @@ describe("manual official update refreshes", () => {
       return Response.json(release(latest));
     } });
     const original = await checker.check("stable");
-    assert.equal(checker.refreshAfterSeconds("stable"), 0);
     clock += 30_000;
     latest = "0.2.4";
     assert.equal(await checker.check("stable", { refresh: false }), original);
@@ -28,7 +27,6 @@ describe("manual official update refreshes", () => {
     const refreshed = await checker.check("stable", { refresh: true });
     assert.equal(refreshed.latest_version, latest);
     assert.equal(refreshed.checked_at, new Date(clock).toISOString());
-    assert.equal(checker.refreshAfterSeconds("stable"), 0);
     assert.equal(calls, 2);
 
     clock += 299_999;
@@ -81,7 +79,6 @@ describe("manual official update refreshes", () => {
       return Response.json(url === releasesApi + "/latest" ? release() : [release("0.3.0-rc.1")]);
     } });
     await checker.check("prerelease", { refresh: true });
-    assert.equal(checker.refreshAfterSeconds("stable"), 0);
     assert.equal((await checker.check("stable", { refresh: true })).latest_version, "0.2.3");
     assert.equal(calls, 3);
   });
@@ -170,7 +167,6 @@ describe("GitHub update cooldowns", () => {
       await assert.rejects(checker.check("stable"),
         error => error instanceof UpdateCheckUnavailable && error.reason === "rate_limited" &&
           error.retryAfterSeconds === seconds && !error.message.includes("private"));
-      assert.equal(checker.refreshAfterSeconds("prerelease"), 0);
       await assert.rejects(checker.check("prerelease"),
         error => error instanceof UpdateCheckUnavailable && error.retryAfterSeconds === seconds);
       clock += seconds * 1_000 - 1;
@@ -196,7 +192,6 @@ describe("GitHub update cooldowns", () => {
     clock += 20_000;
     await assert.rejects(checker.check("prerelease"), UpdateCheckUnavailable);
     assert.equal(await checker.check("stable"), stable);
-    assert.equal(checker.refreshAfterSeconds("stable"), 0);
     await assert.rejects(checker.check("stable", { refresh: true }),
       error => error instanceof UpdateCheckUnavailable && error.reason === "rate_limited" && error.retryAfterSeconds === 3_600);
     assert.equal(calls, 3, "manual refresh hits upstream rather than returning cached cooldown");
@@ -256,7 +251,6 @@ describe("GitHub update cooldowns", () => {
         return Response.json(release(), { headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": nextHour } });
       } });
     assert.equal((await checker.check("stable")).status, "update_available");
-    assert.equal(checker.refreshAfterSeconds("stable"), 0);
     await assert.rejects(checker.check("prerelease"),
       error => error instanceof UpdateCheckUnavailable && error.reason === "rate_limited" && error.retryAfterSeconds === 3_600);
     assert.equal(calls, 1);
@@ -290,7 +284,6 @@ describe("GitHub update cooldowns", () => {
     } });
     await assert.rejects(checker.check("stable"),
       error => error instanceof UpdateCheckUnavailable && error.reason === "unavailable");
-    assert.equal(checker.refreshAfterSeconds("prerelease"), 0);
     assert.equal((await checker.check("prerelease")).latest_version, "0.2.3");
     assert.equal(calls, 3);
   });

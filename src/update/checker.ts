@@ -117,11 +117,6 @@ export class OfficialUpdateChecker {
     return request;
   }
 
-  refreshAfterSeconds(channel: OfficialUpdateChannel = "prerelease"): number {
-    if (channel !== "stable" && channel !== "prerelease") throw new RangeError("Invalid update channel");
-    return 0;
-  }
-
   #requireGitHubAvailable(now = this.#clock()): void {
     if (now < this.#githubRetryAt) {
       throw new UpdateCheckUnavailable(Math.ceil((this.#githubRetryAt - now) / 1_000), "rate_limited");

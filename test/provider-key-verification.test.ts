@@ -1,10 +1,8 @@
 import assert from "node:assert/strict";
 import { verify } from "node:crypto";
 import { describe, it } from "node:test";
-import {
-  FakeV3Transport,
-  type RawV3Response,
-} from "../src/infrastructure/alipay/index.ts";
+import { type RawV3Response } from "../src/infrastructure/alipay/index.ts";
+import { FakeV3Transport } from "./fixtures/alipay-fake.ts";
 import { createV3ResponseSignature } from "./fixtures/alipay-legacy-v3.ts";
 import { parseProviderKeys, SettingsError } from "../src/settings/index.ts";
 import { verifyProviderApplicationKey } from "../src/settings/provider-key-verification.ts";

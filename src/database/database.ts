@@ -7,15 +7,19 @@ import { findArchivedLedgerEntry } from "../archive/keys.ts";
 import { countArchivedLedgerEvidenceViolations } from "../archive/ledger-integrity.ts";
 import {
   closeSync,
-  createReadStream,
   existsSync,
-  fsyncSync,
   openSync,
-  readFileSync,
   renameSync,
-  rmSync,
   statSync,
 } from "node:fs";
+import {
+  removeSqliteArtifacts,
+  removeSqliteSidecars,
+  sha256FileStream,
+  sha256FileSync,
+  syncFile,
+} from "../infrastructure/storage/fs.ts";
+export { sha256FileSync };
 import { dirname, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { DatabaseSync, backup as sqliteBackup } from "node:sqlite";
@@ -132,6 +136,8 @@ export interface DatabaseBackup {
   readonly pages: number;
   readonly targetPath: string;
   readonly sha256: string;
+  readonly schemaVersion: number;
+  readonly instanceId: string | null;
 }
 
 export type DatabaseReadOperation<T> = (connection: DatabaseSync) => T;
@@ -4121,19 +4127,25 @@ export async function createVerifiedDatabaseBackup(
       defensive: true,
     });
     let pages: number;
+    let schemaVersion: number;
+    let instanceId: string | null;
     try {
       assertDatabaseIntegrity(finalVerification, "backup verification failed");
       pages = Number(finalVerification.prepare("PRAGMA page_count").get()!.page_count);
+      const versionRow = finalVerification.prepare("SELECT COALESCE(MAX(version), 0) AS version FROM schema_migrations").get() as { version: number | bigint };
+      schemaVersion = Number(versionRow.version);
+      const instanceRow = finalVerification.prepare("SELECT value FROM system_metadata WHERE key = 'instance_id'").get() as { value: string } | undefined;
+      instanceId = typeof instanceRow?.value === "string" ? instanceRow.value : null;
     } finally { finalVerification.close(); }
     removeSqliteSidecars(tempPath);
     signal?.throwIfAborted();
-    const hash = await sha256File(tempPath, signal);
+    const hash = await sha256FileStream(tempPath, { signal });
     signal?.throwIfAborted();
-    const file = openSync(tempPath, "r+"); try { fsyncSync(file); } finally { closeSync(file); }
+    syncFile(tempPath);
     renameSync(tempPath, target);
     hardenExistingPrivateFile(target);
     syncDirectory(directory);
-    return { pages, targetPath: target, sha256: hash };
+    return { pages, targetPath: target, sha256: hash, schemaVersion, instanceId };
   } catch (error) { removeSqliteArtifacts(tempPath); throw error; }
   finally { removeSqliteArtifacts(compactPath); }
 }
@@ -4155,24 +4167,3 @@ function replaceFileAtomically(source: string, target: string): void {
   }
   syncDirectory(dirname(target));
 }
-
-function removeSqliteSidecars(path: string): void {
-  rmSync(`${path}-wal`, { force: true });
-  rmSync(`${path}-shm`, { force: true });
-}
-
-function removeSqliteArtifacts(path: string): void {
-  rmSync(path, { force: true });
-  removeSqliteSidecars(path);
-}
-
-async function sha256File(path: string, signal?: AbortSignal): Promise<string> {
-  const hash = createHash("sha256");
-  for await (const chunk of createReadStream(path, { signal })) {
-    signal?.throwIfAborted();
-    hash.update(chunk);
-  }
-  return hash.digest("hex");
-}
-
-export function sha256FileSync(path: string): string { return createHash("sha256").update(readFileSync(path)).digest("hex"); }

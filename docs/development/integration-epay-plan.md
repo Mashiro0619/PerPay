@@ -108,7 +108,7 @@
 
 ### 接入助手与快照式 Demo 导出
 
-[site-integration-assistant.tsx](../../web/src/components/site-integration-assistant.tsx) 集中呈现原生/V1/V2 开关、密钥查看/轮换与一键复制，且在同一站点编辑器内切换分组时保留未保存草稿。
+[site-integration-panel.tsx](../../web/src/features/sites/site-integration-panel.tsx) 集中呈现原生/V1/V2 开关、密钥查看/轮换与一键复制，且在同一站点编辑器内切换分组时保留未保存草稿。
 
 调用 `POST /api/admin/v1/sites/:clientId/integration/export` 时，服务端先校验站点与易支付的 `config_version` 以及通知/返回 URL 来源，再在**同一数据库快照**内读取配置与密钥生成 `.env` 下载文件（防止并发轮换导致半旧半新配置）：
 

@@ -16,7 +16,6 @@ export type AlipayErrorKind =
 
 export type AlipayErrorCode =
   | "configuration_invalid"
-  | "request_signing_failed"
   | "transport_timeout"
   | "transport_cancelled"
   | "transport_network"

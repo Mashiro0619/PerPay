@@ -112,7 +112,7 @@ export class AlipayAccountService {
     let ok=false,message="请先填写 App ID、支付宝公钥，并生成或导入应用私钥。";
     if(current.environment!=="PRODUCTION") message=PRODUCTION_PROVIDER_REQUIRED_MESSAGE;
     else if(current.provider){
-      try {await(this.#options.verifyProviderApplicationKey??verifyProviderApplicationKey)(current.provider,options);ok=true;message="已连接支付宝，账务明细查询正常。";}
+      try {await(this.#options.verifyProviderApplicationKey??verifyProviderApplicationKey)(current.provider,{...options,includeKeyUnchangedNote:false});ok=true;message="已连接支付宝，账务明细查询正常。";}
       catch(error){message=error instanceof SettingsError?error.message.replace(/ 当前密钥未更换。$/u,""):"暂时无法连接支付宝，请稍后重试。";}
     }
     const now=Date.now();

@@ -3,7 +3,6 @@ import { randomBytes } from "node:crypto";
 import { describe, it } from "node:test";
 import { RuntimeSecretCipher } from "../src/settings/crypto.ts";
 import { SiteSecretCipher } from "../src/sites/crypto.ts";
-import { reencryptLegacySiteSecret } from "../src/sites/migrations/legacy-secret.ts";
 
 const masterKey = randomBytes(32);
 const instanceId = "site-crypto-test-instance";
@@ -51,23 +50,5 @@ describe("website-bound secrets", () => {
       changed[0] = changed[0]! ^ 1;
       assert.throws(() => cipher().decrypt("site_a", "api_secret", 1, { ...first, [field]: changed }));
     }
-  });
-  it("converts legacy secrets without rotating plaintext or version", () => {
-    const legacy = new RuntimeSecretCipher(masterKey, instanceId);
-    for (const purpose of ["api_secret", "webhook_secret"] as const) {
-      const encrypted = legacy.encrypt(purpose, 7, "preserved-test-secret");
-      const before = Buffer.from(encrypted.ciphertext);
-      const converted = reencryptLegacySiteSecret({ masterKey, instanceId, clientId: "default", purpose, version: 7, encrypted });
-      assert.equal(cipher().decrypt("default", purpose, 7, converted).toString(), "preserved-test-secret");
-      assert.deepEqual(encrypted.ciphertext, before);
-      assert.throws(() => cipher().decrypt("site_b", purpose, 7, converted));
-      assert.throws(() => legacy.decrypt(purpose, 7, converted));
-    }
-  });
-  it("fails conversion with the wrong master key without modifying evidence", () => {
-    const encrypted = new RuntimeSecretCipher(masterKey, instanceId).encrypt("webhook_secret", 2, "test-only-secret");
-    const before = Buffer.from(encrypted.ciphertext);
-    assert.throws(() => reencryptLegacySiteSecret({ masterKey: randomBytes(32), instanceId, clientId: "default", purpose: "webhook_secret", version: 2, encrypted }));
-    assert.deepEqual(encrypted.ciphertext, before);
   });
 });

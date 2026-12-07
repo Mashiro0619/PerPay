@@ -136,9 +136,11 @@ export class IdentityService {
   }
 
   /** Verifies persisted identity state without requiring first-run setup to be complete. */
-  async initialize(): Promise<void> {
-    this.#store.read((transaction) => transaction.assertAuditChain());
-    const existing = this.#store.read((transaction) => transaction.adminIdentity());
+  async initialize(options: { readonly verifyAuditChain?: boolean } = {}): Promise<void> {
+    const existing = this.#store.read((transaction) => {
+      if (options.verifyAuditChain !== false) transaction.assertAuditChain();
+      return transaction.adminIdentity();
+    });
     if (existing && existing.username !== ADMIN_USERNAME) {
       throw new Error("initialized administrator username is invalid");
     }

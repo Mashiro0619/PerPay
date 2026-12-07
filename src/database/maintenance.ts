@@ -1,20 +1,15 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { ActivitySpoolWriter } from "../audit/spool.ts";
 import { safeErrorCode } from "../audit/activity.ts";
 import { artifactAuditTarget, lockAuditTarget, type MaintenanceAuditTarget } from "../audit/maintenance-target.ts";
 import { verifyAlipayAccountSecrets } from "../alipay-accounts/integrity.ts";
 import { createHistoryArchive, type CreateHistoryArchiveResult } from "../archive/runner.ts";
 import {
-  closeSync,
   constants as fsConstants,
   copyFileSync,
-  fsyncSync,
   linkSync,
   lstatSync,
   mkdirSync,
-  openSync,
-  readFileSync,
-  readSync,
   readdirSync,
   renameSync,
   rmSync,
@@ -23,6 +18,14 @@ import {
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
+
+import {
+  isFileSystemError,
+  loadMasterKeyFromEnvOrFile,
+  removeSqliteArtifacts,
+  sha256FileSync as sha256File,
+  syncFile,
+} from "../infrastructure/storage/fs.ts";
 
 import { RuntimeSecretCipher, type EncryptedSecret } from "../settings/crypto.ts";
 import { DATABASE_COMPATIBILITY } from "../version.ts";
@@ -62,11 +65,9 @@ const PRE_RESTORE_QUARANTINE_NAME_PATTERN =
 const RESTORE_STAGING_NAME_PATTERN =
   /^\.perpay\.sqlite3\.restore-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.tmp$/u;
 const SHA256_PATTERN = /^[0-9a-f]{64}$/u;
-const MASTER_KEY_HEX_PATTERN = /^[0-9a-fA-F]{64}$/u;
 const SQLITE_TIMEOUT_MILLISECONDS = 5_000;
 const BACKUP_PUBLICATION_LOCK_ANCHOR = ".perpay-source-publication";
 const RESTORE_CONFIRMATION_ARGUMENT = "--confirm-replace-current-database";
-const MAX_LISTED_BACKUP_ARTIFACTS = 4_096;
 const MAX_PRE_RESTORE_QUARANTINES = 4_096;
 const MAX_QUARANTINE_ERROR_LENGTH = 256;
 const CURRENT_SQLITE_SUFFIXES = ["", "-wal", "-shm", "-journal"] as const;
@@ -143,7 +144,9 @@ export interface CreateOperationalBackupOptions {
 export interface OperationalBackupResult {
   readonly name: string;
   readonly schemaVersion: number;
+  readonly instanceId: string | null;
   readonly pages: number;
+  readonly sizeBytes: number;
   readonly sha256: string;
 }
 
@@ -159,44 +162,6 @@ export interface CompactDatabaseResult {
   readonly before: DatabaseStoragePages;
   readonly after: DatabaseStoragePages;
   readonly reclaimedBytes: number;
-}
-
-export type BackupArtifactClassification =
-  | "operational"
-  | "migration"
-  | "pre-restore-quarantine";
-
-export interface BackupArtifact {
-  readonly name: string;
-  readonly classification: BackupArtifactClassification;
-  readonly schemaVersion: number;
-  readonly sizeBytes: number;
-  readonly modifiedAt: string;
-  readonly sha256: string;
-}
-
-export interface DeleteBackupArtifactOptions {
-  readonly dataDirectory: string;
-  readonly artifactName: string;
-  readonly expectedSha256: string;
-  readonly confirmDeleteBackupArtifact: boolean;
-  readonly now?: number | undefined;
-}
-
-export interface DeleteBackupArtifactResult {
-  readonly deleted: BackupArtifact;
-}
-
-export interface PruneOperationalBackupsOptions {
-  readonly dataDirectory: string;
-  readonly keepCount: number;
-  readonly confirmPruneOperationalBackups: boolean;
-  readonly now?: number | undefined;
-}
-
-export interface PruneOperationalBackupsResult {
-  readonly kept: readonly BackupArtifact[];
-  readonly deleted: readonly BackupArtifact[];
 }
 
 /**
@@ -269,18 +234,6 @@ interface RestoreDirectory {
   readonly inode: bigint;
 }
 
-interface ParsedBackupArtifactName {
-  readonly classification: BackupArtifactClassification;
-  readonly timestampMilliseconds: number | null;
-}
-
-interface InspectedBackupArtifact {
-  readonly path: string;
-  readonly identity: FileIdentity;
-  readonly parsed: ParsedBackupArtifactName;
-  readonly artifact: BackupArtifact;
-}
-
 export function listMigrationBackups(dataDirectory: string): readonly MigrationBackup[] {
   const directory = inspectDataDirectory(dataDirectory);
   const backups: MigrationBackup[] = [];
@@ -296,13 +249,6 @@ export function listMigrationBackups(dataDirectory: string): readonly MigrationB
     left.toVersion - right.toVersion || left.fromVersion - right.fromVersion ||
     compareCodeUnits(left.name, right.name)
   ));
-}
-
-/** Lists every application-recognized backup or recovery artifact with bounded metadata. */
-export function listBackupArtifacts(dataDirectory: string): readonly BackupArtifact[] {
-  const directory = inspectDataDirectory(dataDirectory);
-  const artifacts = inspectBackupArtifacts(directory, Date.now());
-  return Object.freeze(artifacts.map((entry) => entry.artifact));
 }
 
 /** Reclaims unused pages in place after the application has stopped. */
@@ -386,90 +332,6 @@ function runStoppedDatabaseMaintenance(
     throw error;
   } finally {
     if (!retainLock) lock.release();
-  }
-}
-
-/** Deletes one exact, independently verified backup or recovery artifact. */
-export function deleteBackupArtifact(
-  options: DeleteBackupArtifactOptions,
-): DeleteBackupArtifactResult {
-  if (!options.confirmDeleteBackupArtifact) {
-    throw new Error("deleting a backup artifact requires explicit confirmation");
-  }
-  assertExpectedSha256(options.expectedSha256);
-  const parsed = parseBackupArtifactName(options.artifactName);
-  if (parsed === null || basename(options.artifactName) !== options.artifactName) {
-    throw new TypeError("backup artifact name is invalid");
-  }
-  const now = inspectMaintenanceNow(options.now);
-  const directory = inspectDataDirectory(options.dataDirectory);
-  const target = resolve(directory, options.artifactName);
-  if (dirname(target) !== directory || target === resolve(directory, DATABASE_NAME)) {
-    throw new Error("backup artifact escaped the data directory");
-  }
-
-  const lock = acquireDatabaseMaintenanceLock(
-    resolve(directory, DATABASE_NAME),
-    `delete-backup-artifact:${options.artifactName}`,
-    now,
-  );
-  try {
-    const inspected = inspectBackupArtifact(directory, options.artifactName, parsed, now);
-    if (inspected.artifact.sha256 !== options.expectedSha256) {
-      throw new Error("backup artifact SHA-256 does not match the expected value");
-    }
-    unlinkInspectedBackupArtifact(directory, inspected, options.expectedSha256);
-    return Object.freeze({ deleted: inspected.artifact });
-  } finally {
-    lock.release();
-  }
-}
-
-/** Keeps the newest N operational backups and safely removes older ones. */
-export function pruneOperationalBackups(
-  options: PruneOperationalBackupsOptions,
-): PruneOperationalBackupsResult {
-  if (!options.confirmPruneOperationalBackups) {
-    throw new Error("pruning operational backups requires explicit confirmation");
-  }
-  if (
-    !Number.isSafeInteger(options.keepCount) ||
-    options.keepCount < 1 ||
-    options.keepCount > MAX_LISTED_BACKUP_ARTIFACTS
-  ) {
-    throw new RangeError(
-      `operational backup keep count must be an integer from 1 to ${MAX_LISTED_BACKUP_ARTIFACTS}`,
-    );
-  }
-  const now = inspectMaintenanceNow(options.now);
-  const directory = inspectDataDirectory(options.dataDirectory);
-  const lock = acquireDatabaseMaintenanceLock(
-    resolve(directory, DATABASE_NAME),
-    `prune-operational-backups:${options.keepCount}`,
-    now,
-  );
-  try {
-    // Retention must remain usable when an unrelated migration or quarantine
-    // artifact is damaged.  Only operational names participate in this scan.
-    const operational = [...inspectOperationalBackupArtifacts(directory, now)]
-      .sort(compareOperationalArtifactsNewestFirst);
-    const kept = operational.slice(0, options.keepCount);
-    const candidates = operational.slice(options.keepCount);
-
-    // Complete preflight before the first unlink so malformed or changed files
-    // fail without partially applying an otherwise predictable retention set.
-    for (const entry of candidates) {
-      assertInspectedBackupArtifactUnchanged(entry, entry.artifact.sha256);
-    }
-    for (const entry of candidates) {
-      unlinkInspectedBackupArtifact(directory, entry, entry.artifact.sha256);
-    }
-    return Object.freeze({
-      kept: Object.freeze(kept.map((entry) => entry.artifact)),
-      deleted: Object.freeze(candidates.map((entry) => entry.artifact)),
-    });
-  } finally {
-    lock.release();
   }
 }
 
@@ -661,12 +523,14 @@ export async function createOperationalBackup(
     databaseClosed = true;
     const stagingIdentity = inspectOrdinaryFile(staging, "operational backup staging file");
     assertSelfContainedSqlite(staging, "operational backup staging file");
-    const schemaVersion = inspectDatabase(
-      staging,
-      now,
-      true,
-      "operational backup staging file",
-    );
+    const schemaVersion = backup.schemaVersion;
+    if (!Number.isSafeInteger(schemaVersion) || schemaVersion < 1) {
+      throw new Error("operational backup staging file has no verified schema version");
+    }
+    const sizeBytes = Number(stagingIdentity.size);
+    if (!Number.isSafeInteger(sizeBytes) || sizeBytes <= 0) {
+      throw new Error("operational backup staging file size is invalid");
+    }
 
     // Publish only while destructive maintenance is excluded. The hard link is
     // a same-filesystem, no-replace operation; unlinking staging leaves exactly
@@ -691,7 +555,9 @@ export async function createOperationalBackup(
       return Object.freeze({
         name,
         schemaVersion,
+        instanceId: backup.instanceId,
         pages: backup.pages,
+        sizeBytes,
         sha256: backup.sha256,
       });
     } finally {
@@ -1650,42 +1516,6 @@ function moveUnreadableSqliteArtifacts(
   }
 }
 
-function inspectBackupArtifacts(
-  directory: string,
-  now: number,
-): readonly InspectedBackupArtifact[] {
-  const artifacts: InspectedBackupArtifact[] = [];
-  for (const name of readdirSync(directory)) {
-    const parsed = parseBackupArtifactName(name);
-    if (parsed === null) continue;
-    if (artifacts.length >= MAX_LISTED_BACKUP_ARTIFACTS) {
-      throw new Error(
-        `data directory contains more than ${MAX_LISTED_BACKUP_ARTIFACTS} recognized backup artifacts`,
-      );
-    }
-    artifacts.push(inspectBackupArtifact(directory, name, parsed, now));
-  }
-  return Object.freeze(artifacts.sort(compareBackupArtifacts));
-}
-
-function inspectOperationalBackupArtifacts(
-  directory: string,
-  now: number,
-): readonly InspectedBackupArtifact[] {
-  const artifacts: InspectedBackupArtifact[] = [];
-  for (const name of readdirSync(directory)) {
-    const parsed = parseBackupArtifactName(name);
-    if (parsed?.classification !== "operational") continue;
-    if (artifacts.length >= MAX_LISTED_BACKUP_ARTIFACTS) {
-      throw new Error(
-        `data directory contains more than ${MAX_LISTED_BACKUP_ARTIFACTS} operational backups`,
-      );
-    }
-    artifacts.push(inspectBackupArtifact(directory, name, parsed, now));
-  }
-  return Object.freeze(artifacts);
-}
-
 function inspectPreRestoreQuarantine(
   directory: string,
   name: string,
@@ -1843,112 +1673,6 @@ function formatQuarantineError(error: unknown): string {
   return message.replace(/\s+/gu, " ").slice(0, MAX_QUARANTINE_ERROR_LENGTH);
 }
 
-function inspectBackupArtifact(
-  directory: string,
-  name: string,
-  parsed: ParsedBackupArtifactName,
-  now: number,
-): InspectedBackupArtifact {
-  const path = resolve(directory, name);
-  if (basename(name) !== name || dirname(path) !== directory || path === resolve(directory, DATABASE_NAME)) {
-    throw new Error("backup artifact escaped the data directory");
-  }
-  const identity = inspectOrdinaryFile(path, `${parsed.classification} backup artifact`);
-  assertSelfContainedSqlite(path, `${parsed.classification} backup artifact`);
-  const schemaVersion = inspectDatabase(
-    path,
-    now,
-    parsed.classification !== "pre-restore-quarantine",
-    `${parsed.classification} backup artifact`,
-  );
-  const migration = parseMigrationBackupName(name);
-  if (migration !== null && schemaVersion !== migration.fromVersion) {
-    throw new Error("migration backup artifact schema does not match its filename");
-  }
-  const sha256 = sha256File(path);
-  assertFileIdentity(path, identity, `${parsed.classification} backup artifact`);
-  const sizeBytes = Number(identity.size);
-  const modifiedAtMilliseconds = Number(identity.modifiedAtNanoseconds / 1_000_000n);
-  if (!Number.isSafeInteger(sizeBytes) || !Number.isSafeInteger(modifiedAtMilliseconds)) {
-    throw new Error("backup artifact metadata is outside the safe integer range");
-  }
-  const modifiedAt = new Date(modifiedAtMilliseconds);
-  if (Number.isNaN(modifiedAt.getTime())) {
-    throw new Error("backup artifact modification time is invalid");
-  }
-  return Object.freeze({
-    path,
-    identity,
-    parsed,
-    artifact: Object.freeze({
-      name,
-      classification: parsed.classification,
-      schemaVersion,
-      sizeBytes,
-      modifiedAt: modifiedAt.toISOString(),
-      sha256,
-    }),
-  });
-}
-
-function unlinkInspectedBackupArtifact(
-  directory: string,
-  inspected: InspectedBackupArtifact,
-  expectedSha256: string,
-): void {
-  assertInspectedBackupArtifactUnchanged(inspected, expectedSha256);
-  unlinkSync(inspected.path);
-  syncDirectory(directory);
-}
-
-function assertInspectedBackupArtifactUnchanged(
-  inspected: InspectedBackupArtifact,
-  expectedSha256: string,
-): void {
-  assertSelfContainedSqlite(
-    inspected.path,
-    `${inspected.parsed.classification} backup artifact`,
-  );
-  assertFileIdentity(
-    inspected.path,
-    inspected.identity,
-    `${inspected.parsed.classification} backup artifact`,
-  );
-  if (sha256File(inspected.path) !== expectedSha256) {
-    throw new Error("backup artifact SHA-256 changed before deletion");
-  }
-  assertSelfContainedSqlite(
-    inspected.path,
-    `${inspected.parsed.classification} backup artifact`,
-  );
-  assertFileIdentity(
-    inspected.path,
-    inspected.identity,
-    `${inspected.parsed.classification} backup artifact`,
-  );
-}
-
-function parseBackupArtifactName(name: string): ParsedBackupArtifactName | null {
-  const operational = OPERATIONAL_BACKUP_NAME_PATTERN.exec(name);
-  if (operational !== null && operational[1] !== undefined) {
-    return Object.freeze({
-      classification: "operational",
-      timestampMilliseconds: parseFilenameTimestamp(operational[1]),
-    });
-  }
-  if (parseMigrationBackupName(name) !== null) {
-    return Object.freeze({ classification: "migration", timestampMilliseconds: null });
-  }
-  const quarantine = PRE_RESTORE_QUARANTINE_NAME_PATTERN.exec(name);
-  if (quarantine !== null && quarantine[1] !== undefined) {
-    return Object.freeze({
-      classification: "pre-restore-quarantine",
-      timestampMilliseconds: parseFilenameTimestamp(quarantine[1]),
-    });
-  }
-  return null;
-}
-
 function parseFilenameTimestamp(value: string): number {
   const iso = value.replace(
     /T(\d{2})-(\d{2})-(\d{2})\.(\d{3})Z$/u,
@@ -1962,51 +1686,6 @@ function parseFilenameTimestamp(value: string): number {
     throw new Error("backup artifact timestamp is not canonical");
   }
   return timestamp;
-}
-
-function compareOperationalArtifactsNewestFirst(
-  left: InspectedBackupArtifact,
-  right: InspectedBackupArtifact,
-): number {
-  const leftTimestamp = left.parsed.timestampMilliseconds;
-  const rightTimestamp = right.parsed.timestampMilliseconds;
-  if (leftTimestamp === null || rightTimestamp === null) {
-    throw new Error("operational backup timestamp is missing");
-  }
-  return rightTimestamp - leftTimestamp ||
-    compareCodeUnits(right.artifact.name, left.artifact.name);
-}
-
-function compareBackupArtifacts(
-  left: InspectedBackupArtifact,
-  right: InspectedBackupArtifact,
-): number {
-  const classificationOrder: Readonly<Record<BackupArtifactClassification, number>> = {
-    operational: 0,
-    migration: 1,
-    "pre-restore-quarantine": 2,
-  };
-  const classDifference =
-    classificationOrder[left.parsed.classification] -
-    classificationOrder[right.parsed.classification];
-  if (classDifference !== 0) return classDifference;
-  if (left.parsed.classification === "operational") {
-    return compareOperationalArtifactsNewestFirst(left, right);
-  }
-  if (left.parsed.classification === "pre-restore-quarantine") {
-    const leftTimestamp = left.parsed.timestampMilliseconds ?? 0;
-    const rightTimestamp = right.parsed.timestampMilliseconds ?? 0;
-    return rightTimestamp - leftTimestamp ||
-      compareCodeUnits(right.artifact.name, left.artifact.name);
-  }
-  const leftMigration = parseMigrationBackupName(left.artifact.name);
-  const rightMigration = parseMigrationBackupName(right.artifact.name);
-  if (leftMigration === null || rightMigration === null) {
-    throw new Error("migration backup metadata is invalid");
-  }
-  return rightMigration.toVersion - leftMigration.toVersion ||
-    rightMigration.fromVersion - leftMigration.fromVersion ||
-    compareCodeUnits(rightMigration.name, leftMigration.name);
 }
 
 function compareCodeUnits(left: string, right: string): number {
@@ -2245,10 +1924,6 @@ function pathEntryExists(path: string): boolean {
     if (isFileSystemError(error, "ENOENT")) return false;
     throw error;
   }
-}
-
-function isFileSystemError(error: unknown, code: string): boolean {
-  return error instanceof Error && "code" in error && error.code === code;
 }
 
 function parseMigrationBackupName(name: string): MigrationBackup | null {
@@ -2501,38 +2176,6 @@ function assertNoLiveApplicationLease(path: string, now: number): void {
   } finally {
     database.close();
   }
-}
-
-function syncFile(path: string): void {
-  const handle = openSync(path, "r+");
-  try {
-    fsyncSync(handle);
-  } finally {
-    closeSync(handle);
-  }
-}
-
-function sha256File(path: string): string {
-  const hash = createHash("sha256");
-  const handle = openSync(path, "r");
-  const buffer = Buffer.allocUnsafe(1024 * 1024);
-  try {
-    let bytesRead: number;
-    do {
-      bytesRead = readSync(handle, buffer, 0, buffer.byteLength, null);
-      if (bytesRead > 0) hash.update(buffer.subarray(0, bytesRead));
-    } while (bytesRead > 0);
-  } finally {
-    closeSync(handle);
-  }
-  return hash.digest("hex");
-}
-
-function removeSqliteArtifacts(path: string): void {
-  rmSync(path, { force: true });
-  rmSync(`${path}-wal`, { force: true });
-  rmSync(`${path}-shm`, { force: true });
-  rmSync(`${path}-journal`, { force: true });
 }
 
 export async function runMaintenanceCommand(arguments_: readonly string[], environment: NodeJS.ProcessEnv = process.env): Promise<void> {
@@ -2830,35 +2473,10 @@ async function executeCommand(arguments_: readonly string[], environment: NodeJS
 }
 
 function resolveMaintenanceMasterKey(environment: NodeJS.ProcessEnv, operation = "restore"): Buffer {
-  const configured = environment.PERPAY_MASTER_KEY?.trim();
-  if (configured !== undefined && configured.length > 0) {
-    if (!MASTER_KEY_HEX_PATTERN.test(configured)) {
-      throw new Error(`${operation} configuration validation failed: PERPAY_MASTER_KEY must contain 64 hexadecimal characters`);
-    }
-    return Buffer.from(configured, "hex");
-  }
-  const secretsDirectory = environment.PERPAY_SECRETS_DIR?.trim();
-  if (secretsDirectory === undefined || secretsDirectory.length === 0) {
-    throw new Error(`${operation} configuration validation failed: set PERPAY_MASTER_KEY or PERPAY_SECRETS_DIR/master-key`);
-  }
-  const path = resolve(secretsDirectory, "master-key");
-  let stat;
-  try {
-    stat = lstatSync(path);
-  } catch (error) {
-    if (isFileSystemError(error, "ENOENT")) {
-      throw new Error(`${operation} configuration validation failed: secrets/master-key is missing`, { cause: error });
-    }
-    throw error;
-  }
-  if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1) {
-    throw new Error(`${operation} configuration validation failed: secrets/master-key must be a private ordinary file`);
-  }
-  const value = readFileSync(path, "utf8").trim();
-  if (!MASTER_KEY_HEX_PATTERN.test(value)) {
-    throw new Error(`${operation} configuration validation failed: secrets/master-key must contain 64 hexadecimal characters`);
-  }
-  return Buffer.from(value, "hex");
+  return loadMasterKeyFromEnvOrFile(environment, {
+    errorPrefix: `${operation} configuration validation failed`,
+    missingMessage: `${operation} configuration validation failed: set PERPAY_MASTER_KEY or PERPAY_SECRETS_DIR/master-key`,
+  });
 }
 
 const entryPoint = process.argv[1];

@@ -81,7 +81,7 @@ function diagnosticReason(code: string, reason: unknown): string {
   }
   switch (code) {
     case "pagination_invalid": case "response_invalid_shape": return "账单页未通过校验，请保留失败窗口和错误记录进行排查";
-    case "remote_authentication_failed": case "request_signing_failed": return "支付宝身份验证失败，请检查当前应用和密钥配置";
+    case "remote_authentication_failed": return "支付宝身份验证失败，请检查当前应用和密钥配置";
     case "remote_authorization_failed": return "支付宝查询权限不足，请检查应用授权";
     case "remote_rate_limited": return "支付宝限制了查询频率，系统会遵守退避时间";
     case "transport_network": case "transport_timeout": return "支付宝查询连接失败或超时，请检查网络";

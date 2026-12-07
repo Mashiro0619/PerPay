@@ -250,10 +250,6 @@ export class RuntimeController {
       lastSuccessAt, lastErrorCode: health?.lastErrorCode ?? null, collectionReady: ready };
   }
 
-  accountStatuses(): readonly { accountId: string; name: string; enabled: boolean; health: AccountRuntimeHealth }[] {
-    return this.#accounts?.().map(account => ({ accountId: account.id, name: account.name, enabled: account.enabled, health: this.accountHealth(account.id) })) ?? [];
-  }
-
   async stop(): Promise<void> {
     if (this.#stopped) {
       await this.#mutation.catch(() => undefined);
@@ -267,13 +263,22 @@ export class RuntimeController {
 
   status(): PaymentRuntimeStatus {
     const snapshot = this.#snapshot;
-    const provider = this.#accounts ? this.#accounts().find(account => isProductionProvider(account.provider))?.provider
+    const accounts = this.#accounts?.() ?? null;
+    const primaryAccount = accounts
+      ? accounts.find(account => account.enabled && account.configured && isProductionProvider(account.provider))
+        ?? accounts.find(account => isProductionProvider(account.provider))
+        ?? null
+      : null;
+    const provider = accounts
+      ? primaryAccount?.provider ?? null
       : isProductionProvider(snapshot?.provider) ? snapshot.provider : null;
     return Object.freeze({
-      configured: this.#accounts ? this.#accounts().some(account => account.environment === "PRODUCTION" && account.configured && account.enabled && isProductionProvider(account.provider)) : snapshot !== null && isPaymentConfigured(snapshot),
+      configured: accounts ? accounts.some(account => account.environment === "PRODUCTION" && account.configured && account.enabled && isProductionProvider(account.provider)) : snapshot !== null && isPaymentConfigured(snapshot),
       transitioning: this.#transitioning,
       paymentRevision: snapshot?.paymentRevision ?? 0,
-      activeProviderAccountKey: isProductionProvider(snapshot?.provider) ? snapshot.activeProviderAccountKey : null,
+      activeProviderAccountKey: accounts
+        ? primaryAccount?.providerAccountKey ?? null
+        : isProductionProvider(snapshot?.provider) ? snapshot.activeProviderAccountKey : null,
       scanIntervalMilliseconds: provider?.scanIntervalMilliseconds ?? null,
       maximumSuccessAgeMilliseconds: provider?.maximumSuccessAgeMilliseconds ?? null,
     });

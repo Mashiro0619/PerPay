@@ -16,7 +16,7 @@ export class EpayProtocolError extends Error {
 }
 
 const PHP_EMPTY = /^[\x00\x09\x0a\x0b\x0d\x20]*$/;
-export const EPAY_NOTIFICATION_FIELDS = Object.freeze([
+const EPAY_NOTIFICATION_FIELDS = Object.freeze([
   "pid", "trade_no", "out_trade_no", "api_trade_no", "type", "trade_status",
   "addtime", "endtime", "name", "money", "param", "buyer", "timestamp", "sign", "sign_type",
 ]);
@@ -173,7 +173,7 @@ export function verifyEpayV1(parameters: EpaySignable, key: string): boolean {
   return timingSafeEqual(Buffer.from(actual, "ascii"), Buffer.from(expected, "ascii"));
 }
 
-export function parseEpayRsaKey(value: EpayKey, kind: "private" | "public"): KeyObject {
+function parseEpayRsaKey(value: EpayKey, kind: "private" | "public"): KeyObject {
   try {
     let material = value;
     if (typeof material === "string" && !material.includes("-----BEGIN")) {
@@ -252,7 +252,11 @@ export interface EpayNotificationOrder {
   readonly endTime?: string | undefined;
 }
 
-export function buildEpayNotification(order: EpayNotificationOrder, protocol: EpayProtocol, key: EpayKey, nowMilliseconds = Date.now()): EpayParameters {
+function buildUnsignedEpayNotification(
+  order: EpayNotificationOrder,
+  protocol: EpayProtocol,
+  nowMilliseconds: number,
+): Record<string, string> {
   const result: Record<string, string> = {
     pid: order.pid, trade_no: order.tradeNo, out_trade_no: order.outTradeNo,
     type: "alipay", trade_status: "TRADE_SUCCESS", name: order.name, money: moneyFromCents(order.moneyCents),
@@ -265,17 +269,30 @@ export function buildEpayNotification(order: EpayNotificationOrder, protocol: Ep
     if (order.endTime) result.endtime = order.endTime;
     result.timestamp = String(Math.floor(nowMilliseconds / 1000));
     result.sign_type = "RSA";
-    result.sign = signEpayV2(result, key);
   } else {
-    if (typeof key !== "string") throw new EpayProtocolError("invalid_key", "V1 密钥须为字符串。");
     result.sign_type = "MD5";
-    result.sign = signEpayV1(result, key);
   }
+  return result;
+}
+
+function signEpayParameters(parameters: EpaySignable, protocol: EpayProtocol, key: EpayKey): string {
+  if (protocol === "epay_v2") return signEpayV2(parameters, key);
+  if (typeof key !== "string") throw new EpayProtocolError("invalid_key", "V1 密钥须为字符串。");
+  return signEpayV1(parameters, key);
+}
+
+export function buildEpayNotification(order: EpayNotificationOrder, protocol: EpayProtocol, key: EpayKey, nowMilliseconds = Date.now()): EpayParameters {
+  const result = buildUnsignedEpayNotification(order, protocol, nowMilliseconds);
+  result.sign = signEpayParameters(result, protocol, key);
   return Object.freeze(result);
 }
 
-export function appendEpayParameters(target: string, parameters: EpayParameters, options?: AppendEpayParametersOptions): string {
-  const { url, existing } = validateCallbackUrlTarget(target, options);
+function appendValidatedEpayParameters(
+  url: URL,
+  existing: Record<string, string>,
+  parameters: EpayParameters,
+  options?: AppendEpayParametersOptions,
+): string {
   for (const [name, value] of Object.entries(parameters)) {
     if (name === "out_trade_no" && options?.allowMatchingOutTradeNo !== undefined && Object.hasOwn(existing, name)) {
       if (existing[name] !== value) throw new EpayProtocolError("invalid_return_url", "返回地址已有易支付保留参数。");
@@ -286,7 +303,12 @@ export function appendEpayParameters(target: string, parameters: EpayParameters,
   return url.href;
 }
 
-/** Sign the complete delivered query, including the merchant's existing scalar parameters. */
+export function appendEpayParameters(target: string, parameters: EpayParameters, options?: AppendEpayParametersOptions): string {
+  const { url, existing } = validateCallbackUrlTarget(target, options);
+  return appendValidatedEpayParameters(url, existing, parameters, options);
+}
+
+/** Sign the complete delivered query once, including the merchant's existing scalar parameters. */
 export function buildEpayCallbackUrl(
   target: string,
   order: EpayNotificationOrder,
@@ -296,15 +318,10 @@ export function buildEpayCallbackUrl(
   options?: { allowMatchingOutTradeNo?: boolean },
 ): string {
   const appendOptions = options?.allowMatchingOutTradeNo ? { allowMatchingOutTradeNo: order.outTradeNo } : undefined;
-  const { existing } = validateCallbackUrlTarget(target, appendOptions);
-  const notification = { ...buildEpayNotification(order, protocol, key, nowMilliseconds) };
-  const parameters = { ...existing, ...notification };
-  if (protocol === "epay_v2") notification.sign = signEpayV2(parameters, key);
-  else {
-    if (typeof key !== "string") throw new EpayProtocolError("invalid_key", "V1 密钥须为字符串。");
-    notification.sign = signEpayV1(parameters, key);
-  }
-  return appendEpayParameters(target, notification, appendOptions);
+  const { url, existing } = validateCallbackUrlTarget(target, appendOptions);
+  const notification = buildUnsignedEpayNotification(order, protocol, nowMilliseconds);
+  notification.sign = signEpayParameters({ ...existing, ...notification }, protocol, key);
+  return appendValidatedEpayParameters(url, existing, notification, appendOptions);
 }
 
 export function isEpaySuccessAck(status: number, body: string | Uint8Array): boolean {

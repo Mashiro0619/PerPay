@@ -531,7 +531,6 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
           backupHealth: createAsyncBackupHealthProvider({
             backupDirectory: config.backupDir,
             dataDirectory: config.dataDir,
-            intervalMilliseconds: config.backupIntervalMilliseconds,
           }),
           startedAt: new Date(capturedAt - 8 * DAY), clock: liveNow, demoMode: true,
           runtimeStatus: () => ({ configured: true, transitioning: false,

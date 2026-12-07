@@ -58,8 +58,6 @@ export interface BackupLockInspection {
 export interface BackupLock {
   readonly path: string;
   readonly record: BackupLockRecord;
-  /** Kept for API compatibility; stale locks are never reclaimed implicitly. */
-  readonly reclaimed: BackupLockRecord | null;
   release(): void;
 }
 
@@ -260,13 +258,6 @@ export function inspectBackupLock(
   }
 }
 
-export function isBackupLockActive(
-  config: Pick<BackupConfig, "backupDirectory">,
-  now: number,
-): boolean {
-  return inspectBackupLock(config, now).status === "active";
-}
-
 function unreadableInspection(now: number, modifiedAt: number): BackupLockInspection {
   const ageMilliseconds = Number.isFinite(modifiedAt) && modifiedAt >= 0
     ? now - modifiedAt
@@ -340,7 +331,6 @@ function createLock(path: string, operation: string, now: number): BackupLock {
   return Object.freeze({
     path,
     record,
-    reclaimed: null,
     release(): void {
       if (released) return;
       const stat = lstatSync(path, { bigint: true });

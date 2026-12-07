@@ -33,7 +33,6 @@ import { createLocalBackup, inspectLocalBackup } from "../src/backup/repository.
 import {
   BackupCycleError,
   inspectBackupHealth,
-  inspectPersistedBackupHealth,
   nextScheduledDelayMilliseconds,
   reconcileBackupRetention,
   runBackupCommand,
@@ -529,7 +528,6 @@ describe("local backup state and scheduling", () => {
     assert.equal(health.recovery_required, false);
     assert.equal(health.instance_id, instanceId);
     assert.equal(health.keep_count, 7);
-    assert.equal(inspectPersistedBackupHealth(config.backupDirectory, result.verifiedAt).ok, true);
 
     const state = JSON.parse(
       readFileSync(join(config.backupDirectory, "perpay-local-backup-state.json"), "utf8"),

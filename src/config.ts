@@ -39,13 +39,6 @@ const rawDeploymentConfigSchema = z.object({
   PERPAY_PUBLIC_URL: z.string().trim().min(1).default("http://localhost:6190"),
   PERPAY_TRUSTED_PROXY_CIDRS: z.string().default(""),
   PERPAY_SETUP_TOKEN_ENABLED: z.enum(["true", "false"]).default("true"),
-  // Kept as a non-Compose compatibility fallback for local health probes.
-  PERPAY_BACKUP_INTERVAL_SECONDS: z.coerce
-    .number()
-    .int()
-    .min(60 * 60)
-    .max(7 * 24 * 60 * 60)
-    .default(24 * 60 * 60),
   PERPAY_UPDATER_URL: z.string().trim().min(1).optional(),
   PERPAY_UPDATER_TOKEN: z.string().trim().min(1).optional(),
   PERPAY_UPDATER_TOKEN_FILE: z.string().trim().min(1).optional(),
@@ -57,7 +50,7 @@ export interface UpdaterConfig {
   readonly tokenFile: string | null;
 }
 
-export interface DeploymentConfig {
+export interface AppConfig {
   readonly host: string;
   readonly port: number;
   readonly dataDir: string;
@@ -68,14 +61,10 @@ export interface DeploymentConfig {
   readonly secureCookies: boolean;
   readonly setupTokenEnabled: boolean;
   readonly trustedProxy: TrustedProxyPolicy;
-  readonly backupIntervalMilliseconds: number;
   readonly updater?: UpdaterConfig | null;
 }
 
-/** Temporary name retained while callers migrate to DeploymentConfig. */
-export type AppConfig = DeploymentConfig;
-
-export function loadConfig(environment: NodeJS.ProcessEnv = process.env): DeploymentConfig {
+export function loadConfig(environment: NodeJS.ProcessEnv = process.env): AppConfig {
   const parsed = rawDeploymentConfigSchema.safeParse(environment);
   if (!parsed.success) {
     throw new Error(`configuration validation failed: ${z.prettifyError(parsed.error)}`);
@@ -136,7 +125,6 @@ export function loadConfig(environment: NodeJS.ProcessEnv = process.env): Deploy
     secureCookies: publicUrl.protocol === "https:",
     setupTokenEnabled: parsed.data.PERPAY_SETUP_TOKEN_ENABLED === "true",
     trustedProxy,
-    backupIntervalMilliseconds: parsed.data.PERPAY_BACKUP_INTERVAL_SECONDS * 1_000,
     ...(updater ? { updater } : {}),
   });
 }

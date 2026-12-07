@@ -84,7 +84,9 @@ export class AlipayAccountStore {
       }
     });
   }
-  list():AlipayAccountView[] { return this.snapshots().map(account=>this.view(account.id)); }
+  list():AlipayAccountView[] {
+    return this.#database.read(db=>(db.prepare("SELECT * FROM alipay_accounts WHERE deleted_at IS NULL ORDER BY created_at,account_id").all() as unknown as AccountRow[]).map(row=>this.#view(db,this.#snapshot(db,row))));
+  }
   generationViews():Array<{provider_account_key:string;app_id:string;environment:"PRODUCTION"|"SANDBOX";activated_at:string;active:boolean}> {
     return this.#database.read(db=>{
       const rows=db.prepare(`SELECT generation.provider_account_key,binding.external_account_id,binding.provider_endpoint,
@@ -97,23 +99,24 @@ export class AlipayAccountStore {
     });
   }
   view(id:string):AlipayAccountView {
-    return this.#database.read(db=>{
-      const account=this.#snapshot(db,this.#row(db,id));
-      const pending=account.pendingApplicationKey;
-      const sites=this.#sites(db,id);
-      const check=db.prepare("SELECT ok,checked_at,message FROM alipay_account_checks WHERE account_id=? AND revision=?").get(id,account.revision) as {ok:Int;checked_at:Int;message:string}|undefined;
-      return {
-        id,revision:account.revision,name:account.name,enabled:account.enabled,code_payload:account.codePayload,
-        environment:account.environment,app_id:account.appId,platform_public_key:account.platformPublicKey,
-        provider_account_key:account.providerAccountKey,configured:account.configured,
-        application_public_key:account.applicationKey?.uploadPublicKey??null,application_key_fingerprint:account.applicationKey?.fingerprint??null,
-        pending_application_key:pending?.key?{change_id:pending.changeId,public_key:pending.key.uploadPublicKey,fingerprint:pending.newFingerprint,
-          app_id:pending.appId!,environment:pending.environment!,created_at:new Date(pending.createdAt).toISOString()}:null,
-        sites,deletable:sites.length===0&&!this.#hasHistory(db,id),
-        last_check:check?{ok:Number(check.ok)===1,checked_at:new Date(Number(check.checked_at)).toISOString(),message:check.message}:null,
-        created_at:new Date(account.createdAt).toISOString(),updated_at:new Date(account.updatedAt).toISOString(),
-      };
-    });
+    return this.#database.read(db=>this.#view(db,this.#snapshot(db,this.#row(db,id))));
+  }
+  #view(db:DatabaseSync,account:AlipayAccountSnapshot):AlipayAccountView {
+    const id=account.id;
+    const pending=account.pendingApplicationKey;
+    const sites=this.#sites(db,id);
+    const check=db.prepare("SELECT ok,checked_at,message FROM alipay_account_checks WHERE account_id=? AND revision=?").get(id,account.revision) as {ok:Int;checked_at:Int;message:string}|undefined;
+    return {
+      id,revision:account.revision,name:account.name,enabled:account.enabled,code_payload:account.codePayload,
+      environment:account.environment,app_id:account.appId,platform_public_key:account.platformPublicKey,
+      provider_account_key:account.providerAccountKey,configured:account.configured,
+      application_public_key:account.applicationKey?.uploadPublicKey??null,application_key_fingerprint:account.applicationKey?.fingerprint??null,
+      pending_application_key:pending?.key?{change_id:pending.changeId,public_key:pending.key.uploadPublicKey,fingerprint:pending.newFingerprint,
+        app_id:pending.appId!,environment:pending.environment!,created_at:new Date(pending.createdAt).toISOString()}:null,
+      sites,deletable:sites.length===0&&!this.#hasHistory(db,id),
+      last_check:check?{ok:Number(check.ok)===1,checked_at:new Date(Number(check.checked_at)).toISOString(),message:check.message}:null,
+      created_at:new Date(account.createdAt).toISOString(),updated_at:new Date(account.updatedAt).toISOString(),
+    };
   }
   create(input:AccountWrite & { readonly operation_id?: string | undefined },audit:SettingsAuditContext):AlipayAccountView {
     assertProductionAlipayEnvironment(input.environment);

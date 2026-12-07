@@ -184,7 +184,6 @@ export interface WebhookDeliveryDetailPage {
 
 export type WebhookStoreErrorCode =
   | "webhook_delivery_not_found"
-  | "webhook_event_not_found"
   | "webhook_operation_conflict"
   | "webhook_delivery_state_conflict"
   | "webhook_payment_confirmation_revoked"
@@ -281,10 +280,6 @@ export class WebhookStore {
         retiredAt: null,
       };
     });
-  }
-
-  activeSigningKey(): WebhookSigningKey | null {
-    return this.#database.read((connection) => readActiveSigningKey(connection));
   }
 
   counts(options: { readonly activePendingOnly?: boolean } = {}): { readonly pending: number; readonly dead: number } {

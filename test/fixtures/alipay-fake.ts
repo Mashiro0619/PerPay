@@ -1,13 +1,13 @@
 import type {
   AccountLogPage,
   AccountLogPageRequest,
+  LedgerProvider,
   RawV3Response,
   SignedV3Request,
   V3Transport,
   V3TransportOptions,
-} from "./types.ts";
-import { AlipayProviderError } from "./errors.ts";
-import type { LedgerProvider } from "./types.ts";
+} from "../../src/infrastructure/alipay/types.ts";
+import { AlipayProviderError } from "../../src/infrastructure/alipay/errors.ts";
 
 export type FakeTransportReply = RawV3Response | Error | ((request: SignedV3Request) => RawV3Response | Promise<RawV3Response>);
 

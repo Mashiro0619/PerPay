@@ -45,10 +45,10 @@ export function parseAccountLogPage(
     UNSUPPORTED_PAGE_FIELD_REPRESENTATIONS,
     verified,
   );
-  const returnedPageNo = integerField(record, ["page_no"], "page number", verified);
-  const pageSize = integerField(record, ["page_size"], "page size", verified);
-  const totalSize = integerField(record, ["total_size"], "total size", verified);
-  const returnedDetails = aliasedField(record, ["detail_list"], "detail list", verified);
+  const returnedPageNo = integerField(record, "page_no");
+  const pageSize = integerField(record, "page_size");
+  const totalSize = integerField(record, "total_size");
+  const returnedDetails = ownField(record, "detail_list");
   const detailsValue = returnedDetails === undefined && totalSize === 0
     ? []
     : returnedDetails;
@@ -130,33 +130,14 @@ function normalizeDetail(
   );
   return {
     raw: value,
-    accountLogId: identifierField(
-      aliasedField(record, ["account_log_id"], "account log ID", verified),
-    ),
-    occurredAt: stringField(
-      aliasedField(record, ["trans_dt"], "transaction time", verified),
-    ),
-    amount: amountField(
-      aliasedField(record, ["trans_amount"], "transaction amount", verified),
-    ),
+    accountLogId: identifierField(ownField(record, "account_log_id")),
+    occurredAt: stringField(ownField(record, "trans_dt")),
+    amount: stringField(ownField(record, "trans_amount")),
     direction: stringField(record.direction),
-    alipayOrderNo: identifierField(
-      aliasedField(record, ["alipay_order_no"], "provider order number", verified),
-    ),
-    merchantOrderNo: identifierField(
-      aliasedField(
-        record,
-        ["merchant_order_no"],
-        "merchant order number",
-        verified,
-      ),
-    ),
-    transMemo: stringField(
-      aliasedField(record, ["trans_memo"], "transaction memo", verified),
-    ),
-    otherAccount: stringField(
-      aliasedField(record, ["other_account"], "other account", verified),
-    ),
+    alipayOrderNo: identifierField(ownField(record, "alipay_order_no")),
+    merchantOrderNo: identifierField(ownField(record, "merchant_order_no")),
+    transMemo: stringField(ownField(record, "trans_memo")),
+    otherAccount: stringField(ownField(record, "other_account")),
   };
 }
 
@@ -170,17 +151,8 @@ function stringField(value: unknown): string | null {
   return typeof value === "string" ? value : null;
 }
 
-function amountField(value: unknown): string | null {
-  return typeof value === "string" ? value : null;
-}
-
-function integerField(
-  record: Record<string, unknown>,
-  keys: readonly string[],
-  fieldName: string,
-  verified: VerifiedV3Response,
-): number | null {
-  const value = aliasedField(record, keys, fieldName, verified);
+function integerField(record: Record<string, unknown>, key: string): number | null {
+  const value = ownField(record, key);
   if (typeof value === "number" && Number.isSafeInteger(value)) return value;
   if (typeof value === "string" && /^\d+$/.test(value)) {
     const parsed = Number(value);
@@ -189,23 +161,8 @@ function integerField(
   return null;
 }
 
-function aliasedField(
-  record: Record<string, unknown>,
-  keys: readonly string[],
-  fieldName: string,
-  verified: VerifiedV3Response,
-): unknown {
-  let selected = false;
-  let value: unknown;
-  for (const key of keys) {
-    if (!Object.hasOwn(record, key)) continue;
-    if (selected) {
-      throw invalidShape(`response contains multiple representations of ${fieldName}`, verified);
-    }
-    selected = true;
-    value = record[key];
-  }
-  return value;
+function ownField(record: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
 }
 
 function rejectUnsupportedRepresentations(
