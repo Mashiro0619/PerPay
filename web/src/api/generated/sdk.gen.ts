@@ -1,7 +1,7 @@
 
 import { client } from './client.gen.js';
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client/index.js';
-import type { ActivateAlipayAccountApplicationKeyData, ActivateAlipayAccountApplicationKeyErrors, ActivateAlipayAccountApplicationKeyResponses, ActivateProviderApplicationKeyData, ActivateProviderApplicationKeyErrors, ActivateProviderApplicationKeyResponses, BatchRedeliverWebhookDeliveriesData, BatchRedeliverWebhookDeliveriesErrors, BatchRedeliverWebhookDeliveriesResponses, BatchRetryWebhookDeliveriesData, BatchRetryWebhookDeliveriesErrors, BatchRetryWebhookDeliveriesResponses, ChangeAdministratorPasswordData, ChangeAdministratorPasswordErrors, ChangeAdministratorPasswordResponses, ChangeSiteClientIdData, ChangeSiteClientIdErrors, ChangeSiteClientIdResponses, CheckAlipayAccountData, CheckAlipayAccountErrors, CheckAlipayAccountResponses, CheckOfficialUpdateData, CheckOfficialUpdateErrors, CheckOfficialUpdateResponses, CloseAdministratorOrderData, CloseAdministratorOrderErrors, CloseAdministratorOrderResponses, CreateAdministratorTestPaymentData, CreateAdministratorTestPaymentErrors, CreateAdministratorTestPaymentResponses, CreateAlipayAccountData, CreateAlipayAccountErrors, CreateAlipayAccountResponses, CreateManualSettlementData, CreateManualSettlementErrors, CreateManualSettlementResponses, CreateSiteData, CreateSiteErrors, CreateSiteResponses, DeleteAlipayAccountData, DeleteAlipayAccountErrors, DeleteAlipayAccountResponses, DeleteSiteData, DeleteSiteErrors, DeleteSiteResponses, DiscardAlipayAccountApplicationKeyData, DiscardAlipayAccountApplicationKeyErrors, DiscardAlipayAccountApplicationKeyResponses, DiscardProviderApplicationKeyData, DiscardProviderApplicationKeyErrors, DiscardProviderApplicationKeyResponses, DownloadBackupFileData, DownloadBackupFileErrors, DownloadBackupFileResponses, ExportAdministratorOrdersData, ExportAdministratorOrdersErrors, ExportAdministratorOrdersResponses, ExportAuditEventsData, ExportAuditEventsErrors, ExportAuditEventsResponses, ExportSiteIntegrationData, ExportSiteIntegrationErrors, ExportSiteIntegrationResponses, GenerateAlipayAccountApplicationKeyData, GenerateAlipayAccountApplicationKeyErrors, GenerateAlipayAccountApplicationKeyResponses, GenerateProviderApplicationKeyData, GenerateProviderApplicationKeyErrors, GenerateProviderApplicationKeyResponses, GetAdminAccessSettingsData, GetAdminAccessSettingsErrors, GetAdminAccessSettingsResponses, GetAdministratorLedgerEntryData, GetAdministratorLedgerEntryErrors, GetAdministratorLedgerEntryResponses, GetAdministratorOrderByMerchantNumberData, GetAdministratorOrderByMerchantNumberErrors, GetAdministratorOrderByMerchantNumberResponses, GetAdministratorOrderData, GetAdministratorOrderErrors, GetAdministratorOrderResponses, GetAdministratorSessionData, GetAdministratorSessionErrors, GetAdministratorSessionResponses, GetAdministratorSystemAnalyticsData, GetAdministratorSystemAnalyticsErrors, GetAdministratorSystemAnalyticsResponses, GetAdministratorSystemStatusData, GetAdministratorSystemStatusErrors, GetAdministratorSystemStatusResponses, GetAdministratorWorkItemSummaryData, GetAdministratorWorkItemSummaryErrors, GetAdministratorWorkItemSummaryResponses, GetAlipayAccountData, GetAlipayAccountErrors, GetAlipayAccountResponses, GetAuditEventData, GetAuditEventErrors, GetAuditEventResponses, GetAuditMetadataData, GetAuditMetadataErrors, GetAuditMetadataResponses, GetCollectionPolicyData, GetCollectionPolicyErrors, GetCollectionPolicyResponses, GetFinancialExceptionData, GetFinancialExceptionErrors, GetFinancialExceptionResponses, GetLedgerConflictData, GetLedgerConflictErrors, GetLedgerConflictResponses, GetMaintenanceJobData, GetMaintenanceJobErrors, GetMaintenanceJobResponses, GetMaintenanceStateData, GetMaintenanceStateErrors, GetMaintenanceStateResponses, GetPaymentMatchData, GetPaymentMatchErrors, GetPaymentMatchResponses, GetReconciliationCandidateData, GetReconciliationCandidateErrors, GetReconciliationCandidateResponses, GetReconciliationLedgerEntryData, GetReconciliationLedgerEntryErrors, GetReconciliationLedgerEntryResponses, GetRuntimeSettingsData, GetRuntimeSettingsErrors, GetRuntimeSettingsResponses, GetSiteData, GetSiteDefaultsData, GetSiteDefaultsErrors, GetSiteDefaultsResponses, GetSiteEpayData, GetSiteEpayErrors, GetSiteEpayResponses, GetSiteErrors, GetSiteResponses, GetWebhookDeliveryData, GetWebhookDeliveryErrors, GetWebhookDeliveryResponses, IgnoreAllAdministratorWorkItemsData, IgnoreAllAdministratorWorkItemsErrors, IgnoreAllAdministratorWorkItemsResponses, IgnoreSelectedAdministratorWorkItemsData, IgnoreSelectedAdministratorWorkItemsErrors, IgnoreSelectedAdministratorWorkItemsResponses, ListAdministratorLedgerEntriesData, ListAdministratorLedgerEntriesErrors, ListAdministratorLedgerEntriesResponses, ListAdministratorOrdersData, ListAdministratorOrdersErrors, ListAdministratorOrdersResponses, ListAdministratorOrderWebhookDeliveriesData, ListAdministratorOrderWebhookDeliveriesErrors, ListAdministratorOrderWebhookDeliveriesResponses, ListAdministratorSessionsData, ListAdministratorSessionsErrors, ListAdministratorSessionsResponses, ListAdministratorWorkItemsData, ListAdministratorWorkItemsErrors, ListAdministratorWorkItemsResponses, ListAlipayAccountsData, ListAlipayAccountsErrors, ListAlipayAccountsResponses, ListAuditEventsData, ListAuditEventsErrors, ListAuditEventsResponses, ListBackupFilesData, ListBackupFilesErrors, ListBackupFilesResponses, ListLedgerConflictsData, ListLedgerConflictsErrors, ListLedgerConflictsResponses, ListLedgerEntryCandidatesData, ListLedgerEntryCandidatesErrors, ListLedgerEntryCandidatesResponses, ListManualSettlementLedgerEntriesData, ListManualSettlementLedgerEntriesErrors, ListManualSettlementLedgerEntriesResponses, ListManualSettlementOrdersData, ListManualSettlementOrdersErrors, ListManualSettlementOrdersResponses, ListOpenFinancialExceptionsData, ListOpenFinancialExceptionsErrors, ListOpenFinancialExceptionsResponses, ListPaymentMatchesData, ListPaymentMatchesErrors, ListPaymentMatchesResponses, ListSiteOverviewData, ListSiteOverviewErrors, ListSiteOverviewResponses, ListSitesData, ListSitesErrors, ListSitesResponses, ListWebhookDeliveriesData, ListWebhookDeliveriesErrors, ListWebhookDeliveriesResponses, ListWebhookDeliveryAttemptsData, ListWebhookDeliveryAttemptsErrors, ListWebhookDeliveryAttemptsResponses, LoginAdministratorData, LoginAdministratorErrors, LoginAdministratorResponses, LogoutAdministratorSessionData, LogoutAdministratorSessionErrors, LogoutAdministratorSessionResponses, OpenAdministratorOrderCheckoutData, OpenAdministratorOrderCheckoutErrors, RecordCollectedRefundDebitData, RecordCollectedRefundDebitErrors, RedeliverWebhookDeliveryData, RedeliverWebhookDeliveryErrors, RedeliverWebhookDeliveryResponses, RegenerateAlipayAccountApplicationKeyData, RegenerateAlipayAccountApplicationKeyErrors, RegenerateAlipayAccountApplicationKeyResponses, RegenerateProviderApplicationKeyData, RegenerateProviderApplicationKeyErrors, RegenerateProviderApplicationKeyResponses, RequestLedgerScanData, RequestLedgerScanErrors, RequestLedgerScanResponses, ResolveLedgerConflictData, ResolveLedgerConflictErrors, ResolveLedgerConflictResponses, RestoreAdministratorWorkItemData, RestoreAdministratorWorkItemErrors, RestoreAdministratorWorkItemResponses, RetryWebhookDeliveryData, RetryWebhookDeliveryErrors, RetryWebhookDeliveryResponses, RevealRuntimeSecretData, RevealRuntimeSecretErrors, RevealRuntimeSecretResponses, ReversePaymentSettlementData, ReversePaymentSettlementErrors, ReversePaymentSettlementResponses, RevokeAdministratorSessionData, RevokeAdministratorSessionErrors, RevokeAdministratorSessionResponses, RevokeAllAdministratorSessionsData, RevokeAllAdministratorSessionsErrors, RevokeAllAdministratorSessionsResponses, RevokeOtherAdministratorSessionsData, RevokeOtherAdministratorSessionsErrors, RevokeOtherAdministratorSessionsResponses, RotateApiClientSecretData, RotateApiClientSecretErrors, RotateApiClientSecretResponses, RotateSiteApiSecretData, RotateSiteApiSecretErrors, RotateSiteApiSecretResponses, RotateSiteEpayMerchantSecretData, RotateSiteEpayMerchantSecretErrors, RotateSiteEpayMerchantSecretResponses, RotateSiteEpayPlatformSecretData, RotateSiteEpayPlatformSecretErrors, RotateSiteEpayPlatformSecretResponses, RotateSiteEpayV1SecretData, RotateSiteEpayV1SecretErrors, RotateSiteEpayV1SecretResponses, RotateSiteWebhookSecretData, RotateSiteWebhookSecretErrors, RotateSiteWebhookSecretResponses, RotateWebhookSigningSecretData, RotateWebhookSigningSecretErrors, RotateWebhookSigningSecretResponses, SetAdministratorRefundMarkData, SetAdministratorRefundMarkErrors, SetAdministratorRefundMarkResponses, SetupAdministratorData, SetupAdministratorErrors, SetupAdministratorResponses, SiteBatchRedeliverWebhookDeliveriesData, SiteBatchRedeliverWebhookDeliveriesErrors, SiteBatchRedeliverWebhookDeliveriesResponses, SiteBatchRetryWebhookDeliveriesData, SiteBatchRetryWebhookDeliveriesErrors, SiteBatchRetryWebhookDeliveriesResponses, SiteCloseAdministratorOrderData, SiteCloseAdministratorOrderErrors, SiteCloseAdministratorOrderResponses, SiteCreateAdministratorTestPaymentData, SiteCreateAdministratorTestPaymentErrors, SiteCreateAdministratorTestPaymentResponses, SiteCreateManualSettlementData, SiteCreateManualSettlementErrors, SiteCreateManualSettlementResponses, SiteExportAdministratorOrdersData, SiteExportAdministratorOrdersErrors, SiteExportAdministratorOrdersResponses, SiteGetAdministratorOrderByMerchantNumberData, SiteGetAdministratorOrderByMerchantNumberErrors, SiteGetAdministratorOrderByMerchantNumberResponses, SiteGetAdministratorOrderData, SiteGetAdministratorOrderErrors, SiteGetAdministratorOrderResponses, SiteGetAdministratorSystemAnalyticsData, SiteGetAdministratorSystemAnalyticsErrors, SiteGetAdministratorSystemAnalyticsResponses, SiteGetAdministratorWorkItemSummaryData, SiteGetAdministratorWorkItemSummaryErrors, SiteGetAdministratorWorkItemSummaryResponses, SiteGetFinancialExceptionData, SiteGetFinancialExceptionErrors, SiteGetFinancialExceptionResponses, SiteGetPaymentMatchData, SiteGetPaymentMatchErrors, SiteGetPaymentMatchResponses, SiteGetReconciliationCandidateData, SiteGetReconciliationCandidateErrors, SiteGetReconciliationCandidateResponses, SiteGetReconciliationLedgerEntryData, SiteGetReconciliationLedgerEntryErrors, SiteGetReconciliationLedgerEntryResponses, SiteGetWebhookDeliveryData, SiteGetWebhookDeliveryErrors, SiteGetWebhookDeliveryResponses, SiteIgnoreAllAdministratorWorkItemsData, SiteIgnoreAllAdministratorWorkItemsErrors, SiteIgnoreAllAdministratorWorkItemsResponses, SiteIgnoreSelectedAdministratorWorkItemsData, SiteIgnoreSelectedAdministratorWorkItemsErrors, SiteIgnoreSelectedAdministratorWorkItemsResponses, SiteListAdministratorOrdersData, SiteListAdministratorOrdersErrors, SiteListAdministratorOrdersResponses, SiteListAdministratorOrderWebhookDeliveriesData, SiteListAdministratorOrderWebhookDeliveriesErrors, SiteListAdministratorOrderWebhookDeliveriesResponses, SiteListAdministratorWorkItemsData, SiteListAdministratorWorkItemsErrors, SiteListAdministratorWorkItemsResponses, SiteListLedgerEntryCandidatesData, SiteListLedgerEntryCandidatesErrors, SiteListLedgerEntryCandidatesResponses, SiteListManualSettlementLedgerEntriesData, SiteListManualSettlementLedgerEntriesErrors, SiteListManualSettlementLedgerEntriesResponses, SiteListWebhookDeliveriesData, SiteListWebhookDeliveriesErrors, SiteListWebhookDeliveriesResponses, SiteListWebhookDeliveryAttemptsData, SiteListWebhookDeliveryAttemptsErrors, SiteListWebhookDeliveryAttemptsResponses, SiteOpenAdministratorOrderCheckoutData, SiteOpenAdministratorOrderCheckoutErrors, SiteRedeliverWebhookDeliveryData, SiteRedeliverWebhookDeliveryErrors, SiteRedeliverWebhookDeliveryResponses, SiteRestoreAdministratorWorkItemData, SiteRestoreAdministratorWorkItemErrors, SiteRestoreAdministratorWorkItemResponses, SiteRetryWebhookDeliveryData, SiteRetryWebhookDeliveryErrors, SiteRetryWebhookDeliveryResponses, SiteReversePaymentSettlementData, SiteReversePaymentSettlementErrors, SiteReversePaymentSettlementResponses, SiteSetAdministratorRefundMarkData, SiteSetAdministratorRefundMarkErrors, SiteSetAdministratorRefundMarkResponses, StartMaintenanceJobData, StartMaintenanceJobErrors, StartMaintenanceJobResponses, UpdateAdminAccessSettingsData, UpdateAdminAccessSettingsErrors, UpdateAdminAccessSettingsResponses, UpdateAdvancedSettingsData, UpdateAdvancedSettingsErrors, UpdateAdvancedSettingsResponses, UpdateAlipayAccountData, UpdateAlipayAccountErrors, UpdateAlipayAccountResponses, UpdateBackupSettingsData, UpdateBackupSettingsErrors, UpdateBackupSettingsResponses, UpdateCollectionPolicyData, UpdateCollectionPolicyErrors, UpdateCollectionPolicyResponses, UpdateCollectionSettingsData, UpdateCollectionSettingsErrors, UpdateCollectionSettingsResponses, UpdateDisplaySettingsData, UpdateDisplaySettingsErrors, UpdateDisplaySettingsResponses, UpdateNotificationSettingsData, UpdateNotificationSettingsErrors, UpdateNotificationSettingsResponses, UpdateProviderSettingsData, UpdateProviderSettingsErrors, UpdateProviderSettingsResponses, UpdateSiteData, UpdateSiteDefaultsData, UpdateSiteDefaultsErrors, UpdateSiteDefaultsResponses, UpdateSiteEpayData, UpdateSiteEpayErrors, UpdateSiteEpayResponses, UpdateSiteErrors, UpdateSiteResponses, ViewSiteApiSecretData, ViewSiteApiSecretErrors, ViewSiteApiSecretResponses, ViewSiteEpayMerchantSecretData, ViewSiteEpayMerchantSecretErrors, ViewSiteEpayMerchantSecretResponses, ViewSiteEpayPlatformSecretData, ViewSiteEpayPlatformSecretErrors, ViewSiteEpayPlatformSecretResponses, ViewSiteEpayV1SecretData, ViewSiteEpayV1SecretErrors, ViewSiteEpayV1SecretResponses, ViewSiteWebhookSecretData, ViewSiteWebhookSecretErrors, ViewSiteWebhookSecretResponses } from './types.gen.js';
+import type { ActivateAlipayAccountApplicationKeyData, ActivateAlipayAccountApplicationKeyErrors, ActivateAlipayAccountApplicationKeyResponses, BatchRedeliverWebhookDeliveriesData, BatchRedeliverWebhookDeliveriesErrors, BatchRedeliverWebhookDeliveriesResponses, BatchRetryWebhookDeliveriesData, BatchRetryWebhookDeliveriesErrors, BatchRetryWebhookDeliveriesResponses, ChangeAdministratorPasswordData, ChangeAdministratorPasswordErrors, ChangeAdministratorPasswordResponses, ChangeSiteClientIdData, ChangeSiteClientIdErrors, ChangeSiteClientIdResponses, CheckAlipayAccountData, CheckAlipayAccountErrors, CheckAlipayAccountResponses, CheckOfficialUpdateData, CheckOfficialUpdateErrors, CheckOfficialUpdateResponses, CloseAdministratorOrderData, CloseAdministratorOrderErrors, CloseAdministratorOrderResponses, CreateAdministratorTestPaymentData, CreateAdministratorTestPaymentErrors, CreateAdministratorTestPaymentResponses, CreateAlipayAccountData, CreateAlipayAccountErrors, CreateAlipayAccountResponses, CreateManualSettlementData, CreateManualSettlementErrors, CreateManualSettlementResponses, CreateSiteData, CreateSiteErrors, CreateSiteResponses, DeleteAlipayAccountData, DeleteAlipayAccountErrors, DeleteAlipayAccountResponses, DeleteSiteData, DeleteSiteErrors, DeleteSiteResponses, DiscardAlipayAccountApplicationKeyData, DiscardAlipayAccountApplicationKeyErrors, DiscardAlipayAccountApplicationKeyResponses, DownloadBackupFileData, DownloadBackupFileErrors, DownloadBackupFileResponses, ExportAdministratorOrdersData, ExportAdministratorOrdersErrors, ExportAdministratorOrdersResponses, ExportAuditEventsData, ExportAuditEventsErrors, ExportAuditEventsResponses, ExportSiteIntegrationData, ExportSiteIntegrationErrors, ExportSiteIntegrationResponses, GenerateAlipayAccountApplicationKeyData, GenerateAlipayAccountApplicationKeyErrors, GenerateAlipayAccountApplicationKeyResponses, GetAdminAccessSettingsData, GetAdminAccessSettingsErrors, GetAdminAccessSettingsResponses, GetAdministratorLedgerEntryData, GetAdministratorLedgerEntryErrors, GetAdministratorLedgerEntryResponses, GetAdministratorOrderData, GetAdministratorOrderErrors, GetAdministratorOrderResponses, GetAdministratorSessionData, GetAdministratorSessionErrors, GetAdministratorSessionResponses, GetAdministratorSystemAnalyticsData, GetAdministratorSystemAnalyticsErrors, GetAdministratorSystemAnalyticsResponses, GetAdministratorSystemStatusData, GetAdministratorSystemStatusErrors, GetAdministratorSystemStatusResponses, GetAdministratorWorkItemSummaryData, GetAdministratorWorkItemSummaryErrors, GetAdministratorWorkItemSummaryResponses, GetAlipayAccountData, GetAlipayAccountErrors, GetAlipayAccountResponses, GetAuditEventData, GetAuditEventErrors, GetAuditEventResponses, GetAuditMetadataData, GetAuditMetadataErrors, GetAuditMetadataResponses, GetCollectionPolicyData, GetCollectionPolicyErrors, GetCollectionPolicyResponses, GetFinancialExceptionData, GetFinancialExceptionErrors, GetFinancialExceptionResponses, GetLedgerConflictData, GetLedgerConflictErrors, GetLedgerConflictResponses, GetMaintenanceJobData, GetMaintenanceJobErrors, GetMaintenanceJobResponses, GetMaintenanceStateData, GetMaintenanceStateErrors, GetMaintenanceStateResponses, GetPaymentMatchData, GetPaymentMatchErrors, GetPaymentMatchResponses, GetReconciliationCandidateData, GetReconciliationCandidateErrors, GetReconciliationCandidateResponses, GetReconciliationLedgerEntryData, GetReconciliationLedgerEntryErrors, GetReconciliationLedgerEntryResponses, GetRuntimeSettingsData, GetRuntimeSettingsErrors, GetRuntimeSettingsResponses, GetSiteData, GetSiteDefaultsData, GetSiteDefaultsErrors, GetSiteDefaultsResponses, GetSiteEpayData, GetSiteEpayErrors, GetSiteEpayResponses, GetSiteErrors, GetSiteResponses, GetWebhookDeliveryData, GetWebhookDeliveryErrors, GetWebhookDeliveryResponses, IgnoreAllAdministratorWorkItemsData, IgnoreAllAdministratorWorkItemsErrors, IgnoreAllAdministratorWorkItemsResponses, IgnoreSelectedAdministratorWorkItemsData, IgnoreSelectedAdministratorWorkItemsErrors, IgnoreSelectedAdministratorWorkItemsResponses, ListAdministratorLedgerEntriesData, ListAdministratorLedgerEntriesErrors, ListAdministratorLedgerEntriesResponses, ListAdministratorOrdersData, ListAdministratorOrdersErrors, ListAdministratorOrdersResponses, ListAdministratorOrderWebhookDeliveriesData, ListAdministratorOrderWebhookDeliveriesErrors, ListAdministratorOrderWebhookDeliveriesResponses, ListAdministratorSessionsData, ListAdministratorSessionsErrors, ListAdministratorSessionsResponses, ListAdministratorWorkItemsData, ListAdministratorWorkItemsErrors, ListAdministratorWorkItemsResponses, ListAlipayAccountsData, ListAlipayAccountsErrors, ListAlipayAccountsResponses, ListAuditEventsData, ListAuditEventsErrors, ListAuditEventsResponses, ListBackupFilesData, ListBackupFilesErrors, ListBackupFilesResponses, ListLedgerConflictsData, ListLedgerConflictsErrors, ListLedgerConflictsResponses, ListLedgerEntryCandidatesData, ListLedgerEntryCandidatesErrors, ListLedgerEntryCandidatesResponses, ListManualSettlementLedgerEntriesData, ListManualSettlementLedgerEntriesErrors, ListManualSettlementLedgerEntriesResponses, ListManualSettlementOrdersData, ListManualSettlementOrdersErrors, ListManualSettlementOrdersResponses, ListOpenFinancialExceptionsData, ListOpenFinancialExceptionsErrors, ListOpenFinancialExceptionsResponses, ListPaymentMatchesData, ListPaymentMatchesErrors, ListPaymentMatchesResponses, ListSiteOverviewData, ListSiteOverviewErrors, ListSiteOverviewResponses, ListSitesData, ListSitesErrors, ListSitesResponses, ListWebhookDeliveriesData, ListWebhookDeliveriesErrors, ListWebhookDeliveriesResponses, ListWebhookDeliveryAttemptsData, ListWebhookDeliveryAttemptsErrors, ListWebhookDeliveryAttemptsResponses, LoginAdministratorData, LoginAdministratorErrors, LoginAdministratorResponses, LogoutAdministratorSessionData, LogoutAdministratorSessionErrors, LogoutAdministratorSessionResponses, OpenAdministratorOrderCheckoutData, OpenAdministratorOrderCheckoutErrors, RedeliverWebhookDeliveryData, RedeliverWebhookDeliveryErrors, RedeliverWebhookDeliveryResponses, RegenerateAlipayAccountApplicationKeyData, RegenerateAlipayAccountApplicationKeyErrors, RegenerateAlipayAccountApplicationKeyResponses, RequestLedgerScanData, RequestLedgerScanErrors, RequestLedgerScanResponses, ResolveLedgerConflictData, ResolveLedgerConflictErrors, ResolveLedgerConflictResponses, RestoreAdministratorWorkItemData, RestoreAdministratorWorkItemErrors, RestoreAdministratorWorkItemResponses, RetryWebhookDeliveryData, RetryWebhookDeliveryErrors, RetryWebhookDeliveryResponses, ReversePaymentSettlementData, ReversePaymentSettlementErrors, ReversePaymentSettlementResponses, RevokeAdministratorSessionData, RevokeAdministratorSessionErrors, RevokeAdministratorSessionResponses, RevokeAllAdministratorSessionsData, RevokeAllAdministratorSessionsErrors, RevokeAllAdministratorSessionsResponses, RevokeOtherAdministratorSessionsData, RevokeOtherAdministratorSessionsErrors, RevokeOtherAdministratorSessionsResponses, RotateSiteApiSecretData, RotateSiteApiSecretErrors, RotateSiteApiSecretResponses, RotateSiteEpayMerchantSecretData, RotateSiteEpayMerchantSecretErrors, RotateSiteEpayMerchantSecretResponses, RotateSiteEpayPlatformSecretData, RotateSiteEpayPlatformSecretErrors, RotateSiteEpayPlatformSecretResponses, RotateSiteEpayV1SecretData, RotateSiteEpayV1SecretErrors, RotateSiteEpayV1SecretResponses, RotateSiteWebhookSecretData, RotateSiteWebhookSecretErrors, RotateSiteWebhookSecretResponses, SetAdministratorRefundMarkData, SetAdministratorRefundMarkErrors, SetAdministratorRefundMarkResponses, SetupAdministratorData, SetupAdministratorErrors, SetupAdministratorResponses, SiteBatchRedeliverWebhookDeliveriesData, SiteBatchRedeliverWebhookDeliveriesErrors, SiteBatchRedeliverWebhookDeliveriesResponses, SiteBatchRetryWebhookDeliveriesData, SiteBatchRetryWebhookDeliveriesErrors, SiteBatchRetryWebhookDeliveriesResponses, SiteCloseAdministratorOrderData, SiteCloseAdministratorOrderErrors, SiteCloseAdministratorOrderResponses, SiteCreateAdministratorTestPaymentData, SiteCreateAdministratorTestPaymentErrors, SiteCreateAdministratorTestPaymentResponses, SiteCreateManualSettlementData, SiteCreateManualSettlementErrors, SiteCreateManualSettlementResponses, SiteExportAdministratorOrdersData, SiteExportAdministratorOrdersErrors, SiteExportAdministratorOrdersResponses, SiteGetAdministratorOrderData, SiteGetAdministratorOrderErrors, SiteGetAdministratorOrderResponses, SiteGetAdministratorSystemAnalyticsData, SiteGetAdministratorSystemAnalyticsErrors, SiteGetAdministratorSystemAnalyticsResponses, SiteGetAdministratorWorkItemSummaryData, SiteGetAdministratorWorkItemSummaryErrors, SiteGetAdministratorWorkItemSummaryResponses, SiteGetFinancialExceptionData, SiteGetFinancialExceptionErrors, SiteGetFinancialExceptionResponses, SiteGetPaymentMatchData, SiteGetPaymentMatchErrors, SiteGetPaymentMatchResponses, SiteGetReconciliationCandidateData, SiteGetReconciliationCandidateErrors, SiteGetReconciliationCandidateResponses, SiteGetReconciliationLedgerEntryData, SiteGetReconciliationLedgerEntryErrors, SiteGetReconciliationLedgerEntryResponses, SiteGetWebhookDeliveryData, SiteGetWebhookDeliveryErrors, SiteGetWebhookDeliveryResponses, SiteIgnoreAllAdministratorWorkItemsData, SiteIgnoreAllAdministratorWorkItemsErrors, SiteIgnoreAllAdministratorWorkItemsResponses, SiteIgnoreSelectedAdministratorWorkItemsData, SiteIgnoreSelectedAdministratorWorkItemsErrors, SiteIgnoreSelectedAdministratorWorkItemsResponses, SiteListAdministratorOrdersData, SiteListAdministratorOrdersErrors, SiteListAdministratorOrdersResponses, SiteListAdministratorOrderWebhookDeliveriesData, SiteListAdministratorOrderWebhookDeliveriesErrors, SiteListAdministratorOrderWebhookDeliveriesResponses, SiteListAdministratorWorkItemsData, SiteListAdministratorWorkItemsErrors, SiteListAdministratorWorkItemsResponses, SiteListLedgerEntryCandidatesData, SiteListLedgerEntryCandidatesErrors, SiteListLedgerEntryCandidatesResponses, SiteListManualSettlementLedgerEntriesData, SiteListManualSettlementLedgerEntriesErrors, SiteListManualSettlementLedgerEntriesResponses, SiteListWebhookDeliveriesData, SiteListWebhookDeliveriesErrors, SiteListWebhookDeliveriesResponses, SiteListWebhookDeliveryAttemptsData, SiteListWebhookDeliveryAttemptsErrors, SiteListWebhookDeliveryAttemptsResponses, SiteOpenAdministratorOrderCheckoutData, SiteOpenAdministratorOrderCheckoutErrors, SiteRedeliverWebhookDeliveryData, SiteRedeliverWebhookDeliveryErrors, SiteRedeliverWebhookDeliveryResponses, SiteRestoreAdministratorWorkItemData, SiteRestoreAdministratorWorkItemErrors, SiteRestoreAdministratorWorkItemResponses, SiteRetryWebhookDeliveryData, SiteRetryWebhookDeliveryErrors, SiteRetryWebhookDeliveryResponses, SiteReversePaymentSettlementData, SiteReversePaymentSettlementErrors, SiteReversePaymentSettlementResponses, SiteSetAdministratorRefundMarkData, SiteSetAdministratorRefundMarkErrors, SiteSetAdministratorRefundMarkResponses, StartMaintenanceJobData, StartMaintenanceJobErrors, StartMaintenanceJobResponses, UpdateAdminAccessSettingsData, UpdateAdminAccessSettingsErrors, UpdateAdminAccessSettingsResponses, UpdateAdvancedSettingsData, UpdateAdvancedSettingsErrors, UpdateAdvancedSettingsResponses, UpdateAlipayAccountData, UpdateAlipayAccountErrors, UpdateAlipayAccountResponses, UpdateBackupSettingsData, UpdateBackupSettingsErrors, UpdateBackupSettingsResponses, UpdateCollectionPolicyData, UpdateCollectionPolicyErrors, UpdateCollectionPolicyResponses, UpdateDisplaySettingsData, UpdateDisplaySettingsErrors, UpdateDisplaySettingsResponses, UpdateSiteData, UpdateSiteDefaultsData, UpdateSiteDefaultsErrors, UpdateSiteDefaultsResponses, UpdateSiteEpayData, UpdateSiteEpayErrors, UpdateSiteEpayResponses, UpdateSiteErrors, UpdateSiteResponses, ViewSiteApiSecretData, ViewSiteApiSecretErrors, ViewSiteApiSecretResponses, ViewSiteEpayMerchantSecretData, ViewSiteEpayMerchantSecretErrors, ViewSiteEpayMerchantSecretResponses, ViewSiteEpayPlatformSecretData, ViewSiteEpayPlatformSecretErrors, ViewSiteEpayPlatformSecretResponses, ViewSiteEpayV1SecretData, ViewSiteEpayV1SecretErrors, ViewSiteEpayV1SecretResponses, ViewSiteWebhookSecretData, ViewSiteWebhookSecretErrors, ViewSiteWebhookSecretResponses } from './types.gen.js';
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     client?: Client;
     meta?: keyof ClientMeta extends never ? Record<string, unknown> : ClientMeta;
@@ -637,153 +637,6 @@ export const createAdministratorTestPayment = <ThrowOnError extends boolean = fa
         ...options.headers
     }
 });
-export const updateCollectionSettings = <ThrowOnError extends boolean = false>(options: Options<UpdateCollectionSettingsData, ThrowOnError>): RequestResult<UpdateCollectionSettingsResponses, UpdateCollectionSettingsErrors, ThrowOnError> => (options.client ?? client).put<UpdateCollectionSettingsResponses, UpdateCollectionSettingsErrors, ThrowOnError>({
-    security: [
-        {
-            in: 'cookie',
-            name: '__Host-perpay_session',
-            type: 'apiKey'
-        },
-        {
-            in: 'cookie',
-            name: '__Host-perpay_csrf',
-            type: 'apiKey'
-        },
-        { name: 'X-CSRF-Token', type: 'apiKey' }
-    ],
-    url: '/api/admin/v1/settings/collection',
-    ...options,
-    headers: {
-        'Content-Type': 'application/json',
-        ...options.headers
-    }
-});
-export const updateProviderSettings = <ThrowOnError extends boolean = false>(options: Options<UpdateProviderSettingsData, ThrowOnError>): RequestResult<UpdateProviderSettingsResponses, UpdateProviderSettingsErrors, ThrowOnError> => (options.client ?? client).put<UpdateProviderSettingsResponses, UpdateProviderSettingsErrors, ThrowOnError>({
-    security: [
-        {
-            in: 'cookie',
-            name: '__Host-perpay_session',
-            type: 'apiKey'
-        },
-        {
-            in: 'cookie',
-            name: '__Host-perpay_csrf',
-            type: 'apiKey'
-        },
-        { name: 'X-CSRF-Token', type: 'apiKey' }
-    ],
-    url: '/api/admin/v1/settings/provider',
-    ...options,
-    headers: {
-        'Content-Type': 'application/json',
-        ...options.headers
-    }
-});
-export const generateProviderApplicationKey = <ThrowOnError extends boolean = false>(options: Options<GenerateProviderApplicationKeyData, ThrowOnError>): RequestResult<GenerateProviderApplicationKeyResponses, GenerateProviderApplicationKeyErrors, ThrowOnError> => (options.client ?? client).post<GenerateProviderApplicationKeyResponses, GenerateProviderApplicationKeyErrors, ThrowOnError>({
-    security: [
-        {
-            in: 'cookie',
-            name: '__Host-perpay_session',
-            type: 'apiKey'
-        },
-        {
-            in: 'cookie',
-            name: '__Host-perpay_csrf',
-            type: 'apiKey'
-        },
-        { name: 'X-CSRF-Token', type: 'apiKey' }
-    ],
-    url: '/api/admin/v1/settings/provider/application-key/actions/generate',
-    ...options,
-    headers: {
-        'Content-Type': 'application/json',
-        ...options.headers
-    }
-});
-export const regenerateProviderApplicationKey = <ThrowOnError extends boolean = false>(options: Options<RegenerateProviderApplicationKeyData, ThrowOnError>): RequestResult<RegenerateProviderApplicationKeyResponses, RegenerateProviderApplicationKeyErrors, ThrowOnError> => (options.client ?? client).post<RegenerateProviderApplicationKeyResponses, RegenerateProviderApplicationKeyErrors, ThrowOnError>({
-    security: [
-        {
-            in: 'cookie',
-            name: '__Host-perpay_session',
-            type: 'apiKey'
-        },
-        {
-            in: 'cookie',
-            name: '__Host-perpay_csrf',
-            type: 'apiKey'
-        },
-        { name: 'X-CSRF-Token', type: 'apiKey' }
-    ],
-    url: '/api/admin/v1/settings/provider/application-key/actions/regenerate',
-    ...options,
-    headers: {
-        'Content-Type': 'application/json',
-        ...options.headers
-    }
-});
-export const activateProviderApplicationKey = <ThrowOnError extends boolean = false>(options: Options<ActivateProviderApplicationKeyData, ThrowOnError>): RequestResult<ActivateProviderApplicationKeyResponses, ActivateProviderApplicationKeyErrors, ThrowOnError> => (options.client ?? client).post<ActivateProviderApplicationKeyResponses, ActivateProviderApplicationKeyErrors, ThrowOnError>({
-    security: [
-        {
-            in: 'cookie',
-            name: '__Host-perpay_session',
-            type: 'apiKey'
-        },
-        {
-            in: 'cookie',
-            name: '__Host-perpay_csrf',
-            type: 'apiKey'
-        },
-        { name: 'X-CSRF-Token', type: 'apiKey' }
-    ],
-    url: '/api/admin/v1/settings/provider/application-key/actions/activate',
-    ...options,
-    headers: {
-        'Content-Type': 'application/json',
-        ...options.headers
-    }
-});
-export const discardProviderApplicationKey = <ThrowOnError extends boolean = false>(options: Options<DiscardProviderApplicationKeyData, ThrowOnError>): RequestResult<DiscardProviderApplicationKeyResponses, DiscardProviderApplicationKeyErrors, ThrowOnError> => (options.client ?? client).post<DiscardProviderApplicationKeyResponses, DiscardProviderApplicationKeyErrors, ThrowOnError>({
-    security: [
-        {
-            in: 'cookie',
-            name: '__Host-perpay_session',
-            type: 'apiKey'
-        },
-        {
-            in: 'cookie',
-            name: '__Host-perpay_csrf',
-            type: 'apiKey'
-        },
-        { name: 'X-CSRF-Token', type: 'apiKey' }
-    ],
-    url: '/api/admin/v1/settings/provider/application-key/actions/discard',
-    ...options,
-    headers: {
-        'Content-Type': 'application/json',
-        ...options.headers
-    }
-});
-export const updateNotificationSettings = <ThrowOnError extends boolean = false>(options: Options<UpdateNotificationSettingsData, ThrowOnError>): RequestResult<UpdateNotificationSettingsResponses, UpdateNotificationSettingsErrors, ThrowOnError> => (options.client ?? client).put<UpdateNotificationSettingsResponses, UpdateNotificationSettingsErrors, ThrowOnError>({
-    security: [
-        {
-            in: 'cookie',
-            name: '__Host-perpay_session',
-            type: 'apiKey'
-        },
-        {
-            in: 'cookie',
-            name: '__Host-perpay_csrf',
-            type: 'apiKey'
-        },
-        { name: 'X-CSRF-Token', type: 'apiKey' }
-    ],
-    url: '/api/admin/v1/settings/notifications',
-    ...options,
-    headers: {
-        'Content-Type': 'application/json',
-        ...options.headers
-    }
-});
 export const updateAdvancedSettings = <ThrowOnError extends boolean = false>(options: Options<UpdateAdvancedSettingsData, ThrowOnError>): RequestResult<UpdateAdvancedSettingsResponses, UpdateAdvancedSettingsErrors, ThrowOnError> => (options.client ?? client).put<UpdateAdvancedSettingsResponses, UpdateAdvancedSettingsErrors, ThrowOnError>({
     security: [
         {
@@ -799,48 +652,6 @@ export const updateAdvancedSettings = <ThrowOnError extends boolean = false>(opt
         { name: 'X-CSRF-Token', type: 'apiKey' }
     ],
     url: '/api/admin/v1/settings/advanced',
-    ...options,
-    headers: {
-        'Content-Type': 'application/json',
-        ...options.headers
-    }
-});
-export const rotateApiClientSecret = <ThrowOnError extends boolean = false>(options: Options<RotateApiClientSecretData, ThrowOnError>): RequestResult<RotateApiClientSecretResponses, RotateApiClientSecretErrors, ThrowOnError> => (options.client ?? client).post<RotateApiClientSecretResponses, RotateApiClientSecretErrors, ThrowOnError>({
-    security: [
-        {
-            in: 'cookie',
-            name: '__Host-perpay_session',
-            type: 'apiKey'
-        },
-        {
-            in: 'cookie',
-            name: '__Host-perpay_csrf',
-            type: 'apiKey'
-        },
-        { name: 'X-CSRF-Token', type: 'apiKey' }
-    ],
-    url: '/api/admin/v1/settings/api-key/actions/rotate',
-    ...options,
-    headers: {
-        'Content-Type': 'application/json',
-        ...options.headers
-    }
-});
-export const rotateWebhookSigningSecret = <ThrowOnError extends boolean = false>(options: Options<RotateWebhookSigningSecretData, ThrowOnError>): RequestResult<RotateWebhookSigningSecretResponses, RotateWebhookSigningSecretErrors, ThrowOnError> => (options.client ?? client).post<RotateWebhookSigningSecretResponses, RotateWebhookSigningSecretErrors, ThrowOnError>({
-    security: [
-        {
-            in: 'cookie',
-            name: '__Host-perpay_session',
-            type: 'apiKey'
-        },
-        {
-            in: 'cookie',
-            name: '__Host-perpay_csrf',
-            type: 'apiKey'
-        },
-        { name: 'X-CSRF-Token', type: 'apiKey' }
-    ],
-    url: '/api/admin/v1/settings/notification-key/actions/rotate',
     ...options,
     headers: {
         'Content-Type': 'application/json',
@@ -919,27 +730,6 @@ export const updateBackupSettings = <ThrowOnError extends boolean = false>(optio
         ...options.headers
     }
 });
-export const revealRuntimeSecret = <ThrowOnError extends boolean = false>(options: Options<RevealRuntimeSecretData, ThrowOnError>): RequestResult<RevealRuntimeSecretResponses, RevealRuntimeSecretErrors, ThrowOnError> => (options.client ?? client).post<RevealRuntimeSecretResponses, RevealRuntimeSecretErrors, ThrowOnError>({
-    security: [
-        {
-            in: 'cookie',
-            name: '__Host-perpay_session',
-            type: 'apiKey'
-        },
-        {
-            in: 'cookie',
-            name: '__Host-perpay_csrf',
-            type: 'apiKey'
-        },
-        { name: 'X-CSRF-Token', type: 'apiKey' }
-    ],
-    url: '/api/admin/v1/settings/secrets/{name}/actions/reveal',
-    ...options,
-    headers: {
-        'Content-Type': 'application/json',
-        ...options.headers
-    }
-});
 export const exportAdministratorOrders = <ThrowOnError extends boolean = false>(options: Options<ExportAdministratorOrdersData, ThrowOnError>): RequestResult<ExportAdministratorOrdersResponses, ExportAdministratorOrdersErrors, ThrowOnError> => (options.client ?? client).post<ExportAdministratorOrdersResponses, ExportAdministratorOrdersErrors, ThrowOnError>({
     security: [
         {
@@ -968,15 +758,6 @@ export const listAdministratorOrders = <ThrowOnError extends boolean = false>(op
             type: 'apiKey'
         }],
     url: '/api/admin/v1/orders',
-    ...options
-});
-export const getAdministratorOrderByMerchantNumber = <ThrowOnError extends boolean = false>(options: Options<GetAdministratorOrderByMerchantNumberData, ThrowOnError>): RequestResult<GetAdministratorOrderByMerchantNumberResponses, GetAdministratorOrderByMerchantNumberErrors, ThrowOnError> => (options.client ?? client).get<GetAdministratorOrderByMerchantNumberResponses, GetAdministratorOrderByMerchantNumberErrors, ThrowOnError>({
-    security: [{
-            in: 'cookie',
-            name: '__Host-perpay_session',
-            type: 'apiKey'
-        }],
-    url: '/api/admin/v1/orders/by-merchant-no/{merchantOrderNo}',
     ...options
 });
 export const getAdministratorOrder = <ThrowOnError extends boolean = false>(options: Options<GetAdministratorOrderData, ThrowOnError>): RequestResult<GetAdministratorOrderResponses, GetAdministratorOrderErrors, ThrowOnError> => (options.client ?? client).get<GetAdministratorOrderResponses, GetAdministratorOrderErrors, ThrowOnError>({
@@ -1180,27 +961,6 @@ export const createManualSettlement = <ThrowOnError extends boolean = false>(opt
         { name: 'X-CSRF-Token', type: 'apiKey' }
     ],
     url: '/api/admin/v1/reconciliation/settlements/manual',
-    ...options,
-    headers: {
-        'Content-Type': 'application/json',
-        ...options.headers
-    }
-});
-export const recordCollectedRefundDebit = <ThrowOnError extends boolean = false>(options: Options<RecordCollectedRefundDebitData, ThrowOnError>): RequestResult<unknown, RecordCollectedRefundDebitErrors, ThrowOnError> => (options.client ?? client).post<unknown, RecordCollectedRefundDebitErrors, ThrowOnError>({
-    security: [
-        {
-            in: 'cookie',
-            name: '__Host-perpay_session',
-            type: 'apiKey'
-        },
-        {
-            in: 'cookie',
-            name: '__Host-perpay_csrf',
-            type: 'apiKey'
-        },
-        { name: 'X-CSRF-Token', type: 'apiKey' }
-    ],
-    url: '/api/admin/v1/reconciliation/refunds',
     ...options,
     headers: {
         'Content-Type': 'application/json',
@@ -1881,15 +1641,6 @@ export const siteCreateAdministratorTestPayment = <ThrowOnError extends boolean 
         'Content-Type': 'application/json',
         ...options.headers
     }
-});
-export const siteGetAdministratorOrderByMerchantNumber = <ThrowOnError extends boolean = false>(options: Options<SiteGetAdministratorOrderByMerchantNumberData, ThrowOnError>): RequestResult<SiteGetAdministratorOrderByMerchantNumberResponses, SiteGetAdministratorOrderByMerchantNumberErrors, ThrowOnError> => (options.client ?? client).get<SiteGetAdministratorOrderByMerchantNumberResponses, SiteGetAdministratorOrderByMerchantNumberErrors, ThrowOnError>({
-    security: [{
-            in: 'cookie',
-            name: '__Host-perpay_session',
-            type: 'apiKey'
-        }],
-    url: '/api/admin/v1/sites/{clientId}/orders/by-merchant-no/{merchantOrderNo}',
-    ...options
 });
 export const siteGetAdministratorOrder = <ThrowOnError extends boolean = false>(options: Options<SiteGetAdministratorOrderData, ThrowOnError>): RequestResult<SiteGetAdministratorOrderResponses, SiteGetAdministratorOrderErrors, ThrowOnError> => (options.client ?? client).get<SiteGetAdministratorOrderResponses, SiteGetAdministratorOrderErrors, ThrowOnError>({
     security: [{

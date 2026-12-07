@@ -7,11 +7,10 @@ import { describe, it } from "node:test";
 import { AppDatabase } from "../src/database/database.ts";
 import { RuntimeSettingsService, RuntimeSettingsStore, SettingsError } from "../src/settings/index.ts";
 import { AlipayAccountStore, AlipayAccountService, AlipayAccountError, type AlipayAccountView } from "../src/alipay-accounts/index.ts";
-import { createLegacySettingsDatabase } from "./legacy-settings-fixture.ts";
 import { createLocalBackup, restoreLocalBackup } from "../src/backup/repository.ts";
 import { OrderService } from "../src/orders/service.ts";
-import { keyMaster, privatePem, platformPem, nextPlatformPem, providerInput, keyAudit } from "./application-key-fixture.ts";
-import { seedHistoricalSandboxAccount, seedHistoricalSandboxProvider } from "./historical-sandbox-fixture.ts";
+import { keyMaster, privatePem, platformPem, nextPlatformPem, keyAudit } from "./application-key-fixture.ts";
+import { seedHistoricalSandboxAccount } from "./historical-sandbox-fixture.ts";
 
 const code="https://qr.alipay.com/account_test";
 const edit=(account:AlipayAccountView,patch:Record<string,unknown>={})=>({
@@ -61,7 +60,7 @@ describe("Alipay account configuration",()=>{
       await assert.rejects(service.update(first.id,edit(first),keyAudit()),error=>error instanceof AlipayAccountError&&error.code==="alipay_account_revision_conflict");
       await assert.rejects(configured(service,"重复","app-b"),error=>error instanceof AlipayAccountError&&error.code==="alipay_account_app_conflict");
       await assert.rejects(service.create({name:"沙箱",environment:"SANDBOX" as never,app_id:"app-b"},keyAudit()),/不支持沙箱接入/);
-      const generations=new RuntimeSettingsService({store:new RuntimeSettingsStore(db,keyMaster)}).instanceView().provider_generations;
+      const generations=store.generationViews();
       assert.equal(generations.length,2);
       assert.equal(generations.filter(generation=>generation.active).length,2);
       assert.ok(generations.some(generation=>generation.provider_account_key===second.provider_account_key));
@@ -111,9 +110,7 @@ describe("Alipay account configuration",()=>{
       const settings=new RuntimeSettingsService({store:new RuntimeSettingsStore(db,keyMaster),alipayAccounts:guarded});
       assert.equal(settings.status().complete,false);
       assert.equal(settings.status().providerConfigured,false);
-      assert.equal(settings.instanceView().completion.complete,false);
-      assert.equal(settings.instanceView().provider?.environment,"SANDBOX");
-      assert.ok(settings.instanceView().provider_generations.every(generation=>!generation.active));
+      assert.ok(store.generationViews().every(generation=>!generation.active));
       await guarded.discardApplicationKey(account.id,{revision:before.revision,change_id:before.pending_application_key!.change_id},keyAudit());
       assert.equal(guarded.get(account.id).pending_application_key,null);
       assert.equal(guarded.get(account.id).application_key_fingerprint,before.application_key_fingerprint);
@@ -168,16 +165,12 @@ describe("Alipay account configuration",()=>{
   });
   it("deletes unused accounts while retaining immutable provider identity evidence",async()=>{
     await withAccounts(async({db,service})=>{
-      const settings=new RuntimeSettingsService({store:new RuntimeSettingsStore(db,keyMaster)});
-      await settings.saveProvider(providerInput(0),keyAudit());
-      await settings.saveCollectionCode({revision:1,code_payload:code},keyAudit());
+      const settings=new RuntimeSettingsService({store:new RuntimeSettingsStore(db,keyMaster),alipayAccounts:service});
       const account=await configured(service,"临时","delete-app");
       assert.equal(account.deletable,true);
       await service.remove(account.id,{revision:account.revision},keyAudit());
       assert.deepEqual(service.list(),[]);
       assert.equal(settings.status().complete,false);
-      assert.equal(settings.instanceView().completion.complete,false);
-      assert.equal(settings.instanceView().provider,null);
       assert.equal(db.integrityCheck().ok,true);
     });
   });
@@ -199,37 +192,6 @@ describe("Alipay account configuration",()=>{
       assert.equal(db.integrityCheck().ok,true);
     });
   });
-  it("reads a legacy sandbox singleton and migrates it without changing its gateway or binding",async()=>{
-    const directory=mkdtempSync(join(tmpdir(),"perpay-historical-sandbox-"));
-    const path=join(directory,"state.sqlite3");
-    const legacy=createLegacySettingsDatabase(path);
-    const settingsStore=new RuntimeSettingsStore(legacy.owner,keyMaster);
-    const settings=new RuntimeSettingsService({store:settingsStore});
-    settings.initialize();
-    await settings.saveProvider(providerInput(0),keyAudit());
-    seedHistoricalSandboxProvider(legacy.owner);
-    const before=settings.snapshot();
-    const unsupported=(error:unknown)=>error instanceof SettingsError&&error.code==="settings_not_configured";
-    assert.equal(settings.status().providerConfigured,false);
-    assert.equal(settings.view().provider!.environment,"SANDBOX");
-    await assert.rejects(settings.saveProvider(providerInput(before.revision),keyAudit()),unsupported);
-    await assert.rejects(settings.generateProviderApplicationKey(before.revision,keyAudit()),unsupported);
-    await assert.rejects(settings.regenerateProviderApplicationKey({revision:before.revision,change_id:randomUUID(),base_fingerprint:settings.view().application_key_fingerprint!},keyAudit()),unsupported);
-    assert.equal(settings.snapshot().activeProviderAccountKey,before.activeProviderAccountKey);
-    legacy.owner.close();
-    let upgraded:AppDatabase|null=null;
-    try {
-      upgraded=await AppDatabase.open(path,{masterKey:keyMaster});
-      const accounts=new AlipayAccountStore(upgraded,keyMaster);
-      const historical=accounts.view("default");
-      assert.equal(historical.environment,"SANDBOX");
-      assert.equal(historical.configured,false);
-      assert.equal(historical.provider_account_key,before.activeProviderAccountKey);
-      assert.equal(accounts.snapshot("default").provider!.privateKeyPem,before.provider!.privateKeyPem);
-      assert.equal(accounts.snapshot("default").provider!.endpoint,before.provider!.endpoint);
-      assert.equal(upgraded.integrityCheck().ok,true);
-    } finally {upgraded?.close();assert.ok(resolve(directory).startsWith(resolve(tmpdir())));rmSync(directory,{recursive:true,force:true});}
-  });
   it("restores the account runtime when entering a configuration change fails",async()=>{
     await withAccounts(async({store,service})=>{
       const account=await configured(service,"A","pause-error-app");
@@ -240,27 +202,6 @@ describe("Alipay account configuration",()=>{
       assert.deepEqual(service.get(account.id),account);
     });
   });
-  it("rejects legacy sandbox configuration and key operations even when its public key is missing",async()=>{
-    const directory=mkdtempSync(join(tmpdir(),"perpay-incomplete-sandbox-"));
-    const legacy=createLegacySettingsDatabase(join(directory,"state.sqlite3"));
-    try {
-      const store=new RuntimeSettingsStore(legacy.owner,keyMaster);
-      const settings=new RuntimeSettingsService({store});
-      settings.initialize();
-      await settings.generateProviderApplicationKey(0,keyAudit());
-      seedHistoricalSandboxProvider(legacy.owner,"incomplete-sandbox");
-      const before=settings.snapshot();
-      assert.equal(before.provider,null);
-      const unsupported=(error:unknown)=>error instanceof SettingsError&&error.code==="settings_not_configured";
-      await assert.rejects(settings.generateProviderApplicationKey(before.revision,keyAudit()),unsupported);
-      await assert.rejects(settings.regenerateProviderApplicationKey({revision:before.revision,change_id:randomUUID(),base_fingerprint:settings.view().application_key_fingerprint!},keyAudit()),unsupported);
-      await assert.rejects(settings.activateProviderApplicationKey({revision:before.revision,change_id:randomUUID(),platform_public_key:platformPem},keyAudit()),unsupported);
-      await assert.rejects(settings.saveProvider(providerInput(before.revision),keyAudit()),unsupported);
-      assert.equal(settings.snapshot().revision,before.revision);
-      assert.equal(settings.snapshot().activeProviderAccountKey,before.activeProviderAccountKey);
-      new RuntimeSettingsStore(legacy.owner,keyMaster).initialize();
-    } finally {legacy.owner.close();assert.ok(resolve(directory).startsWith(resolve(tmpdir())));rmSync(directory,{recursive:true,force:true});}
-  });
   it("reports completion only when one enabled account has all required settings",async()=>{
     await withAccounts(async({db,service})=>{
       const settings=new RuntimeSettingsService({store:new RuntimeSettingsStore(db,keyMaster),alipayAccounts:service});
@@ -269,14 +210,10 @@ describe("Alipay account configuration",()=>{
       assert.equal(settings.status().collectionConfigured,true);
       assert.equal(settings.status().providerConfigured,true);
       assert.equal(settings.status().complete,false);
-      assert.equal(settings.instanceView().completion.complete,false);
-      assert.equal(settings.instanceView().provider,null);
       account=await service.update(account.id,edit(account,{code_payload:"https://qr.alipay.com/complete_account"}),keyAudit());
       assert.equal(settings.status().complete,true);
-      assert.equal(settings.instanceView().completion.complete,true);
       await service.update(account.id,edit(account,{enabled:false}),keyAudit());
       assert.equal(settings.status().complete,false);
-      assert.equal(settings.instanceView().completion.complete,false);
     });
   });
   it("restores account-scoped pending and active keys through the real backup workflow",async()=>{
@@ -299,61 +236,5 @@ describe("Alipay account configuration",()=>{
       assert.deepEqual(new AlipayAccountStore(db,keyMaster).view(account.id),pending);
       assert.equal(db.integrityCheck().ok,true);
     }finally{db?.close();assert.ok(resolve(directory).startsWith(resolve(tmpdir())));rmSync(directory,{recursive:true,force:true});}
-  });
-});
-
-describe("legacy Alipay account upgrade",()=>{
-  it("preserves an invalid legacy QR payload for correction without making it available for new orders",async()=>{
-    const directory=mkdtempSync(join(tmpdir(),"perpay-alipay-invalid-upgrade-"));
-    const path=join(directory,"state.sqlite3");
-    const legacy=createLegacySettingsDatabase(path);
-    const settings=new RuntimeSettingsService({store:new RuntimeSettingsStore(legacy.owner,keyMaster)});
-    settings.initialize();
-    await settings.saveProvider(providerInput(0),keyAudit());
-    const invalid="https://legacy.example.test/not-an-alipay-code";
-    legacy.owner.write(db=>db.prepare("UPDATE runtime_configuration SET collection_code_payload=?,revision=revision+1,payment_revision=payment_revision+1 WHERE singleton_key=1").run(invalid));
-    legacy.owner.close();
-    let upgraded:AppDatabase|null=null;
-    try {
-      upgraded=await AppDatabase.open(path,{masterKey:keyMaster});
-      const currentSettings=new RuntimeSettingsService({store:new RuntimeSettingsStore(upgraded,keyMaster)});
-      currentSettings.initialize();
-      const accounts=currentSettings.accountService()!;
-      const account=accounts.get("default");
-      assert.equal(account.code_payload,invalid);
-      assert.equal(account.configured,false);
-      assert.equal(currentSettings.status().complete,false);
-      assert.equal(currentSettings.instanceView().completion.collection,false);
-      assert.equal(upgraded.integrityCheck().ok,true);
-      await accounts.update("default",edit(account,{code_payload:code}),keyAudit());
-      assert.equal(accounts.get("default").configured,true);
-      assert.equal(currentSettings.status().complete,true);
-    }finally{upgraded?.close();assert.ok(resolve(directory).startsWith(resolve(tmpdir())));rmSync(directory,{recursive:true,force:true});}
-  });
-  it("migrates encrypted active and pending keys and a site's collection assignment",async()=>{
-    const directory=mkdtempSync(join(tmpdir(),"perpay-alipay-migration-"));
-    const path=join(directory,"state.sqlite3");
-    const legacy=createLegacySettingsDatabase(path);
-    const settings=new RuntimeSettingsService({store:new RuntimeSettingsStore(legacy.owner,keyMaster),verifyProviderApplicationKey:async()=>undefined});
-    settings.initialize();
-    await settings.saveProvider(providerInput(0),keyAudit());
-    await settings.saveCollection({revision:settings.view().revision,code_payload:code,order_ttl_seconds:300,amount_offset_maximum_cents:99,amount_reuse_cooldown_seconds:600},keyAudit());
-    const before=settings.view();
-    const pending=await settings.regenerateProviderApplicationKey({revision:before.revision,change_id:randomUUID(),base_fingerprint:before.application_key_fingerprint!},keyAudit());
-    const oldPrivate=settings.snapshot().provider!.privateKeyPem;
-    legacy.owner.close();
-    let upgraded:AppDatabase|null=null;
-    try {
-      upgraded=await AppDatabase.open(path,{masterKey:keyMaster});
-      const store=new AlipayAccountStore(upgraded,keyMaster);
-      const account=store.view("default");
-      assert.equal(account.configured,true);
-      assert.equal(account.application_key_fingerprint,before.application_key_fingerprint);
-      assert.deepEqual(account.pending_application_key,pending.settings.pending_application_key);
-      assert.equal(store.snapshot("default").provider!.privateKeyPem,oldPrivate);
-      const site=upgraded.read(db=>JSON.parse(String(db.prepare("SELECT configuration FROM sites WHERE client_id='default'").get()!.configuration)));
-      assert.deepEqual(site.collection,{mode:"FIXED",accounts:[{account_id:"default",weight:1}]});
-      assert.equal(upgraded.integrityCheck().ok,true);
-    }finally{upgraded?.close();assert.ok(resolve(directory).startsWith(resolve(tmpdir())));rmSync(directory,{recursive:true,force:true});}
   });
 });

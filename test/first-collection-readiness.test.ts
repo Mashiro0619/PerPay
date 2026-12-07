@@ -26,7 +26,10 @@ it("blocks readiness and new payments until an actual provider scan succeeds", a
     pageNo: 1, pageSize: input.pageSize, totalSize: 0, hasMore: false, details: [], traceId: "first-scan-test",
     rawResponse: { status: 200, headers: {}, body: "{\"total_size\":0}", traceId: "first-scan-test", signatureVerified: true },
   }));
-  const runtime = new RuntimeController({ database: services.database, orders: services.orders, ledger, reconciliation, webhooks, clock: () => now });
+  const runtime = new RuntimeController({
+    database: services.database, orders: services.orders, ledger, reconciliation, webhooks,
+    sites: services.sites, accounts: () => services.accountStore.snapshots(), clock: () => now,
+  });
   try {
     await runtime.start(services.settings.instanceSnapshot());
     await runtime.triggerReconciliation("first-scan-test");
@@ -91,7 +94,10 @@ it("counts a slow successful scan against collection freshness before accepting 
       rawResponse: { status: 200, headers: {}, body: "{\"total_size\":0}", traceId: "slow-scan-test", signatureVerified: true },
     };
   });
-  const runtime = new RuntimeController({ database: services.database, orders: services.orders, ledger, reconciliation, webhooks, clock: () => now });
+  const runtime = new RuntimeController({
+    database: services.database, orders: services.orders, ledger, reconciliation, webhooks,
+    sites: services.sites, accounts: () => services.accountStore.snapshots(), clock: () => now,
+  });
   try {
     const app = createApp({
       ...services, ledger, reconciliation, webhookStore: webhooks, startedAt: new Date(startedAt), clock: () => now,

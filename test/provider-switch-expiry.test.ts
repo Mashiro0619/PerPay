@@ -104,7 +104,7 @@ for (const { materialize, tailPayment, reloadPolicy, name } of scenarios) it(`pr
     for (const clientId of [null, site.clientId]) {
       const analytics = systemAnalytics(db, 7, now, clientId);
       assert.equal(analytics.pending.orders, 1);
-      assert.equal(analytics.orders.expired, 0);
+      assert.equal(analytics.orders.unpaid, 1);
     }
 
     now = order.checkout.expiresAt;
@@ -115,7 +115,7 @@ for (const { materialize, tailPayment, reloadPolicy, name } of scenarios) it(`pr
       for (const clientId of [null, site.clientId]) {
         const analytics = systemAnalytics(db, 7, time, clientId);
         assert.equal(analytics.pending.orders, 0);
-        assert.equal(analytics.orders.expired, 1);
+        assert.equal(analytics.orders.unpaid, 1);
       }
     }
     assert.throws(() => runtime!.assertAccountProviderSwitchAllowed(store.snapshot(account.id)),

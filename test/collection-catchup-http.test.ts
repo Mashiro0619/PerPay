@@ -20,7 +20,7 @@ import { ReconciliationStore } from "../src/reconciliation/store.ts";
 import { RuntimeController } from "../src/runtime/controller.ts";
 import { signApiRequest } from "../src/security/api-signature.ts";
 import { RuntimeSettingsService, RuntimeSettingsStore } from "../src/settings/index.ts";
-import { createConfiguredLegacyHttpServices, HTTP_TEST_ADMIN_PASSWORD } from "./http-fixture.ts";
+import { createConfiguredHttpServices, HTTP_TEST_ADMIN_PASSWORD } from "./http-fixture.ts";
 
 it("keeps readiness and both payment entry points closed until a restarted scanner catches up", async (context) => {
   const directory = mkdtempSync(join(tmpdir(), "perpay-catchup-http-"));
@@ -48,11 +48,12 @@ it("keeps readiness and both payment entry points closed until a restarted scann
     rawResponse: { status: 200, headers: {}, body: "{\"total_size\":0}", traceId: "catchup-http-test", signatureVerified: true },
   });
   try {
-    const historical = await createConfiguredLegacyHttpServices({
+    const historical = await createConfiguredHttpServices({
       directory, apiSecret, collectionCodePayload: "https://qr.alipay.com/catchup-http-test",
     });
-    database = historical.database;
-    const historicalLedger = new LedgerStore(database);
+    const histDb = historical.database;
+    database = histDb;
+    const historicalLedger = new LedgerStore(histDb);
     const binding = historicalLedger.activeProviderIdentity()!;
     const scanner = new LedgerIngestService({
       provider: { queryPage: emptyPage }, store: historicalLedger,
@@ -62,7 +63,7 @@ it("keeps readiness and both payment entry points closed until a restarted scann
     });
     assert.equal((await scanner.run("before-downtime")).status, "COMPLETED");
     const previousEnd = historicalLedger.getCursor(binding.providerAccountKey)!.windowEnd;
-    database.close();
+    histDb.close();
     clock.mock.restore();
     sqliteClock.mock.restore();
 
@@ -73,7 +74,7 @@ it("keeps readiness and both payment entry points closed until a restarted scann
     const sites = settingsStore.siteStore()!;
     const identity = new IdentityService(database);
     await identity.initialize();
-    const orders = new OrderService(database, () => settings.instanceSnapshot(), undefined, sites, "default");
+    const orders = new OrderService(database, () => settings.instanceSnapshot(), undefined, sites, "default", { accounts: () => settings.accountService()!.store().snapshots() });
     const ledger = new LedgerStore(database);
     const reconciliation = new ReconciliationStore(database);
     const webhooks = new WebhookStore(database);
@@ -83,7 +84,11 @@ it("keeps readiness and both payment entry points closed until a restarted scann
       if (++requests > 1) await scansPaused;
       return emptyPage(input);
     });
-    runtime = new RuntimeController({ database, orders, ledger, reconciliation, webhooks, clock: () => now });
+    runtime = new RuntimeController({
+      database, orders, ledger, reconciliation, webhooks, sites,
+      accounts: () => settings.accountService()!.store().snapshots(),
+      clock: () => now,
+    });
     const controller = runtime;
     const app = createApp({
       config: historical.config, database, identity, settings, orders, sites,

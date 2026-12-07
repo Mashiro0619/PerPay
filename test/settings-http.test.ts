@@ -35,9 +35,8 @@ describe("advanced settings HTTP contract", () => {
     });
     try {
       const app = createApp({ config, database, identity, settings, orders, startedAt: new Date(0) });
-      assert.equal(settings.instanceView().completion.complete, true);
-      assert.equal(settings.instanceView().completion.sites, true);
-      assert.equal(settings.instanceView().completion.next_step, null);
+      assert.equal(settings.status().complete, true);
+      assert.equal(settings.siteStore()!.list().length, 1);
       const headers = await loginHeaders(app);
       const response = await app.request("/api/admin/v1/system/status", { headers });
       assert.equal(response.status, 200);
@@ -79,11 +78,12 @@ describe("advanced settings HTTP contract", () => {
         data: { secret: apiSecret },
       });
 
+      const initialRev = settings.instanceView().revision;
       const saved = await app.request("/api/admin/v1/settings/advanced", {
         method: "PUT",
         headers: elevatedHeaders,
         body: JSON.stringify({
-          revision: 3,
+          revision: initialRev,
           checkout_key_rotation_days: 30,
           checkout_terminal_observation_seconds: 3_600,
         }),
@@ -100,8 +100,9 @@ describe("advanced settings HTTP contract", () => {
           };
         };
       };
-      assert.equal(savedBody.data.revision, 4);
-      assert.equal(savedBody.data.payment_revision, 2);
+      const initialPayRev = settings.instanceView().payment_revision;
+      assert.equal(savedBody.data.revision, initialRev + 1);
+      assert.equal(savedBody.data.payment_revision, initialPayRev);
       assert.deepEqual(savedBody.data.advanced, {
         checkout_key_rotation_days: 30,
         checkout_terminal_observation_seconds: 3_600,
@@ -111,7 +112,7 @@ describe("advanced settings HTTP contract", () => {
         method: "PUT",
         headers: elevatedHeaders,
         body: JSON.stringify({
-          revision: 3,
+          revision: initialRev,
           checkout_key_rotation_days: 60,
           checkout_terminal_observation_seconds: 7_200,
         }),
@@ -149,7 +150,7 @@ describe("advanced settings HTTP contract", () => {
         checkout_key_rotation_days: 30,
         checkout_terminal_observation_seconds: 3_600,
         payment_revision_changed: false,
-        revision: 4,
+        revision: initialRev + 1,
       });
       const storedContext = JSON.parse(audit.context_json) as StoredAuditContext;
       assert.equal(storedContext.version, 1);
@@ -179,15 +180,16 @@ describe("backup settings HTTP contract", () => {
     const app = createApp({ config, database, identity, settings, orders, startedAt: new Date(0) });
     try {
       const headers = await loginHeaders(app);
+      const before = settings.instanceView();
       const response = await app.request("/api/admin/v1/settings/backup", {
         method: "PUT",
         headers,
-        body: JSON.stringify({ revision: 3, interval_seconds: 7_200, keep_count: 14 }),
+        body: JSON.stringify({ revision: before.revision, interval_seconds: 7_200, keep_count: 14 }),
       });
       assert.equal(response.status, 200);
       const body = await response.json() as { data: { revision: number; payment_revision: number; backup: { interval_seconds: number; keep_count: number } } };
-      assert.equal(body.data.revision, 4);
-      assert.equal(body.data.payment_revision, 2);
+      assert.equal(body.data.revision, before.revision + 1);
+      assert.equal(body.data.payment_revision, before.payment_revision);
       assert.deepEqual(body.data.backup, { interval_seconds: 7_200, keep_count: 14 });
     } finally {
       database.close();
@@ -460,9 +462,7 @@ describe("actionable collection configuration errors", () => {
       const account = settings.accountService()!.get("default");
       assert.equal(account.configured, false);
       assert.equal(account.code_payload, "not-a-payment-code");
-      const view = settings.instanceView();
-      assert.equal(view.completion.collection, false); assert.equal(view.completion.complete, false);
-      assert.equal(view.collection?.code_payload, "not-a-payment-code");
+      assert.equal(settings.status().complete, false);
       const app = createApp({ config, database, identity, settings, orders, startedAt: new Date(0) });
       const response = await app.request("/readyz"); assert.equal(response.status, 503);
     } finally {

@@ -639,11 +639,8 @@ describe("administrator work item projection", () => {
       ]) {
         const legacyCursor = Buffer.from(parts.join("\n")).toString("base64url");
         const response = await app.request("/api/admin/v1/work-items?cursor=" + legacyCursor, { headers: { cookie } });
-        assert.equal(response.status, 200);
-        assert.deepEqual(((await response.json()) as WorkPage).data.map((item) => item.resource_id), seen.slice(1));
-        const unsupported = await app.request("/api/admin/v1/work-items?sort_by=priority&cursor=" + legacyCursor, { headers: { cookie } });
-        assert.equal(unsupported.status, 422);
-        assert.equal(await errorCode(unsupported), "validation_failed");
+        assert.equal(response.status, 422);
+        assert.equal(await errorCode(response), "validation_failed");
       }
 
       const financial = await app.request(

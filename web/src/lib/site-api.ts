@@ -155,7 +155,6 @@ export function fetchOrders(
   return result(api.listAdministratorOrders({ query, signal }));
 }
 
-/** Always calls the global export route (with api_client_id when scoped) so read-only demo export remains allowed. */
 export function exportOrdersCsv(
   clientId: string | null,
   body: {
@@ -169,12 +168,19 @@ export function exportOrdersCsv(
     checkout_status?: "OPEN" | "EXPIRED" | "CLOSED";
   },
 ): Promise<Blob> {
+  if (clientId) {
+    const { api_client_id: _omit, ...rest } = body;
+    return csvResult(
+      api.siteExportAdministratorOrders({
+        path: { clientId },
+        body: rest,
+        parseAs: "text",
+      }),
+    );
+  }
   return csvResult(
     api.exportAdministratorOrders({
-      body: {
-        ...body,
-        ...(clientId ? { api_client_id: clientId } : {}),
-      },
+      body,
       parseAs: "text",
     }),
   );
@@ -189,24 +195,6 @@ export function fetchOrderDetail(
     return result(api.siteGetAdministratorOrder({ path: { clientId, orderId }, signal }));
   }
   return result(api.getAdministratorOrder({ path: { orderId }, signal }));
-}
-
-export function fetchOrderByMerchantNo(
-  clientId: string,
-  merchantOrderNo: string,
-  useSiteScope: boolean,
-  signal?: AbortSignal,
-): Promise<AdminOrderDetailEnvelope> {
-  if (useSiteScope) {
-    return result(api.siteGetAdministratorOrderByMerchantNumber({ path: { clientId, merchantOrderNo }, signal }));
-  }
-  return result(
-    api.getAdministratorOrderByMerchantNumber({
-      path: { merchantOrderNo },
-      query: { api_client_id: clientId },
-      signal,
-    }),
-  );
 }
 
 export function orderCheckoutRedirectUrl(clientId: string | null, orderId: string): string {

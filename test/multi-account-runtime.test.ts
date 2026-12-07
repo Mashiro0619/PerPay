@@ -336,8 +336,8 @@ describe("multi-account HTTP payment readiness", () => {
       assert.equal(status.ledger.conflicts.open, 2);
       assert.equal(status.reconciliation.exceptions.provider_account_key, null);
       assert.equal(status.reconciliation.exceptions.open, 2);
-      const generations = (await (await f.admin("settings")).json() as { data: { provider_generations: unknown[] } }).data.provider_generations;
-      assert.equal(generations.length, 2);
+      const listedAccounts = (await (await f.admin("alipay-accounts")).json() as { data: unknown[] }).data;
+      assert.equal(listedAccounts.length, 2);
     } finally { f.close(); }
   });
 });

@@ -42,7 +42,7 @@ it("merges HTTP checks from different websites into one protected scan and await
       confirmations++; await reconcile.promise; return verifyOrder.call(this, id);
     });
     const ledger = new LedgerStore(f.database), reconciliation = new ReconciliationStore(f.database), webhooks = new WebhookStore(f.database);
-    runtime = new RuntimeController({ database: f.database, orders: f.orders, sites: f.sites, ledger, reconciliation, webhooks, clock: f.now });
+    runtime = new RuntimeController({ database: f.database, orders: f.orders, sites: f.sites, accounts: () => f.settings.accountService()!.store().snapshots(), ledger, reconciliation, webhooks, clock: f.now });
     const current = runtime;
     const snapshot = f.settings.instanceSnapshot();
     await current.start(snapshot);

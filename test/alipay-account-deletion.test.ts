@@ -24,7 +24,7 @@ function services(database: AppDatabase) {
     settings.siteStore()!, undefined, { accounts: () => store.snapshots() });
   const runtime = new RuntimeController({ database, orders,
     ledger: new LedgerStore(database), reconciliation: new ReconciliationStore(database),
-    webhooks: new WebhookStore(database), sites: settings.siteStore(), accounts: () => store.snapshots() });
+    webhooks: new WebhookStore(database), sites: settings.siteStore()!, accounts: () => store.snapshots() });
   const accounts = new AlipayAccountService({ store,
     onMutationStarted: id => runtime.beginAccountTransition(id),
     onApplied: id => runtime.applyAccounts(id),

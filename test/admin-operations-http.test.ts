@@ -36,11 +36,10 @@ describe("administrator operation HTTP contracts", () => {
       assert.equal(first.refund_mark.updated_by, "admin"); assert.equal(first.refund_mark.note, body.note);
       const replay = await okData(await mark(fixture, auth, order.orderId, body));
       assert.deepEqual(replay, first);
-      for (const path of ["/api/admin/v1/orders/" + order.orderId, "/api/admin/v1/orders/by-merchant-no/" + order.merchantOrderNo + "?api_client_id=default"]) {
-        const detail = await okData<Record<string, any>>(await fixture.app.request(path, { headers: { cookie: auth.cookie } }));
-        assert.deepEqual(detail.refund_mark, first.refund_mark); assert.equal(detail.refund_mark_history.length, 1);
-        assert.equal(detail.version, order.version + 1); assert.equal(detail.refund.status, "NONE");
-      }
+      const detail = await okData<Record<string, any>>(await fixture.app.request("/api/admin/v1/orders/" + order.orderId, { headers: { cookie: auth.cookie } }));
+      assert.deepEqual(detail.refund_mark, first.refund_mark); assert.equal(detail.refund_mark_history.length, 1);
+      assert.equal(detail.version, order.version + 1); assert.equal(detail.refund.status, "NONE");
+      assert.equal((await fixture.app.request("/api/admin/v1/orders/by-merchant-no/" + order.merchantOrderNo + "?api_client_id=default", { headers: { cookie: auth.cookie } })).status, 404);
       const list = await okData<Array<Record<string, any>>>(await fixture.app.request("/api/admin/v1/orders", { headers: { cookie: auth.cookie } }));
       assert.deepEqual(list[0]?.refund_mark, first.refund_mark);
       const event = fixture.database.read((connection) => connection.prepare("SELECT outbox_event_id FROM outbox_events WHERE aggregate_id = ?").get(order.orderId)) as { outbox_event_id: string };
@@ -98,7 +97,6 @@ describe("administrator operation HTTP contracts", () => {
         { method: "POST", path: "/api/admin/v1/work-items/actions/ignore-all", body: { operation_id: randomUUID(), type: "ALL" } },
         { method: "POST", path: "/api/admin/v1/work-items/FINANCIAL_EXCEPTION/" + randomUUID() + "/actions/restore", body: { operation_id: randomUUID() } },
         { method: "PUT", path: "/api/admin/v1/orders/" + order.orderId + "/refund-mark", body: { operation_id: randomUUID(), version: 0, marked: true } },
-        { method: "POST", path: "/api/admin/v1/reconciliation/refunds", body: { financial_operation_id: randomUUID(), order_id: order.orderId, ledger_entry_id: randomUUID(), reason: "legacy client" } },
       ];
       for (const endpoint of endpoints) {
         const headers = financialHeaders(auth);
@@ -130,8 +128,6 @@ describe("administrator operation HTTP contracts", () => {
       const runtime = await okData<Record<string, any>>(await fixture.app.request("/api/admin/v1/system/status", { headers: { cookie: auth.cookie } }));
       assert.equal(runtime.reconciliation.exceptions.open, 25);
       assert.deepEqual(runtime.work_items, { total: 0, financial_exceptions: 0, ledger_conflicts: 0, notification_failures: 0 });
-      const analytics = await okData<Record<string, any>>(await fixture.app.request("/api/admin/v1/system/analytics", { headers: { cookie: auth.cookie } }));
-      assert.equal(analytics.pending.exceptions, 25);
       const ignored = await fixture.app.request("/api/admin/v1/work-items?visibility=IGNORED&type=FINANCIAL_EXCEPTION&limit=2", { headers: { cookie: auth.cookie } });
       const ignoredBody = await ignored.json() as { data: Array<Record<string, any>>; page: { next_cursor: string } };
       assert.equal(ignoredBody.data.length, 2); assert.ok(ignoredBody.page.next_cursor);
@@ -172,8 +168,6 @@ describe("administrator operation HTTP contracts", () => {
       const summary = fixture.reconciliation.exceptionSummary(fixture.services.settings.instanceSnapshot().activeProviderAccountKey!);
       assert.equal(summary.open, 0); assert.equal(summary.resolved, 0); assert.equal(summary.total, 2);
       assert.equal(adminWorkItemPage(fixture.database, { type: "ALL", cursor: null, limit: 20 }).items.length, 0);
-      const analytics = await okData<Record<string, any>>(await fixture.app.request("/api/admin/v1/system/analytics", { headers: { cookie: auth.cookie } }));
-      assert.equal(analytics.pending.exceptions, 0);
       assert.equal(fixture.reconciliation.ledgerEntry(debit.ledgerEntryId)?.state, "UNALLOCATED");
       assert.equal(fixture.database.integrityCheck().ok, true);
     });

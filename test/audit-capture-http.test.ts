@@ -20,7 +20,7 @@ async function fixture() {
     collectionCodePayload: "https://qr.alipay.com/capture-test", identityClock: () => now,
     environment: { PERPAY_TRUSTED_PROXY_CIDRS: "127.0.0.1/32" } });
   now = Date.now();
-  const orders = new OrderService(services.database, () => services.settings.instanceSnapshot(), () => now, services.sites, "default");
+  const orders = new OrderService(services.database, () => services.settings.instanceSnapshot(), () => now, services.sites, "default", { accounts: () => services.accountStore.snapshots() });
   orders.initialize();
   const activity = new ActivityRecorder({ database: services.database, clock: () => now });
   const app = createApp({ ...services, orders, activity, clock: () => now, startedAt: new Date(now) });

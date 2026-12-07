@@ -24,7 +24,7 @@ for (const state of ["UNPAID", "CONFIRMED", "CLOSED", "EXPIRED", "DISPUTED", "UN
           retry_maximum_seconds: 600,
         }, { actorId: "admin" });
         let now = baseTime + 1000;
-        const orders = new OrderService(database, () => services.settings.instanceSnapshot(), () => now, services.sites, "default");
+        const orders = new OrderService(database, () => services.settings.instanceSnapshot(), () => now, services.sites, "default", { accounts: () => services.accountStore.snapshots() });
         const order = orders.create(createOrderRequestSchema.parse({
           idempotency_key: "checkout-return-" + state,
           merchant_order_no: "checkout-return-" + state,

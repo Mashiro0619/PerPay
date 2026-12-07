@@ -66,7 +66,7 @@ it("retains each confirmation amount across Beijing midnight, reversal and confi
       assert.equal(overview.data.find(site => site.client_id === alpha.clientId)!.confirmed_count, 2);
       assert.equal(overview.data.find(site => site.client_id === alpha.clientId)!.confirmed_amount_cents, firstAmount + nextAmount);
       assert.equal(overview.data.find(site => site.client_id === beta.clientId)!.confirmed_amount_cents, otherAmount);
-      assert.equal(overview.max_confirmed_amount_cents, Math.max(firstAmount + nextAmount, otherAmount));
+      assert.equal(overview.total_confirmed_amount_cents, firstAmount + nextAmount + otherAmount);
     }
     assert.equal(f.database.integrityCheck().ok, true);
   } finally { f.close(); }

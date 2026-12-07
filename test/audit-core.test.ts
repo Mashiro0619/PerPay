@@ -215,7 +215,7 @@ describe("permanent audit context and transaction integrity", () => {
   it("audits real order creation, closure and expiry once without changing idempotency fingerprints", async () => {
     await withHttpFixture(async fixture => {
       let now = Date.now();
-      const orders = new OrderService(fixture.database, () => fixture.services.settings.instanceSnapshot(), () => now, fixture.services.sites, "default");
+      const orders = new OrderService(fixture.database, () => fixture.services.settings.instanceSnapshot(), () => now, fixture.services.sites, "default", { accounts: () => fixture.services.accountStore.snapshots() });
       orders.initialize();
       const request = createOrderRequestSchema.parse({ idempotency_key: "audit-order-idempotency", merchant_order_no: "audit-order-merchant", amount_cents: 2_000, product_name: "审计测试订单" });
       const scope = createAuditContext({ actorType: "API_CLIENT", actorId: "default", requestId: "first-request", sourceAddress: "192.0.2.70", userAgent: "Client/1" });

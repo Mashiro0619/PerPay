@@ -233,23 +233,16 @@ describe("checkout enhancements HTTP & SSR integration", () => {
     }
   });
 
-  it("strips legacy boolean checkout_show_qr_tools while rejecting malformed values", () => {
-    const parsed = siteDisplaySchema.parse({
-      checkout_name: "老版本站点",
-      checkout_help_url: null,
-      checkout_show_product_name: true,
-      checkout_show_qr_tools: false,
-    });
-    assert.equal("checkout_show_qr_tools" in parsed, false);
-    assert.equal(parsed.checkout_name, "老版本站点");
-
-    const invalid = siteDisplaySchema.safeParse({
-      checkout_name: "异常站点",
-      checkout_help_url: null,
-      checkout_show_product_name: true,
-      checkout_show_qr_tools: "invalid",
-    });
-    assert.equal(invalid.success, false);
+  it("rejects retired checkout_show_qr_tools key", () => {
+    for (const value of [false, "invalid"]) {
+      const result = siteDisplaySchema.safeParse({
+        checkout_name: "老版本站点",
+        checkout_help_url: null,
+        checkout_show_product_name: true,
+        checkout_show_qr_tools: value,
+      });
+      assert.equal(result.success, false);
+    }
   });
 
   it("suppresses public adjustment_hint when checkout_show_amount_adjustment is false", () => {

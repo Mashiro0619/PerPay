@@ -2,7 +2,7 @@ import { assertSiteOrder, assertSiteResource, assertSiteLedger, SITE_ADMIN_ROUTE
 import { AlipayAccountError, alipayAccountIdSchema, createAlipayAccountInputSchema, updateAlipayAccountInputSchema, type AlipayAccountView } from "../alipay-accounts/model.ts";
 import type { AlipayAccountService } from "../alipay-accounts/service.ts";
 import { siteOverview } from "./site-overview.ts";
-import { collectionCodeInputSchema, providerApplicationInputSchema, instanceDisplayInputSchema, isProductionProvider } from "../settings/model.ts";
+import { instanceDisplayInputSchema, isProductionProvider } from "../settings/model.ts";
 import { SiteError, type SiteStore } from "../sites/store.ts";
 import { registerEpayRoutes } from "../epay/http.ts";
 import { Readable } from "node:stream";
@@ -23,10 +23,10 @@ import { adminOrderNotificationSummaries } from "./admin-order-notification-summ
 import { readManualCandidateQuery } from "./manual-candidates.ts";
 import type { ManualRecommendation } from "../reconciliation/manual-candidates.ts";
 import { MATCH_SORT_FIELDS, CONFLICT_SORT_FIELDS, EXCEPTION_SORT_FIELDS, WORK_ITEM_SORT_FIELDS, type MatchSort, type ConflictSort, type ExceptionSort, type WorkItemSort } from "../shared/list-query.ts";
-import { ListQueryError, readListQuery, isDefaultQuery, ORDER_SORT_FIELDS, DELIVERY_SORT_FIELDS, type ListQuery, type OrderSort, type DeliverySort } from "../shared/list-query.ts";
+import { ListQueryError, readListQuery, ORDER_SORT_FIELDS, DELIVERY_SORT_FIELDS, type ListQuery, type OrderSort, type DeliverySort } from "../shared/list-query.ts";
 import { encodeListCursor, decodeListCursor } from "./list-cursor.ts";
 import { readAdminLedgerPage, readAdminLedgerDetail } from "../ledger/admin-query.ts";
-import { adminLedgerEntryAccount, adminLedgerEntryEnvironment, resolveAdminLedgerEnvironment, readAdminLedgerPageQuery, encodeAdminLedgerCursor } from "./admin-ledger-query.ts";
+import { adminLedgerEntryAccount, adminLedgerEntryEnvironment, readAdminLedgerPageQuery, encodeAdminLedgerCursor } from "./admin-ledger-query.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 
 import type { HttpBindings } from "@hono/node-server";
@@ -74,7 +74,6 @@ import { digestCheckoutToken, isCanonicalCheckoutToken } from "../orders/checkou
 import { OrderError, type CreateOrderResult, type OrderErrorCode, type OrderService } from "../orders/service.ts";
 import {
   financialDecisionRequestSchema,
-  linkedFinancialDecisionRequestSchema,
   manualSettlementRequestSchema,
   ReconciliationError,
   type FinancialDecisionResult,
@@ -121,20 +120,13 @@ import type {
 import {
   advancedSettingsInputSchema,
   backupSettingsInputSchema,
-  displaySettingsInputSchema,
-  collectionSettingsInputSchema,
-  providerSettingsInputSchema,
   regenerateProviderApplicationKeySchema,
   activateProviderApplicationKeySchema,
   applicationKeyChangeActionSchema,
-  RUNTIME_SECRET_NAMES,
   RuntimeSettingsService,
   SettingsError,
-  webhookSettingsInputSchema,
-  type RuntimeSecretName,
 } from "../settings/index.ts";
 import { SettingsFieldError } from "../settings/validation.ts";
-import { collectionCodeError } from "../shared/collection-code.ts";
 import { APP_VERSION } from "../version.ts";
 import {
   OfficialUpdateChecker,
@@ -239,7 +231,6 @@ const tokenProtectedSetupSchema = setupSchema.required({ setup_token: true });
 const settingsRevisionSchema = z.object({ revision: z.number().int().nonnegative() }).strict();
 const emptyObjectSchema = z.object({}).strict();
 const sessionIdSchema = z.uuid();
-const runtimeSecretNames = new Set<string>(RUNTIME_SECRET_NAMES);
 
 const testPaymentRequestSchema = z.object({
   api_client_id: siteClientIdSchema.optional(),
@@ -658,7 +649,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
         demoMode: dependencies.demoMode ?? false,
         acceptLanguage,
         systemName: checkout?.display?.name ?? publicSystemName(dependencies),
-        helpUrl: checkout?.display ? checkout.display.help_url : publicCheckoutHelp(dependencies),
+        helpUrl: checkout?.display ? checkout.display.help_url : publicCheckoutHelp(),
         notFoundDetail: publicCheckoutNotFoundDetail(dependencies),
       checkoutToken: token,
       internalReturnUrl: new URL(
@@ -666,7 +657,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
         dependencies.config.publicOrigin,
       ).href,
       checkout,
-      showProductName: checkout?.display?.show_product_name ?? checkoutProductNameVisible(dependencies),
+      showProductName: checkout?.display?.show_product_name ?? checkoutProductNameVisible(),
       qrImageUrl: checkout?.paymentInstructions === null || checkout === null
         ? null
         : `/api/public/v1/checkouts/${encodeURIComponent(token)}/qr.svg`,
@@ -1145,21 +1136,6 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   });
 
   app.get(
-    "/api/admin/v1/orders/by-merchant-no/:merchantOrderNo",
-    adminSession,
-    (context) => {
-      const parsed = merchantOrderNumberSchema.safeParse(context.req.param("merchantOrderNo"));
-      if (!parsed.success) throw orderNotFoundHttpError();
-      const values = adminQuery(context);
-      const clientIds = values.getAll("api_client_id");
-      if (dependencies.sites && (clientIds.length !== 1 || !siteClientIdSchema.safeParse(clientIds[0]).success)) throw new HttpApiError(422, "validation_failed", "请指定商户订单号所属的业务网站");
-      const service = dependencies.sites ? dependencies.orders.forSite(clientIds[0]!) : dependencies.orders;
-      const order = service.adminGetByMerchantOrderNumber(parsed.data);
-      return context.json({ data: { ...serializeAdminOrderDetail(order, dependencies.database, dependencies.reconciliation), refund_mark: adminRefundMarks(dependencies.database, [order.orderId]).get(order.orderId)!, refund_mark_history: adminRefundMarkHistory(dependencies.database, order.orderId) } });
-    },
-  );
-
-  app.get(
     "/api/admin/v1/orders/:orderId/notifications/deliveries",
     adminSession,
     (context) => {
@@ -1243,8 +1219,8 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       return context.json({ data: rows.map(serializeSite), page: { next_cursor: rows.length === Number(rawLimit) ? rows.at(-1)!.clientId : null } });
     });
     app.post("/api/admin/v1/sites", adminSession, financialWrite, async context => {
-      const { data: body, raw } = await readJsonWithRaw(context, createSiteInputSchema, MAX_SITE_JSON_BODY_BYTES);
-      const result = sites.create(body, siteWrite(context), Date.now(), { rawInput: raw });
+      const body = await readJson(context, createSiteInputSchema, MAX_SITE_JSON_BODY_BYTES);
+      const result = sites.create(body, siteWrite(context), Date.now());
       context.header("location", "/api/admin/v1/sites/" + encodeURIComponent(result.clientId));
       return context.json({ data: serializeSite(result) }, 201);
     });
@@ -1374,11 +1350,6 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   });
 
   if (alipayAccounts) {
-    for (const path of ["/api/admin/v1/settings/provider", "/api/admin/v1/settings/provider/*", "/api/admin/v1/settings/collection"]) {
-      app.use(path, adminSession, financialWrite, () => {
-        throw new HttpApiError(410, "alipay_settings_moved", "支付宝配置已迁移到“支付宝账号”，请打开对应账号后修改。");
-      });
-    }
     const accountId = (context: Context<AppEnvironment>) => {
       const parsed = alipayAccountIdSchema.safeParse(context.req.param("accountId"));
       if (!parsed.success) throw new HttpApiError(404, "alipay_account_not_found", "支付宝账号不存在。");
@@ -1468,110 +1439,6 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   );
 
   app.put(
-    "/api/admin/v1/settings/collection",
-    adminSession,
-    financialWrite,
-    async (context) => {
-      const bytes = await readBodyLimited(context, MAX_JSON_BODY_BYTES);
-      const input = parseJsonBytes(bytes, z.unknown());
-      const legacy = !dependencies.sites && input !== null && typeof input === "object" && "order_ttl_seconds" in input;
-      requireCurrentSession(context, dependencies.identity);
-      const data = await settingsOperation(() => legacy
-        ? requireSettingsService(dependencies).saveCollection(parseJsonBytes(bytes, collectionSettingsInputSchema), settingsAuditContext(context, dependencies))
-        : requireSettingsService(dependencies).saveCollectionCode(parseJsonBytes(bytes, collectionCodeInputSchema), settingsAuditContext(context, dependencies)));
-      return context.json({ data: data });
-    },
-  );
-
-  app.put(
-    "/api/admin/v1/settings/provider",
-    adminSession,
-    financialWrite,
-    async (context) => {
-      const bytes = await readBodyLimited(context, MAX_JSON_BODY_BYTES);
-      const input = parseJsonBytes(bytes, z.unknown());
-      const legacy = !dependencies.sites && input !== null && typeof input === "object" && "scan_interval_seconds" in input;
-      requireCurrentSession(context, dependencies.identity);
-      const data = await settingsOperation(() => legacy
-        ? requireSettingsService(dependencies).saveProvider(parseJsonBytes(bytes, providerSettingsInputSchema), settingsAuditContext(context, dependencies))
-        : requireSettingsService(dependencies).saveProviderApplication(parseJsonBytes(bytes, providerApplicationInputSchema), settingsAuditContext(context, dependencies)));
-      return context.json({ data: data });
-    },
-  );
-
-  app.post(
-    "/api/admin/v1/settings/provider/application-key/actions/generate",
-    adminSession,
-    financialWrite,
-    async (context) => {
-      const body = await readJson(context, settingsRevisionSchema, MAX_JSON_BODY_BYTES);
-      const data = await settingsOperation(() =>
-        requireSettingsService(dependencies).generateProviderApplicationKey(
-          body.revision,
-          settingsAuditContext(context, dependencies),
-        )
-      );
-      return context.json({ data: data }, data.created ? 201 : 200);
-    },
-  );
-
-  app.post(
-    "/api/admin/v1/settings/provider/application-key/actions/regenerate",
-    adminSession,
-    financialWrite,
-    async (context) => {
-      const body = await readJson(context, regenerateProviderApplicationKeySchema, MAX_JSON_BODY_BYTES);
-      const data = await settingsOperation(() => requireSettingsService(dependencies).regenerateProviderApplicationKey(
-        body, settingsAuditContext(context, dependencies),
-      ));
-      return context.json({ data: data }, data.created ? 201 : 200);
-    },
-  );
-
-  app.post(
-    "/api/admin/v1/settings/provider/application-key/actions/activate",
-    adminSession,
-    financialWrite,
-    async (context) => {
-      const body = await readJson(context, activateProviderApplicationKeySchema, MAX_JSON_BODY_BYTES);
-      const data = await settingsOperation(() => requireSettingsService(dependencies).activateProviderApplicationKey(
-        body, settingsAuditContext(context, dependencies), context.req.raw.signal,
-      ));
-      return context.json({ data: data });
-    },
-  );
-
-  app.post(
-    "/api/admin/v1/settings/provider/application-key/actions/discard",
-    adminSession,
-    financialWrite,
-    async (context) => {
-      const body = await readJson(context, applicationKeyChangeActionSchema, MAX_JSON_BODY_BYTES);
-      const data = await settingsOperation(() => requireSettingsService(dependencies).discardProviderApplicationKey(
-        body, settingsAuditContext(context, dependencies),
-      ));
-      return context.json({ data: data });
-    },
-  );
-
-  app.put(
-    "/api/admin/v1/settings/notifications",
-    adminSession,
-    financialWrite,
-    async (context) => {
-      if (dependencies.sites) throw new HttpApiError(410, "site_settings_moved", "此设置已迁移至业务网站，请在对应网站下操作。");
-      const body = await readJson(context, webhookSettingsInputSchema, MAX_JSON_BODY_BYTES);
-      const data = await settingsOperation(() =>
-        requireSettingsService(dependencies).saveWebhook(
-          body,
-          settingsAuditContext(context, dependencies),
-        )
-      );
-      return context.json({ data: data });
-    },
-  );
-
-  app.put(
     "/api/admin/v1/settings/advanced",
     adminSession,
     financialWrite,
@@ -1592,20 +1459,15 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     adminSession,
     financialWrite,
     async (context) => {
-      if (dependencies.sites) {
-        const body = await readJson(context, instanceDisplayInputSchema, MAX_JSON_BODY_BYTES);
-        requireCurrentSession(context, dependencies.identity);
-        const data = await settingsOperation(() => requireSettingsService(dependencies).saveInstanceDisplay(body, settingsAuditContext(context, dependencies)));
-        return context.json({ data });
-      }
-      const body = await readJson(context, displaySettingsInputSchema, MAX_JSON_BODY_BYTES);
+      const body = await readJson(context, instanceDisplayInputSchema, MAX_JSON_BODY_BYTES);
+      requireCurrentSession(context, dependencies.identity);
       const data = await settingsOperation(() =>
-        requireSettingsService(dependencies).saveDisplay(
+        requireSettingsService(dependencies).saveInstanceDisplay(
           body,
           settingsAuditContext(context, dependencies),
         )
       );
-      return context.json({ data: data });
+      return context.json({ data });
     },
   );
 
@@ -1625,64 +1487,9 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     },
   );
 
-  app.post(
-    "/api/admin/v1/settings/api-key/actions/rotate",
-    adminSession,
-    financialWrite,
-    async (context) => {
-      if (dependencies.sites) throw new HttpApiError(410, "site_settings_moved", "此设置已迁移至业务网站，请在对应网站下操作。");
-      const body = await readJson(context, settingsRevisionSchema, MAX_JSON_BODY_BYTES);
-      const data = await settingsOperation(() =>
-        requireSettingsService(dependencies).rotateApiSecret(
-          body.revision,
-          settingsAuditContext(context, dependencies),
-        )
-      );
-      return context.json({ data: data }, 201);
-    },
-  );
-
-  app.post(
-    "/api/admin/v1/settings/notification-key/actions/rotate",
-    adminSession,
-    financialWrite,
-    async (context) => {
-      if (dependencies.sites) throw new HttpApiError(410, "site_settings_moved", "此设置已迁移至业务网站，请在对应网站下操作。");
-      const body = await readJson(context, settingsRevisionSchema, MAX_JSON_BODY_BYTES);
-      const data = await settingsOperation(() =>
-        requireSettingsService(dependencies).rotateWebhookSecret(body.revision, settingsAuditContext(context, dependencies)),
-      );
-      return context.json({ data: data }, 201);
-    },
-  );
-
-  app.post(
-    "/api/admin/v1/settings/secrets/:name/actions/reveal",
-    adminSession,
-    financialWrite,
-    async (context) => {
-      await readJson(context, emptyObjectSchema, MAX_JSON_BODY_BYTES);
-      const name = context.req.param("name");
-      if (alipayAccounts && (name === "provider_private_key" || name === "provider_public_key")) throw new HttpApiError(410, "alipay_settings_moved", "支付宝密钥已迁移到对应账号。");
-      if (dependencies.sites && (name === "api_secret" || name === "webhook_secret")) throw new HttpApiError(410, "site_settings_moved", "业务密钥已迁移至对应业务网站。");
-      if (!runtimeSecretNames.has(name)) {
-        throw new HttpApiError(404, "secret_not_found", "密钥不存在");
-      }
-      const value = await settingsOperation(() => Promise.resolve(
-        requireSettingsService(dependencies).revealSecret(
-          name as RuntimeSecretName,
-          settingsAuditContext(context, dependencies),
-        ),
-      ));
-      return context.json({ data: { name, value } });
-    },
-  );
-
   app.get("/api/admin/v1/ledger/entries", adminSession, (context) => {
-    const environment = alipayAccounts ? null : resolveAdminLedgerEnvironment(dependencies.database,
-      () => dependencies.settings?.instanceSnapshot().provider?.environment);
+    const environment = null;
     const query = readAdminLedgerPageQuery(new URL(context.req.url).searchParams, environment);
-    if (environment === null && !alipayAccounts) return context.json({ data: [], page: { next_cursor: null }, environment });
     const page = readAdminLedgerPage(dependencies.database, { ...query, environment });
     return context.json({ data: page.items, page: { next_cursor: encodeAdminLedgerCursor(page.next_cursor, query) }, environment });
   });
@@ -1943,18 +1750,6 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     },
   );
 
-  app.post(
-    "/api/admin/v1/reconciliation/refunds",
-    adminSession,
-    financialWrite,
-    async (context) => {
-      await readJson(context, linkedFinancialDecisionRequestSchema, MAX_JSON_BODY_BYTES);
-      requireCurrentSession(context, dependencies.identity);
-      throw new AdminOperationError(410, "refund_recording_retired",
-        `退款流水登记接口已退役；请在订单详情中使用管理员退款标记。${publicSystemName(dependencies)} 不执行或验证退款。`);
-    },
-  );
-
   app.get("/api/admin/v1/webhooks/deliveries", adminSession, (context) => {
     const query = readWebhookDeliveryPageQuery(context);
     const page = requireWebhookStore(dependencies).listDeliveries({
@@ -2030,16 +1825,13 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       const body = await readJson(context, webhookReplayRequestSchema, MAX_JSON_BODY_BYTES);
       const session = requireCurrentSession(context, dependencies.identity);
       const store = requireWebhookStore(dependencies);
-      const webhook = dependencies.sites ? undefined : dependencies.settings?.snapshot().webhook;
       const result = store.replay({
         expectedClientId: context.get("adminSiteId"),
         redeliveryId: body.redelivery_id,
         deliveryId,
         actorId: session.session.username,
         reason: body.reason,
-        activeAllowedOrigin: webhook?.enabled === true
-          ? webhook.allowedOrigin
-          : null,
+        activeAllowedOrigin: null,
         now: Date.now(),
         requestId: context.get("requestId"),
         remoteAddressHash: dependencies.identity.sourceHash(
@@ -2135,16 +1927,13 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       const body = await readJson(context, webhookBatchRedeliverRequestSchema, MAX_JSON_BODY_BYTES);
       const session = requireCurrentSession(context, dependencies.identity);
       const store = requireWebhookStore(dependencies);
-      const webhook = dependencies.sites ? undefined : dependencies.settings?.snapshot().webhook;
       const result = store.replayBatch({
         expectedClientId: context.get("adminSiteId"),
         operationId: body.operation_id,
         deliveryIds: body.delivery_ids,
         actorId: session.session.username,
         reason: body.reason,
-        activeAllowedOrigin: webhook?.enabled === true
-          ? webhook.allowedOrigin
-          : null,
+        activeAllowedOrigin: null,
         now: Date.now(),
         requestId: context.get("requestId"),
         remoteAddressHash: dependencies.identity.sourceHash(
@@ -2452,9 +2241,8 @@ function requireFinancialWrite(
   };
 }
 
-function publicCheckoutHelp(dependencies: AppDependencies): string | null {
-  try { return dependencies.settings?.display().checkoutHelpUrl ?? null; }
-  catch { return null; }
+function publicCheckoutHelp(): string | null {
+  return null;
 }
 
 function publicSystemName(dependencies: AppDependencies): string {
@@ -2473,14 +2261,8 @@ function publicCheckoutNotFoundDetail(dependencies: AppDependencies): string | n
   }
 }
 
-function checkoutProductNameVisible(dependencies: AppDependencies): boolean {
-  try {
-    return dependencies.settings?.display().checkoutShowProductName ?? true;
-  } catch {
-    // Keep recoverable error pages renderable if configuration storage also fails.
-    // Hiding the optional label is safer than undoing an administrator's choice.
-    return false;
-  }
+function checkoutProductNameVisible(): boolean {
+  return false;
 }
 
 function requireSettingsService(dependencies: AppDependencies): RuntimeSettingsService {
@@ -2580,15 +2362,15 @@ function requireApiClient(
   failureAuditLimiter: ApiFailureAuditLimiter,
 ): MiddlewareHandler<AppEnvironment> {
   return async (context, next) => {
-    const scopedAuthentication = dependencies.sites ? readApiAuthentication(context) : null;
-    const credential = dependencies.sites ? dependencies.sites.credential(scopedAuthentication!.clientId) : dependencies.settings?.apiCredential() ?? null;
-    if (credential === null) {
-      if (dependencies.sites) throw new HttpApiError(401, "api_authentication_failed", "API 认证失败");
+    if (!dependencies.sites) {
       throw new HttpApiError(503, "system_not_configured", "收款系统尚未完成配置");
     }
-    const authentication = scopedAuthentication ?? readApiAuthentication(context);
-    const publicClientId = "apiClientId" in credential ? credential.apiClientId : credential.clientId;
-    const client = authentication.clientId === publicClientId ? credential : undefined;
+    const authentication = readApiAuthentication(context);
+    const credential = dependencies.sites.credential(authentication.clientId);
+    if (credential === null) {
+      throw new HttpApiError(401, "api_authentication_failed", "API 认证失败");
+    }
+    const client = authentication.clientId === credential.apiClientId ? credential : undefined;
     if (!client) throw new HttpApiError(401, "api_authentication_failed", "API 认证失败");
     const body = await readBodyLimited(context, maximumBodyBytes);
     context.set("apiRawBody", body);
@@ -2743,31 +2525,19 @@ async function readJson<T>(
   schema: z.ZodType<T>,
   maximumBytes: number,
 ): Promise<T> {
-  return (await readJsonWithRaw(context, schema, maximumBytes)).data;
-}
-
-async function readJsonWithRaw<T>(
-  context: Context<AppEnvironment>,
-  schema: z.ZodType<T>,
-  maximumBytes: number,
-): Promise<{ readonly data: T; readonly raw: unknown }> {
   const bytes = await readBodyLimited(context, maximumBytes);
-  const { data: parsed, raw } = parseJsonBytesWithRaw(bytes, schema);
+  const parsed = parseJsonBytes(bytes, schema);
   const clientId = context.get("adminSiteId");
   if (clientId && parsed && typeof parsed === "object") {
     if ("api_client_id" in parsed) throw new HttpApiError(422, "validation_failed", "网站身份只能由路径指定");
     if ([orderExportSchema, testPaymentRequestSchema, ignoreAllWorkItemsSchema, ignoreSelectedWorkItemsSchema].some(candidate => candidate as z.ZodType === schema)) {
-      return { data: { ...parsed, api_client_id: clientId }, raw };
+      return { ...parsed, api_client_id: clientId };
     }
   }
-  return { data: parsed, raw };
+  return parsed;
 }
 
 function parseJsonBytes<T>(bytes: Uint8Array, schema: z.ZodType<T>): T {
-  return parseJsonBytesWithRaw(bytes, schema).data;
-}
-
-function parseJsonBytesWithRaw<T>(bytes: Uint8Array, schema: z.ZodType<T>): { readonly data: T; readonly raw: unknown } {
   let value: unknown;
   try {
     value = parseStrictJson(bytes);
@@ -2779,11 +2549,7 @@ function parseJsonBytesWithRaw<T>(bytes: Uint8Array, schema: z.ZodType<T>): { re
   }
   const parsed = schema.safeParse(value);
   if (!parsed.success) {
-    if ((schema as z.ZodType) === collectionSettingsInputSchema || (schema as z.ZodType) === collectionCodeInputSchema) {
-      const issue = parsed.error.issues.find((item) => item.path[0] === "code_payload");
-      if (issue) throw new SettingsFieldError("code_payload", "请上传支付宝收款码，或粘贴 qr.alipay.com 开头的完整收款链接（最多 2331 字节）。");
-    }
-    if ((schema as z.ZodType) === providerSettingsInputSchema || (schema as z.ZodType) === collectionPolicyInputSchema) {
+    if ((schema as z.ZodType) === collectionPolicyInputSchema) {
       const timingHints = {
         scan_interval_seconds: "常规查账间隔须为 5～3600 秒的整数。",
         active_scan_interval_seconds: "活跃查账间隔须为 5～3600 秒的整数，且不能大于常规查账间隔。",
@@ -2804,7 +2570,7 @@ function parseJsonBytesWithRaw<T>(bytes: Uint8Array, schema: z.ZodType<T>): { re
     }
     throw new HttpApiError(422, "validation_failed", "请求字段校验失败");
   }
-  return { data: parsed.data, raw: value };
+  return parsed.data;
 }
 
 async function readBodyLimited(
@@ -2997,17 +2763,21 @@ function currentReconciliationHealth(
 function currentRuntimeStatus(dependencies: AppDependencies): PaymentRuntimeStatus {
   if (dependencies.runtimeStatus) return dependencies.runtimeStatus();
   const snapshot = dependencies.settings?.instanceSnapshot();
+  const accounts = dependencies.alipayAccounts?.store().snapshots()
+    ?? dependencies.settings?.accountService()?.store().snapshots()
+    ?? [];
+  const primaryAccount =
+    accounts.find(account => account.enabled && account.configured && isProductionProvider(account.provider))
+    ?? accounts.find(account => isProductionProvider(account.provider))
+    ?? null;
+  const provider = primaryAccount?.provider ?? null;
   return {
-    configured: snapshot !== undefined &&
-      snapshot.collection !== null && collectionCodeError(snapshot.collection.codePayload) === null &&
-      isProductionProvider(snapshot.provider) &&
-      snapshot.activeProviderAccountKey !== null,
+    configured: accounts.some(account => account.environment === "PRODUCTION" && account.configured && account.enabled && isProductionProvider(account.provider)),
     transitioning: false,
     paymentRevision: snapshot?.paymentRevision ?? 0,
-    activeProviderAccountKey: isProductionProvider(snapshot?.provider) ? snapshot.activeProviderAccountKey : null,
-    scanIntervalMilliseconds: snapshot?.provider?.scanIntervalMilliseconds ?? null,
-    maximumSuccessAgeMilliseconds:
-      snapshot?.provider?.maximumSuccessAgeMilliseconds ?? null,
+    activeProviderAccountKey: primaryAccount?.providerAccountKey ?? null,
+    scanIntervalMilliseconds: provider?.scanIntervalMilliseconds ?? null,
+    maximumSuccessAgeMilliseconds: provider?.maximumSuccessAgeMilliseconds ?? null,
   };
 }
 
@@ -3461,10 +3231,8 @@ function orderStatus(code: OrderErrorCode): 404 | 409 | 422 | 503 {
   }
 }
 
-function settingsStatus(code: SettingsError["code"]): 404 | 409 | 422 | 503 {
+function settingsStatus(code: SettingsError["code"]): 409 | 422 | 503 {
   switch (code) {
-    case "secret_not_found":
-      return 404;
     case "provider_application_key_missing":
     case "provider_application_key_verification_failed":
       return 422;
@@ -3617,29 +3385,12 @@ function encodeAdminWorkItemCursor(cursor: AdminWorkItemCursor | null, type: Adm
 function decodeAdminWorkItemCursor(value: string, expectedType: AdminWorkItemType, visibility: AdminWorkItemVisibility, query: ListQuery<WorkItemSort>, apiClientId?: string): AdminWorkItemCursor {
   const priority = query.sortBy === "priority";
   const position = decodeListCursor(value, "work-items", [query, expectedType, visibility, apiClientId ?? null], "number", priority ? 3 : 2);
-  if (position) {
-    const offset = priority ? 1 : 0;
-    const kind = position.keys[offset] as AdminWorkItemKind;
-    const itemId = position.keys[offset + 1]!;
-    if (position.value === null || (priority && !["0", "1"].includes(position.keys[0]!)) || !["FINANCIAL_EXCEPTION", "LEDGER_CONFLICT", "NOTIFICATION_FAILURE"].includes(kind) || (expectedType !== "ALL" && expectedType !== kind) || !ORDER_ID_PATTERN.test(itemId)) throw new ListQueryError("分页游标无效");
-    return {actionableAt: position.value as number, kind, itemId, position};
-  }
-  if (apiClientId || !isDefaultQuery(query, visibility === "IGNORED" ? "ignored_at" : "actionable_at", "desc")) throw new ListQueryError("旧游标仅能用于默认查询");
-  const invalid = () => new HttpApiError(422, "validation_failed", "查询参数校验失败");
-  if (!/^[A-Za-z0-9_-]{1,256}$/.test(value)) throw invalid();
-  const decoded = Buffer.from(value, "base64url");
-  if (decoded.toString("base64url") !== value || decoded.some((byte) => byte > 0x7f)) throw invalid();
-  const parts = decoded.toString("ascii").split("\n");
-  // Old cursors identify the ACTIVE view only; all new cursors bind both filters.
-  if (parts[0] === "perpay:admin-work-items:v1" && parts.length === 5 && visibility === "ACTIVE") {
-    parts[0] = "perpay:admin-work-items:v2"; parts.splice(2, 0, "ACTIVE");
-  }
-  const time = Number(parts[3]);
-  if (parts.length !== 6 || parts[0] !== "perpay:admin-work-items:v2" || parts[1] !== expectedType || parts[2] !== visibility ||
-    !/^(0|[1-9][0-9]*)$/.test(parts[3] ?? "") || !Number.isSafeInteger(time) || time < 0 ||
-    !["FINANCIAL_EXCEPTION", "LEDGER_CONFLICT", "NOTIFICATION_FAILURE"].includes(parts[4] ?? "") ||
-    (expectedType !== "ALL" && expectedType !== parts[4]) || !ORDER_ID_PATTERN.test(parts[5] ?? "")) throw invalid();
-  return { actionableAt: time, kind: parts[4] as AdminWorkItemKind, itemId: parts[5]! };
+  if (!position) throw new HttpApiError(422, "validation_failed", "查询参数校验失败");
+  const offset = priority ? 1 : 0;
+  const kind = position.keys[offset] as AdminWorkItemKind;
+  const itemId = position.keys[offset + 1]!;
+  if (position.value === null || (priority && !["0", "1"].includes(position.keys[0]!)) || !["FINANCIAL_EXCEPTION", "LEDGER_CONFLICT", "NOTIFICATION_FAILURE"].includes(kind) || (expectedType !== "ALL" && expectedType !== kind) || !ORDER_ID_PATTERN.test(itemId)) throw new ListQueryError("分页游标无效");
+  return {actionableAt: position.value as number, kind, itemId, position};
 }
 
 function readAdminOrderPageQuery(context: Context<AppEnvironment>): {
@@ -3722,31 +3473,9 @@ function decodeAdminOrderCursor(
   query: ListQuery<OrderSort>,
 ): AdminOrderCursor {
   const position = decodeListCursor(value, "orders", [query, expectedFilters], "number");
-  if (position) {
-    if (!ORDER_ID_PATTERN.test(position.keys[0]!) || (position.value === null && query.sortBy !== "received_amount_cents")) throw new ListQueryError("分页游标无效");
-    return {createdAt: query.sortBy === "created_at" ? position.value as number : 0, orderId: position.keys[0]!, position};
-  }
-  if (expectedFilters.apiClientId || expectedFilters.alipayAccountId || !isDefaultQuery(query, "created_at", "desc")) throw new ListQueryError("旧游标仅能用于未按网站或账号筛选的默认查询");
-  if (!/^[A-Za-z0-9_-]{1,256}$/.test(value)) {
-    throw new HttpApiError(422, "validation_failed", "查询参数校验失败");
-  }
-  const decoded = Buffer.from(value, "base64url");
-  if (decoded.toString("base64url") !== value || decoded.some((byte) => byte > 0x7f)) {
-    throw new HttpApiError(422, "validation_failed", "查询参数校验失败");
-  }
-  const match =
-    /^perpay:admin-orders:v1\n(\*|OPEN|EXPIRED|CLOSED)\n(\*|UNPAID|CONFIRMED|DISPUTED)\n(0|[1-9][0-9]*)\n([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/
-      .exec(decoded.toString("ascii"));
-  const createdAt = Number(match?.[3]);
-  if (
-    !match ||
-    !Number.isSafeInteger(createdAt) ||
-    match[1] !== (expectedFilters.checkoutStatus ?? "*") ||
-    match[2] !== (expectedFilters.paymentStatus ?? "*")
-  ) {
-    throw new HttpApiError(422, "validation_failed", "查询参数校验失败");
-  }
-  return { createdAt, orderId: match[4]! };
+  if (!position) throw new HttpApiError(422, "validation_failed", "查询参数校验失败");
+  if (!ORDER_ID_PATTERN.test(position.keys[0]!) || (position.value === null && query.sortBy !== "received_amount_cents")) throw new ListQueryError("分页游标无效");
+  return {createdAt: query.sortBy === "created_at" ? position.value as number : 0, orderId: position.keys[0]!, position};
 }
 
 function readLedgerConflictPageQuery(
@@ -3823,33 +3552,9 @@ function decodeLedgerConflictCursor(
   query: ListQuery<ConflictSort>,
 ): LedgerConflictCursor {
   const position = decodeListCursor(value, "conflicts", [query, expectedStatus, expectedProviderAccountKey], query.sortBy === "external_event_id" ? "string" : "number");
-  if (position) {
-    if (!ORDER_ID_PATTERN.test(position.keys[0]!) || (position.value === null && query.sortBy !== "external_event_id")) throw new ListQueryError("分页游标无效");
-    return {createdAt: query.sortBy === "created_at" ? position.value as number : 0, conflictId: position.keys[0]!, position};
-  }
-  if (!isDefaultQuery(query, "created_at", "asc")) throw new ListQueryError("旧游标仅能用于默认查询");
-  if (expectedProviderAccountKey === null) {
-    throw new HttpApiError(422, "validation_failed", "查询参数校验失败");
-  }
-  if (!/^[A-Za-z0-9_-]{1,512}$/.test(value)) {
-    throw new HttpApiError(422, "validation_failed", "查询参数校验失败");
-  }
-  const decoded = Buffer.from(value, "base64url");
-  if (decoded.toString("base64url") !== value || decoded.some((byte) => byte > 0x7f)) {
-    throw new HttpApiError(422, "validation_failed", "查询参数校验失败");
-  }
-  const match = /^perpay:ledger-conflicts:v2\n([A-Za-z0-9][A-Za-z0-9._:-]{0,127})\n(OPEN|RESOLVED|IGNORED|ALL)\n(0|[1-9][0-9]*)\n([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/
-    .exec(decoded.toString("ascii"));
-  const createdAt = Number(match?.[3]);
-  if (
-    !match ||
-    match[1] !== expectedProviderAccountKey ||
-    match[2] !== expectedStatus ||
-    !Number.isSafeInteger(createdAt)
-  ) {
-    throw new HttpApiError(422, "validation_failed", "查询参数校验失败");
-  }
-  return { createdAt, conflictId: match[4]! };
+  if (!position) throw new HttpApiError(422, "validation_failed", "查询参数校验失败");
+  if (!ORDER_ID_PATTERN.test(position.keys[0]!) || (position.value === null && query.sortBy !== "external_event_id")) throw new ListQueryError("分页游标无效");
+  return {createdAt: query.sortBy === "created_at" ? position.value as number : 0, conflictId: position.keys[0]!, position};
 }
 
 function readPaymentMatchHistoryPageQuery(context: Context<AppEnvironment>): {
@@ -3903,12 +3608,7 @@ function encodePaymentMatchHistoryCursor(
   status: PaymentMatchStatus,
   query: ListQuery<MatchSort>,
 ): string | null {
-  if (!cursor) return null;
-  if (cursor.position) return encodeListCursor("matches", [query, status], cursor.position);
-  return Buffer.from(
-    `perpay:payment-match-history:v1\n${status}\n${cursor.eventSequence}`,
-    "ascii",
-  ).toString("base64url");
+  return encodeListCursor("matches", [query, status], cursor?.position ?? null);
 }
 
 function decodePaymentMatchHistoryCursor(
@@ -3917,33 +3617,9 @@ function decodePaymentMatchHistoryCursor(
   query: ListQuery<MatchSort>,
 ): PaymentMatchHistoryCursor {
   const position = decodeListCursor(value, "matches", [query, expectedStatus], "number");
-  if (position) {
-    if (position.value === null || !ORDER_ID_PATTERN.test(position.keys[0]!) || (query.sortBy === "event_sequence" && Number(position.value) < 1)) throw new ListQueryError("分页游标无效");
-    return {eventSequence: query.sortBy === "event_sequence" ? position.value as number : 1, position};
-  }
-  if (!isDefaultQuery(query, "event_sequence", "asc")) throw new ListQueryError("旧游标仅能用于默认查询");
-  if (!/^[A-Za-z0-9_-]{1,256}$/.test(value)) {
-    throw new HttpApiError(422, "validation_failed", "查询参数校验失败");
-  }
-  const decoded = Buffer.from(value, "base64url");
-  if (
-    decoded.toString("base64url") !== value ||
-    decoded.some((byte) => byte > 0x7f)
-  ) {
-    throw new HttpApiError(422, "validation_failed", "查询参数校验失败");
-  }
-  const match =
-    /^perpay:payment-match-history:v1\n(SETTLED|REVERSED)\n([1-9][0-9]*)$/
-      .exec(decoded.toString("ascii"));
-  const eventSequence = Number(match?.[2]);
-  if (
-    !match ||
-    !Number.isSafeInteger(eventSequence) ||
-    match[1] !== expectedStatus
-  ) {
-    throw new HttpApiError(422, "validation_failed", "查询参数校验失败");
-  }
-  return { eventSequence };
+  if (!position) throw new HttpApiError(422, "validation_failed", "查询参数校验失败");
+  if (position.value === null || !ORDER_ID_PATTERN.test(position.keys[0]!) || (query.sortBy === "event_sequence" && Number(position.value) < 1)) throw new ListQueryError("分页游标无效");
+  return {eventSequence: query.sortBy === "event_sequence" ? position.value as number : 1, position};
 }
 
 function readExceptionPageQuery(
@@ -4000,32 +3676,9 @@ function decodeExceptionCursor(
   query: ListQuery<ExceptionSort>,
 ): FinancialExceptionCursor {
   const position = decodeListCursor(value, "exceptions", [query, expectedProviderAccountKey], "number");
-  if (position) {
-    if (position.value === null || !ORDER_ID_PATTERN.test(position.keys[0]!)) throw new ListQueryError("分页游标无效");
-    return {createdAt: position.value as number, exceptionId: position.keys[0]!, position};
-  }
-  if (!isDefaultQuery(query, "created_at", "asc")) throw new ListQueryError("旧游标仅能用于默认查询");
-  if (
-    expectedProviderAccountKey === null ||
-    !/^[A-Za-z0-9_-]{1,512}$/.test(value)
-  ) {
-    throw new HttpApiError(422, "validation_failed", "查询参数校验失败");
-  }
-  const decoded = Buffer.from(value, "base64url");
-  if (decoded.toString("base64url") !== value) {
-    throw new HttpApiError(422, "validation_failed", "查询参数校验失败");
-  }
-  const match = /^perpay:financial-exceptions:v2\n([A-Za-z0-9][A-Za-z0-9._:-]{0,127})\n(0|[1-9][0-9]*)\n([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/
-    .exec(decoded.toString("ascii"));
-  const createdAt = Number(match?.[2]);
-  if (
-    !match ||
-    match[1] !== expectedProviderAccountKey ||
-    !Number.isSafeInteger(createdAt)
-  ) {
-    throw new HttpApiError(422, "validation_failed", "查询参数校验失败");
-  }
-  return { createdAt, exceptionId: match[3]! };
+  if (!position) throw new HttpApiError(422, "validation_failed", "查询参数校验失败");
+  if (position.value === null || !ORDER_ID_PATTERN.test(position.keys[0]!)) throw new ListQueryError("分页游标无效");
+  return {createdAt: position.value as number, exceptionId: position.keys[0]!, position};
 }
 
 function requireProviderAccountKey(value: string): string {
@@ -4169,33 +3822,9 @@ function decodeWebhookDeliveryCursor(
   clientId: string | null,
 ): WebhookDeliveryCursor {
   const position = decodeListCursor(value, "deliveries", [query, expectedStatus, clientId], "number");
-  if (position) {
-    if (!ORDER_ID_PATTERN.test(position.keys[0]!) || (position.value === null && query.sortBy !== "next_attempt_at")) throw new ListQueryError("分页游标无效");
-    return {createdAt: query.sortBy === "created_at" ? position.value as number : 0, deliveryId: position.keys[0]!, position};
-  }
-  if (clientId !== null || !isDefaultQuery(query, "created_at", "asc")) throw new ListQueryError("旧游标仅能用于默认查询");
-  if (!/^[A-Za-z0-9_-]{1,256}$/.test(value)) {
-    throw new HttpApiError(422, "validation_failed", "查询参数校验失败");
-  }
-  const decoded = Buffer.from(value, "base64url");
-  if (
-    decoded.toString("base64url") !== value ||
-    decoded.some((byte) => byte > 0x7f)
-  ) {
-    throw new HttpApiError(422, "validation_failed", "查询参数校验失败");
-  }
-  const match =
-    /^perpay:webhook-deliveries:v1\n(\*|PENDING|LEASED|RETRY_WAIT|ACKNOWLEDGED|DEAD_LETTER)\n(0|[1-9][0-9]*)\n([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/
-      .exec(decoded.toString("ascii"));
-  const createdAt = Number(match?.[2]);
-  if (
-    !match ||
-    !Number.isSafeInteger(createdAt) ||
-    match[1] !== (expectedStatus ?? "*")
-  ) {
-    throw new HttpApiError(422, "validation_failed", "查询参数校验失败");
-  }
-  return { createdAt, deliveryId: match[3]! };
+  if (!position) throw new HttpApiError(422, "validation_failed", "查询参数校验失败");
+  if (!ORDER_ID_PATTERN.test(position.keys[0]!) || (position.value === null && query.sortBy !== "next_attempt_at")) throw new ListQueryError("分页游标无效");
+  return {createdAt: query.sortBy === "created_at" ? position.value as number : 0, deliveryId: position.keys[0]!, position};
 }
 
 function requireOrderId(value: string): string {
@@ -4893,7 +4522,7 @@ function serializeFinancialExceptionSummary(summary: FinancialExceptionSummary |
 
 function errorResponse(
   context: Context<AppEnvironment>,
-  status: 400 | 401 | 403 | 404 | 409 | 410 | 413 | 415 | 422 | 429 | 500 | 503,
+  status: 400 | 401 | 403 | 404 | 409 | 413 | 415 | 422 | 429 | 500 | 503,
   code: HttpErrorCode,
   message: string,
   fields?: Readonly<Record<string, string>>,
@@ -4914,12 +4543,12 @@ function errorResponse(
 }
 
 class HttpApiError extends Error {
-  readonly status: 400 | 401 | 403 | 404 | 409 | 410 | 413 | 415 | 422 | 429 | 503;
+  readonly status: 400 | 401 | 403 | 404 | 409 | 413 | 415 | 422 | 429 | 503;
   readonly code: HttpErrorCode;
   readonly retryAfterSeconds: number | undefined;
 
   constructor(
-    status: 400 | 401 | 403 | 404 | 409 | 410 | 413 | 415 | 422 | 429 | 503,
+    status: 400 | 401 | 403 | 404 | 409 | 413 | 415 | 422 | 429 | 503,
     code: HttpErrorCode,
     message: string,
     retryAfterSeconds?: number,

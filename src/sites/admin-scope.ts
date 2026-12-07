@@ -44,7 +44,7 @@ export const SITE_ADMIN_ROUTES = [
     ["POST", "/work-items/actions/ignore-all"], ["POST", "/work-items/actions/ignore-selected"],
     ["POST", "/work-items/:type/:resourceId/actions/restore"],
     ["GET", "/orders"], ["POST", "/orders/export"], ["POST", "/test-payments"],
-    ["GET", "/orders/by-merchant-no/:merchantOrderNo"], ["GET", "/orders/:orderId"],
+    ["GET", "/orders/:orderId"],
     ["GET", "/orders/:orderId/checkout"], ["GET", "/orders/:orderId/notifications/deliveries"], ["PUT", "/orders/:orderId/refund-mark"],
     ["POST", "/orders/:orderId/actions/close"],
     ["GET", "/webhooks/deliveries"], ["GET", "/webhooks/deliveries/:deliveryId"],

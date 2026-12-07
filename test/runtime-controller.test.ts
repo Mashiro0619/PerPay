@@ -2,8 +2,13 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { describe, it } from "node:test";
 
+import type { AlipayAccountSnapshot } from "../src/alipay-accounts/model.ts";
 import { RuntimeController } from "../src/runtime/controller.ts";
-import { parseProviderKeys, type InstanceRuntimeSettingsSnapshot, type RuntimeSettingsSnapshot } from "../src/settings/model.ts";
+import {
+  parseProviderKeys,
+  type InstanceRuntimeSettingsSnapshot,
+  type ProviderSettings,
+} from "../src/settings/model.ts";
 import { LedgerIngestScheduler } from "../src/ledger/scheduler.ts";
 import { ReconciliationScheduler } from "../src/reconciliation/scheduler.ts";
 import { WebhookScheduler } from "../src/notifications/scheduler.ts";
@@ -13,40 +18,57 @@ import { LedgerIngestService, type LedgerScanResult } from "../src/ledger/servic
 import { LedgerScanCadencePolicy } from "../src/ledger/cadence.ts";
 import { privatePem, platformPem } from "./application-key-fixture.ts";
 
-const unconfiguredSettings: RuntimeSettingsSnapshot = Object.freeze({
+const unconfiguredSettings: InstanceRuntimeSettingsSnapshot = Object.freeze({
   adminAccess: { enabled: false, cidrs: [] },
   revision: 0,
   paymentRevision: 0,
   updatedAt: 0,
   collection: null,
   provider: null,
-  apiSecret: null,
-  apiSecretFingerprint: null,
-  webhook: Object.freeze({
-    enabled: false,
-    allowedOrigin: null,
-    secret: null,
-    signingKeyFingerprint: null,
-    timeoutMilliseconds: 5_000,
-    maximumAttempts: 12,
-    retryBaseMilliseconds: 5_000,
-    retryMaximumMilliseconds: 3_600_000,
-  }),
   advanced: Object.freeze({
     checkoutKeyRotationDays: 90,
     checkoutTerminalObservationSeconds: 86_400,
   }),
+  backup: Object.freeze({ intervalSeconds: 86_400, keepCount: 7 }),
+  display: Object.freeze({
+    systemName: "PerPay",
+    checkoutNotFoundDetail: null,
+    dashboardChartType: "AREA" as const,
+  }),
   activeProviderAccountKey: null,
 });
+
+function makeAccount(
+  provider: ProviderSettings,
+  overrides: Partial<AlipayAccountSnapshot> = {},
+): AlipayAccountSnapshot {
+  return {
+    id: "default",
+    revision: 1,
+    name: "Default",
+    enabled: true,
+    codePayload: "https://qr.alipay.com/runtime-test",
+    environment: provider.environment,
+    appId: provider.appId,
+    platformPublicKey: provider.publicKeyPem,
+    providerAccountKey: "primary",
+    provider,
+    configured: provider.environment === "PRODUCTION",
+    applicationKey: null,
+    pendingApplicationKey: null,
+    createdAt: 1,
+    updatedAt: 1,
+    ...overrides,
+  };
+}
 
 describe("runtime settings controller", () => {
   it("logs meaningful scan and reconciliation changes while keeping every scheduling callback", async t => {
     const provider = parseProviderKeys({ environment: "PRODUCTION", appId: "runtime-logging",
       privateKey: privatePem, publicKey: platformPem, timeoutMilliseconds: 8000, scanIntervalMilliseconds: 60000,
       activeScanIntervalMilliseconds: 8000, safetyLagMilliseconds: 10000, maximumSuccessAgeMilliseconds: 120000 });
-    const snapshot: RuntimeSettingsSnapshot = { ...unconfiguredSettings, revision: 1, paymentRevision: 1, provider,
-      activeProviderAccountKey: "primary", collection: { codePayload: "https://qr.alipay.com/runtime-logging", orderTtlSeconds: 300,
-        amountOffsetMaximumCents: 99, amountReuseCooldownSeconds: 600 } };
+    const snapshot: InstanceRuntimeSettingsSnapshot = { ...unconfiguredSettings, revision: 1, paymentRevision: 1 };
+    const accounts = [makeAccount(provider, { codePayload: "https://qr.alipay.com/runtime-logging" })];
     let now = 2_000_000_000_000, ledger!: LedgerIngestScheduler, reconciliation!: ReconciliationScheduler;
     let wakeReconciliation = 0, refreshCadence = 0, failReconciliation = false;
     const completed: LedgerScanResult = { status: "COMPLETED", reason: "scheduled", ingestRunId: "test-run", pages: 1, details: 0,
@@ -63,10 +85,19 @@ describe("runtime settings controller", () => {
     const startReconciliation = ReconciliationScheduler.prototype.start;
     t.mock.method(ReconciliationScheduler.prototype, "start", function(this: ReconciliationScheduler) { reconciliation = this; return startReconciliation.call(this); });
     t.mock.method(LedgerIngestScheduler.prototype, "refreshSchedule", () => { refreshCadence++; });
+    t.mock.method(WebhookScheduler.prototype, "start", async () => ({
+      reason: "startup", processed: 0, acknowledged: 0, failed: 0, pending: false,
+    }));
     const database = { read: (operation: (db: unknown) => unknown) => operation({ prepare: () => ({ get: () => undefined }) }),
       write: (operation: (db: unknown) => unknown) => operation({ prepare: () => ({ run() {} }) }) };
-    const runtime = new RuntimeController({ database: database as never, clock: () => now, orders: { initialize() {} } as never,
-      ledger: { activeProviderIdentity: () => ({ providerAccountKey: "primary", activatedAt: 1 }) } as never,
+    const runtime = new RuntimeController({
+      database: database as never, clock: () => now, orders: { initialize() {} } as never,
+      sites: {} as never, accounts: () => accounts,
+      ledger: {
+        activeProviderIdentity: () => ({ providerAccountKey: "primary", activatedAt: 1 }),
+        providerIdentity: () => ({ providerAccountKey: "primary", boundAt: 1 }),
+        providerIdentityHistory: () => [{ providerAccountKey: "primary", activatedAt: 1 }],
+      } as never,
       reconciliation: {
         pendingLedgerPage: () => ({ ledgerEntryIds: failReconciliation ? ["failed-entry"] : [], nextCursor: null, hasMore: false }),
         reconcileEntry: () => { throw new Error("reconciliation failed"); },
@@ -98,48 +129,47 @@ describe("runtime settings controller", () => {
     } finally { await runtime.stop(); }
   });
 
-  it("keeps a historical sandbox singleton offline without preventing startup",async t=>{
-    const provider=parseProviderKeys({environment:"SANDBOX",appId:"historical-runtime",privateKey:privatePem,publicKey:platformPem,
-      timeoutMilliseconds:8000,scanIntervalMilliseconds:30000,activeScanIntervalMilliseconds:8000,safetyLagMilliseconds:10000,maximumSuccessAgeMilliseconds:120000});
-    let started=0;
-    t.mock.method(LedgerIngestScheduler.prototype,"start",()=>{started++;});
-    const runtime=new RuntimeController({database:{} as never,orders:{initialize(){}} as never,
-      ledger:{} as never,reconciliation:{} as never,webhooks:{} as never});
+  it("keeps a historical sandbox account offline without preventing startup", async t => {
+    const provider = parseProviderKeys({ environment: "SANDBOX", appId: "historical-runtime", privateKey: privatePem, publicKey: platformPem,
+      timeoutMilliseconds: 8000, scanIntervalMilliseconds: 30000, activeScanIntervalMilliseconds: 8000, safetyLagMilliseconds: 10000, maximumSuccessAgeMilliseconds: 120000 });
+    let started = 0;
+    t.mock.method(LedgerIngestScheduler.prototype, "start", () => { started++; });
+    t.mock.method(WebhookScheduler.prototype, "start", async () => ({
+      reason: "startup", processed: 0, acknowledged: 0, failed: 0, pending: false,
+    }));
+    const sandboxAccount = makeAccount(provider, { providerAccountKey: "historical-sandbox", configured: false });
+    const runtime = new RuntimeController({
+      database: {} as never, orders: { initialize() {}, adminGet: () => ({ alipayAccountId: "default" }) } as never,
+      sites: {} as never, accounts: () => [sandboxAccount],
+      ledger: {} as never, reconciliation: {} as never, webhooks: {} as never,
+    });
     try {
-      await runtime.start({...unconfiguredSettings,provider,activeProviderAccountKey:"historical-sandbox",
-        collection:{codePayload:"https://qr.alipay.com/historical",orderTtlSeconds:300,amountOffsetMaximumCents:99,amountReuseCooldownSeconds:600}});
-      assert.equal(started,0);
-      assert.equal(runtime.status().configured,false);
-      assert.equal(runtime.status().activeProviderAccountKey,null);
-      assert.equal(runtime.ledgerHealth().enabled,false);
-      assert.equal(runtime.ledgerManualScan().available,false);
-      assert.throws(()=>runtime.requestLedgerScan());
-      assert.equal(provider.environment,"SANDBOX");
-    } finally {await runtime.stop();}
+      await runtime.start(unconfiguredSettings);
+      assert.equal(started, 0);
+      assert.equal(runtime.status().configured, false);
+      assert.equal(runtime.status().activeProviderAccountKey, null);
+      assert.equal(runtime.ledgerHealth().enabled, false);
+      assert.equal(runtime.ledgerManualScan().available, false);
+      assert.throws(() => runtime.requestLedgerScan());
+      assert.equal(provider.environment, "SANDBOX");
+    } finally { await runtime.stop(); }
   });
+
   it("refreshes cadence before waiting for order reconciliation and replaces workers on timing updates", async (t) => {
     const applicationKey = generateKeyPairSync("rsa", { modulusLength: 2048 });
     const platformKey = generateKeyPairSync("rsa", { modulusLength: 2048 });
-    const provider = parseProviderKeys({
+    let provider = parseProviderKeys({
       environment: "PRODUCTION", appId: "test-app",
       privateKey: applicationKey.privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
       publicKey: platformKey.publicKey.export({ format: "pem", type: "spki" }).toString(),
       timeoutMilliseconds: 8_000, scanIntervalMilliseconds: 30_000, activeScanIntervalMilliseconds: 5_000,
       safetyLagMilliseconds: 10_000, maximumSuccessAgeMilliseconds: 120_000,
     });
-    const snapshot: InstanceRuntimeSettingsSnapshot = {
-      adminAccess: unconfiguredSettings.adminAccess, revision: 1, paymentRevision: 1, updatedAt: 0, provider,
-      collection: { codePayload: "https://qr.alipay.com/runtime-cadence" },
-      advanced: unconfiguredSettings.advanced,
-      backup: { intervalSeconds: 86400, keepCount: 7 },
-      display: { systemName: "PerPay", dashboardChartType: "AREA" },
-      activeProviderAccountKey: "primary",
-    };
+    const snapshot: InstanceRuntimeSettingsSnapshot = { ...unconfiguredSettings, revision: 1, paymentRevision: 1 };
     const started: LedgerIngestScheduler[] = [];
     const events: string[] = [];
     let finishReconciliation!: () => void;
     const reconciliation = new Promise<void>((resolve) => { finishReconciliation = resolve; });
-    // Keep this wiring test offline; concrete timer and database policies have separate tests.
     t.mock.method(LedgerIngestScheduler.prototype, "start", function (this: LedgerIngestScheduler) {
       started.push(this);
     });
@@ -154,8 +184,13 @@ describe("runtime settings controller", () => {
     t.mock.method(WebhookScheduler.prototype, "start", async () => {});
     const runtime = new RuntimeController({
       sites: {} as never,
-      database: {} as never, orders: { initialize() {} } as never,
-      ledger: { activeProviderIdentity: () => ({ providerAccountKey: "primary", activatedAt: 1 }) } as never,
+      accounts: () => [makeAccount(provider, { codePayload: "https://qr.alipay.com/runtime-cadence" })],
+      database: {} as never, orders: { initialize() {}, adminGet: () => ({ alipayAccountId: "default" }) } as never,
+      ledger: {
+        activeProviderIdentity: () => ({ providerAccountKey: "primary", activatedAt: 1 }),
+        providerIdentity: () => ({ providerAccountKey: "primary", boundAt: 1 }),
+        providerIdentityHistory: () => [{ providerAccountKey: "primary", activatedAt: 1 }],
+      } as never,
       reconciliation: {} as never, webhooks: {} as never,
     });
     try {
@@ -168,10 +203,8 @@ describe("runtime settings controller", () => {
       assert.deepEqual(events, ["refresh:0", "reconcile"]);
       finishReconciliation();
       await triggered;
-      await runtime.apply({
-        ...snapshot, revision: 2, paymentRevision: 2,
-        provider: { ...provider, scanIntervalMilliseconds: 60_000, activeScanIntervalMilliseconds: 10_000 },
-      });
+      provider = { ...provider, scanIntervalMilliseconds: 60_000, activeScanIntervalMilliseconds: 10_000 };
+      await runtime.apply({ ...snapshot, revision: 2, paymentRevision: 2 });
       assert.equal(started.length, 2);
       assert.equal(started[0]?.health().state, "stopped");
       assert.equal(runtime.status().scanIntervalMilliseconds, 60_000);
@@ -184,9 +217,14 @@ describe("runtime settings controller", () => {
     }
   });
 
-  it("pauses every scheduler before a payment configuration transaction proceeds", async () => {
+  it("pauses every scheduler before a payment configuration transaction proceeds", async (t) => {
+    t.mock.method(WebhookScheduler.prototype, "start", async () => ({
+      reason: "startup", processed: 0, acknowledged: 0, failed: 0, pending: false,
+    }));
     const runtime = new RuntimeController({
       database: {} as never,
+      sites: {} as never,
+      accounts: () => [],
       orders: { initialize() {} } as never,
       ledger: {} as never,
       reconciliation: {} as never,
@@ -207,6 +245,8 @@ describe("runtime settings controller", () => {
   it("keeps payment entry closed when replacement fails", async () => {
     const runtime = new RuntimeController({
       database: {} as never,
+      sites: {} as never,
+      accounts: () => [],
       orders: {
         initialize() {
           throw new Error("injected order initialization failure");
@@ -225,10 +265,15 @@ describe("runtime settings controller", () => {
     await runtime.stop();
   });
 
-  it("does not replace payment workers for a runtime-irrelevant revision change", async () => {
+  it("does not replace payment workers for a runtime-irrelevant revision change", async (t) => {
+    t.mock.method(WebhookScheduler.prototype, "start", async () => ({
+      reason: "startup", processed: 0, acknowledged: 0, failed: 0, pending: false,
+    }));
     let initializations = 0;
     const runtime = new RuntimeController({
       database: {} as never,
+      sites: {} as never,
+      accounts: () => [],
       orders: {
         initialize() {
           initializations += 1;
@@ -255,48 +300,6 @@ describe("runtime settings controller", () => {
   });
 });
 
-
-it("drains the old notification scheduler before installing the rotated signing key", async (t) => {
-  const events: string[] = [];
-  const workers: WebhookScheduler[] = [];
-  let finishOld!: () => void;
-  const draining = new Promise<void>(resolve => { finishOld = resolve; });
-  t.mock.method(WebhookScheduler.prototype, "start", async function(this: WebhookScheduler) {
-    workers.push(this);
-    events.push("start:" + workers.length);
-  });
-  t.mock.method(WebhookScheduler.prototype, "stop", async function(this: WebhookScheduler) {
-    events.push("stop:" + (workers.indexOf(this) + 1));
-    if (this === workers[0]) await draining;
-  });
-  const runtime = new RuntimeController({
-    database: {} as never,
-    orders: { initialize() {} } as never,
-    ledger: {} as never,
-    reconciliation: {} as never,
-    webhooks: {
-      syncSigningKey({ secretFingerprint }: { secretFingerprint: string }) {
-        events.push("key:" + secretFingerprint);
-        return { secretFingerprint };
-      },
-    } as never,
-  });
-  const old = { ...unconfiguredSettings, webhook: { ...unconfiguredSettings.webhook, enabled: true, allowedOrigin: "https://business.example", secret: "a".repeat(43), signingKeyFingerprint: "1".repeat(64) } };
-  try {
-    await runtime.start(old);
-    const changed = runtime.apply({ ...old, revision: 1, webhook: { ...old.webhook, secret: "b".repeat(43), signingKeyFingerprint: "2".repeat(64) } });
-    await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(events, ["key:" + "1".repeat(64), "start:1", "stop:1"]);
-    finishOld();
-    await changed;
-    assert.deepEqual(events, ["key:" + "1".repeat(64), "start:1", "stop:1", "key:" + "2".repeat(64), "start:2"]);
-  } finally {
-    finishOld();
-    await runtime.stop();
-  }
-});
-
-
 it("does not replace a ledger worker that still cannot flush its stopped schedule", async (t) => {
   const application = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const platform = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -308,12 +311,8 @@ it("does not replace a ledger worker that still cannot flush its stopped schedul
     activeScanIntervalMilliseconds: 8000, minimumScanIntervalMilliseconds: 5000,
     safetyLagMilliseconds: 10000, maximumSuccessAgeMilliseconds: 120000,
   });
-  const snapshot: RuntimeSettingsSnapshot = {
-    ...unconfiguredSettings, revision: 1, paymentRevision: 1, provider,
-    collection: { codePayload: "https://qr.alipay.com/schedule-recovery", orderTtlSeconds: 300,
-      amountOffsetMaximumCents: 99, amountReuseCooldownSeconds: 600 },
-    activeProviderAccountKey: "primary",
-  };
+  const snapshot: InstanceRuntimeSettingsSnapshot = { ...unconfiguredSettings, revision: 1, paymentRevision: 1 };
+  const accounts = [makeAccount(provider, { codePayload: "https://qr.alipay.com/schedule-recovery" })];
   const workers: LedgerIngestScheduler[] = [];
   let blocked = true, oldStopAttempts = 0;
   t.mock.method(LedgerIngestScheduler.prototype, "start", function (this: LedgerIngestScheduler) { workers.push(this); });
@@ -321,9 +320,15 @@ it("does not replace a ledger worker that still cannot flush its stopped schedul
     if (this === workers[0]) { oldStopAttempts++; if (blocked) throw new Error("unpersisted schedule"); }
   });
   t.mock.method(ReconciliationScheduler.prototype, "start", async () => {});
+  t.mock.method(WebhookScheduler.prototype, "start", async () => {});
   const runtime = new RuntimeController({
     database: {} as never, orders: { initialize() {} } as never,
-    ledger: { activeProviderIdentity: () => ({ providerAccountKey: "primary", activatedAt: 1 }) } as never,
+    sites: {} as never, accounts: () => accounts,
+    ledger: {
+      activeProviderIdentity: () => ({ providerAccountKey: "primary", activatedAt: 1 }),
+      providerIdentity: () => ({ providerAccountKey: "primary", boundAt: 1 }),
+      providerIdentityHistory: () => [{ providerAccountKey: "primary", activatedAt: 1 }],
+    } as never,
     reconciliation: {} as never, webhooks: {} as never,
   });
   try {
@@ -351,12 +356,12 @@ it("gates manual scans on the active runtime and invalidates requests on transit
     timeoutMilliseconds: 8000, scanIntervalMilliseconds: 30000, activeScanIntervalMilliseconds: 8000,
     minimumScanIntervalMilliseconds: 5000, safetyLagMilliseconds: 10000, maximumSuccessAgeMilliseconds: 120000,
   });
-  const snapshot: RuntimeSettingsSnapshot = { ...unconfiguredSettings, revision: 1, paymentRevision: 1, provider,
-    collection: { codePayload: "https://qr.alipay.com/manual-runtime", orderTtlSeconds: 300,
-      amountOffsetMaximumCents: 99, amountReuseCooldownSeconds: 600 }, activeProviderAccountKey: "primary" };
+  const snapshot: InstanceRuntimeSettingsSnapshot = { ...unconfiguredSettings, revision: 1, paymentRevision: 1 };
+  let activeAccounts: AlipayAccountSnapshot[] = [];
   let finish!: (value: LedgerScanResult) => void, calls = 0, storageFailed = false;
   t.mock.method(LedgerIngestScheduler.prototype, "start", () => {});
   t.mock.method(ReconciliationScheduler.prototype, "start", async () => {});
+  t.mock.method(WebhookScheduler.prototype, "start", async () => {});
   t.mock.method(LedgerIngestScheduler.prototype, "trigger", (reason: string) => {
     assert.equal(reason, "admin_manual"); calls++;
     return new Promise<LedgerScanResult>(resolve => { finish = resolve; });
@@ -365,15 +370,23 @@ it("gates manual scans on the active runtime and invalidates requests on transit
   t.mock.method(LedgerIngestScheduler.prototype, "health", function(this: LedgerIngestScheduler) {
     return { ...originalHealth.call(this), lastErrorCode: storageFailed ? "scan_schedule_unavailable" : null };
   });
-  const runtime = new RuntimeController({ database: {} as never, orders: { initialize() {} } as never,
-    ledger: { activeProviderIdentity: () => ({ providerAccountKey: "primary", activatedAt: 1 }) } as never,
-    reconciliation: {} as never, webhooks: {} as never });
+  const runtime = new RuntimeController({
+    database: {} as never, orders: { initialize() {} } as never,
+    sites: {} as never, accounts: () => activeAccounts,
+    ledger: {
+      activeProviderIdentity: () => ({ providerAccountKey: "primary", activatedAt: 1 }),
+      providerIdentity: () => ({ providerAccountKey: "primary", boundAt: 1 }),
+      providerIdentityHistory: () => [{ providerAccountKey: "primary", activatedAt: 1 }],
+    } as never,
+    reconciliation: {} as never, webhooks: {} as never,
+  });
   const completed = { status: "COMPLETED", errorCode: null, ingestRunId: "runtime-test" } as LedgerScanResult;
   try {
     assert.equal(runtime.ledgerManualScan().unavailable_reason, "stopped");
     assert.throws(() => runtime.requestLedgerScan());
     await runtime.start(unconfiguredSettings);
     assert.equal(runtime.ledgerManualScan().unavailable_reason, "not_configured");
+    activeAccounts = [makeAccount(provider, { codePayload: "https://qr.alipay.com/manual-runtime" })];
     await runtime.apply(snapshot);
     assert.equal(runtime.ledgerManualScan().available, true);
     storageFailed = true;
@@ -430,9 +443,9 @@ it("bounds concurrent manual webhook retries and aborts in-flight retries on sto
     reconciliation: {} as never,
     webhooks: {} as never,
     sites: {} as never,
+    accounts: () => [],
   });
   try {
-    // Before start(), manual retry fails closed with webhook_unavailable.
     assert.throws(
       () => runtime.retryWebhookDelivery({ deliveryId: "00000000-0000-4000-8000-000000000000", actorId: "admin" }),
       { code: "webhook_unavailable" },
@@ -443,14 +456,12 @@ it("bounds concurrent manual webhook retries and aborts in-flight retries on sto
       assert.equal(runtime.retryWebhookDelivery({ deliveryId: id, actorId: "admin" }).deliveryId, id);
     }
     assert.equal(retryCalls, 4);
-    // The 5th concurrent manual retry is rejected before claiming a lease.
     assert.throws(
       () => runtime.retryWebhookDelivery({ deliveryId: "00000000-0000-4000-8000-000000000005", actorId: "admin" }),
       { code: "webhook_unavailable" },
     );
     assert.equal(retryCalls, 4);
 
-    // Wait for the executions to start before completing one to free a slot.
     await new Promise(resolve => setImmediate(resolve));
     pendingResolvers.shift()!();
     await new Promise(resolve => setImmediate(resolve));
@@ -460,7 +471,6 @@ it("bounds concurrent manual webhook retries and aborts in-flight retries on sto
     );
     assert.equal(retryCalls, 5);
 
-    // Stopping aborts every remaining in-flight retry signal and waits for them to settle.
     const stopping = runtime.stop();
     await new Promise(resolve => setImmediate(resolve));
     assert.ok(signals.slice(1).every(signal => signal?.aborted === true));

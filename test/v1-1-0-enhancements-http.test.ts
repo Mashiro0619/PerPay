@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 
 import { createApp } from "../src/http/app.ts";
-import { IdentityTransaction } from "../src/database/identity-store.ts";
 import { LedgerStore } from "../src/ledger/store.ts";
 import {
   deriveBatchRedeliveryId,
@@ -15,7 +14,7 @@ import { createOrderRequestSchema } from "../src/orders/model.ts";
 import { ReconciliationStore } from "../src/reconciliation/store.ts";
 import { RuntimeController } from "../src/runtime/controller.ts";
 import { siteDisplayToPublic } from "../src/shared/checkout-display.ts";
-import { fingerprintSiteCreationPayload, siteDisplaySchema } from "../src/sites/model.ts";
+import { siteDisplaySchema } from "../src/sites/model.ts";
 import { HTTP_TEST_ADMIN_PASSWORD } from "./http-fixture.ts";
 import { recordLedgerEntry } from "./reconciliation-http-fixture.ts";
 import { createSitePaymentFixture } from "./site-payment-fixture.ts";
@@ -589,6 +588,7 @@ describe("v1.1.0 pre-release enhancements (backend & HTTP)", () => {
         reconciliation,
         webhooks: webhookStore,
         sites: f.sites,
+        accounts: () => f.settings.accountService()!.store().snapshots(),
         clock: f.now,
       });
       await controller.start(f.settings.instanceSnapshot());
@@ -653,75 +653,6 @@ describe("v1.1.0 pre-release enhancements (backend & HTTP)", () => {
           .get() as { count: number | bigint },
       );
       assert.equal(Number(audits.count), 0);
-    } finally {
-      f.close();
-    }
-  });
-
-  it("replays pre-locale-toggle v1.1.0 site creation fingerprints and rejects mismatched toggle values", async () => {
-    const { f, app, writeHeaders } = await createAdminHarness();
-    try {
-      const templateSite = f.createSite("TemplateRefSite");
-      const legacyClientId = "site_pre_locale_toggle";
-      const operationId = randomUUID();
-      const { checkout_show_locale_toggle: _ignored, ...displayWithoutToggle } = templateSite.configuration.policy.display;
-      const legacyConfig = {
-        ...templateSite.configuration,
-        name: "LegacyReplaySite",
-        policy: {
-          ...templateSite.configuration.policy,
-          display: displayWithoutToggle,
-        },
-      };
-      const legacyFingerprint = fingerprintSiteCreationPayload(legacyClientId, legacyConfig);
-      f.database.write((conn) => {
-        new IdentityTransaction(conn).ensureApiClientIdentity(legacyClientId, f.now());
-        conn
-          .prepare("INSERT INTO sites(client_id, revision, configuration, created_at, updated_at, deleted_at) VALUES (?, 0, ?, ?, ?, NULL)")
-          .run(legacyClientId, JSON.stringify(legacyConfig), f.now(), f.now());
-        conn
-          .prepare("INSERT INTO site_api_client_ids(api_client_id, client_id, is_current, created_at) VALUES (?, ?, 1, ?)")
-          .run(legacyClientId, legacyClientId, f.now());
-        conn
-          .prepare("INSERT INTO site_creation_requests(operation_id, request_fingerprint, client_id, created_at) VALUES (?, ?, ?, ?)")
-          .run(operationId, legacyFingerprint, legacyClientId, f.now());
-      });
-
-      // Replaying without checkout_show_locale_toggle (defaults to false) succeeds idempotently
-      const replayRes = await app.request("/api/admin/v1/sites", {
-        method: "POST",
-        headers: writeHeaders,
-        body: JSON.stringify({
-          operation_id: operationId,
-          client_id: legacyClientId,
-          configuration: legacyConfig,
-        }),
-      });
-      assert.equal(replayRes.status, 201, await replayRes.clone().text());
-      const replayed = (await replayRes.json()) as { data: { client_id: string } };
-      assert.equal(replayed.data.client_id, legacyClientId);
-
-      // Replaying with checkout_show_locale_toggle: true must fail with site_operation_conflict
-      const conflictRes = await app.request("/api/admin/v1/sites", {
-        method: "POST",
-        headers: writeHeaders,
-        body: JSON.stringify({
-          operation_id: operationId,
-          client_id: legacyClientId,
-          configuration: {
-            ...legacyConfig,
-            policy: {
-              ...legacyConfig.policy,
-              display: {
-                ...templateSite.configuration.policy.display,
-                checkout_show_locale_toggle: true,
-              },
-            },
-          },
-        }),
-      });
-      assert.equal(conflictRes.status, 409);
-      assert.equal(((await conflictRes.json()) as { error: { code: string } }).error.code, "site_operation_conflict");
     } finally {
       f.close();
     }
@@ -881,6 +812,7 @@ describe("v1.1.0 pre-release enhancements (backend & HTTP)", () => {
         reconciliation,
         webhooks: webhookStore,
         sites: f.sites,
+        accounts: () => f.settings.accountService()!.store().snapshots(),
         clock: f.now,
       });
       await controller.start(f.settings.instanceSnapshot());

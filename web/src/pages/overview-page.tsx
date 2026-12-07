@@ -7,8 +7,6 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
-  Line,
-  LineChart,
   ReferenceLine,
   XAxis,
   YAxis,
@@ -108,6 +106,12 @@ interface DailyPoint {
   confirmations: number;
   notifications_acknowledged: number;
   notifications_failed: number;
+  cumAmountCents: number;
+  cumAmountYuan: number;
+  cumOrdersCreated: number;
+  cumConfirmations: number;
+  cumAck: number;
+  cumFailed: number;
 }
 
 const RANGE_ITEMS: Array<{ value: RangeDays; label: string }> = [
@@ -127,17 +131,22 @@ const CHART_TYPE_ITEMS: Array<{
   label: string;
   icon: typeof AreaChartIcon;
 }> = [
-  { value: "AREA", label: "面积图", icon: AreaChartIcon },
+  { value: "AREA", label: "趋势图", icon: AreaChartIcon },
   { value: "BAR", label: "柱状图", icon: BarChart3Icon },
-  { value: "LINE", label: "折线图", icon: TrendingUpIcon },
+  { value: "CUMULATIVE", label: "累计图", icon: TrendingUpIcon },
 ];
 
 const chartConfig: ChartConfig = {
   amountYuan: { label: "确认金额", color: "var(--primary)" },
+  cumAmountYuan: { label: "累计确认金额", color: "var(--primary)" },
   orders_created: { label: "创建订单", color: "var(--chart-2)" },
+  cumOrdersCreated: { label: "累计创建订单", color: "var(--chart-2)" },
   confirmations: { label: "确认收款", color: "var(--primary)" },
+  cumConfirmations: { label: "累计确认收款", color: "var(--primary)" },
   notifications_acknowledged: { label: "通知送达", color: "var(--primary)" },
+  cumAck: { label: "累计通知送达", color: "var(--primary)" },
   notifications_failed: { label: "通知失败", color: "var(--danger-foreground)" },
+  cumFailed: { label: "累计通知失败", color: "var(--danger-foreground)" },
 };
 
 const integerFormatter = new Intl.NumberFormat("zh-CN");
@@ -170,6 +179,16 @@ function parseMetric(raw: string | null): MetricMode {
   return raw === "amount" || raw === "orders" || raw === "webhooks" ? raw : "amount";
 }
 
+function normalizeChartType(raw: unknown): DashboardChartType {
+  return raw === "BAR" || raw === "CUMULATIVE" ? raw : "AREA";
+}
+
+function parseChartTypeParam(raw: string | null): DashboardChartType | null {
+  if (raw === "AREA" || raw === "BAR" || raw === "CUMULATIVE") return raw;
+  if (raw === "LINE") return "AREA";
+  return null;
+}
+
 function parseTab(raw: string | null, siteId: string | null): OverviewTab {
   if (raw === "work-items" || raw === "daily") return raw;
   if (raw === "sites" && !siteId) return "sites";
@@ -200,11 +219,13 @@ function OverviewTooltip({
   payload,
   metric,
   todayIso,
+  cumulative = false,
 }: {
   active?: boolean;
   payload?: ReadonlyArray<{ payload?: DailyPoint }>;
   metric: MetricMode;
   todayIso: string;
+  cumulative?: boolean;
 }) {
   if (!active || !payload?.length) return null;
   const point = payload[0]?.payload;
@@ -223,17 +244,37 @@ function OverviewTooltip({
       </div>
       {metric === "amount" ? (
         <div className="flex flex-col gap-1 tabular-nums">
-          <div className="flex items-center justify-between gap-4">
-            <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-              <span aria-hidden="true" className="size-2 rounded-full bg-primary" />
-              确认金额
-            </span>
-            <span className="font-semibold text-foreground">
-              {money(point.confirmed_amount_cents)}
-            </span>
-          </div>
+          {cumulative ? (
+            <>
+              <div className="flex items-center justify-between gap-4">
+                <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                  <span aria-hidden="true" className="size-2 rounded-full bg-primary" />
+                  截至当日累计
+                </span>
+                <span className="font-semibold text-foreground">
+                  {money(point.cumAmountCents)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-4 text-[11px] text-muted-foreground">
+                <span>当日新增</span>
+                <span className="font-medium text-foreground">
+                  {money(point.confirmed_amount_cents)}
+                </span>
+              </div>
+            </>
+          ) : (
+            <div className="flex items-center justify-between gap-4">
+              <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                <span aria-hidden="true" className="size-2 rounded-full bg-primary" />
+                确认金额
+              </span>
+              <span className="font-semibold text-foreground">
+                {money(point.confirmed_amount_cents)}
+              </span>
+            </div>
+          )}
           <div className="flex items-center justify-between gap-4 text-[11px] text-muted-foreground">
-            <span>确认 / 创建</span>
+            <span>{cumulative ? "当日确认 / 创建" : "确认 / 创建"}</span>
             <span>
               {count(point.confirmations)} / {count(point.orders_created)} 笔
               {dayRate !== null ? ` · ${dayRate}%` : ""}
@@ -245,20 +286,28 @@ function OverviewTooltip({
           <div className="flex items-center justify-between gap-4">
             <span className="inline-flex items-center gap-1.5 text-muted-foreground">
               <span aria-hidden="true" className="size-2 rounded-full bg-primary" />
-              确认收款
+              {cumulative ? "截至当日累计确认" : "确认收款"}
             </span>
-            <span className="font-semibold text-foreground">{count(point.confirmations)} 笔</span>
+            <span className="font-semibold text-foreground">
+              {count(cumulative ? point.cumConfirmations : point.confirmations)} 笔
+            </span>
           </div>
           <div className="flex items-center justify-between gap-4">
             <span className="inline-flex items-center gap-1.5 text-muted-foreground">
               <span aria-hidden="true" className="size-2 rounded-full bg-chart-2" />
-              创建订单
+              {cumulative ? "截至当日累计创建" : "创建订单"}
             </span>
-            <span className="font-medium text-foreground">{count(point.orders_created)} 笔</span>
+            <span className="font-medium text-foreground">
+              {count(cumulative ? point.cumOrdersCreated : point.orders_created)} 笔
+            </span>
           </div>
           <div className="flex items-center justify-between gap-4 text-[11px] text-muted-foreground">
-            <span>当日金额</span>
-            <span>{money(point.confirmed_amount_cents)}</span>
+            <span>{cumulative ? "当日新增" : "当日金额"}</span>
+            <span>
+              {cumulative
+                ? `${count(point.confirmations)} / ${count(point.orders_created)} 笔`
+                : money(point.confirmed_amount_cents)}
+            </span>
           </div>
         </div>
       ) : (
@@ -266,26 +315,36 @@ function OverviewTooltip({
           <div className="flex items-center justify-between gap-4">
             <span className="inline-flex items-center gap-1.5 text-muted-foreground">
               <span aria-hidden="true" className="size-2 rounded-full bg-primary" />
-              通知送达
+              {cumulative ? "截至当日累计送达" : "通知送达"}
             </span>
             <span className="font-semibold text-foreground">
-              {count(point.notifications_acknowledged)} 笔
+              {count(cumulative ? point.cumAck : point.notifications_acknowledged)} 笔
             </span>
           </div>
           <div className="flex items-center justify-between gap-4">
             <span className="inline-flex items-center gap-1.5 text-muted-foreground">
               <span aria-hidden="true" className="size-2 rounded-full bg-danger-foreground" />
-              通知失败
+              {cumulative ? "截至当日累计失败" : "通知失败"}
             </span>
             <span
               className={cn(
                 "font-medium",
-                point.notifications_failed > 0 ? "text-danger-foreground" : "text-foreground",
+                (cumulative ? point.cumFailed : point.notifications_failed) > 0
+                  ? "text-danger-foreground"
+                  : "text-foreground",
               )}
             >
-              {count(point.notifications_failed)} 笔
+              {count(cumulative ? point.cumFailed : point.notifications_failed)} 笔
             </span>
           </div>
+          {cumulative && (
+            <div className="flex items-center justify-between gap-4 text-[11px] text-muted-foreground">
+              <span>当日新增</span>
+              <span>
+                {count(point.notifications_acknowledged)} 送达 / {count(point.notifications_failed)} 失败
+              </span>
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -329,8 +388,10 @@ export function OverviewPage() {
   }, [siteId]);
 
   const rangeNum = Number(range) as 7 | 30 | 90;
-  const defaultChartType: DashboardChartType = settings?.display.dashboard_chart_type ?? "AREA";
-  const chartType = chartTypeOverride ?? defaultChartType;
+  const chartParam = parseChartTypeParam(searchParams.get("chart"));
+  const defaultChartType = normalizeChartType(settings?.display.dashboard_chart_type);
+  const chartType = chartTypeOverride ?? chartParam ?? defaultChartType;
+  const isCumulative = chartType === "CUMULATIVE";
   const todayIso = useMemo(() => beijingDate(), []);
 
   const analyticsQuery = useQuery({
@@ -373,15 +434,31 @@ export function OverviewPage() {
   });
 
   const analytics = analyticsQuery.data?.data;
-  const chartData = useMemo<DailyPoint[]>(
-    () =>
-      (analytics?.daily ?? []).map((d) => ({
+  const chartData = useMemo<DailyPoint[]>(() => {
+    let cumAmountCents = 0;
+    let cumOrdersCreated = 0;
+    let cumConfirmations = 0;
+    let cumAck = 0;
+    let cumFailed = 0;
+    return (analytics?.daily ?? []).map((d) => {
+      cumAmountCents += d.confirmed_amount_cents;
+      cumOrdersCreated += d.orders_created;
+      cumConfirmations += d.confirmations;
+      cumAck += d.notifications_acknowledged;
+      cumFailed += d.notifications_failed;
+      return {
         ...d,
         day: shortDateLabel(d.date),
         amountYuan: Number((d.confirmed_amount_cents / 100).toFixed(2)),
-      })),
-    [analytics],
-  );
+        cumAmountCents,
+        cumAmountYuan: Number((cumAmountCents / 100).toFixed(2)),
+        cumOrdersCreated,
+        cumConfirmations,
+        cumAck,
+        cumFailed,
+      };
+    });
+  }, [analytics]);
   const dailyDesc = useMemo(() => [...chartData].reverse(), [chartData]);
 
   // Derived telemetry computed transparently from `daily[]` (no fabricated estimates).
@@ -474,8 +551,13 @@ export function OverviewPage() {
   if (matchedOrder) lastOrderRef.current = matchedOrder;
   const activeOrder = matchedOrder ?? (lastOrderRef.current?.order_id === activeOrderId ? lastOrderRef.current : null);
 
-  const metricHeadline =
-    metric === "amount"
+  const metricHeadline = isCumulative
+    ? metric === "amount"
+      ? "收款金额累计"
+      : metric === "orders"
+        ? "订单与确认累计"
+        : "回调投递累计"
+    : metric === "amount"
       ? "收款金额趋势"
       : metric === "orders"
         ? "订单与确认趋势"
@@ -508,7 +590,7 @@ export function OverviewPage() {
         status.webhook.state === "stopped"),
   );
 
-  const yAxisWidth = metric === "amount" ? 60 : 38;
+  const yAxisWidth = metric === "amount" ? (isCumulative ? 64 : 60) : isCumulative ? 44 : 38;
   const commonXAxis = (
     <XAxis dataKey="day" tickLine={false} axisLine={false} tickMargin={8} minTickGap={30} />
   );
@@ -977,8 +1059,9 @@ export function OverviewPage() {
               value={[chartType]}
               onValueChange={(value) => {
                 const next = value[0];
-                if (next === "AREA" || next === "BAR" || next === "LINE") {
+                if (next === "AREA" || next === "BAR" || next === "CUMULATIVE") {
                   setChartTypeOverride(next);
+                  updateParam("chart", next, defaultChartType);
                 }
               }}
               aria-label="切换图表样式"
@@ -1056,46 +1139,103 @@ export function OverviewPage() {
             {metric === "amount" ? (
               <>
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-                  <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-                    <span
-                      aria-hidden="true"
-                      className="inline-block w-3 border-t border-dashed border-muted-foreground/75"
-                    />
-                    日均 <strong className="font-medium text-foreground">{money(dailyStats.avgAmountCents)}</strong>
-                  </span>
-                  <span className="text-muted-foreground">
-                    峰值{" "}
-                    <strong className="font-medium text-foreground">
-                      {money(dailyStats.peakAmount.confirmed_amount_cents)}
-                    </strong>{" "}
-                    ({shortDateLabel(dailyStats.peakAmount.date)})
-                  </span>
-                  {dailyStats.today && (
-                    <span className="text-muted-foreground">
-                      今日进行中{" "}
-                      <strong className="font-medium text-foreground">
-                        {money(dailyStats.today.confirmed_amount_cents)}
-                      </strong>
-                    </span>
+                  {isCumulative ? (
+                    <>
+                      <span className="text-muted-foreground">
+                        周期累计{" "}
+                        <strong className="font-medium text-foreground">
+                          {money(analytics?.confirmations.amount_cents ?? chartData.at(-1)?.cumAmountCents ?? 0)}
+                        </strong>
+                      </span>
+                      <span className="text-muted-foreground">
+                        日均增速{" "}
+                        <strong className="font-medium text-foreground">
+                          {money(dailyStats.avgAmountCents)}
+                        </strong>
+                      </span>
+                      {dailyStats.today && (
+                        <span className="text-muted-foreground">
+                          今日新增{" "}
+                          <strong className="font-medium text-foreground">
+                            {money(dailyStats.today.confirmed_amount_cents)}
+                          </strong>
+                        </span>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                        <span
+                          aria-hidden="true"
+                          className="inline-block w-3 border-t border-dashed border-muted-foreground/75"
+                        />
+                        日均 <strong className="font-medium text-foreground">{money(dailyStats.avgAmountCents)}</strong>
+                      </span>
+                      <span className="text-muted-foreground">
+                        峰值{" "}
+                        <strong className="font-medium text-foreground">
+                          {money(dailyStats.peakAmount.confirmed_amount_cents)}
+                        </strong>{" "}
+                        ({shortDateLabel(dailyStats.peakAmount.date)})
+                      </span>
+                      {dailyStats.today && (
+                        <span className="text-muted-foreground">
+                          今日进行中{" "}
+                          <strong className="font-medium text-foreground">
+                            {money(dailyStats.today.confirmed_amount_cents)}
+                          </strong>
+                        </span>
+                      )}
+                    </>
                   )}
                 </div>
                 <span className="hidden text-muted-foreground @[680px]/card:inline">
-                  悬停查看每日明细
+                  {isCumulative ? "悬停查看当日与累计明细" : "悬停查看每日明细"}
                 </span>
               </>
             ) : metric === "orders" ? (
               <>
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-muted-foreground">
-                  <span>
-                    日均创建 <strong className="font-medium text-foreground">{dailyStats.avgOrders}</strong> 笔
-                  </span>
-                  <span>
-                    峰值{" "}
-                    <strong className="font-medium text-foreground">
-                      {count(dailyStats.peakOrders.orders_created)}
-                    </strong>{" "}
-                    笔 ({shortDateLabel(dailyStats.peakOrders.date)})
-                  </span>
+                  {isCumulative ? (
+                    <>
+                      <span>
+                        周期累计{" "}
+                        <strong className="font-medium text-foreground">
+                          {count(chartData.at(-1)?.cumConfirmations ?? 0)}
+                        </strong>{" "}
+                        确认 /{" "}
+                        <strong className="font-medium text-foreground">
+                          {count(chartData.at(-1)?.cumOrdersCreated ?? 0)}
+                        </strong>{" "}
+                        创建
+                      </span>
+                      <span>
+                        日均增速 <strong className="font-medium text-foreground">{dailyStats.avgOrders}</strong> 笔
+                      </span>
+                      {dailyStats.today && (
+                        <span>
+                          今日新增{" "}
+                          <strong className="font-medium text-foreground">
+                            {count(dailyStats.today.orders_created)}
+                          </strong>{" "}
+                          笔
+                        </span>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <span>
+                        日均创建 <strong className="font-medium text-foreground">{dailyStats.avgOrders}</strong> 笔
+                      </span>
+                      <span>
+                        峰值{" "}
+                        <strong className="font-medium text-foreground">
+                          {count(dailyStats.peakOrders.orders_created)}
+                        </strong>{" "}
+                        笔 ({shortDateLabel(dailyStats.peakOrders.date)})
+                      </span>
+                    </>
+                  )}
                 </div>
                 <div className="flex items-center gap-3 text-muted-foreground">
                   <span className="inline-flex items-center gap-1.5">
@@ -1112,10 +1252,11 @@ export function OverviewPage() {
               <>
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-muted-foreground">
                   <span>
-                    送达 <strong className="font-medium text-foreground">{count(dailyStats.totalAck)}</strong> 笔
+                    {isCumulative ? "周期累计送达" : "送达"}{" "}
+                    <strong className="font-medium text-foreground">{count(dailyStats.totalAck)}</strong> 笔
                   </span>
                   <span>
-                    失败{" "}
+                    {isCumulative ? "累计失败" : "失败"}{" "}
                     <strong
                       className={cn(
                         "font-medium",
@@ -1215,79 +1356,6 @@ export function OverviewPage() {
                       </>
                     )}
                   </BarChart>
-                ) : chartType === "LINE" ? (
-                  <LineChart data={chartData} margin={{ left: 2, right: 8, top: 8, bottom: 0 }}>
-                    <CartesianGrid vertical={false} />
-                    {commonXAxis}
-                    {commonYAxis}
-                    {metric === "amount" && dailyStats && dailyStats.avgAmountYuan > 0 && (
-                      <ReferenceLine
-                        y={dailyStats.avgAmountYuan}
-                        stroke="var(--muted-foreground)"
-                        strokeOpacity={0.45}
-                        strokeDasharray="4 4"
-                      />
-                    )}
-                    <ChartTooltip
-                      cursor={{ stroke: "var(--border)", strokeDasharray: "3 3" }}
-                      content={<OverviewTooltip metric={metric} todayIso={todayIso} />}
-                    />
-                    {metric === "amount" ? (
-                      <Line
-                        type="monotone"
-                        dataKey="amountYuan"
-                        name="确认金额"
-                        isAnimationActive={false}
-                        stroke="var(--primary)"
-                        strokeWidth={2}
-                        dot={false}
-                      />
-                    ) : metric === "orders" ? (
-                      <>
-                        <Line
-                          type="monotone"
-                          dataKey="orders_created"
-                          name="创建订单"
-                          isAnimationActive={false}
-                          stroke="var(--chart-2)"
-                          strokeWidth={1.5}
-                          strokeDasharray="4 4"
-                          dot={false}
-                        />
-                        <Line
-                          type="monotone"
-                          dataKey="confirmations"
-                          name="确认收款"
-                          isAnimationActive={false}
-                          stroke="var(--primary)"
-                          strokeWidth={2}
-                          dot={false}
-                        />
-                      </>
-                    ) : (
-                      <>
-                        <Line
-                          type="monotone"
-                          dataKey="notifications_acknowledged"
-                          name="通知送达"
-                          isAnimationActive={false}
-                          stroke="var(--primary)"
-                          strokeWidth={2}
-                          dot={false}
-                        />
-                        <Line
-                          type="monotone"
-                          dataKey="notifications_failed"
-                          name="通知失败"
-                          isAnimationActive={false}
-                          stroke="var(--danger-foreground)"
-                          strokeWidth={1.75}
-                          strokeDasharray="3 3"
-                          dot={false}
-                        />
-                      </>
-                    )}
-                  </LineChart>
                 ) : (
                   <AreaChart data={chartData} margin={{ left: 2, right: 8, top: 8, bottom: 0 }}>
                     <defs>
@@ -1307,7 +1375,7 @@ export function OverviewPage() {
                     <CartesianGrid vertical={false} />
                     {commonXAxis}
                     {commonYAxis}
-                    {metric === "amount" && dailyStats && dailyStats.avgAmountYuan > 0 && (
+                    {!isCumulative && metric === "amount" && dailyStats && dailyStats.avgAmountYuan > 0 && (
                       <ReferenceLine
                         y={dailyStats.avgAmountYuan}
                         stroke="var(--muted-foreground)"
@@ -1317,13 +1385,13 @@ export function OverviewPage() {
                     )}
                     <ChartTooltip
                       cursor={{ stroke: "var(--border)", strokeDasharray: "3 3" }}
-                      content={<OverviewTooltip metric={metric} todayIso={todayIso} />}
+                      content={<OverviewTooltip metric={metric} todayIso={todayIso} cumulative={isCumulative} />}
                     />
                     {metric === "amount" ? (
                       <Area
                         type="monotone"
-                        dataKey="amountYuan"
-                        name="确认金额"
+                        dataKey={isCumulative ? "cumAmountYuan" : "amountYuan"}
+                        name={isCumulative ? "累计确认金额" : "确认金额"}
                         isAnimationActive={false}
                         stroke="var(--primary)"
                         strokeWidth={1.75}
@@ -1333,8 +1401,8 @@ export function OverviewPage() {
                       <>
                         <Area
                           type="monotone"
-                          dataKey="orders_created"
-                          name="创建订单"
+                          dataKey={isCumulative ? "cumOrdersCreated" : "orders_created"}
+                          name={isCumulative ? "累计创建订单" : "创建订单"}
                           isAnimationActive={false}
                           stroke="var(--chart-2)"
                           strokeWidth={1.4}
@@ -1342,8 +1410,8 @@ export function OverviewPage() {
                         />
                         <Area
                           type="monotone"
-                          dataKey="confirmations"
-                          name="确认收款"
+                          dataKey={isCumulative ? "cumConfirmations" : "confirmations"}
+                          name={isCumulative ? "累计确认收款" : "确认收款"}
                           isAnimationActive={false}
                           stroke="var(--primary)"
                           strokeWidth={1.75}
@@ -1354,8 +1422,8 @@ export function OverviewPage() {
                       <>
                         <Area
                           type="monotone"
-                          dataKey="notifications_acknowledged"
-                          name="通知送达"
+                          dataKey={isCumulative ? "cumAck" : "notifications_acknowledged"}
+                          name={isCumulative ? "累计通知送达" : "通知送达"}
                           isAnimationActive={false}
                           stroke="var(--primary)"
                           strokeWidth={1.75}
@@ -1363,8 +1431,8 @@ export function OverviewPage() {
                         />
                         <Area
                           type="monotone"
-                          dataKey="notifications_failed"
-                          name="通知失败"
+                          dataKey={isCumulative ? "cumFailed" : "notifications_failed"}
+                          name={isCumulative ? "累计通知失败" : "通知失败"}
                           isAnimationActive={false}
                           stroke="var(--danger-foreground)"
                           strokeWidth={1.5}

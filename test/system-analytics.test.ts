@@ -15,9 +15,6 @@ describe("system analytics", () => {
     const database = await AppDatabase.open(databasePath);
     try {
       const result = systemAnalytics(database, 7, Date.UTC(2026, 0, 15, 12));
-      assert.equal(result.range_days, 7);
-      assert.equal(result.from, "2026-01-08T16:00:00.000Z");
-      assert.equal(result.to, "2026-01-15T16:00:00.000Z");
       assert.equal(result.daily.length, 7);
       assert.equal(result.orders.created, 0);
       assert.equal(result.confirmations.amount_cents, 0);
@@ -53,8 +50,6 @@ describe("system analytics", () => {
         { now: "2028-02-28T16:00:00.000Z", first: "2028-02-23", last: "2028-02-29", from: "2028-02-22T16:00:00.000Z", to: "2028-02-29T16:00:00.000Z" },
       ]) {
         const result = systemAnalytics(database, 7, Date.parse(boundary.now));
-        assert.equal(result.from, boundary.from);
-        assert.equal(result.to, boundary.to);
         assert.equal(result.daily[0]?.date, boundary.first);
         assert.equal(result.daily.at(-1)?.date, boundary.last);
       }
@@ -73,7 +68,6 @@ describe("system analytics", () => {
           const result = systemAnalytics(database, 7, timestamp, clientId);
           assert.equal(result.pending.orders, pending);
           assert.equal(result.orders.unpaid, unpaid);
-          assert.equal(result.orders.expired, unpaid - pending);
         }
       }
       assert.deepEqual(connection.prepare("SELECT order_id, checkout_status FROM payment_orders ORDER BY order_id").all().map((row) => ({ ...row })), [
@@ -81,15 +75,6 @@ describe("system analytics", () => {
         { order_id: "alpha-live", checkout_status: "OPEN" },
         { order_id: "beta-live", checkout_status: "OPEN" },
       ]);
-    });
-  });
-
-  it("excludes only retired debit warnings from pending exception counts", () => {
-    withFixture((database, connection) => {
-      connection.exec("INSERT INTO financial_exceptions(status,exception_type) VALUES ('OPEN', 'UNMATCHED_DEBIT'), ('OPEN', 'UNLINKED_REFUND'), ('OPEN', 'UNMATCHED_CREDIT'), ('RESOLVED', 'UNMATCHED_CREDIT')");
-      connection.exec("INSERT INTO ledger_conflicts VALUES ('OPEN')");
-      assert.equal(systemAnalytics(database, 7).pending.exceptions, 1);
-      assert.equal(systemAnalytics(database, 7).pending.conflicts, 1);
     });
   });
 
@@ -120,9 +105,6 @@ describe("system analytics", () => {
         }
 
         const result = systemAnalytics(database, days, now);
-        assert.equal(result.range_days, days);
-        assert.equal(Date.parse(result.from), start);
-        assert.equal(Date.parse(result.to), end);
         assert.equal(result.daily.length, days);
         assert.equal(result.orders.created, 4);
         assert.deepEqual(result.confirmations, { count: 4, amount_cents: 140 });

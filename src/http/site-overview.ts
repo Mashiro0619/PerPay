@@ -36,10 +36,6 @@ export function siteOverview(database: AppDatabase, values: URLSearchParams, now
     if (position && sortBy === "work_items" && (typeof position.value !== "number" || !/^(0|[1-9][0-9]{0,14})$/.test(position.keys[0]!) || !Number.isSafeInteger(Number(position.keys[0]))))
         throw new ListQueryError("网站概览游标无效");
     const day = 86400000, end = Math.floor((now + 8 * 3600000) / day) * day - 8 * 3600000 + day, start = end - range * day;
-    const period = {
-        from: new Date(start + 8 * 3600000).toISOString().slice(0, 10),
-        to: new Date(end - day + 8 * 3600000).toISOString().slice(0, 10),
-    };
     return database.read(db => {
         const hasPublicIds = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='site_api_client_ids'").get() !== undefined;
         const publicId = hasPublicIds ? "identity.api_client_id" : "site.client_id";
@@ -138,7 +134,6 @@ export function siteOverview(database: AppDatabase, values: URLSearchParams, now
         const totals = db.prepare(`
             SELECT
                 (SELECT count(*) FROM sites WHERE deleted_at IS NULL) AS total_sites,
-                coalesce(max(amount), 0) AS max_amount,
                 coalesce(sum(amount), 0) AS total_amount
               FROM (
                 ${CONFIRMATION_TOTALS_SQL}
@@ -165,8 +160,6 @@ export function siteOverview(database: AppDatabase, values: URLSearchParams, now
                     : encodeListCursor("site-overview", cursorBinding, { value: last.client_id, keys: ["site"] })
             : null;
         return {
-            period,
-            max_confirmed_amount_cents: Number(totals?.max_amount ?? 0),
             total_confirmed_amount_cents: Number(totals?.total_amount ?? 0),
             total_sites: Number(totals?.total_sites ?? 0),
             data,

@@ -154,7 +154,7 @@ describe("health endpoints", () => {
           inFlight: false,
           lastAttemptAt: collectionNow,
           lastSuccessAt:
-            collectionNow - settings.instanceSnapshot().provider!.maximumSuccessAgeMilliseconds,
+            collectionNow - settings.collectionPolicy().maximum_success_age_seconds * 1_000,
           lastErrorCode: null,
           consecutiveFailures: 0,
         }),
@@ -204,7 +204,7 @@ describe("health endpoints", () => {
           inFlight: false,
           lastAttemptAt: collectionNow,
           lastSuccessAt:
-            collectionNow - settings.instanceSnapshot().provider!.maximumSuccessAgeMilliseconds - 1,
+            collectionNow - settings.collectionPolicy().maximum_success_age_seconds * 1_000 - 1,
           lastErrorCode: "remote_authorization_failed",
           consecutiveFailures: 4,
         }),

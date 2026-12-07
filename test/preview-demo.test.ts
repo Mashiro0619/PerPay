@@ -25,8 +25,7 @@ describe("isolated documentation preview", () => {
       assert.equal(demo.password, "123456");
       assert.ok(stats.orders.created > 478);
       assert.ok(stats.orders.confirmed > 411);
-      assert.ok(stats.orders.closed > 0);
-      assert.ok(stats.orders.expired > 0);
+      assert.ok(stats.orders.unpaid > 0);
       assert.ok(stats.pending.orders >= 4);
       assert.ok(stats.notifications.failed > 1);
       assert.ok(stats.notifications.pending > 1);

@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-  copySiteDefaults,
   createSiteInputSchema,
   generateSiteClientId,
   siteClientIdSchema,
@@ -23,16 +22,6 @@ const configuration = () => ({ name: "网站 A", accepting_orders: true, notific
 describe("complete website configuration", () => {
   it("accepts a website without credentials or callback origins", () => {
     assert.deepEqual(siteConfigurationSchema.parse(configuration()), configuration());
-  });
-  it("copies defaults without retaining nested references", () => {
-    const template = policy();
-    const siteA = copySiteDefaults(template);
-    const siteB = copySiteDefaults(template);
-    siteA.orders.order_ttl_seconds = 600;
-    template.display.checkout_name = "new template";
-    assert.equal(siteB.orders.order_ttl_seconds, 300);
-    assert.equal(siteA.display.checkout_name, "PerPay");
-    assert.equal(siteB.display.checkout_name, "PerPay");
   });
   it("rejects omitted/null policy sections instead of inheriting defaults", () => {
     for (const key of ["orders", "display", "notification_delivery"] as const) {

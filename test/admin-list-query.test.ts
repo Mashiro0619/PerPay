@@ -225,7 +225,7 @@ describe("administrator global list queries", () => {
           "\n" +
           anchor.order_id,
       ).toString("base64url");
-      assert.equal((await get("cursor=" + legacy)).status, 200);
+      assert.equal((await get("cursor=" + legacy)).status, 422);
       assert.equal((await get("q=merchant&cursor=" + legacy)).status, 422);
       assert.equal(
         (await f.app.request("/api/admin/v1/orders?q=merchant")).status,
@@ -406,7 +406,10 @@ describe("administrator global list queries", () => {
           "\n" +
           row.delivery_id,
       ).toString("base64url");
-      assert.equal((await get("cursor=" + legacy)).data.length, 5);
+      assert.equal(
+        (await f.app.request("/api/admin/v1/webhooks/deliveries?cursor=" + legacy, { headers: { cookie: auth.cookie } })).status,
+        422,
+      );
       for (const query of [
         "q=endpoint_",
         "sort_order=desc",

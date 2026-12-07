@@ -235,8 +235,8 @@ describe("admin auth & first-run setup flows", () => {
     expect(await screen.findByText(/只读演示实例/)).toBeInTheDocument();
   });
 
-  it("routes site-scoped CSV order exports through global endpoint for demo compatibility", async () => {
-    const spy = vi.spyOn(api, "exportAdministratorOrders").mockResolvedValue({
+  it("routes site-scoped CSV order exports through the site-scoped endpoint", async () => {
+    const spy = vi.spyOn(api, "siteExportAdministratorOrders").mockResolvedValue({
       data: "order_id\n1\n",
       response: new Response("order_id\n1\n", {
         status: 200,
@@ -251,11 +251,11 @@ describe("admin auth & first-run setup flows", () => {
     expect(blob.type).toContain("text/csv");
     expect(spy).toHaveBeenCalledWith(
       expect.objectContaining({
-        body: expect.objectContaining({
-          api_client_id: "store",
+        path: { clientId: "store" },
+        body: {
           created_from: "2026-10-01",
           created_to: "2026-10-15",
-        }),
+        },
       }),
     );
   });

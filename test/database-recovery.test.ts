@@ -9,12 +9,12 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 
+import { AlipayAccountStore } from "../src/alipay-accounts/store.ts";
 import { loadConfig, type AppConfig } from "../src/config.ts";
 import { AppDatabase, inspectDatabaseIntegrity } from "../src/database/database.ts";
 import { calculateAuditEventHash } from "../src/database/audit-chain.ts";
 import { migrationChecksum, migrations } from "../src/database/migrations.ts";
 import { IdentityService } from "../src/identity/service.ts";
-import type { AccountLogDetail } from "../src/infrastructure/alipay/types.ts";
 import {
   conflictFingerprint,
   legacySemanticFingerprintV1,
@@ -41,16 +41,13 @@ import {
   financialOperationFingerprint,
   outboxPayloadFingerprint,
 } from "../src/reconciliation/model.ts";
-import { ReconciliationStore } from "../src/reconciliation/store.ts";
 import {
-  parseProviderKeys,
   RuntimeSettingsService,
   RuntimeSettingsStore,
 } from "../src/settings/index.ts";
 import { DATABASE_COMPATIBILITY } from "../src/version.ts";
 import { securityHardeningDowngradeSql } from "./security-schema-fixture.ts";
 
-const API_SECRET = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc";
 const COLLECTION_CODE = "https://qr.alipay.com/recovery-test";
 const PROVIDER_IDENTITY = {
   providerAccountKey: "primary",
@@ -60,107 +57,6 @@ const PROVIDER_IDENTITY = {
 } as const;
 const RECOVERY_APPLICATION_KEYS = generateKeyPairSync("rsa", { modulusLength: 2_048 });
 const RECOVERY_PLATFORM_KEYS = generateKeyPairSync("rsa", { modulusLength: 2_048 });
-
-const LEGACY_API_NONCES_TABLE_SQL = migrationObjectSql(
-  2,
-  "table",
-  "api_nonces",
-);
-const LEGACY_API_NONCES_INDEX_SQL = migrationObjectSql(
-  2,
-  "index",
-  "api_nonces_expiry_idx",
-);
-const LEGACY_CHECKOUT_TOKEN_KEY_TABLE_SQL = migrationObjectSql(
-  3,
-  "table",
-  "checkout_token_key",
-);
-const LEGACY_CHECKOUT_TOKEN_KEY_NO_UPDATE_SQL = migrationObjectSql(
-  3,
-  "trigger",
-  "checkout_token_key_no_update",
-);
-const LEGACY_CHECKOUT_TOKEN_KEY_NO_DELETE_SQL = migrationObjectSql(
-  3,
-  "trigger",
-  "checkout_token_key_no_delete",
-);
-const LEGACY_CHECKOUT_SESSIONS_TABLE_SQL = migrationObjectSql(
-  3,
-  "table",
-  "checkout_sessions",
-);
-const LEGACY_CHECKOUT_SESSIONS_NO_UPDATE_SQL = migrationObjectSql(
-  3,
-  "trigger",
-  "checkout_sessions_no_update",
-);
-const LEGACY_CHECKOUT_SESSIONS_NO_DELETE_SQL = migrationObjectSql(
-  3,
-  "trigger",
-  "checkout_sessions_no_delete",
-);
-const LEGACY_LEDGER_CONFLICTS_TABLE_SQL = migrationObjectSql(
-  4,
-  "table",
-  "ledger_conflicts",
-);
-const LEGACY_LEDGER_CONFLICTS_OPEN_INDEX_SQL = migrationObjectSql(
-  4,
-  "index",
-  "ledger_conflicts_open_idx",
-);
-const LEGACY_LEDGER_CONFLICTS_VALID_INSERT_SQL = migrationObjectSql(
-  4,
-  "trigger",
-  "ledger_conflicts_valid_insert",
-);
-const LEGACY_LEDGER_CONFLICTS_EVIDENCE_IMMUTABLE_SQL = migrationObjectSql(
-  4,
-  "trigger",
-  "ledger_conflicts_evidence_immutable",
-);
-const LEGACY_LEDGER_CONFLICTS_RESOLUTION_CONSISTENT_SQL = migrationObjectSql(
-  4,
-  "trigger",
-  "ledger_conflicts_resolution_consistent",
-);
-const LEGACY_LEDGER_CONFLICTS_NO_DELETE_SQL = migrationObjectSql(
-  4,
-  "trigger",
-  "ledger_conflicts_no_delete",
-);
-const LEGACY_REJECTED_VARIANT_VALID_INSERT_SQL = migrationObjectSql(
-  7,
-  "trigger",
-  "ingest_run_page_observations_rejected_variant_valid_insert",
-);
-const LEGACY_PAYMENT_MATCH_VALID_INSERT_SQL = migrationObjectSql(
-  5,
-  "trigger",
-  "payment_matches_valid_insert",
-);
-const LEGACY_MATCH_CANDIDATE_VALID_INSERT_SQL = migrationObjectSql(
-  5,
-  "trigger",
-  "match_candidates_valid_insert",
-);
-const LEGACY_PROVIDER_ACCOUNT_BINDINGS_TABLE_SQL = migrationObjectSql(
-  4,
-  "table",
-  "provider_account_bindings",
-);
-const LEGACY_PROVIDER_ACCOUNT_BINDINGS_NO_UPDATE_SQL = migrationObjectSql(
-  4,
-  "trigger",
-  "provider_account_bindings_no_update",
-);
-const LEGACY_PROVIDER_ACCOUNT_BINDINGS_NO_DELETE_SQL = migrationObjectSql(
-  4,
-  "trigger",
-  "provider_account_bindings_no_delete",
-);
 
 describe("database recovery boundaries", () => {
   it("migrates valid legacy compensation watermarks into durable per-account deadlines", async () => {
@@ -434,7 +330,7 @@ describe("database recovery boundaries", () => {
         try {
            const restoredSettings = runtimeSettings(restored, config);
            restoredSettings.initialize();
-           const restoredOrders = new OrderService(restored, () => restoredSettings.instanceSnapshot(), undefined, restoredSettings.siteStore()!, "default");
+           const restoredOrders = new OrderService(restored, () => restoredSettings.instanceSnapshot(), undefined, restoredSettings.siteStore()!, "default", { accounts: () => restoredSettings.accountService()!.store().snapshots() });
            restoredOrders.initialize();
            const restoredOrder = restoredOrders.getByMerchantOrderNumber("recovery-1");
           assert.equal(restoredOrder.orderId, order.orderId);
@@ -847,324 +743,6 @@ describe("database recovery boundaries", () => {
     });
   });
 
-  it("repairs a settled v9 ledger state overwritten by a provider conflict and keeps backups restorable", async () => {
-    await withOrderDatabase("perpay-v9-financial-state-repair-", async (context) => {
-      const { database, databasePath, directory, order, settings, close } = context;
-      const ledger = new LedgerStore(database);
-      const providerAccountKey = settings.instanceSnapshot().activeProviderAccountKey;
-      if (!providerAccountKey) throw new Error("recovery provider account is missing");
-      const entry = recordRecoveryCredit(
-        ledger,
-        "v9-settled-provider-conflict",
-        order.payableAmountCents,
-        Math.ceil((order.createdAt + 1_000) / 1_000) * 1_000,
-        order.createdAt + 2_000,
-        providerAccountKey,
-      );
-      const reconciliation = new ReconciliationStore(database);
-      const settlement = reconciliation.reconcileEntry(
-        entry.ledgerEntryId,
-        order.createdAt + 4_000,
-      );
-      assert.equal(settlement.kind, "auto_settled");
-      assert.equal(
-        database.read((connection) => (connection.prepare(
-          "SELECT state FROM ledger_entries WHERE ledger_entry_id = ?",
-        ).get(entry.ledgerEntryId) as { state: string }).state),
-        "ALLOCATED",
-      );
-      close();
-
-      const legacy = new DatabaseSync(databasePath, {
-        enableForeignKeyConstraints: true,
-        readBigInts: true,
-      });
-        try {
-          legacy.exec(`
-          ${schemaTwentyDowngradeSql()}
-          ${schemaNineteenDowngradeSql()}
-
-          DROP TRIGGER payment_orders_product_metadata_immutable;
-          DROP TRIGGER payment_orders_product_metadata_insert_guard;
-          DROP TRIGGER payment_orders_return_url_immutable;
-          DROP TRIGGER payment_orders_return_url_insert_guard;
-          DROP TRIGGER payment_orders_snapshot_immutable;
-          ALTER TABLE payment_orders RENAME COLUMN product_name TO description;
-          ALTER TABLE payment_orders DROP COLUMN note;
-          ALTER TABLE payment_orders DROP COLUMN note_fingerprint;
-          ALTER TABLE payment_orders DROP COLUMN note_fingerprint_version;
-          ALTER TABLE payment_orders DROP COLUMN return_url;
-          ALTER TABLE payment_orders DROP COLUMN return_url_fingerprint;
-          ALTER TABLE payment_orders DROP COLUMN return_url_fingerprint_version;
-          ${migrationObjectSql(3, "trigger", "payment_orders_snapshot_immutable")};
-
-          DROP TRIGGER ledger_conflict_operations_no_delete;
-          DROP TRIGGER ledger_conflict_operations_no_update;
-          DROP TRIGGER ledger_conflict_operations_apply;
-          DROP TRIGGER ledger_conflict_operations_valid_insert;
-          DROP TRIGGER ledger_conflicts_resolution_transition;
-          DROP TRIGGER ledger_conflicts_resolution_valid_insert;
-          DROP INDEX ledger_conflicts_resolution_operation_unique;
-          DROP TRIGGER ledger_conflicts_no_delete;
-          DROP TRIGGER ledger_conflicts_evidence_immutable;
-          DROP TRIGGER ledger_conflicts_valid_insert;
-          DROP INDEX ledger_conflicts_open_idx;
-          DROP TRIGGER payment_matches_valid_insert;
-          DROP TRIGGER ingest_run_page_observations_rejected_variant_valid_insert;
-
-          ALTER TABLE ledger_conflicts RENAME TO ledger_conflicts_v13;
-          ${LEGACY_LEDGER_CONFLICTS_TABLE_SQL};
-
-          INSERT INTO ledger_conflicts(
-            conflict_id, provider_account_key, conflict_type, raw_page_id,
-            raw_event_id, existing_ledger_entry_id, external_event_id,
-            existing_semantic_fingerprint, incoming_semantic_fingerprint,
-            details_json, status, resolution_json, created_at, resolved_at,
-            conflict_fingerprint
-          )
-          SELECT conflict_id, provider_account_key, conflict_type, raw_page_id,
-                 raw_event_id, existing_ledger_entry_id, external_event_id,
-                 existing_semantic_fingerprint, incoming_semantic_fingerprint,
-                 details_json, status, resolution_json, created_at, resolved_at,
-                 conflict_fingerprint
-            FROM ledger_conflicts_v13;
-
-          DROP TABLE ledger_conflict_operations;
-          DROP TABLE ledger_conflicts_v13;
-
-          ${LEGACY_LEDGER_CONFLICTS_OPEN_INDEX_SQL};
-          ${LEGACY_LEDGER_CONFLICTS_VALID_INSERT_SQL};
-          ${LEGACY_LEDGER_CONFLICTS_EVIDENCE_IMMUTABLE_SQL};
-          ${LEGACY_LEDGER_CONFLICTS_RESOLUTION_CONSISTENT_SQL};
-          ${LEGACY_LEDGER_CONFLICTS_NO_DELETE_SQL};
-          ${LEGACY_PAYMENT_MATCH_VALID_INSERT_SQL};
-          ${LEGACY_REJECTED_VARIANT_VALID_INSERT_SQL};
-
-          DROP TRIGGER api_client_config_key_transition;
-          DROP TRIGGER api_client_keys_no_delete;
-          DROP TRIGGER api_client_keys_valid_update;
-          DROP TRIGGER api_client_keys_monotonic_insert;
-          DROP INDEX api_client_keys_one_active;
-          DROP INDEX api_nonces_expiry_idx;
-          ALTER TABLE api_nonces RENAME TO api_nonces_v11;
-
-          ${LEGACY_API_NONCES_TABLE_SQL};
-
-          INSERT INTO api_nonces(
-            client_id, nonce, request_timestamp_seconds, expires_at, created_at
-          )
-          SELECT client_id, nonce, request_timestamp_seconds, expires_at, created_at
-            FROM api_nonces_v11;
-
-          DROP TABLE api_nonces_v11;
-          ${LEGACY_API_NONCES_INDEX_SQL};
-          DROP TABLE api_client_keys;
-
-          DROP TRIGGER checkout_sessions_no_update;
-          DROP TRIGGER checkout_sessions_no_delete;
-          ALTER TABLE checkout_sessions RENAME TO checkout_sessions_v12;
-
-          ${LEGACY_CHECKOUT_TOKEN_KEY_TABLE_SQL};
-
-          INSERT INTO checkout_token_key(singleton_key, key_material, created_at)
-          SELECT 1, key_material, activated_at
-            FROM checkout_token_keys
-           WHERE key_version = 1;
-
-          ${LEGACY_CHECKOUT_SESSIONS_TABLE_SQL};
-
-          INSERT INTO checkout_sessions(checkout_id, order_id, token_digest)
-          SELECT checkout_id, order_id, token_digest
-            FROM checkout_sessions_v12;
-
-          DROP TABLE checkout_sessions_v12;
-          DROP TRIGGER checkout_token_keys_no_delete;
-          DROP TRIGGER checkout_token_keys_valid_update;
-          DROP TRIGGER checkout_token_keys_monotonic_insert;
-          DROP INDEX checkout_token_keys_one_active;
-          DROP TABLE checkout_token_keys;
-          ${LEGACY_CHECKOUT_TOKEN_KEY_NO_UPDATE_SQL};
-          ${LEGACY_CHECKOUT_TOKEN_KEY_NO_DELETE_SQL};
-          ${LEGACY_CHECKOUT_SESSIONS_NO_UPDATE_SQL};
-          ${LEGACY_CHECKOUT_SESSIONS_NO_DELETE_SQL};
-
-          DROP TRIGGER api_client_idempotency_namespaces_no_delete;
-          DROP TRIGGER api_client_idempotency_namespaces_no_update;
-          DROP TABLE api_client_idempotency_namespaces;
-          DROP TRIGGER runtime_master_key_guard_no_delete;
-          DROP TRIGGER runtime_master_key_guard_no_update;
-          DROP TABLE runtime_master_key_guard;
-          DROP TRIGGER runtime_secrets_no_delete;
-          DROP TRIGGER runtime_secrets_version_guard;
-          DROP TABLE runtime_secrets;
-          DROP TRIGGER runtime_configuration_no_delete;
-          DROP TRIGGER runtime_configuration_revision_guard;
-          DROP TABLE runtime_configuration;
-          DROP TRIGGER collection_profile_provider_accounts_no_delete;
-          DROP TRIGGER collection_profile_provider_accounts_no_update;
-          DROP TABLE collection_profile_provider_accounts;
-          DROP VIEW active_provider_account;
-          DROP TRIGGER provider_account_activations_no_delete;
-          DROP TRIGGER provider_account_activations_no_update;
-          DROP TRIGGER provider_account_activations_valid_insert;
-          DROP TABLE provider_account_activations;
-          DROP TRIGGER match_candidates_valid_insert;
-          ${LEGACY_MATCH_CANDIDATE_VALID_INSERT_SQL};
-
-          DROP TRIGGER provider_account_bindings_no_delete;
-          DROP TRIGGER provider_account_bindings_no_update;
-          ALTER TABLE provider_account_bindings RENAME TO provider_account_bindings_v14;
-          ${LEGACY_PROVIDER_ACCOUNT_BINDINGS_TABLE_SQL};
-          INSERT INTO provider_account_bindings(
-            provider_account_key, provider_kind, provider_endpoint,
-            external_account_id, identity_fingerprint_version,
-            identity_fingerprint, bound_at
-          )
-          SELECT provider_account_key, provider_kind, provider_endpoint,
-                 external_account_id, identity_fingerprint_version,
-                 identity_fingerprint, bound_at
-            FROM provider_account_bindings_v14
-           WHERE provider_account_key = 'primary';
-          DROP TABLE provider_account_bindings_v14;
-          ${LEGACY_PROVIDER_ACCOUNT_BINDINGS_NO_UPDATE_SQL};
-          ${LEGACY_PROVIDER_ACCOUNT_BINDINGS_NO_DELETE_SQL};
-
-        `);
-        legacy.prepare("DELETE FROM schema_migrations WHERE version >= 10").run();
-        legacy.prepare(
-          "UPDATE ledger_entries SET state = 'CONFLICT', updated_at = ? WHERE ledger_entry_id = ?",
-        ).run(order.createdAt + 6_000, entry.ledgerEntryId);
-
-        const incomingSemanticFingerprint = "f".repeat(64);
-        legacy.prepare(
-          `INSERT INTO ledger_conflicts(
-             conflict_id, provider_account_key, conflict_type, raw_page_id,
-             raw_event_id, existing_ledger_entry_id, external_event_id,
-             existing_semantic_fingerprint, incoming_semantic_fingerprint,
-             details_json, status, resolution_json, created_at, resolved_at,
-             conflict_fingerprint
-           ) VALUES (
-             '20000000-0000-4000-8000-000000000001', 'primary',
-             'DUPLICATE_EXTERNAL_ID', NULL, NULL, ?, ?, ?, ?, ?,
-             'OPEN', NULL, ?, NULL, ?
-           )`,
-        ).run(
-          entry.ledgerEntryId,
-          entry.externalEventId,
-          entry.semanticFingerprint,
-          incomingSemanticFingerprint,
-          JSON.stringify({
-            reason: "legacy provider conflict overwrote the ledger state",
-            existing_occurred_at_precision_milliseconds:
-              entry.occurredAtPrecisionMilliseconds,
-            incoming_occurred_at_precision_milliseconds:
-              entry.occurredAtPrecisionMilliseconds,
-          }),
-          order.createdAt + 6_000,
-          conflictFingerprint([
-            "DUPLICATE_EXTERNAL_ID",
-            entry.externalEventId,
-            entry.semanticFingerprint,
-            incomingSemanticFingerprint,
-            entry.occurredAtPrecisionMilliseconds,
-            entry.occurredAtPrecisionMilliseconds,
-          ]),
-        );
-
-        assert.equal(
-          Number((legacy.prepare(
-            "SELECT MAX(version) AS version FROM schema_migrations",
-          ).get() as { version: bigint | number }).version),
-          9,
-        );
-        const legacyIntegrity = inspectDatabaseIntegrity(legacy);
-        const legacyNonceSchema = legacy.prepare(
-          "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'api_nonces'",
-        ).get() as { sql: string };
-        assert.equal(
-          legacyIntegrity.ok,
-          true,
-          JSON.stringify({ legacyIntegrity, legacyNonceSchema: legacyNonceSchema.sql }),
-        );
-      } finally {
-        legacy.close();
-      }
-
-      const upgraded = await AppDatabase.open(databasePath);
-      const backupPath = join(directory, "backups", "post-v10-repair.sqlite3");
-      try {
-        assert.equal(
-          upgraded.read((connection) => Number((connection.prepare(
-            "SELECT MAX(version) AS version FROM schema_migrations",
-          ).get() as { version: bigint | number }).version)),
-          DATABASE_COMPATIBILITY.maximum,
-        );
-        assert.equal(
-          upgraded.read((connection) => (connection.prepare(
-            "SELECT state FROM ledger_entries WHERE ledger_entry_id = ?",
-          ).get(entry.ledgerEntryId) as { state: string }).state),
-          "ALLOCATED",
-        );
-        assert.equal(upgraded.integrityCheck().ok, true);
-        await upgraded.backupDetailed(backupPath);
-      } finally {
-        upgraded.close();
-      }
-
-      const preMigrationBackupPath =
-        `${databasePath}.pre-migration-v9-to-v${DATABASE_COMPATIBILITY.maximum}.sqlite3`;
-      const preMigrationBackup = new DatabaseSync(preMigrationBackupPath, {
-        readOnly: true,
-        readBigInts: true,
-      });
-      try {
-        assert.equal(
-          Number((preMigrationBackup.prepare(
-            "SELECT MAX(version) AS version FROM schema_migrations",
-          ).get() as { version: bigint | number }).version),
-          9,
-        );
-        assert.equal(
-          (preMigrationBackup.prepare(
-            "SELECT state FROM ledger_entries WHERE ledger_entry_id = ?",
-          ).get(entry.ledgerEntryId) as { state: string }).state,
-          "CONFLICT",
-        );
-        assert.equal(inspectDatabaseIntegrity(preMigrationBackup).ok, true);
-      } finally {
-        preMigrationBackup.close();
-      }
-
-      const migrationRestorePath = join(directory, "restored-v9.sqlite3");
-      fs.copyFileSync(preMigrationBackupPath, migrationRestorePath);
-      const migratedRestore = await AppDatabase.open(migrationRestorePath);
-      try {
-        assert.equal(migratedRestore.integrityCheck().ok, true);
-        assert.equal(
-          migratedRestore.read((connection) => (connection.prepare(
-            "SELECT state FROM ledger_entries WHERE ledger_entry_id = ?",
-          ).get(entry.ledgerEntryId) as { state: string }).state),
-          "ALLOCATED",
-        );
-      } finally {
-        migratedRestore.close();
-      }
-
-      const restored = await AppDatabase.open(backupPath);
-      try {
-        assert.equal(restored.integrityCheck().ok, true);
-        assert.equal(
-          restored.read((connection) => (connection.prepare(
-            "SELECT state FROM ledger_entries WHERE ledger_entry_id = ?",
-          ).get(entry.ledgerEntryId) as { state: string }).state),
-          "ALLOCATED",
-        );
-      } finally {
-        restored.close();
-      }
-    }, true);
-  });
-
   it("rolls back every v9 change when evidence backfill fails partway", async () => {
     await withDirectory("perpay-v9-backfill-rollback-", async (directory) => {
       const databasePath = join(directory, "database.sqlite3");
@@ -1362,7 +940,7 @@ async function withOrderDatabase(
       const identity = new IdentityService(database, config);
       await identity.initialize();
        const settings = configureRuntimeSettings(database, config);
-       const orders = new OrderService(database, () => settings.siteStore() ? settings.instanceSnapshot() : settings.snapshot(), undefined, settings.siteStore() ?? undefined, "default");
+       const orders = new OrderService(database, () => settings.instanceSnapshot(), undefined, settings.siteStore() ?? undefined, "default", { accounts: () => settings.accountService()!.store().snapshots() });
        orders.initialize();
        const created = orders.create(
          createOrderRequestSchema.parse({
@@ -1535,116 +1113,42 @@ function configureRuntimeSettings(
     requestId: "database-recovery-settings",
     remoteAddressHash: "a".repeat(64),
   };
-  if (store.siteStore()) store.saveCollectionCode({ revision: 0, code_payload: COLLECTION_CODE }, audit);
-  else store.saveCollection({ revision: 0, code_payload: COLLECTION_CODE, order_ttl_seconds: 300, amount_offset_maximum_cents: 99 }, audit);
-  const provider = parseProviderKeys({
+  store.saveCollectionPolicy({
+    revision: 0,
+    timeout_milliseconds: 8_000,
+    scan_interval_seconds: 10,
+    active_scan_interval_seconds: 10,
+    minimum_scan_interval_seconds: 10,
+    safety_lag_seconds: 10,
+    maximum_success_age_seconds: 60,
+  }, audit);
+  const accountStore = new AlipayAccountStore(database, config.masterKey);
+  const createdAccount = accountStore.create({
+    name: "Recovery Account",
+    enabled: true,
+    code_payload: COLLECTION_CODE,
     environment: "PRODUCTION",
-    appId: PROVIDER_IDENTITY.externalAccountId,
-    privateKey: RECOVERY_APPLICATION_KEYS.privateKey
+    app_id: PROVIDER_IDENTITY.externalAccountId,
+    private_key: RECOVERY_APPLICATION_KEYS.privateKey
       .export({ format: "pem", type: "pkcs8" })
       .toString(),
-    publicKey: RECOVERY_PLATFORM_KEYS.publicKey
+    platform_public_key: RECOVERY_PLATFORM_KEYS.publicKey
       .export({ format: "pem", type: "spki" })
       .toString(),
-    timeoutMilliseconds: 8_000,
-    scanIntervalMilliseconds: 10_000,
-    activeScanIntervalMilliseconds: 10_000,
-    safetyLagMilliseconds: 10_000,
-    maximumSuccessAgeMilliseconds: 60_000,
-  });
-  store.saveProvider({
-    expectedRevision: 1,
-    accountKey: "primary",
-    environment: provider.environment,
-    appId: provider.appId,
-    privateKeyPem: provider.privateKeyPem,
-    publicKeyPem: provider.publicKeyPem,
-    privateKeyFingerprint: provider.applicationKeyFingerprint,
-    publicKeyFingerprint: provider.platformKeyFingerprint,
-    timeoutMilliseconds: provider.timeoutMilliseconds,
-    scanIntervalMilliseconds: provider.scanIntervalMilliseconds,
-    activeScanIntervalMilliseconds: provider.activeScanIntervalMilliseconds,
-    safetyLagMilliseconds: provider.safetyLagMilliseconds,
-    maximumSuccessAgeMilliseconds: provider.maximumSuccessAgeMilliseconds,
-    providerIdentity: {
-      endpoint: provider.endpoint,
-      externalAccountId: provider.appId,
+  }, audit);
+  seedFixedSite(database, "default", Date.now(), config.masterKey);
+  store.siteStore()!.rotateSecret("default", "api_secret", 0, audit);
+  const site = store.siteStore()!.get("default")!;
+  store.siteStore()!.update("default", {
+    revision: site.revision,
+    configuration: {
+      ...site.configuration,
+      collection: { mode: "FIXED", accounts: [{ account_id: createdAccount.id, weight: 1 }] },
     },
-    audit,
-  });
-  if (store.siteStore()) {
-    seedFixedSite(database, "default", Date.now(), config.masterKey);
-    store.siteStore()!.rotateSecret("default", "api_secret", 0, audit);
-  } else store.saveApiSecret(API_SECRET, 2, audit);
+  }, audit);
   const settings = new RuntimeSettingsService({ store });
   settings.initialize();
   return settings;
-}
-
-function recordRecoveryCredit(
-  store: LedgerStore,
-  externalEventId: string,
-  amountCents: number,
-  occurredAt: number,
-  startedAt: number,
-  providerAccountKey = "primary",
-) {
-  const occurredAtText = formatProviderTimestamp(occurredAt);
-  const amount = (amountCents / 100).toFixed(2);
-  const detail: AccountLogDetail = {
-    raw: {
-      account_log_id: externalEventId,
-      amount,
-      direction: "CREDIT",
-      occurred_at: occurredAtText,
-    },
-    accountLogId: externalEventId,
-    occurredAt: occurredAtText,
-    amount,
-    direction: "CREDIT",
-    alipayOrderNo: `platform-${externalEventId}`,
-    merchantOrderNo: null,
-    transMemo: null,
-    otherAccount: null,
-  };
-  const run = store.startIngestRun({
-    providerAccountKey,
-    start: formatProviderTimestamp(occurredAt - 60_000),
-    end: formatProviderTimestamp(occurredAt + 60_000),
-    pageSize: 1,
-    now: startedAt,
-  });
-  const recorded = store.recordPage({
-    ingestRunId: run.ingestRunId,
-    page: {
-      pageNo: 1,
-      pageSize: 1,
-      totalSize: 1,
-      hasMore: false,
-      details: [detail],
-    },
-    evidence: {
-      httpStatus: 200,
-      headers: { "alipay-request-id": `trace-${externalEventId}` },
-      body: JSON.stringify({ external_event_id: externalEventId, amount }),
-      traceId: `trace-${externalEventId}`,
-      signatureVerified: true,
-    },
-    now: startedAt + 1,
-  });
-  assert.notEqual(recorded.kind, "variant");
-  const normalized = recorded.normalized[0];
-  if (!normalized || normalized.kind !== "created") {
-    throw new Error(`expected a created ledger entry, received ${normalized?.kind ?? "missing"}`);
-  }
-  return normalized.entry;
-}
-
-function formatProviderTimestamp(milliseconds: number): string {
-  const local = new Date(milliseconds + 8 * 60 * 60 * 1_000);
-  const pad = (value: number): string => String(value).padStart(2, "0");
-  return `${local.getUTCFullYear()}-${pad(local.getUTCMonth() + 1)}-${pad(local.getUTCDate())} ` +
-    `${pad(local.getUTCHours())}:${pad(local.getUTCMinutes())}:${pad(local.getUTCSeconds())}`;
 }
 
 function recordInvalidAmountConflict(

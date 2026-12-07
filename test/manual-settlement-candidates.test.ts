@@ -264,10 +264,20 @@ describe("read-only manual settlement candidate discovery", () => {
         endpoint: "https://openapi.alipay.com",
         externalAccountId: "different-account",
       });
-      const otherService = new OrderService(f.database, () => ({
-        ...source,
-        activeProviderAccountKey: "another-account",
-      }), undefined, f.services.sites, "default");
+      const baseAccount = f.services.accountStore.snapshot("default");
+      const otherService = new OrderService(
+        f.database,
+        () => ({ ...source, activeProviderAccountKey: "another-account" }),
+        undefined,
+        f.services.sites,
+        "default",
+        {
+          accounts: () => [{
+            ...baseAccount,
+            providerAccountKey: "another-account",
+          }],
+        },
+      );
       const foreign = otherService.create(
         createOrderRequestSchema.parse({
           idempotency_key: "foreign-pick",

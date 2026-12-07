@@ -101,7 +101,7 @@ describe("administrator test payment HTTP contract", () => {
       });
       assert.equal(response.status, 201);
       assert.equal(orderCount(services.database), 1);
-      assert.equal(services.settings.instanceView().completion.complete, true);
+      assert.equal(services.settings.status().complete, true);
       assert.equal(services.sites.credential("default"), null);
       assert.equal(services.database.integrityCheck().ok, true);
       services.database.read((connection) => {

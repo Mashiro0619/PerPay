@@ -1,11 +1,16 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
+  amountReuseCooldownSecondsSchema,
+  checkoutHelpUrlSchema,
   checkoutOptionalTextSchema,
-  collectionSettingsInputSchema,
-  displaySettingsInputSchema,
+  orderTtlSecondsSchema,
   parseWebhookOrigin,
-  webhookSettingsInputSchema,
+  systemNameSchema,
+  webhookMaximumAttemptsSchema,
+  webhookRetryBaseSecondsSchema,
+  webhookRetryMaximumSecondsSchema,
+  webhookTimeoutMillisecondsSchema,
 } from "../settings/model.ts";
 import {
   CHECKOUT_AUTO_RETURN_MAX_SECONDS,
@@ -29,7 +34,7 @@ import {
 /** A website identity is independent of its credentials and collection source. */
 export const siteClientIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$/);
 const revisionSchema = z.number().int().nonnegative();
-const nameSchema = displaySettingsInputSchema.shape.system_name.unwrap();
+const nameSchema = systemNameSchema;
 
 export const siteCollectionSchema = z.object({
   mode: z.enum(["FIXED", "RANDOM", "WEIGHTED"]),
@@ -48,10 +53,10 @@ export const siteCollectionSchema = z.object({
 export type SiteCollection = z.infer<typeof siteCollectionSchema>;
 
 export const siteOrderPolicySchema = z.object({
-  order_ttl_seconds: collectionSettingsInputSchema.shape.order_ttl_seconds,
+  order_ttl_seconds: orderTtlSecondsSchema,
   allow_zero_amount_offset: z.boolean().default(false),
   amount_offset_maximum_cents: z.number().int().min(0).max(99),
-  amount_reuse_cooldown_seconds: collectionSettingsInputSchema.shape.amount_reuse_cooldown_seconds.unwrap(),
+  amount_reuse_cooldown_seconds: amountReuseCooldownSecondsSchema,
   pending_order_limit: z.number().int().positive().nullable(),
 }).strict().superRefine((input, context) => {
   if (!input.allow_zero_amount_offset && input.amount_offset_maximum_cents < 1) {
@@ -63,7 +68,7 @@ export const siteOrderPolicySchema = z.object({
   }
 });
 
-const siteDisplayObjectSchema = z.object({
+export const siteDisplaySchema = z.object({
   checkout_desktop_layout: z
     .enum(CHECKOUT_DESKTOP_LAYOUTS)
     .default(DEFAULT_CHECKOUT_DESKTOP_LAYOUT),
@@ -97,7 +102,7 @@ const siteDisplayObjectSchema = z.object({
     .nullable()
     .default(DEFAULT_CHECKOUT_AUTO_RETURN_SECONDS),
   checkout_name: nameSchema,
-  checkout_help_url: displaySettingsInputSchema.shape.checkout_help_url.unwrap(),
+  checkout_help_url: checkoutHelpUrlSchema,
   checkout_help_label: checkoutOptionalTextSchema(CHECKOUT_HELP_LABEL_MAX_LENGTH).default(null),
   checkout_show_brand: z.boolean().default(true),
   checkout_show_product_name: z.boolean(),
@@ -119,22 +124,11 @@ const siteDisplayObjectSchema = z.object({
   checkout_closed_detail: checkoutOptionalTextSchema().default(null),
 }).strict();
 
-export const siteDisplaySchema = z.preprocess((raw) => {
-  if (raw && typeof raw === "object" && !Array.isArray(raw) && "checkout_show_qr_tools" in raw) {
-    const record = raw as Record<string, unknown>;
-    if (typeof record.checkout_show_qr_tools === "boolean") {
-      const { checkout_show_qr_tools: _legacy, ...rest } = record;
-      return rest;
-    }
-  }
-  return raw;
-}, siteDisplayObjectSchema);
-
 export const siteNotificationPolicySchema = z.object({
-  timeout_milliseconds: webhookSettingsInputSchema.shape.timeout_milliseconds,
-  maximum_attempts: webhookSettingsInputSchema.shape.maximum_attempts,
-  retry_base_seconds: webhookSettingsInputSchema.shape.retry_base_seconds,
-  retry_maximum_seconds: webhookSettingsInputSchema.shape.retry_maximum_seconds,
+  timeout_milliseconds: webhookTimeoutMillisecondsSchema,
+  maximum_attempts: webhookMaximumAttemptsSchema,
+  retry_base_seconds: webhookRetryBaseSecondsSchema,
+  retry_maximum_seconds: webhookRetryMaximumSecondsSchema,
 }).strict().superRefine((input, context) => {
   if (input.retry_maximum_seconds < input.retry_base_seconds) {
     context.addIssue({ code: "custom", path: ["retry_maximum_seconds"], message: "最大重试间隔不能小于首次重试间隔。" });
@@ -180,52 +174,6 @@ const creationClientIdSchema = z.string()
     message: "该网站 ID 为系统保留名称，请使用其他名称。",
   });
 
-const legacyV1SiteDisplaySchema = z.object({
-  checkout_name: nameSchema,
-  checkout_help_url: displaySettingsInputSchema.shape.checkout_help_url.unwrap(),
-  checkout_help_label: checkoutOptionalTextSchema(CHECKOUT_HELP_LABEL_MAX_LENGTH).default(null),
-  checkout_show_product_name: z.boolean(),
-  checkout_show_merchant_order_no: z.boolean().default(true),
-  checkout_show_countdown: z.boolean().default(true),
-  checkout_show_amount_adjustment: z.boolean().default(true),
-  checkout_show_qr_tools: z.boolean().default(true),
-  checkout_show_alipay_launch: z.boolean().default(true),
-  checkout_show_theme_toggle: z.boolean().default(true),
-  checkout_payment_instructions: checkoutOptionalTextSchema().default(null),
-  checkout_adjustment_hint: checkoutOptionalTextSchema().default(null),
-  checkout_notice: checkoutOptionalTextSchema().default(null),
-  checkout_confirmed_detail: checkoutOptionalTextSchema().default(null),
-  checkout_expired_detail: checkoutOptionalTextSchema().default(null),
-  checkout_disputed_detail: checkoutOptionalTextSchema().default(null),
-  checkout_closed_detail: checkoutOptionalTextSchema().default(null),
-}).strict();
-
-const legacyV1SitePolicySchema = z.object({
-  orders: siteOrderPolicySchema,
-  display: legacyV1SiteDisplaySchema,
-  notification_delivery: siteNotificationPolicySchema,
-}).strict();
-
-const legacyV1SiteConfigurationSchema = z.object({
-  name: nameSchema,
-  accepting_orders: z.boolean(),
-  notifications_enabled: z.boolean(),
-  notification_origin: originSchema,
-  return_origin: originSchema,
-  collection: siteCollectionSchema.optional(),
-  policy: legacyV1SitePolicySchema,
-}).strict().superRefine((input, context) => {
-  if (input.notifications_enabled && input.notification_origin === null) {
-    context.addIssue({ code: "custom", path: ["notification_origin"], message: "开启通知前必须配置通知域名。" });
-  }
-});
-
-const legacyV1CreateSiteInputSchema = z.object({
-  operation_id: z.uuid(),
-  client_id: creationClientIdSchema.optional(),
-  configuration: legacyV1SiteConfigurationSchema,
-}).strict();
-
 export function fingerprintSiteCreationPayload(clientId: string | undefined, configuration: unknown): string {
   // Omitted IDs retain the exact fingerprint used by existing creation records.
   const serialized = JSON.stringify(clientId === undefined
@@ -239,26 +187,6 @@ export const createSiteInputSchema = z.object({
   client_id: creationClientIdSchema.optional(),
   configuration: siteConfigurationSchema,
 }).strict();
-
-export function legacySiteCreationFingerprints(
-  raw: unknown,
-  current: z.output<typeof createSiteInputSchema>,
-): readonly string[] {
-  const { configuration } = current;
-  const { checkout_show_locale_toggle: localeToggle, ...display } = configuration.policy.display;
-  if (localeToggle) return [];
-
-  // Preserve the v1.1 fingerprint from before the language switch was added.
-  const fingerprints = [fingerprintSiteCreationPayload(current.client_id, {
-    ...configuration,
-    policy: { ...configuration.policy, display },
-  })];
-  const legacyV1 = legacyV1CreateSiteInputSchema.safeParse(raw);
-  if (legacyV1.success) {
-    fingerprints.push(fingerprintSiteCreationPayload(legacyV1.data.client_id, legacyV1.data.configuration));
-  }
-  return fingerprints;
-}
 
 export const updateSiteInputSchema = z.object({
   revision: revisionSchema,
@@ -292,9 +220,4 @@ export interface SiteSnapshot {
 
 export function generateSiteClientId(): string {
   return "site_" + randomUUID();
-}
-
-/** Parse returns a detached copy, so form edits cannot mutate the template. */
-export function copySiteDefaults(policy: SitePolicy): SitePolicy {
-  return sitePolicySchema.parse(policy);
 }

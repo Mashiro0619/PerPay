@@ -958,7 +958,7 @@ export class ReconciliationStore {
         matches: readPaymentMatchDetails(connection, selected.map(mapPaymentMatch)),
         nextCursor: rows.length > limit && last
           ? Object.freeze({
-              ...(requestedQuery ? {position: {value: toSafeInteger(last.list_sort_value, "match sort value"), keys: [last.payment_match_id]}} : {}),
+              position: {value: toSafeInteger(last.list_sort_value, "match sort value"), keys: [last.payment_match_id]},
               eventSequence: toSafeInteger(
                 last.event_sequence,
                 "payment match history cursor sequence",

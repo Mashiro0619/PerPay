@@ -103,13 +103,7 @@ export async function startApplication(
     settings = new RuntimeSettingsService({
       store: settingsStore,
       alipayAccounts,
-      guardProviderSwitch: ({ current, currentProviderAccountKey }) =>
-        controller.assertProviderSwitchAllowed(current, currentProviderAccountKey),
       onPaymentMutationStarted: () => controller.beginPaymentTransition(),
-      providerHistory: () => ledger.providerIdentityHistory(),
-      onCollectionApplied: (collection, providerAccountKey) => {
-        orders.syncCollectionProfile(collection, providerAccountKey);
-      },
       onApplied: () => controller.apply(settingsStore.instanceSnapshot()),
     });
 

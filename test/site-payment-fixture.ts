@@ -13,7 +13,7 @@ export async function createSitePaymentFixture() {
   const snapshot = services.settings.instanceSnapshot();
   const sites = new SiteStore(services.database, services.config.masterKey);
   let now = Date.now();
-  const orders = new OrderService(services.database, () => services.settings.instanceSnapshot(), () => now, sites);
+  const orders = new OrderService(services.database, () => services.settings.instanceSnapshot(), () => now, sites, undefined, { accounts: () => services.accountStore.snapshots() });
   const createSite = (name: string) => sites.create({ operation_id: randomUUID(), configuration: { name, accepting_orders: true, notifications_enabled: false, notification_origin: null, return_origin: null, policy: sites.defaults().policy } }, { actorId: "admin" });
   return {
     ...services, sites, orders, createSite, snapshot, now: () => now, setNow: (value: number) => { now = value; },

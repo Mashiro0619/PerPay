@@ -118,11 +118,7 @@ it('scopes list, lookup, pagination, export, and detail without changing global 
         for (const suffix of ['', '/checkout', '/notifications/deliveries'])
             assert.equal((await f.req(base + '/orders/' + ob.orderId + suffix)).status, 404);
         assert.equal((await f.req('/orders/' + ob.orderId)).status, 200);
-        assert.equal((await (await f.req(base + '/orders/by-merchant-no/same')).json() as {
-            data: {
-                order_id: string;
-            };
-        }).data.order_id, oa.orderId);
+        assert.equal((await f.req(base + '/orders/by-merchant-no/same')).status, 404);
         const csv = await (await f.req(base + '/orders/export', 'POST', { created_from: new Date(f.now() + 8 * 3600000).toISOString().slice(0, 10), created_to: new Date(f.now() + 8 * 3600000).toISOString().slice(0, 10) })).text();
         assert.ok(csv.includes(oa.orderId));
         assert.ok(!csv.includes(ob.orderId));
@@ -135,12 +131,12 @@ it('scopes list, lookup, pagination, export, and detail without changing global 
                     created: number;
                 };
                 pending: {
-                    conflicts: null;
+                    orders: number;
                 };
             };
         };
         assert.equal(aggregate.data.orders.created, 2);
-        assert.equal(aggregate.data.pending.conflicts, null);
+        assert.equal("conflicts" in aggregate.data.pending, false);
     }
     finally {
         f.close();
@@ -338,11 +334,8 @@ it('batch overview uses bounded aggregate queries, pagination binding and curren
         assert.equal(rows.find(s => s.client_id === b.clientId)!.pending_orders, 1);
         assert.equal(rows.find(s => s.client_id === a.clientId)!.confirmed_count, 1);
         assert.equal(rows.find(s => s.client_id === a.clientId)!.confirmed_amount_cents, paid.payableAmountCents);
-        assert.equal(overview.period.to, new Date(f.now() + 8 * 3600000).toISOString().slice(0, 10));
-        assert.equal(Date.parse(overview.period.to) - Date.parse(overview.period.from), 6 * 86400000);
-        assert.deepEqual(next.period, overview.period);
-        assert.equal(overview.max_confirmed_amount_cents, paid.payableAmountCents);
-        assert.equal(next.max_confirmed_amount_cents, paid.payableAmountCents);
+        assert.equal(overview.total_confirmed_amount_cents, paid.payableAmountCents);
+        assert.equal(next.total_confirmed_amount_cents, paid.payableAmountCents);
         assert.ok(rows.every(row => !("daily" in row)));
         assert.throws(() => siteOverview(f.database, new URLSearchParams('range=7&cursor=' + encodeURIComponent(overview.page.next_cursor!)), f.now()), /游标/);
         assert.throws(() => siteOverview(f.database, new URLSearchParams('q=Batch&range=30&cursor=' + encodeURIComponent(overview.page.next_cursor!)), f.now()), /游标/);
@@ -351,15 +344,13 @@ it('batch overview uses bounded aggregate queries, pagination binding and curren
         const payload = await response.json() as ReturnType<typeof siteOverview>;
         assert.equal(payload.data.length, 2);
         assert.deepEqual(payload.data, rows.toSorted((left, right) => left.client_id.localeCompare(right.client_id)));
-        assert.deepEqual(payload.period, overview.period);
-        assert.equal(payload.max_confirmed_amount_cents, paid.payableAmountCents);
+        assert.equal(payload.total_confirmed_amount_cents, paid.payableAmountCents);
         for (const [q, expectedSites] of [['Batch B', 1], ['no matching site', 0]] as const) {
             const filteredResponse = await f.req('/sites/overview?range=7&q=' + encodeURIComponent(q));
             assert.equal(filteredResponse.status, 200);
             const filtered = await filteredResponse.json() as ReturnType<typeof siteOverview>;
             assert.equal(filtered.data.length, expectedSites);
-            assert.deepEqual(filtered.period, overview.period);
-            assert.equal(filtered.max_confirmed_amount_cents, paid.payableAmountCents);
+            assert.equal(filtered.total_confirmed_amount_cents, paid.payableAmountCents);
         }
     }
     finally {
@@ -537,7 +528,6 @@ it('covers every registered site route with real foreign resources and scoped po
             'GET /orders': { path: '/orders' + foreignOrderQuery, queryBoundaryOnly: true },
             'POST /orders/export': { path: '/orders/export' + foreignOrderQuery, body: exportBody, queryBoundaryOnly: true },
             'POST /test-payments': { path: '/test-payments' + foreignOrderQuery, body: testPayment, queryBoundaryOnly: true },
-            'GET /orders/by-merchant-no/:merchantOrderNo': { path: '/orders/by-merchant-no/' + foreign.paid.merchantOrderNo },
             'GET /orders/:orderId': { path: '/orders/' + foreign.paid.orderId },
             'GET /orders/:orderId/checkout': { path: `/orders/${foreign.paid.orderId}/checkout`, successStatus: 302 },
             'GET /orders/:orderId/notifications/deliveries': { path: `/orders/${foreign.paid.orderId}/notifications/deliveries` },

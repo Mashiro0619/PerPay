@@ -21,7 +21,6 @@ import {
   type AdminLoginSession,
   type CollectionPolicyRequest,
   type DashboardChartType,
-  type DashboardWorkItemsLayout,
   type SitePolicy,
 } from "@/api/client";
 import { BrandMark } from "@/components/brand-mark";
@@ -77,10 +76,6 @@ import {
   CHECKOUT_BRAND_ACCENT_LABELS,
   CHECKOUT_DESKTOP_LAYOUT_LABELS,
 } from "../../../src/shared/checkout-display";
-import {
-  normalizeDashboardSections,
-  normalizeDashboardWorkItemsLayout,
-} from "../../../src/shared/dashboard-sections";
 
 type SettingsGroup = "display" | "security" | "defaults" | "backup";
 
@@ -96,9 +91,9 @@ const CHART_TYPE_OPTIONS: ReadonlyArray<{
   label: string;
   hint: string;
 }> = [
-  { value: "AREA", label: "面积", hint: "强调趋势走势" },
+  { value: "AREA", label: "趋势", hint: "强调按日波动" },
   { value: "BAR", label: "柱状", hint: "强调单日对比" },
-  { value: "LINE", label: "折线", hint: "轻盈干净线条" },
+  { value: "CUMULATIVE", label: "累计", hint: "强调周期累加" },
 ];
 
 function MiniChartWireframe({ type }: { type: DashboardChartType }) {
@@ -134,23 +129,26 @@ function MiniChartWireframe({ type }: { type: DashboardChartType }) {
   }
   return (
     <svg viewBox="0 0 64 28" aria-hidden="true" className="size-full">
-      <line x1={2} y1={24} x2={62} y2={24} className="stroke-border" strokeWidth={1} />
+      <line x1={2} y1={25} x2={62} y2={25} className="stroke-border" strokeWidth={1} />
       <path
-        d="M3 20 L15 15 L27 18 L39 8 L51 12 L61 6"
+        d="M2 25 L14 23 L26 19 L38 14 L50 9 L61 5 L61 25 Z"
+        className="fill-foreground/12"
+      />
+      <path
+        d="M2 25 L14 23 L26 19 L38 14 L50 9 L61 5"
         fill="none"
         strokeWidth={1.6}
         strokeLinecap="round"
         strokeLinejoin="round"
         className="stroke-foreground"
       />
-      <circle cx={39} cy={8} r={2} className="fill-foreground" />
-      <circle cx={61} cy={6} r={2} className="fill-foreground" />
+      <circle cx={61} cy={5} r={2} className="fill-foreground" />
     </svg>
   );
 }
 
 function normalizeChartType(raw: unknown): DashboardChartType {
-  return raw === "BAR" || raw === "LINE" ? raw : "AREA";
+  return raw === "BAR" || raw === "CUMULATIVE" ? raw : "AREA";
 }
 
 /** Keep all runtime-settings revision caches aligned after any PUT to prevent 409 conflicts. */
@@ -392,10 +390,6 @@ function DisplaySection({
             system_name: systemName.trim() || "PerPay",
             checkout_not_found_detail: notFoundDetail.trim() || null,
             dashboard_chart_type: chartType,
-            dashboard_sections: normalizeDashboardSections(s.display.dashboard_sections),
-            dashboard_work_items_layout: normalizeDashboardWorkItemsLayout(
-              s.display.dashboard_work_items_layout,
-            ) as DashboardWorkItemsLayout,
           },
         }),
       );
@@ -464,7 +458,7 @@ function DisplaySection({
               value={[chartType]}
               onValueChange={(vals) => {
                 const next = vals[0];
-                if (next === "AREA" || next === "BAR" || next === "LINE") {
+                if (next === "AREA" || next === "BAR" || next === "CUMULATIVE") {
                   setChartType(next);
                 }
               }}

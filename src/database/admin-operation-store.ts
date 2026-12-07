@@ -16,11 +16,11 @@ export interface AdminOperationContext {
 }
 export type AdminOperationErrorCode = "admin_operation_conflict" | "work_item_not_found" | "work_item_ended"
   | "site_scope_conflict" | "order_not_found" | "order_already_closed" | "order_already_expired" | "order_close_not_allowed"
-  | "refund_mark_version_conflict" | "refund_mark_not_allowed" | "refund_recording_retired";
+  | "refund_mark_version_conflict" | "refund_mark_not_allowed";
 export class AdminOperationError extends Error {
-  readonly status: 404 | 409 | 410;
+  readonly status: 404 | 409;
   readonly code: AdminOperationErrorCode;
-  constructor(status: 404 | 409 | 410, code: AdminOperationErrorCode, message: string) {
+  constructor(status: 404 | 409, code: AdminOperationErrorCode, message: string) {
     super(message); this.name = "AdminOperationError"; this.status = status; this.code = code;
   }
 }

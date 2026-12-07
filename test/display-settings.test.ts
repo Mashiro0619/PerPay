@@ -1,21 +1,16 @@
-import { withLegacyPaymentFixture } from "./legacy-payment-fixture.ts";
 import { setTestSiteDisplay } from "./site-display-fixture.ts";
 import assert from "node:assert/strict";
-import { DatabaseSync } from "node:sqlite";
 import { it, mock } from "node:test";
 import { PublicCheckoutRateLimiter } from "../src/http/public-checkout-rate-limit.ts";
 import { OrderError } from "../src/orders/service.ts";
 import { AppDatabase } from "../src/database/database.ts";
 import { auditContextFingerprint, type StoredAuditContext } from "../src/audit/context.ts";
 import {
-  DEFAULT_DASHBOARD_SECTIONS,
   RuntimeSecretCipher,
   RuntimeSettingsService,
   RuntimeSettingsStore,
 } from "../src/settings/index.ts";
-import { DEFAULT_SITE_CHECKOUT_DISPLAY_EXTRAS } from "../src/shared/checkout-display.ts";
 import { readCheckoutInitial } from "./checkout-view-fixture.ts";
-import { displaySettingsDowngradeSql } from "./display-schema-fixture.ts";
 import {
   financialHeaders,
   login,
@@ -46,8 +41,6 @@ it("persists validated display settings with CSRF, revisions and audit without c
       system_name: "PerPay",
       checkout_not_found_detail: null,
       dashboard_chart_type: "AREA",
-      dashboard_sections: DEFAULT_DASHBOARD_SECTIONS,
-      dashboard_work_items_layout: "STACKED",
     });
     assert.equal(
       (
@@ -83,12 +76,13 @@ it("persists validated display settings with CSRF, revisions and audit without c
       system_name: "星河收款",
       checkout_not_found_detail: null,
       dashboard_chart_type: "BAR",
-      dashboard_sections: DEFAULT_DASHBOARD_SECTIONS,
-      dashboard_work_items_layout: "STACKED",
     });
-    assert.deepEqual(saved.provider, original.provider);
-    assert.deepEqual(saved.collection, original.collection);
-    assert.deepEqual(saved.secrets, original.secrets);
+    assert.deepEqual(
+      { ...saved.collection_policy, revision: original.revision },
+      original.collection_policy,
+    );
+    assert.deepEqual(saved.advanced, original.advanced);
+    assert.deepEqual(saved.backup, original.backup);
     assert.deepEqual(
       database.read((c) => c.prepare("SELECT * FROM payment_orders").all()),
       ordersBefore,
@@ -169,74 +163,6 @@ it("applies checkout product visibility to SSR without changing public order dat
       );
     },
   );
-});
-
-it("upgrades schema 23 with presentation defaults while preserving revisions, collection timing and evidence", async () => {
-  await withLegacyPaymentFixture(async ({ database, services, createSettlement }) => {
-    createSettlement("display-migration", 990);
-    const before = services.settings.instanceView();
-    const tables = [
-      "payment_orders",
-      "order_events",
-      "outbox_events",
-      "audit_events",
-    ];
-    const snapshot = (db: AppDatabase) =>
-      db.read((c) =>
-        tables.map((t) =>
-          c.prepare("SELECT * FROM " + t + " ORDER BY rowid").all(),
-        ),
-      );
-    const evidence = snapshot(database);
-    for (const row of evidence[0]!) row.alipay_account_id = "default";
-    database.close();
-    const legacy = new DatabaseSync(services.config.databasePath);
-    try {
-      legacy.exec(
-        "BEGIN IMMEDIATE;" + displaySettingsDowngradeSql() + "COMMIT;",
-      );
-    } finally {
-      legacy.close();
-    }
-    const upgraded = await AppDatabase.open(services.config.databasePath, { masterKey: services.config.masterKey });
-    try {
-      const settings = new RuntimeSettingsService({
-        store: new RuntimeSettingsStore(upgraded, services.config.masterKey),
-      });
-      settings.initialize();
-      const after = settings.instanceView();
-      assert.equal(after.revision, before.revision);
-      assert.equal(after.payment_revision, before.payment_revision);
-      assert.deepEqual(after.provider, before.provider);
-      assert.deepEqual(after.display, {
-        system_name: "PerPay",
-        checkout_not_found_detail: null,
-        dashboard_chart_type: "AREA",
-        dashboard_sections: DEFAULT_DASHBOARD_SECTIONS,
-        dashboard_work_items_layout: "STACKED",
-      });
-      assert.deepEqual(settings.siteStore()!.get("default")!.configuration.policy.display, {
-        checkout_name: "PerPay",
-        checkout_help_url: null,
-        checkout_show_product_name: true,
-        ...DEFAULT_SITE_CHECKOUT_DISPLAY_EXTRAS,
-      });
-      const actual = snapshot(upgraded);
-      const auditIndex = tables.indexOf("audit_events");
-      const originalAuditCount = evidence[auditIndex]!.length;
-      assert.deepEqual(actual[auditIndex]!.slice(originalAuditCount).map(row => [row.actor_type, row.actor_id, row.action]), [
-        ["SYSTEM", null, "epay.secret_rotated"],
-        ["SYSTEM", null, "epay.secret_rotated"],
-        ["SYSTEM", null, "epay.secret_rotated"],
-        ["SYSTEM", null, "epay.configuration_updated"],
-      ]);
-      actual[auditIndex] = actual[auditIndex]!.slice(0, originalAuditCount);
-      assert.deepEqual(actual, evidence);
-      assert.equal(upgraded.integrityCheck().ok, true);
-    } finally {
-      upgraded.close();
-    }
-  });
 });
 
 for (const failure of [429, 503] as const) {
@@ -408,7 +334,7 @@ it("escapes public names and reads anonymous branding without decrypting secrets
   });
 });
 
-it("validates, persists, audits and preserves dashboard section visibility settings", async () => {
+it("validates, persists and audits CUMULATIVE chart type and rejects retired LINE and layout fields", async () => {
   await withHttpFixture(async ({ app, services, database }) => {
     const auth = await login(app);
     const headers = financialHeaders(auth);
@@ -416,64 +342,23 @@ it("validates, persists, audits and preserves dashboard section visibility setti
       method: "PUT", headers, body: JSON.stringify(body),
     });
     const initial = services.settings.instanceView();
-    assert.deepEqual(initial.display.dashboard_sections, DEFAULT_DASHBOARD_SECTIONS);
+    assert.equal(initial.display.dashboard_chart_type, "AREA");
 
-    for (const badSections of [
-      { summary_cards: false, trend: false, site_overview: false, work_items: false, recent_orders: false },
-      { summary_cards: true, trend: true },
-      { ...DEFAULT_DASHBOARD_SECTIONS, extra: true },
-      { ...DEFAULT_DASHBOARD_SECTIONS, trend: "false" },
+    for (const bad of [
+      { revision: initial.revision, dashboard_chart_type: "LINE" },
+      { revision: initial.revision, dashboard_chart_type: "AREA", dashboard_sections: { summary_cards: true } },
+      { revision: initial.revision, dashboard_chart_type: "AREA", dashboard_work_items_layout: "STACKED" },
     ]) {
-      const rejected = await save({
-        revision: initial.revision,
-        dashboard_chart_type: "AREA",
-        dashboard_sections: badSections,
-      });
-      assert.equal(rejected.status, 422);
+      assert.equal((await save(bad)).status, 422);
     }
-    assert.equal(services.settings.instanceView().revision, initial.revision);
 
-    const customSections = {
-      summary_cards: true,
-      trend: false,
-      site_overview: false,
-      work_items: true,
-      recent_orders: true,
-    };
     const updated = await save({
       revision: initial.revision,
-      dashboard_chart_type: "AREA",
-      dashboard_sections: customSections,
+      dashboard_chart_type: "CUMULATIVE",
     });
     assert.equal(updated.status, 200);
-    assert.deepEqual(services.settings.instanceView().display.dashboard_sections, customSections);
-    assert.deepEqual(services.settings.display().dashboardSections, customSections);
-
-    // Omitting dashboard_sections in a subsequent request preserves the saved preference.
-    const preserved = await save({
-      revision: initial.revision + 1,
-      system_name: "精简看板",
-      dashboard_chart_type: "BAR",
-    });
-    assert.equal(preserved.status, 200);
-    assert.deepEqual(services.settings.instanceView().display.dashboard_sections, customSections);
-
-    const audit = database.read((c) =>
-      c.prepare(
-        `SELECT context.context_json FROM audit_events event
-           JOIN audit_event_context context USING(event_id)
-          WHERE event.action = 'settings.display_updated'
-          ORDER BY event.rowid ASC`,
-      ).all(),
-    ) as { context_json: string }[];
-    assert.equal(audit.length, 2);
-    const firstContext = JSON.parse(audit[0]!.context_json) as StoredAuditContext;
-    assert.deepEqual(firstContext.changes, [
-      { field: "dashboard_sections.trend", kind: "value", before: true, after: false },
-      { field: "dashboard_sections.site_overview", kind: "value", before: true, after: false },
-    ]);
-    const secondContext = JSON.parse(audit[1]!.context_json) as StoredAuditContext;
-    assert.equal(secondContext.changes.some((c) => c.field.startsWith("dashboard_sections")), false);
+    assert.equal(services.settings.instanceView().display.dashboard_chart_type, "CUMULATIVE");
+    assert.equal(services.settings.display().dashboardChartType, "CUMULATIVE");
 
     database.close();
     const reopened = await AppDatabase.open(services.config.databasePath);
@@ -482,7 +367,7 @@ it("validates, persists, audits and preserves dashboard section visibility setti
         store: new RuntimeSettingsStore(reopened, services.config.masterKey),
       });
       settings.initialize();
-      assert.deepEqual(settings.instanceView().display.dashboard_sections, customSections);
+      assert.equal(settings.instanceView().display.dashboard_chart_type, "CUMULATIVE");
       assert.equal(reopened.integrityCheck().ok, true);
     } finally {
       reopened.close();
@@ -529,72 +414,5 @@ it("validates, persists, restores default and renders global 404 checkout copy",
     });
     assert.equal(cleared.status, 200);
     assert.equal(services.settings.instanceView().display.checkout_not_found_detail, null);
-  });
-});
-
-it("validates, persists, preserves and audits dashboard_work_items_layout preference", async () => {
-  await withHttpFixture(async ({ app, database, services }) => {
-    const auth = await login(app);
-    const headers = financialHeaders(auth);
-    const save = (body: unknown) => app.request("/api/admin/v1/settings/display", {
-      method: "PUT", headers, body: JSON.stringify(body),
-    });
-
-    const initial = services.settings.instanceView();
-    assert.equal(initial.display.dashboard_work_items_layout, "STACKED");
-
-    const rejected = await save({
-      revision: initial.revision,
-      dashboard_chart_type: "AREA",
-      dashboard_work_items_layout: "THREE_COLUMN",
-    });
-    assert.equal(rejected.status, 422);
-
-    const updated = await save({
-      revision: initial.revision,
-      dashboard_chart_type: "AREA",
-      dashboard_work_items_layout: "SIDE_BY_SIDE",
-    });
-    assert.equal(updated.status, 200);
-    assert.equal(services.settings.instanceView().display.dashboard_work_items_layout, "SIDE_BY_SIDE");
-    assert.equal(services.settings.display().dashboardWorkItemsLayout, "SIDE_BY_SIDE");
-
-    // Omitting dashboard_work_items_layout preserves the saved preference.
-    const preserved = await save({
-      revision: initial.revision + 1,
-      system_name: "并排看板",
-      dashboard_chart_type: "BAR",
-    });
-    assert.equal(preserved.status, 200);
-    assert.equal(services.settings.instanceView().display.dashboard_work_items_layout, "SIDE_BY_SIDE");
-
-    const audit = database.read((c) =>
-      c.prepare(
-        `SELECT context.context_json FROM audit_events event
-           JOIN audit_event_context context USING(event_id)
-          WHERE event.action = 'settings.display_updated'
-          ORDER BY event.rowid ASC`,
-      ).all(),
-    ) as { context_json: string }[];
-    assert.equal(audit.length, 2);
-    const firstContext = JSON.parse(audit[0]!.context_json) as StoredAuditContext;
-    assert.deepEqual(firstContext.changes, [
-      { field: "dashboard_work_items_layout", kind: "value", before: "STACKED", after: "SIDE_BY_SIDE" },
-    ]);
-    const secondContext = JSON.parse(audit[1]!.context_json) as StoredAuditContext;
-    assert.equal(secondContext.changes.some((c) => c.field === "dashboard_work_items_layout"), false);
-
-    database.close();
-    const reopened = await AppDatabase.open(services.config.databasePath);
-    try {
-      const settings = new RuntimeSettingsService({
-        store: new RuntimeSettingsStore(reopened, services.config.masterKey),
-      });
-      settings.initialize();
-      assert.equal(settings.instanceView().display.dashboard_work_items_layout, "SIDE_BY_SIDE");
-      assert.equal(reopened.integrityCheck().ok, true);
-    } finally {
-      reopened.close();
-    }
   });
 });

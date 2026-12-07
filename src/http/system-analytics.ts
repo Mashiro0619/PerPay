@@ -1,7 +1,7 @@
-import { siteClientIdSchema } from "../sites/model.ts";
 import type { DatabaseSync } from "node:sqlite";
 
 import type { AppDatabase } from "../database/database.ts";
+import { siteClientIdSchema } from "../sites/model.ts";
 
 export const ANALYTICS_RANGES = [7, 30, 90] as const;
 export type AnalyticsRange = (typeof ANALYTICS_RANGES)[number];
@@ -10,17 +10,12 @@ const DAY_MILLISECONDS = 86_400_000;
 const CHINA_OFFSET_MILLISECONDS = 8 * 60 * 60 * 1000;
 
 export interface SystemAnalytics {
-  readonly range_days: AnalyticsRange;
-  readonly from: string;
-  readonly to: string;
   readonly orders: {
     readonly created: number;
     readonly unpaid: number;
     readonly confirmed: number;
     readonly disputed: number;
     readonly ever_confirmed: number;
-    readonly closed: number;
-    readonly expired: number;
   };
   readonly confirmations: {
     readonly count: number;
@@ -33,8 +28,6 @@ export interface SystemAnalytics {
   };
   readonly pending: {
     readonly orders: number;
-    readonly exceptions: number;
-    readonly conflicts: number | null;
     readonly notifications: number;
   };
   readonly daily: readonly {
@@ -54,8 +47,6 @@ interface DailyRow {
   readonly orders_confirmed: number | bigint;
   readonly orders_disputed: number | bigint;
   readonly orders_ever_confirmed: number | bigint;
-  readonly orders_closed: number | bigint;
-  readonly orders_expired: number | bigint;
   readonly confirmations: number | bigint;
   readonly confirmed_amount_cents: number | bigint | null;
   readonly notifications_acknowledged: number | bigint;
@@ -108,17 +99,10 @@ function readAnalytics(
         WHERE checkout_status = 'OPEN' AND payment_status = 'UNPAID'
           AND expires_at > ?
           AND (? IS NULL OR api_client_id = ?)) AS orders,
-      (SELECT COUNT(*) FROM financial_exceptions AS ex
-         WHERE ex.status = 'OPEN' AND ex.exception_type NOT IN ('UNMATCHED_DEBIT', 'UNLINKED_REFUND')
-           AND (? IS NULL OR ex.order_id IN (SELECT order_id FROM payment_orders WHERE api_client_id = ?))) AS exceptions,
-      CASE WHEN ? IS NULL THEN (
-        SELECT COUNT(*) FROM ledger_conflicts AS lc
-         WHERE lc.status = 'OPEN'
-      ) ELSE NULL END AS conflicts,
       (SELECT COUNT(*) FROM webhook_deliveries
         WHERE status IN ('PENDING', 'LEASED', 'RETRY_WAIT')
-           AND (? IS NULL OR target_id IN (SELECT target_id FROM webhook_targets WHERE api_client_id = ?))) AS notifications
-  `).get(now, clientId, clientId, clientId, clientId, clientId, clientId, clientId) as Record<string, number | bigint | null>;
+          AND (? IS NULL OR target_id IN (SELECT target_id FROM webhook_targets WHERE api_client_id = ?))) AS notifications
+  `).get(now, clientId, clientId, clientId, clientId) as Record<string, number | bigint | null>;
 
   // Single range scan per table: derive both period totals and daily series from grouped CTEs.
   // Every confirmation has an immutable outbox snapshot, including historical orders.
@@ -129,9 +113,7 @@ function readAnalytics(
              SUM(CASE WHEN payment_status = 'UNPAID' THEN 1 ELSE 0 END) AS orders_unpaid,
              SUM(CASE WHEN payment_status = 'CONFIRMED' THEN 1 ELSE 0 END) AS orders_confirmed,
              SUM(CASE WHEN payment_status = 'DISPUTED' THEN 1 ELSE 0 END) AS orders_disputed,
-             SUM(CASE WHEN payment_status IN ('CONFIRMED', 'DISPUTED') THEN 1 ELSE 0 END) AS orders_ever_confirmed,
-             SUM(CASE WHEN payment_status = 'UNPAID' AND checkout_status = 'CLOSED' THEN 1 ELSE 0 END) AS orders_closed,
-             SUM(CASE WHEN payment_status = 'UNPAID' AND (checkout_status = 'EXPIRED' OR (checkout_status = 'OPEN' AND expires_at <= ?)) THEN 1 ELSE 0 END) AS orders_expired
+             SUM(CASE WHEN payment_status IN ('CONFIRMED', 'DISPUTED') THEN 1 ELSE 0 END) AS orders_ever_confirmed
         FROM payment_orders
        WHERE created_at >= ? AND created_at < ?
          AND (? IS NULL OR api_client_id = ?)
@@ -162,8 +144,6 @@ function readAnalytics(
            COALESCE(order_daily.orders_confirmed, 0) AS orders_confirmed,
            COALESCE(order_daily.orders_disputed, 0) AS orders_disputed,
            COALESCE(order_daily.orders_ever_confirmed, 0) AS orders_ever_confirmed,
-           COALESCE(order_daily.orders_closed, 0) AS orders_closed,
-           COALESCE(order_daily.orders_expired, 0) AS orders_expired,
            COALESCE(confirmation_daily.confirmations, 0) AS confirmations,
            COALESCE(confirmation_daily.confirmed_amount_cents, 0) AS confirmed_amount_cents,
            COALESCE(notification_daily.notifications_acknowledged, 0) AS notifications_acknowledged,
@@ -174,15 +154,13 @@ function readAnalytics(
       FULL OUTER JOIN notification_daily
         ON notification_daily.date = COALESCE(order_daily.date, confirmation_daily.date)
      ORDER BY date
-  `).all(now, start, end, clientId, clientId, start, end, clientId, clientId, start, end, clientId, clientId) as unknown as DailyRow[];
+  `).all(start, end, clientId, clientId, start, end, clientId, clientId, start, end, clientId, clientId) as unknown as DailyRow[];
 
   let ordersCreated = 0;
   let ordersUnpaid = 0;
   let ordersConfirmed = 0;
   let ordersDisputed = 0;
   let ordersEverConfirmed = 0;
-  let ordersClosed = 0;
-  let ordersExpired = 0;
   let confirmationsCount = 0;
   let confirmationsAmountCents = 0;
   let notificationsAcknowledged = 0;
@@ -196,8 +174,6 @@ function readAnalytics(
     ordersConfirmed += integer(row.orders_confirmed);
     ordersDisputed += integer(row.orders_disputed);
     ordersEverConfirmed += integer(row.orders_ever_confirmed);
-    ordersClosed += integer(row.orders_closed);
-    ordersExpired += integer(row.orders_expired);
     confirmationsCount += integer(row.confirmations);
     confirmationsAmountCents += integer(row.confirmed_amount_cents);
     notificationsAcknowledged += integer(row.notifications_acknowledged);
@@ -220,17 +196,12 @@ function readAnalytics(
   });
 
   return {
-    range_days: days,
-    from: new Date(start).toISOString(),
-    to: new Date(end).toISOString(),
     orders: {
       created: ordersCreated,
       unpaid: ordersUnpaid,
       confirmed: ordersConfirmed,
       disputed: ordersDisputed,
       ever_confirmed: ordersEverConfirmed,
-      closed: ordersClosed,
-      expired: ordersExpired,
     },
     confirmations: {
       count: confirmationsCount,
@@ -243,8 +214,6 @@ function readAnalytics(
     },
     pending: {
       orders: integer(pending.orders),
-      exceptions: integer(pending.exceptions),
-      conflicts: clientId === null ? integer(pending.conflicts) : null,
       notifications: integer(pending.notifications),
     },
     daily,

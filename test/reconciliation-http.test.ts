@@ -205,8 +205,13 @@ describe("reconciliation HTTP contract", () => {
         `/api/admin/v1/orders/by-merchant-no/${confirmed.merchantOrderNo}?api_client_id=default`,
         { headers: { cookie: auth.cookie } },
       );
-      assert.equal(byMerchant.status, 200);
-      const byMerchantText = await byMerchant.text();
+      assert.equal(byMerchant.status, 404);
+      const confirmedById = await fixture.app.request(
+        `/api/admin/v1/orders/${confirmed.orderId}`,
+        { headers: { cookie: auth.cookie } },
+      );
+      assert.equal(confirmedById.status, 200);
+      const byMerchantText = await confirmedById.text();
       assert.equal(byMerchantText.includes(confirmed.checkoutToken), false);
       assert.equal(byMerchantText.includes(API_SECRET), false);
       assert.equal(byMerchantText.includes("idempotency_key_digest"), false);
@@ -263,7 +268,7 @@ describe("reconciliation HTTP contract", () => {
         { headers: { cookie: auth.cookie } },
       );
       assert.equal(invalidMerchant.status, 404);
-      assert.equal(await responseErrorCode(invalidMerchant), "order_not_found");
+      assert.equal(await responseErrorCode(invalidMerchant), "route_not_found");
     });
   });
 
@@ -316,8 +321,7 @@ describe("reconciliation HTTP contract", () => {
           reason: "record a provider debit as a refund",
         },
       );
-      assert.equal(refund.status, 410);
-      assert.equal(await responseErrorCode(refund), "refund_recording_retired");
+      assert.equal(refund.status, 404);
       assert.equal(fixture.database.integrityCheck().ok, true);
     });
   });
@@ -347,8 +351,7 @@ describe("reconciliation HTTP contract", () => {
           reason: "this refund exceeds the confirmed receipt",
         },
       );
-      assert.equal(second.status, 410);
-      assert.equal(await responseErrorCode(second), "refund_recording_retired");
+      assert.equal(second.status, 404);
       fixture.database.read((connection) => {
         assert.deepEqual({
           operations: readCountWhere(connection, "financial_operations", "operation_type = 'RECORD_REFUND'"),

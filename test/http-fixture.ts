@@ -1,20 +1,30 @@
-import { createLegacySettingsDatabase } from "./legacy-settings-fixture.ts";
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { join } from "node:path";
 
 import { loadConfig } from "../src/config.ts";
 import { AppDatabase } from "../src/database/database.ts";
-import { IdentityService } from "../src/identity/service.ts";
+import { IdentityTransaction } from "../src/database/identity-store.ts";
+import { fingerprintApiSecret, IdentityService } from "../src/identity/service.ts";
+import { normalizeProviderIdentity } from "../src/ledger/model.ts";
 import { OrderService } from "../src/orders/service.ts";
-import { RuntimeSettingsService, RuntimeSettingsStore } from "../src/settings/index.ts";
+import {
+  parsePlatformPublicKey,
+  parseProviderApplicationPrivateKey,
+  providerEndpoint,
+  publicKeyFingerprint,
+  RuntimeSecretCipher,
+  RuntimeSettingsService,
+  RuntimeSettingsStore,
+} from "../src/settings/index.ts";
+import { SiteSecretCipher } from "../src/sites/crypto.ts";
 
 const MASTER_KEY = "0123456789abcdef".repeat(4);
 const applicationKeys = generateKeyPairSync("rsa", { modulusLength: 2_048 });
 const platformKeys = generateKeyPairSync("rsa", { modulusLength: 2_048 });
-const applicationPrivateKey = applicationKeys.privateKey
+export const TEST_APPLICATION_PRIVATE_KEY = applicationKeys.privateKey
   .export({ format: "pem", type: "pkcs8" })
   .toString();
-const platformPublicKey = platformKeys.publicKey
+export const TEST_PLATFORM_PUBLIC_KEY = platformKeys.publicKey
   .export({ format: "pem", type: "spki" })
   .toString();
 
@@ -27,10 +37,11 @@ export interface ConfiguredHttpOptions {
   readonly publicUrl?: string | undefined;
   readonly environment?: NodeJS.ProcessEnv | undefined;
   readonly identityClock?: (() => number) | undefined;
+  readonly initializeEpay?: boolean | undefined;
 }
 
-/** Construct historical data before opening it through the real current migration path. */
-export async function createConfiguredLegacyHttpServices(options: ConfiguredHttpOptions) {
+/** Seed a modern multi-site, multi-account database directly on the current schema. */
+export async function createConfiguredHttpServices(options: ConfiguredHttpOptions) {
   const config = loadConfig({
     PERPAY_MASTER_KEY: MASTER_KEY,
     PERPAY_DATA_DIR: join(options.directory, "data"),
@@ -38,53 +49,173 @@ export async function createConfiguredLegacyHttpServices(options: ConfiguredHttp
     PERPAY_PUBLIC_URL: options.publicUrl ?? "http://localhost:6190",
     ...options.environment,
   });
-  const legacy = createLegacySettingsDatabase(config.databasePath);
-  const database = legacy.owner;
+  const database = await AppDatabase.open(config.databasePath, { masterKey: config.masterKey });
   const identity = new IdentityService(database, options.identityClock ?? Date.now);
-  await identity.initialize();
+  await identity.initialize({ verifyAuditChain: false });
   await identity.setupAdmin(HTTP_TEST_ADMIN_PASSWORD);
 
   const settingsStore = new RuntimeSettingsStore(database, config.masterKey);
   const settings = new RuntimeSettingsService({ store: settingsStore });
   settings.initialize();
-  await settings.saveCollection({
+  settingsStore.saveCollectionPolicy({
     revision: 0,
-    code_payload: options.collectionCodePayload,
-    order_ttl_seconds: 300,
-    amount_offset_maximum_cents: 99,
-  }, audit("collection"));
-  await settings.saveProvider({
-    revision: 1,
-    environment: "PRODUCTION",
-    app_id: "2026000000000001",
-    private_key: applicationPrivateKey,
-    platform_public_key: platformPublicKey,
     timeout_milliseconds: 8_000,
     scan_interval_seconds: 10,
+    active_scan_interval_seconds: 10,
+    minimum_scan_interval_seconds: 10,
     safety_lag_seconds: 10,
     maximum_success_age_seconds: 60,
-  }, audit("provider"));
-  if (options.apiSecret !== null) settingsStore.saveApiSecret(options.apiSecret, 2, audit("api"));
+  }, audit("policy"));
+  const accountStore = settingsStore.accountStore()!;
+  const sites = settingsStore.siteStore()!;
+  const epay = settingsStore.epayStore()!;
 
-  const orders = new OrderService(database, () => settings.snapshot());
-  orders.initialize();
-  return { config, database, identity, settingsStore, settings, orders };
-}
+  const now = Date.now();
+  const providerKey = "primary";
+  const appId = "2026000000000001";
+  const providerIdentity = normalizeProviderIdentity({
+    providerAccountKey: providerKey,
+    providerKind: "alipay",
+    endpoint: providerEndpoint("PRODUCTION"),
+    externalAccountId: appId,
+  });
+  const appKey = parseProviderApplicationPrivateKey(TEST_APPLICATION_PRIVATE_KEY);
+  const platformKey = parsePlatformPublicKey(TEST_PLATFORM_PUBLIC_KEY);
+  const platformFingerprint = publicKeyFingerprint(platformKey.publicKey);
+  const accountCipher = new RuntimeSecretCipher(config.masterKey, database.instanceId());
+  const encPrivate = accountCipher.encrypt("alipay:default:private_key", 1, appKey.privateKeyPem);
+  const encPublic = accountCipher.encrypt("alipay:default:public_key", 1, platformKey.publicKeyPem);
 
-export async function createConfiguredHttpServices(options: ConfiguredHttpOptions) {
-  const legacy = await createConfiguredLegacyHttpServices(options);
-  const { config } = legacy;
-  legacy.database.close();
-  const upgraded = await AppDatabase.open(config.databasePath, { masterKey: config.masterKey });
-  const upgradedStore = new RuntimeSettingsStore(upgraded, config.masterKey);
-  const upgradedSettings = new RuntimeSettingsService({ store: upgradedStore });
-  upgradedSettings.initialize();
-  const sites = upgradedStore.siteStore()!;
-  const upgradedIdentity = new IdentityService(upgraded, options.identityClock ?? Date.now);
-  await upgradedIdentity.initialize();
-  const orders = new OrderService(upgraded, () => upgradedSettings.instanceSnapshot(), undefined, sites, "default");
+  const defaults = sites.defaults().policy;
+  const siteConfig = {
+    name: "默认网站",
+    accepting_orders: true,
+    notifications_enabled: false,
+    notification_origin: null,
+    return_origin: null,
+    collection: { mode: "FIXED", accounts: [{ account_id: "default", weight: 1 }] },
+    policy: {
+      ...defaults,
+      orders: {
+        ...defaults.orders,
+        order_ttl_seconds: 300,
+        allow_zero_amount_offset: false,
+        amount_offset_maximum_cents: 99,
+        amount_reuse_cooldown_seconds: 600,
+        pending_order_limit: null,
+      },
+    },
+  };
+
+  database.write((connection) => {
+    connection.prepare(
+      "INSERT INTO provider_account_bindings VALUES (?, ?, ?, ?, ?, ?, ?)",
+    ).run(
+      providerKey,
+      providerIdentity.providerKind,
+      providerIdentity.endpoint,
+      providerIdentity.externalAccountId,
+      providerIdentity.identityFingerprintVersion,
+      providerIdentity.identityFingerprint,
+      now,
+    );
+    connection.prepare(
+      `INSERT INTO provider_account_activations(
+         activation_id, sequence, provider_account_key,
+         previous_provider_account_key, activated_at, reason
+       ) VALUES (?, 1, ?, NULL, ?, 'CONFIG_SYNC')`,
+    ).run(randomUUID(), providerKey, now);
+    connection.prepare(
+      `INSERT INTO alipay_accounts(account_id, revision, name, enabled, code_payload, environment, app_id, provider_account_key, created_at, updated_at)
+       VALUES ('default', 0, '默认收款账号', 1, ?, 'PRODUCTION', ?, ?, ?, ?)`,
+    ).run(options.collectionCodePayload, appId, providerKey, now, now);
+    connection.prepare(
+      "INSERT INTO alipay_account_generations VALUES (?, 'default', ?)",
+    ).run(providerKey, now);
+    connection.prepare(
+      "INSERT INTO alipay_account_secrets VALUES ('default', 'private_key', 1, ?, ?, ?, ?, ?, ?)",
+    ).run(
+      encPrivate.cipherVersion,
+      encPrivate.nonce,
+      encPrivate.ciphertext,
+      encPrivate.authenticationTag,
+      appKey.fingerprint,
+      now,
+    );
+    connection.prepare(
+      "INSERT INTO alipay_account_secrets VALUES ('default', 'public_key', 1, ?, ?, ?, ?, ?, ?)",
+    ).run(
+      encPublic.cipherVersion,
+      encPublic.nonce,
+      encPublic.ciphertext,
+      encPublic.authenticationTag,
+      platformFingerprint,
+      now,
+    );
+
+    new IdentityTransaction(connection).ensureApiClientIdentity("default", now);
+    connection
+      .prepare(
+        "INSERT INTO sites(client_id, revision, configuration, created_at, updated_at, deleted_at) VALUES ('default', 0, ?, ?, ?, NULL)",
+      )
+      .run(JSON.stringify(siteConfig), now, now);
+    connection
+      .prepare(
+        "INSERT INTO site_api_client_ids(api_client_id, client_id, is_current, created_at) VALUES ('default', 'default', 1, ?)",
+      )
+      .run(now);
+    if (options.initializeEpay !== false) {
+      epay.initializeSite(connection, "default", audit("epay"), now);
+    }
+    if (options.apiSecret !== null) {
+      const fingerprint = fingerprintApiSecret(options.apiSecret);
+      const encrypted = new SiteSecretCipher(config.masterKey, database.instanceId()).encrypt(
+        "default",
+        "api_secret",
+        1,
+        options.apiSecret,
+      );
+      connection
+        .prepare(
+          `INSERT INTO site_secrets(
+             client_id, secret_name, secret_version, cipher_version, nonce,
+             ciphertext, authentication_tag, secret_fingerprint, updated_at
+           ) VALUES ('default', 'api_secret', 1, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          encrypted.cipherVersion,
+          encrypted.nonce,
+          encrypted.ciphertext,
+          encrypted.authenticationTag,
+          fingerprint,
+          now,
+        );
+      new IdentityTransaction(connection).syncApiClient("default", fingerprint, now);
+    }
+  });
+
+  const account = accountStore.view("default");
+  const orders = new OrderService(
+    database,
+    () => settings.instanceSnapshot(),
+    undefined,
+    sites,
+    "default",
+    { accounts: () => accountStore.snapshots() },
+  );
   orders.initialize();
-  return { config, database: upgraded, identity: upgradedIdentity, settingsStore: upgradedStore, settings: upgradedSettings, orders, sites };
+
+  return {
+    config,
+    database,
+    identity,
+    settingsStore,
+    settings,
+    orders,
+    sites,
+    accountStore,
+    account,
+  };
 }
 
 function audit(suffix: string) {

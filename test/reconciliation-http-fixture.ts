@@ -65,7 +65,7 @@ export async function withHttpFixture(
   try {
     const ledger = new LedgerStore(database);
     const webhooks = new WebhookStore(database);
-    const providerAccountKey = settings.instanceSnapshot().activeProviderAccountKey;
+    const providerAccountKey = services.account.provider_account_key;
     if (!providerAccountKey) throw new Error("provider account is not configured");
     const reconciliation = new ReconciliationStore(database);
     const window = {

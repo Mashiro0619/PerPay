@@ -10,21 +10,13 @@ export const alipayAccount: AlipayAccount = {
 
 export const orderId = "11111111-1111-4111-8111-111111111111";
 export const ledgerId = "22222222-2222-4222-8222-222222222222";
-const emptySecret = { configured: false, version: null, fingerprint: null, masked: null, updatedAt: null };
-
 export const settings: RuntimeSettings = {
-  site_mode: true,
   collection_policy: { revision: 3, timeout_milliseconds: 8000, scan_interval_seconds: 60, active_scan_interval_seconds: 8, minimum_scan_interval_seconds: 8, safety_lag_seconds: 10, maximum_success_age_seconds: 300 },
   admin_access: { enabled: false, cidrs: [] },
   revision: 3, payment_revision: 1, updated_at: "2026-09-06T00:00:00.000Z",
-  completion: { complete: false, application_key: false, collection: true, provider: false, api: false, notifications: false, next_step: "GENERATE_APPLICATION_KEY" },
-  collection: { code_payload: "https://qr.alipay.com/test-fixture", order_ttl_seconds: 300, amount_offset_maximum_cents: 99, amount_reuse_cooldown_seconds: 600 },
-  provider: null, application_public_key: null, application_key_fingerprint: null, pending_application_key: null, provider_generations: [],
-  notifications: { enabled: false, allowed_origin: null, timeout_milliseconds: 5000, maximum_attempts: 5, retry_base_seconds: 10, retry_maximum_seconds: 600 },
   advanced: { checkout_key_rotation_days: 90, checkout_terminal_observation_seconds: 86400 },
   backup: { interval_seconds: 86400, keep_count: 7 },
-  display: { checkout_show_product_name: true, dashboard_chart_type: "AREA" },
-  secrets: { api_secret: emptySecret, provider_private_key: emptySecret, provider_public_key: emptySecret, webhook_secret: emptySecret },
+  display: { system_name: "PerPay", checkout_not_found_detail: null, dashboard_chart_type: "AREA" },
 };
 
 export const order: AdminOrderDetail = {

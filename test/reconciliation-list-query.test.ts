@@ -136,8 +136,8 @@ describe("reconciliation and reminder global queries", () => {
         "perpay:payment-match-history:v1\nSETTLED\n" + sequence,
       ).toString("base64url");
       assert.equal(
-        (await c.page("reconciliation/matches?cursor=" + legacy)).data.length,
-        4,
+        (await c.request("reconciliation/matches?cursor=" + legacy)).status,
+        422,
       );
       for (const suffix of [
         "q=match-search",
@@ -246,7 +246,7 @@ describe("reconciliation and reminder global queries", () => {
         ).toString("base64url");
         assert.equal(
           (await c.request(resource + "?provider_account_key=" + encodeURIComponent(account) + "&cursor=" + legacy)).status,
-          200,
+          422,
         );
         assert.equal((await c.request(resource + "?cursor=" + legacy)).status, 422);
         assert.equal(

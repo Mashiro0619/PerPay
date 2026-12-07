@@ -116,7 +116,6 @@ describe("administrator checkout navigation", () => {
       for (const path of [
         "/api/admin/v1/orders",
         "/api/admin/v1/orders/" + order.orderId,
-        "/api/admin/v1/orders/by-merchant-no/" + order.merchantOrderNo + "?api_client_id=default",
       ]) {
         const response = await fixture.app.request(path, {
           headers: { cookie: auth.cookie },

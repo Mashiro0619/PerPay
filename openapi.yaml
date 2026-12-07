@@ -1957,375 +1957,6 @@ paths:
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
         '422': { $ref: '#/components/responses/ValidationFailed' }
         '503': { $ref: '#/components/responses/Unavailable' }
-  /api/admin/v1/settings/collection:
-    put:
-      tags:
-        - Admin Settings
-      operationId: updateCollectionSettings
-      deprecated: true
-      summary: Save the collection QR code only
-      description: "The supplied revision must equal the current settings revision. This payment-affecting mutation pauses payment readiness while the runtime is replaced. All responses use `Cache-Control: no-store`."
-      x-perpay-requires-same-origin: true
-      security:
-        - AdminSessionCookie: []
-          AdminCsrfCookie: []
-          AdminCsrfHeader: []
-      parameters:
-        - $ref: "#/components/parameters/RequestId"
-        - $ref: "#/components/parameters/AdminOrigin"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/CollectionSettingsRequest"
-      responses:
-        "410":
-          description: 支付宝配置已迁移到支付宝账号，请使用 /api/admin/v1/alipay-accounts 下的对应账号接口。
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorEnvelope"
-        "200":
-          description: Collection settings saved and runtime settings returned
-          headers:
-            Cache-Control:
-              $ref: "#/components/headers/NoStore"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/RuntimeSettingsEnvelope"
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "401":
-          $ref: "#/components/responses/AdminUnauthorized"
-        "403":
-          $ref: "#/components/responses/FinancialWriteForbidden"
-        "409":
-          $ref: "#/components/responses/SettingsConflict"
-        "413":
-          $ref: "#/components/responses/TooLarge"
-        "415":
-          $ref: "#/components/responses/UnsupportedMediaType"
-        "422":
-          $ref: "#/components/responses/SettingsValidationFailed"
-        "503":
-          $ref: "#/components/responses/SettingsUnavailable"
-  /api/admin/v1/settings/provider:
-    put:
-      tags:
-        - Admin Settings
-      operationId: updateProviderSettings
-      deprecated: true
-      summary: Save Alipay Open Platform application settings only
-      description: |
-        The supplied revision must equal the current settings revision. During initial setup the
-        application private key may be omitted after the dedicated generation action; the staged
-        encrypted key is then used automatically. The platform public key is still required.
-        For the same active application, omitted keys retain their current values. Switching
-        environment or application ID requires both keys and is rejected while unsafe open
-        payment work exists. Keys remain encrypted at rest. The saved Alipay platform public key
-        is returned in provider.platform_public_key for editing. Application private keys and
-        other secrets are not returned; revealing secrets requires the separate audited action.
-        All responses use `Cache-Control: no-store`.
-      x-perpay-requires-same-origin: true
-      security:
-        - AdminSessionCookie: []
-          AdminCsrfCookie: []
-          AdminCsrfHeader: []
-      parameters:
-        - $ref: "#/components/parameters/RequestId"
-        - $ref: "#/components/parameters/AdminOrigin"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/ProviderSettingsRequest"
-      responses:
-        "410":
-          description: 支付宝配置已迁移到支付宝账号，请使用 /api/admin/v1/alipay-accounts 下的对应账号接口。
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorEnvelope"
-        "200":
-          description: Provider settings saved and runtime settings returned
-          headers:
-            Cache-Control:
-              $ref: "#/components/headers/NoStore"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/RuntimeSettingsEnvelope"
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "401":
-          $ref: "#/components/responses/AdminUnauthorized"
-        "403":
-          $ref: "#/components/responses/FinancialWriteForbidden"
-        "409":
-          $ref: "#/components/responses/SettingsConflict"
-        "413":
-          $ref: "#/components/responses/TooLarge"
-        "415":
-          $ref: "#/components/responses/UnsupportedMediaType"
-        "422":
-          $ref: "#/components/responses/SettingsValidationFailed"
-        "503":
-          $ref: "#/components/responses/SettingsUnavailable"
-  /api/admin/v1/settings/provider/application-key/actions/generate:
-    post:
-      tags: [Admin Settings]
-      operationId: generateProviderApplicationKey
-      deprecated: true
-      summary: Generate the provider application RSA key pair before initial provider setup
-      description: >-
-        Ensures that one 2048-bit RSA application key pair exists for initial setup. The private
-        key is encrypted at rest and is not included in this generation response; it remains
-        available only through the separate audited secret-reveal operation. The response
-        contains the single-line SPKI Base64 application public key that must be uploaded to the
-        provider console. Repeating this action before activation returns the same key without
-        replacing it. This action is unavailable after a provider generation exists; active-key
-        rotation uses the separate regenerate and activate actions. The provider platform public
-        key must still be copied from the provider console. The supplied revision must be current
-        when a key needs to be created. A retry with an older revision is accepted after the key
-        exists and returns that same key; a future revision is rejected. All responses use
-        `Cache-Control: no-store`.
-      x-perpay-requires-same-origin: true
-      security:
-        - AdminSessionCookie: []
-          AdminCsrfCookie: []
-          AdminCsrfHeader: []
-      parameters:
-        - $ref: '#/components/parameters/RequestId'
-        - $ref: '#/components/parameters/AdminOrigin'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/SettingsRevisionRequest' }
-      responses:
-        "410":
-          description: 支付宝配置已迁移到支付宝账号，请使用 /api/admin/v1/alipay-accounts 下的对应账号接口。
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorEnvelope"
-        '200':
-          description: Existing initial application public key returned without replacement
-          headers:
-            Cache-Control: { $ref: '#/components/headers/NoStore' }
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/ProviderApplicationKeyGenerationEnvelope' }
-        '201':
-          description: Application private key encrypted and uploadable public key returned
-          headers:
-            Cache-Control: { $ref: '#/components/headers/NoStore' }
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/ProviderApplicationKeyGenerationEnvelope' }
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/AdminUnauthorized' }
-        '403': { $ref: '#/components/responses/FinancialWriteForbidden' }
-        '409': { $ref: '#/components/responses/SettingsConflict' }
-        '413': { $ref: '#/components/responses/TooLarge' }
-        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
-        '422': { $ref: '#/components/responses/SettingsValidationFailed' }
-        '503': { $ref: '#/components/responses/SettingsUnavailable' }
-  /api/admin/v1/settings/provider/application-key/actions/regenerate:
-    post:
-      tags: [Admin Settings]
-      operationId: regenerateProviderApplicationKey
-      deprecated: true
-      summary: Regenerate an initial application key or prepare a pending replacement
-      description: >-
-        Before any provider has been configured, replaces the staged application key pair immediately.
-        For an active provider, stores a new encrypted key pair as pending without changing the active
-        key, payment revision, or provider account identity. Upload the pending public key to Alipay
-        and use the activate action. The change_id and base_fingerprint identify the explicit operation;
-        retries with the same original request reuse its result. Another pending change must first be
-        activated or discarded. Private keys are never returned. All responses use Cache-Control: no-store.
-      x-perpay-requires-same-origin: true
-      security:
-        - AdminSessionCookie: []
-          AdminCsrfCookie: []
-          AdminCsrfHeader: []
-      parameters:
-        - $ref: '#/components/parameters/RequestId'
-        - $ref: '#/components/parameters/AdminOrigin'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/RegenerateProviderApplicationKeyRequest' }
-      responses:
-        "410":
-          description: 支付宝配置已迁移到支付宝账号，请使用 /api/admin/v1/alipay-accounts 下的对应账号接口。
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorEnvelope"
-        '200':
-          description: Application key operation result, including an idempotent retry
-          headers:
-            Cache-Control: { $ref: '#/components/headers/NoStore' }
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/ProviderApplicationKeyGenerationEnvelope' }
-        '201':
-          description: New initial or pending application key generated
-          headers:
-            Cache-Control: { $ref: '#/components/headers/NoStore' }
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/ProviderApplicationKeyGenerationEnvelope' }
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/AdminUnauthorized' }
-        '403': { $ref: '#/components/responses/FinancialWriteForbidden' }
-        '409': { $ref: '#/components/responses/SettingsConflict' }
-        '413': { $ref: '#/components/responses/TooLarge' }
-        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
-        '422': { $ref: '#/components/responses/SettingsValidationFailed' }
-        '503': { $ref: '#/components/responses/SettingsUnavailable' }
-  /api/admin/v1/settings/provider/application-key/actions/activate:
-    post:
-      tags: [Admin Settings]
-      operationId: activateProviderApplicationKey
-      deprecated: true
-      summary: Verify and activate the pending application key
-      description: >-
-        Performs one bounded read-only account-log query signed with the pending private key and verifies
-        the Alipay response before changing settings. Required platform_public_key must be copied from
-        the same Alipay application after uploading the pending application public key. It is not
-        the application public key; the server never falls back to the saved verification key.
-        Failure preserves both active and pending keys.
-        Success atomically promotes the pending private key and the verified Alipay public key,
-        increments payment revision and restarts dependent workers, preserving the provider account
-        identity and existing ledger/order associations. The probe never ingests ledger data or marks
-        collection ready. A retry of the successful action returns the current state without rotating
-        again. All responses use Cache-Control: no-store.
-      x-perpay-requires-same-origin: true
-      security:
-        - AdminSessionCookie: []
-          AdminCsrfCookie: []
-          AdminCsrfHeader: []
-      parameters:
-        - $ref: '#/components/parameters/RequestId'
-        - $ref: '#/components/parameters/AdminOrigin'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/ActivateProviderApplicationKeyRequest' }
-      responses:
-        "410":
-          description: 支付宝配置已迁移到支付宝账号，请使用 /api/admin/v1/alipay-accounts 下的对应账号接口。
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorEnvelope"
-        '200':
-          description: Application key operation result, including an idempotent retry
-          headers:
-            Cache-Control: { $ref: '#/components/headers/NoStore' }
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/RuntimeSettingsEnvelope' }
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/AdminUnauthorized' }
-        '403': { $ref: '#/components/responses/FinancialWriteForbidden' }
-        '409': { $ref: '#/components/responses/SettingsConflict' }
-        '413': { $ref: '#/components/responses/TooLarge' }
-        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
-        '422': { $ref: '#/components/responses/SettingsValidationFailed' }
-        '503': { $ref: '#/components/responses/SettingsUnavailable' }
-  /api/admin/v1/settings/provider/application-key/actions/discard:
-    post:
-      tags: [Admin Settings]
-      operationId: discardProviderApplicationKey
-      deprecated: true
-      summary: Discard a pending application key without changing the active key
-      description: >-
-        Discards only the pending encrypted key in PerPay; it does not undo an upload in the Alipay console.
-        If the new public key was uploaded, restore the current application public key in Alipay first.
-        Active credentials and payment revision do not change. Repeating the same discarded action
-        is idempotent. The metadata-only audit/history is retained. All responses use Cache-Control: no-store.
-      x-perpay-requires-same-origin: true
-      security:
-        - AdminSessionCookie: []
-          AdminCsrfCookie: []
-          AdminCsrfHeader: []
-      parameters:
-        - $ref: '#/components/parameters/RequestId'
-        - $ref: '#/components/parameters/AdminOrigin'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/ApplicationKeyChangeActionRequest' }
-      responses:
-        "410":
-          description: 支付宝配置已迁移到支付宝账号，请使用 /api/admin/v1/alipay-accounts 下的对应账号接口。
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorEnvelope"
-        '200':
-          description: Application key operation result, including an idempotent retry
-          headers:
-            Cache-Control: { $ref: '#/components/headers/NoStore' }
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/RuntimeSettingsEnvelope' }
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/AdminUnauthorized' }
-        '403': { $ref: '#/components/responses/FinancialWriteForbidden' }
-        '409': { $ref: '#/components/responses/SettingsConflict' }
-        '413': { $ref: '#/components/responses/TooLarge' }
-        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
-        '422': { $ref: '#/components/responses/SettingsValidationFailed' }
-        '503': { $ref: '#/components/responses/SettingsUnavailable' }
-  /api/admin/v1/settings/notifications:
-    put:
-      tags: [Admin Settings]
-      operationId: updateNotificationSettings
-      summary: Save outbound notification policy
-      description: >-
-        Enabling notifications requires one public HTTPS origin. The server creates a signing
-        secret when enabling notifications for the first time, stores it encrypted, and returns
-        only masked metadata. The supplied revision must be current. All responses use
-        `Cache-Control: no-store`.
-      x-perpay-requires-same-origin: true
-      security:
-        - AdminSessionCookie: []
-          AdminCsrfCookie: []
-          AdminCsrfHeader: []
-      parameters:
-        - $ref: '#/components/parameters/RequestId'
-        - $ref: '#/components/parameters/AdminOrigin'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/NotificationSettingsRequest' }
-      responses:
-        '200':
-          description: Notification settings saved and runtime settings returned
-          headers:
-            Cache-Control: { $ref: '#/components/headers/NoStore' }
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/RuntimeSettingsEnvelope' }
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/AdminUnauthorized' }
-        '403': { $ref: '#/components/responses/FinancialWriteForbidden' }
-        '409': { $ref: '#/components/responses/SettingsConflict' }
-        '413': { $ref: '#/components/responses/TooLarge' }
-        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
-        '422': { $ref: '#/components/responses/SettingsValidationFailed' }
-        '503': { $ref: '#/components/responses/SettingsUnavailable' }
   /api/admin/v1/settings/advanced:
     put:
       tags: [Admin Settings]
@@ -2365,88 +1996,6 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/AdminUnauthorized' }
         '403': { $ref: '#/components/responses/FinancialWriteForbidden' }
-        '409': { $ref: '#/components/responses/SettingsConflict' }
-        '413': { $ref: '#/components/responses/TooLarge' }
-        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
-        '422': { $ref: '#/components/responses/SettingsValidationFailed' }
-        '503': { $ref: '#/components/responses/SettingsUnavailable' }
-  /api/admin/v1/settings/api-key/actions/rotate:
-    post:
-      tags: [Admin Settings]
-      operationId: rotateApiClientSecret
-      summary: Rotate the API client secret
-      description: >-
-        Rotates the fixed `default` API client to a new key generation. The old secret becomes
-        invalid immediately. The new plaintext secret is returned only by this response; later
-        settings reads expose masked metadata only. The supplied revision must be current. Never
-        cache, log, or place this response in a URL. All responses use `Cache-Control: no-store`.
-      x-perpay-requires-same-origin: true
-      security:
-        - AdminSessionCookie: []
-          AdminCsrfCookie: []
-          AdminCsrfHeader: []
-      parameters:
-        - $ref: '#/components/parameters/RequestId'
-        - $ref: '#/components/parameters/AdminOrigin'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/SettingsRevisionRequest' }
-      responses:
-        '201':
-          description: API secret rotated and returned once
-          headers:
-            Cache-Control: { $ref: '#/components/headers/NoStore' }
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/ApiSecretRotationEnvelope' }
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/AdminUnauthorized' }
-        '403': { $ref: '#/components/responses/FinancialWriteForbidden' }
-        '409': { $ref: '#/components/responses/SettingsConflict' }
-        '413': { $ref: '#/components/responses/TooLarge' }
-        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
-        '422': { $ref: '#/components/responses/SettingsValidationFailed' }
-        '503': { $ref: '#/components/responses/SettingsUnavailable' }
-  /api/admin/v1/settings/notification-key/actions/rotate:
-    post:
-      tags: [Admin Settings]
-      operationId: rotateWebhookSigningSecret
-      summary: Rotate the existing notification signing secret
-      description: >-
-        Replaces an existing notification signing secret without enabling notifications or changing
-        delivery settings. Newly sent and retried deliveries use the new secret after runtime
-        replacement; requests already in flight can still carry the old signature. Update the receiver
-        verification configuration promptly. Completed deliveries are not replayed. The supplied
-        revision must be current; do not retry an uncertain result with a newer revision. Read
-        current settings and reveal webhook_secret to recover. Plaintext is returned only here
-        and through the audited reveal action. Never cache or log it. All responses use no-store.
-      x-perpay-requires-same-origin: true
-      security:
-        - AdminSessionCookie: []
-          AdminCsrfCookie: []
-          AdminCsrfHeader: []
-      parameters:
-        - $ref: '#/components/parameters/RequestId'
-        - $ref: '#/components/parameters/AdminOrigin'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/SettingsRevisionRequest' }
-      responses:
-        '201':
-          description: Notification signing secret rotated and returned once
-          headers:
-            Cache-Control: { $ref: '#/components/headers/NoStore' }
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/WebhookSecretRotationEnvelope' }
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/AdminUnauthorized' }
-        '403': { $ref: '#/components/responses/FinancialWriteForbidden' }
-        '404': { $ref: '#/components/responses/SecretNotFound' }
         '409': { $ref: '#/components/responses/SettingsConflict' }
         '413': { $ref: '#/components/responses/TooLarge' }
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
@@ -2595,47 +2144,6 @@ paths:
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
         '422': { $ref: '#/components/responses/SettingsValidationFailed' }
         '503': { $ref: '#/components/responses/SettingsUnavailable' }
-  /api/admin/v1/settings/secrets/{name}/actions/reveal:
-    post:
-      tags: [Admin Settings]
-      operationId: revealRuntimeSecret
-      summary: Reveal one configured runtime secret
-      description: >-
-        Returns plaintext to an authenticated administrator and records an audit event. The JSON
-        request body must be an empty object. Never cache, log, or place the result in a URL. All
-        responses use `Cache-Control: no-store`.
-      x-perpay-requires-same-origin: true
-      security:
-        - AdminSessionCookie: []
-          AdminCsrfCookie: []
-          AdminCsrfHeader: []
-      parameters:
-        - $ref: '#/components/parameters/RequestId'
-        - $ref: '#/components/parameters/AdminOrigin'
-        - $ref: '#/components/parameters/RuntimeSecretName'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-      responses:
-        '200':
-          description: Secret plaintext returned for this response only
-          headers:
-            Cache-Control: { $ref: '#/components/headers/NoStore' }
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/SecretRevealEnvelope' }
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/AdminUnauthorized' }
-        '403': { $ref: '#/components/responses/FinancialWriteForbidden' }
-        '404': { $ref: '#/components/responses/SecretNotFound' }
-        '413': { $ref: '#/components/responses/TooLarge' }
-        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
-        '422': { $ref: '#/components/responses/SettingsValidationFailed' }
-        '503': { $ref: '#/components/responses/SettingsUnavailable' }
   /api/admin/v1/orders/export:
     post:
       tags: [Admin Orders]
@@ -2759,34 +2267,6 @@ paths:
               schema: { $ref: '#/components/schemas/AdminOrderPageEnvelope' }
         '401': { $ref: '#/components/responses/AdminUnauthorized' }
         '422': { $ref: '#/components/responses/ValidationFailed' }
-        '503': { $ref: '#/components/responses/Unavailable' }
-  /api/admin/v1/orders/by-merchant-no/{merchantOrderNo}:
-    get:
-      tags: [Admin Orders]
-      operationId: getAdministratorOrderByMerchantNumber
-      summary: Read one order by its exact merchant order number
-      description: Uses the instance's configured API client scope without requiring merchant HMAC credentials.
-      security:
-        - AdminSessionCookie: []
-      parameters:
-        - name: api_client_id
-          in: query
-          required: true
-          description: "Site owning this merchant order number; no default site fallback."
-          schema: { type: string, minLength: 1, maxLength: 64 }
-        - $ref: '#/components/parameters/RequestId'
-        - name: merchantOrderNo
-          in: path
-          required: true
-          schema: { $ref: '#/components/schemas/MerchantOrderNumber' }
-      responses:
-        '200':
-          description: Sanitized order detail and immutable event history
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/AdminOrderDetailEnvelope' }
-        '401': { $ref: '#/components/responses/AdminUnauthorized' }
-        '404': { $ref: '#/components/responses/AdminOrderNotFound' }
         '503': { $ref: '#/components/responses/Unavailable' }
   /api/admin/v1/orders/{orderId}:
     get:
@@ -3529,40 +3009,6 @@ paths:
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
         '422': { $ref: '#/components/responses/ValidationFailed' }
         '503': { $ref: '#/components/responses/ReconciliationUnavailable' }
-  /api/admin/v1/reconciliation/refunds:
-    post:
-      tags: [Reconciliation]
-      operationId: recordCollectedRefundDebit
-      deprecated: true
-      summary: Retired legacy refund recording endpoint
-      description: |
-        Authenticated, same-origin, CSRF-protected JSON requests with a valid legacy body return
-        HTTP 410 with refund_recording_retired. This endpoint never writes a refund record,
-        ledger posting, order event or notification. Use the administrator-only order refund mark
-        for external refund declarations. Existing refund records and queued notifications retain
-        their original meaning and are not converted into marks.
-      x-perpay-requires-same-origin: true
-      security:
-        - AdminSessionCookie: []
-          AdminCsrfCookie: []
-          AdminCsrfHeader: []
-      parameters:
-        - $ref: '#/components/parameters/RequestId'
-        - $ref: '#/components/parameters/AdminOrigin'
-      requestBody:
-        $ref: '#/components/requestBodies/LinkedFinancialDecision'
-      responses:
-        '410':
-          description: Legacy refund recording has been retired (refund_recording_retired)
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/AdminUnauthorized' }
-        '403': { $ref: '#/components/responses/FinancialWriteForbidden' }
-        '413': { $ref: '#/components/responses/TooLarge' }
-        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
-        '422': { $ref: '#/components/responses/ValidationFailed' }
   /api/admin/v1/webhooks/deliveries:
     get:
       tags: [Notifications]
@@ -6127,51 +5573,6 @@ paths:
           $ref: "#/components/responses/ValidationFailed"
         "503":
           $ref: "#/components/responses/Unavailable"
-  /api/admin/v1/sites/{clientId}/orders/by-merchant-no/{merchantOrderNo}:
-    get:
-      tags:
-        - Admin Orders
-      operationId: siteGetAdministratorOrderByMerchantNumber
-      summary: 本站：Read one order by its exact merchant order number
-      description: Uses the instance's configured API client scope without requiring
-        merchant HMAC credentials.
-      security:
-        - AdminSessionCookie: []
-      parameters:
-        - name: clientId
-          in: path
-          required: true
-          schema:
-            type: string
-        - $ref: "#/components/parameters/RequestId"
-        - name: merchantOrderNo
-          in: path
-          required: true
-          schema:
-            $ref: "#/components/schemas/MerchantOrderNumber"
-      responses:
-        "200":
-          description: Sanitized order detail and immutable event history
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/AdminOrderDetailEnvelope"
-        "401":
-          $ref: "#/components/responses/AdminUnauthorized"
-        "404":
-          description: "订单不存在，或不属于当前业务网站。"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorEnvelope"
-        "409":
-          description: 请求范围不匹配或资源不存在
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorEnvelope"
-        "503":
-          $ref: "#/components/responses/Unavailable"
   /api/admin/v1/sites/{clientId}/orders/{orderId}:
     get:
       tags:
@@ -7371,28 +6772,9 @@ paths:
               schema:
                 type: object
                 required:
-                  - period
-                  - max_confirmed_amount_cents
                   - data
                   - page
                 properties:
-                  period:
-                    type: object
-                    description: 本次响应采用的 Asia/Shanghai 自然日区间，首尾均包含，包含今天；空页同样返回。金额按付款确认时间统计，不扣除退款或费用。
-                    required:
-                      - from
-                      - to
-                    properties:
-                      from:
-                        type: string
-                        format: date
-                      to:
-                        type: string
-                        format: date
-                  max_confirmed_amount_cents:
-                    type: integer
-                    minimum: 0
-                    description: 相同 period 内所有未删除网站的区间实收最大值，包含暂停接单或关闭通知的网站，不受搜索、游标或分页影响；无实收时为 0，空页同样返回。
                   total_confirmed_amount_cents:
                     type: integer
                     minimum: 0
@@ -7611,12 +6993,6 @@ components:
       schema:
         type: string
         format: uri
-    RuntimeSecretName:
-      name: name
-      in: path
-      required: true
-      schema:
-        $ref: '#/components/schemas/RuntimeSecretName'
     CandidateId:
       name: candidateId
       in: path
@@ -8822,15 +8198,12 @@ components:
     SystemAnalytics:
       type: object
       additionalProperties: false
-      required: [range_days, from, to, orders, confirmations, notifications, pending, daily]
+      required: [orders, confirmations, notifications, pending, daily]
       properties:
-        range_days: { type: integer, enum: [7, 30, 90] }
-        from: { type: string, format: date-time, description: Inclusive Beijing midnight boundary serialized in UTC. }
-        to: { type: string, format: date-time, description: Exclusive Beijing midnight boundary serialized in UTC. }
         orders:
           type: object
           additionalProperties: false
-          required: [created, unpaid, confirmed, disputed, ever_confirmed, closed, expired]
+          required: [created, unpaid, confirmed, disputed, ever_confirmed]
           properties:
             created: { type: integer, minimum: 0 }
             unpaid: { type: integer, minimum: 0 }
@@ -8840,8 +8213,6 @@ components:
               type: integer
               minimum: 0
               description: 时间窗口内新建且曾确认过收款的订单数（包含当前有效确认与后续转为争议的订单）。
-            closed: { type: integer, minimum: 0 }
-            expired: { type: integer, minimum: 0 }
         confirmations:
           type: object
           additionalProperties: false
@@ -8860,11 +8231,9 @@ components:
         pending:
           type: object
           additionalProperties: false
-          required: [orders, exceptions, conflicts, notifications]
+          required: [orders, notifications]
           properties:
             orders: { type: integer, minimum: 0 }
-            exceptions: { type: integer, minimum: 0 }
-            conflicts: { type: [integer, 'null'], minimum: 0, description: "Null for site-scoped analytics because shared ledger conflicts have no site attribution." }
             notifications: { type: integer, minimum: 0 }
         daily:
           type: array
@@ -9959,18 +9328,10 @@ components:
         - revision
         - payment_revision
         - updated_at
-        - completion
-        - collection
-        - provider
-        - application_public_key
-        - application_key_fingerprint
-        - pending_application_key
-        - provider_generations
+        - collection_policy
         - advanced
         - backup
         - display
-        - secrets
-        - site_mode
       properties:
         admin_access:
           $ref: "#/components/schemas/AdminAccess"
@@ -9980,211 +9341,18 @@ components:
         payment_revision:
           type: integer
           minimum: 0
-          description: Changes only when collection or provider settings affect payment processing.
+          description: Changes only when collection policy or account configuration affects payment processing.
         updated_at:
           type: string
           format: date-time
-        completion:
-          $ref: "#/components/schemas/SettingsCompletion"
-        collection:
-          anyOf:
-            - $ref: "#/components/schemas/CollectionSettings"
-            - type: "null"
-        provider:
-          anyOf:
-            - $ref: "#/components/schemas/ProviderSettings"
-            - type: "null"
-        application_public_key:
-          type:
-            - string
-            - "null"
-          pattern: ^[A-Za-z0-9+/]+={0,2}$
-          description: Single-line Base64-encoded SPKI application public key for upload to the provider console. It is derived from the encrypted application private key and is not secret.
-        application_key_fingerprint:
-          anyOf:
-            - $ref: "#/components/schemas/Sha256Fingerprint"
-            - type: "null"
-        pending_application_key:
-          description: A durable replacement not yet used to sign requests; null when none exists.
-          anyOf:
-            - $ref: "#/components/schemas/PendingApplicationKey"
-            - type: "null"
-        provider_generations:
-          type: array
-          items:
-            $ref: "#/components/schemas/ProviderGeneration"
-        notifications:
-          $ref: "#/components/schemas/NotificationSettings"
-          deprecated: true
+        collection_policy:
+          $ref: "#/components/schemas/CollectionPolicyRequest"
         advanced:
           $ref: "#/components/schemas/AdvancedSettings"
         backup:
           $ref: "#/components/schemas/BackupSettings"
         display:
           $ref: "#/components/schemas/DisplaySettings"
-        secrets:
-          $ref: "#/components/schemas/RuntimeSecretMetadataMap"
-        collection_policy:
-          $ref: "#/components/schemas/CollectionPolicyRequest"
-        site_mode:
-          type: boolean
-          const: true
-          description: "Instance settings always use the multi-site model. Site policies and business secret metadata belong to their websites."
-    SettingsCompletion:
-      type: object
-      additionalProperties: false
-      required:
-        - complete
-        - application_key
-        - collection
-        - provider
-        - next_step
-      properties:
-        complete:
-          type: boolean
-          description: True when provider and collection are configured. API credentials are managed separately and are not required for instance setup.
-        application_key:
-          type: boolean
-          description: Whether the encrypted application private key and uploadable public key exist.
-        collection:
-          type: boolean
-        provider:
-          type: boolean
-        api:
-          type: boolean
-          deprecated: true
-        notifications:
-          type: boolean
-          deprecated: true
-        next_step:
-          type:
-            - string
-            - "null"
-          enum:
-            - GENERATE_APPLICATION_KEY
-            - CONFIGURE_PROVIDER
-            - CONFIGURE_COLLECTION
-            - GENERATE_API_KEY
-            - null
-          description: First incomplete required instance configuration step. GENERATE_API_KEY is retained for compatibility but is no longer emitted. Null means configuration is complete; payment readiness must still be checked through `/readyz` or the administrator system-status endpoint.
-        sites:
-          type: boolean
-          description: "At least one non-deleted site exists. Does not gate the shared payment engine."
-    CollectionSettings:
-      type: object
-      additionalProperties: false
-      required:
-        - code_payload
-      properties:
-        code_payload:
-          type: string
-          minLength: 8
-          x-perpay-max-utf8-bytes: 2331
-          description: Original Alipay collection link on qr.alipay.com (HTTP or HTTPS, case-insensitive). Format validation does not verify the recipient account.
-        order_ttl_seconds:
-          type: integer
-          minimum: 60
-          maximum: 1800
-          deprecated: true
-        amount_offset_maximum_cents:
-          type: integer
-          minimum: 1
-          maximum: 99
-          deprecated: true
-        amount_reuse_cooldown_seconds:
-          type: integer
-          minimum: 60
-          maximum: 3600
-          description: Amount reuse cooldown after checkout closure or effective expiry. Defaults to 600 seconds; it does not extend the payment window.
-          deprecated: true
-    ProviderSettings:
-      type: object
-      additionalProperties: false
-      required:
-        - environment
-        - app_id
-        - platform_public_key
-        - provider_account_key
-      properties:
-        environment:
-          type: string
-          enum:
-            - PRODUCTION
-            - SANDBOX
-        app_id:
-          type: string
-          pattern: ^[A-Za-z0-9._-]{1,64}$
-        platform_public_key:
-          type: string
-          description: Saved Alipay platform public key in PEM form, returned to authenticated administrators for editing. Never an application private key.
-        provider_account_key:
-          type: string
-          description: Internal immutable account-generation identifier; not a provider credential.
-        timeout_milliseconds:
-          type: integer
-          minimum: 1000
-          maximum: 120000
-          deprecated: true
-        scan_interval_seconds:
-          type: integer
-          minimum: 5
-          maximum: 3600
-          description: Normal wait after a completed scan when no payable orders or tail observation remain. New setup defaults to 30 seconds.
-          deprecated: true
-        minimum_scan_interval_seconds:
-          type: integer
-          minimum: 5
-          maximum: 3600
-          description: Minimum delay after a scan completes, including manual requests. Must not exceed the active interval. Omitted updates preserve the existing value.
-          deprecated: true
-        active_scan_interval_seconds:
-          type: integer
-          minimum: 5
-          maximum: 3600
-          description: Wait after a completed scan while an unexpired OPEN/UNPAID order exists for the active account, or a closed/expired UNPAID order remains within max(60 seconds, safety_lag_seconds plus this interval) of its end time. Must not exceed scan_interval_seconds. Omitted in legacy update requests to use scan_interval_seconds for both intervals. New setup defaults to 8 seconds (60 seconds when idle). Existing configurations retain their previous interval for both modes. Provider cooldowns and catch-up scheduling still apply.
-          deprecated: true
-        safety_lag_seconds:
-          type: integer
-          minimum: 5
-          maximum: 300
-          description: Skip the newest provider transactions for this many seconds while they stabilize.
-          deprecated: true
-        maximum_success_age_seconds:
-          type: integer
-          minimum: 10
-          maximum: 86400
-          deprecated: true
-    ProviderGeneration:
-      type: object
-      additionalProperties: false
-      required: [provider_account_key, app_id, environment, activated_at, active]
-      properties:
-        provider_account_key:
-          type: string
-          pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
-        app_id: { type: string, pattern: '^[A-Za-z0-9._-]{1,64}$' }
-        environment: { type: string, enum: [PRODUCTION, SANDBOX] }
-        activated_at: { type: string, format: date-time }
-        active: { type: boolean }
-    NotificationSettings:
-      type: object
-      additionalProperties: false
-      required:
-        - enabled
-        - allowed_origin
-        - timeout_milliseconds
-        - maximum_attempts
-        - retry_base_seconds
-        - retry_maximum_seconds
-      properties:
-        enabled: { type: boolean }
-        allowed_origin:
-          type: [string, 'null']
-          format: uri
-        timeout_milliseconds: { type: integer, minimum: 1000, maximum: 30000 }
-        maximum_attempts: { type: integer, minimum: 1, maximum: 100 }
-        retry_base_seconds: { type: integer, minimum: 1, maximum: 3600 }
-        retry_maximum_seconds: { type: integer, minimum: 1, maximum: 86400 }
     AdvancedSettings:
       type: object
       additionalProperties: false
@@ -10202,37 +9370,7 @@ components:
           description: How long a newly created checkout remains readable after reaching a terminal state.
     DashboardChartType:
       type: string
-      enum: [AREA, BAR, LINE]
-    DashboardWorkItemsLayout:
-      type: string
-      enum: [STACKED, SIDE_BY_SIDE]
-      default: STACKED
-      description: Controls whether the pending work items panel occupies its own full-width row (STACKED) or appears alongside recent orders on wide screens (SIDE_BY_SIDE).
-    DashboardSections:
-      type: object
-      additionalProperties: false
-      required:
-        - summary_cards
-        - trend
-        - site_overview
-        - work_items
-        - recent_orders
-      properties:
-        summary_cards:
-          type: boolean
-          description: Shows the top KPI summary cards on the overview page.
-        trend:
-          type: boolean
-          description: Shows the payment trend chart and daily calendar panel on the overview page.
-        site_overview:
-          type: boolean
-          description: Shows the per-site overview panel on the global overview page.
-        work_items:
-          type: boolean
-          description: Shows the pending work items card on the overview page.
-        recent_orders:
-          type: boolean
-          description: Shows the recent orders card on the overview page.
+      enum: [AREA, BAR, CUMULATIVE]
     SystemName:
       type: string
       minLength: 1
@@ -10242,22 +9380,12 @@ components:
       type: object
       additionalProperties: false
       required:
+        - system_name
+        - checkout_not_found_detail
         - dashboard_chart_type
       properties:
         system_name:
           $ref: "#/components/schemas/SystemName"
-        checkout_help_url:
-          type:
-            - string
-            - "null"
-          description: Optional public HTTPS help link (at most 2048 UTF-8 bytes); omit to preserve, null to clear.
-          maxLength: 2048
-          deprecated: true
-        checkout_show_product_name:
-          type: boolean
-          default: true
-          description: Shows the product name on checkout pages; order APIs and notification payloads are unchanged.
-          deprecated: true
         checkout_not_found_detail:
           type:
             - string
@@ -10266,10 +9394,6 @@ components:
           description: Optional custom description shown on the 404 checkout page when no order is found; null uses the built-in default copy.
         dashboard_chart_type:
           $ref: "#/components/schemas/DashboardChartType"
-        dashboard_sections:
-          $ref: "#/components/schemas/DashboardSections"
-        dashboard_work_items_layout:
-          $ref: "#/components/schemas/DashboardWorkItemsLayout"
     BackupSettings:
       type: object
       additionalProperties: false
@@ -10280,23 +9404,6 @@ components:
     RuntimeSecretName:
       type: string
       enum: [api_secret, provider_private_key, provider_public_key, webhook_secret]
-    RuntimeSecretMetadataMap:
-      type: object
-      additionalProperties: false
-      required:
-        - provider_private_key
-        - provider_public_key
-      properties:
-        api_secret:
-          $ref: "#/components/schemas/RuntimeSecretMetadata"
-          deprecated: true
-        provider_private_key:
-          $ref: "#/components/schemas/RuntimeSecretMetadata"
-        provider_public_key:
-          $ref: "#/components/schemas/RuntimeSecretMetadata"
-        webhook_secret:
-          $ref: "#/components/schemas/RuntimeSecretMetadata"
-          deprecated: true
     RuntimeSecretMetadata:
       type: object
       additionalProperties: false
@@ -10315,72 +9422,6 @@ components:
           type: [integer, 'null']
           minimum: 0
           description: Unix epoch milliseconds; null when the secret is not configured.
-    CollectionSettingsRequest:
-      type: object
-      properties:
-        revision:
-          type: integer
-          minimum: 0
-          maximum: 9007199254740991
-        code_payload:
-          type: string
-      required:
-        - revision
-        - code_payload
-      additionalProperties: false
-    ProviderSettingsRequest:
-      type: object
-      properties:
-        revision:
-          type: integer
-          minimum: 0
-          maximum: 9007199254740991
-        environment:
-          type: string
-          enum:
-            - PRODUCTION
-          default: PRODUCTION
-          description: Only live Alipay applications using the production gateway are supported.
-        app_id:
-          type: string
-          pattern: ^[A-Za-z0-9._-]{1,64}$
-        private_key:
-          type: string
-          minLength: 1
-          maxLength: 16384
-        platform_public_key:
-          type: string
-          minLength: 1
-          maxLength: 16384
-      required:
-        - revision
-        - app_id
-      additionalProperties: false
-    NotificationSettingsRequest:
-      type: object
-      additionalProperties: false
-      required:
-        - revision
-        - enabled
-        - timeout_milliseconds
-        - maximum_attempts
-        - retry_base_seconds
-        - retry_maximum_seconds
-      properties:
-        revision: { type: integer, minimum: 0 }
-        enabled: { type: boolean }
-        allowed_origin:
-          type: string
-          format: uri
-          description: Required when enabled; must be a public HTTPS origin without a port.
-        timeout_milliseconds: { type: integer, minimum: 1000, maximum: 30000 }
-        maximum_attempts: { type: integer, minimum: 1, maximum: 100 }
-        retry_base_seconds: { type: integer, minimum: 1, maximum: 3600 }
-        retry_maximum_seconds:
-          type: integer
-          minimum: 1
-          maximum: 86400
-          description: Must not be less than `retry_base_seconds`.
     AdvancedSettingsRequest:
       type: object
       additionalProperties: false
@@ -10404,19 +9445,9 @@ components:
       properties:
         system_name:
           $ref: "#/components/schemas/SystemName"
-        checkout_help_url:
-          type:
-            - string
-            - "null"
-          description: Optional public HTTPS help link (at most 2048 UTF-8 bytes); omit to preserve, null to clear.
-          maxLength: 2048
-          deprecated: true
         revision:
           type: integer
           minimum: 0
-        checkout_show_product_name:
-          type: boolean
-          deprecated: true
         checkout_not_found_detail:
           type:
             - string
@@ -10425,10 +9456,6 @@ components:
           description: Optional custom description shown on the 404 checkout page; omit to preserve, null or empty string to restore default copy.
         dashboard_chart_type:
           $ref: "#/components/schemas/DashboardChartType"
-        dashboard_sections:
-          $ref: "#/components/schemas/DashboardSections"
-        dashboard_work_items_layout:
-          $ref: "#/components/schemas/DashboardWorkItemsLayout"
     BackupSettingsRequest:
       type: object
       additionalProperties: false
@@ -10533,22 +9560,6 @@ components:
               pattern: '^[A-Za-z0-9+/]+={0,2}$'
               description: Single-line Base64-encoded SPKI application public key.
             fingerprint: { $ref: '#/components/schemas/Sha256Fingerprint' }
-    SecretRevealEnvelope:
-      type: object
-      additionalProperties: false
-      required: [data]
-      properties:
-        data:
-          type: object
-          additionalProperties: false
-          required: [name, value]
-          properties:
-            name: { $ref: '#/components/schemas/RuntimeSecretName' }
-            value:
-              type: string
-              minLength: 1
-              maxLength: 16384
-              description: Plaintext returned only by this audited response.
     AdminOrderPageEnvelope:
       type: object
       additionalProperties: false
@@ -12784,14 +11795,12 @@ components:
         - alipay_account_in_use
         - alipay_account_app_conflict
         - alipay_account_not_configured
-        - alipay_settings_moved
         - site_collection_required
         - site_collection_invalid
         - admin_ip_not_allowed
         - admin_operation_conflict
         - refund_mark_version_conflict
         - refund_mark_not_allowed
-        - refund_recording_retired
         - work_item_not_found
         - work_item_ended
         - amount_slots_exhausted
@@ -12863,7 +11872,6 @@ components:
         - return_url_invalid
         - return_url_not_allowed
         - route_not_found
-        - secret_not_found
         - session_invalid
         - settings_not_configured
         - settings_revision_conflict
@@ -12895,7 +11903,6 @@ components:
         - site_order_limit_exceeded
         - site_secret_missing
         - demo_read_only
-        - site_settings_moved
     ErrorEnvelope:
       type: object
       additionalProperties: false
@@ -13659,13 +12666,6 @@ components:
         two-phase pending-key workflow (`settings_revision_conflict`, `provider_switch_blocked`,
         `provider_application_key_rotation_not_supported`, `provider_application_key_change_pending`,
         or `provider_application_key_change_conflict`).
-      content:
-        application/json:
-          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
-    SecretNotFound:
-      description: >-
-        The secret name is unknown or the selected secret has not been configured
-        (`secret_not_found`).
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorEnvelope' }

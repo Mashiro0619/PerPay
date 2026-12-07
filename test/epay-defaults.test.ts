@@ -9,7 +9,7 @@ import { AppDatabase } from "../src/database/database.ts";
 import { EpayStore } from "../src/epay/store.ts";
 import { RuntimeSettingsStore } from "../src/settings/store.ts";
 import { SiteStore } from "../src/sites/store.ts";
-import { createConfiguredLegacyHttpServices } from "./http-fixture.ts";
+import { createConfiguredHttpServices } from "./http-fixture.ts";
 import { createSitePaymentFixture } from "./site-payment-fixture.ts";
 
 const audit = { actorId: "admin" };
@@ -31,8 +31,8 @@ function initializationState(database: AppDatabase) {
 
 async function createUninitializedFixture() {
   const directory = mkdtempSync(join(tmpdir(), "perpay-epay-defaults-"));
-  const legacy = await createConfiguredLegacyHttpServices({
-    directory, apiSecret: null, collectionCodePayload: "https://qr.alipay.com/epay-defaults",
+  const legacy = await createConfiguredHttpServices({
+    directory, apiSecret: null, collectionCodePayload: "https://qr.alipay.com/epay-defaults", initializeEpay: false,
   });
   const config = legacy.config;
   legacy.database.close();

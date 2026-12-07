@@ -147,7 +147,6 @@ describe("complete local preview scenarios", () => {
         for (const range of [7, 30, 90]) {
           const analytics = await data<SystemAnalytics>("/api/admin/v1/system/analytics?range=" + range);
           ranges.set(range, analytics);
-          assert.equal(analytics.range_days, range);
           assert.equal(analytics.daily.length, range);
           assert.equal(new Set(analytics.daily.map(day => day.date)).size, range);
           assert.equal(analytics.daily.at(-1)?.date, chinaDate(preview.capturedAt));
@@ -156,8 +155,12 @@ describe("complete local preview scenarios", () => {
           assert.equal(analytics.daily.reduce((sum, day) => sum + day.confirmed_amount_cents, 0), analytics.confirmations.amount_cents);
           assert.equal(analytics.daily.reduce((sum, day) => sum + day.notifications_acknowledged, 0), analytics.notifications.acknowledged);
           assert.equal(analytics.daily.reduce((sum, day) => sum + day.notifications_failed, 0), analytics.notifications.failed);
-          const from = Date.parse(analytics.from), to = Date.parse(analytics.to);
-          const listed = orders.filter(order => Date.parse(order.created_at) >= from && Date.parse(order.created_at) < to);
+          const firstDate = analytics.daily[0]!.date;
+          const lastDate = analytics.daily.at(-1)!.date;
+          const listed = orders.filter(order => {
+            const d = chinaDate(order.created_at);
+            return d >= firstDate && d <= lastDate;
+          });
           assert.equal(listed.length, analytics.orders.created, "Trend order counts must describe real listed orders");
         }
         const week = ranges.get(7)!, month = ranges.get(30)!, quarter = ranges.get(90)!;

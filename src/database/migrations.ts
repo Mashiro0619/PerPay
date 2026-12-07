@@ -5133,6 +5133,147 @@ export const migrations: readonly Migration[] = [
       DROP TABLE IF EXISTS archived_ledger_keys;
       DROP TABLE IF EXISTS archived_order_keys;
       DROP TABLE IF EXISTS history_archives;
+
+      CREATE TABLE runtime_configuration_v53 (
+        singleton_key INTEGER PRIMARY KEY CHECK (singleton_key = 1),
+        revision INTEGER NOT NULL CHECK (revision >= 0),
+        payment_revision INTEGER NOT NULL CHECK (
+          payment_revision >= 0 AND payment_revision <= revision
+        ),
+        collection_code_payload TEXT CHECK (
+          collection_code_payload IS NULL OR (
+            length(collection_code_payload) >= 8 AND
+            length(CAST(collection_code_payload AS BLOB)) <= 2331
+          )
+        ),
+        provider_environment TEXT CHECK (
+          provider_environment IS NULL OR
+          provider_environment IN ('PRODUCTION', 'SANDBOX')
+        ),
+        provider_app_id TEXT CHECK (
+          provider_app_id IS NULL OR (
+            length(provider_app_id) BETWEEN 1 AND 64 AND
+            provider_app_id GLOB '[A-Za-z0-9]*' AND
+            provider_app_id NOT GLOB '*[^A-Za-z0-9._-]*'
+          )
+        ),
+        provider_account_key TEXT REFERENCES provider_account_bindings(provider_account_key),
+        provider_timeout_milliseconds INTEGER NOT NULL CHECK (
+          provider_timeout_milliseconds BETWEEN 1000 AND 120000
+        ),
+        provider_scan_interval_milliseconds INTEGER NOT NULL CHECK (
+          provider_scan_interval_milliseconds BETWEEN 5000 AND 3600000
+        ),
+        provider_maximum_success_age_milliseconds INTEGER NOT NULL CHECK (
+          provider_maximum_success_age_milliseconds BETWEEN 10000 AND 86400000 AND
+          provider_maximum_success_age_milliseconds >= provider_scan_interval_milliseconds * 2
+        ),
+        checkout_key_rotation_days INTEGER NOT NULL CHECK (
+          checkout_key_rotation_days BETWEEN 1 AND 3650
+        ),
+        checkout_terminal_observation_seconds INTEGER NOT NULL CHECK (
+          checkout_terminal_observation_seconds BETWEEN 60 AND 604800
+        ),
+        created_at INTEGER NOT NULL CHECK (created_at >= 0),
+        updated_at INTEGER NOT NULL CHECK (updated_at >= created_at),
+        provider_safety_lag_milliseconds INTEGER NOT NULL
+          DEFAULT 10000
+          CHECK (provider_safety_lag_milliseconds BETWEEN 5000 AND 300000),
+        backup_interval_seconds INTEGER NOT NULL
+          DEFAULT 86400
+          CHECK (backup_interval_seconds BETWEEN 3600 AND 604800),
+        backup_keep_count INTEGER NOT NULL
+          DEFAULT 7
+          CHECK (backup_keep_count BETWEEN 1 AND 365),
+        provider_active_scan_interval_milliseconds INTEGER NOT NULL
+          DEFAULT 5000
+          CHECK (
+            provider_active_scan_interval_milliseconds BETWEEN 5000 AND 3600000 AND
+            provider_active_scan_interval_milliseconds <= provider_scan_interval_milliseconds
+          ),
+        dashboard_chart_type TEXT NOT NULL DEFAULT 'AREA'
+          CHECK (dashboard_chart_type IN ('AREA', 'BAR', 'CUMULATIVE')),
+        system_name TEXT NOT NULL DEFAULT 'PerPay'
+          CHECK (length(trim(system_name)) BETWEEN 1 AND 40),
+        admin_access TEXT NOT NULL DEFAULT '{"enabled":false,"cidrs":[]}'
+          CHECK (json_valid(admin_access)),
+        provider_minimum_scan_interval_milliseconds INTEGER NOT NULL DEFAULT 5000
+          CHECK (
+            provider_minimum_scan_interval_milliseconds BETWEEN 5000 AND 3600000 AND
+            provider_minimum_scan_interval_milliseconds <= provider_active_scan_interval_milliseconds
+          ),
+        checkout_not_found_detail TEXT
+          CHECK (checkout_not_found_detail IS NULL OR length(trim(checkout_not_found_detail)) BETWEEN 1 AND 200),
+        CHECK ((provider_environment IS NULL) = (provider_app_id IS NULL)),
+        CHECK ((provider_environment IS NULL) = (provider_account_key IS NULL))
+      ) STRICT;
+
+      INSERT INTO runtime_configuration_v53 (
+        singleton_key, revision, payment_revision, collection_code_payload,
+        provider_environment, provider_app_id, provider_account_key,
+        provider_timeout_milliseconds, provider_scan_interval_milliseconds,
+        provider_maximum_success_age_milliseconds, checkout_key_rotation_days,
+        checkout_terminal_observation_seconds, created_at, updated_at,
+        provider_safety_lag_milliseconds, backup_interval_seconds, backup_keep_count,
+        provider_active_scan_interval_milliseconds, dashboard_chart_type, system_name,
+        admin_access, provider_minimum_scan_interval_milliseconds, checkout_not_found_detail
+      )
+      SELECT
+        singleton_key, revision, payment_revision, collection_code_payload,
+        provider_environment, provider_app_id, provider_account_key,
+        provider_timeout_milliseconds, provider_scan_interval_milliseconds,
+        provider_maximum_success_age_milliseconds, checkout_key_rotation_days,
+        checkout_terminal_observation_seconds, created_at, updated_at,
+        provider_safety_lag_milliseconds, backup_interval_seconds, backup_keep_count,
+        provider_active_scan_interval_milliseconds,
+        CASE WHEN dashboard_chart_type = 'LINE' THEN 'AREA' ELSE dashboard_chart_type END,
+        system_name,
+        admin_access, provider_minimum_scan_interval_milliseconds, checkout_not_found_detail
+      FROM runtime_configuration;
+
+      DROP TABLE runtime_configuration;
+      ALTER TABLE runtime_configuration_v53 RENAME TO runtime_configuration;
+
+      CREATE TRIGGER runtime_configuration_no_delete
+      BEFORE DELETE ON runtime_configuration
+      BEGIN
+        SELECT RAISE(ABORT, 'runtime configuration cannot be deleted');
+      END;
+
+      CREATE TRIGGER runtime_configuration_provider_timing_guard
+      BEFORE UPDATE ON runtime_configuration
+      WHEN NEW.provider_safety_lag_milliseconds > NEW.provider_maximum_success_age_milliseconds
+      BEGIN
+        SELECT RAISE(ABORT, 'provider safety lag exceeds maximum success age');
+      END;
+
+      CREATE TRIGGER runtime_configuration_revision_guard
+      BEFORE UPDATE ON runtime_configuration
+      WHEN
+        NEW.singleton_key != OLD.singleton_key OR
+        NEW.revision != OLD.revision + 1 OR
+        NEW.payment_revision NOT IN (OLD.payment_revision, OLD.payment_revision + 1) OR
+        NEW.updated_at < OLD.updated_at
+      BEGIN
+        SELECT RAISE(ABORT, 'runtime configuration revision is invalid');
+      END;
+
+      DROP TRIGGER sites_revision_guard;
+      UPDATE sites
+         SET configuration = json_remove(configuration, '$.policy.display.checkout_show_qr_tools')
+       WHERE json_type(configuration, '$.policy.display.checkout_show_qr_tools') IS NOT NULL;
+      CREATE TRIGGER sites_revision_guard BEFORE UPDATE ON sites
+      WHEN NEW.client_id != OLD.client_id OR NEW.created_at != OLD.created_at OR
+       NEW.revision != OLD.revision + 1 OR NEW.updated_at < OLD.updated_at OR OLD.deleted_at IS NOT NULL
+      BEGIN SELECT RAISE(ABORT, 'site revision or lifecycle is invalid'); END;
+
+      DROP TRIGGER site_defaults_revision_guard;
+      UPDATE site_defaults
+         SET policy = json_remove(policy, '$.display.checkout_show_qr_tools')
+       WHERE json_type(policy, '$.display.checkout_show_qr_tools') IS NOT NULL;
+      CREATE TRIGGER site_defaults_revision_guard BEFORE UPDATE ON site_defaults
+      WHEN NEW.singleton_key != OLD.singleton_key OR NEW.revision != OLD.revision + 1 OR NEW.updated_at < OLD.updated_at
+      BEGIN SELECT RAISE(ABORT, 'site defaults revision is invalid'); END;
     `,
   },
 ] as const;

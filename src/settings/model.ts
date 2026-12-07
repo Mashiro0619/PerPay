@@ -1,18 +1,9 @@
-import { collectionPolicyFields, validateCollectionPolicy } from "./collection-policy.ts";
 import type { AdminAccess } from "./admin-access.ts";
 import { checkoutHelpUrl } from "../shared/checkout-help.ts";
 import {
   CHECKOUT_TEXT_MAX_LENGTH,
   CHECKOUT_TEXT_PATTERN,
 } from "../shared/checkout-display.ts";
-import {
-  DASHBOARD_WORK_ITEMS_LAYOUTS,
-  DEFAULT_DASHBOARD_SECTIONS,
-  DEFAULT_DASHBOARD_WORK_ITEMS_LAYOUT,
-  hasVisibleDashboardSection,
-  type DashboardSections,
-  type DashboardWorkItemsLayout,
-} from "../shared/dashboard-sections.ts";
 import {
   createHash,
   createPrivateKey,
@@ -25,7 +16,10 @@ import { z } from "zod";
 
 import { isValidWebhookDnsHostname } from "../infrastructure/network/public-address.ts";
 import { collectionCodeError } from "../shared/collection-code.ts";
-import { MIN_AMOUNT_REUSE_COOLDOWN_SECONDS, MAX_AMOUNT_REUSE_COOLDOWN_SECONDS } from "../orders/model.ts";
+import {
+  MIN_AMOUNT_REUSE_COOLDOWN_SECONDS,
+  MAX_AMOUNT_REUSE_COOLDOWN_SECONDS,
+} from "../orders/model.ts";
 import { SettingsFieldError } from "./validation.ts";
 
 export const API_CLIENT_ID = "default" as const;
@@ -77,7 +71,9 @@ export interface ProviderSettings {
 }
 
 /** Historical settings remain readable; only production credentials may be used live. */
-export function isProductionProvider(provider: ProviderSettings | null | undefined): provider is ProviderSettings {
+export function isProductionProvider(
+  provider: ProviderSettings | null | undefined,
+): provider is ProviderSettings {
   return provider?.environment === "PRODUCTION" && provider.endpoint === PRODUCTION_PROVIDER_ENDPOINT;
 }
 
@@ -137,22 +133,13 @@ export interface AdvancedSettings {
   readonly checkoutTerminalObservationSeconds: number;
 }
 
-export type DashboardChartType = "AREA" | "BAR" | "LINE";
-export {
-  DEFAULT_DASHBOARD_SECTIONS,
-  DEFAULT_DASHBOARD_WORK_ITEMS_LAYOUT,
-  type DashboardSections,
-  type DashboardWorkItemsLayout,
-};
+export const DASHBOARD_CHART_TYPES = ["AREA", "BAR", "CUMULATIVE"] as const;
+export type DashboardChartType = (typeof DASHBOARD_CHART_TYPES)[number];
 
 export interface DisplaySettings {
-  readonly systemName?: string;
-  readonly checkoutHelpUrl?: string | null;
-  readonly checkoutShowProductName: boolean;
-  readonly checkoutNotFoundDetail?: string | null;
+  readonly systemName: string;
+  readonly checkoutNotFoundDetail: string | null;
   readonly dashboardChartType: DashboardChartType;
-  readonly dashboardSections?: DashboardSections;
-  readonly dashboardWorkItemsLayout?: DashboardWorkItemsLayout;
 }
 
 export interface BackupSettings {
@@ -160,24 +147,17 @@ export interface BackupSettings {
   readonly keepCount: number;
 }
 
-/** Shared payment-engine settings, without any website policy or business credential. */
+/** Shared instance-level settings, without any website policy or legacy single-account secrets. */
 export interface InstanceRuntimeSettingsSnapshot {
   readonly adminAccess: AdminAccess;
   readonly revision: number;
   readonly paymentRevision: number;
   readonly updatedAt: number;
-  readonly collection: Pick<CollectionSettings, "codePayload"> | null;
+  readonly collection: null;
   readonly provider: ProviderSettings | null;
   readonly advanced: AdvancedSettings;
   readonly backup: BackupSettings;
-  readonly display: Pick<
-    DisplaySettings,
-    | "systemName"
-    | "checkoutNotFoundDetail"
-    | "dashboardChartType"
-    | "dashboardSections"
-    | "dashboardWorkItemsLayout"
-  >;
+  readonly display: DisplaySettings;
   readonly activeProviderAccountKey: string | null;
 }
 
@@ -197,20 +177,6 @@ export interface RuntimeSettingsSnapshot {
   readonly activeProviderAccountKey: string | null;
 }
 
-/**
- * API authentication material captured from the same SQLite snapshot.
- *
- * The active secret and its identity key generation must be consumed together:
- * rotating the API secret updates both records in one transaction, and callers
- * use the returned key version/fingerprint when claiming a nonce.
- */
-export interface ApiCredentialSnapshot {
-  readonly clientId: typeof API_CLIENT_ID;
-  readonly keyVersion: number;
-  readonly secretFingerprint: string;
-  readonly secret: string;
-}
-
 export interface RuntimeSettingsStatus {
   readonly revision: number;
   readonly paymentRevision: number;
@@ -223,79 +189,44 @@ export interface RuntimeSettingsStatus {
   readonly activeProviderAccountKey: string | null;
 }
 
-export const collectionSettingsInputSchema = z.object({
-  revision: z.number().int().nonnegative(),
-  code_payload: z.string().superRefine((value, context) => {
-    const message = collectionCodeError(value);
-    if (message) context.addIssue({ code: "custom", message });
-  }),
-  order_ttl_seconds: z.number().int().min(60).max(1_800),
-  amount_offset_maximum_cents: z.number().int().min(1).max(99),
-  amount_reuse_cooldown_seconds: z.number().int()
-    .min(MIN_AMOUNT_REUSE_COOLDOWN_SECONDS).max(MAX_AMOUNT_REUSE_COOLDOWN_SECONDS).optional(),
-}).strict();
+/** Reusable primitive field schemas shared with website and account models. */
+export const systemNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(40)
+  .regex(/^[^\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]+$/u, "名称不能包含控制字符");
 
-export const providerApplicationInputSchema = z.object({
-  revision: z.number().int().nonnegative(),
-  environment: productionProviderEnvironmentSchema.default("PRODUCTION"),
-  app_id: z.string().trim().regex(/^[A-Za-z0-9._-]{1,64}$/),
-  private_key: z.string().min(1).max(16 * 1024).optional(),
-  platform_public_key: z.string().min(1).max(16 * 1024).optional(),
-}).strict();
-export type ProviderApplicationInput = z.input<typeof providerApplicationInputSchema>;
-export const collectionCodeInputSchema = z.object({
-  revision: z.number().int().nonnegative(),
-  code_payload: collectionSettingsInputSchema.shape.code_payload,
-}).strict();
-export type CollectionCodeInput = z.infer<typeof collectionCodeInputSchema>;
+export const checkoutHelpUrlSchema = z
+  .string()
+  .refine(
+    (value) => checkoutHelpUrl(value) !== null,
+    "请填写有效的 HTTPS 公网帮助链接（最多 2048 字节）",
+  )
+  .nullable();
 
-export const providerSettingsInputSchema = providerApplicationInputSchema.extend({
-  ...collectionPolicyFields,
-  active_scan_interval_seconds: collectionPolicyFields.active_scan_interval_seconds.optional(),
-  minimum_scan_interval_seconds: collectionPolicyFields.minimum_scan_interval_seconds.optional(),
-}).strict().superRefine(validateCollectionPolicy);
-
-export const webhookSettingsInputSchema = z.object({
-  revision: z.number().int().nonnegative(),
-  enabled: z.boolean(),
-  allowed_origin: z.string().optional(),
-  timeout_milliseconds: z.number().int().min(1_000).max(30_000),
-  maximum_attempts: z.number().int().min(1).max(100),
-  retry_base_seconds: z.number().int().min(1).max(3_600),
-  retry_maximum_seconds: z.number().int().min(1).max(86_400),
-}).strict().superRefine((input, context) => {
-  if (input.retry_maximum_seconds < input.retry_base_seconds) {
-    context.addIssue({
-      code: "custom",
-      path: ["retry_maximum_seconds"],
-      message: "must not be less than the base retry delay",
-    });
-  }
-  if (input.enabled && input.allowed_origin === undefined) {
-    context.addIssue({
-      code: "custom",
-      path: ["allowed_origin"],
-      message: "is required when notifications are enabled",
-    });
-  }
+export const collectionCodePayloadSchema = z.string().superRefine((value, context) => {
+  const message = collectionCodeError(value);
+  if (message) context.addIssue({ code: "custom", message });
 });
+
+export const orderTtlSecondsSchema = z.number().int().min(60).max(1_800);
+export const amountReuseCooldownSecondsSchema = z
+  .number()
+  .int()
+  .min(MIN_AMOUNT_REUSE_COOLDOWN_SECONDS)
+  .max(MAX_AMOUNT_REUSE_COOLDOWN_SECONDS);
+
+export const webhookTimeoutMillisecondsSchema = z.number().int().min(1_000).max(30_000);
+export const webhookMaximumAttemptsSchema = z.number().int().min(1).max(100);
+export const webhookRetryBaseSecondsSchema = z.number().int().min(1).max(3_600);
+export const webhookRetryMaximumSecondsSchema = z.number().int().min(1).max(86_400);
 
 export const advancedSettingsInputSchema = z.object({
   revision: z.number().int().nonnegative(),
   checkout_key_rotation_days: z.number().int().min(1).max(3_650),
   checkout_terminal_observation_seconds: z.number().int().min(60).max(604_800),
 }).strict();
-
-export const dashboardSectionsSchema = z.object({
-  summary_cards: z.boolean(),
-  trend: z.boolean(),
-  site_overview: z.boolean(),
-  work_items: z.boolean(),
-  recent_orders: z.boolean(),
-}).strict().refine(
-  (sections) => hasVisibleDashboardSection(sections),
-  "请至少保留一项总览显示模块。",
-);
 
 export function checkoutOptionalTextSchema(maxLength = CHECKOUT_TEXT_MAX_LENGTH) {
   return z
@@ -315,15 +246,11 @@ export function checkoutOptionalTextSchema(maxLength = CHECKOUT_TEXT_MAX_LENGTH)
     .nullable();
 }
 
-export const displaySettingsInputSchema = z.object({
-  checkout_help_url: z.string().refine(value => checkoutHelpUrl(value) !== null, "请填写有效的 HTTPS 公网帮助链接（最多 2048 字节）").nullable().optional(),
-  system_name: z.string().trim().min(1).max(40).regex(/^[^\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]+$/u, "名称不能包含控制字符").optional(),
+export const instanceDisplayInputSchema = z.object({
   revision: z.number().int().nonnegative(),
-  checkout_show_product_name: z.boolean(),
+  system_name: systemNameSchema.optional(),
   checkout_not_found_detail: checkoutOptionalTextSchema().optional(),
-  dashboard_chart_type: z.enum(["AREA", "BAR", "LINE"]),
-  dashboard_sections: dashboardSectionsSchema.optional(),
-  dashboard_work_items_layout: z.enum(DASHBOARD_WORK_ITEMS_LAYOUTS).optional(),
+  dashboard_chart_type: z.enum(DASHBOARD_CHART_TYPES),
 }).strict();
 
 export const backupSettingsInputSchema = z.object({
@@ -332,20 +259,8 @@ export const backupSettingsInputSchema = z.object({
   keep_count: z.number().int().min(1).max(365),
 }).strict();
 
-export type CollectionSettingsInput = z.infer<typeof collectionSettingsInputSchema>;
-export type ProviderSettingsInput = z.input<typeof providerSettingsInputSchema>;
-export type WebhookSettingsInput = z.infer<typeof webhookSettingsInputSchema>;
 export type AdvancedSettingsInput = z.infer<typeof advancedSettingsInputSchema>;
 export type BackupSettingsInput = z.infer<typeof backupSettingsInputSchema>;
-export type DisplaySettingsInput = z.infer<typeof displaySettingsInputSchema>;
-export const instanceDisplayInputSchema = displaySettingsInputSchema.pick({
-  revision: true,
-  system_name: true,
-  checkout_not_found_detail: true,
-  dashboard_chart_type: true,
-  dashboard_sections: true,
-  dashboard_work_items_layout: true,
-}).strict();
 export type InstanceDisplayInput = z.infer<typeof instanceDisplayInputSchema>;
 
 export function providerEndpoint(environment: ProviderEnvironment): ProviderSettings["endpoint"] {
@@ -373,7 +288,11 @@ export function parseProviderKeys(input: {
   const applicationKeyFingerprint = applicationKey.fingerprint;
   const platformKeyFingerprint = publicKeyFingerprint(publicKey);
   if (applicationKeyFingerprint === platformKeyFingerprint) {
-    throw new SettingsFieldError("platform_public_key", "这是应用公钥，请改填支付宝平台提供的支付宝公钥。", "platform public key cannot be the application's public key");
+    throw new SettingsFieldError(
+      "platform_public_key",
+      "这是应用公钥，请改填支付宝平台提供的支付宝公钥。",
+      "platform public key cannot be the application's public key",
+    );
   }
   return Object.freeze({
     environment: input.environment,
@@ -423,7 +342,12 @@ export function parseProviderApplicationPrivateKey(value: string): ProviderAppli
     privateKeyPem = normalizeProviderKey(value, "private");
     privateKey = parseRsaKey(privateKeyPem, "private");
   } catch (error) {
-    throw new SettingsFieldError("private_key", "应用私钥格式不正确，请粘贴完整的 RSA 私钥（至少 2048 位）。", error instanceof Error ? error.message : undefined, { cause: error });
+    throw new SettingsFieldError(
+      "private_key",
+      "应用私钥格式不正确，请粘贴完整的 RSA 私钥（至少 2048 位）。",
+      error instanceof Error ? error.message : undefined,
+      { cause: error },
+    );
   }
   const publicKey = createPublicKey(privateKey);
   const publicKeyPem = publicKey.export({ type: "spki", format: "pem" }).toString();
@@ -435,7 +359,12 @@ export function parsePlatformPublicKey(value: string): { publicKeyPem: string; p
     const publicKeyPem = normalizeProviderKey(value, "public");
     return { publicKeyPem, publicKey: parseRsaKey(publicKeyPem, "public") };
   } catch (error) {
-    throw new SettingsFieldError("platform_public_key", "支付宝公钥格式不正确，请粘贴支付宝平台提供的完整 RSA 公钥（至少 2048 位），不要填写应用公钥或私钥。", error instanceof Error ? error.message : undefined, { cause: error });
+    throw new SettingsFieldError(
+      "platform_public_key",
+      "支付宝公钥格式不正确，请粘贴支付宝平台提供的完整 RSA 公钥（至少 2048 位），不要填写应用公钥或私钥。",
+      error instanceof Error ? error.message : undefined,
+      { cause: error },
+    );
   }
 }
 

@@ -28,7 +28,6 @@ const messages: Record<string, string> = {
   provider_application_key_verification_failed:
     "支付宝验证未通过，当前密钥未更换。请确认新应用公钥已上传，并核对支付宝公钥后重试。",
   provider_switch_blocked: "仍有未完成的收款业务，暂时不能切换支付宝应用。",
-  secret_not_found: "此密钥尚未配置，请先完成对应设置。",
   system_not_configured: "收款配置未完成，请前往系统设置。",
   system_not_ready: "已暂停接收新订单，请查看运行状态。",
   reconciliation_not_ready: "查账或对账尚未就绪，请等待一次成功运行后重试。",
@@ -64,8 +63,6 @@ const messages: Record<string, string> = {
   refund_mark_version_conflict:
     "退款标记已在其他请求中修改。请关闭窗口并刷新订单后重试，当前修改未覆盖已有记录。",
   refund_mark_not_allowed: "只有存在实收金额的已确认或争议订单可以标记退款。",
-  refund_recording_retired:
-    "退款流水登记已停用，请在订单详情中使用管理员退款标记。PerPay 不执行或验证退款。",
   idempotency_conflict: "该操作请求与之前提交的内容不一致，请先核对已有操作结果。",
   webhook_delivery_not_found: "找不到此通知记录，请刷新通知列表。",
   webhook_delivery_state_conflict:
@@ -93,7 +90,6 @@ const messages: Record<string, string> = {
   site_secret_missing: "尚未生成站点密钥，请先在接口接入页初始化。",
   site_collection_required: "请至少为该网站绑定一个可用的收款账号。",
   site_collection_invalid: "收款账号路由配置无效，请检查账号状态与权重。",
-  site_settings_moved: "该配置已迁移至对应业务网站的设置页。",
   // Alipay accounts
   alipay_account_not_found: "找不到该收款账号，请刷新账号列表。",
   alipay_accounts_unavailable: "收款账号服务暂不可用，请稍后重试。",
@@ -102,7 +98,6 @@ const messages: Record<string, string> = {
   alipay_account_in_use: "该收款账号仍被业务网站引用或存在未完结业务，请先解除绑定。",
   alipay_account_app_conflict: "该开放平台 AppID 已被其他收款账号使用。",
   alipay_account_not_configured: "收款账号尚未配置完成，请补齐收款码与密钥。",
-  alipay_settings_moved: "收款账号配置已迁移至「收款账号」管理页。",
   // ePay
   epay_not_configured: "请先完成该网站的回调域名及易支付配置后再操作。",
   epay_revision_conflict: "易支付配置已在其他页面更新，请刷新后重试。",

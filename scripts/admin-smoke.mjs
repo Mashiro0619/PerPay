@@ -94,9 +94,8 @@ export async function runAdminSmoke({ baseUrl, password, setupToken, initialize 
     const payload = await response.json();
     if (path.includes("analytics")) {
       assert.equal(payload.data.daily.length, 30);
-      assert.match(payload.data.from, /T16:00:00\.000Z$/);
-      assert.match(payload.data.to, /T16:00:00\.000Z$/);
-      assert.equal(Date.parse(payload.data.to) - Date.parse(payload.data.from), 30 * 86_400_000);
+      assert.match(payload.data.daily[0].date, /^\d{4}-\d{2}-\d{2}$/);
+      assert.match(payload.data.daily.at(-1).date, /^\d{4}-\d{2}-\d{2}$/);
       assert.ok(payload.data.daily.every((day) => day.orders_created === 0 && day.confirmed_amount_cents === 0));
     } else assert.deepEqual(payload.data, []);
   }

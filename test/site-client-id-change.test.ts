@@ -1,20 +1,14 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import { AppDatabase } from "../src/database/database.ts";
-import { migrations, migrationChecksum } from "../src/database/migrations.ts";
-import { migrateSiteData } from "../src/sites/migrations/data.ts";
-import { migrateAlipayAccounts } from "../src/alipay-accounts/migration.ts";
 import { SITE_API_CLIENT_IDS_SCHEMA_SQL } from "../src/sites/migrations/api-client-ids.ts";
 import { countSiteDomainViolations } from "../src/sites/integrity.ts";
 import { SiteStore } from "../src/sites/store.ts";
 import { SiteWebhookProcessor } from "../src/notifications/site-processor.ts";
 import { webhookSignature } from "../src/notifications/model.ts";
 import { createSiteFixture } from "./site-fixture.ts";
-import { createConfiguredLegacyHttpServices } from "./http-fixture.ts";
 import { enableNotifications, withHttpFixture } from "./reconciliation-http-fixture.ts";
 
 const audit = { actorId: "admin" };
@@ -103,50 +97,6 @@ describe("public client ID changes", () => {
       assert.ok(countSiteDomainViolations(f.connection) > 0);
     } finally { f.close(); }
   });
-});
-
-it("migrates actual schema 39 identities, ciphertext, audit hashes and historical reservations into schema 40", async () => {
-  const directory = mkdtempSync(join(tmpdir(), "perpay-public-id-migration-"));
-  const legacy = await createConfiguredLegacyHttpServices({ directory, apiSecret: Buffer.alloc(32, 9).toString("base64url"), collectionCodePayload: "https://qr.alipay.com/public-id-migration" });
-  let upgraded: AppDatabase | undefined;
-  try {
-    legacy.database.write(connection => {
-      for (const migration of migrations.filter(item => item.version >= 34 && item.version <= 39)) {
-        connection.exec(migration.sql);
-        if (migration.postApply === "migrate_websites_v1") migrateSiteData(connection, legacy.config.masterKey);
-        if (migration.postApply === "migrate_alipay_accounts_v1") migrateAlipayAccounts(connection, legacy.config.masterKey);
-        connection.prepare("INSERT INTO schema_migrations VALUES (?, ?, ?, ?)").run(migration.version, migration.name, migrationChecksum(migration), new Date().toISOString());
-      }
-      connection.prepare("INSERT INTO api_client_idempotency_namespaces(client_id,namespace_id,recorded_at) VALUES ('default','Historical.Shop',1)").run();
-    });
-    const oldSites = new SiteStore(legacy.database, legacy.config.masterKey);
-    const policy = oldSites.defaults().policy;
-    const tombstone = oldSites.create({ operation_id: randomUUID(), client_id: "Deleted.Shop", configuration: {
-      name: "Deleted", accepting_orders: true, notifications_enabled: false, notification_origin: null, return_origin: null, policy,
-    } }, audit);
-    oldSites.delete(tombstone.clientId, 0, audit);
-    const tables = ["sites", "site_secrets", "site_creation_requests", "api_client_config", "api_client_keys", "webhook_signing_keys", "audit_events"];
-    const before = legacy.database.read(connection => tables.map(table => connection.prepare("SELECT * FROM " + table + " ORDER BY rowid").all()));
-    const credential = oldSites.credential("default");
-    assert.ok(credential);
-    assert.equal(legacy.database.integrityCheck().ok, true);
-    legacy.database.close();
-    upgraded = await AppDatabase.open(legacy.config.databasePath, { masterKey: legacy.config.masterKey });
-    assert.equal(upgraded.read(connection => connection.prepare("SELECT max(version) AS version FROM schema_migrations").get()!.version), BigInt(migrations.at(-1)!.version));
-    assert.deepEqual(upgraded.read(connection => tables.map(table => connection.prepare("SELECT * FROM " + table + " ORDER BY rowid").all())), before);
-    const sites = new SiteStore(upgraded, legacy.config.masterKey);
-    assert.deepEqual(sites.credential("default"), credential);
-    assert.equal(sites.get("default")?.apiClientId, "default");
-    const reserved = upgraded.read(connection => connection.prepare("SELECT * FROM site_api_client_ids WHERE api_client_id IN ('Historical.Shop','Deleted.Shop') ORDER BY api_client_id").all());
-    assert.equal(reserved.length, 2);
-    assert.ok(reserved.every(row => row.retired_at !== null));
-    assert.equal(upgraded.integrityCheck().ok, true);
-  } finally {
-    upgraded?.close();
-    legacy.database.close();
-    assert.equal(dirname(resolve(directory)), resolve(tmpdir()));
-    rmSync(directory, { recursive: true, force: true });
-  }
 });
 
 it("preserves financial evidence and delivers a pre-rename notification with the original signing key", async () => {

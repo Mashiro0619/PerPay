@@ -100,8 +100,7 @@ describe("Alipay account management HTTP", () => {
       assert.equal((await (await f.request("alipay-accounts/default/check", "POST", {})).json() as { data: { ok: boolean } }).data.ok, true);
       for (const endpoint of ["settings/provider", "settings/collection"]) {
         const response = await f.request(endpoint, "PUT", {});
-        assert.equal(response.status, 410);
-        assert.equal((await response.json() as { error: { code: string } }).error.code, "alipay_settings_moved");
+        assert.equal(response.status, 404);
       }
       assert.equal((await f.request("alipay-accounts/default", "DELETE", { revision: account.revision + 1 })).status, 409);
     } finally { f.close(); }

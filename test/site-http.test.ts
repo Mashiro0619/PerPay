@@ -1,8 +1,7 @@
 import type { InstanceSettingsView } from "../src/settings/service.ts";
 import assert from "node:assert/strict";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { describe, it } from "node:test";
-import { IdentityTransaction } from "../src/database/identity-store.ts";
 import { createApp } from "../src/http/app.ts";
 import { signApiRequest } from "../src/security/api-signature.ts";
 import { createOrderRequestSchema } from "../src/orders/model.ts";
@@ -102,28 +101,24 @@ describe("business website HTTP boundaries", () => {
       assert.equal(f.database.integrityCheck().ok, true);
     } finally { f.close(); }
   });
-  it("returns only instance configuration without consulting the legacy website view", async t => {
+  it("returns only instance configuration without single-account or website secrets", async () => {
     const f = await fixture();
     try {
-      t.mock.method(f.settings, "view", () => { throw new Error("legacy view must not be read"); });
-      t.mock.method(f.settings, "snapshot", () => { throw new Error("legacy snapshot must not be read"); });
       const response = await f.app.request("/api/admin/v1/settings", { headers: f.headers });
       assert.equal(response.status, 200);
       const { data } = await response.json() as { data: InstanceSettingsView };
-      assert.equal(data.site_mode, true);
-      assert.ok(data.collection); assert.ok(data.provider);
+      assert.deepEqual(Object.keys(data).sort(), ["admin_access", "advanced", "backup", "collection_policy", "display", "payment_revision", "revision", "updated_at"]);
       assert.equal("notifications" in data, false);
-      assert.deepEqual(Object.keys(data.collection), ["code_payload"]);
-      assert.deepEqual(Object.keys(data.secrets).sort(), ["provider_private_key", "provider_public_key"]);
-      assert.deepEqual(Object.keys(data.display).sort(), ["checkout_not_found_detail", "dashboard_chart_type", "dashboard_sections", "dashboard_work_items_layout", "system_name"]);
-      assert.equal("scan_interval_seconds" in data.provider, false);
+      assert.equal("secrets" in data, false);
+      assert.deepEqual(Object.keys(data.display).sort(), ["checkout_not_found_detail", "dashboard_chart_type", "system_name"]);
       const before = f.sites.get("default");
       const saved = await f.app.request("/api/admin/v1/settings/display", { method: "PUT", headers: f.headers,
-        body: JSON.stringify({ revision: data.revision, system_name: "实例后台", dashboard_chart_type: "BAR" }) });
+        body: JSON.stringify({ revision: data.revision, system_name: "实例后台", dashboard_chart_type: "CUMULATIVE" }) });
       assert.equal(saved.status, 200);
       const result = (await saved.json() as { data: InstanceSettingsView }).data;
       assert.equal(result.payment_revision, data.payment_revision);
       assert.equal(result.revision, data.revision + 1);
+      assert.equal(result.display.dashboard_chart_type, "CUMULATIVE");
       assert.deepEqual(f.sites.get("default"), before);
       const mixed = await f.app.request("/api/admin/v1/settings/display", { method: "PUT", headers: f.headers,
         body: JSON.stringify({ revision: result.revision, dashboard_chart_type: "AREA", checkout_show_product_name: false }) });
@@ -137,10 +132,9 @@ describe("business website HTTP boundaries", () => {
       for (const [section, fields] of changes) {
         const updated = await f.app.request("/api/admin/v1/settings/" + section, { method: "PUT", headers: f.headers, body: JSON.stringify({ ...fields, revision }) });
         assert.equal(updated.status, 200, section);
-        const value = (await updated.json() as { data: { revision: number; site_mode: boolean; notifications?: unknown; secrets: object } }).data;
-        assert.equal(value.site_mode, true);
-        assert.equal(value.notifications, undefined);
-        assert.deepEqual(Object.keys(value.secrets).sort(), ["provider_private_key", "provider_public_key"]);
+        const value = (await updated.json() as { data: InstanceSettingsView }).data;
+        assert.equal("notifications" in value, false);
+        assert.equal("secrets" in value, false);
         revision = value.revision;
       }
       assert.deepEqual(f.sites.get("default"), before);
@@ -178,11 +172,10 @@ describe("business website HTTP boundaries", () => {
       const result = await f.app.request(target, { headers: apiHeaders(b.clientId, kb.secret, target) });
       assert.equal((await result.json() as { data: { order_id: string } }).data.order_id, ob.orderId);
       const adminTarget = "/api/admin/v1/orders/by-merchant-no/same";
-      assert.equal((await f.app.request(adminTarget, { headers: f.headers })).status, 422);
-      for (const [site, order] of [[a, oa], [b, ob]] as const) {
+      assert.equal((await f.app.request(adminTarget, { headers: f.headers })).status, 404);
+      for (const [site] of [[a, oa], [b, ob]] as const) {
         const lookup = await f.app.request(adminTarget + "?api_client_id=" + site.clientId, { headers: f.headers });
-        assert.equal(lookup.status, 200);
-        assert.equal((await lookup.json() as { data: { order_id: string } }).data.order_id, order.orderId);
+        assert.equal(lookup.status, 404);
       }
     } finally { f.close(); }
   });
@@ -253,8 +246,7 @@ it("retires global business settings without changing website credentials or rev
       ["POST", "/api/admin/v1/settings/secrets/webhook_secret/actions/reveal", {}],
     ] as const) {
       const response = await f.app.request(path, { method, headers: f.headers, body: JSON.stringify(body) });
-      assert.equal(response.status, 410, path);
-      assert.equal((await response.json() as { error: { code: string } }).error.code, "site_settings_moved");
+      assert.equal(response.status, 404, path);
     }
     assert.deepEqual(f.sites.get("default"), before);
   } finally { f.close(); }
@@ -270,12 +262,12 @@ it("keeps website analytics scoped and leaves shared conflicts unallocated", asy
     const get = async (suffix: string) => {
       const response = await f.app.request("/api/admin/v1/system/analytics?range=7" + suffix, { headers: f.headers });
       assert.equal(response.status, 200);
-      return (await response.json() as { data: { orders: { created: number }; pending: { orders: number; conflicts: number | null }; daily: { orders_created: number }[] } }).data;
+      return (await response.json() as { data: { orders: { created: number }; pending: { orders: number }; daily: { orders_created: number }[] } }).data;
     };
     const global = await get(""); const aa = await get("&api_client_id=" + a.clientId); const bb = await get("&api_client_id=" + b.clientId);
     assert.equal(global.orders.created, 3); assert.equal(aa.orders.created, 2); assert.equal(bb.orders.created, 1);
     assert.equal(aa.pending.orders, 2); assert.equal(bb.pending.orders, 1);
-    assert.equal(aa.pending.conflicts, null); assert.equal(global.pending.conflicts, 0);
+    assert.equal("conflicts" in aa.pending, false); assert.equal("conflicts" in global.pending, false);
     assert.equal(aa.daily.reduce((sum, day) => sum + day.orders_created, 0), 2);
     assert.equal((await f.app.request("/api/admin/v1/system/analytics?api_client_id=" + a.clientId + "&api_client_id=" + b.clientId, { headers: f.headers })).status, 422);
   } finally { f.close(); }
@@ -301,116 +293,5 @@ it("returns precise website and template field errors without writing invalid dr
     assert.equal(response.status, 422);
     assert.ok((await response.json() as { error: { fields: Record<string, string> } }).error.fields["policy.display.checkout_help_url"]);
     assert.deepEqual(f.sites.defaults(), defaults);
-  } finally { f.close(); }
-});
-
-it("replays persisted v1.0.0 site creation requests through POST /api/admin/v1/sites while enforcing conflict and duplicate-key checks", async () => {
-  const f = await fixture();
-  try {
-    const defaults = f.sites.defaults().policy;
-    const legacyDisplay = {
-      checkout_name: "旧版收银台",
-      checkout_help_url: null,
-      checkout_help_label: null,
-      checkout_show_product_name: true,
-      checkout_show_merchant_order_no: true,
-      checkout_show_countdown: true,
-      checkout_show_amount_adjustment: true,
-      checkout_show_qr_tools: false,
-      checkout_show_alipay_launch: true,
-      checkout_show_theme_toggle: true,
-      checkout_payment_instructions: null,
-      checkout_adjustment_hint: null,
-      checkout_notice: null,
-      checkout_confirmed_detail: null,
-      checkout_expired_detail: null,
-      checkout_disputed_detail: null,
-      checkout_closed_detail: null,
-    };
-    const legacyConfiguration = {
-      name: "升级前建站",
-      accepting_orders: true,
-      notifications_enabled: false,
-      notification_origin: null,
-      return_origin: null,
-      policy: {
-        orders: defaults.orders,
-        display: legacyDisplay,
-        notification_delivery: defaults.notification_delivery,
-      },
-    };
-    const seedLegacy = (operationId: string, clientId: string, customClientId?: string) => {
-      const fingerprint = createHash("sha256")
-        .update(JSON.stringify(customClientId === undefined ? legacyConfiguration : { client_id: customClientId, configuration: legacyConfiguration }))
-        .digest("hex");
-      f.database.write(connection => {
-        new IdentityTransaction(connection).ensureApiClientIdentity(clientId, 1000);
-        connection.prepare("INSERT INTO sites(client_id, revision, configuration, created_at, updated_at, deleted_at) VALUES (?, 0, ?, 1000, 1000, NULL)")
-          .run(clientId, JSON.stringify(legacyConfiguration));
-        connection.prepare("INSERT INTO site_api_client_ids(api_client_id, client_id, is_current, created_at) VALUES (?, ?, 1, 1000)")
-          .run(clientId, clientId);
-        connection.prepare("INSERT INTO site_creation_requests(operation_id, request_fingerprint, client_id, created_at) VALUES (?, ?, ?, 1000)")
-          .run(operationId, fingerprint, clientId);
-      });
-    };
-
-    const autoOp = randomUUID();
-    seedLegacy(autoOp, "site_http_legacy_auto");
-    const autoReplay = await f.app.request("/api/admin/v1/sites", {
-      method: "POST",
-      headers: f.headers,
-      body: JSON.stringify({ operation_id: autoOp, configuration: legacyConfiguration }),
-    });
-    assert.equal(autoReplay.status, 201, await autoReplay.clone().text());
-    assert.equal(autoReplay.headers.get("location"), "/api/admin/v1/sites/site_http_legacy_auto");
-    assert.equal(((await autoReplay.json()) as { data: { client_id: string } }).data.client_id, "site_http_legacy_auto");
-
-    const customOp = randomUUID();
-    seedLegacy(customOp, "Http.Legacy-1", "Http.Legacy-1");
-    const customReplay = await f.app.request("/api/admin/v1/sites", {
-      method: "POST",
-      headers: f.headers,
-      body: JSON.stringify({ operation_id: customOp, client_id: "Http.Legacy-1", configuration: legacyConfiguration }),
-    });
-    assert.equal(customReplay.status, 201, await customReplay.clone().text());
-    assert.equal(((await customReplay.json()) as { data: { client_id: string } }).data.client_id, "Http.Legacy-1");
-
-    // Flipping checkout_show_qr_tools or adding a v1.1 display field under the same operation_id must still 409.
-    const flippedQr = await f.app.request("/api/admin/v1/sites", {
-      method: "POST",
-      headers: f.headers,
-      body: JSON.stringify({
-        operation_id: autoOp,
-        configuration: {
-          ...legacyConfiguration,
-          policy: { ...legacyConfiguration.policy, display: { ...legacyDisplay, checkout_show_qr_tools: true } },
-        },
-      }),
-    });
-    assert.equal(flippedQr.status, 409);
-    assert.equal(((await flippedQr.json()) as { error: { code: string } }).error.code, "site_operation_conflict");
-
-    const addedV11Field = await f.app.request("/api/admin/v1/sites", {
-      method: "POST",
-      headers: f.headers,
-      body: JSON.stringify({
-        operation_id: autoOp,
-        configuration: {
-          ...legacyConfiguration,
-          policy: { ...legacyConfiguration.policy, display: { ...legacyDisplay, checkout_brand_accent: "emerald" } },
-        },
-      }),
-    });
-    assert.equal(addedV11Field.status, 409);
-    assert.equal(((await addedV11Field.json()) as { error: { code: string } }).error.code, "site_operation_conflict");
-
-    // Duplicate JSON keys must still be rejected with 400 duplicate_json_key before processing.
-    const dupKey = await f.app.request("/api/admin/v1/sites", {
-      method: "POST",
-      headers: f.headers,
-      body: `{"operation_id":"${autoOp}","operation_id":"${autoOp}","configuration":${JSON.stringify(legacyConfiguration)}}`,
-    });
-    assert.equal(dupKey.status, 400);
-    assert.equal(((await dupKey.json()) as { error: { code: string } }).error.code, "duplicate_json_key");
   } finally { f.close(); }
 });

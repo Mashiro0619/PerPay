@@ -23,8 +23,6 @@ import {
   type LedgerStore,
 } from "../ledger/index.ts";
 import {
-  NodeWebhookTransport,
-  WebhookDeliveryService,
   WebhookScheduler,
   WebhookStoreError,
   type WebhookBatchRetryItemResult,
@@ -40,10 +38,8 @@ import {
   type ReconciliationSchedulerHealth,
   type ReconciliationStore,
 } from "../reconciliation/index.ts";
-import { isProductionProvider, type InstanceRuntimeSettingsSnapshot, type RuntimeSettingsSnapshot } from "../settings/model.ts";
-type PaymentRuntimeSnapshot = RuntimeSettingsSnapshot | InstanceRuntimeSettingsSnapshot;
+import { isProductionProvider, type InstanceRuntimeSettingsSnapshot } from "../settings/model.ts";
 import { SettingsError } from "../settings/store.ts";
-import { collectionCodeError } from "../shared/collection-code.ts";
 import type { ActivityRecorder } from "../audit/activity.ts";
 import { createAuditContext, currentAuditContext, runWithAuditContext } from "../audit/context.ts";
 
@@ -74,9 +70,9 @@ interface RuntimeControllerOptions {
   readonly ledger: LedgerStore;
   readonly reconciliation: ReconciliationStore;
   readonly webhooks: WebhookStore;
-  readonly sites?: SiteStore | null;
+  readonly sites: SiteStore;
   readonly clock?: (() => number) | undefined;
-  readonly accounts?: (() => readonly AlipayAccountSnapshot[]) | undefined;
+  readonly accounts: () => readonly AlipayAccountSnapshot[];
 }
 
 interface AccountWorker {
@@ -142,27 +138,24 @@ export class RuntimeController {
   readonly #ledger: LedgerStore;
   readonly #reconciliation: ReconciliationStore;
   readonly #webhooks: WebhookStore;
-  readonly #sites: SiteStore | null;
+  readonly #sites: SiteStore;
   readonly #clock: () => number;
   readonly #checkoutVerifier: CheckoutVerifier;
-  readonly #ledgerManualScanner: LedgerManualScanner;
-  readonly #accounts: (() => readonly AlipayAccountSnapshot[]) | undefined;
+  #ledgerManualScanner: LedgerManualScanner;
+  readonly #accounts: () => readonly AlipayAccountSnapshot[];
   readonly #accountWorkers = new Map<string, AccountWorker>();
   readonly #accountTransitions = new Set<string>();
   readonly #pausedAccountHealth = new Map<string, RevisionedLedgerHealth>();
-  #ledgerScheduler: LedgerIngestScheduler | null = null;
   #reconciliationScheduler: ReconciliationScheduler | null = null;
   #webhookScheduler: WebhookScheduler | null = null;
-  #webhookService: WebhookDeliveryService | SiteWebhookProcessor | null = null;
+  #webhookService: SiteWebhookProcessor | null = null;
   #webhookRetryAbort: AbortController | null = null;
   readonly #webhookRetries = new Set<Promise<unknown>>();
   readonly #inFlightWebhookRetryIds = new Set<string>();
   readonly #queuedWebhookRetryIds = new Set<string>();
   readonly #webhookRetryQueue: SiteRetryWebhookInput[] = [];
-  #snapshot: PaymentRuntimeSnapshot | null = null;
-  #ledgerRevision: number | null = null;
+  #snapshot: InstanceRuntimeSettingsSnapshot | null = null;
   #reconciliationRevision: number | null = null;
-  #pausedLedgerHealth: RevisionedLedgerHealth | null = null;
   #pausedReconciliationHealth: RevisionedReconciliationHealth | null = null;
   #started = false;
   #stopped = false;
@@ -177,23 +170,23 @@ export class RuntimeController {
     this.#ledger = options.ledger;
     this.#reconciliation = options.reconciliation;
     this.#webhooks = options.webhooks;
-    this.#sites = options.sites ?? null;
+    this.#sites = options.sites;
     this.#clock = options.clock ?? (() => Date.now());
     this.#checkoutVerifier = new CheckoutVerifier(this.#clock);
     this.#ledgerManualScanner = new LedgerManualScanner(this.#clock);
     this.#accounts = options.accounts;
   }
 
-  start(snapshot: PaymentRuntimeSnapshot): Promise<void> {
+  start(snapshot: InstanceRuntimeSettingsSnapshot): Promise<void> {
     if (this.#started) return Promise.reject(new Error("runtime controller is already started"));
     if (this.#stopped) return Promise.reject(new Error("runtime controller is stopped"));
     this.#started = true;
     return this.apply(snapshot);
   }
 
-  apply(snapshot: PaymentRuntimeSnapshot): Promise<void> {
+  apply(snapshot: InstanceRuntimeSettingsSnapshot): Promise<void> {
     if (this.#stopped) return Promise.reject(new Error("runtime controller is stopped"));
-    const operation = this.#mutation.catch(() => undefined).then(() => this.#applySnapshot(snapshot));
+    const operation = this.#mutation.catch(() => undefined).then(() => this.#applyMultiAccountSnapshot(snapshot));
     this.#mutation = operation;
     return operation;
   }
@@ -201,7 +194,12 @@ export class RuntimeController {
   beginPaymentTransition(): Promise<void> {
     if (this.#stopped) return Promise.reject(new Error("runtime controller is stopped"));
     this.#transitioning = true;
-    this.#ledgerManualScanner.invalidate();
+    for (const worker of this.#accountWorkers.values()) worker.manualScanner.invalidate();
+    if (this.#accountWorkers.size === 1) {
+      this.#ledgerManualScanner = this.#accountWorkers.values().next().value!.manualScanner;
+    } else {
+      this.#ledgerManualScanner.invalidate();
+    }
     const operation = this.#mutation.catch(() => undefined).then(() => this.#pause());
     this.#mutation = operation;
     return operation;
@@ -233,7 +231,7 @@ export class RuntimeController {
   }
 
   accountHealth(accountId: string): AccountRuntimeHealth {
-    const account = this.#accounts?.().find(account => account.id === accountId);
+    const account = this.#accounts().find(account => account.id === accountId);
     if (account && account.environment !== "PRODUCTION") {
       return { state: "unsupported", lastSuccessAt: null, lastErrorCode: "provider_environment_unsupported", collectionReady: false };
     }
@@ -256,87 +254,77 @@ export class RuntimeController {
       return;
     }
     this.#stopped = true;
-    this.#ledgerManualScanner.invalidate();
+    for (const worker of this.#accountWorkers.values()) worker.manualScanner.invalidate();
+    if (this.#accountWorkers.size === 1) {
+      this.#ledgerManualScanner = this.#accountWorkers.values().next().value!.manualScanner;
+    } else {
+      this.#ledgerManualScanner.invalidate();
+    }
     await this.#mutation.catch(() => undefined);
     await this.#stopSchedulers();
   }
 
   status(): PaymentRuntimeStatus {
     const snapshot = this.#snapshot;
-    const accounts = this.#accounts?.() ?? null;
-    const primaryAccount = accounts
-      ? accounts.find(account => account.enabled && account.configured && isProductionProvider(account.provider))
-        ?? accounts.find(account => isProductionProvider(account.provider))
-        ?? null
-      : null;
-    const provider = accounts
-      ? primaryAccount?.provider ?? null
-      : isProductionProvider(snapshot?.provider) ? snapshot.provider : null;
+    const accounts = this.#accounts();
+    const primaryAccount =
+      accounts.find(account => account.enabled && account.configured && isProductionProvider(account.provider))
+      ?? accounts.find(account => isProductionProvider(account.provider))
+      ?? null;
+    const provider = primaryAccount?.provider ?? null;
     return Object.freeze({
-      configured: accounts ? accounts.some(account => account.environment === "PRODUCTION" && account.configured && account.enabled && isProductionProvider(account.provider)) : snapshot !== null && isPaymentConfigured(snapshot),
+      configured: accounts.some(account => account.environment === "PRODUCTION" && account.configured && account.enabled && isProductionProvider(account.provider)),
       transitioning: this.#transitioning,
       paymentRevision: snapshot?.paymentRevision ?? 0,
-      activeProviderAccountKey: accounts
-        ? primaryAccount?.providerAccountKey ?? null
-        : isProductionProvider(snapshot?.provider) ? snapshot.activeProviderAccountKey : null,
+      activeProviderAccountKey: primaryAccount?.providerAccountKey ?? null,
       scanIntervalMilliseconds: provider?.scanIntervalMilliseconds ?? null,
       maximumSuccessAgeMilliseconds: provider?.maximumSuccessAgeMilliseconds ?? null,
     });
   }
 
   ledgerHealth(): RevisionedLedgerHealth {
-    if (this.#accounts) {
-      const workers = [...this.#accountWorkers.values()];
-      if (!workers.length) return disabledLedgerHealth;
-      const health = workers.map(worker => worker.scheduler.health());
-      return { enabled: true, paymentRevision: this.#snapshot?.paymentRevision ?? 0,
-        state: health.some(item => item.state === "degraded") ? "degraded" : health.some(item => item.inFlight) ? "running" : "idle",
-        inFlight: health.some(item => item.inFlight),
-        lastAttemptAt: maximumTimestamp(health.map(item => item.lastAttemptAt)),
-        lastSuccessAt: maximumTimestamp(health.map(item => item.lastSuccessAt)),
-        lastErrorCode: health.find(item => item.lastErrorCode && item.lastErrorCode !== "compensation_continuation")?.lastErrorCode ??
-          health.find(item => item.lastErrorCode)?.lastErrorCode ?? null,
-        consecutiveFailures: Math.max(...health.map(item => item.consecutiveFailures)) };
-    }
-    if (!this.#ledgerScheduler) return disabledLedgerHealth;
-    return Object.freeze({
+    const workers = [...this.#accountWorkers.values()];
+    if (!workers.length) return disabledLedgerHealth;
+    const health = workers.map(worker => worker.scheduler.health());
+    return {
       enabled: true,
-      paymentRevision: this.#ledgerRevision,
-      ...this.#ledgerScheduler.health(),
-    });
+      paymentRevision: this.#snapshot?.paymentRevision ?? 0,
+      state: health.some(item => item.state === "degraded") ? "degraded" : health.some(item => item.inFlight) ? "running" : "idle",
+      inFlight: health.some(item => item.inFlight),
+      lastAttemptAt: maximumTimestamp(health.map(item => item.lastAttemptAt)),
+      lastSuccessAt: maximumTimestamp(health.map(item => item.lastSuccessAt)),
+      lastErrorCode: health.find(item => item.lastErrorCode && item.lastErrorCode !== "compensation_continuation")?.lastErrorCode ??
+        health.find(item => item.lastErrorCode)?.lastErrorCode ?? null,
+      consecutiveFailures: Math.max(...health.map(item => item.consecutiveFailures)),
+    };
   }
 
   ledgerNextRunAt(): number | null {
-    if (this.#accounts) {
-      const times = [...this.#accountWorkers.values()].flatMap(worker => {
-        const next = worker.scheduler.nextScanAt();
-        return worker.scheduler.health().inFlight || next === null ? [] : [next];
-      });
-      return times.length ? Math.min(...times) : null;
-    }
-    if (!this.#ledgerScheduler || this.#transitioning) return null;
-    const health = this.#ledgerScheduler.health();
-    return health.inFlight || health.state === "stopped" ? null : this.#ledgerScheduler.nextScanAt();
+    const times = [...this.#accountWorkers.values()].flatMap(worker => {
+      const next = worker.scheduler.nextScanAt();
+      return worker.scheduler.health().inFlight || next === null ? [] : [next];
+    });
+    return times.length ? Math.min(...times) : null;
   }
 
   ledgerManualScan(accountId?: string): LedgerManualScanStatus {
-    const worker = this.#accounts ? this.#accountWorker(accountId) : null;
-    const scheduler = this.#accounts ? worker?.scheduler : this.#ledgerScheduler;
+    const worker = this.#accountWorker(accountId);
+    const scheduler = worker?.scheduler;
     let reason: LedgerManualScanUnavailableReason | null = null;
     if (this.#stopped || !this.#started) reason = "stopped";
     else if (this.#transitioning) reason = "transitioning";
-    else if (!scheduler || !this.#snapshot || (!this.#accounts && !isPaymentConfigured(this.#snapshot))) reason = "not_configured";
+    else if (!scheduler || !this.#snapshot) reason = "not_configured";
     else if (scheduler.health().state === "stopped") reason = "stopped";
     else if (scheduler.health().lastErrorCode === "scan_schedule_unavailable") reason = "storage_unavailable";
     return { available: reason === null, unavailable_reason: reason, request: (worker?.manualScanner ?? this.#ledgerManualScanner).get() };
   }
 
   requestLedgerScan(accountId?: string): LedgerManualScanRequest {
-    const worker = this.#accounts ? this.#accountWorker(accountId) : null;
-    const scheduler = this.#accounts ? worker?.scheduler : this.#ledgerScheduler;
-    if (!scheduler || !this.ledgerManualScan(accountId).available) throw new Error("ledger scan unavailable");
-    return (worker?.manualScanner ?? this.#ledgerManualScanner).request(scheduler,
-      () => !this.#stopped && !this.#transitioning && (worker ? this.#accountWorkers.get(worker.account.id) === worker : this.#ledgerScheduler === scheduler));
+    const worker = this.#accountWorker(accountId);
+    const scheduler = worker?.scheduler;
+    if (!worker || !scheduler || !this.ledgerManualScan(accountId).available) throw new Error("ledger scan unavailable");
+    return worker.manualScanner.request(scheduler,
+      () => !this.#stopped && !this.#transitioning && this.#accountWorkers.get(worker.account.id) === worker);
   }
 
   #accountWorker(accountId?: string): AccountWorker | null {
@@ -373,17 +361,16 @@ export class RuntimeController {
 
   requestCheckoutVerification(orderId: string) {
     const order = this.#orders.adminGet(orderId);
-    const worker = this.#accounts ? this.#accountWorkers.get(order.alipayAccountId) : null;
-    const scheduler = this.#accounts ? worker?.scheduler : this.#ledgerScheduler, reconciliation = this.#reconciliationScheduler;
-    if (!scheduler || !reconciliation || this.#stopped || this.#transitioning) throw new Error("payment runtime unavailable");
+    const worker = this.#accountWorkers.get(order.alipayAccountId) ?? null;
+    const scheduler = worker?.scheduler, reconciliation = this.#reconciliationScheduler;
+    if (!worker || !scheduler || !reconciliation || this.#stopped || this.#transitioning) throw new Error("payment runtime unavailable");
     if (order.checkout.status !== "OPEN" || order.payment.status !== "UNPAID") return this.#checkoutVerifier.get(orderId);
     return this.#checkoutVerifier.request(orderId, scheduler, async () => { await reconciliation.verifyOrder(orderId); this.#orders.adminGet(orderId); },
-      () => !this.#stopped && !this.#transitioning && (worker ? this.#accountWorkers.get(order.alipayAccountId) === worker : this.#ledgerScheduler === scheduler) && this.#reconciliationScheduler === reconciliation);
+      () => !this.#stopped && !this.#transitioning && this.#accountWorkers.get(order.alipayAccountId) === worker && this.#reconciliationScheduler === reconciliation);
   }
 
   async triggerOrder(orderId: string): Promise<void> {
-    if (this.#accounts) this.#accountWorkers.get(this.#orders.adminGet(orderId).alipayAccountId)?.scheduler.refreshSchedule();
-    else this.#ledgerScheduler?.refreshSchedule();
+    this.#accountWorkers.get(this.#orders.adminGet(orderId).alipayAccountId)?.scheduler.refreshSchedule();
     await this.#reconciliationScheduler?.triggerOrder(orderId);
   }
 
@@ -499,24 +486,8 @@ export class RuntimeController {
       throw new WebhookStoreError("webhook_unavailable", "通知投递服务未运行");
     }
     const signal = this.#webhookRetryAbort.signal;
-    const service = this.#webhookService;
-    if (service instanceof SiteWebhookProcessor) {
-      const { delivery, siteId, execute } = service.retryDelivery(input, claim);
-      return { delivery, siteId, execute: () => execute(signal) };
-    }
-    const snapshot = this.#snapshot;
-    if (!snapshot || !isWebhookConfigured(snapshot)) {
-      throw new WebhookStoreError("webhook_disabled", "通知功能未启用");
-    }
-    const claimed = claim({
-      ...input,
-      activeAllowedOrigin: snapshot.webhook.allowedOrigin,
-      now: safeNow(this.#clock()),
-      leaseMilliseconds: 30_000,
-      maximumAttempts: snapshot.webhook.maximumAttempts,
-      secretFingerprint: snapshot.webhook.signingKeyFingerprint,
-    });
-    return { delivery: claimed.delivery, siteId: claimed.target.apiClientId, execute: () => service.deliverClaimed(claimed, signal) };
+    const { delivery, siteId, execute } = this.#webhookService.retryDelivery(input, claim);
+    return { delivery, siteId, execute: () => execute(signal) };
   }
 
   #launchManualWebhookRetry(retry: PreparedManualWebhookRetry): void {
@@ -542,23 +513,7 @@ export class RuntimeController {
     if (this.#stopped || this.#transitioning || !this.#webhookService || !this.#webhookRetryAbort) {
       throw new WebhookStoreError("webhook_unavailable", "通知投递服务未运行");
     }
-    if (this.#webhookService instanceof SiteWebhookProcessor) {
-      return this.#webhookService.inspectRetryEligibility(input);
-    }
-    const snapshot = this.#snapshot;
-    if (!snapshot || !isWebhookConfigured(snapshot)) {
-      throw new WebhookStoreError("webhook_disabled", "通知功能未启用");
-    }
-    const delivery = this.#webhooks.inspectRetryEligibility({
-      expectedClientId: input.expectedClientId,
-      deliveryId: input.deliveryId,
-      actorId: input.actorId,
-      activeAllowedOrigin: snapshot.webhook.allowedOrigin,
-      now: safeNow(this.#clock()),
-      maximumAttempts: snapshot.webhook.maximumAttempts,
-      secretFingerprint: snapshot.webhook.signingKeyFingerprint,
-    });
-    return { delivery, siteId: null };
+    return this.#webhookService.inspectRetryEligibility(input);
   }
 
   #drainManualWebhookRetryQueue(): void {
@@ -583,7 +538,7 @@ export class RuntimeController {
   }
 
   assertProviderSwitchAllowed(
-    current: PaymentRuntimeSnapshot,
+    current: InstanceRuntimeSettingsSnapshot,
     accountKey = current.activeProviderAccountKey,
     alipayAccountId?: string,
   ): void {
@@ -633,7 +588,7 @@ export class RuntimeController {
     const worker = alipayAccountId ? this.#accountWorkers.get(alipayAccountId) : null;
     const ledger = alipayAccountId ? this.#pausedAccountHealth.get(alipayAccountId) ?? (worker
       ? { enabled: true, paymentRevision: worker.account.revision, ...worker.scheduler.health() }
-      : disabledLedgerHealth) : this.#pausedLedgerHealth ?? this.ledgerHealth();
+      : disabledLedgerHealth) : this.ledgerHealth();
     const reconciliation = this.#pausedReconciliationHealth ?? this.reconciliationHealth();
     if (counts.runningScans > 0 || ledger.inFlight || (!alipayAccountId && reconciliation.inFlight)) {
       throw providerSwitchBlocked("当前查账或自动确认收款任务尚未结束");
@@ -678,120 +633,71 @@ export class RuntimeController {
       activeProviderAccountKey: account.providerAccountKey, paymentRevision: account.revision }, account.providerAccountKey, account.id);
   }
 
-  async #applySnapshot(snapshot: PaymentRuntimeSnapshot): Promise<void> {
-    if (this.#accounts) return this.#applyMultiAccountSnapshot(snapshot);
+  async #applyMultiAccountSnapshot(snapshot: InstanceRuntimeSettingsSnapshot): Promise<void> {
+    const accounts = this.#accounts();
     const previous = this.#snapshot;
-    const paymentChanged = previous === null ||
-      previous.paymentRevision !== snapshot.paymentRevision ||
-      previous.activeProviderAccountKey !== snapshot.activeProviderAccountKey ||
-      isPaymentConfigured(previous) !== isPaymentConfigured(snapshot);
-    const paymentNeedsReplacement = this.#transitioning || paymentChanged ||
-      (isPaymentConfigured(snapshot) &&
-        (this.#ledgerScheduler === null || this.#reconciliationScheduler === null)) ||
-      (!isPaymentConfigured(snapshot) &&
-        (this.#ledgerScheduler !== null || this.#reconciliationScheduler !== null));
-    const webhookConfigured = this.#sites !== null || isWebhookConfigured(snapshot);
-    const webhookNeedsReplacement = previous === null ||
-      (this.#sites === null && !sameWebhookConfiguration(previous, snapshot)) ||
-      (webhookConfigured && this.#webhookScheduler === null) ||
-      (!webhookConfigured && this.#webhookScheduler !== null);
-    if (paymentNeedsReplacement) this.#transitioning = true;
-
+    const paymentChanged = previous === null || previous.paymentRevision !== snapshot.paymentRevision;
+    const workersToStop = [...this.#accountWorkers.entries()].filter(([id, worker]) => {
+      const account = accounts.find(candidate => candidate.id === id);
+      return !(account?.environment === "PRODUCTION" && isProductionProvider(account.provider) && account.providerAccountKey &&
+        account.revision === worker.account.revision && !paymentChanged);
+    });
+    const accountsToStart = accounts.filter(account =>
+      account.environment === "PRODUCTION" && isProductionProvider(account.provider) && account.providerAccountKey &&
+      !this.#accountWorkers.has(account.id) && !this.#accountTransitions.has(account.id) && !this.#stopped,
+    );
+    if (paymentChanged || workersToStop.length > 0 || accountsToStart.length > 0) {
+      this.#transitioning = true;
+    }
     try {
-      if (paymentNeedsReplacement) await this.#stopPaymentSchedulers();
-      if (webhookNeedsReplacement) await this.#stopWebhookScheduler();
-      if (paymentNeedsReplacement) await this.#installPaymentSchedulers(snapshot, true);
-      if (webhookNeedsReplacement) await this.#installWebhookScheduler(snapshot);
-      this.#snapshot = snapshot;
-      if (paymentNeedsReplacement) {
-        this.#pausedLedgerHealth = null;
-        this.#pausedReconciliationHealth = null;
-        this.#transitioning = false;
+      if (paymentChanged) this.#orders.initialize();
+      for (const [id, worker] of workersToStop) {
+        worker.manualScanner.invalidate();
+        await worker.scheduler.stop();
+        this.#accountWorkers.delete(id);
       }
+      if (!this.#reconciliationScheduler && this.#started && !this.#stopped) {
+        const reconciliation = this.#createReconciliationScheduler(snapshot.paymentRevision);
+        this.#reconciliationScheduler = reconciliation;
+        this.#reconciliationRevision = snapshot.paymentRevision;
+        void reconciliation.start().catch(error => this.#logError("reconciliation_scheduler_startup_failed", error));
+      }
+      this.#snapshot = snapshot;
+      for (const account of accounts) {
+        if (account.environment !== "PRODUCTION" || !isProductionProvider(account.provider) || !account.providerAccountKey || this.#accountWorkers.has(account.id) ||
+          this.#accountTransitions.has(account.id) || this.#stopped) continue;
+        const accountSnapshot: InstanceRuntimeSettingsSnapshot = { ...snapshot,
+          provider: account.provider, activeProviderAccountKey: account.providerAccountKey,
+          paymentRevision: account.revision };
+        const scheduler = this.#createLedgerScheduler(accountSnapshot);
+        this.#accountWorkers.set(account.id, { account, scheduler, manualScanner: new LedgerManualScanner(this.#clock) });
+        scheduler.start();
+      }
+      if (!previous) await this.#stopWebhookScheduler();
+      if (!this.#webhookScheduler) await this.#installWebhookScheduler();
+      // Paused snapshots belong to the stopped workers; resumed guards must read
+      // the new workers' actual scan and reconciliation progress.
+      this.#pausedReconciliationHealth = null;
+      for (const id of this.#accountWorkers.keys()) this.#pausedAccountHealth.delete(id);
+      this.#transitioning = false;
       this.#drainManualWebhookRetryQueue();
     } catch (error) {
-      const recoveryErrors: unknown[] = [];
-      if (paymentNeedsReplacement) {
-        try {
-          await this.#stopPaymentSchedulers();
-          if (previous) await this.#installPaymentSchedulers(previous, false);
-        } catch (recoveryError) {
-          recoveryErrors.push(recoveryError);
-        }
+      this.#transitioning = true;
+      for (const [, worker] of workersToStop) {
+        try { await worker.scheduler.stop(); } catch { /* retry once on rollback */ }
       }
-      if (webhookNeedsReplacement) {
-        try {
-          await this.#stopWebhookScheduler();
-          if (previous) await this.#installWebhookScheduler(previous);
-        } catch (recoveryError) {
-          recoveryErrors.push(recoveryError);
-        }
-      }
-      if (recoveryErrors.length > 0) {
-        throw new AggregateError(
-          [error, ...recoveryErrors],
-          "runtime replacement failed and the previous workers could not be restored",
-        );
+      if (workersToStop.length > 0) {
+        throw new Error(`runtime replacement failed: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
       }
       throw error;
     }
   }
 
-  async #applyMultiAccountSnapshot(snapshot: PaymentRuntimeSnapshot): Promise<void> {
-    const accounts = this.#accounts!();
-    const previous = this.#snapshot;
-    this.#orders.initialize();
-    for (const [id, worker] of this.#accountWorkers) {
-      const account = accounts.find(account => account.id === id);
-      if (account?.environment === "PRODUCTION" && isProductionProvider(account.provider) && account.providerAccountKey && account.revision === worker.account.revision &&
-        previous?.paymentRevision === snapshot.paymentRevision) continue;
-      worker.manualScanner.invalidate();
-      await worker.scheduler.stop();
-      this.#accountWorkers.delete(id);
-    }
-    if (!this.#reconciliationScheduler && this.#started && !this.#stopped) {
-      const reconciliation = this.#createReconciliationScheduler(snapshot.paymentRevision);
-      this.#reconciliationScheduler = reconciliation;
-      this.#reconciliationRevision = snapshot.paymentRevision;
-      void reconciliation.start().catch(error => this.#logError("reconciliation_scheduler_startup_failed", error));
-    }
-    this.#snapshot = snapshot;
-    for (const account of accounts) {
-      if (account.environment !== "PRODUCTION" || !isProductionProvider(account.provider) || !account.providerAccountKey || this.#accountWorkers.has(account.id) ||
-        this.#accountTransitions.has(account.id) || this.#stopped) continue;
-      const accountSnapshot: PaymentRuntimeSnapshot = { ...snapshot,
-        provider: account.provider, activeProviderAccountKey: account.providerAccountKey,
-        paymentRevision: account.revision };
-      const scheduler = this.#createLedgerScheduler(accountSnapshot);
-      this.#accountWorkers.set(account.id, { account, scheduler, manualScanner: new LedgerManualScanner(this.#clock) });
-      scheduler.start();
-    }
-    const webhookConfigured = this.#sites !== null || isWebhookConfigured(snapshot);
-    if (!previous || (!this.#sites && !sameWebhookConfiguration(previous, snapshot))) await this.#stopWebhookScheduler();
-    if (webhookConfigured && !this.#webhookScheduler) await this.#installWebhookScheduler(snapshot);
-    // Paused snapshots belong to the stopped workers; resumed guards must read
-    // the new workers' actual scan and reconciliation progress.
-    this.#pausedLedgerHealth = null;
-    this.#pausedReconciliationHealth = null;
-    for (const id of this.#accountWorkers.keys()) this.#pausedAccountHealth.delete(id);
-    this.#transitioning = false;
-    this.#drainManualWebhookRetryQueue();
-  }
-
   async #pause(): Promise<void> {
-    const ledger = this.#ledgerScheduler;
     const reconciliation = this.#reconciliationScheduler;
-    const ledgerRevision = this.#ledgerRevision;
     const reconciliationRevision = this.#reconciliationRevision;
     try {
       await this.#stopPaymentSchedulers();
-      this.#pausedLedgerHealth = ledger === null
-        ? disabledLedgerHealth
-        : Object.freeze({
-            enabled: true,
-            paymentRevision: ledgerRevision,
-            ...ledger.health(),
-          });
       this.#pausedReconciliationHealth = reconciliation === null
         ? disabledReconciliationHealth
         : Object.freeze({
@@ -800,7 +706,6 @@ export class RuntimeController {
             ...reconciliation.health(),
           });
     } catch (error) {
-      this.#pausedLedgerHealth = null;
       this.#pausedReconciliationHealth = null;
       throw error;
     }
@@ -826,33 +731,17 @@ export class RuntimeController {
       this.#accountWorkers.delete(id);
     }
     this.#ledgerManualScanner.invalidate();
-    const ledger = this.#ledgerScheduler;
     const reconciliation = this.#reconciliationScheduler;
-    const ledgerRevision = this.#ledgerRevision;
     const reconciliationRevision = this.#reconciliationRevision;
-    this.#ledgerScheduler = null;
     this.#reconciliationScheduler = null;
-    this.#ledgerRevision = null;
     this.#reconciliationRevision = null;
-    const results = await Promise.allSettled([
-      ledger?.stop() ?? Promise.resolve(),
-      reconciliation?.stop() ?? Promise.resolve(),
-    ]);
-    // Keep failed workers reachable: a stopped ledger may still hold an
-    // unpersisted cooldown that must be flushed before replacement is allowed.
-    if (results[0]?.status === "rejected") {
-      this.#ledgerScheduler = ledger;
-      this.#ledgerRevision = ledgerRevision;
-    }
-    if (results[1]?.status === "rejected") {
+    try {
+      await reconciliation?.stop();
+    } catch (error) {
       this.#reconciliationScheduler = reconciliation;
       this.#reconciliationRevision = reconciliationRevision;
+      throw error;
     }
-    const failures = results
-      .filter((result): result is PromiseRejectedResult => result.status === "rejected")
-      .map((result) => result.reason);
-    if (failures.length === 1) throw failures[0];
-    if (failures.length > 1) throw new AggregateError(failures, "payment workers could not be stopped");
   }
 
   async #stopWebhookScheduler(): Promise<void> {
@@ -869,32 +758,9 @@ export class RuntimeController {
     this.#inFlightWebhookRetryIds.clear();
   }
 
-  async #installPaymentSchedulers(
-    snapshot: PaymentRuntimeSnapshot,
-    initializeOrders: boolean,
-  ): Promise<void> {
-    if (initializeOrders) this.#orders.initialize();
-    if (!this.#started || this.#stopped || !isPaymentConfigured(snapshot)) return;
-    const ledger = this.#createLedgerScheduler(snapshot);
-    const reconciliation = this.#createReconciliationScheduler(snapshot.paymentRevision);
-    this.#ledgerScheduler = ledger;
-    this.#reconciliationScheduler = reconciliation;
-    this.#ledgerRevision = snapshot.paymentRevision;
-    this.#reconciliationRevision = snapshot.paymentRevision;
-    try {
-      ledger.start();
-      void reconciliation.start().catch((error: unknown) => {
-        this.#logError("reconciliation_scheduler_startup_failed", error);
-      });
-    } catch (error) {
-      await this.#stopPaymentSchedulers().catch(() => undefined);
-      throw error;
-    }
-  }
-
-  async #installWebhookScheduler(snapshot: PaymentRuntimeSnapshot): Promise<void> {
-    if (!this.#started || this.#stopped || (this.#sites === null && !isWebhookConfigured(snapshot))) return;
-    const { scheduler: webhook, service } = this.#createWebhookScheduler(snapshot);
+  async #installWebhookScheduler(): Promise<void> {
+    if (!this.#started || this.#stopped) return;
+    const { scheduler: webhook, service } = this.#createWebhookScheduler();
     this.#webhookScheduler = webhook;
     this.#webhookService = service;
     this.#webhookRetryAbort = new AbortController();
@@ -911,13 +777,13 @@ export class RuntimeController {
     }
   }
 
-  #createLedgerScheduler(snapshot: PaymentRuntimeSnapshot): LedgerIngestScheduler {
+  #createLedgerScheduler(snapshot: InstanceRuntimeSettingsSnapshot): LedgerIngestScheduler {
     const providerSettings = snapshot.provider;
     const providerAccountKey = snapshot.activeProviderAccountKey;
     if (!isProductionProvider(providerSettings) || !providerAccountKey) {
       throw new Error("payment runtime was started without provider settings");
     }
-    const activation = this.#accounts ? this.#ledger.providerIdentity(providerAccountKey) : this.#ledger.activeProviderIdentity();
+    const activation = this.#ledger.providerIdentity(providerAccountKey);
     if (!activation || activation.providerAccountKey !== providerAccountKey) {
       throw new Error("active provider generation does not match runtime settings");
     }
@@ -987,11 +853,9 @@ export class RuntimeController {
           error_code: result.errorCode,
           consecutive_failures: health.consecutiveFailures,
         }));
-        if (this.#accounts || this.#reconciliationRevision === snapshot.paymentRevision) {
-          void this.triggerReconciliation("ledger_scan").catch((error: unknown) => {
-            this.#logError("reconciliation_sweep_trigger_failed", error);
-          });
-        }
+        void this.triggerReconciliation("ledger_scan").catch((error: unknown) => {
+          this.#logError("reconciliation_sweep_trigger_failed", error);
+        });
       },
       onUnexpectedError: (error, health) => {
         lastScanState = health.state;
@@ -1027,8 +891,7 @@ export class RuntimeController {
           continuation_pending: result.continuationPending,
           consecutive_failures: health.consecutiveFailures,
         }));
-        if (this.#accounts) for (const worker of this.#accountWorkers.values()) worker.scheduler.refreshSchedule();
-        else if (this.#ledgerRevision === paymentRevision) this.#ledgerScheduler?.refreshSchedule();
+        for (const worker of this.#accountWorkers.values()) worker.scheduler.refreshSchedule();
       },
       onAutoSettled: () => {
         void this.triggerWebhook("auto_settlement").catch((error: unknown) => {
@@ -1044,39 +907,17 @@ export class RuntimeController {
     });
   }
 
-  #createWebhookScheduler(snapshot: PaymentRuntimeSnapshot): {
+  #createWebhookScheduler(): {
     readonly scheduler: WebhookScheduler;
-    readonly service: WebhookDeliveryService | SiteWebhookProcessor;
+    readonly service: SiteWebhookProcessor;
   } {
-    let service: WebhookDeliveryService | SiteWebhookProcessor;
-    if (this.#sites) {
-      service = new SiteWebhookProcessor({ sites: this.#sites, webhooks: this.#webhooks, epay: this.#epay, clock: this.#clock, activity: this.#activity });
-    } else {
-    if (!isWebhookConfigured(snapshot)) {
-      throw new Error("webhook runtime was started without complete settings");
-    }
-    const config = snapshot.webhook;
-    const key = this.#webhooks.syncSigningKey({
-      secretFingerprint: config.signingKeyFingerprint,
-      now: safeNow(this.#clock()),
-    });
-    if (key.secretFingerprint !== config.signingKeyFingerprint) {
-      throw new Error("webhook signing key synchronization failed");
-    }
-    service = new WebhookDeliveryService({
-      activity: this.#activity,
-      store: this.#webhooks,
-      config: {
-        secret: config.secret,
-        timeoutMilliseconds: config.timeoutMilliseconds,
-        maximumAttempts: config.maximumAttempts,
-        retryBaseMilliseconds: config.retryBaseMilliseconds,
-        retryMaximumMilliseconds: config.retryMaximumMilliseconds,
-      },
-      transport: new NodeWebhookTransport(config.allowedOrigin),
+    const service = new SiteWebhookProcessor({
+      sites: this.#sites,
+      webhooks: this.#webhooks,
+      epay: this.#epay,
       clock: this.#clock,
+      activity: this.#activity,
     });
-    }
     const scheduler = new WebhookScheduler({
       activity: this.#activity,
       service,
@@ -1110,40 +951,6 @@ export class RuntimeController {
         details: { ...details, error_type: error instanceof Error ? error.name : "unknown_error" } });
     });
   }
-}
-
-function isPaymentConfigured(snapshot: PaymentRuntimeSnapshot): boolean {
-  return snapshot.collection !== null && collectionCodeError(snapshot.collection.codePayload) === null &&
-    isProductionProvider(snapshot.provider) &&
-    snapshot.activeProviderAccountKey !== null;
-}
-
-function isWebhookConfigured(snapshot: PaymentRuntimeSnapshot): snapshot is RuntimeSettingsSnapshot & {
-  readonly webhook: RuntimeSettingsSnapshot["webhook"] & {
-    readonly enabled: true;
-    readonly allowedOrigin: string;
-    readonly secret: string;
-    readonly signingKeyFingerprint: string;
-  };
-} {
-  return "webhook" in snapshot && snapshot.webhook.enabled &&
-    snapshot.webhook.allowedOrigin !== null &&
-    snapshot.webhook.secret !== null &&
-    snapshot.webhook.signingKeyFingerprint !== null;
-}
-
-function sameWebhookConfiguration(
-  left: PaymentRuntimeSnapshot,
-  right: PaymentRuntimeSnapshot,
-): boolean {
-  if (!("webhook" in left) || !("webhook" in right)) return !("webhook" in left) && !("webhook" in right);
-  return left.webhook.enabled === right.webhook.enabled &&
-    left.webhook.allowedOrigin === right.webhook.allowedOrigin &&
-    left.webhook.signingKeyFingerprint === right.webhook.signingKeyFingerprint &&
-    left.webhook.timeoutMilliseconds === right.webhook.timeoutMilliseconds &&
-    left.webhook.maximumAttempts === right.webhook.maximumAttempts &&
-    left.webhook.retryBaseMilliseconds === right.webhook.retryBaseMilliseconds &&
-    left.webhook.retryMaximumMilliseconds === right.webhook.retryMaximumMilliseconds;
 }
 
 function providerSwitchBlocked(message: string): SettingsError {

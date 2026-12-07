@@ -282,17 +282,12 @@ export type SystemAnalyticsEnvelope = {
     data: SystemAnalytics;
 };
 export type SystemAnalytics = {
-    range_days: 7 | 30 | 90;
-    from: string;
-    to: string;
     orders: {
         created: number;
         unpaid: number;
         confirmed: number;
         disputed: number;
         ever_confirmed: number;
-        closed: number;
-        expired: number;
     };
     confirmations: {
         count: number;
@@ -305,8 +300,6 @@ export type SystemAnalytics = {
     };
     pending: {
         orders: number;
-        exceptions: number;
-        conflicts: number | null;
         notifications: number;
     };
     daily: Array<{
@@ -720,124 +713,33 @@ export type RuntimeSettings = {
     revision: number;
     payment_revision: number;
     updated_at: string;
-    completion: SettingsCompletion;
-    collection: CollectionSettings | null;
-    provider: ProviderSettings | null;
-    application_public_key: string | null;
-    application_key_fingerprint: Sha256Fingerprint | null;
-    pending_application_key: PendingApplicationKey | null;
-    provider_generations: Array<ProviderGeneration>;
-    notifications?: NotificationSettings;
+    collection_policy: CollectionPolicyRequest;
     advanced: AdvancedSettings;
     backup: BackupSettings;
     display: DisplaySettings;
-    secrets: RuntimeSecretMetadataMap;
-    collection_policy?: CollectionPolicyRequest;
-    site_mode: true;
-};
-export type SettingsCompletion = {
-    complete: boolean;
-    application_key: boolean;
-    collection: boolean;
-    provider: boolean;
-    api?: boolean;
-    notifications?: boolean;
-    next_step: 'GENERATE_APPLICATION_KEY' | 'CONFIGURE_PROVIDER' | 'CONFIGURE_COLLECTION' | 'GENERATE_API_KEY' | null;
-    sites?: boolean;
-};
-export type CollectionSettings = {
-    code_payload: string;
-    order_ttl_seconds?: number;
-    amount_offset_maximum_cents?: number;
-    amount_reuse_cooldown_seconds?: number;
-};
-export type ProviderSettings = {
-    environment: 'PRODUCTION' | 'SANDBOX';
-    app_id: string;
-    platform_public_key: string;
-    provider_account_key: string;
-    timeout_milliseconds?: number;
-    scan_interval_seconds?: number;
-    minimum_scan_interval_seconds?: number;
-    active_scan_interval_seconds?: number;
-    safety_lag_seconds?: number;
-    maximum_success_age_seconds?: number;
-};
-export type ProviderGeneration = {
-    provider_account_key: string;
-    app_id: string;
-    environment: 'PRODUCTION' | 'SANDBOX';
-    activated_at: string;
-    active: boolean;
-};
-export type NotificationSettings = {
-    enabled: boolean;
-    allowed_origin: string | null;
-    timeout_milliseconds: number;
-    maximum_attempts: number;
-    retry_base_seconds: number;
-    retry_maximum_seconds: number;
 };
 export type AdvancedSettings = {
     checkout_key_rotation_days: number;
     checkout_terminal_observation_seconds: number;
 };
-export type DashboardChartType = 'AREA' | 'BAR' | 'LINE';
-export type DashboardWorkItemsLayout = 'STACKED' | 'SIDE_BY_SIDE';
-export type DashboardSections = {
-    summary_cards: boolean;
-    trend: boolean;
-    site_overview: boolean;
-    work_items: boolean;
-    recent_orders: boolean;
-};
+export type DashboardChartType = 'AREA' | 'BAR' | 'CUMULATIVE';
 export type SystemName = string;
 export type DisplaySettings = {
-    system_name?: SystemName;
-    checkout_help_url?: string | null;
-    checkout_show_product_name?: boolean;
-    checkout_not_found_detail?: string | null;
+    system_name: SystemName;
+    checkout_not_found_detail: string | null;
     dashboard_chart_type: DashboardChartType;
-    dashboard_sections?: DashboardSections;
-    dashboard_work_items_layout?: DashboardWorkItemsLayout;
 };
 export type BackupSettings = {
     interval_seconds: number;
     keep_count: number;
 };
 export type RuntimeSecretName = 'api_secret' | 'provider_private_key' | 'provider_public_key' | 'webhook_secret';
-export type RuntimeSecretMetadataMap = {
-    api_secret?: RuntimeSecretMetadata;
-    provider_private_key: RuntimeSecretMetadata;
-    provider_public_key: RuntimeSecretMetadata;
-    webhook_secret?: RuntimeSecretMetadata;
-};
 export type RuntimeSecretMetadata = {
     configured: boolean;
     version: number | null;
     fingerprint: Sha256Fingerprint | null;
     masked: string | null;
     updatedAt: number | null;
-};
-export type CollectionSettingsRequest = {
-    revision: number;
-    code_payload: string;
-};
-export type ProviderSettingsRequest = {
-    revision: number;
-    environment?: 'PRODUCTION';
-    app_id: string;
-    private_key?: string;
-    platform_public_key?: string;
-};
-export type NotificationSettingsRequest = {
-    revision: number;
-    enabled: boolean;
-    allowed_origin?: string;
-    timeout_milliseconds: number;
-    maximum_attempts: number;
-    retry_base_seconds: number;
-    retry_maximum_seconds: number;
 };
 export type AdvancedSettingsRequest = {
     revision: number;
@@ -846,13 +748,9 @@ export type AdvancedSettingsRequest = {
 };
 export type DisplaySettingsRequest = {
     system_name?: SystemName;
-    checkout_help_url?: string | null;
     revision: number;
-    checkout_show_product_name?: boolean;
     checkout_not_found_detail?: string | null;
     dashboard_chart_type: DashboardChartType;
-    dashboard_sections?: DashboardSections;
-    dashboard_work_items_layout?: DashboardWorkItemsLayout;
 };
 export type BackupSettingsRequest = {
     revision: number;
@@ -903,12 +801,6 @@ export type ProviderApplicationKeyGenerationEnvelope = {
         settings: RuntimeSettings;
         public_key: string;
         fingerprint: Sha256Fingerprint;
-    };
-};
-export type SecretRevealEnvelope = {
-    data: {
-        name: RuntimeSecretName;
-        value: string;
     };
 };
 export type AdminOrderPageEnvelope = {
@@ -1763,7 +1655,7 @@ export type WebhookBatchRedeliverEnvelope = {
     };
 };
 export type Sha256Fingerprint = string;
-export type ErrorCode = 'epay_revision_conflict' | 'epay_secret_missing' | 'epay_not_configured' | 'audit_event_not_found' | 'audit_query_unavailable' | 'alipay_account_not_found' | 'alipay_accounts_unavailable' | 'alipay_account_revision_conflict' | 'alipay_account_creation_conflict' | 'alipay_account_in_use' | 'alipay_account_app_conflict' | 'alipay_account_not_configured' | 'alipay_settings_moved' | 'site_collection_required' | 'site_collection_invalid' | 'admin_ip_not_allowed' | 'admin_operation_conflict' | 'refund_mark_version_conflict' | 'refund_mark_not_allowed' | 'refund_recording_retired' | 'work_item_not_found' | 'work_item_ended' | 'amount_slots_exhausted' | 'api_authentication_failed' | 'api_client_invalid' | 'api_nonce_replayed' | 'asset_not_found' | 'auth_rate_limited' | 'backup_list_unavailable' | 'backup_not_found' | 'backup_changed' | 'backup_unavailable' | 'maintenance_job_not_found' | 'maintenance_operation_conflict' | 'maintenance_in_progress' | 'maintenance_unavailable' | 'service_stopping' | 'candidate_not_found' | 'candidate_set_changed' | 'checkout_code_generation_failed' | 'checkout_code_not_found' | 'checkout_logo_not_found' | 'checkout_not_found' | 'csrf_invalid' | 'duplicate_json_key' | 'event_not_found' | 'financial_clock_unavailable' | 'financial_exception_not_found' | 'forwarded_header_invalid' | 'idempotency_conflict' | 'identity_already_initialized' | 'identity_not_initialized' | 'setup_token_invalid' | 'internal_error' | 'invalid_content_length' | 'invalid_credentials' | 'invalid_json' | 'ledger_conflict_action_not_allowed' | 'ledger_conflict_not_found' | 'ledger_conflict_operation_conflict' | 'ledger_conflict_state_conflict' | 'ledger_entry_not_found' | 'ledger_unavailable' | 'ledger_scan_unavailable' | 'match_not_found' | 'match_state_conflict' | 'merchant_order_no_conflict' | 'operation_conflict' | 'order_clock_unavailable' | 'order_not_found' | 'order_already_closed' | 'order_already_expired' | 'order_close_not_allowed' | 'origin_not_allowed' | 'password_unchanged' | 'current_password_incorrect' | 'password_work_busy' | 'provider_application_key_missing' | 'provider_application_key_rotation_not_supported' | 'provider_application_key_change_pending' | 'provider_application_key_change_conflict' | 'provider_application_key_verification_failed' | 'provider_switch_blocked' | 'public_checkout_rate_limited' | 'reconciliation_not_ready' | 'reconciliation_unavailable' | 'request_body_too_large' | 'request_body_unreadable' | 'return_url_invalid' | 'return_url_not_allowed' | 'route_not_found' | 'secret_not_found' | 'session_invalid' | 'settings_not_configured' | 'settings_revision_conflict' | 'settings_unavailable' | 'settings_validation_failed' | 'system_not_configured' | 'system_not_ready' | 'unsupported_media_type' | 'update_check_unavailable' | 'validation_failed' | 'webhook_delivery_not_found' | 'webhook_delivery_state_conflict' | 'webhook_payment_confirmation_revoked' | 'webhook_disabled' | 'webhook_operation_conflict' | 'webhook_signing_key_rollback' | 'webhook_signing_key_unavailable' | 'webhook_target_inactive' | 'webhook_target_invalid' | 'webhook_target_not_allowed' | 'webhook_unavailable' | 'site_not_found' | 'site_scope_conflict' | 'site_revision_conflict' | 'site_operation_conflict' | 'site_client_id_conflict' | 'site_has_history' | 'site_paused' | 'site_order_limit_exceeded' | 'site_secret_missing' | 'demo_read_only' | 'site_settings_moved';
+export type ErrorCode = 'epay_revision_conflict' | 'epay_secret_missing' | 'epay_not_configured' | 'audit_event_not_found' | 'audit_query_unavailable' | 'alipay_account_not_found' | 'alipay_accounts_unavailable' | 'alipay_account_revision_conflict' | 'alipay_account_creation_conflict' | 'alipay_account_in_use' | 'alipay_account_app_conflict' | 'alipay_account_not_configured' | 'site_collection_required' | 'site_collection_invalid' | 'admin_ip_not_allowed' | 'admin_operation_conflict' | 'refund_mark_version_conflict' | 'refund_mark_not_allowed' | 'work_item_not_found' | 'work_item_ended' | 'amount_slots_exhausted' | 'api_authentication_failed' | 'api_client_invalid' | 'api_nonce_replayed' | 'asset_not_found' | 'auth_rate_limited' | 'backup_list_unavailable' | 'backup_not_found' | 'backup_changed' | 'backup_unavailable' | 'maintenance_job_not_found' | 'maintenance_operation_conflict' | 'maintenance_in_progress' | 'maintenance_unavailable' | 'service_stopping' | 'candidate_not_found' | 'candidate_set_changed' | 'checkout_code_generation_failed' | 'checkout_code_not_found' | 'checkout_logo_not_found' | 'checkout_not_found' | 'csrf_invalid' | 'duplicate_json_key' | 'event_not_found' | 'financial_clock_unavailable' | 'financial_exception_not_found' | 'forwarded_header_invalid' | 'idempotency_conflict' | 'identity_already_initialized' | 'identity_not_initialized' | 'setup_token_invalid' | 'internal_error' | 'invalid_content_length' | 'invalid_credentials' | 'invalid_json' | 'ledger_conflict_action_not_allowed' | 'ledger_conflict_not_found' | 'ledger_conflict_operation_conflict' | 'ledger_conflict_state_conflict' | 'ledger_entry_not_found' | 'ledger_unavailable' | 'ledger_scan_unavailable' | 'match_not_found' | 'match_state_conflict' | 'merchant_order_no_conflict' | 'operation_conflict' | 'order_clock_unavailable' | 'order_not_found' | 'order_already_closed' | 'order_already_expired' | 'order_close_not_allowed' | 'origin_not_allowed' | 'password_unchanged' | 'current_password_incorrect' | 'password_work_busy' | 'provider_application_key_missing' | 'provider_application_key_rotation_not_supported' | 'provider_application_key_change_pending' | 'provider_application_key_change_conflict' | 'provider_application_key_verification_failed' | 'provider_switch_blocked' | 'public_checkout_rate_limited' | 'reconciliation_not_ready' | 'reconciliation_unavailable' | 'request_body_too_large' | 'request_body_unreadable' | 'return_url_invalid' | 'return_url_not_allowed' | 'route_not_found' | 'session_invalid' | 'settings_not_configured' | 'settings_revision_conflict' | 'settings_unavailable' | 'settings_validation_failed' | 'system_not_configured' | 'system_not_ready' | 'unsupported_media_type' | 'update_check_unavailable' | 'validation_failed' | 'webhook_delivery_not_found' | 'webhook_delivery_state_conflict' | 'webhook_payment_confirmation_revoked' | 'webhook_disabled' | 'webhook_operation_conflict' | 'webhook_signing_key_rollback' | 'webhook_signing_key_unavailable' | 'webhook_target_inactive' | 'webhook_target_invalid' | 'webhook_target_not_allowed' | 'webhook_unavailable' | 'site_not_found' | 'site_scope_conflict' | 'site_revision_conflict' | 'site_operation_conflict' | 'site_client_id_conflict' | 'site_has_history' | 'site_paused' | 'site_order_limit_exceeded' | 'site_secret_missing' | 'demo_read_only';
 export type ErrorEnvelope = {
     error: {
         code: ErrorCode;
@@ -1953,7 +1845,6 @@ export type CreatedTo = string;
 export type RequestId = string;
 export type OrderId = ResourceId;
 export type AdminOrigin = string;
-export type RuntimeSecretName2 = RuntimeSecretName;
 export type CandidateId = ResourceId;
 export type LedgerEntryId = ResourceId;
 export type PaymentMatchId = ResourceId;
@@ -2975,189 +2866,6 @@ export type CreateAdministratorTestPaymentResponses = {
     201: OrderEnvelope;
 };
 export type CreateAdministratorTestPaymentResponse = CreateAdministratorTestPaymentResponses[keyof CreateAdministratorTestPaymentResponses];
-export type UpdateCollectionSettingsData = {
-    body: CollectionSettingsRequest;
-    headers?: {
-        'X-Request-Id'?: string;
-        Origin?: string;
-    };
-    path?: never;
-    query?: never;
-    url: '/api/admin/v1/settings/collection';
-};
-export type UpdateCollectionSettingsErrors = {
-    400: ErrorEnvelope;
-    401: ErrorEnvelope;
-    403: ErrorEnvelope;
-    409: ErrorEnvelope;
-    410: ErrorEnvelope;
-    413: ErrorEnvelope;
-    415: ErrorEnvelope;
-    422: ErrorEnvelope;
-    503: ErrorEnvelope;
-};
-export type UpdateCollectionSettingsError = UpdateCollectionSettingsErrors[keyof UpdateCollectionSettingsErrors];
-export type UpdateCollectionSettingsResponses = {
-    200: RuntimeSettingsEnvelope;
-};
-export type UpdateCollectionSettingsResponse = UpdateCollectionSettingsResponses[keyof UpdateCollectionSettingsResponses];
-export type UpdateProviderSettingsData = {
-    body: ProviderSettingsRequest;
-    headers?: {
-        'X-Request-Id'?: string;
-        Origin?: string;
-    };
-    path?: never;
-    query?: never;
-    url: '/api/admin/v1/settings/provider';
-};
-export type UpdateProviderSettingsErrors = {
-    400: ErrorEnvelope;
-    401: ErrorEnvelope;
-    403: ErrorEnvelope;
-    409: ErrorEnvelope;
-    410: ErrorEnvelope;
-    413: ErrorEnvelope;
-    415: ErrorEnvelope;
-    422: ErrorEnvelope;
-    503: ErrorEnvelope;
-};
-export type UpdateProviderSettingsError = UpdateProviderSettingsErrors[keyof UpdateProviderSettingsErrors];
-export type UpdateProviderSettingsResponses = {
-    200: RuntimeSettingsEnvelope;
-};
-export type UpdateProviderSettingsResponse = UpdateProviderSettingsResponses[keyof UpdateProviderSettingsResponses];
-export type GenerateProviderApplicationKeyData = {
-    body: SettingsRevisionRequest;
-    headers?: {
-        'X-Request-Id'?: string;
-        Origin?: string;
-    };
-    path?: never;
-    query?: never;
-    url: '/api/admin/v1/settings/provider/application-key/actions/generate';
-};
-export type GenerateProviderApplicationKeyErrors = {
-    400: ErrorEnvelope;
-    401: ErrorEnvelope;
-    403: ErrorEnvelope;
-    409: ErrorEnvelope;
-    410: ErrorEnvelope;
-    413: ErrorEnvelope;
-    415: ErrorEnvelope;
-    422: ErrorEnvelope;
-    503: ErrorEnvelope;
-};
-export type GenerateProviderApplicationKeyError = GenerateProviderApplicationKeyErrors[keyof GenerateProviderApplicationKeyErrors];
-export type GenerateProviderApplicationKeyResponses = {
-    200: ProviderApplicationKeyGenerationEnvelope;
-    201: ProviderApplicationKeyGenerationEnvelope;
-};
-export type GenerateProviderApplicationKeyResponse = GenerateProviderApplicationKeyResponses[keyof GenerateProviderApplicationKeyResponses];
-export type RegenerateProviderApplicationKeyData = {
-    body: RegenerateProviderApplicationKeyRequest;
-    headers?: {
-        'X-Request-Id'?: string;
-        Origin?: string;
-    };
-    path?: never;
-    query?: never;
-    url: '/api/admin/v1/settings/provider/application-key/actions/regenerate';
-};
-export type RegenerateProviderApplicationKeyErrors = {
-    400: ErrorEnvelope;
-    401: ErrorEnvelope;
-    403: ErrorEnvelope;
-    409: ErrorEnvelope;
-    410: ErrorEnvelope;
-    413: ErrorEnvelope;
-    415: ErrorEnvelope;
-    422: ErrorEnvelope;
-    503: ErrorEnvelope;
-};
-export type RegenerateProviderApplicationKeyError = RegenerateProviderApplicationKeyErrors[keyof RegenerateProviderApplicationKeyErrors];
-export type RegenerateProviderApplicationKeyResponses = {
-    200: ProviderApplicationKeyGenerationEnvelope;
-    201: ProviderApplicationKeyGenerationEnvelope;
-};
-export type RegenerateProviderApplicationKeyResponse = RegenerateProviderApplicationKeyResponses[keyof RegenerateProviderApplicationKeyResponses];
-export type ActivateProviderApplicationKeyData = {
-    body: ActivateProviderApplicationKeyRequest;
-    headers?: {
-        'X-Request-Id'?: string;
-        Origin?: string;
-    };
-    path?: never;
-    query?: never;
-    url: '/api/admin/v1/settings/provider/application-key/actions/activate';
-};
-export type ActivateProviderApplicationKeyErrors = {
-    400: ErrorEnvelope;
-    401: ErrorEnvelope;
-    403: ErrorEnvelope;
-    409: ErrorEnvelope;
-    410: ErrorEnvelope;
-    413: ErrorEnvelope;
-    415: ErrorEnvelope;
-    422: ErrorEnvelope;
-    503: ErrorEnvelope;
-};
-export type ActivateProviderApplicationKeyError = ActivateProviderApplicationKeyErrors[keyof ActivateProviderApplicationKeyErrors];
-export type ActivateProviderApplicationKeyResponses = {
-    200: RuntimeSettingsEnvelope;
-};
-export type ActivateProviderApplicationKeyResponse = ActivateProviderApplicationKeyResponses[keyof ActivateProviderApplicationKeyResponses];
-export type DiscardProviderApplicationKeyData = {
-    body: ApplicationKeyChangeActionRequest;
-    headers?: {
-        'X-Request-Id'?: string;
-        Origin?: string;
-    };
-    path?: never;
-    query?: never;
-    url: '/api/admin/v1/settings/provider/application-key/actions/discard';
-};
-export type DiscardProviderApplicationKeyErrors = {
-    400: ErrorEnvelope;
-    401: ErrorEnvelope;
-    403: ErrorEnvelope;
-    409: ErrorEnvelope;
-    410: ErrorEnvelope;
-    413: ErrorEnvelope;
-    415: ErrorEnvelope;
-    422: ErrorEnvelope;
-    503: ErrorEnvelope;
-};
-export type DiscardProviderApplicationKeyError = DiscardProviderApplicationKeyErrors[keyof DiscardProviderApplicationKeyErrors];
-export type DiscardProviderApplicationKeyResponses = {
-    200: RuntimeSettingsEnvelope;
-};
-export type DiscardProviderApplicationKeyResponse = DiscardProviderApplicationKeyResponses[keyof DiscardProviderApplicationKeyResponses];
-export type UpdateNotificationSettingsData = {
-    body: NotificationSettingsRequest;
-    headers?: {
-        'X-Request-Id'?: string;
-        Origin?: string;
-    };
-    path?: never;
-    query?: never;
-    url: '/api/admin/v1/settings/notifications';
-};
-export type UpdateNotificationSettingsErrors = {
-    400: ErrorEnvelope;
-    401: ErrorEnvelope;
-    403: ErrorEnvelope;
-    409: ErrorEnvelope;
-    413: ErrorEnvelope;
-    415: ErrorEnvelope;
-    422: ErrorEnvelope;
-    503: ErrorEnvelope;
-};
-export type UpdateNotificationSettingsError = UpdateNotificationSettingsErrors[keyof UpdateNotificationSettingsErrors];
-export type UpdateNotificationSettingsResponses = {
-    200: RuntimeSettingsEnvelope;
-};
-export type UpdateNotificationSettingsResponse = UpdateNotificationSettingsResponses[keyof UpdateNotificationSettingsResponses];
 export type UpdateAdvancedSettingsData = {
     body: AdvancedSettingsRequest;
     headers?: {
@@ -3183,57 +2891,6 @@ export type UpdateAdvancedSettingsResponses = {
     200: RuntimeSettingsEnvelope;
 };
 export type UpdateAdvancedSettingsResponse = UpdateAdvancedSettingsResponses[keyof UpdateAdvancedSettingsResponses];
-export type RotateApiClientSecretData = {
-    body: SettingsRevisionRequest;
-    headers?: {
-        'X-Request-Id'?: string;
-        Origin?: string;
-    };
-    path?: never;
-    query?: never;
-    url: '/api/admin/v1/settings/api-key/actions/rotate';
-};
-export type RotateApiClientSecretErrors = {
-    400: ErrorEnvelope;
-    401: ErrorEnvelope;
-    403: ErrorEnvelope;
-    409: ErrorEnvelope;
-    413: ErrorEnvelope;
-    415: ErrorEnvelope;
-    422: ErrorEnvelope;
-    503: ErrorEnvelope;
-};
-export type RotateApiClientSecretError = RotateApiClientSecretErrors[keyof RotateApiClientSecretErrors];
-export type RotateApiClientSecretResponses = {
-    201: ApiSecretRotationEnvelope;
-};
-export type RotateApiClientSecretResponse = RotateApiClientSecretResponses[keyof RotateApiClientSecretResponses];
-export type RotateWebhookSigningSecretData = {
-    body: SettingsRevisionRequest;
-    headers?: {
-        'X-Request-Id'?: string;
-        Origin?: string;
-    };
-    path?: never;
-    query?: never;
-    url: '/api/admin/v1/settings/notification-key/actions/rotate';
-};
-export type RotateWebhookSigningSecretErrors = {
-    400: ErrorEnvelope;
-    401: ErrorEnvelope;
-    403: ErrorEnvelope;
-    404: ErrorEnvelope;
-    409: ErrorEnvelope;
-    413: ErrorEnvelope;
-    415: ErrorEnvelope;
-    422: ErrorEnvelope;
-    503: ErrorEnvelope;
-};
-export type RotateWebhookSigningSecretError = RotateWebhookSigningSecretErrors[keyof RotateWebhookSigningSecretErrors];
-export type RotateWebhookSigningSecretResponses = {
-    201: WebhookSecretRotationEnvelope;
-};
-export type RotateWebhookSigningSecretResponse = RotateWebhookSigningSecretResponses[keyof RotateWebhookSigningSecretResponses];
 export type GetAdminAccessSettingsData = {
     body?: never;
     path?: never;
@@ -3324,35 +2981,6 @@ export type UpdateBackupSettingsResponses = {
     200: RuntimeSettingsEnvelope;
 };
 export type UpdateBackupSettingsResponse = UpdateBackupSettingsResponses[keyof UpdateBackupSettingsResponses];
-export type RevealRuntimeSecretData = {
-    body: {
-        [key: string]: never;
-    };
-    headers?: {
-        'X-Request-Id'?: string;
-        Origin?: string;
-    };
-    path: {
-        name: RuntimeSecretName;
-    };
-    query?: never;
-    url: '/api/admin/v1/settings/secrets/{name}/actions/reveal';
-};
-export type RevealRuntimeSecretErrors = {
-    400: ErrorEnvelope;
-    401: ErrorEnvelope;
-    403: ErrorEnvelope;
-    404: ErrorEnvelope;
-    413: ErrorEnvelope;
-    415: ErrorEnvelope;
-    422: ErrorEnvelope;
-    503: ErrorEnvelope;
-};
-export type RevealRuntimeSecretError = RevealRuntimeSecretErrors[keyof RevealRuntimeSecretErrors];
-export type RevealRuntimeSecretResponses = {
-    200: SecretRevealEnvelope;
-};
-export type RevealRuntimeSecretResponse = RevealRuntimeSecretResponses[keyof RevealRuntimeSecretResponses];
 export type ExportAdministratorOrdersData = {
     body: {
         api_client_id?: string;
@@ -3414,29 +3042,6 @@ export type ListAdministratorOrdersResponses = {
     200: AdminOrderPageEnvelope;
 };
 export type ListAdministratorOrdersResponse = ListAdministratorOrdersResponses[keyof ListAdministratorOrdersResponses];
-export type GetAdministratorOrderByMerchantNumberData = {
-    body?: never;
-    headers?: {
-        'X-Request-Id'?: string;
-    };
-    path: {
-        merchantOrderNo: MerchantOrderNumber;
-    };
-    query: {
-        api_client_id: string;
-    };
-    url: '/api/admin/v1/orders/by-merchant-no/{merchantOrderNo}';
-};
-export type GetAdministratorOrderByMerchantNumberErrors = {
-    401: ErrorEnvelope;
-    404: ErrorEnvelope;
-    503: ErrorEnvelope;
-};
-export type GetAdministratorOrderByMerchantNumberError = GetAdministratorOrderByMerchantNumberErrors[keyof GetAdministratorOrderByMerchantNumberErrors];
-export type GetAdministratorOrderByMerchantNumberResponses = {
-    200: AdminOrderDetailEnvelope;
-};
-export type GetAdministratorOrderByMerchantNumberResponse = GetAdministratorOrderByMerchantNumberResponses[keyof GetAdministratorOrderByMerchantNumberResponses];
 export type GetAdministratorOrderData = {
     body?: never;
     headers?: {
@@ -3900,26 +3505,6 @@ export type CreateManualSettlementResponses = {
     200: FinancialDecisionEnvelope;
 };
 export type CreateManualSettlementResponse = CreateManualSettlementResponses[keyof CreateManualSettlementResponses];
-export type RecordCollectedRefundDebitData = {
-    body: LinkedFinancialDecision;
-    headers?: {
-        'X-Request-Id'?: string;
-        Origin?: string;
-    };
-    path?: never;
-    query?: never;
-    url: '/api/admin/v1/reconciliation/refunds';
-};
-export type RecordCollectedRefundDebitErrors = {
-    400: ErrorEnvelope;
-    401: ErrorEnvelope;
-    403: ErrorEnvelope;
-    410: ErrorEnvelope;
-    413: ErrorEnvelope;
-    415: ErrorEnvelope;
-    422: ErrorEnvelope;
-};
-export type RecordCollectedRefundDebitError = RecordCollectedRefundDebitErrors[keyof RecordCollectedRefundDebitErrors];
 export type ListWebhookDeliveriesData = {
     body?: never;
     headers?: {
@@ -4994,29 +4579,6 @@ export type SiteCreateAdministratorTestPaymentResponses = {
     201: OrderEnvelope;
 };
 export type SiteCreateAdministratorTestPaymentResponse = SiteCreateAdministratorTestPaymentResponses[keyof SiteCreateAdministratorTestPaymentResponses];
-export type SiteGetAdministratorOrderByMerchantNumberData = {
-    body?: never;
-    headers?: {
-        'X-Request-Id'?: string;
-    };
-    path: {
-        clientId: string;
-        merchantOrderNo: MerchantOrderNumber;
-    };
-    query?: never;
-    url: '/api/admin/v1/sites/{clientId}/orders/by-merchant-no/{merchantOrderNo}';
-};
-export type SiteGetAdministratorOrderByMerchantNumberErrors = {
-    401: ErrorEnvelope;
-    404: ErrorEnvelope;
-    409: ErrorEnvelope;
-    503: ErrorEnvelope;
-};
-export type SiteGetAdministratorOrderByMerchantNumberError = SiteGetAdministratorOrderByMerchantNumberErrors[keyof SiteGetAdministratorOrderByMerchantNumberErrors];
-export type SiteGetAdministratorOrderByMerchantNumberResponses = {
-    200: AdminOrderDetailEnvelope;
-};
-export type SiteGetAdministratorOrderByMerchantNumberResponse = SiteGetAdministratorOrderByMerchantNumberResponses[keyof SiteGetAdministratorOrderByMerchantNumberResponses];
 export type SiteGetAdministratorOrderData = {
     body?: never;
     headers?: {
@@ -5559,11 +5121,6 @@ export type ListSiteOverviewErrors = {
 export type ListSiteOverviewError = ListSiteOverviewErrors[keyof ListSiteOverviewErrors];
 export type ListSiteOverviewResponses = {
     200: {
-        period: {
-            from: string;
-            to: string;
-        };
-        max_confirmed_amount_cents: number;
         total_confirmed_amount_cents?: number;
         total_sites?: number;
         data: Array<{

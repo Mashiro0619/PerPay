@@ -12,14 +12,12 @@ export const HTTP_ERROR_CODES = Object.freeze([
   "alipay_account_in_use",
   "alipay_account_app_conflict",
   "alipay_account_not_configured",
-  "alipay_settings_moved",
   "site_collection_required",
   "site_collection_invalid",
   "admin_ip_not_allowed",
   "admin_operation_conflict",
   "refund_mark_version_conflict",
   "refund_mark_not_allowed",
-  "refund_recording_retired",
   "work_item_not_found",
   "work_item_ended",
   "amount_slots_exhausted",
@@ -91,7 +89,6 @@ export const HTTP_ERROR_CODES = Object.freeze([
   "return_url_invalid",
   "return_url_not_allowed",
   "route_not_found",
-  "secret_not_found",
   "session_invalid",
   "settings_not_configured",
   "settings_revision_conflict",
@@ -123,7 +120,6 @@ export const HTTP_ERROR_CODES = Object.freeze([
   "site_order_limit_exceeded",
   "site_secret_missing",
   "demo_read_only",
-  "site_settings_moved",
 ] as const);
 
 export type HttpErrorCode = (typeof HTTP_ERROR_CODES)[number];

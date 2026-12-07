@@ -13,7 +13,7 @@ import { SiteSecretCipher } from "./crypto.ts";
 import { checkoutLogoVersion } from "../shared/checkout-logo.ts";
 import {
   changeSiteClientIdInputSchema, fingerprintSiteClientIdChange,
-  fingerprintSiteCreationPayload, legacySiteCreationFingerprints,
+  fingerprintSiteCreationPayload,
   createSiteInputSchema, generateSiteClientId, siteClientIdSchema, siteConfigurationSchema,
   sitePolicySchema, updateSiteDefaultsInputSchema, updateSiteInputSchema,
   type SiteConfiguration, type SitePolicy, type SiteSnapshot,
@@ -124,7 +124,6 @@ export class SiteStore {
     input: unknown,
     audit: SettingsAuditContext,
     now = Date.now(),
-    options?: { readonly rawInput: unknown },
   ): SiteSnapshot {
     const parsed = createSiteInputSchema.parse(input);
     if (parsed.configuration.notifications_enabled) throw new SiteError("site_secret_missing", "请先创建网站并生成通知签名密钥，再开启通知。");
@@ -132,10 +131,7 @@ export class SiteStore {
     return this.#database.write(connection => {
       const previous = connection.prepare("SELECT client_id, request_fingerprint FROM site_creation_requests WHERE operation_id = ?").get(parsed.operation_id) as { client_id: string; request_fingerprint: string } | undefined;
       if (previous) {
-        if (
-          previous.request_fingerprint !== fingerprint &&
-          !legacySiteCreationFingerprints(options?.rawInput ?? input, parsed).includes(previous.request_fingerprint)
-        ) {
+        if (previous.request_fingerprint !== fingerprint) {
           throw new SiteError("site_operation_conflict", "创建请求已用于其他网站配置。");
         }
         const row = connection.prepare(siteSelect(connection) + " WHERE site.client_id = ?").get(previous.client_id) as unknown as SiteRow | undefined;

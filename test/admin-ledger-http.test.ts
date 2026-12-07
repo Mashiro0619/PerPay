@@ -5,7 +5,7 @@ import { describe, it } from "node:test";
 
 import { AppDatabase } from "../src/database/database.ts";
 import { createApp } from "../src/http/app.ts";
-import { encodeAdminLedgerCursor, readAdminLedgerPageQuery, resolveAdminLedgerEnvironment } from "../src/http/admin-ledger-query.ts";
+import { encodeAdminLedgerCursor, readAdminLedgerPageQuery } from "../src/http/admin-ledger-query.ts";
 import type { AdminLedgerDetail, AdminLedgerSummary } from "../src/ledger/admin-query.ts";
 import type { LedgerStore } from "../src/ledger/store.ts";
 import { providerEndpoint } from "../src/settings/model.ts";
@@ -226,25 +226,15 @@ describe("administrator read-only ledger HTTP", () => {
       const { settings: _settings, ...withoutSettings } = f.services;
       const fallback = createApp({ ...withoutSettings, startedAt: new Date(0) });
       const fallbackPage = await (await fallback.request(PATH, { headers })).json() as Page;
-      assert.equal(fallbackPage.environment, "SANDBOX");
-      assert.deepEqual(fallbackPage.data.map(item => item.ledger_entry_id), [sandbox.ledgerEntryId]);
+      assert.equal(fallbackPage.environment, null);
+      assert.ok(fallbackPage.data.some(item => item.ledger_entry_id === sandbox.ledgerEntryId));
       const query = readAdminLedgerPageQuery(new URLSearchParams("limit=1"), "PRODUCTION");
       const cursor = encodeAdminLedgerCursor({ occurred_at_ms: 1, external_event_id: "same-event" }, query)!;
       assert.equal((await fallback.request(PATH + "?limit=1&cursor=" + cursor, { headers })).status, 422);
-      assert.equal(resolveAdminLedgerEnvironment(f.database, () => { throw new Error("configuration unavailable"); }), "SANDBOX");
       const empty = await AppDatabase.open(join(f.directory, "empty.sqlite"), { masterKey: f.services.config.masterKey });
       try {
         const emptyApp = createApp({ ...withoutSettings, database: empty, startedAt: new Date(0) });
         assert.deepEqual(await (await emptyApp.request(PATH, { headers })).json(), { data: [], page: { next_cursor: null }, environment: null });
-        // A retained binding without an activation still identifies the readable environment.
-        const binding = f.database.read(db => db.prepare("SELECT * FROM provider_account_bindings WHERE provider_account_key = ?").get(key))!;
-        empty.write(db => db.prepare(`INSERT INTO provider_account_bindings
-          (provider_account_key, provider_kind, provider_endpoint, external_account_id,
-           identity_fingerprint_version, identity_fingerprint, bound_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-          .run(binding.provider_account_key!, binding.provider_kind!, binding.provider_endpoint!, binding.external_account_id!,
-            binding.identity_fingerprint_version!, binding.identity_fingerprint!, binding.bound_at!));
-        assert.equal(resolveAdminLedgerEnvironment(empty, () => null), "SANDBOX");
-        assert.equal((await emptyApp.request(PATH, { headers })).status, 200);
       } finally { empty.close(); }
     });
   });

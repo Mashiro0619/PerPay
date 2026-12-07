@@ -36,30 +36,6 @@ function endpointEnvironment(endpoint: unknown): ProviderEnvironment | null {
   return null;
 }
 
-/** Historical evidence stays readable when provider configuration is unavailable. */
-export function resolveAdminLedgerEnvironment(
-  database: ReadDatabase,
-  currentEnvironment: () => ProviderEnvironment | null | undefined,
-): ProviderEnvironment | null {
-  try {
-    const environment = currentEnvironment();
-    if (environment === "PRODUCTION" || environment === "SANDBOX") return environment;
-  } catch {
-    // Only configuration lookup may fall back; database read failures still propagate.
-  }
-  return database.read(db => {
-    const row = db.prepare(`SELECT provider_endpoint FROM (
-      SELECT binding.provider_endpoint, 0 AS priority, activation.sequence AS position
-        FROM provider_account_activations AS activation
-        JOIN provider_account_bindings AS binding USING (provider_account_key)
-      UNION ALL
-      SELECT provider_endpoint, 1 AS priority, bound_at AS position
-        FROM provider_account_bindings
-    ) ORDER BY priority, position DESC, provider_endpoint LIMIT 1`).get();
-    return endpointEnvironment(row?.provider_endpoint);
-  });
-}
-
 /** Detail lookup follows the real source identity, independent of current settings. */
 export function adminLedgerEntryEnvironment(database: ReadDatabase, ledgerEntryId: string): ProviderEnvironment | null {
   return database.read(db => endpointEnvironment(db.prepare(`
