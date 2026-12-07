@@ -86,10 +86,10 @@ function recorder(ledger: LedgerStore, key: () => string, tick: () => number) {
   };
 }
 
-function fixture(_indexes = true, initialTime = Date.now()) {
+function fixture(_indexes = true, initialTime?: number) {
   const f = createSiteFixture();
   const ledger = new LedgerStore(f.owner);
-  let clock = initialTime, key = "";
+  let clock = initialTime ?? Date.now(), key = "";
   const tick = () => ++clock;
   f.owner.write(db => db.prepare("INSERT INTO checkout_token_keys(key_version, key_material, activated_at, retired_at) VALUES (1, ?, ?, NULL)").run(randomBytes(32), tick()));
   const orders = new OrderStore(f.owner, tick);
