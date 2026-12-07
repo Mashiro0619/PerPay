@@ -3,7 +3,7 @@
   const media = window.matchMedia("(prefers-color-scheme: dark)");
   const listeners = new Set();
   const valid = (value) => value === "light" || value === "dark" || value === "system";
-  const allowStored = document.documentElement.dataset.themeToggle !== "false";
+  const allowStored = document.querySelector('meta[name="perpay-theme-toggle"]')?.getAttribute("content") !== "false";
   let stored = null;
   if (allowStored) {
     try { stored = window.localStorage.getItem(key); } catch {}

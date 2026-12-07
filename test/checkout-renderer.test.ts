@@ -457,7 +457,8 @@ describe("public checkout SSR", () => {
       qrImageUrl: null,
       initialError: null,
     });
-    assert.match(hiddenToggleHtml, /<html lang="zh-CN" data-theme-toggle="false">/);
+    assert.match(hiddenToggleHtml, /<html lang="zh-CN"><head>/);
+    assert.match(hiddenToggleHtml, /<meta name="perpay-theme-toggle" content="false">/);
 
     const visibleToggleHtml = renderCheckoutPage({
       checkoutToken: "pct1_theme_on",
@@ -469,5 +470,6 @@ describe("public checkout SSR", () => {
       initialError: null,
     });
     assert.match(visibleToggleHtml, /<html lang="zh-CN"><head>/);
+    assert.doesNotMatch(visibleToggleHtml, /perpay-theme-toggle/);
   });
 });

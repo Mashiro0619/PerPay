@@ -165,13 +165,15 @@ export function renderCheckoutPage(input: CheckoutPageInput): string {
       ? '<link rel="preload" as="image" href="' + escapeHtml(initial.qrUrl) + '" fetchpriority="high">'
       : "";
   const showThemeToggle = orderDisplay?.show_theme_toggle ?? false;
-  const themeToggleAttr = showThemeToggle ? "" : ' data-theme-toggle="false"';
+  const themeToggleMeta = showThemeToggle
+    ? ""
+    : '<meta name="perpay-theme-toggle" content="false">';
   return (
     '<!doctype html><html lang="' +
     escapeHtml(resolvedLocale) +
-    '"' +
-    themeToggleAttr +
-    '><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="text-scale" content="scale"><meta name="color-scheme" content="light dark"><meta name="theme-color" content="#ffffff"><meta name="robots" content="noindex, nofollow, noarchive"><title>' +
+    '"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="text-scale" content="scale"><meta name="color-scheme" content="light dark"><meta name="theme-color" content="#ffffff"><meta name="robots" content="noindex, nofollow, noarchive">' +
+    themeToggleMeta +
+    "<title>" +
     escapeHtml(title) +
     '</title>' +
     faviconTag +

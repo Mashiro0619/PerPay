@@ -582,7 +582,7 @@ describe("WebhookStore", () => {
   });
 
   it("matches exact HTTP status codes and 'HTTP <code>' searches without substring false positives", async () => {
-    await withWebhookContext(({ store }) => {
+    await withWebhookContext(({ store, order }) => {
       assert.equal(store.materialize(10, DELIVERY_TIME), 1);
       const leased = store.claimNext({
         clientId: API_CLIENT_ID,
@@ -591,6 +591,30 @@ describe("WebhookStore", () => {
         maximumAttempts: 5,
       });
       assert.ok(leased);
+      const searchableText = [
+        leased.delivery.deliveryId,
+        leased.delivery.eventId,
+        order.order.orderId,
+        order.order.merchantOrderNo,
+        order.order.productName,
+        TARGET_URL,
+        "http_status_rejected",
+      ].join("|");
+      const pickStatus = (candidates: readonly number[]) => {
+        const picked = candidates.find((code) => {
+          const text = String(code);
+          return (
+            !searchableText.includes(text) &&
+            !searchableText.includes(text.slice(0, 2)) &&
+            !searchableText.includes(text.slice(1))
+          );
+        });
+        assert.ok(picked !== undefined, "expected a candidate status code absent from generated IDs");
+        return picked;
+      };
+      const failStatus = pickStatus([502, 503, 504, 418, 429, 422, 409, 408, 405, 403, 400, 511, 521, 531, 541, 561, 571, 581, 591]);
+      const failText = String(failStatus);
+
       store.completeAttempt({
         deliveryId: leased.delivery.deliveryId,
         attemptId: leased.attempt.attemptId,
@@ -600,7 +624,7 @@ describe("WebhookStore", () => {
         maximumAttempts: 5,
         retryBaseMilliseconds: 60_000,
         retryMaximumMilliseconds: 60_000,
-        httpStatus: 502,
+        httpStatus: failStatus,
         responseBytes: 12,
         responseFingerprint: "a".repeat(64),
         resolvedAddressesFingerprint: "b".repeat(64),
@@ -611,15 +635,16 @@ describe("WebhookStore", () => {
       const search = (q: string) =>
         store.listDeliveries({ limit: 10, query: { q, sortBy: "created_at", sortOrder: "desc" } }).deliveries.length;
 
-      assert.equal(search("502"), 1);
-      assert.equal(search("HTTP 502"), 1);
-      assert.equal(search("http 502"), 1);
-      // Partial digits must NOT falsely match HTTP 502.
-      assert.equal(search("50"), 0);
-      assert.equal(search("02"), 0);
-      assert.equal(search("200"), 0);
+      assert.equal(search(failText), 1);
+      assert.equal(search(`HTTP ${failText}`), 1);
+      assert.equal(search(`http ${failText}`), 1);
+      // Partial digits must NOT falsely match the HTTP status code.
+      assert.equal(search(failText.slice(0, 2)), 0);
+      assert.equal(search(failText.slice(1)), 0);
+      assert.equal(search(`HTTP ${failText.slice(0, 2)}`), 0);
+      assert.equal(search("HTTP 200"), 0);
 
-      // Once a later attempt succeeds with 200, searching 502 no longer matches and 200 matches.
+      // Once a later attempt succeeds with 200, searching the failed status no longer matches and 200 matches.
       const leased2 = store.claimNext({
         clientId: API_CLIENT_ID,
         now: DELIVERY_TIME + 61_000,
@@ -645,9 +670,10 @@ describe("WebhookStore", () => {
       });
       assert.equal(search("200"), 1);
       assert.equal(search("HTTP 200"), 1);
-      assert.equal(search("502"), 0);
-      assert.equal(search("20"), 0);
-      assert.equal(search("00"), 0);
+      assert.equal(search(failText), 0);
+      assert.equal(search("HTTP 20"), 0);
+      if (!searchableText.includes("20")) assert.equal(search("20"), 0);
+      if (!searchableText.includes("00")) assert.equal(search("00"), 0);
     });
   });
 });
