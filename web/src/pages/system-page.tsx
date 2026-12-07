@@ -13,7 +13,6 @@ import {
   ExternalLinkIcon,
   MoreHorizontalIcon,
   RefreshCwIcon,
-  RocketIcon,
   RotateCcwIcon,
   ScaleIcon,
   SendIcon,
@@ -46,19 +45,6 @@ import {
   type MaintenanceState,
   type ManagedBackupFile,
 } from "@/api/maintenance";
-import {
-  applySelfUpdate,
-  buildOneLineUpgradeCommand,
-  clearActiveSelfUpdateHint,
-  getSelfUpdateStatus,
-  readActiveSelfUpdateHint,
-  SELF_UPDATE_DOCS_URL,
-  selfUpdateStatusKey,
-  UPDATER_ENABLE_COMMAND,
-  writeActiveSelfUpdateHint,
-  type SelfUpdateStatus,
-} from "@/api/self-update";
-import { useSystemName } from "@/branding";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { CopyText } from "@/components/copy-text";
 import { DataTable, type ColumnDef } from "@/components/data-table";
@@ -70,7 +56,6 @@ import { StatusPill } from "@/components/status-badge";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import {
   CodeBlock,
   CodeBlockActions,
@@ -97,7 +82,6 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -117,10 +101,16 @@ import {
   MAINTENANCE_STATUS_META,
   OFFICIAL_UPDATE_DISABLED_LABEL,
   SCAN_KIND_LABEL,
-  SELF_UPDATE_UNAVAILABLE_LABEL,
-  UPDATE_STAGE_LABEL,
 } from "@/lib/labels";
 import { createdDatePreset } from "../../../src/shared/created-dates";
+import { isReleaseVersion } from "../../../src/shared/release-version";
+
+function buildOneLineUpgradeCommand(version: string): string {
+  if (!isReleaseVersion(version)) {
+    throw new RangeError("目标版本号格式无效");
+  }
+  return `sed -i 's|^x-perpay-image:.*|x-perpay-image: \\&perpay-image ghcr.io/mashiro0619/perpay:${version}|' docker-compose.yml && docker compose pull && docker compose up -d`;
+}
 
 type SystemLegacyTab = "status" | "backups" | "archives" | "update";
 type DataTab = "backups" | "archives";
@@ -132,7 +122,6 @@ function parseDataTab(raw: string | null, defaultTab: SystemLegacyTab): DataTab 
 }
 
 export function SystemPage({ defaultTab = "status" }: { defaultTab?: SystemLegacyTab }) {
-  const systemName = useSystemName();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const dataTab = parseDataTab(searchParams.get("tab"), defaultTab);
@@ -157,10 +146,6 @@ export function SystemPage({ defaultTab = "status" }: { defaultTab?: SystemLegac
 
   const [updateChannel, setUpdateChannel] = useState<"stable" | "prerelease">("stable");
   const [refreshingUpdate, setRefreshingUpdate] = useState(false);
-  const [applyOpen, setApplyOpen] = useState(false);
-  const [backupBeforeUpdate, setBackupBeforeUpdate] = useState(true);
-  const [applyingUpdate, setApplyingUpdate] = useState(false);
-  const [updateHint, setUpdateHint] = useState(() => readActiveSelfUpdateHint());
 
   const setDataTab = (next: string) => {
     const t: DataTab = next === "archives" ? "archives" : "backups";
@@ -197,13 +182,6 @@ export function SystemPage({ defaultTab = "status" }: { defaultTab?: SystemLegac
     staleTime: 5 * 60_000,
     queryFn: ({ signal }) =>
       result(api.checkOfficialUpdate({ query: { channel: updateChannel, refresh: false }, signal })),
-  });
-
-  const selfUpdateQuery = useQuery<SelfUpdateStatus>({
-    queryKey: selfUpdateStatusKey,
-    enabled: !restoreHold,
-    refetchInterval: (q) => (q.state.data?.active_job || updateHint ? 2000 : false),
-    queryFn: ({ signal }) => getSelfUpdateStatus(signal),
   });
 
   useEffect(() => {
@@ -252,16 +230,6 @@ export function SystemPage({ defaultTab = "status" }: { defaultTab?: SystemLegac
       window.clearInterval(timer);
     };
   }, [trackedJobId]);
-
-  useEffect(() => {
-    const su = selfUpdateQuery.data;
-    if (updateHint && su && !su.active_job) {
-      if (su.latest_job?.id === updateHint.id || su.current_version === updateHint.target_version) {
-        clearActiveSelfUpdateHint();
-        setUpdateHint(null);
-      }
-    }
-  }, [selfUpdateQuery.data, updateHint]);
 
   const serverActiveJob = maintenanceQuery.data?.active ?? null;
   const serverLatestJob = maintenanceQuery.data?.latest ?? null;
@@ -494,45 +462,6 @@ export function SystemPage({ defaultTab = "status" }: { defaultTab?: SystemLegac
   };
 
   const official = officialUpdateQuery.data?.data;
-  const selfUpdate = selfUpdateQuery.data;
-
-  const handleApplySelfUpdate = async () => {
-    if (!official || official.status === "disabled") return;
-    const createBackup = Boolean(selfUpdate?.can_backup && backupBeforeUpdate);
-    setApplyingUpdate(true);
-    try {
-      const opId = getOpKey({
-        kind: "self-update",
-        target: official.latest_version,
-        backup: createBackup,
-      });
-      const job = await applySelfUpdate({
-        operation_id: opId,
-        target_version: official.latest_version,
-        create_backup: createBackup,
-      });
-      getOpKey.reset();
-      const hint = {
-        id: job.id,
-        target_version: job.target_version,
-        previous_version: job.previous_version,
-        create_backup: createBackup,
-      };
-      writeActiveSelfUpdateHint(hint);
-      setUpdateHint(hint);
-      setApplyOpen(false);
-      toast.add({ title: `已开始更新至 ${job.target_version}`, type: "info" });
-      await selfUpdateQuery.refetch();
-    } catch (err) {
-      toast.add({
-        title: "启动更新失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setApplyingUpdate(false);
-    }
-  };
 
   const manualUpgradeCmd = useMemo(() => {
     if (!official || official.status === "disabled") return null;
@@ -1165,109 +1094,21 @@ export function SystemPage({ defaultTab = "status" }: { defaultTab?: SystemLegac
                       更新说明
                       <ExternalLinkIcon data-icon="inline-end" aria-hidden="true" />
                     </Button>
-                    {official.status === "update_available" &&
-                      selfUpdate?.enabled &&
-                      !demoReadOnly &&
-                      !restoreHold && (
-                        <Button
-                          type="button"
-                          size="xs"
-                          disabled={Boolean(selfUpdate.active_job)}
-                          onClick={() => setApplyOpen(true)}
-                        >
-                          <RocketIcon data-icon="inline-start" aria-hidden="true" />
-                          一键更新
-                        </Button>
-                      )}
                   </div>
                 </div>
               ) : null}
 
-              {(selfUpdate?.active_job || selfUpdate?.latest_job) && (
-                <div className="flex flex-col gap-1 rounded-lg border border-border/75 p-3 text-xs">
-                  {(() => {
-                    const job = selfUpdate.active_job ?? selfUpdate.latest_job!;
-                    return (
-                      <>
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="min-w-0 font-mono font-medium wrap-anywhere">
-                            {job.previous_version} → {job.target_version}
-                          </span>
-                          <StatusPill
-                            spec={
-                              MAINTENANCE_STATUS_META[job.status] ?? {
-                                label: job.status,
-                                tone: "muted",
-                              }
-                            }
-                            size="xs"
-                          />
-                        </div>
-                        <span className="text-muted-foreground wrap-anywhere">
-                          {UPDATE_STAGE_LABEL[job.stage] ?? job.stage} · {job.message}
-                        </span>
-                        {job.error && (
-                          <span className="text-danger-foreground wrap-anywhere">{job.error}</span>
-                        )}
-                      </>
-                    );
-                  })()}
-                </div>
-              )}
-
-              {selfUpdate &&
-                !selfUpdate.enabled &&
-                selfUpdate.unavailable_reason && (
-                  <p className="text-xs leading-relaxed text-muted-foreground">
-                    {SELF_UPDATE_UNAVAILABLE_LABEL[selfUpdate.unavailable_reason] ??
-                      "在线自动更新当前不可用。"}
-                  </p>
-                )}
-
-              {((manualUpgradeCmd && official?.status === "update_available") ||
-                (selfUpdate &&
-                  !selfUpdate.enabled &&
-                  selfUpdate.unavailable_reason !== "demo_read_only")) && (
+              {manualUpgradeCmd && official?.status === "update_available" && (
                 <Disclosure label="Docker 升级命令">
-                  <div className="flex flex-col gap-3">
-                    {manualUpgradeCmd && official?.status === "update_available" && (
-                      <CodeBlock size="sm">
-                        <CodeBlockHeader>
-                          <CodeBlockTitle>手动升级</CodeBlockTitle>
-                          <CodeBlockActions>
-                            <CodeBlockCopyButton value={manualUpgradeCmd} />
-                          </CodeBlockActions>
-                        </CodeBlockHeader>
-                        <CodeBlockContent wrap>{manualUpgradeCmd}</CodeBlockContent>
-                      </CodeBlock>
-                    )}
-                    {selfUpdate &&
-                      !selfUpdate.enabled &&
-                      selfUpdate.unavailable_reason !== "demo_read_only" && (
-                        <div className="flex flex-col gap-1.5 text-xs text-muted-foreground">
-                          <div className="flex items-center justify-between">
-                            <span>启用在线自动更新服务</span>
-                            <a
-                              href={SELF_UPDATE_DOCS_URL}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="underline underline-offset-4 hover:text-foreground"
-                            >
-                              文档
-                            </a>
-                          </div>
-                          <CodeBlock size="sm">
-                            <CodeBlockHeader>
-                              <CodeBlockTitle>docker compose</CodeBlockTitle>
-                              <CodeBlockActions>
-                                <CodeBlockCopyButton value={UPDATER_ENABLE_COMMAND} />
-                              </CodeBlockActions>
-                            </CodeBlockHeader>
-                            <CodeBlockContent wrap>{UPDATER_ENABLE_COMMAND}</CodeBlockContent>
-                          </CodeBlock>
-                        </div>
-                      )}
-                  </div>
+                  <CodeBlock size="sm">
+                    <CodeBlockHeader>
+                      <CodeBlockTitle>手动升级</CodeBlockTitle>
+                      <CodeBlockActions>
+                        <CodeBlockCopyButton value={manualUpgradeCmd} />
+                      </CodeBlockActions>
+                    </CodeBlockHeader>
+                    <CodeBlockContent wrap>{manualUpgradeCmd}</CodeBlockContent>
+                  </CodeBlock>
                 </Disclosure>
               )}
             </div>
@@ -1622,50 +1463,6 @@ export function SystemPage({ defaultTab = "status" }: { defaultTab?: SystemLegac
               </Button>
             </DialogFooter>
           </form>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog open={applyOpen} onOpenChange={(o) => !applyingUpdate && setApplyOpen(o)}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader className="min-w-0 pr-8">
-            <DialogTitle className="leading-snug">确认在线更新</DialogTitle>
-            <DialogDescription>
-              将把 {systemName} 从 {official?.current_version} 更新至{" "}
-              {official && official.status !== "disabled" ? official.latest_version : ""}
-              ，期间服务会短暂重启；若健康检查失败将自动回滚。
-            </DialogDescription>
-          </DialogHeader>
-          {selfUpdate?.can_backup && (
-            <div className="flex items-center gap-2">
-              <Checkbox
-                id="upd-backup"
-                checked={backupBeforeUpdate}
-                disabled={applyingUpdate}
-                onCheckedChange={(c) => setBackupBeforeUpdate(Boolean(c))}
-              />
-              <Label htmlFor="upd-backup" className="cursor-pointer font-normal">
-                更新前自动创建数据库备份（推荐）
-              </Label>
-            </div>
-          )}
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={applyingUpdate}
-              onClick={() => setApplyOpen(false)}
-            >
-              取消
-            </Button>
-            <Button
-              type="button"
-              disabled={applyingUpdate}
-              onClick={() => void handleApplySelfUpdate()}
-            >
-              {applyingUpdate && <Spinner data-icon="inline-start" aria-hidden="true" />}
-              开始更新
-            </Button>
-          </DialogFooter>
         </DialogContent>
       </Dialog>
     </PageShell>

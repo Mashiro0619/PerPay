@@ -145,7 +145,6 @@ import {
   type OfficialUpdateChannel,
   type OfficialUpdateResult,
 } from "../update/checker.ts";
-import { SelfUpdateError, SelfUpdateService, selfUpdateApplyRequestSchema } from "../update/self-update.ts";
 import { PublicCheckoutRateLimiter } from "./public-checkout-rate-limit.ts";
 import { parseStrictJson, StrictJsonError } from "./strict-json.ts";
 import {
@@ -287,7 +286,6 @@ export interface AppDependencies {
   readonly updateChecker?: {
     check(channel?: OfficialUpdateChannel, options?: { refresh?: boolean }): Promise<OfficialUpdateResult>;
   } | undefined;
-  readonly selfUpdate?: (Pick<SelfUpdateService, "status" | "apply"> & Partial<Pick<SelfUpdateService, "guardMaintenanceStart">>) | undefined;
   readonly backupHealth?: (() => BackupHealth | PromiseLike<BackupHealth>) | undefined;
   readonly ledger?: LedgerStore | undefined;
   readonly ledgerNextRunAt?: (() => number | null) | undefined;
@@ -393,12 +391,6 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   const probeOperations = new HealthProbeCache<OperationalSummaries>();
   const adminFrontend = loadAdminFrontend();
   const updateChecker = dependencies.updateChecker ?? new OfficialUpdateChecker();
-  const selfUpdate = dependencies.selfUpdate ?? new SelfUpdateService({
-    updaterConfig: dependencies.config.updater,
-    maintenance: dependencies.maintenance,
-    demoMode: dependencies.demoMode,
-    clock: dependencies.clock,
-  });
   const backupCatalog = createBackupCatalogProvider(dependencies.config.backupDir);
 
   app.use("*", async (context, next) => {
@@ -813,11 +805,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     const request = await readJson(context, maintenanceRequestSchema, MAX_JSON_BODY_BYTES);
     const session = requireCurrentSession(context, dependencies.identity);
     if (!dependencies.maintenance) throw new MaintenanceError(503, "maintenance_unavailable", "维护服务尚未启动");
-    const startMaintenance = () =>
-      dependencies.maintenance!.start(request, { session, address: remoteAddress(context, dependencies.config.trustedProxy) });
-    const job = selfUpdate.guardMaintenanceStart
-      ? await selfUpdate.guardMaintenanceStart(startMaintenance)
-      : startMaintenance();
+    const job = dependencies.maintenance.start(request, { session, address: remoteAddress(context, dependencies.config.trustedProxy) });
     const details = {
       kind: job.kind,
       ...(request.kind === "ARCHIVE" ? { before: request.before } : {}),
@@ -1064,38 +1052,6 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       if (!(error instanceof UpdateCheckUnavailable)) throw error;
       throw new HttpApiError(503, "update_check_unavailable", error.message, error.retryAfterSeconds);
     }
-  });
-
-  app.get("/api/admin/v1/system/update/status", adminSession, async (context) =>
-    context.json({ data: await selfUpdate.status() }),
-  );
-
-  app.post("/api/admin/v1/system/update/apply", adminSession, async (context) => {
-    requireSameOrigin(context, dependencies.config.publicOrigin);
-    requireCsrf(context, dependencies.identity, dependencies.config.secureCookies);
-    requireJsonContentType(context);
-    const request = await readJson(context, selfUpdateApplyRequestSchema, MAX_JSON_BODY_BYTES);
-    const session = requireCurrentSession(context, dependencies.identity);
-    const job = await selfUpdate.apply(request, {
-      session,
-      address: remoteAddress(context, dependencies.config.trustedProxy),
-    });
-    const updateDetails = {
-      target_version: job.target_version,
-      previous_version: job.previous_version,
-      create_backup: request.create_backup,
-    };
-    recordDeduplicatedAdminAudit(dependencies, context, {
-      actorId: session.session.username,
-      action: "system.update_requested",
-      subjectType: "instance",
-      subjectId: job.id,
-      dedupeSql: "SELECT 1 FROM (SELECT subject_id FROM audit_events WHERE action = 'system.update_requested' ORDER BY occurred_at DESC, sequence DESC LIMIT 50) WHERE subject_id = ? LIMIT 1",
-      dedupeKey: job.id,
-      failureEvent: "system_update_request_audit_failed",
-      details: updateDetails,
-    });
-    return context.json({ data: job }, 202);
   });
 
   app.get("/api/admin/v1/system/analytics", adminSession, (context) => {
@@ -2437,7 +2393,6 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   app.onError((error, context) => {
     if (error instanceof BackupDownloadError) return errorResponse(context, error.status, error.code, error.message);
     if (error instanceof MaintenanceError) return errorResponse(context, error.status, error.code, error.message);
-    if (error instanceof SelfUpdateError) return errorResponse(context, error.status, error.code, error.message);
     if (error instanceof HistoryArchiveError) return errorResponse(context,
       error.code === "archive_deleted" ? 410 : error.code === "archive_changed" || error.code === "archive_empty" || error.code === "archive_delete_pending" ? 409 : 404,
       error.code, error.message);

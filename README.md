@@ -131,11 +131,7 @@ docker compose ps
 
 ## 更新
 
-PerPay 支持两种更新方式；在后台 **运行状态 → 官方更新** 点击 **立即更新** 时会自动识别当前部署模式：
-
-### 方式 A：标准手动更新（默认）
-
-在后台 **系统设置 → 备份与恢复** 执行一次备份后，于 `docker-compose.yml` 所在目录运行：
+可在后台 **系统运维 → 版本与更新** 检查官方新版本并复制目标版本升级命令；升级前先执行一次备份，于 `docker-compose.yml` 所在目录运行：
 
 ```sh
 docker compose pull
@@ -144,15 +140,7 @@ docker compose up -d
 docker compose ps
 ```
 
-### 方式 B：后台在线一键更新（可选伴生更新器）
-
-如需在后台直接触发自动备份、镜像拉取、容器切换与失败自动回滚，启动时附加伴生更新器配置即可：
-
-```sh
-docker compose -f docker-compose.yml -f docker-compose.updater.yml up -d
-```
-
-版本固定、回滚条件及伴生更新器安全隔离说明见 [更新与回滚](docs/maintenance.md#固定版本与回滚) 与 [在线一键更新](docs/maintenance.md#在线一键更新)。
+版本固定与回滚条件见 [更新与回滚](docs/maintenance.md#固定版本与回滚)。
 
 ---
 

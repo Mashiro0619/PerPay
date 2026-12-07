@@ -178,12 +178,6 @@ export const MANUAL_SCAN_UNAVAILABLE_LABEL: Record<string, string> = {
   unavailable: "支付宝查账服务暂不可用",
 };
 
-export const SELF_UPDATE_UNAVAILABLE_LABEL: Record<string, string> = {
-  demo_read_only: "只读演示环境已禁用在线更新。",
-  not_configured: "未配置在线更新伴生服务，请使用下方 Docker 命令手动升级。",
-  unreachable: "暂时无法连接在线更新伴生服务，请检查 updater 容器运行状态。",
-};
-
 export const OFFICIAL_UPDATE_DISABLED_LABEL: Record<string, string> = {
   demo_read_only: "当前演示环境未启用官方更新检查。",
   disabled_by_config: "已通过配置关闭官方更新检查。",
@@ -321,19 +315,6 @@ export const COLLECTION_MODE_LABEL: Record<string, string> = {
   FIXED: "固定单账号",
   RANDOM: "随机轮询",
   WEIGHTED: "按权重分配",
-};
-
-export const UPDATE_STAGE_LABEL: Record<string, string> = {
-  queued: "排队等待",
-  backing_up: "创建安全备份",
-  pulling: "拉取新版本镜像",
-  stopping_backup: "暂停备份容器",
-  recreating_app: "重建应用容器",
-  verifying_health: "健康检查",
-  recreating_backup: "恢复备份容器",
-  rolling_back: "自动回滚",
-  completed: "已完成",
-  failed: "更新失败",
 };
 
 export const MAINTENANCE_KIND_LABEL: Record<string, string> = {
