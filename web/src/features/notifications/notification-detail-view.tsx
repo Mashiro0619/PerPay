@@ -4,7 +4,6 @@ import { Link } from "react-router";
 import {
   AlertTriangleIcon,
   ArrowUpRightIcon,
-  Code2Icon,
   EyeIcon,
   EyeOffIcon,
   RefreshCwIcon,
@@ -18,6 +17,7 @@ import { MetaRow, MobileBackLink, SectionBlock } from "@/components/detail-layou
 import { Disclosure } from "@/components/disclosure";
 import { ErrorState } from "@/components/error-state";
 import { JsonDialog } from "@/components/json-dialog";
+import { RawJsonMenu } from "@/components/raw-json-menu";
 import { StatusDot, StatusPill } from "@/components/status-badge";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -62,6 +62,7 @@ export function NotificationDetailView({
   mode = "page",
   backTo,
   backLabel = "返回回调通知",
+  hideReminderAction = false,
   onSelectId,
 }: {
   deliveryId: string;
@@ -69,6 +70,8 @@ export function NotificationDetailView({
   mode?: "sheet" | "page";
   backTo?: string;
   backLabel?: string;
+  /** Suppress duplicate ignore/restore button when parent triage frame already owns it. */
+  hideReminderAction?: boolean;
   /** Switch active delivery inside DetailSheet without leaving the list page. */
   onSelectId?: (nextDeliveryId: string) => void;
 }) {
@@ -146,6 +149,7 @@ export function NotificationDetailView({
       : null;
   const reminderIgnored = Boolean(detail.reminder_ignored);
   const canToggleReminder =
+    !hideReminderAction &&
     !demoReadOnly &&
     detail.is_latest &&
     (delivery.status === "DEAD_LETTER" || delivery.status === "RETRY_WAIT" || reminderIgnored);
@@ -266,16 +270,7 @@ export function NotificationDetailView({
         关联订单
         <ArrowUpRightIcon data-icon="inline-end" aria-hidden="true" />
       </Button>
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        className="text-muted-foreground hover:text-foreground"
-        onClick={() => setJsonOpen(true)}
-      >
-        <Code2Icon data-icon="inline-start" aria-hidden="true" />
-        原始数据
-      </Button>
+      <RawJsonMenu onInspectJson={() => setJsonOpen(true)} />
     </div>
   );
 

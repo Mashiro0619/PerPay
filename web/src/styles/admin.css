@@ -166,7 +166,7 @@
 }
 
 :root[data-dirty-bar="true"] {
-  --admin-dirty-bar-offset: 4.75rem;
+  --admin-dirty-bar-offset: 5.5rem;
 }
 
 :root[data-selection-bar="true"] {

@@ -227,7 +227,7 @@ export function AuthPage() {
             </span>
           </div>
           <div className="auth-theme-control">
-            <ThemeControl />
+            <ThemeControl iconOnly />
           </div>
         </div>
 
@@ -497,12 +497,6 @@ export function AuthPage() {
             </form>
           </div>
         </main>
-
-        <footer className="auth-footer">
-          <span className="rounded-lg bg-background px-3 py-1.5 text-xs text-muted-foreground">
-            本地加密会话
-          </span>
-        </footer>
       </div>
     </div>
   );

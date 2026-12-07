@@ -185,7 +185,7 @@ export function ToolbarSearch({
         }}
         placeholder={placeholder}
         aria-label={ariaLabel}
-        className="h-full text-base md:text-sm"
+        className="h-full pr-1.5 text-base md:text-sm"
       />
       {draft ? (
         <InputGroupAddon align="inline-end">
@@ -208,7 +208,7 @@ export function ToolbarSearch({
       ) : (
         enableSlashShortcut &&
         !focused && (
-          <InputGroupAddon align="inline-end" className="hidden md:flex">
+          <InputGroupAddon align="inline-end" className="hidden shrink-0 pl-1 md:flex">
             <Kbd aria-hidden="true" className="h-4.5 min-w-4.5 px-1 text-[10px]">
               /
             </Kbd>

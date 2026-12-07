@@ -5,12 +5,10 @@ import {
   ArrowLeftRightIcon,
   ArrowUpRightIcon,
   CheckIcon,
-  Code2Icon,
   EyeIcon,
   EyeOffIcon,
   InfoIcon,
   Link2Icon,
-  MoreHorizontalIcon,
   RotateCcwIcon,
   ShieldCheckIcon,
 } from "lucide-react";
@@ -23,17 +21,12 @@ import { Disclosure } from "@/components/disclosure";
 import { ErrorState } from "@/components/error-state";
 import { JsonDialog } from "@/components/json-dialog";
 import { ManualSettlementDialog } from "@/components/manual-settlement-dialog";
+import { RawJsonMenu } from "@/components/raw-json-menu";
 import { StatusDot, StatusPill } from "@/components/status-badge";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
@@ -155,6 +148,7 @@ export function ExceptionDetailView({
   siteId = null,
   mode = "page",
   hideSheetHeading = false,
+  hideReminderAction = false,
   backTo,
   backLabel = "返回",
 }: {
@@ -163,6 +157,8 @@ export function ExceptionDetailView({
   mode?: "sheet" | "page";
   /** Omit duplicate title when wrapped inside DetailSheet that already shows the heading. */
   hideSheetHeading?: boolean;
+  /** Suppress duplicate ignore/restore button when parent triage frame already owns it. */
+  hideReminderAction?: boolean;
   backTo?: string;
   backLabel?: string;
 }) {
@@ -295,7 +291,8 @@ export function ExceptionDetailView({
               {isDuplicatePayment ? "关联至其他订单" : "人工关联核销"}
             </Button>
           )}
-          {ex.status === "OPEN" &&
+          {!hideReminderAction &&
+            ex.status === "OPEN" &&
             !demoReadOnly &&
             (ex.reminder_ignored ||
               (ex.exception_type !== "UNMATCHED_DEBIT" &&
@@ -349,48 +346,25 @@ export function ExceptionDetailView({
               <ArrowUpRightIcon data-icon="inline-end" aria-hidden="true" />
             </Button>
           )}
-          {ex.candidate_id ? (
-            <DropdownMenu>
-              <DropdownMenuTrigger
-                render={
-                  <Button type="button" variant="outline" size="icon-sm" aria-label="更多操作" />
-                }
-              >
-                <MoreHorizontalIcon aria-hidden="true" />
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-40">
-                <DropdownMenuGroup>
-                  <DropdownMenuItem
-                    render={
-                      <Link
-                        to={scopedPath(
-                          `/reconciliation/candidates/${encodeURIComponent(ex.candidate_id)}`,
-                          siteId,
-                        )}
-                      />
-                    }
-                  >
-                    查看候选记录
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => setJsonOpen(true)}>
-                    <Code2Icon aria-hidden="true" />
-                    查看原始数据
-                  </DropdownMenuItem>
-                </DropdownMenuGroup>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          ) : (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="text-muted-foreground hover:text-foreground"
-              onClick={() => setJsonOpen(true)}
-            >
-              <Code2Icon data-icon="inline-start" aria-hidden="true" />
-              原始数据
-            </Button>
-          )}
+          <RawJsonMenu
+            onInspectJson={() => setJsonOpen(true)}
+            extraItems={
+              ex.candidate_id ? (
+                <DropdownMenuItem
+                  render={
+                    <Link
+                      to={scopedPath(
+                        `/reconciliation/candidates/${encodeURIComponent(ex.candidate_id)}`,
+                        siteId,
+                      )}
+                    />
+                  }
+                >
+                  查看候选记录
+                </DropdownMenuItem>
+              ) : undefined
+            }
+          />
         </div>
       </div>
 
@@ -610,13 +584,16 @@ export function ConflictDetailView({
   conflictId,
   mode = "page",
   hideSheetHeading = false,
+  hideReminderAction = false,
   backTo,
-  backLabel = "返回账本冲突",
+  backLabel = "返回待处理",
 }: {
   conflictId: string;
   mode?: "page" | "sheet";
   /** Omit duplicate title when wrapped inside DetailSheet that already shows the heading. */
   hideSheetHeading?: boolean;
+  /** Suppress duplicate ignore/restore button when parent triage frame already owns it. */
+  hideReminderAction?: boolean;
   backTo?: string;
   backLabel?: string;
 }) {
@@ -1104,7 +1081,7 @@ export function ConflictDetailView({
               确认隔离异常
             </Button>
           )}
-          {conflict.status === "OPEN" && !demoReadOnly && (
+          {!hideReminderAction && conflict.status === "OPEN" && !demoReadOnly && (
             <Button
               variant="outline"
               size="sm"
@@ -1132,16 +1109,7 @@ export function ConflictDetailView({
               <ArrowUpRightIcon data-icon="inline-end" aria-hidden="true" />
             </Button>
           )}
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="text-muted-foreground hover:text-foreground"
-            onClick={() => setJsonOpen(true)}
-          >
-            <Code2Icon data-icon="inline-start" aria-hidden="true" />
-            原始数据
-          </Button>
+          <RawJsonMenu onInspectJson={() => setJsonOpen(true)} />
         </div>
       </div>
 
@@ -1298,16 +1266,7 @@ export function MatchDetailView({
                 撤销关联
               </Button>
             )}
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="text-muted-foreground hover:text-foreground"
-              onClick={() => setJsonOpen(true)}
-            >
-              <Code2Icon data-icon="inline-start" aria-hidden="true" />
-              原始数据
-            </Button>
+            <RawJsonMenu onInspectJson={() => setJsonOpen(true)} />
           </div>
         </div>
       </div>
@@ -1451,16 +1410,7 @@ export function CandidateDetailView({
             <StatusPill spec={spec} />
             <span className="text-xs text-muted-foreground">规则 v{c.rule_version}</span>
           </div>
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            className="text-muted-foreground hover:text-foreground"
-            onClick={() => setJsonOpen(true)}
-          >
-            <Code2Icon data-icon="inline-start" aria-hidden="true" />
-            原始数据
-          </Button>
+          <RawJsonMenu size="icon-xs" onInspectJson={() => setJsonOpen(true)} />
         </div>
         <MetaRow
           label="关联订单"
@@ -1596,16 +1546,7 @@ export function ReconciliationLedgerView({
                 完整流水页
               </Button>
             )}
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              className="text-muted-foreground hover:text-foreground"
-              onClick={() => setJsonOpen(true)}
-            >
-              <Code2Icon data-icon="inline-start" aria-hidden="true" />
-              原始数据
-            </Button>
+            <RawJsonMenu size="icon-xs" onInspectJson={() => setJsonOpen(true)} />
           </div>
         </div>
         <Separator className="bg-border/70" />

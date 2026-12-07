@@ -42,8 +42,12 @@ export async function viewEpaySecret(clientId: string, purpose: EpaySecret, sign
 
 export async function rotateEpaySecret(clientId: string, purpose: EpaySecret, revision: number, signal: AbortSignal) {
   const response = await result(secretRotators[purpose]({ path: { clientId }, body: { revision }, signal }));
-  // Only the public snapshot may enter the mutation cache.
-  return requireSiteEpay(response.data.configuration, clientId);
+  // Return configuration separately from one-time secret so only the public snapshot enters the query cache.
+  return {
+    configuration: requireSiteEpay(response.data.configuration, clientId),
+    secret: response.data.secret,
+    public_key: response.data.public_key,
+  };
 }
 
 export async function exportSiteIntegration(clientId: string, body: IntegrationExport, signal: AbortSignal): Promise<Blob> {

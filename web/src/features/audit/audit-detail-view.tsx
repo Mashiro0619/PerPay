@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
-import { ArrowUpRightIcon, Code2Icon } from "lucide-react";
+import { ArrowUpRightIcon } from "lucide-react";
 import { cn } from "cn";
 import { auditEventQuery } from "@/api/audit";
 import { CopyText } from "@/components/copy-text";
@@ -9,6 +9,7 @@ import { MetaRow, SectionBlock } from "@/components/detail-layout";
 import { Disclosure } from "@/components/disclosure";
 import { ErrorState } from "@/components/error-state";
 import { JsonDialog } from "@/components/json-dialog";
+import { RawJsonMenu } from "@/components/raw-json-menu";
 import { StatusPill } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -151,16 +152,7 @@ export function AuditDetailView({
               </Badge>
             )}
           </div>
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            className="text-muted-foreground hover:text-foreground"
-            onClick={() => setJsonOpen(true)}
-          >
-            <Code2Icon data-icon="inline-start" aria-hidden="true" />
-            原始数据
-          </Button>
+          <RawJsonMenu size="icon-xs" onInspectJson={() => setJsonOpen(true)} />
         </div>
         {mode === "page" ? (
           <>

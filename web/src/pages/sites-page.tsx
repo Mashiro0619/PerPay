@@ -1,6 +1,6 @@
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { Link, useNavigate } from "react-router";
+import { Link, useNavigate, useSearchParams } from "react-router";
 import {
   ArrowRightIcon,
   ChevronLeftIcon,
@@ -8,6 +8,7 @@ import {
   GlobeIcon,
   LayoutGridIcon,
   ListIcon,
+  MoreHorizontalIcon,
   PlusIcon,
 } from "lucide-react";
 import { cn } from "cn";
@@ -32,6 +33,12 @@ import { StatusPill } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import {
   Empty,
   EmptyContent,
@@ -91,16 +98,47 @@ function formatShareLabel(amountCents: number, totalCents: number): string {
   return pct > 0 && pct < 1 ? "<1%" : `${Math.round(pct)}%`;
 }
 
+function parseRangeParam(raw: string | null): RangeDays {
+  return raw === "7" || raw === "90" ? raw : "30";
+}
+
+function parseStatusParam(raw: string | null): StatusFilter {
+  return raw === "accepting" || raw === "paused" ? raw : "all";
+}
+
+function parseSortParam(raw: string | null): SortKey {
+  return raw === "work_items" || raw === "client_id" ? raw : "amount";
+}
+
+function parseViewParam(raw: string | null): ViewMode {
+  return raw === "list" ? "list" : "grid";
+}
+
 export function SitesPage() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { demoReadOnly } = useAuth();
-  const [range, setRange] = useState<RangeDays>("30");
-  const [statusTab, setStatusTab] = useState<StatusFilter>("all");
-  const [sortBy, setSortBy] = useState<SortKey>("amount");
-  const [viewMode, setViewMode] = useState<ViewMode>("grid");
-  const [q, setQ] = useState("");
+  const range = parseRangeParam(searchParams.get("range"));
+  const statusTab = parseStatusParam(searchParams.get("status"));
+  const sortBy = parseSortParam(searchParams.get("sort"));
+  const viewMode = parseViewParam(searchParams.get("view"));
+  const q = searchParams.get("q") ?? "";
   const rangeNum = Number(range) as 7 | 30 | 90;
   const tabScrollRef = useScrollFade<HTMLDivElement>(statusTab);
+
+  const updateParams = (updates: Record<string, string | null>) => {
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        for (const [key, val] of Object.entries(updates)) {
+          if (val === null || val === "") next.delete(key);
+          else next.set(key, val);
+        }
+        return next;
+      },
+      { replace: true },
+    );
+  };
   const {
     cursor: currentCursor,
     pageIndex: pageNumber,
@@ -368,7 +406,9 @@ export function SitesPage() {
         <Tabs
           value={statusTab}
           onValueChange={(v) => {
-            if (v === "all" || v === "accepting" || v === "paused") setStatusTab(v);
+            if (v === "all" || v === "accepting" || v === "paused") {
+              updateParams({ status: v === "all" ? null : v });
+            }
           }}
           className="max-w-full min-w-0"
         >
@@ -397,7 +437,7 @@ export function SitesPage() {
             onValueChange={(vals) => {
               const next = vals[0];
               if (next === "7" || next === "30" || next === "90") {
-                setRange(next);
+                updateParams({ range: next === "30" ? null : next });
                 resetCursors();
               }
             }}
@@ -436,7 +476,8 @@ export function SitesPage() {
               </span>
             </div>
             <span className="text-xs text-muted-foreground tabular-nums">
-              共 {count(totalSites)} 个站点 · {count(totalConfirmedCount)} 笔确认
+              共 {count(totalSites)} 个站点 · {totalSites > allRows.length ? "本页 " : ""}
+              {count(totalConfirmedCount)} 笔确认
               {totalWorkItems > 0 ? ` · ${count(totalWorkItems)} 条待处理` : ""}
             </span>
           </div>
@@ -463,7 +504,7 @@ export function SitesPage() {
             <ToolbarSelect
               value={sortBy}
               onChange={(v) => {
-                setSortBy(v);
+                updateParams({ sort: v === "amount" ? null : v });
                 resetCursors();
               }}
               items={SORT_ITEMS}
@@ -473,7 +514,9 @@ export function SitesPage() {
               value={[viewMode]}
               onValueChange={(vals) => {
                 const next = vals[0];
-                if (next === "grid" || next === "list") setViewMode(next);
+                if (next === "grid" || next === "list") {
+                  updateParams({ view: next === "grid" ? null : next });
+                }
               }}
               variant="outline"
               size="sm"
@@ -502,7 +545,7 @@ export function SitesPage() {
         <ToolbarSearch
           value={q}
           onChange={(v) => {
-            setQ(v);
+            updateParams({ q: v || null });
             resetCursors();
           }}
           placeholder="搜索网站名称或 Client ID…"
@@ -511,9 +554,7 @@ export function SitesPage() {
         <ToolbarResetButton
           visible={dirty}
           onReset={() => {
-            setQ("");
-            setSortBy("amount");
-            setStatusTab("all");
+            updateParams({ q: null, sort: null, status: null });
             resetCursors();
           }}
         />
@@ -672,7 +713,11 @@ export function SitesPage() {
               return (
                 <Card
                   key={row.client_id}
-                  className="admin-card-interactive group/site flex flex-col gap-0 overflow-hidden py-0 shadow-xs"
+                  onClick={(e) => {
+                    if ((e.target as HTMLElement).closest('a,button,[role="menuitem"]')) return;
+                    void navigate(baseTo);
+                  }}
+                  className="admin-card-interactive group/site flex cursor-pointer flex-col gap-0 overflow-hidden py-0 shadow-xs"
                 >
                   <div
                     className={cn(
@@ -766,24 +811,39 @@ export function SitesPage() {
                   {/* Calm hairline footer */}
                   <div className="mt-auto flex items-center justify-between gap-2 border-t border-border/70 bg-muted/15 px-5 py-2.5">
                     <div className="-ml-2 flex items-center gap-1">
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        className="text-muted-foreground hover:text-foreground"
-                        render={<Link to={`${baseTo}/settings`} />}
-                        nativeButton={false}
-                      >
-                        接入与设置
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        className="text-muted-foreground hover:text-foreground"
-                        render={<Link to={`${baseTo}/settings/checkout`} />}
-                        nativeButton={false}
-                      >
-                        收银台
-                      </Button>
+                      <DropdownMenu>
+                        <DropdownMenuTrigger
+                          render={
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              className="text-muted-foreground hover:text-foreground"
+                              aria-label={`${row.name} 更多操作`}
+                            />
+                          }
+                        >
+                          <MoreHorizontalIcon data-icon="inline-start" aria-hidden="true" />
+                          <span>配置</span>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="start" className="min-w-36">
+                          <DropdownMenuItem
+                            onClick={() => void navigate(`${baseTo}/settings`)}
+                          >
+                            基本信息与接入
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            onClick={() => void navigate(`${baseTo}/settings/checkout`)}
+                          >
+                            收银台外观
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            onClick={() => void navigate(`${baseTo}/settings/integration`)}
+                          >
+                            接口与密钥
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
                     </div>
                     <Button
                       variant="ghost"

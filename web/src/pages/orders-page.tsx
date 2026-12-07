@@ -438,7 +438,7 @@ export function OrdersPage() {
             {ORDER_TABS.map((t) => (
               <TabsTrigger key={t.value} value={t.value} className="shrink-0">
                 <span>{t.label}</span>
-                {t.value === "unpaid" && globalPendingOrders > 0 && (
+                {t.value === "unpaid" && !dirty && globalPendingOrders > 0 && (
                   <Badge
                     variant="outline"
                     className="h-5 min-w-5 rounded-full bg-background px-1.5 text-xs text-foreground tabular-nums"
@@ -453,7 +453,7 @@ export function OrdersPage() {
         <Button
           type="button"
           variant="outline"
-          className={`${TOOLBAR_CONTROL_CLS} ml-auto shrink-0`}
+          className={`${TOOLBAR_CONTROL_CLS} ml-auto hidden shrink-0 sm:inline-flex`}
           onClick={() => {
             if (createdFrom) {
               setExportRange({ from: createdFrom, to: createdTo ?? createdFrom });
@@ -468,7 +468,30 @@ export function OrdersPage() {
         </Button>
       </div>
 
-      <PageToolbar end={<ColumnToggleButton columns={columns} hiddenIds={hidden} onToggle={toggle} />}>
+      <PageToolbar
+        end={
+          <div className="flex items-center gap-1.5">
+            <Button
+              type="button"
+              variant="outline"
+              size="icon-sm"
+              className="sm:hidden"
+              aria-label="导出 CSV"
+              onClick={() => {
+                if (createdFrom) {
+                  setExportRange({ from: createdFrom, to: createdTo ?? createdFrom });
+                } else {
+                  setExportRange(createdDatePreset(30));
+                }
+                setExportOpen(true);
+              }}
+            >
+              <DownloadIcon aria-hidden="true" />
+            </Button>
+            <ColumnToggleButton columns={columns} hiddenIds={hidden} onToggle={toggle} />
+          </div>
+        }
+      >
         <ToolbarSearch
           value={q}
           onChange={(v) => patchParams({ q: v || undefined })}

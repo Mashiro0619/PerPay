@@ -456,7 +456,11 @@ export function SiteSettingsPage() {
                         })
                       }
                     />
-                    <FieldDescription>留空表示不发送回调通知。</FieldDescription>
+                    <FieldDescription>
+                      {draft.notifications_enabled
+                        ? "已开启回调通知，请填写业务站点 HTTPS 域名以便正常投递。"
+                        : "可提前填写域名；关闭上方「启用回调通知」开关时不会发送回调。"}
+                    </FieldDescription>
                   </Field>
                   <Field>
                     <FieldLabel htmlFor="ss-return-origin">付款回跳域名</FieldLabel>

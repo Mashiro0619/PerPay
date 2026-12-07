@@ -265,11 +265,14 @@ export function OrderPolicyCard({
                   )}
                   onClick={() => onChange({ ...value, amount_offset_maximum_cents: cents })}
                 >
-                  {money(cents)}
+                  {cents} 分
                 </Button>
               );
             })}
           </div>
+          <FieldDescription>
+            范围 {allowZero ? "0" : "1"}–99 分（如 5 分 = +¥0.05），用于区分同额并发订单。
+          </FieldDescription>
         </Field>
 
         <Field>
@@ -524,6 +527,8 @@ export function CollectionRoutingCard({
     });
   };
 
+  const canBalance = accounts.length >= 2;
+
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-1.5">
@@ -534,6 +539,7 @@ export function CollectionRoutingCard({
             onValueChange={(vals) => {
               const next = vals[0];
               if (next === "FIXED" || next === "RANDOM" || next === "WEIGHTED") {
+                if (!canBalance && next !== "FIXED") return;
                 switchMode(next);
               }
             }}
@@ -544,12 +550,26 @@ export function CollectionRoutingCard({
             aria-label="收款账号分配策略"
           >
             {MODE_OPTIONS.map((opt) => (
-              <ToggleGroupItem key={opt.value} value={opt.value} className="px-3">
+              <ToggleGroupItem
+                key={opt.value}
+                value={opt.value}
+                disabled={disabled || (!canBalance && opt.value !== "FIXED")}
+                className="px-3"
+              >
                 {opt.label}
               </ToggleGroupItem>
             ))}
           </ToggleGroup>
         </div>
+        {!canBalance ? (
+          <p className="text-xs text-muted-foreground">
+            添加 2 个及以上收款账号后，可启用随机轮询或按权重分流。
+          </p>
+        ) : value.mode !== "FIXED" && value.accounts.length < 2 ? (
+          <p className="text-xs text-muted-foreground">
+            当前已选 {value.accounts.length} 个账号，勾选 2 个及以上后将按策略自动分流。
+          </p>
+        ) : null}
       </div>
 
       {accounts.length === 0 ? (

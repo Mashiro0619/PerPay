@@ -252,7 +252,7 @@ export function OrderDetailView({
             : "idle";
 
   const notifyStepLabel = !order.notification.notify_url
-    ? "无需回调"
+    ? "未配置回调"
     : deliveriesQuery.isPending
       ? "读取中…"
       : latestDelivery?.status === "ACKNOWLEDGED"
@@ -422,10 +422,17 @@ export function OrderDetailView({
     }
   };
 
+  const highlightManualSettle =
+    order.payment.status === "DISPUTED" || (isTerminalUnpaid && openExceptions.length > 0);
+
   const actionControls = (
     <div className="flex shrink-0 flex-wrap items-center gap-2">
       {canManualSettle && !demoReadOnly && (
-        <Button size="sm" onClick={() => setManualOpen(true)}>
+        <Button
+          variant={highlightManualSettle ? "default" : "outline"}
+          size="sm"
+          onClick={() => setManualOpen(true)}
+        >
           <Link2Icon data-icon="inline-start" aria-hidden="true" />
           人工确认收款
         </Button>
@@ -441,10 +448,10 @@ export function OrderDetailView({
           打开收银台
         </Button>
       )}
-      {isTerminal && canRefundMark && !demoReadOnly && (
+      {isTerminal && canRefundMark && order.refund_mark.marked && !demoReadOnly && (
         <Button variant="outline" size="sm" onClick={openRefundDialog}>
           <TagIcon data-icon="inline-start" aria-hidden="true" />
-          {order.refund_mark.marked ? "编辑退款标记" : "标记已退款"}
+          编辑退款标记
         </Button>
       )}
       <DropdownMenu>
@@ -462,10 +469,10 @@ export function OrderDetailView({
                 render={<a href={checkoutUrl} target="_blank" rel="noopener noreferrer" />}
               >
                 <ExternalLinkIcon aria-hidden="true" />
-                打开收银台
+                预览收银台页
               </DropdownMenuItem>
             )}
-            {!isTerminal && canRefundMark && !demoReadOnly && (
+            {canRefundMark && (!isTerminal || !order.refund_mark.marked) && !demoReadOnly && (
               <DropdownMenuItem onClick={openRefundDialog}>
                 <TagIcon aria-hidden="true" />
                 {order.refund_mark.marked ? "编辑退款标记" : "标记已退款"}
@@ -557,15 +564,32 @@ export function OrderDetailView({
             </Button>
           </div>
           {match.status === "SETTLED" && !demoReadOnly && (
-            <Button
-              variant="ghost"
-              size="xs"
-              className="text-danger-foreground hover:bg-danger/50 hover:text-danger-foreground"
-              onClick={() => setReverseMatchId(match.payment_match_id)}
-            >
-              <RotateCcwIcon data-icon="inline-start" aria-hidden="true" />
-              撤销
-            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    className="text-muted-foreground hover:text-foreground"
+                    aria-label="凭证更多操作"
+                  />
+                }
+              >
+                <MoreHorizontalIcon aria-hidden="true" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-36">
+                <DropdownMenuGroup>
+                  <DropdownMenuItem
+                    variant="destructive"
+                    onClick={() => setReverseMatchId(match.payment_match_id)}
+                  >
+                    <RotateCcwIcon aria-hidden="true" />
+                    撤销收款关联
+                  </DropdownMenuItem>
+                </DropdownMenuGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
           )}
         </div>
       </div>
@@ -836,14 +860,6 @@ export function OrderDetailView({
         <>
           <Separator className="bg-border/70" />
           <div className="flex flex-col gap-1">
-            {hasOffset && (
-              <p className="mb-1 rounded-md bg-muted/45 px-2.5 py-1.5 font-mono text-[11.5px] text-muted-foreground tabular-nums">
-                {money(order.requested_amount_cents)} {signedMoneyDelta(offsetDelta)} ={" "}
-                <span className="font-medium text-foreground">
-                  {money(order.payable_amount_cents)}
-                </span>
-              </p>
-            )}
             {hasOffset && (
               <>
                 <MetaRow label="原始金额" value={money(order.requested_amount_cents)} tabular />

@@ -11,6 +11,7 @@ import {
   EyeIcon,
   EyeOffIcon,
   InboxIcon,
+  MoreHorizontalIcon,
 } from "lucide-react";
 import { cn } from "cn";
 import {
@@ -35,6 +36,13 @@ import { StatusPill } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Kbd } from "@/components/ui/kbd";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
@@ -249,7 +257,8 @@ export function WorkItemsPage() {
 
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [ignoreAllOpen, setIgnoreAllOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const busy = busyKey !== null;
 
   const [splitKey, setSplitKey] = useState<string | null>(null);
   const [mobileSheetKey, setMobileSheetKey] = useState<string | null>(null);
@@ -478,7 +487,7 @@ export function WorkItemsPage() {
 
   const handleIgnoreSingle = async (item: AdminWorkItem) => {
     if (demoReadOnly || busy) return;
-    setBusy(true);
+    setBusyKey(itemKey(item));
     try {
       const items = [{ type: item.type, resource_id: item.resource_id }];
       const opId = getOpKey({
@@ -502,7 +511,7 @@ export function WorkItemsPage() {
         type: "error",
       });
     } finally {
-      setBusy(false);
+      setBusyKey(null);
     }
   };
 
@@ -512,7 +521,7 @@ export function WorkItemsPage() {
       .sort((a, b) => `${a.type}:${a.resource_id}`.localeCompare(`${b.type}:${b.resource_id}`));
     if (items.length === 0) return;
 
-    setBusy(true);
+    setBusyKey("batch-selected");
     try {
       const opId = getOpKey({
         kind: "ignore-selected",
@@ -536,12 +545,12 @@ export function WorkItemsPage() {
         type: "error",
       });
     } finally {
-      setBusy(false);
+      setBusyKey(null);
     }
   };
 
   const handleIgnoreAll = async () => {
-    setBusy(true);
+    setBusyKey("batch-all");
     try {
       const opId = getOpKey({
         kind: "ignore-all",
@@ -568,13 +577,13 @@ export function WorkItemsPage() {
         type: "error",
       });
     } finally {
-      setBusy(false);
+      setBusyKey(null);
     }
   };
 
   const handleRestore = async (item: AdminWorkItem) => {
     if (demoReadOnly || busy) return;
-    setBusy(true);
+    setBusyKey(itemKey(item));
     try {
       const opId = getOpKey({
         kind: "restore",
@@ -593,7 +602,7 @@ export function WorkItemsPage() {
         type: "error",
       });
     } finally {
-      setBusy(false);
+      setBusyKey(null);
     }
   };
 
@@ -649,6 +658,7 @@ export function WorkItemsPage() {
           exceptionId={item.resource_id}
           siteId={siteId}
           mode="sheet"
+          hideReminderAction
         />
       );
     }
@@ -658,6 +668,7 @@ export function WorkItemsPage() {
           key={item.resource_id}
           conflictId={item.resource_id}
           mode="sheet"
+          hideReminderAction
         />
       );
     }
@@ -667,9 +678,20 @@ export function WorkItemsPage() {
         deliveryId={item.resource_id}
         siteId={siteId}
         mode="sheet"
+        hideReminderAction
       />
     );
   };
+
+  const ignoreAllScopeParts = [
+    siteId ? `站点「${siteName(siteId)}」` : siteFilter !== "ALL" ? `站点「${siteName(siteFilter)}」` : "全部网站",
+    `分类「${visibleTypeTabs.find((t) => t.value === effectiveTypeFilter)?.label ?? "全部"}」`,
+    ...(q.trim() ? [`关键词「${q.trim()}」`] : []),
+  ];
+  const ignoreAllEstimate =
+    !q.trim() && (siteId || siteFilter === "ALL")
+      ? tabCountFor(effectiveTypeFilter)
+      : null;
 
   const dirty = (!siteId && siteFilter !== "ALL") || q !== "";
   const hasPrev = paging.hasPrev;
@@ -728,15 +750,33 @@ export function WorkItemsPage() {
             </ToggleGroupItem>
           </ToggleGroup>
           {canSelect && rows.length > 0 && (
-            <Button
-              type="button"
-              variant="outline"
-              className={TOOLBAR_CONTROL_CLS}
-              disabled={busy}
-              onClick={() => setIgnoreAllOpen(true)}
-            >
-              全部忽略
-            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon-sm"
+                    className={TOOLBAR_CONTROL_CLS}
+                    disabled={busy}
+                    aria-label="待处理批量操作"
+                  />
+                }
+              >
+                <MoreHorizontalIcon aria-hidden="true" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-52">
+                <DropdownMenuGroup>
+                  <DropdownMenuItem
+                    variant="destructive"
+                    onClick={() => setIgnoreAllOpen(true)}
+                  >
+                    <EyeOffIcon aria-hidden="true" />
+                    忽略当前筛选的全部提醒
+                  </DropdownMenuItem>
+                </DropdownMenuGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
           )}
         </div>
       </div>
@@ -1121,12 +1161,12 @@ export function WorkItemsPage() {
                                   />
                                 }
                               >
-                                {busy ? (
+                                {busyKey === itemKey(splitItem) ? (
                                   <Spinner data-icon="inline-start" aria-hidden="true" />
                                 ) : (
                                   <EyeOffIcon data-icon="inline-start" aria-hidden="true" />
                                 )}
-                                忽略
+                                忽略提醒
                               </TooltipTrigger>
                               <TooltipContent className="inline-flex items-center gap-1.5">
                                 <span>忽略提醒并切下一条</span>
@@ -1142,7 +1182,7 @@ export function WorkItemsPage() {
                               disabled={busy}
                               onClick={() => void handleRestore(splitItem)}
                             >
-                              {busy ? (
+                              {busyKey === itemKey(splitItem) ? (
                                 <Spinner data-icon="inline-start" aria-hidden="true" />
                               ) : (
                                 <EyeIcon data-icon="inline-start" aria-hidden="true" />
@@ -1311,7 +1351,7 @@ export function WorkItemsPage() {
                                 disabled={busy}
                                 onClick={() => void handleRestore(row)}
                               >
-                                {busy ? (
+                                {busyKey === itemKey(row) ? (
                                   <Spinner data-icon="inline-start" aria-hidden="true" />
                                 ) : (
                                   <EyeIcon data-icon="inline-start" aria-hidden="true" />
@@ -1388,9 +1428,10 @@ export function WorkItemsPage() {
         open={ignoreAllOpen}
         onOpenChange={setIgnoreAllOpen}
         title="忽略当前筛选的全部提醒"
-        description="忽略后仅隐藏待处理提醒，不会修改底层订单、流水或异常状态，随时可在「已忽略」中恢复。"
-        confirmLabel="全部忽略"
-        pending={busy}
+        description={`影响范围：${ignoreAllScopeParts.join(" · ")}${ignoreAllEstimate !== null ? `（共约 ${count(ignoreAllEstimate)} 条）` : `（当前页显示 ${rows.length} 条${hasNext ? "，含后续分页" : ""}）`}。忽略后仅隐藏待处理提醒，不修改底层订单、流水或异常状态，随时可在「已忽略」中恢复。`}
+        confirmLabel="确认全部忽略"
+        destructive
+        pending={busyKey === "batch-all"}
         onConfirm={handleIgnoreAll}
       />
 

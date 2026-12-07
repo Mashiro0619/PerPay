@@ -352,19 +352,18 @@ function OverviewTooltip({
 }
 
 const KPI_CARD_BASE =
-  "admin-card-interactive @container/card gap-3 bg-card py-4 shadow-xs [--card-spacing:--spacing(4)] has-data-[slot=card-footer]:pb-4 sm:gap-4 sm:py-5 sm:[--card-spacing:--spacing(5)] sm:has-data-[slot=card-footer]:pb-5";
+  "@container/card gap-3 bg-card py-4 shadow-xs [--card-spacing:--spacing(4)] has-data-[slot=card-footer]:pb-4 sm:gap-4 sm:py-5 sm:[--card-spacing:--spacing(5)] sm:has-data-[slot=card-footer]:pb-5";
 
 export function OverviewPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { siteId, status, settings, siteName, workItemCount, workItemsSummary, workItemsLoading } =
+  const { siteId, accounts, status, settings, siteName, workItemCount, workItemsSummary, workItemsLoading } =
     useWorkspace();
 
   const range = parseRange(searchParams.get("range"));
   const metric = parseMetric(searchParams.get("metric"));
   const tableTab = parseTab(searchParams.get("tab"), siteId);
 
-  const [chartTypeOverride, setChartTypeOverride] = useState<DashboardChartType | null>(null);
   const [activeOrderId, setActiveOrderId] = useState<string | null>(null);
   const lastOrderRef = useRef<AdminOrderSummary | null>(null);
   const tabScrollRef = useScrollFade<HTMLDivElement>(tableTab);
@@ -390,7 +389,8 @@ export function OverviewPage() {
   const rangeNum = Number(range) as 7 | 30 | 90;
   const chartParam = parseChartTypeParam(searchParams.get("chart"));
   const defaultChartType = normalizeChartType(settings?.display.dashboard_chart_type);
-  const chartType = chartTypeOverride ?? chartParam ?? defaultChartType;
+  const chartType = chartParam ?? defaultChartType;
+  const hasReadyAccount = accounts.some((a) => a.enabled && a.configured);
   const isCumulative = chartType === "CUMULATIVE";
   const todayIso = useMemo(() => beijingDate(), []);
 
@@ -616,15 +616,17 @@ export function OverviewPage() {
           <AlertAction className="flex items-center gap-2">
             <Button
               size="xs"
-              variant="outline"
+              variant={hasReadyAccount ? "outline" : "default"}
               render={<Link to="/accounts" />}
               nativeButton={false}
             >
               配置账号
             </Button>
-            <Button size="xs" render={<Link to="/sites/new" />} nativeButton={false}>
-              新建网站
-            </Button>
+            {hasReadyAccount && (
+              <Button size="xs" render={<Link to="/sites/new" />} nativeButton={false}>
+                新建网站
+              </Button>
+            )}
           </AlertAction>
         </Alert>
       )}
@@ -692,11 +694,7 @@ export function OverviewPage() {
                 <Badge
                   variant="outline"
                   className="tabular-nums"
-                  title={
-                    dailyStats?.halfDeltaPct !== null && dailyStats?.halfDeltaPct !== undefined
-                      ? `近 7 个完整日较前 7 日 ${dailyStats.halfDeltaPct >= 0 ? "+" : ""}${dailyStats.halfDeltaPct}%`
-                      : `近 ${range} 天确认收款事件次数`
-                  }
+                  title={`近 ${range} 天确认收款事件次数`}
                 >
                   {count(analytics.confirmations.count)} 笔
                 </Badge>
@@ -801,7 +799,7 @@ export function OverviewPage() {
                 {analytics ? (
                   <>
                     未付款 {count(analytics.orders.unpaid)} 笔
-                    <span className="hidden @[165px]/card:inline"> · 按下单时间</span>
+                    <span className="hidden @[210px]/card:inline"> · 按下单时间</span>
                   </>
                 ) : analyticsQuery.error ? (
                   "指标加载失败"
@@ -1014,7 +1012,11 @@ export function OverviewPage() {
               {dailyStats?.halfDeltaPct !== null &&
                 dailyStats?.halfDeltaPct !== undefined &&
                 metric === "amount" && (
-                  <Badge variant="secondary" className="h-5 px-1.5 text-[11px] font-medium tabular-nums">
+                  <Badge
+                    variant="secondary"
+                    className="h-5 px-1.5 text-[11px] font-medium tabular-nums"
+                    title={`近 7 个完整日较前 7 日 ${dailyStats.halfDeltaPct >= 0 ? "+" : ""}${dailyStats.halfDeltaPct}%`}
+                  >
                     近 7 日 {dailyStats.halfDeltaPct >= 0 ? "+" : ""}
                     {dailyStats.halfDeltaPct}%
                   </Badge>
@@ -1060,12 +1062,11 @@ export function OverviewPage() {
               onValueChange={(value) => {
                 const next = value[0];
                 if (next === "AREA" || next === "BAR" || next === "CUMULATIVE") {
-                  setChartTypeOverride(next);
                   updateParam("chart", next, defaultChartType);
                 }
               }}
               aria-label="切换图表样式"
-              className="hidden *:data-[slot=toggle-group-item]:w-8! *:data-[slot=toggle-group-item]:px-0! @[620px]/card:flex"
+              className="flex *:data-[slot=toggle-group-item]:w-8! *:data-[slot=toggle-group-item]:px-0!"
             >
               {CHART_TYPE_ITEMS.map((item) => {
                 const Icon = item.icon;

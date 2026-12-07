@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
-import { AlertTriangleIcon, Code2Icon, Link2Icon } from "lucide-react";
+import { AlertTriangleIcon, ArrowUpRightIcon, Link2Icon } from "lucide-react";
 import { cn } from "cn";
 import { api, result, type AdminLedgerDetail } from "@/api/client";
 import { CopyText } from "@/components/copy-text";
@@ -10,6 +10,7 @@ import { Disclosure } from "@/components/disclosure";
 import { ErrorState } from "@/components/error-state";
 import { JsonDialog } from "@/components/json-dialog";
 import { ManualSettlementDialog } from "@/components/manual-settlement-dialog";
+import { RawJsonMenu } from "@/components/raw-json-menu";
 import { StatusDot, StatusPill } from "@/components/status-badge";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -125,6 +126,8 @@ export function LedgerDetailView({
   const timeDiffersAcrossSources = timeValues.size > 1;
   const stateDiffersAcrossSources = stateValues.size > 1;
 
+  const firstSettledMatch = entry.matches.find((m) => m.status === "SETTLED") ?? entry.matches[0];
+
   const actionControls = (
     <div className="flex shrink-0 flex-wrap items-center gap-2">
       {canManualLink && !demoReadOnly && (
@@ -133,16 +136,20 @@ export function LedgerDetailView({
           人工关联订单
         </Button>
       )}
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        className="text-muted-foreground hover:text-foreground"
-        onClick={() => setJsonTarget({ title: "流水原始数据", value: entry })}
-      >
-        <Code2Icon data-icon="inline-start" aria-hidden="true" />
-        原始数据
-      </Button>
+      {firstSettledMatch && (
+        <Button
+          variant="outline"
+          size="sm"
+          render={<Link to={`/orders/${encodeURIComponent(firstSettledMatch.order_id)}`} />}
+          nativeButton={false}
+        >
+          查看关联订单
+          <ArrowUpRightIcon data-icon="inline-end" aria-hidden="true" />
+        </Button>
+      )}
+      <RawJsonMenu
+        onInspectJson={() => setJsonTarget({ title: "流水原始数据", value: entry })}
+      />
     </div>
   );
 

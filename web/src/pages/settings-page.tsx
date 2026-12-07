@@ -64,6 +64,7 @@ import {
   NotificationPolicyCard,
   OrderPolicyCard,
 } from "@/features/sites/site-policy-fields";
+import { useScrollFade } from "@/hooks/use-scroll-fade";
 import {
   backupIntervalLabel,
   durationLabel,
@@ -253,6 +254,7 @@ export function SettingsPage() {
   const { settings, settingsError, refetchSettings } = useWorkspace();
   const [activeDirty, setActiveDirty] = useState(false);
   const [pendingGroup, setPendingGroup] = useState<SettingsGroup | null>(null);
+  const tabScrollRef = useScrollFade<HTMLDivElement>(group);
 
   useEffect(() => {
     setActiveDirty(false);
@@ -291,9 +293,16 @@ export function SettingsPage() {
         }}
         className="max-w-full min-w-0"
       >
-        <TabsList className="admin-scroll-fade flex-nowrap overflow-x-auto">
+        <TabsList
+          ref={tabScrollRef}
+          className="admin-scroll-fade max-w-full flex-nowrap overflow-x-auto"
+        >
           {NAV_ITEMS.map((item) => (
-            <TabsTrigger key={item.value} value={item.value} className="shrink-0">
+            <TabsTrigger
+              key={item.value}
+              value={item.value}
+              className="shrink-0 px-2.5 text-[13px] sm:px-3 sm:text-sm"
+            >
               {item.label}
             </TabsTrigger>
           ))}
@@ -511,7 +520,7 @@ function DisplaySection({
                       : "text-muted-foreground",
                   )}
                 >
-                  {notFoundDetail.length}/200
+                  {notFoundDetail.length === 0 ? "默认文案 · 0/200" : `${notFoundDetail.length}/200`}
                 </span>
               </div>
               <Textarea
@@ -919,15 +928,18 @@ function SecurityAndAccessSection({
                 {!disabled && sessions.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1.5">
                     {otherCount > 0 && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="xs"
-                        disabled={revokeBusy !== null}
-                        onClick={() => setRevokeOthersOpen(true)}
-                      >
-                        下线其他
-                      </Button>
+                      <>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          disabled={revokeBusy !== null}
+                          onClick={() => setRevokeOthersOpen(true)}
+                        >
+                          下线其他
+                        </Button>
+                        <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-border" />
+                      </>
                     )}
                     <Button
                       type="button"
@@ -937,7 +949,7 @@ function SecurityAndAccessSection({
                       disabled={revokeBusy !== null}
                       onClick={() => setRevokeAllOpen(true)}
                     >
-                      全部退出
+                      全部退出（含当前）
                     </Button>
                   </div>
                 )}

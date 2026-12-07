@@ -267,17 +267,18 @@ export function SiteIntegrationPanel({
         });
       } else if (epay) {
         const controller = new AbortController();
-        const updated = await rotateEpaySecret(
+        const rotated = await rotateEpaySecret(
           site.client_id,
           rotateTarget.kind,
           epay.revision,
           controller.signal,
         );
-        queryClient.setQueryData(siteEpayKey(site.client_id), updated);
-        toast.add({
-          title: `${rotateTarget.label}已轮换`,
-          description: "可点击「查看」复制新密钥。",
-          type: "success",
+        queryClient.setQueryData(siteEpayKey(site.client_id), rotated.configuration);
+        setSecretModal({
+          title: `新的${rotateTarget.label}`,
+          secret: rotated.secret,
+          publicKey: rotated.public_key,
+          notice: "旧密钥已立即失效，请同步更新业务网站配置。",
         });
       }
       setRotateTarget(null);
@@ -823,7 +824,13 @@ export function SiteIntegrationPanel({
       <Disclosure
         variant="bordered"
         label={`导出 ${PROTOCOL_LABEL[protocol]} 对接清单`}
-        hint={hasNotifyOrigin ? "纯文本 .txt" : "需先配置回调域名"}
+        hint={
+          !activeProtocolEnabled
+            ? "未启用该协议"
+            : hasNotifyOrigin
+              ? "纯文本 .txt"
+              : "需先配置回调域名"
+        }
       >
         <form
           onSubmit={(e) => {
@@ -832,6 +839,17 @@ export function SiteIntegrationPanel({
           }}
         >
           <FieldGroup>
+            {!activeProtocolEnabled && (
+              <p className="flex flex-wrap items-center gap-1.5 rounded-md border border-warning-foreground/25 bg-warning/20 px-3 py-2 text-xs text-foreground">
+                <AlertCircleIcon
+                  className="size-3.5 shrink-0 text-warning-foreground"
+                  aria-hidden="true"
+                />
+                <span>
+                  当前尚未开启 {PROTOCOL_LABEL[protocol]}，请先在上方启用该协议开关后再导出对接清单。
+                </span>
+              </p>
+            )}
             {!hasNotifyOrigin && (
               <p className="flex flex-wrap items-center gap-1.5 rounded-md border border-warning-foreground/25 bg-warning/20 px-3 py-2 text-xs text-foreground">
                 <AlertCircleIcon
@@ -880,7 +898,9 @@ export function SiteIntegrationPanel({
                 type="submit"
                 variant="outline"
                 size="sm"
-                disabled={demoReadOnly || exporting || !epay || !hasNotifyOrigin}
+                disabled={
+                  demoReadOnly || exporting || !epay || !hasNotifyOrigin || !activeProtocolEnabled
+                }
               >
                 {exporting ? (
                   <Spinner data-icon="inline-start" aria-hidden="true" />

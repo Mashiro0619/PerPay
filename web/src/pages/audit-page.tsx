@@ -176,6 +176,7 @@ export function AuditPage() {
     const next = new URLSearchParams(searchParams);
     next.delete("source");
     next.delete("view");
+    next.delete("action");
     if (nextTab === "all") next.set("view", "all");
     else if (nextTab === "activity") next.set("source", "activity");
     // Drop incompatible category filter so switching tabs never lands on a guaranteed-empty table.
@@ -634,7 +635,7 @@ export function AuditPage() {
           options={ACTOR_OPTIONS}
           onChange={(v) => setParam({ actor_type: v })}
         />
-        {metaSites.length > 1 && (
+        {(metaSites.length > 0 || filters.site_id) && (
           <FacetedFilter
             label="网站"
             value={filters.site_id ?? "ALL"}
