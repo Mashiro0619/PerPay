@@ -1349,7 +1349,7 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
                           </div>
                         )}
                         {hasOrderNumber && (() => {
-                          const isLongOrderNo = order.merchant_order_no.length > 22;
+                          const isLongOrderNo = order.merchant_order_no.length > 32;
                           return (
                             <div
                               className={cn(
