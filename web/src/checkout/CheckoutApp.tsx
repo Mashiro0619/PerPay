@@ -141,8 +141,8 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
     [manualLocale, setManualLocale] = useState<ResolvedCheckoutLocale | null>(null);
   const qrImage = useRef<HTMLImageElement>(null),
     brandLogoImage = useRef<HTMLImageElement>(null),
-    qrTriggerButton = useRef<HTMLButtonElement>(null),
     lastZoomTrigger = useRef<HTMLButtonElement | null>(null),
+    localeToggleWasEnabled = useRef(Boolean(initial.checkout?.display?.show_locale_toggle)),
     qrRetryButton = useRef<HTMLButtonElement>(null),
     returnLink = useRef<HTMLAnchorElement>(null),
     heading = useRef<HTMLHeadingElement>(null),
@@ -170,8 +170,11 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
     showProductName: initial.showProductName,
   });
   const showLocaleToggle = display.show_locale_toggle;
+  if (showLocaleToggle) localeToggleWasEnabled.current = true;
   const effectiveManualLocale =
-    state.initialized && showLocaleToggle ? manualLocale : null;
+    state.initialized && (showLocaleToggle || (!order && localeToggleWasEnabled.current))
+      ? manualLocale
+      : null;
   const configuredLocale = order?.display?.locale;
   const initialLocaleWasAuto = initial.checkout?.display?.locale === "auto";
   const baseLocale = !state.initialized
@@ -706,14 +709,21 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
         )}
       >
         {returnUrl && (
-          <div className="checkout-return-group flex w-full flex-col items-center gap-1.5">
+          <div
+            className={cn(
+              "checkout-return-group flex w-full flex-col items-center gap-1.5",
+              sideBySideTerminalActions && "md:h-full",
+            )}
+          >
             <a
               ref={returnLink}
               href={returnUrl}
               className={buttonVariants({
                 size: "lg",
-                className:
+                className: cn(
                   "checkout-query-action h-auto min-h-9 w-full rounded-lg py-1.5 text-sm font-medium",
+                  sideBySideTerminalActions && "md:h-full",
+                ),
               })}
               data-checkout-return-link
               onClick={() => setAutoReturnCancelled(true)}
@@ -743,7 +753,12 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
           </div>
         )}
         {(canLaunchAlipay || retryAllowed) && (
-          <div className="checkout-primary-actions flex w-full flex-col items-stretch gap-2.5 md:gap-2">
+          <div
+            className={cn(
+              "checkout-primary-actions flex w-full flex-col items-stretch gap-2.5 md:gap-2",
+              sideBySideTerminalActions && "md:h-full",
+            )}
+          >
             {canLaunchAlipay &&
               (directLaunchUrl && !state.unavailable ? (
                 <a
@@ -787,6 +802,7 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
                   className={cn(
                     "checkout-query-action h-auto min-h-9 w-full rounded-lg py-1.5 text-sm font-medium",
                     desktopQueryIsPrimary && "checkout-desktop-primary",
+                    sideBySideTerminalActions && "md:h-full",
                   )}
                   disabled={blocked}
                   aria-busy={state.busy || undefined}
@@ -843,6 +859,9 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
     </CardFooter>
   );
 
+  const hasHeader =
+    showBrand || (!order && Boolean(statusBadge)) || showLocaleToggle || showThemeToggle;
+
   // Balanced tracks center the content; intrinsic height keeps short screens scrollable.
   return (
     <div
@@ -854,6 +873,7 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
       data-has-two-columns={useTwoColumns || undefined}
       data-narrow-two-column={(useTwoColumns && !showProductName) || undefined}
     >
+      {hasHeader && (
       <header
         className="checkout-topbar flex min-w-0 w-full items-center justify-between gap-3 self-start px-4 pt-3 pb-1 md:gap-4 md:px-6 md:pt-5 md:pb-2 lg:px-8 lg:pt-6"
       >
@@ -903,6 +923,7 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
             {showThemeToggle && (
               <ThemeControl
                 iconOnly
+                tooltip={false}
                 className="checkout-theme-control shrink-0"
                 menuClassName="checkout-theme-menu"
                 labels={messages.theme}
@@ -911,6 +932,7 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
           </div>
         )}
       </header>
+      )}
       <main
         className={cn(
           "mx-auto flex min-w-0 w-full flex-col gap-3 px-5 py-6 md:px-4 md:py-5",
@@ -1177,7 +1199,6 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
                           <div className="flex flex-col items-center gap-2">
                             <div className="checkout-qr-frame">
                               <Button
-                                ref={qrTriggerButton}
                                 type="button"
                                 variant="ghost"
                                 className="checkout-qr-trigger h-auto min-h-0 border-0 bg-transparent! p-0 hover:bg-transparent!"

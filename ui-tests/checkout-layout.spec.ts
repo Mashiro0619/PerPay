@@ -192,9 +192,11 @@ test("desktop checkout renders card and compact layouts cleanly when configured"
         const separatorBox = (await page.locator('[data-checkout-layout] [data-slot="separator"]').boundingBox())!;
         expect(Math.abs(separatorBox.y - cardBox.y)).toBeLessThanOrEqual(2);
         expect(Math.abs(separatorBox.y + separatorBox.height - (cardBox.y + cardBox.height))).toBeLessThanOrEqual(2);
+        const qrActionsBox = (await page.locator("[data-checkout-qr-actions]").boundingBox())!;
         const noteBox = (await page.locator("[data-checkout-payment-instructions]").boundingBox())!;
         expect(noteBox.x).toBeGreaterThanOrEqual(summaryBox.x + summaryBox.width - 2);
-        expect(noteBox.y).toBeGreaterThanOrEqual(qrBox.y + qrBox.height - 2);
+        expect(noteBox.y).toBeGreaterThanOrEqual(qrActionsBox.y + qrActionsBox.height - 2);
+        expect(noteBox.y + noteBox.height).toBeLessThanOrEqual(actionsBox.y + 2);
       } else {
         expect(cardBox.width).toBeLessThanOrEqual(442);
         expect(qrBox.width).toBe(208);

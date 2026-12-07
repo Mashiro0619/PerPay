@@ -11,8 +11,8 @@
 @source "../components/ui/badge.tsx";
 @source "../components/ui/button.tsx";
 @source "../components/ui/card.tsx";
-@source "../components/ui/context-menu.tsx";
 @source "../components/ui/dialog.tsx";
 @source "../components/ui/dropdown-menu.tsx";
 @source "../components/ui/separator.tsx";
 @source "../components/ui/spinner.tsx";
+@source "../components/ui/tooltip.tsx";

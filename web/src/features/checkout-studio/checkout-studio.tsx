@@ -339,15 +339,15 @@ export function CheckoutStudio({
       {/* Left: Clean 3-tab inspector */}
       <div className={cn("flex min-w-0 flex-col gap-4", !compact && "@4xl/main:col-span-5")}>
         <Tabs value={section} onValueChange={setSection}>
-          <div className="flex items-center gap-2">
-            <TabsList className="min-w-0 flex-1">
-              <TabsTrigger value="brand" className="flex-1">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <TabsList className="min-w-0 flex-1 basis-[230px]">
+              <TabsTrigger value="brand" className="flex-1 whitespace-nowrap">
                 品牌与布局
               </TabsTrigger>
-              <TabsTrigger value="modules" className="flex-1">
+              <TabsTrigger value="modules" className="flex-1 whitespace-nowrap">
                 模块开关
               </TabsTrigger>
-              <TabsTrigger value="copy" className="flex-1 gap-1.5">
+              <TabsTrigger value="copy" className="flex-1 gap-1.5 whitespace-nowrap">
                 自定义文案
                 {customizedCopyCount > 0 && (
                   <span
@@ -360,7 +360,7 @@ export function CheckoutStudio({
               </TabsTrigger>
             </TabsList>
             {!disabled && (
-              <div className="flex shrink-0 items-center gap-1">
+              <div className="ml-auto flex shrink-0 items-center gap-1">
                 {siteId && (
                   <CheckoutTemplateMenu
                     currentSiteId={siteId}

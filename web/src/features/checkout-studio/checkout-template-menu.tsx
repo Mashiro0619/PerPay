@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { BookmarkPlusIcon, CopyIcon, DownloadIcon, LayersIcon } from "lucide-react";
 import { api, queryClient, result, type Site } from "@/api/client";
@@ -112,8 +112,11 @@ export function CheckoutTemplateMenu({
   );
 
   const [modal, setModal] = useState<TemplateModal>(null);
+  const lastModalRef = useRef<Exclude<TemplateModal, null>>("copy-site");
+  if (modal) lastModalRef.current = modal;
+  const activeModal = modal ?? lastModalRef.current;
   const [sourceSiteId, setSourceSiteId] = useState<string>("");
-  const [includeLogo, setIncludeLogo] = useState(true);
+  const [includeLogo, setIncludeLogo] = useState(false);
   const [includeIdentity, setIncludeIdentity] = useState(false);
   const [savingDefaults, setSavingDefaults] = useState(false);
 
@@ -129,7 +132,7 @@ export function CheckoutTemplateMenu({
   );
 
   const openModal = (next: Exclude<TemplateModal, null>) => {
-    setIncludeLogo(true);
+    setIncludeLogo(false);
     setIncludeIdentity(false);
     if (next === "copy-site") {
       setSourceSiteId(otherSites[0]?.client_id ?? "");
@@ -191,6 +194,7 @@ export function CheckoutTemplateMenu({
       });
       setModal(null);
     } catch (err) {
+      void queryClient.invalidateQueries({ queryKey: ["site-defaults"] });
       toast.add({
         title: "保存默认模板失败",
         description: err instanceof Error ? err.message : undefined,
@@ -201,7 +205,19 @@ export function CheckoutTemplateMenu({
     }
   };
 
-  const optionVerb = modal === "save-defaults" ? "保存" : "复制";
+  const sourceLogoBase64 =
+    activeModal === "copy-site"
+      ? (selectedSourceSite?.configuration.policy.display.checkout_logo_png_base64 ?? null)
+      : activeModal === "apply-defaults"
+        ? (defaultsQuery.data?.data.policy.display.checkout_logo_png_base64 ?? null)
+        : (currentDisplay.checkout_logo_png_base64 ?? null);
+  const targetLogoBase64 =
+    activeModal === "save-defaults"
+      ? (defaultsQuery.data?.data.policy.display.checkout_logo_png_base64 ?? null)
+      : (currentDisplay.checkout_logo_png_base64 ?? null);
+  const willClearTargetLogo = includeLogo && !sourceLogoBase64 && Boolean(targetLogoBase64);
+
+  const optionVerb = activeModal === "save-defaults" ? "保存" : "复制";
   const optionFields = (
     <FieldGroup>
       <Field orientation="horizontal" className="items-start gap-2.5">
@@ -216,10 +232,15 @@ export function CheckoutTemplateMenu({
             同时{optionVerb}商户 Logo
           </FieldLabel>
           <FieldDescription className="text-xs">
-            {modal === "save-defaults"
-              ? "取消勾选时保留现有新站点默认 Logo。"
-              : "取消勾选时保留当前网站已上传的 Logo。"}
+            {activeModal === "save-defaults"
+              ? "默认不覆盖新站点默认模板中的 Logo。"
+              : "默认保留当前网站已上传的 Logo，避免误清空。"}
           </FieldDescription>
+          {willClearTargetLogo && (
+            <p className="text-xs text-warning-foreground">
+              来源未配置自定义 Logo，勾选后将清空目标已有 Logo。
+            </p>
+          )}
         </div>
       </Field>
       <Field orientation="horizontal" className="items-start gap-2.5">
@@ -234,7 +255,7 @@ export function CheckoutTemplateMenu({
             同时{optionVerb}收银台名称与帮助链接
           </FieldLabel>
           <FieldDescription className="text-xs">
-            {modal === "save-defaults"
+            {activeModal === "save-defaults"
               ? "默认不覆盖新站点默认模板中的名称与帮助链接。"
               : "默认保留当前网站专属名称与客服链接，避免误覆盖。"}
           </FieldDescription>
@@ -287,22 +308,22 @@ export function CheckoutTemplateMenu({
         <DialogContent className="sm:max-w-md">
           <DialogHeader className="min-w-0 pr-8">
             <DialogTitle className="leading-snug">
-              {modal === "copy-site"
+              {activeModal === "copy-site"
                 ? "从其他网站复制收银台外观"
-                : modal === "apply-defaults"
+                : activeModal === "apply-defaults"
                   ? "套用新站点默认模板"
                   : "保存为新站点默认外观"}
             </DialogTitle>
             <DialogDescription>
-              {modal === "copy-site"
+              {activeModal === "copy-site"
                 ? "将所选网站的收银台外观载入当前草稿，保存前可随时预览调整。"
-                : modal === "apply-defaults"
+                : activeModal === "apply-defaults"
                   ? "从全局「查账与默认」配置载入收银台外观模板到当前草稿。"
                   : "仅更新全局默认收银台外观，不影响其他已创建网站的现有配置。"}
             </DialogDescription>
           </DialogHeader>
 
-          {modal === "copy-site" && (
+          {activeModal === "copy-site" && (
             <div className="flex flex-col gap-4">
               <Field>
                 <FieldLabel htmlFor={`${idPrefix}-source-site`}>来源网站</FieldLabel>
@@ -339,19 +360,28 @@ export function CheckoutTemplateMenu({
             </div>
           )}
 
-          {(modal === "apply-defaults" || modal === "save-defaults") && (
+          {(activeModal === "apply-defaults" || activeModal === "save-defaults") && (
             <div className="flex flex-col gap-4">
               {defaultsQuery.isPending ? (
                 <Skeleton className="h-16 w-full rounded-lg" />
               ) : defaultsQuery.error || !defaultsQuery.data?.data ? (
-                <p className="text-xs text-danger-foreground">
-                  读取新站点默认模板失败，请关闭后重试。
-                </p>
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-danger-foreground/25 bg-danger/20 px-3 py-2.5 text-xs text-danger-foreground">
+                  <span>读取新站点默认模板失败，请重试。</span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={defaultsQuery.isFetching}
+                    onClick={() => void defaultsQuery.refetch()}
+                  >
+                    重试
+                  </Button>
+                </div>
               ) : (
                 <>
                   <DisplaySummaryBadges
                     display={
-                      modal === "save-defaults"
+                      activeModal === "save-defaults"
                         ? currentDisplay
                         : normalizeSiteDisplay(defaultsQuery.data.data.policy.display)
                     }
@@ -371,7 +401,7 @@ export function CheckoutTemplateMenu({
             >
               取消
             </Button>
-            {modal === "copy-site" ? (
+            {activeModal === "copy-site" ? (
               <Button
                 type="button"
                 disabled={!selectedSourceSite}
@@ -379,10 +409,10 @@ export function CheckoutTemplateMenu({
               >
                 套用到草稿
               </Button>
-            ) : modal === "apply-defaults" ? (
+            ) : activeModal === "apply-defaults" ? (
               <Button
                 type="button"
-                disabled={!defaultsQuery.data?.data}
+                disabled={defaultsQuery.isFetching || !defaultsQuery.data?.data}
                 onClick={handleApplyDefaults}
               >
                 套用到草稿
@@ -390,7 +420,7 @@ export function CheckoutTemplateMenu({
             ) : (
               <Button
                 type="button"
-                disabled={savingDefaults || !defaultsQuery.data?.data}
+                disabled={savingDefaults || defaultsQuery.isFetching || !defaultsQuery.data?.data}
                 onClick={() => void handleSaveAsDefaults()}
               >
                 {savingDefaults && <Spinner data-icon="inline-start" aria-hidden="true" />}

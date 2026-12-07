@@ -95,6 +95,7 @@ describe("admin-customizable checkout display and copy", () => {
       },
     );
     const { container, unmount } = render(<CheckoutApp initial={makeInitial(order)} />);
+    expect(container.querySelector("header")).toBeNull();
     expect(container.querySelector(".checkout-brand")).toBeNull();
     expect(document.title).toContain("星河商城");
     expect(container.querySelector("[data-checkout-status]")).toBeNull();

@@ -1,5 +1,6 @@
 import {
   AlertCircleIcon,
+  ArrowLeftIcon,
   BanIcon,
   CheckCircle2Icon,
   ClockIcon,
@@ -16,12 +17,12 @@ import {
 } from "lucide-react";
 import { cn } from "cn";
 import type { SitePolicy } from "@/api/client";
+import { AlipayLogo } from "@/checkout/AlipayLogo";
 import { QrCode } from "@/components/qr-code";
 import { checkoutLogoDataUrl } from "@/lib/logo-png";
 import {
   DEFAULT_CHECKOUT_BRAND_ACCENT,
   DEFAULT_CHECKOUT_DESKTOP_LAYOUT,
-  DEFAULT_CHECKOUT_HELP_LABEL,
   DEFAULT_SITE_CHECKOUT_DISPLAY_EXTRAS,
   formatCheckoutTemplate,
   type SiteCheckoutDisplay,
@@ -49,7 +50,7 @@ export function normalizeSiteDisplay(
 
 const SAMPLE_AMOUNT = "¥29.01";
 const SAMPLE_ORIGINAL = "¥29.00";
-const SAMPLE_OFFSET = "+¥0.01";
+const SAMPLE_OFFSET = "¥0.01";
 const SAMPLE_QR = "PerPay checkout live preview - not a real payment code";
 
 /**
@@ -82,7 +83,7 @@ export function CheckoutLivePreview({
   const logoSrc = checkoutLogoDataUrl(display.checkout_logo_png_base64);
 
   const brandName = display.checkout_name.trim() || "PerPay";
-  const helpLabel = display.checkout_help_label?.trim() || DEFAULT_CHECKOUT_HELP_LABEL;
+  const helpLabel = display.checkout_help_label?.trim() || msg.helpDefaultLabel;
   const productName =
     resolvedLocale === "en"
       ? "Minimal Icon Pack · Commercial"
@@ -96,33 +97,36 @@ export function CheckoutLivePreview({
         amount: SAMPLE_AMOUNT,
         offset: SAMPLE_OFFSET,
       })
-    : resolvedLocale === "en"
-      ? `Scan with Alipay and pay exactly ${SAMPLE_AMOUNT}. Do not alter the amount.`
-      : resolvedLocale === "zh-TW"
-        ? `打開支付寶「掃一掃」，嚴格按 ${SAMPLE_AMOUNT} 付款，切勿修改金額。`
-        : `打开支付宝「扫一扫」，严格按 ${SAMPLE_AMOUNT} 付款，切勿修改金额。`;
+    : viewport === "mobile"
+      ? display.checkout_show_alipay_launch
+        ? msg.instructions.mobileLaunch(SAMPLE_AMOUNT)
+        : msg.instructions.mobileScan(SAMPLE_AMOUNT)
+      : msg.instructions.desktop(SAMPLE_AMOUNT);
 
-  const adjustmentBadge = display.checkout_adjustment_hint?.trim()
-    ? formatCheckoutTemplate(display.checkout_adjustment_hint.trim(), {
+  const hasCustomAdjustmentHint = Boolean(display.checkout_adjustment_hint?.trim());
+  const adjustmentBadge = hasCustomAdjustmentHint
+    ? formatCheckoutTemplate(display.checkout_adjustment_hint!.trim(), {
         amount: SAMPLE_AMOUNT,
         offset: SAMPLE_OFFSET,
       })
-    : msg.summary.adjustmentBadge("¥0.01");
+    : msg.summary.adjustmentBadge(SAMPLE_OFFSET);
 
   const stateMeta = {
     UNPAID: {
       badge: msg.states.UNPAID.badge,
       heading: msg.states.UNPAID.heading,
       detail: msg.states.UNPAID.detail,
-      icon: ClockIcon,
-      toneCls: "bg-secondary text-secondary-foreground",
+      icon: null,
+      iconCls: "",
+      badgeCls: "bg-secondary text-secondary-foreground",
     },
     CONFIRMED: {
       badge: msg.states.CONFIRMED.badge,
       heading: msg.states.CONFIRMED.heading,
       detail: display.checkout_confirmed_detail?.trim() || msg.states.CONFIRMED.detail,
       icon: CheckCircle2Icon,
-      toneCls: "bg-success text-success-foreground",
+      iconCls: "bg-success text-success-foreground",
+      badgeCls: "bg-success text-success-foreground",
     },
     EXPIRED: {
       badge: msg.states.EXPIRED.badge,
@@ -130,8 +134,9 @@ export function CheckoutLivePreview({
       detail: display.checkout_show_expired_detail
         ? display.checkout_expired_detail?.trim() || msg.states.EXPIRED.detail
         : null,
-      icon: AlertCircleIcon,
-      toneCls: "bg-muted text-muted-foreground",
+      icon: ClockIcon,
+      iconCls: "bg-warning text-warning-foreground",
+      badgeCls: "bg-secondary text-secondary-foreground",
     },
     DISPUTED: {
       badge: msg.states.DISPUTED.badge,
@@ -140,7 +145,8 @@ export function CheckoutLivePreview({
         ? display.checkout_disputed_detail?.trim() || msg.states.DISPUTED.detail
         : null,
       icon: AlertCircleIcon,
-      toneCls: "bg-danger text-danger-foreground",
+      iconCls: "bg-danger text-danger-foreground",
+      badgeCls: "bg-danger text-danger-foreground",
     },
     CLOSED: {
       badge: msg.states.CLOSED.badge,
@@ -149,13 +155,24 @@ export function CheckoutLivePreview({
         ? display.checkout_closed_detail?.trim() || msg.states.CLOSED.detail
         : null,
       icon: BanIcon,
-      toneCls: "bg-muted text-muted-foreground",
+      iconCls: "bg-muted text-muted-foreground",
+      badgeCls: "bg-secondary text-secondary-foreground",
     },
   }[state];
 
   const StateIcon = stateMeta.icon;
+  const hasHeader =
+    display.checkout_show_brand ||
+    display.checkout_show_locale_toggle ||
+    display.checkout_show_theme_toggle;
+  const hasSummary =
+    display.checkout_show_product_name ||
+    display.checkout_show_merchant_order_no ||
+    (state === "UNPAID" && display.checkout_show_amount_adjustment) ||
+    Boolean(display.checkout_notice?.trim());
+  const effectiveLayout = hasSummary ? layout : "compact";
 
-  const headerBar = (
+  const headerBar = hasHeader ? (
     <div className="flex items-center justify-between gap-2 pb-3">
       {display.checkout_show_brand ? (
         <div className="flex min-w-0 items-center gap-2">
@@ -163,10 +180,10 @@ export function CheckoutLivePreview({
             <img
               src={logoSrc}
               alt=""
-              className="size-6 shrink-0 rounded-md border border-border bg-card object-contain"
+              className="size-6 shrink-0 rounded-md border border-border bg-card object-cover"
             />
           ) : (
-            <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground">
+            <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-md border border-border/80 bg-muted text-foreground">
               <WalletCardsIcon className="size-3.5" aria-hidden="true" />
             </span>
           )}
@@ -179,12 +196,12 @@ export function CheckoutLivePreview({
       )}
       <div className="flex shrink-0 items-center gap-1 text-muted-foreground">
         {display.checkout_show_locale_toggle && (
-          <span className="inline-flex size-5 items-center justify-center rounded-md border border-border">
+          <span className="inline-flex size-5 items-center justify-center rounded-md border border-border bg-card">
             <LanguagesIcon className="size-3" aria-hidden="true" />
           </span>
         )}
         {display.checkout_show_theme_toggle && (
-          <span className="inline-flex size-5 items-center justify-center rounded-md border border-border">
+          <span className="inline-flex size-5 items-center justify-center rounded-md border border-border bg-card">
             {theme === "dark" ? (
               <MoonIcon className="size-3" aria-hidden="true" />
             ) : (
@@ -194,7 +211,7 @@ export function CheckoutLivePreview({
         )}
       </div>
     </div>
-  );
+  ) : null;
 
   const summaryPane = (
     <div className="flex flex-col gap-2.5">
@@ -231,7 +248,7 @@ export function CheckoutLivePreview({
           </div>
           <div className="flex items-center justify-between gap-2 text-muted-foreground">
             <span>{msg.summary.adjustment}</span>
-            <span className="text-foreground">{SAMPLE_OFFSET}</span>
+            <span className="text-foreground">+{SAMPLE_OFFSET}</span>
           </div>
           <div className="flex items-center justify-between gap-2 border-t border-dashed border-border pt-1 font-semibold text-foreground">
             <span>{msg.summary.actualPayable}</span>
@@ -252,21 +269,27 @@ export function CheckoutLivePreview({
   const paymentHeader = (
     <div className="flex flex-wrap items-center justify-center gap-1.5">
       <span className="inline-flex items-center gap-1 text-xs font-semibold text-foreground">
-        <span
-          className={cn(
-            "inline-flex size-4.5 items-center justify-center rounded-md",
-            stateMeta.toneCls,
-          )}
-        >
-          <StateIcon className="size-3" aria-hidden="true" />
-        </span>
+        {state === "UNPAID" ? (
+          <span className="inline-flex size-4.5 items-center justify-center">
+            <AlipayLogo />
+          </span>
+        ) : StateIcon ? (
+          <span
+            className={cn(
+              "inline-flex size-4.5 items-center justify-center rounded-md",
+              stateMeta.iconCls,
+            )}
+          >
+            <StateIcon className="size-3" aria-hidden="true" />
+          </span>
+        ) : null}
         {stateMeta.heading}
       </span>
       {(state !== "UNPAID" || display.checkout_show_countdown) && (
         <span
           className={cn(
             "inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums",
-            stateMeta.toneCls,
+            stateMeta.badgeCls,
           )}
         >
           {state === "UNPAID" ? `${msg.countdownPrefix}14:28` : stateMeta.badge}
@@ -286,7 +309,14 @@ export function CheckoutLivePreview({
         )}
       </div>
       {state === "UNPAID" && display.checkout_show_amount_adjustment && (
-        <span className="rounded-full bg-secondary px-2 py-0.5 text-[10px] leading-snug text-secondary-foreground tabular-nums">
+        <span
+          className={cn(
+            "rounded-full px-2 py-0.5 text-[10px] leading-snug tabular-nums",
+            hasCustomAdjustmentHint
+              ? "bg-warning text-warning-foreground"
+              : "bg-secondary text-secondary-foreground",
+          )}
+        >
           {adjustmentBadge}
         </span>
       )}
@@ -360,10 +390,18 @@ export function CheckoutLivePreview({
             {terminalActionLabel}
           </div>
         )}
-        {state === "CONFIRMED" && display.checkout_auto_return_seconds && (
-          <span className="mt-1 rounded-full bg-primary/10 px-2 py-0.5 text-[10px] text-foreground tabular-nums">
-            {msg.actions.returnMerchantCountdown(display.checkout_auto_return_seconds)}
-          </span>
+        {state === "CONFIRMED" && (
+          <div className="mt-1 flex w-full max-w-44 flex-col items-center gap-1">
+            <div className="flex h-7 w-full items-center justify-center gap-1 rounded-lg bg-primary px-2 text-[10px] font-medium text-primary-foreground tabular-nums">
+              <ArrowLeftIcon className="size-2.5" aria-hidden="true" />
+              {display.checkout_auto_return_seconds
+                ? msg.actions.returnMerchantCountdown(display.checkout_auto_return_seconds)
+                : msg.actions.returnMerchant}
+            </div>
+            {display.checkout_auto_return_seconds && (
+              <span className="text-[10px] text-muted-foreground">{msg.actions.stayOnPage}</span>
+            )}
+          </div>
         )}
       </div>
     );
@@ -394,33 +432,37 @@ export function CheckoutLivePreview({
       {/* Stage body mirroring split / card / compact */}
       <div
         className={cn(
-          "min-h-[320px] transition-colors",
-          layout === "split"
-            ? "grid grid-cols-12 bg-background"
+          "relative min-h-[320px] transition-colors",
+          effectiveLayout === "split"
+            ? "flex flex-col bg-background"
             : "flex flex-col items-center justify-center bg-(--preview-canvas) p-4",
         )}
       >
-        {layout === "split" ? (
+        {effectiveLayout === "split" ? (
           <>
-            <div className="col-span-6 flex flex-col justify-between border-r border-border bg-(--preview-split-left) p-4">
-              <div>
-                {headerBar}
+            {hasHeader && (
+              <div className="relative z-10 flex items-center justify-between gap-2 px-4 pt-3 pb-0">
+                <div className="w-full">{headerBar}</div>
+              </div>
+            )}
+            <div className="grid flex-1 grid-cols-12">
+              <div className="col-span-6 flex flex-col justify-between border-r border-border bg-(--preview-split-left) p-4">
                 {summaryPane}
               </div>
-              {display.checkout_help_url?.trim() && (
-                <div className="pt-4 text-[10px] text-muted-foreground underline underline-offset-2">
-                  {helpLabel}
-                </div>
-              )}
-            </div>
-            <div className="col-span-6 flex flex-col items-center justify-center bg-(--preview-split-right) p-4">
-              {actionPane}
+              <div className="col-span-6 flex flex-col items-center justify-between bg-(--preview-split-right) p-4">
+                <div className="flex w-full flex-1 items-center justify-center">{actionPane}</div>
+                {display.checkout_help_url?.trim() && (
+                  <div className="self-end pt-3 text-[10px] text-muted-foreground underline underline-offset-2">
+                    {helpLabel}
+                  </div>
+                )}
+              </div>
             </div>
           </>
-        ) : layout === "card" ? (
+        ) : effectiveLayout === "card" ? (
           <div className="w-full max-w-[460px]">
             <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
-              <div className="border-b border-border px-4 pt-3">{headerBar}</div>
+              {hasHeader && <div className="border-b border-border px-4 pt-3">{headerBar}</div>}
               <div className="grid grid-cols-12">
                 <div className="col-span-6 border-r border-border bg-(--preview-pane) p-4">
                   {summaryPane}
@@ -442,7 +484,7 @@ export function CheckoutLivePreview({
               {headerBar}
               <div className="flex flex-col gap-3">
                 {actionPane}
-                <div className="border-t border-border pt-3">{summaryPane}</div>
+                {hasSummary && <div className="border-t border-border pt-3">{summaryPane}</div>}
               </div>
             </div>
             {display.checkout_help_url?.trim() && (

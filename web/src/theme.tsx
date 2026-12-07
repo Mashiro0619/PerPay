@@ -119,6 +119,7 @@ export function ThemeControl({
   menuClassName,
   submenu = false,
   iconOnly = false,
+  tooltip = true,
   labels = DEFAULT_THEME_LABELS,
 }: {
   className?: string;
@@ -126,6 +127,8 @@ export function ThemeControl({
   submenu?: boolean;
   /** Compact icon-only trigger (used in admin topbar to match sibling icon buttons). */
   iconOnly?: boolean;
+  /** Wrap iconOnly trigger in a Radix/Base Tooltip (disable when no TooltipProvider is mounted). */
+  tooltip?: boolean;
   labels?: ThemeControlLabels;
 }) {
   const preference = useSyncExternalStore(
@@ -147,54 +150,40 @@ export function ThemeControl({
     previousPreferenceRef.current = preference;
   }, [preference]);
 
-  function applyThemePreference(next: ThemePreference) {
-    const setter = window.perpayTheme?.setPreference;
-    if (!setter) return;
-    const rawPath = stripAdminBasePath(window.location.pathname);
-    const currentResolved = resolveThemeMode(preference);
-    const nextResolved = resolveThemeMode(next);
-    if (
-      currentResolved === nextResolved ||
-      prefersReducedMotion() ||
-      hasPrivateSurfaceOpen() ||
-      isPrivateRoute(rawPath) ||
-      typeof document.startViewTransition !== "function"
-    ) {
-      setter(next);
-      return;
-    }
-    const token = ++themeTransitionToken;
-    const cleanup = () => {
-      if (token === themeTransitionToken) {
-        delete document.documentElement.dataset.themeTransition;
-      }
-    };
-    document.documentElement.dataset.themeTransition = "true";
-    try {
-      const transition = document.startViewTransition(() => {
-        setter(next);
-      });
-      transition.ready?.catch(() => undefined);
-      transition.updateCallbackDone?.catch(() => undefined);
-      transition.finished.then(cleanup, cleanup);
-    } catch {
-      cleanup();
-      setter(next);
-    }
+  const ariaCurrent = labels.ariaCurrent(activeMode.label);
+  const choices = (
+    <DropdownMenuRadioGroup
+      value={preference}
+      onValueChange={(value) => applyThemePreferenceValue(preference, value as ThemePreference)}
+    >
+      {localizedModes.map((mode) => (
+        <DropdownMenuRadioItem key={mode.value} value={mode.value} closeOnClick>
+          <mode.icon aria-hidden="true" />
+          {mode.label}
+        </DropdownMenuRadioItem>
+      ))}
+    </DropdownMenuRadioGroup>
+  );
+  if (submenu) {
+    return (
+      <DropdownMenuSub>
+        <DropdownMenuSubTrigger aria-label={ariaCurrent}>
+          <Icon aria-hidden="true" />
+          {labels.label}
+        </DropdownMenuSubTrigger>
+        <DropdownMenuSubContent className="w-44 max-w-[calc(100dvw-2rem)]">
+          {choices}
+        </DropdownMenuSubContent>
+      </DropdownMenuSub>
+    );
   }
-  const choices = <DropdownMenuRadioGroup value={preference} onValueChange={(value) => applyThemePreference(value as ThemePreference)}>
-    {localizedModes.map((mode) => <DropdownMenuRadioItem key={mode.value} value={mode.value} closeOnClick><mode.icon aria-hidden="true" />{mode.label}</DropdownMenuRadioItem>)}
-  </DropdownMenuRadioGroup>;
-  if (submenu) return <DropdownMenuSub>
-    <DropdownMenuSubTrigger aria-label={labels.ariaCurrent(activeMode.label)}><Icon aria-hidden="true" />{labels.label}</DropdownMenuSubTrigger>
-    <DropdownMenuSubContent className="w-44 max-w-[calc(100dvw-2rem)]">{choices}</DropdownMenuSubContent>
-  </DropdownMenuSub>;
   const triggerButton = (
     <Button
       type="button"
       variant="ghost"
       size={iconOnly ? "icon" : "default"}
-      aria-label={labels.ariaCurrent(activeMode.label)}
+      aria-label={ariaCurrent}
+      title={iconOnly && !tooltip ? ariaCurrent : undefined}
       className={
         iconOnly ? undefined : "max-sm:size-8 max-sm:justify-center max-sm:gap-0! max-sm:px-0!"
       }
@@ -204,7 +193,7 @@ export function ThemeControl({
   return (
     <div className={className}>
       <DropdownMenu>
-        {iconOnly ? (
+        {iconOnly && tooltip ? (
           <Tooltip>
             <TooltipTrigger render={<DropdownMenuTrigger render={triggerButton} />}>
               <Icon
@@ -213,10 +202,16 @@ export function ThemeControl({
                 className={animateIcon ? "admin-icon-pop" : undefined}
               />
             </TooltipTrigger>
-            <TooltipContent side="bottom">
-              {labels.label}（{activeMode.label}）
-            </TooltipContent>
+            <TooltipContent side="bottom">{ariaCurrent}</TooltipContent>
           </Tooltip>
+        ) : iconOnly ? (
+          <DropdownMenuTrigger render={triggerButton}>
+            <Icon
+              key={preference}
+              aria-hidden="true"
+              className={animateIcon ? "admin-icon-pop" : undefined}
+            />
+          </DropdownMenuTrigger>
         ) : (
           <DropdownMenuTrigger render={triggerButton}>
             <Icon

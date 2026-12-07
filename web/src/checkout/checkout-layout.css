@@ -169,6 +169,9 @@
   padding-left: env(safe-area-inset-left);
   background-color: var(--background);
 }
+[data-checkout-page]:not(:has(> header)) > main {
+  grid-row: 2;
+}
 @media (min-width: 768px) {
   .checkout-stage {
     background-color: var(--checkout-canvas);
@@ -368,6 +371,10 @@
   text-decoration-thickness: 1px;
   transition: opacity 140ms ease, text-decoration-color 140ms ease;
 }
+.checkout-copy-trigger[data-payable-amount] {
+  padding: 0.125rem 0.375rem;
+  border-radius: 0.5rem;
+}
 .checkout-copy-trigger:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 3px;
@@ -538,19 +545,6 @@ button[data-payable-amount][data-checkout-money-digits] {
     --checkout-money-size: 2.25rem;
   }
   [data-qr-image] { width: 200px; height: auto; }
-  .checkout-desktop-primary {
-    border-color: transparent;
-    background-color: var(--primary);
-    color: var(--primary-foreground);
-  }
-  .checkout-desktop-primary:hover:not(:disabled) {
-    background-color: color-mix(in oklab, var(--primary) 86%, var(--card));
-    color: var(--primary-foreground);
-  }
-  [data-checkout-page][data-checkout-accent] .checkout-desktop-primary:hover:not(:disabled) {
-    background-color: color-mix(in oklab, var(--primary) 88%, var(--foreground));
-    color: var(--primary-foreground);
-  }
 
   /* Layout A (default): Stripe-style full-bleed 50/50 split with both columns hugging the center seam. */
   [data-checkout-page][data-split-active="true"] {
@@ -691,6 +685,10 @@ button[data-payable-amount][data-checkout-money-digits] {
       0 24px 54px -26px oklch(0 0 0 / 20%),
       0 4px 12px -6px oklch(0 0 0 / 7%);
   }
+  [data-checkout-page][data-desktop-layout="card"]:not(:has(> header)) [data-checkout-layout] {
+    border-radius: 1rem;
+    border-top: 1px solid color-mix(in oklab, var(--foreground) 10%, transparent);
+  }
   [data-checkout-page][data-desktop-layout="card"][data-has-two-columns="true"] [data-checkout-summary],
   [data-checkout-page][data-desktop-layout="card"][data-has-two-columns="true"] .checkout-summary-note {
     background-color: var(--checkout-pane);
@@ -752,6 +750,19 @@ button[data-payable-amount][data-checkout-money-digits] {
 @media (min-width: 768px) and (pointer: fine) {
   .checkout-alipay-launch {
     display: none;
+  }
+  .checkout-desktop-primary {
+    border-color: transparent;
+    background-color: var(--primary);
+    color: var(--primary-foreground);
+  }
+  .checkout-desktop-primary:hover:not(:disabled) {
+    background-color: color-mix(in oklab, var(--primary) 86%, var(--card));
+    color: var(--primary-foreground);
+  }
+  [data-checkout-page][data-checkout-accent] .checkout-desktop-primary:hover:not(:disabled) {
+    background-color: color-mix(in oklab, var(--primary) 88%, var(--foreground));
+    color: var(--primary-foreground);
   }
   .checkout-instructions-touch {
     display: none;
@@ -847,11 +858,6 @@ button[data-payable-amount][data-checkout-money-digits] {
     bottom: 3rem;
   }
 }
-@media (prefers-reduced-motion: reduce) {
-  .checkout-action-feedback:not(.sr-only) {
-    transition: none;
-  }
-}
 
 .checkout-qr-stage {
   display: flex;
@@ -889,6 +895,12 @@ button[data-payable-amount][data-checkout-money-digits] {
   .checkout-stage:has([data-qr-image]):has([data-checkout-summary]) {
     grid-template-rows: auto 1fr;
   }
+  .checkout-stage:has([data-qr-image]):has([data-checkout-summary]):not(:has(> header)) {
+    grid-template-rows: 1fr;
+  }
+  .checkout-stage:has([data-qr-image]):has([data-checkout-summary]):not(:has(> header)) > main {
+    grid-row: 1;
+  }
   .checkout-stage:has([data-qr-image]):has([data-checkout-summary]) [data-checkout-root] {
     padding-top: 0.5rem;
   }
@@ -923,10 +935,10 @@ button[data-payable-amount][data-checkout-money-digits] {
     padding-bottom: 1rem;
   }
   .checkout-stage:has([data-qr-image]):has([data-checkout-summary]) [data-checkout-layout] {
-    margin-top: max(0.25rem, calc((100svh - 2.75rem - 25.5rem) / 2 - 0.375rem));
+    margin-top: max(0.25rem, calc((100svh - 2.75rem - 27.5rem) / 2 - 0.375rem));
   }
   .checkout-stage:has([data-qr-image]):has([data-checkout-summary]):has(.checkout-notice-banner) [data-checkout-layout] {
-    margin-top: max(0.25rem, calc((100svh - 2.75rem - 25.5rem) / 2 - 3.125rem));
+    margin-top: max(0.25rem, calc((100svh - 2.75rem - 27.5rem) / 2 - 3.125rem));
   }
   [data-checkout-layout]:not([data-terminal-order]) { gap: 0.5rem; }
   [data-checkout-layout]:not([data-terminal-order]) [data-checkout-payment],
