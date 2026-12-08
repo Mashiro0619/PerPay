@@ -35,7 +35,7 @@ export function readAuditFilters(search: URLSearchParams): AuditFilters {
     return { ...filters, source: "core" };
   }
   if (filters.source) return filters;
-  if (filters.category === "requests") {
+  if (filters.category === "requests" || filters.action === "http.request") {
     return { ...filters, source: "activity" };
   }
   return { ...filters, deduplicate_http: true };

@@ -762,6 +762,101 @@ export const UPGRADE_MIGRATIONS: readonly Migration[] = Object.freeze([
       BEGIN
         SELECT RAISE(ABORT, 'normalized ledger entry must match its raw event identity');
       END;
+
+      DROP TRIGGER IF EXISTS payment_matches_valid_insert;
+      CREATE TRIGGER payment_matches_valid_insert
+      BEFORE INSERT ON payment_matches
+      WHEN NOT EXISTS (
+        SELECT 1
+          FROM financial_operations AS operation
+          JOIN ledger_entries AS entry
+            ON entry.ledger_entry_id = NEW.ledger_entry_id
+          JOIN payment_orders AS orders
+            ON orders.order_id = NEW.order_id
+         WHERE operation.financial_operation_id = NEW.created_by_operation_id
+           AND NEW.resolved_by_operation_id = NEW.created_by_operation_id
+           AND NEW.resolved_at = NEW.created_at
+           AND operation.order_id = NEW.order_id
+           AND operation.ledger_entry_id = NEW.ledger_entry_id
+           AND entry.currency = orders.currency
+           AND (
+             (
+               NEW.status = 'SETTLED' AND
+               entry.state IN ('UNALLOCATED', 'CANDIDATE') AND
+               entry.direction = 'CREDIT' AND
+               orders.payment_status = 'UNPAID' AND
+               orders.payment_basis = 'NONE' AND
+               orders.received_amount_cents IS NULL AND
+               NOT EXISTS (
+                 SELECT 1
+                   FROM ledger_conflicts AS conflict
+                  WHERE conflict.existing_ledger_entry_id = NEW.ledger_entry_id
+                    AND conflict.status = 'OPEN'
+               ) AND
+               (
+                 SELECT COUNT(*)
+                   FROM match_candidates AS active_candidate
+                  WHERE active_candidate.ledger_entry_id = NEW.ledger_entry_id
+                    AND active_candidate.status IN ('ELIGIBLE', 'SELECTED')
+               ) = 1 AND
+               entry.amount_cents = orders.payable_amount_cents AND
+               NOT EXISTS (
+                 SELECT 1
+                   FROM amount_slots AS settled_slot
+                   JOIN payment_orders AS settled_orders
+                     ON settled_orders.order_id = settled_slot.order_id
+                    AND settled_orders.collection_profile_id = settled_slot.collection_profile_id
+                    AND settled_orders.payable_amount_cents = settled_slot.payable_amount_cents
+                  WHERE settled_orders.order_id != orders.order_id
+                    AND settled_slot.collection_profile_id IN (
+                      SELECT profile_id
+                        FROM collection_profile_provider_accounts
+                       WHERE provider_account_key = entry.provider_account_key
+                    )
+                    AND settled_slot.payable_amount_cents = entry.amount_cents
+                    AND settled_orders.currency = entry.currency
+                    AND entry.occurred_at + entry.occurred_at_precision_ms > settled_orders.eligible_from
+                    AND entry.occurred_at + entry.occurred_at_precision_ms > settled_slot.occupied_from
+                    AND entry.occurred_at < settled_orders.expires_at
+                    AND (
+                      settled_slot.released_at IS NULL OR
+                      entry.occurred_at < settled_slot.released_at
+                    )
+                    AND settled_orders.payment_status IN ('CONFIRMED', 'DISPUTED')
+               ) AND
+               operation.operation_type = 'AUTO_SETTLEMENT' AND
+               NEW.evidence_type = 'AMOUNT_INFERRED' AND
+               NEW.candidate_id IS NOT NULL AND
+               EXISTS (
+                 SELECT 1
+                   FROM match_candidates AS candidate
+                  WHERE candidate.candidate_id = NEW.candidate_id
+                    AND candidate.ledger_entry_id = NEW.ledger_entry_id
+                    AND candidate.order_id = NEW.order_id
+                    AND candidate.status = 'SELECTED'
+                    AND candidate.decided_by_operation_id = NEW.created_by_operation_id
+                    AND candidate.evidence_type = NEW.evidence_type
+                    AND candidate.evidence_json = NEW.evidence_json
+                )
+              ) OR
+              (
+                NEW.status = 'SETTLED' AND
+                entry.state IN ('UNALLOCATED', 'CANDIDATE', 'CONFLICT') AND
+                NOT EXISTS (
+                  SELECT 1
+                    FROM ledger_conflicts AS conflict
+                   WHERE conflict.existing_ledger_entry_id = NEW.ledger_entry_id
+                     AND conflict.status = 'OPEN'
+                ) AND
+                operation.operation_type = 'MANUAL_SETTLEMENT' AND
+                NEW.evidence_type = 'MANUAL' AND
+                NEW.candidate_id IS NULL
+              )
+           )
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'payment match is not supported by its operation and facts');
+      END;
     `,
   },
 ]);

@@ -363,6 +363,45 @@ export class ReconciliationStore {
 
   reconcileEntry(ledgerEntryId: string, nowInput?: number): ReconcileEntryResult {
     requireIdentifier(ledgerEntryId, "ledger entry ID");
+    const preflight = this.#database.read<ReconcileEntryResult | null>((connection) => {
+      const entry = readLedgerEntry(connection, ledgerEntryId);
+      if (entry && connection.prepare(
+        "SELECT 1 FROM provider_account_bindings WHERE provider_account_key = ? AND provider_endpoint = ?",
+      ).get(entry.provider_account_key, SANDBOX_PROVIDER_ENDPOINT)) {
+        return { kind: "ignored", ledgerEntryId };
+      }
+      if (
+        !entry ||
+        entry.state === "CONFLICT" ||
+        entry.state === "ISOLATED" ||
+        entry.state === "IGNORED" ||
+        hasOpenLedgerConflict(connection, ledgerEntryId) ||
+        entry.direction === "DEBIT"
+      ) {
+        return { kind: "ignored", ledgerEntryId };
+      }
+      const activeMatch = readActiveMatchForEntry(connection, ledgerEntryId);
+      if (activeMatch) {
+        return { kind: "allocated", ledgerEntryId, paymentMatchId: activeMatch.paymentMatchId };
+      }
+      if (entry.state === "ALLOCATED") return null;
+      if (hasSettledPaymentIdentity(connection, ledgerEntryId)) {
+        return { kind: "ignored", ledgerEntryId };
+      }
+      if (entry.state === "UNALLOCATED") {
+        const existingOpen = findOpenExceptionForLedgerEntry(connection, ledgerEntryId);
+        if (existingOpen) {
+          const hasEligibleCandidate = connection.prepare(
+            "SELECT 1 FROM match_candidates WHERE ledger_entry_id = ? AND status = 'ELIGIBLE' LIMIT 1",
+          ).get(ledgerEntryId) !== undefined;
+          if (!hasEligibleCandidate && readCandidateFacts(connection, entry).length === 0) {
+            return { kind: "unmatched", ledgerEntryId, exceptionId: existingOpen.exceptionId };
+          }
+        }
+      }
+      return null;
+    });
+    if (preflight !== null) return preflight;
     return this.#database.write((connection) => {
       const entry = readLedgerEntry(connection, ledgerEntryId);
       // Historical identity belongs to the immutable source binding, even if
@@ -518,6 +557,36 @@ export class ReconciliationStore {
                WHERE conflict.existing_ledger_entry_id = ledger_entries.ledger_entry_id
                  AND conflict.status = 'OPEN'
             )
+            AND NOT (
+              ledger_entries.state = 'UNALLOCATED'
+              AND EXISTS (
+                SELECT 1
+                  FROM financial_exceptions AS open_exception
+                 WHERE open_exception.ledger_entry_id = ledger_entries.ledger_entry_id
+                   AND open_exception.status = 'OPEN'
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                  FROM match_candidates AS active_candidate
+                 WHERE active_candidate.ledger_entry_id = ledger_entries.ledger_entry_id
+                   AND active_candidate.status = 'ELIGIBLE'
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                  FROM payment_orders AS orders
+                  JOIN collection_profile_provider_accounts AS profile_provider
+                    ON profile_provider.profile_id = orders.collection_profile_id
+                  JOIN amount_slots AS slot ON slot.order_id = orders.order_id
+                 WHERE profile_provider.provider_account_key = ledger_entries.provider_account_key
+                   AND orders.currency = ledger_entries.currency
+                   AND orders.payable_amount_cents = ledger_entries.amount_cents
+                   AND ledger_entries.occurred_at + ledger_entries.occurred_at_precision_ms > orders.eligible_from
+                   AND ledger_entries.occurred_at + ledger_entries.occurred_at_precision_ms > slot.occupied_from
+                   AND ledger_entries.occurred_at < orders.expires_at
+                   AND (slot.released_at IS NULL OR ledger_entries.occurred_at < slot.released_at)
+                   AND orders.payment_status = 'UNPAID'
+              )
+            )
             AND (
               ? IS NULL OR occurred_at > ? OR
               (occurred_at = ? AND ledger_entry_id > ?)
@@ -654,6 +723,7 @@ export class ReconciliationStore {
         entry.direction !== "CREDIT" ||
         entry.currency !== order.currency ||
         !["UNALLOCATED", "CANDIDATE", "CONFLICT"].includes(entry.state) ||
+        hasOpenLedgerConflict(connection, entry.ledger_entry_id) ||
         !connection.prepare(`SELECT 1 FROM payment_orders AS orders WHERE orders.order_id = ? AND ${manualOrderEligibilitySql("orders")}`).get(order.order_id) ||
         (order.payment_status === "DISPUTED" && reason === null) ||
         hasSettledPaymentIdentity(connection, entry.ledger_entry_id) ||

@@ -415,6 +415,10 @@ describe("unified audit queries", () => {
       );
       assert.equal(deduplicated.data.some(row => row.event_id === loginHttp.eventId), false);
 
+      // deduplicate_http=true with explicit action=http.request still returns linked HTTP rows.
+      const explicitHttp = queryAuditEvents(test.database, query({ action: "http.request", deduplicate_http: "true" }), now);
+      assert.ok(explicitHttp.data.some(row => row.event_id === loginHttp.eventId));
+
       // Without deduplicate_http, raw combined API retains both records for backwards compatibility.
       const combined = queryAuditEvents(test.database, query(), now);
       assert.ok(combined.data.some(row => row.event_id === loginHttp.eventId));
@@ -430,6 +434,19 @@ describe("unified audit queries", () => {
       assert.equal(exported.summary.filters.deduplicate_http, true);
       assert.ok(exported.csv.includes('"/api/admin/v1/session/login"'));
       assert.equal(exported.csv.includes(loginHttp.eventId), false);
+
+      // Under outcome=FAILURE + deduplicate_http=true: keep failed HTTP whose linked core succeeded,
+      // but deduplicate failed HTTP whose linked core also failed.
+      const partialFailActivityId = randomUUID();
+      const partialCore = test.core({ occurredAt: now + 10, action: "settings.display_updated", outcome: "SUCCESS", context: { activityId: partialFailActivityId } });
+      const partialHttp = test.activity({ occurredAt: now + 10, activityId: partialFailActivityId, outcome: "FAILURE", httpMethod: "PUT", route: "/api/admin/v1/settings/display", httpStatus: 500, coreEventIds: [partialCore.eventId] });
+      const bothFailActivityId = randomUUID();
+      const bothFailCore = test.core({ occurredAt: now + 20, action: "admin.login", outcome: "FAILURE", context: { activityId: bothFailActivityId } });
+      const bothFailHttp = test.activity({ occurredAt: now + 20, activityId: bothFailActivityId, outcome: "FAILURE", httpMethod: "POST", route: "/api/admin/v1/session/login", httpStatus: 401, coreEventIds: [bothFailCore.eventId] });
+      const failures = queryAuditEvents(test.database, query({ outcome: "FAILURE", deduplicate_http: "true" }), now + 20);
+      assert.equal(failures.data.some(row => row.event_id === partialHttp.eventId), true);
+      assert.equal(failures.data.some(row => row.event_id === bothFailCore.eventId), true);
+      assert.equal(failures.data.some(row => row.event_id === bothFailHttp.eventId), false);
     } finally { test.close(); }
   });
 

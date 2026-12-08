@@ -413,6 +413,25 @@ export class WebhookStore {
       }
       const nativeKey = readActiveSigningKey(connection, input.clientId);
       deadLetterExhaustedDeliveries(connection, input.maximumAttempts, input.now, input.clientId);
+      const claimableFormats: WebhookTargetFormat[] = [];
+      if (
+        nativeKey !== null &&
+        (input.secretFingerprint === undefined || nativeKey.secretFingerprint === input.secretFingerprint)
+      ) {
+        claimableFormats.push("NATIVE_JSON_V1");
+      }
+      if (input.epayCredentials?.v1KeyId && input.epayCredentials.v1Key && input.epayCredentials.v1Fingerprint) {
+        claimableFormats.push("EPAY_V1");
+      }
+      if (
+        input.epayCredentials?.platformKeyId &&
+        input.epayCredentials.platformPrivateKey &&
+        input.epayCredentials.platformFingerprint
+      ) {
+        claimableFormats.push("EPAY_V2");
+      }
+      if (claimableFormats.length === 0) return null;
+      const formatPlaceholders = claimableFormats.map(() => "?").join(", ");
       const row = connection
         .prepare(
           `SELECT delivery.delivery_id, delivery.outbox_event_id, delivery.target_id,
@@ -434,12 +453,13 @@ export class WebhookStore {
              JOIN webhook_targets AS target ON target.target_id = delivery.target_id
             WHERE (? IS NULL OR target.api_client_id = ?) AND delivery.status IN ('PENDING', 'RETRY_WAIT')
               AND ${LIVE_NOTIFICATION_TARGET}
+              AND target.target_format IN (${formatPlaceholders})
               AND delivery.next_attempt_at <= ?
               AND delivery.attempt_count < ?
             ORDER BY delivery.next_attempt_at, delivery.created_at, delivery.delivery_id
             LIMIT 1`,
         )
-        .get(input.clientId ?? null, input.clientId ?? null, input.now, input.maximumAttempts) as ClaimRow | undefined;
+        .get(input.clientId ?? null, input.clientId ?? null, ...claimableFormats, input.now, input.maximumAttempts) as ClaimRow | undefined;
       if (!row) return null;
       const compatible = row.target_format !== "NATIVE_JSON_V1";
       const epay = compatible && input.epayCredentials

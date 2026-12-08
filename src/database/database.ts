@@ -30,7 +30,7 @@ import {
   V51_SCHEMA_CATALOG_SHA256,
   V52_SCHEMA_CATALOG_SHA256,
 } from "./legacy-manifest.ts";
-import { inspectAuditContexts } from "../audit/context.ts";
+import { currentAuditContext, inspectAuditContexts } from "../audit/context.ts";
 import { countAdminOperationViolations } from "./admin-operation-integrity.ts";
 import { settledPaymentIdentitySql } from "../reconciliation/payment-identity.ts";
 import { countSiteDomainViolations } from "../sites/integrity.ts";
@@ -165,6 +165,7 @@ export class AppDatabase {
   readonly #probeSchema = new HealthProbeCache<boolean>();
   #closed = false;
   #leaseLost = false;
+  #leaseConfirmedUntil = Date.now() + LEASE_TTL_MS;
 
   private constructor(connection: DatabaseSync, databasePath: string, leaseToken: string) {
     this.#connection = connection;
@@ -333,6 +334,8 @@ export class AppDatabase {
     }
 
     this.#connection.exec("BEGIN IMMEDIATE");
+    const auditScope = currentAuditContext();
+    const savedCoreEvents = auditScope?.coreEventIds.length ?? 0;
     try {
       // Recheck after taking the write lock so an expired lease cannot be stolen
       // between the preflight check and the first mutation.
@@ -346,9 +349,13 @@ export class AppDatabase {
       // so no completed transaction is published with an expired lease.
       renewLease(this.#connection, this.#leaseToken);
       this.#connection.exec("COMMIT");
+      this.#leaseConfirmedUntil = Date.now() + LEASE_TTL_MS;
       return result;
     } catch (error) {
       if (this.#connection.isTransaction) this.#connection.exec("ROLLBACK");
+      if (auditScope && auditScope.coreEventIds.length > savedCoreEvents) {
+        auditScope.coreEventIds.length = savedCoreEvents;
+      }
       throw error;
     }
   }
@@ -407,14 +414,19 @@ export class AppDatabase {
       return;
     }
     try {
+      const nextExpiry = Date.now() + LEASE_TTL_MS;
       const result = this.#connection
         .prepare("UPDATE app_lease SET expires_at = ? WHERE lease_key = ? AND owner_token = ?")
-        .run(Date.now() + LEASE_TTL_MS, LEASE_KEY, this.#leaseToken);
+        .run(nextExpiry, LEASE_KEY, this.#leaseToken);
       if (Number(result.changes) !== 1) {
         this.#leaseLost = true;
+      } else {
+        this.#leaseConfirmedUntil = nextExpiry;
       }
-    } catch {
-      this.#leaseLost = true;
+    } catch (error) {
+      if (!isTransientSqliteBusyError(error) || Date.now() >= this.#leaseConfirmedUntil) {
+        this.#leaseLost = true;
+      }
     }
   }
 
@@ -435,12 +447,22 @@ export class AppDatabase {
         this.#leaseLost = true;
         throw new Error("database lease lost");
       }
+      this.#leaseConfirmedUntil = Number(lease.expires_at);
     } catch (error) {
-      this.#leaseLost = true;
       if (error instanceof Error && error.message === "database lease lost") throw error;
+      if (!isTransientSqliteBusyError(error) || Date.now() >= this.#leaseConfirmedUntil) {
+        this.#leaseLost = true;
+      }
       throw new Error("database lease could not be verified", { cause: error });
     }
   }
+}
+
+function isTransientSqliteBusyError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const errcode = (error as { errcode?: unknown }).errcode;
+  const message = error.message.toLowerCase();
+  return errcode === 5 || errcode === 6 || message.includes("database is locked") || message.includes("database is busy");
 }
 
 function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
@@ -1767,7 +1789,7 @@ function countReconciliationDomainViolations(connection: DatabaseSync): number {
              AND prior_event.event_sequence < current_event.event_sequence
              AND prior_slot.collection_profile_id IN (
                SELECT profile_id
-                 FROM collection_profiles
+                 FROM collection_profile_provider_accounts
                 WHERE provider_account_key = entry.provider_account_key
              )
              AND prior_slot.payable_amount_cents = entry.amount_cents

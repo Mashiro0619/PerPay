@@ -1626,20 +1626,23 @@ function prepareRawEvent(detail: AccountLogDetail): PreparedRawEvent {
   const occurredAtText = boundedString(detail.occurredAt, 128);
   const amountText = boundedString(detail.amount, 128);
   const directionText = boundedString(detail.direction, 64);
-  const alipayOrderNo = boundedString(detail.alipayOrderNo, 128);
-  const merchantOrderValue = detail.merchantOrderNo;
-  const merchantOrderNo = boundedString(merchantOrderValue, 128);
-  const transMemo = boundedString(detail.transMemo, 1024);
-  const otherAccount = boundedString(detail.otherAccount, 256);
+  const alipayOrderRaw = blankToNull(detail.alipayOrderNo);
+  const alipayOrderNo = boundedString(alipayOrderRaw, 128);
+  const merchantOrderRaw = blankToNull(detail.merchantOrderNo);
+  const merchantOrderNo = boundedString(merchantOrderRaw, 128);
+  const transMemoRaw = blankToNull(detail.transMemo);
+  const transMemo = boundedString(transMemoRaw, 1024);
+  const otherAccountRaw = blankToNull(detail.otherAccount);
+  const otherAccount = boundedString(otherAccountRaw, 256);
   if (
     invalidBoundedValue(detail.accountLogId, externalEventId) ||
     invalidBoundedValue(detail.occurredAt, occurredAtText) ||
     invalidBoundedValue(detail.amount, amountText) ||
     invalidBoundedValue(detail.direction, directionText) ||
-    invalidBoundedValue(detail.alipayOrderNo, alipayOrderNo) ||
-    invalidBoundedValue(merchantOrderValue, merchantOrderNo) ||
-    invalidBoundedValue(detail.transMemo, transMemo) ||
-    invalidBoundedValue(detail.otherAccount, otherAccount)
+    invalidBoundedValue(alipayOrderRaw, alipayOrderNo) ||
+    invalidBoundedValue(merchantOrderRaw, merchantOrderNo) ||
+    invalidBoundedValue(transMemoRaw, transMemo) ||
+    invalidBoundedValue(otherAccountRaw, otherAccount)
   ) {
     shapeInvalid = true;
   }
@@ -3171,6 +3174,11 @@ function parseJsonObject(value: string, label: string): Record<string, unknown> 
     throw new Error(`${label} is invalid`);
   }
   return parsed as Record<string, unknown>;
+}
+
+function blankToNull(value: unknown): unknown {
+  if (typeof value === "string" && !value.includes("\0") && value.trim().length === 0) return null;
+  return value;
 }
 
 function boundedString(value: unknown, maximum: number): string | null {

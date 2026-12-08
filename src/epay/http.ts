@@ -77,7 +77,11 @@ export function registerEpayRoutes(app: Hono<AppEnvironment>, dependencies: AppD
   const epay = dependencies.settings?.epayStore();
   if (!epay) return;
   const now = dependencies.clock ?? Date.now;
-  const siteId = (context: Context<AppEnvironment>) => siteClientIdSchema.parse(context.req.param("clientId"));
+  const siteId = (context: Context<AppEnvironment>) => {
+    const parsed = siteClientIdSchema.safeParse(context.req.param("clientId"));
+    if (!parsed.success) throw new SiteError("site_not_found", "业务网站不存在。");
+    return parsed.data;
+  };
   app.get("/api/admin/v1/sites/:clientId/epay", options.adminSession, context =>
     context.json({ data: serializeEpay(epay.get(siteId(context)), dependencies.config.publicOrigin) }));
   app.put("/api/admin/v1/sites/:clientId/epay", options.adminSession, options.financialWrite, async context => {

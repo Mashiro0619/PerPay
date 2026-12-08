@@ -621,6 +621,11 @@ test("multi-query callback URLs and Sub2API-style return_url work end-to-end whi
         true,
       );
     }
+    const invalidSite = await f.app.request("/api/admin/v1/sites/bad%20client%20id/epay", {
+      headers: { cookie: f.headers.cookie },
+    });
+    assert.equal(invalidSite.status, 404);
+    assert.equal(((await invalidSite.json()) as { error: { code: string } }).error.code, "site_not_found");
     assert.equal(f.database.integrityCheck().ok, true);
   } finally { f.close(); }
 });

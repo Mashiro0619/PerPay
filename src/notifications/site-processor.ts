@@ -2,7 +2,7 @@ import { fingerprintSecret } from "../settings/model.ts";
 import type { SiteSnapshot } from "../sites/model.ts";
 import type { SiteStore } from "../sites/store.ts";
 import type { WebhookDelivery } from "./model.ts";
-import { WebhookDeliveryService, type WebhookProcessResult } from "./service.ts";
+import { WebhookDeliveryService, webhookLeaseMilliseconds, type WebhookProcessResult } from "./service.ts";
 import { WebhookStoreError, type ClaimDeliveryForRetryInput, type WebhookStore } from "./store.ts";
 import { NodeWebhookTransport, type WebhookTransport } from "./transport.ts";
 import type { ActivityRecorder } from "../audit/activity.ts";
@@ -43,16 +43,21 @@ export class SiteWebhookProcessor {
   }
 
   async processOne(signal?: AbortSignal): Promise<WebhookProcessResult> {
-    const clientId = this.#sites.nextNotificationSite(this.#lastClientId, this.#clock());
-    if (!clientId) return idle();
-    this.#lastClientId = clientId;
-    const site = this.#sites.get(clientId);
-    if (!site || !site.configuration.notifications_enabled) return idle();
-    const origin = site.configuration.notification_origin;
-    const secret = this.#sites.notificationSecret(clientId);
-    if (!origin) throw new Error("website notification settings are incomplete");
-    const epayCredentials = this.#epay?.credentialsForSite(clientId);
-    return this.#serviceForSite(site, origin, secret, epayCredentials).processOne(signal);
+    const visited = new Set<string>();
+    while (true) {
+      const clientId = this.#sites.nextNotificationSite(this.#lastClientId, this.#clock());
+      if (!clientId || visited.has(clientId)) return idle();
+      visited.add(clientId);
+      this.#lastClientId = clientId;
+      const site = this.#sites.get(clientId);
+      if (!site || !site.configuration.notifications_enabled) continue;
+      const origin = site.configuration.notification_origin;
+      const secret = this.#sites.notificationSecret(clientId);
+      if (!origin) throw new Error("website notification settings are incomplete");
+      const epayCredentials = this.#epay?.credentialsForSite(clientId);
+      const result = await this.#serviceForSite(site, origin, secret, epayCredentials).processOne(signal);
+      if (result.processed) return result;
+    }
   }
 
   retryDelivery(
@@ -87,11 +92,12 @@ export class SiteWebhookProcessor {
     const secretFingerprint = secret
       ? fingerprintSecret(secret, "webhook-signing-key")
       : "";
+    const leaseMilliseconds = webhookLeaseMilliseconds(policy?.timeout_milliseconds ?? 10_000);
     const claimInput: ClaimDeliveryForRetryInput = {
       ...input,
       activeAllowedOrigin: origin,
       now,
-      leaseMilliseconds: 30_000,
+      leaseMilliseconds,
       maximumAttempts: policy?.maximum_attempts ?? 1,
       ...(site ? { siteRevision: site.revision } : {}),
       secretFingerprint,

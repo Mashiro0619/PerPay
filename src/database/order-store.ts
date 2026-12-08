@@ -848,7 +848,7 @@ export class OrderStore {
       let aggregate = readAggregateById(connection, apiClientId, orderId);
       if (!aggregate) return undefined;
 
-      if (aggregate.order.checkoutStatus === "OPEN") {
+      if (aggregate.order.checkoutStatus === "OPEN" && aggregate.order.paymentStatus === "UNPAID") {
         if (aggregate.order.expiresAt <= now) {
           expireOrder(connection, aggregate.order.orderId, now);
         } else {
@@ -862,6 +862,7 @@ export class OrderStore {
                 WHERE order_id = ?
                   AND api_client_id = ?
                   AND checkout_status = 'OPEN'
+                  AND payment_status = 'UNPAID'
                   AND expires_at > ?`,
             )
             .run(now, now, orderId, apiClientId, now);

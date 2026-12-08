@@ -36,6 +36,9 @@ export const adminAccessInputSchema = adminAccessSchema.safeExtend({
 export type AdminAccess = z.infer<typeof adminAccessSchema>;
 export type AdminAccessInput = z.infer<typeof adminAccessInputSchema>;
 
+let cachedRawAccess: { raw: string; value: AdminAccess } | null = null;
+let cachedPolicy: { key: string; policy: ReturnType<typeof createIpPolicy> } | null = null;
+
 export function readAdminAccess(connection: DatabaseSync): AdminAccess {
   const row = connection
     .prepare(
@@ -43,9 +46,18 @@ export function readAdminAccess(connection: DatabaseSync): AdminAccess {
     )
     .get() as { admin_access: string } | undefined;
   if (!row) throw new Error("runtime configuration singleton is missing");
-  return adminAccessSchema.parse(JSON.parse(row.admin_access));
+  if (cachedRawAccess?.raw === row.admin_access) {
+    return { enabled: cachedRawAccess.value.enabled, cidrs: [...cachedRawAccess.value.cidrs] };
+  }
+  const parsed = adminAccessSchema.parse(JSON.parse(row.admin_access));
+  cachedRawAccess = { raw: row.admin_access, value: { enabled: parsed.enabled, cidrs: [...parsed.cidrs] } };
+  return parsed;
 }
 
 export function createAdminAccessPolicy(cidrs: readonly string[]) {
-  return createIpPolicy(cidrs, true);
+  const key = cidrs.join("\0");
+  if (cachedPolicy?.key === key) return cachedPolicy.policy;
+  const policy = createIpPolicy(cidrs, true);
+  cachedPolicy = { key, policy };
+  return policy;
 }

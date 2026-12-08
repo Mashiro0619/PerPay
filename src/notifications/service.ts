@@ -53,6 +53,11 @@ export interface WebhookDeliveryStore {
   completeAttempt(input: CompleteWebhookAttemptInput): WebhookDelivery;
 }
 
+export function webhookLeaseMilliseconds(timeoutMilliseconds: number): number {
+  const safeTimeout = Number.isFinite(timeoutMilliseconds) ? Math.trunc(timeoutMilliseconds) : 10_000;
+  return Math.min(120_000, Math.max(30_000, safeTimeout + 15_000));
+}
+
 export class WebhookDeliveryService {
   readonly #activity: ActivityRecorder | undefined;
   readonly #siteId: string | undefined;
@@ -71,7 +76,7 @@ export class WebhookDeliveryService {
     this.#config = options.config;
     this.#transport = options.transport;
     this.#clock = options.clock ?? (() => Date.now());
-    this.#leaseMilliseconds = options.leaseMilliseconds ?? 30_000;
+    this.#leaseMilliseconds = options.leaseMilliseconds ?? webhookLeaseMilliseconds(options.config.timeoutMilliseconds);
     if (!Number.isSafeInteger(this.#leaseMilliseconds) || this.#leaseMilliseconds < 1_000 || this.#leaseMilliseconds > 120_000) {
       throw new RangeError("webhook lease duration is invalid");
     }

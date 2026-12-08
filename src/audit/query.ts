@@ -184,6 +184,7 @@ function coreProjection(includeEvidence: boolean, boundActivitySequence: boolean
       SELECT a2.sequence FROM activity_events a2
       WHERE a2.activity_id = c.activity_id
         AND a2.source_type = 'HTTP'
+        AND a2.action = 'http.request'
         AND a2.occurred_at >= ?${activityBound}
       ORDER BY a2.sequence DESC LIMIT 1
     )`;
@@ -222,8 +223,21 @@ function selectRows(db: DatabaseSync, filters: AuditFilters, boundary: AuditSnap
     if (source === "activity") {
       local.push("occurred_at >= ?");
       values.push(activityCutoff);
-      if (filters.deduplicate_http) {
-        local.push("NOT (source_type = 'HTTP' AND core_event_ids_json != '[]')");
+      const deduplicateEligible =
+        filters.deduplicate_http === true &&
+        filters.source === undefined &&
+        filters.category !== "requests" &&
+        filters.category !== "background" &&
+        filters.action !== "http.request";
+      if (deduplicateEligible) {
+        if (filters.outcome !== undefined) {
+          local.push(
+            "NOT (rows.source_type = 'HTTP' AND rows.core_event_ids_json != '[]' AND EXISTS (SELECT 1 FROM audit_events ce WHERE ce.event_id IN (SELECT value FROM json_each(rows.core_event_ids_json)) AND ce.outcome = ? AND ce.sequence <= ?))",
+          );
+          values.push(filters.outcome, boundary.core_sequence);
+        } else {
+          local.push("NOT (rows.source_type = 'HTTP' AND rows.core_event_ids_json != '[]')");
+        }
       }
     }
     if (position) {
@@ -236,7 +250,7 @@ function selectRows(db: DatabaseSync, filters: AuditFilters, boundary: AuditSnap
       }
     }
     bindings.push(...projectionValues, ...values, limit);
-    return `${source}_rows AS (SELECT * FROM (${source === "core" ? coreProjection(evidence, true) : activityProjection(evidence)})
+    return `${source}_rows AS (SELECT * FROM (${source === "core" ? coreProjection(evidence, true) : activityProjection(evidence)}) AS rows
       WHERE ${local.join(" AND ")} ORDER BY occurred_at DESC, sequence DESC LIMIT ?)`;
   });
   // Each source uses its own time index and contributes at most one page. The

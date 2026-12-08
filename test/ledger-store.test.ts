@@ -1456,6 +1456,32 @@ describe("LedgerStore segment ingestion", () => {
       assert.deepEqual(malformed.normalized.map((item) => item.kind), ["isolated", "isolated"]);
       assert.equal(store.listOpenConflicts().some((item) => item.conflictType === "MISSING_EXTERNAL_ID"), true);
       assert.equal(store.listOpenConflicts().some((item) => item.conflictType === "INVALID_AMOUNT"), true);
+
+      // Empty or whitespace-only optional Alipay fields must normalize to null instead of isolating valid credits.
+      const emptyOptionalRun = store.startIngestRun({ ...WINDOW, pageSize: 3, now: STARTED_AT + 8_000 });
+      const emptyOptional = store.recordPage({
+        ingestRunId: emptyOptionalRun.ingestRunId,
+        page: page(1, 1, false, [
+          {
+            ...detail("empty-optional-fields", "9.90", "CREDIT", "2026-08-14 00:03:00"),
+            alipayOrderNo: "",
+            merchantOrderNo: "   ",
+            transMemo: "",
+            otherAccount: " \t ",
+          },
+        ], 3),
+        evidence: evidence('{"emptyOptional":true}'),
+        now: STARTED_AT + 9_000,
+      });
+      assert.equal(emptyOptional.normalized[0]?.kind, "created");
+      const persisted = store.getLedgerEntry("primary", "empty-optional-fields");
+      assert.ok(persisted);
+      assert.equal(persisted.amountCents, 990);
+      assert.equal(persisted.transMemo, null);
+      assert.equal(persisted.merchantOrderNo, null);
+      assert.equal(persisted.alipayOrderNo, null);
+      assert.equal(persisted.otherAccount, null);
+      assert.equal(store.listOpenConflicts().some((item) => item.conflictType === "INVALID_SHAPE"), false);
     });
   });
 

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 
 import type { AppDatabase } from "../src/database/database.ts";
 import { OrderStore, type CreateStoredOrderInput, type StoredOrderAggregate } from "../src/database/order-store.ts";
@@ -62,4 +63,29 @@ export function createLegacyAmountReuseOrder(
   const aggregate = new OrderStore(database, () => now).orderById(input.apiClientId, result.aggregate.order.orderId);
   assert.ok(aggregate);
   return aggregate;
+}
+
+/** Seeds a historical settled-then-closed order (from pre-guard databases) for overlap tests. */
+export function closeLegacySettledOrder(database: AppDatabase, orderId: string, closedAt: number): void {
+  database.write((connection) => {
+    const row = connection
+      .prepare("SELECT version FROM payment_orders WHERE order_id = ?")
+      .get(orderId) as { version: number | bigint } | undefined;
+    assert.ok(row, "order must exist");
+    const nextVersion = Number(row.version) + 1;
+    connection
+      .prepare(
+        `UPDATE payment_orders
+            SET checkout_status = 'CLOSED', closed_at = ?, updated_at = ?, version = ?
+          WHERE order_id = ? AND checkout_status = 'OPEN'`,
+      )
+      .run(closedAt, closedAt, nextVersion, orderId);
+    const detailsJson = JSON.stringify({ reason: "legacy_seed" });
+    connection
+      .prepare(
+        `INSERT INTO order_events (event_id, order_id, sequence, event_type, occurred_at, details_json, details_fingerprint)
+         VALUES (?, ?, ?, 'CHECKOUT_CLOSED', ?, ?, ?)`,
+      )
+      .run(randomUUID(), orderId, nextVersion, closedAt, detailsJson, orderEventDetailsFingerprint(detailsJson));
+  });
 }

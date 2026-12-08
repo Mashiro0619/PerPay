@@ -2244,7 +2244,7 @@ CREATE TRIGGER payment_matches_valid_insert
                   WHERE settled_orders.order_id != orders.order_id
                     AND settled_slot.collection_profile_id IN (
                       SELECT profile_id
-                        FROM collection_profiles
+                        FROM collection_profile_provider_accounts
                        WHERE provider_account_key = entry.provider_account_key
                     )
                     AND settled_slot.payable_amount_cents = entry.amount_cents
@@ -2276,6 +2276,12 @@ CREATE TRIGGER payment_matches_valid_insert
               (
                 NEW.status = 'SETTLED' AND
                 entry.state IN ('UNALLOCATED', 'CANDIDATE', 'CONFLICT') AND
+                NOT EXISTS (
+                  SELECT 1
+                    FROM ledger_conflicts AS conflict
+                   WHERE conflict.existing_ledger_entry_id = NEW.ledger_entry_id
+                     AND conflict.status = 'OPEN'
+                ) AND
                 operation.operation_type = 'MANUAL_SETTLEMENT' AND
                 NEW.evidence_type = 'MANUAL' AND
                 NEW.candidate_id IS NULL

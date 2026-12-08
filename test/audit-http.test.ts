@@ -290,6 +290,20 @@ describe("administrator audit HTTP", () => {
       const fallbackPage = await app.request("/api/admin/v1/audit-events?source=activity&category=maintenance&action=maintenance.requested", { headers: { cookie } }, test.network);
       assert.equal(fallbackPage.status, 200);
       assert.ok(((await fallbackPage.json()) as AuditEventPage).data.some(row => row.subject_id === fallbackOperationId));
+
+      // When maintenance is idle, malformed trusted X-Forwarded-For must not fail before httpActivityMiddleware or break /healthz.
+      const health = await app.request("/healthz", { headers: { "x-forwarded-for": "not-an-ip" } }, test.network);
+      assert.equal(health.status, 200);
+      const malformedLogin = await app.request("/api/admin/v1/session/login", {
+        method: "POST",
+        headers: { origin: test.config.publicOrigin, "content-type": "application/json", "x-forwarded-for": "not-an-ip" },
+        body: JSON.stringify({ password: HTTP_TEST_ADMIN_PASSWORD }),
+      }, test.network);
+      assert.equal(malformedLogin.status, 400);
+      recorder.flush();
+      const invalidFwd = await app.request("/api/admin/v1/audit-events?source=activity&action=http.request&outcome=FAILURE", { headers: { cookie } }, test.network);
+      assert.equal(invalidFwd.status, 200);
+      assert.ok(((await invalidFwd.json()) as AuditEventPage).data.some(row => row.route === "/api/admin/v1/session/login" && row.http_status === 400));
     } finally { recorder.stop(); test.close(); }
   });
 });

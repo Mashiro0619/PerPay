@@ -208,6 +208,9 @@ export type AppEnvironment = {
 };
 
 const passwordValueSchema = z.string().min(1).refine(
+  (value) => value.isWellFormed(),
+  { message: "must contain only Unicode scalar values" },
+).refine(
   (value) => Buffer.byteLength(value, "utf8") <= MAX_PASSWORD_BYTES,
   { message: `must contain at most ${MAX_PASSWORD_BYTES} UTF-8 bytes` },
 );
@@ -424,14 +427,17 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   });
 
   app.use("*", async (context, next) => {
-    const response = dependencies.maintenance?.response(
-      context.req.raw,
-      remoteAddress(context, dependencies.config.trustedProxy),
-      dependencies.config.secureCookies,
-      adminFrontend,
-      context.get("cspNonce"),
-    );
-    if (response) return context.newResponse(response.body, response);
+    const maintenance = dependencies.maintenance;
+    if (maintenance?.paused) {
+      const response = maintenance.pausedResponse(
+        context.req.raw,
+        () => remoteAddress(context, dependencies.config.trustedProxy),
+        dependencies.config.secureCookies,
+        adminFrontend,
+        context.get("cspNonce"),
+      );
+      if (response) return context.newResponse(response.body, response);
+    }
     await next();
   });
 
@@ -461,6 +467,12 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
         return context.text("403 — 当前 IP 不允许访问管理员面板。请联系管理员或使用服务器离线恢复命令。", 403);
       }
     }
+    const receipt = dependencies.maintenance?.receiptResponse(
+      context.req.raw,
+      () => remoteAddress(context, dependencies.config.trustedProxy),
+      dependencies.config.secureCookies,
+    );
+    if (receipt) return context.newResponse(receipt.body, receipt);
     await next();
   });
 
@@ -645,6 +657,9 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     }
     if (initialError) { const auditScope = currentAuditContext(); if (auditScope) auditScope.errorCode = initialError.code; }
     if (status === 200) context.header("cache-control", "private, no-cache");
+    if (status === 503 && initialError?.retryAfterSeconds != null) {
+      context.header("retry-after", String(initialError.retryAfterSeconds));
+    }
     return context.html(renderCheckoutPage({
         serverTime: dependencies.clock?.() ?? Date.now(),
         demoMode: dependencies.demoMode ?? false,
@@ -659,7 +674,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       ).href,
       checkout,
       showProductName: checkout?.display?.show_product_name ?? checkoutProductNameVisible(),
-      qrImageUrl: checkout?.paymentInstructions === null || checkout === null
+      qrImageUrl: status === 503 || checkout?.paymentInstructions === null || checkout === null
         ? null
         : `/api/public/v1/checkouts/${encodeURIComponent(token)}/qr.svg`,
       initialError,
@@ -2367,13 +2382,13 @@ function requireApiClient(
       throw new HttpApiError(503, "system_not_configured", "收款系统尚未完成配置");
     }
     const authentication = readApiAuthentication(context);
+    const body = await readBodyLimited(context, maximumBodyBytes);
     const credential = dependencies.sites.credential(authentication.clientId);
     if (credential === null) {
       throw new HttpApiError(401, "api_authentication_failed", "API 认证失败");
     }
     const client = authentication.clientId === credential.apiClientId ? credential : undefined;
     if (!client) throw new HttpApiError(401, "api_authentication_failed", "API 认证失败");
-    const body = await readBodyLimited(context, maximumBodyBytes);
     context.set("apiRawBody", body);
 
     let verified;

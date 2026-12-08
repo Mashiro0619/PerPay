@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { createIpPolicy } from "../src/infrastructure/network/ip-policy.ts";
+import { createIpPolicy, normalizeIpAddress } from "../src/infrastructure/network/ip-policy.ts";
 import { adminAccessSchema, createAdminAccessPolicy } from "../src/settings/admin-access.ts";
 import { createApp } from "../src/http/app.ts";
 import {
@@ -42,6 +42,10 @@ describe("administrator IP allowlist", () => {
       ["192.0.2.1:80"],
       ["0.0.0.0/0"],
       ["::/0"],
+      ["::/32"],
+      ["::ffff:192.0.2.0/24"],
+      ["::ffff:192.0.2.10/32"],
+      ["::ffff:0.0.0.0/96"],
       ["::/129"],
       Array(101).fill("192.0.2.1"),
     ])
@@ -49,6 +53,11 @@ describe("administrator IP allowlist", () => {
         adminAccessSchema.safeParse({ enabled: false, cidrs }).success,
         false,
       );
+    assert.equal(normalizeIpAddress("::ffff:c000:020a"), "192.0.2.10");
+    assert.equal(normalizeIpAddress("0:0:0:0:0:ffff:192.0.2.10"), "192.0.2.10");
+    const mappedProxy = createIpPolicy(["::ffff:c000:020a/32"]);
+    assert.equal(mappedProxy.isTrusted("192.0.2.10"), true);
+    assert.equal(mappedProxy.isTrusted("1.2.3.4"), false);
     assert.equal(
       adminAccessSchema.safeParse({ enabled: true, cidrs: [] }).success,
       false,

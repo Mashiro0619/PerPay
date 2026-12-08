@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import type { AuthenticatedSession } from "../identity/service.ts";
 import type { AdminFrontend } from "../http/web/admin.ts";
 import type { AppDatabase } from "../database/database.ts";
@@ -12,7 +12,9 @@ interface StoredJob {
   request: MaintenanceRequest;
   job: MaintenanceJob;
 }
-export interface MaintenanceHooks {
+export const RECEIPT_TTL_MILLISECONDS = 60_000;
+
+interface MaintenanceHooks {
   pause(): Promise<void>;
   resume(): Promise<void>;
   run(request: MaintenanceRequest, progress: (stage: string, message: string) => void): Promise<MaintenanceResult>;
@@ -74,46 +76,52 @@ export class MaintenanceController {
     });
   }
 
-  /** Only the initiating session can use this read-only view while writers are stopped. */
-  response(
+  #receiptActive(now = Date.now()): boolean {
+    const latest = this.#latest;
+    if (this.#paused || !latest || latest.result?.requires_login !== true) return false;
+    if (latest.finished_at !== null && now > latest.finished_at + RECEIPT_TTL_MILLISECONDS) {
+      this.#observer = null;
+      return false;
+    }
+    return this.#observer !== null;
+  }
+
+  #isObserverAuthorized(request: Request, address: string, secureCookies: boolean, now = Date.now()): boolean {
+    const observer = this.#observer;
+    if (observer === null) return false;
+    const cookie = secureCookies ? "__Host-perpay_session" : "perpay_session";
+    const token = request.headers.get("cookie")?.split(";").map(value => value.trim()).find(value => value.startsWith(cookie + "="))?.slice(cookie.length + 1);
+    if (token === undefined) return false;
+    return digestsEqual(digest(token), observer.digest) && address === observer.address && now < Math.min(observer.idle, observer.absolute);
+  }
+
+  /** Intercept requests only while writers/database are paused for exclusive maintenance. */
+  pausedResponse(
     request: Request,
-    address: string,
+    resolveAddress: () => string,
     secureCookies: boolean,
     frontend: AdminFrontend | null,
     cspNonce?: string,
   ): Response | null {
+    if (!this.#paused) return null;
     const path = new URL(request.url).pathname;
-    const receipt = this.#latest?.result?.requires_login === true;
-    if (!this.#paused && !receipt) return null;
-    const fetchSite = request.headers.get("sec-fetch-site");
-    if (
-      path.startsWith("/api/admin/v1/") &&
-      fetchSite !== null &&
-      fetchSite !== "same-origin" &&
-      fetchSite !== "none"
-    ) {
-      return Response.json(
-        { error: { code: "origin_not_allowed", message: "请求来源不受信任" } },
-        { status: 403, headers: { "cache-control": "no-store", vary: "Sec-Fetch-Dest, Sec-Fetch-Mode, Sec-Fetch-Site" } },
-      );
-    }
+    const fetchRejection = rejectCrossSiteAdminFetch(request, path);
+    if (fetchRejection) return fetchRejection;
+    const address = resolveAddress();
     const observer = this.#observer;
-    const cookie = secureCookies ? "__Host-perpay_session" : "perpay_session";
-    const token = request.headers.get("cookie")?.split(";").map(value => value.trim()).find(value => value.startsWith(cookie + "="))?.slice(cookie.length + 1);
-    const authorized = observer !== null && token !== undefined && digest(token) === observer.digest && address === observer.address &&
-      Date.now() < Math.min(observer.idle, observer.absolute);
+    const authorized = this.#isObserverAuthorized(request, address, secureCookies);
     const json = (data: unknown, status = 200) => Response.json(data, { status, headers: { "cache-control": "no-store" } });
-    if (authorized && request.method === "GET") {
+    if (authorized && observer !== null && request.method === "GET") {
       if (path === "/api/admin/v1/maintenance/jobs") return json({ data: this.state() });
       if (path.startsWith("/api/admin/v1/maintenance/jobs/")) {
         const stored = this.#jobs.get(path.slice("/api/admin/v1/maintenance/jobs/".length));
         return stored ? json({ data: stored.job }) : json({ error: { code: "maintenance_job_not_found", message: "没有找到这项维护任务" } }, 404);
       }
-      if (this.#paused && path === "/api/admin/v1/session") return json({ data: {
+      if (path === "/api/admin/v1/session") return json({ data: {
         username: observer.username, csrf_token_required: true,
         idle_expires_at: new Date(observer.idle).toISOString(), absolute_expires_at: new Date(observer.absolute).toISOString(),
       } });
-      if (this.#paused && frontend) {
+      if (frontend) {
         const asset = frontend.assets.get(path);
         if (asset) return new Response(asset.body, { headers: { "content-type": asset.contentType, "etag": asset.etag } });
         if (path === "/admin" || path.startsWith("/admin/")) {
@@ -123,9 +131,42 @@ export class MaintenanceController {
         }
       }
     }
-    if (!this.#paused) return null;
     if (request.method === "GET" && path === "/healthz") return json({ status: "maintenance", operation: this.#active?.kind ?? null });
     return json({ error: { code: "maintenance_in_progress", message: "系统正在维护，完成后会自动恢复服务" } }, 503);
+  }
+
+  /** Short-lived post-restore receipt (runs after audit & restored admin IP allowlist). */
+  receiptResponse(
+    request: Request,
+    resolveAddress: () => string,
+    secureCookies: boolean,
+  ): Response | null {
+    const now = Date.now();
+    if (!this.#receiptActive(now)) return null;
+    if (request.method !== "GET") return null;
+    const path = new URL(request.url).pathname;
+    const latest = this.#latest;
+    if (!latest) return null;
+    const isList = path === "/api/admin/v1/maintenance/jobs";
+    const isLatestJob = path === `/api/admin/v1/maintenance/jobs/${latest.id}`;
+    if (!isList && !isLatestJob) return null;
+    const fetchRejection = rejectCrossSiteAdminFetch(request, path);
+    if (fetchRejection) return fetchRejection;
+    if (!this.#isObserverAuthorized(request, resolveAddress(), secureCookies, now)) return null;
+    const json = (data: unknown, status = 200) => Response.json(data, { status, headers: { "cache-control": "no-store" } });
+    return isList ? json({ data: this.state() }) : json({ data: latest });
+  }
+
+  /** Only the initiating session can use this read-only view while writers are stopped. */
+  response(
+    request: Request,
+    address: string,
+    secureCookies: boolean,
+    frontend: AdminFrontend | null,
+    cspNonce?: string,
+  ): Response | null {
+    return this.pausedResponse(request, () => address, secureCookies, frontend, cspNonce)
+      ?? this.receiptResponse(request, () => address, secureCookies);
   }
 
   async #execute(request: MaintenanceRequest, job: MaintenanceJob, exclusive: boolean): Promise<void> {
@@ -163,3 +204,25 @@ export class MaintenanceController {
 }
 
 function digest(token: string): string { return createHash("sha256").update(token).digest("hex"); }
+
+function digestsEqual(leftHex: string, rightHex: string): boolean {
+  const left = Buffer.from(leftHex, "hex");
+  const right = Buffer.from(rightHex, "hex");
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
+function rejectCrossSiteAdminFetch(request: Request, path: string): Response | null {
+  const fetchSite = request.headers.get("sec-fetch-site");
+  if (
+    path.startsWith("/api/admin/v1/") &&
+    fetchSite !== null &&
+    fetchSite !== "same-origin" &&
+    fetchSite !== "none"
+  ) {
+    return Response.json(
+      { error: { code: "origin_not_allowed", message: "请求来源不受信任" } },
+      { status: 403, headers: { "cache-control": "no-store", vary: "Sec-Fetch-Dest, Sec-Fetch-Mode, Sec-Fetch-Site" } },
+    );
+  }
+  return null;
+}

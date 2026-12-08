@@ -92,6 +92,11 @@ export function loadConfig(environment: NodeJS.ProcessEnv = process.env): AppCon
   const secretsDirectory = parsed.data.PERPAY_SECRETS_DIR === undefined
     ? null
     : resolve(parsed.data.PERPAY_SECRETS_DIR);
+  if (secretsDirectory !== null && pathsOverlap(secretsDirectory, backupDir)) {
+    throw new Error(
+      "configuration validation failed: PERPAY_SECRETS_DIR and PERPAY_BACKUP_DIR must be separate",
+    );
+  }
   const masterKey = resolveMasterKey(
     parsed.data.PERPAY_MASTER_KEY,
     secretsDirectory,
