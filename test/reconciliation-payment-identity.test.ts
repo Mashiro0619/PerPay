@@ -66,12 +66,12 @@ async function createCopies() {
   const firstMatch = reconciliation.reconcileEntry(firstEntry, now);
   assert.equal(firstMatch.kind, "auto_settled");
   if (firstMatch.kind !== "auto_settled") throw new Error("expected first settlement");
-  orders.close(firstOrder.orderId);
   const updated = await accounts.update(account.id, { revision: account.revision, name: account.name,
     enabled: true, code_payload: account.code_payload, environment: "PRODUCTION", app_id: "replacement-app",
     platform_public_key: platformPem }, keyAudit());
   const secondEntry = credit(updated.provider_account_key!);
-  now += 601000;
+  now = firstOrder.checkout.expiresAt + 601_000;
+  orders.get(firstOrder.orderId);
   const secondOrder = createOrder("second");
   return { directory, database, reconciliation, orders, firstOrder, firstEntry,
     firstMatch, secondOrder, secondEntry, now, siteId: site.clientId };

@@ -198,8 +198,12 @@ test("payment confirmation time follows the active settlement through checkout c
       }
       assert.equal(store.paymentConfirmedAt(order.orderId), confirmedAt);
       f.setNow(confirmedAt + 5000);
-      const closed = orders.close(order.orderId);
-      assert.ok(closed.updatedAt > confirmedAt);
+      const stillOpen = orders.close(order.orderId);
+      assert.equal(stillOpen.checkout.status, "OPEN");
+      f.setNow(order.checkout.expiresAt + 1000);
+      const expired = orders.get(order.orderId);
+      assert.equal(expired.checkout.status, "EXPIRED");
+      assert.ok(expired.updatedAt > confirmedAt);
       assert.equal(new EpayStore(f.database, f.config.masterKey).paymentConfirmedAt(order.orderId), confirmedAt);
       reconciliation.reverseSettlement({
         financialOperationId: randomUUID(), paymentMatchId, actorId: "admin", reason: "更正款项归属",

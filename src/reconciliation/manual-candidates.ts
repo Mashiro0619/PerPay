@@ -109,8 +109,6 @@ export function readManualCandidates(
       "l.direction = 'CREDIT'",
       "l.currency = o.currency",
       "l.state IN ('UNALLOCATED', 'CANDIDATE', 'CONFLICT')",
-      "NOT EXISTS (SELECT 1 FROM ledger_conflicts c " +
-        "WHERE c.existing_ledger_entry_id = l.ledger_entry_id AND c.status = 'OPEN')",
       "NOT " + settledPaymentIdentitySql(connection, "l"),
       manualProviderAccountEligibilitySql(connection, "o", "l"),
     );
@@ -121,6 +119,8 @@ export function readManualCandidates(
       // assertSiteLedger before keyset pagination, otherwise a page can be
       // filled by hidden records and return no usable candidates.
       predicates.push(
+        "NOT EXISTS (SELECT 1 FROM ledger_conflicts c " +
+          "WHERE c.existing_ledger_entry_id = l.ledger_entry_id AND c.status = 'OPEN')",
         "NOT EXISTS (SELECT 1 FROM (" +
           "SELECT m.order_id FROM payment_matches m WHERE m.ledger_entry_id = l.ledger_entry_id " +
           "UNION SELECT c.order_id FROM match_candidates c WHERE c.ledger_entry_id = l.ledger_entry_id " +

@@ -209,9 +209,6 @@ export type AppEnvironment = {
 };
 
 const passwordValueSchema = z.string().min(1).refine(
-  (value) => value.isWellFormed(),
-  { message: "must contain only Unicode scalar values" },
-).refine(
   (value) => Buffer.byteLength(value, "utf8") <= MAX_PASSWORD_BYTES,
   { message: `must contain at most ${MAX_PASSWORD_BYTES} UTF-8 bytes` },
 );
@@ -2407,13 +2404,17 @@ function requireApiClient(
       throw new HttpApiError(503, "system_not_configured", "收款系统尚未完成配置");
     }
     const authentication = readApiAuthentication(context);
-    const body = await readBodyLimited(context, maximumBodyBytes);
+    const declaredLength = parseContentLength(context.req.header("content-length"));
+    if (declaredLength !== undefined && declaredLength > maximumBodyBytes) {
+      throw new HttpApiError(413, "request_body_too_large", "请求体超过允许大小");
+    }
     const credential = dependencies.sites.credential(authentication.clientId);
     if (credential === null) {
       throw new HttpApiError(401, "api_authentication_failed", "API 认证失败");
     }
     const client = authentication.clientId === credential.apiClientId ? credential : undefined;
     if (!client) throw new HttpApiError(401, "api_authentication_failed", "API 认证失败");
+    const body = await readBodyLimited(context, maximumBodyBytes);
     context.set("apiRawBody", body);
 
     let verified;
