@@ -12,8 +12,6 @@ import {
 } from "lucide-react";
 import { cn } from "cn";
 import { ApiError } from "@/api/client";
-import { useSystemName } from "@/branding";
-import { BrandMark } from "@/components/brand-mark";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -44,7 +42,6 @@ import { ThemeControl } from "@/theme";
  * Tagged `data-admin-auth` so theme view transitions never snapshot credentials.
  */
 export function AuthPage() {
-  const systemName = useSystemName();
   const navigate = useNavigate();
   const location = useLocation();
   const {
@@ -205,17 +202,9 @@ export function AuthPage() {
       </div>
 
       <main className="flex w-full max-w-[352px] flex-col gap-6">
-        <div className="flex flex-col items-center gap-3 text-center">
-          <BrandMark size="lg" className="size-10 rounded-xl [&_svg]:size-5" />
-          <div className="flex flex-col gap-1">
-            <h1 className="text-xl font-semibold tracking-tight text-foreground">
-              {isSetup ? "初始化管理员" : "登录控制台"}
-            </h1>
-            <p className="text-sm text-muted-foreground">
-              {isSetup ? `为 ${systemName} 设置管理员密码` : systemName}
-            </p>
-          </div>
-        </div>
+        <h1 className="text-2xl font-semibold tracking-tight text-foreground">
+          {isSetup ? "初始化管理员" : "登录控制台"}
+        </h1>
 
         {expiredNotice && !isSetup && (
           <Alert>
