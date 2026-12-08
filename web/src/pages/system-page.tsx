@@ -102,6 +102,7 @@ export function SystemPage() {
   const prevServerActiveRef = useRef<MaintenanceJob | null>(null);
   const [jobBusy, setJobBusy] = useState(false);
   const [downloadingBackup, setDownloadingBackup] = useState<string | null>(null);
+  const [backupConfirmOpen, setBackupConfirmOpen] = useState(false);
   const [restoreTarget, setRestoreTarget] = useState<ManagedBackupFile | null>(null);
   const [deleteBackupTarget, setDeleteBackupTarget] = useState<ManagedBackupFile | null>(null);
 
@@ -166,7 +167,7 @@ export function SystemPage() {
         inFlight = false;
       }
     };
-    const timer = window.setInterval(() => void poll(), 1500);
+    const timer = window.setInterval(() => void poll(), 1000);
     return () => {
       alive = false;
       activeController?.abort();
@@ -219,9 +220,24 @@ export function SystemPage() {
       const opId = getOpKey({ kind: "BACKUP" });
       const job = await startMaintenance({ operation_id: opId, kind: "BACKUP" }, controller.signal);
       getOpKey.reset();
+      setBackupConfirmOpen(false);
       setTrackedJob(job);
-      setTrackedJobId(job.id);
-      toast.add({ title: "已启动即时备份任务", type: "info" });
+      if (isInFlightJob(job)) {
+        setTrackedJobId(job.id);
+        toast.add({ title: "已启动即时备份任务", type: "info" });
+      } else {
+        setTrackedJobId(null);
+        toast.add({
+          title: job.status === "SUCCEEDED" ? "即时备份已完成" : "即时备份失败",
+          description: job.status === "FAILED" ? (job.error ?? job.message) : job.message,
+          type: job.status === "SUCCEEDED" ? "success" : "error",
+        });
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: maintenanceKey }),
+          queryClient.invalidateQueries({ queryKey: ["backup-files"] }),
+          queryClient.invalidateQueries({ queryKey: statusKey }),
+        ]);
+      }
     } catch (err) {
       toast.add({
         title: "启动备份失败",
@@ -312,9 +328,23 @@ export function SystemPage() {
       );
       getOpKey.reset();
       setTrackedJob(job);
-      setTrackedJobId(job.id);
       setDeleteBackupTarget(null);
-      toast.add({ title: "已提交删除备份任务", type: "info" });
+      if (isInFlightJob(job)) {
+        setTrackedJobId(job.id);
+        toast.add({ title: "已提交删除备份任务", type: "info" });
+      } else {
+        setTrackedJobId(null);
+        toast.add({
+          title: job.status === "SUCCEEDED" ? "删除备份已完成" : "删除备份失败",
+          description: job.status === "FAILED" ? (job.error ?? job.message) : job.message,
+          type: job.status === "SUCCEEDED" ? "success" : "error",
+        });
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: maintenanceKey }),
+          queryClient.invalidateQueries({ queryKey: ["backup-files"] }),
+          queryClient.invalidateQueries({ queryKey: statusKey }),
+        ]);
+      }
     } catch (err) {
       toast.add({
         title: "删除失败",
@@ -614,7 +644,7 @@ export function SystemPage() {
         },
       },
     ],
-    [downloadingBackup, demoReadOnly, restoreHold, jobBusy],
+    [downloadingBackup, demoReadOnly, restoreHold, maintenanceActionBusy],
   );
 
   const backupItems = backupsQuery.data?.data.items ?? [];
@@ -936,7 +966,7 @@ export function SystemPage() {
               variant="outline"
               size="sm"
               disabled={maintenanceActionBusy}
-              onClick={() => void handleStartBackup()}
+              onClick={() => setBackupConfirmOpen(true)}
             >
               {maintenanceActionBusy ? (
                 <Spinner data-icon="inline-start" aria-hidden="true" />
@@ -1031,6 +1061,16 @@ export function SystemPage() {
           />
         )}
       </SectionBlock>
+
+      <ConfirmDialog
+        open={backupConfirmOpen}
+        onOpenChange={(o) => !o && !jobBusy && setBackupConfirmOpen(false)}
+        title="立即创建数据库备份"
+        description="将立即生成一份当前数据库的完整快照并保存到备份目录。备份期间系统保持正常服务，完成后可在下方列表中下载、恢复或删除。"
+        confirmLabel="开始备份"
+        pending={jobBusy}
+        onConfirm={handleStartBackup}
+      />
 
       <ConfirmDialog
         open={restoreTarget !== null}
