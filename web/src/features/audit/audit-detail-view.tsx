@@ -22,7 +22,7 @@ import {
   auditFieldLabel,
   auditSubjectTypeLabel,
 } from "@/lib/labels";
-import { sessionDevice } from "@/lib/session-device";
+import { formatAuditClient } from "@/lib/session-device";
 import {
   AUDIT_CATEGORY_LABELS,
   type AuditJsonValue,
@@ -112,13 +112,15 @@ export function AuditDetailView({
   }
 
   const ev = query.data.data;
-  const device = ev.user_agent ? sessionDevice(ev.user_agent) : null;
+  const clientLabel = formatAuditClient(ev.user_agent);
+  const hasRawUserAgent = Boolean(ev.user_agent && clientLabel && ev.user_agent !== clientLabel);
   const allDetails = Object.entries(ev.details ?? {});
   const readableDetails = allDetails.filter(([k]) => !TECH_DETAIL_KEY_RE.test(k));
   const techDetails = allDetails.filter(([k]) => TECH_DETAIL_KEY_RE.test(k));
   const hasIntegrityInfo = Boolean(
     ev.request_id ||
       ev.context_fingerprint ||
+      hasRawUserAgent ||
       techDetails.length > 0,
   );
   const subjectHref = subjectEntityPath(ev.subject_type, ev.subject_id);
@@ -357,7 +359,7 @@ export function AuditDetailView({
               value={<CopyText subtle value={ev.source_address} label="来源 IP" />}
             />
           )}
-          {device && <MetaRow label="客户端" value={device.label} />}
+          {clientLabel && <MetaRow label="客户端" value={clientLabel} wrap />}
           {ev.is_aggregate && (
             <MetaRow
               label="触发窗口"
@@ -473,6 +475,14 @@ export function AuditDetailView({
       {hasIntegrityInfo && (
         <Disclosure label="校验与技术标识">
           <div className="rounded-lg border border-border/75 bg-muted/20 px-4 py-2.5">
+            {hasRawUserAgent && ev.user_agent && (
+              <MetaRow
+                label="User-Agent"
+                value={ev.user_agent}
+                mono
+                wrap
+              />
+            )}
             {ev.request_id && (
               <MetaRow
                 label="请求号"

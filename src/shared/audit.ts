@@ -35,6 +35,8 @@ export interface AuditFilters {
   readonly created_from?: string;
   readonly created_to?: string;
   readonly q?: string;
+  /** Exclude HTTP activity rows already represented by one or more core audit events. */
+  readonly deduplicate_http?: boolean;
 }
 export interface AuditEventItem {
   readonly source: AuditSource;

@@ -53,7 +53,7 @@ paths:
         - "Audit"
       operationId: "listAuditEvents"
       summary: "查询审计记录"
-      description: "Authenticated global history combining permanent core facts and activity retained for 30 days. Fixed descending order by occurrence time, source and sequence. Snapshot cursors bind filters, page size and both source high-water marks. Minute aggregates retain their first occurrence timestamp while their counters may advance. Related core facts and execution results remain distinct records."
+      description: "Authenticated global history combining permanent core facts (enriched with linked retained HTTP request method, route, status and duration when available) and activity retained for 30 days. Fixed descending order by occurrence time, source and sequence. Snapshot cursors bind filters, page size and both source high-water marks. Minute aggregates retain their first occurrence timestamp while their counters may advance. Set deduplicate_http=true when reading combined views to omit HTTP activity rows already represented by core audit events."
       security:
         -
           AdminSessionCookie: []
@@ -153,6 +153,13 @@ paths:
             type: "string"
             maxLength: 100
             description: "Literal search across event/action/actor/subject/request/activity/site IDs, recorded site names, source IPs and route templates. Does not search raw bodies."
+        -
+          name: "deduplicate_http"
+          in: "query"
+          required: false
+          schema:
+            type: "boolean"
+            description: "When true, omits HTTP activity rows that already emitted one or more core audit events."
         -
           name: "limit"
           in: "query"
@@ -7698,6 +7705,9 @@ components:
           type: "string"
           maxLength: 100
           description: "Literal search across event/action/actor/subject/request/activity/site IDs, recorded site names, source IPs and route templates. Does not search raw bodies."
+        deduplicate_http:
+          type: "boolean"
+          description: "When true, omits HTTP activity rows that already emitted one or more core audit events."
     SiteCollection:
       type: object
       additionalProperties: false

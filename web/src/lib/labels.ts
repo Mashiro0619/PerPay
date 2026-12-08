@@ -699,6 +699,8 @@ export const AUDIT_FIELD_LABEL: Record<string, string> = {
   event_type: "事件类型",
   protocol: "接入协议",
   session_id: "会话 ID",
+  generation: "会话代数",
+  session_generation: "会话代数",
   revoked_count: "下线数量",
   kind: "任务类型",
   status: "状态",

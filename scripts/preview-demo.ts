@@ -322,8 +322,13 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
     lifecycle.pausedSiteHistory = create(4, "paid", true, "ACKNOWLEDGED", {
       site: pausedSite, productName: "字体素材月度授权",
     }).orderId;
-    sites.update(pausedSite.clientId, { revision: pausedSite.revision,
-      configuration: { ...pausedSite.configuration, accepting_orders: false } }, audit, now);
+    const demoAdminUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
+    const pausedSiteScope = createAuditContext({ actorType: "ADMIN", actorId: audit.actorId, sourceAddress: "203.0.113.16", userAgent: demoAdminUa });
+    const pausedSiteUpdatedAt = now;
+    runWithAuditContext(pausedSiteScope, () => {
+      sites.update(pausedSite.clientId, { revision: pausedSite.revision,
+        configuration: { ...pausedSite.configuration, accepting_orders: false } }, audit, now);
+    });
     advanceTo(midnight - 8 * DAY + 14 * HOUR);
     lifecycle.notificationsDisabled = create(5, "paid", false, "ACKNOWLEDGED", {
       site: noNotificationSite, productName: "知识管理手册 · 电子书合辑",
@@ -355,9 +360,13 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
       .find(item => item.paymentMatch.status === "SETTLED")?.paymentMatch;
     assert.ok(disputedMatch);
     now += 1000;
-    reconciliation.reverseSettlement({ financialOperationId: randomUUID(), expectedClientId: disputed.apiClientId,
-      paymentMatchId: disputedMatch.paymentMatchId, actorId: audit.actorId,
-      reason: previewDescription("付款凭证与订单归属不一致，先撤销原收款关联，待核对付款人后重新确认。"), now });
+    const reverseScope = createAuditContext({ actorType: "ADMIN", actorId: audit.actorId, sourceAddress: "203.0.113.16", userAgent: demoAdminUa });
+    const reverseAt = now;
+    runWithAuditContext(reverseScope, () => {
+      reconciliation.reverseSettlement({ financialOperationId: randomUUID(), expectedClientId: disputed.apiClientId,
+        paymentMatchId: disputedMatch.paymentMatchId, actorId: audit.actorId,
+        reason: previewDescription("付款凭证与订单归属不一致，先撤销原收款关联，待核对付款人后重新确认。"), now });
+    });
     while (deliver(disputed.apiClientId)) now += 250;
     lifecycle.disputed = disputed.orderId;
     setNow(capturedAt - 10 * MINUTE);
@@ -419,8 +428,29 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
       sourceAddress: "198.51.100.28", userAgent: "PerPayDemo/1.0 curl/8.12.0", httpMethod: "GET", route: "/api/public/v1/checkouts/:token",
       httpStatus: 404, durationMs: 4, occurredAt: capturedAt - 4 * MINUTE, details: { error_code: "checkout_not_found" } });
     activity.record({ action: "http.request", sourceType: "HTTP", actorType: "ADMIN", actorId: "admin",
+      activityId: pausedSiteScope.activityId, siteId: pausedSite.clientId, siteName: pausedSite.configuration.name,
+      subjectType: "website", subjectId: pausedSite.clientId,
+      sourceAddress: "203.0.113.16", userAgent: demoAdminUa,
+      httpMethod: "PUT", route: "/api/admin/v1/sites/:clientId", httpStatus: 200, durationMs: 14, occurredAt: pausedSiteUpdatedAt,
+      coreEventIds: pausedSiteScope.coreEventIds });
+    activity.record({ action: "http.request", sourceType: "HTTP", actorType: "ADMIN", actorId: "admin",
+      activityId: reverseScope.activityId, siteId: disputed.apiClientId, siteName: demoSites[0]!.configuration.name,
+      subjectType: "payment_match", subjectId: disputedMatch.paymentMatchId,
+      sourceAddress: "203.0.113.16", userAgent: demoAdminUa,
+      httpMethod: "POST", route: "/api/admin/v1/reconciliation/matches/:paymentMatchId/reverse", httpStatus: 200, durationMs: 19, occurredAt: reverseAt,
+      coreEventIds: reverseScope.coreEventIds });
+    const scanScope = createAuditContext({ actorType: "ADMIN", actorId: "admin", sourceAddress: "203.0.113.16",
+      userAgent: "PerPayDemo/1.0 Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/140.0.0.0" });
+    runWithAuditContext(scanScope, () => {
+      db.write(connection => appendAuditEvent(connection, { actorType: "ADMIN", actorId: "admin",
+        action: "ledger.manual_scan_requested", outcome: "SUCCESS", occurredAt: capturedAt - 2 * MINUTE - 1000,
+        subjectType: "provider_account", subjectId: providerAccountKey, details: { reason: "documentation_preview", status: "ACCEPTED" } }));
+    });
+    activity.record({ action: "http.request", sourceType: "HTTP", actorType: "ADMIN", actorId: "admin",
+      activityId: scanScope.activityId, subjectType: "provider_account", subjectId: providerAccountKey,
       sourceAddress: "203.0.113.16", userAgent: "PerPayDemo/1.0 Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/140.0.0.0",
-      httpMethod: "POST", route: "/api/admin/v1/system/ledger/scan", httpStatus: 202, durationMs: 8, occurredAt: capturedAt - 2 * MINUTE - 1000 });
+      httpMethod: "POST", route: "/api/admin/v1/system/ledger/scan", httpStatus: 202, durationMs: 8, occurredAt: capturedAt - 2 * MINUTE - 1000,
+      coreEventIds: scanScope.coreEventIds });
     activity.record({ action: "ledger.scan", sourceType: "BACKGROUND", actorType: "SYSTEM", actorId: "ledger.scan", durationMs: 840,
       subjectType: "provider_account", subjectId: providerAccountKey, occurredAt: capturedAt - 2 * MINUTE,
       details: { created_entries: 12, pages: 1, reason: "manual", status: "COMPLETED" } });

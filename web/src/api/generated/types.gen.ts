@@ -135,6 +135,7 @@ export type AuditExportInput = {
     created_from: string;
     created_to: string;
     q?: string;
+    deduplicate_http?: boolean;
 };
 export type SiteCollection = {
     mode: 'FIXED' | 'RANDOM' | 'WEIGHTED';
@@ -1872,6 +1873,7 @@ export type ListAuditEventsData = {
         created_from?: string;
         created_to?: string;
         q?: string;
+        deduplicate_http?: boolean;
         limit?: number;
         cursor?: string;
     };

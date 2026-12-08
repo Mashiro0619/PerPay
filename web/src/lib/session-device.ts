@@ -34,6 +34,19 @@ export function sessionDevice(userAgent: string | null): SessionDevice {
   return { browser, operatingSystem, kind, label: `${browser} · ${operatingSystem}` };
 }
 
+/** Readable client label for audit rows: parsed browser/OS for browsers, raw UA for CLI/SDK clients. */
+export function formatAuditClient(userAgent: string | null): string | null {
+  const trimmed = userAgent?.trim();
+  if (!trimmed) return null;
+  const device = sessionDevice(trimmed);
+  if (device.browser !== "未知浏览器") {
+    return device.operatingSystem !== "未知系统"
+      ? `${device.browser} · ${device.operatingSystem}`
+      : device.browser;
+  }
+  return trimmed;
+}
+
 export function sessionActivity(value: string, now = Date.now()): string {
   const timestamp = new Date(value).getTime();
   if (!Number.isFinite(timestamp)) return "未知";

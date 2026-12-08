@@ -4,13 +4,20 @@ import { useParams, useSearchParams } from "react-router";
 import { DownloadIcon, SlidersHorizontalIcon, XIcon } from "lucide-react";
 import { cn } from "cn";
 import {
+  AUDIT_ACTIVITY_ONLY_CATEGORIES,
   auditEventsQuery,
   auditMetadataQuery,
+  isAuditActivityIncluded,
   readAuditFilters,
 } from "@/api/audit";
 import { api, csvResult } from "@/api/client";
 import { CopyText } from "@/components/copy-text";
-import { DataTable, type ColumnDef } from "@/components/data-table";
+import {
+  ColumnToggleButton,
+  DataTable,
+  useHiddenColumns,
+  type ColumnDef,
+} from "@/components/data-table";
 import { MobileBackLink } from "@/components/detail-layout";
 import { DetailSheet } from "@/components/detail-sheet";
 import { ErrorState } from "@/components/error-state";
@@ -26,7 +33,7 @@ import {
 } from "@/components/page-toolbar";
 import { StatusPill } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, ButtonBusyContent } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -37,20 +44,19 @@ import {
 } from "@/components/ui/dialog";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Spinner } from "@/components/ui/spinner";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Separator } from "@/components/ui/separator";
+import { Switch } from "@/components/ui/switch";
 import { toast } from "@/components/ui/toast";
 import { AuditDetailView } from "@/features/audit/audit-detail-view";
 import { useCursorPagination } from "@/hooks/use-cursor-pagination";
-import { useScrollFade } from "@/hooks/use-scroll-fade";
 import { triggerBlobDownload } from "@/lib/download";
 import { compactDateTime, preciseDateTime, shortId } from "@/lib/format";
 import {
   ACTOR_TYPE_LABEL,
-  AUDIT_SOURCE_LABEL,
   HEALTH_STATE_META,
   auditActionLabel,
 } from "@/lib/labels";
+import { formatAuditClient } from "@/lib/session-device";
 import {
   AUDIT_ACTOR_TYPES,
   AUDIT_CATEGORIES,
@@ -61,16 +67,6 @@ import {
   type AuditSource,
 } from "../../../src/shared/audit";
 import { createdDatePreset } from "../../../src/shared/created-dates";
-
-type AuditSourceTab = "admin" | "core" | "activity";
-
-const ACTIVITY_ONLY_CATEGORIES = new Set<AuditCategory>(["requests", "background"]);
-const ACTIVITY_SUPPORTED_CATEGORIES = new Set<AuditCategory>([
-  "maintenance",
-  "requests",
-  "background",
-  "other",
-]);
 
 const OUTCOME_OPTIONS = [
   { value: "ALL", label: "全部结果" },
@@ -110,42 +106,37 @@ function daysBetweenInclusive(fromIso: string, toIso: string): number {
   return Math.floor(Math.abs(b - a) / 86_400_000) + 1;
 }
 
+function eventTargetHint(row: AuditEventItem): string | null {
+  if (row.site_name) return row.site_name;
+  if (row.source_type !== "HTTP" && row.subject_id) return shortId(row.subject_id);
+  return null;
+}
+
 /**
- * Audit log console: defaults to tamper-evident `核心审计` so operators immediately
- * see meaningful admin/financial events instead of HTTP polling noise, with one-click
- * pill tabs to inspect `全部记录` or `接口与后台`.
+ * Unified audit log console: every row combines the business event with its linked
+ * HTTP method, route, status, IP, and client in a single consistent table. Routine
+ * read-only HTTP requests and background jobs stay hidden by default and can be
+ * toggled on-demand inside "更多筛选".
  */
 export function AuditPage() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const explicitSource = searchParams.get("source");
-  const explicitActor = searchParams.get("actor_type");
-  const isAllView = searchParams.get("view") === "all";
-  const activeTab: AuditSourceTab =
-    explicitSource === "activity"
-      ? "activity"
-      : explicitSource === "core" || isAllView || (explicitActor && explicitActor !== "ADMIN")
-        ? "core"
-        : "admin";
+  const includeActivity = isAuditActivityIncluded(searchParams);
 
   // Normalize half-bound date ranges so `?created_from=YYYY-MM-DD` never hits backend 422.
   const filters = useMemo(() => {
     const parsed = readAuditFilters(searchParams);
     const normalizedFrom = parsed.created_from ?? parsed.created_to;
     const normalizedTo = parsed.created_to ?? parsed.created_from;
-    const source: AuditSource = activeTab === "activity" ? "activity" : "core";
     return {
       ...parsed,
-      source,
-      ...(activeTab === "admin" ? { actor_type: "ADMIN" as const } : {}),
       ...(normalizedFrom && normalizedTo
         ? { created_from: normalizedFrom, created_to: normalizedTo }
         : {}),
     };
-  }, [searchParams, activeTab]);
+  }, [searchParams]);
 
   const filterKey = JSON.stringify(filters);
   const paging = useCursorPagination(filterKey);
-  const tabScrollRef = useScrollFade<HTMLDivElement>(activeTab);
 
   const [active, setActive] = useState<{ source: AuditSource; event_id: string } | null>(null);
   const lastRowRef = useRef<AuditEventItem | null>(null);
@@ -171,26 +162,28 @@ export function AuditPage() {
     setSearchParams(next, { replace: true });
   };
 
-  const switchSourceTab = (nextTab: AuditSourceTab) => {
+  const toggleIncludeActivity = (enabled: boolean) => {
     const next = new URLSearchParams(searchParams);
     next.delete("source");
     next.delete("view");
-    next.delete("action");
-    if (nextTab === "admin") {
-      next.delete("actor_type");
-    } else if (nextTab === "core") {
-      next.set("source", "core");
+    if (enabled) {
+      next.set("include_activity", "1");
     } else {
-      next.set("source", "activity");
-    }
-    // Drop incompatible category filter so switching tabs never lands on a guaranteed-empty table.
-    const cat = next.get("category") as AuditCategory | null;
-    if (cat) {
-      if ((nextTab === "admin" || nextTab === "core") && ACTIVITY_ONLY_CATEGORIES.has(cat)) {
+      next.delete("include_activity");
+      const cat = next.get("category") as AuditCategory | null;
+      if (cat && AUDIT_ACTIVITY_ONLY_CATEGORIES.has(cat)) {
         next.delete("category");
-      }
-      if (nextTab === "activity" && !ACTIVITY_SUPPORTED_CATEGORIES.has(cat)) {
-        next.delete("category");
+        next.delete("action");
+      } else {
+        const selectedAction = next.get("action");
+        if (selectedAction) {
+          const allActions = metaQuery.data?.data.actions ?? [];
+          const matchesCore = allActions.some(
+            (item) =>
+              item.action === selectedAction && !AUDIT_ACTIVITY_ONLY_CATEGORIES.has(item.category),
+          );
+          if (!matchesCore) next.delete("action");
+        }
       }
     }
     paging.reset();
@@ -215,25 +208,20 @@ export function AuditPage() {
       : null);
 
   const categoryOptions = useMemo(() => {
-    const allowed = AUDIT_CATEGORIES.filter((c) => {
-      if (activeTab === "admin" || activeTab === "core") return !ACTIVITY_ONLY_CATEGORIES.has(c);
-      return ACTIVITY_SUPPORTED_CATEGORIES.has(c);
-    });
+    const allowed = includeActivity
+      ? AUDIT_CATEGORIES
+      : AUDIT_CATEGORIES.filter((c) => !AUDIT_ACTIVITY_ONLY_CATEGORIES.has(c));
     return [
       { value: "ALL", label: "全部分类" },
       ...allowed.map((c) => ({ value: c, label: AUDIT_CATEGORY_LABELS[c] })),
     ];
-  }, [activeTab]);
+  }, [includeActivity]);
 
-  // Build searchable Chinese action filter directly from `/audit-events/meta` actions catalog.
   const actionOptions = useMemo(() => {
     const list = metaQuery.data?.data.actions ?? [];
     const filtered = list.filter((item) => {
       if (filters.category && item.category !== filters.category) return false;
-      if ((activeTab === "admin" || activeTab === "core") && ACTIVITY_ONLY_CATEGORIES.has(item.category)) {
-        return false;
-      }
-      if (activeTab === "activity" && !ACTIVITY_SUPPORTED_CATEGORIES.has(item.category)) {
+      if (!includeActivity && AUDIT_ACTIVITY_ONLY_CATEGORIES.has(item.category)) {
         return false;
       }
       return true;
@@ -253,7 +241,7 @@ export function AuditPage() {
       opts.push({ value: filters.action, label: auditActionLabel(filters.action) });
     }
     return opts;
-  }, [metaQuery.data, filters.category, filters.action, activeTab]);
+  }, [metaQuery.data, filters.category, filters.action, includeActivity]);
 
   const metaSites = metaQuery.data?.data.sites ?? [];
   const siteOptions = useMemo(
@@ -313,146 +301,9 @@ export function AuditPage() {
   const columns = useMemo<ColumnDef<AuditEventItem>[]>(
     () => [
       {
-        id: "action",
-        header: "动作",
-        cell: (r) => {
-          const label = auditActionLabel(r.action);
-          const isHttp = r.source_type === "HTTP" && r.http_method && r.route;
-          return (
-            <div className="flex max-w-[420px] min-w-0 flex-col gap-0.5">
-              <span className="inline-flex min-w-0 items-center gap-2">
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    "size-1.5 shrink-0 rounded-full",
-                    r.outcome === "SUCCESS" ? "bg-success-foreground" : "bg-danger-foreground",
-                  )}
-                />
-                <span className="sr-only">{r.outcome === "SUCCESS" ? "成功：" : "失败："}</span>
-                {isHttp ? (
-                  <>
-                    <span
-                      className={cn(
-                        "shrink-0 rounded border px-1 py-0 font-mono text-[10.5px] leading-4 font-semibold",
-                        methodBadgeTone(r.http_method!),
-                      )}
-                    >
-                      {r.http_method}
-                    </span>
-                    <span
-                      title={r.route ?? undefined}
-                      className="min-w-0 truncate font-mono text-xs font-medium text-foreground"
-                    >
-                      {r.route}
-                    </span>
-                    {r.http_status && (
-                      <span
-                        className={cn(
-                          "shrink-0 font-mono text-xs tabular-nums",
-                          httpStatusTone(r.http_status),
-                        )}
-                      >
-                        {r.http_status}
-                      </span>
-                    )}
-                  </>
-                ) : (
-                  <span
-                    title={label !== r.action ? `${label} (${r.action})` : r.action}
-                    className={cn(
-                      "min-w-0 truncate text-sm font-medium text-foreground",
-                      label === r.action && "font-mono text-xs",
-                    )}
-                  >
-                    {label}
-                  </span>
-                )}
-                {r.source === "activity" && !isHttp && (
-                  <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-[10px] text-muted-foreground">
-                    {AUDIT_SOURCE_LABEL[r.source_type] ?? "活动"}
-                  </span>
-                )}
-                {r.is_aggregate && r.event_count > 1 && (
-                  <Badge variant="outline" className="h-4.5 shrink-0 px-1.5 text-xs tabular-nums">
-                    ×{r.event_count}
-                  </Badge>
-                )}
-              </span>
-              {!isHttp && r.subject_id && (
-                <span className="truncate pl-3.5 font-mono text-[11.5px] text-muted-foreground">
-                  {shortId(r.subject_id)}
-                </span>
-              )}
-            </div>
-          );
-        },
-      },
-      {
-        id: "category",
-        header: "分类",
-        className: "w-[104px]",
-        cell: (r) => (
-          <span className="text-xs text-muted-foreground">
-            {AUDIT_CATEGORY_LABELS[r.category] ?? r.category}
-          </span>
-        ),
-      },
-      {
-        id: "actor",
-        header: "主体",
-        className: "w-[88px]",
-        cell: (r) => (
-          <span className="block truncate text-xs text-foreground/85">
-            {ACTOR_TYPE_LABEL[r.actor_type] ?? r.actor_type}
-          </span>
-        ),
-      },
-      {
-        id: "outcome",
-        header: "结果",
-        className: "w-[68px]",
-        cell: (r) => (
-          <span
-            className={cn(
-              "text-xs",
-              r.outcome === "SUCCESS" ? "text-muted-foreground" : "font-medium text-danger-foreground",
-            )}
-          >
-            {r.outcome === "SUCCESS" ? "成功" : "失败"}
-          </span>
-        ),
-      },
-      {
-        id: "site",
-        header: "网站",
-        className: "w-[130px]",
-        cell: (r) => (
-          <span className="block truncate text-xs text-muted-foreground">
-            {r.site_name ?? (r.site_id ? shortId(r.site_id) : "—")}
-          </span>
-        ),
-      },
-      {
-        id: "ip",
-        header: "来源 IP",
-        className: "hidden w-[124px] xl:table-cell",
-        cell: (r) =>
-          r.source_address ? (
-            <CopyText
-              subtle
-              value={r.source_address}
-              label="来源 IP"
-              className="max-w-full text-xs text-muted-foreground"
-            />
-          ) : (
-            <span className="text-xs text-muted-foreground">—</span>
-          ),
-      },
-      {
         id: "occurred_at",
-        header: "发生时间",
-        align: "right",
-        className: "w-[120px]",
+        header: "时间",
+        className: "w-[88px] px-2 pl-3.5",
         cell: (r) => (
           <span
             title={preciseDateTime(r.occurred_at)}
@@ -462,15 +313,202 @@ export function AuditPage() {
           </span>
         ),
       },
+      {
+        id: "actor",
+        header: "主体",
+        className: "w-[72px] px-2",
+        cell: (r) => (
+          <span className="block truncate text-xs text-foreground/85">
+            {ACTOR_TYPE_LABEL[r.actor_type] ?? r.actor_type}
+          </span>
+        ),
+      },
+      {
+        id: "event",
+        header: "事件",
+        hideable: false,
+        className: "min-w-[156px] max-w-[196px] xl:max-w-[280px] px-2",
+        cell: (r) => {
+          const label = auditActionLabel(r.action);
+          const hint = eventTargetHint(r);
+          const tooltip = [
+            label,
+            hint,
+            label !== r.action ? `(${r.action})` : null,
+          ]
+            .filter(Boolean)
+            .join(" ");
+          return (
+            <div className="flex max-w-[180px] min-w-0 items-center gap-2 xl:max-w-[264px]">
+              <span
+                aria-hidden="true"
+                className={cn(
+                  "size-1.5 shrink-0 rounded-full",
+                  r.outcome === "SUCCESS" ? "bg-success-foreground" : "bg-danger-foreground",
+                )}
+              />
+              <span className="sr-only">{r.outcome === "SUCCESS" ? "成功：" : "失败："}</span>
+              <span
+                title={tooltip}
+                className={cn(
+                  "min-w-0 truncate text-sm font-medium text-foreground",
+                  label === r.action && "font-mono text-xs",
+                )}
+              >
+                {label}
+                {hint && (
+                  <span className="ml-1.5 text-xs font-normal text-muted-foreground">
+                    · {hint}
+                  </span>
+                )}
+              </span>
+              {r.is_aggregate && r.event_count > 1 && (
+                <Badge
+                  variant="outline"
+                  className="h-4.5 shrink-0 px-1.5 font-mono text-[11px] tabular-nums"
+                >
+                  ×{r.event_count}
+                </Badge>
+              )}
+            </div>
+          );
+        },
+      },
+      {
+        id: "ip",
+        header: "IP",
+        className: "w-[104px] px-2",
+        cell: (r) =>
+          r.source_address ? (
+            <CopyText
+              subtle
+              value={r.source_address}
+              label="来源 IP"
+              className="max-w-[92px] text-xs text-muted-foreground"
+            />
+          ) : (
+            <span className="text-xs text-muted-foreground">—</span>
+          ),
+      },
+      {
+        id: "client",
+        header: "客户端",
+        className: "w-[116px] max-w-[128px] xl:max-w-[152px] px-2",
+        cell: (r) => {
+          const client = formatAuditClient(r.user_agent);
+          return client ? (
+            <span
+              title={r.user_agent ?? undefined}
+              className="block max-w-[112px] truncate text-xs text-muted-foreground xl:max-w-[136px]"
+            >
+              {client}
+            </span>
+          ) : (
+            <span className="text-xs text-muted-foreground">—</span>
+          );
+        },
+      },
+      {
+        id: "http_method",
+        header: "方法",
+        className: "w-[56px] px-2",
+        cell: (r) =>
+          r.http_method ? (
+            <span
+              className={cn(
+                "inline-block rounded border px-1.5 py-0 font-mono text-[10.5px] leading-4.5 font-semibold",
+                methodBadgeTone(r.http_method),
+              )}
+            >
+              {r.http_method}
+            </span>
+          ) : (
+            <span className="text-xs text-muted-foreground">—</span>
+          ),
+      },
+      {
+        id: "route",
+        header: "路由",
+        className: "min-w-[132px] max-w-[172px] xl:max-w-[276px] px-2",
+        cell: (r) =>
+          r.route ? (
+            <span
+              title={r.route}
+              className="block max-w-[156px] truncate font-mono text-xs text-foreground/85 xl:max-w-[260px]"
+            >
+              {r.route}
+            </span>
+          ) : (
+            <span className="text-xs text-muted-foreground">—</span>
+          ),
+      },
+      {
+        id: "http_status",
+        header: "HTTP",
+        className: "w-[46px] px-2",
+        cell: (r) =>
+          r.http_status !== null ? (
+            <span
+              className={cn("font-mono text-xs tabular-nums", httpStatusTone(r.http_status))}
+            >
+              {r.http_status}
+            </span>
+          ) : (
+            <span className="text-xs text-muted-foreground">—</span>
+          ),
+      },
+      {
+        id: "outcome",
+        header: "结果",
+        align: "right",
+        className: "w-[46px] px-2 pr-3.5",
+        cell: (r) => (
+          <span
+            className={cn(
+              "text-xs",
+              r.outcome === "SUCCESS"
+                ? "text-success-foreground"
+                : "font-medium text-danger-foreground",
+            )}
+          >
+            {r.outcome === "SUCCESS" ? "成功" : "失败"}
+          </span>
+        ),
+      },
+      {
+        id: "category",
+        header: "分类",
+        defaultHidden: true,
+        className: "w-[88px] px-2",
+        cell: (r) => (
+          <span className="text-xs text-muted-foreground">
+            {AUDIT_CATEGORY_LABELS[r.category] ?? r.category}
+          </span>
+        ),
+      },
+      {
+        id: "site",
+        header: "网站",
+        defaultHidden: true,
+        className: "w-[112px] px-2",
+        cell: (r) => (
+          <span className="block max-w-[100px] truncate text-xs text-muted-foreground">
+            {r.site_name ?? (r.site_id ? shortId(r.site_id) : "—")}
+          </span>
+        ),
+      },
     ],
-    [activeTab],
+    [],
   );
 
+  const { hidden: hiddenColumns, toggle: toggleColumn } = useHiddenColumns(columns);
+
   const hasFilters = Boolean(
-    filters.category ||
+    includeActivity ||
+      filters.category ||
       filters.action ||
       filters.outcome ||
-      (activeTab !== "admin" && filters.actor_type) ||
+      filters.actor_type ||
       filters.site_id ||
       filters.source_address ||
       filters.created_from ||
@@ -480,15 +518,12 @@ export function AuditPage() {
   const extraFilterCount =
     (filters.action ? 1 : 0) +
     (filters.outcome ? 1 : 0) +
-    (activeTab !== "admin" && filters.actor_type ? 1 : 0) +
-    (filters.site_id ? 1 : 0);
+    (filters.site_id ? 1 : 0) +
+    (includeActivity ? 1 : 0);
 
   const resetAllFilters = () => {
-    const next = new URLSearchParams();
-    if (activeTab === "core") next.set("source", "core");
-    else if (activeTab === "activity") next.set("source", "activity");
     paging.reset();
-    setSearchParams(next, { replace: true });
+    setSearchParams(new URLSearchParams(), { replace: true });
   };
 
   const activeTitle = activeRow ? auditActionLabel(activeRow.action) : shortId(active?.event_id);
@@ -500,112 +535,99 @@ export function AuditPage() {
 
   return (
     <PageShell width="xl">
-      {/* Source pill tabs paired with Export */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <Tabs
-          value={activeTab}
-          onValueChange={(v) => switchSourceTab(v as AuditSourceTab)}
-          className="max-w-full min-w-0"
-        >
-          <TabsList ref={tabScrollRef} className="admin-scroll-fade flex-nowrap overflow-x-auto">
-            <TabsTrigger value="admin" className="shrink-0">
-              管理操作
-            </TabsTrigger>
-            <TabsTrigger value="core" className="shrink-0">
-              全部审计
-            </TabsTrigger>
-            <TabsTrigger value="activity" className="shrink-0">
-              接口请求
-            </TabsTrigger>
-          </TabsList>
-        </Tabs>
-
-        <div className="ml-auto flex shrink-0 flex-wrap items-center gap-2">
-          {capture && captureDegraded && captureMeta && (
-            <Popover>
-              <PopoverTrigger
-                render={
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    className="h-auto rounded-full p-0 hover:bg-transparent"
-                  />
+      <PageToolbar
+        end={
+          <>
+            {capture && captureDegraded && captureMeta && (
+              <Popover>
+                <PopoverTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      className="h-auto rounded-full p-0 hover:bg-transparent"
+                    />
+                  }
+                >
+                  <StatusPill label={`采集${captureMeta.label}`} tone={captureMeta.tone} />
+                </PopoverTrigger>
+                <PopoverContent align="end" className="w-76 text-xs">
+                  <div className="flex flex-col gap-1.5">
+                    <div className="font-medium text-foreground">审计采集诊断</div>
+                    <div className="flex justify-between text-muted-foreground">
+                      <span>缓冲事件</span>
+                      <span className="font-mono tabular-nums">{capture.buffered_events}</span>
+                    </div>
+                    <div className="flex justify-between text-muted-foreground">
+                      <span>丢弃事件</span>
+                      <span className="font-mono tabular-nums">{capture.dropped_events}</span>
+                    </div>
+                    <div className="flex justify-between text-muted-foreground">
+                      <span>写入失败</span>
+                      <span className="font-mono tabular-nums">{capture.write_failures}</span>
+                    </div>
+                    {capture.last_error_code && (
+                      <div className="flex justify-between gap-2 text-muted-foreground">
+                        <span className="shrink-0">最近错误</span>
+                        <span className="truncate font-mono text-danger-foreground">
+                          {capture.last_error_code}
+                        </span>
+                      </div>
+                    )}
+                    {capture.last_dropped_at && (
+                      <div className="flex justify-between text-muted-foreground">
+                        <span>最近丢弃</span>
+                        <span className="font-mono tabular-nums">
+                          {preciseDateTime(capture.last_dropped_at)}
+                        </span>
+                      </div>
+                    )}
+                    {capture.last_flush_at && (
+                      <div className="flex justify-between text-muted-foreground">
+                        <span>最近写入</span>
+                        <span className="font-mono tabular-nums">
+                          {preciseDateTime(capture.last_flush_at)}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </PopoverContent>
+              </Popover>
+            )}
+            <ColumnToggleButton
+              columns={columns}
+              hiddenIds={hiddenColumns}
+              onToggle={toggleColumn}
+            />
+            <Button
+              type="button"
+              variant="outline"
+              className={TOOLBAR_CONTROL_CLS}
+              onClick={() => {
+                if (filters.created_from) {
+                  setExportRange({
+                    from: filters.created_from,
+                    to: filters.created_to ?? filters.created_from,
+                  });
+                } else {
+                  setExportRange(createdDatePreset(30));
                 }
-              >
-                <StatusPill label={`采集${captureMeta.label}`} tone={captureMeta.tone} />
-              </PopoverTrigger>
-              <PopoverContent align="end" className="w-76 text-xs">
-                <div className="flex flex-col gap-1.5">
-                  <div className="font-medium text-foreground">审计采集诊断</div>
-                  <div className="flex justify-between text-muted-foreground">
-                    <span>缓冲事件</span>
-                    <span className="font-mono tabular-nums">{capture.buffered_events}</span>
-                  </div>
-                  <div className="flex justify-between text-muted-foreground">
-                    <span>丢弃事件</span>
-                    <span className="font-mono tabular-nums">{capture.dropped_events}</span>
-                  </div>
-                  <div className="flex justify-between text-muted-foreground">
-                    <span>写入失败</span>
-                    <span className="font-mono tabular-nums">{capture.write_failures}</span>
-                  </div>
-                  {capture.last_error_code && (
-                    <div className="flex justify-between gap-2 text-muted-foreground">
-                      <span className="shrink-0">最近错误</span>
-                      <span className="truncate font-mono text-danger-foreground">
-                        {capture.last_error_code}
-                      </span>
-                    </div>
-                  )}
-                  {capture.last_dropped_at && (
-                    <div className="flex justify-between text-muted-foreground">
-                      <span>最近丢弃</span>
-                      <span className="font-mono tabular-nums">
-                        {preciseDateTime(capture.last_dropped_at)}
-                      </span>
-                    </div>
-                  )}
-                  {capture.last_flush_at && (
-                    <div className="flex justify-between text-muted-foreground">
-                      <span>最近写入</span>
-                      <span className="font-mono tabular-nums">
-                        {preciseDateTime(capture.last_flush_at)}
-                      </span>
-                    </div>
-                  )}
-                </div>
-              </PopoverContent>
-            </Popover>
-          )}
-          <Button
-            type="button"
-            variant="outline"
-            className={TOOLBAR_CONTROL_CLS}
-            onClick={() => {
-              if (filters.created_from) {
-                setExportRange({
-                  from: filters.created_from,
-                  to: filters.created_to ?? filters.created_from,
-                });
-              } else {
-                setExportRange(createdDatePreset(30));
-              }
-              setExportOpen(true);
-            }}
-          >
-            <DownloadIcon data-icon="inline-start" aria-hidden="true" />
-            导出 CSV
-          </Button>
-        </div>
-      </div>
-
-      <PageToolbar>
+                setExportOpen(true);
+              }}
+            >
+              <DownloadIcon data-icon="inline-start" aria-hidden="true" />
+              导出 CSV
+            </Button>
+          </>
+        }
+      >
         <ToolbarSearch
           value={filters.q ?? ""}
           onChange={(v) => setParam({ q: v || undefined })}
-          placeholder="搜索路径、对象 ID 或 IP…"
+          placeholder="搜索事件、路由或 IP…"
           ariaLabel="搜索审计日志"
+          className="w-full md:w-44 lg:w-48 xl:w-56"
         />
         <FacetedFilter
           label="分类"
@@ -613,6 +635,13 @@ export function AuditPage() {
           allValue="ALL"
           options={categoryOptions}
           onChange={(v) => setParam({ category: v, action: undefined })}
+        />
+        <FacetedFilter
+          label="主体"
+          value={filters.actor_type ?? "ALL"}
+          allValue="ALL"
+          options={ACTOR_OPTIONS}
+          onChange={(v) => setParam({ actor_type: v })}
         />
         <ToolbarDateRange
           from={filters.created_from}
@@ -645,20 +674,8 @@ export function AuditPage() {
               </Badge>
             )}
           </PopoverTrigger>
-          <PopoverContent align="start" className="w-72 p-3.5">
+          <PopoverContent align="start" className="w-80 p-3.5">
             <FieldGroup className="gap-3">
-              {actionOptions.length > 1 && (
-                <Field>
-                  <FieldLabel className="text-xs">具体动作</FieldLabel>
-                  <ToolbarSelect
-                    value={filters.action ?? "ALL"}
-                    items={actionOptions}
-                    ariaLabel="按具体动作筛选"
-                    className="w-full"
-                    onChange={(v) => setParam({ action: v })}
-                  />
-                </Field>
-              )}
               <Field>
                 <FieldLabel className="text-xs">执行结果</FieldLabel>
                 <ToolbarSelect
@@ -669,18 +686,6 @@ export function AuditPage() {
                   onChange={(v) => setParam({ outcome: v })}
                 />
               </Field>
-              {activeTab !== "admin" && (
-                <Field>
-                  <FieldLabel className="text-xs">操作主体</FieldLabel>
-                  <ToolbarSelect
-                    value={filters.actor_type ?? "ALL"}
-                    items={ACTOR_OPTIONS}
-                    ariaLabel="按操作主体筛选"
-                    className="w-full"
-                    onChange={(v) => setParam({ actor_type: v })}
-                  />
-                </Field>
-              )}
               {(metaSites.length > 0 || filters.site_id) && (
                 <Field>
                   <FieldLabel className="text-xs">关联网站</FieldLabel>
@@ -693,9 +698,57 @@ export function AuditPage() {
                   />
                 </Field>
               )}
+              {actionOptions.length > 1 && (
+                <Field>
+                  <FieldLabel className="text-xs">具体动作</FieldLabel>
+                  <ToolbarSelect
+                    value={filters.action ?? "ALL"}
+                    items={actionOptions}
+                    ariaLabel="按具体动作筛选"
+                    className="w-full"
+                    onChange={(v) => setParam({ action: v })}
+                  />
+                </Field>
+              )}
+              <Separator />
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex min-w-0 flex-col gap-0.5">
+                  <label
+                    htmlFor="audit-include-activity"
+                    className="cursor-pointer text-xs font-medium text-foreground"
+                  >
+                    包含接口请求与后台任务
+                  </label>
+                  <p className="text-[11.5px] leading-snug text-muted-foreground">
+                    开启后同时显示只读访问、异常请求与后台任务（保留{" "}
+                    {retention?.activity_days ?? 30} 天）
+                  </p>
+                </div>
+                <Switch
+                  id="audit-include-activity"
+                  size="sm"
+                  className="mt-0.5"
+                  checked={includeActivity}
+                  onCheckedChange={toggleIncludeActivity}
+                />
+              </div>
             </FieldGroup>
           </PopoverContent>
         </Popover>
+        {includeActivity && (
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => toggleIncludeActivity(false)}
+            className={cn(
+              TOOLBAR_CONTROL_CLS,
+              "gap-1.5 bg-background px-2.5 text-xs font-normal",
+            )}
+          >
+            <span>含接口与后台</span>
+            <XIcon className="size-3 text-muted-foreground" aria-hidden="true" />
+          </Button>
+        )}
         {filters.source_address && (
           <Button
             type="button"
@@ -722,28 +775,21 @@ export function AuditPage() {
           tableLabel="审计日志列表"
           rows={rows}
           columns={columns}
+          hiddenColumnIds={hiddenColumns}
           getRowId={(r) => `${r.source}:${r.event_id}`}
           loading={listQuery.isPending}
           activeRowId={active ? `${active.source}:${active.event_id}` : null}
           onRowClick={(r) => setActive({ source: r.source, event_id: r.event_id })}
-          rowClassName="h-auto"
-          cellClassName="h-auto py-2.5"
           footerSummary={
-            activeTab === "activity"
-              ? retention
-                ? `接口请求记录保留最近 ${retention.activity_days} 天`
-                : undefined
-              : "审计记录长期保留"
+            includeActivity
+              ? `核心审计长期保留；接口请求与后台任务保留最近 ${retention?.activity_days ?? 30} 天`
+              : "核心审计记录长期保留"
           }
           emptyTitle={hasFilters ? "没有匹配的审计事件" : "暂无审计事件"}
           emptyDescription={
             hasFilters
               ? "当前筛选条件下没有匹配的审计事件。"
-              : activeTab === "admin"
-                ? "管理员登录、配置修改、密钥操作与人工确认等记录会展示在此。"
-                : activeTab === "core"
-                  ? "所有永久审计事件会展示在此。"
-                  : "系统活动与接口访问记录会展示在此。"
+              : "登录安全、配置修改、订单与资金变更等审计记录会统一展示在此。"
           }
           emptyAction={
             hasFilters ? (
@@ -763,7 +809,8 @@ export function AuditPage() {
           }}
           renderMobileCard={(r) => {
             const label = auditActionLabel(r.action);
-            const isHttp = r.source_type === "HTTP" && r.http_method && r.route;
+            const hint = eventTargetHint(r);
+            const client = formatAuditClient(r.user_agent);
             return (
               <div className="flex flex-col gap-1">
                 <div className="flex items-center justify-between gap-2">
@@ -776,57 +823,70 @@ export function AuditPage() {
                       )}
                     />
                     <span className="sr-only">{r.outcome === "SUCCESS" ? "成功：" : "失败："}</span>
-                    {isHttp ? (
-                      <span className="inline-flex min-w-0 items-center gap-1.5 font-mono text-xs">
-                        <span
-                          className={cn(
-                            "shrink-0 rounded border px-1 leading-4 font-semibold",
-                            methodBadgeTone(r.http_method!),
-                          )}
-                        >
-                          {r.http_method}
+                    <span
+                      title={r.action}
+                      className={cn(
+                        "min-w-0 truncate text-sm font-medium text-foreground",
+                        label === r.action && "font-mono text-xs",
+                      )}
+                    >
+                      {label}
+                      {hint && (
+                        <span className="ml-1.5 text-xs font-normal text-muted-foreground">
+                          · {hint}
                         </span>
-                        <span className="truncate font-medium text-foreground">{r.route}</span>
-                      </span>
-                    ) : (
-                      <span
-                        title={r.action}
-                        className={cn(
-                          "min-w-0 truncate text-sm font-medium text-foreground",
-                          label === r.action && "font-mono text-xs",
-                        )}
-                      >
-                        {label}
-                      </span>
-                    )}
+                      )}
+                    </span>
                   </span>
                   <span className="flex shrink-0 items-center gap-1.5">
-                    {isHttp && r.http_status && (
+                    {r.is_aggregate && r.event_count > 1 && (
+                      <Badge variant="outline" className="h-4.5 px-1.5 font-mono text-[11px] tabular-nums">
+                        ×{r.event_count}
+                      </Badge>
+                    )}
+                    <span
+                      title={preciseDateTime(r.occurred_at)}
+                      className="text-xs text-muted-foreground tabular-nums"
+                    >
+                      {compactDateTime(r.occurred_at)}
+                    </span>
+                  </span>
+                </div>
+                {r.http_method && r.route && (
+                  <div className="flex min-w-0 items-center gap-1.5 pl-3 font-mono text-xs">
+                    <span
+                      className={cn(
+                        "shrink-0 rounded border px-1 leading-4 font-semibold",
+                        methodBadgeTone(r.http_method),
+                      )}
+                    >
+                      {r.http_method}
+                    </span>
+                    <span className="min-w-0 truncate text-foreground/85">{r.route}</span>
+                    {r.http_status !== null && (
                       <span
-                        className={cn("font-mono text-xs tabular-nums", httpStatusTone(r.http_status))}
+                        className={cn("shrink-0 tabular-nums", httpStatusTone(r.http_status))}
                       >
                         {r.http_status}
                       </span>
                     )}
-                    {r.is_aggregate && r.event_count > 1 && (
-                      <Badge variant="outline" className="h-4.5 px-1.5 text-xs tabular-nums">
-                        ×{r.event_count}
-                      </Badge>
-                    )}
-                  </span>
-                </div>
+                  </div>
+                )}
                 <div className="flex items-center justify-between gap-2 pl-3 text-xs text-muted-foreground">
                   <span className="truncate">
-                    {AUDIT_CATEGORY_LABELS[r.category] ?? r.category} ·{" "}
                     {ACTOR_TYPE_LABEL[r.actor_type] ?? r.actor_type}
-                    {r.site_name ? ` · ${r.site_name}` : ""}
                     {r.source_address ? ` · ${r.source_address}` : ""}
+                    {client ? ` · ${client}` : ""}
                   </span>
                   <span
-                    title={preciseDateTime(r.occurred_at)}
-                    className="shrink-0 tabular-nums"
+                    className={cn(
+                      "shrink-0",
+                      r.outcome === "SUCCESS"
+                        ? "text-success-foreground"
+                        : "font-medium text-danger-foreground",
+                    )}
                   >
-                    {compactDateTime(r.occurred_at)}
+                    {r.outcome === "SUCCESS" ? "成功" : "失败"}
                   </span>
                 </div>
               </div>
@@ -876,7 +936,7 @@ export function AuditPage() {
           <DialogHeader>
             <DialogTitle>导出审计日志 CSV</DialogTitle>
             <DialogDescription>
-              将继承当前标签页与筛选条件。单次最多导出 10,000 条、时间跨度不超过 366 天。
+              将继承当前筛选条件。单次最多导出 10,000 条、时间跨度不超过 366 天。
             </DialogDescription>
           </DialogHeader>
           <Field>
@@ -895,9 +955,9 @@ export function AuditPage() {
                 当前选择了 {exportDays} 天，单次导出最多支持 366 天。
               </FieldDescription>
             )}
-            {retention && activeTab !== "core" && (
+            {retention && includeActivity && (
               <FieldDescription>
-                提示：接口请求日志仅保留最近 {retention.activity_days} 天；关键操作记录长期保留。
+                提示：接口请求与后台任务仅保留最近 {retention.activity_days} 天；核心审计记录长期保留。
               </FieldDescription>
             )}
           </Field>
@@ -915,12 +975,10 @@ export function AuditPage() {
               disabled={exporting || exportTooLong}
               onClick={() => void handleExport()}
             >
-              {exporting ? (
-                <Spinner data-icon="inline-start" aria-hidden="true" />
-              ) : (
+              <ButtonBusyContent pending={exporting}>
                 <DownloadIcon data-icon="inline-start" aria-hidden="true" />
-              )}
-              下载 CSV
+                下载 CSV
+              </ButtonBusyContent>
             </Button>
           </DialogFooter>
         </DialogContent>

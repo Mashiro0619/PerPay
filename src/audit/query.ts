@@ -20,7 +20,7 @@ const DAY = 86_400_000;
 const ACTIVITY_RETENTION_DAYS = 30;
 export const MAX_AUDIT_EXPORT_ROWS = 10_000;
 const CURSOR_PREFIX = "perpay:audit:v1";
-const FILTER_KEYS = ["source", "category", "action", "outcome", "actor_type", "site_id", "source_address", "created_from", "created_to", "q"] as const;
+const FILTER_KEYS = ["source", "category", "action", "outcome", "actor_type", "site_id", "source_address", "created_from", "created_to", "q", "deduplicate_http"] as const;
 const QUERY_KEYS = new Set<string>([...FILTER_KEYS, "limit", "cursor"]);
 const actionSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/);
 const siteSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/);
@@ -30,6 +30,7 @@ const filterSchema = z.object({
   actor_type: z.enum(AUDIT_ACTOR_TYPES).optional(), site_id: siteSchema.optional(),
   source_address: z.string().max(128).optional(), created_from: z.string().optional(),
   created_to: z.string().optional(), q: z.string().optional(),
+  deduplicate_http: z.boolean().optional(),
 }).strict();
 export const auditExportSchema = filterSchema.extend({ created_from: z.string(), created_to: z.string() });
 interface Position { readonly occurredAt: number; readonly source: AuditSource; readonly sequence: number }
@@ -90,8 +91,12 @@ function validateFilters(value: unknown): AuditFilters {
   }
   const address = input.source_address === undefined ? undefined : normalizeIpAddress(input.source_address);
   if (input.source_address !== undefined && !address) throw new ListQueryError("来源 IP 须为有效的 IPv4 或 IPv6 地址");
-  const output: Record<string, string> = {};
+  const output: Record<string, string | boolean> = {};
   for (const key of FILTER_KEYS) {
+    if (key === "deduplicate_http") {
+      if (input.deduplicate_http === true) output.deduplicate_http = true;
+      continue;
+    }
     const item = key === "source_address" ? address : key === "q" ? normalizeKeyword(input.q ?? "") : input[key];
     if (item !== undefined && item !== "") output[key] = item;
   }
@@ -101,7 +106,18 @@ export function readAuditPageQuery(values: URLSearchParams): AuditPageQuery {
   for (const key of values.keys()) if (!QUERY_KEYS.has(key) || values.getAll(key).length !== 1) {
     throw new ListQueryError("审计筛选条件无效或重复，请重新设置");
   }
-  const filters = validateFilters(Object.fromEntries([...values].filter(([key]) => key !== "limit" && key !== "cursor")));
+  const raw: Record<string, unknown> = {};
+  for (const [key, value] of values) {
+    if (key === "limit" || key === "cursor") continue;
+    if (key === "deduplicate_http") {
+      if (value === "true") raw[key] = true;
+      else if (value === "false") raw[key] = false;
+      else throw new ListQueryError("审计筛选条件无效，请重新设置");
+      continue;
+    }
+    raw[key] = value;
+  }
+  const filters = validateFilters(raw);
   const limitText = values.get("limit") ?? "20";
   if (!/^[1-9][0-9]{0,2}$/.test(limitText) || Number(limitText) > 100) throw new ListQueryError("审计每页条数须为 1 至 100");
   const limit = Number(limitText);
@@ -135,13 +151,13 @@ function snapshot(db: DatabaseSync, now: number): AuditSnapshot {
 }
 /** Category rules are shared by filtering, list projections and historical action metadata. */
 const CORE_CATEGORY = `CASE
-  WHEN action LIKE 'audit.%' THEN 'audit'
-  WHEN action LIKE 'admin.%' OR action = 'api.authentication' THEN 'identity'
-  WHEN action LIKE 'settings.%' OR action LIKE 'site.%' OR action LIKE 'site_defaults.%' OR action LIKE 'alipay_account.%' OR action LIKE 'api_client.%' OR action LIKE 'epay.%' THEN 'configuration'
-  WHEN action LIKE 'orders.%' OR action LIKE 'order.%' THEN 'orders'
-  WHEN action LIKE 'ledger.%' OR action LIKE 'reconciliation.%' OR action LIKE 'financial.%' OR action LIKE 'work_items.%' THEN 'reconciliation'
-  WHEN action LIKE 'webhook.%' OR action LIKE 'notification.%' THEN 'notifications'
-  WHEN action LIKE 'backup.%' OR action LIKE 'maintenance.%' OR action LIKE 'history.archive.%' OR action = 'system.update_requested' THEN 'maintenance'
+  WHEN e.action LIKE 'audit.%' THEN 'audit'
+  WHEN e.action LIKE 'admin.%' OR e.action = 'api.authentication' THEN 'identity'
+  WHEN e.action LIKE 'settings.%' OR e.action LIKE 'site.%' OR e.action LIKE 'site_defaults.%' OR e.action LIKE 'alipay_account.%' OR e.action LIKE 'api_client.%' OR e.action LIKE 'epay.%' THEN 'configuration'
+  WHEN e.action LIKE 'orders.%' OR e.action LIKE 'order.%' THEN 'orders'
+  WHEN e.action LIKE 'ledger.%' OR e.action LIKE 'reconciliation.%' OR e.action LIKE 'financial.%' OR e.action LIKE 'work_items.%' THEN 'reconciliation'
+  WHEN e.action LIKE 'webhook.%' OR e.action LIKE 'notification.%' THEN 'notifications'
+  WHEN e.action LIKE 'backup.%' OR e.action LIKE 'maintenance.%' OR e.action LIKE 'history.archive.%' OR e.action = 'system.update_requested' THEN 'maintenance'
   ELSE 'other' END`;
 const ACTIVITY_CATEGORY = `CASE WHEN action LIKE 'backup.%' OR action LIKE 'maintenance.%' OR action LIKE 'history.archive.%' OR action = 'system.update_requested' THEN 'maintenance' WHEN source_type = 'HTTP' THEN 'requests' WHEN source_type = 'BACKGROUND' THEN 'background' WHEN source_type = 'MAINTENANCE' THEN 'maintenance' ELSE 'other' END`;
 const CORE_ACTION = `CASE
@@ -154,20 +170,29 @@ const CORE_ACTION = `CASE
   WHEN e.action = 'work_items.ignore_all'
    AND json_extract(e.details_json, '$.ignore_scope') = 'selected' THEN 'work_items.ignore_selected'
   ELSE e.action END`;
-function coreProjection(includeEvidence: boolean): string {
+function coreProjection(includeEvidence: boolean, boundActivitySequence: boolean): string {
+  const activityBound = boundActivitySequence ? " AND a2.sequence <= ?" : "";
   return `SELECT 'core' AS source, e.sequence, e.event_id, e.occurred_at, e.occurred_at AS first_occurred_at, e.occurred_at AS last_occurred_at,
     ${CORE_CATEGORY} AS category, ${CORE_ACTION} AS action, e.outcome, e.actor_type, e.actor_id, e.subject_type, e.subject_id,
     e.request_id, c.activity_id, COALESCE(c.site_id, CASE WHEN e.subject_type = 'website' AND e.subject_id != 'defaults' THEN e.subject_id END) AS site_id,
     c.site_name, c.source_address, c.user_agent, CASE WHEN c.event_id IS NOT NULL THEN 1 ELSE 0 END AS context_recorded,
-    'CORE' AS source_type, 1 AS event_count, 0 AS is_aggregate, NULL AS duration_ms,
-    NULL AS http_method, NULL AS route, NULL AS http_status${includeEvidence ? ", e.details_json, c.context_json, c.context_fingerprint, '[]' AS core_event_ids_json" : ""}
-    FROM audit_events e LEFT JOIN audit_event_context c ON c.event_id = e.event_id`;
+    'CORE' AS source_type, 1 AS event_count, 0 AS is_aggregate, a.duration_ms AS duration_ms,
+    a.http_method AS http_method, a.route AS route, a.http_status AS http_status${includeEvidence ? ", e.details_json, c.context_json, c.context_fingerprint, '[]' AS core_event_ids_json" : ", '[]' AS core_event_ids_json"}
+    FROM audit_events e
+    LEFT JOIN audit_event_context c ON c.event_id = e.event_id
+    LEFT JOIN activity_events a ON a.sequence = (
+      SELECT a2.sequence FROM activity_events a2
+      WHERE a2.activity_id = c.activity_id
+        AND a2.source_type = 'HTTP'
+        AND a2.occurred_at >= ?${activityBound}
+      ORDER BY a2.sequence DESC LIMIT 1
+    )`;
 }
 function activityProjection(includeEvidence: boolean): string {
   return `SELECT 'activity' AS source, sequence, event_id, occurred_at, COALESCE(first_occurred_at, occurred_at) AS first_occurred_at, last_occurred_at,
     ${ACTIVITY_CATEGORY} AS category, action, outcome, actor_type, actor_id, subject_type, subject_id,
     request_id, activity_id, site_id, site_name, source_address, user_agent, 1 AS context_recorded,
-    source_type, event_count, is_aggregate, duration_ms, http_method, route, http_status${includeEvidence ? ", details_json, NULL AS context_json, NULL AS context_fingerprint, core_event_ids_json" : ""}
+    source_type, event_count, is_aggregate, duration_ms, http_method, route, http_status${includeEvidence ? ", details_json, NULL AS context_json, NULL AS context_fingerprint, core_event_ids_json" : ", core_event_ids_json"}
     FROM activity_events`;
 }
 type AuditRow = Record<string, unknown>;
@@ -186,15 +211,20 @@ function selectRows(db: DatabaseSync, filters: AuditFilters, boundary: AuditSnap
     conditions.push("(" + ["event_id", "action", "actor_id", "subject_id", "request_id", "activity_id", "site_id", "site_name", "source_address", "route"].map(column => `${column} LIKE ? ESCAPE '\\'`).join(" OR ") + ")");
     for (let index = 0; index < 10; index++) parameters.push(search);
   }
+  const activityCutoff = Math.max(0, Math.max(now, boundary.captured_at) - ACTIVITY_RETENTION_DAYS * DAY);
   const sources = filters.source ? [filters.source] : AUDIT_SOURCES;
   const bindings: SQLInputValue[] = [];
   const selections = sources.map(source => {
     const local = [...conditions, "sequence <= ?"];
+    const projectionValues: SQLInputValue[] = source === "core" ? [activityCutoff, boundary.activity_sequence] : [];
     const values: SQLInputValue[] = [...parameters, boundary[source === "core" ? "core_sequence" : "activity_sequence"]];
     // A caller-controlled cursor must never extend the activity retention window.
     if (source === "activity") {
       local.push("occurred_at >= ?");
-      values.push(Math.max(0, Math.max(now, boundary.captured_at) - ACTIVITY_RETENTION_DAYS * DAY));
+      values.push(activityCutoff);
+      if (filters.deduplicate_http) {
+        local.push("NOT (source_type = 'HTTP' AND core_event_ids_json != '[]')");
+      }
     }
     if (position) {
       if (source === position.source) {
@@ -205,8 +235,8 @@ function selectRows(db: DatabaseSync, filters: AuditFilters, boundary: AuditSnap
         values.push(position.occurredAt);
       }
     }
-    bindings.push(...values, limit);
-    return `${source}_rows AS (SELECT * FROM (${source === "core" ? coreProjection(evidence) : activityProjection(evidence)})
+    bindings.push(...projectionValues, ...values, limit);
+    return `${source}_rows AS (SELECT * FROM (${source === "core" ? coreProjection(evidence, true) : activityProjection(evidence)})
       WHERE ${local.join(" AND ")} ORDER BY occurred_at DESC, sequence DESC LIMIT ?)`;
   });
   // Each source uses its own time index and contributes at most one page. The
@@ -246,7 +276,7 @@ const SAFE_DETAIL_KEYS = new Set([
   "target_version", "previous_version", "create_backup", "kind", "before", "archive_id", "sha256", "size_bytes", "order_count", "ledger_count", "safety_backup_name", "requires_login", "scan_request_id", "connected",
   "operation_id", "financial_operation_id", "reverses_operation_id", "order_id", "order_version", "ledger_entry_id", "payment_match_id", "candidate_id", "conflict_id", "conflict_operation_id", "delivery_id", "redelivery_id", "event_id", "external_event_id", "account_id", "alipay_account_id", "client_id", "api_client_id", "site_id", "site_name", "change_id",
   "ignore_scope", "type", "resource_id", "ignored_count", "selected_count", "restored",
-  "request_fingerprint", "result_fingerprint", "membership_fingerprint", "q_fingerprint", "row_count", "snapshot", "filters", "source", "category", "action", "outcome", "actor_type", "source_address", "created_from", "created_to", "core_sequence", "activity_sequence", "captured_at",
+  "request_fingerprint", "result_fingerprint", "membership_fingerprint", "q_fingerprint", "row_count", "snapshot", "filters", "source", "category", "action", "outcome", "actor_type", "source_address", "created_from", "created_to", "deduplicate_http", "core_sequence", "activity_sequence", "captured_at",
   "revoked_sessions", "revoked_count", "session_id", "current_session_revoked", "conflict_type", "resolution_action", "terminal_status", "suppressed_since_previous",
   "requested_amount_cents", "payable_amount_cents", "received_amount_cents", "amount_cents", "currency", "payment_status", "checkout_status", "operation_type", "replayed",
   "scan_mode", "scan_interval_milliseconds", "provider_account_key", "ingest_run_id", "pages", "created_entries", "duplicate_entries", "isolated_details", "conflicts", "consecutive_failures",
@@ -321,8 +351,9 @@ export function queryAuditEvent(database: ReadDatabase, source: string, eventId:
   if (!AUDIT_SOURCES.includes(source as AuditSource) || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(eventId)) throw missing();
   return database.read(db => {
     requireAuditTables(db);
-    const row = db.prepare(`${source === "core" ? coreProjection(true) : activityProjection(true)} WHERE ${source === "core" ? "e." : ""}event_id = ?${source === "activity" ? " AND occurred_at >= ?" : ""}`)
-      .get(eventId, ...(source === "activity" ? [Math.max(0, now - ACTIVITY_RETENTION_DAYS * DAY)] : [])) as AuditRow | undefined;
+    const activityCutoff = Math.max(0, now - ACTIVITY_RETENTION_DAYS * DAY);
+    const row = db.prepare(`${source === "core" ? coreProjection(true, false) : activityProjection(true)} WHERE ${source === "core" ? "e." : ""}event_id = ?${source === "activity" ? " AND occurred_at >= ?" : ""}`)
+      .get(...(source === "core" ? [activityCutoff, eventId] : [eventId, activityCutoff])) as AuditRow | undefined;
     if (!row) throw missing();
     const activityId = textOrNull(row.activity_id);
     const related: AuditRelatedEvent[] = [];

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { sessionActivity, sessionDevice } from "../src/lib/session-device";
+import { formatAuditClient, sessionActivity, sessionDevice } from "../src/lib/session-device";
 
 describe("login session device labels", () => {
   it.each([
@@ -32,5 +32,16 @@ describe("session activity descriptions", () => {
   });
   it("shows an unknown label for an invalid timestamp", () => {
     expect(sessionActivity("invalid", now)).toBe("未知");
+  });
+});
+
+describe("audit client labels", () => {
+  it("formats recognized browsers cleanly while preserving raw non-browser user agents", () => {
+    expect(formatAuditClient(null)).toBeNull();
+    expect(formatAuditClient("   ")).toBeNull();
+    expect(formatAuditClient("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/140.0.0.0 Safari/537.36")).toBe("Chrome · Windows");
+    expect(formatAuditClient("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Version/18.0 Safari/605.1.15")).toBe("Safari · macOS");
+    expect(formatAuditClient("PerPayDemo/1.0 curl/8.12.0")).toBe("PerPayDemo/1.0 curl/8.12.0");
+    expect(formatAuditClient("curl/8.12.0")).toBe("curl/8.12.0");
   });
 });

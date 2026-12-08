@@ -333,6 +333,106 @@ describe("unified audit queries", () => {
     } finally { test.close(); }
   });
 
+  it("enriches core audit records with linked retained HTTP metadata and supports deduplicating linked HTTP activity rows", () => {
+    const test = auditQueryFixture();
+    try {
+      const loginActivityId = randomUUID();
+      const expiredActivityId = randomUUID();
+      const loginCore = test.core({
+        occurredAt: now,
+        action: "admin.login",
+        context: { activityId: loginActivityId, sourceAddress: "198.51.100.10", userAgent: "Mozilla/5.0 Chrome/140.0" },
+      });
+      const loginHttp = test.activity({
+        occurredAt: now,
+        activityId: loginActivityId,
+        httpMethod: "POST",
+        route: "/api/admin/v1/session/login",
+        httpStatus: 200,
+        durationMs: 17,
+        coreEventIds: [loginCore.eventId],
+      });
+      const readHttp = test.activity({
+        occurredAt: now - 1_000,
+        httpMethod: "GET",
+        route: "/api/admin/v1/orders",
+        httpStatus: 200,
+        durationMs: 6,
+      });
+      const bgTask = test.activity({
+        occurredAt: now - 2_000,
+        action: "ledger.scan",
+        sourceType: "BACKGROUND",
+        actorType: "SYSTEM",
+        durationMs: 420,
+      });
+      const expiredCore = test.core({
+        occurredAt: now - 31 * DAY,
+        action: "settings.display_updated",
+        context: { activityId: expiredActivityId, sourceAddress: "198.51.100.11", userAgent: "Mozilla/5.0 Chrome/130.0" },
+      });
+      test.activity({
+        occurredAt: now - 31 * DAY,
+        activityId: expiredActivityId,
+        httpMethod: "PUT",
+        route: "/api/admin/v1/settings/display",
+        httpStatus: 200,
+        durationMs: 22,
+        coreEventIds: [expiredCore.eventId],
+      });
+
+      // Core list and detail include linked HTTP metadata when within activity retention.
+      const corePage = queryAuditEvents(test.database, query({ source: "core" }), now);
+      const enriched = corePage.data.find(row => row.event_id === loginCore.eventId)!;
+      assert.equal(enriched.http_method, "POST");
+      assert.equal(enriched.route, "/api/admin/v1/session/login");
+      assert.equal(enriched.http_status, 200);
+      assert.equal(enriched.duration_ms, 17);
+
+      const detail = queryAuditEvent(test.database, "core", loginCore.eventId, now);
+      assert.equal(detail.http_method, "POST");
+      assert.equal(detail.route, "/api/admin/v1/session/login");
+      assert.equal(detail.http_status, 200);
+      assert.equal(detail.duration_ms, 17);
+
+      // Searching by route matches the enriched core event directly.
+      const routeSearch = queryAuditEvents(test.database, query({ source: "core", q: "/session/login" }), now);
+      assert.deepEqual(routeSearch.data.map(row => row.event_id), [loginCore.eventId]);
+
+      // Expired linked HTTP activity is never surfaced past the 30-day retention window.
+      const expiredRow = corePage.data.find(row => row.event_id === expiredCore.eventId)!;
+      assert.equal(expiredRow.http_method, null);
+      assert.equal(expiredRow.route, null);
+      assert.equal(expiredRow.http_status, null);
+      assert.equal(expiredRow.duration_ms, null);
+      assert.equal(queryAuditEvent(test.database, "core", expiredCore.eventId, now).route, null);
+
+      // deduplicate_http=true omits linked HTTP activity rows while preserving core, unlinked HTTP and background rows.
+      const deduplicated = queryAuditEvents(test.database, query({ deduplicate_http: "true" }), now);
+      assert.deepEqual(
+        deduplicated.data.map(row => row.event_id),
+        [loginCore.eventId, readHttp.eventId, bgTask.eventId, expiredCore.eventId],
+      );
+      assert.equal(deduplicated.data.some(row => row.event_id === loginHttp.eventId), false);
+
+      // Without deduplicate_http, raw combined API retains both records for backwards compatibility.
+      const combined = queryAuditEvents(test.database, query(), now);
+      assert.ok(combined.data.some(row => row.event_id === loginHttp.eventId));
+
+      // Cursor binds deduplicate_http and rejects malformed values.
+      const firstPage = queryAuditEvents(test.database, query({ deduplicate_http: "true", limit: "1" }), now);
+      assert.throws(() => query({ limit: "1", cursor: firstPage.page.next_cursor! }), ListQueryError);
+      assert.throws(() => query({ deduplicate_http: "maybe" }), ListQueryError);
+
+      // CSV export includes linked HTTP columns for core rows and respects deduplicate_http.
+      const exported = exportAuditEvents(test.database, { created_from: "2026-11-01", created_to: "2026-11-01", deduplicate_http: true }, now);
+      assert.equal(exported.summary.row_count, 3);
+      assert.equal(exported.summary.filters.deduplicate_http, true);
+      assert.ok(exported.csv.includes('"/api/admin/v1/session/login"'));
+      assert.equal(exported.csv.includes(loginHttp.eventId), false);
+    } finally { test.close(); }
+  });
+
   it("returns controlled unavailability on a legacy database without audit query tables", () => {
     const connection = new DatabaseSync(":memory:");
     try {
