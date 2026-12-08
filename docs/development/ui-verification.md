@@ -30,8 +30,8 @@ npm run demo:preview -- --interactive
 | 改动域 | 核对清单 |
 | --- | --- |
 | 布局 / 文案 / 样式 | 桌面与窄屏、明暗主题、200% 字号缩放、矮视口下的可读性与滚动；纯键盘可达性 |
-| 表单与配置 | 保存/取消/字段报错；切换编辑分组保留草稿；刷新失败、`config_version` 冲突、请求超时/结果未知时的恢复路径 |
-| 列表与 Overlay 详情 | 筛选/排序/分页；打开与关闭详情保留列表状态；详情直链刷新与浏览器前进/后退；关闭后焦点归位 |
+| 表单与配置 | 保存/取消/字段报错；切换编辑分组保留草稿；刷新失败、`revision` 冲突、请求超时/结果未知时的恢复路径 |
+| 列表与详情抽屉 | 筛选/排序/分页；打开与关闭详情保留列表状态；详情直链刷新与浏览器前进/后退；关闭后焦点归位 |
 | 多站点边界 | 请求 `client_id` 准确；全局视图与单站视图严格隔离；切换或删除网站后缓存、选中态与表单草稿不串站 |
 | 账务与通知展示 | 下单/应付/实收金额区分、付款截止、收款确认状态、通知回执与重试原因；展开“核对凭据”/“支付宝交易编号”核对完整编号、来源标签与复制按钮 |
 | 公开收银台 | SSR 首屏 HTML、Hydration 接管、禁用 JS 刷新降级、二维码展示、到期/关闭/争议终态、返回商家跳转 |
@@ -60,9 +60,8 @@ npm run test:ui -- --project core
 
 | 命令 | 作用 |
 | --- | --- |
-| `npm run test:ui -- --project core` | 运行核心业务流与关键约束回归 |
-| `npm run test:ui:full` | 遍历全部页面与完整矩阵 |
-| `npm run test:ui -- ui-tests/business-flow.spec.ts --project core` | 运行单个 spec 文件 |
+| `npm run test:ui` | 运行全部核心业务流、CSP 与无障碍回归 |
+| `npm run test:ui -- ui-tests/business-flow.spec.ts` | 运行单个 spec 文件 |
 | `npm run typecheck:ui` | 检查 `ui-tests/` 及测试夹具类型 |
 | `node scripts/summarize-ui-run.mjs <输出目录>` | 汇总单次运行结果（含失败 trace、截图及 axe 人工复核项） |
 
@@ -107,5 +106,5 @@ node scripts/validation/run-linux-validation.mjs \
 **隔离与故障注入机制**：
 
 - 每次运行生成唯一 Run ID、临时主密钥与独立数据卷，容器启用 `--network none`、只读根文件系统与受限权限，绝不触碰生产卷；通过后自动清理资源，失败时保留资源供排障。
-- 故障注入在**付款事务落库**、**通知任务 claim（租约）**、**通知 ACK 处理**、**审计 spool 落盘**等断点精确发送 `SIGKILL`，重启后校验租约回收与数据一致性（记录结果时须写明具体注入点）。
+- 故障注入在**付款事务落库**、**通知任务 claim（租约）**、**通知 ACK 处理**等断点精确发送 `SIGKILL`，重启后校验租约回收与数据一致性（记录结果时须写明具体注入点）。
 - 输出产物：`result.json`（断言结果）、`resources.json`（创建的容器/卷清单）、`private-run.json`（含临时密钥，仅留本地）。

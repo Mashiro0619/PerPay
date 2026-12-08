@@ -29,12 +29,12 @@ npm run demo:preview -- --interactive
 | 启动配置与运行时生命周期 | [main.ts](../../src/main.ts)、[config.ts](../../src/config.ts)、[runtime/](../../src/runtime/) | 配置解析、账号启停与配置重载时对在途任务（in-flight）的取消/排空处理 |
 | 路由、会话与安全边界 | [http/](../../src/http/)、[identity/](../../src/identity/)、[security/](../../src/security/) | OpenAPI 契约、Session + CSRF + IP 白名单校验、站点/账号租户隔离 |
 | 下单与应付金额分配 | [orders/](../../src/orders/)、[order-store.ts](../../src/database/order-store.ts) | 幂等重放（返回原订单或冲突）、应付金额占用与复用冷却、付款截止边界 |
-| 支付宝 SDK 与账本采集 | [infrastructure/alipay/](../../src/infrastructure/alipay/)、[ledger/](../../src/ledger/)、[alipay-accounts/](../../src/alipay-accounts/) | SDK 验签流程、原始响应落库上限、正常查账与历史补扫的双轨游标 |
+| 支付宝 SDK 与账本采集 | [infrastructure/alipay/](../../src/infrastructure/alipay/)、[ledger/](../../src/ledger/)、[alipay-accounts/](../../src/alipay-accounts/) | SDK 验签流程、响应元数据与 SHA-256 指纹校验、正常查账与历史补扫的双轨游标 |
 | 自动对账与人工处置 | [reconciliation/](../../src/reconciliation/) | 金额/时间窗/来源账号匹配条件、确认撤销与争议状态流转 |
 | 回调通知与易支付兼容 | [notifications/](../../src/notifications/)、[epay/](../../src/epay/)、[接入设计](integration-epay-plan.md) | 触发事件类型、协议签名与验签、租约/退避重试、回执判定与同步跳转 |
-| 业务网站与系统设置 | [sites/](../../src/sites/)、[settings/](../../src/settings/) | 不可变 `client_id`、乐观锁 `config_version`、密钥轮换与默认模板继承 |
+| 业务网站与系统设置 | [sites/](../../src/sites/)、[settings/](../../src/settings/) | 不可变 `client_id`、乐观锁 `revision`、密钥轮换与默认模板继承 |
 | SQLite Schema、升级与备份 | [database/](../../src/database/)、[backup/](../../src/backup/) | 迁移校验和不可变性、版本兼容范围、主密钥加密与恢复一致性 |
-| 审计日志与完整性 | [audit/](../../src/audit/)、[audit-routes.ts](../../src/http/audit-routes.ts) | 业务事件/活动记录模型、哈希链与 spool 落盘恢复 |
+| 审计日志与完整性 | [audit/](../../src/audit/)、[audit-routes.ts](../../src/http/audit-routes.ts) | 核心审计事件/活动记录模型、上下文指纹校验与缓冲异步落盘 |
 | 后台 SPA 与公开收银台 | [web/src/](../../web/src/)、[checkout-view.ts](../../src/shared/checkout-view.ts) | [后台交互约束](../../web/README.md#后台交互约束)、收银台公开数据白名单、SSR/Hydration 一致性 |
 
 测试资产与夹具定位：运行 `rg --files test web/test ui-tests`；HTTP 集成测试夹具见 [http-fixture.ts](../../test/http-fixture.ts)，演示数据生成器见 [preview-demo.ts](../../scripts/preview-demo.ts)。
@@ -46,7 +46,7 @@ npm run demo:preview -- --interactive
   └─> OrderService：选定收款账号 -> 分配唯一应付金额 -> 生成收银台令牌 -> 落库
         │
 [账本采集调度]
-  └─> Alipay SDK Adapter：拉取账单 -> 保存原始响应 -> SDK 验签 -> 写入 ledger（正常游标 / 补扫游标分离）
+  └─> Alipay SDK Adapter：拉取账单 -> 验签并保存响应指纹 -> 写入 ledger（正常游标 / 补扫游标分离）
         │
 [对账引擎]
   └─> Reconciliation：按金额 + 付款时间 + 来源账号唯一匹配 -> 确认收款（歧义/异常进入待处理队列）

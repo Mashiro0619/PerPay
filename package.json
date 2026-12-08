@@ -29,8 +29,7 @@
     "typecheck:server": "tsc --noEmit",
     "build:checkout": "vite build --config web/vite.checkout.config.ts && vite build --config web/vite.checkout.config.ts --mode server",
     "demo:preview": "node --experimental-strip-types scripts/preview-demo.ts",
-    "test:ui": "playwright test",
-    "test:ui:full": "playwright test --config playwright.config.ts --project full"
+    "test:ui": "playwright test"
   },
   "dependencies": {
     "@hono/node-server": "2.1.11",
@@ -49,7 +48,6 @@
     "@playwright/test": "1.65.2",
     "@tailwindcss/vite": "4.3.5",
     "@tanstack/react-query": "5.108.4",
-    "@tanstack/react-table": "9.3.1",
     "@testing-library/jest-dom": "8.0.0",
     "@testing-library/react": "16.3.3",
     "@testing-library/user-event": "14.6.14",
@@ -67,7 +65,6 @@
     "react": "19.3.1",
     "react-day-picker": "10.0.2",
     "react-dom": "19.3.1",
-    "react-resizable-panels": "4.27.1",
     "react-router": "8.5.3",
     "recharts": "3.11.3",
     "tailwindcss": "4.3.5",

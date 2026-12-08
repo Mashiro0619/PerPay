@@ -7,7 +7,7 @@
 配套文档：[开发导航](../docs/development/README.md) · [业务接口参考](../USAGE.md) · [术语与字段词典](../docs/glossary.md) · [README 截图规范](../docs/development/ui-verification.md#readme-截图)
 
 - **路由基址**：后台入口为 `/admin/`（与 Vite `BASE_URL` 对齐）。`/` 重定向到 `/admin/`；`/admin` 重定向到 `/admin/` 并保留 QueryString；后台子路由直链由服务端回退至 SPA HTML，前端路由接管渲染。
-- **信息架构**：配置向导按“支付宝账号 → 业务网站 → 试收款”分层；收款码与应用密钥归属支付宝账号，订单规则/通知/业务密钥归属业务网站，查账/备份/外观/管理员安全集中于系统设置；旧单账号设置路径自动重定向到新入口。
+- **信息架构**：首次部署在总览页提供“支付宝账号 → 业务网站 → 试收款”引导；收款码与应用密钥归属 **收款账号**，订单规则/通知/业务密钥与收银台工坊归属 **业务网站**，查账/备份/外观/管理员安全集中于 **系统设置** 与 **系统运维**；旧设置路径自动重定向到新入口。
 
 ## 目录结构
 
@@ -74,7 +74,7 @@ npm run dev:admin
 | Safari / iOS Safari | 16.4 |
 | Firefox | 128 |
 
-基线对齐 [Tailwind CSS 4 浏览器兼容性](https://tailwindcss.com/docs/compatibility#browser-support)与 [Vite 8 构建兼容说明](https://v8.vite.dev/guide/build#browser-compatibility)。[后台](vite.config.ts)与[收银台](vite.checkout.config.ts)统一采用 `build.target: "es2022"`。引入新 Web API 或 CSS 特性时必须满足上表基线或提供降级方案；Playwright 仅覆盖 Chromium，涉及 Safari/Firefox/内置 WebView 或移动端行为的改动需在目标环境实测。
+基线对齐 [Tailwind CSS 4 浏览器兼容性](https://tailwindcss.com/docs/compatibility#browser-support)与 [Vite 8 构建兼容说明](https://v8.vite.dev/guide/build#browser-compatibility)。[后台](vite.config.ts)与[收银台](vite.checkout.config.ts)统一采用 `build.target: "es2023"`。引入新 Web API 或 CSS 特性时必须满足上表基线或提供降级方案；Playwright 仅覆盖 Chromium，涉及 Safari/Firefox/内置 WebView 或移动端行为的改动需在目标环境实测。
 
 ## 组件与样式维护
 
@@ -93,14 +93,13 @@ npm run dev:admin
 - `selected_site` 仅用于记忆全局页面的当前选择，**严禁**作为 API 筛选条件、写入目标或权限依据。
 - 切换网站后，旧站点的查询缓存、迟到响应（stale response）与待确认写操作仍绑定旧站点，严禁串写或污染新站点视图。
 
-### 2. Overlay 详情路由与焦点栈
-- 打开详情 Overlay 时保留底层列表的筛选、排序与分页状态；URL 通过 `overlay` 参数记录编码后的内部详情路径（如 `/admin/orders?payment=UNPAID&overlay=%2Forders%2Fexample-order`）。
-- 新增 Overlay 类型必须登记其路由、允许的来源页与站点范围，由 `OverlayHost` 统一承载。
-- 关闭 Overlay 返回仍有效的源页面，并将键盘焦点精准还原至触发控件；刷新页面按 URL 参数重建列表与 Overlay；`Escape` 仅关闭最顶层弹层。
+### 2. 详情抽屉与独立路由
+- 列表页通过 `DetailSheet` 侧边抽屉查看订单、流水、异常、通知与审计详情，同时保留底层列表的筛选、排序与分页状态；各核心实体亦提供独立直链路由供刷新与分享。
+- 关闭抽屉或弹层后保留列表状态并将焦点归位；`Escape` 仅关闭最顶层弹层。
 
 ### 3. 草稿保护、并发与乐观锁
-- 编辑同一记录时，切换内部分组不得丢失未保存草稿；关闭、切记录、浏览器后退与离开页面共用同一套未保存检查守卫。
-- 刷新失败保留用户输入；遇到 `config_version` 乐观锁冲突时，必须先重新拉取并核对最新配置后再保存。
+- 编辑同一记录时，切换内部分组不得丢失未保存草稿；关闭、切记录、浏览器后退与离开页面共用 `DraftProvider` 未保存检查守卫。
+- 刷新失败保留用户输入；遇到 `revision` 乐观锁冲突时，必须先重新拉取并核对最新配置后再保存。
 - 仅在服务端明确确认网站已删除后，才清空该站点编辑器与易支付助手草稿、移除旧选择并回到列表；取消或删除失败时保留草稿；易支付助手处于保存中时阻止删除。
 
 ### 4. 不确定结果（Ambiguous Outcome）与幂等重试

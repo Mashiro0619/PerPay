@@ -1292,6 +1292,8 @@ export type AdminLedgerSource = AdminLedgerFacts & {
     provider_account_key: string;
     app_id: string;
     environment: 'PRODUCTION' | 'SANDBOX';
+    alipay_account_id: string | null;
+    alipay_account_name: string | null;
     raw_event_id: ResourceId;
     semantic_fingerprint: Sha256Fingerprint;
     state: AdminLedgerEntryState;
@@ -3108,6 +3110,7 @@ export type ListLedgerConflictsData = {
     };
     path?: never;
     query?: {
+        provider_account_key?: string;
         status?: 'OPEN' | 'RESOLVED' | 'IGNORED' | 'ALL';
         q?: string;
         sort_by?: 'created_at' | 'external_event_id';
@@ -3350,6 +3353,7 @@ export type ListOpenFinancialExceptionsData = {
     };
     path?: never;
     query?: {
+        provider_account_key?: string;
         q?: string;
         sort_by?: 'created_at';
         sort_order?: 'asc' | 'desc';

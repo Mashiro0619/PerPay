@@ -94,7 +94,7 @@
 
 ### 站点配置、密钥与数据库事务
 
-- **固定 PID 与独立配置版本**：每个站点分配不可变数字 `pid`、V1/V2 接单开关与独立 `config_version`。新站点自动生成 V1 密钥、V2 商户密钥对与平台密钥对；旧站点升级启动时按需补齐且保留已有配置。更换公开客户端 ID 不改变 `pid`；已删除站点的 `pid` 永不复用。
+- **固定 PID 与独立配置版本**：每个站点分配不可变数字 `pid`、V1/V2 接单开关与独立 `revision`。新站点自动生成 V1 密钥、V2 商户密钥对与平台密钥对；旧站点升级启动时按需补齐且保留已有配置。更换公开客户端 ID 不改变 `pid`；已删除站点的 `pid` 永不复用。
 - **加密与审计**：站点密钥均由主密钥加密存储，查看、轮换与导出均需权限校验并写审计日志。
 - **补充表事务一致性**：易支付扩展信息（协议类型、数字 `trade_no`、透传 `param`、请求摘要、商家 `return_url`）与核心订单在**同一 SQLite 事务**内写入。通知任务记录协议类型与密钥版本，历史原生记录沿用原验签逻辑。Schema 约束与迁移见 [src/database/](../../src/database/) 与 [src/version.ts](../../src/version.ts)。
 
@@ -110,7 +110,7 @@
 
 [site-integration-panel.tsx](../../web/src/features/sites/site-integration-panel.tsx) 集中呈现原生/V1/V2 开关、密钥查看/轮换与一键复制，且在同一站点编辑器内切换分组时保留未保存草稿。
 
-调用 `POST /api/admin/v1/sites/:clientId/integration/export` 时，服务端先校验站点与易支付的 `config_version` 以及通知/返回 URL 来源，再在**同一数据库快照**内读取配置与密钥生成 `.env` 下载文件（防止并发轮换导致半旧半新配置）：
+调用 `POST /api/admin/v1/sites/:clientId/integration/export` 时，服务端先校验站点与易支付的 `revision` 以及通知/返回 URL 来源，再在**同一数据库快照**内读取配置与密钥生成 `.env` 下载文件（防止并发轮换导致半旧半新配置）：
 
 | 分组 | 导出键名 |
 | --- | --- |
@@ -126,7 +126,7 @@
 
 ### 管理端接口契约
 
-- `GET/PUT /api/admin/v1/sites/:clientId/epay`：读写易支付协议开关（写请求带 `config_version` 乐观锁）。
+- `GET/PUT /api/admin/v1/sites/:clientId/epay`：读写易支付协议开关（写请求带 `revision` 乐观锁）。
 - `POST /api/admin/v1/sites/:clientId/secrets/epay_v1|epay_merchant|epay_platform/actions/view|rotate`：显式查看或轮换密钥。
 - `POST /api/admin/v1/sites/:clientId/integration/export`：导出指定协议的 Demo `.env`（对外基址取服务端 `public_origin`）。
 - 完整契约定义于 [openapi.yaml](../../openapi.yaml)；变更后必须同步执行 `npm run api:types`，并更新[易支付对接指南](../epay-integration.md)与 Node Demo。

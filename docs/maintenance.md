@@ -38,7 +38,7 @@
    docker compose ps
    ```
 
-4. 登录后台检查 **运行状态**，确认查账、通知和备份均处于正常状态。若涉及数据库 Schema 升级，服务启动时会自动执行迁移。
+4. 登录后台检查 **系统运维**，确认查账、通知和备份均处于正常状态。若涉及数据库 Schema 升级，服务启动时会自动执行迁移。
 
 ### 固定版本、预发布版本与回滚
 
@@ -50,11 +50,10 @@
 
 ### 预发布版本与更新通道
 
-在后台 **运行状态 → 官方更新** 可调整更新检查行为（偏好保存于当前浏览器）：
+在后台 **系统运维 → 版本与更新** 可切换更新通道（稳定版 / 预览版）并查看官方最新发布信息：
 
-- **更新通道**：支持 **仅稳定版** 或 **包含预发布版**（默认）。
-- **自动检查**：默认开启，登录后检查一次，之后每 6 小时检查；页面切至后台或离线时自动暂停。点击 **检查更新** 可立即查询。
-- **忽略版本**：点击 **忽略此版本** 后，该版本及更早版本不再提示，出现更新版本时仍会提醒；可随时点击 **恢复此通道更新提醒**。
+- **更新通道**：支持 **稳定版** 与 **预览版**；发现新版本时提供发行说明链接与 Docker 升级命令。
+- **自动检查**：后端按固定周期查询 GitHub Releases API 并缓存结果，不向外部发送任何业务或配置数据。
 
 <a id="历史重复收款关联的升级检查"></a>
 
@@ -306,7 +305,7 @@ docker compose up -d app backup
 
 ## 4. 查账故障排查与收银台核实
 
-同一收款账号连续查账失败 3 次时，后台 **运行状态** 会告警「查账持续失败」并暂停该账号接收新订单。根据具体报错分类排查：
+同一收款账号连续查账失败 3 次时，后台 **系统运维** 与 **总览** 会告警「查账持续失败」并暂停该账号接收新订单。根据具体报错分类排查：
 
 | 报错类型 | 处理方式 |
 | --- | --- |
@@ -315,7 +314,7 @@ docker compose up -d app backup
 | 支付宝限流 | 等待页面显示的下一次重试时间，避免通过频繁重启或过度调低查账间隔加重限流 |
 | 响应格式异常 | 保留故障时间段日志（注意脱敏密钥与账单信息），排查接口变更或版本升级需求 |
 
-故障排除后，点击 **运行状态 → 查账 → 手动查账**（或多账号页面的 **立即查账**）。手动查账不受退避等待与最小间隔限制，查账成功获取有效账单后告警立即解除。
+故障排除后，点击 **收款流水 → 立即查账**（或对应收款账号详情页的 **立即查账**）。手动查账不受退避等待与最小间隔限制，查账成功获取有效账单后告警立即解除。
 
 > **警告**：切勿直接修改 SQLite 数据库、手工重置查询游标或跳过失败账单页，否则可能导致漏账。
 
@@ -358,19 +357,19 @@ docker compose --profile maintenance run --rm maintenance health
 
 ### 数据库空间检查与压实
 
-PerPay 会自动去重并压缩账单原文，同时每小时清理 7 天前的冗余空查询记录。由于 SQLite 删除数据后不会自动收缩文件体积，可按需检查占用并压实数据库：
+PerPay 仅持久化账单分页元数据与 SHA-256 指纹（不保存完整原始响应正文），并自动按 30 天保留策略清理历史 HTTP/任务活动记录。由于 SQLite 删除数据后不会自动收缩文件体积，可按需检查占用并压实数据库：
 
 1. **查看各表空间占用**（在线执行，无需停服）：
 
    ```sh
-   docker compose run --rm --no-deps --entrypoint node maintenance dist/database/maintenance.js inspect-storage
+   docker compose --profile maintenance run --rm --no-deps --entrypoint node maintenance dist/database/maintenance.js inspect-storage
    ```
 
 2. **压实数据库文件**（操作前先完成一次备份，并预留约 2 倍数据库大小的磁盘空闲空间）：
 
    ```sh
    docker compose stop app backup
-   docker compose run --rm --no-deps --entrypoint node maintenance dist/database/maintenance.js compact-database --confirm-stopped-services
+   docker compose --profile maintenance run --rm --no-deps --entrypoint node maintenance dist/database/maintenance.js compact-database --confirm-stopped-services
    docker compose up -d app backup
    ```
 
@@ -380,7 +379,7 @@ PerPay 会自动去重并压缩账单原文，同时每小时清理 7 天前的�
 
 在全局 **审计日志**（`/admin/audit`）可查询系统配置变更、账务确认及后台任务记录：
 
-- **核心审计**（收款确认、密钥与配置变更等）：长期保留并维护防篡改哈希链。
+- **核心审计**（收款确认、密钥与配置变更等）：追加写入、长期保留，并校验结构化变更上下文指纹。
 - **活动记录**（常规查询与后台任务）：保留 30 天，高频重复记录自动合并。
 - 支持按时间范围（单次最多 366 天）、动作、操作者、网站与 IP 筛选，并支持导出 CSV（单次最多 10,000 条）。若页面提示采集异常或 `source_retention_gap`，需检查数据卷与备份卷的可用空间和权限，详情见 [数据与隐私](privacy.md) 及 [OpenAPI](../openapi.yaml)。
 

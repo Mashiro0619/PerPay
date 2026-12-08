@@ -298,8 +298,6 @@ attempt
 | `POST /api/admin/v1/orders/export` | 导出订单 CSV（`created_from/to` 必填） |
 | `POST /api/public/v1/checkouts/{token}/check` | 公开收银台同源手动申请核实（返回 `202` 排队 / `200` 无需等待 / `429` 限流 / `503` 不可用；付款结果仍以 `payment.status` 为准） |
 
-旧退款记账接口 `POST /api/admin/v1/reconciliation/refunds` 已下线，返回 `410 / refund_recording_retired`。
-
 ---
 
 ## 7. 上线检查清单

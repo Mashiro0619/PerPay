@@ -52,17 +52,6 @@
   }
 }
 
-@keyframes admin-chart-reveal {
-  from {
-    clip-path: inset(0 100% 0 0);
-    opacity: 0.4;
-  }
-  to {
-    clip-path: inset(0 0 0 0);
-    opacity: 1;
-  }
-}
-
 @keyframes admin-indeterminate {
   0% {
     translate: -100% 0;
@@ -93,14 +82,6 @@
   }
   .admin-status-pulse {
     animation: admin-status-breathe 2.2s ease-in-out infinite;
-  }
-  .admin-chart-reveal {
-    animation: admin-fade-in var(--motion-fast) var(--motion-ease-enter) backwards;
-  }
-  :root[data-theme-transition]::view-transition-old(root),
-  :root[data-theme-transition]::view-transition-new(root) {
-    animation-duration: 220ms;
-    animation-timing-function: var(--motion-ease-move);
   }
 }
 

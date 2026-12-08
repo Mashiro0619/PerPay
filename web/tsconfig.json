@@ -32,6 +32,7 @@
   "include": [
     "src",
     "test",
-    "vite.config.ts"
+    "vite.config.ts",
+    "vite.checkout.config.ts"
   ]
 }

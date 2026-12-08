@@ -2381,6 +2381,14 @@ paths:
         - AdminSessionCookie: []
       parameters:
         - $ref: '#/components/parameters/RequestId'
+        - name: provider_account_key
+          in: query
+          required: false
+          description: Optional provider account generation key filter. Defaults to all or active account per server policy.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
         - name: status
           in: query
           required: false
@@ -2781,6 +2789,14 @@ paths:
         - AdminSessionCookie: []
       parameters:
         - $ref: '#/components/parameters/RequestId'
+        - name: provider_account_key
+          in: query
+          required: false
+          description: Optional provider account generation key filter. Defaults to the active provider account when omitted.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
         - name: q
           in: query
           required: false
@@ -2809,7 +2825,7 @@ paths:
           schema:
             type: string
             minLength: 1
-            maxLength: 128
+            maxLength: 2048
             pattern: '^[A-Za-z0-9_-]+$'
       responses:
         '200':
@@ -3623,6 +3639,61 @@ paths:
               schema: { $ref: '#/components/schemas/ErrorEnvelope' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '503': { $ref: '#/components/responses/Unavailable' }
+  /api/public/v1/checkouts/{token}/return:
+    get:
+      tags: [Checkout]
+      operationId: redirectPublicCheckoutReturn
+      summary: Redirect payer to the merchant return URL (with signed EasyPay parameters when confirmed)
+      description: >-
+        Issues a 302 redirect to the order's verified merchant return URL. For confirmed EasyPay orders,
+        appends freshly signed protocol callback parameters when supported by the return URL.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^pct1_[A-Za-z0-9_-]{43}$'
+            minLength: 48
+            maxLength: 48
+      responses:
+        '302':
+          description: Redirect to the verified merchant return URL
+          headers:
+            Location:
+              required: true
+              schema: { type: string, format: uri }
+        '404':
+          description: Checkout is unknown, outside its observation window, or has no return URL.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /api/public/v1/csp-report:
+    post:
+      tags: [Checkout]
+      operationId: ingestCspReport
+      summary: Browser Content-Security-Policy violation report collector
+      description: >-
+        Rate-limited endpoint referenced by the Reporting-Endpoints header to accept browser CSP reports.
+      security: []
+      requestBody:
+        required: false
+        content:
+          application/reports+json:
+            schema: {}
+          application/csp-report:
+            schema: {}
+          application/json:
+            schema: {}
+      responses:
+        '204':
+          description: Report accepted and discarded
+        '429':
+          description: Reporting rate limit exceeded
   /api/v1/system/status:
     get:
       tags:
@@ -10823,13 +10894,15 @@ components:
       allOf:
         - $ref: '#/components/schemas/AdminLedgerFacts'
         - type: object
-          required: [ledger_entry_id, external_event_id, provider_account_key, app_id, environment, raw_event_id, semantic_fingerprint, state, created_at, updated_at]
+          required: [ledger_entry_id, external_event_id, provider_account_key, app_id, environment, alipay_account_id, alipay_account_name, raw_event_id, semantic_fingerprint, state, created_at, updated_at]
           properties:
             ledger_entry_id: { $ref: '#/components/schemas/ResourceId' }
             external_event_id: { type: string, minLength: 1, maxLength: 256 }
             provider_account_key: { type: string, minLength: 1, maxLength: 128 }
             app_id: { type: string, minLength: 1, maxLength: 128 }
             environment: { type: string, enum: [PRODUCTION, SANDBOX] }
+            alipay_account_id: { type: [string, 'null'], maxLength: 128 }
+            alipay_account_name: { type: [string, 'null'], maxLength: 128 }
             raw_event_id: { $ref: '#/components/schemas/ResourceId' }
             semantic_fingerprint: { $ref: '#/components/schemas/Sha256Fingerprint' }
             state: { $ref: '#/components/schemas/AdminLedgerEntryState' }

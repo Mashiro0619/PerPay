@@ -32,10 +32,22 @@ export const test = base.extend<{ manifest: Manifest }, { harness: Manifest }>({
   }, { scope: "worker", timeout: 180_000 }],
   manifest: async ({ harness }, use) => { await harness.setTime(harness.epoch, true); await use(harness); },
   page: async ({ page, manifest }, use) => {
+    const cspViolations: string[] = [];
+    await page.exposeFunction("__perpayRecordCspViolation", (detail: string) => {
+      cspViolations.push(detail);
+    });
+    await page.addInitScript(() => {
+      document.addEventListener("securitypolicyviolation", (event) => {
+        if (event.disposition !== "enforce") return;
+        const record = (window as unknown as { __perpayRecordCspViolation?: (detail: string) => void }).__perpayRecordCspViolation;
+        record?.(`${event.effectiveDirective} blocked ${event.blockedURI || "inline"} on ${location.pathname}`);
+      });
+    });
     await page.clock.install({ time: new Date(manifest.epoch) });
     await page.clock.setFixedTime(new Date(manifest.epoch));
     await page.route("**/*", route => new URL(route.request().url()).origin === manifest.origin ? route.continue() : route.abort("blockedbyclient"));
     await use(page);
+    expect(cspViolations, "Enforced CSP violations must not occur during UI tests").toEqual([]);
   },
 });
 export { expect };
