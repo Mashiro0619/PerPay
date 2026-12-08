@@ -10,7 +10,6 @@ import { useSystemName } from "@/branding";
 import { AppShell } from "@/components/app-shell";
 import { ErrorState } from "@/components/error-state";
 import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Toaster } from "@/components/ui/toast";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -97,15 +96,11 @@ const NotFoundPage = lazy(() =>
 
 function RouteFallback() {
   return (
-    <div className="flex flex-col gap-5 py-4 md:py-6">
-      <Skeleton className="h-8 w-44" />
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <Skeleton className="h-28 rounded-xl" />
-        <Skeleton className="h-28 rounded-xl" />
-        <Skeleton className="h-28 rounded-xl" />
-        <Skeleton className="h-28 rounded-xl" />
-      </div>
-      <Skeleton className="h-64 w-full rounded-xl" />
+    <div className="relative flex min-h-48 flex-col gap-4 py-4 md:py-6">
+      <div
+        aria-hidden="true"
+        className="admin-progress-line pointer-events-none absolute inset-x-0 top-0 h-[2px]"
+      />
     </div>
   );
 }
@@ -157,8 +152,11 @@ class AdminErrorBoundary extends Component<
 }
 
 function SiteScopeGuard({ children }: { children: ReactNode }) {
-  const { clientId = "" } = useParams();
+  const { clientId } = useParams();
   const { sites, sitesLoaded, sitesHasMore } = useWorkspace();
+  if (!clientId) {
+    return <>{children}</>;
+  }
   if (clientId === "settings" || clientId === "new" || clientId === "defaults") {
     return <NotFoundPage />;
   }
@@ -230,11 +228,39 @@ function createAdminRouter(basename: string) {
           { path: "/login", element: <Navigate to="/" replace /> },
           { path: "/setup", element: <Navigate to="/" replace /> },
 
-          { path: "/", element: <OverviewPage /> },
-          { path: "/work-items", element: <WorkItemsPage /> },
-          { path: "/orders", element: <OrdersPage /> },
+          {
+            path: "/",
+            element: (
+              <SiteScopeGuard>
+                <OverviewPage />
+              </SiteScopeGuard>
+            ),
+          },
+          {
+            path: "/work-items",
+            element: (
+              <SiteScopeGuard>
+                <WorkItemsPage />
+              </SiteScopeGuard>
+            ),
+          },
+          {
+            path: "/orders",
+            element: (
+              <SiteScopeGuard>
+                <OrdersPage />
+              </SiteScopeGuard>
+            ),
+          },
           { path: "/orders/:orderId", element: <OrderDetailPage /> },
-          { path: "/notifications", element: <NotificationsPage /> },
+          {
+            path: "/notifications",
+            element: (
+              <SiteScopeGuard>
+                <NotificationsPage />
+              </SiteScopeGuard>
+            ),
+          },
           { path: "/notifications/:deliveryId", element: <NotificationDetailPage /> },
           { path: "/ledger", element: <LedgerPage /> },
           { path: "/ledger/:ledgerEntryId", element: <LedgerDetailPage /> },

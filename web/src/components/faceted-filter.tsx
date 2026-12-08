@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { CheckIcon, PlusCircleIcon, XIcon } from "lucide-react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
@@ -48,14 +48,6 @@ export function FacetedFilter<T extends string>({
   const activeLabel = selectable.find((o) => o.value === value)?.label ?? (isActive ? value : undefined);
   const searchable = selectable.length > 6;
 
-  useEffect(() => {
-    if (!open || searchable) return;
-    const frame = window.requestAnimationFrame(() => {
-      cmdRef.current?.focus();
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [open, searchable]);
-
   if (hideIfSingle && !isActive && selectable.length <= 1) return null;
 
   return (
@@ -87,7 +79,11 @@ export function FacetedFilter<T extends string>({
             </>
           )}
         </PopoverTrigger>
-        <PopoverContent align="start" className="w-56 p-0">
+        <PopoverContent
+          align="start"
+          initialFocus={searchable ? undefined : cmdRef}
+          className="w-56 p-0"
+        >
           <Command ref={cmdRef} tabIndex={searchable ? undefined : -1}>
             {searchable && <CommandInput placeholder={`搜索${label}…`} />}
             <CommandList className="max-h-60">

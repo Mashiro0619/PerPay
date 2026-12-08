@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { cn } from "cn";
 import type { SitePolicy } from "@/api/client";
-import { Button } from "@/components/ui/button";
+import { Button, ButtonBusyContent } from "@/components/ui/button";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import {
@@ -22,7 +22,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
@@ -352,15 +351,16 @@ export function CheckoutStudio({
               <TabsTrigger value="modules" className="flex-1 whitespace-nowrap">
                 模块开关
               </TabsTrigger>
-              <TabsTrigger value="copy" className="flex-1 gap-1.5 whitespace-nowrap">
+              <TabsTrigger value="copy" className="relative flex-1 whitespace-nowrap">
                 自定义文案
                 {customizedCopyCount > 0 && (
-                  <span
-                    aria-hidden="true"
-                    className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-foreground/10 px-1 font-mono text-[10px] font-medium text-foreground tabular-nums"
-                  >
-                    {customizedCopyCount}
-                  </span>
+                  <>
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute top-1 right-1 size-1.5 rounded-full bg-foreground/65"
+                    />
+                    <span className="sr-only">（已自定义 {customizedCopyCount} 项）</span>
+                  </>
                 )}
               </TabsTrigger>
             </TabsList>
@@ -435,12 +435,10 @@ export function CheckoutStudio({
                       disabled={disabled || uploadingLogo}
                       onClick={() => fileRef.current?.click()}
                     >
-                      {uploadingLogo ? (
-                        <Spinner data-icon="inline-start" aria-hidden="true" />
-                      ) : (
+                      <ButtonBusyContent pending={uploadingLogo} pendingLabel="处理中…">
                         <UploadIcon data-icon="inline-start" aria-hidden="true" />
-                      )}
-                      {uploadingLogo ? "处理中…" : logoSrc ? "更换" : "上传图片"}
+                        {logoSrc ? "更换" : "上传图片"}
+                      </ButtonBusyContent>
                     </Button>
                     {logoSrc && (
                       <Button
@@ -481,8 +479,8 @@ export function CheckoutStudio({
                           key={opt.value}
                           value={opt.value}
                           className={cn(
-                            "flex h-auto flex-col items-center gap-1.5 rounded-lg border px-2 py-2.5 text-xs font-normal transition-colors",
-                            active && "border-foreground bg-accent font-medium text-accent-foreground",
+                            "flex h-auto flex-col items-center gap-1.5 rounded-lg border px-2 py-2.5 text-xs font-medium transition-colors",
+                            active && "border-foreground bg-accent text-accent-foreground",
                           )}
                         >
                           <span className="block h-8 w-12 shrink-0">
@@ -512,7 +510,7 @@ export function CheckoutStudio({
                             patch({ checkout_brand_accent: acc as CheckoutBrandAccent })
                           }
                           className={cn(
-                            "h-7 gap-1.5 rounded-full pr-2.5 pl-1.5 transition-colors",
+                            "h-7 gap-1.5 rounded-full pr-2.5 pl-1.5",
                             active &&
                               "border-foreground bg-accent font-medium text-accent-foreground ring-1 ring-foreground/15",
                           )}
@@ -912,7 +910,7 @@ export function CheckoutStudio({
                   if (typeof v === "string") setPreviewState(v as PreviewCheckoutState);
                 }}
               >
-                <SelectTrigger size="sm" aria-label="预览订单状态" className="bg-background text-xs">
+                <SelectTrigger size="sm" aria-label="预览订单状态" className="h-7 bg-background text-xs md:h-7">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent align="end" alignItemWithTrigger={false}>
@@ -963,7 +961,7 @@ export function CheckoutStudio({
               </ToggleGroup>
             </div>
           </div>
-          <div className="admin-stage-dots flex min-h-[380px] items-center overflow-x-auto bg-muted/35 p-3 sm:min-h-[450px] sm:p-6">
+          <div className="admin-stage-dots flex h-[540px] items-start justify-center overflow-auto overscroll-contain bg-muted/35 p-3 sm:h-[670px] sm:p-6">
             <CheckoutLivePreview
               display={display}
               viewport={viewport}

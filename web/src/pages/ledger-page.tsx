@@ -33,7 +33,7 @@ import {
 } from "@/components/page-toolbar";
 import { StatusPill } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, ButtonBusyContent } from "@/components/ui/button";
 import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import {
@@ -44,7 +44,6 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from "@/components/ui/popover";
-import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
@@ -388,10 +387,12 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
     const params = new URLSearchParams(searchParams);
     for (const key of [
       "q",
+      "direction",
       "dir",
       "state",
       "assoc",
       "account",
+      "rev",
       "reversals",
       "min",
       "max",
@@ -787,11 +788,8 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
   }
 
   const actionableCount = openExceptions + openConflicts;
-  const scanLabel = scanRunning
-    ? "查账中…"
-    : tab === "entries" && accountFilter !== "ALL"
-      ? "查此账号"
-      : "立即查账";
+  const idleScanLabel =
+    tab === "entries" && accountFilter !== "ALL" ? "查此账号" : "立即查账";
 
   return (
     <PageShell width="xl">
@@ -813,8 +811,15 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
         </Tabs>
 
         <div className="ml-auto flex shrink-0 items-center gap-2">
-          {isSandboxEnv && tab === "entries" && (
-            <Badge variant="outline" className="text-xs text-warning-foreground">
+          {isSandboxEnv && (
+            <Badge
+              variant="outline"
+              className={cn(
+                "text-xs text-warning-foreground transition-opacity duration-(--motion-fast)",
+                tab !== "entries" && "pointer-events-none opacity-0",
+              )}
+              aria-hidden={tab !== "entries" || undefined}
+            >
               {ALIPAY_ENV_LABEL.SANDBOX}
             </Badge>
           )}
@@ -893,12 +898,10 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
               title={scanUnavailableTip}
               onClick={() => void handleScan()}
             >
-              {scanRunning ? (
-                <Spinner data-icon="inline-start" aria-hidden="true" />
-              ) : (
+              <ButtonBusyContent pending={scanRunning} pendingLabel="查账中…">
                 <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
-              )}
-              {scanLabel}
+                {idleScanLabel}
+              </ButtonBusyContent>
             </Button>
           )}
         </div>
@@ -1327,10 +1330,10 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
           >
             <div className="@container">
               {activeId && tab === "entries" && (
-                <LedgerDetailView key={activeId} ledgerEntryId={activeId} mode="sheet" />
+                <LedgerDetailView ledgerEntryId={activeId} mode="sheet" />
               )}
               {activeId && tab === "matches" && (
-                <MatchDetailView key={activeId} paymentMatchId={activeId} mode="sheet" />
+                <MatchDetailView paymentMatchId={activeId} mode="sheet" />
               )}
             </div>
           </DetailSheet>

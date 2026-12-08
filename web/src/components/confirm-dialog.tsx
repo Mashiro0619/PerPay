@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useId, useState } from "react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -9,8 +9,8 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { ButtonBusyContent } from "@/components/ui/button";
 import { Field, FieldError, FieldLabel } from "@/components/ui/field";
-import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 
 export function ConfirmDialog({
@@ -48,13 +48,6 @@ export function ConfirmDialog({
   const [reason, setReason] = useState("");
   const [touched, setTouched] = useState(false);
 
-  useEffect(() => {
-    if (!open) {
-      setReason("");
-      setTouched(false);
-    }
-  }, [open]);
-
   const invalid = Boolean(reasonLabel && reasonRequired && touched && !reason.trim());
 
   const handleConfirm = () => {
@@ -66,7 +59,16 @@ export function ConfirmDialog({
   };
 
   return (
-    <AlertDialog open={open} onOpenChange={(next) => !pending && onOpenChange(next)}>
+    <AlertDialog
+      open={open}
+      onOpenChange={(next) => !pending && onOpenChange(next)}
+      onOpenChangeComplete={(next) => {
+        if (!next) {
+          setReason("");
+          setTouched(false);
+        }
+      }}
+    >
       <AlertDialogContent className="data-[size=default]:sm:max-w-md">
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>
@@ -99,8 +101,7 @@ export function ConfirmDialog({
             disabled={pending || confirmDisabled}
             onClick={() => handleConfirm()}
           >
-            {pending && <Spinner data-icon="inline-start" aria-hidden="true" />}
-            {confirmLabel}
+            <ButtonBusyContent pending={pending}>{confirmLabel}</ButtonBusyContent>
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

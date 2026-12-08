@@ -102,6 +102,14 @@ export function SiteSettingsPage() {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
+  // Synchronously seed draft on mount / site switch so warm-cache visits never flash <Skeleton>.
+  if (site && (!draft || draftOwnerId !== site.client_id)) {
+    const normalized = normalizeConfiguration(site.configuration);
+    setDraft(structuredClone(normalized));
+    setDraftOwnerId(site.client_id);
+    setBaseSnapshot(JSON.stringify(normalized));
+  }
+
   const isDirty = useMemo(() => {
     if (!draft || !baseSnapshot || draftOwnerId !== clientId) return false;
     return JSON.stringify(draft) !== baseSnapshot;
@@ -357,13 +365,17 @@ export function SiteSettingsPage() {
               (item.value === "general" && hasGeneralChanges) ||
               (item.value === "policy" && hasPolicyChanges);
             return (
-              <TabsTrigger key={item.value} value={item.value} className="shrink-0 gap-1.5">
+              <TabsTrigger
+                key={item.value}
+                value={item.value}
+                className="relative shrink-0"
+              >
                 {item.label}
                 {tabDirty && (
                   <>
                     <span
                       aria-hidden="true"
-                      className="size-1.5 rounded-full bg-warning-foreground"
+                      className="pointer-events-none absolute top-1 right-1 size-1.5 rounded-full bg-warning-foreground"
                     />
                     <span className="sr-only">（有未保存更改）</span>
                   </>

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { EyeIcon, EyeOffIcon, ShieldAlertIcon } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -46,14 +46,16 @@ export function SecretDialog({
 }) {
   const [revealed, setRevealed] = useState(true);
 
-  useEffect(() => {
-    if (!open) setRevealed(true);
-  }, [open]);
-
   const masked = secret ? "•".repeat(Math.min(Math.max(secret.length, 16), 48)) : "";
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      onOpenChangeComplete={(next) => {
+        if (!next) setRevealed(true);
+      }}
+    >
       <DialogContent data-private-surface="" className="sm:max-w-xl">
         <DialogHeader className="min-w-0 pr-8">
           <DialogTitle className="leading-snug">{title}</DialogTitle>

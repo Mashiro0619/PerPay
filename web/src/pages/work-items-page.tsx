@@ -291,7 +291,6 @@ export function WorkItemsPage() {
     setSearchParams(next, { replace: true });
     paging.reset();
     setSelected(new Set());
-    setSplitKey(null);
     setMobileSheetKey(null);
     lastSplitIndexRef.current = 0;
     lastMobileIndexRef.current = 0;
@@ -301,7 +300,6 @@ export function WorkItemsPage() {
     if (prevOwnerRef.current !== cursorOwner) {
       prevOwnerRef.current = cursorOwner;
       setSelected(new Set());
-      setSplitKey(null);
       setMobileSheetKey(null);
       lastSplitIndexRef.current = 0;
       lastMobileIndexRef.current = 0;
@@ -450,11 +448,23 @@ export function WorkItemsPage() {
     }
   }, [splitKey]);
 
-  const splitIndex = !isPlaceholder && splitKey ? rows.findIndex((r) => itemKey(r) === splitKey) : -1;
+  // Synchronously resolve active split / mobile items without dropping to null for 1 frame
+  // during filter refetches or right after ignoring/restoring a row (prevents blank inspector
+  // flash on desktop and DetailSheet close-reopen snap on mobile).
+  const rawSplitIndex = splitKey ? rows.findIndex((r) => itemKey(r) === splitKey) : -1;
+  const fallbackSplitIndex =
+    isDesktopSplit && rows.length > 0
+      ? Math.min(lastSplitIndexRef.current, rows.length - 1)
+      : -1;
+  const splitIndex = rawSplitIndex >= 0 ? rawSplitIndex : fallbackSplitIndex;
   const splitItem = splitIndex >= 0 ? rows[splitIndex] : null;
 
-  const mobileIndex =
-    !isPlaceholder && mobileSheetKey ? rows.findIndex((r) => itemKey(r) === mobileSheetKey) : -1;
+  const rawMobileIndex = mobileSheetKey ? rows.findIndex((r) => itemKey(r) === mobileSheetKey) : -1;
+  const fallbackMobileIndex =
+    mobileSheetKey && rows.length > 0
+      ? Math.min(lastMobileIndexRef.current, rows.length - 1)
+      : -1;
+  const mobileIndex = rawMobileIndex >= 0 ? rawMobileIndex : fallbackMobileIndex;
   const mobileItem = mobileIndex >= 0 ? rows[mobileIndex] : null;
 
   const siteOptions = useMemo(
@@ -768,7 +778,7 @@ export function WorkItemsPage() {
               已忽略
             </ToggleGroupItem>
           </ToggleGroup>
-          {canSelect && rows.length > 0 && (
+          {!demoReadOnly && (
             <DropdownMenu>
               <DropdownMenuTrigger
                 render={
@@ -777,7 +787,7 @@ export function WorkItemsPage() {
                     variant="outline"
                     size="icon-sm"
                     className={TOOLBAR_CONTROL_CLS}
-                    disabled={busy}
+                    disabled={busy || !canSelect || rows.length === 0}
                     aria-label="待处理批量操作"
                   />
                 }

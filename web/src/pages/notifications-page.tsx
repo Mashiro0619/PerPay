@@ -143,10 +143,12 @@ export function NotificationsPage() {
   const tabScrollRef = useScrollFade<HTMLDivElement>(status);
 
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
-  const [batchBusy, setBatchBusy] = useState(false);
+  const [batchAction, setBatchAction] = useState<"retry" | "resend" | null>(null);
+  const batchBusy = batchAction !== null;
   const [batchRedeliverOpen, setBatchRedeliverOpen] = useState(false);
   const [activeId, setActiveId] = useState<string | null>(null);
   const lastRowRef = useRef<WebhookDeliverySummary | null>(null);
+  const settledStatusRef = useRef(status);
 
   const currentCursor = paging.cursor;
   const globalDeadLetters = !siteId ? (sysStatus?.webhook.dead_letters ?? 0) : 0;
@@ -216,6 +218,10 @@ export function NotificationsPage() {
 
   const rows = query.data?.data ?? [];
   const nextCursor = query.data?.page.next_cursor ?? null;
+  if (!query.isPlaceholderData) {
+    settledStatusRef.current = status;
+  }
+  const effectiveStatus = query.isPlaceholderData ? settledStatusRef.current : status;
 
   // Prune selection IDs that left the current page after refetch or detail action.
   useEffect(() => {
@@ -254,7 +260,7 @@ export function NotificationsPage() {
 
   const handleBatchRetry = async () => {
     if (retryableIds.length === 0) return;
-    setBatchBusy(true);
+    setBatchAction("retry");
     try {
       const res = await batchRetryWebhooks(siteId, retryableIds);
       toast.add({
@@ -272,14 +278,14 @@ export function NotificationsPage() {
         type: "error",
       });
     } finally {
-      setBatchBusy(false);
+      setBatchAction(null);
     }
   };
 
   const handleBatchRedeliver = async (reason: string) => {
     if (redeliverableIds.length === 0) return;
     const sortedIds = [...redeliverableIds].sort();
-    setBatchBusy(true);
+    setBatchAction("resend");
     try {
       const opId = getOpKey({ siteId: siteId ?? null, ids: sortedIds, reason });
       const res = await batchRedeliverWebhooks(siteId, {
@@ -303,7 +309,7 @@ export function NotificationsPage() {
         type: "error",
       });
     } finally {
-      setBatchBusy(false);
+      setBatchAction(null);
     }
   };
 
@@ -417,7 +423,7 @@ export function NotificationsPage() {
           </span>
         ),
       },
-      ...(status === "RETRY_WAIT" || status === "PENDING"
+      ...(effectiveStatus === "RETRY_WAIT" || effectiveStatus === "PENDING"
         ? [
             {
               id: "next_attempt_at",
@@ -453,7 +459,7 @@ export function NotificationsPage() {
       },
     ];
     return cols;
-  }, [siteId, siteName, status]);
+  }, [siteId, siteName, effectiveStatus]);
 
   const dirty =
     q !== "" || (!siteId && siteFilter !== "ALL") || Boolean(createdFrom || createdTo);
@@ -468,9 +474,8 @@ export function NotificationsPage() {
       >
         <TabsList ref={tabScrollRef} className="admin-scroll-fade flex-nowrap overflow-x-auto">
           {STATUS_TABS.map((t) => {
-            const badgeCount = dirty
-              ? 0
-              : t.value === "DEAD_LETTER"
+            const badgeCount =
+              t.value === "DEAD_LETTER"
                 ? globalDeadLetters
                 : t.value === "PENDING"
                   ? globalPending
@@ -486,7 +491,10 @@ export function NotificationsPage() {
                         ? "当前最新批次失败条数（列表可能包含历史补发前的旧批次）"
                         : undefined
                     }
-                    className="h-5 min-w-5 rounded-full bg-background px-1.5 text-xs text-foreground tabular-nums"
+                    className={cn(
+                      "h-5 min-w-5 rounded-full bg-background px-1.5 text-xs text-foreground tabular-nums transition-opacity duration-(--motion-fast)",
+                      dirty && "opacity-45",
+                    )}
                   >
                     {badgeCount > 99 ? "99+" : count(badgeCount)}
                   </Badge>
@@ -694,9 +702,10 @@ export function NotificationsPage() {
                 ? "仅「等待重试」状态的最新批次支持立即重试"
                 : undefined
             }
+            className="tabular-nums"
             onClick={() => void handleBatchRetry()}
           >
-            {batchBusy ? (
+            {batchAction === "retry" ? (
               <Spinner data-icon="inline-start" aria-hidden="true" />
             ) : (
               <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
@@ -708,6 +717,7 @@ export function NotificationsPage() {
           <Button
             type="button"
             size="sm"
+            className="tabular-nums"
             disabled={batchBusy || redeliverableIds.length === 0}
             title={
               redeliverableIds.length === 0
@@ -735,7 +745,7 @@ export function NotificationsPage() {
         }
         confirmLabel="确认补发"
         confirmDisabled={redeliverableIds.length === 0}
-        pending={batchBusy}
+        pending={batchAction === "resend"}
         reasonLabel="补发原因"
         reasonRequired
         onConfirm={handleBatchRedeliver}
@@ -762,7 +772,6 @@ export function NotificationsPage() {
       >
         {activeId && (
           <NotificationDetailView
-            key={activeId}
             deliveryId={activeId}
             siteId={siteId}
             mode="sheet"

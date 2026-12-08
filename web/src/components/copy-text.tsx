@@ -141,7 +141,7 @@ export function CopyText({
         size="icon-xs"
         aria-label={label === "复制" ? `复制 ${shown}` : label}
         onClick={(e) => performCopy(e, false)}
-        className="size-6 shrink-0 text-muted-foreground transition-colors hover:text-foreground"
+        className="size-6 shrink-0 text-muted-foreground hover:text-foreground"
       >
         {copied ? (
           <CheckIcon

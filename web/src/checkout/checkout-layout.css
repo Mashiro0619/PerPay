@@ -356,36 +356,42 @@
   transition: background-color 200ms ease, color 200ms ease, border-color 200ms ease;
 }
 
-.checkout-copy-trigger {
-  appearance: none;
-  border: 0;
-  background: transparent;
-  padding: 0;
-  margin: 0;
-  border-radius: 0.375rem;
-  cursor: pointer;
-  text-decoration: underline;
-  text-decoration-style: dotted;
-  text-decoration-color: transparent;
-  text-underline-offset: 0.22em;
-  text-decoration-thickness: 1px;
-  transition: opacity 140ms ease, text-decoration-color 140ms ease;
-}
-.checkout-copy-trigger[data-payable-amount] {
-  padding: 0.125rem 0.375rem;
-  border-radius: 0.5rem;
-}
-.checkout-copy-trigger:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 3px;
-}
-@media (hover: hover) {
-  .checkout-copy-trigger:hover {
-    text-decoration-color: color-mix(in oklab, var(--foreground) 38%, transparent);
+@layer components {
+  .checkout-copy-trigger {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    padding: 0;
+    margin: 0;
+    border-radius: 0.375rem;
+    cursor: pointer;
+    text-decoration: underline;
+    text-decoration-style: dotted;
+    text-decoration-color: transparent;
+    text-underline-offset: 0.22em;
+    text-decoration-thickness: 1px;
+    transition:
+      opacity 140ms ease,
+      color 140ms ease,
+      background-color 140ms ease,
+      text-decoration-color 140ms ease;
   }
-}
-.checkout-copy-trigger:active {
-  opacity: 0.72;
+  .checkout-copy-trigger[data-payable-amount] {
+    padding: 0.125rem 0.375rem;
+    border-radius: 0.5rem;
+  }
+  .checkout-copy-trigger:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 3px;
+  }
+  @media (hover: hover) {
+    .checkout-copy-trigger:hover {
+      text-decoration-color: color-mix(in oklab, var(--foreground) 38%, transparent);
+    }
+  }
+  .checkout-copy-trigger:active {
+    opacity: 0.72;
+  }
 }
 
 .checkout-qr-frame {
@@ -397,6 +403,7 @@
   background-color: #ffffff;
   border: 1px solid color-mix(in oklab, var(--foreground) 12%, transparent);
   box-shadow: 0 8px 22px -14px oklch(0 0 0 / 28%);
+  transition: border-color 160ms ease;
 }
 
 .checkout-qr-trigger {
@@ -473,7 +480,7 @@
   }
 }
 @media (min-width: 768px) {
-  [data-checkout-page]:is([data-split-active="true"], [data-desktop-layout="card"]) [data-checkout-notice-live]:has(.checkout-notice-banner) {
+  [data-checkout-page] [data-checkout-notice-live]:has(.checkout-notice-banner) {
     position: fixed;
     top: 1.25rem;
     left: 50%;
@@ -482,13 +489,13 @@
     width: max-content;
     max-width: min(28rem, calc(100vw - 3rem));
   }
-  [data-checkout-page]:is([data-split-active="true"], [data-desktop-layout="card"]) .checkout-notice-banner {
+  [data-checkout-page] .checkout-notice-banner {
     width: 100%;
     padding: 0.5rem 0.875rem;
     font-size: 0.8125rem;
     box-shadow: 0 10px 28px -12px oklch(0 0 0 / 20%);
   }
-  [data-checkout-page][data-desktop-layout="card"] [data-checkout-notice-live]:has(.checkout-notice-banner) {
+  [data-checkout-page]:not([data-split-active="true"]) [data-checkout-notice-live]:has(.checkout-notice-banner) {
     top: 0.75rem;
   }
   .checkout-notice-banner > svg {
@@ -818,7 +825,7 @@ button[data-payable-amount][data-checkout-money-digits] {
 }
 
 .checkout-qr-dialog-status {
-  min-height: 1.25rem;
+  min-height: 2.5rem;
 }
 
 .checkout-qr-toast {
@@ -840,9 +847,17 @@ button[data-payable-amount][data-checkout-money-digits] {
   line-height: 1.4;
   text-align: center;
   box-shadow: 0 10px 28px -10px oklch(0 0 0 / 28%);
+  transition: opacity var(--motion-fast) var(--motion-ease-enter), translate var(--motion-fast) var(--motion-ease-enter);
+}
+@media (prefers-reduced-motion: no-preference) {
+  @starting-style {
+    .checkout-qr-toast {
+      opacity: 0;
+      translate: 0 6px;
+    }
+  }
 }
 .checkout-action-feedback:not(.sr-only) {
-  margin-top: 0.25rem;
   font-size: 0.75rem;
   line-height: 1.45;
   text-align: center;

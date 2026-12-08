@@ -103,7 +103,7 @@ export default function CheckoutQrDialog({
                     type="button"
                     variant="outline"
                     size="sm"
-                    className="min-w-[6.75rem]"
+                    className="min-w-[7.5rem]"
                     disabled={actionsDisabled || copying || saving}
                     aria-busy={copying || undefined}
                     onClick={onCopy}
@@ -123,7 +123,7 @@ export default function CheckoutQrDialog({
                     type="button"
                     variant="default"
                     size="sm"
-                    className="min-w-[6.75rem]"
+                    className="min-w-[7.5rem]"
                     disabled={actionsDisabled || saving || copying}
                     aria-busy={saving || undefined}
                     onClick={onSave}

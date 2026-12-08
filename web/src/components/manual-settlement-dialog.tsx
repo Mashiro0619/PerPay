@@ -75,16 +75,14 @@ export function ManualSettlementDialog({
   );
   const currentCursor = paging.cursor;
 
-  useEffect(() => {
-    if (!open) {
-      setView("recommended");
-      setQ("");
-      setDebouncedQ("");
-      setSelectedId("");
-      setReason("");
-      setSubmitError(null);
-    }
-  }, [open]);
+  const resetDialogState = () => {
+    setView("recommended");
+    setQ("");
+    setDebouncedQ("");
+    setSelectedId("");
+    setReason("");
+    setSubmitError(null);
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -204,7 +202,13 @@ export function ManualSettlementDialog({
   };
 
   return (
-    <Dialog open={open} onOpenChange={(next) => !submitting && onOpenChange(next)}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => !submitting && onOpenChange(next)}
+      onOpenChangeComplete={(next) => {
+        if (!next) resetDialogState();
+      }}
+    >
       <DialogContent className="sm:max-w-2xl">
         <DialogHeader className="min-w-0 pr-8">
           <DialogTitle className="leading-snug">
@@ -241,7 +245,13 @@ export function ManualSettlementDialog({
           {activeQuery.error ? (
             <ErrorState error={activeQuery.error} onRetry={() => void activeQuery.refetch()} />
           ) : (
-          <div className="max-h-64 overflow-y-auto rounded-lg border bg-muted/20 p-1.5">
+          <div className="relative h-60 overflow-y-auto overscroll-contain rounded-lg border bg-muted/20 p-1.5">
+            {activeQuery.isFetching && !activeQuery.isPending && (
+              <div
+                aria-hidden="true"
+                className="admin-progress-line pointer-events-none sticky inset-x-0 top-0 z-10 h-[2px]"
+              />
+            )}
             {activeQuery.isPending ? (
               <div className="flex flex-col gap-2 p-2">
                 <Skeleton className="h-12 w-full rounded-md" />
@@ -263,7 +273,6 @@ export function ManualSettlementDialog({
                         key={entry.ledger_entry_id}
                         type="button"
                         variant="ghost"
-                        disabled={isPlaceholder}
                         aria-pressed={checked}
                         onClick={() => setSelectedId(entry.ledger_entry_id)}
                         className={cn(
@@ -310,7 +319,6 @@ export function ManualSettlementDialog({
                       key={order.order_id}
                       type="button"
                       variant="ghost"
-                      disabled={isPlaceholder}
                       aria-pressed={checked}
                       onClick={() => setSelectedId(order.order_id)}
                       className={cn(

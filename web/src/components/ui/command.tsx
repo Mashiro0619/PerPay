@@ -51,7 +51,7 @@ function CommandDialog({
     <Dialog {...props}>
       <DialogContent
         className={cn(
-          "group/command-dialog max-md:inset-0 max-md:top-0 max-md:left-0 max-md:flex max-md:h-dvh max-md:max-h-dvh max-md:w-full max-md:max-w-none max-md:translate-x-0 max-md:translate-y-0 max-md:flex-col max-md:rounded-none! max-md:ring-0 max-md:pt-[env(safe-area-inset-top)] max-md:pb-[env(safe-area-inset-bottom)] [&>[data-slot=dialog-close]]:max-md:top-[calc(0.625rem+env(safe-area-inset-top))] [&>[data-slot=dialog-close]]:max-md:right-2 [&>[data-slot=dialog-close]]:max-md:size-9 overflow-hidden p-0 md:top-[16%] md:max-h-[calc(84dvh-1rem)] md:max-w-[540px] md:translate-y-0 md:rounded-xl! data-starting-style:md:-translate-y-2 data-starting-style:md:scale-[0.97] data-ending-style:md:-translate-y-1 data-ending-style:md:scale-[0.98]",
+          "group/command-dialog max-md:inset-0 max-md:top-0 max-md:left-0 max-md:flex max-md:h-dvh max-md:max-h-dvh max-md:w-full max-md:max-w-none max-md:translate-x-0 max-md:translate-y-0 max-md:flex-col max-md:rounded-none! max-md:ring-0 max-md:pt-[env(safe-area-inset-top)] max-md:pb-[env(safe-area-inset-bottom)] [&>[data-slot=dialog-close]]:max-md:top-[calc(0.625rem+env(safe-area-inset-top))] [&>[data-slot=dialog-close]]:max-md:right-2 [&>[data-slot=dialog-close]]:max-md:size-9 overflow-hidden p-0 data-starting-style:translate-y-2 data-starting-style:scale-100 data-ending-style:translate-y-1 data-ending-style:scale-100 md:top-[16%] md:max-h-[calc(84dvh-1rem)] md:max-w-[540px] md:translate-y-0 md:rounded-xl! data-starting-style:md:-translate-y-2 data-starting-style:md:scale-[0.97] data-ending-style:md:-translate-y-1 data-ending-style:md:scale-[0.98]",
           className
         )}
         showCloseButton={showCloseButton}
@@ -102,7 +102,7 @@ function CommandList({
       data-slot="command-list"
       aria-label={ariaLabel}
       className={cn(
-        "no-scrollbar max-h-72 scroll-py-2 overflow-x-hidden overflow-y-auto pb-1.5 outline-none",
+        "no-scrollbar max-h-72 scroll-py-2 overflow-x-hidden overflow-y-auto overscroll-contain pb-1.5 outline-none",
         className
       )}
       {...props}

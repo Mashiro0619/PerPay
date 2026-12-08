@@ -1,9 +1,9 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { RotateCcwIcon, SaveIcon } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { cn } from "cn";
+import { Button, ButtonBusyContent } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
-import { Spinner } from "@/components/ui/spinner";
 import { useRegisterDraft } from "@/context/drafts";
 import { shortcutLabel } from "@/lib/format";
 
@@ -36,6 +36,16 @@ export function DirtyBar({
   const onSaveRef = useRef(onSave);
   onSaveRef.current = onSave;
   useRegisterDraft(dirty, { message, allowPathname });
+
+  const [rendered, setRendered] = useState(dirty);
+  if (dirty && !rendered) {
+    setRendered(true);
+  }
+  useEffect(() => {
+    if (dirty || !rendered) return;
+    const timer = window.setTimeout(() => setRendered(false), 160);
+    return () => window.clearTimeout(timer);
+  }, [dirty, rendered]);
 
   useEffect(() => {
     if (!dirty) return;
@@ -86,17 +96,24 @@ export function DirtyBar({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [dirty, saving, disabled]);
 
-  if (!dirty || typeof document === "undefined") return null;
+  if (!rendered || typeof document === "undefined") return null;
 
   const shortcut = shortcutLabel("S");
 
   return createPortal(
-    <div className="pointer-events-none fixed inset-x-0 bottom-[calc(0.75rem+var(--admin-mobile-nav-height)+var(--admin-bottom-bar-height)+env(safe-area-inset-bottom))] z-40 flex justify-center px-3 transition-[padding,bottom] duration-200 ease-linear sm:px-4 md:bottom-[calc(1rem+var(--admin-bottom-bar-height)+env(safe-area-inset-bottom))] md:pl-[calc(1rem+var(--admin-sidebar-offset))]">
+    <div className="pointer-events-none fixed inset-x-0 bottom-[calc(0.75rem+var(--admin-mobile-nav-height)+var(--admin-bottom-bar-height)+env(safe-area-inset-bottom))] z-40 flex justify-center px-3 sm:px-4 md:bottom-[calc(1rem+var(--admin-bottom-bar-height)+env(safe-area-inset-bottom))] md:pl-[calc(1rem+var(--admin-sidebar-offset))]">
       <div
         role="region"
         aria-label="未保存更改操作栏"
+        aria-hidden={!dirty || undefined}
         data-slot="dirty-bar"
-        className="admin-panel-enter admin-surface-elevated admin-float-enter pointer-events-auto flex w-full max-w-xl items-center justify-between gap-2.5 rounded-xl bg-popover px-3.5 py-2.5 text-popover-foreground ring-1 ring-border sm:gap-3 sm:px-4"
+        data-state={dirty ? "open" : "closed"}
+        className={cn(
+          "admin-surface-elevated admin-float-enter flex w-full max-w-xl items-center justify-between gap-2.5 rounded-xl bg-popover px-3.5 py-2.5 text-popover-foreground ring-1 ring-border sm:gap-3 sm:px-4",
+          dirty
+            ? "pointer-events-auto opacity-100 translate-y-0"
+            : "pointer-events-none opacity-0 translate-y-2.5",
+        )}
       >
         <div className="flex min-w-0 items-center gap-2 text-sm">
           <span
@@ -111,7 +128,7 @@ export function DirtyBar({
             type="button"
             variant="ghost"
             size="sm"
-            disabled={saving}
+            disabled={saving || !dirty}
             onClick={onReset}
           >
             <RotateCcwIcon data-icon="inline-start" aria-hidden="true" />
@@ -120,18 +137,16 @@ export function DirtyBar({
           <Button
             type="button"
             size="sm"
-            disabled={saving || disabled}
+            disabled={saving || disabled || !dirty}
             onClick={onSave}
           >
-            {saving ? (
-              <Spinner data-icon="inline-start" aria-hidden="true" />
-            ) : (
+            <ButtonBusyContent pending={saving}>
               <SaveIcon data-icon="inline-start" aria-hidden="true" />
-            )}
-            <span>{saveLabel}</span>
-            <Kbd className="ml-1 hidden border border-primary-foreground/25 bg-primary-foreground/15 text-[10px] text-primary-foreground sm:inline-flex">
-              {shortcut}
-            </Kbd>
+              <span>{saveLabel}</span>
+              <Kbd className="ml-1 hidden border border-primary-foreground/25 bg-primary-foreground/15 text-[10px] text-primary-foreground sm:inline-flex">
+                {shortcut}
+              </Kbd>
+            </ButtonBusyContent>
           </Button>
         </div>
       </div>

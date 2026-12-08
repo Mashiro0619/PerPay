@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
 import {
   AlertTriangleIcon,
@@ -86,12 +86,13 @@ export function NotificationDetailView({
 
   const detailQuery = useQuery({
     queryKey: ["notification-detail", siteId ?? "all", deliveryId],
+    placeholderData: mode === "sheet" ? keepPreviousData : undefined,
     queryFn: ({ signal }) => fetchWebhookDelivery(siteId, deliveryId, signal),
   });
 
   const attemptsQuery = useQuery({
     queryKey: ["notification-attempts", siteId ?? "all", deliveryId],
-    enabled: Boolean(detailQuery.data?.data),
+    placeholderData: mode === "sheet" ? keepPreviousData : undefined,
     queryFn: ({ signal }) => fetchWebhookAttempts(siteId, deliveryId, signal),
   });
 

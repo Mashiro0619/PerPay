@@ -131,6 +131,7 @@ export function DataTable<T>({
   getRowId,
   hiddenColumnIds,
   loading = false,
+  fetching,
   skeletonRows = 6,
   activeRowId,
   onRowClick,
@@ -159,6 +160,7 @@ export function DataTable<T>({
   getRowId: (row: T) => string;
   hiddenColumnIds?: ReadonlySet<string>;
   loading?: boolean;
+  fetching?: boolean;
   skeletonRows?: number;
   activeRowId?: string | null;
   onRowClick?: (row: T, index: number) => void;
@@ -336,11 +338,19 @@ export function DataTable<T>({
     );
   };
 
+  const isFetching = Boolean(fetching ?? pagination?.loading);
+
   if (!loading && rows.length === 0) {
     const pagedEmpty = Boolean(pagination?.hasPrev);
     return (
       <div className={cn("flex flex-col gap-3", className)}>
-        <div className="overflow-hidden rounded-lg border bg-card">
+        <div className="relative overflow-hidden rounded-lg border bg-card">
+          {isFetching && (
+            <div
+              aria-hidden="true"
+              className="admin-progress-line pointer-events-none absolute inset-x-0 top-0 z-10 h-[2px]"
+            />
+          )}
           <Empty className="min-h-56 border-0 py-12">
             <EmptyHeader>
               <EmptyMedia variant="icon">
@@ -382,7 +392,7 @@ export function DataTable<T>({
           renderMobileCard && "hidden lg:block",
         )}
       >
-        {pagination?.loading && !loading && (
+        {isFetching && !loading && (
           <div
             aria-hidden="true"
             className="admin-progress-line pointer-events-none absolute inset-x-0 top-0 z-10 h-[2px]"
@@ -586,7 +596,13 @@ export function DataTable<T>({
 
       {/* Mobile & portrait-tablet card list (< lg) */}
       {renderMobileCard && (
-        <div className="flex flex-col gap-2 lg:hidden">
+        <div className="relative flex flex-col gap-2 lg:hidden">
+          {isFetching && !loading && (
+            <div
+              aria-hidden="true"
+              className="admin-progress-line pointer-events-none absolute inset-x-0 -top-1.5 z-10 h-[2px]"
+            />
+          )}
           {!loading && selectable && selectableRowIds.length > 0 && (
             <div className="flex items-center justify-between gap-2 px-1 py-0.5 text-xs text-muted-foreground">
               <label className="inline-flex cursor-pointer items-center gap-2 select-none">

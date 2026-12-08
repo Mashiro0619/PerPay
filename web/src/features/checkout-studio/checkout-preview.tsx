@@ -411,8 +411,8 @@ export function CheckoutLivePreview({
       data-preview-accent={accent}
       aria-label="收银台实时效果预览"
       className={cn(
-        "checkout-preview-frame mx-auto overflow-hidden rounded-xl border border-border bg-background text-foreground shadow-sm transition-[width,max-width,background-color,border-color] duration-200 select-none",
-        viewport === "mobile" ? "w-[280px]" : "w-full min-w-[440px] max-w-[540px]",
+        "checkout-preview-frame mx-auto w-full overflow-hidden rounded-xl border border-border bg-background text-foreground shadow-sm transition-[max-width] duration-(--motion-base) ease-(--motion-ease-move) select-none",
+        viewport === "mobile" ? "max-w-[290px]" : "max-w-[540px]",
       )}
     >
       {/* Minimal browser chrome bar (solid opaque bg-muted avoids radial-gradient bleed) */}
@@ -431,7 +431,7 @@ export function CheckoutLivePreview({
       {/* Stage body mirroring split / card / compact */}
       <div
         className={cn(
-          "relative min-h-[320px] transition-colors",
+          "relative min-h-[320px]",
           effectiveLayout === "split"
             ? "flex flex-col bg-background"
             : "flex flex-col items-center justify-center bg-(--preview-canvas) p-4",

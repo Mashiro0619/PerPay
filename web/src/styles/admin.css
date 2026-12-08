@@ -95,7 +95,7 @@
     animation: admin-status-breathe 2.2s ease-in-out infinite;
   }
   .admin-chart-reveal {
-    animation: admin-chart-reveal var(--motion-chart) var(--motion-ease-enter) backwards;
+    animation: admin-fade-in var(--motion-fast) var(--motion-ease-enter) backwards;
   }
   :root[data-theme-transition]::view-transition-old(root),
   :root[data-theme-transition]::view-transition-new(root) {
@@ -185,18 +185,24 @@
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
 }
 
-/* Quiet checkout-style inline copy trigger (dotted underline on hover) */
-.admin-copy-inline {
-  text-decoration: underline;
-  text-decoration-style: dotted;
-  text-decoration-color: transparent;
-  text-underline-offset: 0.22em;
-  text-decoration-thickness: 1px;
-  transition: color var(--motion-fast) ease, text-decoration-color var(--motion-fast) ease;
-}
-@media (hover: hover) {
-  .admin-copy-inline:hover {
-    text-decoration-color: color-mix(in oklab, var(--foreground) 38%, transparent);
+@layer components {
+  /* Quiet checkout-style inline copy trigger (dotted underline on hover) */
+  .admin-copy-inline {
+    text-decoration: underline;
+    text-decoration-style: dotted;
+    text-decoration-color: transparent;
+    text-underline-offset: 0.22em;
+    text-decoration-thickness: 1px;
+    transition:
+      color var(--motion-fast) ease,
+      background-color var(--motion-fast) ease,
+      box-shadow var(--motion-fast) ease,
+      text-decoration-color var(--motion-fast) ease;
+  }
+  @media (hover: hover) {
+    .admin-copy-inline:hover {
+      text-decoration-color: color-mix(in oklab, var(--foreground) 38%, transparent);
+    }
   }
 }
 
@@ -255,7 +261,9 @@
 }
 @supports (animation-timeline: scroll(self inline)) {
   .admin-scroll-fade {
-    animation: admin-reveal-fade-start linear both, admin-hide-fade-end linear both;
+    animation:
+      admin-reveal-fade-start 1ms linear both,
+      admin-hide-fade-end 1ms linear both;
     animation-timeline: scroll(self inline);
     animation-range: 0 var(--fade-size), calc(100% - var(--fade-size)) 100%;
   }
@@ -291,45 +299,56 @@
       black calc(100% - var(--vfade-end)),
       transparent
     );
-    animation: admin-reveal-vfade-start linear both, admin-hide-vfade-end linear both;
+    animation:
+      admin-reveal-vfade-start 1ms linear both,
+      admin-hide-vfade-end 1ms linear both;
     animation-timeline: scroll(self block);
     animation-range: 0 1.25rem, calc(100% - 1.25rem) 100%;
   }
 }
 
-/* Tactile architectural surface refinement (solid opaque backgrounds stay intact for WCAG AA) */
-.admin-card-interactive {
-  transition:
-    border-color var(--motion-fast) var(--motion-ease-move),
-    box-shadow var(--motion-fast) var(--motion-ease-move),
-    background-color var(--motion-fast) var(--motion-ease-move);
-}
-@media (hover: hover) {
-  .admin-card-interactive:hover {
-    border-color: color-mix(in oklab, var(--foreground) 22%, var(--border));
-    box-shadow: 0 2px 10px -2px color-mix(in oklab, var(--foreground) 7%, transparent);
+@layer components {
+  /* Tactile architectural surface refinement (solid opaque backgrounds stay intact for WCAG AA) */
+  .admin-card-interactive {
+    transition:
+      border-color var(--motion-fast) var(--motion-ease-move),
+      box-shadow var(--motion-fast) var(--motion-ease-move),
+      background-color var(--motion-fast) var(--motion-ease-move);
+  }
+  @media (hover: hover) {
+    .admin-card-interactive:hover {
+      border-color: color-mix(in oklab, var(--foreground) 22%, var(--border));
+      box-shadow: 0 2px 10px -2px color-mix(in oklab, var(--foreground) 7%, transparent);
+    }
+  }
+  .admin-surface-elevated {
+    box-shadow:
+      0 1px 2px oklch(0.145 0 0 / 6%),
+      0 12px 32px -10px oklch(0.145 0 0 / 16%);
+  }
+  .dark .admin-surface-elevated {
+    box-shadow:
+      inset 0 1px 0 oklch(1 0 0 / 5%),
+      0 8px 28px -8px oklch(0 0 0 / 60%);
   }
 }
-.admin-surface-elevated {
-  box-shadow:
-    0 1px 2px oklch(0.145 0 0 / 6%),
-    0 12px 32px -10px oklch(0.145 0 0 / 16%);
-}
-.dark .admin-surface-elevated {
-  box-shadow:
-    inset 0 1px 0 oklch(1 0 0 / 5%),
-    0 8px 28px -8px oklch(0 0 0 / 60%);
-}
 
-/* Floating bar smooth entry using @starting-style when motion is allowed */
-@media (prefers-reduced-motion: no-preference) {
-  .admin-float-enter {
-    transition:
-      opacity var(--motion-base) var(--motion-ease-enter),
-      translate var(--motion-base) var(--motion-ease-enter);
-    @starting-style {
-      opacity: 0;
-      translate: 0 10px;
+@layer components {
+  /* Floating bar smooth entry & exit using @starting-style when motion is allowed */
+  @media (prefers-reduced-motion: no-preference) {
+    .admin-float-enter {
+      transition:
+        opacity var(--motion-base) var(--motion-ease-enter),
+        translate var(--motion-base) var(--motion-ease-enter);
+      @starting-style {
+        opacity: 0;
+        translate: 0 10px;
+      }
+    }
+    .admin-float-enter[data-state="closed"] {
+      transition:
+        opacity var(--motion-fast) var(--motion-ease-exit),
+        translate var(--motion-fast) var(--motion-ease-exit);
     }
   }
 }

@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import {
   ActivityIcon,
@@ -259,12 +259,6 @@ function WorkspaceBrandSwitcher() {
   const cmdRef = useRef<HTMLDivElement | null>(null);
   const searchable = sites.length > 5;
 
-  useEffect(() => {
-    if (!open || searchable) return;
-    const frame = window.requestAnimationFrame(() => cmdRef.current?.focus());
-    return () => window.cancelAnimationFrame(frame);
-  }, [open, searchable]);
-
   const selectScope = (nextSiteId: string | null) => {
     setOpen(false);
     setOpenMobile(false);
@@ -290,7 +284,12 @@ function WorkspaceBrandSwitcher() {
           aria-hidden="true"
         />
       </PopoverTrigger>
-      <PopoverContent align="start" sideOffset={6} className="w-64 overflow-hidden p-0">
+      <PopoverContent
+        align="start"
+        sideOffset={6}
+        initialFocus={searchable ? undefined : cmdRef}
+        className="w-64 overflow-hidden p-0"
+      >
         <Command ref={cmdRef} tabIndex={searchable ? undefined : -1}>
           {searchable && <CommandInput placeholder="切换业务网站…" />}
           <CommandList aria-label="工作区列表" className="admin-vscroll-fade max-h-72 pb-2">
@@ -678,7 +677,7 @@ function SiteHeader({
   return (
     <header
       data-slot="site-header"
-      className="sticky top-0 z-30 flex h-(--header-height) shrink-0 items-center gap-2 border-b bg-background/95 transition-[width,height] ease-linear backdrop-blur-sm md:rounded-t-xl"
+      className="sticky top-0 z-30 flex h-(--header-height) shrink-0 items-center gap-2 border-b bg-background/95 backdrop-blur-sm md:rounded-t-xl"
     >
       <div className="flex w-full min-w-0 items-center gap-1 px-4 lg:gap-2 lg:px-6">
         <Tooltip>
@@ -705,18 +704,18 @@ function SiteHeader({
                 {crumbs.map((crumb, idx) => {
                   const last = idx === crumbs.length - 1;
                   return (
-                    <Fragment key={`${crumb.label}-${idx}`}>
+                    <Fragment key={`${crumb.to ?? "current"}-${idx}`}>
                       <BreadcrumbItem className={cn(!last && "hidden sm:inline-flex", "min-w-0")}>
                         {last || !crumb.to ? (
                           promoteHeading ? (
                             <h1
                               aria-current="page"
-                              className="admin-fade-enter max-w-[180px] truncate text-base font-medium text-foreground sm:max-w-[280px]"
+                              className="max-w-[180px] truncate text-base font-medium text-foreground sm:max-w-[280px]"
                             >
                               {crumb.label}
                             </h1>
                           ) : (
-                            <BreadcrumbPage className="admin-fade-enter max-w-[180px] truncate text-sm font-medium sm:max-w-[280px]">
+                            <BreadcrumbPage className="max-w-[180px] truncate text-sm font-medium sm:max-w-[280px]">
                               {crumb.label}
                             </BreadcrumbPage>
                           )
@@ -808,8 +807,8 @@ export function AppShell({ children }: { children: ReactNode }) {
             <AdminContent
               className="
                 pt-4
-                pb-[calc(1.75rem+var(--admin-mobile-nav-height)+var(--admin-bottom-bar-height)+var(--admin-dirty-bar-offset)+env(safe-area-inset-bottom))]
-                md:pt-6 md:pb-[calc(2rem+var(--admin-bottom-bar-height)+var(--admin-dirty-bar-offset)+env(safe-area-inset-bottom))]
+                pb-[calc(5.5rem+var(--admin-mobile-nav-height)+env(safe-area-inset-bottom))]
+                md:pt-6 md:pb-24
               "
             >
               {children}

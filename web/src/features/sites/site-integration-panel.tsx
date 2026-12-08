@@ -29,7 +29,7 @@ import { Disclosure } from "@/components/disclosure";
 import { ErrorState } from "@/components/error-state";
 import { SecretDialog } from "@/components/secret-dialog";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, ButtonBusyContent } from "@/components/ui/button";
 import {
   CodeBlock,
   CodeBlockActions,
@@ -955,8 +955,7 @@ export function SiteIntegrationPanel({
                 取消
               </Button>
               <Button type="submit" disabled={renaming}>
-                {renaming && <Spinner data-icon="inline-start" aria-hidden="true" />}
-                保存修改
+                <ButtonBusyContent pending={renaming}>保存修改</ButtonBusyContent>
               </Button>
             </DialogFooter>
           </form>

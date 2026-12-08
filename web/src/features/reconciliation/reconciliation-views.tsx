@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
 import {
   ArrowLeftRightIcon,
@@ -1448,11 +1448,12 @@ export function ReconciliationLedgerView({
   const [jsonOpen, setJsonOpen] = useState(false);
   const entryQuery = useQuery({
     queryKey: ["recon-ledger", siteId ?? "all", ledgerEntryId, orderId ?? null],
+    placeholderData: keepPreviousData,
     queryFn: ({ signal }) => fetchReconciliationLedger(siteId, ledgerEntryId, orderId, signal),
   });
   const candidatesQuery = useQuery({
     queryKey: ["recon-ledger-candidates", siteId ?? "all", ledgerEntryId, orderId ?? null],
-    enabled: Boolean(entryQuery.data?.data),
+    placeholderData: keepPreviousData,
     queryFn: ({ signal }) =>
       fetchReconciliationLedgerCandidates(siteId, ledgerEntryId, orderId, signal),
   });

@@ -425,6 +425,7 @@ export function OverviewPage() {
 
   const workItemsQuery = useQuery({
     queryKey: ["overview-work-items", siteId ?? "all"],
+    placeholderData: keepPreviousData,
     queryFn: ({ signal }) =>
       fetchWorkItems(
         siteId,
@@ -435,6 +436,7 @@ export function OverviewPage() {
 
   const recentOrdersQuery = useQuery({
     queryKey: ["overview-recent-orders", siteId ?? "all"],
+    placeholderData: keepPreviousData,
     queryFn: ({ signal }) =>
       fetchOrders(
         siteId,
@@ -444,6 +446,11 @@ export function OverviewPage() {
   });
 
   const analytics = analyticsQuery.data?.data;
+  const settledRangeRef = useRef(range);
+  if (!analyticsQuery.isPlaceholderData && analytics) {
+    settledRangeRef.current = range;
+  }
+  const displayedRange = analyticsQuery.isPlaceholderData ? settledRangeRef.current : range;
   const chartData = useMemo<DailyPoint[]>(() => {
     let cumAmountCents = 0;
     let cumOrdersCreated = 0;
@@ -1104,9 +1111,11 @@ export function OverviewPage() {
             </div>
             <CardDescription className="tabular-nums">
               <span className="hidden @[540px]/card:inline">
-                {dateRangeText ? `近 ${range} 天汇总 · ${dateRangeText}` : `近 ${range} 天汇总`}
+                {dateRangeText
+                  ? `近 ${displayedRange} 天汇总 · ${dateRangeText}`
+                  : `近 ${displayedRange} 天汇总`}
               </span>
-              <span className="@[540px]/card:hidden">近 {range} 天</span>
+              <span className="@[540px]/card:hidden">近 {displayedRange} 天</span>
             </CardDescription>
           </div>
           <CardAction className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2">
@@ -1214,9 +1223,17 @@ export function OverviewPage() {
           </CardAction>
         </CardHeader>
 
-        {/* Compact telemetry strip + series legend */}
-        {dailyStats && !analyticsQuery.isPending && (
-          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 border-y border-border/60 bg-muted/25 px-4 py-2 text-xs tabular-nums sm:px-6">
+        {/* Compact telemetry strip + series legend (reserve height during initial pending to avoid Band 3 jump) */}
+        {analyticsQuery.isPending ? (
+          <div
+            aria-hidden="true"
+            className="flex min-h-[37px] items-center justify-between gap-4 border-y border-border/60 bg-muted/25 px-4 py-2 sm:px-6"
+          >
+            <Skeleton className="h-4 w-56" />
+            <Skeleton className="hidden h-4 w-28 sm:block" />
+          </div>
+        ) : dailyStats ? (
+          <div className="flex min-h-[37px] flex-wrap items-center justify-between gap-x-4 gap-y-1.5 border-y border-border/60 bg-muted/25 px-4 py-2 text-xs tabular-nums sm:px-6">
             {metric === "amount" ? (
               <>
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
@@ -1359,13 +1376,18 @@ export function OverviewPage() {
               </>
             )}
           </div>
-        )}
+        ) : null}
 
         <CardContent className="px-2 pt-1 sm:px-6 sm:pt-2">
           {analyticsQuery.isPending ? (
             <Skeleton className="h-[220px] w-full rounded-lg sm:h-[250px]" />
           ) : (
-            <div key={`${metric}-${chartType}-${range}`} className="admin-chart-reveal">
+            <div
+              className={cn(
+                "transition-opacity duration-(--motion-fast)",
+                analyticsQuery.isPlaceholderData && "opacity-65",
+              )}
+            >
               <ChartContainer config={chartConfig} className="aspect-auto h-[220px] w-full sm:h-[250px]">
                 {chartType === "BAR" ? (
                   <BarChart data={chartData} margin={{ left: 2, right: 8, top: 8, bottom: 0 }}>
@@ -2159,7 +2181,7 @@ export function OverviewPage() {
         }}
       >
         {activeOrderId && (
-          <OrderDetailView key={activeOrderId} orderId={activeOrderId} siteId={siteId} mode="sheet" />
+          <OrderDetailView orderId={activeOrderId} siteId={siteId} mode="sheet" />
         )}
       </DetailSheet>
     </div>

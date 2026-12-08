@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { useLocation } from "react-router";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import {
   api,
   result,
@@ -127,6 +127,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const workItemsSummaryQuery = useQuery({
     queryKey: workItemsSummaryKey(siteId),
+    placeholderData: keepPreviousData,
     enabled:
       enabled &&
       siteId !== null &&

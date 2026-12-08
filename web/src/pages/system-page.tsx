@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router";
 import {
   AlertTriangleIcon,
@@ -121,6 +121,7 @@ export function SystemPage() {
 
   const officialUpdateQuery = useQuery({
     queryKey: ["official-update", updateChannel],
+    placeholderData: keepPreviousData,
     enabled: !restoreHold,
     staleTime: 5 * 60_000,
     queryFn: ({ signal }) =>

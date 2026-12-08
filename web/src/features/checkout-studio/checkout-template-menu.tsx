@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { BookmarkPlusIcon, CopyIcon, DownloadIcon, LayersIcon, RotateCcwIcon } from "lucide-react";
 import { api, queryClient, result, type Site } from "@/api/client";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, ButtonBusyContent } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
@@ -31,7 +31,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Spinner } from "@/components/ui/spinner";
 import { toast } from "@/components/ui/toast";
 import { useWorkspace } from "@/context/workspace";
 import {
@@ -374,9 +373,12 @@ export function CheckoutTemplateMenu({
           )}
 
           {(activeModal === "apply-defaults" || activeModal === "save-defaults") && (
-            <div className="flex flex-col gap-4">
+            <div className="flex min-h-40 flex-col gap-4">
               {defaultsQuery.isPending ? (
-                <Skeleton className="h-16 w-full rounded-lg" />
+                <div className="flex flex-col gap-3">
+                  <Skeleton className="h-16 w-full rounded-lg" />
+                  <Skeleton className="h-20 w-full rounded-lg" />
+                </div>
               ) : defaultsQuery.error || !defaultsQuery.data?.data ? (
                 <div className="flex items-center justify-between gap-2 rounded-lg border border-danger-foreground/25 bg-danger/20 px-3 py-2.5 text-xs text-danger-foreground">
                   <span>读取新站点默认模板失败，请重试。</span>
@@ -436,8 +438,7 @@ export function CheckoutTemplateMenu({
                 disabled={savingDefaults || defaultsQuery.isFetching || !defaultsQuery.data?.data}
                 onClick={() => void handleSaveAsDefaults()}
               >
-                {savingDefaults && <Spinner data-icon="inline-start" aria-hidden="true" />}
-                保存为默认
+                <ButtonBusyContent pending={savingDefaults}>保存为默认</ButtonBusyContent>
               </Button>
             )}
           </DialogFooter>

@@ -23,7 +23,7 @@ import { TOOLBAR_CONTROL_CLS } from "@/components/page-toolbar";
 import { QrCode } from "@/components/qr-code";
 import { StatusDot, StatusPill } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, ButtonBusyContent } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import {
   Dialog,
@@ -44,7 +44,6 @@ import {
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Spinner } from "@/components/ui/spinner";
 import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
 import { accountsKey, statusKey } from "@/context/workspace";
@@ -510,8 +509,7 @@ export function AccountsPage() {
                   取消
                 </Button>
                 <Button type="submit" disabled={creating}>
-                  {creating && <Spinner data-icon="inline-start" aria-hidden="true" />}
-                  创建并配置
+                  <ButtonBusyContent pending={creating}>创建并配置</ButtonBusyContent>
                 </Button>
               </DialogFooter>
             </form>

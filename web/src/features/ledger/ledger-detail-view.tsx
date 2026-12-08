@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
 import { AlertTriangleIcon, ArrowUpRightIcon, Link2Icon } from "lucide-react";
 import { cn } from "cn";
@@ -61,6 +61,7 @@ export function LedgerDetailView({
 
   const detailQuery = useQuery({
     queryKey: ["ledger-detail", ledgerEntryId],
+    placeholderData: mode === "sheet" ? keepPreviousData : undefined,
     queryFn: ({ signal }) =>
       result(api.getAdministratorLedgerEntry({ path: { ledgerEntryId }, signal })),
   });

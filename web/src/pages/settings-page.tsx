@@ -30,7 +30,7 @@ import { Disclosure } from "@/components/disclosure";
 import { ErrorState } from "@/components/error-state";
 import { PageShell } from "@/components/page-header";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, ButtonBusyContent } from "@/components/ui/button";
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import {
@@ -152,10 +152,14 @@ function normalizeChartType(raw: unknown): DashboardChartType {
 }
 
 /** Keep all runtime-settings revision caches aligned after any PUT to prevent 409 conflicts. */
-function syncRuntimeSettingsCaches(envelope: unknown) {
+function syncRuntimeSettingsCaches(envelope: unknown, skipKey?: "admin-access" | "collection-policy") {
   queryClient.setQueryData(settingsKey, envelope);
-  void queryClient.invalidateQueries({ queryKey: ["admin-access"] });
-  void queryClient.invalidateQueries({ queryKey: ["collection-policy"] });
+  if (skipKey !== "admin-access") {
+    void queryClient.invalidateQueries({ queryKey: ["admin-access"] });
+  }
+  if (skipKey !== "collection-policy") {
+    void queryClient.invalidateQueries({ queryKey: ["collection-policy"] });
+  }
 }
 
 /** Maps both new 4-group slugs and all legacy 7-tab URLs cleanly without 404s. */
@@ -575,17 +579,26 @@ function SecurityAndAccessSection({
     queryFn: ({ signal }) => result(api.getAdminAccessSettings({ signal })),
   });
   const accessData = accessQuery.data?.data;
-  const [ipEnabled, setIpEnabled] = useState(false);
-  const [cidrs, setCidrs] = useState<string[]>([]);
+  const [ipEnabled, setIpEnabled] = useState(() => accessData?.enabled ?? false);
+  const [cidrs, setCidrs] = useState<string[]>(() => (accessData ? [...accessData.cidrs] : []));
   const [newCidr, setNewCidr] = useState("");
   const [cidrHint, setCidrHint] = useState<string | null>(null);
   const [ipSaving, setIpSaving] = useState(false);
-  const accessSyncedRef = useRef(false);
+  const [accessSyncedRev, setAccessSyncedRev] = useState<number | null>(() =>
+    accessData ? accessData.revision : null,
+  );
+
+  // Synchronously seed IP allowlist state when cached/fetched data arrives (no Switch OFF->ON flash).
+  if (accessData && accessSyncedRev === null) {
+    setAccessSyncedRev(accessData.revision);
+    setIpEnabled(accessData.enabled);
+    setCidrs([...accessData.cidrs]);
+  }
 
   const pendingCidr = newCidr.trim();
   const ipDirty = Boolean(
     accessData &&
-      accessSyncedRef.current &&
+      accessSyncedRev !== null &&
       (ipEnabled !== accessData.enabled ||
         JSON.stringify(cidrs) !== JSON.stringify(accessData.cidrs) ||
         (pendingCidr.length > 0 && !cidrs.includes(pendingCidr))),
@@ -595,11 +608,12 @@ function SecurityAndAccessSection({
 
   useEffect(() => {
     if (!accessData) return;
-    if (accessSyncedRef.current && ipDirtyRef.current) return;
-    accessSyncedRef.current = true;
+    if (accessSyncedRev === accessData.revision) return;
+    if (accessSyncedRev !== null && ipDirtyRef.current) return;
+    setAccessSyncedRev(accessData.revision);
     setIpEnabled(accessData.enabled);
     setCidrs([...accessData.cidrs]);
-  }, [accessData?.revision]);
+  }, [accessData?.revision, accessSyncedRev]);
 
   useEffect(() => {
     onDirtyChange(ipDirty && !disabled);
@@ -736,7 +750,7 @@ function SecurityAndAccessSection({
           body: { revision: accessData.revision, enabled: ipEnabled, cidrs: nextCidrs },
         }),
       );
-      syncRuntimeSettingsCaches(res);
+      syncRuntimeSettingsCaches(res, "admin-access");
       const refreshed = await accessQuery.refetch();
       if (refreshed.data?.data) {
         setIpEnabled(refreshed.data.data.enabled);
@@ -872,8 +886,7 @@ function SecurityAndAccessSection({
             </FieldGroup>
             <div>
               <Button type="submit" size="sm" disabled={disabled || pwSaving}>
-                {pwSaving && <Spinner data-icon="inline-start" aria-hidden="true" />}
-                更新密码
+                <ButtonBusyContent pending={pwSaving}>更新密码</ButtonBusyContent>
               </Button>
             </div>
           </form>
@@ -1056,14 +1069,14 @@ function SecurityAndAccessSection({
                         <PlusIcon data-icon="inline-start" aria-hidden="true" />
                         添加
                       </Button>
-                      {currentIpCidr && !cidrs.includes(currentIpCidr) && (
+                      {currentIpCidr && (
                         <Button
                           type="button"
                           variant="secondary"
-                          disabled={ipLocked}
+                          disabled={ipLocked || cidrs.includes(currentIpCidr)}
                           onClick={() => addCidr(currentIpCidr)}
                         >
-                          加入当前 IP
+                          {cidrs.includes(currentIpCidr) ? "已含当前 IP" : "加入当前 IP"}
                         </Button>
                       )}
                     </div>
@@ -1203,10 +1216,37 @@ function PollingAndDefaultsSection({
   const pollData = pollQuery.data?.data;
   const defaultsData = defaultsQuery.data?.data;
 
-  const [pollDraft, setPollDraft] = useState<CollectionPolicyRequest | null>(null);
-  const [policyDraft, setPolicyDraft] = useState<SitePolicy | null>(null);
-  const [policyBase, setPolicyBase] = useState("");
+  const [pollDraft, setPollDraft] = useState<CollectionPolicyRequest | null>(() =>
+    pollData ? { ...pollData } : null,
+  );
+  const [policyDraft, setPolicyDraft] = useState<SitePolicy | null>(() => {
+    if (!defaultsData) return null;
+    return structuredClone({
+      ...defaultsData.policy,
+      display: normalizeSiteDisplay(defaultsData.policy.display),
+    });
+  });
+  const [policyBase, setPolicyBase] = useState(() => {
+    if (!defaultsData) return "";
+    return JSON.stringify({
+      ...defaultsData.policy,
+      display: normalizeSiteDisplay(defaultsData.policy.display),
+    });
+  });
   const [saving, setSaving] = useState(false);
+
+  // Synchronously seed drafts when queries resolve so inactive->active tab switches never flash <ErrorState>.
+  if (pollData && pollDraft === null) {
+    setPollDraft({ ...pollData });
+  }
+  if (defaultsData && policyDraft === null) {
+    const norm: SitePolicy = {
+      ...defaultsData.policy,
+      display: normalizeSiteDisplay(defaultsData.policy.display),
+    };
+    setPolicyDraft(structuredClone(norm));
+    setPolicyBase(JSON.stringify(norm));
+  }
 
   const pollDirty = Boolean(
     pollDraft && pollData && JSON.stringify(pollDraft) !== JSON.stringify(pollData),
@@ -1269,7 +1309,7 @@ function PollingAndDefaultsSection({
     try {
       if (pollDirty && pollDraft) {
         const res = await result(api.updateCollectionPolicy({ body: pollDraft }));
-        syncRuntimeSettingsCaches(res);
+        syncRuntimeSettingsCaches(res, "collection-policy");
         pollSaved = true;
         const refreshed = await pollQuery.refetch();
         if (refreshed.data?.data) {

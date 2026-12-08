@@ -1,6 +1,7 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { XIcon } from "lucide-react";
+import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 
@@ -25,6 +26,17 @@ export function SelectionBar({
   const active = count > 0;
   const onClearRef = useRef(onClear);
   onClearRef.current = onClear;
+  const lastCountRef = useRef(count);
+  if (count > 0) lastCountRef.current = count;
+  const [rendered, setRendered] = useState(active);
+  if (active && !rendered) {
+    setRendered(true);
+  }
+  useEffect(() => {
+    if (active || !rendered) return;
+    const timer = window.setTimeout(() => setRendered(false), 160);
+    return () => window.clearTimeout(timer);
+  }, [active, rendered]);
 
   useEffect(() => {
     if (!active) return;
@@ -69,23 +81,32 @@ export function SelectionBar({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [active, disabled]);
 
-  if (count <= 0 || typeof document === "undefined") return null;
+  if (!rendered || typeof document === "undefined") return null;
+
+  const shownCount = active ? count : lastCountRef.current;
 
   return createPortal(
-    <div className="pointer-events-none fixed inset-x-0 bottom-[calc(0.75rem+var(--admin-mobile-nav-height)+env(safe-area-inset-bottom))] z-40 flex justify-center px-3 transition-[padding] duration-200 ease-linear sm:px-4 md:bottom-[calc(1rem+env(safe-area-inset-bottom))] md:pl-[calc(1rem+var(--admin-sidebar-offset))]">
+    <div className="pointer-events-none fixed inset-x-0 bottom-[calc(0.75rem+var(--admin-mobile-nav-height)+env(safe-area-inset-bottom))] z-40 flex justify-center px-3 sm:px-4 md:bottom-[calc(1rem+env(safe-area-inset-bottom))] md:pl-[calc(1rem+var(--admin-sidebar-offset))]">
       <div
         role="region"
         aria-label="批量操作栏"
+        aria-hidden={!active || undefined}
         data-slot="selection-bar"
-        className="admin-panel-enter admin-surface-elevated admin-float-enter pointer-events-auto flex w-full max-w-xl flex-wrap items-center justify-between gap-2 rounded-xl bg-popover px-3.5 py-2.5 text-popover-foreground ring-1 ring-border sm:flex-nowrap sm:gap-3 sm:px-4"
+        data-state={active ? "open" : "closed"}
+        className={cn(
+          "admin-surface-elevated admin-float-enter flex w-full max-w-xl flex-wrap items-center justify-between gap-2 rounded-xl bg-popover px-3.5 py-2.5 text-popover-foreground ring-1 ring-border sm:flex-nowrap sm:gap-3 sm:px-4",
+          active
+            ? "pointer-events-auto opacity-100 translate-y-0"
+            : "pointer-events-none opacity-0 translate-y-2.5",
+        )}
       >
         <div className="flex min-w-0 items-center gap-2 text-sm">
-          <span className="truncate font-medium tabular-nums">已选 {count} 项</span>
+          <span className="truncate font-medium tabular-nums">已选 {shownCount} 项</span>
           <Button
             type="button"
             variant="ghost"
             size="xs"
-            disabled={disabled}
+            disabled={disabled || !active}
             onClick={onClear}
             className="text-muted-foreground hover:text-foreground"
           >

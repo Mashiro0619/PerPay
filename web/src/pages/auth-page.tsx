@@ -13,7 +13,7 @@ import {
 import { cn } from "cn";
 import { ApiError } from "@/api/client";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
+import { Button, ButtonBusyContent } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Field,
@@ -30,7 +30,6 @@ import {
   InputGroupInput,
 } from "@/components/ui/input-group";
 import { Label } from "@/components/ui/label";
-import { Spinner } from "@/components/ui/spinner";
 import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
 import { MIN_ADMIN_PASSWORD_CHARACTERS, validatePassword } from "@/lib/format";
@@ -371,36 +370,34 @@ export function AuthPage() {
                   disabled={submitting}
                   className="h-10 px-3 md:h-10"
                 />
-                {(password.length > 0 || confirmPassword.length > 0) && (
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-xs">
-                    <span
-                      className={cn(
-                        "inline-flex items-center gap-1",
-                        pwLengthOk ? "text-success-foreground" : "text-muted-foreground",
-                      )}
-                    >
-                      {pwLengthOk ? (
-                        <CheckIcon className="size-3" aria-hidden="true" />
-                      ) : (
-                        <CircleDashedIcon className="size-3" aria-hidden="true" />
-                      )}
-                      至少 {MIN_ADMIN_PASSWORD_CHARACTERS} 位字符
-                    </span>
-                    <span
-                      className={cn(
-                        "inline-flex items-center gap-1",
-                        pwMatchOk ? "text-success-foreground" : "text-muted-foreground",
-                      )}
-                    >
-                      {pwMatchOk ? (
-                        <CheckIcon className="size-3" aria-hidden="true" />
-                      ) : (
-                        <CircleDashedIcon className="size-3" aria-hidden="true" />
-                      )}
-                      两次输入一致
-                    </span>
-                  </div>
-                )}
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-xs">
+                  <span
+                    className={cn(
+                      "inline-flex items-center gap-1 transition-colors duration-(--motion-fast)",
+                      pwLengthOk ? "text-success-foreground" : "text-muted-foreground",
+                    )}
+                  >
+                    {pwLengthOk ? (
+                      <CheckIcon className="size-3" aria-hidden="true" />
+                    ) : (
+                      <CircleDashedIcon className="size-3" aria-hidden="true" />
+                    )}
+                    至少 {MIN_ADMIN_PASSWORD_CHARACTERS} 位字符
+                  </span>
+                  <span
+                    className={cn(
+                      "inline-flex items-center gap-1 transition-colors duration-(--motion-fast)",
+                      pwMatchOk ? "text-success-foreground" : "text-muted-foreground",
+                    )}
+                  >
+                    {pwMatchOk ? (
+                      <CheckIcon className="size-3" aria-hidden="true" />
+                    ) : (
+                      <CircleDashedIcon className="size-3" aria-hidden="true" />
+                    )}
+                    两次输入一致
+                  </span>
+                </div>
               </Field>
             )}
 
@@ -421,33 +418,32 @@ export function AuthPage() {
               </div>
             )}
 
-            {error && (
-              <div className="flex flex-col items-start gap-2">
-                <FieldError role="alert">{error}</FieldError>
-                {alreadyInitialized && isSetup && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    onClick={() => {
-                      markInitialized();
-                      setError(null);
-                      setAlreadyInitialized(false);
-                      void navigate("/login", { replace: true });
-                    }}
-                  >
-                    前往登录
-                  </Button>
-                )}
-              </div>
-            )}
-
             <Field className="pt-1">
               <Button type="submit" size="lg" className="h-10 w-full" disabled={submitting}>
-                {submitting && <Spinner data-icon="inline-start" aria-hidden="true" />}
-                {isSetup ? "完成初始化并进入" : "登录"}
+                <ButtonBusyContent pending={submitting}>
+                  {isSetup ? "完成初始化并进入" : "登录"}
+                </ButtonBusyContent>
               </Button>
             </Field>
+
+            <div className="flex min-h-6 flex-col items-start gap-2">
+              {error && <FieldError role="alert" className="admin-fade-enter">{error}</FieldError>}
+              {error && alreadyInitialized && isSetup && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  onClick={() => {
+                    markInitialized();
+                    setError(null);
+                    setAlreadyInitialized(false);
+                    void navigate("/login", { replace: true });
+                  }}
+                >
+                  前往登录
+                </Button>
+              )}
+            </div>
           </FieldGroup>
         </form>
       </main>

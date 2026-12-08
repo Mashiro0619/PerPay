@@ -37,7 +37,7 @@ function DrawerOverlay({
     <DrawerPrimitive.Backdrop
       data-slot="drawer-overlay"
       className={cn(
-        "fixed inset-0 isolate z-50 bg-(--overlay-scrim) transition-opacity duration-[calc(280ms*var(--drawer-swipe-strength,1))] ease-(--motion-ease-enter) supports-backdrop-filter:backdrop-blur-[2px] data-swiping:transition-none data-starting-style:opacity-0 data-ending-style:opacity-0",
+        "fixed inset-0 isolate z-50 overflow-hidden overscroll-contain bg-(--overlay-scrim) transition-opacity duration-[calc(280ms*var(--drawer-swipe-strength,1))] ease-(--motion-ease-enter) supports-backdrop-filter:backdrop-blur-[2px] data-swiping:transition-none data-starting-style:opacity-0 data-ending-style:opacity-0",
         className,
       )}
       {...props}

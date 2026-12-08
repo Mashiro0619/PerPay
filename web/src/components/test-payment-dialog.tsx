@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { refreshOperationalData, type Order } from "@/api/client";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
+import { Button, ButtonBusyContent } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -67,6 +67,7 @@ export function TestPaymentForm({
   const [amountInput, setAmountInput] = useState("0.01");
   const [nonce, setNonce] = useState(0);
   const [submitting, setSubmitting] = useState(false);
+  const [manualRefreshing, setManualRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [created, setCreated] = useState<Order | null>(null);
   const lastTerminalRef = useRef<string | null>(null);
@@ -278,15 +279,16 @@ export function TestPaymentForm({
               type="button"
               variant="ghost"
               size="xs"
-              disabled={pollQuery.isFetching}
-              onClick={() => void pollQuery.refetch()}
+              disabled={manualRefreshing}
+              onClick={() => {
+                setManualRefreshing(true);
+                void pollQuery.refetch().finally(() => setManualRefreshing(false));
+              }}
             >
-              {pollQuery.isFetching ? (
-                <Spinner data-icon="inline-start" aria-hidden="true" />
-              ) : (
+              <ButtonBusyContent pending={manualRefreshing}>
                 <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
-              )}
-              刷新状态
+                刷新状态
+              </ButtonBusyContent>
             </Button>
           </div>
         </div>

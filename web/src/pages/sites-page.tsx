@@ -459,39 +459,6 @@ export function SitesPage() {
         </div>
       </div>
 
-      {/* Portfolio breakdown strip when managing multiple revenue-generating sites */}
-      {portfolio && (
-        <Card className="flex flex-col gap-3 px-5 py-4 shadow-xs">
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <div className="flex flex-wrap items-baseline gap-2.5 tabular-nums">
-              <span className="text-xs text-muted-foreground">近 {range} 天全部站点确认收款</span>
-              <span className="text-lg font-semibold tracking-tight text-foreground">
-                {money(totalAmount)}
-              </span>
-            </div>
-            <span className="text-xs text-muted-foreground tabular-nums">
-              共 {count(totalSites)} 个站点 · {totalSites > allRows.length ? "本页 " : ""}
-              {count(totalConfirmedCount)} 笔确认
-              {totalWorkItems > 0 ? ` · 站点待处理 ${count(totalWorkItems)} 条` : ""}
-            </span>
-          </div>
-          <ProportionalBar
-            segments={portfolio.segments}
-            height={8}
-            ariaLabel={`近 ${range} 天站点收款占比分布`}
-          />
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-            {portfolio.legend.map((item) => (
-              <span key={item.key} className="inline-flex max-w-[200px] items-center gap-1.5">
-                <span aria-hidden="true" className={cn("size-2 shrink-0 rounded-full", item.dot)} />
-                <span className="truncate text-foreground/90">{item.label}</span>
-                <span className="shrink-0 font-mono text-[11px] tabular-nums">{item.share}</span>
-              </span>
-            ))}
-          </div>
-        </Card>
-      )}
-
       <PageToolbar
         end={
           <div className="flex items-center gap-2">
@@ -554,6 +521,39 @@ export function SitesPage() {
         />
       </PageToolbar>
 
+      {/* Portfolio breakdown strip placed below PageToolbar so typing/sorting never shifts controls */}
+      {portfolio && (
+        <Card className="flex flex-col gap-3 px-5 py-4 shadow-xs">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <div className="flex flex-wrap items-baseline gap-2.5 tabular-nums">
+              <span className="text-xs text-muted-foreground">近 {range} 天全部站点确认收款</span>
+              <span className="text-lg font-semibold tracking-tight text-foreground">
+                {money(totalAmount)}
+              </span>
+            </div>
+            <span className="text-xs text-muted-foreground tabular-nums">
+              共 {count(totalSites)} 个站点 · {totalSites > allRows.length ? "本页 " : ""}
+              {count(totalConfirmedCount)} 笔确认
+              {totalWorkItems > 0 ? ` · 站点待处理 ${count(totalWorkItems)} 条` : ""}
+            </span>
+          </div>
+          <ProportionalBar
+            segments={portfolio.segments}
+            height={8}
+            ariaLabel={`近 ${range} 天站点收款占比分布`}
+          />
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+            {portfolio.legend.map((item) => (
+              <span key={item.key} className="inline-flex max-w-[200px] items-center gap-1.5">
+                <span aria-hidden="true" className={cn("size-2 shrink-0 rounded-full", item.dot)} />
+                <span className="truncate text-foreground/90">{item.label}</span>
+                <span className="shrink-0 font-mono text-[11px] tabular-nums">{item.share}</span>
+              </span>
+            ))}
+          </div>
+        </Card>
+      )}
+
       {query.error && <ErrorState error={query.error} onRetry={() => void query.refetch()} />}
 
       {query.isPending ? (
@@ -563,7 +563,13 @@ export function SitesPage() {
           ))}
         </div>
       ) : query.error && rows.length === 0 ? null : rows.length === 0 ? (
-        <div className="flex flex-col gap-4">
+        <div className="relative flex flex-col gap-4">
+          {query.isFetching && !query.isPending && (
+            <div
+              aria-hidden="true"
+              className="admin-progress-line pointer-events-none absolute inset-x-0 -top-2 z-10 h-[2px]"
+            />
+          )}
           <Card className="overflow-hidden py-0 shadow-xs">
             <Empty className="min-h-60 border-0 py-14">
               <EmptyHeader>
@@ -643,6 +649,7 @@ export function SitesPage() {
           columns={listColumns}
           getRowId={(r) => r.client_id}
           tableLabel="业务网站列表"
+          fetching={query.isFetching && !query.isPending}
           onRowClick={(r) => void navigate(siteBasePath(r.client_id))}
           pagination={
             hasPrev || Boolean(nextCursor)
@@ -703,7 +710,13 @@ export function SitesPage() {
           }}
         />
       ) : (
-        <div className="flex flex-col gap-4">
+        <div className="relative flex flex-col gap-4">
+          {query.isFetching && !query.isPending && (
+            <div
+              aria-hidden="true"
+              className="admin-progress-line pointer-events-none absolute inset-x-0 -top-2 z-10 h-[2px]"
+            />
+          )}
           <div
             className={cn(
               "grid grid-cols-1 gap-4",

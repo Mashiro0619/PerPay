@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router";
 import { DownloadIcon } from "lucide-react";
+import { cn } from "cn";
 import type { AdminOrderSummary, CheckoutStatus, PaymentStatus } from "@/api/client";
 import { CopyText } from "@/components/copy-text";
 import { DataTable, type ColumnDef } from "@/components/data-table";
@@ -407,10 +408,13 @@ export function OrdersPage() {
             {ORDER_TABS.map((t) => (
               <TabsTrigger key={t.value} value={t.value} className="shrink-0">
                 <span>{t.label}</span>
-                {t.value === "unpaid" && !dirty && globalPendingOrders > 0 && (
+                {t.value === "unpaid" && globalPendingOrders > 0 && (
                   <Badge
                     variant="outline"
-                    className="h-5 min-w-5 rounded-full bg-background px-1.5 text-xs text-foreground tabular-nums"
+                    className={cn(
+                      "h-5 min-w-5 rounded-full bg-background px-1.5 text-xs text-foreground tabular-nums transition-opacity duration-(--motion-fast)",
+                      dirty && "opacity-45",
+                    )}
                   >
                     {globalPendingOrders > 99 ? "99+" : count(globalPendingOrders)}
                   </Badge>
@@ -647,7 +651,7 @@ export function OrdersPage() {
         }
       >
         {activeOrderId && (
-          <OrderDetailView key={activeOrderId} orderId={activeOrderId} siteId={siteId} mode="sheet" />
+          <OrderDetailView orderId={activeOrderId} siteId={siteId} mode="sheet" />
         )}
       </DetailSheet>
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useSyncExternalStore } from "react";
+import { useRef, useState, useSyncExternalStore } from "react";
 import { Monitor, Moon, Sun } from "lucide-react";
 import { prefersReducedMotion } from "./lib/motion";
 import {
@@ -144,17 +144,18 @@ export function ThemeControl({
   const activeMode =
     localizedModes.find((mode) => mode.value === preference) ?? localizedModes[2];
   const Icon = activeMode.icon;
-  const previousPreferenceRef = useRef<ThemePreference>(preference);
-  const animateIcon = previousPreferenceRef.current !== preference;
-  useEffect(() => {
-    previousPreferenceRef.current = preference;
-  }, [preference]);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const initialPreferenceRef = useRef<ThemePreference>(preference);
+  const hasChanged = initialPreferenceRef.current !== preference;
 
   const ariaCurrent = labels.ariaCurrent(activeMode.label);
   const choices = (
     <DropdownMenuRadioGroup
       value={preference}
-      onValueChange={(value) => applyThemePreferenceValue(preference, value as ThemePreference)}
+      onValueChange={(value) => {
+        setMenuOpen(false);
+        applyThemePreferenceValue(preference, value as ThemePreference);
+      }}
     >
       {localizedModes.map((mode) => (
         <DropdownMenuRadioItem key={mode.value} value={mode.value} closeOnClick>
@@ -192,14 +193,14 @@ export function ThemeControl({
 
   return (
     <div className={className}>
-      <DropdownMenu>
+      <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
         {iconOnly && tooltip ? (
-          <Tooltip>
+          <Tooltip open={menuOpen ? false : undefined}>
             <TooltipTrigger render={<DropdownMenuTrigger render={triggerButton} />}>
               <Icon
                 key={preference}
                 aria-hidden="true"
-                className={animateIcon ? "admin-icon-pop" : undefined}
+                className={hasChanged ? "admin-icon-pop" : undefined}
               />
             </TooltipTrigger>
             <TooltipContent side="bottom">{ariaCurrent}</TooltipContent>
@@ -209,7 +210,7 @@ export function ThemeControl({
             <Icon
               key={preference}
               aria-hidden="true"
-              className={animateIcon ? "admin-icon-pop" : undefined}
+              className={hasChanged ? "admin-icon-pop" : undefined}
             />
           </DropdownMenuTrigger>
         ) : (
@@ -218,12 +219,12 @@ export function ThemeControl({
               key={preference}
               data-icon="inline-start"
               aria-hidden="true"
-              className={animateIcon ? "admin-icon-pop" : undefined}
+              className={hasChanged ? "admin-icon-pop" : undefined}
             />
             <span className="sr-only sm:not-sr-only">{labels.label}</span>
           </DropdownMenuTrigger>
         )}
-        <DropdownMenuContent align="end" className={menuClassName}>
+        <DropdownMenuContent data-theme-menu="" align="end" className={menuClassName}>
           {choices}
         </DropdownMenuContent>
       </DropdownMenu>

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
 import {
   AlertTriangleIcon,
@@ -37,7 +37,7 @@ import { ManualSettlementDialog } from "@/components/manual-settlement-dialog";
 import { StatusPill } from "@/components/status-badge";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, ButtonBusyContent } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -151,12 +151,13 @@ export function OrderDetailView({
 
   const detailQuery = useQuery({
     queryKey: ["order-detail", siteId ?? "all", orderId],
+    placeholderData: mode === "sheet" ? keepPreviousData : undefined,
     queryFn: ({ signal }) => fetchOrderDetail(siteId, orderId, signal),
   });
 
   const deliveriesQuery = useQuery({
     queryKey: ["order-deliveries", siteId ?? "all", orderId],
-    enabled: Boolean(detailQuery.data?.data),
+    placeholderData: mode === "sheet" ? keepPreviousData : undefined,
     queryFn: ({ signal }) => fetchOrderDeliveries(siteId, orderId, signal),
   });
 
@@ -1248,8 +1249,7 @@ export function OrderDetailView({
                 取消
               </Button>
               <Button type="submit" disabled={refundSaving}>
-                {refundSaving && <Spinner data-icon="inline-start" aria-hidden="true" />}
-                保存标记
+                <ButtonBusyContent pending={refundSaving}>保存标记</ButtonBusyContent>
               </Button>
             </DialogFooter>
           </form>

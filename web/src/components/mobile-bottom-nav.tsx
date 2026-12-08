@@ -137,7 +137,7 @@ export function MobileBottomNav() {
                   tab.active ? "text-foreground" : "text-muted-foreground",
                 )}
               >
-                <span className="relative flex size-6 items-center justify-center transition-transform duration-(--motion-instant) group-active/tab:scale-90">
+                <span className="relative flex size-6 items-center justify-center transition-opacity duration-(--motion-instant) group-active/tab:opacity-75">
                   <Icon
                     className={cn("size-[19px]", tab.active && "stroke-[2.25]")}
                     aria-hidden="true"
@@ -180,7 +180,7 @@ export function MobileBottomNav() {
       <Sheet open={moreOpen} onOpenChange={setMoreOpen}>
         <SheetContent
           side="bottom"
-          className="rounded-t-2xl px-4 pt-3 pb-[calc(1.25rem+env(safe-area-inset-bottom))]"
+          className="overscroll-contain rounded-t-2xl px-4 pt-3 pb-[calc(1.25rem+env(safe-area-inset-bottom))]"
         >
           <SheetHeader className="pr-8 pb-2 text-left">
             <SheetTitle className="truncate text-base">

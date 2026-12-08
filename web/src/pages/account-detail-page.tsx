@@ -22,7 +22,7 @@ import { QrCode } from "@/components/qr-code";
 import { StatusPill } from "@/components/status-badge";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, ButtonBusyContent } from "@/components/ui/button";
 import {
   CodeBlock,
   CodeBlockActions,
@@ -85,7 +85,10 @@ export function AccountDetailPage() {
   const [saving, setSaving] = useState(false);
   const [checking, setChecking] = useState(false);
   const [scanning, setScanning] = useState(false);
-  const [keyBusy, setKeyBusy] = useState(false);
+  const [keyAction, setKeyAction] = useState<"generate" | "rotate" | "discard" | "activate" | null>(
+    null,
+  );
+  const keyBusy = keyAction !== null;
   const [rotateKeyOpen, setRotateKeyOpen] = useState(false);
   const [activateOpen, setActivateOpen] = useState(false);
   const [activatePubKey, setActivatePubKey] = useState("");
@@ -129,6 +132,19 @@ export function AccountDetailPage() {
       qrDecodeAbortRef.current = null;
     };
   }, [accountId]);
+
+  // Synchronously align form state with incoming account so warm-cache mounts &
+  // account switches render immediately without a 1-frame <Skeleton> flash.
+  if (account && draftOwnerId !== account.id) {
+    setDraftOwnerId(account.id);
+    setName(account.name);
+    setEnabled(account.enabled);
+    setAppId(account.app_id ?? "");
+    setCodePayload(account.code_payload ?? "");
+    setPlatformPublicKey(account.platform_public_key ?? "");
+    setPrivateKey("");
+    setEditingPlatformKey(false);
+  }
 
   const isDirty = useMemo(() => {
     if (!account || draftOwnerId !== account.id || draftOwnerId !== accountId) return false;
@@ -287,7 +303,7 @@ export function AccountDetailPage() {
 
   const handleGenerateKey = async () => {
     if (!account) return;
-    setKeyBusy(true);
+    setKeyAction("generate");
     try {
       const res = await result(
         api.generateAlipayAccountApplicationKey({
@@ -307,13 +323,13 @@ export function AccountDetailPage() {
         type: "error",
       });
     } finally {
-      setKeyBusy(false);
+      setKeyAction(null);
     }
   };
 
   const handleStartRotateKey = async () => {
     if (!account?.application_key_fingerprint) return;
-    setKeyBusy(true);
+    setKeyAction("rotate");
     try {
       const changeId =
         typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
@@ -345,13 +361,13 @@ export function AccountDetailPage() {
         type: "error",
       });
     } finally {
-      setKeyBusy(false);
+      setKeyAction(null);
     }
   };
 
   const handleDiscardPending = async () => {
     if (!account?.pending_application_key) return;
-    setKeyBusy(true);
+    setKeyAction("discard");
     try {
       const res = await result(
         api.discardAlipayAccountApplicationKey({
@@ -371,13 +387,13 @@ export function AccountDetailPage() {
         type: "error",
       });
     } finally {
-      setKeyBusy(false);
+      setKeyAction(null);
     }
   };
 
   const handleActivatePending = async () => {
     if (!account?.pending_application_key || !activatePubKey.trim()) return;
-    setKeyBusy(true);
+    setKeyAction("activate");
     try {
       const res = await result(
         api.activateAlipayAccountApplicationKey({
@@ -404,7 +420,7 @@ export function AccountDetailPage() {
         type: "error",
       });
     } finally {
-      setKeyBusy(false);
+      setKeyAction(null);
     }
   };
 
@@ -588,12 +604,13 @@ export function AccountDetailPage() {
                       disabled={scanning || Boolean(scanReason)}
                       onClick={() => void handleScan()}
                     >
-                      {scanning || globalScanInFlight ? (
-                        <Spinner data-icon="inline-start" aria-hidden="true" />
-                      ) : (
+                      <ButtonBusyContent
+                        pending={scanning || globalScanInFlight}
+                        pendingLabel="查账中…"
+                      >
                         <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
-                      )}
-                      {globalScanInFlight ? "查账中…" : "立即查账"}
+                        立即查账
+                      </ButtonBusyContent>
                     </Button>
                   );
                   return scanReason ? (
@@ -746,12 +763,10 @@ export function AccountDetailPage() {
                       disabled={inputDisabled || decodingQr}
                       onClick={() => qrFileRef.current?.click()}
                     >
-                      {decodingQr ? (
-                        <Spinner data-icon="inline-start" aria-hidden="true" />
-                      ) : (
+                      <ButtonBusyContent pending={decodingQr} pendingLabel="识别中…">
                         <UploadIcon data-icon="inline-start" aria-hidden="true" />
-                      )}
-                      {decodingQr ? "识别中…" : "从图片识别"}
+                        从图片识别
+                      </ButtonBusyContent>
                     </Button>
                     {codePayload && !demoReadOnly && (
                       <Button
@@ -852,8 +867,9 @@ export function AccountDetailPage() {
                         }
                       }}
                     >
-                      {keyBusy && <Spinner data-icon="inline-start" aria-hidden="true" />}
-                      {account.application_public_key ? "更换密钥对" : "生成密钥对"}
+                      <ButtonBusyContent pending={keyAction === "generate"}>
+                        {account.application_public_key ? "更换密钥对" : "生成密钥对"}
+                      </ButtonBusyContent>
                     </Button>
                   )}
                 </div>
@@ -1107,8 +1123,7 @@ export function AccountDetailPage() {
                 disabled={keyBusy || !activatePubKey.trim()}
                 onClick={() => void handleActivatePending()}
               >
-                {keyBusy && <Spinner data-icon="inline-start" aria-hidden="true" />}
-                验证并启用
+                <ButtonBusyContent pending={keyAction === "activate"}>验证并启用</ButtonBusyContent>
               </Button>
             </DialogFooter>
           </DialogContent>
@@ -1144,7 +1159,7 @@ export function AccountDetailPage() {
           title="更换应用密钥对"
           description="系统将先生成一组待启用新密钥，当前线上收款不会中断。你需要将新应用公钥上传至支付宝开放平台，再点击「验证并启用」完成切换。"
           confirmLabel="生成新密钥"
-          pending={keyBusy}
+          pending={keyAction === "rotate"}
           onConfirm={handleStartRotateKey}
         />
 

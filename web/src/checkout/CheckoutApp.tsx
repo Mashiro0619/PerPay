@@ -721,7 +721,7 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
               className={buttonVariants({
                 size: "lg",
                 className: cn(
-                  "checkout-query-action h-auto min-h-9 w-full rounded-lg py-1.5 text-sm font-medium",
+                  "checkout-query-action h-auto min-h-9 w-full rounded-lg py-1.5 text-sm font-medium tabular-nums",
                   sideBySideTerminalActions && "md:h-full",
                 ),
               })}
@@ -846,16 +846,18 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
           </div>
         )}
       </div>
-      <p
-        className={cn(
-          "checkout-action-feedback text-center text-sm text-muted-foreground",
-          !(launchHint || (!state.busy && state.feedback)) && "sr-only",
-        )}
-        role="status"
-        data-checkout-action-feedback
-      >
-        {launchHint || state.feedback}
-      </p>
+      <div className="mt-1 flex min-h-[2.25rem] w-full items-start justify-center">
+        <p
+          className={cn(
+            "checkout-action-feedback text-center text-sm text-muted-foreground transition-opacity duration-(--motion-fast)",
+            !(launchHint || (!state.busy && state.feedback)) && "sr-only",
+          )}
+          role="status"
+          data-checkout-action-feedback
+        >
+          {launchHint || state.feedback}
+        </p>
+      </div>
     </CardFooter>
   );
 
@@ -1278,29 +1280,27 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
                                 )}
                               </p>
                             )}
-                            {expanded && (
-                              <CheckoutQrDialog
-                                open={expanded}
-                                onOpenChange={setExpanded}
-                                qrSource={qrSource}
-                                formattedAmount={formattedAmount}
-                                amountIntegerDigits={amountIntegerDigits}
-                                finalFocus={lastZoomTrigger}
-                                onCopy={download.copy}
-                                onSave={download.save}
-                                copying={download.copying}
-                                copied={download.copied}
-                                saving={download.busy}
-                                actionsDisabled={state.unavailable}
-                                actionMessage={download.message}
-                                qrMessages={messages.qr}
-                                brandAccent={brandAccent}
-                                onImageError={() => {
-                                  setQrFailed(true);
-                                  setExpanded(false);
-                                }}
-                              />
-                            )}
+                            <CheckoutQrDialog
+                              open={expanded}
+                              onOpenChange={setExpanded}
+                              qrSource={qrSource}
+                              formattedAmount={formattedAmount}
+                              amountIntegerDigits={amountIntegerDigits}
+                              finalFocus={lastZoomTrigger}
+                              onCopy={download.copy}
+                              onSave={download.save}
+                              copying={download.copying}
+                              copied={download.copied}
+                              saving={download.busy}
+                              actionsDisabled={state.unavailable}
+                              actionMessage={download.message}
+                              qrMessages={messages.qr}
+                              brandAccent={brandAccent}
+                              onImageError={() => {
+                                setQrFailed(true);
+                                setExpanded(false);
+                              }}
+                            />
                           </div>
                         )}
                       </>
@@ -1496,7 +1496,7 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
               href={helpUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="checkout-help-link rounded-sm hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring"
+              className="checkout-help-link rounded-sm transition-colors duration-(--motion-fast) hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring"
             >
               {helpLabel}
             </a>

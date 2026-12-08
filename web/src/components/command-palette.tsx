@@ -60,7 +60,6 @@ export function CommandPalette() {
 
   const close = () => {
     setCommandOpen(false);
-    setQuery("");
   };
 
   const go = (path: string) => {
@@ -94,8 +93,8 @@ export function CommandPalette() {
   return (
     <CommandDialog
       open={commandOpen}
-      onOpenChange={(open) => {
-        setCommandOpen(open);
+      onOpenChange={setCommandOpen}
+      onOpenChangeComplete={(open) => {
         if (!open) setQuery("");
       }}
       title="快速跳转与操作"

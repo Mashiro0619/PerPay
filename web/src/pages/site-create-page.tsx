@@ -52,16 +52,17 @@ export function SiteCreatePage() {
   const [notificationOrigin, setNotificationOrigin] = useState("");
   const [returnOrigin, setReturnOrigin] = useState("");
   const [collection, setCollection] = useState<SiteCollection>({ mode: "FIXED", accounts: [] });
-  const [policy, setPolicy] = useState<SitePolicy | null>(null);
+  const [policy, setPolicy] = useState<SitePolicy | null>(() =>
+    defaultsQuery.data?.data.policy ? structuredClone(defaultsQuery.data.data.policy) : null,
+  );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const initializedAccountsRef = useRef(false);
 
-  useEffect(() => {
-    if (defaultsQuery.data?.data.policy && !policy) {
-      setPolicy(structuredClone(defaultsQuery.data.data.policy));
-    }
-  }, [defaultsQuery.data, policy]);
+  // Synchronously seed default policy when query resolves so we never flash <ErrorState> for 1 frame.
+  if (defaultsQuery.data?.data.policy && !policy) {
+    setPolicy(structuredClone(defaultsQuery.data.data.policy));
+  }
 
   useEffect(() => {
     if (initializedAccountsRef.current) return;
