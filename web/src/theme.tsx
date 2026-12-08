@@ -195,7 +195,7 @@ export function ThemeControl({
     <div className={className}>
       <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
         {iconOnly && tooltip ? (
-          <Tooltip open={menuOpen ? false : undefined}>
+          <Tooltip disabled={menuOpen}>
             <TooltipTrigger render={<DropdownMenuTrigger render={triggerButton} />}>
               <Icon
                 key={preference}

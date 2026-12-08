@@ -41,16 +41,35 @@ export function readLedgerFailureDiagnostic(database: AppDatabase, accountKey: s
     const running = connection.prepare(`SELECT ${columns} FROM ingest_runs WHERE provider_account_key = ? AND status = 'RUNNING' LIMIT 2`).all(account) as unknown as Run[];
     const recent = connection.prepare(`SELECT ${columns} FROM ingest_runs WHERE provider_account_key = ? ORDER BY started_at DESC, ingest_run_id LIMIT 32`).all(account) as unknown as Run[];
     const candidates = new Map([...running, ...recent].map(run => [run.ingest_run_id, run]));
-    const statement = connection.prepare(
+    const exactStatement = connection.prepare(
       `SELECT error_code, details_json, occurred_at FROM ingest_errors
        WHERE ingest_run_id = ? AND occurred_at = ? AND error_code = ?
        ORDER BY occurred_at DESC, ingest_error_id DESC LIMIT 1`,
     );
+    const boundedStatement = connection.prepare(
+      `SELECT error_code, details_json, occurred_at FROM ingest_errors
+       WHERE ingest_run_id = ? AND occurred_at <= ? AND error_code = ?
+       ORDER BY occurred_at DESC, ingest_error_id DESC LIMIT 1`,
+    );
+    type ErrorRow = { error_code: string; details_json: string; occurred_at: bigint };
+    let matched: { run: Run; row: ErrorRow } | null = null;
     for (const run of candidates.values()) {
-      const row = statement.get(run.ingest_run_id, schedule.updated_at, schedule.last_error_code) as {
-        error_code: string; details_json: string; occurred_at: bigint;
-      } | undefined;
-      if (!row) continue;
+      const row = exactStatement.get(run.ingest_run_id, schedule.updated_at, schedule.last_error_code) as ErrorRow | undefined;
+      if (row) {
+        matched = { run, row };
+        break;
+      }
+    }
+    if (!matched) {
+      for (const run of candidates.values()) {
+        const row = boundedStatement.get(run.ingest_run_id, schedule.updated_at, schedule.last_error_code) as ErrorRow | undefined;
+        if (row && (!matched || row.occurred_at > matched.row.occurred_at)) {
+          matched = { run, row };
+        }
+      }
+    }
+    if (matched) {
+      const { run, row } = matched;
       const details: unknown = JSON.parse(row.details_json);
       if (!details || typeof details !== "object" || Array.isArray(details)) throw new Error("invalid failure details");
       const record = details as Record<string, unknown>;

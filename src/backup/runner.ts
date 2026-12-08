@@ -1005,22 +1005,35 @@ async function deleteTrackedBackup(
     if (!selected) throw new Error("备份文件已不存在，请刷新列表。");
     if (selected.sha256 !== expectedSha256) throw new Error("备份校验值已变化，请刷新列表后重试。");
     const remaining = artifacts.filter(artifact => artifact.name !== name);
+    const retentionCleared =
+      state.lastErrorStage === "retention" &&
+      state.instanceId !== null &&
+      remaining.every(artifact => artifact.status === "verified" && artifact.instanceId === state.instanceId);
+    const clearedError = retentionCleared
+      ? { lastErrorAt: null, lastErrorStage: null as BackupState["lastErrorStage"] }
+      : { lastErrorAt: state.lastErrorAt, lastErrorStage: state.lastErrorStage };
     if (state.backupName === name) {
       const replacement = remaining.find(artifact => artifact.status === "verified" && artifact.instanceId === state.instanceId);
       // Change the pointer before unlinking so an interrupted deletion cannot leave it dangling.
       const next: BackupState = replacement ? {
-        ...state, backupName: replacement.name, backupSha256: replacement.sha256, backupSizeBytes: replacement.sizeBytes,
+        ...state, ...clearedError, backupName: replacement.name, backupSha256: replacement.sha256, backupSizeBytes: replacement.sizeBytes,
         instanceId: replacement.instanceId, schemaVersion: replacement.schemaVersion,
         lastSuccessAt: Date.parse(replacement.createdAt), retainedCount: remaining.length, backupRequired: true,
       } : {
         ...emptyBackupState, intervalMilliseconds: config.intervalMilliseconds, keepCount: config.keepCount,
-        lastAttemptAt: state.lastAttemptAt, lastErrorAt: state.lastErrorAt, lastErrorStage: state.lastErrorStage, backupRequired: true,
+        lastAttemptAt: state.lastAttemptAt, ...clearedError, backupRequired: true,
       };
       writeBackupState(config.backupDirectory, next);
     }
     const deleted = operations.deleteArtifact(config.backupDirectory, name, expectedSha256);
     if (state.backupName !== name && state.backupName !== null) {
-      writeBackupState(config.backupDirectory, { ...state, retainedCount: remaining.length });
+      const next: BackupState = remaining.length > 0
+        ? { ...state, ...clearedError, retainedCount: remaining.length }
+        : {
+            ...emptyBackupState, intervalMilliseconds: config.intervalMilliseconds, keepCount: config.keepCount,
+            lastAttemptAt: state.lastAttemptAt, ...clearedError, backupRequired: true,
+          };
+      writeBackupState(config.backupDirectory, next);
     }
     return deleted;
   });

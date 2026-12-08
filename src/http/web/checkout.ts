@@ -64,6 +64,10 @@ export function checkoutLogoPath(checkoutToken: string): string {
   return `${checkoutApiPath(checkoutToken)}/logo.png`;
 }
 
+export function isCheckoutFrontendReady(): boolean {
+  return checkoutFrontend !== null;
+}
+
 export function renderCheckoutPage(input: CheckoutPageInput): string {
   validateInput(input);
   if (!checkoutFrontend)
@@ -136,7 +140,7 @@ export function renderCheckoutPage(input: CheckoutPageInput): string {
   const initialVisualState = initialCheckoutState(initial);
   const titleSystemName = orderDisplay?.name ?? initial.systemName ?? "PerPay";
   const titleSubject =
-    order && showMerchantOrderNo
+    initialVisualState !== "UNAVAILABLE" && order && showMerchantOrderNo
       ? order.merchantOrderNo
       : messages.states[initialVisualState].heading;
   const title =

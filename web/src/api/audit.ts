@@ -63,10 +63,10 @@ export function auditEventsQuery(filters: AuditFilters, cursor?: string) {
       query: { ...filters, limit: 50, ...(cursor ? { cursor } : {}) },
     })),
     placeholderData: keepPreviousData,
-    // Keep the user's snapshot when returning from a detail or another window.
-    // An explicit refresh invalidates this filter's pages and returns to page one.
+    // Keep the active page snapshot stable during focus changes, but always fetch fresh
+    // rows when the user navigates back to the audit log page.
     staleTime: Infinity,
-    refetchOnMount: true,
+    refetchOnMount: "always",
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });

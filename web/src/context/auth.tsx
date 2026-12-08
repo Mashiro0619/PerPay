@@ -128,6 +128,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [forceSignedOut]);
 
   const markInitialized = useCallback(() => {
+    queryClient.setQueryData<AdminSession | null>(sessionKey, (prev) => prev ?? null);
     setInitialized(true);
     setSetupTokenRequired(false);
     const meta = document.querySelector<HTMLMetaElement>('meta[name="perpay-initialized"]');
@@ -210,9 +211,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return task;
   }, [clearNonSessionCache]);
 
+  const refetchSessionFn = sessionQuery.refetch;
   const retrySession = useCallback(() => {
-    void sessionQuery.refetch();
-  }, [sessionQuery]);
+    void refetchSessionFn();
+  }, [refetchSessionFn]);
 
   const clearExpiredNotice = useCallback(() => setExpiredNotice(null), []);
 

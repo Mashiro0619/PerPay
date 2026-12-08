@@ -60,7 +60,12 @@ export function switchScopePath(pathname: string, nextClientId: string | null): 
     if (sub === "/settings/checkout" || sub === "/settings/display") {
       return `${base}/settings/checkout`;
     }
-    if (sub === "/settings/integration" || sub === "/settings/collection") {
+    if (
+      sub === "/settings/integration" ||
+      sub === "/settings/collection" ||
+      sub === "/settings/policy" ||
+      sub === "/settings/orders"
+    ) {
       return `${base}${sub}`;
     }
     return `${base}/settings`;

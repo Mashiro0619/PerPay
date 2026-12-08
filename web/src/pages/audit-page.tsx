@@ -1,16 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useParams, useSearchParams } from "react-router";
-import { DownloadIcon, SlidersHorizontalIcon, XIcon } from "lucide-react";
+import { DownloadIcon, RefreshCwIcon, SlidersHorizontalIcon, XIcon } from "lucide-react";
 import { cn } from "cn";
 import {
   AUDIT_ACTIVITY_ONLY_CATEGORIES,
   auditEventsQuery,
+  auditMetadataKey,
   auditMetadataQuery,
   isAuditActivityIncluded,
   readAuditFilters,
 } from "@/api/audit";
-import { api, csvResult } from "@/api/client";
+import { api, csvResult, queryClient } from "@/api/client";
 import { CopyText } from "@/components/copy-text";
 import {
   ColumnToggleButton,
@@ -26,11 +27,11 @@ import { PageShell } from "@/components/page-header";
 import {
   PageToolbar,
   TOOLBAR_CONTROL_CLS,
-  ToolbarDateRange,
   ToolbarResetButton,
   ToolbarSearch,
   ToolbarSelect,
 } from "@/components/page-toolbar";
+import { ToolbarDateRange } from "@/components/toolbar-date-range";
 import { StatusPill } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button, ButtonBusyContent } from "@/components/ui/button";
@@ -600,6 +601,26 @@ export function AuditPage() {
               hiddenIds={hiddenColumns}
               onToggle={toggleColumn}
             />
+            <Button
+              type="button"
+              variant="outline"
+              className={TOOLBAR_CONTROL_CLS}
+              disabled={listQuery.isFetching}
+              onClick={() => {
+                paging.reset();
+                void Promise.all([
+                  queryClient.invalidateQueries({ queryKey: ["audit-events"] }),
+                  queryClient.invalidateQueries({ queryKey: auditMetadataKey }),
+                ]);
+              }}
+            >
+              <RefreshCwIcon
+                data-icon="inline-start"
+                aria-hidden="true"
+                className={listQuery.isFetching ? "animate-spin" : undefined}
+              />
+              刷新
+            </Button>
             <Button
               type="button"
               variant="outline"

@@ -27,7 +27,9 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { toast } from "@/components/ui/toast";
-import { checkoutLogoDataUrl, processCheckoutLogoFile } from "@/lib/logo-png";
+import { LogoPngCanvas } from "@/components/logo-png-canvas";
+import { processCheckoutLogoFile } from "@/lib/logo-png";
+import { parseCheckoutLogoPngStructure } from "../../../../src/shared/checkout-logo";
 import {
   CHECKOUT_AUTO_RETURN_MAX_SECONDS,
   CHECKOUT_AUTO_RETURN_MIN_SECONDS,
@@ -271,7 +273,11 @@ export function CheckoutStudio({
     patch({ [field]: next.slice(0, CHECKOUT_TEXT_MAX_LENGTH) });
   };
 
-  const logoSrc = checkoutLogoDataUrl(display.checkout_logo_png_base64);
+  const logoBase64 =
+    display.checkout_logo_png_base64 &&
+    parseCheckoutLogoPngStructure(display.checkout_logo_png_base64)
+      ? display.checkout_logo_png_base64
+      : null;
   const hasHelpUrl = Boolean(display.checkout_help_url?.trim());
   const customizedCopyCount = [
     display.checkout_notice,
@@ -408,11 +414,12 @@ export function CheckoutStudio({
                 <Field>
                   <FieldLabel>品牌 Logo（可选）</FieldLabel>
                   <div className="flex items-center gap-3">
-                    {logoSrc ? (
-                      <img
-                        src={logoSrc}
+                    {logoBase64 ? (
+                      <LogoPngCanvas
+                        base64={logoBase64}
                         alt="当前 Logo 预览"
-                        className="size-10 rounded-lg border border-border/80 bg-card object-contain p-0.5"
+                        fit="contain"
+                        className="size-10 rounded-lg border border-border/80 bg-card p-0.5"
                       />
                     ) : (
                       <div className="flex size-10 items-center justify-center rounded-lg border border-border/80 bg-muted/60 text-xs text-muted-foreground">
@@ -437,10 +444,10 @@ export function CheckoutStudio({
                     >
                       <ButtonBusyContent pending={uploadingLogo} pendingLabel="处理中…">
                         <UploadIcon data-icon="inline-start" aria-hidden="true" />
-                        {logoSrc ? "更换" : "上传图片"}
+                        {logoBase64 ? "更换" : "上传图片"}
                       </ButtonBusyContent>
                     </Button>
-                    {logoSrc && (
+                    {logoBase64 && (
                       <Button
                         type="button"
                         variant="ghost"

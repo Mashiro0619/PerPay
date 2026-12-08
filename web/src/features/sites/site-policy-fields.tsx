@@ -519,10 +519,13 @@ export function CollectionRoutingCard({
   };
 
   const setWeight = (accountId: string, weight: number) => {
+    const safeWeight = Number.isFinite(weight)
+      ? Math.min(1_000_000, Math.max(1, Math.trunc(weight)))
+      : 1;
     onChange({
       ...value,
       accounts: value.accounts.map((a) =>
-        a.account_id === accountId ? { ...a, weight: Math.max(1, weight) } : a,
+        a.account_id === accountId ? { ...a, weight: safeWeight } : a,
       ),
     });
   };

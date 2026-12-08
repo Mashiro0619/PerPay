@@ -1,16 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useSearchParams } from "react-router";
-import {
-  Area,
-  AreaChart,
-  Bar,
-  BarChart,
-  CartesianGrid,
-  ReferenceLine,
-  XAxis,
-  YAxis,
-} from "recharts";
 import {
   AlertTriangleIcon,
   AreaChartIcon,
@@ -46,12 +36,6 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import {
-  ChartContainer,
-  ChartTooltip,
-  type ChartConfig,
-} from "@/components/ui/chart";
-import { Label } from "@/components/ui/label";
-import {
   Select,
   SelectContent,
   SelectGroup,
@@ -73,6 +57,10 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useWorkspace } from "@/context/workspace";
 import { OrderDetailView } from "@/features/orders/order-detail-view";
+import type {
+  OverviewDailyPoint as DailyPoint,
+  OverviewMetricMode as MetricMode,
+} from "@/features/overview/overview-trend-chart";
 import { useScrollFade } from "@/hooks/use-scroll-fade";
 import {
   compactDateTime,
@@ -93,26 +81,10 @@ import { scopedPath, siteBasePath, workItemDetailPath } from "@/lib/scope";
 import { fetchAnalytics, fetchOrders, fetchWorkItems } from "@/lib/site-api";
 import { beijingDate } from "../../../src/shared/created-dates";
 
-type RangeDays = "90" | "30" | "7";
-type MetricMode = "amount" | "orders" | "webhooks";
-type OverviewTab = "orders" | "work-items" | "sites" | "daily";
+const OverviewTrendChart = lazy(() => import("@/features/overview/overview-trend-chart"));
 
-interface DailyPoint {
-  date: string;
-  day: string;
-  amountYuan: number;
-  confirmed_amount_cents: number;
-  orders_created: number;
-  confirmations: number;
-  notifications_acknowledged: number;
-  notifications_failed: number;
-  cumAmountCents: number;
-  cumAmountYuan: number;
-  cumOrdersCreated: number;
-  cumConfirmations: number;
-  cumAck: number;
-  cumFailed: number;
-}
+type RangeDays = "90" | "30" | "7";
+type OverviewTab = "orders" | "work-items" | "sites" | "daily";
 
 const RANGE_ITEMS: Array<{ value: RangeDays; label: string }> = [
   { value: "7", label: "近 7 天" },
@@ -135,27 +107,6 @@ const CHART_TYPE_ITEMS: Array<{
   { value: "BAR", label: "柱状图", icon: BarChart3Icon },
   { value: "CUMULATIVE", label: "累计图", icon: TrendingUpIcon },
 ];
-
-const chartConfig: ChartConfig = {
-  amountYuan: { label: "确认金额", color: "var(--primary)" },
-  cumAmountYuan: { label: "累计确认金额", color: "var(--primary)" },
-  orders_created: { label: "创建订单", color: "var(--chart-2)" },
-  cumOrdersCreated: { label: "累计创建订单", color: "var(--chart-2)" },
-  confirmations: { label: "确认收款", color: "var(--primary)" },
-  cumConfirmations: { label: "累计确认收款", color: "var(--primary)" },
-  notifications_acknowledged: { label: "通知送达", color: "var(--primary)" },
-  cumAck: { label: "累计通知送达", color: "var(--primary)" },
-  notifications_failed: { label: "通知失败", color: "var(--danger-foreground)" },
-  cumFailed: { label: "累计通知失败", color: "var(--danger-foreground)" },
-};
-
-const integerFormatter = new Intl.NumberFormat("zh-CN");
-
-function formatAxisYuan(value: number): string {
-  if (Math.abs(value) >= 100_000) return `¥${integerFormatter.format(Math.round(value / 10_000))}万`;
-  if (Math.abs(value) >= 10_000) return `¥${(value / 10_000).toFixed(1).replace(/\.0$/, "")}万`;
-  return `¥${integerFormatter.format(Math.round(value))}`;
-}
 
 function shortDateLabel(isoDate: string): string {
   const parts = isoDate.split("-");
@@ -213,144 +164,6 @@ function workItemIsDanger(item: AdminWorkItem): boolean {
   return false;
 }
 
-/** Rich CSP-safe Recharts tooltip showing fixed 2-decimal currency and daily context. */
-function OverviewTooltip({
-  active,
-  payload,
-  metric,
-  todayIso,
-  cumulative = false,
-}: {
-  active?: boolean;
-  payload?: ReadonlyArray<{ payload?: DailyPoint }>;
-  metric: MetricMode;
-  todayIso: string;
-  cumulative?: boolean;
-}) {
-  if (!active || !payload?.length) return null;
-  const point = payload[0]?.payload;
-  if (!point) return null;
-  const isToday = point.date === todayIso;
-  const dayRate =
-    point.orders_created > 0
-      ? Math.round((point.confirmations / point.orders_created) * 100)
-      : null;
-
-  return (
-    <div className="min-w-44 rounded-lg border border-border/80 bg-popover px-3 py-2 text-xs text-popover-foreground shadow-md">
-      <div className="mb-1.5 flex items-center justify-between gap-3 border-b border-border/60 pb-1">
-        <span className="font-mono font-medium tabular-nums">{point.date}</span>
-        {isToday && <span className="text-[11px] text-muted-foreground">今日进行中</span>}
-      </div>
-      {metric === "amount" ? (
-        <div className="flex flex-col gap-1 tabular-nums">
-          {cumulative ? (
-            <>
-              <div className="flex items-center justify-between gap-4">
-                <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-                  <span aria-hidden="true" className="size-2 rounded-full bg-primary" />
-                  截至当日累计
-                </span>
-                <span className="font-semibold text-foreground">
-                  {money(point.cumAmountCents)}
-                </span>
-              </div>
-              <div className="flex items-center justify-between gap-4 text-[11px] text-muted-foreground">
-                <span>当日新增</span>
-                <span className="font-medium text-foreground">
-                  {money(point.confirmed_amount_cents)}
-                </span>
-              </div>
-            </>
-          ) : (
-            <div className="flex items-center justify-between gap-4">
-              <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-                <span aria-hidden="true" className="size-2 rounded-full bg-primary" />
-                确认金额
-              </span>
-              <span className="font-semibold text-foreground">
-                {money(point.confirmed_amount_cents)}
-              </span>
-            </div>
-          )}
-          <div className="flex items-center justify-between gap-4 text-[11px] text-muted-foreground">
-            <span>{cumulative ? "当日确认 / 创建" : "确认 / 创建"}</span>
-            <span>
-              {count(point.confirmations)} / {count(point.orders_created)} 笔
-              {dayRate !== null ? ` · ${dayRate}%` : ""}
-            </span>
-          </div>
-        </div>
-      ) : metric === "orders" ? (
-        <div className="flex flex-col gap-1 tabular-nums">
-          <div className="flex items-center justify-between gap-4">
-            <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-              <span aria-hidden="true" className="size-2 rounded-full bg-primary" />
-              {cumulative ? "截至当日累计确认" : "确认收款"}
-            </span>
-            <span className="font-semibold text-foreground">
-              {count(cumulative ? point.cumConfirmations : point.confirmations)} 笔
-            </span>
-          </div>
-          <div className="flex items-center justify-between gap-4">
-            <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-              <span aria-hidden="true" className="size-2 rounded-full bg-chart-2" />
-              {cumulative ? "截至当日累计创建" : "创建订单"}
-            </span>
-            <span className="font-medium text-foreground">
-              {count(cumulative ? point.cumOrdersCreated : point.orders_created)} 笔
-            </span>
-          </div>
-          <div className="flex items-center justify-between gap-4 text-[11px] text-muted-foreground">
-            <span>{cumulative ? "当日新增" : "当日金额"}</span>
-            <span>
-              {cumulative
-                ? `${count(point.confirmations)} / ${count(point.orders_created)} 笔`
-                : money(point.confirmed_amount_cents)}
-            </span>
-          </div>
-        </div>
-      ) : (
-        <div className="flex flex-col gap-1 tabular-nums">
-          <div className="flex items-center justify-between gap-4">
-            <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-              <span aria-hidden="true" className="size-2 rounded-full bg-primary" />
-              {cumulative ? "截至当日累计送达" : "通知送达"}
-            </span>
-            <span className="font-semibold text-foreground">
-              {count(cumulative ? point.cumAck : point.notifications_acknowledged)} 笔
-            </span>
-          </div>
-          <div className="flex items-center justify-between gap-4">
-            <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-              <span aria-hidden="true" className="size-2 rounded-full bg-danger-foreground" />
-              {cumulative ? "截至当日累计失败" : "通知失败"}
-            </span>
-            <span
-              className={cn(
-                "font-medium",
-                (cumulative ? point.cumFailed : point.notifications_failed) > 0
-                  ? "text-danger-foreground"
-                  : "text-foreground",
-              )}
-            >
-              {count(cumulative ? point.cumFailed : point.notifications_failed)} 笔
-            </span>
-          </div>
-          {cumulative && (
-            <div className="flex items-center justify-between gap-4 text-[11px] text-muted-foreground">
-              <span>当日新增</span>
-              <span>
-                {count(point.notifications_acknowledged)} 送达 / {count(point.notifications_failed)} 失败
-              </span>
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
 const KPI_CARD_BASE =
   "@container/card gap-3 bg-card py-4 shadow-xs [--card-spacing:--spacing(4)] has-data-[slot=card-footer]:pb-4 sm:gap-4 sm:py-5 sm:[--card-spacing:--spacing(5)] sm:has-data-[slot=card-footer]:pb-5";
 
@@ -402,7 +215,7 @@ export function OverviewPage() {
   const chartType = chartParam ?? defaultChartType;
   const hasReadyAccount = accounts.some((a) => a.enabled && a.configured);
   const isCumulative = chartType === "CUMULATIVE";
-  const todayIso = useMemo(() => beijingDate(), []);
+  const todayIso = beijingDate();
 
   const analyticsQuery = useQuery({
     queryKey: ["analytics", siteId ?? "all", rangeNum],
@@ -412,7 +225,7 @@ export function OverviewPage() {
 
   const siteOverviewQuery = useQuery({
     queryKey: ["site-overview", rangeNum],
-    enabled: !siteId,
+    enabled: !siteId && tableTab === "sites",
     queryFn: ({ signal }) =>
       result(
         api.listSiteOverview({
@@ -425,6 +238,7 @@ export function OverviewPage() {
 
   const workItemsQuery = useQuery({
     queryKey: ["overview-work-items", siteId ?? "all"],
+    enabled: tableTab === "work-items",
     placeholderData: keepPreviousData,
     queryFn: ({ signal }) =>
       fetchWorkItems(
@@ -436,6 +250,7 @@ export function OverviewPage() {
 
   const recentOrdersQuery = useQuery({
     queryKey: ["overview-recent-orders", siteId ?? "all"],
+    enabled: tableTab === "orders",
     placeholderData: keepPreviousData,
     queryFn: ({ signal }) =>
       fetchOrders(
@@ -605,21 +420,6 @@ export function OverviewPage() {
         status.reconciliation.state === "stopped" ||
         status.webhook.state === "degraded" ||
         status.webhook.state === "stopped"),
-  );
-
-  const yAxisWidth = metric === "amount" ? (isCumulative ? 64 : 60) : isCumulative ? 44 : 38;
-  const commonXAxis = (
-    <XAxis dataKey="day" tickLine={false} axisLine={false} tickMargin={8} minTickGap={30} />
-  );
-  const commonYAxis = (
-    <YAxis
-      tickLine={false}
-      axisLine={false}
-      width={yAxisWidth}
-      tickFormatter={(v: number) =>
-        metric === "amount" ? formatAxisYuan(v) : integerFormatter.format(v)
-      }
-    />
   );
 
   return (
@@ -1388,161 +1188,16 @@ export function OverviewPage() {
                 analyticsQuery.isPlaceholderData && "opacity-65",
               )}
             >
-              <ChartContainer config={chartConfig} className="aspect-auto h-[220px] w-full sm:h-[250px]">
-                {chartType === "BAR" ? (
-                  <BarChart data={chartData} margin={{ left: 2, right: 8, top: 8, bottom: 0 }}>
-                    <CartesianGrid vertical={false} />
-                    {commonXAxis}
-                    {commonYAxis}
-                    {metric === "amount" && dailyStats && dailyStats.avgAmountYuan > 0 && (
-                      <ReferenceLine
-                        y={dailyStats.avgAmountYuan}
-                        stroke="var(--muted-foreground)"
-                        strokeOpacity={0.45}
-                        strokeDasharray="4 4"
-                      />
-                    )}
-                    <ChartTooltip
-                      cursor={{ fill: "var(--muted)", opacity: 0.45 }}
-                      content={<OverviewTooltip metric={metric} todayIso={todayIso} />}
-                    />
-                    {metric === "amount" ? (
-                      <Bar
-                        dataKey="amountYuan"
-                        name="确认金额"
-                        isAnimationActive={false}
-                        fill="var(--primary)"
-                        radius={[4, 4, 0, 0]}
-                        maxBarSize={28}
-                      />
-                    ) : metric === "orders" ? (
-                      <>
-                        <Bar
-                          dataKey="orders_created"
-                          name="创建订单"
-                          isAnimationActive={false}
-                          fill="var(--chart-2)"
-                          fillOpacity={0.35}
-                          radius={[4, 4, 0, 0]}
-                          maxBarSize={20}
-                        />
-                        <Bar
-                          dataKey="confirmations"
-                          name="确认收款"
-                          isAnimationActive={false}
-                          fill="var(--primary)"
-                          radius={[4, 4, 0, 0]}
-                          maxBarSize={20}
-                        />
-                      </>
-                    ) : (
-                      <>
-                        <Bar
-                          dataKey="notifications_acknowledged"
-                          name="通知送达"
-                          isAnimationActive={false}
-                          fill="var(--primary)"
-                          radius={[4, 4, 0, 0]}
-                          maxBarSize={20}
-                        />
-                        <Bar
-                          dataKey="notifications_failed"
-                          name="通知失败"
-                          isAnimationActive={false}
-                          fill="var(--danger-foreground)"
-                          radius={[4, 4, 0, 0]}
-                          maxBarSize={20}
-                        />
-                      </>
-                    )}
-                  </BarChart>
-                ) : (
-                  <AreaChart data={chartData} margin={{ left: 2, right: 8, top: 8, bottom: 0 }}>
-                    <defs>
-                      <linearGradient id="fillOverviewPrimary" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor="var(--primary)" stopOpacity={0.26} />
-                        <stop offset="95%" stopColor="var(--primary)" stopOpacity={0.01} />
-                      </linearGradient>
-                      <linearGradient id="fillOverviewSecondary" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor="var(--chart-2)" stopOpacity={0.2} />
-                        <stop offset="95%" stopColor="var(--chart-2)" stopOpacity={0.01} />
-                      </linearGradient>
-                      <linearGradient id="fillOverviewDanger" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor="var(--danger-foreground)" stopOpacity={0.22} />
-                        <stop offset="95%" stopColor="var(--danger-foreground)" stopOpacity={0.01} />
-                      </linearGradient>
-                    </defs>
-                    <CartesianGrid vertical={false} />
-                    {commonXAxis}
-                    {commonYAxis}
-                    {!isCumulative && metric === "amount" && dailyStats && dailyStats.avgAmountYuan > 0 && (
-                      <ReferenceLine
-                        y={dailyStats.avgAmountYuan}
-                        stroke="var(--muted-foreground)"
-                        strokeOpacity={0.45}
-                        strokeDasharray="4 4"
-                      />
-                    )}
-                    <ChartTooltip
-                      cursor={{ stroke: "var(--border)", strokeDasharray: "3 3" }}
-                      content={<OverviewTooltip metric={metric} todayIso={todayIso} cumulative={isCumulative} />}
-                    />
-                    {metric === "amount" ? (
-                      <Area
-                        type="monotone"
-                        dataKey={isCumulative ? "cumAmountYuan" : "amountYuan"}
-                        name={isCumulative ? "累计确认金额" : "确认金额"}
-                        isAnimationActive={false}
-                        stroke="var(--primary)"
-                        strokeWidth={1.75}
-                        fill="url(#fillOverviewPrimary)"
-                      />
-                    ) : metric === "orders" ? (
-                      <>
-                        <Area
-                          type="monotone"
-                          dataKey={isCumulative ? "cumOrdersCreated" : "orders_created"}
-                          name={isCumulative ? "累计创建订单" : "创建订单"}
-                          isAnimationActive={false}
-                          stroke="var(--chart-2)"
-                          strokeWidth={1.4}
-                          fill="url(#fillOverviewSecondary)"
-                        />
-                        <Area
-                          type="monotone"
-                          dataKey={isCumulative ? "cumConfirmations" : "confirmations"}
-                          name={isCumulative ? "累计确认收款" : "确认收款"}
-                          isAnimationActive={false}
-                          stroke="var(--primary)"
-                          strokeWidth={1.75}
-                          fill="url(#fillOverviewPrimary)"
-                        />
-                      </>
-                    ) : (
-                      <>
-                        <Area
-                          type="monotone"
-                          dataKey={isCumulative ? "cumAck" : "notifications_acknowledged"}
-                          name={isCumulative ? "累计通知送达" : "通知送达"}
-                          isAnimationActive={false}
-                          stroke="var(--primary)"
-                          strokeWidth={1.75}
-                          fill="url(#fillOverviewPrimary)"
-                        />
-                        <Area
-                          type="monotone"
-                          dataKey={isCumulative ? "cumFailed" : "notifications_failed"}
-                          name={isCumulative ? "累计通知失败" : "通知失败"}
-                          isAnimationActive={false}
-                          stroke="var(--danger-foreground)"
-                          strokeWidth={1.5}
-                          fill="url(#fillOverviewDanger)"
-                        />
-                      </>
-                    )}
-                  </AreaChart>
-                )}
-              </ChartContainer>
+              <Suspense fallback={<Skeleton className="h-[220px] w-full rounded-lg sm:h-[250px]" />}>
+                <OverviewTrendChart
+                  chartType={chartType}
+                  chartData={chartData}
+                  metric={metric}
+                  isCumulative={isCumulative}
+                  avgAmountYuan={dailyStats?.avgAmountYuan ?? 0}
+                  todayIso={todayIso}
+                />
+              </Suspense>
             </div>
           )}
         </CardContent>
@@ -1555,9 +1210,9 @@ export function OverviewPage() {
         className="w-full flex-col justify-start gap-3 sm:gap-4"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <Label className="sr-only">选择总览明细视图</Label>
           <TabsList
             ref={tabScrollRef}
+            aria-label="选择总览明细视图"
             className="admin-scroll-fade max-w-full flex-nowrap justify-start overflow-x-auto **:data-[slot=badge]:h-5 **:data-[slot=badge]:min-w-5 **:data-[slot=badge]:rounded-full **:data-[slot=badge]:px-1.5"
           >
             <TabsTrigger value="orders" className="shrink-0">

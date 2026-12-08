@@ -6,6 +6,7 @@ import type { CheckoutInitial } from "../../shared/checkout-view.ts";
 interface ManifestEntry {
   file: string;
   css?: string[];
+  assets?: string[];
   imports?: string[];
   dynamicImports?: string[];
   isEntry?: boolean;
@@ -48,23 +49,28 @@ export function loadCheckoutFrontend() {
     return url;
   }
   const visited = new Set<string>();
-  function collect(item: ManifestEntry) {
+  const styleSet = new Set<string>();
+  function collect(item: ManifestEntry, includeStaticStyles: boolean) {
     if (visited.has(item.file)) return;
     visited.add(item.file);
     add(item.file);
-    for (const css of item.css ?? []) add(css);
+    for (const css of item.css ?? []) {
+      const url = add(css);
+      if (includeStaticStyles) styleSet.add(url);
+    }
+    for (const asset of item.assets ?? []) add(asset);
     for (const id of item.imports ?? []) {
       const dependency = manifest[id];
       if (!dependency) throw new Error("checkout manifest dependency missing");
-      collect(dependency);
+      collect(dependency, includeStaticStyles);
     }
     for (const id of item.dynamicImports ?? []) {
       const dependency = manifest[id];
       if (!dependency) throw new Error("checkout manifest dynamic dependency missing");
-      collect(dependency);
+      collect(dependency, false);
     }
   }
-  collect(entry);
+  collect(entry, true);
   const theme = readFileSync(new URL("theme.js", root));
   const themeUrl =
     "/assets/checkout/theme-" +
@@ -76,7 +82,7 @@ export function loadCheckoutFrontend() {
     etag: '"' + createHash("sha256").update(theme).digest("base64url") + '"',
   });
   const script = "/assets/checkout/" + entry.file;
-  const styles = (entry.css ?? []).map((file) => "/assets/checkout/" + file);
+  const styles = [...styleSet];
   let renderer: ((initial: CheckoutInitial) => string) | undefined;
   return {
     assets,

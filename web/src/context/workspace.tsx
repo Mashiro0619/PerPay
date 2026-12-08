@@ -163,13 +163,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [siteMap],
   );
 
+  const refetchStatusFn = statusQuery.refetch;
   const refetchStatus = useCallback(() => {
-    void statusQuery.refetch();
-  }, [statusQuery]);
+    void refetchStatusFn();
+  }, [refetchStatusFn]);
 
+  const refetchSettingsFn = settingsQuery.refetch;
   const refetchSettings = useCallback(() => {
-    void settingsQuery.refetch();
-  }, [settingsQuery]);
+    void refetchSettingsFn();
+  }, [refetchSettingsFn]);
 
   const openTestPayment = useCallback(
     (defaultSiteId?: string | null) => {

@@ -734,11 +734,16 @@ export class RuntimeController {
   }
 
   async #stopPaymentSchedulers(): Promise<void> {
-    for (const [id, worker] of this.#accountWorkers) {
+    const failures: unknown[] = [];
+    for (const [id, worker] of [...this.#accountWorkers]) {
       worker.manualScanner.invalidate();
-      await worker.scheduler.stop();
-      this.#pausedAccountHealth.set(id, { enabled: true, paymentRevision: worker.account.revision, ...worker.scheduler.health() });
-      this.#accountWorkers.delete(id);
+      try {
+        await worker.scheduler.stop();
+        this.#pausedAccountHealth.set(id, { enabled: true, paymentRevision: worker.account.revision, ...worker.scheduler.health() });
+        this.#accountWorkers.delete(id);
+      } catch (error) {
+        failures.push(error);
+      }
     }
     this.#ledgerManualScanner.invalidate();
     const reconciliation = this.#reconciliationScheduler;
@@ -750,8 +755,10 @@ export class RuntimeController {
     } catch (error) {
       this.#reconciliationScheduler = reconciliation;
       this.#reconciliationRevision = reconciliationRevision;
-      throw error;
+      failures.push(error);
     }
+    if (failures.length === 1) throw failures[0];
+    if (failures.length > 1) throw new AggregateError(failures, "payment schedulers could not be stopped");
   }
 
   async #stopWebhookScheduler(): Promise<void> {

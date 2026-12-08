@@ -18,6 +18,7 @@ import {
   Trash2Icon,
 } from "lucide-react";
 import {
+  ApiError,
   api,
   queryClient,
   result,
@@ -190,8 +191,11 @@ export function SystemPage() {
     ]);
   }, [serverActiveJob, serverLatestJob, trackedJobId]);
 
+  const isInFlightJob = (job: MaintenanceJob | null | undefined): boolean =>
+    job?.status === "QUEUED" || job?.status === "RUNNING";
+
   const activeJob =
-    (trackedJob?.status === "RUNNING" ? trackedJob : null) ??
+    (isInFlightJob(trackedJob) ? trackedJob : null) ??
     serverActiveJob ??
     (trackedJob &&
     (!serverLatestJob ||
@@ -200,7 +204,13 @@ export function SystemPage() {
       ? trackedJob
       : serverLatestJob) ??
     null;
+  const maintenanceRunning = isInFlightJob(activeJob);
+  const maintenanceActionBusy = jobBusy || maintenanceRunning;
   const requiresRelogin = maintenanceJobRequiresLogin(activeJob);
+  const maintenanceUnauthorizedHold =
+    restoreHold !== null &&
+    maintenanceQuery.error instanceof ApiError &&
+    maintenanceQuery.error.status === 401;
 
   const handleStartBackup = async () => {
     setJobBusy(true);
@@ -573,7 +583,7 @@ export function SystemPage() {
                       </DropdownMenuItem>
                       {canMutate && (
                         <DropdownMenuItem
-                          disabled={jobBusy}
+                          disabled={maintenanceActionBusy}
                           onClick={() => setRestoreTarget(f)}
                         >
                           <RotateCcwIcon aria-hidden="true" />
@@ -587,7 +597,7 @@ export function SystemPage() {
                         <DropdownMenuGroup>
                           <DropdownMenuItem
                             variant="destructive"
-                            disabled={jobBusy}
+                            disabled={maintenanceActionBusy}
                             onClick={() => setDeleteBackupTarget(f)}
                           >
                             <Trash2Icon aria-hidden="true" />
@@ -683,7 +693,40 @@ export function SystemPage() {
           </AlertDescription>
         </Alert>
       )}
-      {activeJob && (activeJob.status === "RUNNING" || activeJob.status === "FAILED" || requiresRelogin) && (
+      {maintenanceUnauthorizedHold && (
+        <Alert variant="destructive">
+          <AlertTriangleIcon aria-hidden="true" />
+          <AlertTitle>登录会话已因数据库恢复失效</AlertTitle>
+          <AlertDescription>
+            当前无法读取维护任务状态，请重新登录以继续操作。
+          </AlertDescription>
+          <AlertAction>
+            <Button
+              type="button"
+              size="xs"
+              onClick={() => {
+                setRestoreSessionHold(null);
+                forceSignedOut("数据库恢复已完成，请重新登录。");
+                void navigate("/login", { replace: true });
+              }}
+            >
+              重新登录
+            </Button>
+          </AlertAction>
+        </Alert>
+      )}
+      {maintenanceQuery.error && !maintenanceUnauthorizedHold && (
+        <ErrorState
+          title="无法获取维护任务状态"
+          error={maintenanceQuery.error}
+          onRetry={() => void maintenanceQuery.refetch()}
+        />
+      )}
+      {activeJob &&
+        (activeJob.status === "QUEUED" ||
+          activeJob.status === "RUNNING" ||
+          activeJob.status === "FAILED" ||
+          requiresRelogin) && (
         <Alert variant={activeJob.status === "FAILED" ? "destructive" : "default"}>
           <AlertTitle className="flex items-center gap-2">
             <span>{MAINTENANCE_KIND_LABEL[activeJob.kind] ?? activeJob.kind}</span>
@@ -892,10 +935,10 @@ export function SystemPage() {
               type="button"
               variant="outline"
               size="sm"
-              disabled={jobBusy}
+              disabled={maintenanceActionBusy}
               onClick={() => void handleStartBackup()}
             >
-              {jobBusy ? (
+              {maintenanceActionBusy ? (
                 <Spinner data-icon="inline-start" aria-hidden="true" />
               ) : (
                 <DatabaseBackupIcon data-icon="inline-start" aria-hidden="true" />
@@ -964,7 +1007,7 @@ export function SystemPage() {
                       type="button"
                       variant="outline"
                       size="xs"
-                      disabled={!f.sha256 || jobBusy}
+                      disabled={!f.sha256 || maintenanceActionBusy}
                       onClick={() => setRestoreTarget(f)}
                     >
                       <RotateCcwIcon data-icon="inline-start" aria-hidden="true" />
@@ -975,7 +1018,7 @@ export function SystemPage() {
                       variant="ghost"
                       size="xs"
                       className="ml-auto text-danger-foreground hover:bg-danger/50 hover:text-danger-foreground"
-                      disabled={!f.sha256 || jobBusy}
+                      disabled={!f.sha256 || maintenanceActionBusy}
                       onClick={() => setDeleteBackupTarget(f)}
                     >
                       <Trash2Icon data-icon="inline-start" aria-hidden="true" />

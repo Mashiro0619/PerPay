@@ -170,9 +170,15 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
     showProductName: initial.showProductName,
   });
   const showLocaleToggle = display.show_locale_toggle;
-  if (showLocaleToggle) localeToggleWasEnabled.current = true;
+  const [localeToggleSeen, setLocaleToggleSeen] = useState(showLocaleToggle);
+  useEffect(() => {
+    if (showLocaleToggle) {
+      localeToggleWasEnabled.current = true;
+      setLocaleToggleSeen(true);
+    }
+  }, [showLocaleToggle]);
   const effectiveManualLocale =
-    state.initialized && (showLocaleToggle || (!order && localeToggleWasEnabled.current))
+    state.initialized && (showLocaleToggle || (!order && localeToggleSeen))
       ? manualLocale
       : null;
   const configuredLocale = order?.display?.locale;

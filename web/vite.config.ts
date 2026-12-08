@@ -37,6 +37,9 @@ export default defineConfig({
           if (/[\\/]node_modules[\\/](?:@base-ui|@floating-ui)[\\/]/.test(id)) {
             return "vendor-ui";
           }
+          if (/[\\/]node_modules[\\/](?:recharts|d3-[^\\/]+|@reduxjs[\\/]toolkit|immer|decimal\.js-light)[\\/]/.test(id)) {
+            return "vendor-charts";
+          }
         },
       },
     },

@@ -18,8 +18,9 @@ import {
 import { cn } from "cn";
 import type { SitePolicy } from "@/api/client";
 import { AlipayLogo } from "@/checkout/AlipayLogo";
+import { LogoPngCanvas } from "@/components/logo-png-canvas";
 import { QrCode } from "@/components/qr-code";
-import { checkoutLogoDataUrl } from "@/lib/logo-png";
+import { parseCheckoutLogoPngStructure } from "../../../../src/shared/checkout-logo";
 import {
   DEFAULT_CHECKOUT_BRAND_ACCENT,
   DEFAULT_CHECKOUT_DESKTOP_LAYOUT,
@@ -80,7 +81,11 @@ export function CheckoutLivePreview({
     localeOverride ??
     (display.checkout_locale === "auto" ? "zh-CN" : display.checkout_locale);
   const msg = getCheckoutMessages(resolvedLocale);
-  const logoSrc = checkoutLogoDataUrl(display.checkout_logo_png_base64);
+  const logoBase64 =
+    display.checkout_logo_png_base64 &&
+    parseCheckoutLogoPngStructure(display.checkout_logo_png_base64)
+      ? display.checkout_logo_png_base64
+      : null;
 
   const brandName = display.checkout_name.trim() || "PerPay";
   const helpLabel = display.checkout_help_label?.trim() || msg.helpDefaultLabel;
@@ -176,11 +181,12 @@ export function CheckoutLivePreview({
     <div className="flex items-center justify-between gap-2 pb-3">
       {display.checkout_show_brand ? (
         <div className="flex min-w-0 items-center gap-2">
-          {logoSrc ? (
-            <img
-              src={logoSrc}
+          {logoBase64 ? (
+            <LogoPngCanvas
+              base64={logoBase64}
               alt=""
-              className="size-6 shrink-0 rounded-md border border-border bg-card object-cover"
+              fit="cover"
+              className="size-6 shrink-0 rounded-md border border-border bg-card"
             />
           ) : (
             <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-md border border-border/80 bg-muted text-foreground">

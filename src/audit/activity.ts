@@ -202,27 +202,34 @@ export class ActivityRecorder {
     this.#flushing = true;
     try {
       const now = this.#now();
-      let httpPrunePending = this.#httpPrunePending;
-      this.#database.write(db => {
-        for (const event of this.#buffer) persistActivityEvent(db, event);
-        if (this.#httpBufferedEvents > 0 || httpPrunePending) {
-          const pruned = db.prepare(`DELETE FROM activity_events WHERE sequence IN (
-            SELECT sequence FROM activity_events WHERE ${BUDGETED_HTTP_SQL}
-            ORDER BY occurred_at DESC, sequence DESC LIMIT ? OFFSET ?)`)
-            .run(PRUNE_BATCH_SIZE, ACTIVITY_HTTP_MAX_RECORDS);
-          httpPrunePending = Number(pruned.changes) === PRUNE_BATCH_SIZE;
-        }
-        persistCaptureState(db, { ...this.status(), bufferedEvents: 0, lastFlushAt: now,
-          lastErrorCode: this.#lastErrorCode === "activity_write_failed" || this.#lastErrorCode === "activity_state_unavailable" ? null : this.#lastErrorCode }, now);
-      });
-      this.#buffer = [];
-      this.#aggregates.clear();
-      this.#bufferBytes = 0;
-      this.#httpBufferBytes = 0;
-      this.#httpBufferedEvents = 0;
-      this.#httpPrunePending = httpPrunePending;
-      this.#lastFlushAt = now;
-      if (this.#lastErrorCode === "activity_write_failed" || this.#lastErrorCode === "activity_state_unavailable") this.#lastErrorCode = null;
+      const idleClean =
+        this.#buffer.length === 0 &&
+        !this.#httpPrunePending &&
+        this.#lastErrorCode === null &&
+        this.#lastFlushAt !== null;
+      if (!idleClean) {
+        let httpPrunePending = this.#httpPrunePending;
+        this.#database.write(db => {
+          for (const event of this.#buffer) persistActivityEvent(db, event);
+          if (this.#httpBufferedEvents > 0 || httpPrunePending) {
+            const pruned = db.prepare(`DELETE FROM activity_events WHERE sequence IN (
+              SELECT sequence FROM activity_events WHERE ${BUDGETED_HTTP_SQL}
+              ORDER BY occurred_at DESC, sequence DESC LIMIT ? OFFSET ?)`)
+              .run(PRUNE_BATCH_SIZE, ACTIVITY_HTTP_MAX_RECORDS);
+            httpPrunePending = Number(pruned.changes) === PRUNE_BATCH_SIZE;
+          }
+          persistCaptureState(db, { ...this.status(), bufferedEvents: 0, lastFlushAt: now,
+            lastErrorCode: this.#lastErrorCode === "activity_write_failed" || this.#lastErrorCode === "activity_state_unavailable" ? null : this.#lastErrorCode }, now);
+        });
+        this.#buffer = [];
+        this.#aggregates.clear();
+        this.#bufferBytes = 0;
+        this.#httpBufferBytes = 0;
+        this.#httpBufferedEvents = 0;
+        this.#httpPrunePending = httpPrunePending;
+        this.#lastFlushAt = now;
+        if (this.#lastErrorCode === "activity_write_failed" || this.#lastErrorCode === "activity_state_unavailable") this.#lastErrorCode = null;
+      }
       if (this.#prunePending || this.#lastPrunedAt === null || now - this.#lastPrunedAt >= HOUR) this.prune();
     } catch {
       this.#writeFailures += 1;

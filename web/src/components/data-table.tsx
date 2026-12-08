@@ -525,6 +525,7 @@ export function DataTable<T>({
                         rowClickable
                           ? (event) => {
                               if (event.target !== event.currentTarget) return;
+                              if (event.metaKey || event.ctrlKey || event.altKey) return;
                               if (event.key === "Enter" || event.key === " ") {
                                 event.preventDefault();
                                 onRowClick!(row, rowIdx);

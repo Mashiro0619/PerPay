@@ -474,8 +474,11 @@ function requestPinnedAddresses(input: {
       const headers: Record<string, string> = {
         ...normalizeExtensionHeaders(input.headers, input.addressesFingerprint),
         host: input.endpoint.host,
-        "content-length": String(input.body.byteLength),
-        ...(input.method === "POST" ? { "content-type": "application/json" } : {}),
+        ...(input.method === "POST"
+          ? { "content-length": String(input.body.byteLength), "content-type": "application/json" }
+          : input.body.byteLength > 0
+            ? { "content-length": String(input.body.byteLength) }
+            : {}),
         accept: input.method === "POST" ? "application/json" : "text/plain",
         "accept-encoding": "identity",
         "user-agent": ALLOWED_USER_AGENT,

@@ -21,6 +21,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
+import { useDraftNavigation, useRegisterDraft } from "@/context/drafts";
 import { accountsKey, sitesKey, statusKey } from "@/context/workspace";
 import { normalizeSiteDisplay } from "@/features/checkout-studio/checkout-preview";
 import {
@@ -34,6 +35,7 @@ import { siteBasePath } from "@/lib/scope";
 export function SiteCreatePage() {
   const navigate = useNavigate();
   const { demoReadOnly } = useAuth();
+  const { allowNextNavigation } = useDraftNavigation();
   const getOpKey = useOperationKey();
 
   const defaultsQuery = useQuery({
@@ -75,6 +77,19 @@ export function SiteCreatePage() {
   }, [accountsQuery.data]);
 
   const accounts = accountsQuery.data?.data ?? [];
+  const hasUnsavedDraft =
+    !submitting &&
+    Boolean(
+      name.trim() ||
+        clientId.trim() ||
+        notificationOrigin.trim() ||
+        returnOrigin.trim() ||
+        notificationsEnabled ||
+        !accepting,
+    );
+  useRegisterDraft(hasUnsavedDraft, {
+    message: "新建业务网站尚未保存，确定要离开此页面吗？",
+  });
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -122,6 +137,7 @@ export function SiteCreatePage() {
         queryClient.invalidateQueries({ queryKey: ["audit-metadata"] }),
       ]);
       toast.add({ title: `已创建网站「${res.data.configuration.name}」`, type: "success" });
+      allowNextNavigation();
       void navigate(`${siteBasePath(res.data.client_id)}/settings/integration`, { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : "创建网站失败。");

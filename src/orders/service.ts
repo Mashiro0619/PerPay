@@ -106,6 +106,7 @@ interface ReturnUrlDecision {
 
 export interface OrderAccountOptions {
   readonly accounts: () => readonly AlipayAccountSnapshot[];
+  readonly accountNames?: () => ReadonlyMap<string, string>;
   readonly available?: (accountId: string) => boolean;
   readonly random?: () => number;
 }
@@ -290,8 +291,9 @@ export class OrderService {
     const page = this.#runStoreOperation(() =>
       this.#store.adminOrderPage(filters, cursor, limit, query),
     );
+    const names = this.#accountNameMap();
     return {
-      orders: page.orders.map((order) => this.#projectAdminOrder(order)),
+      orders: page.orders.map((order) => this.#projectAdminOrder(order, names)),
       nextCursor: page.nextCursor,
     };
   }
@@ -415,12 +417,25 @@ export class OrderService {
     };
   }
 
-  #projectAdminOrder(aggregate: StoredAdminOrder): AdminOrderSummaryProjection {
+  #accountNameMap(): ReadonlyMap<string, string> | null {
+    if (!this.#accounts) return null;
+    if (this.#accounts.accountNames) return this.#accounts.accountNames();
+    return new Map(this.#accounts.accounts().map((account) => [account.id, account.name]));
+  }
+
+  #projectAdminOrder(
+    aggregate: StoredAdminOrder,
+    accountNames?: ReadonlyMap<string, string> | null,
+  ): AdminOrderSummaryProjection {
+    const names = accountNames !== undefined ? accountNames : this.#accountNameMap();
     return {
       orderId: aggregate.order.orderId,
       apiClientId: aggregate.order.apiClientId,
       alipayAccountId: aggregate.order.alipayAccountId,
-      alipayAccountName: this.#accounts?.accounts().find(account => account.id === aggregate.order.alipayAccountId)?.name ?? null,
+      alipayAccountName:
+        aggregate.order.alipayAccountId && names
+          ? (names.get(aggregate.order.alipayAccountId) ?? null)
+          : null,
       providerAccountKey: aggregate.order.providerAccountKey,
       merchantOrderNo: aggregate.order.merchantOrderNo,
       requestedAmountCents: aggregate.order.requestedAmountCents,

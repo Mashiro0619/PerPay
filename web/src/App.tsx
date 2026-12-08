@@ -5,6 +5,7 @@ import {
   Outlet,
   RouterProvider,
   useParams,
+  useRouteError,
 } from "react-router";
 import { useSystemName } from "@/branding";
 import { AppShell } from "@/components/app-shell";
@@ -219,11 +220,36 @@ function AdminRoot() {
   );
 }
 
+function RouteErrorBoundary() {
+  const error = useRouteError();
+  return (
+    <div className="flex min-h-dvh items-center justify-center bg-background p-6">
+      <div className="flex w-full max-w-md flex-col gap-4">
+        <ErrorState
+          title="页面渲染异常"
+          error={error instanceof Error ? error : new Error(typeof error === "string" ? error : "页面加载失败，请刷新重试。")}
+        />
+        <div className="flex justify-end">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => window.location.reload()}
+          >
+            刷新页面
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function createAdminRouter(basename: string) {
   return createBrowserRouter(
     [
       {
         element: <AdminRoot />,
+        ErrorBoundary: RouteErrorBoundary,
         children: [
           { path: "/login", element: <Navigate to="/" replace /> },
           { path: "/setup", element: <Navigate to="/" replace /> },

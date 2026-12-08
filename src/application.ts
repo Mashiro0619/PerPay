@@ -67,7 +67,9 @@ export async function startApplication(
     if (!sites) throw new Error("schema 34 website configuration is required");
     let settings!: RuntimeSettingsService;
     const orders: OrderService = new OrderService(database, () => settings.instanceSnapshot(), undefined, sites, undefined, {
-      accounts: () => accountStore.snapshots(), available: id => controller.accountHealth(id).collectionReady,
+      accounts: () => accountStore.snapshots(),
+      accountNames: () => accountStore.accountNames(),
+      available: id => controller.accountHealth(id).collectionReady,
     });
     const controller = new RuntimeController({
       epay: settingsStore.epayStore() ?? new EpayStore(database, config.masterKey),
@@ -145,10 +147,13 @@ export async function startApplication(
       close() {
         closing ??= (async () => {
           recorder.record({ action: "system.stopping", sourceType: "INTERNAL", actorType: "SYSTEM" });
-          await stopBackground();
-          recorder.record({ action: "system.stopped", sourceType: "INTERNAL", actorType: "SYSTEM" });
-          recorder.stop();
-          database.close();
+          try {
+            await stopBackground();
+            recorder.record({ action: "system.stopped", sourceType: "INTERNAL", actorType: "SYSTEM" });
+          } finally {
+            recorder.stop();
+            database.close();
+          }
         })();
         return closing;
       },
@@ -159,9 +164,10 @@ export async function startApplication(
       await stopBackground();
     } catch (stopError) {
       throw new AggregateError([error, stopError], "application startup failed and background workers could not be stopped");
+    } finally {
+      activity?.stop();
+      database.close();
     }
-    activity?.stop();
-    database.close();
     throw error;
   }
 }

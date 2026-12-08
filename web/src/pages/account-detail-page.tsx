@@ -491,7 +491,11 @@ export function AccountDetailPage() {
   const missingReadiness = readiness.filter((r) => !r.done);
   const checkFailed = Boolean(account.last_check && !account.last_check.ok);
   const manualScan = status?.ledger.manual_scan;
-  const globalScanInFlight = Boolean(status?.ledger.in_flight || manualScan?.request);
+  const globalScanInFlight = Boolean(
+    status?.ledger.in_flight ||
+      manualScan?.request?.state === "WAITING" ||
+      manualScan?.request?.state === "RUNNING",
+  );
   const globalScanBlocked =
     manualScan && !manualScan.available
       ? (MANUAL_SCAN_UNAVAILABLE_LABEL[manualScan.unavailable_reason ?? ""] ?? "当前暂不可手动查账")
@@ -601,7 +605,7 @@ export function AccountDetailPage() {
                       type="button"
                       variant="outline"
                       size="sm"
-                      disabled={scanning || Boolean(scanReason)}
+                      disabled={scanning || globalScanInFlight || Boolean(scanReason)}
                       onClick={() => void handleScan()}
                     >
                       <ButtonBusyContent

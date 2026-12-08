@@ -138,6 +138,7 @@ import { PublicCheckoutRateLimiter } from "./public-checkout-rate-limit.ts";
 import { parseStrictJson, StrictJsonError } from "./strict-json.ts";
 import {
   type CheckoutPageInitialError,
+  isCheckoutFrontendReady,
   renderCheckoutPage,
   renderCheckoutRejection,
 } from "./web/checkout.ts";
@@ -499,6 +500,27 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   };
   app.use("/api/admin/v1/*", enforceFetchMetadata);
   app.use("/api/public/v1/checkouts/*", enforceFetchMetadata);
+  if (dependencies.demoMode) {
+    const enforceDemoReadOnly: MiddlewareHandler<AppEnvironment> = async (context, next) => {
+      if (!["GET", "HEAD", "OPTIONS"].includes(context.req.method)) {
+        const path = context.req.path;
+        const allowedDemoPost =
+          context.req.method === "POST" &&
+          (path === "/api/admin/v1/session/login" ||
+            path === "/api/admin/v1/session/logout" ||
+            path === "/api/admin/v1/audit-events/export" ||
+            path === "/api/admin/v1/orders/export" ||
+            /^\/api\/admin\/v1\/sites\/[^/]+\/orders\/export$/.test(path));
+        if (!allowedDemoPost) {
+          throw new HttpApiError(403, "demo_read_only", "当前操作不可用。");
+        }
+      }
+      await next();
+    };
+    for (const pattern of ["/api/admin/v1/*", "/api/v1/*", "/api/pay/*", "/api/merchant/*", "/submit.php", "/mapi.php", "/api.php"]) {
+      app.use(pattern, enforceDemoReadOnly);
+    }
+  }
 
   app.get("/healthz", (context) => {
     const database = dependencies.database.probeHealth();
@@ -609,6 +631,9 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       return context.html(renderCheckoutRejection(429, context.get("cspNonce"), acceptLanguage), 429);
     }
     const token = context.req.param("token");
+    if (!isCheckoutFrontendReady()) {
+      return context.text("公开收银台尚未构建，请运行 npm run build:checkout", 503);
+    }
     if (!isCanonicalCheckoutToken(token)) {
       const auditScope = currentAuditContext();
       if (auditScope) auditScope.errorCode = "checkout_not_found";

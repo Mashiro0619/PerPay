@@ -224,7 +224,11 @@ export class ReconciliationScheduler {
     this.#scheduledOrderRetries.clear();
     this.#pendingOrders.clear();
     this.#sweepRequested = false;
-    await this.#inFlight;
+    try {
+      await this.#inFlight;
+    } catch {
+      // Operational errors are already retained in scheduler health.
+    }
     this.#sweepRequested = false;
     this.#cursor = null;
     this.#state = "stopped";

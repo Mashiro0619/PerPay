@@ -17,10 +17,10 @@ import { FacetedFilter } from "@/components/faceted-filter";
 import { PageShell } from "@/components/page-header";
 import {
   PageToolbar,
-  ToolbarDateRange,
   ToolbarResetButton,
   ToolbarSearch,
 } from "@/components/page-toolbar";
+import { ToolbarDateRange } from "@/components/toolbar-date-range";
 import { SelectionBar } from "@/components/selection-bar";
 import { StatusPill } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";

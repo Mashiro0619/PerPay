@@ -136,7 +136,7 @@ client.interceptors.request.use((request) => {
     if (restoreSessionHold !== null) {
       throw new ApiError(undefined, { error: {
         code: "maintenance_in_progress",
-        message: "恢复任务已提交，请在备份设置中查看结果，完成后重新登录。",
+        message: "恢复任务已提交，请在系统运维中查看结果，完成后重新登录。",
       } });
     }
     const path = new URL(request.url).pathname;

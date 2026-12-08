@@ -177,14 +177,18 @@ export function TestPaymentForm({
           ? "收银台已过期"
           : liveOrder.checkout.status === "CLOSED"
             ? "收银台已关闭"
-            : "等待付款确认";
+            : pollQuery.isError
+              ? "状态轮询暂时失败"
+              : "等待付款确认";
     const statusDesc = confirmed
       ? "支付宝流水已自动匹配并入账，后台统计与订单列表已同步刷新。"
       : disputed
         ? "请进入订单详情核对实收金额与流水记录，切勿重复付款。"
-        : canPay
-          ? "打开收银台完成小额扫码，此处每 5 秒自动检测入账结果。"
-          : "当前收银台已结束；如已转账请点击刷新或进入订单详情核对。";
+        : pollQuery.isError
+          ? "无法获取最新订单状态，系统将继续重试；也可点击下方按钮进入订单详情手动查看。"
+          : canPay
+            ? "打开收银台完成小额扫码，此处每 5 秒自动检测入账结果。"
+            : "当前收银台已结束；如已转账请点击刷新或进入订单详情核对。";
     const StatusIcon = confirmed
       ? CheckCircle2Icon
       : disputed || pollQuery.isError
