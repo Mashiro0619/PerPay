@@ -113,6 +113,7 @@
 /* ── CSP-safe CSS variables & bottom bar coordination ────────────────────── */
 :root {
   --admin-sidebar-width: calc(var(--spacing) * 64);
+  --admin-sidebar-icon-width: 3rem;
   --admin-mobile-nav-height: 0px;
   --admin-sidebar-offset: 0px;
   --admin-dirty-bar-offset: 0px;
@@ -127,7 +128,7 @@
 
 [data-slot="sidebar-wrapper"] {
   --sidebar-width: var(--admin-sidebar-width);
-  --sidebar-width-icon: 3rem;
+  --sidebar-width-icon: var(--admin-sidebar-icon-width);
   --header-height: calc(var(--spacing) * 12);
 }
 
@@ -141,7 +142,10 @@
   :root:has([data-slot="sidebar"][data-state="expanded"]) {
     --admin-sidebar-offset: var(--admin-sidebar-width);
   }
-  :root:has([data-slot="sidebar"][data-state="collapsed"]) {
+  :root:has([data-slot="sidebar"][data-collapsible="icon"]) {
+    --admin-sidebar-offset: var(--admin-sidebar-icon-width);
+  }
+  :root:has([data-slot="sidebar"][data-collapsible="offcanvas"]) {
     --admin-sidebar-offset: 0px;
   }
 }

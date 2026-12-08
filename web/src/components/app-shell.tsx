@@ -69,6 +69,8 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarProvider,
+  SidebarRail,
+  SidebarSeparator,
   SidebarTrigger,
   useSidebar,
 } from "@/components/ui/sidebar";
@@ -254,10 +256,11 @@ function WorkspaceBrandSwitcher() {
   const systemName = useSystemName();
   const { demoReadOnly } = useAuth();
   const { siteId, activeSite, sites } = useWorkspace();
-  const { setOpenMobile } = useSidebar();
+  const { isMobile, state, setOpenMobile } = useSidebar();
   const [open, setOpen] = useState(false);
   const cmdRef = useRef<HTMLDivElement | null>(null);
   const searchable = sites.length > 5;
+  const collapsed = state === "collapsed" && !isMobile;
 
   const selectScope = (nextSiteId: string | null) => {
     setOpen(false);
@@ -266,27 +269,44 @@ function WorkspaceBrandSwitcher() {
   };
 
   const brandLabel = activeSite ? activeSite.configuration.name : systemName;
+  const brandSubtitle = activeSite ? "单站点工作区" : `全部网站 · ${sites.length}`;
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
-        render={
-          <SidebarMenuButton
-            aria-label={`${brandLabel}，切换工作区`}
-            className="data-[slot=sidebar-menu-button]:p-1.5! data-popup-open:bg-sidebar-accent data-popup-open:text-sidebar-accent-foreground"
+      <Tooltip disabled={!collapsed || open}>
+        <TooltipTrigger
+          render={
+            <PopoverTrigger
+              render={
+                <SidebarMenuButton
+                  size="lg"
+                  aria-label={`${brandLabel}，切换工作区`}
+                  className="data-popup-open:bg-sidebar-accent data-popup-open:text-sidebar-accent-foreground"
+                />
+              }
+            />
+          }
+        >
+          <div className="flex aspect-square size-8 shrink-0 items-center justify-center rounded-lg bg-sidebar-primary text-sidebar-primary-foreground">
+            <WalletCardsIcon className="size-4" aria-hidden="true" />
+          </div>
+          <div className="grid flex-1 text-left text-sm leading-tight">
+            <span className="truncate font-semibold">{brandLabel}</span>
+            <span className="truncate text-xs text-sidebar-foreground/65">{brandSubtitle}</span>
+          </div>
+          <ChevronsUpDownIcon
+            className="ml-auto size-4 text-sidebar-foreground/55"
+            aria-hidden="true"
           />
-        }
-      >
-        <WalletCardsIcon className="size-5!" aria-hidden="true" />
-        <span className="truncate text-base font-semibold">{brandLabel}</span>
-        <ChevronsUpDownIcon
-          className="ml-auto size-4 text-sidebar-foreground/55"
-          aria-hidden="true"
-        />
-      </PopoverTrigger>
+        </TooltipTrigger>
+        <TooltipContent side="right" align="center" sideOffset={8}>
+          {brandLabel} · 切换工作区
+        </TooltipContent>
+      </Tooltip>
       <PopoverContent
+        side={collapsed ? "right" : "bottom"}
         align="start"
-        sideOffset={6}
+        sideOffset={collapsed ? 10 : 6}
         initialFocus={searchable ? undefined : cmdRef}
         className="w-64 overflow-hidden p-0"
       >
@@ -362,35 +382,50 @@ function NavUser() {
   const navigate = useNavigate();
   const { session, logout } = useAuth();
   const { allowNextNavigation } = useDraftNavigation();
-  const { isMobile, setOpenMobile } = useSidebar();
+  const { isMobile, state, setOpenMobile } = useSidebar();
+  const [menuOpen, setMenuOpen] = useState(false);
   const username = session?.username ?? "admin";
   const initials = username.slice(0, 2).toUpperCase();
+  const collapsed = state === "collapsed" && !isMobile;
 
   return (
     <SidebarMenu>
       <SidebarMenuItem>
-        <DropdownMenu>
-          <DropdownMenuTrigger
-            render={
-              <SidebarMenuButton size="lg" className="aria-expanded:bg-sidebar-accent" />
-            }
-          >
-            <Avatar className="size-8 rounded-lg">
-              <AvatarFallback className="rounded-lg text-xs font-medium">
-                {initials}
-              </AvatarFallback>
-            </Avatar>
-            <div className="grid flex-1 text-left text-sm leading-tight">
-              <span className="truncate font-medium">{username}</span>
-              <span className="truncate text-xs text-muted-foreground">实例管理员</span>
-            </div>
-            <EllipsisVerticalIcon className="ml-auto" aria-hidden="true" />
-          </DropdownMenuTrigger>
+        <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
+          <Tooltip disabled={!collapsed || menuOpen}>
+            <TooltipTrigger
+              render={
+                <DropdownMenuTrigger
+                  render={
+                    <SidebarMenuButton
+                      size="lg"
+                      aria-label={`${username}，账户菜单`}
+                      className="aria-expanded:bg-sidebar-accent"
+                    />
+                  }
+                />
+              }
+            >
+              <Avatar className="size-8 shrink-0 rounded-lg">
+                <AvatarFallback className="rounded-lg text-xs font-medium">
+                  {initials}
+                </AvatarFallback>
+              </Avatar>
+              <div className="grid flex-1 text-left text-sm leading-tight">
+                <span className="truncate font-medium">{username}</span>
+                <span className="truncate text-xs text-muted-foreground">实例管理员</span>
+              </div>
+              <EllipsisVerticalIcon className="ml-auto" aria-hidden="true" />
+            </TooltipTrigger>
+            <TooltipContent side="right" align="center" sideOffset={8}>
+              {username}（实例管理员）
+            </TooltipContent>
+          </Tooltip>
           <DropdownMenuContent
             className="min-w-44"
             side={isMobile ? "bottom" : "right"}
             align="end"
-            sideOffset={4}
+            sideOffset={collapsed ? 10 : 4}
           >
             <DropdownMenuGroup>
               <DropdownMenuItem
@@ -475,6 +510,7 @@ function AppSidebar() {
         <SidebarMenuItem key={item.to}>
           <SidebarMenuButton
             isActive={item.active}
+            tooltip={item.badge ? `${item.label}（${item.badge}）` : item.label}
             className={item.badge ? "pr-8" : undefined}
             render={<Link to={item.to} onClick={closeMobile} />}
           >
@@ -482,9 +518,15 @@ function AppSidebar() {
             <span>{item.label}</span>
           </SidebarMenuButton>
           {item.badge && (
-            <SidebarMenuBadge className="text-sidebar-foreground/70">
-              {item.badge}
-            </SidebarMenuBadge>
+            <>
+              <SidebarMenuBadge className="text-sidebar-foreground/70">
+                {item.badge}
+              </SidebarMenuBadge>
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute top-1 right-1 hidden size-1.5 rounded-full bg-sidebar-foreground/65 group-data-[collapsible=icon]:block"
+              />
+            </>
           )}
         </SidebarMenuItem>
       ))}
@@ -496,6 +538,7 @@ function AppSidebar() {
                 location.pathname === scopedPath("/settings/checkout", siteId) ||
                 location.pathname === scopedPath("/settings/display", siteId)
               }
+              tooltip="收银台"
               render={<Link to={scopedPath("/settings/checkout", siteId)} onClick={closeMobile} />}
             >
               <PaletteIcon aria-hidden="true" />
@@ -509,6 +552,7 @@ function AppSidebar() {
                 location.pathname !== scopedPath("/settings/checkout", siteId) &&
                 location.pathname !== scopedPath("/settings/display", siteId)
               }
+              tooltip="接入与设置"
               render={<Link to={scopedPath("/settings", siteId)} onClick={closeMobile} />}
             >
               <SlidersHorizontalIcon aria-hidden="true" />
@@ -521,7 +565,7 @@ function AppSidebar() {
   );
 
   return (
-    <Sidebar variant="inset" collapsible="offcanvas">
+    <Sidebar variant="inset" collapsible="icon">
       <SidebarHeader className="max-md:pr-10">
         <SidebarMenu>
           <SidebarMenuItem>
@@ -539,6 +583,8 @@ function AppSidebar() {
           </SidebarGroupContent>
         </SidebarGroup>
 
+        <SidebarSeparator className="mx-auto my-0.5 hidden w-4 bg-sidebar-border/80 group-data-[collapsible=icon]:block" />
+
         {/* NavResources — matches official dashboard-01 NavDocuments group */}
         <SidebarGroup>
           <SidebarGroupLabel>{siteId ? "全局" : "账务与资源"}</SidebarGroupLabel>
@@ -547,6 +593,7 @@ function AppSidebar() {
               <SidebarMenuItem>
                 <SidebarMenuButton
                   isActive={isSection("/ledger") || isSection("/reconciliation/matches")}
+                  tooltip="流水对账"
                   render={<Link to="/ledger" onClick={closeMobile} />}
                 >
                   <LandmarkIcon aria-hidden="true" />
@@ -556,6 +603,7 @@ function AppSidebar() {
               <SidebarMenuItem>
                 <SidebarMenuButton
                   isActive={location.pathname === "/sites" || location.pathname === "/sites/new"}
+                  tooltip="业务网站"
                   render={<Link to="/sites" onClick={closeMobile} />}
                 >
                   <GlobeIcon aria-hidden="true" />
@@ -565,6 +613,7 @@ function AppSidebar() {
               <SidebarMenuItem>
                 <SidebarMenuButton
                   isActive={isSection("/accounts")}
+                  tooltip="收款账号"
                   render={<Link to="/accounts" onClick={closeMobile} />}
                 >
                   <CreditCardIcon aria-hidden="true" />
@@ -582,6 +631,7 @@ function AppSidebar() {
               <SidebarMenuItem>
                 <SidebarMenuButton
                   isActive={isSection("/audit")}
+                  tooltip="审计日志"
                   render={<Link to="/audit" onClick={closeMobile} />}
                 >
                   <BookOpenCheckIcon aria-hidden="true" />
@@ -591,6 +641,7 @@ function AppSidebar() {
               <SidebarMenuItem>
                 <SidebarMenuButton
                   isActive={isSection("/system")}
+                  tooltip={systemBadgeLabel ? `系统运维（${systemBadgeLabel}）` : "系统运维"}
                   className={systemBadgeLabel ? "pr-16" : undefined}
                   render={<Link to="/system" onClick={closeMobile} />}
                 >
@@ -598,21 +649,31 @@ function AppSidebar() {
                   <span>系统运维</span>
                 </SidebarMenuButton>
                 {systemBadgeLabel && (
-                  <SidebarMenuBadge className="gap-1 rounded-full border border-border bg-background px-1.5 text-[10.5px] font-medium text-foreground">
+                  <>
+                    <SidebarMenuBadge className="gap-1 rounded-full border border-border bg-background px-1.5 text-[10.5px] font-medium text-foreground">
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          "size-1.5 shrink-0 rounded-full",
+                          systemImpaired ? "bg-warning-foreground" : "bg-muted-foreground/60",
+                        )}
+                      />
+                      {systemBadgeLabel}
+                    </SidebarMenuBadge>
                     <span
                       aria-hidden="true"
                       className={cn(
-                        "size-1.5 shrink-0 rounded-full",
-                        systemImpaired ? "bg-warning-foreground" : "bg-muted-foreground/60",
+                        "pointer-events-none absolute top-1 right-1 hidden size-1.5 rounded-full group-data-[collapsible=icon]:block",
+                        systemImpaired ? "bg-warning-foreground" : "bg-sidebar-foreground/65",
                       )}
                     />
-                    {systemBadgeLabel}
-                  </SidebarMenuBadge>
+                  </>
                 )}
               </SidebarMenuItem>
               <SidebarMenuItem>
                 <SidebarMenuButton
                   isActive={isSection("/settings")}
+                  tooltip="系统设置"
                   render={<Link to="/settings" onClick={closeMobile} />}
                 >
                   <SettingsIcon aria-hidden="true" />
@@ -627,6 +688,7 @@ function AppSidebar() {
       <SidebarFooter>
         <NavUser />
       </SidebarFooter>
+      <SidebarRail />
     </Sidebar>
   );
 }

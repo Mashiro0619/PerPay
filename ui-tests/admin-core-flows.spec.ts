@@ -305,4 +305,53 @@ test.describe("admin core flows & visual verification", () => {
     await expect(page.locator("[data-content-width-toggle]")).toBeHidden();
     expect(errors).toEqual([]);
   });
+
+  test("desktop sidebar collapses to an icon rail with tooltips and expands back cleanly", async ({
+    page,
+    manifest,
+  }, info) => {
+    const errors = watchRuntimeErrors(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await login(page, manifest);
+    await waitPageReady(page);
+
+    const sidebar = page.locator('[data-slot="sidebar"]');
+    const sidebarContainer = page.locator('[data-slot="sidebar-container"]');
+    const trigger = page.locator('[data-sidebar="trigger"]');
+
+    await expect(sidebar).toHaveAttribute("data-state", "expanded");
+    const expandedWidth = await sidebarContainer.evaluate((el) => Math.round(el.getBoundingClientRect().width));
+    expect(expandedWidth).toBeGreaterThanOrEqual(240);
+
+    // Collapse to icon rail
+    await trigger.click();
+    await expect(sidebar).toHaveAttribute("data-state", "collapsed");
+    await expect(sidebar).toHaveAttribute("data-collapsible", "icon");
+    await page.waitForTimeout(260);
+
+    const collapsedBox = await sidebarContainer.boundingBox();
+    expect(collapsedBox).not.toBeNull();
+    expect(collapsedBox!.x).toBeGreaterThanOrEqual(0);
+    expect(collapsedBox!.width).toBeGreaterThanOrEqual(44);
+    expect(collapsedBox!.width).toBeLessThanOrEqual(56);
+    await record(page, info, { route: "/", mode: "desktop-sidebar-collapsed-icon" });
+
+    // Clicking an icon link navigates while staying collapsed
+    const ordersLink = page.locator('[data-slot="sidebar-inner"] a[href="/admin/orders"]');
+    await expect(ordersLink).toBeVisible();
+    await ordersLink.hover();
+    await expect(page.locator('[data-slot="tooltip-content"]').filter({ hasText: "订单" })).toBeVisible();
+    await ordersLink.click();
+    await waitPageReady(page);
+    expect(page.url()).toContain("/admin/orders");
+    await expect(sidebar).toHaveAttribute("data-state", "collapsed");
+
+    // Expand back
+    await trigger.click();
+    await expect(sidebar).toHaveAttribute("data-state", "expanded");
+    await page.waitForTimeout(260);
+    const restoredWidth = await sidebarContainer.evaluate((el) => Math.round(el.getBoundingClientRect().width));
+    expect(restoredWidth).toBeGreaterThanOrEqual(240);
+    expect(errors).toEqual([]);
+  });
 });
