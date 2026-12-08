@@ -80,6 +80,19 @@ export function ToolbarDateRange({
 
   const todayIso = open ? beijingDate() : "";
   const todayMax = useMemo(() => (todayIso ? isoToLocalDate(todayIso) : undefined), [todayIso]);
+  const defaultMonth = useMemo(() => {
+    const anchor = isoToLocalDate(from) ?? todayMax;
+    if (!anchor) return undefined;
+    if (
+      twoMonths &&
+      todayMax &&
+      anchor.getFullYear() === todayMax.getFullYear() &&
+      anchor.getMonth() === todayMax.getMonth()
+    ) {
+      return new Date(todayMax.getFullYear(), todayMax.getMonth() - 1, 1);
+    }
+    return new Date(anchor.getFullYear(), anchor.getMonth(), 1);
+  }, [from, todayMax, twoMonths]);
 
   return (
     <div className="inline-flex max-w-full items-center">
@@ -124,6 +137,8 @@ export function ToolbarDateRange({
             <Calendar
               mode="range"
               locale={zhCN}
+              defaultMonth={defaultMonth}
+              endMonth={todayMax}
               selected={draft}
               onSelect={setDraft}
               disabled={todayMax ? { after: todayMax } : undefined}
