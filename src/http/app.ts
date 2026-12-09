@@ -768,6 +768,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
         ...(checkout.display?.qr_center_badge
           ? { centerBadge: checkout.display.qr_center_badge }
           : {}),
+        ...(checkout.display?.qr_fg_color ? { fgColor: checkout.display.qr_fg_color } : {}),
       });
     } catch (error) {
       if (!(error instanceof CollectionCodeRenderError)) throw error;

@@ -613,9 +613,12 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
           headers.delete("etag");
           const rawDot = context.req.query("d");
           const rawBadge = context.req.query("b");
+          const rawFg = context.req.query("fg");
+          const fgColor = rawFg && /^[0-9a-f]{6}$/i.test(rawFg) ? `#${rawFg.toLowerCase()}` : null;
           const options = {
             ...(isCheckoutQrDotStyle(rawDot) ? { dotStyle: rawDot } : {}),
             ...(isCheckoutQrCenterBadge(rawBadge) ? { centerBadge: rawBadge } : {}),
+            ...(fgColor ? { fgColor } : {}),
           };
           return new Response(renderCollectionCodeSvg(DEMO_QR_TEXT, options), { headers });
         });

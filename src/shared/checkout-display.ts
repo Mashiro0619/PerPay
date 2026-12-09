@@ -12,6 +12,11 @@ import {
   normalizeCheckoutHexColor,
 } from "./checkout-theme-color.ts";
 import {
+  CHECKOUT_CUSTOM_CSS_MAX_LENGTH,
+  normalizeCheckoutCustomCss,
+  sanitizeCheckoutCustomCss,
+} from "./checkout-custom-css.ts";
+import {
   DEFAULT_CHECKOUT_LOCALE,
   isCheckoutLocale,
   type CheckoutLocale,
@@ -133,6 +138,9 @@ export function isCheckoutBrandAccent(
 
 export const CHECKOUT_DESKTOP_LAYOUTS = [
   "split",
+  "showcase",
+  "terminal",
+  "cashier",
   "banner",
   "card",
   "compact",
@@ -145,10 +153,26 @@ export const CHECKOUT_DESKTOP_LAYOUT_LABELS: Readonly<
   Record<CheckoutDesktopLayout, string>
 > = Object.freeze({
   split: "全屏分屏",
+  showcase: "沉浸展台",
+  terminal: "极客终端",
+  cashier: "聚焦扫码台",
   banner: "品牌横幅",
   card: "聚焦双栏卡",
   compact: "居中单栏",
-  receipt: "票据小票",
+  receipt: "精品票据",
+});
+
+export const CHECKOUT_DESKTOP_LAYOUT_DESCRIPTIONS: Readonly<
+  Record<CheckoutDesktopLayout, string>
+> = Object.freeze({
+  split: "经典 50/50 宽屏双栏",
+  showcase: "左品牌主视觉 + 右悬浮扫码岛",
+  terminal: "1px 精密网格开发者控制台",
+  cashier: "顶栏简报 + 居中立牌主舞台",
+  banner: "顶部沉浸横幅 + 双栏内容",
+  card: "精致悬浮双栏卡片",
+  compact: "极简居中单栏",
+  receipt: "锯齿撕裂票据与虚线账单",
 });
 
 export function isCheckoutDesktopLayout(
@@ -164,6 +188,7 @@ export const CHECKOUT_SURFACE_STYLES = [
   "clean",
   "tinted",
   "gradient",
+  "mesh",
   "grid",
   "dots",
 ] as const;
@@ -174,6 +199,7 @@ export const CHECKOUT_SURFACE_STYLE_LABELS: Readonly<Record<CheckoutSurfaceStyle
     clean: "纯净底色",
     tinted: "主题柔光",
     gradient: "品牌渐变",
+    mesh: "极光网格",
     grid: "细网格纹",
     dots: "纸感波点",
   });
@@ -308,6 +334,84 @@ export function isCheckoutBannerHeight(value: unknown): value is CheckoutBannerH
   );
 }
 
+export const CHECKOUT_BANNER_ALIGNS = ["left", "center"] as const;
+export type CheckoutBannerAlign = (typeof CHECKOUT_BANNER_ALIGNS)[number];
+export const DEFAULT_CHECKOUT_BANNER_ALIGN: CheckoutBannerAlign = "left";
+export const CHECKOUT_BANNER_ALIGN_LABELS: Readonly<Record<CheckoutBannerAlign, string>> =
+  Object.freeze({
+    left: "左对齐",
+    center: "居中展示",
+  });
+export function isCheckoutBannerAlign(value: unknown): value is CheckoutBannerAlign {
+  return (
+    typeof value === "string" &&
+    (CHECKOUT_BANNER_ALIGNS as readonly string[]).includes(value)
+  );
+}
+
+export const CHECKOUT_QR_SIZES = ["sm", "md", "lg"] as const;
+export type CheckoutQrSize = (typeof CHECKOUT_QR_SIZES)[number];
+export const DEFAULT_CHECKOUT_QR_SIZE: CheckoutQrSize = "md";
+export const CHECKOUT_QR_SIZE_LABELS: Readonly<Record<CheckoutQrSize, string>> =
+  Object.freeze({
+    sm: "精巧",
+    md: "标准",
+    lg: "大码",
+  });
+export function isCheckoutQrSize(value: unknown): value is CheckoutQrSize {
+  return (
+    typeof value === "string" &&
+    (CHECKOUT_QR_SIZES as readonly string[]).includes(value)
+  );
+}
+
+export const CHECKOUT_DENSITIES = ["compact", "comfortable", "spacious"] as const;
+export type CheckoutDensity = (typeof CHECKOUT_DENSITIES)[number];
+export const DEFAULT_CHECKOUT_DENSITY: CheckoutDensity = "comfortable";
+export const CHECKOUT_DENSITY_LABELS: Readonly<Record<CheckoutDensity, string>> =
+  Object.freeze({
+    compact: "紧凑",
+    comfortable: "舒适",
+    spacious: "宽松",
+  });
+export function isCheckoutDensity(value: unknown): value is CheckoutDensity {
+  return (
+    typeof value === "string" &&
+    (CHECKOUT_DENSITIES as readonly string[]).includes(value)
+  );
+}
+
+export const CHECKOUT_CARD_WIDTHS = ["narrow", "standard", "wide"] as const;
+export type CheckoutCardWidth = (typeof CHECKOUT_CARD_WIDTHS)[number];
+export const DEFAULT_CHECKOUT_CARD_WIDTH: CheckoutCardWidth = "standard";
+export const CHECKOUT_CARD_WIDTH_LABELS: Readonly<Record<CheckoutCardWidth, string>> =
+  Object.freeze({
+    narrow: "收窄",
+    standard: "标准",
+    wide: "宽屏",
+  });
+export function isCheckoutCardWidth(value: unknown): value is CheckoutCardWidth {
+  return (
+    typeof value === "string" &&
+    (CHECKOUT_CARD_WIDTHS as readonly string[]).includes(value)
+  );
+}
+
+export const CHECKOUT_AMOUNT_EMPHASES = ["standard", "hero"] as const;
+export type CheckoutAmountEmphasis = (typeof CHECKOUT_AMOUNT_EMPHASES)[number];
+export const DEFAULT_CHECKOUT_AMOUNT_EMPHASIS: CheckoutAmountEmphasis = "standard";
+export const CHECKOUT_AMOUNT_EMPHASIS_LABELS: Readonly<Record<CheckoutAmountEmphasis, string>> =
+  Object.freeze({
+    standard: "常规克制",
+    hero: "视觉焦点",
+  });
+export function isCheckoutAmountEmphasis(value: unknown): value is CheckoutAmountEmphasis {
+  return (
+    typeof value === "string" &&
+    (CHECKOUT_AMOUNT_EMPHASES as readonly string[]).includes(value)
+  );
+}
+
 export const CHECKOUT_NOTICE_TONES = ["info", "warning", "danger", "success"] as const;
 export type CheckoutNoticeTone = (typeof CHECKOUT_NOTICE_TONES)[number];
 export const DEFAULT_CHECKOUT_NOTICE_TONE: CheckoutNoticeTone = "info";
@@ -414,12 +518,16 @@ export interface SiteCheckoutDisplayDefaults {
   readonly checkout_split_reverse: boolean;
   readonly checkout_brand_accent: CheckoutBrandAccent;
   readonly checkout_brand_color: string | null;
+  readonly checkout_brand_secondary_color: string | null;
   readonly checkout_bg_color_light: string | null;
   readonly checkout_bg_color_dark: string | null;
   readonly checkout_surface_style: CheckoutSurfaceStyle;
   readonly checkout_card_style: CheckoutCardStyle;
+  readonly checkout_card_width: CheckoutCardWidth;
+  readonly checkout_density: CheckoutDensity;
   readonly checkout_corner_style: CheckoutCornerStyle;
   readonly checkout_font_style: CheckoutFontStyle;
+  readonly checkout_amount_emphasis: CheckoutAmountEmphasis;
   readonly checkout_button_style: CheckoutButtonStyle;
   readonly checkout_button_pill: boolean;
   readonly checkout_logo_png_base64: string | null;
@@ -427,9 +535,13 @@ export interface SiteCheckoutDisplayDefaults {
   readonly checkout_qr_dot_style: CheckoutQrDotStyle;
   readonly checkout_qr_center_badge: CheckoutQrCenterBadge;
   readonly checkout_qr_frame_style: CheckoutQrFrameStyle;
+  readonly checkout_qr_fg_color: string | null;
+  readonly checkout_qr_size: CheckoutQrSize;
   readonly checkout_bg_blur: number;
   readonly checkout_bg_overlay: number;
   readonly checkout_banner_height: CheckoutBannerHeight;
+  readonly checkout_banner_align: CheckoutBannerAlign;
+  readonly checkout_custom_css: string | null;
   readonly checkout_support_qr_label: string | null;
   readonly checkout_locale: CheckoutLocale;
   readonly checkout_show_locale_toggle: boolean;
@@ -473,12 +585,16 @@ export const DEFAULT_SITE_CHECKOUT_DISPLAY_EXTRAS: SiteCheckoutDisplayDefaults =
     checkout_split_reverse: false,
     checkout_brand_accent: DEFAULT_CHECKOUT_BRAND_ACCENT,
     checkout_brand_color: null,
+    checkout_brand_secondary_color: null,
     checkout_bg_color_light: null,
     checkout_bg_color_dark: null,
     checkout_surface_style: DEFAULT_CHECKOUT_SURFACE_STYLE,
     checkout_card_style: DEFAULT_CHECKOUT_CARD_STYLE,
+    checkout_card_width: DEFAULT_CHECKOUT_CARD_WIDTH,
+    checkout_density: DEFAULT_CHECKOUT_DENSITY,
     checkout_corner_style: DEFAULT_CHECKOUT_CORNER_STYLE,
     checkout_font_style: DEFAULT_CHECKOUT_FONT_STYLE,
+    checkout_amount_emphasis: DEFAULT_CHECKOUT_AMOUNT_EMPHASIS,
     checkout_button_style: DEFAULT_CHECKOUT_BUTTON_STYLE,
     checkout_button_pill: false,
     checkout_logo_png_base64: null,
@@ -486,9 +602,13 @@ export const DEFAULT_SITE_CHECKOUT_DISPLAY_EXTRAS: SiteCheckoutDisplayDefaults =
     checkout_qr_dot_style: DEFAULT_CHECKOUT_QR_DOT_STYLE,
     checkout_qr_center_badge: DEFAULT_CHECKOUT_QR_CENTER_BADGE,
     checkout_qr_frame_style: DEFAULT_CHECKOUT_QR_FRAME_STYLE,
+    checkout_qr_fg_color: null,
+    checkout_qr_size: DEFAULT_CHECKOUT_QR_SIZE,
     checkout_bg_blur: DEFAULT_CHECKOUT_BG_BLUR,
     checkout_bg_overlay: DEFAULT_CHECKOUT_BG_OVERLAY,
     checkout_banner_height: DEFAULT_CHECKOUT_BANNER_HEIGHT,
+    checkout_banner_align: DEFAULT_CHECKOUT_BANNER_ALIGN,
+    checkout_custom_css: null,
     checkout_support_qr_label: null,
     checkout_locale: DEFAULT_CHECKOUT_LOCALE,
     checkout_show_locale_toggle: false,
@@ -590,12 +710,16 @@ export interface PublicCheckoutDisplay {
   readonly split_reverse?: boolean;
   readonly brand_accent?: CheckoutBrandAccent;
   readonly brand_color?: string | null;
+  readonly brand_secondary_color?: string | null;
   readonly bg_color_light?: string | null;
   readonly bg_color_dark?: string | null;
   readonly surface_style?: CheckoutSurfaceStyle;
   readonly card_style?: CheckoutCardStyle;
+  readonly card_width?: CheckoutCardWidth;
+  readonly density?: CheckoutDensity;
   readonly corner_style?: CheckoutCornerStyle;
   readonly font_style?: CheckoutFontStyle;
+  readonly amount_emphasis?: CheckoutAmountEmphasis;
   readonly button_style?: CheckoutButtonStyle;
   readonly button_pill?: boolean;
   readonly logo_version?: string | null;
@@ -603,9 +727,13 @@ export interface PublicCheckoutDisplay {
   readonly qr_dot_style?: CheckoutQrDotStyle;
   readonly qr_center_badge?: CheckoutQrCenterBadge;
   readonly qr_frame_style?: CheckoutQrFrameStyle;
+  readonly qr_fg_color?: string | null;
+  readonly qr_size?: CheckoutQrSize;
   readonly bg_blur?: number;
   readonly bg_overlay?: number;
   readonly banner_height?: CheckoutBannerHeight;
+  readonly banner_align?: CheckoutBannerAlign;
+  readonly custom_css?: string | null;
   readonly banner_version?: string | null;
   readonly background_version?: string | null;
   readonly support_qr_version?: string | null;
@@ -653,12 +781,16 @@ export interface ResolvedCheckoutDisplay {
   readonly split_reverse: boolean;
   readonly brand_accent: CheckoutBrandAccent;
   readonly brand_color: string | null;
+  readonly brand_secondary_color: string | null;
   readonly bg_color_light: string | null;
   readonly bg_color_dark: string | null;
   readonly surface_style: CheckoutSurfaceStyle;
   readonly card_style: CheckoutCardStyle;
+  readonly card_width: CheckoutCardWidth;
+  readonly density: CheckoutDensity;
   readonly corner_style: CheckoutCornerStyle;
   readonly font_style: CheckoutFontStyle;
+  readonly amount_emphasis: CheckoutAmountEmphasis;
   readonly button_style: CheckoutButtonStyle;
   readonly button_pill: boolean;
   readonly logo_version: string | null;
@@ -666,9 +798,13 @@ export interface ResolvedCheckoutDisplay {
   readonly qr_dot_style: CheckoutQrDotStyle;
   readonly qr_center_badge: CheckoutQrCenterBadge;
   readonly qr_frame_style: CheckoutQrFrameStyle;
+  readonly qr_fg_color: string | null;
+  readonly qr_size: CheckoutQrSize;
   readonly bg_blur: number;
   readonly bg_overlay: number;
   readonly banner_height: CheckoutBannerHeight;
+  readonly banner_align: CheckoutBannerAlign;
+  readonly custom_css: string | null;
   readonly banner_version: string | null;
   readonly background_version: string | null;
   readonly support_qr_version: string | null;
@@ -825,8 +961,12 @@ export function resolveCheckoutDisplay(
   },
 ): ResolvedCheckoutDisplay {
   const brandColor = normalizeCheckoutHexColor(display?.brand_color ?? null) ?? null;
+  const brandSecondaryColor =
+    normalizeCheckoutHexColor(display?.brand_secondary_color ?? null) ?? null;
+  const qrFgColor = normalizeCheckoutHexColor(display?.qr_fg_color ?? null) ?? null;
   const bgLight = normalizeCheckoutHexColor(display?.bg_color_light ?? null) ?? null;
   const bgDark = normalizeCheckoutHexColor(display?.bg_color_dark ?? null) ?? null;
+  const customCss = normalizeCheckoutCustomCss(display?.custom_css ?? null) ?? null;
   const trustBadges =
     normalizeCheckoutStringList(
       display?.trust_badges ?? [],
@@ -865,6 +1005,7 @@ export function resolveCheckoutDisplay(
       ? display.brand_accent
       : DEFAULT_CHECKOUT_BRAND_ACCENT,
     brand_color: brandColor,
+    brand_secondary_color: brandSecondaryColor,
     bg_color_light: bgLight,
     bg_color_dark: bgDark,
     surface_style: isCheckoutSurfaceStyle(display?.surface_style)
@@ -873,12 +1014,21 @@ export function resolveCheckoutDisplay(
     card_style: isCheckoutCardStyle(display?.card_style)
       ? display.card_style
       : DEFAULT_CHECKOUT_CARD_STYLE,
+    card_width: isCheckoutCardWidth(display?.card_width)
+      ? display.card_width
+      : DEFAULT_CHECKOUT_CARD_WIDTH,
+    density: isCheckoutDensity(display?.density)
+      ? display.density
+      : DEFAULT_CHECKOUT_DENSITY,
     corner_style: isCheckoutCornerStyle(display?.corner_style)
       ? display.corner_style
       : DEFAULT_CHECKOUT_CORNER_STYLE,
     font_style: isCheckoutFontStyle(display?.font_style)
       ? display.font_style
       : DEFAULT_CHECKOUT_FONT_STYLE,
+    amount_emphasis: isCheckoutAmountEmphasis(display?.amount_emphasis)
+      ? display.amount_emphasis
+      : DEFAULT_CHECKOUT_AMOUNT_EMPHASIS,
     button_style: isCheckoutButtonStyle(display?.button_style)
       ? display.button_style
       : DEFAULT_CHECKOUT_BUTTON_STYLE,
@@ -898,6 +1048,10 @@ export function resolveCheckoutDisplay(
     qr_frame_style: isCheckoutQrFrameStyle(display?.qr_frame_style)
       ? display.qr_frame_style
       : DEFAULT_CHECKOUT_QR_FRAME_STYLE,
+    qr_fg_color: qrFgColor,
+    qr_size: isCheckoutQrSize(display?.qr_size)
+      ? display.qr_size
+      : DEFAULT_CHECKOUT_QR_SIZE,
     bg_blur: isCheckoutBgBlur(display?.bg_blur)
       ? display.bg_blur
       : DEFAULT_CHECKOUT_BG_BLUR,
@@ -907,6 +1061,10 @@ export function resolveCheckoutDisplay(
     banner_height: isCheckoutBannerHeight(display?.banner_height)
       ? display.banner_height
       : DEFAULT_CHECKOUT_BANNER_HEIGHT,
+    banner_align: isCheckoutBannerAlign(display?.banner_align)
+      ? display.banner_align
+      : DEFAULT_CHECKOUT_BANNER_ALIGN,
+    custom_css: customCss,
     banner_version: isCheckoutAssetVersion(display?.banner_version)
       ? display.banner_version
       : null,
@@ -975,12 +1133,16 @@ export function siteDisplayToPublic(
     split_reverse: display.checkout_split_reverse,
     brand_accent: display.checkout_brand_accent,
     brand_color: display.checkout_brand_color,
+    brand_secondary_color: display.checkout_brand_secondary_color,
     bg_color_light: display.checkout_bg_color_light,
     bg_color_dark: display.checkout_bg_color_dark,
     surface_style: display.checkout_surface_style,
     card_style: display.checkout_card_style,
+    card_width: display.checkout_card_width,
+    density: display.checkout_density,
     corner_style: display.checkout_corner_style,
     font_style: display.checkout_font_style,
+    amount_emphasis: display.checkout_amount_emphasis,
     button_style: display.checkout_button_style,
     button_pill: display.checkout_button_pill,
     logo_version: display.checkout_logo_png_base64
@@ -990,9 +1152,13 @@ export function siteDisplayToPublic(
     qr_dot_style: display.checkout_qr_dot_style,
     qr_center_badge: display.checkout_qr_center_badge,
     qr_frame_style: display.checkout_qr_frame_style,
+    qr_fg_color: display.checkout_qr_fg_color,
+    qr_size: display.checkout_qr_size,
     bg_blur: display.checkout_bg_blur,
     bg_overlay: display.checkout_bg_overlay,
     banner_height: display.checkout_banner_height,
+    banner_align: display.checkout_banner_align,
+    custom_css: display.checkout_custom_css,
     banner_version: assetVersions?.banner_version ?? null,
     background_version: assetVersions?.background_version ?? null,
     support_qr_version: assetVersions?.support_qr_version ?? null,
@@ -1048,18 +1214,267 @@ export function siteDisplayToPublic(
 export interface CheckoutStylePreset {
   readonly id: string;
   readonly name: string;
+  readonly tag: string;
   readonly summary: string;
   readonly previewSwatch: string;
+  readonly previewSecondary: string;
   readonly previewSurface: string;
   readonly patch: Partial<CheckoutThemeConfig>;
 }
 
 export const CHECKOUT_STYLE_PRESETS: readonly CheckoutStylePreset[] = Object.freeze([
   {
-    id: "minimal-split",
-    name: "极简黑白",
-    summary: "标准分屏 · 克制黑白",
+    id: "brand-showcase",
+    name: "沉浸展台",
+    tag: "旗舰推荐",
+    summary: "主视觉展台 · 悬浮扫码岛",
+    previewSwatch: "#2563eb",
+    previewSecondary: "#0284c7",
+    previewSurface: "#f1f6ff",
+    patch: {
+      checkout_theme_mode: "light",
+      checkout_desktop_layout: "showcase",
+      checkout_split_reverse: false,
+      checkout_brand_accent: "alipay",
+      checkout_brand_color: "#2563eb",
+      checkout_brand_secondary_color: "#0284c7",
+      checkout_bg_color_light: "#f4f7fc",
+      checkout_bg_color_dark: null,
+      checkout_surface_style: "mesh",
+      checkout_card_style: "elevated",
+      checkout_card_width: "standard",
+      checkout_density: "comfortable",
+      checkout_corner_style: "soft",
+      checkout_font_style: "sans",
+      checkout_amount_emphasis: "hero",
+      checkout_button_style: "gradient",
+      checkout_button_pill: true,
+      checkout_qr_dot_style: "rounded",
+      checkout_qr_center_badge: "alipay",
+      checkout_qr_frame_style: "accent",
+      checkout_qr_fg_color: "#0f2d66",
+      checkout_qr_size: "md",
+      checkout_banner_align: "left",
+      checkout_custom_css: null,
+    },
+  },
+  {
+    id: "dark-geek",
+    name: "极客终端",
+    tag: "AI / SaaS",
+    summary: "1px 精密网格 · 控制台风",
+    previewSwatch: "#10b981",
+    previewSecondary: "#06b6d4",
+    previewSurface: "#090d11",
+    patch: {
+      checkout_theme_mode: "dark",
+      checkout_desktop_layout: "terminal",
+      checkout_split_reverse: false,
+      checkout_brand_accent: "emerald",
+      checkout_brand_color: "#10b981",
+      checkout_brand_secondary_color: "#06b6d4",
+      checkout_bg_color_light: null,
+      checkout_bg_color_dark: "#080c10",
+      checkout_surface_style: "grid",
+      checkout_card_style: "bordered",
+      checkout_card_width: "standard",
+      checkout_density: "compact",
+      checkout_corner_style: "sharp",
+      checkout_font_style: "mono",
+      checkout_amount_emphasis: "hero",
+      checkout_button_style: "solid",
+      checkout_button_pill: false,
+      checkout_qr_dot_style: "rounded",
+      checkout_qr_center_badge: "none",
+      checkout_qr_frame_style: "accent",
+      checkout_qr_fg_color: "#064e3b",
+      checkout_qr_size: "md",
+      checkout_banner_align: "left",
+      checkout_custom_css: null,
+    },
+  },
+  {
+    id: "alipay-standee",
+    name: "支付宝立牌",
+    tag: "高转化",
+    summary: "聚焦扫码台 · 海洋蓝立牌",
+    previewSwatch: "#1677ff",
+    previewSecondary: "#0284c7",
+    previewSurface: "#eff6ff",
+    patch: {
+      checkout_theme_mode: "light",
+      checkout_desktop_layout: "cashier",
+      checkout_split_reverse: false,
+      checkout_brand_accent: "alipay",
+      checkout_brand_color: "#1677ff",
+      checkout_brand_secondary_color: "#0284c7",
+      checkout_bg_color_light: "#f0f7ff",
+      checkout_bg_color_dark: null,
+      checkout_surface_style: "tinted",
+      checkout_card_style: "elevated",
+      checkout_card_width: "standard",
+      checkout_density: "comfortable",
+      checkout_corner_style: "soft",
+      checkout_font_style: "sans",
+      checkout_amount_emphasis: "hero",
+      checkout_button_style: "gradient",
+      checkout_button_pill: true,
+      checkout_qr_dot_style: "rounded",
+      checkout_qr_center_badge: "alipay",
+      checkout_qr_frame_style: "standee",
+      checkout_qr_fg_color: "#003a8c",
+      checkout_qr_size: "md",
+      checkout_banner_align: "center",
+      checkout_custom_css: null,
+    },
+  },
+  {
+    id: "boutique-receipt",
+    name: "精品小票",
+    tag: "独立商店",
+    summary: "锯齿撕裂票据 · 暖纸波点",
     previewSwatch: "#18181b",
+    previewSecondary: "#52525b",
+    previewSurface: "#f3f1eb",
+    patch: {
+      checkout_theme_mode: "light",
+      checkout_desktop_layout: "receipt",
+      checkout_split_reverse: false,
+      checkout_brand_accent: "default",
+      checkout_brand_color: "#18181b",
+      checkout_brand_secondary_color: null,
+      checkout_bg_color_light: "#f2efe8",
+      checkout_bg_color_dark: null,
+      checkout_surface_style: "dots",
+      checkout_card_style: "flat",
+      checkout_card_width: "standard",
+      checkout_density: "comfortable",
+      checkout_corner_style: "sharp",
+      checkout_font_style: "mono",
+      checkout_amount_emphasis: "standard",
+      checkout_button_style: "solid",
+      checkout_button_pill: false,
+      checkout_qr_dot_style: "square",
+      checkout_qr_center_badge: "none",
+      checkout_qr_frame_style: "minimal",
+      checkout_qr_fg_color: null,
+      checkout_qr_size: "md",
+      checkout_banner_align: "center",
+      checkout_custom_css: null,
+    },
+  },
+  {
+    id: "brand-aurora",
+    name: "极光玻璃",
+    tag: "创意品牌",
+    summary: "居中大横幅 · 极光毛玻璃",
+    previewSwatch: "#4f46e5",
+    previewSecondary: "#ec4899",
+    previewSurface: "#eef2ff",
+    patch: {
+      checkout_theme_mode: "system",
+      checkout_desktop_layout: "banner",
+      checkout_split_reverse: false,
+      checkout_brand_accent: "indigo",
+      checkout_brand_color: "#4f46e5",
+      checkout_brand_secondary_color: "#ec4899",
+      checkout_bg_color_light: "#f5f3ff",
+      checkout_bg_color_dark: "#0f0d1a",
+      checkout_surface_style: "mesh",
+      checkout_card_style: "glass",
+      checkout_card_width: "standard",
+      checkout_density: "comfortable",
+      checkout_corner_style: "soft",
+      checkout_font_style: "sans",
+      checkout_amount_emphasis: "hero",
+      checkout_button_style: "gradient",
+      checkout_button_pill: true,
+      checkout_qr_dot_style: "rounded",
+      checkout_qr_center_badge: "alipay",
+      checkout_qr_frame_style: "accent",
+      checkout_qr_fg_color: "#312e81",
+      checkout_qr_size: "md",
+      checkout_banner_align: "center",
+      checkout_custom_css: null,
+    },
+  },
+  {
+    id: "cream-minimal",
+    name: "暖调典雅",
+    tag: "内容专栏",
+    summary: "奶油展台 · 典雅衬线排印",
+    previewSwatch: "#92400e",
+    previewSecondary: "#c2410c",
+    previewSurface: "#faf5ee",
+    patch: {
+      checkout_theme_mode: "light",
+      checkout_desktop_layout: "showcase",
+      checkout_split_reverse: false,
+      checkout_brand_accent: "amber",
+      checkout_brand_color: "#92400e",
+      checkout_brand_secondary_color: "#b45309",
+      checkout_bg_color_light: "#faf5ee",
+      checkout_bg_color_dark: null,
+      checkout_surface_style: "clean",
+      checkout_card_style: "bordered",
+      checkout_card_width: "standard",
+      checkout_density: "spacious",
+      checkout_corner_style: "soft",
+      checkout_font_style: "serif",
+      checkout_amount_emphasis: "standard",
+      checkout_button_style: "soft",
+      checkout_button_pill: false,
+      checkout_qr_dot_style: "rounded",
+      checkout_qr_center_badge: "none",
+      checkout_qr_frame_style: "minimal",
+      checkout_qr_fg_color: "#451a03",
+      checkout_qr_size: "md",
+      checkout_banner_align: "left",
+      checkout_custom_css: null,
+    },
+  },
+  {
+    id: "focused-card",
+    name: "纯粹双栏",
+    tag: "极简商务",
+    summary: "清晰描边卡 · 克制黑白灰",
+    previewSwatch: "#18181b",
+    previewSecondary: "#3f3f46",
+    previewSurface: "#f4f4f5",
+    patch: {
+      checkout_theme_mode: "system",
+      checkout_desktop_layout: "card",
+      checkout_split_reverse: false,
+      checkout_brand_accent: "default",
+      checkout_brand_color: null,
+      checkout_brand_secondary_color: null,
+      checkout_bg_color_light: null,
+      checkout_bg_color_dark: null,
+      checkout_surface_style: "clean",
+      checkout_card_style: "bordered",
+      checkout_card_width: "standard",
+      checkout_density: "comfortable",
+      checkout_corner_style: "rounded",
+      checkout_font_style: "sans",
+      checkout_amount_emphasis: "standard",
+      checkout_button_style: "solid",
+      checkout_button_pill: false,
+      checkout_qr_dot_style: "square",
+      checkout_qr_center_badge: "none",
+      checkout_qr_frame_style: "minimal",
+      checkout_qr_fg_color: null,
+      checkout_qr_size: "md",
+      checkout_banner_align: "left",
+      checkout_custom_css: null,
+    },
+  },
+  {
+    id: "minimal-split",
+    name: "经典分屏",
+    tag: "向后兼容",
+    summary: "全屏 50/50 · 原版默认",
+    previewSwatch: "#18181b",
+    previewSecondary: "#27272a",
     previewSurface: "#fafafa",
     patch: {
       checkout_theme_mode: "system",
@@ -1067,142 +1482,25 @@ export const CHECKOUT_STYLE_PRESETS: readonly CheckoutStylePreset[] = Object.fre
       checkout_split_reverse: false,
       checkout_brand_accent: "default",
       checkout_brand_color: null,
+      checkout_brand_secondary_color: null,
       checkout_bg_color_light: null,
       checkout_bg_color_dark: null,
       checkout_surface_style: "clean",
       checkout_card_style: "elevated",
+      checkout_card_width: "standard",
+      checkout_density: "comfortable",
       checkout_corner_style: "rounded",
       checkout_font_style: "sans",
+      checkout_amount_emphasis: "standard",
       checkout_button_style: "solid",
       checkout_button_pill: false,
       checkout_qr_dot_style: "square",
       checkout_qr_center_badge: "none",
       checkout_qr_frame_style: "minimal",
-    },
-  },
-  {
-    id: "alipay-standee",
-    name: "支付宝立牌",
-    summary: "品牌横幅 · 扫一扫立牌",
-    previewSwatch: "#1677ff",
-    previewSurface: "#eff6ff",
-    patch: {
-      checkout_theme_mode: "light",
-      checkout_desktop_layout: "banner",
-      checkout_split_reverse: false,
-      checkout_brand_accent: "alipay",
-      checkout_brand_color: "#1677ff",
-      checkout_bg_color_light: "#f4f8ff",
-      checkout_bg_color_dark: null,
-      checkout_surface_style: "tinted",
-      checkout_card_style: "elevated",
-      checkout_corner_style: "soft",
-      checkout_font_style: "sans",
-      checkout_button_style: "gradient",
-      checkout_button_pill: true,
-      checkout_qr_dot_style: "rounded",
-      checkout_qr_center_badge: "alipay",
-      checkout_qr_frame_style: "standee",
-    },
-  },
-  {
-    id: "dark-geek",
-    name: "极客终端",
-    summary: "默认深色 · 细网格等宽",
-    previewSwatch: "#10b981",
-    previewSurface: "#0b1116",
-    patch: {
-      checkout_theme_mode: "dark",
-      checkout_desktop_layout: "split",
-      checkout_split_reverse: false,
-      checkout_brand_accent: "emerald",
-      checkout_brand_color: "#10b981",
-      checkout_bg_color_light: null,
-      checkout_bg_color_dark: "#090d11",
-      checkout_surface_style: "grid",
-      checkout_card_style: "bordered",
-      checkout_corner_style: "sharp",
-      checkout_font_style: "mono",
-      checkout_button_style: "solid",
-      checkout_button_pill: false,
-      checkout_qr_dot_style: "rounded",
-      checkout_qr_center_badge: "none",
-      checkout_qr_frame_style: "accent",
-    },
-  },
-  {
-    id: "brand-aurora",
-    name: "微光玻璃",
-    summary: "品牌渐变 · 毛玻璃双栏",
-    previewSwatch: "#4f46e5",
-    previewSurface: "#eef2ff",
-    patch: {
-      checkout_theme_mode: "system",
-      checkout_desktop_layout: "card",
-      checkout_split_reverse: false,
-      checkout_brand_accent: "indigo",
-      checkout_brand_color: "#4f46e5",
-      checkout_bg_color_light: null,
-      checkout_bg_color_dark: null,
-      checkout_surface_style: "gradient",
-      checkout_card_style: "glass",
-      checkout_corner_style: "soft",
-      checkout_font_style: "sans",
-      checkout_button_style: "gradient",
-      checkout_button_pill: true,
-      checkout_qr_dot_style: "rounded",
-      checkout_qr_center_badge: "alipay",
-      checkout_qr_frame_style: "accent",
-    },
-  },
-  {
-    id: "cream-minimal",
-    name: "暖调奶油",
-    summary: "居中单栏 · 温润衬线",
-    previewSwatch: "#92400e",
-    previewSurface: "#faf5ee",
-    patch: {
-      checkout_theme_mode: "light",
-      checkout_desktop_layout: "compact",
-      checkout_split_reverse: false,
-      checkout_brand_accent: "amber",
-      checkout_brand_color: "#92400e",
-      checkout_bg_color_light: "#faf5ee",
-      checkout_bg_color_dark: null,
-      checkout_surface_style: "clean",
-      checkout_card_style: "bordered",
-      checkout_corner_style: "soft",
-      checkout_font_style: "serif",
-      checkout_button_style: "soft",
-      checkout_button_pill: false,
-      checkout_qr_dot_style: "rounded",
-      checkout_qr_center_badge: "none",
-      checkout_qr_frame_style: "minimal",
-    },
-  },
-  {
-    id: "boutique-receipt",
-    name: "精品小票",
-    summary: "票据风格 · 波点纸感",
-    previewSwatch: "#27272a",
-    previewSurface: "#f3f2ed",
-    patch: {
-      checkout_theme_mode: "light",
-      checkout_desktop_layout: "receipt",
-      checkout_split_reverse: false,
-      checkout_brand_accent: "default",
-      checkout_brand_color: "#18181b",
-      checkout_bg_color_light: "#f3f2ed",
-      checkout_bg_color_dark: null,
-      checkout_surface_style: "dots",
-      checkout_card_style: "flat",
-      checkout_corner_style: "sharp",
-      checkout_font_style: "mono",
-      checkout_button_style: "solid",
-      checkout_button_pill: false,
-      checkout_qr_dot_style: "square",
-      checkout_qr_center_badge: "none",
-      checkout_qr_frame_style: "minimal",
+      checkout_qr_fg_color: null,
+      checkout_qr_size: "md",
+      checkout_banner_align: "left",
+      checkout_custom_css: null,
     },
   },
 ]);
@@ -1302,19 +1600,26 @@ export function parseCheckoutThemeJson(
     setBool("checkout_split_reverse", "分屏左右互换"),
     setEnum("checkout_brand_accent", isCheckoutBrandAccent, "预设主题色"),
     setHex("checkout_brand_color", "自定义品牌主色"),
+    setHex("checkout_brand_secondary_color", "自定义渐变副色"),
     setHex("checkout_bg_color_light", "自定义浅色底色"),
     setHex("checkout_bg_color_dark", "自定义深色底色"),
     setEnum("checkout_surface_style", isCheckoutSurfaceStyle, "背景氛围"),
     setEnum("checkout_card_style", isCheckoutCardStyle, "卡片质感"),
+    setEnum("checkout_card_width", isCheckoutCardWidth, "容器宽度"),
+    setEnum("checkout_density", isCheckoutDensity, "留白密度"),
     setEnum("checkout_corner_style", isCheckoutCornerStyle, "圆角风格"),
     setEnum("checkout_font_style", isCheckoutFontStyle, "字体风格"),
+    setEnum("checkout_amount_emphasis", isCheckoutAmountEmphasis, "金额强调风格"),
     setEnum("checkout_button_style", isCheckoutButtonStyle, "按钮风格"),
     setBool("checkout_button_pill", "胶囊按钮"),
     setEnum("checkout_logo_shape", isCheckoutLogoShape, "Logo 形状"),
     setEnum("checkout_qr_dot_style", isCheckoutQrDotStyle, "二维码码点"),
     setEnum("checkout_qr_center_badge", isCheckoutQrCenterBadge, "二维码中心角标"),
     setEnum("checkout_qr_frame_style", isCheckoutQrFrameStyle, "二维码外框"),
+    setHex("checkout_qr_fg_color", "二维码前景色"),
+    setEnum("checkout_qr_size", isCheckoutQrSize, "二维码尺寸"),
     setEnum("checkout_banner_height", isCheckoutBannerHeight, "横幅高度"),
+    setEnum("checkout_banner_align", isCheckoutBannerAlign, "横幅对齐"),
     setEnum("checkout_locale", isCheckoutLocale, "默认语言"),
     setEnum("checkout_notice_tone", isCheckoutNoticeTone, "公告样式"),
     setBool("checkout_show_locale_toggle", "语言切换开关"),
@@ -1419,6 +1724,20 @@ export function parseCheckoutThemeJson(
     out.checkout_payment_blocks = blocks;
   }
 
+  if ("checkout_custom_css" in source && source.checkout_custom_css !== undefined) {
+    if (source.checkout_custom_css === null || source.checkout_custom_css === "") {
+      out.checkout_custom_css = null;
+    } else if (typeof source.checkout_custom_css !== "string") {
+      return { ok: false, error: "自定义 CSS 必须为字符串。" };
+    } else {
+      const check = sanitizeCheckoutCustomCss(source.checkout_custom_css);
+      if (!check.ok) {
+        return { ok: false, error: check.error };
+      }
+      out.checkout_custom_css = source.checkout_custom_css.trim() || null;
+    }
+  }
+
   if (Object.keys(out).length === 0) {
     return { ok: false, error: "未在 JSON 中找到可导入的收银台主题字段。" };
   }
@@ -1430,4 +1749,10 @@ export function parseCheckoutThemeJson(
   };
 }
 
-export { isCheckoutHexColor, normalizeCheckoutHexColor };
+export {
+  CHECKOUT_CUSTOM_CSS_MAX_LENGTH,
+  isCheckoutHexColor,
+  normalizeCheckoutCustomCss,
+  normalizeCheckoutHexColor,
+  sanitizeCheckoutCustomCss,
+};

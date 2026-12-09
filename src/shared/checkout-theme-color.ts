@@ -1,3 +1,5 @@
+import { sanitizeCheckoutCustomCss } from "./checkout-custom-css.ts";
+
 export const CHECKOUT_HEX_COLOR_PATTERN = /^#[0-9a-f]{6}$/i;
 
 export function isCheckoutHexColor(value: unknown): value is string {
@@ -181,13 +183,27 @@ function rgbaFromHex(hex: string, alpha: number): string {
 
 function deriveGradientEnd(hex: string, mode: "light" | "dark"): string {
   const hsl = rgbToHsl(hexToRgb(hex));
-  const shiftedHue = (hsl.h + 24) % 360;
+  // Keep analogous shift subtle (+12 deg max, or -14 deg toward cyan for blues 205..235)
+  // so Alipay blue (#1677ff) becomes a rich oceanic royal blue instead of jarring purple.
+  const hueShift = hsl.h >= 200 && hsl.h <= 232 ? -14 : 14;
+  const shiftedHue = (hsl.h + hueShift + 360) % 360;
   const shiftedLightness =
     mode === "light"
-      ? Math.max(0.18, Math.min(0.72, hsl.l - 0.08))
-      : Math.max(0.32, Math.min(0.82, hsl.l + 0.08));
-  const shiftedSat = hsl.s < 0.08 ? hsl.s : Math.min(0.92, Math.max(0.35, hsl.s + 0.08));
+      ? Math.max(0.18, Math.min(0.68, hsl.l - 0.1))
+      : Math.max(0.32, Math.min(0.8, hsl.l + 0.08));
+  const shiftedSat = hsl.s < 0.08 ? hsl.s : Math.min(0.92, Math.max(0.35, hsl.s + 0.06));
   return rgbToHex(hslToRgb({ h: shiftedHue, s: shiftedSat, l: shiftedLightness }));
+}
+
+/**
+ * Calibrates any custom QR foreground color so its contrast ratio against pure white (#ffffff)
+ * is at least 8.0:1, guaranteeing reliable scan readability across all Alipay & camera scanners.
+ */
+export function calibrateQrForegroundColor(rawHex: string): string {
+  const normalized = normalizeCheckoutHexColor(rawHex);
+  if (!normalized) return "#2f2f2c";
+  if (contrastRatio(normalized, "#ffffff") >= 8.0) return normalized;
+  return adjustLightnessForContrast(normalized, "#ffffff", 8.0, "darken");
 }
 
 export interface DerivedBrandPaletteMode {
@@ -271,7 +287,8 @@ export function deriveBrandColorPalette(rawHex: string): DerivedBrandPalette {
         : adjustLightnessForContrast(darkPrimary, "#111111", 4.5, "lighten");
     darkFg = pickReadableForeground(darkPrimary);
   }
-  const darkAccentText = adjustLightnessForContrast(source, "#121214", 4.5, "lighten");
+  // Target >= 6.0:1 in dark mode so accented amounts & badges look luminous on dark cards.
+  const darkAccentText = adjustLightnessForContrast(source, "#121214", 6.0, "lighten");
 
   return {
     source,
@@ -300,10 +317,12 @@ export function deriveBrandColorPalette(rawHex: string): DerivedBrandPalette {
 
 export interface CheckoutCustomThemeStyleInput {
   readonly brandColor?: string | null;
+  readonly brandSecondaryColor?: string | null;
   readonly bgColorLight?: string | null;
   readonly bgColorDark?: string | null;
   readonly bgBlur?: number | null;
   readonly bgOverlay?: number | null;
+  readonly customCss?: string | null;
 }
 
 function clampInt(value: number | null | undefined, min: number, max: number): number | null {
@@ -348,6 +367,7 @@ export function buildCheckoutCustomThemeCss(
   input: CheckoutCustomThemeStyleInput,
 ): string {
   const brandHex = normalizeCheckoutHexColor(input.brandColor ?? null);
+  const secondaryHex = normalizeCheckoutHexColor(input.brandSecondaryColor ?? null);
   const bgLightHex = normalizeCheckoutHexColor(input.bgColorLight ?? null);
   const bgDarkHex = normalizeCheckoutHexColor(input.bgColorDark ?? null);
   const blur = clampInt(input.bgBlur, 0, 24);
@@ -359,6 +379,7 @@ export function buildCheckoutCustomThemeCss(
 
   if (brandHex) {
     const palette = deriveBrandColorPalette(brandHex);
+    const secondaryPalette = secondaryHex ? deriveBrandColorPalette(secondaryHex) : null;
     lightDecls.push(
       `--primary: ${palette.light.primary};`,
       `--primary-foreground: ${palette.light.primaryForeground};`,
@@ -369,7 +390,7 @@ export function buildCheckoutCustomThemeCss(
       `--checkout-accent-soft: ${palette.light.accentSoft};`,
       `--checkout-accent-tint: ${palette.light.accentTint};`,
       `--checkout-accent-border: ${palette.light.accentBorder};`,
-      `--checkout-gradient-end: ${palette.light.gradientEnd};`,
+      `--checkout-gradient-end: ${secondaryPalette ? secondaryPalette.light.primary : palette.light.gradientEnd};`,
     );
     darkDecls.push(
       `--primary: ${palette.dark.primary};`,
@@ -381,8 +402,12 @@ export function buildCheckoutCustomThemeCss(
       `--checkout-accent-soft: ${palette.dark.accentSoft};`,
       `--checkout-accent-tint: ${palette.dark.accentTint};`,
       `--checkout-accent-border: ${palette.dark.accentBorder};`,
-      `--checkout-gradient-end: ${palette.dark.gradientEnd};`,
+      `--checkout-gradient-end: ${secondaryPalette ? secondaryPalette.dark.primary : palette.dark.gradientEnd};`,
     );
+  } else if (secondaryHex) {
+    const secondaryPalette = deriveBrandColorPalette(secondaryHex);
+    lightDecls.push(`--checkout-gradient-end: ${secondaryPalette.light.primary};`);
+    darkDecls.push(`--checkout-gradient-end: ${secondaryPalette.dark.primary};`);
   }
 
   if (bgLightHex) {
@@ -409,6 +434,12 @@ export function buildCheckoutCustomThemeCss(
   }
   if (darkDecls.length > 0) {
     rules.push(`:root.dark .checkout-page, :root.dark { ${darkDecls.join(" ")} }`);
+  }
+  if (input.customCss) {
+    const sanitized = sanitizeCheckoutCustomCss(input.customCss);
+    if (sanitized.ok && sanitized.css) {
+      rules.push(sanitized.css);
+    }
   }
   return rules.join("\n");
 }

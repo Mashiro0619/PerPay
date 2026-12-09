@@ -10689,16 +10689,20 @@ components:
               description: "Current display settings of the order's site; never used as payment evidence."
               properties:
                 theme_mode: { type: string, enum: [system, light, dark] }
-                desktop_layout: { type: string, enum: [split, banner, card, compact, receipt] }
+                desktop_layout: { type: string, enum: [split, showcase, terminal, cashier, banner, card, compact, receipt] }
                 split_reverse: { type: boolean }
                 brand_accent: { type: string, enum: [default, alipay, emerald, indigo, violet, rose, amber] }
                 brand_color: { type: [string, 'null'], pattern: '^#[0-9a-fA-F]{6}$' }
+                brand_secondary_color: { type: [string, 'null'], pattern: '^#[0-9a-fA-F]{6}$' }
                 bg_color_light: { type: [string, 'null'], pattern: '^#[0-9a-fA-F]{6}$' }
                 bg_color_dark: { type: [string, 'null'], pattern: '^#[0-9a-fA-F]{6}$' }
-                surface_style: { type: string, enum: [clean, tinted, gradient, grid, dots] }
+                surface_style: { type: string, enum: [clean, tinted, gradient, mesh, grid, dots] }
                 card_style: { type: string, enum: [elevated, bordered, glass, flat] }
+                card_width: { type: string, enum: [narrow, standard, wide] }
+                density: { type: string, enum: [compact, comfortable, spacious] }
                 corner_style: { type: string, enum: [sharp, rounded, soft] }
                 font_style: { type: string, enum: [sans, serif, mono] }
+                amount_emphasis: { type: string, enum: [standard, hero] }
                 button_style: { type: string, enum: [solid, gradient, soft, outline] }
                 button_pill: { type: boolean }
                 logo_version: { type: [string, 'null'], pattern: '^[0-9a-f]{12}$' }
@@ -10706,9 +10710,13 @@ components:
                 qr_dot_style: { type: string, enum: [square, rounded] }
                 qr_center_badge: { type: string, enum: [none, alipay, logo] }
                 qr_frame_style: { type: string, enum: [minimal, accent, standee] }
+                qr_fg_color: { type: [string, 'null'], pattern: '^#[0-9a-fA-F]{6}$' }
+                qr_size: { type: string, enum: [sm, md, lg] }
                 bg_blur: { type: integer, minimum: 0, maximum: 24 }
                 bg_overlay: { type: integer, minimum: 0, maximum: 80 }
                 banner_height: { type: string, enum: [sm, md, lg] }
+                banner_align: { type: string, enum: [left, center] }
+                custom_css: { type: [string, 'null'], maxLength: 4000 }
                 banner_version: { type: [string, 'null'], pattern: '^[0-9a-f]{12}$' }
                 background_version: { type: [string, 'null'], pattern: '^[0-9a-f]{12}$' }
                 support_qr_version: { type: [string, 'null'], pattern: '^[0-9a-f]{12}$' }
@@ -12574,6 +12582,9 @@ components:
               type: string
               enum:
                 - split
+                - showcase
+                - terminal
+                - cashier
                 - banner
                 - card
                 - compact
@@ -12599,6 +12610,12 @@ components:
                 - "null"
               pattern: '^#[0-9a-fA-F]{6}$'
               default: null
+            checkout_brand_secondary_color:
+              type:
+                - string
+                - "null"
+              pattern: '^#[0-9a-fA-F]{6}$'
+              default: null
             checkout_bg_color_light:
               type:
                 - string
@@ -12613,12 +12630,20 @@ components:
               default: null
             checkout_surface_style:
               type: string
-              enum: [clean, tinted, gradient, grid, dots]
+              enum: [clean, tinted, gradient, mesh, grid, dots]
               default: clean
             checkout_card_style:
               type: string
               enum: [elevated, bordered, glass, flat]
               default: elevated
+            checkout_card_width:
+              type: string
+              enum: [narrow, standard, wide]
+              default: standard
+            checkout_density:
+              type: string
+              enum: [compact, comfortable, spacious]
+              default: comfortable
             checkout_corner_style:
               type: string
               enum: [sharp, rounded, soft]
@@ -12627,6 +12652,10 @@ components:
               type: string
               enum: [sans, serif, mono]
               default: sans
+            checkout_amount_emphasis:
+              type: string
+              enum: [standard, hero]
+              default: standard
             checkout_button_style:
               type: string
               enum: [solid, gradient, soft, outline]
@@ -12656,6 +12685,16 @@ components:
               type: string
               enum: [minimal, accent, standee]
               default: minimal
+            checkout_qr_fg_color:
+              type:
+                - string
+                - "null"
+              pattern: '^#[0-9a-fA-F]{6}$'
+              default: null
+            checkout_qr_size:
+              type: string
+              enum: [sm, md, lg]
+              default: md
             checkout_bg_blur:
               type: integer
               minimum: 0
@@ -12670,6 +12709,16 @@ components:
               type: string
               enum: [sm, md, lg]
               default: md
+            checkout_banner_align:
+              type: string
+              enum: [left, center]
+              default: left
+            checkout_custom_css:
+              type:
+                - string
+                - "null"
+              maxLength: 4000
+              default: null
             checkout_support_qr_label:
               type:
                 - string
@@ -13410,25 +13459,33 @@ components:
       additionalProperties: false
       properties:
         checkout_theme_mode: { type: string, enum: [system, light, dark] }
-        checkout_desktop_layout: { type: string, enum: [split, banner, card, compact, receipt] }
+        checkout_desktop_layout: { type: string, enum: [split, showcase, terminal, cashier, banner, card, compact, receipt] }
         checkout_split_reverse: { type: boolean }
         checkout_brand_accent: { type: string, enum: [default, alipay, emerald, indigo, violet, rose, amber] }
         checkout_brand_color: { type: [string, "null"], pattern: '^#[0-9a-fA-F]{6}$' }
+        checkout_brand_secondary_color: { type: [string, "null"], pattern: '^#[0-9a-fA-F]{6}$' }
         checkout_bg_color_light: { type: [string, "null"], pattern: '^#[0-9a-fA-F]{6}$' }
         checkout_bg_color_dark: { type: [string, "null"], pattern: '^#[0-9a-fA-F]{6}$' }
-        checkout_surface_style: { type: string, enum: [clean, tinted, gradient, grid, dots] }
+        checkout_surface_style: { type: string, enum: [clean, tinted, gradient, mesh, grid, dots] }
         checkout_card_style: { type: string, enum: [elevated, bordered, glass, flat] }
+        checkout_card_width: { type: string, enum: [narrow, standard, wide] }
+        checkout_density: { type: string, enum: [compact, comfortable, spacious] }
         checkout_corner_style: { type: string, enum: [sharp, rounded, soft] }
         checkout_font_style: { type: string, enum: [sans, serif, mono] }
+        checkout_amount_emphasis: { type: string, enum: [standard, hero] }
         checkout_button_style: { type: string, enum: [solid, gradient, soft, outline] }
         checkout_button_pill: { type: boolean }
         checkout_logo_shape: { type: string, enum: [rounded, circle, wide] }
         checkout_qr_dot_style: { type: string, enum: [square, rounded] }
         checkout_qr_center_badge: { type: string, enum: [none, alipay, logo] }
         checkout_qr_frame_style: { type: string, enum: [minimal, accent, standee] }
+        checkout_qr_fg_color: { type: [string, "null"], pattern: '^#[0-9a-fA-F]{6}$' }
+        checkout_qr_size: { type: string, enum: [sm, md, lg] }
         checkout_bg_blur: { type: integer, minimum: 0, maximum: 24 }
         checkout_bg_overlay: { type: integer, minimum: 0, maximum: 80 }
         checkout_banner_height: { type: string, enum: [sm, md, lg] }
+        checkout_banner_align: { type: string, enum: [left, center] }
+        checkout_custom_css: { type: [string, "null"], maxLength: 4000 }
         checkout_support_qr_label: { type: [string, "null"], maxLength: 30 }
         checkout_locale: { type: string, enum: [auto, zh-CN, zh-TW, en] }
         checkout_show_locale_toggle: { type: boolean }

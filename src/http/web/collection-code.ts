@@ -33,7 +33,8 @@ export class CollectionCodeSvgCache {
   render(payload: string, options?: CollectionCodeRenderOptions): string {
     const dotStyle = options?.dotStyle ?? DEFAULT_CHECKOUT_QR_DOT_STYLE;
     const centerBadge = options?.centerBadge ?? DEFAULT_CHECKOUT_QR_CENTER_BADGE;
-    const cacheKey = `${payload}\0${dotStyle}\0${centerBadge}`;
+    const fgColor = options?.fgColor ?? null;
+    const cacheKey = `${payload}\0${dotStyle}\0${centerBadge}\0${fgColor ?? ""}`;
     const cached = this.#entries.get(cacheKey);
     if (cached !== undefined) {
       this.#entries.delete(cacheKey);
@@ -41,7 +42,7 @@ export class CollectionCodeSvgCache {
       return cached;
     }
 
-    const svg = this.#renderer(payload, { dotStyle, centerBadge });
+    const svg = this.#renderer(payload, { dotStyle, centerBadge, fgColor });
     this.#entries.set(cacheKey, svg);
     if (this.#entries.size > this.#maxEntries) {
       const oldest = this.#entries.keys().next().value;

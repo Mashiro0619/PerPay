@@ -66,15 +66,10 @@ export function checkoutApiPath(checkoutToken: string): string {
 
 export function checkoutQrPath(
   checkoutToken: string,
-  options?: { readonly dotStyle?: string; readonly centerBadge?: string },
+  options?: { readonly dotStyle?: string; readonly centerBadge?: string; readonly fgColor?: string | null },
 ): string {
   const base = `${checkoutApiPath(checkoutToken)}/qr.svg`;
-  const dot = options?.dotStyle ?? DEFAULT_CHECKOUT_QR_DOT_STYLE;
-  const badge = options?.centerBadge ?? DEFAULT_CHECKOUT_QR_CENTER_BADGE;
-  if (dot === DEFAULT_CHECKOUT_QR_DOT_STYLE && badge === DEFAULT_CHECKOUT_QR_CENTER_BADGE) {
-    return base;
-  }
-  return `${base}?d=${encodeURIComponent(dot)}&b=${encodeURIComponent(badge)}`;
+  return appendQrStyleQuery(base, options?.dotStyle, options?.centerBadge, options?.fgColor);
 }
 
 export function checkoutLogoPath(checkoutToken: string): string {
@@ -110,10 +105,16 @@ export function renderCheckoutPage(input: CheckoutPageInput): string {
   const resolvedQrUrl = missing
     ? ""
     : input.qrImageUrl !== null
-      ? appendQrStyleQuery(input.qrImageUrl, orderDisplay?.qr_dot_style, orderDisplay?.qr_center_badge)
+      ? appendQrStyleQuery(
+          input.qrImageUrl,
+          orderDisplay?.qr_dot_style,
+          orderDisplay?.qr_center_badge,
+          orderDisplay?.qr_fg_color,
+        )
       : checkoutQrPath(input.checkoutToken, {
           ...(orderDisplay?.qr_dot_style ? { dotStyle: orderDisplay.qr_dot_style } : {}),
           ...(orderDisplay?.qr_center_badge ? { centerBadge: orderDisplay.qr_center_badge } : {}),
+          ...(orderDisplay?.qr_fg_color ? { fgColor: orderDisplay.qr_fg_color } : {}),
         });
   const initial: CheckoutInitial = {
     resolvedLocale,
@@ -222,10 +223,12 @@ export function renderCheckoutPage(input: CheckoutPageInput): string {
   const customThemeCss = orderDisplay
     ? buildCheckoutCustomThemeCss({
         brandColor: orderDisplay.brand_color ?? null,
+        brandSecondaryColor: orderDisplay.brand_secondary_color ?? null,
         bgColorLight: orderDisplay.bg_color_light ?? null,
         bgColorDark: orderDisplay.bg_color_dark ?? null,
         bgBlur: orderDisplay.bg_blur ?? null,
         bgOverlay: orderDisplay.bg_overlay ?? null,
+        customCss: orderDisplay.custom_css ?? null,
       })
     : "";
   const customThemeStyleTag = customThemeCss
@@ -344,14 +347,17 @@ function appendQrStyleQuery(
   url: string,
   dotStyle?: string,
   centerBadge?: string,
+  fgColor?: string | null,
 ): string {
   const dot = dotStyle ?? DEFAULT_CHECKOUT_QR_DOT_STYLE;
   const badge = centerBadge ?? DEFAULT_CHECKOUT_QR_CENTER_BADGE;
-  if (dot === DEFAULT_CHECKOUT_QR_DOT_STYLE && badge === DEFAULT_CHECKOUT_QR_CENTER_BADGE) {
+  const cleanFg = fgColor && /^#[0-9a-f]{6}$/i.test(fgColor) ? fgColor.slice(1).toLowerCase() : null;
+  if (dot === DEFAULT_CHECKOUT_QR_DOT_STYLE && badge === DEFAULT_CHECKOUT_QR_CENTER_BADGE && !cleanFg) {
     return url;
   }
   const sep = url.includes("?") ? "&" : "?";
-  return `${url}${sep}d=${encodeURIComponent(dot)}&b=${encodeURIComponent(badge)}`;
+  const fgParam = cleanFg ? `&fg=${cleanFg}` : "";
+  return `${url}${sep}d=${encodeURIComponent(dot)}&b=${encodeURIComponent(badge)}${fgParam}`;
 }
 
 function validateInput(input: CheckoutPageInput): void {

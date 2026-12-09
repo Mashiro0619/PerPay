@@ -5,10 +5,12 @@ import {
   type CheckoutQrCenterBadge,
   type CheckoutQrDotStyle,
 } from "./checkout-display.ts";
+import { calibrateQrForegroundColor } from "./checkout-theme-color.ts";
 
 export interface QrSvgRenderOptions {
   readonly dotStyle?: CheckoutQrDotStyle;
   readonly centerBadge?: CheckoutQrCenterBadge;
+  readonly fgColor?: string | null;
 }
 
 function isFinderModule(row: number, col: number, border: number, size: number): boolean {
@@ -73,6 +75,7 @@ export function renderQrCodeSvg(
 ): string {
   const dotStyle = options?.dotStyle ?? DEFAULT_CHECKOUT_QR_DOT_STYLE;
   const centerBadge = options?.centerBadge ?? DEFAULT_CHECKOUT_QR_CENTER_BADGE;
+  const fg = options?.fgColor ? calibrateQrForegroundColor(options.fgColor) : "#2f2f2c";
 
   if (dotStyle === "square" && centerBadge === "none") {
     return renderSVG(payload, {
@@ -80,14 +83,13 @@ export function renderQrCodeSvg(
       boostEcc: true,
       border: 4,
       pixelSize: 8,
-      blackColor: "#2f2f2c",
+      blackColor: fg,
       whiteColor: "#ffffff",
     });
   }
 
   const border = 4;
   const pixelSize = 8;
-  const fg = "#2f2f2c";
   const bg = "#ffffff";
   const hasBadge = centerBadge !== "none";
   const qr = encode(payload, {

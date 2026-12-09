@@ -13,8 +13,10 @@ import {
   webhookTimeoutMillisecondsSchema,
 } from "../settings/model.ts";
 import {
+  CHECKOUT_AMOUNT_EMPHASES,
   CHECKOUT_AUTO_RETURN_MAX_SECONDS,
   CHECKOUT_AUTO_RETURN_MIN_SECONDS,
+  CHECKOUT_BANNER_ALIGNS,
   CHECKOUT_BANNER_HEIGHTS,
   CHECKOUT_BG_BLUR_MAX,
   CHECKOUT_BG_BLUR_MIN,
@@ -23,10 +25,12 @@ import {
   CHECKOUT_BRAND_ACCENTS,
   CHECKOUT_BUTTON_STYLES,
   CHECKOUT_CARD_STYLES,
+  CHECKOUT_CARD_WIDTHS,
   CHECKOUT_CONFIRMED_GUIDE_BODY_MAX_LENGTH,
   CHECKOUT_CONFIRMED_GUIDE_CTA_MAX_LENGTH,
   CHECKOUT_CONFIRMED_GUIDE_TITLE_MAX_LENGTH,
   CHECKOUT_CORNER_STYLES,
+  CHECKOUT_DENSITIES,
   CHECKOUT_DESKTOP_LAYOUTS,
   CHECKOUT_FAQ_ANSWER_MAX_LENGTH,
   CHECKOUT_FAQ_MAX_COUNT,
@@ -43,6 +47,7 @@ import {
   CHECKOUT_QR_CENTER_BADGES,
   CHECKOUT_QR_DOT_STYLES,
   CHECKOUT_QR_FRAME_STYLES,
+  CHECKOUT_QR_SIZES,
   CHECKOUT_QUERY_BUTTON_LABEL_MAX_LENGTH,
   CHECKOUT_SUBTITLE_MAX_LENGTH,
   CHECKOUT_SUMMARY_BLOCKS,
@@ -53,14 +58,18 @@ import {
   CHECKOUT_THEME_MODES,
   CHECKOUT_TRUST_BADGE_MAX_LENGTH,
   CHECKOUT_TRUST_BADGES_MAX_COUNT,
+  DEFAULT_CHECKOUT_AMOUNT_EMPHASIS,
   DEFAULT_CHECKOUT_AUTO_RETURN_SECONDS,
+  DEFAULT_CHECKOUT_BANNER_ALIGN,
   DEFAULT_CHECKOUT_BANNER_HEIGHT,
   DEFAULT_CHECKOUT_BG_BLUR,
   DEFAULT_CHECKOUT_BG_OVERLAY,
   DEFAULT_CHECKOUT_BRAND_ACCENT,
   DEFAULT_CHECKOUT_BUTTON_STYLE,
   DEFAULT_CHECKOUT_CARD_STYLE,
+  DEFAULT_CHECKOUT_CARD_WIDTH,
   DEFAULT_CHECKOUT_CORNER_STYLE,
+  DEFAULT_CHECKOUT_DENSITY,
   DEFAULT_CHECKOUT_DESKTOP_LAYOUT,
   DEFAULT_CHECKOUT_FONT_STYLE,
   DEFAULT_CHECKOUT_LOGO_SHAPE,
@@ -69,11 +78,13 @@ import {
   DEFAULT_CHECKOUT_QR_CENTER_BADGE,
   DEFAULT_CHECKOUT_QR_DOT_STYLE,
   DEFAULT_CHECKOUT_QR_FRAME_STYLE,
+  DEFAULT_CHECKOUT_QR_SIZE,
   DEFAULT_CHECKOUT_SUMMARY_BLOCKS,
   DEFAULT_CHECKOUT_SURFACE_STYLE,
   DEFAULT_CHECKOUT_THEME_MODE,
   normalizeCheckoutBlockOrder,
   normalizeCheckoutHexColor,
+  sanitizeCheckoutCustomCss,
 } from "../shared/checkout-display.ts";
 import {
   CHECKOUT_LOGO_MAX_BASE64_LENGTH,
@@ -185,6 +196,24 @@ function checkoutBlockOrderSchema<T extends string>(
     .default([...fallback]);
 }
 
+const checkoutCustomCssSchema = z
+  .string()
+  .nullable()
+  .transform((value, context) => {
+    if (value === null) return null;
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    const check = sanitizeCheckoutCustomCss(trimmed);
+    if (!check.ok) {
+      context.addIssue({
+        code: "custom",
+        message: check.error,
+      });
+      return z.NEVER;
+    }
+    return trimmed;
+  });
+
 export const checkoutThemeConfigShape = {
   checkout_theme_mode: z
     .enum(CHECKOUT_THEME_MODES)
@@ -197,6 +226,7 @@ export const checkoutThemeConfigShape = {
     .enum(CHECKOUT_BRAND_ACCENTS)
     .default(DEFAULT_CHECKOUT_BRAND_ACCENT),
   checkout_brand_color: checkoutHexColorSchema.default(null),
+  checkout_brand_secondary_color: checkoutHexColorSchema.default(null),
   checkout_bg_color_light: checkoutHexColorSchema.default(null),
   checkout_bg_color_dark: checkoutHexColorSchema.default(null),
   checkout_surface_style: z
@@ -205,12 +235,21 @@ export const checkoutThemeConfigShape = {
   checkout_card_style: z
     .enum(CHECKOUT_CARD_STYLES)
     .default(DEFAULT_CHECKOUT_CARD_STYLE),
+  checkout_card_width: z
+    .enum(CHECKOUT_CARD_WIDTHS)
+    .default(DEFAULT_CHECKOUT_CARD_WIDTH),
+  checkout_density: z
+    .enum(CHECKOUT_DENSITIES)
+    .default(DEFAULT_CHECKOUT_DENSITY),
   checkout_corner_style: z
     .enum(CHECKOUT_CORNER_STYLES)
     .default(DEFAULT_CHECKOUT_CORNER_STYLE),
   checkout_font_style: z
     .enum(CHECKOUT_FONT_STYLES)
     .default(DEFAULT_CHECKOUT_FONT_STYLE),
+  checkout_amount_emphasis: z
+    .enum(CHECKOUT_AMOUNT_EMPHASES)
+    .default(DEFAULT_CHECKOUT_AMOUNT_EMPHASIS),
   checkout_button_style: z
     .enum(CHECKOUT_BUTTON_STYLES)
     .default(DEFAULT_CHECKOUT_BUTTON_STYLE),
@@ -227,6 +266,10 @@ export const checkoutThemeConfigShape = {
   checkout_qr_frame_style: z
     .enum(CHECKOUT_QR_FRAME_STYLES)
     .default(DEFAULT_CHECKOUT_QR_FRAME_STYLE),
+  checkout_qr_fg_color: checkoutHexColorSchema.default(null),
+  checkout_qr_size: z
+    .enum(CHECKOUT_QR_SIZES)
+    .default(DEFAULT_CHECKOUT_QR_SIZE),
   checkout_bg_blur: z
     .number()
     .int()
@@ -242,6 +285,10 @@ export const checkoutThemeConfigShape = {
   checkout_banner_height: z
     .enum(CHECKOUT_BANNER_HEIGHTS)
     .default(DEFAULT_CHECKOUT_BANNER_HEIGHT),
+  checkout_banner_align: z
+    .enum(CHECKOUT_BANNER_ALIGNS)
+    .default(DEFAULT_CHECKOUT_BANNER_ALIGN),
+  checkout_custom_css: checkoutCustomCssSchema.default(null),
   checkout_support_qr_label: checkoutOptionalTextSchema(
     CHECKOUT_SUPPORT_QR_LABEL_MAX_LENGTH,
   ).default(null),
