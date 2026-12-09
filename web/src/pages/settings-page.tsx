@@ -1244,6 +1244,7 @@ function PollingAndDefaultsSection({
   });
   const [saving, setSaving] = useState(false);
   const [studioModalOpen, setStudioModalOpen] = useState(false);
+  const [studioInvalid, setStudioInvalid] = useState(false);
   const [themeLibOpen, setThemeLibOpen] = useState(false);
 
   // Synchronously seed drafts when queries resolve so inactive->active tab switches never flash <ErrorState>.
@@ -1315,6 +1316,13 @@ function PollingAndDefaultsSection({
   const locked = disabled || saving;
 
   const handleSave = async () => {
+    if (studioModalOpen && studioInvalid) {
+      toast.add({
+        title: "存在未通过校验的自定义样式或色值，请先修正后再保存",
+        type: "warning",
+      });
+      return;
+    }
     setSaving(true);
     let pollSaved = false;
     try {
@@ -1593,7 +1601,13 @@ function PollingAndDefaultsSection({
                 </p>
               </div>
 
-              <Dialog open={studioModalOpen} onOpenChange={setStudioModalOpen}>
+              <Dialog
+                open={studioModalOpen}
+                onOpenChange={(open) => {
+                  setStudioModalOpen(open);
+                  if (!open) setStudioInvalid(false);
+                }}
+              >
                 <DialogContent className="flex h-[90vh] w-[96vw] max-w-[1440px] flex-col gap-0 overflow-hidden p-0 sm:max-w-[1440px]">
                   <DialogHeader className="shrink-0 border-b border-border px-4 py-3 pr-12">
                     <DialogTitle className="text-sm font-semibold">
@@ -1609,6 +1623,7 @@ function PollingAndDefaultsSection({
                       dirty={policyDirty && !disabled}
                       saving={saving}
                       onChange={(display) => setPolicyDraft({ ...policyDraft, display })}
+                      onValidationChange={setStudioInvalid}
                       onSave={() => void handleSave()}
                       onReset={() => {
                         if (defaultsData) {
@@ -1619,6 +1634,7 @@ function PollingAndDefaultsSection({
                           setPolicyDraft(structuredClone(norm));
                           setPolicyBase(JSON.stringify(norm));
                         }
+                        setStudioInvalid(false);
                       }}
                     />
                   </div>
@@ -1631,7 +1647,18 @@ function PollingAndDefaultsSection({
                 currentDisplay={normDisplay}
                 currentAssetOwner={{ ownerType: "defaults", ownerId: "defaults" }}
                 disabled={locked}
-                onApplyTheme={(display) => setPolicyDraft({ ...policyDraft, display })}
+                onApplyTheme={(display) => {
+                  setPolicyDraft({ ...policyDraft, display });
+                  void queryClient.invalidateQueries({ queryKey: ["checkout-assets"] });
+                }}
+                onUnboundTheme={(removedId) => {
+                  if (normDisplay.checkout_theme_id === removedId) {
+                    setPolicyDraft({
+                      ...policyDraft,
+                      display: { ...normDisplay, checkout_theme_id: null },
+                    });
+                  }
+                }}
               />
             </SettingsSectionRow>
           );

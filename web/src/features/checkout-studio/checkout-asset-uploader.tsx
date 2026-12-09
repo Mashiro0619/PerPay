@@ -156,6 +156,8 @@ export function CheckoutAssetUploader({
             ref={inputRef}
             id={`${idPrefix}-file`}
             type="file"
+            tabIndex={-1}
+            aria-label={`上传${rule.label}`}
             accept="image/png,image/jpeg,image/webp"
             className="sr-only"
             disabled={disabled || busy}
@@ -222,12 +224,16 @@ export function CheckoutAssetUploader({
         bgOverlay !== undefined &&
         onBgOverlayChange && (
           <div className="grid grid-cols-2 gap-3 border-t border-border/60 pt-2">
-            <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">
-              <span className="flex items-center justify-between">
+            <Field className="gap-1">
+              <FieldLabel
+                htmlFor={`${idPrefix}-blur`}
+                className="flex items-center justify-between text-[11px] font-normal text-muted-foreground"
+              >
                 <span>毛玻璃模糊</span>
                 <span className="font-mono text-foreground tabular-nums">{bgBlur}px</span>
-              </span>
+              </FieldLabel>
               <Input
+                id={`${idPrefix}-blur`}
                 type="range"
                 min={CHECKOUT_BG_BLUR_MIN}
                 max={CHECKOUT_BG_BLUR_MAX}
@@ -236,13 +242,17 @@ export function CheckoutAssetUploader({
                 onChange={(e) => onBgBlurChange(Number(e.target.value))}
                 className="h-5 border-0 bg-transparent px-0 py-0 accent-foreground shadow-none focus-visible:ring-0"
               />
-            </label>
-            <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">
-              <span className="flex items-center justify-between">
+            </Field>
+            <Field className="gap-1">
+              <FieldLabel
+                htmlFor={`${idPrefix}-overlay`}
+                className="flex items-center justify-between text-[11px] font-normal text-muted-foreground"
+              >
                 <span>遮罩浓度</span>
                 <span className="font-mono text-foreground tabular-nums">{bgOverlay}%</span>
-              </span>
+              </FieldLabel>
               <Input
+                id={`${idPrefix}-overlay`}
                 type="range"
                 min={CHECKOUT_BG_OVERLAY_MIN}
                 max={CHECKOUT_BG_OVERLAY_MAX}
@@ -251,7 +261,7 @@ export function CheckoutAssetUploader({
                 onChange={(e) => onBgOverlayChange(Number(e.target.value))}
                 className="h-5 border-0 bg-transparent px-0 py-0 accent-foreground shadow-none focus-visible:ring-0"
               />
-            </label>
+            </Field>
           </div>
         )}
 

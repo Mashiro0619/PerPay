@@ -23,6 +23,7 @@ export function DirtyBar({
   saveLabel = "保存更改",
   allowPathname,
   onSave,
+  onBlockedSave,
   onReset,
 }: {
   dirty: boolean;
@@ -33,10 +34,13 @@ export function DirtyBar({
   saveLabel?: string;
   allowPathname?: (nextPathname: string) => boolean;
   onSave: () => void;
+  onBlockedSave?: () => void;
   onReset: () => void;
 }) {
   const onSaveRef = useRef(onSave);
   onSaveRef.current = onSave;
+  const onBlockedSaveRef = useRef(onBlockedSave);
+  onBlockedSaveRef.current = onBlockedSave;
   useRegisterDraft(dirty, { message, allowPathname });
 
   const [rendered, setRendered] = useState(dirty);
@@ -73,7 +77,7 @@ export function DirtyBar({
   }, [dirty]);
 
   useEffect(() => {
-    if (!dirty || saving || disabled) return;
+    if (!dirty || saving) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (
         (event.metaKey || event.ctrlKey) &&
@@ -91,6 +95,10 @@ export function DirtyBar({
           return;
         }
         event.preventDefault();
+        if (disabled) {
+          onBlockedSaveRef.current?.();
+          return;
+        }
         onSaveRef.current();
       }
     };

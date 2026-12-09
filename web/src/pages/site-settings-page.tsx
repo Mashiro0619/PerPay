@@ -99,6 +99,7 @@ export function SiteSettingsPage() {
   activeIdRef.current = clientId;
   const isDirtyRef = useRef(false);
   const [saving, setSaving] = useState(false);
+  const [checkoutInvalid, setCheckoutInvalid] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
@@ -131,6 +132,7 @@ export function SiteSettingsPage() {
 
   useEffect(() => {
     setDeleteOpen(false);
+    setCheckoutInvalid(false);
   }, [clientId]);
 
   useEffect(() => {
@@ -212,6 +214,13 @@ export function SiteSettingsPage() {
 
   const handleSave = async () => {
     if (!site || !draft) return;
+    if (checkoutMode && checkoutInvalid) {
+      toast.add({
+        title: "存在未通过校验的自定义样式或色值，请先修正后再保存",
+        type: "warning",
+      });
+      return;
+    }
     const trimmedName = draft.name.trim();
     if (!trimmedName) {
       toast.add({ title: "请填写网站名称", type: "warning" });
@@ -261,6 +270,7 @@ export function SiteSettingsPage() {
     setDraft(structuredClone(normalized));
     setDraftOwnerId(site.client_id);
     setBaseSnapshot(JSON.stringify(normalized));
+    setCheckoutInvalid(false);
   };
 
   const handleDelete = async () => {
@@ -324,6 +334,7 @@ export function SiteSettingsPage() {
     return (
       <PageShell width="flush">
         <CheckoutStudio
+          key={site.client_id}
           siteId={site.client_id}
           value={draft.policy.display}
           disabled={formDisabled}
@@ -332,13 +343,15 @@ export function SiteSettingsPage() {
           onChange={(display) =>
             setDraft({ ...draft, policy: { ...draft.policy, display } })
           }
+          onValidationChange={setCheckoutInvalid}
           onSave={() => void handleSave()}
           onReset={handleReset}
         />
         <DirtyBar
           headless
-          dirty={isDirty && !demoReadOnly}
+          dirty={(isDirty || checkoutInvalid) && !demoReadOnly}
           saving={saving}
+          disabled={checkoutInvalid}
           allowPathname={allowSameSiteSettings}
           message={
             hasNonDisplayChanges
@@ -346,6 +359,12 @@ export function SiteSettingsPage() {
               : "收银台外观有未保存的更改"
           }
           onSave={() => void handleSave()}
+          onBlockedSave={() =>
+            toast.add({
+              title: "存在未通过校验的自定义样式或色值，请先修正后再保存",
+              type: "warning",
+            })
+          }
           onReset={handleReset}
         />
       </PageShell>

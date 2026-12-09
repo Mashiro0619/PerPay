@@ -27,6 +27,7 @@ import {
   CHECKOUT_QR_SIZE_LABELS,
   CHECKOUT_QR_SIZES,
   CHECKOUT_QUERY_BUTTON_LABEL_MAX_LENGTH,
+  CHECKOUT_SUBTITLE_MAX_LENGTH,
   CHECKOUT_TEXT_MAX_LENGTH,
   type CheckoutPaymentBlock,
   type CheckoutSummaryBlock,
@@ -101,13 +102,16 @@ export function StudioCanvasDock({
   onDismiss: () => void;
 }) {
   const inlineInputRef = useRef<HTMLInputElement>(null);
+  const lastFocusTriggerRef = useRef(0);
 
   useEffect(() => {
-    if (autoFocusTrigger > 0 && target) {
-      window.setTimeout(() => {
+    if (autoFocusTrigger > lastFocusTriggerRef.current && target) {
+      lastFocusTriggerRef.current = autoFocusTrigger;
+      const timer = window.setTimeout(() => {
         inlineInputRef.current?.focus();
         inlineInputRef.current?.select();
       }, 20);
+      return () => window.clearTimeout(timer);
     }
   }, [autoFocusTrigger, target]);
 
@@ -218,7 +222,7 @@ export function StudioCanvasDock({
             aria-label="快捷修改品牌副标题"
             value={display.checkout_subtitle ?? ""}
             disabled={disabled}
-            maxLength={60}
+            maxLength={CHECKOUT_SUBTITLE_MAX_LENGTH}
             placeholder="副标题（可选）"
             className="h-7 w-40 text-xs"
             onKeyDown={handleInlineKeyDown}

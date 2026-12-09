@@ -1,3 +1,4 @@
+import { useId } from "react";
 import type {
   CheckoutDesktopLayout,
   CheckoutStylePreset,
@@ -16,7 +17,8 @@ export function PresetThumbnail({ preset }: { preset: CheckoutStylePreset }) {
   const cardBg = isDark ? "#131920" : "#ffffff";
   const subtle = isDark ? "rgba(255,255,255,0.14)" : "rgba(17,17,20,0.12)";
   const mutedText = isDark ? "rgba(255,255,255,0.45)" : "rgba(17,17,20,0.34)";
-  const gradId = `preset-grad-${preset.id}`;
+  const uid = useId();
+  const gradId = `preset-grad-${preset.id}-${uid}`;
 
   return (
     <span className="block aspect-[120/76] w-full overflow-hidden rounded-md ring-1 ring-foreground/10">

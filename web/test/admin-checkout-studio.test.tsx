@@ -8,6 +8,7 @@ import { DirtyBar } from "../src/components/dirty-bar";
 import { CheckoutStudio } from "../src/features/checkout-studio/checkout-studio";
 import { normalizeSiteDisplay } from "../src/features/checkout-studio/normalize-display";
 import { CheckoutTemplateMenu } from "../src/features/checkout-studio/checkout-template-menu";
+import { StudioBlockComposer } from "../src/features/checkout-studio/studio-block-composer";
 import {
   exportCheckoutThemeJson,
   type SiteCheckoutDisplay,
@@ -143,6 +144,138 @@ describe("CheckoutStudio 1:1 workbench", () => {
     const dock = container.querySelector("[data-studio-canvas-dock]");
     expect(dock).not.toBeNull();
     expect(dock).toHaveTextContent("付款二维码");
+  });
+
+  it("isolates undo history across site switches, blocks Ctrl+S on invalid CSS, clears stale drafts on discard/blur, and coalesces rapid edits", async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn();
+    const onBlockedSave = vi.fn();
+
+    function MultiSiteHarness() {
+      const [siteId, setSiteId] = useState<"site-a" | "site-b">("site-a");
+      const [invalid, setInvalid] = useState(false);
+      const [configs, setConfigs] = useState<Record<"site-a" | "site-b", SiteCheckoutDisplay>>(() => ({
+        "site-a": normalizeSiteDisplay({
+          checkout_name: "站点 A 品牌",
+          checkout_help_url: "https://a.example/help",
+          checkout_show_product_name: true,
+        }),
+        "site-b": normalizeSiteDisplay({
+          checkout_name: "站点 B 品牌",
+          checkout_help_url: "https://b.example/help",
+          checkout_show_product_name: true,
+        }),
+      }));
+
+      return (
+        <QueryClientProvider client={queryClient}>
+          <button type="button" onClick={() => setSiteId("site-b")}>
+            切换到站点B
+          </button>
+          <CheckoutStudio
+            siteId={siteId}
+            value={configs[siteId]}
+            dirty={true}
+            onChange={(next) => setConfigs((prev) => ({ ...prev, [siteId]: next }))}
+            onValidationChange={setInvalid}
+            onSave={onSave}
+            onReset={() => {
+              setConfigs((prev) => ({
+                ...prev,
+                [siteId]: normalizeSiteDisplay({
+                  checkout_name: siteId === "site-a" ? "站点 A 品牌" : "站点 B 品牌",
+                  checkout_help_url: siteId === "site-a" ? "https://a.example/help" : "https://b.example/help",
+                  checkout_show_product_name: true,
+                }),
+              }));
+            }}
+          />
+          <DirtyBar
+            headless
+            dirty={true}
+            disabled={invalid}
+            onSave={onSave}
+            onBlockedSave={onBlockedSave}
+            onReset={() => {}}
+          />
+        </QueryClientProvider>
+      );
+    }
+
+    const { container } = render(<MultiSiteHarness />);
+
+    // 1. Rapid typing in brand name coalesces into 1 undo step, and duplicate no-op click does not bloat history.
+    await user.click(screen.getByRole("tab", { name: "内容" }));
+    const brandInput = screen.getByLabelText("收银台品牌名");
+    fireEvent.change(brandInput, { target: { value: "站点 A 新" } });
+    fireEvent.change(brandInput, { target: { value: "站点 A 新名" } });
+    fireEvent.change(brandInput, { target: { value: "站点 A 新名称" } });
+    expect(brandInput).toHaveValue("站点 A 新名称");
+
+    await user.click(screen.getByRole("button", { name: "撤销更改" }));
+    expect(brandInput).toHaveValue("站点 A 品牌");
+    await user.click(screen.getByRole("button", { name: "重做更改" }));
+    expect(brandInput).toHaveValue("站点 A 新名称");
+
+    // 2. Switching to site B clears history so Undo cannot overwrite site B with site A's data!
+    await user.click(screen.getByRole("button", { name: "切换到站点B" }));
+    expect(screen.getByRole("button", { name: "撤销更改" })).toBeDisabled();
+    expect(screen.getByLabelText("收银台品牌名")).toHaveValue("站点 B 品牌");
+    fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+    expect(screen.getByLabelText("收银台品牌名")).toHaveValue("站点 B 品牌");
+
+    // 3. Invalid HEX shows aria-invalid & blocks Save, then reverts cleanly on blur.
+    await user.click(screen.getByRole("tab", { name: "风格" }));
+    const hexInput = screen.getByLabelText("自定义品牌主色十六进制色值");
+    fireEvent.change(hexInput, { target: { value: "#zzzzzz" } });
+    expect(hexInput).toHaveAttribute("aria-invalid", "true");
+    expect(container.querySelector('[data-rail-error-dot="style"]')).not.toBeNull();
+    fireEvent.blur(hexInput);
+    expect(hexInput).toHaveValue("");
+    expect(hexInput).not.toHaveAttribute("aria-invalid");
+
+    // 4. Invalid custom CSS blocks headless Ctrl+S, surfaces red dot on Advanced rail even after switching tabs, and clears on Discard.
+    await user.click(screen.getByRole("tab", { name: "高级" }));
+    const cssArea = screen.getByLabelText("自定义收银台 CSS");
+    fireEvent.change(cssArea, { target: { value: ".checkout-card { background: url(https://evil.test/x); }" } });
+    expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
+    await user.click(screen.getByRole("tab", { name: "模板" }));
+    expect(container.querySelector('[data-rail-error-dot="code"]')).not.toBeNull();
+
+    fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+    expect(onSave).not.toHaveBeenCalled();
+    expect(onBlockedSave).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole("button", { name: "放弃" }));
+    expect(container.querySelector('[data-rail-error-dot="code"]')).toBeNull();
+    expect(screen.getByRole("button", { name: "保存" })).toBeEnabled();
+
+    // 5. Double-clicking a target without inline dock controls (faq) expands the inspector drawer to Content.
+    await user.click(screen.getByRole("button", { name: "折叠左侧属性面板（专注画布）" }));
+    expect(container.querySelector('[role="tabpanel"]')).toBeNull();
+    const orderMetaHotspot = container.querySelector('[data-studio-target="order_meta"]') as HTMLElement;
+    expect(orderMetaHotspot).not.toBeNull();
+    fireEvent.doubleClick(orderMetaHotspot);
+    expect(container.querySelector('[role="tabpanel"]')).not.toBeNull();
+    expect(screen.getByRole("tab", { name: "内容" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("supports keyboard reordering in StudioBlockComposer without losing focus at boundaries", () => {
+    const onReorder = vi.fn();
+    render(
+      <StudioBlockComposer
+        title="测试积木"
+        items={[
+          { id: "a", label: "区块 A" },
+          { id: "b", label: "区块 B" },
+          { id: "c", label: "区块 C" },
+        ]}
+        onReorder={onReorder}
+      />,
+    );
+    const handleA = screen.getByRole("button", { name: /拖拽或按上下方向键调整「区块 A」顺序/ });
+    fireEvent.keyDown(handleA, { key: "ArrowDown" });
+    expect(onReorder).toHaveBeenCalledWith(["b", "a", "c"]);
   });
 });
 

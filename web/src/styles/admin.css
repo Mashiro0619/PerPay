@@ -467,8 +467,8 @@
   --studio-frame-h: 920px;
 }
 .studio-canvas-scaler[data-viewport="mobile"] {
-  --studio-frame-w: 390px;
-  --studio-frame-h: 844px;
+  --studio-frame-w: 406px;
+  --studio-frame-h: 884px;
 }
 .studio-canvas-frame {
   width: var(--studio-frame-w, 1280px);

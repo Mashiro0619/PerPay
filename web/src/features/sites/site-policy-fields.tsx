@@ -25,6 +25,7 @@ export function IntegerInput({
   fallback,
   disabled,
   ariaLabel,
+  "aria-label": ariaLabelProp,
   className,
   onCommit,
 }: {
@@ -35,6 +36,7 @@ export function IntegerInput({
   fallback: number;
   disabled?: boolean;
   ariaLabel?: string;
+  "aria-label"?: string;
   className?: string;
   onCommit: (next: number) => void;
 }) {
@@ -61,7 +63,7 @@ export function IntegerInput({
       max={max}
       value={text}
       disabled={disabled}
-      aria-label={ariaLabel}
+      aria-label={ariaLabel ?? ariaLabelProp}
       className={className}
       onFocus={() => {
         focusedRef.current = true;

@@ -432,6 +432,8 @@ export function CheckoutTemplateMenu({
                 <Input
                   ref={importFileRef}
                   type="file"
+                  tabIndex={-1}
+                  aria-label="选择 JSON 主题文件"
                   accept="application/json,.json"
                   className="sr-only"
                   onChange={(e) => void handleImportJsonFile(e.target.files?.[0])}

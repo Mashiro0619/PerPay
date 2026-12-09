@@ -224,6 +224,36 @@ const DESIGNER_HEX_SWATCHES: ReadonlyArray<{ readonly hex: string; readonly labe
 ];
 
 const MAX_HISTORY = 40;
+const HISTORY_COALESCE_MS = 600;
+
+const INLINE_DOCK_TARGETS = new Set<CheckoutStudioTarget>([
+  "brand",
+  "banner",
+  "notice",
+  "pay_header",
+  "amount",
+  "qr",
+  "instructions",
+  "actions",
+  "footer",
+]);
+
+function isHexInputInvalid(raw: string): boolean {
+  const trimmed = raw.trim();
+  return trimmed.length > 0 && !normalizeCheckoutHexColor(trimmed);
+}
+
+function diffDisplayKeys(prev: SiteCheckoutDisplay, next: SiteCheckoutDisplay): string | null {
+  const keys = Object.keys(next) as Array<keyof SiteCheckoutDisplay>;
+  const changed: string[] = [];
+  for (const key of keys) {
+    if (prev[key] === next[key]) continue;
+    if (JSON.stringify(prev[key]) !== JSON.stringify(next[key])) {
+      changed.push(key);
+    }
+  }
+  return changed.length > 0 ? changed.sort().join(",") : null;
+}
 
 function ColorSwatchDot({ hex }: { hex: string }) {
   return (
@@ -246,6 +276,7 @@ export interface CheckoutStudioProps {
   saving?: boolean;
   inDialog?: boolean;
   onChange: (next: SiteCheckoutDisplay) => void;
+  onValidationChange?: (hasInvalidDraft: boolean) => void;
   onSave?: () => void;
   onReset?: () => void;
 }
@@ -259,6 +290,7 @@ export function CheckoutStudio({
   saving = false,
   inDialog = false,
   onChange,
+  onValidationChange,
   onSave,
   onReset,
 }: CheckoutStudioProps) {
@@ -266,6 +298,10 @@ export function CheckoutStudio({
   const display = useMemo(() => normalizeSiteDisplay(value), [value]);
   const logoInputRef = useRef<HTMLInputElement>(null);
   const inspectorScrollRef = useRef<HTMLDivElement>(null);
+  const railButtonRefs = useRef<Partial<Record<StudioRailTab, HTMLButtonElement | null>>>({});
+  const scrollTimerRef = useRef<number | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+  const lastCommitRef = useRef<{ at: number; keys: string } | null>(null);
 
   const effectiveAssetOwner = useMemo<{
     readonly ownerType: CheckoutAssetOwnerType;
@@ -278,6 +314,8 @@ export function CheckoutStudio({
         : { ownerType: "defaults", ownerId: "defaults" }),
     [assetOwner, siteId],
   );
+  const ownerKey = `${effectiveAssetOwner.ownerType}:${effectiveAssetOwner.ownerId}`;
+  const lastOwnerKeyRef = useRef(ownerKey);
 
   const [tab, setTab] = useState<StudioRailTab>("templates");
   const [drawerOpen, setDrawerOpen] = useState(true);
@@ -313,6 +351,26 @@ export function CheckoutStudio({
   const [bgLightInput, setBgLightInput] = useState<string>(display.checkout_bg_color_light ?? "");
   const [bgDarkInput, setBgDarkInput] = useState<string>(display.checkout_bg_color_dark ?? "");
   const [cssDraft, setCssDraft] = useState<string>(display.checkout_custom_css ?? "");
+
+  const syncAllDrafts = useCallback((target: SiteCheckoutDisplay) => {
+    setBrandHexInput(target.checkout_brand_color ?? "");
+    setSecondaryHexInput(target.checkout_brand_secondary_color ?? "");
+    setQrFgInput(target.checkout_qr_fg_color ?? "");
+    setBgLightInput(target.checkout_bg_color_light ?? "");
+    setBgDarkInput(target.checkout_bg_color_dark ?? "");
+    setCssDraft(target.checkout_custom_css ?? "");
+  }, []);
+
+  // Reset history, selection, and local input drafts whenever switching site/owner.
+  useEffect(() => {
+    if (lastOwnerKeyRef.current === ownerKey) return;
+    lastOwnerKeyRef.current = ownerKey;
+    setPast([]);
+    setFuture([]);
+    setActiveTarget(null);
+    lastCommitRef.current = null;
+    syncAllDrafts(display);
+  }, [ownerKey, display, syncAllDrafts]);
 
   // Sync hex & css inputs when draft changes externally
   useEffect(() => {
@@ -352,9 +410,39 @@ export function CheckoutStudio({
     }
   }, [display.checkout_locale]);
 
+  const brandHexInvalid = isHexInputInvalid(brandHexInput);
+  const secondaryHexInvalid = isHexInputInvalid(secondaryHexInput);
+  const qrFgInvalid = isHexInputInvalid(qrFgInput);
+  const bgLightInvalid = isHexInputInvalid(bgLightInput);
+  const bgDarkInvalid = isHexInputInvalid(bgDarkInput);
+  const hasInvalidHexDraft =
+    brandHexInvalid || secondaryHexInvalid || qrFgInvalid || bgLightInvalid || bgDarkInvalid;
+  const cssValidation = useMemo(() => sanitizeCheckoutCustomCss(cssDraft), [cssDraft]);
+  const hasInvalidDraft = !cssValidation.ok || hasInvalidHexDraft;
+
+  useEffect(() => {
+    onValidationChange?.(hasInvalidDraft);
+  }, [hasInvalidDraft, onValidationChange]);
+
+  useEffect(() => () => onValidationChange?.(false), [onValidationChange]);
+
   const commitChange = useCallback(
-    (next: SiteCheckoutDisplay) => {
-      setPast((prev) => [...prev.slice(-(MAX_HISTORY - 1)), display]);
+    (next: SiteCheckoutDisplay, options?: { readonly coalesce?: boolean }) => {
+      const changedKeys = diffDisplayKeys(display, next);
+      if (!changedKeys) return;
+      const now = Date.now();
+      const canCoalesce =
+        options?.coalesce !== false &&
+        lastCommitRef.current !== null &&
+        lastCommitRef.current.keys === changedKeys &&
+        now - lastCommitRef.current.at < HISTORY_COALESCE_MS;
+      if (canCoalesce) {
+        lastCommitRef.current = { at: now, keys: changedKeys };
+      } else {
+        setPast((prev) => [...prev.slice(-(MAX_HISTORY - 1)), display]);
+        lastCommitRef.current =
+          options?.coalesce === false ? null : { at: now, keys: changedKeys };
+      }
       setFuture([]);
       onChange(next);
     },
@@ -362,8 +450,8 @@ export function CheckoutStudio({
   );
 
   const patch = useCallback(
-    (updates: Partial<SiteCheckoutDisplay>) => {
-      commitChange({ ...display, ...updates });
+    (updates: Partial<SiteCheckoutDisplay>, options?: { readonly coalesce?: boolean }) => {
+      commitChange({ ...display, ...updates }, options);
     },
     [commitChange, display],
   );
@@ -371,22 +459,66 @@ export function CheckoutStudio({
   const handleUndo = useCallback(() => {
     if (disabled || past.length === 0) return;
     const previous = past[past.length - 1]!;
+    lastCommitRef.current = null;
     setPast((prev) => prev.slice(0, -1));
     setFuture((prev) => [display, ...prev.slice(0, MAX_HISTORY - 1)]);
+    syncAllDrafts(previous);
     onChange(previous);
-  }, [disabled, past, display, onChange]);
+  }, [disabled, past, display, onChange, syncAllDrafts]);
 
   const handleRedo = useCallback(() => {
     if (disabled || future.length === 0) return;
     const next = future[0]!;
+    lastCommitRef.current = null;
     setFuture((prev) => prev.slice(1));
     setPast((prev) => [...prev.slice(-(MAX_HISTORY - 1)), display]);
+    syncAllDrafts(next);
     onChange(next);
-  }, [disabled, future, display, onChange]);
+  }, [disabled, future, display, onChange, syncAllDrafts]);
 
-  // Keyboard shortcuts: Ctrl/Cmd+Z undo, Ctrl/Cmd+Shift+Z or Ctrl+Y redo
+  const handlePreviewShortcut = useCallback(
+    (shortcut: "undo" | "redo" | "save") => {
+      if (disabled) return;
+      if (shortcut === "undo") {
+        handleUndo();
+      } else if (shortcut === "redo") {
+        handleRedo();
+      } else if (shortcut === "save") {
+        if (hasInvalidDraft) {
+          toast.add({
+            title: "存在未通过校验的自定义样式或色值，请先修正后再保存",
+            type: "warning",
+          });
+          return;
+        }
+        if (onSave && dirty && !saving) {
+          onSave();
+        }
+      }
+    },
+    [disabled, handleUndo, handleRedo, hasInvalidDraft, onSave, dirty, saving],
+  );
+
+  // Keyboard shortcuts: Ctrl/Cmd+Z undo, Ctrl/Cmd+Shift+Z or Ctrl+Y redo (plus Ctrl+S inDialog)
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (disabled || event.altKey || event.isComposing) return;
+      if (fullscreenOpen || themeLibraryOpen) return;
+      const openModals = document.querySelectorAll(
+        '[data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"]',
+      ).length;
+      if (openModals > (inDialog ? 1 : 0)) return;
+
+      const mod = event.ctrlKey || event.metaKey;
+      if (!mod) return;
+      const key = event.key.toLowerCase();
+
+      if (inDialog && key === "s" && !event.shiftKey) {
+        event.preventDefault();
+        handlePreviewShortcut("save");
+        return;
+      }
+
       const target = event.target as HTMLElement | null;
       if (
         target &&
@@ -396,18 +528,36 @@ export function CheckoutStudio({
       ) {
         return;
       }
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
-        event.preventDefault();
-        if (event.shiftKey) handleRedo();
-        else handleUndo();
-      } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "y") {
-        event.preventDefault();
-        handleRedo();
+      if (key === "z") {
+        if (event.shiftKey) {
+          if (future.length > 0) {
+            event.preventDefault();
+            handleRedo();
+          }
+        } else if (past.length > 0) {
+          event.preventDefault();
+          handleUndo();
+        }
+      } else if (key === "y" && !event.shiftKey) {
+        if (future.length > 0) {
+          event.preventDefault();
+          handleRedo();
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleUndo, handleRedo]);
+  }, [
+    disabled,
+    fullscreenOpen,
+    themeLibraryOpen,
+    inDialog,
+    past.length,
+    future.length,
+    handleUndo,
+    handleRedo,
+    handlePreviewShortcut,
+  ]);
 
   const assetsQuery = useQuery({
     queryKey: [
@@ -512,14 +662,23 @@ export function CheckoutStudio({
     [display.checkout_qr_fg_color],
   );
 
-  const cssValidation = useMemo(() => sanitizeCheckoutCustomCss(cssDraft), [cssDraft]);
+  useEffect(
+    () => () => {
+      if (scrollTimerRef.current !== null) window.clearTimeout(scrollTimerRef.current);
+      if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+    },
+    [],
+  );
 
   const jumpToTargetInspector = useCallback((target: CheckoutStudioTarget) => {
     const route = TARGET_ROUTE_MAP[target];
     setDrawerOpen(true);
     setTab(route.tab);
     setHighlightedSection(route.section);
-    window.setTimeout(() => {
+    if (scrollTimerRef.current !== null) window.clearTimeout(scrollTimerRef.current);
+    if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+    scrollTimerRef.current = window.setTimeout(() => {
+      scrollTimerRef.current = null;
       const node = inspectorScrollRef.current?.querySelector(
         `[data-inspector-section="${route.section}"]`,
       );
@@ -527,35 +686,42 @@ export function CheckoutStudio({
         node.scrollIntoView({ behavior: "smooth", block: "nearest" });
       }
     }, 35);
-    window.setTimeout(() => {
+    highlightTimerRef.current = window.setTimeout(() => {
+      highlightTimerRef.current = null;
       setHighlightedSection((curr) => (curr === route.section ? null : curr));
     }, 1800);
   }, []);
 
-  const handleSelectTarget = useCallback(
+  const handleSelectTarget = useCallback((target: CheckoutStudioTarget) => {
+    setActiveTarget(target);
+    const route = TARGET_ROUTE_MAP[target];
+    setTab(route.tab);
+    setHighlightedSection(route.section);
+    if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = window.setTimeout(() => {
+      highlightTimerRef.current = null;
+      setHighlightedSection((curr) => (curr === route.section ? null : curr));
+    }, 1500);
+  }, []);
+
+  const handleEditTarget = useCallback(
     (target: CheckoutStudioTarget) => {
       setActiveTarget(target);
-      const route = TARGET_ROUTE_MAP[target];
-      setTab(route.tab);
-      setHighlightedSection(route.section);
-      window.setTimeout(() => {
-        setHighlightedSection((curr) => (curr === route.section ? null : curr));
-      }, 1500);
+      if (INLINE_DOCK_TARGETS.has(target)) {
+        setDockAutoFocus((count) => count + 1);
+      } else {
+        jumpToTargetInspector(target);
+      }
     },
-    [],
+    [jumpToTargetInspector],
   );
-
-  const handleEditTarget = useCallback((target: CheckoutStudioTarget) => {
-    setActiveTarget(target);
-    setDockAutoFocus((count) => count + 1);
-  }, []);
 
   const handleLogoUpload = async (file: File | undefined) => {
     if (!file) return;
     setLogoBusy(true);
     try {
       const base64 = await processCheckoutLogoFile(file);
-      patch({ checkout_logo_png_base64: base64 });
+      patch({ checkout_logo_png_base64: base64 }, { coalesce: false });
       toast.add({ title: "已载入商户 Logo，保存后生效", type: "success" });
     } catch (err) {
       toast.add({
@@ -570,12 +736,14 @@ export function CheckoutStudio({
   };
 
   const handleResetDefaults = () => {
-    commitChange({
+    const nextDefaults: SiteCheckoutDisplay = {
       ...DEFAULT_SITE_CHECKOUT_DISPLAY_EXTRAS,
       checkout_name: display.checkout_name,
       checkout_help_url: display.checkout_help_url,
       checkout_show_product_name: true,
-    });
+    };
+    commitChange(nextDefaults, { coalesce: false });
+    syncAllDrafts(nextDefaults);
     toast.add({ title: "已恢复默认收银台外观（保留名称与帮助链接）", type: "success" });
   };
 
@@ -715,11 +883,15 @@ export function CheckoutStudio({
               </div>
             ) : null}
 
-            {dirty && !disabled && (
+            {hasInvalidDraft && !disabled ? (
+              <Badge variant="destructive" className="h-5 px-1.5 text-[10.5px]">
+                配置有误
+              </Badge>
+            ) : dirty && !disabled ? (
               <Badge variant="warning" className="h-5 px-1.5 text-[10.5px]">
                 未保存
               </Badge>
-            )}
+            ) : null}
           </div>
 
           {/* Center: Order States + Device + Theme + Locale + Zoom */}
@@ -839,7 +1011,7 @@ export function CheckoutStudio({
             </div>
 
             {/* Zoom Fit vs 100% + Fullscreen */}
-            <div className="hidden items-center gap-1 sm:inline-flex">
+            <div className="inline-flex items-center gap-1">
               <Button
                 type="button"
                 variant="outline"
@@ -855,7 +1027,7 @@ export function CheckoutStudio({
                 type="button"
                 variant="outline"
                 size="icon-xs"
-                className="size-7"
+                className="hidden size-7 sm:inline-flex"
                 aria-label="全屏 1:1 预览"
                 title="全屏 1:1 预览"
                 onClick={() => setFullscreenOpen(true)}
@@ -881,13 +1053,16 @@ export function CheckoutStudio({
               currentSiteId={siteId}
               currentDisplay={display}
               disabled={disabled}
-              onApply={commitChange}
+              onApply={(next) => {
+                commitChange(next, { coalesce: false });
+                syncAllDrafts(next);
+              }}
               onResetDefaults={handleResetDefaults}
               onOpenThemeLibrary={() => setThemeLibraryOpen(true)}
             />
             {onSave && (
               <>
-                {onReset && dirty && !disabled && (
+                {onReset && (dirty || hasInvalidDraft) && !disabled && (
                   <Button
                     type="button"
                     variant="ghost"
@@ -895,8 +1070,10 @@ export function CheckoutStudio({
                     className="h-7"
                     disabled={saving}
                     onClick={() => {
+                      lastCommitRef.current = null;
                       setPast([]);
                       setFuture([]);
+                      syncAllDrafts(display);
                       onReset();
                     }}
                   >
@@ -907,7 +1084,7 @@ export function CheckoutStudio({
                   type="button"
                   size="xs"
                   className="h-7"
-                  disabled={disabled || !dirty || saving || !cssValidation.ok}
+                  disabled={disabled || !dirty || saving || hasInvalidDraft}
                   onClick={onSave}
                 >
                   <SaveIcon data-icon="inline-start" aria-hidden="true" />
@@ -933,27 +1110,51 @@ export function CheckoutStudio({
               aria-label="设计器工具栏"
               className="flex shrink-0 items-center justify-around gap-1 border-b border-border/70 bg-muted/25 p-1.5 lg:w-[60px] lg:flex-col lg:justify-start lg:border-r lg:border-b-0 lg:px-1.5 lg:py-2"
             >
-              {RAIL_TABS.map((item) => {
+              {RAIL_TABS.map((item, idx) => {
                 const Icon = item.icon;
                 const active = tab === item.id && drawerOpen;
+                const hasTabError =
+                  (item.id === "code" && !cssValidation.ok) ||
+                  (item.id === "style" && hasInvalidHexDraft);
                 return (
                   <Button
                     key={item.id}
+                    ref={(node) => {
+                      railButtonRefs.current[item.id] = node;
+                    }}
+                    id={`${idPrefix}-rail-tab-${item.id}`}
                     type="button"
                     variant="ghost"
                     size="xs"
                     role="tab"
                     aria-selected={active}
+                    aria-controls={`${idPrefix}-rail-panel`}
+                    tabIndex={tab === item.id ? 0 : -1}
                     onClick={() => {
-                      if (tab === item.id && drawerOpen) {
-                        setTab(item.id);
-                      } else {
-                        setTab(item.id);
+                      setTab(item.id);
+                      setDrawerOpen(true);
+                    }}
+                    onKeyDown={(event) => {
+                      let nextIndex = -1;
+                      if (event.key === "ArrowDown" || event.key === "ArrowRight") {
+                        nextIndex = (idx + 1) % RAIL_TABS.length;
+                      } else if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
+                        nextIndex = (idx - 1 + RAIL_TABS.length) % RAIL_TABS.length;
+                      } else if (event.key === "Home") {
+                        nextIndex = 0;
+                      } else if (event.key === "End") {
+                        nextIndex = RAIL_TABS.length - 1;
+                      }
+                      if (nextIndex >= 0) {
+                        event.preventDefault();
+                        const nextTab = RAIL_TABS[nextIndex]!.id;
+                        setTab(nextTab);
                         setDrawerOpen(true);
+                        railButtonRefs.current[nextTab]?.focus();
                       }
                     }}
                     className={cn(
-                      "flex h-auto w-full flex-col items-center justify-center gap-0.5 rounded-lg px-1.5 py-2 text-[10.5px] font-medium transition-colors",
+                      "relative flex h-auto w-full flex-col items-center justify-center gap-0.5 rounded-lg px-1.5 py-2 text-[10.5px] font-medium transition-colors",
                       active
                         ? "bg-background text-foreground shadow-xs ring-1 ring-border hover:bg-background"
                         : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
@@ -961,6 +1162,16 @@ export function CheckoutStudio({
                   >
                     <Icon className="size-4" aria-hidden="true" />
                     <span>{item.label}</span>
+                    {hasTabError && (
+                      <>
+                        <span
+                          aria-hidden="true"
+                          data-rail-error-dot={item.id}
+                          className="pointer-events-none absolute top-1.5 right-1.5 size-1.5 rounded-full bg-destructive"
+                        />
+                        <span className="sr-only">（当前分类存在格式错误）</span>
+                      </>
+                    )}
                   </Button>
                 );
               })}
@@ -970,6 +1181,9 @@ export function CheckoutStudio({
             {drawerOpen && (
               <div
                 ref={inspectorScrollRef}
+                id={`${idPrefix}-rail-panel`}
+                role="tabpanel"
+                aria-labelledby={`${idPrefix}-rail-tab-${tab}`}
                 className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3"
               >
                 {/* ═══════════════════ RAIL 1: 模板库与成品皮肤 ═══════════════════ */}
@@ -998,7 +1212,11 @@ export function CheckoutStudio({
                             variant="ghost"
                             disabled={disabled}
                             aria-pressed={active}
-                            onClick={() => patch(preset.patch)}
+                            onClick={() => {
+                              const next: SiteCheckoutDisplay = { ...display, ...preset.patch };
+                              commitChange(next, { coalesce: false });
+                              syncAllDrafts(next);
+                            }}
                             className={cn(
                               "flex h-auto w-full flex-col items-stretch justify-start gap-1.5 rounded-xl border p-1.5 text-left font-normal whitespace-normal transition-all",
                               active
@@ -1254,10 +1472,14 @@ export function CheckoutStudio({
                               aria-pressed={active}
                               title={`${swatch.label} (${swatch.hex})`}
                               onClick={() =>
-                                patch({
-                                  checkout_brand_color: swatch.hex,
-                                  checkout_brand_accent: "default",
-                                })
+                                patch(
+                                  {
+                                    checkout_brand_color: swatch.hex,
+                                    checkout_brand_secondary_color: null,
+                                    checkout_brand_accent: "default",
+                                  },
+                                  { coalesce: false },
+                                )
                               }
                               className={cn(
                                 "h-8 w-full justify-center rounded-lg border p-1 transition-all",
@@ -1294,7 +1516,12 @@ export function CheckoutStudio({
                               placeholder="#1677ff"
                               maxLength={7}
                               aria-label="自定义品牌主色十六进制色值"
-                              className="h-7 font-mono text-[11px]"
+                              aria-invalid={brandHexInvalid || undefined}
+                              className={cn(
+                                "h-7 font-mono text-[11px]",
+                                brandHexInvalid &&
+                                  "border-destructive focus-visible:ring-destructive/30",
+                              )}
                               onChange={(e) => {
                                 const next = e.target.value;
                                 setBrandHexInput(next);
@@ -1303,6 +1530,14 @@ export function CheckoutStudio({
                                 } else {
                                   const normalized = normalizeCheckoutHexColor(next);
                                   if (normalized) patch({ checkout_brand_color: normalized });
+                                }
+                              }}
+                              onBlur={() => {
+                                if (brandHexInvalid) {
+                                  setBrandHexInput(display.checkout_brand_color ?? "");
+                                } else {
+                                  const normalized = normalizeCheckoutHexColor(brandHexInput);
+                                  setBrandHexInput(normalized ?? "");
                                 }
                               }}
                             />
@@ -1341,7 +1576,12 @@ export function CheckoutStudio({
                               placeholder="自动推导"
                               maxLength={7}
                               aria-label="自定义渐变副色十六进制色值"
-                              className="h-7 font-mono text-[11px]"
+                              aria-invalid={secondaryHexInvalid || undefined}
+                              className={cn(
+                                "h-7 font-mono text-[11px]",
+                                secondaryHexInvalid &&
+                                  "border-destructive focus-visible:ring-destructive/30",
+                              )}
                               onChange={(e) => {
                                 const next = e.target.value;
                                 setSecondaryHexInput(next);
@@ -1352,10 +1592,26 @@ export function CheckoutStudio({
                                   if (normalized) patch({ checkout_brand_secondary_color: normalized });
                                 }
                               }}
+                              onBlur={() => {
+                                if (secondaryHexInvalid) {
+                                  setSecondaryHexInput(
+                                    display.checkout_brand_secondary_color ?? "",
+                                  );
+                                } else {
+                                  const normalized = normalizeCheckoutHexColor(secondaryHexInput);
+                                  setSecondaryHexInput(normalized ?? "");
+                                }
+                              }}
                             />
                           </div>
                         </div>
                       </div>
+
+                      {(brandHexInvalid || secondaryHexInvalid) && (
+                        <p className="text-[11px] text-destructive">
+                          请输入 6 位十六进制色值（如 #1677ff），失焦将自动还原。
+                        </p>
+                      )}
 
                       {customBrandContrast && (
                         <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
@@ -1383,7 +1639,14 @@ export function CheckoutStudio({
                                 disabled={disabled}
                                 aria-pressed={active}
                                 onClick={() =>
-                                  patch({ checkout_brand_accent: accent, checkout_brand_color: null })
+                                  patch(
+                                    {
+                                      checkout_brand_accent: accent,
+                                      checkout_brand_color: null,
+                                      checkout_brand_secondary_color: null,
+                                    },
+                                    { coalesce: false },
+                                  )
                                 }
                                 className={cn(
                                   "h-auto gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium",
@@ -1461,13 +1724,27 @@ export function CheckoutStudio({
                               disabled={disabled}
                               placeholder="默认"
                               maxLength={7}
-                              className="h-7 font-mono text-[11px]"
+                              aria-label="自定义浅色底色十六进制色值"
+                              aria-invalid={bgLightInvalid || undefined}
+                              className={cn(
+                                "h-7 font-mono text-[11px]",
+                                bgLightInvalid &&
+                                  "border-destructive focus-visible:ring-destructive/30",
+                              )}
                               onChange={(e) => {
                                 setBgLightInput(e.target.value);
                                 if (!e.target.value.trim()) patch({ checkout_bg_color_light: null });
                                 else {
                                   const hex = normalizeCheckoutHexColor(e.target.value);
                                   if (hex) patch({ checkout_bg_color_light: hex });
+                                }
+                              }}
+                              onBlur={() => {
+                                if (bgLightInvalid) {
+                                  setBgLightInput(display.checkout_bg_color_light ?? "");
+                                } else {
+                                  const normalized = normalizeCheckoutHexColor(bgLightInput);
+                                  setBgLightInput(normalized ?? "");
                                 }
                               }}
                             />
@@ -1505,7 +1782,13 @@ export function CheckoutStudio({
                               disabled={disabled}
                               placeholder="默认"
                               maxLength={7}
-                              className="h-7 font-mono text-[11px]"
+                              aria-label="自定义深色底色十六进制色值"
+                              aria-invalid={bgDarkInvalid || undefined}
+                              className={cn(
+                                "h-7 font-mono text-[11px]",
+                                bgDarkInvalid &&
+                                  "border-destructive focus-visible:ring-destructive/30",
+                              )}
                               onChange={(e) => {
                                 setBgDarkInput(e.target.value);
                                 if (!e.target.value.trim()) patch({ checkout_bg_color_dark: null });
@@ -1514,10 +1797,23 @@ export function CheckoutStudio({
                                   if (hex) patch({ checkout_bg_color_dark: hex });
                                 }
                               }}
+                              onBlur={() => {
+                                if (bgDarkInvalid) {
+                                  setBgDarkInput(display.checkout_bg_color_dark ?? "");
+                                } else {
+                                  const normalized = normalizeCheckoutHexColor(bgDarkInput);
+                                  setBgDarkInput(normalized ?? "");
+                                }
+                              }}
                             />
                           </div>
                         </div>
                       </div>
+                      {(bgLightInvalid || bgDarkInvalid) && (
+                        <p className="text-[11px] text-destructive">
+                          请输入 6 位十六进制底色（如 #f5f5f5），失焦将自动还原。
+                        </p>
+                      )}
                     </section>
 
                     <section className={sectionCls("style_tokens")} data-inspector-section="style_tokens">
@@ -1807,7 +2103,12 @@ export function CheckoutStudio({
                               placeholder="默认 #2f2f2c"
                               maxLength={7}
                               aria-label="自定义二维码前景色十六进制色值"
-                              className="h-7 flex-1 font-mono text-[11px]"
+                              aria-invalid={qrFgInvalid || undefined}
+                              className={cn(
+                                "h-7 flex-1 font-mono text-[11px]",
+                                qrFgInvalid &&
+                                  "border-destructive focus-visible:ring-destructive/30",
+                              )}
                               onChange={(e) => {
                                 setQrFgInput(e.target.value);
                                 if (!e.target.value.trim()) patch({ checkout_qr_fg_color: null });
@@ -1816,11 +2117,24 @@ export function CheckoutStudio({
                                   if (hex) patch({ checkout_qr_fg_color: hex });
                                 }
                               }}
+                              onBlur={() => {
+                                if (qrFgInvalid) {
+                                  setQrFgInput(display.checkout_qr_fg_color ?? "");
+                                } else {
+                                  const normalized = normalizeCheckoutHexColor(qrFgInput);
+                                  setQrFgInput(normalized ?? "");
+                                }
+                              }}
                             />
                             {calibratedQrFg && (
                               <ColorSwatchDot hex={calibratedQrFg} />
                             )}
                           </div>
+                          {qrFgInvalid && (
+                            <p className="text-[11px] text-destructive">
+                              请输入 6 位十六进制前景色（如 #1677ff），失焦将自动还原。
+                            </p>
+                          )}
                         </div>
                       </div>
                     </section>
@@ -1859,6 +2173,8 @@ export function CheckoutStudio({
                             ref={logoInputRef}
                             type="file"
                             accept="image/png,image/jpeg,image/webp"
+                            tabIndex={-1}
+                            aria-label="上传商户 Logo 图片文件"
                             className="sr-only"
                             disabled={disabled || logoBusy}
                             onChange={(e) => void handleLogoUpload(e.target.files?.[0])}
@@ -2103,6 +2419,7 @@ export function CheckoutStudio({
                       </div>
                       <Textarea
                         rows={2}
+                        aria-label="顶部公告提醒文案"
                         value={display.checkout_notice ?? ""}
                         disabled={disabled}
                         maxLength={CHECKOUT_TEXT_MAX_LENGTH}
@@ -2487,6 +2804,7 @@ export function CheckoutStudio({
                       {display.checkout_confirmed_guide && (
                         <div className="flex flex-col gap-2">
                           <Input
+                            aria-label="付款成功引导标题"
                             value={display.checkout_confirmed_guide.title}
                             disabled={disabled}
                             maxLength={CHECKOUT_CONFIRMED_GUIDE_TITLE_MAX_LENGTH}
@@ -2503,6 +2821,7 @@ export function CheckoutStudio({
                           />
                           <Textarea
                             rows={2}
+                            aria-label="付款成功引导补充说明"
                             value={display.checkout_confirmed_guide.body ?? ""}
                             disabled={disabled}
                             maxLength={CHECKOUT_CONFIRMED_GUIDE_BODY_MAX_LENGTH}
@@ -2519,6 +2838,7 @@ export function CheckoutStudio({
                           />
                           <div className="grid grid-cols-2 gap-2">
                             <Input
+                              aria-label="付款成功引导按钮文字"
                               value={display.checkout_confirmed_guide.cta_label ?? ""}
                               disabled={disabled}
                               maxLength={CHECKOUT_CONFIRMED_GUIDE_CTA_MAX_LENGTH}
@@ -2534,6 +2854,7 @@ export function CheckoutStudio({
                               }
                             />
                             <Input
+                              aria-label="付款成功引导跳转链接"
                               value={display.checkout_confirmed_guide.cta_url ?? ""}
                               disabled={disabled}
                               placeholder="https://..."
@@ -2554,8 +2875,11 @@ export function CheckoutStudio({
                       <Disclosure variant="bordered" label="各终态提示文案（已付 / 过期 / 核实 / 关闭）">
                         <div className="flex flex-col gap-2">
                           <Field>
-                            <FieldLabel className="text-xs">付款成功说明</FieldLabel>
+                            <FieldLabel htmlFor={`${idPrefix}-confirmed-detail`} className="text-xs">
+                              付款成功说明
+                            </FieldLabel>
                             <Input
+                              id={`${idPrefix}-confirmed-detail`}
                               value={display.checkout_confirmed_detail ?? ""}
                               disabled={disabled}
                               maxLength={CHECKOUT_TEXT_MAX_LENGTH}
@@ -2575,8 +2899,14 @@ export function CheckoutStudio({
                           ).map(([showKey, textKey, label]) => (
                             <div key={showKey} className="flex flex-col gap-1.5">
                               <div className="flex items-center justify-between">
-                                <span className="text-xs text-muted-foreground">{label}</span>
+                                <FieldLabel
+                                  htmlFor={`${idPrefix}-${showKey}`}
+                                  className="text-xs font-normal text-muted-foreground"
+                                >
+                                  {label}
+                                </FieldLabel>
                                 <Switch
+                                  id={`${idPrefix}-${showKey}`}
                                   checked={display[showKey]}
                                   disabled={disabled}
                                   onCheckedChange={(c) => patch({ [showKey]: Boolean(c) })}
@@ -2584,6 +2914,7 @@ export function CheckoutStudio({
                               </div>
                               {display[showKey] && (
                                 <Input
+                                  aria-label={`${label}文案`}
                                   value={display[textKey] ?? ""}
                                   disabled={disabled}
                                   maxLength={CHECKOUT_TEXT_MAX_LENGTH}
@@ -2689,7 +3020,7 @@ export function CheckoutStudio({
                             value={display.checkout_auto_return_seconds ?? 5}
                             fallback={5}
                             disabled={disabled || display.checkout_auto_return_seconds === null}
-                            aria-label="自定义自动返回秒数"
+                            ariaLabel="自定义自动返回秒数"
                             className="h-7 w-16 text-xs tabular-nums"
                             onCommit={(n) =>
                               patch({
@@ -2761,11 +3092,15 @@ export function CheckoutStudio({
                       <Textarea
                         rows={10}
                         aria-label="自定义收银台 CSS"
+                        aria-invalid={!cssValidation.ok || undefined}
                         value={cssDraft}
                         disabled={disabled}
                         maxLength={CHECKOUT_CUSTOM_CSS_MAX_LENGTH}
                         placeholder={`.checkout-card {\n  box-shadow: 0 28px 64px -20px var(--checkout-accent-border);\n}`}
-                        className="font-mono text-[11.5px] leading-relaxed"
+                        className={cn(
+                          "font-mono text-[11.5px] leading-relaxed",
+                          !cssValidation.ok && "border-destructive focus-visible:ring-destructive/30",
+                        )}
                         onChange={(e) => {
                           const next = e.target.value;
                           setCssDraft(next);
@@ -2836,8 +3171,13 @@ export function CheckoutStudio({
           </aside>
 
           {/* ═══ RIGHT FULL-HEIGHT LIVE CANVAS STAGE + FLOATING INLINE EDIT DOCK ═══ */}
-          <section className="checkout-preview-stage relative flex min-h-[540px] min-w-0 flex-1 flex-col overflow-hidden bg-muted/35 lg:min-h-0">
-            <div className="min-h-0 flex-1 overflow-hidden">
+          <section className="checkout-preview-stage relative flex h-[560px] min-w-0 flex-1 flex-col overflow-hidden bg-muted/35 lg:h-auto lg:min-h-0">
+            <div
+              className={cn(
+                "min-h-0 flex-1 overflow-hidden transition-[padding] duration-150",
+                activeTarget && "pb-16",
+              )}
+            >
               <CheckoutPreviewFrame
                 display={display}
                 orderState={previewState}
@@ -2852,6 +3192,7 @@ export function CheckoutStudio({
                 onScaleChange={setScalePercent}
                 onSelectTarget={handleSelectTarget}
                 onEditTarget={handleEditTarget}
+                onShortcut={handlePreviewShortcut}
               />
             </div>
 
@@ -2891,6 +3232,7 @@ export function CheckoutStudio({
                     type="button"
                     variant="ghost"
                     size="xs"
+                    aria-pressed={previewState === item.value}
                     onClick={() => setPreviewState(item.value)}
                     className={cn(
                       "h-6 rounded px-2 text-xs",
@@ -2908,6 +3250,7 @@ export function CheckoutStudio({
                 variant="outline"
                 size="icon-xs"
                 aria-label="切换全屏预览明暗"
+                aria-pressed={previewTheme === "dark"}
                 onClick={() => setPreviewTheme((t) => (t === "light" ? "dark" : "light"))}
               >
                 {previewTheme === "dark" ? (
@@ -2940,8 +3283,18 @@ export function CheckoutStudio({
         open={themeLibraryOpen}
         onOpenChange={setThemeLibraryOpen}
         currentDisplay={display}
+        currentAssetOwner={effectiveAssetOwner}
         disabled={disabled}
-        onApplyTheme={commitChange}
+        onApplyTheme={(next) => {
+          commitChange(next, { coalesce: false });
+          syncAllDrafts(next);
+          refreshAssets();
+        }}
+        onUnboundTheme={(removedId) => {
+          if (display.checkout_theme_id === removedId) {
+            patch({ checkout_theme_id: null }, { coalesce: false });
+          }
+        }}
       />
     </>
   );

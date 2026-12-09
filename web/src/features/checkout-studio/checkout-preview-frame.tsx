@@ -24,7 +24,8 @@ const VIRTUAL_FRAME_SIZE: Readonly<
 > = {
   desktop: { width: 1280, height: 860 },
   tablet: { width: 820, height: 920 },
-  mobile: { width: 390, height: 844 },
+  // 390x844 inner iframe + 8px bezel on each side (16px) + 24px top notch
+  mobile: { width: 406, height: 884 },
 };
 
 const IS_JSDOM =
@@ -111,6 +112,7 @@ export function CheckoutPreviewFrame({
   onScaleChange,
   onSelectTarget,
   onEditTarget,
+  onShortcut,
 }: {
   display: SiteCheckoutDisplay;
   orderState: CheckoutStudioPreviewState;
@@ -130,6 +132,7 @@ export function CheckoutPreviewFrame({
   onScaleChange?: (scalePercent: number) => void;
   onSelectTarget?: (target: CheckoutStudioTarget) => void;
   onEditTarget?: (target: CheckoutStudioTarget) => void;
+  onShortcut?: (shortcut: "undo" | "redo" | "save") => void;
 }) {
   const stageRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
@@ -159,6 +162,12 @@ export function CheckoutPreviewFrame({
   onEditRef.current = onEditTarget;
   const onScaleRef = useRef(onScaleChange);
   onScaleRef.current = onScaleChange;
+  const onShortcutRef = useRef(onShortcut);
+  onShortcutRef.current = onShortcut;
+
+  useEffect(() => {
+    setIframeReady(false);
+  }, [fullscreen]);
 
   useEffect(() => {
     if (IS_JSDOM || fullscreen) return;
@@ -169,8 +178,8 @@ export function CheckoutPreviewFrame({
       const rect = stage.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
       const target = VIRTUAL_FRAME_SIZE[viewport];
-      const padX = viewport === "mobile" ? 36 : 28;
-      const padY = viewport === "mobile" ? 48 : 36;
+      const padX = 24;
+      const padY = 24;
       const availW = Math.max(240, rect.width - padX);
       const availH = Math.max(240, rect.height - padY);
       const ratio = Math.min(availW / target.width, availH / target.height, 1);
@@ -195,7 +204,7 @@ export function CheckoutPreviewFrame({
     const handleMessage = (event: MessageEvent<unknown>) => {
       if (event.origin !== window.location.origin) return;
       const frameWin = iframeRef.current?.contentWindow;
-      if (frameWin && event.source && event.source !== frameWin) return;
+      if (!frameWin || event.source !== frameWin) return;
       const msg = event.data as CheckoutStudioIframeToParentMessage | null;
       if (!msg || typeof msg !== "object") return;
       if (msg.type === "perpay:studio-ready") {
@@ -204,11 +213,13 @@ export function CheckoutPreviewFrame({
           type: "perpay:studio-update",
           payload: payloadRef.current,
         };
-        iframeRef.current?.contentWindow?.postMessage(updateMsg, window.location.origin);
+        frameWin.postMessage(updateMsg, window.location.origin);
       } else if (msg.type === "perpay:studio-select") {
         onSelectRef.current?.(msg.target);
       } else if (msg.type === "perpay:studio-edit") {
         onEditRef.current?.(msg.target);
+      } else if (msg.type === "perpay:studio-shortcut") {
+        onShortcutRef.current?.(msg.shortcut);
       }
     };
     window.addEventListener("message", handleMessage);
@@ -295,15 +306,15 @@ export function CheckoutPreviewFrame({
       role="region"
       aria-label="收银台实时效果预览"
       className={cn(
-        "checkout-studio-viewport-wrap flex size-full min-h-0 items-center justify-center",
-        useAutoFit ? "overflow-hidden p-3" : "overflow-auto p-4",
+        "checkout-studio-viewport-wrap flex size-full min-h-0 items-start justify-start overflow-auto",
+        useAutoFit ? "p-3" : "p-4",
       )}
       data-preview-viewport={viewport}
       data-preview-theme={theme}
       data-preview-state={orderState}
     >
       <div
-        className="studio-canvas-scaler"
+        className="studio-canvas-scaler m-auto"
         data-viewport={viewport}
         data-studio-scale={String(effectiveScale)}
       >
