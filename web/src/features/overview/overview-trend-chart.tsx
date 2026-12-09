@@ -1,3 +1,4 @@
+import { memo } from "react";
 import {
   Area,
   AreaChart,
@@ -195,7 +196,7 @@ function OverviewTooltip({
   );
 }
 
-export default function OverviewTrendChart({
+function OverviewTrendChart({
   chartType,
   chartData,
   metric,
@@ -383,3 +384,5 @@ export default function OverviewTrendChart({
     </ChartContainer>
   );
 }
+
+export default memo(OverviewTrendChart);

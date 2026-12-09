@@ -7,7 +7,6 @@ import {
   ArrowUpRightIcon,
   BarChart3Icon,
   CheckCircle2Icon,
-  ChevronRightIcon,
   TrendingUpIcon,
 } from "lucide-react";
 import { cn } from "cn";
@@ -15,7 +14,6 @@ import {
   api,
   result,
   type AdminOrderSummary,
-  type AdminWorkItem,
   type DashboardChartType,
 } from "@/api/client";
 import { CopyText } from "@/components/copy-text";
@@ -48,6 +46,7 @@ import {
   Table,
   TableBody,
   TableCell,
+  TableFooter,
   TableHead,
   TableHeader,
   TableRow,
@@ -61,7 +60,6 @@ import type {
   OverviewDailyPoint as DailyPoint,
   OverviewMetricMode as MetricMode,
 } from "@/features/overview/overview-trend-chart";
-import { useScrollFade } from "@/hooks/use-scroll-fade";
 import {
   compactDateTime,
   count,
@@ -70,21 +68,15 @@ import {
   shortId,
   signedMoneyDelta,
 } from "@/lib/format";
-import {
-  CONFLICT_TYPE_LABEL,
-  EXCEPTION_TYPE_LABEL,
-  orderPrimaryStatus,
-  webhookErrorLabel,
-  webhookEventLabel,
-} from "@/lib/labels";
-import { scopedPath, siteBasePath, workItemDetailPath } from "@/lib/scope";
-import { fetchAnalytics, fetchOrders, fetchWorkItems } from "@/lib/site-api";
+import { orderPrimaryStatus } from "@/lib/labels";
+import { scopedPath, siteBasePath } from "@/lib/scope";
+import { fetchAnalytics, fetchOrders } from "@/lib/site-api";
 import { beijingDate } from "../../../src/shared/created-dates";
 
 const OverviewTrendChart = lazy(() => import("@/features/overview/overview-trend-chart"));
 
 type RangeDays = "90" | "30" | "7";
-type OverviewTab = "orders" | "work-items" | "sites" | "daily";
+type OverviewTab = "orders" | "sites" | "daily";
 
 const RANGE_ITEMS: Array<{ value: RangeDays; label: string }> = [
   { value: "7", label: "近 7 天" },
@@ -141,27 +133,9 @@ function parseChartTypeParam(raw: string | null): DashboardChartType | null {
 }
 
 function parseTab(raw: string | null, siteId: string | null): OverviewTab {
-  if (raw === "work-items" || raw === "daily") return raw;
+  if (raw === "daily") return "daily";
   if (raw === "sites" && !siteId) return "sites";
   return "orders";
-}
-
-function workItemHeadline(item: AdminWorkItem): string {
-  if (item.type === "FINANCIAL_EXCEPTION") {
-    return EXCEPTION_TYPE_LABEL[item.exception_type] ?? item.exception_type;
-  }
-  if (item.type === "LEDGER_CONFLICT") {
-    return CONFLICT_TYPE_LABEL[item.conflict_type] ?? item.conflict_type;
-  }
-  return item.status === "RETRY_WAIT"
-    ? `通知待重试 · ${webhookEventLabel(item.event_type)}`
-    : `通知失败 · ${webhookEventLabel(item.event_type)}`;
-}
-
-function workItemIsDanger(item: AdminWorkItem): boolean {
-  if (item.type === "LEDGER_CONFLICT") return true;
-  if (item.type === "NOTIFICATION_FAILURE") return item.status !== "RETRY_WAIT";
-  return false;
 }
 
 const KPI_CARD_BASE =
@@ -189,7 +163,6 @@ export function OverviewPage() {
 
   const [activeOrderId, setActiveOrderId] = useState<string | null>(null);
   const lastOrderRef = useRef<AdminOrderSummary | null>(null);
-  const tabScrollRef = useScrollFade<HTMLDivElement>(tableTab);
 
   const updateParam = (key: string, val: string, defaultVal: string) => {
     setSearchParams(
@@ -225,7 +198,7 @@ export function OverviewPage() {
 
   const siteOverviewQuery = useQuery({
     queryKey: ["site-overview", rangeNum],
-    enabled: !siteId && tableTab === "sites",
+    enabled: !siteId,
     queryFn: ({ signal }) =>
       result(
         api.listSiteOverview({
@@ -236,21 +209,8 @@ export function OverviewPage() {
     placeholderData: keepPreviousData,
   });
 
-  const workItemsQuery = useQuery({
-    queryKey: ["overview-work-items", siteId ?? "all"],
-    enabled: tableTab === "work-items",
-    placeholderData: keepPreviousData,
-    queryFn: ({ signal }) =>
-      fetchWorkItems(
-        siteId,
-        { visibility: "ACTIVE", sort_by: "priority", sort_order: "desc", limit: 10 },
-        signal,
-      ),
-  });
-
   const recentOrdersQuery = useQuery({
     queryKey: ["overview-recent-orders", siteId ?? "all"],
-    enabled: tableTab === "orders",
     placeholderData: keepPreviousData,
     queryFn: ({ signal }) =>
       fetchOrders(
@@ -364,10 +324,32 @@ export function OverviewPage() {
   }, [analytics]);
 
   const recentOrders = recentOrdersQuery.data?.data ?? [];
-  const workItems = workItemsQuery.data?.data ?? [];
   const siteRanking = siteOverviewQuery.data?.data ?? [];
   const totalSiteAmount = siteOverviewQuery.data?.total_confirmed_amount_cents ?? 0;
   const totalSitesCount = siteOverviewQuery.data?.total_sites ?? siteRanking.length;
+
+  const dailyTotals = useMemo(() => {
+    let ordersCreated = 0;
+    let confirmations = 0;
+    let confirmedAmountCents = 0;
+    let ack = 0;
+    let failed = 0;
+    for (const d of chartData) {
+      ordersCreated += d.orders_created;
+      confirmations += d.confirmations;
+      confirmedAmountCents += d.confirmed_amount_cents;
+      ack += d.notifications_acknowledged;
+      failed += d.notifications_failed;
+    }
+    return {
+      ordersCreated,
+      confirmations,
+      confirmedAmountCents,
+      ack,
+      failed,
+      rate: ordersCreated > 0 ? `${Math.round((confirmations / ordersCreated) * 100)}%` : "—",
+    };
+  }, [chartData]);
 
   const dateRangeText = useMemo(() => {
     const first = analytics?.daily[0]?.date;
@@ -398,9 +380,6 @@ export function OverviewPage() {
   const tabAction = useMemo(() => {
     if (tableTab === "orders") {
       return { label: "全部订单", to: scopedPath("/orders", siteId) };
-    }
-    if (tableTab === "work-items") {
-      return { label: "进入待处理", to: scopedPath("/work-items", siteId) };
     }
     if (tableTab === "sites" && !siteId) {
       return { label: "管理网站", to: "/sites" };
@@ -1203,31 +1182,16 @@ export function OverviewPage() {
         </CardContent>
       </Card>
 
-      {/* Band 3: Interactive 4-Tab Detail Explorer */}
+      {/* Band 3: Interactive Detail Explorer (prefetched tabs with stable min-height to eliminate flicker/jumps) */}
       <Tabs
         value={tableTab}
         onValueChange={(value) => updateParam("tab", value as OverviewTab, "orders")}
         className="w-full flex-col justify-start gap-3 sm:gap-4"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <TabsList
-            ref={tabScrollRef}
-            aria-label="选择总览明细视图"
-            className="admin-scroll-fade max-w-full flex-nowrap justify-start overflow-x-auto **:data-[slot=badge]:h-5 **:data-[slot=badge]:min-w-5 **:data-[slot=badge]:rounded-full **:data-[slot=badge]:px-1.5"
-          >
+        <div className="flex min-h-8 flex-wrap items-center justify-between gap-2">
+          <TabsList aria-label="选择总览明细视图" className="max-w-full flex-nowrap justify-start">
             <TabsTrigger value="orders" className="shrink-0">
               近期订单
-            </TabsTrigger>
-            <TabsTrigger value="work-items" className="shrink-0">
-              <span>待处理</span>
-              {workItemCount > 0 && (
-                <Badge
-                  variant="outline"
-                  className="bg-background text-xs text-foreground tabular-nums"
-                >
-                  {workItemCount > 99 ? "99+" : workItemCount}
-                </Badge>
-              )}
             </TabsTrigger>
             {!siteId && (
               <TabsTrigger value="sites" className="shrink-0">
@@ -1239,7 +1203,7 @@ export function OverviewPage() {
             </TabsTrigger>
           </TabsList>
 
-          {tabAction && (
+          {tabAction ? (
             <Button
               variant="outline"
               size="sm"
@@ -1250,11 +1214,15 @@ export function OverviewPage() {
               {tabAction.label}
               <ArrowUpRightIcon data-icon="inline-end" aria-hidden="true" />
             </Button>
+          ) : (
+            <span className="ml-auto inline-flex h-7 items-center text-xs text-muted-foreground tabular-nums">
+              近 {displayedRange} 天 · 共 {count(dailyDesc.length)} 天
+            </span>
           )}
         </div>
 
         {/* Tab 1: Recent Orders */}
-        <TabsContent value="orders" className="relative flex flex-col gap-3">
+        <TabsContent value="orders" className="relative flex flex-col gap-3 lg:min-h-[540px]">
           {recentOrdersQuery.error ? (
             <ErrorState
               error={recentOrdersQuery.error}
@@ -1402,167 +1370,9 @@ export function OverviewPage() {
           )}
         </TabsContent>
 
-        {/* Tab 2: Pending Work Items (entire desktop row clickable, accurate tone & diagnostics) */}
-        <TabsContent value="work-items" className="relative flex flex-col gap-3">
-          {workItemsQuery.error ? (
-            <ErrorState
-              error={workItemsQuery.error}
-              onRetry={() => void workItemsQuery.refetch()}
-            />
-          ) : workItemsQuery.isPending ? (
-            <div className="divide-y rounded-lg border bg-card">
-              {Array.from({ length: 4 }).map((_, i) => (
-                <div key={`wsk-${i}`} className="flex items-center justify-between gap-4 px-4 py-3.5">
-                  <Skeleton className="h-4 w-44" />
-                  <Skeleton className="h-4 w-20" />
-                </div>
-              ))}
-            </div>
-          ) : workItems.length === 0 ? (
-            <div className="flex flex-col items-center justify-center gap-2 rounded-lg border bg-card px-4 py-14 text-center">
-              <CheckCircle2Icon className="size-5 text-success-foreground" aria-hidden="true" />
-              <span className="text-sm font-medium text-foreground">全部处理完毕</span>
-              <span className="text-xs text-muted-foreground">
-                当前没有积压的异常订单、对账冲突或失败通知。
-              </span>
-            </div>
-          ) : (
-            <>
-              <div className="hidden overflow-hidden rounded-lg border bg-card lg:block">
-                <Table containerLabel="待处理事项">
-                  <TableHeader className="bg-muted">
-                    <TableRow className="hover:bg-transparent">
-                      <TableHead className="pl-4">事项类型</TableHead>
-                      <TableHead>关联单号 / 标识</TableHead>
-                      <TableHead>诊断</TableHead>
-                      <TableHead className="text-right">金额</TableHead>
-                      <TableHead className="w-24 pr-4 text-right">操作</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {workItems.map((item) => {
-                      const danger = workItemIsDanger(item);
-                      const detailTo = workItemDetailPath(item, siteId);
-                      const refText =
-                        item.order_summary?.merchant_order_no ??
-                        (item.type === "LEDGER_CONFLICT" ? item.external_event_id : null) ??
-                        shortId(item.resource_id);
-                      const diag =
-                        item.type === "NOTIFICATION_FAILURE"
-                          ? [
-                              item.last_error_code ? webhookErrorLabel(item.last_error_code) : null,
-                              item.attempt_count > 0 ? `已试 ${item.attempt_count} 次` : null,
-                            ]
-                              .filter(Boolean)
-                              .join(" · ") || "待排查"
-                          : item.order_summary
-                            ? siteName(item.order_summary.api_client_id)
-                            : "全局账本";
-                      return (
-                        <TableRow
-                          key={`${item.type}-${item.resource_id}`}
-                          onClick={(e) => {
-                            if ((e.target as HTMLElement).closest("a, button")) return;
-                            void navigate(detailTo, { state: { from: "work-items" } });
-                          }}
-                          className="h-12 cursor-pointer"
-                        >
-                          <TableCell className="pl-4">
-                            <span className="inline-flex items-center gap-2 font-medium text-foreground">
-                              <span
-                                aria-hidden="true"
-                                className={cn(
-                                  "size-1.5 shrink-0 rounded-full",
-                                  danger ? "bg-danger-foreground" : "bg-warning-foreground",
-                                )}
-                              />
-                              {workItemHeadline(item)}
-                            </span>
-                          </TableCell>
-                          <TableCell className="font-mono text-xs text-muted-foreground tabular-nums">
-                            {refText}
-                          </TableCell>
-                          <TableCell className="max-w-[200px] truncate text-xs text-muted-foreground">
-                            {diag}
-                          </TableCell>
-                          <TableCell className="text-right font-medium tabular-nums">
-                            {item.order_summary
-                              ? money(item.order_summary.payable_amount_cents)
-                              : "—"}
-                          </TableCell>
-                          <TableCell className="pr-4 text-right">
-                            <Button
-                              variant="ghost"
-                              size="xs"
-                              render={
-                                <Link to={detailTo} state={{ from: "work-items" }} />
-                              }
-                              nativeButton={false}
-                            >
-                              处理
-                              <ChevronRightIcon data-icon="inline-end" aria-hidden="true" />
-                            </Button>
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })}
-                  </TableBody>
-                </Table>
-              </div>
-
-              <div className="divide-y overflow-hidden rounded-lg border bg-card lg:hidden">
-                {workItems.map((item) => {
-                  const danger = workItemIsDanger(item);
-                  const refText =
-                    item.order_summary?.merchant_order_no ??
-                    (item.type === "LEDGER_CONFLICT" ? item.external_event_id : null) ??
-                    shortId(item.resource_id);
-                  return (
-                    <Link
-                      key={`${item.type}-${item.resource_id}`}
-                      to={workItemDetailPath(item, siteId)}
-                      state={{ from: "work-items" }}
-                      className="flex items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-muted/45"
-                    >
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <span
-                          aria-hidden="true"
-                          className={cn(
-                            "size-1.5 shrink-0 rounded-full",
-                            danger ? "bg-danger-foreground" : "bg-warning-foreground",
-                          )}
-                        />
-                        <div className="flex min-w-0 flex-col">
-                          <span className="truncate text-sm font-medium text-foreground">
-                            {workItemHeadline(item)}
-                          </span>
-                          <span className="truncate font-mono text-xs text-muted-foreground tabular-nums">
-                            {refText}
-                          </span>
-                        </div>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-2">
-                        {item.order_summary && (
-                          <span className="text-sm font-medium tabular-nums">
-                            {money(item.order_summary.payable_amount_cents)}
-                          </span>
-                        )}
-                        <ChevronRightIcon
-                          aria-hidden="true"
-                          className="size-4 text-muted-foreground"
-                        />
-                      </div>
-                    </Link>
-                  );
-                })}
-              </div>
-            </>
-          )}
-        </TabsContent>
-
-        {/* Tab 3: Site Revenue Ranking (global scope only, clickable rows, consistent <1% label) */}
+        {/* Tab 2: Site Revenue Ranking (global scope only, clickable rows, consistent <1% label) */}
         {!siteId && (
-          <TabsContent value="sites" className="relative flex flex-col gap-3">
+          <TabsContent value="sites" className="relative flex flex-col gap-3 lg:min-h-[540px]">
             {siteOverviewQuery.error ? (
               <ErrorState
                 error={siteOverviewQuery.error}
@@ -1715,8 +1525,8 @@ export function OverviewPage() {
           </TabsContent>
         )}
 
-        {/* Tab 4: Daily Breakdown (with conversion % and peak-normalized ShareBar) */}
-        <TabsContent value="daily" className="relative flex flex-col gap-3">
+        {/* Tab 3: Daily Breakdown (full natural page flow, zero inner vertical scroll trap) */}
+        <TabsContent value="daily" className="relative flex flex-col gap-3 lg:min-h-[540px]">
           {analyticsQuery.isPending ? (
             <Skeleton className="h-[240px] w-full rounded-lg" />
           ) : dailyDesc.length === 0 ? (
@@ -1725,12 +1535,8 @@ export function OverviewPage() {
             </div>
           ) : (
             <div className="overflow-hidden rounded-lg border bg-card">
-              <Table
-                containerLabel="每日汇总明细"
-                containerTabIndex={0}
-                containerClassName="max-h-[400px] overflow-auto outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-              >
-                <TableHeader className="sticky top-0 z-10 bg-muted">
+              <Table containerLabel="每日汇总明细">
+                <TableHeader className="bg-muted">
                   <TableRow className="hover:bg-transparent">
                     <TableHead className="pl-4">日期</TableHead>
                     <TableHead className="text-right">创建</TableHead>
@@ -1801,6 +1607,39 @@ export function OverviewPage() {
                     );
                   })}
                 </TableBody>
+                <TableFooter>
+                  <TableRow className="h-11 hover:bg-transparent">
+                    <TableCell className="pl-4 text-xs font-medium text-foreground">
+                      近 {displayedRange} 天合计
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {count(dailyTotals.ordersCreated)}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {count(dailyTotals.confirmations)}
+                    </TableCell>
+                    <TableCell className="hidden text-right text-xs text-muted-foreground tabular-nums md:table-cell">
+                      {dailyTotals.rate}
+                    </TableCell>
+                    <TableCell className="hidden lg:table-cell" />
+                    <TableCell className="text-right font-semibold tabular-nums">
+                      {money(dailyTotals.confirmedAmountCents)}
+                    </TableCell>
+                    <TableCell className="hidden pr-4 text-right text-xs tabular-nums sm:table-cell">
+                      <span className="text-muted-foreground">{count(dailyTotals.ack)}</span>
+                      <span className="mx-1 text-muted-foreground">/</span>
+                      <span
+                        className={
+                          dailyTotals.failed > 0
+                            ? "font-medium text-danger-foreground"
+                            : "text-muted-foreground"
+                        }
+                      >
+                        {count(dailyTotals.failed)}
+                      </span>
+                    </TableCell>
+                  </TableRow>
+                </TableFooter>
               </Table>
             </div>
           )}
