@@ -2,6 +2,8 @@ import { SiteError, type SiteStore } from "../sites/store.ts";
 import { decodeVerifiedCheckoutLogoPng } from "../sites/checkout-logo.ts";
 import { siteDisplayToPublic } from "../shared/checkout-display.ts";
 import { checkoutLogoVersion } from "../shared/checkout-logo.ts";
+import { type CheckoutAssetKind } from "../shared/checkout-asset.ts";
+import { CheckoutThemeStore, type CheckoutAssetRecord } from "../checkout-themes/index.ts";
 import type { EpayOrderCreation } from "../epay/order.ts";
 import type { AlipayAccountSnapshot } from "../alipay-accounts/model.ts";
 import { collectionCandidates } from "./account-allocation.ts";
@@ -119,6 +121,7 @@ export class OrderService {
   readonly #sites: SiteStore | undefined;
   readonly #clientId: string | undefined;
   readonly #accounts: OrderAccountOptions | undefined;
+  readonly #themes: CheckoutThemeStore;
 
   constructor(
     database: AppDatabase,
@@ -127,6 +130,7 @@ export class OrderService {
     sites?: SiteStore,
     clientId?: string,
     accounts?: OrderAccountOptions,
+    themes?: CheckoutThemeStore,
   ) {
     this.#store = new OrderStore(database, physicalClock);
     this.#settings = settings;
@@ -135,12 +139,13 @@ export class OrderService {
     this.#sites = sites;
     this.#clientId = clientId;
     this.#accounts = accounts;
+    this.#themes = themes ?? new CheckoutThemeStore(database);
   }
 
   forSite(clientId: string): OrderService {
     siteClientIdSchema.parse(clientId);
     if (!this.#sites) throw new Error("website order service is not configured");
-    return new OrderService(this.#database, this.#settings, this.#physicalClock, this.#sites, clientId, this.#accounts);
+    return new OrderService(this.#database, this.#settings, this.#physicalClock, this.#sites, clientId, this.#accounts, this.#themes);
   }
 
   #owner(): string {
@@ -354,8 +359,14 @@ export class OrderService {
     if (!aggregate) throw checkoutNotFound();
     const site = this.#sites?.get(aggregate.order.apiClientId);
     if (this.#sites && !site) throw new Error("checkout website configuration is missing");
+    const assetVersions = site
+      ? this.#themes.resolveSiteAssetVersions(
+          site.clientId,
+          site.configuration.policy.display.checkout_theme_id,
+        )
+      : undefined;
     return {
-      ...(site ? { display: siteDisplayToPublic(site.configuration.policy.display) } : {}),
+      ...(site ? { display: siteDisplayToPublic(site.configuration.policy.display, assetVersions) } : {}),
       merchantOrderNo: aggregate.order.merchantOrderNo,
       requestedAmountCents: aggregate.order.requestedAmountCents,
       currency: aggregate.order.currency,
@@ -391,6 +402,21 @@ export class OrderService {
       version: checkoutLogoVersion(logoBase64),
       bytes,
     };
+  }
+
+  publicCheckoutAsset(token: string, kind: CheckoutAssetKind): CheckoutAssetRecord | null {
+    if (!isCanonicalCheckoutToken(token)) throw checkoutNotFound();
+    const aggregate = this.#runStoreOperation(() =>
+      this.#store.publicCheckoutByTokenDigest(digestCheckoutToken(token)),
+    );
+    if (!aggregate) throw checkoutNotFound();
+    const site = this.#sites?.get(aggregate.order.apiClientId);
+    if (!site) return null;
+    return this.#themes.resolveSiteAsset(
+      site.clientId,
+      site.configuration.policy.display.checkout_theme_id,
+      kind,
+    );
   }
 
   #projectOrder(aggregate: StoredOrderAggregate): OrderProjection {

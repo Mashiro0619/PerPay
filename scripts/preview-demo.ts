@@ -24,6 +24,7 @@ import { createApp, type AppDependencies } from "../src/http/app.ts";
 import { SettingsError } from "../src/settings/store.ts";
 import { systemAnalytics } from "../src/http/system-analytics.ts";
 import { renderCollectionCodeSvg } from "../src/http/web/collection-code.ts";
+import { isCheckoutQrCenterBadge, isCheckoutQrDotStyle } from "../src/shared/checkout-display.ts";
 import { OfficialUpdateChecker } from "../src/update/checker.ts";
 import { ActivityRecorder } from "../src/audit/activity.ts";
 import { createAsyncBackupHealthProvider } from "../src/backup/health.ts";
@@ -603,14 +604,20 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
             context.header("X-PerPay-Preview-Instance", previewInstanceId);
           }
         });
-        // Keep QR output non-payable after reopening the database as well.
+        // Keep QR output non-payable after reopening the database as well, preserving customized dot & center badge styling.
         preview.get("/api/public/v1/checkouts/:token/qr.svg", async context => {
           const response = await publicApp.fetch(context.req.raw, context.env);
           if (!response.ok) return response;
           const headers = new Headers(response.headers);
           headers.delete("content-length");
           headers.delete("etag");
-          return new Response(renderCollectionCodeSvg(DEMO_QR_TEXT), { headers });
+          const rawDot = context.req.query("d");
+          const rawBadge = context.req.query("b");
+          const options = {
+            ...(isCheckoutQrDotStyle(rawDot) ? { dotStyle: rawDot } : {}),
+            ...(isCheckoutQrCenterBadge(rawBadge) ? { centerBadge: rawBadge } : {}),
+          };
+          return new Response(renderCollectionCodeSvg(DEMO_QR_TEXT, options), { headers });
         });
         preview.all("*", context => (context.req.path.startsWith("/checkout/") || context.req.path.startsWith("/api/public/") ? publicApp : app).fetch(context.req.raw, context.env));
         return { app: preview, activity: currentActivity, backupHealth: currentBackupHealth, close: async () => {

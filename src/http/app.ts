@@ -140,8 +140,22 @@ import {
   type CheckoutPageInitialError,
   isCheckoutFrontendReady,
   renderCheckoutPage,
+  renderCheckoutPreviewShell,
   renderCheckoutRejection,
 } from "./web/checkout.ts";
+import {
+  CheckoutThemeError,
+  CheckoutThemeStore,
+  checkoutAssetKindSchema,
+  checkoutAssetOwnerIdSchema,
+  checkoutAssetOwnerTypeSchema,
+  checkoutThemeIdSchema,
+  createCheckoutThemeInputSchema,
+  deleteCheckoutThemeInputSchema,
+  syncCheckoutThemeInputSchema,
+  updateCheckoutThemeInputSchema,
+} from "../checkout-themes/index.ts";
+import { CHECKOUT_ASSET_RULES, isCheckoutAssetKind } from "../shared/checkout-asset.ts";
 import { CollectionCodeRenderError, CollectionCodeSvgCache } from "./web/collection-code.ts";
 import { WEB_ASSET_PATHS, WEB_ASSET_URLS, webAsset } from "./web/assets.ts";
 import { loadAdminFrontend } from "./web/admin.ts";
@@ -260,6 +274,7 @@ export interface AppDependencies {
   readonly alipayAccounts?: AlipayAccountService | undefined;
   readonly accountHealth?: ((accountId: string) => { state: string; lastSuccessAt: number | null; lastErrorCode: string | null; collectionReady: boolean }) | undefined;
   readonly sites?: SiteStore | undefined;
+  readonly checkoutThemes?: CheckoutThemeStore | undefined;
   readonly config: AppConfig;
   readonly database: AppDatabase;
   readonly identity: IdentityService;
@@ -378,6 +393,8 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   const manualCheckoutBudget = new PublicCheckoutRateLimiter({sourceBurst:5,sourceRequestsPerSecond:1,globalBurst:30,globalRequestsPerSecond:10});
   const cspReportBudget = new PublicCheckoutRateLimiter({sourceBurst:10,sourceRequestsPerSecond:2,globalBurst:60,globalRequestsPerSecond:20});
   const collectionCodeCache = new CollectionCodeSvgCache();
+  const checkoutThemes = dependencies.checkoutThemes ?? new CheckoutThemeStore(dependencies.database);
+  const adminSession = requireAdminSession(dependencies.identity, dependencies.config.secureCookies);
   const probeOperations = new HealthProbeCache<OperationalSummaries>();
   const adminFrontend = loadAdminFrontend();
   const updateChecker = dependencies.updateChecker ?? new OfficialUpdateChecker();
@@ -612,9 +629,33 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       throw new HttpApiError(404, "asset_not_found", "静态资源不存在");
     }
     context.header("cache-control", "no-store");
-    return context.html(adminFrontend.render(dependencies.identity.isInitialized(), publicSystemName(dependencies), dependencies.config.setupTokenEnabled, context.get("cspNonce")).replace("<html", dependencies.demoMode ? '<html data-perpay-demo="readonly"' : "<html"));
+    const cspNonce = context.get("cspNonce");
+    context.header(
+      "content-security-policy",
+      `default-src 'none'; script-src 'nonce-${cspNonce}' 'strict-dynamic' 'report-sample'; style-src-elem 'self' 'nonce-${cspNonce}'; ` +
+        "style-src-attr 'none'; connect-src 'self'; " +
+        "img-src 'self' blob:; font-src 'self'; frame-src 'self'; object-src 'none'; frame-ancestors 'none'; " +
+        "base-uri 'none'; form-action 'self'; worker-src 'none'; report-to csp-endpoint",
+    );
+    return context.html(adminFrontend.render(dependencies.identity.isInitialized(), publicSystemName(dependencies), dependencies.config.setupTokenEnabled, cspNonce).replace("<html", dependencies.demoMode ? '<html data-perpay-demo="readonly"' : "<html"));
   };
   app.get("/admin", (context) => context.redirect("/admin/" + new URL(context.req.url).search, 308));
+  app.get("/admin/checkout-preview", adminSession, (context) => {
+    if (!isCheckoutFrontendReady()) {
+      return context.text("公开收银台尚未构建，请运行 npm run build:checkout", 503);
+    }
+    const cspNonce = context.get("cspNonce");
+    context.header("cache-control", "no-store");
+    context.header("x-frame-options", "SAMEORIGIN");
+    context.header(
+      "content-security-policy",
+      `default-src 'none'; script-src 'nonce-${cspNonce}' 'strict-dynamic' 'report-sample'; style-src-elem 'self' 'nonce-${cspNonce}'; ` +
+        "style-src-attr 'none'; connect-src 'self'; " +
+        "img-src 'self' blob:; font-src 'self'; object-src 'none'; frame-ancestors 'self'; " +
+        "base-uri 'none'; form-action 'self'; worker-src 'none'; report-to csp-endpoint",
+    );
+    return context.html(renderCheckoutPreviewShell(cspNonce));
+  });
   app.get("/admin/*", serveAdmin);
 
   app.get("/checkout/:token", (context) => {
@@ -722,7 +763,12 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     requirePaymentEntryReady(dependencies, dependencies.orders.publicCheckoutOrderId(context.req.param("token")));
     let svg: string;
     try {
-      svg = collectionCodeCache.render(checkout.paymentInstructions.collectionCodePayload);
+      svg = collectionCodeCache.render(checkout.paymentInstructions.collectionCodePayload, {
+        ...(checkout.display?.qr_dot_style ? { dotStyle: checkout.display.qr_dot_style } : {}),
+        ...(checkout.display?.qr_center_badge
+          ? { centerBadge: checkout.display.qr_center_badge }
+          : {}),
+      });
     } catch (error) {
       if (!(error instanceof CollectionCodeRenderError)) throw error;
       throw new HttpApiError(
@@ -765,6 +811,41 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
         : "no-store",
     );
     return context.body(Buffer.from(logo.bytes));
+  });
+
+  app.get("/api/public/v1/checkouts/:token/assets/:kind", (context) => {
+    const sourceAddress = remoteAddress(context, dependencies.config.trustedProxy);
+    if (!publicCheckoutBudget.take(sourceAddress)) {
+      throw new HttpApiError(
+        429,
+        "public_checkout_rate_limited",
+        "公开收银台请求过于频繁",
+        1,
+      );
+    }
+    const rawKind = context.req.param("kind");
+    if (!isCheckoutAssetKind(rawKind)) {
+      throw new HttpApiError(404, "checkout_asset_not_found", "收银台素材不存在");
+    }
+    const token = context.req.param("token");
+    const asset = dependencies.orders.publicCheckoutAsset(token, rawKind);
+    captureCheckoutAuditContext(dependencies, token);
+    if (!asset) {
+      throw new HttpApiError(404, "checkout_asset_not_found", "收银台素材不存在");
+    }
+    const requestedVersion = context.req.query("v");
+    const ext = asset.mime_type === "image/webp" ? "webp" : "png";
+    context.header("content-type", asset.mime_type);
+    context.header("x-content-type-options", "nosniff");
+    context.header("cross-origin-resource-policy", "same-origin");
+    context.header("content-disposition", `inline; filename=checkout-${rawKind}.${ext}`);
+    context.header(
+      "cache-control",
+      requestedVersion === asset.version
+        ? "private, max-age=300"
+        : "no-store",
+    );
+    return context.body(Buffer.from(asset.content));
   });
 
   app.post("/api/admin/v1/setup", async (context) => {
@@ -813,8 +894,6 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       },
     });
   });
-
-  const adminSession = requireAdminSession(dependencies.identity, dependencies.config.secureCookies);
 
   app.get("/api/admin/v1/maintenance/jobs", adminSession, context => {
     if (!dependencies.maintenance) throw new MaintenanceError(503, "maintenance_unavailable", "维护服务尚未启动");
@@ -1301,6 +1380,152 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       });
     }
   }
+  app.get("/api/admin/v1/checkout-themes", adminSession, (context) => {
+    return context.json({ data: checkoutThemes.list() });
+  });
+  app.post("/api/admin/v1/checkout-themes", adminSession, financialWrite, async (context) => {
+    if (dependencies.demoMode) throw new HttpApiError(403, "demo_read_only", "当前操作不可用。");
+    const body = await readJson(context, createCheckoutThemeInputSchema, MAX_SITE_JSON_BODY_BYTES);
+    const created = checkoutThemes.create(body, settingsAuditContext(context, dependencies));
+    return context.json({ data: created }, 201);
+  });
+  app.get("/api/admin/v1/checkout-themes/:themeId", adminSession, (context) => {
+    const themeId = context.req.param("themeId");
+    if (!checkoutThemeIdSchema.safeParse(themeId).success) {
+      throw new HttpApiError(404, "checkout_theme_not_found", "收银台主题不存在。");
+    }
+    const theme = checkoutThemes.get(themeId);
+    if (!theme) throw new HttpApiError(404, "checkout_theme_not_found", "收银台主题不存在。");
+    return context.json({ data: theme });
+  });
+  app.put("/api/admin/v1/checkout-themes/:themeId", adminSession, financialWrite, async (context) => {
+    if (dependencies.demoMode) throw new HttpApiError(403, "demo_read_only", "当前操作不可用。");
+    const themeId = context.req.param("themeId");
+    if (!checkoutThemeIdSchema.safeParse(themeId).success) {
+      throw new HttpApiError(404, "checkout_theme_not_found", "收银台主题不存在。");
+    }
+    const body = await readJson(context, updateCheckoutThemeInputSchema, MAX_SITE_JSON_BODY_BYTES);
+    const result = checkoutThemes.update(themeId, body, settingsAuditContext(context, dependencies));
+    return context.json({ data: result });
+  });
+  app.post("/api/admin/v1/checkout-themes/:themeId/sync", adminSession, financialWrite, async (context) => {
+    if (dependencies.demoMode) throw new HttpApiError(403, "demo_read_only", "当前操作不可用。");
+    const themeId = context.req.param("themeId");
+    if (!checkoutThemeIdSchema.safeParse(themeId).success) {
+      throw new HttpApiError(404, "checkout_theme_not_found", "收银台主题不存在。");
+    }
+    const body = await readJson(context, syncCheckoutThemeInputSchema, 1024);
+    const result = checkoutThemes.syncBoundSites(themeId, body, settingsAuditContext(context, dependencies));
+    return context.json({ data: result });
+  });
+  app.delete("/api/admin/v1/checkout-themes/:themeId", adminSession, financialWrite, async (context) => {
+    if (dependencies.demoMode) throw new HttpApiError(403, "demo_read_only", "当前操作不可用。");
+    const themeId = context.req.param("themeId");
+    if (!checkoutThemeIdSchema.safeParse(themeId).success) {
+      throw new HttpApiError(404, "checkout_theme_not_found", "收银台主题不存在。");
+    }
+    const body = await readJson(context, deleteCheckoutThemeInputSchema, 1024);
+    const result = checkoutThemes.delete(themeId, body, settingsAuditContext(context, dependencies));
+    return context.json({ data: result });
+  });
+
+  app.get("/api/admin/v1/checkout-assets/:ownerType/:ownerId", adminSession, (context) => {
+    const ownerTypeParsed = checkoutAssetOwnerTypeSchema.safeParse(context.req.param("ownerType"));
+    const ownerIdParsed = checkoutAssetOwnerIdSchema.safeParse(context.req.param("ownerId"));
+    if (!ownerTypeParsed.success || !ownerIdParsed.success) {
+      throw new HttpApiError(404, "checkout_asset_owner_not_found", "素材归属不存在。");
+    }
+    const ownerType = ownerTypeParsed.data;
+    const ownerId = ownerIdParsed.data;
+    const own = checkoutThemes.getAssetVersions(ownerType, ownerId);
+    let effective = own;
+    if (ownerType === "site" && dependencies.sites) {
+      const site = dependencies.sites.get(ownerId);
+      if (!site) throw new HttpApiError(404, "site_not_found", "业务网站不存在。");
+      effective = checkoutThemes.resolveSiteAssetVersions(
+        ownerId,
+        site.configuration.policy.display.checkout_theme_id,
+      );
+    }
+    return context.json({ data: { own, effective } });
+  });
+
+  app.get("/api/admin/v1/checkout-assets/:ownerType/:ownerId/:kind", adminSession, (context) => {
+    const ownerTypeParsed = checkoutAssetOwnerTypeSchema.safeParse(context.req.param("ownerType"));
+    const ownerIdParsed = checkoutAssetOwnerIdSchema.safeParse(context.req.param("ownerId"));
+    const kindParsed = checkoutAssetKindSchema.safeParse(context.req.param("kind"));
+    if (!ownerTypeParsed.success || !ownerIdParsed.success || !kindParsed.success) {
+      throw new HttpApiError(404, "checkout_asset_not_found", "收银台素材不存在。");
+    }
+    const ownerType = ownerTypeParsed.data;
+    const ownerId = ownerIdParsed.data;
+    const kind = kindParsed.data;
+    let asset = checkoutThemes.getAsset(ownerType, ownerId, kind);
+    if (!asset && ownerType === "site" && dependencies.sites) {
+      const site = dependencies.sites.get(ownerId);
+      if (site?.configuration.policy.display.checkout_theme_id) {
+        asset = checkoutThemes.getAsset("theme", site.configuration.policy.display.checkout_theme_id, kind);
+      }
+    }
+    if (!asset) throw new HttpApiError(404, "checkout_asset_not_found", "收银台素材不存在。");
+    const requestedVersion = context.req.query("v");
+    const ext = asset.mime_type === "image/webp" ? "webp" : "png";
+    context.header("content-type", asset.mime_type);
+    context.header("x-content-type-options", "nosniff");
+    context.header("cross-origin-resource-policy", "same-origin");
+    context.header("content-disposition", `inline; filename=checkout-${kind}.${ext}`);
+    context.header(
+      "cache-control",
+      requestedVersion === asset.version ? "private, max-age=300" : "no-store",
+    );
+    return context.body(Buffer.from(asset.content));
+  });
+
+  app.put("/api/admin/v1/checkout-assets/:ownerType/:ownerId/:kind", adminSession, async (context) => {
+    requireSameOrigin(context, dependencies.config.publicOrigin);
+    requireCsrf(context, dependencies.identity, dependencies.config.secureCookies);
+    if (dependencies.demoMode) throw new HttpApiError(403, "demo_read_only", "当前操作不可用。");
+    const ownerTypeParsed = checkoutAssetOwnerTypeSchema.safeParse(context.req.param("ownerType"));
+    const ownerIdParsed = checkoutAssetOwnerIdSchema.safeParse(context.req.param("ownerId"));
+    const kindParsed = checkoutAssetKindSchema.safeParse(context.req.param("kind"));
+    if (!ownerTypeParsed.success || !ownerIdParsed.success || !kindParsed.success) {
+      throw new HttpApiError(404, "checkout_asset_owner_not_found", "素材归属或类型无效。");
+    }
+    const mediaType = (context.req.header("content-type") ?? "").split(";")[0]?.trim().toLowerCase();
+    if (mediaType !== "image/png" && mediaType !== "image/webp") {
+      throw new HttpApiError(415, "unsupported_media_type", "仅支持上传静态 PNG 或 WebP 图片。");
+    }
+    const rule = CHECKOUT_ASSET_RULES[kindParsed.data];
+    const body = await readBodyLimited(context, rule.maxBytes);
+    const saved = checkoutThemes.upsertAsset(
+      ownerTypeParsed.data,
+      ownerIdParsed.data,
+      kindParsed.data,
+      new Uint8Array(body),
+      settingsAuditContext(context, dependencies),
+    );
+    return context.json({ data: saved });
+  });
+
+  app.delete("/api/admin/v1/checkout-assets/:ownerType/:ownerId/:kind", adminSession, async (context) => {
+    requireSameOrigin(context, dependencies.config.publicOrigin);
+    requireCsrf(context, dependencies.identity, dependencies.config.secureCookies);
+    if (dependencies.demoMode) throw new HttpApiError(403, "demo_read_only", "当前操作不可用。");
+    const ownerTypeParsed = checkoutAssetOwnerTypeSchema.safeParse(context.req.param("ownerType"));
+    const ownerIdParsed = checkoutAssetOwnerIdSchema.safeParse(context.req.param("ownerId"));
+    const kindParsed = checkoutAssetKindSchema.safeParse(context.req.param("kind"));
+    if (!ownerTypeParsed.success || !ownerIdParsed.success || !kindParsed.success) {
+      throw new HttpApiError(404, "checkout_asset_owner_not_found", "素材归属或类型无效。");
+    }
+    checkoutThemes.deleteAsset(
+      ownerTypeParsed.data,
+      ownerIdParsed.data,
+      kindParsed.data,
+      settingsAuditContext(context, dependencies),
+    );
+    return context.body(null, 204);
+  });
+
   app.get("/api/admin/v1/settings/collection-policy", adminSession, context => context.json({ data: requireSettingsService(dependencies).collectionPolicy() }));
   app.put("/api/admin/v1/settings/collection-policy", adminSession, financialWrite, async context => {
     const body = await readJson(context, collectionPolicyInputSchema, MAX_JSON_BODY_BYTES);
@@ -2164,6 +2389,18 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     }
     if (error instanceof AlipayAccountError) {
       return errorResponse(context, error.code === "alipay_account_not_found" ? 404 : 409, error.code, error.message);
+    }
+    if (error instanceof CheckoutThemeError) {
+      const codeMap = {
+        theme_not_found: [404, "checkout_theme_not_found"],
+        theme_revision_conflict: [409, "checkout_theme_revision_conflict"],
+        theme_limit_exceeded: [409, "checkout_theme_limit_exceeded"],
+        asset_owner_not_found: [404, "checkout_asset_owner_not_found"],
+        asset_not_found: [404, "checkout_asset_not_found"],
+        asset_invalid: [422, "checkout_asset_invalid"],
+      } as const;
+      const [status, code] = codeMap[error.code];
+      return errorResponse(context, status, code, error.message);
     }
     if (error instanceof SiteError) {
       if (error.retryAfterSeconds !== undefined) context.header("retry-after", String(error.retryAfterSeconds));

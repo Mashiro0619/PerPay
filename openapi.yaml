@@ -3639,6 +3639,52 @@ paths:
               schema: { $ref: '#/components/schemas/ErrorEnvelope' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '503': { $ref: '#/components/responses/Unavailable' }
+  /api/public/v1/checkouts/{token}/assets/{kind}:
+    get:
+      tags: [Checkout]
+      operationId: getPublicCheckoutAsset
+      summary: Serve a custom visual asset for the checkout page
+      description: >-
+        Returns the validated same-origin PNG or WebP asset (`banner`, `background`, or `support_qr`)
+        configured on the order's website or inherited from its bound checkout theme.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^pct1_[A-Za-z0-9_-]{43}$'
+            minLength: 48
+            maxLength: 48
+        - name: kind
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [banner, background, support_qr]
+        - name: v
+          in: query
+          required: false
+          schema:
+            type: string
+            pattern: '^[0-9a-f]{12}$'
+      responses:
+        '200':
+          description: Static PNG or WebP checkout visual asset
+          content:
+            image/png:
+              schema: { type: string, format: binary }
+            image/webp:
+              schema: { type: string, format: binary }
+        '404':
+          description: The checkout or requested visual asset does not exist.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { $ref: '#/components/responses/Unavailable' }
   /api/public/v1/checkouts/{token}/return:
     get:
       tags: [Checkout]
@@ -4010,6 +4056,436 @@ paths:
           $ref: "#/components/responses/SettingsValidationFailed"
         "503":
           $ref: "#/components/responses/SettingsUnavailable"
+  /api/admin/v1/checkout-themes:
+    get:
+      tags:
+        - Admin Settings
+      operationId: listCheckoutThemes
+      summary: List reusable checkout themes
+      security:
+        - AdminSessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+      responses:
+        "200":
+          description: List of saved checkout themes
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckoutThemeListEnvelope"
+        "401":
+          $ref: "#/components/responses/AdminUnauthorized"
+    post:
+      tags:
+        - Admin Settings
+      operationId: createCheckoutTheme
+      summary: Create a reusable checkout theme
+      security:
+        - AdminSessionCookie: []
+          AdminCsrfCookie: []
+          AdminCsrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/AdminOrigin"
+      x-perpay-requires-same-origin: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCheckoutThemeRequest"
+      responses:
+        "201":
+          description: Created checkout theme
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckoutThemeEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/AdminUnauthorized"
+        "403":
+          $ref: "#/components/responses/FinancialWriteForbidden"
+        "409":
+          $ref: "#/components/responses/SettingsConflict"
+        "422":
+          $ref: "#/components/responses/SettingsValidationFailed"
+  /api/admin/v1/checkout-themes/{themeId}:
+    get:
+      tags:
+        - Admin Settings
+      operationId: getCheckoutTheme
+      summary: Read a checkout theme
+      security:
+        - AdminSessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - name: themeId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$'
+      responses:
+        "200":
+          description: Checkout theme details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckoutThemeEnvelope"
+        "401":
+          $ref: "#/components/responses/AdminUnauthorized"
+        "404":
+          description: Checkout theme not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+    put:
+      tags:
+        - Admin Settings
+      operationId: updateCheckoutTheme
+      summary: Update a checkout theme and optionally sync bound websites
+      security:
+        - AdminSessionCookie: []
+          AdminCsrfCookie: []
+          AdminCsrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/AdminOrigin"
+        - name: themeId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$'
+      x-perpay-requires-same-origin: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateCheckoutThemeRequest"
+      responses:
+        "200":
+          description: Updated checkout theme
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckoutThemeMutationEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/AdminUnauthorized"
+        "403":
+          $ref: "#/components/responses/FinancialWriteForbidden"
+        "404":
+          description: Checkout theme not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          $ref: "#/components/responses/SettingsConflict"
+        "422":
+          $ref: "#/components/responses/SettingsValidationFailed"
+    delete:
+      tags:
+        - Admin Settings
+      operationId: deleteCheckoutTheme
+      summary: Delete a checkout theme and unbind websites
+      security:
+        - AdminSessionCookie: []
+          AdminCsrfCookie: []
+          AdminCsrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/AdminOrigin"
+        - name: themeId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$'
+      x-perpay-requires-same-origin: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision]
+              properties:
+                revision:
+                  type: integer
+                  minimum: 0
+      responses:
+        "200":
+          description: Deleted checkout theme summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckoutThemeDeleteEnvelope"
+        "401":
+          $ref: "#/components/responses/AdminUnauthorized"
+        "403":
+          $ref: "#/components/responses/FinancialWriteForbidden"
+        "404":
+          description: Checkout theme not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          $ref: "#/components/responses/SettingsConflict"
+  /api/admin/v1/checkout-themes/{themeId}/sync:
+    post:
+      tags:
+        - Admin Settings
+      operationId: syncCheckoutTheme
+      summary: Sync a checkout theme to all bound websites
+      security:
+        - AdminSessionCookie: []
+          AdminCsrfCookie: []
+          AdminCsrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/AdminOrigin"
+        - name: themeId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$'
+      x-perpay-requires-same-origin: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision]
+              properties:
+                revision:
+                  type: integer
+                  minimum: 0
+      responses:
+        "200":
+          description: Synced checkout theme result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckoutThemeMutationEnvelope"
+        "401":
+          $ref: "#/components/responses/AdminUnauthorized"
+        "403":
+          $ref: "#/components/responses/FinancialWriteForbidden"
+        "404":
+          description: Checkout theme not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          $ref: "#/components/responses/SettingsConflict"
+  /api/admin/v1/checkout-assets/{ownerType}/{ownerId}:
+    get:
+      tags:
+        - Admin Settings
+      operationId: getAdminCheckoutAssetVersions
+      summary: Read visual asset versions for a website, theme, or defaults owner
+      security:
+        - AdminSessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - name: ownerType
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [site, theme, defaults]
+        - name: ownerId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+      responses:
+        "200":
+          description: Asset version map
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckoutAssetVersionsEnvelope"
+        "401":
+          $ref: "#/components/responses/AdminUnauthorized"
+        "404":
+          description: Owner not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/admin/v1/checkout-assets/{ownerType}/{ownerId}/{kind}:
+    get:
+      tags:
+        - Admin Settings
+      operationId: getAdminCheckoutAsset
+      summary: Serve a checkout visual asset for admin preview
+      security:
+        - AdminSessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - name: ownerType
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [site, theme, defaults]
+        - name: ownerId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+        - name: kind
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [banner, background, support_qr]
+        - name: v
+          in: query
+          required: false
+          schema:
+            type: string
+            pattern: '^[0-9a-f]{12}$'
+      responses:
+        "200":
+          description: Static PNG or WebP asset
+          content:
+            image/png:
+              schema: { type: string, format: binary }
+            image/webp:
+              schema: { type: string, format: binary }
+        "401":
+          $ref: "#/components/responses/AdminUnauthorized"
+        "404":
+          description: Asset not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+    put:
+      tags:
+        - Admin Settings
+      operationId: uploadAdminCheckoutAsset
+      summary: Upload or replace a checkout visual asset (PNG or static WebP)
+      security:
+        - AdminSessionCookie: []
+          AdminCsrfCookie: []
+          AdminCsrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/AdminOrigin"
+        - name: ownerType
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [site, theme, defaults]
+        - name: ownerId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+        - name: kind
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [banner, background, support_qr]
+      x-perpay-requires-same-origin: true
+      requestBody:
+        required: true
+        content:
+          image/png:
+            schema: { type: string, format: binary }
+          image/webp:
+            schema: { type: string, format: binary }
+      responses:
+        "200":
+          description: Saved checkout asset metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckoutAssetMetadataEnvelope"
+        "401":
+          $ref: "#/components/responses/AdminUnauthorized"
+        "403":
+          $ref: "#/components/responses/FinancialWriteForbidden"
+        "404":
+          description: Owner not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          $ref: "#/components/responses/SettingsValidationFailed"
+    delete:
+      tags:
+        - Admin Settings
+      operationId: deleteAdminCheckoutAsset
+      summary: Delete a checkout visual asset
+      security:
+        - AdminSessionCookie: []
+          AdminCsrfCookie: []
+          AdminCsrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/AdminOrigin"
+        - name: ownerType
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [site, theme, defaults]
+        - name: ownerId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+        - name: kind
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [banner, background, support_qr]
+      x-perpay-requires-same-origin: true
+      responses:
+        "204":
+          description: Asset deleted
+        "401":
+          $ref: "#/components/responses/AdminUnauthorized"
+        "403":
+          $ref: "#/components/responses/FinancialWriteForbidden"
+        "404":
+          description: Owner not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
   /api/admin/v1/settings/site-defaults:
     get:
       tags:
@@ -10212,13 +10688,36 @@ components:
               required: [name, help_url, show_product_name]
               description: "Current display settings of the order's site; never used as payment evidence."
               properties:
-                desktop_layout: { type: string, enum: [split, card, compact] }
+                theme_mode: { type: string, enum: [system, light, dark] }
+                desktop_layout: { type: string, enum: [split, banner, card, compact, receipt] }
+                split_reverse: { type: boolean }
                 brand_accent: { type: string, enum: [default, alipay, emerald, indigo, violet, rose, amber] }
+                brand_color: { type: [string, 'null'], pattern: '^#[0-9a-fA-F]{6}$' }
+                bg_color_light: { type: [string, 'null'], pattern: '^#[0-9a-fA-F]{6}$' }
+                bg_color_dark: { type: [string, 'null'], pattern: '^#[0-9a-fA-F]{6}$' }
+                surface_style: { type: string, enum: [clean, tinted, gradient, grid, dots] }
+                card_style: { type: string, enum: [elevated, bordered, glass, flat] }
+                corner_style: { type: string, enum: [sharp, rounded, soft] }
+                font_style: { type: string, enum: [sans, serif, mono] }
+                button_style: { type: string, enum: [solid, gradient, soft, outline] }
+                button_pill: { type: boolean }
                 logo_version: { type: [string, 'null'], pattern: '^[0-9a-f]{12}$' }
+                logo_shape: { type: string, enum: [rounded, circle, wide] }
+                qr_dot_style: { type: string, enum: [square, rounded] }
+                qr_center_badge: { type: string, enum: [none, alipay, logo] }
+                qr_frame_style: { type: string, enum: [minimal, accent, standee] }
+                bg_blur: { type: integer, minimum: 0, maximum: 24 }
+                bg_overlay: { type: integer, minimum: 0, maximum: 80 }
+                banner_height: { type: string, enum: [sm, md, lg] }
+                banner_version: { type: [string, 'null'], pattern: '^[0-9a-f]{12}$' }
+                background_version: { type: [string, 'null'], pattern: '^[0-9a-f]{12}$' }
+                support_qr_version: { type: [string, 'null'], pattern: '^[0-9a-f]{12}$' }
+                support_qr_label: { type: [string, 'null'], maxLength: 30 }
                 locale: { type: string, enum: [auto, zh-CN, zh-TW, en] }
                 show_locale_toggle: { type: boolean }
                 auto_return_seconds: { type: [integer, 'null'], minimum: 3, maximum: 30 }
                 name: { type: string, minLength: 1, maxLength: 128 }
+                subtitle: { type: [string, 'null'], maxLength: 60 }
                 help_url: { type: [string, 'null'] }
                 help_label: { type: [string, 'null'], maxLength: 24 }
                 show_brand: { type: boolean }
@@ -10235,6 +10734,33 @@ components:
                 payment_instructions: { type: [string, 'null'], maxLength: 200 }
                 adjustment_hint: { type: [string, 'null'], maxLength: 200 }
                 notice: { type: [string, 'null'], maxLength: 200 }
+                notice_tone: { type: string, enum: [info, warning, danger, success] }
+                trust_badges:
+                  type: array
+                  maxItems: 3
+                  items: { type: string, maxLength: 20 }
+                pay_heading: { type: [string, 'null'], maxLength: 32 }
+                query_button_label: { type: [string, 'null'], maxLength: 24 }
+                footer_text: { type: [string, 'null'], maxLength: 120 }
+                highlights:
+                  type: array
+                  maxItems: 5
+                  items: { type: string, maxLength: 60 }
+                faq:
+                  type: array
+                  maxItems: 4
+                  items:
+                    $ref: '#/components/schemas/CheckoutFaqItem'
+                confirmed_guide:
+                  anyOf:
+                    - $ref: '#/components/schemas/CheckoutConfirmedGuide'
+                    - type: 'null'
+                summary_blocks:
+                  type: array
+                  items: { type: string, enum: [notice, order_meta, breakdown, highlights, trust_badges, faq] }
+                payment_blocks:
+                  type: array
+                  items: { type: string, enum: [header, amount, qr, instructions, actions] }
                 confirmed_detail: { type: [string, 'null'], maxLength: 200 }
                 expired_detail: { type: [string, 'null'], maxLength: 200 }
                 disputed_detail: { type: [string, 'null'], maxLength: 200 }
@@ -11878,6 +12404,12 @@ components:
         - checkout_code_not_found
         - checkout_logo_not_found
         - checkout_not_found
+        - checkout_theme_not_found
+        - checkout_theme_revision_conflict
+        - checkout_theme_limit_exceeded
+        - checkout_asset_not_found
+        - checkout_asset_invalid
+        - checkout_asset_owner_not_found
         - csrf_invalid
         - duplicate_json_key
         - event_not_found
@@ -12013,11 +12545,27 @@ components:
         display:
           type: object
           properties:
+            checkout_theme_id:
+              type:
+                - string
+                - "null"
+              pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$'
+              default: null
+            checkout_theme_mode:
+              type: string
+              enum: [system, light, dark]
+              default: system
             checkout_name:
               type: string
               minLength: 1
               maxLength: 40
               pattern: ^[^\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]+$
+            checkout_subtitle:
+              type:
+                - string
+                - "null"
+              maxLength: 60
+              default: null
             checkout_help_url:
               anyOf:
                 - type: string
@@ -12026,9 +12574,14 @@ components:
               type: string
               enum:
                 - split
+                - banner
                 - card
                 - compact
+                - receipt
               default: split
+            checkout_split_reverse:
+              type: boolean
+              default: false
             checkout_brand_accent:
               type: string
               enum:
@@ -12040,11 +12593,88 @@ components:
                 - rose
                 - amber
               default: default
+            checkout_brand_color:
+              type:
+                - string
+                - "null"
+              pattern: '^#[0-9a-fA-F]{6}$'
+              default: null
+            checkout_bg_color_light:
+              type:
+                - string
+                - "null"
+              pattern: '^#[0-9a-fA-F]{6}$'
+              default: null
+            checkout_bg_color_dark:
+              type:
+                - string
+                - "null"
+              pattern: '^#[0-9a-fA-F]{6}$'
+              default: null
+            checkout_surface_style:
+              type: string
+              enum: [clean, tinted, gradient, grid, dots]
+              default: clean
+            checkout_card_style:
+              type: string
+              enum: [elevated, bordered, glass, flat]
+              default: elevated
+            checkout_corner_style:
+              type: string
+              enum: [sharp, rounded, soft]
+              default: rounded
+            checkout_font_style:
+              type: string
+              enum: [sans, serif, mono]
+              default: sans
+            checkout_button_style:
+              type: string
+              enum: [solid, gradient, soft, outline]
+              default: solid
+            checkout_button_pill:
+              type: boolean
+              default: false
             checkout_logo_png_base64:
               type:
                 - string
                 - "null"
               maxLength: 32768
+              default: null
+            checkout_logo_shape:
+              type: string
+              enum: [rounded, circle, wide]
+              default: rounded
+            checkout_qr_dot_style:
+              type: string
+              enum: [square, rounded]
+              default: square
+            checkout_qr_center_badge:
+              type: string
+              enum: [none, alipay, logo]
+              default: none
+            checkout_qr_frame_style:
+              type: string
+              enum: [minimal, accent, standee]
+              default: minimal
+            checkout_bg_blur:
+              type: integer
+              minimum: 0
+              maximum: 24
+              default: 0
+            checkout_bg_overlay:
+              type: integer
+              minimum: 0
+              maximum: 80
+              default: 35
+            checkout_banner_height:
+              type: string
+              enum: [sm, md, lg]
+              default: md
+            checkout_support_qr_label:
+              type:
+                - string
+                - "null"
+              maxLength: 30
               default: null
             checkout_locale:
               type: string
@@ -12116,6 +12746,63 @@ components:
                 - string
                 - "null"
               maxLength: 200
+            checkout_notice_tone:
+              type: string
+              enum: [info, warning, danger, success]
+              default: info
+            checkout_trust_badges:
+              type: array
+              maxItems: 3
+              items:
+                type: string
+                maxLength: 20
+              default: []
+            checkout_pay_heading:
+              type:
+                - string
+                - "null"
+              maxLength: 32
+              default: null
+            checkout_query_button_label:
+              type:
+                - string
+                - "null"
+              maxLength: 24
+              default: null
+            checkout_footer_text:
+              type:
+                - string
+                - "null"
+              maxLength: 120
+              default: null
+            checkout_highlights:
+              type: array
+              maxItems: 5
+              items:
+                type: string
+                maxLength: 60
+              default: []
+            checkout_faq:
+              type: array
+              maxItems: 4
+              items:
+                $ref: "#/components/schemas/CheckoutFaqItem"
+              default: []
+            checkout_confirmed_guide:
+              anyOf:
+                - $ref: "#/components/schemas/CheckoutConfirmedGuide"
+                - type: "null"
+              default: null
+            checkout_summary_blocks:
+              type: array
+              items:
+                type: string
+                enum: [notice, order_meta, breakdown, highlights, trust_badges, faq]
+            checkout_payment_blocks:
+              type: array
+              items:
+                type: string
+                enum: [header, amount, qr, instructions, actions]
             checkout_confirmed_detail:
               type:
                 - string
@@ -12628,6 +13315,269 @@ components:
               type: boolean
             notifications_enabled:
               type: boolean
+    CheckoutFaqItem:
+      type: object
+      additionalProperties: false
+      required: [q, a]
+      properties:
+        q:
+          type: string
+          minLength: 1
+          maxLength: 50
+        a:
+          type: string
+          minLength: 1
+          maxLength: 160
+    CheckoutConfirmedGuide:
+      type: object
+      additionalProperties: false
+      required: [title, body, cta_label, cta_url]
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 40
+        body:
+          type: [string, "null"]
+          maxLength: 160
+        cta_label:
+          type: [string, "null"]
+          maxLength: 24
+        cta_url:
+          type: [string, "null"]
+    CheckoutAssetVersions:
+      type: object
+      additionalProperties: false
+      required: [banner_version, background_version, support_qr_version]
+      properties:
+        banner_version:
+          type: [string, "null"]
+          pattern: '^[0-9a-f]{12}$'
+        background_version:
+          type: [string, "null"]
+          pattern: '^[0-9a-f]{12}$'
+        support_qr_version:
+          type: [string, "null"]
+          pattern: '^[0-9a-f]{12}$'
+    CheckoutAssetVersionsEnvelope:
+      type: object
+      additionalProperties: false
+      required: [data]
+      properties:
+        data:
+          type: object
+          additionalProperties: false
+          required: [own, effective]
+          properties:
+            own:
+              $ref: "#/components/schemas/CheckoutAssetVersions"
+            effective:
+              $ref: "#/components/schemas/CheckoutAssetVersions"
+    CheckoutAssetMetadata:
+      type: object
+      additionalProperties: false
+      required:
+        - asset_id
+        - owner_type
+        - owner_id
+        - asset_kind
+        - mime_type
+        - width
+        - height
+        - byte_size
+        - version
+        - updated_at
+      properties:
+        asset_id: { type: string }
+        owner_type: { type: string, enum: [site, theme, defaults] }
+        owner_id: { type: string }
+        asset_kind: { type: string, enum: [banner, background, support_qr] }
+        mime_type: { type: string, enum: [image/png, image/webp] }
+        width: { type: integer }
+        height: { type: integer }
+        byte_size: { type: integer }
+        version: { type: string, pattern: '^[0-9a-f]{12}$' }
+        updated_at: { type: integer }
+    CheckoutAssetMetadataEnvelope:
+      type: object
+      additionalProperties: false
+      required: [data]
+      properties:
+        data:
+          $ref: "#/components/schemas/CheckoutAssetMetadata"
+    CheckoutThemeConfig:
+      type: object
+      additionalProperties: false
+      properties:
+        checkout_theme_mode: { type: string, enum: [system, light, dark] }
+        checkout_desktop_layout: { type: string, enum: [split, banner, card, compact, receipt] }
+        checkout_split_reverse: { type: boolean }
+        checkout_brand_accent: { type: string, enum: [default, alipay, emerald, indigo, violet, rose, amber] }
+        checkout_brand_color: { type: [string, "null"], pattern: '^#[0-9a-fA-F]{6}$' }
+        checkout_bg_color_light: { type: [string, "null"], pattern: '^#[0-9a-fA-F]{6}$' }
+        checkout_bg_color_dark: { type: [string, "null"], pattern: '^#[0-9a-fA-F]{6}$' }
+        checkout_surface_style: { type: string, enum: [clean, tinted, gradient, grid, dots] }
+        checkout_card_style: { type: string, enum: [elevated, bordered, glass, flat] }
+        checkout_corner_style: { type: string, enum: [sharp, rounded, soft] }
+        checkout_font_style: { type: string, enum: [sans, serif, mono] }
+        checkout_button_style: { type: string, enum: [solid, gradient, soft, outline] }
+        checkout_button_pill: { type: boolean }
+        checkout_logo_shape: { type: string, enum: [rounded, circle, wide] }
+        checkout_qr_dot_style: { type: string, enum: [square, rounded] }
+        checkout_qr_center_badge: { type: string, enum: [none, alipay, logo] }
+        checkout_qr_frame_style: { type: string, enum: [minimal, accent, standee] }
+        checkout_bg_blur: { type: integer, minimum: 0, maximum: 24 }
+        checkout_bg_overlay: { type: integer, minimum: 0, maximum: 80 }
+        checkout_banner_height: { type: string, enum: [sm, md, lg] }
+        checkout_support_qr_label: { type: [string, "null"], maxLength: 30 }
+        checkout_locale: { type: string, enum: [auto, zh-CN, zh-TW, en] }
+        checkout_show_locale_toggle: { type: boolean }
+        checkout_auto_return_seconds: { type: [integer, "null"], minimum: 3, maximum: 30 }
+        checkout_subtitle: { type: [string, "null"], maxLength: 60 }
+        checkout_help_label: { type: [string, "null"], maxLength: 24 }
+        checkout_show_brand: { type: boolean }
+        checkout_show_product_name: { type: boolean }
+        checkout_show_merchant_order_no: { type: boolean }
+        checkout_show_countdown: { type: boolean }
+        checkout_show_amount_adjustment: { type: boolean }
+        checkout_show_alipay_launch: { type: boolean }
+        checkout_show_theme_toggle: { type: boolean }
+        checkout_show_payment_instructions: { type: boolean }
+        checkout_show_expired_detail: { type: boolean }
+        checkout_show_disputed_detail: { type: boolean }
+        checkout_show_closed_detail: { type: boolean }
+        checkout_payment_instructions: { type: [string, "null"], maxLength: 200 }
+        checkout_adjustment_hint: { type: [string, "null"], maxLength: 200 }
+        checkout_notice: { type: [string, "null"], maxLength: 200 }
+        checkout_notice_tone: { type: string, enum: [info, warning, danger, success] }
+        checkout_trust_badges:
+          type: array
+          maxItems: 3
+          items: { type: string, maxLength: 20 }
+        checkout_pay_heading: { type: [string, "null"], maxLength: 32 }
+        checkout_query_button_label: { type: [string, "null"], maxLength: 24 }
+        checkout_footer_text: { type: [string, "null"], maxLength: 120 }
+        checkout_highlights:
+          type: array
+          maxItems: 5
+          items: { type: string, maxLength: 60 }
+        checkout_faq:
+          type: array
+          maxItems: 4
+          items:
+            $ref: "#/components/schemas/CheckoutFaqItem"
+        checkout_confirmed_guide:
+          anyOf:
+            - $ref: "#/components/schemas/CheckoutConfirmedGuide"
+            - type: "null"
+        checkout_summary_blocks:
+          type: array
+          items: { type: string, enum: [notice, order_meta, breakdown, highlights, trust_badges, faq] }
+        checkout_payment_blocks:
+          type: array
+          items: { type: string, enum: [header, amount, qr, instructions, actions] }
+        checkout_confirmed_detail: { type: [string, "null"], maxLength: 200 }
+        checkout_expired_detail: { type: [string, "null"], maxLength: 200 }
+        checkout_disputed_detail: { type: [string, "null"], maxLength: 200 }
+        checkout_closed_detail: { type: [string, "null"], maxLength: 200 }
+    CheckoutThemeSnapshot:
+      type: object
+      additionalProperties: false
+      required:
+        - theme_id
+        - name
+        - description
+        - revision
+        - theme_config
+        - assets
+        - bound_site_count
+        - created_at
+        - updated_at
+      properties:
+        theme_id: { type: string }
+        name: { type: string }
+        description: { type: [string, "null"] }
+        revision: { type: integer, minimum: 0 }
+        theme_config:
+          $ref: "#/components/schemas/CheckoutThemeConfig"
+        assets:
+          $ref: "#/components/schemas/CheckoutAssetVersions"
+        bound_site_count: { type: integer, minimum: 0 }
+        created_at: { type: integer }
+        updated_at: { type: integer }
+    CheckoutThemeEnvelope:
+      type: object
+      additionalProperties: false
+      required: [data]
+      properties:
+        data:
+          $ref: "#/components/schemas/CheckoutThemeSnapshot"
+    CheckoutThemeListEnvelope:
+      type: object
+      additionalProperties: false
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/CheckoutThemeSnapshot"
+    CheckoutThemeMutationEnvelope:
+      type: object
+      additionalProperties: false
+      required: [data]
+      properties:
+        data:
+          type: object
+          additionalProperties: false
+          required: [theme, synced_site_count]
+          properties:
+            theme:
+              $ref: "#/components/schemas/CheckoutThemeSnapshot"
+            synced_site_count:
+              type: integer
+              minimum: 0
+    CheckoutThemeDeleteEnvelope:
+      type: object
+      additionalProperties: false
+      required: [data]
+      properties:
+        data:
+          type: object
+          additionalProperties: false
+          required: [unbound_site_count]
+          properties:
+            unbound_site_count:
+              type: integer
+              minimum: 0
+    CreateCheckoutThemeRequest:
+      type: object
+      additionalProperties: false
+      required: [name, theme_config]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 40 }
+        description: { type: [string, "null"], maxLength: 120 }
+        theme_config:
+          $ref: "#/components/schemas/CheckoutThemeConfig"
+        clone_assets_from:
+          type: object
+          additionalProperties: false
+          required: [owner_type, owner_id]
+          properties:
+            owner_type: { type: string, enum: [site, theme, defaults] }
+            owner_id: { type: string }
+    UpdateCheckoutThemeRequest:
+      type: object
+      additionalProperties: false
+      required: [revision, name, theme_config]
+      properties:
+        revision: { type: integer, minimum: 0 }
+        name: { type: string, minLength: 1, maxLength: 40 }
+        description: { type: [string, "null"], maxLength: 120 }
+        theme_config:
+          $ref: "#/components/schemas/CheckoutThemeConfig"
+        sync_bound_sites:
+          type: boolean
+          default: false
   responses:
     AdminOperationConflict:
       description: Operation UUID reuse, stale mark version, ineligible order, or an ended reminder.

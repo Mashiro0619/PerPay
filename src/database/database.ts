@@ -22,6 +22,7 @@ import { DatabaseSync, backup as sqliteBackup } from "node:sqlite";
 
 import {
   BASELINE_V53_MIGRATION,
+  BASELINE_V54_MIGRATION,
   UPGRADE_MIGRATIONS,
   migrationChecksum,
 } from "./migrations.ts";
@@ -577,6 +578,7 @@ interface ExpectedMigrationEntry {
 }
 
 const BASELINE_V53_CHECKSUM = migrationChecksum(BASELINE_V53_MIGRATION);
+const BASELINE_V54_CHECKSUM = migrationChecksum(BASELINE_V54_MIGRATION);
 const EXPECTED_CHAIN_BY_VERSION = new Map<number, ExpectedMigrationEntry>([
   ...LEGACY_MIGRATIONS_V1_TO_V52.map((entry) => [entry.version, entry] as const),
   ...UPGRADE_MIGRATIONS.map((migration) => [
@@ -585,10 +587,29 @@ const EXPECTED_CHAIN_BY_VERSION = new Map<number, ExpectedMigrationEntry>([
   ] as const),
 ]);
 
-function isBaselineV53Rows(rows: readonly AppliedMigration[]): boolean {
+function isBaselineV54Rows(rows: readonly AppliedMigration[]): boolean {
   return rows.length === 1 &&
-    rows[0]!.version === BASELINE_V53_MIGRATION.version &&
-    rows[0]!.name === BASELINE_V53_MIGRATION.name;
+    rows[0]!.version === BASELINE_V54_MIGRATION.version &&
+    rows[0]!.name === BASELINE_V54_MIGRATION.name;
+}
+
+function isBaselineV53PrefixRows(rows: readonly AppliedMigration[]): boolean {
+  if (
+    rows.length === 0 ||
+    rows[0]!.version !== BASELINE_V53_MIGRATION.version ||
+    rows[0]!.name !== BASELINE_V53_MIGRATION.name
+  ) {
+    return false;
+  }
+  for (let i = 1; i < rows.length; i += 1) {
+    const row = rows[i]!;
+    const expectedVersion = BASELINE_V53_MIGRATION.version + i;
+    const expected = EXPECTED_CHAIN_BY_VERSION.get(expectedVersion);
+    if (!expected || row.version !== expectedVersion || row.name !== expected.name) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function unsupportedLegacyUpgradeError(version: number): Error {
@@ -621,7 +642,7 @@ async function migrate(
     throw unsupportedLegacyUpgradeError(newestAppliedBeforeMigration);
   }
 
-  // Brand-new empty database: apply consolidated v53 baseline in a single transaction.
+  // Brand-new empty database: apply consolidated v54 baseline in a single transaction.
   if (!existed && before.length === 0) {
     connection.exec(`
       CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -637,11 +658,11 @@ async function migrate(
     connection.exec("BEGIN IMMEDIATE");
     try {
       try {
-        connection.exec(BASELINE_V53_MIGRATION.sql);
-        insert.run(BASELINE_V53_MIGRATION.version, BASELINE_V53_MIGRATION.name, BASELINE_V53_CHECKSUM);
+        connection.exec(BASELINE_V54_MIGRATION.sql);
+        insert.run(BASELINE_V54_MIGRATION.version, BASELINE_V54_MIGRATION.name, BASELINE_V54_CHECKSUM);
       } catch (error) {
         throw new Error(
-          `database migration ${BASELINE_V53_MIGRATION.version} (${BASELINE_V53_MIGRATION.name}) failed`,
+          `database migration ${BASELINE_V54_MIGRATION.version} (${BASELINE_V54_MIGRATION.name}) failed`,
           { cause: error },
         );
       }
@@ -658,14 +679,14 @@ async function migrate(
   const hasChecksum = columns.some((column) => column.name === "checksum");
   const rows = readAppliedMigrations(connection, hasChecksum);
   validateAppliedMigrationNames(rows);
-  if (isBaselineV53Rows(rows)) {
+  if (isBaselineV54Rows(rows)) {
     const row = rows[0]!;
-    if (row.checksum && row.checksum !== BASELINE_V53_CHECKSUM) {
+    if (row.checksum && row.checksum !== BASELINE_V54_CHECKSUM) {
       throw new Error(`migration checksum mismatch for ${row.version} (${row.name})`);
     }
     if (!row.checksum && hasChecksum) {
       connection.prepare("UPDATE schema_migrations SET checksum = ? WHERE version = ?").run(
-        BASELINE_V53_CHECKSUM,
+        BASELINE_V54_CHECKSUM,
         row.version,
       );
     }
@@ -673,7 +694,10 @@ async function migrate(
   }
 
   for (const row of rows) {
-    const expected = EXPECTED_CHAIN_BY_VERSION.get(row.version);
+    const expected =
+      row.version === BASELINE_V53_MIGRATION.version && row.name === BASELINE_V53_MIGRATION.name
+        ? { version: BASELINE_V53_MIGRATION.version, name: BASELINE_V53_MIGRATION.name, checksum: BASELINE_V53_CHECKSUM }
+        : EXPECTED_CHAIN_BY_VERSION.get(row.version);
     if (!expected) throw new Error(`database contains unknown migration ${row.version} ${row.name}`);
     if (row.checksum && row.checksum !== expected.checksum) {
       throw new Error(`migration checksum mismatch for ${row.version} (${row.name})`);
@@ -692,7 +716,10 @@ async function migrate(
   if (!hasChecksum) connection.exec("ALTER TABLE schema_migrations ADD COLUMN checksum TEXT");
   for (const row of rows) {
     if (!row.checksum) {
-      const expected = EXPECTED_CHAIN_BY_VERSION.get(row.version)!;
+      const expected =
+        row.version === BASELINE_V53_MIGRATION.version && row.name === BASELINE_V53_MIGRATION.name
+          ? { checksum: BASELINE_V53_CHECKSUM }
+          : EXPECTED_CHAIN_BY_VERSION.get(row.version)!;
       connection.prepare("UPDATE schema_migrations SET checksum = ? WHERE version = ?").run(
         expected.checksum,
         row.version,
@@ -779,7 +806,7 @@ function readAppliedMigrations(connection: DatabaseSync, includeChecksum: boolea
 }
 
 function validateAppliedMigrationNames(rows: readonly AppliedMigration[]): void {
-  if (rows.length === 0 || isBaselineV53Rows(rows)) return;
+  if (rows.length === 0 || isBaselineV54Rows(rows) || isBaselineV53PrefixRows(rows)) return;
   const versions = new Set<number>();
   const names = new Set<string>();
   for (const [index, row] of rows.entries()) {
@@ -2344,10 +2371,26 @@ function validateSchema(connection: DatabaseSync, options: { propagateExecutionE
     const migrationColumns = connection.prepare("PRAGMA table_info(schema_migrations)").all() as Array<{ name: string }>;
     const hasChecksum = migrationColumns.some((column) => column.name === "checksum");
     const applied = readAppliedMigrations(connection, hasChecksum);
-    if (isBaselineV53Rows(applied)) {
+    if (isBaselineV54Rows(applied)) {
       const row = applied[0]!;
-      if (row.checksum !== null && row.checksum !== BASELINE_V53_CHECKSUM) return false;
-      return migrationSchemaCatalog(connection) === expectedBaselineV53Catalog();
+      if (row.checksum !== null && row.checksum !== BASELINE_V54_CHECKSUM) return false;
+      return migrationSchemaCatalog(connection) === expectedBaselineV54Catalog();
+    }
+    if (isBaselineV53PrefixRows(applied)) {
+      for (const row of applied) {
+        const expectedChecksum =
+          row.version === BASELINE_V53_MIGRATION.version && row.name === BASELINE_V53_MIGRATION.name
+            ? BASELINE_V53_CHECKSUM
+            : EXPECTED_CHAIN_BY_VERSION.get(row.version)?.checksum;
+        if (!expectedChecksum || (row.checksum !== null && row.checksum !== expectedChecksum)) {
+          return false;
+        }
+      }
+      const newest = applied.at(-1)!.version;
+      const actualCatalog = migrationSchemaCatalog(connection);
+      if (newest === 53) return actualCatalog === expectedBaselineV53Catalog();
+      if (newest === 54) return actualCatalog === expectedBaselineV54Catalog();
+      return false;
     }
     if (
       applied.length < DATABASE_COMPATIBILITY.minimum ||
@@ -2362,6 +2405,9 @@ function validateSchema(connection: DatabaseSync, options: { propagateExecutionE
     }
     const actualCatalog = migrationSchemaCatalog(connection);
     if (applied.length === DATABASE_COMPATIBILITY.maximum) {
+      return actualCatalog === expectedBaselineV54Catalog();
+    }
+    if (applied.length === 53) {
       return actualCatalog === expectedBaselineV53Catalog();
     }
     const actualHash = createHash("sha256").update(actualCatalog, "utf8").digest("hex");
@@ -2382,6 +2428,7 @@ interface SchemaCatalogRow {
 }
 
 let cachedBaselineV53Catalog: string | undefined;
+let cachedBaselineV54Catalog: string | undefined;
 
 function expectedBaselineV53Catalog(): string {
   if (cachedBaselineV53Catalog !== undefined) return cachedBaselineV53Catalog;
@@ -2395,6 +2442,23 @@ function expectedBaselineV53Catalog(): string {
     expected.exec(BASELINE_V53_MIGRATION.sql);
     cachedBaselineV53Catalog = migrationSchemaCatalog(expected);
     return cachedBaselineV53Catalog;
+  } finally {
+    expected.close();
+  }
+}
+
+function expectedBaselineV54Catalog(): string {
+  if (cachedBaselineV54Catalog !== undefined) return cachedBaselineV54Catalog;
+  const expected = new DatabaseSync(":memory:", {
+    enableForeignKeyConstraints: true,
+    readBigInts: true,
+    defensive: true,
+  });
+  try {
+    ensureLeaseTable(expected);
+    expected.exec(BASELINE_V54_MIGRATION.sql);
+    cachedBaselineV54Catalog = migrationSchemaCatalog(expected);
+    return cachedBaselineV54Catalog;
   } finally {
     expected.close();
   }

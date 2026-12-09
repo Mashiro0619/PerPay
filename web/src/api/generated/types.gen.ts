@@ -990,13 +990,36 @@ export type CheckoutVerification = {
 export type PublicCheckoutEnvelope = {
     data: {
         display?: {
-            desktop_layout?: 'split' | 'card' | 'compact';
+            theme_mode?: 'system' | 'light' | 'dark';
+            desktop_layout?: 'split' | 'banner' | 'card' | 'compact' | 'receipt';
+            split_reverse?: boolean;
             brand_accent?: 'default' | 'alipay' | 'emerald' | 'indigo' | 'violet' | 'rose' | 'amber';
+            brand_color?: string | null;
+            bg_color_light?: string | null;
+            bg_color_dark?: string | null;
+            surface_style?: 'clean' | 'tinted' | 'gradient' | 'grid' | 'dots';
+            card_style?: 'elevated' | 'bordered' | 'glass' | 'flat';
+            corner_style?: 'sharp' | 'rounded' | 'soft';
+            font_style?: 'sans' | 'serif' | 'mono';
+            button_style?: 'solid' | 'gradient' | 'soft' | 'outline';
+            button_pill?: boolean;
             logo_version?: string | null;
+            logo_shape?: 'rounded' | 'circle' | 'wide';
+            qr_dot_style?: 'square' | 'rounded';
+            qr_center_badge?: 'none' | 'alipay' | 'logo';
+            qr_frame_style?: 'minimal' | 'accent' | 'standee';
+            bg_blur?: number;
+            bg_overlay?: number;
+            banner_height?: 'sm' | 'md' | 'lg';
+            banner_version?: string | null;
+            background_version?: string | null;
+            support_qr_version?: string | null;
+            support_qr_label?: string | null;
             locale?: 'auto' | 'zh-CN' | 'zh-TW' | 'en';
             show_locale_toggle?: boolean;
             auto_return_seconds?: number | null;
             name: string;
+            subtitle?: string | null;
             help_url: string | null;
             help_label?: string | null;
             show_brand?: boolean;
@@ -1013,6 +1036,16 @@ export type PublicCheckoutEnvelope = {
             payment_instructions?: string | null;
             adjustment_hint?: string | null;
             notice?: string | null;
+            notice_tone?: 'info' | 'warning' | 'danger' | 'success';
+            trust_badges?: Array<string>;
+            pay_heading?: string | null;
+            query_button_label?: string | null;
+            footer_text?: string | null;
+            highlights?: Array<string>;
+            faq?: Array<CheckoutFaqItem>;
+            confirmed_guide?: CheckoutConfirmedGuide | null;
+            summary_blocks?: Array<'notice' | 'order_meta' | 'breakdown' | 'highlights' | 'trust_badges' | 'faq'>;
+            payment_blocks?: Array<'header' | 'amount' | 'qr' | 'instructions' | 'actions'>;
             confirmed_detail?: string | null;
             expired_detail?: string | null;
             disputed_detail?: string | null;
@@ -1652,7 +1685,7 @@ export type WebhookBatchRedeliverEnvelope = {
     };
 };
 export type Sha256Fingerprint = string;
-export type ErrorCode = 'epay_revision_conflict' | 'epay_secret_missing' | 'epay_not_configured' | 'audit_event_not_found' | 'audit_query_unavailable' | 'alipay_account_not_found' | 'alipay_accounts_unavailable' | 'alipay_account_revision_conflict' | 'alipay_account_creation_conflict' | 'alipay_account_in_use' | 'alipay_account_app_conflict' | 'alipay_account_not_configured' | 'site_collection_required' | 'site_collection_invalid' | 'admin_ip_not_allowed' | 'admin_operation_conflict' | 'refund_mark_version_conflict' | 'refund_mark_not_allowed' | 'work_item_not_found' | 'work_item_ended' | 'amount_slots_exhausted' | 'api_authentication_failed' | 'api_client_invalid' | 'api_nonce_replayed' | 'asset_not_found' | 'auth_rate_limited' | 'backup_list_unavailable' | 'backup_not_found' | 'backup_changed' | 'backup_unavailable' | 'maintenance_job_not_found' | 'maintenance_operation_conflict' | 'maintenance_in_progress' | 'maintenance_unavailable' | 'service_stopping' | 'candidate_not_found' | 'candidate_set_changed' | 'checkout_code_generation_failed' | 'checkout_code_not_found' | 'checkout_logo_not_found' | 'checkout_not_found' | 'csrf_invalid' | 'duplicate_json_key' | 'event_not_found' | 'financial_clock_unavailable' | 'financial_exception_not_found' | 'forwarded_header_invalid' | 'idempotency_conflict' | 'identity_already_initialized' | 'identity_not_initialized' | 'setup_token_invalid' | 'internal_error' | 'invalid_content_length' | 'invalid_credentials' | 'invalid_json' | 'ledger_conflict_action_not_allowed' | 'ledger_conflict_not_found' | 'ledger_conflict_operation_conflict' | 'ledger_conflict_state_conflict' | 'ledger_entry_not_found' | 'ledger_unavailable' | 'ledger_scan_unavailable' | 'match_not_found' | 'match_state_conflict' | 'merchant_order_no_conflict' | 'operation_conflict' | 'order_clock_unavailable' | 'order_not_found' | 'order_already_closed' | 'order_already_expired' | 'order_close_not_allowed' | 'origin_not_allowed' | 'password_unchanged' | 'current_password_incorrect' | 'password_work_busy' | 'provider_application_key_missing' | 'provider_application_key_rotation_not_supported' | 'provider_application_key_change_pending' | 'provider_application_key_change_conflict' | 'provider_application_key_verification_failed' | 'provider_switch_blocked' | 'public_checkout_rate_limited' | 'reconciliation_not_ready' | 'reconciliation_unavailable' | 'request_body_too_large' | 'request_body_unreadable' | 'return_url_invalid' | 'return_url_not_allowed' | 'route_not_found' | 'session_invalid' | 'settings_not_configured' | 'settings_revision_conflict' | 'settings_unavailable' | 'settings_validation_failed' | 'system_not_configured' | 'system_not_ready' | 'unsupported_media_type' | 'update_check_unavailable' | 'validation_failed' | 'webhook_delivery_not_found' | 'webhook_delivery_state_conflict' | 'webhook_payment_confirmation_revoked' | 'webhook_disabled' | 'webhook_operation_conflict' | 'webhook_signing_key_rollback' | 'webhook_signing_key_unavailable' | 'webhook_target_inactive' | 'webhook_target_invalid' | 'webhook_target_not_allowed' | 'webhook_unavailable' | 'site_not_found' | 'site_scope_conflict' | 'site_revision_conflict' | 'site_operation_conflict' | 'site_client_id_conflict' | 'site_has_history' | 'site_paused' | 'site_order_limit_exceeded' | 'site_secret_missing' | 'demo_read_only';
+export type ErrorCode = 'epay_revision_conflict' | 'epay_secret_missing' | 'epay_not_configured' | 'audit_event_not_found' | 'audit_query_unavailable' | 'alipay_account_not_found' | 'alipay_accounts_unavailable' | 'alipay_account_revision_conflict' | 'alipay_account_creation_conflict' | 'alipay_account_in_use' | 'alipay_account_app_conflict' | 'alipay_account_not_configured' | 'site_collection_required' | 'site_collection_invalid' | 'admin_ip_not_allowed' | 'admin_operation_conflict' | 'refund_mark_version_conflict' | 'refund_mark_not_allowed' | 'work_item_not_found' | 'work_item_ended' | 'amount_slots_exhausted' | 'api_authentication_failed' | 'api_client_invalid' | 'api_nonce_replayed' | 'asset_not_found' | 'auth_rate_limited' | 'backup_list_unavailable' | 'backup_not_found' | 'backup_changed' | 'backup_unavailable' | 'maintenance_job_not_found' | 'maintenance_operation_conflict' | 'maintenance_in_progress' | 'maintenance_unavailable' | 'service_stopping' | 'candidate_not_found' | 'candidate_set_changed' | 'checkout_code_generation_failed' | 'checkout_code_not_found' | 'checkout_logo_not_found' | 'checkout_not_found' | 'checkout_theme_not_found' | 'checkout_theme_revision_conflict' | 'checkout_theme_limit_exceeded' | 'checkout_asset_not_found' | 'checkout_asset_invalid' | 'checkout_asset_owner_not_found' | 'csrf_invalid' | 'duplicate_json_key' | 'event_not_found' | 'financial_clock_unavailable' | 'financial_exception_not_found' | 'forwarded_header_invalid' | 'idempotency_conflict' | 'identity_already_initialized' | 'identity_not_initialized' | 'setup_token_invalid' | 'internal_error' | 'invalid_content_length' | 'invalid_credentials' | 'invalid_json' | 'ledger_conflict_action_not_allowed' | 'ledger_conflict_not_found' | 'ledger_conflict_operation_conflict' | 'ledger_conflict_state_conflict' | 'ledger_entry_not_found' | 'ledger_unavailable' | 'ledger_scan_unavailable' | 'match_not_found' | 'match_state_conflict' | 'merchant_order_no_conflict' | 'operation_conflict' | 'order_clock_unavailable' | 'order_not_found' | 'order_already_closed' | 'order_already_expired' | 'order_close_not_allowed' | 'origin_not_allowed' | 'password_unchanged' | 'current_password_incorrect' | 'password_work_busy' | 'provider_application_key_missing' | 'provider_application_key_rotation_not_supported' | 'provider_application_key_change_pending' | 'provider_application_key_change_conflict' | 'provider_application_key_verification_failed' | 'provider_switch_blocked' | 'public_checkout_rate_limited' | 'reconciliation_not_ready' | 'reconciliation_unavailable' | 'request_body_too_large' | 'request_body_unreadable' | 'return_url_invalid' | 'return_url_not_allowed' | 'route_not_found' | 'session_invalid' | 'settings_not_configured' | 'settings_revision_conflict' | 'settings_unavailable' | 'settings_validation_failed' | 'system_not_configured' | 'system_not_ready' | 'unsupported_media_type' | 'update_check_unavailable' | 'validation_failed' | 'webhook_delivery_not_found' | 'webhook_delivery_state_conflict' | 'webhook_payment_confirmation_revoked' | 'webhook_disabled' | 'webhook_operation_conflict' | 'webhook_signing_key_rollback' | 'webhook_signing_key_unavailable' | 'webhook_target_inactive' | 'webhook_target_invalid' | 'webhook_target_not_allowed' | 'webhook_unavailable' | 'site_not_found' | 'site_scope_conflict' | 'site_revision_conflict' | 'site_operation_conflict' | 'site_client_id_conflict' | 'site_has_history' | 'site_paused' | 'site_order_limit_exceeded' | 'site_secret_missing' | 'demo_read_only';
 export type ErrorEnvelope = {
     error: {
         code: ErrorCode;
@@ -1672,11 +1705,32 @@ export type SitePolicy = {
         pending_order_limit: number | null;
     };
     display: {
+        checkout_theme_id?: string | null;
+        checkout_theme_mode?: 'system' | 'light' | 'dark';
         checkout_name: string;
+        checkout_subtitle?: string | null;
         checkout_help_url: string | null;
-        checkout_desktop_layout?: 'split' | 'card' | 'compact';
+        checkout_desktop_layout?: 'split' | 'banner' | 'card' | 'compact' | 'receipt';
+        checkout_split_reverse?: boolean;
         checkout_brand_accent?: 'default' | 'alipay' | 'emerald' | 'indigo' | 'violet' | 'rose' | 'amber';
+        checkout_brand_color?: string | null;
+        checkout_bg_color_light?: string | null;
+        checkout_bg_color_dark?: string | null;
+        checkout_surface_style?: 'clean' | 'tinted' | 'gradient' | 'grid' | 'dots';
+        checkout_card_style?: 'elevated' | 'bordered' | 'glass' | 'flat';
+        checkout_corner_style?: 'sharp' | 'rounded' | 'soft';
+        checkout_font_style?: 'sans' | 'serif' | 'mono';
+        checkout_button_style?: 'solid' | 'gradient' | 'soft' | 'outline';
+        checkout_button_pill?: boolean;
         checkout_logo_png_base64?: string | null;
+        checkout_logo_shape?: 'rounded' | 'circle' | 'wide';
+        checkout_qr_dot_style?: 'square' | 'rounded';
+        checkout_qr_center_badge?: 'none' | 'alipay' | 'logo';
+        checkout_qr_frame_style?: 'minimal' | 'accent' | 'standee';
+        checkout_bg_blur?: number;
+        checkout_bg_overlay?: number;
+        checkout_banner_height?: 'sm' | 'md' | 'lg';
+        checkout_support_qr_label?: string | null;
         checkout_locale?: 'auto' | 'zh-CN' | 'zh-TW' | 'en';
         checkout_show_locale_toggle?: boolean;
         checkout_auto_return_seconds?: number | null;
@@ -1695,6 +1749,16 @@ export type SitePolicy = {
         checkout_payment_instructions?: string | null;
         checkout_adjustment_hint?: string | null;
         checkout_notice?: string | null;
+        checkout_notice_tone?: 'info' | 'warning' | 'danger' | 'success';
+        checkout_trust_badges?: Array<string>;
+        checkout_pay_heading?: string | null;
+        checkout_query_button_label?: string | null;
+        checkout_footer_text?: string | null;
+        checkout_highlights?: Array<string>;
+        checkout_faq?: Array<CheckoutFaqItem>;
+        checkout_confirmed_guide?: CheckoutConfirmedGuide | null;
+        checkout_summary_blocks?: Array<'notice' | 'order_meta' | 'breakdown' | 'highlights' | 'trust_badges' | 'faq'>;
+        checkout_payment_blocks?: Array<'header' | 'amount' | 'qr' | 'instructions' | 'actions'>;
         checkout_confirmed_detail?: string | null;
         checkout_expired_detail?: string | null;
         checkout_disputed_detail?: string | null;
@@ -1836,6 +1900,142 @@ export type SiteSystemStatusEnvelope = {
         accepting_orders: boolean;
         notifications_enabled: boolean;
     };
+};
+export type CheckoutFaqItem = {
+    q: string;
+    a: string;
+};
+export type CheckoutConfirmedGuide = {
+    title: string;
+    body: string | null;
+    cta_label: string | null;
+    cta_url: string | null;
+};
+export type CheckoutAssetVersions = {
+    banner_version: string | null;
+    background_version: string | null;
+    support_qr_version: string | null;
+};
+export type CheckoutAssetVersionsEnvelope = {
+    data: {
+        own: CheckoutAssetVersions;
+        effective: CheckoutAssetVersions;
+    };
+};
+export type CheckoutAssetMetadata = {
+    asset_id: string;
+    owner_type: 'site' | 'theme' | 'defaults';
+    owner_id: string;
+    asset_kind: 'banner' | 'background' | 'support_qr';
+    mime_type: 'image/png' | 'image/webp';
+    width: number;
+    height: number;
+    byte_size: number;
+    version: string;
+    updated_at: number;
+};
+export type CheckoutAssetMetadataEnvelope = {
+    data: CheckoutAssetMetadata;
+};
+export type CheckoutThemeConfig = {
+    checkout_theme_mode?: 'system' | 'light' | 'dark';
+    checkout_desktop_layout?: 'split' | 'banner' | 'card' | 'compact' | 'receipt';
+    checkout_split_reverse?: boolean;
+    checkout_brand_accent?: 'default' | 'alipay' | 'emerald' | 'indigo' | 'violet' | 'rose' | 'amber';
+    checkout_brand_color?: string | null;
+    checkout_bg_color_light?: string | null;
+    checkout_bg_color_dark?: string | null;
+    checkout_surface_style?: 'clean' | 'tinted' | 'gradient' | 'grid' | 'dots';
+    checkout_card_style?: 'elevated' | 'bordered' | 'glass' | 'flat';
+    checkout_corner_style?: 'sharp' | 'rounded' | 'soft';
+    checkout_font_style?: 'sans' | 'serif' | 'mono';
+    checkout_button_style?: 'solid' | 'gradient' | 'soft' | 'outline';
+    checkout_button_pill?: boolean;
+    checkout_logo_shape?: 'rounded' | 'circle' | 'wide';
+    checkout_qr_dot_style?: 'square' | 'rounded';
+    checkout_qr_center_badge?: 'none' | 'alipay' | 'logo';
+    checkout_qr_frame_style?: 'minimal' | 'accent' | 'standee';
+    checkout_bg_blur?: number;
+    checkout_bg_overlay?: number;
+    checkout_banner_height?: 'sm' | 'md' | 'lg';
+    checkout_support_qr_label?: string | null;
+    checkout_locale?: 'auto' | 'zh-CN' | 'zh-TW' | 'en';
+    checkout_show_locale_toggle?: boolean;
+    checkout_auto_return_seconds?: number | null;
+    checkout_subtitle?: string | null;
+    checkout_help_label?: string | null;
+    checkout_show_brand?: boolean;
+    checkout_show_product_name?: boolean;
+    checkout_show_merchant_order_no?: boolean;
+    checkout_show_countdown?: boolean;
+    checkout_show_amount_adjustment?: boolean;
+    checkout_show_alipay_launch?: boolean;
+    checkout_show_theme_toggle?: boolean;
+    checkout_show_payment_instructions?: boolean;
+    checkout_show_expired_detail?: boolean;
+    checkout_show_disputed_detail?: boolean;
+    checkout_show_closed_detail?: boolean;
+    checkout_payment_instructions?: string | null;
+    checkout_adjustment_hint?: string | null;
+    checkout_notice?: string | null;
+    checkout_notice_tone?: 'info' | 'warning' | 'danger' | 'success';
+    checkout_trust_badges?: Array<string>;
+    checkout_pay_heading?: string | null;
+    checkout_query_button_label?: string | null;
+    checkout_footer_text?: string | null;
+    checkout_highlights?: Array<string>;
+    checkout_faq?: Array<CheckoutFaqItem>;
+    checkout_confirmed_guide?: CheckoutConfirmedGuide | null;
+    checkout_summary_blocks?: Array<'notice' | 'order_meta' | 'breakdown' | 'highlights' | 'trust_badges' | 'faq'>;
+    checkout_payment_blocks?: Array<'header' | 'amount' | 'qr' | 'instructions' | 'actions'>;
+    checkout_confirmed_detail?: string | null;
+    checkout_expired_detail?: string | null;
+    checkout_disputed_detail?: string | null;
+    checkout_closed_detail?: string | null;
+};
+export type CheckoutThemeSnapshot = {
+    theme_id: string;
+    name: string;
+    description: string | null;
+    revision: number;
+    theme_config: CheckoutThemeConfig;
+    assets: CheckoutAssetVersions;
+    bound_site_count: number;
+    created_at: number;
+    updated_at: number;
+};
+export type CheckoutThemeEnvelope = {
+    data: CheckoutThemeSnapshot;
+};
+export type CheckoutThemeListEnvelope = {
+    data: Array<CheckoutThemeSnapshot>;
+};
+export type CheckoutThemeMutationEnvelope = {
+    data: {
+        theme: CheckoutThemeSnapshot;
+        synced_site_count: number;
+    };
+};
+export type CheckoutThemeDeleteEnvelope = {
+    data: {
+        unbound_site_count: number;
+    };
+};
+export type CreateCheckoutThemeRequest = {
+    name: string;
+    description?: string | null;
+    theme_config: CheckoutThemeConfig;
+    clone_assets_from?: {
+        owner_type: 'site' | 'theme' | 'defaults';
+        owner_id: string;
+    };
+};
+export type UpdateCheckoutThemeRequest = {
+    revision: number;
+    name: string;
+    description?: string | null;
+    theme_config: CheckoutThemeConfig;
+    sync_bound_sites?: boolean;
 };
 export type CreatedFrom = string;
 export type CreatedTo = string;
@@ -3848,6 +4048,236 @@ export type ChangeSiteClientIdResponses = {
     200: SiteEnvelope;
 };
 export type ChangeSiteClientIdResponse = ChangeSiteClientIdResponses[keyof ChangeSiteClientIdResponses];
+export type ListCheckoutThemesData = {
+    body?: never;
+    headers?: {
+        'X-Request-Id'?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/admin/v1/checkout-themes';
+};
+export type ListCheckoutThemesErrors = {
+    401: ErrorEnvelope;
+};
+export type ListCheckoutThemesError = ListCheckoutThemesErrors[keyof ListCheckoutThemesErrors];
+export type ListCheckoutThemesResponses = {
+    200: CheckoutThemeListEnvelope;
+};
+export type ListCheckoutThemesResponse = ListCheckoutThemesResponses[keyof ListCheckoutThemesResponses];
+export type CreateCheckoutThemeData = {
+    body: CreateCheckoutThemeRequest;
+    headers?: {
+        'X-Request-Id'?: string;
+        Origin?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/admin/v1/checkout-themes';
+};
+export type CreateCheckoutThemeErrors = {
+    400: ErrorEnvelope;
+    401: ErrorEnvelope;
+    403: ErrorEnvelope;
+    409: ErrorEnvelope;
+    422: ErrorEnvelope;
+};
+export type CreateCheckoutThemeError = CreateCheckoutThemeErrors[keyof CreateCheckoutThemeErrors];
+export type CreateCheckoutThemeResponses = {
+    201: CheckoutThemeEnvelope;
+};
+export type CreateCheckoutThemeResponse = CreateCheckoutThemeResponses[keyof CreateCheckoutThemeResponses];
+export type DeleteCheckoutThemeData = {
+    body: {
+        revision: number;
+    };
+    headers?: {
+        'X-Request-Id'?: string;
+        Origin?: string;
+    };
+    path: {
+        themeId: string;
+    };
+    query?: never;
+    url: '/api/admin/v1/checkout-themes/{themeId}';
+};
+export type DeleteCheckoutThemeErrors = {
+    401: ErrorEnvelope;
+    403: ErrorEnvelope;
+    404: ErrorEnvelope;
+    409: ErrorEnvelope;
+};
+export type DeleteCheckoutThemeError = DeleteCheckoutThemeErrors[keyof DeleteCheckoutThemeErrors];
+export type DeleteCheckoutThemeResponses = {
+    200: CheckoutThemeDeleteEnvelope;
+};
+export type DeleteCheckoutThemeResponse = DeleteCheckoutThemeResponses[keyof DeleteCheckoutThemeResponses];
+export type GetCheckoutThemeData = {
+    body?: never;
+    headers?: {
+        'X-Request-Id'?: string;
+    };
+    path: {
+        themeId: string;
+    };
+    query?: never;
+    url: '/api/admin/v1/checkout-themes/{themeId}';
+};
+export type GetCheckoutThemeErrors = {
+    401: ErrorEnvelope;
+    404: ErrorEnvelope;
+};
+export type GetCheckoutThemeError = GetCheckoutThemeErrors[keyof GetCheckoutThemeErrors];
+export type GetCheckoutThemeResponses = {
+    200: CheckoutThemeEnvelope;
+};
+export type GetCheckoutThemeResponse = GetCheckoutThemeResponses[keyof GetCheckoutThemeResponses];
+export type UpdateCheckoutThemeData = {
+    body: UpdateCheckoutThemeRequest;
+    headers?: {
+        'X-Request-Id'?: string;
+        Origin?: string;
+    };
+    path: {
+        themeId: string;
+    };
+    query?: never;
+    url: '/api/admin/v1/checkout-themes/{themeId}';
+};
+export type UpdateCheckoutThemeErrors = {
+    400: ErrorEnvelope;
+    401: ErrorEnvelope;
+    403: ErrorEnvelope;
+    404: ErrorEnvelope;
+    409: ErrorEnvelope;
+    422: ErrorEnvelope;
+};
+export type UpdateCheckoutThemeError = UpdateCheckoutThemeErrors[keyof UpdateCheckoutThemeErrors];
+export type UpdateCheckoutThemeResponses = {
+    200: CheckoutThemeMutationEnvelope;
+};
+export type UpdateCheckoutThemeResponse = UpdateCheckoutThemeResponses[keyof UpdateCheckoutThemeResponses];
+export type SyncCheckoutThemeData = {
+    body: {
+        revision: number;
+    };
+    headers?: {
+        'X-Request-Id'?: string;
+        Origin?: string;
+    };
+    path: {
+        themeId: string;
+    };
+    query?: never;
+    url: '/api/admin/v1/checkout-themes/{themeId}/sync';
+};
+export type SyncCheckoutThemeErrors = {
+    401: ErrorEnvelope;
+    403: ErrorEnvelope;
+    404: ErrorEnvelope;
+    409: ErrorEnvelope;
+};
+export type SyncCheckoutThemeError = SyncCheckoutThemeErrors[keyof SyncCheckoutThemeErrors];
+export type SyncCheckoutThemeResponses = {
+    200: CheckoutThemeMutationEnvelope;
+};
+export type SyncCheckoutThemeResponse = SyncCheckoutThemeResponses[keyof SyncCheckoutThemeResponses];
+export type GetAdminCheckoutAssetVersionsData = {
+    body?: never;
+    headers?: {
+        'X-Request-Id'?: string;
+    };
+    path: {
+        ownerType: 'site' | 'theme' | 'defaults';
+        ownerId: string;
+    };
+    query?: never;
+    url: '/api/admin/v1/checkout-assets/{ownerType}/{ownerId}';
+};
+export type GetAdminCheckoutAssetVersionsErrors = {
+    401: ErrorEnvelope;
+    404: ErrorEnvelope;
+};
+export type GetAdminCheckoutAssetVersionsError = GetAdminCheckoutAssetVersionsErrors[keyof GetAdminCheckoutAssetVersionsErrors];
+export type GetAdminCheckoutAssetVersionsResponses = {
+    200: CheckoutAssetVersionsEnvelope;
+};
+export type GetAdminCheckoutAssetVersionsResponse = GetAdminCheckoutAssetVersionsResponses[keyof GetAdminCheckoutAssetVersionsResponses];
+export type DeleteAdminCheckoutAssetData = {
+    body?: never;
+    headers?: {
+        'X-Request-Id'?: string;
+        Origin?: string;
+    };
+    path: {
+        ownerType: 'site' | 'theme' | 'defaults';
+        ownerId: string;
+        kind: 'banner' | 'background' | 'support_qr';
+    };
+    query?: never;
+    url: '/api/admin/v1/checkout-assets/{ownerType}/{ownerId}/{kind}';
+};
+export type DeleteAdminCheckoutAssetErrors = {
+    401: ErrorEnvelope;
+    403: ErrorEnvelope;
+    404: ErrorEnvelope;
+};
+export type DeleteAdminCheckoutAssetError = DeleteAdminCheckoutAssetErrors[keyof DeleteAdminCheckoutAssetErrors];
+export type DeleteAdminCheckoutAssetResponses = {
+    204: void;
+};
+export type DeleteAdminCheckoutAssetResponse = DeleteAdminCheckoutAssetResponses[keyof DeleteAdminCheckoutAssetResponses];
+export type GetAdminCheckoutAssetData = {
+    body?: never;
+    headers?: {
+        'X-Request-Id'?: string;
+    };
+    path: {
+        ownerType: 'site' | 'theme' | 'defaults';
+        ownerId: string;
+        kind: 'banner' | 'background' | 'support_qr';
+    };
+    query?: {
+        v?: string;
+    };
+    url: '/api/admin/v1/checkout-assets/{ownerType}/{ownerId}/{kind}';
+};
+export type GetAdminCheckoutAssetErrors = {
+    401: ErrorEnvelope;
+    404: ErrorEnvelope;
+};
+export type GetAdminCheckoutAssetError = GetAdminCheckoutAssetErrors[keyof GetAdminCheckoutAssetErrors];
+export type GetAdminCheckoutAssetResponses = {
+    200: Blob | File;
+};
+export type GetAdminCheckoutAssetResponse = GetAdminCheckoutAssetResponses[keyof GetAdminCheckoutAssetResponses];
+export type UploadAdminCheckoutAssetData = {
+    body: Blob | File;
+    headers?: {
+        'X-Request-Id'?: string;
+        Origin?: string;
+    };
+    path: {
+        ownerType: 'site' | 'theme' | 'defaults';
+        ownerId: string;
+        kind: 'banner' | 'background' | 'support_qr';
+    };
+    query?: never;
+    url: '/api/admin/v1/checkout-assets/{ownerType}/{ownerId}/{kind}';
+};
+export type UploadAdminCheckoutAssetErrors = {
+    401: ErrorEnvelope;
+    403: ErrorEnvelope;
+    404: ErrorEnvelope;
+    413: ErrorEnvelope;
+    415: ErrorEnvelope;
+    422: ErrorEnvelope;
+};
+export type UploadAdminCheckoutAssetError = UploadAdminCheckoutAssetErrors[keyof UploadAdminCheckoutAssetErrors];
+export type UploadAdminCheckoutAssetResponses = {
+    200: CheckoutAssetMetadataEnvelope;
+};
+export type UploadAdminCheckoutAssetResponse = UploadAdminCheckoutAssetResponses[keyof UploadAdminCheckoutAssetResponses];
 export type GetSiteDefaultsData = {
     body?: never;
     headers?: {

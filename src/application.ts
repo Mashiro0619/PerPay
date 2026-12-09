@@ -2,6 +2,7 @@ import { AlipayAccountService } from "./alipay-accounts/service.ts";
 import { AlipayAccountStore } from "./alipay-accounts/store.ts";
 import { ActivityRecorder } from "./audit/activity.ts";
 import { createAsyncBackupHealthProvider } from "./backup/health.ts";
+import { CheckoutThemeStore } from "./checkout-themes/index.ts";
 import type { AppConfig } from "./config.ts";
 import { AppDatabase } from "./database/database.ts";
 import { EpayStore } from "./epay/store.ts";
@@ -65,12 +66,13 @@ export async function startApplication(
     const accountStore = settingsStore.accountStore() ?? new AlipayAccountStore(database, config.masterKey);
     const sites = settingsStore.siteStore();
     if (!sites) throw new Error("schema 34 website configuration is required");
+    const checkoutThemes = new CheckoutThemeStore(database);
     let settings!: RuntimeSettingsService;
     const orders: OrderService = new OrderService(database, () => settings.instanceSnapshot(), undefined, sites, undefined, {
       accounts: () => accountStore.snapshots(),
       accountNames: () => accountStore.accountNames(),
       available: id => controller.accountHealth(id).collectionReady,
-    });
+    }, checkoutThemes);
     const controller = new RuntimeController({
       epay: settingsStore.epayStore() ?? new EpayStore(database, config.masterKey),
       database,
@@ -116,6 +118,7 @@ export async function startApplication(
       alipayAccounts,
       accountHealth: id => controller.accountHealth(id),
       sites,
+      checkoutThemes,
       runtimeStatus: () => controller.status(),
       orders,
       ledger,

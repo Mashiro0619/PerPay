@@ -1,5 +1,9 @@
 import { createHash } from "node:crypto";
 import { BASELINE_V53_SQL } from "./baseline-v53.ts";
+import {
+  BASELINE_V54_SQL,
+  V54_CHECKOUT_THEMES_AND_ASSETS_SQL,
+} from "./baseline-v54.ts";
 
 export interface Migration {
   readonly version: number;
@@ -14,11 +18,18 @@ export function migrationChecksum(migration: Migration): string {
     .digest("hex");
 }
 
-/** Single-step baseline executed only when initializing a brand-new database. */
+/** Historical v53 baseline retained for verifying v53 pre-migration backups and upgrades. */
 export const BASELINE_V53_MIGRATION: Migration = Object.freeze({
   version: 53,
   name: "v53_baseline",
   sql: BASELINE_V53_SQL,
+});
+
+/** Single-step baseline executed only when initializing a brand-new database. */
+export const BASELINE_V54_MIGRATION: Migration = Object.freeze({
+  version: 54,
+  name: "v54_baseline",
+  sql: BASELINE_V54_SQL,
 });
 
 /** Incremental migrations retained for upgrading PerPay v1.0.0 (v51) and v1.1.0 (v52). */
@@ -858,6 +869,11 @@ export const UPGRADE_MIGRATIONS: readonly Migration[] = Object.freeze([
         SELECT RAISE(ABORT, 'payment match is not supported by its operation and facts');
       END;
     `,
+  },
+  {
+    version: 54,
+    name: "checkout_themes_and_assets",
+    sql: V54_CHECKOUT_THEMES_AND_ASSETS_SQL,
   },
 ]);
 

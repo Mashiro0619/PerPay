@@ -1,18 +1,81 @@
 import { checkoutHelpUrl } from "./checkout-help.ts";
 import {
+  CHECKOUT_FOOTER_TEXT_MAX_LENGTH,
   CHECKOUT_HELP_LABEL_MAX_LENGTH,
+  CHECKOUT_HIGHLIGHT_MAX_LENGTH,
+  CHECKOUT_HIGHLIGHTS_MAX_COUNT,
+  CHECKOUT_PAY_HEADING_MAX_LENGTH,
+  CHECKOUT_PAYMENT_BLOCKS,
+  CHECKOUT_QUERY_BUTTON_LABEL_MAX_LENGTH,
+  CHECKOUT_SUBTITLE_MAX_LENGTH,
+  CHECKOUT_SUMMARY_BLOCKS,
+  CHECKOUT_SUPPORT_QR_LABEL_MAX_LENGTH,
   CHECKOUT_TEXT_MAX_LENGTH,
+  CHECKOUT_TRUST_BADGE_MAX_LENGTH,
+  CHECKOUT_TRUST_BADGES_MAX_COUNT,
   DEFAULT_CHECKOUT_AUTO_RETURN_SECONDS,
+  DEFAULT_CHECKOUT_BANNER_HEIGHT,
+  DEFAULT_CHECKOUT_BG_BLUR,
+  DEFAULT_CHECKOUT_BG_OVERLAY,
   DEFAULT_CHECKOUT_BRAND_ACCENT,
+  DEFAULT_CHECKOUT_BUTTON_STYLE,
+  DEFAULT_CHECKOUT_CARD_STYLE,
+  DEFAULT_CHECKOUT_CORNER_STYLE,
   DEFAULT_CHECKOUT_DESKTOP_LAYOUT,
+  DEFAULT_CHECKOUT_FONT_STYLE,
+  DEFAULT_CHECKOUT_LOGO_SHAPE,
+  DEFAULT_CHECKOUT_NOTICE_TONE,
+  DEFAULT_CHECKOUT_PAYMENT_BLOCKS,
+  DEFAULT_CHECKOUT_QR_CENTER_BADGE,
+  DEFAULT_CHECKOUT_QR_DOT_STYLE,
+  DEFAULT_CHECKOUT_QR_FRAME_STYLE,
+  DEFAULT_CHECKOUT_SUMMARY_BLOCKS,
+  DEFAULT_CHECKOUT_SURFACE_STYLE,
+  DEFAULT_CHECKOUT_THEME_MODE,
   isCheckoutAutoReturnSeconds,
+  isCheckoutBannerHeight,
+  isCheckoutBgBlur,
+  isCheckoutBgOverlay,
   isCheckoutBrandAccent,
+  isCheckoutButtonStyle,
+  isCheckoutCardStyle,
+  isCheckoutCornerStyle,
   isCheckoutDesktopLayout,
+  isCheckoutFontStyle,
+  isCheckoutLogoShape,
+  isCheckoutNoticeTone,
+  isCheckoutQrCenterBadge,
+  isCheckoutQrDotStyle,
+  isCheckoutQrFrameStyle,
+  isCheckoutSurfaceStyle,
+  isCheckoutThemeMode,
+  normalizeCheckoutBlockOrder,
+  normalizeCheckoutConfirmedGuide,
+  normalizeCheckoutFaqList,
+  normalizeCheckoutHexColor,
   normalizeCheckoutOptionalText,
+  normalizeCheckoutStringList,
+  type CheckoutBannerHeight,
   type CheckoutBrandAccent,
+  type CheckoutButtonStyle,
+  type CheckoutCardStyle,
+  type CheckoutConfirmedGuide,
+  type CheckoutCornerStyle,
   type CheckoutDesktopLayout,
+  type CheckoutFaqItem,
+  type CheckoutFontStyle,
+  type CheckoutLogoShape,
+  type CheckoutNoticeTone,
+  type CheckoutPaymentBlock,
+  type CheckoutQrCenterBadge,
+  type CheckoutQrDotStyle,
+  type CheckoutQrFrameStyle,
+  type CheckoutSummaryBlock,
+  type CheckoutSurfaceStyle,
+  type CheckoutThemeMode,
   type PublicCheckoutDisplay,
 } from "./checkout-display.ts";
+import { isCheckoutAssetVersion } from "./checkout-asset.ts";
 import { isCheckoutLogoVersion } from "./checkout-logo.ts";
 import {
   DEFAULT_CHECKOUT_LOCALE,
@@ -57,8 +120,16 @@ export interface CheckoutViewOrder {
   };
   refund: { status: "NONE" | "PARTIAL" | "FULL" };
 }
+export interface CheckoutPreviewAssetUrls {
+  readonly logo?: string | null;
+  readonly banner?: string | null;
+  readonly background?: string | null;
+  readonly support_qr?: string | null;
+}
 export interface CheckoutInitial {
   demoMode?: boolean;
+  previewMode?: boolean;
+  previewAssetUrls?: CheckoutPreviewAssetUrls;
   resolvedLocale?: ResolvedCheckoutLocale;
   systemName?: string;
   helpUrl?: string | null;
@@ -75,6 +146,7 @@ export interface CheckoutInitial {
   internalReturnUrl?: string;
   qrUrl: string;
   logoBaseUrl?: string;
+  assetBaseUrl?: string;
   qrAvailable: boolean;
   alipayLaunchAvailable?: boolean;
   serverTime: number;
@@ -231,19 +303,20 @@ function parseOptionalText(value: unknown, maxLength = CHECKOUT_TEXT_MAX_LENGTH)
   return normalized;
 }
 
-function parseOptionalDesktopLayout(value: unknown): CheckoutDesktopLayout {
-  if (value === undefined) return DEFAULT_CHECKOUT_DESKTOP_LAYOUT;
-  if (!isCheckoutDesktopLayout(value)) {
-    throw new TypeError("checkout display response is invalid");
-  }
-  return value;
+function parseOptionalHexColor(value: unknown): string | null {
+  if (value === undefined) return null;
+  const normalized = normalizeCheckoutHexColor(value);
+  if (normalized === undefined) throw new TypeError("checkout display response is invalid");
+  return normalized;
 }
 
-function parseOptionalBrandAccent(value: unknown): CheckoutBrandAccent {
-  if (value === undefined) return DEFAULT_CHECKOUT_BRAND_ACCENT;
-  if (!isCheckoutBrandAccent(value)) {
-    throw new TypeError("checkout display response is invalid");
-  }
+function parseOptionalEnum<T extends string>(
+  value: unknown,
+  guard: (candidate: unknown) => candidate is T,
+  fallback: T,
+): T {
+  if (value === undefined) return fallback;
+  if (!guard(value)) throw new TypeError("checkout display response is invalid");
   return value;
 }
 
@@ -255,9 +328,9 @@ function parseOptionalLogoVersion(value: unknown): string | null {
   return value;
 }
 
-function parseOptionalLocale(value: unknown): CheckoutLocale {
-  if (value === undefined) return DEFAULT_CHECKOUT_LOCALE;
-  if (!isCheckoutLocale(value)) {
+function parseOptionalAssetVersion(value: unknown): string | null {
+  if (value === undefined) return null;
+  if (!isCheckoutAssetVersion(value)) {
     throw new TypeError("checkout display response is invalid");
   }
   return value;
@@ -271,19 +344,159 @@ function parseOptionalAutoReturnSeconds(value: unknown): number | null {
   return value;
 }
 
+function parseOptionalBgBlur(value: unknown): number {
+  if (value === undefined) return DEFAULT_CHECKOUT_BG_BLUR;
+  if (!isCheckoutBgBlur(value)) {
+    throw new TypeError("checkout display response is invalid");
+  }
+  return value;
+}
+
+function parseOptionalBgOverlay(value: unknown): number {
+  if (value === undefined) return DEFAULT_CHECKOUT_BG_OVERLAY;
+  if (!isCheckoutBgOverlay(value)) {
+    throw new TypeError("checkout display response is invalid");
+  }
+  return value;
+}
+
+function parseOptionalStringList(
+  value: unknown,
+  maxCount: number,
+  maxLength: number,
+): readonly string[] {
+  if (value === undefined) return [];
+  const normalized = normalizeCheckoutStringList(value, maxCount, maxLength);
+  if (!normalized) throw new TypeError("checkout display response is invalid");
+  return normalized;
+}
+
+function parseOptionalFaqList(value: unknown): readonly CheckoutFaqItem[] {
+  if (value === undefined) return [];
+  const normalized = normalizeCheckoutFaqList(value);
+  if (!normalized) throw new TypeError("checkout display response is invalid");
+  return normalized;
+}
+
+function parseOptionalConfirmedGuide(value: unknown): CheckoutConfirmedGuide | null {
+  if (value === undefined) return null;
+  const normalized = normalizeCheckoutConfirmedGuide(value);
+  if (normalized === undefined) throw new TypeError("checkout display response is invalid");
+  return normalized;
+}
+
+function parseOptionalBlocks<T extends string>(
+  value: unknown,
+  allowed: readonly T[],
+  fallback: readonly T[],
+): readonly T[] {
+  if (value === undefined) return fallback;
+  const normalized = normalizeCheckoutBlockOrder(value, allowed);
+  if (!normalized) throw new TypeError("checkout display response is invalid");
+  return normalized;
+}
+
 function parseDisplay(value: unknown): NonNullable<CheckoutViewOrder["display"]> {
   const item = record(value);
-  if (typeof item.name !== "string" || !item.name || item.name.length > 128 || typeof item.show_product_name !== "boolean" || (item.help_url !== null && typeof item.help_url !== "string")) {
+  if (
+    typeof item.name !== "string" ||
+    !item.name ||
+    item.name.length > 128 ||
+    typeof item.show_product_name !== "boolean" ||
+    (item.help_url !== null && typeof item.help_url !== "string")
+  ) {
     throw new TypeError("checkout display response is invalid");
   }
   return {
-    desktop_layout: parseOptionalDesktopLayout(item.desktop_layout),
-    brand_accent: parseOptionalBrandAccent(item.brand_accent),
+    theme_mode: parseOptionalEnum<CheckoutThemeMode>(
+      item.theme_mode,
+      isCheckoutThemeMode,
+      DEFAULT_CHECKOUT_THEME_MODE,
+    ),
+    desktop_layout: parseOptionalEnum<CheckoutDesktopLayout>(
+      item.desktop_layout,
+      isCheckoutDesktopLayout,
+      DEFAULT_CHECKOUT_DESKTOP_LAYOUT,
+    ),
+    split_reverse: parseOptionalBoolean(item.split_reverse, false),
+    brand_accent: parseOptionalEnum<CheckoutBrandAccent>(
+      item.brand_accent,
+      isCheckoutBrandAccent,
+      DEFAULT_CHECKOUT_BRAND_ACCENT,
+    ),
+    brand_color: parseOptionalHexColor(item.brand_color),
+    bg_color_light: parseOptionalHexColor(item.bg_color_light),
+    bg_color_dark: parseOptionalHexColor(item.bg_color_dark),
+    surface_style: parseOptionalEnum<CheckoutSurfaceStyle>(
+      item.surface_style,
+      isCheckoutSurfaceStyle,
+      DEFAULT_CHECKOUT_SURFACE_STYLE,
+    ),
+    card_style: parseOptionalEnum<CheckoutCardStyle>(
+      item.card_style,
+      isCheckoutCardStyle,
+      DEFAULT_CHECKOUT_CARD_STYLE,
+    ),
+    corner_style: parseOptionalEnum<CheckoutCornerStyle>(
+      item.corner_style,
+      isCheckoutCornerStyle,
+      DEFAULT_CHECKOUT_CORNER_STYLE,
+    ),
+    font_style: parseOptionalEnum<CheckoutFontStyle>(
+      item.font_style,
+      isCheckoutFontStyle,
+      DEFAULT_CHECKOUT_FONT_STYLE,
+    ),
+    button_style: parseOptionalEnum<CheckoutButtonStyle>(
+      item.button_style,
+      isCheckoutButtonStyle,
+      DEFAULT_CHECKOUT_BUTTON_STYLE,
+    ),
+    button_pill: parseOptionalBoolean(item.button_pill, false),
     logo_version: parseOptionalLogoVersion(item.logo_version),
-    locale: parseOptionalLocale(item.locale),
+    logo_shape: parseOptionalEnum<CheckoutLogoShape>(
+      item.logo_shape,
+      isCheckoutLogoShape,
+      DEFAULT_CHECKOUT_LOGO_SHAPE,
+    ),
+    qr_dot_style: parseOptionalEnum<CheckoutQrDotStyle>(
+      item.qr_dot_style,
+      isCheckoutQrDotStyle,
+      DEFAULT_CHECKOUT_QR_DOT_STYLE,
+    ),
+    qr_center_badge: parseOptionalEnum<CheckoutQrCenterBadge>(
+      item.qr_center_badge,
+      isCheckoutQrCenterBadge,
+      DEFAULT_CHECKOUT_QR_CENTER_BADGE,
+    ),
+    qr_frame_style: parseOptionalEnum<CheckoutQrFrameStyle>(
+      item.qr_frame_style,
+      isCheckoutQrFrameStyle,
+      DEFAULT_CHECKOUT_QR_FRAME_STYLE,
+    ),
+    bg_blur: parseOptionalBgBlur(item.bg_blur),
+    bg_overlay: parseOptionalBgOverlay(item.bg_overlay),
+    banner_height: parseOptionalEnum<CheckoutBannerHeight>(
+      item.banner_height,
+      isCheckoutBannerHeight,
+      DEFAULT_CHECKOUT_BANNER_HEIGHT,
+    ),
+    banner_version: parseOptionalAssetVersion(item.banner_version),
+    background_version: parseOptionalAssetVersion(item.background_version),
+    support_qr_version: parseOptionalAssetVersion(item.support_qr_version),
+    support_qr_label: parseOptionalText(
+      item.support_qr_label,
+      CHECKOUT_SUPPORT_QR_LABEL_MAX_LENGTH,
+    ),
+    locale: parseOptionalEnum<CheckoutLocale>(
+      item.locale,
+      isCheckoutLocale,
+      DEFAULT_CHECKOUT_LOCALE,
+    ),
     show_locale_toggle: parseOptionalBoolean(item.show_locale_toggle, false),
     auto_return_seconds: parseOptionalAutoReturnSeconds(item.auto_return_seconds),
     name: item.name,
+    subtitle: parseOptionalText(item.subtitle, CHECKOUT_SUBTITLE_MAX_LENGTH),
     help_url: checkoutHelpUrl(item.help_url),
     help_label: parseOptionalText(item.help_label, CHECKOUT_HELP_LABEL_MAX_LENGTH),
     show_brand: parseOptionalBoolean(item.show_brand),
@@ -300,6 +513,39 @@ function parseDisplay(value: unknown): NonNullable<CheckoutViewOrder["display"]>
     payment_instructions: parseOptionalText(item.payment_instructions),
     adjustment_hint: parseOptionalText(item.adjustment_hint),
     notice: parseOptionalText(item.notice),
+    notice_tone: parseOptionalEnum<CheckoutNoticeTone>(
+      item.notice_tone,
+      isCheckoutNoticeTone,
+      DEFAULT_CHECKOUT_NOTICE_TONE,
+    ),
+    trust_badges: parseOptionalStringList(
+      item.trust_badges,
+      CHECKOUT_TRUST_BADGES_MAX_COUNT,
+      CHECKOUT_TRUST_BADGE_MAX_LENGTH,
+    ),
+    pay_heading: parseOptionalText(item.pay_heading, CHECKOUT_PAY_HEADING_MAX_LENGTH),
+    query_button_label: parseOptionalText(
+      item.query_button_label,
+      CHECKOUT_QUERY_BUTTON_LABEL_MAX_LENGTH,
+    ),
+    footer_text: parseOptionalText(item.footer_text, CHECKOUT_FOOTER_TEXT_MAX_LENGTH),
+    highlights: parseOptionalStringList(
+      item.highlights,
+      CHECKOUT_HIGHLIGHTS_MAX_COUNT,
+      CHECKOUT_HIGHLIGHT_MAX_LENGTH,
+    ),
+    faq: parseOptionalFaqList(item.faq),
+    confirmed_guide: parseOptionalConfirmedGuide(item.confirmed_guide),
+    summary_blocks: parseOptionalBlocks<CheckoutSummaryBlock>(
+      item.summary_blocks,
+      CHECKOUT_SUMMARY_BLOCKS,
+      DEFAULT_CHECKOUT_SUMMARY_BLOCKS,
+    ),
+    payment_blocks: parseOptionalBlocks<CheckoutPaymentBlock>(
+      item.payment_blocks,
+      CHECKOUT_PAYMENT_BLOCKS,
+      DEFAULT_CHECKOUT_PAYMENT_BLOCKS,
+    ),
     confirmed_detail: parseOptionalText(item.confirmed_detail),
     expired_detail: parseOptionalText(item.expired_detail),
     disputed_detail: parseOptionalText(item.disputed_detail),

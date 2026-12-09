@@ -1,6 +1,11 @@
-import { renderSVG } from "uqr";
-
 import { MAX_COLLECTION_CODE_PAYLOAD_BYTES } from "../../orders/collection-profile.ts";
+import {
+  DEFAULT_CHECKOUT_QR_CENTER_BADGE,
+  DEFAULT_CHECKOUT_QR_DOT_STYLE,
+} from "../../shared/checkout-display.ts";
+import { renderQrCodeSvg, type QrSvgRenderOptions } from "../../shared/qr-svg.ts";
+
+export type CollectionCodeRenderOptions = QrSvgRenderOptions;
 
 export class CollectionCodeRenderError extends Error {
   constructor(message: string, options?: ErrorOptions) {
@@ -12,29 +17,32 @@ export class CollectionCodeRenderError extends Error {
 export class CollectionCodeSvgCache {
   readonly #entries = new Map<string, string>();
   readonly #maxEntries: number;
-  readonly #renderer: (payload: string) => string;
+  readonly #renderer: (payload: string, options?: CollectionCodeRenderOptions) => string;
 
   constructor(
-    maxEntries = 8,
-    renderer: (payload: string) => string = renderCollectionCodeSvg,
+    maxEntries = 24,
+    renderer: (payload: string, options?: CollectionCodeRenderOptions) => string = renderCollectionCodeSvg,
   ) {
-    if (!Number.isSafeInteger(maxEntries) || maxEntries < 1 || maxEntries > 64) {
+    if (!Number.isSafeInteger(maxEntries) || maxEntries < 1 || maxEntries > 128) {
       throw new RangeError("collection code cache size is invalid");
     }
     this.#maxEntries = maxEntries;
     this.#renderer = renderer;
   }
 
-  render(payload: string): string {
-    const cached = this.#entries.get(payload);
+  render(payload: string, options?: CollectionCodeRenderOptions): string {
+    const dotStyle = options?.dotStyle ?? DEFAULT_CHECKOUT_QR_DOT_STYLE;
+    const centerBadge = options?.centerBadge ?? DEFAULT_CHECKOUT_QR_CENTER_BADGE;
+    const cacheKey = `${payload}\0${dotStyle}\0${centerBadge}`;
+    const cached = this.#entries.get(cacheKey);
     if (cached !== undefined) {
-      this.#entries.delete(payload);
-      this.#entries.set(payload, cached);
+      this.#entries.delete(cacheKey);
+      this.#entries.set(cacheKey, cached);
       return cached;
     }
 
-    const svg = this.#renderer(payload);
-    this.#entries.set(payload, svg);
+    const svg = this.#renderer(payload, { dotStyle, centerBadge });
+    this.#entries.set(cacheKey, svg);
     if (this.#entries.size > this.#maxEntries) {
       const oldest = this.#entries.keys().next().value;
       if (oldest !== undefined) this.#entries.delete(oldest);
@@ -43,7 +51,10 @@ export class CollectionCodeSvgCache {
   }
 }
 
-export function renderCollectionCodeSvg(payload: string): string {
+export function renderCollectionCodeSvg(
+  payload: string,
+  options?: CollectionCodeRenderOptions,
+): string {
   if (
     !payload.isWellFormed() ||
     Buffer.byteLength(payload, "utf8") > MAX_COLLECTION_CODE_PAYLOAD_BYTES
@@ -52,14 +63,7 @@ export function renderCollectionCodeSvg(payload: string): string {
   }
 
   try {
-    return renderSVG(payload, {
-      ecc: "M",
-      boostEcc: true,
-      border: 4,
-      pixelSize: 8,
-      blackColor: "#2f2f2c",
-      whiteColor: "#ffffff",
-    });
+    return renderQrCodeSvg(payload, options);
   } catch (error) {
     throw new CollectionCodeRenderError("collection code QR generation failed", { cause: error });
   }

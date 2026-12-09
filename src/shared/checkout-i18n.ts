@@ -229,6 +229,14 @@ export interface CheckoutMessages {
     readonly refundFullTitle: string;
     readonly refundPartialTitle: string;
     readonly refundDetail: string;
+    readonly highlightsHeading: string;
+    readonly faqHeading: string;
+    readonly supportQrTrigger: string;
+    readonly supportQrTitle: string;
+    readonly supportQrHint: string;
+    readonly standeeHeader: string;
+    readonly standeeFooter: string;
+    readonly confirmedGuideCta: string;
   };
   readonly helpDefaultLabel: string;
   readonly localeSwitcher: {
@@ -397,6 +405,14 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
       refundFullTitle: "订单已有全额退款记录",
       refundPartialTitle: "订单已有部分退款记录",
       refundDetail: "具体退款金额与到账进度请联系商家确认。",
+      highlightsHeading: "权益与须知",
+      faqHeading: "常见问题",
+      supportQrTrigger: "扫码联系客服",
+      supportQrTitle: "联系客服",
+      supportQrHint: "付款遇到问题？请保存或扫码添加客服处理。",
+      standeeHeader: "支付宝扫一扫付款",
+      standeeFooter: "请按页面应付金额准确支付",
+      confirmedGuideCta: "立即前往",
     },
     helpDefaultLabel: "商家帮助",
     localeSwitcher: {
@@ -567,6 +583,14 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
       refundFullTitle: "訂單已有全額退款紀錄",
       refundPartialTitle: "訂單已有部分退款紀錄",
       refundDetail: "具體退款金額與入帳進度請聯繫商家確認。",
+      highlightsHeading: "權益與須知",
+      faqHeading: "常見問題",
+      supportQrTrigger: "掃碼聯繫客服",
+      supportQrTitle: "聯繫客服",
+      supportQrHint: "付款遇到問題？請儲存或掃碼加入客服協助處理。",
+      standeeHeader: "支付寶掃一掃付款",
+      standeeFooter: "請按頁面應付金額準確支付",
+      confirmedGuideCta: "立即前往",
     },
     helpDefaultLabel: "商家協助",
     localeSwitcher: {
@@ -737,6 +761,14 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
       refundFullTitle: "Full refund recorded",
       refundPartialTitle: "Partial refund recorded",
       refundDetail: "Contact the merchant for refund amount and settlement details.",
+      highlightsHeading: "Included & Notes",
+      faqHeading: "FAQ",
+      supportQrTrigger: "Contact support QR",
+      supportQrTitle: "Contact Support",
+      supportQrHint: "Need help with this payment? Scan or save the support QR code.",
+      standeeHeader: "Scan with Alipay",
+      standeeFooter: "Pay the exact amount shown above",
+      confirmedGuideCta: "Continue",
     },
     helpDefaultLabel: "Merchant help",
     localeSwitcher: {

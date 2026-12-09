@@ -15,12 +15,65 @@ import {
 import {
   CHECKOUT_AUTO_RETURN_MAX_SECONDS,
   CHECKOUT_AUTO_RETURN_MIN_SECONDS,
+  CHECKOUT_BANNER_HEIGHTS,
+  CHECKOUT_BG_BLUR_MAX,
+  CHECKOUT_BG_BLUR_MIN,
+  CHECKOUT_BG_OVERLAY_MAX,
+  CHECKOUT_BG_OVERLAY_MIN,
   CHECKOUT_BRAND_ACCENTS,
+  CHECKOUT_BUTTON_STYLES,
+  CHECKOUT_CARD_STYLES,
+  CHECKOUT_CONFIRMED_GUIDE_BODY_MAX_LENGTH,
+  CHECKOUT_CONFIRMED_GUIDE_CTA_MAX_LENGTH,
+  CHECKOUT_CONFIRMED_GUIDE_TITLE_MAX_LENGTH,
+  CHECKOUT_CORNER_STYLES,
   CHECKOUT_DESKTOP_LAYOUTS,
+  CHECKOUT_FAQ_ANSWER_MAX_LENGTH,
+  CHECKOUT_FAQ_MAX_COUNT,
+  CHECKOUT_FAQ_QUESTION_MAX_LENGTH,
+  CHECKOUT_FONT_STYLES,
+  CHECKOUT_FOOTER_TEXT_MAX_LENGTH,
   CHECKOUT_HELP_LABEL_MAX_LENGTH,
+  CHECKOUT_HIGHLIGHT_MAX_LENGTH,
+  CHECKOUT_HIGHLIGHTS_MAX_COUNT,
+  CHECKOUT_LOGO_SHAPES,
+  CHECKOUT_NOTICE_TONES,
+  CHECKOUT_PAY_HEADING_MAX_LENGTH,
+  CHECKOUT_PAYMENT_BLOCKS,
+  CHECKOUT_QR_CENTER_BADGES,
+  CHECKOUT_QR_DOT_STYLES,
+  CHECKOUT_QR_FRAME_STYLES,
+  CHECKOUT_QUERY_BUTTON_LABEL_MAX_LENGTH,
+  CHECKOUT_SUBTITLE_MAX_LENGTH,
+  CHECKOUT_SUMMARY_BLOCKS,
+  CHECKOUT_SUPPORT_QR_LABEL_MAX_LENGTH,
+  CHECKOUT_SURFACE_STYLES,
+  CHECKOUT_TEXT_PATTERN,
+  CHECKOUT_THEME_ID_PATTERN,
+  CHECKOUT_THEME_MODES,
+  CHECKOUT_TRUST_BADGE_MAX_LENGTH,
+  CHECKOUT_TRUST_BADGES_MAX_COUNT,
   DEFAULT_CHECKOUT_AUTO_RETURN_SECONDS,
+  DEFAULT_CHECKOUT_BANNER_HEIGHT,
+  DEFAULT_CHECKOUT_BG_BLUR,
+  DEFAULT_CHECKOUT_BG_OVERLAY,
   DEFAULT_CHECKOUT_BRAND_ACCENT,
+  DEFAULT_CHECKOUT_BUTTON_STYLE,
+  DEFAULT_CHECKOUT_CARD_STYLE,
+  DEFAULT_CHECKOUT_CORNER_STYLE,
   DEFAULT_CHECKOUT_DESKTOP_LAYOUT,
+  DEFAULT_CHECKOUT_FONT_STYLE,
+  DEFAULT_CHECKOUT_LOGO_SHAPE,
+  DEFAULT_CHECKOUT_NOTICE_TONE,
+  DEFAULT_CHECKOUT_PAYMENT_BLOCKS,
+  DEFAULT_CHECKOUT_QR_CENTER_BADGE,
+  DEFAULT_CHECKOUT_QR_DOT_STYLE,
+  DEFAULT_CHECKOUT_QR_FRAME_STYLE,
+  DEFAULT_CHECKOUT_SUMMARY_BLOCKS,
+  DEFAULT_CHECKOUT_SURFACE_STYLE,
+  DEFAULT_CHECKOUT_THEME_MODE,
+  normalizeCheckoutBlockOrder,
+  normalizeCheckoutHexColor,
 } from "../shared/checkout-display.ts";
 import {
   CHECKOUT_LOGO_MAX_BASE64_LENGTH,
@@ -68,24 +121,130 @@ export const siteOrderPolicySchema = z.object({
   }
 });
 
-export const siteDisplaySchema = z.object({
+export const checkoutHexColorSchema = z
+  .string()
+  .transform((value, context) => {
+    const normalized = normalizeCheckoutHexColor(value);
+    if (normalized === undefined) {
+      context.addIssue({
+        code: "custom",
+        message: "颜色须为有效的 #RRGGBB 十六进制色值。",
+      });
+      return z.NEVER;
+    }
+    return normalized;
+  })
+  .nullable();
+
+const checkoutListTextItemSchema = (maxLength: number, label: string) =>
+  z
+    .string()
+    .transform((value) => value.trim())
+    .refine((value) => value.length > 0, `${label}内容不能为空。`)
+    .refine(
+      (value) => Array.from(value).length <= maxLength,
+      `${label}单条最多 ${maxLength} 个字符。`,
+    )
+    .refine((value) => CHECKOUT_TEXT_PATTERN.test(value), `${label}不能包含控制字符。`);
+
+export const checkoutFaqItemSchema = z
+  .object({
+    q: checkoutListTextItemSchema(CHECKOUT_FAQ_QUESTION_MAX_LENGTH, "问题"),
+    a: checkoutListTextItemSchema(CHECKOUT_FAQ_ANSWER_MAX_LENGTH, "回答"),
+  })
+  .strict();
+
+export const checkoutConfirmedGuideSchema = z
+  .object({
+    title: checkoutListTextItemSchema(CHECKOUT_CONFIRMED_GUIDE_TITLE_MAX_LENGTH, "引导标题"),
+    body: checkoutOptionalTextSchema(CHECKOUT_CONFIRMED_GUIDE_BODY_MAX_LENGTH).default(null),
+    cta_label: checkoutOptionalTextSchema(CHECKOUT_CONFIRMED_GUIDE_CTA_MAX_LENGTH).default(null),
+    cta_url: checkoutHelpUrlSchema.default(null),
+  })
+  .strict()
+  .nullable();
+
+function checkoutBlockOrderSchema<T extends string>(
+  allowed: readonly T[],
+  fallback: readonly T[],
+  label: string,
+) {
+  return z
+    .array(z.string())
+    .transform((items, context) => {
+      const normalized = normalizeCheckoutBlockOrder(items, allowed);
+      if (!normalized) {
+        context.addIssue({
+          code: "custom",
+          message: `${label}包含无效或重复的区块名称。`,
+        });
+        return z.NEVER;
+      }
+      return [...normalized];
+    })
+    .default([...fallback]);
+}
+
+export const checkoutThemeConfigShape = {
+  checkout_theme_mode: z
+    .enum(CHECKOUT_THEME_MODES)
+    .default(DEFAULT_CHECKOUT_THEME_MODE),
   checkout_desktop_layout: z
     .enum(CHECKOUT_DESKTOP_LAYOUTS)
     .default(DEFAULT_CHECKOUT_DESKTOP_LAYOUT),
+  checkout_split_reverse: z.boolean().default(false),
   checkout_brand_accent: z
     .enum(CHECKOUT_BRAND_ACCENTS)
     .default(DEFAULT_CHECKOUT_BRAND_ACCENT),
-  checkout_logo_png_base64: z
-    .string()
-    .max(
-      CHECKOUT_LOGO_MAX_BASE64_LENGTH,
-      "商户 Logo 体积过大，请压缩后重新上传。",
-    )
-    .refine(isVerifiedCheckoutLogoPngBase64, {
-      message: "商户 Logo 须为 16×16 至 256×256 的有效 PNG 图片（不超过 24 KB）。",
-    })
-    .nullable()
-    .default(null),
+  checkout_brand_color: checkoutHexColorSchema.default(null),
+  checkout_bg_color_light: checkoutHexColorSchema.default(null),
+  checkout_bg_color_dark: checkoutHexColorSchema.default(null),
+  checkout_surface_style: z
+    .enum(CHECKOUT_SURFACE_STYLES)
+    .default(DEFAULT_CHECKOUT_SURFACE_STYLE),
+  checkout_card_style: z
+    .enum(CHECKOUT_CARD_STYLES)
+    .default(DEFAULT_CHECKOUT_CARD_STYLE),
+  checkout_corner_style: z
+    .enum(CHECKOUT_CORNER_STYLES)
+    .default(DEFAULT_CHECKOUT_CORNER_STYLE),
+  checkout_font_style: z
+    .enum(CHECKOUT_FONT_STYLES)
+    .default(DEFAULT_CHECKOUT_FONT_STYLE),
+  checkout_button_style: z
+    .enum(CHECKOUT_BUTTON_STYLES)
+    .default(DEFAULT_CHECKOUT_BUTTON_STYLE),
+  checkout_button_pill: z.boolean().default(false),
+  checkout_logo_shape: z
+    .enum(CHECKOUT_LOGO_SHAPES)
+    .default(DEFAULT_CHECKOUT_LOGO_SHAPE),
+  checkout_qr_dot_style: z
+    .enum(CHECKOUT_QR_DOT_STYLES)
+    .default(DEFAULT_CHECKOUT_QR_DOT_STYLE),
+  checkout_qr_center_badge: z
+    .enum(CHECKOUT_QR_CENTER_BADGES)
+    .default(DEFAULT_CHECKOUT_QR_CENTER_BADGE),
+  checkout_qr_frame_style: z
+    .enum(CHECKOUT_QR_FRAME_STYLES)
+    .default(DEFAULT_CHECKOUT_QR_FRAME_STYLE),
+  checkout_bg_blur: z
+    .number()
+    .int()
+    .min(CHECKOUT_BG_BLUR_MIN)
+    .max(CHECKOUT_BG_BLUR_MAX)
+    .default(DEFAULT_CHECKOUT_BG_BLUR),
+  checkout_bg_overlay: z
+    .number()
+    .int()
+    .min(CHECKOUT_BG_OVERLAY_MIN)
+    .max(CHECKOUT_BG_OVERLAY_MAX)
+    .default(DEFAULT_CHECKOUT_BG_OVERLAY),
+  checkout_banner_height: z
+    .enum(CHECKOUT_BANNER_HEIGHTS)
+    .default(DEFAULT_CHECKOUT_BANNER_HEIGHT),
+  checkout_support_qr_label: checkoutOptionalTextSchema(
+    CHECKOUT_SUPPORT_QR_LABEL_MAX_LENGTH,
+  ).default(null),
   checkout_locale: z.enum(CHECKOUT_LOCALES).default(DEFAULT_CHECKOUT_LOCALE),
   checkout_show_locale_toggle: z.boolean().default(false),
   checkout_auto_return_seconds: z
@@ -101,11 +260,13 @@ export const siteDisplaySchema = z.object({
     )
     .nullable()
     .default(DEFAULT_CHECKOUT_AUTO_RETURN_SECONDS),
-  checkout_name: nameSchema,
-  checkout_help_url: checkoutHelpUrlSchema,
-  checkout_help_label: checkoutOptionalTextSchema(CHECKOUT_HELP_LABEL_MAX_LENGTH).default(null),
+  checkout_subtitle: checkoutOptionalTextSchema(
+    CHECKOUT_SUBTITLE_MAX_LENGTH,
+  ).default(null),
+  checkout_help_label: checkoutOptionalTextSchema(
+    CHECKOUT_HELP_LABEL_MAX_LENGTH,
+  ).default(null),
   checkout_show_brand: z.boolean().default(true),
-  checkout_show_product_name: z.boolean(),
   checkout_show_merchant_order_no: z.boolean().default(true),
   checkout_show_countdown: z.boolean().default(true),
   checkout_show_amount_adjustment: z.boolean().default(true),
@@ -118,10 +279,68 @@ export const siteDisplaySchema = z.object({
   checkout_payment_instructions: checkoutOptionalTextSchema().default(null),
   checkout_adjustment_hint: checkoutOptionalTextSchema().default(null),
   checkout_notice: checkoutOptionalTextSchema().default(null),
+  checkout_notice_tone: z
+    .enum(CHECKOUT_NOTICE_TONES)
+    .default(DEFAULT_CHECKOUT_NOTICE_TONE),
+  checkout_trust_badges: z
+    .array(checkoutListTextItemSchema(CHECKOUT_TRUST_BADGE_MAX_LENGTH, "信任标签"))
+    .max(CHECKOUT_TRUST_BADGES_MAX_COUNT, `信任标签最多 ${CHECKOUT_TRUST_BADGES_MAX_COUNT} 条。`)
+    .default([]),
+  checkout_pay_heading: checkoutOptionalTextSchema(
+    CHECKOUT_PAY_HEADING_MAX_LENGTH,
+  ).default(null),
+  checkout_query_button_label: checkoutOptionalTextSchema(
+    CHECKOUT_QUERY_BUTTON_LABEL_MAX_LENGTH,
+  ).default(null),
+  checkout_footer_text: checkoutOptionalTextSchema(
+    CHECKOUT_FOOTER_TEXT_MAX_LENGTH,
+  ).default(null),
+  checkout_highlights: z
+    .array(checkoutListTextItemSchema(CHECKOUT_HIGHLIGHT_MAX_LENGTH, "权益说明"))
+    .max(CHECKOUT_HIGHLIGHTS_MAX_COUNT, `权益与须知最多 ${CHECKOUT_HIGHLIGHTS_MAX_COUNT} 条。`)
+    .default([]),
+  checkout_faq: z
+    .array(checkoutFaqItemSchema)
+    .max(CHECKOUT_FAQ_MAX_COUNT, `常见问题最多 ${CHECKOUT_FAQ_MAX_COUNT} 条。`)
+    .default([]),
+  checkout_confirmed_guide: checkoutConfirmedGuideSchema.default(null),
+  checkout_summary_blocks: checkoutBlockOrderSchema(
+    CHECKOUT_SUMMARY_BLOCKS,
+    DEFAULT_CHECKOUT_SUMMARY_BLOCKS,
+    "左侧信息区块排序",
+  ),
+  checkout_payment_blocks: checkoutBlockOrderSchema(
+    CHECKOUT_PAYMENT_BLOCKS,
+    DEFAULT_CHECKOUT_PAYMENT_BLOCKS,
+    "付款区块排序",
+  ),
   checkout_confirmed_detail: checkoutOptionalTextSchema().default(null),
   checkout_expired_detail: checkoutOptionalTextSchema().default(null),
   checkout_disputed_detail: checkoutOptionalTextSchema().default(null),
   checkout_closed_detail: checkoutOptionalTextSchema().default(null),
+};
+
+export const siteDisplaySchema = z.object({
+  checkout_theme_id: z
+    .string()
+    .regex(CHECKOUT_THEME_ID_PATTERN, "收银台主题编号格式无效。")
+    .nullable()
+    .default(null),
+  checkout_logo_png_base64: z
+    .string()
+    .max(
+      CHECKOUT_LOGO_MAX_BASE64_LENGTH,
+      "商户 Logo 体积过大，请压缩后重新上传。",
+    )
+    .refine(isVerifiedCheckoutLogoPngBase64, {
+      message: "商户 Logo 须为 16×16 至 256×256 的有效 PNG 图片（不超过 24 KB）。",
+    })
+    .nullable()
+    .default(null),
+  checkout_name: nameSchema,
+  checkout_help_url: checkoutHelpUrlSchema,
+  checkout_show_product_name: z.boolean(),
+  ...checkoutThemeConfigShape,
 }).strict();
 
 export const siteNotificationPolicySchema = z.object({

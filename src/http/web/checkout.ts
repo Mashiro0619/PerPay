@@ -1,5 +1,12 @@
 import { checkoutHelpUrl } from "../../shared/checkout-help.ts";
 import { isCheckoutLogoVersion } from "../../shared/checkout-logo.ts";
+import {
+  DEFAULT_CHECKOUT_QR_CENTER_BADGE,
+  DEFAULT_CHECKOUT_QR_DOT_STYLE,
+  DEFAULT_CHECKOUT_THEME_MODE,
+  isCheckoutThemeMode,
+} from "../../shared/checkout-display.ts";
+import { buildCheckoutCustomThemeCss } from "../../shared/checkout-theme-color.ts";
 import { alipayQrLaunchUrl } from "../../shared/collection-code.ts";
 import {
   getCheckoutMessages,
@@ -14,6 +21,7 @@ import {
   merchantReturnUrl,
   type CheckoutInitial,
 } from "../../shared/checkout-view.ts";
+
 export type CheckoutPageErrorStatus = 404 | 429 | 503;
 
 export interface CheckoutPageInitialError {
@@ -56,12 +64,25 @@ export function checkoutApiPath(checkoutToken: string): string {
   return `/api/public/v1/checkouts/${encodeURIComponent(checkoutToken)}`;
 }
 
-export function checkoutQrPath(checkoutToken: string): string {
-  return `${checkoutApiPath(checkoutToken)}/qr.svg`;
+export function checkoutQrPath(
+  checkoutToken: string,
+  options?: { readonly dotStyle?: string; readonly centerBadge?: string },
+): string {
+  const base = `${checkoutApiPath(checkoutToken)}/qr.svg`;
+  const dot = options?.dotStyle ?? DEFAULT_CHECKOUT_QR_DOT_STYLE;
+  const badge = options?.centerBadge ?? DEFAULT_CHECKOUT_QR_CENTER_BADGE;
+  if (dot === DEFAULT_CHECKOUT_QR_DOT_STYLE && badge === DEFAULT_CHECKOUT_QR_CENTER_BADGE) {
+    return base;
+  }
+  return `${base}?d=${encodeURIComponent(dot)}&b=${encodeURIComponent(badge)}`;
 }
 
 export function checkoutLogoPath(checkoutToken: string): string {
   return `${checkoutApiPath(checkoutToken)}/logo.png`;
+}
+
+export function checkoutAssetBasePath(checkoutToken: string): string {
+  return `${checkoutApiPath(checkoutToken)}/assets`;
 }
 
 export function isCheckoutFrontendReady(): boolean {
@@ -86,6 +107,14 @@ export function renderCheckoutPage(input: CheckoutPageInput): string {
     ? resolveCheckoutLocale(orderDisplay.locale, input.acceptLanguage)
     : parseAcceptLanguage(input.acceptLanguage);
   const messages = getCheckoutMessages(resolvedLocale);
+  const resolvedQrUrl = missing
+    ? ""
+    : input.qrImageUrl !== null
+      ? appendQrStyleQuery(input.qrImageUrl, orderDisplay?.qr_dot_style, orderDisplay?.qr_center_badge)
+      : checkoutQrPath(input.checkoutToken, {
+          ...(orderDisplay?.qr_dot_style ? { dotStyle: orderDisplay.qr_dot_style } : {}),
+          ...(orderDisplay?.qr_center_badge ? { centerBadge: orderDisplay.qr_center_badge } : {}),
+        });
   const initial: CheckoutInitial = {
     resolvedLocale,
     systemName: input.systemName ?? "PerPay",
@@ -96,10 +125,13 @@ export function renderCheckoutPage(input: CheckoutPageInput): string {
     showProductName,
     apiUrl: missing ? "" : checkoutApiPath(input.checkoutToken),
     ...(input.internalReturnUrl ? { internalReturnUrl: input.internalReturnUrl } : {}),
-    qrUrl: missing
-      ? ""
-      : (input.qrImageUrl ?? checkoutQrPath(input.checkoutToken)),
-    ...(missing ? {} : { logoBaseUrl: checkoutLogoPath(input.checkoutToken) }),
+    qrUrl: resolvedQrUrl,
+    ...(missing
+      ? {}
+      : {
+          logoBaseUrl: checkoutLogoPath(input.checkoutToken),
+          assetBaseUrl: checkoutAssetBasePath(input.checkoutToken),
+        }),
     qrAvailable: input.qrImageUrl !== null,
     alipayLaunchAvailable: order?.paymentInstructions
       ? alipayQrLaunchUrl(order.paymentInstructions.collectionCodePayload) !== null
@@ -169,23 +201,59 @@ export function renderCheckoutPage(input: CheckoutPageInput): string {
       ? '<link rel="preload" as="image" href="' + escapeHtml(initial.qrUrl) + '" fetchpriority="high">'
       : "";
   const showThemeToggle = orderDisplay?.show_theme_toggle ?? false;
+  const themeMode = isCheckoutThemeMode(orderDisplay?.theme_mode)
+    ? orderDisplay.theme_mode
+    : DEFAULT_CHECKOUT_THEME_MODE;
+  const htmlThemeAttrs =
+    themeMode === "dark"
+      ? ' class="dark" data-theme="dark"'
+      : themeMode === "light"
+        ? ' data-theme="light"'
+        : "";
+  const colorSchemeContent = themeMode === "system" ? "light dark" : themeMode;
+  const themeColorContent = themeMode === "dark" ? "#0a0a0a" : "#ffffff";
   const themeToggleMeta = showThemeToggle
     ? ""
     : '<meta name="perpay-theme-toggle" content="false">';
+  const defaultThemeMeta =
+    themeMode === "system"
+      ? ""
+      : `<meta name="perpay-default-theme" content="${escapeHtml(themeMode)}">`;
+  const customThemeCss = orderDisplay
+    ? buildCheckoutCustomThemeCss({
+        brandColor: orderDisplay.brand_color ?? null,
+        bgColorLight: orderDisplay.bg_color_light ?? null,
+        bgColorDark: orderDisplay.bg_color_dark ?? null,
+        bgBlur: orderDisplay.bg_blur ?? null,
+        bgOverlay: orderDisplay.bg_overlay ?? null,
+      })
+    : "";
+  const customThemeStyleTag = customThemeCss
+    ? `<style id="perpay-custom-theme"${nonceAttr}>${customThemeCss}</style>`
+    : "";
+
   return (
     '<!doctype html><html lang="' +
     escapeHtml(resolvedLocale) +
-    '"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="text-scale" content="scale"><meta name="color-scheme" content="light dark"><meta name="theme-color" content="#ffffff"><meta name="robots" content="noindex, nofollow, noarchive">' +
+    '"' +
+    htmlThemeAttrs +
+    '><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="text-scale" content="scale"><meta name="color-scheme" content="' +
+    colorSchemeContent +
+    '"><meta name="theme-color" content="' +
+    themeColorContent +
+    '"><meta name="robots" content="noindex, nofollow, noarchive">' +
     themeToggleMeta +
+    defaultThemeMeta +
     "<title>" +
     escapeHtml(title) +
-    '</title>' +
+    "</title>" +
     faviconTag +
     qrPreloadTag +
     themeTag +
     checkoutFrontend.styles
       .map((href) => '<link rel="stylesheet" href="' + href + '">')
       .join("") +
+    customThemeStyleTag +
     '</head><body><div id="checkout-root" data-initial="' +
     escapeHtml(JSON.stringify(initial)) +
     '">' +
@@ -197,6 +265,95 @@ export function renderCheckoutPage(input: CheckoutPageInput): string {
     '"></script></body></html>'
   );
 }
+
+/**
+ * Authenticated admin-only live 1:1 preview shell serving the exact same real CheckoutApp
+ * bundle inside the Checkout Studio iframe. Receives live draft updates via same-origin postMessage.
+ */
+export function renderCheckoutPreviewShell(cspNonce: string): string {
+  if (!checkoutFrontend) {
+    throw new Error("公开收银台尚未构建，请运行 npm run build:checkout");
+  }
+  const now = Date.now();
+  const initial: CheckoutInitial = {
+    previewMode: true,
+    resolvedLocale: "zh-CN",
+    systemName: "PerPay",
+    helpUrl: null,
+    showProductName: true,
+    serverTime: now,
+    demoMode: false,
+    apiUrl: "",
+    qrUrl: "",
+    qrAvailable: true,
+    alipayLaunchAvailable: true,
+    initialError: null,
+    checkout: {
+      display: {
+        name: "PerPay",
+        help_url: null,
+        show_product_name: true,
+      },
+      merchant_order_no: "ORD-20260418-8842",
+      requested_amount_cents: 9900,
+      currency: "CNY",
+      product_name: "示例商品 · 专业版年度订阅",
+      return_url: "https://merchant.example/return",
+      payment_instructions: {
+        payable_amount_cents: 9901,
+        currency: "CNY",
+      },
+      checkout: {
+        status: "OPEN",
+        expires_at: new Date(now + 298_000).toISOString(),
+        closed_at: null,
+      },
+      payment: {
+        status: "UNPAID",
+        basis: "NONE",
+        received_amount_cents: null,
+      },
+      refund: { status: "NONE" },
+    },
+  };
+  const nonceAttr = ' nonce="' + escapeHtml(cspNonce) + '"';
+  return (
+    '<!doctype html><html lang="zh-CN" data-theme="light"><head><meta charset="utf-8">' +
+    '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">' +
+    '<meta name="color-scheme" content="light dark">' +
+    '<meta name="robots" content="noindex, nofollow, noarchive">' +
+    '<meta name="perpay-theme-toggle" content="false">' +
+    '<title>Checkout Preview</title>' +
+    checkoutFrontend.styles
+      .map((href) => '<link rel="stylesheet" href="' + href + '">')
+      .join("") +
+    `<style id="perpay-custom-theme"${nonceAttr}></style>` +
+    '</head><body><div id="checkout-root" data-initial="' +
+    escapeHtml(JSON.stringify(initial)) +
+    '">' +
+    checkoutFrontend.render(initial) +
+    '</div><script' +
+    nonceAttr +
+    ' type="module" src="' +
+    checkoutFrontend.script +
+    '"></script></body></html>'
+  );
+}
+
+function appendQrStyleQuery(
+  url: string,
+  dotStyle?: string,
+  centerBadge?: string,
+): string {
+  const dot = dotStyle ?? DEFAULT_CHECKOUT_QR_DOT_STYLE;
+  const badge = centerBadge ?? DEFAULT_CHECKOUT_QR_CENTER_BADGE;
+  if (dot === DEFAULT_CHECKOUT_QR_DOT_STYLE && badge === DEFAULT_CHECKOUT_QR_CENTER_BADGE) {
+    return url;
+  }
+  const sep = url.includes("?") ? "&" : "?";
+  return `${url}${sep}d=${encodeURIComponent(dot)}&b=${encodeURIComponent(badge)}`;
+}
+
 function validateInput(input: CheckoutPageInput): void {
   if (input.checkout === null && input.initialError === null) {
     throw new TypeError(
