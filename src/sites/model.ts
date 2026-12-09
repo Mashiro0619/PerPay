@@ -30,6 +30,7 @@ import {
   CHECKOUT_CONFIRMED_GUIDE_CTA_MAX_LENGTH,
   CHECKOUT_CONFIRMED_GUIDE_TITLE_MAX_LENGTH,
   CHECKOUT_CORNER_STYLES,
+  CHECKOUT_CUSTOM_CSS_MAX_LENGTH,
   CHECKOUT_DENSITIES,
   CHECKOUT_DESKTOP_LAYOUTS,
   CHECKOUT_FAQ_ANSWER_MAX_LENGTH,
@@ -198,6 +199,7 @@ function checkoutBlockOrderSchema<T extends string>(
 
 const checkoutCustomCssSchema = z
   .string()
+  .max(CHECKOUT_CUSTOM_CSS_MAX_LENGTH, `自定义 CSS 不能超过 ${CHECKOUT_CUSTOM_CSS_MAX_LENGTH} 字符。`)
   .nullable()
   .transform((value, context) => {
     if (value === null) return null;

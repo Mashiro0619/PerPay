@@ -3,6 +3,7 @@ import {
   DEFAULT_CHECKOUT_QR_CENTER_BADGE,
   DEFAULT_CHECKOUT_QR_DOT_STYLE,
 } from "../../shared/checkout-display.ts";
+import { calibrateQrForegroundColor } from "../../shared/checkout-theme-color.ts";
 import { renderQrCodeSvg, type QrSvgRenderOptions } from "../../shared/qr-svg.ts";
 
 export type CollectionCodeRenderOptions = QrSvgRenderOptions;
@@ -33,7 +34,7 @@ export class CollectionCodeSvgCache {
   render(payload: string, options?: CollectionCodeRenderOptions): string {
     const dotStyle = options?.dotStyle ?? DEFAULT_CHECKOUT_QR_DOT_STYLE;
     const centerBadge = options?.centerBadge ?? DEFAULT_CHECKOUT_QR_CENTER_BADGE;
-    const fgColor = options?.fgColor ?? null;
+    const fgColor = options?.fgColor ? calibrateQrForegroundColor(options.fgColor) : null;
     const cacheKey = `${payload}\0${dotStyle}\0${centerBadge}\0${fgColor ?? ""}`;
     const cached = this.#entries.get(cacheKey);
     if (cached !== undefined) {

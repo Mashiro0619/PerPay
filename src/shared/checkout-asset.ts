@@ -367,8 +367,11 @@ function parseStaticWebpBytes(
     const vp8xSize = readUint32LE(bytes, 16);
     if (vp8xSize !== 10 || bytes.byteLength < 30) return null;
     const flags = bytes[20]!;
-    // Reject animation (0x02), EXIF (0x08), XMP (0x04), and reserved bits
-    if ((flags & 0x02) !== 0 || (flags & 0x04) !== 0 || (flags & 0x08) !== 0) {
+    // Allow ONLY ICCP (0x20) and ALPH (0x10); reject animation (0x02), XMP (0x04), EXIF (0x08), and all reserved bits.
+    if ((flags & ~0x30) !== 0) {
+      return null;
+    }
+    if (bytes[21] !== 0 || bytes[22] !== 0 || bytes[23] !== 0) {
       return null;
     }
     width = readUint24LE(bytes, 24) + 1;
@@ -376,6 +379,8 @@ function parseStaticWebpBytes(
 
     let offset = 30;
     let sawImageData = false;
+    let sawIccp = false;
+    let sawAlph = false;
     while (offset + 8 <= bytes.byteLength) {
       const chunkId = readFourCC(bytes, offset);
       const chunkSize = readUint32LE(bytes, offset + 4);
@@ -384,8 +389,16 @@ function parseStaticWebpBytes(
       if (nextOffset > bytes.byteLength) return null;
       if (!ALLOWED_WEBP_EXTENDED_CHUNKS.has(chunkId)) return null;
       if (chunkId === "VP8X") return null;
-      if (chunkId === "VP8 " || chunkId === "VP8L") {
+      if (chunkId === "ICCP") {
+        if (sawIccp) return null;
+        sawIccp = true;
+      } else if (chunkId === "ALPH") {
+        if (sawAlph) return null;
+        sawAlph = true;
+      } else if (chunkId === "VP8 " || chunkId === "VP8L") {
         if (sawImageData || chunkSize < 5) return null;
+        let frameWidth = 0;
+        let frameHeight = 0;
         if (chunkId === "VP8 ") {
           if (chunkSize < 10 || (bytes[offset + 8]! & 1) !== 0) return null;
           if (
@@ -395,7 +408,16 @@ function parseStaticWebpBytes(
           ) {
             return null;
           }
-        } else if (bytes[offset + 8] !== 0x2f) {
+          frameWidth = (bytes[offset + 14]! | (bytes[offset + 15]! << 8)) & 0x3fff;
+          frameHeight = (bytes[offset + 16]! | (bytes[offset + 17]! << 8)) & 0x3fff;
+        } else {
+          if (bytes[offset + 8] !== 0x2f) return null;
+          const bits = readUint32LE(bytes, offset + 9);
+          frameWidth = (bits & 0x3fff) + 1;
+          frameHeight = ((bits >>> 14) & 0x3fff) + 1;
+        }
+        // Reject VP8X/frame dimension mismatches (decompression bomb defense).
+        if (frameWidth !== width || frameHeight !== height) {
           return null;
         }
         sawImageData = true;

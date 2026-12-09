@@ -202,6 +202,20 @@ function assertOwnerExists(
   }
 }
 
+function summarizeThemeConfigDiff(
+  previous: Record<string, unknown>,
+  next: Record<string, unknown>,
+): readonly string[] {
+  const keys = new Set([...Object.keys(previous), ...Object.keys(next)]);
+  const changed: string[] = [];
+  for (const key of keys) {
+    if (JSON.stringify(previous[key] ?? null) !== JSON.stringify(next[key] ?? null)) {
+      changed.push(key);
+    }
+  }
+  return changed.sort();
+}
+
 function syncBoundSitesTx(
   connection: DatabaseSync,
   themeId: string,
@@ -239,6 +253,10 @@ function syncBoundSitesTx(
         display: nextDisplay,
       },
     });
+    const changedKeys = summarizeThemeConfigDiff(
+      currentConfig.policy.display as unknown as Record<string, unknown>,
+      nextDisplay as unknown as Record<string, unknown>,
+    );
     const rev = Number(row.revision);
     const writtenAt = Math.max(now, Number(row.updated_at));
     const updated = connection
@@ -258,7 +276,7 @@ function syncBoundSitesTx(
         subjectId: row.client_id,
         requestId: audit.requestId,
         remoteAddressHash: audit.remoteAddressHash,
-        details: { theme_id: themeId, revision: rev + 1 },
+        details: { theme_id: themeId, revision: rev + 1, changed_fields: changedKeys },
         context: auditSiteContext(connection, row.client_id),
       });
     }
@@ -316,6 +334,14 @@ export class CheckoutThemeStore {
         );
       }
 
+      if (parsed.clone_assets_from) {
+        assertOwnerExists(
+          connection,
+          parsed.clone_assets_from.owner_type,
+          parsed.clone_assets_from.owner_id,
+        );
+      }
+
       const themeId = generateCheckoutThemeId();
       connection
         .prepare(
@@ -332,7 +358,38 @@ export class CheckoutThemeStore {
         );
 
       if (parsed.clone_assets_from && hasAssetsTable(connection)) {
-        const sourceAssets = connection
+        type AssetRow = {
+          asset_kind: CheckoutAssetKind;
+          mime_type: CheckoutAssetMimeType;
+          width: number | bigint;
+          height: number | bigint;
+          byte_size: number | bigint;
+          sha256: string;
+          content: Uint8Array;
+        };
+        const sourceByKind = new Map<CheckoutAssetKind, AssetRow>();
+        if (parsed.clone_assets_from.owner_type === "site") {
+          const siteRow = connection
+            .prepare(
+              `SELECT json_extract(configuration, '$.policy.display.checkout_theme_id') AS bound_theme_id
+                 FROM sites
+                WHERE client_id = ? AND deleted_at IS NULL`,
+            )
+            .get(parsed.clone_assets_from.owner_id) as { bound_theme_id: string | null } | undefined;
+          if (siteRow?.bound_theme_id) {
+            const inheritedAssets = connection
+              .prepare(
+                `SELECT asset_kind, mime_type, width, height, byte_size, sha256, content
+                   FROM checkout_assets
+                  WHERE owner_type = 'theme' AND owner_id = ?`,
+              )
+              .all(siteRow.bound_theme_id) as AssetRow[];
+            for (const asset of inheritedAssets) {
+              sourceByKind.set(asset.asset_kind, asset);
+            }
+          }
+        }
+        const ownAssets = connection
           .prepare(
             `SELECT asset_kind, mime_type, width, height, byte_size, sha256, content
                FROM checkout_assets
@@ -341,20 +398,15 @@ export class CheckoutThemeStore {
           .all(
             parsed.clone_assets_from.owner_type,
             parsed.clone_assets_from.owner_id,
-          ) as Array<{
-          asset_kind: CheckoutAssetKind;
-          mime_type: CheckoutAssetMimeType;
-          width: number | bigint;
-          height: number | bigint;
-          byte_size: number | bigint;
-          sha256: string;
-          content: Uint8Array;
-        }>;
+          ) as AssetRow[];
+        for (const asset of ownAssets) {
+          sourceByKind.set(asset.asset_kind, asset);
+        }
         const insertAsset = connection.prepare(
           `INSERT INTO checkout_assets(asset_id, owner_type, owner_id, asset_kind, mime_type, width, height, byte_size, sha256, content, updated_at)
            VALUES (?, 'theme', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         );
-        for (const asset of sourceAssets) {
+        for (const asset of sourceByKind.values()) {
           insertAsset.run(
             randomUUID(),
             themeId,
@@ -444,6 +496,12 @@ export class CheckoutThemeStore {
         );
       }
 
+      const previousThemeConfig = JSON.parse(current.theme_config) as Record<string, unknown>;
+      const changedConfigKeys = summarizeThemeConfigDiff(
+        previousThemeConfig,
+        parsed.theme_config as unknown as Record<string, unknown>,
+      );
+
       appendAuditEvent(connection, {
         occurredAt: writtenAt,
         actorType: "ADMIN",
@@ -459,6 +517,7 @@ export class CheckoutThemeStore {
           name: parsed.name,
           revision: parsed.revision + 1,
           synced_site_count: syncedSiteCount,
+          changed_config_fields: changedConfigKeys,
         },
         context: {
           changes: auditChanges(
@@ -584,6 +643,51 @@ export class CheckoutThemeStore {
           .run(JSON.stringify(nextConfig), writtenAt, row.client_id, rev);
         if (Number(res.changes) === 1) {
           unboundCount += 1;
+          appendAuditEvent(connection, {
+            occurredAt: writtenAt,
+            actorType: "ADMIN",
+            actorId: audit.actorId,
+            action: "site.checkout_theme_unbound",
+            outcome: "SUCCESS",
+            subjectType: "website",
+            subjectId: row.client_id,
+            requestId: audit.requestId,
+            remoteAddressHash: audit.remoteAddressHash,
+            details: { theme_id: themeId, revision: rev + 1, reason: "theme_deleted" },
+            context: auditSiteContext(connection, row.client_id),
+          });
+        }
+      }
+
+      // Also clear any dangling reference in site_defaults so new sites never inherit a deleted theme_id.
+      const defaultsRow = connection
+        .prepare(
+          `SELECT revision, policy, updated_at
+             FROM site_defaults
+            WHERE singleton_key = 1
+              AND json_extract(policy, '$.display.checkout_theme_id') = ?`,
+        )
+        .get(themeId) as { revision: number | bigint; policy: string; updated_at: number | bigint } | undefined;
+      if (defaultsRow) {
+        const parsedPolicy = JSON.parse(defaultsRow.policy) as Record<string, unknown>;
+        const currentDisplay =
+          parsedPolicy.display && typeof parsedPolicy.display === "object"
+            ? (parsedPolicy.display as Record<string, unknown>)
+            : null;
+        if (currentDisplay && currentDisplay.checkout_theme_id === themeId) {
+          const nextPolicy = {
+            ...parsedPolicy,
+            display: {
+              ...currentDisplay,
+              checkout_theme_id: null,
+            },
+          };
+          const defWrittenAt = Math.max(now, Number(defaultsRow.updated_at));
+          connection
+            .prepare(
+              "UPDATE site_defaults SET policy = ?, revision = revision + 1, updated_at = ? WHERE singleton_key = 1 AND revision = ?",
+            )
+            .run(JSON.stringify(nextPolicy), defWrittenAt, Number(defaultsRow.revision));
         }
       }
 
@@ -613,6 +717,22 @@ export class CheckoutThemeStore {
         },
       });
       return { unbound_site_count: unboundCount };
+    });
+  }
+
+  ownerExists(ownerType: CheckoutAssetOwnerType, ownerId: string): boolean {
+    if (!checkoutAssetOwnerTypeSchema.safeParse(ownerType).success) return false;
+    if (!checkoutAssetOwnerIdSchema.safeParse(ownerId).success) return false;
+    return this.#database.read((connection) => {
+      try {
+        assertOwnerExists(connection, ownerType, ownerId);
+        return true;
+      } catch (err) {
+        if (err instanceof CheckoutThemeError && err.code === "asset_owner_not_found") {
+          return false;
+        }
+        throw err;
+      }
     });
   }
 

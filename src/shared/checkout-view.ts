@@ -527,7 +527,11 @@ function parseDisplay(value: unknown): NonNullable<CheckoutViewOrder["display"]>
     custom_css:
       item.custom_css === undefined || item.custom_css === null
         ? null
-        : (normalizeCheckoutCustomCss(item.custom_css) ?? null),
+        : typeof item.custom_css === "string"
+          ? (normalizeCheckoutCustomCss(item.custom_css) ?? null)
+          : (() => {
+              throw new TypeError("checkout display response is invalid");
+            })(),
     banner_version: parseOptionalAssetVersion(item.banner_version),
     background_version: parseOptionalAssetVersion(item.background_version),
     support_qr_version: parseOptionalAssetVersion(item.support_qr_version),

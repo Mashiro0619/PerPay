@@ -231,8 +231,12 @@ export function renderCheckoutPage(input: CheckoutPageInput): string {
         customCss: orderDisplay.custom_css ?? null,
       })
     : "";
-  const customThemeStyleTag = customThemeCss
-    ? `<style id="perpay-custom-theme"${nonceAttr}>${customThemeCss}</style>`
+  const safeCustomThemeCss =
+    customThemeCss && !customThemeCss.includes("<") && !/<\/style/i.test(customThemeCss)
+      ? customThemeCss
+      : "";
+  const customThemeStyleTag = safeCustomThemeCss
+    ? `<style id="perpay-custom-theme"${nonceAttr}>${safeCustomThemeCss}</style>`
     : "";
 
   return (
@@ -324,6 +328,7 @@ export function renderCheckoutPreviewShell(cspNonce: string): string {
     '<!doctype html><html lang="zh-CN" data-theme="light"><head><meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">' +
     '<meta name="color-scheme" content="light dark">' +
+    '<meta name="theme-color" content="#ffffff">' +
     '<meta name="robots" content="noindex, nofollow, noarchive">' +
     '<meta name="perpay-theme-toggle" content="false">' +
     '<title>Checkout Preview</title>' +

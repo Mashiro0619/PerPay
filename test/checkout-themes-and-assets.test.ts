@@ -107,7 +107,13 @@ function makeStaticVp8lWebp(width: number, height: number): Uint8Array {
   return out;
 }
 
-function makeVp8xWebp(width: number, height: number, flags: number): Uint8Array {
+function makeVp8xWebp(
+  width: number,
+  height: number,
+  flags: number,
+  frameWidth = width,
+  frameHeight = height,
+): Uint8Array {
   const vp8x = new Uint8Array(10);
   vp8x[0] = flags;
   const wm1 = width - 1;
@@ -121,7 +127,9 @@ function makeVp8xWebp(width: number, height: number, flags: number): Uint8Array 
 
   const vp8l = new Uint8Array(8);
   vp8l[0] = 0x2f;
-  const packed = (wm1 & 0x3fff) | ((hm1 & 0x3fff) << 14);
+  const fwm1 = frameWidth - 1;
+  const fhm1 = frameHeight - 1;
+  const packed = (fwm1 & 0x3fff) | ((fhm1 & 0x3fff) << 14);
   vp8l[1] = packed & 0xff;
   vp8l[2] = (packed >>> 8) & 0xff;
   vp8l[3] = (packed >>> 16) & 0xff;
@@ -434,6 +442,16 @@ describe("checkout asset binary validation", () => {
     const corruptIdx = corrupted.length - 18;
     corrupted[corruptIdx] = (corrupted[corruptIdx] ?? 0) ^ 0xff;
     assert.equal(verifyCheckoutAssetBytes(corrupted, "banner"), null);
+
+    // P2-1: WebP VP8X decompression bomb (400x400 canvas wrapping 16384x16384 VP8L frame) must be rejected.
+    assert.equal(verifyCheckoutAssetBytes(makeVp8xWebp(400, 400, 0x10, 16384, 16384), "support_qr"), null);
+    // Reserved VP8X flag bits (0x80, 0x01) must be rejected.
+    assert.equal(verifyCheckoutAssetBytes(makeVp8xWebp(400, 400, 0x80), "support_qr"), null);
+    assert.equal(verifyCheckoutAssetBytes(makeVp8xWebp(400, 400, 0x01), "support_qr"), null);
+    // Non-zero reserved VP8X bytes (21..23) must be rejected.
+    const badReserved = makeVp8xWebp(400, 400, 0x10);
+    badReserved[21] = 0x01;
+    assert.equal(verifyCheckoutAssetBytes(badReserved, "support_qr"), null);
   });
 });
 
@@ -882,6 +900,191 @@ describe("safe scoped custom CSS, calibrated QR foreground colors & Studio v2 to
       assert.equal(parsed.config.checkout_qr_size, "lg");
       assert.equal(parsed.config.checkout_banner_align, "center");
       assert.equal(parsed.config.checkout_custom_css, `.checkout-card { border-width: 2px; }`);
+    }
+  });
+
+  it("blocks P0/P1/P2 CSS sandbox bypass vectors, enforces payment integrity locks, and allows legitimate child combinators", () => {
+    // P0-1: Comment resurrection (//*1*/* producing literal /*) must be rejected.
+    const commentResurrection = sanitizeCheckoutCustomCss(`
+      //*1*/* .checkout-card { color: red; }
+      .checkout-card { font-family: "*/; position: fixed; display: none !important;"; }
+    `);
+    assert.equal(commentResurrection.ok, false);
+
+    // P0-2: Unclosed attribute quote inside @media must not escape [data-checkout-page].
+    const mediaQuoteEscape = sanitizeCheckoutCustomCss(`
+      @media (min-width: 768px) {
+        .a[x="] { color: red; }
+        .b, body, html, .c[y="] { background: black; }
+      }
+    `);
+    assert.equal(mediaQuoteEscape.ok, false);
+
+    // P1-1 & P2-2: Forbidden !important, payment/QR concealment, unsafe image functions, root sibling escapes, and rule/selector floods.
+    const adversarialVectors = [
+      `.checkout-card { color: red !important; }`,
+      `[data-payable-amount] { opacity: 0; }`,
+      `[data-payable-amount] { font-size: 0; }`,
+      `[data-payable-amount]::after { color: red; }`,
+      `[data-qr-image] { filter: invert(1); }`,
+      `.checkout-qr-box { transform: scale(0); }`,
+      `[data-checkout-amount] { visibility: hidden; }`,
+      `.checkout-card { background-image: image("https://evil.test/a.png"); }`,
+      `.checkout-card { background-image: src("https://evil.test/a.png"); }`,
+      `.checkout-card { background-image: cross-fade(url(a), url(b)); }`,
+      `.checkout-card { background-image: element(#secret); }`,
+      `.checkout-page ~ body { background: black; }`,
+      `[data-checkout-page] + div { opacity: 0; }`,
+      `.a, .b, .c, .d, .e, .f, .g, .h, .i { color: red; }`,
+      `@media (min-width: 768px) { ${Array.from({ length: 49 }, (_, i) => `.r${i} { opacity: 0.9; }`).join(" ")} }`,
+    ];
+    for (const css of adversarialVectors) {
+      const res = sanitizeCheckoutCustomCss(css);
+      assert.equal(res.ok, false, `Expected adversarial CSS to be rejected: ${css.slice(0, 80)}`);
+    }
+
+    // Legitimate child combinators and .dark .checkout-page scoping must work cleanly.
+    const validChild = sanitizeCheckoutCustomCss(`
+      .checkout-card > .checkout-summary { border-width: 2px; }
+      .dark .checkout-page .checkout-card { box-shadow: 0 12px 30px rgba(0, 0, 0, 0.4); }
+      @media (min-width: 768px) {
+        .checkout-card { border-width: 2px; }
+        .checkout-summary { padding: 1.5rem; }
+      }
+    `);
+    assert.equal(validChild.ok, true);
+    if (validChild.ok) {
+      assert.match(validChild.css, /\[data-checkout-page\] \.checkout-card > \.checkout-summary/);
+      assert.match(validChild.css, /\.dark \[data-checkout-page\] \.checkout-card/);
+      assert.doesNotMatch(validChild.css, /\.dark \[data-checkout-page\] \.checkout-page/);
+      // @media nested rules are newline-joined, never single-line mashed.
+      assert.match(validChild.css, /@media \(min-width: 768px\) \{\n/);
+    }
+
+    // Payment integrity lock rules are appended after user CSS in buildCheckoutCustomThemeCss.
+    const built = buildCheckoutCustomThemeCss({
+      brandColor: "#1677ff",
+      brandSecondaryColor: "#ffff00",
+      customCss: `.checkout-card { border-width: 2px; }`,
+    });
+    assert.match(built, /\[data-payable-amount\]/);
+    assert.match(built, /opacity: 1 !important;/);
+    assert.match(built, /filter: none !important;/);
+    // Bright yellow secondary color must be calibrated >= 4.5:1 against light/dark primaryForeground.
+    const gradMatch = built.match(/--checkout-gradient-end: (#[0-9a-f]{6});/);
+    assert.ok(gradMatch, "expected calibrated --checkout-gradient-end");
+    const lightPalette = deriveBrandColorPalette("#1677ff");
+    assert.ok(
+      contrastRatio(gradMatch[1]!, lightPalette.light.primaryForeground) >= 4.5,
+      `expected calibrated gradient end ${gradMatch[1]} to hit >= 4.5:1 vs ${lightPalette.light.primaryForeground}`,
+    );
+
+    // P2-3: Extreme pale colors calibrate to >= 8.0:1 QR foreground contrast.
+    for (const extreme of ["#fefffa", "#ffffff", "#ffffe0", "#f8fafc"]) {
+      const cal = calibrateQrForegroundColor(extreme);
+      assert.ok(
+        contrastRatio(cal, "#ffffff") >= 8.0,
+        `Expected ${extreme} -> ${cal} to achieve >= 8.0:1 contrast vs white`,
+      );
+    }
+  });
+
+  it("validates short/missing asset ownerIds cleanly (404 not 500), clones inherited site assets, and cleans up site_defaults on theme delete", async () => {
+    const f = await createSitePaymentFixture();
+    try {
+      const checkoutThemes = new CheckoutThemeStore(f.database);
+      const app = createTestHttpApp(f, { checkoutThemes });
+      const auth = await loginAdmin(app);
+
+      // P1-2: 1-2 char site ownerId must return 404 (not HTTP 500 ZodError).
+      const shortList = await app.request("/api/admin/v1/checkout-assets/site/a", {
+        headers: { cookie: auth.cookieHeader },
+      });
+      assert.equal(shortList.status, 404);
+      const shortGet = await app.request("/api/admin/v1/checkout-assets/site/ab/banner", {
+        headers: { cookie: auth.cookieHeader },
+      });
+      assert.equal(shortGet.status, 404);
+      const missingTheme = await app.request("/api/admin/v1/checkout-assets/theme/thm_missing", {
+        headers: { cookie: auth.cookieHeader },
+      });
+      assert.equal(missingTheme.status, 404);
+
+      // P2-6: clone_assets_from nonexistent owner fails with owner_not_found.
+      assert.throws(
+        () =>
+          checkoutThemes.create(
+            {
+              name: "无效来源克隆",
+              description: null,
+              theme_config: DEFAULT_THEME_CONFIG,
+              clone_assets_from: { owner_type: "site", owner_id: "nonexistent_site" },
+            },
+            { actorId: "admin" },
+          ),
+        (err: unknown) => err instanceof CheckoutThemeError && err.code === "asset_owner_not_found",
+      );
+
+      // Inherited theme asset cloning: site bound to themeA with banner on themeA -> cloning site into themeB copies banner!
+      const bannerPng = makePng(640, 220, 0x44);
+      const themeA = checkoutThemes.create(
+        { name: "主题 A", description: null, theme_config: DEFAULT_THEME_CONFIG },
+        { actorId: "admin" },
+      );
+      const uploadedA = checkoutThemes.upsertAsset("theme", themeA.theme_id, "banner", bannerPng, {
+        actorId: "admin",
+      });
+      const site = f.sites.get("default")!;
+      f.sites.update(
+        "default",
+        {
+          revision: site.revision,
+          configuration: {
+            ...site.configuration,
+            policy: {
+              ...site.configuration.policy,
+              display: {
+                ...site.configuration.policy.display,
+                checkout_theme_id: themeA.theme_id,
+              },
+            },
+          },
+        },
+        { actorId: "admin" },
+      );
+      const themeB = checkoutThemes.create(
+        {
+          name: "主题 B",
+          description: null,
+          theme_config: DEFAULT_THEME_CONFIG,
+          clone_assets_from: { owner_type: "site", owner_id: "default" },
+        },
+        { actorId: "admin" },
+      );
+      assert.equal(themeB.assets.banner_version, uploadedA.version);
+
+      // P2-4: Deleting a theme also clears dangling site_defaults.policy.display.checkout_theme_id.
+      const defaultsSnap = f.sites.defaults();
+      f.sites.saveDefaults(
+        {
+          revision: defaultsSnap.revision,
+          policy: {
+            ...defaultsSnap.policy,
+            display: {
+              ...defaultsSnap.policy.display,
+              checkout_theme_id: themeA.theme_id,
+            },
+          },
+        },
+        { actorId: "admin" },
+      );
+      assert.equal(f.sites.defaults().policy.display.checkout_theme_id, themeA.theme_id);
+
+      checkoutThemes.delete(themeA.theme_id, { revision: themeA.revision }, { actorId: "admin" });
+      assert.equal(f.sites.defaults().policy.display.checkout_theme_id, null);
+      assert.equal(f.sites.get("default")?.configuration.policy.display.checkout_theme_id, null);
+    } finally {
+      f.close();
     }
   });
 });

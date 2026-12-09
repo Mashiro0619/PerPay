@@ -1,4 +1,7 @@
 export const CHECKOUT_CUSTOM_CSS_MAX_LENGTH = 4000;
+const CHECKOUT_CUSTOM_CSS_MAX_OUTPUT_LENGTH = 8192;
+const CHECKOUT_CUSTOM_CSS_MAX_RULES = 48;
+const CHECKOUT_CUSTOM_CSS_MAX_SELECTORS_PER_RULE = 8;
 
 const ALLOWED_CSS_PROPERTIES = new Set([
   "accent-color",
@@ -84,14 +87,42 @@ const ALLOWED_CSS_PROPERTIES = new Set([
   "-webkit-backdrop-filter",
 ]);
 
-const ALLOWED_CUSTOM_PROPERTY_PATTERN = /^--(?:checkout-|primary|card|background|foreground|muted|border|ring)[a-z0-9-]*$/;
+/** Properties that could hide, distort, or spoof critical payment elements. */
+const PAYMENT_INTEGRITY_DISALLOWED_PROPS = new Set([
+  "opacity",
+  "filter",
+  "transform",
+  "font-size",
+  "margin",
+  "margin-block",
+  "margin-inline",
+  "margin-top",
+  "margin-bottom",
+  "margin-left",
+  "margin-right",
+]);
+
+const PAYMENT_CRITICAL_SELECTOR_PATTERN =
+  /(?:data-payable-amount|data-checkout-amount|data-qr-image|data-qr-trigger|data-qr-dialog|checkout-qr-box|\bimg\b)/i;
+const QR_CRITICAL_SELECTOR_PATTERN =
+  /(?:data-qr-image|data-qr-trigger|data-qr-dialog|checkout-qr-box|\bimg\b)/i;
+const PSEUDO_ELEMENT_PATTERN = /:{1,2}(?:before|after)\b/i;
+
+const ALLOWED_CUSTOM_PROPERTY_PATTERN =
+  /^--(?:checkout-|primary|card|background|foreground|muted|border|ring)[a-z0-9-]*$/;
 const SAFE_PROPERTY_NAME_PATTERN = /^-?[a-z][a-z0-9-]{0,47}$/;
 const SAFE_SELECTOR_PATTERN = /^[A-Za-z0-9\s.,#:[\]="'>+~*()_-]+$/;
 const SAFE_MEDIA_CONDITION_PATTERN =
-  /^@media\s+(?:only\s+screen\s+and\s+)?\(\s*(?:min-width|max-width|prefers-color-scheme|prefers-reduced-motion)\s*:\s*[a-z0-9.\s-]+?\s*\)(?:\s+and\s+\(\s*(?:min-width|max-width|prefers-color-scheme|prefers-reduced-motion)\s*:\s*[a-z0-9.\s-]+?\s*\))*$/i;
+  /^@media\s+(?:only\s+screen\s+and\s+)?\(\s*(?:min-width|max-width|prefers-color-scheme|prefers-reduced-motion)\s*:\s*[a-z0-9.-]+(?:\s+[a-z0-9.-]+)*\s*\)(?:\s+and\s+\(\s*(?:min-width|max-width|prefers-color-scheme|prefers-reduced-motion)\s*:\s*[a-z0-9.-]+(?:\s+[a-z0-9.-]+)*\s*\))*$/i;
 
-const FORBIDDEN_CSS_PATTERN =
-  /(?:@import|@charset|@namespace|@font-face|@keyframes|url\s*\(|image-set\s*\(|expression\s*\(|javascript\s*:|vbscript\s*:|data\s*:|-moz-binding|behavior\s*:|<|>|<!--|-->|\\)/i;
+const FORBIDDEN_GLOBAL_PATTERN =
+  /(?:@import|@charset|@namespace|@font-face|@keyframes|@property|url\s*\(|image-set\s*\(|image\s*\(|src\s*\(|cross-fade\s*\(|element\s*\(|expression\s*\(|javascript\s*:|vbscript\s*:|data\s*:|-moz-binding|behavior\s*:|!important|https?:|\/\/|\/\*|\*\/|<|<!--|-->|\\)/i;
+
+const SAFE_BG_IMAGE_PATTERN =
+  /^(?:none|(?:(?:repeating-)?(?:linear|radial|conic)-gradient\([^;{}<>]+\)(?:\s*,\s*(?:repeating-)?(?:linear|radial|conic)-gradient\([^;{}<>]+\))*))$/i;
+
+const TRANSPARENT_COLOR_PATTERN =
+  /(?:^|\s)(?:transparent|rgba\([^)]*,\s*0(?:\.0+)?\s*\)|hsla\([^)]*,\s*0(?:\.0+)?\s*\)|oklch\([^)]*\/\s*0(?:\.0+)?%?\s*\)|#[0-9a-f]{3,4}00?\b)/i;
 
 export interface CustomCssSanitizeResult {
   readonly ok: true;
@@ -106,20 +137,70 @@ export interface CustomCssSanitizeError {
 function stripCssComments(input: string): string | null {
   let out = "";
   let i = 0;
+  let quote: string | null = null;
   while (i < input.length) {
-    if (input[i] === "/" && input[i + 1] === "*") {
+    const ch = input[i]!;
+    if (quote) {
+      out += ch;
+      if (ch === quote) quote = null;
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === "/" && input[i + 1] === "*") {
       const end = input.indexOf("*/", i + 2);
       if (end === -1) return null;
+      // Replace comment with a single space so adjacent tokens can never fuse into `/*` or `url(`.
+      out += " ";
       i = end + 2;
       continue;
     }
-    out += input[i]!;
+    if (ch === "*" && input[i + 1] === "/") {
+      return null;
+    }
+    out += ch;
     i += 1;
   }
+  if (quote !== null) return null;
+  // Defense-in-depth: forbid any residual comment markers anywhere (including inside quotes).
+  if (out.includes("/*") || out.includes("*/")) return null;
   return out;
 }
 
-function splitTopLevelCommas(text: string): string[] {
+function hasBalancedDelimiters(text: string, allowQuotesOnlyInBrackets: boolean): boolean {
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let quote: string | null = null;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]!;
+    if (quote) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      if (allowQuotesOnlyInBrackets && bracketDepth === 0) return false;
+      quote = ch;
+      continue;
+    }
+    if (ch === "(") parenDepth += 1;
+    else if (ch === ")") {
+      parenDepth -= 1;
+      if (parenDepth < 0) return false;
+    } else if (ch === "[") bracketDepth += 1;
+    else if (ch === "]") {
+      bracketDepth -= 1;
+      if (bracketDepth < 0) return false;
+    }
+  }
+  return quote === null && parenDepth === 0 && bracketDepth === 0;
+}
+
+function splitTopLevelCommas(text: string): string[] | null {
   const parts: string[] = [];
   let current = "";
   let parenDepth = 0;
@@ -133,55 +214,100 @@ function splitTopLevelCommas(text: string): string[] {
       continue;
     }
     if (ch === '"' || ch === "'") {
+      if (bracketDepth === 0) return null;
       quote = ch;
       current += ch;
       continue;
     }
     if (ch === "(") parenDepth += 1;
-    else if (ch === ")") parenDepth = Math.max(0, parenDepth - 1);
-    else if (ch === "[") bracketDepth += 1;
-    else if (ch === "]") bracketDepth = Math.max(0, bracketDepth - 1);
+    else if (ch === ")") {
+      parenDepth -= 1;
+      if (parenDepth < 0) return null;
+    } else if (ch === "[") bracketDepth += 1;
+    else if (ch === "]") {
+      bracketDepth -= 1;
+      if (bracketDepth < 0) return null;
+    }
     if (ch === "," && parenDepth === 0 && bracketDepth === 0) {
-      parts.push(current.trim());
+      const trimmed = current.trim();
+      if (!trimmed) return null;
+      parts.push(trimmed);
       current = "";
     } else {
       current += ch;
     }
   }
-  if (current.trim()) parts.push(current.trim());
+  if (quote !== null || parenDepth !== 0 || bracketDepth !== 0) return null;
+  const trimmed = current.trim();
+  if (!trimmed) return null;
+  parts.push(trimmed);
   return parts;
+}
+
+function isValidRootSuffix(suffix: string): boolean {
+  if (!suffix) return true;
+  const trimmed = suffix.trimStart();
+  // Reject sibling combinators (`+` / `~`) escaping `[data-checkout-page]`.
+  if (trimmed.startsWith("+") || trimmed.startsWith("~")) return false;
+  return true;
 }
 
 function scopeSingleSelector(rawSelector: string): string | null {
   const sel = rawSelector.trim().replace(/\s+/g, " ");
   if (!sel || sel.length > 200) return null;
   if (!SAFE_SELECTOR_PATTERN.test(sel)) return null;
-  if (sel.includes("@") || sel.includes("{") || sel.includes("}")) return null;
+  if (!hasBalancedDelimiters(sel, true)) return null;
+  if (
+    sel.includes("@") ||
+    sel.includes("{") ||
+    sel.includes("}") ||
+    sel.includes(";") ||
+    sel.includes("/*") ||
+    sel.includes("*/")
+  ) {
+    return null;
+  }
+  // Reject leading combinators that could escape or produce invalid selectors.
+  if (/^[>+~]/.test(sel) || /[>+~]$/.test(sel)) return null;
 
   if (sel === ":root" || sel === "body" || sel === "html") {
     return "[data-checkout-page]";
   }
-  if (sel.startsWith(".dark ")) {
-    const rest = sel.slice(6).trim();
-    if (!rest) return null;
-    if (rest.startsWith("[data-checkout-page]")) {
-      return `.dark ${rest}`;
-    }
-    return `.dark [data-checkout-page] ${rest}`;
-  }
   if (sel === ".dark") {
     return ".dark [data-checkout-page]";
   }
+  if (sel.startsWith(".dark ")) {
+    const rest = sel.slice(6).trim();
+    if (!rest || /^[>+~]/.test(rest)) return null;
+    if (rest.startsWith("[data-checkout-page]")) {
+      const suffix = rest.slice("[data-checkout-page]".length);
+      if (!isValidRootSuffix(suffix)) return null;
+      return `.dark ${rest}`;
+    }
+    if (rest.startsWith(".checkout-page")) {
+      const suffix = rest.slice(".checkout-page".length);
+      if (!isValidRootSuffix(suffix)) return null;
+      return `.dark [data-checkout-page]${suffix}`;
+    }
+    return `.dark [data-checkout-page] ${rest}`;
+  }
   if (sel.startsWith("[data-checkout-page]")) {
+    const suffix = sel.slice("[data-checkout-page]".length);
+    if (!isValidRootSuffix(suffix)) return null;
     return sel;
   }
   if (sel.startsWith(".checkout-page")) {
-    return `[data-checkout-page]${sel.slice(".checkout-page".length)}`;
+    const suffix = sel.slice(".checkout-page".length);
+    if (!isValidRootSuffix(suffix)) return null;
+    return `[data-checkout-page]${suffix}`;
   }
   return `[data-checkout-page] ${sel}`;
 }
 
-function parseDeclarations(body: string): { readonly ok: true; readonly decls: string[] } | CustomCssSanitizeError {
+function parseDeclarations(
+  body: string,
+  selectors: readonly string[],
+): { readonly ok: true; readonly decls: string[] } | CustomCssSanitizeError {
   const decls: string[] = [];
   let current = "";
   let parenDepth = 0;
@@ -217,6 +343,15 @@ function parseDeclarations(body: string): { readonly ok: true; readonly decls: s
   }
   if (current.trim()) rawItems.push(current.trim());
 
+  const targetsPaymentCritical = selectors.some((s) => PAYMENT_CRITICAL_SELECTOR_PATTERN.test(s));
+  const targetsQrCritical = selectors.some((s) => QR_CRITICAL_SELECTOR_PATTERN.test(s));
+  if (targetsPaymentCritical && selectors.some((s) => PSEUDO_ELEMENT_PATTERN.test(s))) {
+    return {
+      ok: false,
+      error: "出于支付安全限制，禁止对金额或二维码元素使用 ::before / ::after 伪元素。",
+    };
+  }
+
   for (const item of rawItems) {
     const colonIndex = item.indexOf(":");
     if (colonIndex === -1) {
@@ -228,11 +363,52 @@ function parseDeclarations(body: string): { readonly ok: true; readonly decls: s
       return { ok: false, error: `CSS 属性或取值为空：「${item.slice(0, 32)}」` };
     }
     const isCustomProp = ALLOWED_CUSTOM_PROPERTY_PATTERN.test(prop);
-    if (!isCustomProp && (!SAFE_PROPERTY_NAME_PATTERN.test(prop) || !ALLOWED_CSS_PROPERTIES.has(prop))) {
-      return { ok: false, error: `不支持的 CSS 属性「${prop}」（仅允许安全视觉样式与 --checkout-* 变量）。` };
+    if (
+      !isCustomProp &&
+      (!SAFE_PROPERTY_NAME_PATTERN.test(prop) || !ALLOWED_CSS_PROPERTIES.has(prop))
+    ) {
+      return {
+        ok: false,
+        error: `不支持的 CSS 属性「${prop}」（仅允许安全视觉样式与 --checkout-* 变量）。`,
+      };
     }
-    if (FORBIDDEN_CSS_PATTERN.test(val) || val.includes("{") || val.includes("}")) {
-      return { ok: false, error: `属性「${prop}」包含不允许的外部链接或表达式。` };
+    if (
+      FORBIDDEN_GLOBAL_PATTERN.test(val) ||
+      val.includes("{") ||
+      val.includes("}") ||
+      val.includes(">") ||
+      val.includes("<")
+    ) {
+      return { ok: false, error: `属性「${prop}」包含不允许的外部链接、!important 或表达式。` };
+    }
+    if (!hasBalancedDelimiters(val, false)) {
+      return { ok: false, error: `属性「${prop}」括号或引号未闭合。` };
+    }
+    if (prop === "background-image" && !SAFE_BG_IMAGE_PATTERN.test(val)) {
+      return {
+        ok: false,
+        error: "background-image 仅允许使用 none 或安全 CSS 渐变函数。",
+      };
+    }
+    if (targetsQrCritical && prop !== "border-radius" && prop !== "box-shadow") {
+      return {
+        ok: false,
+        error: `出于扫码安全限制，二维码图像元素不支持修改「${prop}」属性。`,
+      };
+    }
+    if (targetsPaymentCritical) {
+      if (PAYMENT_INTEGRITY_DISALLOWED_PROPS.has(prop)) {
+        return {
+          ok: false,
+          error: `出于支付完整性限制，金额或二维码元素不支持修改「${prop}」属性。`,
+        };
+      }
+      if (prop === "color" && TRANSPARENT_COLOR_PATTERN.test(val)) {
+        return {
+          ok: false,
+          error: "出于支付完整性限制，禁止将应付金额颜色设为透明。",
+        };
+      }
     }
     if (val.length > 260) {
       return { ok: false, error: `属性「${prop}」取值过长。` };
@@ -243,9 +419,28 @@ function parseDeclarations(body: string): { readonly ok: true; readonly decls: s
   return { ok: true, decls };
 }
 
+function findNextOpenBrace(css: string, from: number): number {
+  let quote: string | null = null;
+  for (let i = from; i < css.length; i += 1) {
+    const ch = css[i]!;
+    if (quote) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "{") return i;
+    if (ch === "}") return -2;
+  }
+  return quote !== null ? -3 : -1;
+}
+
 function parseRuleList(
   css: string,
   allowMedia: boolean,
+  counter: { total: number },
 ): { readonly ok: true; readonly rules: string[] } | CustomCssSanitizeError {
   const rules: string[] = [];
   let i = 0;
@@ -255,7 +450,13 @@ function parseRuleList(
     while (i < len && /\s/.test(css[i]!)) i += 1;
     if (i >= len) break;
 
-    const openBrace = css.indexOf("{", i);
+    const openBrace = findNextOpenBrace(css, i);
+    if (openBrace === -2) {
+      return { ok: false, error: "存在多余的闭合大括号 }。" };
+    }
+    if (openBrace === -3) {
+      return { ok: false, error: "CSS 选择器中存在未闭合的引号。" };
+    }
     if (openBrace === -1) {
       return { ok: false, error: "存在缺少大括号的 CSS 规则。" };
     }
@@ -295,17 +496,23 @@ function parseRuleList(
           error: `不支持的 @ 规则「${prelude.slice(0, 36)}」（仅允许基础响应式与明暗 @media）。`,
         };
       }
-      const nested = parseRuleList(inner, false);
+      const nested = parseRuleList(inner, false, counter);
       if (!nested.ok) return nested;
       if (nested.rules.length > 0) {
-        rules.push(`${prelude} { ${nested.rules.join(" ")} }`);
+        rules.push(`${prelude} {\n${nested.rules.join("\n")}\n}`);
       }
       continue;
     }
 
     const selectors = splitTopLevelCommas(prelude);
-    if (selectors.length === 0) {
-      return { ok: false, error: "选择器不能为空。" };
+    if (!selectors || selectors.length === 0) {
+      return { ok: false, error: "CSS 选择器格式无效或括号/引号未闭合。" };
+    }
+    if (selectors.length > CHECKOUT_CUSTOM_CSS_MAX_SELECTORS_PER_RULE) {
+      return {
+        ok: false,
+        error: `单条规则的选择器不能超过 ${CHECKOUT_CUSTOM_CSS_MAX_SELECTORS_PER_RULE} 个。`,
+      };
     }
     const scopedSelectors: string[] = [];
     for (const sel of selectors) {
@@ -316,9 +523,16 @@ function parseRuleList(
       scopedSelectors.push(scoped);
     }
 
-    const parsedDecls = parseDeclarations(inner);
+    const parsedDecls = parseDeclarations(inner, scopedSelectors);
     if (!parsedDecls.ok) return parsedDecls;
     if (parsedDecls.decls.length > 0) {
+      counter.total += 1;
+      if (counter.total > CHECKOUT_CUSTOM_CSS_MAX_RULES) {
+        return {
+          ok: false,
+          error: `自定义 CSS 规则数量不能超过 ${CHECKOUT_CUSTOM_CSS_MAX_RULES} 条。`,
+        };
+      }
       rules.push(`${scopedSelectors.join(", ")} { ${parsedDecls.decls.join(" ")} }`);
     }
   }
@@ -328,8 +542,8 @@ function parseRuleList(
 
 /**
  * Strictly validates, allowlist-filters, and scopes merchant custom CSS so it can
- * safely execute inside the checkout's CSP-nonce `<style>` tag with zero XSS or
- * external URL data-exfiltration risk.
+ * safely execute inside the checkout's CSP-nonce `<style>` tag with zero XSS,
+ * comment-resurrection bypass, scope-escape, or payment-integrity risk.
  */
 export function sanitizeCheckoutCustomCss(
   raw: string | null | undefined,
@@ -357,21 +571,27 @@ export function sanitizeCheckoutCustomCss(
 
   const stripped = stripCssComments(trimmed);
   if (stripped === null) {
-    return { ok: false, error: "CSS 注释 /* ... */ 未闭合。" };
+    return { ok: false, error: "CSS 注释 /* ... */ 或引号未闭合，或包含非法注释嵌套。" };
   }
-  if (FORBIDDEN_CSS_PATTERN.test(stripped)) {
+  if (FORBIDDEN_GLOBAL_PATTERN.test(stripped)) {
     return {
       ok: false,
-      error: "出于安全限制，自定义 CSS 禁止使用 url()、@import、@font-face、data: 或反斜杠转义。",
+      error:
+        "出于安全限制，自定义 CSS 禁止使用 url()、image()、@import、@font-face、!important、data: 或反斜杠转义。",
     };
   }
 
-  const parsed = parseRuleList(stripped, true);
+  const counter = { total: 0 };
+  const parsed = parseRuleList(stripped, true, counter);
   if (!parsed.ok) return parsed;
-  if (parsed.rules.length > 48) {
-    return { ok: false, error: "自定义 CSS 规则数量不能超过 48 条。" };
+  const output = parsed.rules.join("\n");
+  if (output.length > CHECKOUT_CUSTOM_CSS_MAX_OUTPUT_LENGTH) {
+    return { ok: false, error: "编译后的自定义 CSS 体积超过安全上限。" };
   }
-  return { ok: true, css: parsed.rules.join("\n") };
+  if (output.includes("/*") || output.includes("*/") || output.includes("<")) {
+    return { ok: false, error: "自定义 CSS 包含不安全标记。" };
+  }
+  return { ok: true, css: output };
 }
 
 export function normalizeCheckoutCustomCss(

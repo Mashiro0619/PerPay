@@ -1553,7 +1553,11 @@ export function parseCheckoutThemeJson(
       return { ok: false, error: "主题配置字段格式无效。" };
     }
     if (typeof root.name === "string" && root.name.trim()) {
-      name = root.name.trim().slice(0, 40);
+      const normalizedName = normalizeCheckoutOptionalText(root.name.trim().slice(0, 40), 40);
+      if (normalizedName === undefined) {
+        return { ok: false, error: "主题名称包含不允许的控制字符或格式无效。" };
+      }
+      name = normalizedName;
     }
     source = root.config as Record<string, unknown>;
   }

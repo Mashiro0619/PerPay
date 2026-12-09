@@ -156,12 +156,12 @@ function adjustLightnessForContrast(
   const hsl = rgbToHsl(hexToRgb(baseHex));
   let bestHex = baseHex;
   let bestRatio = contrastRatio(baseHex, targetBgHex);
-  for (let step = 1; step <= 40; step += 1) {
+  for (let step = 1; step <= 50; step += 1) {
     const delta = step * 0.02;
     const nextL =
       direction === "darken"
-        ? Math.max(0.06, hsl.l - delta)
-        : Math.min(0.94, hsl.l + delta);
+        ? Math.max(0.04, hsl.l - delta)
+        : Math.min(0.95, hsl.l + delta);
     const candidate = rgbToHex(hslToRgb({ h: hsl.h, s: hsl.s, l: nextL }));
     const ratio = contrastRatio(candidate, targetBgHex);
     if (ratio > bestRatio) {
@@ -175,24 +175,42 @@ function adjustLightnessForContrast(
   return bestHex;
 }
 
+function calibrateForForeground(
+  colorHex: string,
+  foregroundHex: "#ffffff" | "#111111",
+  minRatio = 4.5,
+): string {
+  if (contrastRatio(colorHex, foregroundHex) >= minRatio) return colorHex;
+  const direction = foregroundHex === "#ffffff" ? "darken" : "lighten";
+  const adjusted = adjustLightnessForContrast(colorHex, foregroundHex, minRatio, direction);
+  return adjusted;
+}
+
 function rgbaFromHex(hex: string, alpha: number): string {
   const { r, g, b } = hexToRgb(hex);
   const safeAlpha = Math.max(0, Math.min(1, Math.round(alpha * 1000) / 1000));
   return `rgba(${r}, ${g}, ${b}, ${safeAlpha})`;
 }
 
-function deriveGradientEnd(hex: string, mode: "light" | "dark"): string {
+function deriveGradientEnd(
+  hex: string,
+  mode: "light" | "dark",
+  foregroundHex: "#ffffff" | "#111111",
+): string {
   const hsl = rgbToHsl(hexToRgb(hex));
   // Keep analogous shift subtle (+12 deg max, or -14 deg toward cyan for blues 205..235)
   // so Alipay blue (#1677ff) becomes a rich oceanic royal blue instead of jarring purple.
   const hueShift = hsl.h >= 200 && hsl.h <= 232 ? -14 : 14;
   const shiftedHue = (hsl.h + hueShift + 360) % 360;
   const shiftedLightness =
-    mode === "light"
-      ? Math.max(0.18, Math.min(0.68, hsl.l - 0.1))
-      : Math.max(0.32, Math.min(0.8, hsl.l + 0.08));
+    foregroundHex === "#111111"
+      ? Math.min(0.88, Math.max(0.58, hsl.l + 0.06))
+      : mode === "light"
+        ? Math.max(0.18, Math.min(0.68, hsl.l - 0.1))
+        : Math.max(0.32, Math.min(0.8, hsl.l + 0.08));
   const shiftedSat = hsl.s < 0.08 ? hsl.s : Math.min(0.92, Math.max(0.35, hsl.s + 0.06));
-  return rgbToHex(hslToRgb({ h: shiftedHue, s: shiftedSat, l: shiftedLightness }));
+  const raw = rgbToHex(hslToRgb({ h: shiftedHue, s: shiftedSat, l: shiftedLightness }));
+  return calibrateForForeground(raw, foregroundHex, 4.5);
 }
 
 /**
@@ -203,7 +221,8 @@ export function calibrateQrForegroundColor(rawHex: string): string {
   const normalized = normalizeCheckoutHexColor(rawHex);
   if (!normalized) return "#2f2f2c";
   if (contrastRatio(normalized, "#ffffff") >= 8.0) return normalized;
-  return adjustLightnessForContrast(normalized, "#ffffff", 8.0, "darken");
+  const darkened = adjustLightnessForContrast(normalized, "#ffffff", 8.0, "darken");
+  return contrastRatio(darkened, "#ffffff") >= 8.0 ? darkened : "#2f2f2c";
 }
 
 export interface DerivedBrandPaletteMode {
@@ -300,7 +319,7 @@ export function deriveBrandColorPalette(rawHex: string): DerivedBrandPalette {
       accentSoft: rgbaFromHex(lightPrimary, 0.1),
       accentTint: rgbaFromHex(lightPrimary, 0.07),
       accentBorder: rgbaFromHex(lightPrimary, 0.28),
-      gradientEnd: deriveGradientEnd(lightPrimary, "light"),
+      gradientEnd: deriveGradientEnd(lightPrimary, "light", lightFg),
     },
     dark: {
       primary: darkPrimary,
@@ -310,7 +329,7 @@ export function deriveBrandColorPalette(rawHex: string): DerivedBrandPalette {
       accentSoft: rgbaFromHex(darkPrimary, 0.18),
       accentTint: rgbaFromHex(darkPrimary, 0.14),
       accentBorder: rgbaFromHex(darkPrimary, 0.38),
-      gradientEnd: deriveGradientEnd(darkPrimary, "dark"),
+      gradientEnd: deriveGradientEnd(darkPrimary, "dark", darkFg),
     },
   };
 }
@@ -379,7 +398,12 @@ export function buildCheckoutCustomThemeCss(
 
   if (brandHex) {
     const palette = deriveBrandColorPalette(brandHex);
-    const secondaryPalette = secondaryHex ? deriveBrandColorPalette(secondaryHex) : null;
+    const secondaryLight = secondaryHex
+      ? calibrateForForeground(secondaryHex, palette.light.primaryForeground, 4.5)
+      : palette.light.gradientEnd;
+    const secondaryDark = secondaryHex
+      ? calibrateForForeground(secondaryHex, palette.dark.primaryForeground, 4.5)
+      : palette.dark.gradientEnd;
     lightDecls.push(
       `--primary: ${palette.light.primary};`,
       `--primary-foreground: ${palette.light.primaryForeground};`,
@@ -390,7 +414,7 @@ export function buildCheckoutCustomThemeCss(
       `--checkout-accent-soft: ${palette.light.accentSoft};`,
       `--checkout-accent-tint: ${palette.light.accentTint};`,
       `--checkout-accent-border: ${palette.light.accentBorder};`,
-      `--checkout-gradient-end: ${secondaryPalette ? secondaryPalette.light.primary : palette.light.gradientEnd};`,
+      `--checkout-gradient-end: ${secondaryLight};`,
     );
     darkDecls.push(
       `--primary: ${palette.dark.primary};`,
@@ -402,7 +426,7 @@ export function buildCheckoutCustomThemeCss(
       `--checkout-accent-soft: ${palette.dark.accentSoft};`,
       `--checkout-accent-tint: ${palette.dark.accentTint};`,
       `--checkout-accent-border: ${palette.dark.accentBorder};`,
-      `--checkout-gradient-end: ${secondaryPalette ? secondaryPalette.dark.primary : palette.dark.gradientEnd};`,
+      `--checkout-gradient-end: ${secondaryDark};`,
     );
   } else if (secondaryHex) {
     const secondaryPalette = deriveBrandColorPalette(secondaryHex);
@@ -434,11 +458,24 @@ export function buildCheckoutCustomThemeCss(
   }
   if (darkDecls.length > 0) {
     rules.push(`:root.dark .checkout-page, :root.dark { ${darkDecls.join(" ")} }`);
+    rules.push(
+      `@media (prefers-color-scheme: dark) { :root:not([data-theme]) .checkout-page, :root:not([data-theme]) { ${darkDecls.join(" ")} } }`,
+    );
+  } else if (bgLightHex) {
+    // When only bgColorLight is customized, prevent light --card/#fff from overriding system dark mode before JS runs.
+    rules.push(
+      `@media (prefers-color-scheme: dark) { :root:not([data-theme]) .checkout-page, :root:not([data-theme]) { --background: var(--background-dark); --checkout-canvas-bg: var(--background-dark); --checkout-split-bg: oklch(0.175 0 0); --card: var(--card-dark); --foreground: var(--foreground-dark); --card-foreground: var(--card-foreground-dark); --muted-foreground: var(--muted-foreground-dark); --border: var(--border-dark); } }`,
+    );
   }
   if (input.customCss) {
     const sanitized = sanitizeCheckoutCustomCss(input.customCss);
     if (sanitized.ok && sanitized.css) {
       rules.push(sanitized.css);
+      // Non-overridable payment-integrity lock (user CSS cannot emit !important).
+      rules.push(
+        `[data-checkout-page] [data-qr-image], [data-checkout-page] [data-qr-trigger] { opacity: 1 !important; visibility: visible !important; filter: none !important; transform: none !important; }`,
+        `[data-checkout-page] [data-payable-amount] { opacity: 1 !important; visibility: visible !important; filter: none !important; }`,
+      );
     }
   }
   return rules.join("\n");

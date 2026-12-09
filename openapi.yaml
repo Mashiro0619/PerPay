@@ -13621,7 +13621,7 @@ components:
           required: [owner_type, owner_id]
           properties:
             owner_type: { type: string, enum: [site, theme, defaults] }
-            owner_id: { type: string }
+            owner_id: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$' }
     UpdateCheckoutThemeRequest:
       type: object
       additionalProperties: false

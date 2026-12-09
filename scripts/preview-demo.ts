@@ -23,8 +23,7 @@ import { assessWebhookAck } from "../src/notifications/model.ts";
 import { createApp, type AppDependencies } from "../src/http/app.ts";
 import { SettingsError } from "../src/settings/store.ts";
 import { systemAnalytics } from "../src/http/system-analytics.ts";
-import { renderCollectionCodeSvg } from "../src/http/web/collection-code.ts";
-import { isCheckoutQrCenterBadge, isCheckoutQrDotStyle } from "../src/shared/checkout-display.ts";
+import { CollectionCodeSvgCache } from "../src/http/web/collection-code.ts";
 import { OfficialUpdateChecker } from "../src/update/checker.ts";
 import { ActivityRecorder } from "../src/audit/activity.ts";
 import { createAsyncBackupHealthProvider } from "../src/backup/health.ts";
@@ -604,23 +603,34 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
             context.header("X-PerPay-Preview-Instance", previewInstanceId);
           }
         });
-        // Keep QR output non-payable after reopening the database as well, preserving customized dot & center badge styling.
+        const demoQrCache = new CollectionCodeSvgCache(24);
+        // Keep QR output non-payable after reopening the database as well, strictly using site-configured QR styling.
         preview.get("/api/public/v1/checkouts/:token/qr.svg", async context => {
-          const response = await publicApp.fetch(context.req.raw, context.env);
-          if (!response.ok) return response;
-          const headers = new Headers(response.headers);
-          headers.delete("content-length");
-          headers.delete("etag");
-          const rawDot = context.req.query("d");
-          const rawBadge = context.req.query("b");
-          const rawFg = context.req.query("fg");
-          const fgColor = rawFg && /^[0-9a-f]{6}$/i.test(rawFg) ? `#${rawFg.toLowerCase()}` : null;
-          const options = {
-            ...(isCheckoutQrDotStyle(rawDot) ? { dotStyle: rawDot } : {}),
-            ...(isCheckoutQrCenterBadge(rawBadge) ? { centerBadge: rawBadge } : {}),
-            ...(fgColor ? { fgColor } : {}),
-          };
-          return new Response(renderCollectionCodeSvg(DEMO_QR_TEXT, options), { headers });
+          const token = context.req.param("token");
+          let checkout;
+          try {
+            checkout = currentOrders.publicCheckout(token);
+          } catch {
+            return publicApp.fetch(context.req.raw, context.env);
+          }
+          if (!checkout || checkout.checkout.status !== "OPEN" || checkout.payment.status !== "UNPAID" || !checkout.paymentInstructions) {
+            return publicApp.fetch(context.req.raw, context.env);
+          }
+          const qrSvg = demoQrCache.render(DEMO_QR_TEXT, {
+            ...(checkout.display?.qr_dot_style ? { dotStyle: checkout.display.qr_dot_style } : {}),
+            ...(checkout.display?.qr_center_badge ? { centerBadge: checkout.display.qr_center_badge } : {}),
+            fgColor: checkout.display?.qr_fg_color ?? null,
+          });
+          return new Response(qrSvg, {
+            status: 200,
+            headers: {
+              "content-type": "image/svg+xml; charset=utf-8",
+              "cache-control": "no-store",
+              "x-content-type-options": "nosniff",
+              "cross-origin-resource-policy": "same-origin",
+              "content-security-policy": "default-src 'none'; style-src 'none'; sandbox",
+            },
+          });
         });
         preview.all("*", context => (context.req.path.startsWith("/checkout/") || context.req.path.startsWith("/api/public/") ? publicApp : app).fetch(context.req.raw, context.env));
         return { app: preview, activity: currentActivity, backupHealth: currentBackupHealth, close: async () => {

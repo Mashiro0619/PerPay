@@ -1387,7 +1387,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   app.post("/api/admin/v1/checkout-themes", adminSession, financialWrite, async (context) => {
     if (dependencies.demoMode) throw new HttpApiError(403, "demo_read_only", "当前操作不可用。");
     const body = await readJson(context, createCheckoutThemeInputSchema, MAX_SITE_JSON_BODY_BYTES);
-    const created = checkoutThemes.create(body, settingsAuditContext(context, dependencies));
+    const created = checkoutThemes.create(body, settingsAuditContext(context, dependencies), dependencies.clock?.() ?? Date.now());
     return context.json({ data: created }, 201);
   });
   app.get("/api/admin/v1/checkout-themes/:themeId", adminSession, (context) => {
@@ -1406,7 +1406,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       throw new HttpApiError(404, "checkout_theme_not_found", "收银台主题不存在。");
     }
     const body = await readJson(context, updateCheckoutThemeInputSchema, MAX_SITE_JSON_BODY_BYTES);
-    const result = checkoutThemes.update(themeId, body, settingsAuditContext(context, dependencies));
+    const result = checkoutThemes.update(themeId, body, settingsAuditContext(context, dependencies), dependencies.clock?.() ?? Date.now());
     return context.json({ data: result });
   });
   app.post("/api/admin/v1/checkout-themes/:themeId/sync", adminSession, financialWrite, async (context) => {
@@ -1416,7 +1416,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       throw new HttpApiError(404, "checkout_theme_not_found", "收银台主题不存在。");
     }
     const body = await readJson(context, syncCheckoutThemeInputSchema, 1024);
-    const result = checkoutThemes.syncBoundSites(themeId, body, settingsAuditContext(context, dependencies));
+    const result = checkoutThemes.syncBoundSites(themeId, body, settingsAuditContext(context, dependencies), dependencies.clock?.() ?? Date.now());
     return context.json({ data: result });
   });
   app.delete("/api/admin/v1/checkout-themes/:themeId", adminSession, financialWrite, async (context) => {
@@ -1426,18 +1426,35 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       throw new HttpApiError(404, "checkout_theme_not_found", "收银台主题不存在。");
     }
     const body = await readJson(context, deleteCheckoutThemeInputSchema, 1024);
-    const result = checkoutThemes.delete(themeId, body, settingsAuditContext(context, dependencies));
+    const result = checkoutThemes.delete(themeId, body, settingsAuditContext(context, dependencies), dependencies.clock?.() ?? Date.now());
     return context.json({ data: result });
   });
+
+  const isValidCheckoutAssetOwnerId = (ownerType: "site" | "theme" | "defaults", ownerId: string): boolean => {
+    if (ownerType === "defaults") return ownerId === "defaults";
+    if (ownerType === "site") return siteClientIdSchema.safeParse(ownerId).success;
+    return checkoutThemeIdSchema.safeParse(ownerId).success;
+  };
 
   app.get("/api/admin/v1/checkout-assets/:ownerType/:ownerId", adminSession, (context) => {
     const ownerTypeParsed = checkoutAssetOwnerTypeSchema.safeParse(context.req.param("ownerType"));
     const ownerIdParsed = checkoutAssetOwnerIdSchema.safeParse(context.req.param("ownerId"));
-    if (!ownerTypeParsed.success || !ownerIdParsed.success) {
+    if (
+      !ownerTypeParsed.success ||
+      !ownerIdParsed.success ||
+      !isValidCheckoutAssetOwnerId(ownerTypeParsed.data, ownerIdParsed.data)
+    ) {
       throw new HttpApiError(404, "checkout_asset_owner_not_found", "素材归属不存在。");
     }
     const ownerType = ownerTypeParsed.data;
     const ownerId = ownerIdParsed.data;
+    if (!checkoutThemes.ownerExists(ownerType, ownerId)) {
+      throw new HttpApiError(
+        404,
+        ownerType === "site" ? "site_not_found" : "checkout_asset_owner_not_found",
+        ownerType === "site" ? "业务网站不存在。" : "素材归属不存在。",
+      );
+    }
     const own = checkoutThemes.getAssetVersions(ownerType, ownerId);
     let effective = own;
     if (ownerType === "site" && dependencies.sites) {
@@ -1455,7 +1472,12 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     const ownerTypeParsed = checkoutAssetOwnerTypeSchema.safeParse(context.req.param("ownerType"));
     const ownerIdParsed = checkoutAssetOwnerIdSchema.safeParse(context.req.param("ownerId"));
     const kindParsed = checkoutAssetKindSchema.safeParse(context.req.param("kind"));
-    if (!ownerTypeParsed.success || !ownerIdParsed.success || !kindParsed.success) {
+    if (
+      !ownerTypeParsed.success ||
+      !ownerIdParsed.success ||
+      !kindParsed.success ||
+      !isValidCheckoutAssetOwnerId(ownerTypeParsed.data, ownerIdParsed.data)
+    ) {
       throw new HttpApiError(404, "checkout_asset_not_found", "收银台素材不存在。");
     }
     const ownerType = ownerTypeParsed.data;
@@ -1489,7 +1511,12 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     const ownerTypeParsed = checkoutAssetOwnerTypeSchema.safeParse(context.req.param("ownerType"));
     const ownerIdParsed = checkoutAssetOwnerIdSchema.safeParse(context.req.param("ownerId"));
     const kindParsed = checkoutAssetKindSchema.safeParse(context.req.param("kind"));
-    if (!ownerTypeParsed.success || !ownerIdParsed.success || !kindParsed.success) {
+    if (
+      !ownerTypeParsed.success ||
+      !ownerIdParsed.success ||
+      !kindParsed.success ||
+      !isValidCheckoutAssetOwnerId(ownerTypeParsed.data, ownerIdParsed.data)
+    ) {
       throw new HttpApiError(404, "checkout_asset_owner_not_found", "素材归属或类型无效。");
     }
     const mediaType = (context.req.header("content-type") ?? "").split(";")[0]?.trim().toLowerCase();
@@ -1504,6 +1531,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       kindParsed.data,
       new Uint8Array(body),
       settingsAuditContext(context, dependencies),
+      dependencies.clock?.() ?? Date.now(),
     );
     return context.json({ data: saved });
   });
@@ -1515,7 +1543,12 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     const ownerTypeParsed = checkoutAssetOwnerTypeSchema.safeParse(context.req.param("ownerType"));
     const ownerIdParsed = checkoutAssetOwnerIdSchema.safeParse(context.req.param("ownerId"));
     const kindParsed = checkoutAssetKindSchema.safeParse(context.req.param("kind"));
-    if (!ownerTypeParsed.success || !ownerIdParsed.success || !kindParsed.success) {
+    if (
+      !ownerTypeParsed.success ||
+      !ownerIdParsed.success ||
+      !kindParsed.success ||
+      !isValidCheckoutAssetOwnerId(ownerTypeParsed.data, ownerIdParsed.data)
+    ) {
       throw new HttpApiError(404, "checkout_asset_owner_not_found", "素材归属或类型无效。");
     }
     checkoutThemes.deleteAsset(
@@ -1523,6 +1556,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       ownerIdParsed.data,
       kindParsed.data,
       settingsAuditContext(context, dependencies),
+      dependencies.clock?.() ?? Date.now(),
     );
     return context.body(null, 204);
   });
