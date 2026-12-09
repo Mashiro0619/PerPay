@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 
 import { AppDatabase } from "../src/database/database.ts";
-import { BASELINE_V53_MIGRATION, migrationChecksum } from "../src/database/migrations.ts";
+import { BASELINE_V54_MIGRATION, migrationChecksum } from "../src/database/migrations.ts";
 import { RuntimeSettingsService, RuntimeSettingsStore } from "../src/settings/index.ts";
 import { PROVIDER_TIMING_DEFAULTS } from "../src/settings/provider-defaults.ts";
 import { createV1Database } from "./v1-schema-fixture.ts";
@@ -31,13 +31,13 @@ function baselineDatabase(databasePath: string, started = false): void {
     connection.exec(
       "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, checksum TEXT, applied_at TEXT NOT NULL) STRICT",
     );
-    connection.exec(BASELINE_V53_MIGRATION.sql);
+    connection.exec(BASELINE_V54_MIGRATION.sql);
     connection.prepare(
       "INSERT INTO schema_migrations VALUES (?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
     ).run(
-      BASELINE_V53_MIGRATION.version,
-      BASELINE_V53_MIGRATION.name,
-      migrationChecksum(BASELINE_V53_MIGRATION),
+      BASELINE_V54_MIGRATION.version,
+      BASELINE_V54_MIGRATION.name,
+      migrationChecksum(BASELINE_V54_MIGRATION),
     );
     if (started) {
       connection.exec(
@@ -120,8 +120,8 @@ describe("provider timing defaults", () => {
         const applied = database.read((connection) => connection.prepare(
           "SELECT version FROM schema_migrations ORDER BY version",
         ).all());
-        assert.equal(applied.length, 53);
-        assert.equal(Number(applied.at(-1)!.version), 53);
+        assert.equal(applied.length, 54);
+        assert.equal(Number(applied.at(-1)!.version), 54);
         assert.equal(database.integrityCheck().ok, true);
       } finally {
         database.close();

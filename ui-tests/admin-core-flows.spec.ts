@@ -142,17 +142,47 @@ test.describe("admin core flows & visual verification", () => {
       await expect(dirtyRegion).toBeHidden();
     }
 
-    // Checkout Studio standalone route via SiteContextBar (isolated viewport & theme preview controls stay interactive even in readonly mode)
+    // Checkout Studio standalone route via SiteContextBar (1:1 real CheckoutApp iframe + isolated viewport & theme controls stay interactive even in readonly mode)
     await page.getByRole("navigation", { name: "单站点导航" }).getByRole("link", { name: "收银台" }).click();
     await waitPageReady(page);
+    const cspViolations: string[] = [];
+    await page.exposeFunction("__recordStudioCspViolation", (info: string) => {
+      cspViolations.push(info);
+    });
+    await page.evaluate(() => {
+      document.addEventListener("securitypolicyviolation", (e) => {
+        (window as unknown as { __recordStudioCspViolation?: (v: string) => void }).__recordStudioCspViolation?.(
+          `parent:${e.violatedDirective}:${e.blockedURI}`,
+        );
+      });
+    });
     const preview = page.getByLabel("收银台实时效果预览");
     await expect(preview).toBeVisible();
+    const previewIframe = page.locator("iframe[data-checkout-preview-iframe]");
+    await expect(previewIframe).toBeVisible();
+    const previewFrame = page.frameLocator("iframe[data-checkout-preview-iframe]");
+    await expect(previewFrame.locator("[data-checkout-page]")).toBeVisible();
+    await expect(previewFrame.locator("[data-payable-amount]")).toBeVisible();
     await capture(page, "07-checkout-studio-desktop-light");
+
     await page.getByRole("button", { name: "深色预览" }).click();
     await expect(preview).toHaveAttribute("data-preview-theme", "dark");
+    await expect(previewFrame.locator("html")).toHaveClass(/dark/);
     await capture(page, "07-checkout-studio-preview-dark");
-    await page.getByRole("button", { name: "手机端预览" }).click();
+
+    await page.getByRole("button", { name: "手机预览" }).click();
+    await expect(preview).toHaveAttribute("data-preview-viewport", "mobile");
     await capture(page, "07-checkout-studio-mobile-dark");
+
+    // Verify Theme Library dialog opens cleanly
+    const themeLibButton = page.getByRole("button", { name: "主题库" });
+    if (await themeLibButton.isVisible()) {
+      await themeLibButton.click();
+      await expect(page.getByRole("dialog", { name: "收银台主题库" })).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("dialog", { name: "收银台主题库" })).toBeHidden();
+    }
+    expect(cspViolations).toEqual([]);
 
     // Work items, Notifications, Ledger, Reconciliation, Sites, Accounts, System, Settings screenshots
     for (const [slug, path] of [

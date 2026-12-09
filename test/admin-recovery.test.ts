@@ -187,7 +187,7 @@ describe("offline administrator recovery", () => {
     assert.equal(result.status, 0, result.stderr); assert.match(result.stdout, /已重设/); assert.equal((result.stdout + result.stderr).includes(secret), false);
   });
 
-  it("refuses pre-v53 databases cleanly before attempting v53 audit writes", async (context) => {
+  it("refuses pre-latest databases cleanly before attempting offline recovery audit writes", async (context) => {
     const directory = temp(context);
     const dbPath = join(directory, "perpay.sqlite3");
     const legacy = createV1Database(dbPath, { schemaVersion: 52 });
@@ -197,7 +197,7 @@ describe("offline administrator recovery", () => {
       (error: unknown) => {
         assert.ok(error instanceof AdminRecoveryError);
         assert.match(error.message, /v52/);
-        assert.match(error.message, /v53/);
+        assert.match(error.message, /v54/);
         return true;
       },
     );

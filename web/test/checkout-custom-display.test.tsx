@@ -331,4 +331,146 @@ describe("admin-customizable checkout display and copy", () => {
     expect(htmlClosed).not.toContain("data-checkout-terminal-note");
     expect(htmlClosed).not.toContain("该订单已关闭");
   });
+
+  it("supports banner, receipt, and split_reverse layouts with surface/card/corner/font/button/QR frame attributes", () => {
+    const bannerRender = render(
+      <CheckoutApp
+        initial={makeInitial(
+          makeOrder(
+            {},
+            {
+              desktop_layout: "banner",
+              surface_style: "gradient",
+              card_style: "glass",
+              corner_style: "soft",
+              font_style: "serif",
+              button_style: "gradient",
+              button_pill: true,
+              qr_frame_style: "standee",
+              qr_center_badge: "logo",
+              logo_version: "abc123def456",
+              banner_version: "ba0123456789",
+            },
+          ),
+          {
+            assetBaseUrl: "/api/public/v1/checkouts/pct1_custom/assets",
+            logoBaseUrl: "/api/public/v1/checkouts/pct1_custom/logo.png",
+          },
+        )}
+      />,
+    );
+    const page = bannerRender.container.querySelector("[data-checkout-page]")!;
+    expect(page).toHaveAttribute("data-desktop-layout", "banner");
+    expect(page).toHaveAttribute("data-surface-style", "gradient");
+    expect(page).toHaveAttribute("data-card-style", "glass");
+    expect(page).toHaveAttribute("data-corner-style", "soft");
+    expect(page).toHaveAttribute("data-font-style", "serif");
+    expect(page).toHaveAttribute("data-button-style", "gradient");
+    expect(page).toHaveAttribute("data-button-pill", "true");
+    expect(page).toHaveAttribute("data-qr-frame-style", "standee");
+    expect(bannerRender.container.querySelector("[data-checkout-banner-image]")).toHaveAttribute(
+      "src",
+      "/api/public/v1/checkouts/pct1_custom/assets/banner?v=ba0123456789",
+    );
+    expect(bannerRender.container.querySelector(".checkout-qr-logo-badge")).not.toBeNull();
+    // Banner layout renders merchant branding inside .checkout-banner, omitting duplicate topbar brand header.
+    expect(bannerRender.container.querySelector("header .checkout-brand")).toBeNull();
+    bannerRender.unmount();
+
+    const receiptRender = render(
+      <CheckoutApp initial={makeInitial(makeOrder({}, { desktop_layout: "receipt" }))} />,
+    );
+    expect(receiptRender.container.querySelector("[data-checkout-page]")).toHaveAttribute(
+      "data-desktop-layout",
+      "receipt",
+    );
+    expect(receiptRender.container.querySelector("[data-checkout-layout]")).not.toHaveAttribute(
+      "data-two-column",
+    );
+    receiptRender.unmount();
+
+    const reversedRender = render(
+      <CheckoutApp
+        initial={makeInitial(makeOrder({}, { desktop_layout: "split", split_reverse: true }))}
+      />,
+    );
+    const reversedPage = reversedRender.container.querySelector("[data-checkout-page]")!;
+    expect(reversedPage).toHaveAttribute("data-split-active", "true");
+    expect(reversedPage).toHaveAttribute("data-split-reverse", "true");
+    reversedRender.unmount();
+  });
+
+  it("renders rich blocks (trust badges, highlights, native FAQ, custom headings, footer, confirmed guide, block reordering) and distinct mobile CTA hierarchy", () => {
+    const order = makeOrder(
+      {},
+      {
+        subtitle: "7×24 小时自动发货",
+        pay_heading: "支付宝安全收银",
+        query_button_label: "立即核验到账",
+        footer_text: "由星河商城提供售后服务",
+        notice: "请勿修改转账金额",
+        notice_tone: "warning",
+        trust_badges: ["官方直连", "秒级到账"],
+        highlights: ["全自动发货", "支持 7 天售后"],
+        faq: [{ q: "多久到账？", a: "支付后 5 秒内自动确认。" }],
+        summary_blocks: ["faq", "notice", "highlights", "order_meta", "breakdown", "trust_badges"],
+      },
+    );
+    const { container, unmount } = render(<CheckoutApp initial={makeInitial(order)} />);
+
+    expect(container).toHaveTextContent("7×24 小时自动发货");
+    expect(container).toHaveTextContent("支付宝安全收银");
+    expect(container).toHaveTextContent("由星河商城提供售后服务");
+    expect(container.querySelector("[data-checkout-custom-notice]")).toHaveAttribute(
+      "data-notice-tone",
+      "warning",
+    );
+    expect(container).toHaveTextContent("官方直连");
+    expect(container).toHaveTextContent("全自动发货");
+    expect(container.querySelector('[data-checkout-faq] [data-slot="collapsible-trigger"]')).toHaveTextContent("多久到账？");
+
+    // Reordered summary blocks place FAQ before product details.
+    const faqEl = container.querySelector("[data-checkout-faq]")!;
+    const productEl = container.querySelector("[data-product-name]")!;
+    expect(
+      faqEl.compareDocumentPosition(productEl) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    // Mobile CTA hierarchy: Alipay launch is primary solid CTA; query button is distinct secondary outline button on mobile and primary on desktop.
+    const alipayBtn = container.querySelector("[data-alipay-launch]")!;
+    const queryBtn = screen.getByRole("button", { name: "立即核验到账" });
+    expect(alipayBtn).toHaveClass("checkout-primary-btn");
+    expect(queryBtn).toHaveAttribute("data-variant", "outline");
+    expect(queryBtn).toHaveClass("checkout-desktop-primary");
+    unmount();
+
+    // Confirmed guide card renders on CONFIRMED orders.
+    const confirmedOrder = makeOrder(
+      {
+        payment_instructions: null,
+        checkout: {
+          status: "CLOSED",
+          expires_at: new Date(epoch + 1000).toISOString(),
+          closed_at: new Date(epoch).toISOString(),
+        },
+        payment: { status: "CONFIRMED", basis: "INFERRED", received_amount_cents: 1901 },
+      },
+      {
+        confirmed_guide: {
+          title: "激活码已发放",
+          body: "请前往会员中心领取卡密。",
+          cta_label: "前往领取",
+          cta_url: "https://shop.example.com/redeem",
+        },
+      },
+    );
+    const confirmedRender = render(<CheckoutApp initial={makeInitial(confirmedOrder)} />);
+    expect(confirmedRender.container).toHaveTextContent("激活码已发放");
+    expect(confirmedRender.container).toHaveTextContent("请前往会员中心领取卡密。");
+    expect(screen.getByRole("link", { name: /前往领取/ })).toHaveAttribute(
+      "href",
+      "https://shop.example.com/redeem",
+    );
+    confirmedRender.unmount();
+  });
 });

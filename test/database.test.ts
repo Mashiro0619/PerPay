@@ -290,13 +290,13 @@ describe("AppDatabase", () => {
         inspect.close();
       }
 
-      // Reopening with valid v53 subsequently upgrades the untouched v51 DB cleanly.
+      // Reopening with valid migrations subsequently upgrades the untouched v51 DB cleanly.
       const upgraded = await AppDatabase.open(databasePath);
       try {
         assert.equal(upgraded.integrityCheck().ok, true);
         assert.equal(
           upgraded.read((connection) => Number((connection.prepare("SELECT max(version) AS version FROM schema_migrations").get() as { version: bigint }).version)),
-          53,
+          54,
         );
       } finally {
         upgraded.close();

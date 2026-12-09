@@ -9,6 +9,7 @@ import {
 } from "../src/database/legacy-manifest.ts";
 import {
   BASELINE_V53_MIGRATION,
+  BASELINE_V54_MIGRATION,
   UPGRADE_MIGRATIONS,
   migrationChecksum,
   migrations,
@@ -54,7 +55,7 @@ describe("published migration catalog", () => {
     }
     assert.deepEqual(
       UPGRADE_MIGRATIONS.map((migration) => migration.version),
-      [52, 53],
+      [52, 53, 54],
     );
     assert.equal(
       migrationChecksum(UPGRADE_MIGRATIONS[0]!),
@@ -64,20 +65,21 @@ describe("published migration catalog", () => {
       migrationChecksum(UPGRADE_MIGRATIONS[1]!),
       "c5b7bb16f1d19cd106dce1c95db1fe6d35f1d418a29432f607259570ffb47176",
     );
+    assert.match(migrationChecksum(UPGRADE_MIGRATIONS[2]!), /^[0-9a-f]{64}$/);
   });
 
-  it("keeps database compatibility pinned to v1.0.0+ (51..53)", () => {
-    assert.deepEqual(DATABASE_COMPATIBILITY, { minimum: 51, maximum: 53 });
+  it("keeps database compatibility pinned to v1.0.0+ (51..54)", () => {
+    assert.deepEqual(DATABASE_COMPATIBILITY, { minimum: 51, maximum: 54 });
     assert.equal(DATABASE_COMPATIBILITY.maximum, migrations.at(-1)?.version);
-    assert.equal(BASELINE_V53_MIGRATION.version, DATABASE_COMPATIBILITY.maximum);
-    assert.equal(BASELINE_V53_MIGRATION.name, "v53_baseline");
+    assert.equal(BASELINE_V54_MIGRATION.version, DATABASE_COMPATIBILITY.maximum);
+    assert.equal(BASELINE_V54_MIGRATION.name, "v54_baseline");
   });
 
-  it("matches v53 baseline catalog byte-for-byte with upgraded v1.0.0 (v51) and v1.1.0 (v52) schemas", () => {
+  it("matches v54 baseline catalog byte-for-byte with upgraded v1.0.0 (v51), v1.1.0 (v52), and v53 baseline schemas", () => {
     const fresh = new DatabaseSync(":memory:", { enableForeignKeyConstraints: true, readBigInts: true });
     try {
       fresh.exec(APP_LEASE_DDL);
-      fresh.exec(BASELINE_V53_MIGRATION.sql);
+      fresh.exec(BASELINE_V54_MIGRATION.sql);
       const baselineCatalog = schemaCatalog(fresh);
 
       for (const startVersion of [51, 52] as const) {
@@ -98,6 +100,21 @@ describe("published migration catalog", () => {
         } finally {
           legacy.owner.close();
         }
+      }
+
+      const v53Baseline = new DatabaseSync(":memory:", { enableForeignKeyConstraints: true, readBigInts: true });
+      try {
+        v53Baseline.exec(APP_LEASE_DDL);
+        v53Baseline.exec(BASELINE_V53_MIGRATION.sql);
+        v53Baseline.exec("PRAGMA foreign_keys = OFF;");
+        for (const migration of UPGRADE_MIGRATIONS.filter((item) => item.version > 53)) {
+          v53Baseline.exec(migration.sql);
+        }
+        assert.deepEqual(v53Baseline.prepare("PRAGMA foreign_key_check").all(), []);
+        v53Baseline.exec("PRAGMA foreign_keys = ON;");
+        assert.equal(schemaCatalog(v53Baseline), baselineCatalog);
+      } finally {
+        v53Baseline.close();
       }
     } finally {
       fresh.close();
