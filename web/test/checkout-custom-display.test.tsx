@@ -473,4 +473,113 @@ describe("admin-customizable checkout display and copy", () => {
     );
     confirmedRender.unmount();
   });
+
+  it("handles showcase cover, empty-summary brand preservation, inline actions reordering, logo QR overlay with hidden brand, and blob QR recovery", () => {
+    // 1. Showcase with banner cover + show_brand=false keeps cover intact without rendering brand header.
+    const showcaseCover = render(
+      <CheckoutApp
+        initial={makeInitial(
+          makeOrder(
+            {},
+            {
+              desktop_layout: "showcase",
+              show_brand: false,
+              banner_version: "c0a123456789",
+            },
+          ),
+          { assetBaseUrl: "/api/public/v1/checkouts/pct1_custom/assets" },
+        )}
+      />,
+    );
+    expect(showcaseCover.container.querySelector("[data-checkout-page]")).toHaveAttribute(
+      "data-has-showcase-cover",
+      "true",
+    );
+    expect(showcaseCover.container.querySelector(".checkout-showcase-cover")).not.toBeNull();
+    expect(showcaseCover.container.querySelector(".checkout-brand")).toBeNull();
+    showcaseCover.unmount();
+
+    // 2. Showcase with all summary panels hidden still preserves topbar brand!
+    const showcaseNoSummary = render(
+      <CheckoutApp
+        initial={makeInitial(
+          makeOrder(
+            {},
+            {
+              desktop_layout: "showcase",
+              show_brand: true,
+              show_product_name: false,
+              show_merchant_order_no: false,
+              show_amount_adjustment: false,
+            },
+          ),
+        )}
+      />,
+    );
+    expect(showcaseNoSummary.container.querySelector("[data-checkout-summary]")).toBeNull();
+    expect(showcaseNoSummary.container.querySelector("header .checkout-brand")).not.toBeNull();
+    showcaseNoSummary.unmount();
+
+    // 3. Reordering "actions" above "qr" uses data-checkout-inline-actions instead of CardFooter data-checkout-actions.
+    const inlineActions = render(
+      <CheckoutApp
+        initial={makeInitial(
+          makeOrder(
+            {},
+            {
+              desktop_layout: "showcase",
+              payment_blocks: ["header", "amount", "actions", "qr", "instructions"],
+            },
+          ),
+        )}
+      />,
+    );
+    const payment = inlineActions.container.querySelector("[data-checkout-payment]")!;
+    expect(payment.querySelector('[data-checkout-inline-actions="true"]')).not.toBeNull();
+    expect(inlineActions.container.querySelector("[data-checkout-layout] > [data-checkout-actions]")).toBeNull();
+    inlineActions.unmount();
+
+    // 4. qr_center_badge="logo" with show_brand=false still renders QR center logo overlay.
+    const hiddenBrandLogoQr = render(
+      <CheckoutApp
+        initial={makeInitial(
+          makeOrder(
+            {},
+            {
+              show_brand: false,
+              qr_center_badge: "logo",
+              logo_version: "a0b123456789",
+            },
+          ),
+          { logoBaseUrl: "/api/public/v1/checkouts/pct1_custom/logo.png" },
+        )}
+      />,
+    );
+    expect(hiddenBrandLogoQr.container.querySelector(".checkout-qr-logo-badge")).not.toBeNull();
+    hiddenBrandLogoQr.unmount();
+
+    // 5. Blob QR URL recovers automatically when initial.qrUrl changes without appending ?retry=.
+    const initialBlob = makeInitial(makeOrder(), {
+      previewMode: true,
+      qrUrl: "blob:http://127.0.0.1:6193/first-qr",
+    });
+    const { container, rerender, unmount } = render(<CheckoutApp initial={initialBlob} />);
+    const qrImg = container.querySelector("[data-qr-image]") as HTMLImageElement;
+    expect(qrImg).not.toBeNull();
+    fireEvent.error(qrImg);
+    expect(container.querySelector("[data-qr-image]")).toBeNull();
+
+    rerender(
+      <CheckoutApp
+        initial={makeInitial(makeOrder(), {
+          previewMode: true,
+          qrUrl: "blob:http://127.0.0.1:6193/second-qr",
+        })}
+      />,
+    );
+    const recoveredImg = container.querySelector("[data-qr-image]") as HTMLImageElement;
+    expect(recoveredImg).not.toBeNull();
+    expect(recoveredImg.getAttribute("src")).toBe("blob:http://127.0.0.1:6193/second-qr");
+    unmount();
+  });
 });

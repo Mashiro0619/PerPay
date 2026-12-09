@@ -22,6 +22,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
 } from "react";
@@ -348,13 +349,21 @@ export function CheckoutApp({
   const showAlipayLaunch = display.show_alipay_launch;
   const showThemeToggle = display.show_theme_toggle;
   const awaitingStartup = state.visual === "UNPAID" && !state.initialized;
+  const isPreviewLoadingQr = Boolean(
+    isPreview &&
+      state.visual === "UNPAID" &&
+      !state.suspended &&
+      order?.payment_instructions &&
+      state.qrAvailable &&
+      !initial.qrUrl,
+  );
   const canPay =
     state.initialized &&
     state.visual === "UNPAID" &&
     !state.suspended &&
     !!order?.payment_instructions &&
     state.qrAvailable &&
-    !!initial.qrUrl;
+    (!!initial.qrUrl || isPreviewLoadingQr);
   const directLaunchUrl = order?.payment_instructions?.collection_code_payload
     ? alipayQrLaunchUrl(order.payment_instructions.collection_code_payload)
     : null;
@@ -362,16 +371,18 @@ export function CheckoutApp({
     showAlipayLaunch &&
     canPay &&
     (directLaunchUrl !== null || Boolean(initial.alipayLaunchAvailable));
+  const isInlineQrUri =
+    initial.qrUrl.startsWith("blob:") || initial.qrUrl.startsWith("data:");
   const qrSource =
     initial.qrUrl +
-    (qrRetry
+    (qrRetry && !isInlineQrUri
       ? (initial.qrUrl.includes("?") ? "&" : "?") + "retry=" + qrRetry
       : "");
   const qrLogoOverlayUrl =
     display.qr_center_badge === "logo" && logoUrl && !logoFailed ? logoUrl : null;
   const download = useQrDownload(
     qrImage,
-    canPay && !qrFailed,
+    canPay && !isPreviewLoadingQr && !qrFailed,
     systemName,
     messages.qr,
     {
@@ -383,18 +394,41 @@ export function CheckoutApp({
   function studioTargetProps(target: CheckoutStudioTarget) {
     if (!isPreview || !previewInteractive) return {};
     return {
+      tabIndex: 0,
       "data-studio-target": target,
       "data-studio-label": STUDIO_TARGET_LABELS[target],
       "data-studio-active": previewActiveTarget === target ? "true" : undefined,
-      onClickCapture: (event: MouseEvent<HTMLElement>) => {
+      onClick: (event: MouseEvent<HTMLElement>) => {
+        const hit =
+          event.target instanceof Element
+            ? event.target.closest("[data-studio-target]")
+            : null;
+        if (hit && hit !== event.currentTarget) return;
         event.preventDefault();
         event.stopPropagation();
         onPreviewSelect?.(target);
       },
-      onDoubleClickCapture: (event: MouseEvent<HTMLElement>) => {
+      onDoubleClick: (event: MouseEvent<HTMLElement>) => {
+        const hit =
+          event.target instanceof Element
+            ? event.target.closest("[data-studio-target]")
+            : null;
+        if (hit && hit !== event.currentTarget) return;
         event.preventDefault();
         event.stopPropagation();
         onPreviewEdit?.(target);
+      },
+      onKeyDown: (event: KeyboardEvent<HTMLElement>) => {
+        if (event.target !== event.currentTarget) return;
+        if (event.key === "Enter") {
+          event.preventDefault();
+          event.stopPropagation();
+          onPreviewEdit?.(target);
+        } else if (event.key === " ") {
+          event.preventDefault();
+          event.stopPropagation();
+          onPreviewSelect?.(target);
+        }
       },
     };
   }
@@ -478,6 +512,10 @@ export function CheckoutApp({
     setLogoFailed(false);
   }, [logoUrl]);
   useEffect(() => {
+    setQrFailed(false);
+    setQrRetry(0);
+  }, [initial.qrUrl]);
+  useEffect(() => {
     if (download.message) setCopyToast("");
   }, [download.message]);
   useEffect(() => {
@@ -490,7 +528,7 @@ export function CheckoutApp({
       return;
     }
     const subject =
-      order && showMerchantOrderNo && order.merchant_order_no
+      state.visual !== "UNAVAILABLE" && order && showMerchantOrderNo && order.merchant_order_no
         ? order.merchant_order_no
         : copy.heading;
     document.title = messages.pageTitle(subject, systemName);
@@ -1076,7 +1114,12 @@ export function CheckoutApp({
   );
 
   const embedsBrandInCard = Boolean(
-    order && (isBannerLayout || isShowcaseLayout || isTerminalLayout || isCashierLayout || isReceiptLayout),
+    order &&
+      (isBannerLayout ||
+        (isShowcaseLayout && hasSummaryPanel) ||
+        isTerminalLayout ||
+        isCashierLayout ||
+        isReceiptLayout),
   );
   const showTopbarBrand = showBrand && !embedsBrandInCard;
   const hasHeader =
@@ -1217,7 +1260,9 @@ export function CheckoutApp({
               <span className="truncate font-semibold text-foreground">{systemName}</span>
             </span>
           )}
-          <span className="hidden text-muted-foreground/60 sm:inline">//</span>
+          {showBrand && (
+            <span className="hidden text-muted-foreground/60 sm:inline">//</span>
+          )}
           <span className="hidden truncate text-[11px] uppercase tracking-wider text-muted-foreground sm:inline">
             {canPay ? "ALIPAY_DIRECT" : state.visual}
           </span>
@@ -1236,8 +1281,11 @@ export function CheckoutApp({
     ) : null;
 
   const cashierRibbonElement =
-    isCashierLayout && order ? (
-      <div className="checkout-cashier-ribbon" {...studioTargetProps("brand")}>
+    isCashierLayout && order && (showBrand || hasOrderNumber) ? (
+      <div
+        className={cn("checkout-cashier-ribbon", !showBrand && "hidden sm:flex")}
+        {...studioTargetProps("brand")}
+      >
         <div className="flex min-w-0 items-center gap-2.5">
           {showBrand && (
             <>
@@ -1588,35 +1636,49 @@ export function CheckoutApp({
             </div>
           )}
           <div className="checkout-qr-box">
-            <Button
-              type="button"
-              variant="ghost"
-              className="checkout-qr-trigger h-auto min-h-0 border-0 bg-transparent! p-0 hover:bg-transparent!"
-              aria-haspopup="dialog"
-              aria-label={messages.qr.triggerAria}
-              title={messages.qr.triggerTitle}
-              data-qr-trigger
-              onClick={(event) => openQrDialog(event.currentTarget)}
-            >
-              <img
-                ref={qrImage}
-                src={qrSource}
-                width={240}
-                height={240}
-                fetchPriority="high"
-                className="block h-auto max-w-full bg-white"
-                alt={messages.qr.alt}
-                data-qr-image
-                onLoad={() => setQrFailed(false)}
-                onError={() => {
-                  setQrFailed(true);
-                  setExpanded(false);
-                }}
-              />
-            </Button>
-            {qrLogoOverlayUrl && (
+            {isPreviewLoadingQr ? (
+              <div
+                className="flex size-[200px] items-center justify-center rounded-md bg-muted/40 text-muted-foreground md:size-[224px]"
+                aria-hidden="true"
+              >
+                <QrCode className="size-10 opacity-35" />
+              </div>
+            ) : (
+              <Button
+                type="button"
+                variant="ghost"
+                className="checkout-qr-trigger h-auto min-h-0 border-0 bg-transparent! p-0 hover:bg-transparent!"
+                aria-haspopup="dialog"
+                aria-label={messages.qr.triggerAria}
+                title={messages.qr.triggerTitle}
+                data-qr-trigger
+                onClick={(event) => openQrDialog(event.currentTarget)}
+              >
+                <img
+                  ref={qrImage}
+                  src={qrSource}
+                  width={240}
+                  height={240}
+                  fetchPriority="high"
+                  className="block h-auto max-w-full bg-white"
+                  alt={messages.qr.alt}
+                  data-qr-image
+                  onLoad={() => setQrFailed(false)}
+                  onError={() => {
+                    setQrFailed(true);
+                    setExpanded(false);
+                  }}
+                />
+              </Button>
+            )}
+            {qrLogoOverlayUrl && !isPreviewLoadingQr && (
               <span className="checkout-qr-logo-badge" aria-hidden="true">
-                <img src={qrLogoOverlayUrl} alt="" />
+                <img
+                  ref={!showBrand ? brandLogoImage : undefined}
+                  src={qrLogoOverlayUrl}
+                  alt=""
+                  onError={() => setLogoFailed(true)}
+                />
               </span>
             )}
           </div>
@@ -1679,6 +1741,7 @@ export function CheckoutApp({
             setQrFailed(true);
             setExpanded(false);
           }}
+          onLogoError={() => setLogoFailed(true)}
         />
       </div>
     );
@@ -1716,19 +1779,22 @@ export function CheckoutApp({
       <div
         className="checkout-inline-actions flex w-full flex-col items-stretch gap-2"
         data-checkout-actions
+        data-checkout-inline-actions="true"
         {...studioTargetProps("actions")}
       >
         {actionsContent}
-        <p
-          className={cn(
-            "checkout-action-feedback text-center text-sm text-muted-foreground transition-opacity duration-(--motion-fast)",
-            !(launchHint || (!state.busy && state.feedback)) && "sr-only",
-          )}
-          role="status"
-          data-checkout-action-feedback
-        >
-          {launchHint || state.feedback}
-        </p>
+        <div className="mt-1 flex min-h-[2.25rem] w-full items-start justify-center">
+          <p
+            className={cn(
+              "checkout-action-feedback text-center text-sm text-muted-foreground transition-opacity duration-(--motion-fast)",
+              !(launchHint || (!state.busy && state.feedback)) && "sr-only",
+            )}
+            role="status"
+            data-checkout-action-feedback
+          >
+            {launchHint || state.feedback}
+          </p>
+        </div>
       </div>
     );
   }
@@ -2163,6 +2229,9 @@ export function CheckoutApp({
             order
               ? cn(
                   "gap-3 py-0 [--card-spacing:0px] md:gap-3.5 md:py-(--card-spacing) md:[--card-spacing:--spacing(6)]",
+                  !useTwoColumns &&
+                    ((showBannerArea && !isSplitDesktop) || isTerminalLayout) &&
+                    "md:pt-0",
                   useTwoColumns &&
                     "md:grid md:grid-cols-[minmax(0,43%)_auto_minmax(0,57%)] md:grid-rows-[auto_1fr_auto] md:gap-0 md:py-0 md:[--card-spacing:--spacing(4)]",
                   isTerminalOrder &&
@@ -2199,7 +2268,7 @@ export function CheckoutApp({
             )}
             data-checkout-payment
           >
-            {isTerminalLayout && order && (
+            {isTerminalLayout && order && useTwoColumns && (
               <span className="checkout-terminal-index">02 // PAYMENT_TERMINAL</span>
             )}
             {orderedPaymentBlocks}

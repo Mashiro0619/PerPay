@@ -86,6 +86,7 @@ export function CheckoutPreviewHost({ initial }: { readonly initial: CheckoutIni
   useEffect(() => {
     const onMessage = (event: MessageEvent<unknown>) => {
       if (event.origin !== window.location.origin) return;
+      if (event.source !== window.parent) return;
       const data = event.data as CheckoutStudioParentToIframeMessage | null;
       if (!data || typeof data !== "object" || data.type !== "perpay:studio-update") return;
       if (!data.payload || typeof data.payload !== "object") return;
@@ -133,13 +134,39 @@ export function CheckoutPreviewHost({ initial }: { readonly initial: CheckoutIni
     payload.display.custom_css,
   ]);
 
-  // Manage Blob URLs cleanly for logo & live styled QR SVG.
+  // Manage Blob URLs cleanly with deferred replacement revocation to avoid racing in-flight <img> decodes during 60fps drags.
+  const activeBlobUrlsRef = useRef<Set<string>>(new Set());
+  const revokeTimersRef = useRef<Set<number>>(new Set());
+
+  useEffect(() => {
+    const active = activeBlobUrlsRef.current;
+    const timers = revokeTimersRef.current;
+    return () => {
+      for (const id of timers) window.clearTimeout(id);
+      timers.clear();
+      for (const url of active) URL.revokeObjectURL(url);
+      active.clear();
+    };
+  }, []);
+
+  const scheduleRevoke = (url: string | null) => {
+    if (!url) return;
+    const timer = window.setTimeout(() => {
+      revokeTimersRef.current.delete(timer);
+      if (activeBlobUrlsRef.current.delete(url)) {
+        URL.revokeObjectURL(url);
+      }
+    }, 600);
+    revokeTimersRef.current.add(timer);
+  };
+
   const [logoBlobUrl, setLogoBlobUrl] = useState<string | null>(null);
   useEffect(() => {
     const next = base64ToPngBlobUrl(payload.logoPngBase64);
+    if (next) activeBlobUrlsRef.current.add(next);
     setLogoBlobUrl(next);
     return () => {
-      if (next) URL.revokeObjectURL(next);
+      scheduleRevoke(next);
     };
   }, [payload.logoPngBase64]);
 
@@ -154,9 +181,10 @@ export function CheckoutPreviewHost({ initial }: { readonly initial: CheckoutIni
       fgColor: qrFgColor,
     });
     const next = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
+    activeBlobUrlsRef.current.add(next);
     setQrBlobUrl(next);
     return () => {
-      URL.revokeObjectURL(next);
+      scheduleRevoke(next);
     };
   }, [qrDotStyle, qrCenterBadge, qrFgColor]);
 
@@ -221,11 +249,37 @@ export function CheckoutPreviewHost({ initial }: { readonly initial: CheckoutIni
       );
     };
 
+    const onDocKeyDown = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.isComposing) return;
+      const key = event.key.toLowerCase();
+      if (key === "z") {
+        event.preventDefault();
+        window.parent?.postMessage(
+          { type: "perpay:studio-shortcut", shortcut: event.shiftKey ? "redo" : "undo" },
+          window.location.origin,
+        );
+      } else if (key === "y" && !event.shiftKey) {
+        event.preventDefault();
+        window.parent?.postMessage(
+          { type: "perpay:studio-shortcut", shortcut: "redo" },
+          window.location.origin,
+        );
+      } else if (key === "s" && !event.shiftKey) {
+        event.preventDefault();
+        window.parent?.postMessage(
+          { type: "perpay:studio-shortcut", shortcut: "save" },
+          window.location.origin,
+        );
+      }
+    };
+
     document.addEventListener("click", onDocClick, true);
     document.addEventListener("dblclick", onDocDblClick, true);
+    window.addEventListener("keydown", onDocKeyDown);
     return () => {
       document.removeEventListener("click", onDocClick, true);
       document.removeEventListener("dblclick", onDocDblClick, true);
+      window.removeEventListener("keydown", onDocKeyDown);
     };
   }, []);
 

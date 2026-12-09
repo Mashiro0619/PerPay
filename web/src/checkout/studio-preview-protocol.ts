@@ -90,4 +90,5 @@ export type CheckoutStudioParentToIframeMessage = {
 export type CheckoutStudioIframeToParentMessage =
   | { readonly type: "perpay:studio-ready" }
   | { readonly type: "perpay:studio-select"; readonly target: CheckoutStudioTarget }
-  | { readonly type: "perpay:studio-edit"; readonly target: CheckoutStudioTarget };
+  | { readonly type: "perpay:studio-edit"; readonly target: CheckoutStudioTarget }
+  | { readonly type: "perpay:studio-shortcut"; readonly shortcut: "undo" | "redo" | "save" };

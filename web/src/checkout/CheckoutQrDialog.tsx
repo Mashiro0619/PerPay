@@ -37,6 +37,7 @@ export default function CheckoutQrDialog({
   brandAccent = "default",
   customBrandColor = false,
   logoCenterUrl = null,
+  onLogoError,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -56,6 +57,7 @@ export default function CheckoutQrDialog({
   brandAccent?: CheckoutBrandAccent;
   customBrandColor?: boolean;
   logoCenterUrl?: string | null;
+  onLogoError?: () => void;
 }) {
   const showActions = Boolean(onCopy || onSave);
   return (
@@ -91,7 +93,7 @@ export default function CheckoutQrDialog({
                   onError={onImageError}
                 />
                 <span className="checkout-qr-logo-badge checkout-qr-logo-badge-lg" aria-hidden="true">
-                  <img src={logoCenterUrl} alt="" />
+                  <img src={logoCenterUrl} alt="" onError={onLogoError} />
                 </span>
               </div>
             ) : (
