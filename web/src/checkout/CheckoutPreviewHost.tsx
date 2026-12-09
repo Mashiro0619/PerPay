@@ -114,19 +114,23 @@ export function CheckoutPreviewHost({ initial }: { readonly initial: CheckoutIni
     if (styleEl) {
       styleEl.textContent = buildCheckoutCustomThemeCss({
         brandColor: payload.display.brand_color ?? null,
+        brandSecondaryColor: payload.display.brand_secondary_color ?? null,
         bgColorLight: payload.display.bg_color_light ?? null,
         bgColorDark: payload.display.bg_color_dark ?? null,
         bgBlur: payload.display.bg_blur ?? null,
         bgOverlay: payload.display.bg_overlay ?? null,
+        customCss: payload.display.custom_css ?? null,
       });
     }
   }, [
     payload.theme,
     payload.display.brand_color,
+    payload.display.brand_secondary_color,
     payload.display.bg_color_light,
     payload.display.bg_color_dark,
     payload.display.bg_blur,
     payload.display.bg_overlay,
+    payload.display.custom_css,
   ]);
 
   // Manage Blob URLs cleanly for logo & live styled QR SVG.
@@ -141,18 +145,20 @@ export function CheckoutPreviewHost({ initial }: { readonly initial: CheckoutIni
 
   const qrDotStyle = payload.display.qr_dot_style ?? "square";
   const qrCenterBadge = payload.display.qr_center_badge ?? "none";
+  const qrFgColor = payload.display.qr_fg_color ?? null;
   const [qrBlobUrl, setQrBlobUrl] = useState<string>("");
   useEffect(() => {
     const svg = renderQrCodeSvg(PREVIEW_QR_PAYLOAD, {
       dotStyle: qrDotStyle,
       centerBadge: qrCenterBadge,
+      fgColor: qrFgColor,
     });
     const next = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
     setQrBlobUrl(next);
     return () => {
       URL.revokeObjectURL(next);
     };
-  }, [qrDotStyle, qrCenterBadge]);
+  }, [qrDotStyle, qrCenterBadge, qrFgColor]);
 
   const liveInitial = useMemo<CheckoutInitial>(() => {
     const now = baseTime.current;
@@ -179,9 +185,60 @@ export function CheckoutPreviewHost({ initial }: { readonly initial: CheckoutIni
     };
   }, [initial, payload, qrBlobUrl, logoBlobUrl]);
 
+  const interactiveRef = useRef(payload.interactiveHotspots ?? true);
+  interactiveRef.current = payload.interactiveHotspots ?? true;
+
+  // Document-level capture listeners guarantee click/double-click hotspot selection works
+  // reliably across nested buttons, disabled preview controls, and scaled iframes.
+  useEffect(() => {
+    const resolveTarget = (event: Event): CheckoutStudioTarget | null => {
+      if (!interactiveRef.current) return null;
+      const el = event.target instanceof Element ? event.target : null;
+      const hit = el?.closest?.("[data-studio-target]") as HTMLElement | null;
+      const target = hit?.dataset.studioTarget as CheckoutStudioTarget | undefined;
+      return target ?? null;
+    };
+
+    const onDocClick = (event: MouseEvent) => {
+      const target = resolveTarget(event);
+      if (!target) return;
+      event.preventDefault();
+      event.stopPropagation();
+      window.parent?.postMessage(
+        { type: "perpay:studio-select", target },
+        window.location.origin,
+      );
+    };
+
+    const onDocDblClick = (event: MouseEvent) => {
+      const target = resolveTarget(event);
+      if (!target) return;
+      event.preventDefault();
+      event.stopPropagation();
+      window.parent?.postMessage(
+        { type: "perpay:studio-edit", target },
+        window.location.origin,
+      );
+    };
+
+    document.addEventListener("click", onDocClick, true);
+    document.addEventListener("dblclick", onDocDblClick, true);
+    return () => {
+      document.removeEventListener("click", onDocClick, true);
+      document.removeEventListener("dblclick", onDocDblClick, true);
+    };
+  }, []);
+
   const handleStudioSelect = (target: CheckoutStudioTarget) => {
     window.parent?.postMessage(
       { type: "perpay:studio-select", target },
+      window.location.origin,
+    );
+  };
+
+  const handleStudioEdit = (target: CheckoutStudioTarget) => {
+    window.parent?.postMessage(
+      { type: "perpay:studio-edit", target },
       window.location.origin,
     );
   };
@@ -192,6 +249,7 @@ export function CheckoutPreviewHost({ initial }: { readonly initial: CheckoutIni
       previewActiveTarget={payload.activeTarget ?? null}
       previewInteractive={payload.interactiveHotspots ?? true}
       onPreviewSelect={handleStudioSelect}
+      onPreviewEdit={handleStudioEdit}
     />
   );
 }
