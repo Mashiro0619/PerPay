@@ -24,7 +24,7 @@ import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
 import { useDraftNavigation } from "@/context/drafts";
 import { accountsKey, sitesKey, statusKey, workItemsSummaryKey } from "@/context/workspace";
-import { normalizeSiteDisplay } from "@/features/checkout-studio/checkout-preview";
+import { normalizeSiteDisplay } from "@/features/checkout-studio/normalize-display";
 import { CheckoutStudio } from "@/features/checkout-studio/checkout-studio";
 import { SiteIntegrationPanel } from "@/features/sites/site-integration-panel";
 import {
@@ -327,11 +327,16 @@ export function SiteSettingsPage() {
           siteId={site.client_id}
           value={draft.policy.display}
           disabled={formDisabled}
+          dirty={isDirty && !demoReadOnly}
+          saving={saving}
           onChange={(display) =>
             setDraft({ ...draft, policy: { ...draft.policy, display } })
           }
+          onSave={() => void handleSave()}
+          onReset={handleReset}
         />
         <DirtyBar
+          headless
           dirty={isDirty && !demoReadOnly}
           saving={saving}
           allowPathname={allowSameSiteSettings}

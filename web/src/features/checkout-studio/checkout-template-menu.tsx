@@ -1,6 +1,15 @@
 import { useId, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { BookmarkPlusIcon, CopyIcon, DownloadIcon, LayersIcon, RotateCcwIcon } from "lucide-react";
+import {
+  BookmarkPlusIcon,
+  CopyIcon,
+  DownloadIcon,
+  FileDownIcon,
+  FileUpIcon,
+  LayersIcon,
+  PaletteIcon,
+  RotateCcwIcon,
+} from "lucide-react";
 import { api, queryClient, result, type Site } from "@/api/client";
 import { Badge } from "@/components/ui/badge";
 import { Button, ButtonBusyContent } from "@/components/ui/button";
@@ -21,7 +30,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
 import {
   Select,
   SelectContent,
@@ -31,17 +41,22 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
 import { useWorkspace } from "@/context/workspace";
+import { triggerBlobDownload } from "@/lib/download";
 import {
+  applyCheckoutThemeConfigToDisplay,
   CHECKOUT_BRAND_ACCENT_LABELS,
   CHECKOUT_DESKTOP_LAYOUT_LABELS,
+  exportCheckoutThemeJson,
+  parseCheckoutThemeJson,
   type SiteCheckoutDisplay,
 } from "../../../../src/shared/checkout-display";
 import { CHECKOUT_LOCALE_LABELS } from "../../../../src/shared/checkout-i18n";
-import { normalizeSiteDisplay } from "./checkout-preview";
+import { normalizeSiteDisplay } from "./normalize-display";
 
-type TemplateModal = "copy-site" | "apply-defaults" | "save-defaults" | null;
+type TemplateModal = "copy-site" | "apply-defaults" | "save-defaults" | "import-json" | null;
 
 function mergeDisplayTemplate(
   target: SiteCheckoutDisplay,
@@ -66,12 +81,14 @@ function DisplaySummaryBadges({ display }: { display: SiteCheckoutDisplay }) {
     CHECKOUT_DESKTOP_LAYOUT_LABELS[display.checkout_desktop_layout] ??
     display.checkout_desktop_layout;
   const accent =
-    CHECKOUT_BRAND_ACCENT_LABELS[display.checkout_brand_accent] ?? display.checkout_brand_accent;
+    display.checkout_brand_color ??
+    CHECKOUT_BRAND_ACCENT_LABELS[display.checkout_brand_accent] ??
+    display.checkout_brand_accent;
   const locale = CHECKOUT_LOCALE_LABELS[display.checkout_locale] ?? display.checkout_locale;
   return (
     <div className="flex flex-wrap items-center gap-1.5">
       <Badge variant="outline" className="text-[11px]">
-        布局：{layout}
+        版式：{layout}
       </Badge>
       <Badge variant="outline" className="text-[11px]">
         主题色：{accent}
@@ -87,10 +104,12 @@ function DisplaySummaryBadges({ display }: { display: SiteCheckoutDisplay }) {
 }
 
 /**
- * Multi-site Checkout Studio template actions:
+ * Multi-site Checkout Studio theme & template actions:
+ * - Open Theme Library
  * - Copy appearance from another site
- * - Apply global new-site default template
- * - Save current appearance as global new-site default
+ * - Apply / Save global new-site default template
+ * - Export / Import theme JSON
+ * - Reset to system defaults
  */
 export function CheckoutTemplateMenu({
   currentSiteId,
@@ -99,18 +118,21 @@ export function CheckoutTemplateMenu({
   onApply,
   onResetDefaults,
   resetDisabled = false,
+  onOpenThemeLibrary,
 }: {
-  currentSiteId: string;
+  currentSiteId?: string;
   currentDisplay: SiteCheckoutDisplay;
   disabled?: boolean;
   onApply: (next: SiteCheckoutDisplay) => void;
   onResetDefaults?: () => void;
   resetDisabled?: boolean;
+  onOpenThemeLibrary?: () => void;
 }) {
   const idPrefix = useId();
+  const importFileRef = useRef<HTMLInputElement>(null);
   const { sites } = useWorkspace();
   const otherSites = useMemo(
-    () => sites.filter((s) => s.client_id !== currentSiteId),
+    () => (currentSiteId ? sites.filter((s) => s.client_id !== currentSiteId) : sites),
     [sites, currentSiteId],
   );
 
@@ -122,6 +144,8 @@ export function CheckoutTemplateMenu({
   const [includeLogo, setIncludeLogo] = useState(false);
   const [includeIdentity, setIncludeIdentity] = useState(false);
   const [savingDefaults, setSavingDefaults] = useState(false);
+  const [jsonInput, setJsonInput] = useState("");
+  const [jsonError, setJsonError] = useState<string | null>(null);
 
   const defaultsQuery = useQuery({
     queryKey: ["site-defaults"],
@@ -137,10 +161,50 @@ export function CheckoutTemplateMenu({
   const openModal = (next: Exclude<TemplateModal, null>) => {
     setIncludeLogo(false);
     setIncludeIdentity(false);
+    setJsonError(null);
     if (next === "copy-site") {
       setSourceSiteId(otherSites[0]?.client_id ?? "");
+    } else if (next === "import-json") {
+      setJsonInput("");
     }
     setModal(next);
+  };
+
+  const handleExportJson = () => {
+    const content = exportCheckoutThemeJson(currentDisplay, currentDisplay.checkout_name);
+    const slug = (currentSiteId ?? "checkout-theme").replace(/[^A-Za-z0-9._-]/g, "_");
+    triggerBlobDownload(
+      new Blob([content], { type: "application/json;charset=utf-8" }),
+      `perpay-theme-${slug}.json`,
+    );
+    toast.add({ title: "已导出收银台主题 JSON", type: "success" });
+  };
+
+  const handleImportJsonFile = async (file: File | undefined) => {
+    if (!file) return;
+    if (file.size > 128 * 1024) {
+      setJsonError("主题 JSON 文件超过 128 KB 限制。");
+      return;
+    }
+    const text = await file.text();
+    setJsonInput(text);
+    setJsonError(null);
+  };
+
+  const handleApplyImportJson = () => {
+    const parsed = parseCheckoutThemeJson(jsonInput);
+    if (!parsed.ok) {
+      setJsonError(parsed.error);
+      return;
+    }
+    const next = applyCheckoutThemeConfigToDisplay(currentDisplay, parsed.config, null);
+    onApply(next);
+    toast.add({
+      title: parsed.name ? `已导入主题「${parsed.name}」` : "已导入 JSON 主题配置",
+      description: "已载入草稿并保留当前站点名称、Logo 与帮助链接。",
+      type: "success",
+    });
+    setModal(null);
   };
 
   const handleApplyFromSite = () => {
@@ -280,9 +344,20 @@ export function CheckoutTemplateMenu({
           }
         >
           <LayersIcon data-icon="inline-start" aria-hidden="true" />
-          模板
+          主题与模板
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-52">
+        <DropdownMenuContent align="end" className="w-56">
+          {onOpenThemeLibrary && (
+            <>
+              <DropdownMenuGroup>
+                <DropdownMenuItem onClick={onOpenThemeLibrary}>
+                  <PaletteIcon aria-hidden="true" />
+                  管理收银台主题库…
+                </DropdownMenuItem>
+              </DropdownMenuGroup>
+              <DropdownMenuSeparator />
+            </>
+          )}
           <DropdownMenuGroup>
             {otherSites.length > 0 && (
               <DropdownMenuItem onClick={() => openModal("copy-site")}>
@@ -290,16 +365,28 @@ export function CheckoutTemplateMenu({
                 从其他网站复制外观
               </DropdownMenuItem>
             )}
-            <DropdownMenuItem onClick={() => openModal("apply-defaults")}>
-              <DownloadIcon aria-hidden="true" />
-              套用新站点默认模板
-            </DropdownMenuItem>
+            {currentSiteId && (
+              <>
+                <DropdownMenuItem onClick={() => openModal("apply-defaults")}>
+                  <DownloadIcon aria-hidden="true" />
+                  套用新站点默认模板
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => openModal("save-defaults")}>
+                  <BookmarkPlusIcon aria-hidden="true" />
+                  保存为新站点默认
+                </DropdownMenuItem>
+              </>
+            )}
           </DropdownMenuGroup>
           <DropdownMenuSeparator />
           <DropdownMenuGroup>
-            <DropdownMenuItem onClick={() => openModal("save-defaults")}>
-              <BookmarkPlusIcon aria-hidden="true" />
-              保存为新站点默认
+            <DropdownMenuItem onClick={handleExportJson}>
+              <FileDownIcon aria-hidden="true" />
+              导出主题 JSON
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => openModal("import-json")}>
+              <FileUpIcon aria-hidden="true" />
+              导入主题 JSON…
             </DropdownMenuItem>
           </DropdownMenuGroup>
           {onResetDefaults && (
@@ -324,16 +411,56 @@ export function CheckoutTemplateMenu({
                 ? "从其他网站复制收银台外观"
                 : activeModal === "apply-defaults"
                   ? "套用新站点默认模板"
-                  : "保存为新站点默认外观"}
+                  : activeModal === "import-json"
+                    ? "导入收银台主题 JSON"
+                    : "保存为新站点默认外观"}
             </DialogTitle>
             <DialogDescription>
               {activeModal === "copy-site"
                 ? "将所选网站的收银台外观载入当前草稿，保存前可随时预览调整。"
                 : activeModal === "apply-defaults"
                   ? "从全局「查账与默认」配置载入收银台外观模板到当前草稿。"
-                  : "仅更新全局默认收银台外观，不影响其他已创建网站的现有配置。"}
+                  : activeModal === "import-json"
+                    ? "选择之前导出的 JSON 主题文件或直接粘贴内容，导入时会自动保留站点名称与 Logo。"
+                    : "仅更新全局默认收银台外观，不影响其他已创建网站的现有配置。"}
             </DialogDescription>
           </DialogHeader>
+
+          {activeModal === "import-json" && (
+            <div className="flex flex-col gap-3">
+              <div className="flex items-center justify-between gap-2">
+                <Input
+                  ref={importFileRef}
+                  type="file"
+                  accept="application/json,.json"
+                  className="sr-only"
+                  onChange={(e) => void handleImportJsonFile(e.target.files?.[0])}
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  onClick={() => importFileRef.current?.click()}
+                >
+                  <FileUpIcon data-icon="inline-start" aria-hidden="true" />
+                  选择 JSON 文件
+                </Button>
+                <span className="text-[11px] text-muted-foreground">支持 perpay.checkout.theme.v1</span>
+              </div>
+              <Textarea
+                rows={7}
+                aria-label="主题 JSON 内容"
+                value={jsonInput}
+                placeholder='{"schema":"perpay.checkout.theme.v1","config":{...}}'
+                className="font-mono text-xs"
+                onChange={(e) => {
+                  setJsonInput(e.target.value);
+                  if (jsonError) setJsonError(null);
+                }}
+              />
+              {jsonError && <FieldError>{jsonError}</FieldError>}
+            </div>
+          )}
 
           {activeModal === "copy-site" && (
             <div className="flex flex-col gap-4">
@@ -416,7 +543,15 @@ export function CheckoutTemplateMenu({
             >
               取消
             </Button>
-            {activeModal === "copy-site" ? (
+            {activeModal === "import-json" ? (
+              <Button
+                type="button"
+                disabled={!jsonInput.trim()}
+                onClick={handleApplyImportJson}
+              >
+                导入到草稿
+              </Button>
+            ) : activeModal === "copy-site" ? (
               <Button
                 type="button"
                 disabled={!selectedSourceSite}

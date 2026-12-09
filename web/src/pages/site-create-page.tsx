@@ -23,7 +23,7 @@ import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
 import { useDraftNavigation, useRegisterDraft } from "@/context/drafts";
 import { accountsKey, sitesKey, statusKey } from "@/context/workspace";
-import { normalizeSiteDisplay } from "@/features/checkout-studio/checkout-preview";
+import { normalizeSiteDisplay } from "@/features/checkout-studio/normalize-display";
 import {
   CollectionRoutingCard,
   NotificationPolicyCard,

@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import {
   CHECKOUT_LOGO_MAX_BYTES,
   CHECKOUT_LOGO_MAX_DIMENSION,
@@ -74,4 +75,35 @@ export async function processCheckoutLogoFile(file: File): Promise<string> {
 export function checkoutLogoDataUrl(base64: string | null | undefined): string | null {
   if (!base64) return null;
   return parseCheckoutLogoPngStructure(base64) ? `data:image/png;base64,${base64}` : null;
+}
+
+/**
+ * Creates a CSP-safe same-origin blob: URL for previewing a validated base64 PNG logo
+ * under strict `img-src 'self' blob:` (no `data:` URI required).
+ */
+export function useCheckoutLogoBlobUrl(base64: string | null | undefined): string | null {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!base64) {
+      setUrl(null);
+      return;
+    }
+    const parsed = parseCheckoutLogoPngStructure(base64);
+    if (!parsed) {
+      setUrl(null);
+      return;
+    }
+    if (typeof URL.createObjectURL !== "function") {
+      setUrl(`data:image/png;base64,${base64}`);
+      return;
+    }
+    const bytes = new Uint8Array(parsed.bytes.byteLength);
+    bytes.set(parsed.bytes);
+    const blobUrl = URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
+    setUrl(blobUrl);
+    return () => {
+      URL.revokeObjectURL(blobUrl);
+    };
+  }, [base64]);
+  return url;
 }

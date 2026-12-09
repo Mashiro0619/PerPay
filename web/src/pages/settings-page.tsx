@@ -8,7 +8,9 @@ import {
   EyeOffIcon,
   LaptopIcon,
   LogOutIcon,
+  PaletteIcon,
   PlusIcon,
+  SlidersHorizontalIcon,
   SmartphoneIcon,
   TabletIcon,
   Trash2Icon,
@@ -31,6 +33,12 @@ import { ErrorState } from "@/components/error-state";
 import { PageShell } from "@/components/page-header";
 import { Badge } from "@/components/ui/badge";
 import { Button, ButtonBusyContent } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import {
@@ -57,8 +65,9 @@ import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
 import { useDraftNavigation } from "@/context/drafts";
 import { settingsKey, statusKey, useWorkspace } from "@/context/workspace";
-import { normalizeSiteDisplay } from "@/features/checkout-studio/checkout-preview";
+import { normalizeSiteDisplay } from "@/features/checkout-studio/normalize-display";
 import { CheckoutStudio } from "@/features/checkout-studio/checkout-studio";
+import { CheckoutThemeLibraryDialog } from "@/features/checkout-studio/checkout-theme-library-dialog";
 import {
   IntegerInput,
   NotificationPolicyCard,
@@ -1234,6 +1243,8 @@ function PollingAndDefaultsSection({
     });
   });
   const [saving, setSaving] = useState(false);
+  const [studioModalOpen, setStudioModalOpen] = useState(false);
+  const [themeLibOpen, setThemeLibOpen] = useState(false);
 
   // Synchronously seed drafts when queries resolve so inactive->active tab switches never flash <ErrorState>.
   if (pollData && pollDraft === null) {
@@ -1519,34 +1530,110 @@ function PollingAndDefaultsSection({
             CHECKOUT_DESKTOP_LAYOUT_LABELS[normDisplay.checkout_desktop_layout] ??
             normDisplay.checkout_desktop_layout;
           const accentName =
+            normDisplay.checkout_brand_color ??
             CHECKOUT_BRAND_ACCENT_LABELS[normDisplay.checkout_brand_accent] ??
             normDisplay.checkout_brand_accent;
           return (
-            <section className="py-6">
-              <Disclosure
-                variant="bordered"
-                label="默认收银台外观模板"
-                hint={
-                  <span className="inline-flex items-center gap-1.5">
-                    <span>{layoutName}</span>
-                    <span aria-hidden="true">·</span>
-                    <span
-                      aria-hidden="true"
-                      data-accent-swatch={normDisplay.checkout_brand_accent}
-                      className="inline-block size-2.5 rounded-full ring-1 ring-foreground/15 ring-inset"
+            <SettingsSectionRow
+              title="默认收银台外观与主题库"
+              description="配置新建业务网站时的默认收银台皮肤，或统一管理跨站点复用的共享收银台主题库。"
+            >
+              <div className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <Badge variant="outline">版式：{layoutName}</Badge>
+                    <Badge variant="outline" className="gap-1.5">
+                      {normDisplay.checkout_brand_color ? (
+                        <svg viewBox="0 0 12 12" className="size-2.5 rounded-full" aria-hidden="true">
+                          <rect width="12" height="12" rx="6" fill={normDisplay.checkout_brand_color} />
+                        </svg>
+                      ) : (
+                        <span
+                          aria-hidden="true"
+                          data-accent-swatch={normDisplay.checkout_brand_accent}
+                          className="inline-block size-2.5 rounded-full ring-1 ring-foreground/15 ring-inset"
+                        />
+                      )}
+                      <span>主色：{accentName}</span>
+                    </Badge>
+                    <Badge variant="outline">
+                      默认主题：
+                      {normDisplay.checkout_theme_mode === "dark"
+                        ? "深色"
+                        : normDisplay.checkout_theme_mode === "light"
+                          ? "浅色"
+                          : "跟随系统"}
+                    </Badge>
+                    {normDisplay.checkout_logo_png_base64 && (
+                      <Badge variant="secondary">含默认 Logo</Badge>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setThemeLibOpen(true)}
+                    >
+                      <PaletteIcon data-icon="inline-start" aria-hidden="true" />
+                      管理主题库
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => setStudioModalOpen(true)}
+                    >
+                      <SlidersHorizontalIcon data-icon="inline-start" aria-hidden="true" />
+                      打开可视化设计器
+                    </Button>
+                  </div>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  在独立全宽工作台中支持 1:1 真实收银台实时预览、自由取色、上传素材、积木编排与 JSON 主题导入导出。
+                </p>
+              </div>
+
+              <Dialog open={studioModalOpen} onOpenChange={setStudioModalOpen}>
+                <DialogContent className="flex h-[90vh] w-[96vw] max-w-[1440px] flex-col gap-0 overflow-hidden p-0 sm:max-w-[1440px]">
+                  <DialogHeader className="shrink-0 border-b border-border px-4 py-3 pr-12">
+                    <DialogTitle className="text-sm font-semibold">
+                      新站点默认收银台外观设计器
+                    </DialogTitle>
+                  </DialogHeader>
+                  <div className="flex min-h-0 flex-1 flex-col p-3">
+                    <CheckoutStudio
+                      inDialog
+                      assetOwner={{ ownerType: "defaults", ownerId: "defaults" }}
+                      value={policyDraft.display}
+                      disabled={locked}
+                      dirty={policyDirty && !disabled}
+                      saving={saving}
+                      onChange={(display) => setPolicyDraft({ ...policyDraft, display })}
+                      onSave={() => void handleSave()}
+                      onReset={() => {
+                        if (defaultsData) {
+                          const norm: SitePolicy = {
+                            ...defaultsData.policy,
+                            display: normalizeSiteDisplay(defaultsData.policy.display),
+                          };
+                          setPolicyDraft(structuredClone(norm));
+                          setPolicyBase(JSON.stringify(norm));
+                        }
+                      }}
                     />
-                    <span>{accentName}</span>
-                  </span>
-                }
-              >
-                <CheckoutStudio
-                  compact
-                  value={policyDraft.display}
-                  disabled={locked}
-                  onChange={(display) => setPolicyDraft({ ...policyDraft, display })}
-                />
-              </Disclosure>
-            </section>
+                  </div>
+                </DialogContent>
+              </Dialog>
+
+              <CheckoutThemeLibraryDialog
+                open={themeLibOpen}
+                onOpenChange={setThemeLibOpen}
+                currentDisplay={normDisplay}
+                currentAssetOwner={{ ownerType: "defaults", ownerId: "defaults" }}
+                disabled={locked}
+                onApplyTheme={(display) => setPolicyDraft({ ...policyDraft, display })}
+              />
+            </SettingsSectionRow>
           );
         })()}
       </div>

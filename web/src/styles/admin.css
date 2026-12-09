@@ -379,142 +379,30 @@
 }
 
 /* ── Subtle dot pattern for checkout preview stage backdrop ──────────────── */
+.checkout-preview-stage,
 .admin-stage-dots {
   background-image: radial-gradient(
-    color-mix(in oklab, var(--foreground) 10%, transparent) 1px,
+    color-mix(in oklab, var(--foreground) 9%, transparent) 1px,
     transparent 1px
   );
   background-size: 16px 16px;
 }
 
-/* Isolated checkout live preview theme tokens (mirrors buyer checkout without affecting outer page). */
-.checkout-preview-frame[data-preview-theme="light"] {
-  color-scheme: light;
-  --background: var(--background-light);
-  --foreground: var(--foreground-light);
-  --card: var(--card-light);
-  --card-foreground: var(--card-foreground-light);
-  --popover: var(--popover-light);
-  --popover-foreground: var(--popover-foreground-light);
-  --primary: var(--primary-light);
-  --primary-foreground: var(--primary-foreground-light);
-  --secondary: var(--secondary-light);
-  --secondary-foreground: var(--secondary-foreground-light);
-  --muted: var(--muted-light);
-  --muted-foreground: var(--muted-foreground-light);
-  --accent: var(--accent-light);
-  --accent-foreground: var(--accent-foreground-light);
-  --border: var(--border-light);
-  --input: var(--input-light);
-  --ring: var(--ring-light);
-  --input-ring: var(--input-ring-light);
-  --destructive: var(--destructive-light);
-  --success: var(--success-light);
-  --success-foreground: var(--success-foreground-light);
-  --warning: var(--warning-light);
-  --warning-foreground: var(--warning-foreground-light);
-  --danger: var(--danger-light);
-  --danger-foreground: var(--danger-foreground-light);
-  --preview-canvas: oklch(0.955 0 0);
-  --preview-pane: oklch(0.968 0 0);
-  --preview-split-left: oklch(0.968 0 0);
-  --preview-split-right: oklch(1 0 0);
+/* Native <input type="color"> clean swatch appearance (zero inline styles). */
+.checkout-color-input {
+  -webkit-appearance: none;
+  appearance: none;
 }
-
-.checkout-preview-frame[data-preview-theme="dark"] {
-  color-scheme: dark;
-  --background: var(--background-dark);
-  --foreground: var(--foreground-dark);
-  --card: var(--card-dark);
-  --card-foreground: var(--card-foreground-dark);
-  --popover: var(--popover-dark);
-  --popover-foreground: var(--popover-foreground-dark);
-  --primary: var(--primary-dark);
-  --primary-foreground: var(--primary-foreground-dark);
-  --secondary: var(--secondary-dark);
-  --secondary-foreground: var(--secondary-foreground-dark);
-  --muted: var(--muted-dark);
-  --muted-foreground: var(--muted-foreground-dark);
-  --accent: var(--accent-dark);
-  --accent-foreground: var(--accent-foreground-dark);
-  --border: var(--border-dark);
-  --input: var(--input-dark);
-  --ring: var(--ring-dark);
-  --input-ring: var(--input-ring-dark);
-  --destructive: var(--destructive-dark);
-  --success: var(--success-dark);
-  --success-foreground: var(--success-foreground-dark);
-  --warning: var(--warning-dark);
-  --warning-foreground: var(--warning-foreground-dark);
-  --danger: var(--danger-dark);
-  --danger-foreground: var(--danger-foreground-dark);
-  --preview-canvas: var(--background-dark);
-  --preview-pane: oklch(0.175 0 0);
-  --preview-split-left: var(--background-dark);
-  --preview-split-right: var(--card-dark);
+.checkout-color-input::-webkit-color-swatch-wrapper {
+  padding: 0;
 }
-
-/* Brand accent presets inside preview (exact buyer checkout WCAG-AA values) */
-.checkout-preview-frame[data-preview-theme="light"][data-preview-accent="alipay"] {
-  --primary: oklch(0.49 0.17 247);
-  --primary-foreground: oklch(0.985 0 0);
-  --ring: oklch(0.49 0.17 247);
+.checkout-color-input::-webkit-color-swatch {
+  border: 1px solid color-mix(in oklab, var(--foreground) 15%, transparent);
+  border-radius: 4px;
 }
-.checkout-preview-frame[data-preview-theme="light"][data-preview-accent="emerald"] {
-  --primary: oklch(0.44 0.13 160);
-  --primary-foreground: oklch(0.985 0 0);
-  --ring: oklch(0.44 0.13 160);
-}
-.checkout-preview-frame[data-preview-theme="light"][data-preview-accent="indigo"] {
-  --primary: oklch(0.45 0.18 265);
-  --primary-foreground: oklch(0.985 0 0);
-  --ring: oklch(0.45 0.18 265);
-}
-.checkout-preview-frame[data-preview-theme="light"][data-preview-accent="violet"] {
-  --primary: oklch(0.46 0.19 292);
-  --primary-foreground: oklch(0.985 0 0);
-  --ring: oklch(0.46 0.19 292);
-}
-.checkout-preview-frame[data-preview-theme="light"][data-preview-accent="rose"] {
-  --primary: oklch(0.48 0.19 14);
-  --primary-foreground: oklch(0.985 0 0);
-  --ring: oklch(0.48 0.19 14);
-}
-.checkout-preview-frame[data-preview-theme="light"][data-preview-accent="amber"] {
-  --primary: oklch(0.47 0.13 65);
-  --primary-foreground: oklch(0.985 0 0);
-  --ring: oklch(0.47 0.13 65);
-}
-
-.checkout-preview-frame[data-preview-theme="dark"][data-preview-accent="alipay"] {
-  --primary: oklch(0.72 0.15 247);
-  --primary-foreground: oklch(0.16 0 0);
-  --ring: oklch(0.72 0.15 247);
-}
-.checkout-preview-frame[data-preview-theme="dark"][data-preview-accent="emerald"] {
-  --primary: oklch(0.75 0.14 160);
-  --primary-foreground: oklch(0.16 0 0);
-  --ring: oklch(0.75 0.14 160);
-}
-.checkout-preview-frame[data-preview-theme="dark"][data-preview-accent="indigo"] {
-  --primary: oklch(0.74 0.145 265);
-  --primary-foreground: oklch(0.16 0 0);
-  --ring: oklch(0.74 0.145 265);
-}
-.checkout-preview-frame[data-preview-theme="dark"][data-preview-accent="violet"] {
-  --primary: oklch(0.74 0.15 292);
-  --primary-foreground: oklch(0.16 0 0);
-  --ring: oklch(0.74 0.15 292);
-}
-.checkout-preview-frame[data-preview-theme="dark"][data-preview-accent="rose"] {
-  --primary: oklch(0.74 0.155 14);
-  --primary-foreground: oklch(0.16 0 0);
-  --ring: oklch(0.74 0.155 14);
-}
-.checkout-preview-frame[data-preview-theme="dark"][data-preview-accent="amber"] {
-  --primary: oklch(0.79 0.14 75);
-  --primary-foreground: oklch(0.16 0 0);
-  --ring: oklch(0.79 0.14 75);
+.checkout-color-input::-moz-color-swatch {
+  border: 1px solid color-mix(in oklab, var(--foreground) 15%, transparent);
+  border-radius: 4px;
 }
 
 /* Swatch dots for accent selector (CSP-safe static CSS, light & dark calibrated) */

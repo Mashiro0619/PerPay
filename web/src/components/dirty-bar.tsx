@@ -18,6 +18,7 @@ export function DirtyBar({
   dirty,
   saving = false,
   disabled = false,
+  headless = false,
   message = "有未保存的更改",
   saveLabel = "保存更改",
   allowPathname,
@@ -27,6 +28,7 @@ export function DirtyBar({
   dirty: boolean;
   saving?: boolean;
   disabled?: boolean;
+  headless?: boolean;
   message?: string;
   saveLabel?: string;
   allowPathname?: (nextPathname: string) => boolean;
@@ -48,7 +50,7 @@ export function DirtyBar({
   }, [dirty, rendered]);
 
   useEffect(() => {
-    if (!dirty) return;
+    if (!dirty || headless) return;
     const root = document.documentElement;
     activeDirtyBarCount += 1;
     root.dataset.dirtyBar = "true";
@@ -58,7 +60,7 @@ export function DirtyBar({
         delete root.dataset.dirtyBar;
       }
     };
-  }, [dirty]);
+  }, [dirty, headless]);
 
   useEffect(() => {
     if (!dirty) return;
@@ -96,7 +98,7 @@ export function DirtyBar({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [dirty, saving, disabled]);
 
-  if (!rendered || typeof document === "undefined") return null;
+  if (headless || !rendered || typeof document === "undefined") return null;
 
   const shortcut = shortcutLabel("S");
 
