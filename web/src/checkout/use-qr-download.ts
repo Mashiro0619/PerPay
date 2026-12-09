@@ -18,6 +18,10 @@ export function useQrDownload(
   available: boolean,
   systemName = "PerPay",
   qrMessages: CheckoutMessages["qr"] = DEFAULT_QR_MESSAGES,
+  logoOverlay?: {
+    readonly enabled: boolean;
+    readonly image: RefObject<HTMLImageElement | null>;
+  },
 ) {
   const [busy, setBusy] = useState(false),
     [copying, setCopying] = useState(false),
@@ -103,6 +107,31 @@ export function useQrDownload(
       context.fillStyle = "#ffffff";
       context.fillRect(0, 0, size, size);
       context.drawImage(img, 0, 0, size, size);
+      const logoImg = logoOverlay?.enabled ? logoOverlay.image.current : null;
+      if (
+        logoImg &&
+        logoImg.complete &&
+        logoImg.naturalWidth > 0 &&
+        isSameOriginUrl(logoImg.currentSrc || logoImg.src, location.href)
+      ) {
+        const badgeSize = Math.round(size * 0.16);
+        const pad = Math.round(badgeSize * 0.14);
+        const boxSize = badgeSize + pad * 2;
+        const boxX = Math.round((size - boxSize) / 2);
+        const radius = Math.round(boxSize * 0.22);
+        context.save();
+        context.imageSmoothingEnabled = true;
+        context.imageSmoothingQuality = "high";
+        context.fillStyle = "#ffffff";
+        context.beginPath();
+        context.roundRect(boxX, boxX, boxSize, boxSize, radius);
+        context.fill();
+        context.beginPath();
+        context.roundRect(boxX + pad, boxX + pad, badgeSize, badgeSize, Math.round(badgeSize * 0.18));
+        context.clip();
+        context.drawImage(logoImg, boxX + pad, boxX + pad, badgeSize, badgeSize);
+        context.restore();
+      }
       target.toBlob((blob) => {
         if (!valid()) {
           onCancel?.();

@@ -35,6 +35,8 @@ export default function CheckoutQrDialog({
   actionMessage = "",
   qrMessages = DEFAULT_QR_MESSAGES,
   brandAccent = "default",
+  customBrandColor = false,
+  logoCenterUrl = null,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -52,13 +54,17 @@ export default function CheckoutQrDialog({
   actionMessage?: string;
   qrMessages?: CheckoutMessages["qr"];
   brandAccent?: CheckoutBrandAccent;
+  customBrandColor?: boolean;
+  logoCenterUrl?: string | null;
 }) {
   const showActions = Boolean(onCopy || onSave);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         className="checkout-qr-dialog"
-        data-checkout-accent={brandAccent !== "default" ? brandAccent : undefined}
+        data-checkout-accent={
+          customBrandColor ? "custom" : brandAccent !== "default" ? brandAccent : undefined
+        }
         showCloseButton={false}
         finalFocus={finalFocus}
       >
@@ -72,16 +78,34 @@ export default function CheckoutQrDialog({
         </DialogHeader>
         <div className="checkout-qr-body">
           <div className="checkout-qr-stage" data-qr-dialog-body>
-            <img
-              src={qrSource}
-              width={640}
-              height={640}
-              fetchPriority="low"
-              className="rounded-lg bg-white"
-              alt={qrMessages.dialogAlt}
-              data-qr-dialog-image
-              onError={onImageError}
-            />
+            {logoCenterUrl ? (
+              <div className="checkout-qr-stage-box">
+                <img
+                  src={qrSource}
+                  width={640}
+                  height={640}
+                  fetchPriority="low"
+                  className="rounded-lg bg-white"
+                  alt={qrMessages.dialogAlt}
+                  data-qr-dialog-image
+                  onError={onImageError}
+                />
+                <span className="checkout-qr-logo-badge checkout-qr-logo-badge-lg" aria-hidden="true">
+                  <img src={logoCenterUrl} alt="" />
+                </span>
+              </div>
+            ) : (
+              <img
+                src={qrSource}
+                width={640}
+                height={640}
+                fetchPriority="low"
+                className="rounded-lg bg-white"
+                alt={qrMessages.dialogAlt}
+                data-qr-dialog-image
+                onError={onImageError}
+              />
+            )}
           </div>
           <div className="checkout-qr-information">
             <p
