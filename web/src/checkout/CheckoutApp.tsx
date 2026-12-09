@@ -348,7 +348,9 @@ export function CheckoutApp({
   const showAmountAdjustment = display.show_amount_adjustment;
   const showAlipayLaunch = display.show_alipay_launch;
   const showThemeToggle = display.show_theme_toggle;
-  const awaitingStartup = state.visual === "UNPAID" && !state.initialized;
+  const awaitingStartup =
+    state.visual === "UNPAID" &&
+    (!state.initialized || state.revalidatingAfterRestore);
   const isPreviewLoadingQr = Boolean(
     isPreview &&
       state.visual === "UNPAID" &&
@@ -359,6 +361,7 @@ export function CheckoutApp({
   );
   const canPay =
     state.initialized &&
+    !state.revalidatingAfterRestore &&
     state.visual === "UNPAID" &&
     !state.suspended &&
     !!order?.payment_instructions &&

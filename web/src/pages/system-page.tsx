@@ -463,7 +463,7 @@ export function SystemPage() {
         icon: ScaleIcon,
         meta: reconMeta,
         ok: reconMeta.tone === "success",
-        summary: `最近运行 ${formatRelativeAge(status.reconciliation.last_success_age_milliseconds)} · 待付订单 ${count(status.reconciliation.pending_orders)}`,
+        summary: `最近运行 ${formatRelativeAge(status.reconciliation.last_success_age_milliseconds)} · 待付订单 ${count(status.reconciliation.unpaid_orders ?? 0)} · 对账任务 ${count(status.reconciliation.pending_orders)}`,
         link:
           financialExceptions > 0
             ? { to: "/work-items?type=FINANCIAL_EXCEPTION", label: `待处理异常 ${count(financialExceptions)}` }

@@ -340,7 +340,11 @@ export function createCheckoutController(initial: CheckoutInitial) {
       const order = parseCheckoutPayload(payload, initial.internalReturnUrl);
       const date = Date.parse(response.headers.get("date") ?? "");
       if (Number.isFinite(date)) {
-        serverTime = date + 1000 + Math.max(0, mono() - start);
+        // HTTP Date is stamped at response generation (whole-second precision).
+        // Bound the downlink latency adjustment so a slow uplink/server stall
+        // cannot push the client clock ~10s ahead and hide a valid QR early.
+        const downlinkMargin = Math.min(1000, Math.round(Math.max(0, mono() - start) / 2));
+        serverTime = date + 1000 + downlinkMargin;
         anchor = mono();
         wallAnchor = Date.now();
       }

@@ -120,7 +120,7 @@ export function OrdersPage() {
 
   const activeTabSpec = ORDER_TABS.find((t) => t.value === tab) ?? ORDER_TABS[0]!;
   const currentCursor = paging.cursor;
-  const globalPendingOrders = !siteId ? (sysStatus?.reconciliation.pending_orders ?? 0) : 0;
+  const globalPendingOrders = !siteId ? (sysStatus?.reconciliation.unpaid_orders ?? 0) : 0;
 
   const patchParams = (updates: Record<string, string | undefined>) => {
     const next = new URLSearchParams(searchParams);
@@ -651,7 +651,7 @@ export function OrdersPage() {
         }
       >
         {activeOrderId && (
-          <OrderDetailView orderId={activeOrderId} siteId={siteId} mode="sheet" />
+          <OrderDetailView key={activeOrderId} orderId={activeOrderId} siteId={siteId} mode="sheet" />
         )}
       </DetailSheet>
 

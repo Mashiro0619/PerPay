@@ -380,6 +380,7 @@ function DisplaySection({
   const [systemName, setSystemName] = useState(s.display.system_name ?? "PerPay");
   const [chartType, setChartType] = useState<DashboardChartType>(initialChartType);
   const [notFoundDetail, setNotFoundDetail] = useState(s.display.checkout_not_found_detail ?? "");
+  const [baseRevision, setBaseRevision] = useState(s.revision);
   const [saving, setSaving] = useState(false);
 
   const dirty =
@@ -391,6 +392,7 @@ function DisplaySection({
 
   useEffect(() => {
     if (isDirtyRef.current) return;
+    setBaseRevision(s.revision);
     setSystemName(s.display.system_name ?? "PerPay");
     setChartType(normalizeChartType(s.display.dashboard_chart_type));
     setNotFoundDetail(s.display.checkout_not_found_detail ?? "");
@@ -409,7 +411,7 @@ function DisplaySection({
       const res = await result(
         api.updateDisplaySettings({
           body: {
-            revision: s.revision,
+            revision: baseRevision,
             system_name: systemName.trim() || "PerPay",
             checkout_not_found_detail: notFoundDetail.trim() || null,
             dashboard_chart_type: chartType,
@@ -417,6 +419,7 @@ function DisplaySection({
         }),
       );
       syncRuntimeSettingsCaches(res);
+      setBaseRevision(res.data.revision);
       setSystemName(res.data.display.system_name ?? "PerPay");
       setChartType(normalizeChartType(res.data.display.dashboard_chart_type));
       setNotFoundDetail(res.data.display.checkout_not_found_detail ?? "");
@@ -756,12 +759,18 @@ function SecurityAndAccessSection({
     try {
       const res = await result(
         api.updateAdminAccessSettings({
-          body: { revision: accessData.revision, enabled: ipEnabled, cidrs: nextCidrs },
+          body: {
+            revision: accessSyncedRev ?? accessData.revision,
+            enabled: ipEnabled,
+            cidrs: nextCidrs,
+          },
         }),
       );
       syncRuntimeSettingsCaches(res, "admin-access");
+      setAccessSyncedRev(res.data.revision);
       const refreshed = await accessQuery.refetch();
       if (refreshed.data?.data) {
+        setAccessSyncedRev(refreshed.data.data.revision);
         setIpEnabled(refreshed.data.data.enabled);
         setCidrs([...refreshed.data.data.cidrs]);
       } else {
@@ -1242,6 +1251,9 @@ function PollingAndDefaultsSection({
       display: normalizeSiteDisplay(defaultsData.policy.display),
     });
   });
+  const [policyBaseRev, setPolicyBaseRev] = useState<number | null>(() =>
+    defaultsData ? defaultsData.revision : null,
+  );
   const [saving, setSaving] = useState(false);
   const [studioModalOpen, setStudioModalOpen] = useState(false);
   const [studioInvalid, setStudioInvalid] = useState(false);
@@ -1258,6 +1270,7 @@ function PollingAndDefaultsSection({
     };
     setPolicyDraft(structuredClone(norm));
     setPolicyBase(JSON.stringify(norm));
+    setPolicyBaseRev(defaultsData.revision);
   }
 
   const pollDirty = Boolean(
@@ -1286,6 +1299,7 @@ function PollingAndDefaultsSection({
     };
     setPolicyDraft(structuredClone(norm));
     setPolicyBase(JSON.stringify(norm));
+    setPolicyBaseRev(defaultsData.revision);
   }, [defaultsData?.revision]);
 
   const dirty = pollDirty || policyDirty;
@@ -1338,7 +1352,7 @@ function PollingAndDefaultsSection({
       if (policyDirty && policyDraft && defaultsData) {
         const res = await result(
           api.updateSiteDefaults({
-            body: { revision: defaultsData.revision, policy: policyDraft },
+            body: { revision: policyBaseRev ?? defaultsData.revision, policy: policyDraft },
           }),
         );
         queryClient.setQueryData(["site-defaults"], res);
@@ -1348,6 +1362,7 @@ function PollingAndDefaultsSection({
         };
         setPolicyDraft(structuredClone(norm));
         setPolicyBase(JSON.stringify(norm));
+        setPolicyBaseRev(res.data.revision);
       }
       toast.add({ title: "查账与默认策略已保存", type: "success" });
     } catch (err) {
@@ -1708,6 +1723,7 @@ function BackupAndAdvancedSection({
   const [keepCount, setKeepCount] = useState(s.backup.keep_count);
   const [rotationDays, setRotationDays] = useState(s.advanced.checkout_key_rotation_days);
   const [obsSeconds, setObsSeconds] = useState(s.advanced.checkout_terminal_observation_seconds);
+  const [baseRevision, setBaseRevision] = useState(s.revision);
   const [saving, setSaving] = useState(false);
 
   const backupDirty =
@@ -1721,6 +1737,9 @@ function BackupAndAdvancedSection({
   advDirtyRef.current = advDirty;
 
   useEffect(() => {
+    if (!backupDirtyRef.current && !advDirtyRef.current) {
+      setBaseRevision(s.revision);
+    }
     if (!backupDirtyRef.current) {
       setIntervalSeconds(s.backup.interval_seconds);
       setUnit(
@@ -1755,7 +1774,7 @@ function BackupAndAdvancedSection({
     setSaving(true);
     let backupSaved = false;
     try {
-      let currentRev = s.revision;
+      let currentRev = baseRevision;
       if (backupDirty) {
         const res = await result(
           api.updateBackupSettings({
@@ -1777,6 +1796,7 @@ function BackupAndAdvancedSection({
         );
         setKeepCount(res.data.backup.keep_count);
         currentRev = res.data.revision;
+        setBaseRevision(currentRev);
       }
       if (advDirty) {
         const res = await result(
@@ -1791,6 +1811,7 @@ function BackupAndAdvancedSection({
         syncRuntimeSettingsCaches(res);
         setRotationDays(res.data.advanced.checkout_key_rotation_days);
         setObsSeconds(res.data.advanced.checkout_terminal_observation_seconds);
+        setBaseRevision(res.data.revision);
       }
       await queryClient.invalidateQueries({ queryKey: statusKey });
       toast.add({ title: "备份与高级设置已保存", type: "success" });

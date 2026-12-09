@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
 import {
@@ -84,6 +84,12 @@ export function NotificationDetailView({
   const [redelivering, setRedelivering] = useState(false);
   const [jsonOpen, setJsonOpen] = useState(false);
 
+  useEffect(() => {
+    setRedeliverOpen(false);
+    setJsonOpen(false);
+    getOpKey.reset();
+  }, [deliveryId, getOpKey]);
+
   const detailQuery = useQuery({
     queryKey: ["notification-detail", siteId ?? "all", deliveryId],
     placeholderData: mode === "sheet" ? keepPreviousData : undefined,
@@ -135,13 +141,15 @@ export function NotificationDetailView({
 
   const detail = detailQuery.data.data;
   const { delivery, event, target } = detail;
+  const staleDelivery = detailQuery.isPlaceholderData || delivery.delivery_id !== deliveryId;
   const attempts: readonly WebhookAttempt[] = attemptsQuery.data?.data ?? [];
   const statusMeta = WEBHOOK_STATUS_META[delivery.status] ?? {
     label: delivery.status,
     tone: "muted" as const,
   };
-  const canRetry = detail.is_latest && delivery.status === "RETRY_WAIT";
+  const canRetry = !staleDelivery && detail.is_latest && delivery.status === "RETRY_WAIT";
   const canRedeliver =
+    !staleDelivery &&
     !detail.redelivery_blocked_reason &&
     (delivery.status === "DEAD_LETTER" || delivery.status === "ACKNOWLEDGED");
   const payloadOrderNo =
@@ -150,6 +158,7 @@ export function NotificationDetailView({
       : null;
   const reminderIgnored = Boolean(detail.reminder_ignored);
   const canToggleReminder =
+    !staleDelivery &&
     !hideReminderAction &&
     !demoReadOnly &&
     detail.is_latest &&
@@ -158,9 +167,11 @@ export function NotificationDetailView({
   const resolvedSite = target.site_name ?? siteName(target.api_client_id);
 
   const handleRetry = async () => {
+    if (staleDelivery) return;
+    const targetDeliveryId = delivery.delivery_id;
     setRetrying(true);
     try {
-      await retryWebhook(siteId, deliveryId);
+      await retryWebhook(siteId, targetDeliveryId);
       toast.add({ title: "已安排立即重试", type: "success" });
       await refreshOperationalData();
     } catch (err) {
@@ -175,10 +186,12 @@ export function NotificationDetailView({
   };
 
   const handleRedeliver = async (reason: string) => {
+    if (staleDelivery) return;
+    const targetDeliveryId = delivery.delivery_id;
     setRedelivering(true);
     try {
-      const opId = getOpKey({ deliveryId, reason });
-      await redeliverWebhook(siteId, deliveryId, { redelivery_id: opId, reason });
+      const opId = getOpKey({ deliveryId: targetDeliveryId, reason });
+      await redeliverWebhook(siteId, targetDeliveryId, { redelivery_id: opId, reason });
       toast.add({ title: "已生成新的补发投递", type: "success" });
       setRedeliverOpen(false);
       getOpKey.reset();
@@ -195,16 +208,18 @@ export function NotificationDetailView({
   };
 
   const toggleReminder = async () => {
+    if (staleDelivery) return;
+    const targetDeliveryId = delivery.delivery_id;
     setToggling(true);
     try {
-      const opId = getOpKey({ deliveryId, ignore: !reminderIgnored });
+      const opId = getOpKey({ deliveryId: targetDeliveryId, ignore: !reminderIgnored });
       if (reminderIgnored) {
-        await restoreWorkItem(siteId, "NOTIFICATION_FAILURE", deliveryId, opId);
+        await restoreWorkItem(siteId, "NOTIFICATION_FAILURE", targetDeliveryId, opId);
         toast.add({ title: "已恢复待处理提醒", type: "success" });
       } else {
         await ignoreSelectedWorkItems(siteId, {
           operation_id: opId,
-          items: [{ type: "NOTIFICATION_FAILURE", resource_id: deliveryId }],
+          items: [{ type: "NOTIFICATION_FAILURE", resource_id: targetDeliveryId }],
         });
         toast.add({ title: "已忽略此提醒", type: "success" });
       }
@@ -596,7 +611,7 @@ export function NotificationDetailView({
       )}
 
       <ConfirmDialog
-        open={redeliverOpen}
+        open={redeliverOpen && !staleDelivery}
         onOpenChange={setRedeliverOpen}
         title="重新补发通知"
         description="将基于相同回调内容新建一次投递尝试，并记录在审计日志中。"

@@ -97,9 +97,11 @@ export function AccountDetailPage() {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [editingPlatformKey, setEditingPlatformKey] = useState(false);
+  const [baseRevision, setBaseRevision] = useState<number | null>(null);
 
   const syncFromAccount = (acc: AlipayAccount) => {
     setDraftOwnerId(acc.id);
+    setBaseRevision(acc.revision);
     setName(acc.name);
     setEnabled(acc.enabled);
     setAppId(acc.app_id ?? "");
@@ -137,6 +139,7 @@ export function AccountDetailPage() {
   // account switches render immediately without a 1-frame <Skeleton> flash.
   if (account && draftOwnerId !== account.id) {
     setDraftOwnerId(account.id);
+    setBaseRevision(account.revision);
     setName(account.name);
     setEnabled(account.enabled);
     setAppId(account.app_id ?? "");
@@ -170,13 +173,22 @@ export function AccountDetailPage() {
     }
   }, [account?.id, account?.revision]);
 
-  const applyAccount = (updated: AlipayAccount, preserveDirty = false) => {
+  const applyAccount = (
+    updated: AlipayAccount,
+    preserveDirty = false,
+    expectedBaseRevision?: number,
+  ) => {
     queryClient.setQueryData(["alipay-account", updated.id], { data: updated });
     if (activeIdRef.current === updated.id) {
       if (!preserveDirty || !isDirtyRef.current) {
         syncFromAccount(updated);
-      } else if (updated.application_public_key) {
-        setPrivateKey("");
+      } else {
+        if (expectedBaseRevision !== undefined && baseRevision === expectedBaseRevision) {
+          setBaseRevision(updated.revision);
+        }
+        if (updated.application_public_key) {
+          setPrivateKey("");
+        }
       }
     }
     void queryClient.invalidateQueries({ queryKey: accountsKey });
@@ -202,7 +214,7 @@ export function AccountDetailPage() {
         api.updateAlipayAccount({
           path: { accountId: account.id },
           body: {
-            revision: account.revision,
+            revision: baseRevision ?? account.revision,
             name: trimmedName,
             enabled,
             environment: "PRODUCTION",
@@ -305,13 +317,14 @@ export function AccountDetailPage() {
     if (!account) return;
     setKeyAction("generate");
     try {
+      const previousRevision = account.revision;
       const res = await result(
         api.generateAlipayAccountApplicationKey({
           path: { accountId: account.id },
-          body: { revision: account.revision },
+          body: { revision: previousRevision },
         }),
       );
-      applyAccount(res.data, true);
+      applyAccount(res.data, true, previousRevision);
       if (activeIdRef.current === res.data.id) {
         setPrivateKey("");
       }
@@ -335,17 +348,18 @@ export function AccountDetailPage() {
         typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
           ? crypto.randomUUID()
           : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+      const previousRevision = account.revision;
       const res = await result(
         api.regenerateAlipayAccountApplicationKey({
           path: { accountId: account.id },
           body: {
-            revision: account.revision,
+            revision: previousRevision,
             change_id: changeId,
             base_fingerprint: account.application_key_fingerprint,
           },
         }),
       );
-      applyAccount(res.data, true);
+      applyAccount(res.data, true, previousRevision);
       setRotateKeyOpen(false);
       toast.add({
         title: res.data.pending_application_key ? "已生成待启用新密钥" : "已更换应用密钥对",
@@ -369,16 +383,17 @@ export function AccountDetailPage() {
     if (!account?.pending_application_key) return;
     setKeyAction("discard");
     try {
+      const previousRevision = account.revision;
       const res = await result(
         api.discardAlipayAccountApplicationKey({
           path: { accountId: account.id },
           body: {
-            revision: account.revision,
+            revision: previousRevision,
             change_id: account.pending_application_key.change_id,
           },
         }),
       );
-      applyAccount(res.data, true);
+      applyAccount(res.data, true, previousRevision);
       toast.add({ title: "已放弃待启用密钥变更", type: "success" });
     } catch (err) {
       toast.add({
@@ -395,17 +410,18 @@ export function AccountDetailPage() {
     if (!account?.pending_application_key || !activatePubKey.trim()) return;
     setKeyAction("activate");
     try {
+      const previousRevision = account.revision;
       const res = await result(
         api.activateAlipayAccountApplicationKey({
           path: { accountId: account.id },
           body: {
-            revision: account.revision,
+            revision: previousRevision,
             change_id: account.pending_application_key.change_id,
             platform_public_key: activatePubKey.trim(),
           },
         }),
       );
-      applyAccount(res.data, true);
+      applyAccount(res.data, true, previousRevision);
       if (activeIdRef.current === res.data.id) {
         setPlatformPublicKey(res.data.platform_public_key ?? "");
         setPrivateKey("");
@@ -431,7 +447,7 @@ export function AccountDetailPage() {
       await result(
         api.deleteAlipayAccount({
           path: { accountId: account.id },
-          body: { revision: account.revision },
+          body: { revision: baseRevision ?? account.revision },
         }),
       );
       const deletedId = account.id;

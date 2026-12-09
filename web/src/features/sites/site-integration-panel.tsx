@@ -142,11 +142,11 @@ export function SiteIntegrationPanel({
 
   const [notifyUrl, setNotifyUrl] = useState(
     site.configuration.notification_origin
-      ? `${site.configuration.notification_origin}/webhook/perpay`
+      ? `${site.configuration.notification_origin}/webhooks/perpay`
       : "",
   );
   const [returnUrl, setReturnUrl] = useState(
-    site.configuration.return_origin ? `${site.configuration.return_origin}/paid` : "",
+    site.configuration.return_origin ? `${site.configuration.return_origin}/return` : "",
   );
   const [exporting, setExporting] = useState(false);
 
@@ -167,7 +167,8 @@ export function SiteIntegrationPanel({
   const envSnippet =
     protocol === "native"
       ? [
-          `PERPAY_GATEWAY_URL=${gatewayOrigin}`,
+          `PAYMENT_PROTOCOL=native`,
+          `PERPAY_URL=${gatewayOrigin}`,
           `PERPAY_CLIENT_ID=${publicClientId}`,
           `PERPAY_API_SECRET=<YOUR_API_SECRET>`,
           `PERPAY_WEBHOOK_SECRET=<YOUR_WEBHOOK_SECRET>`,
@@ -181,15 +182,17 @@ export function SiteIntegrationPanel({
         ].join("\n")
       : protocol === "epay_v1"
         ? [
-            `EPAY_API_URL=${gatewayOrigin}/`,
+            `PAYMENT_PROTOCOL=epay_v1`,
+            `EPAY_URL=${gatewayOrigin}/`,
             `EPAY_PID=${epay?.pid ?? "<YOUR_EPAY_PID>"}`,
-            `EPAY_KEY=<YOUR_EPAY_KEY>`,
+            `EPAY_V1_KEY=<YOUR_EPAY_V1_KEY>`,
           ].join("\n")
         : [
-            `EPAY_V2_API_URL=${gatewayOrigin}`,
-            `EPAY_V2_PID=${epay?.pid ?? "<YOUR_EPAY_PID>"}`,
-            `EPAY_V2_MERCHANT_PRIVATE_KEY=<YOUR_MERCHANT_PRIVATE_KEY>`,
-            `EPAY_V2_PLATFORM_PUBLIC_KEY=<YOUR_PLATFORM_PUBLIC_KEY>`,
+            `PAYMENT_PROTOCOL=epay_v2`,
+            `EPAY_URL=${gatewayOrigin}/`,
+            `EPAY_PID=${epay?.pid ?? "<YOUR_EPAY_PID>"}`,
+            `EPAY_MERCHANT_PRIVATE_KEY=<YOUR_MERCHANT_PRIVATE_KEY>`,
+            `EPAY_PLATFORM_PUBLIC_KEY=<YOUR_PLATFORM_PUBLIC_KEY>`,
           ].join("\n");
 
   const handleViewSiteSecret = async (kind: "api_secret" | "webhook_secret", title: string) => {
@@ -370,7 +373,7 @@ export function SiteIntegrationPanel({
         },
         controller.signal,
       );
-      triggerBlobDownload(blob, `${site.client_id}-${protocol}-integration.txt`);
+      triggerBlobDownload(blob, `perpay-${site.client_id}-${protocol}.env`);
       toast.add({ title: "对接配置已导出", type: "success" });
     } catch (err) {
       toast.add({
@@ -852,7 +855,7 @@ export function SiteIntegrationPanel({
                   value={notifyUrl}
                   disabled={demoReadOnly || exporting}
                   onChange={(e) => setNotifyUrl(e.target.value)}
-                  placeholder="https://shop.example.com/notify"
+                  placeholder="https://shop.example.com/webhooks/perpay"
                 />
               </Field>
               <Field>
@@ -863,7 +866,7 @@ export function SiteIntegrationPanel({
                   value={returnUrl}
                   disabled={demoReadOnly || exporting}
                   onChange={(e) => setReturnUrl(e.target.value)}
-                  placeholder="https://shop.example.com/paid"
+                  placeholder="https://shop.example.com/return"
                 />
               </Field>
             </div>

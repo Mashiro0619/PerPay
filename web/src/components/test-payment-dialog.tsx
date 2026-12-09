@@ -9,7 +9,7 @@ import {
   RefreshCwIcon,
   ZapIcon,
 } from "lucide-react";
-import { refreshOperationalData, type Order } from "@/api/client";
+import { api, refreshOperationalData, result, type Order } from "@/api/client";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button, ButtonBusyContent } from "@/components/ui/button";
 import {
@@ -60,10 +60,28 @@ export function TestPaymentForm({
   const { siteId, sites, accounts, sitesLoading } = useWorkspace();
   const getOpKey = useOperationKey();
 
-  const [selectedSite, setSelectedSite] = useState<string>(() => {
-    const candidate = defaultSiteId ?? siteId ?? sites[0]?.client_id ?? "";
-    return sites.some((s) => s.client_id === candidate) ? candidate : "";
+  const requestedSiteId = defaultSiteId ?? siteId ?? null;
+  const requestedInWorkspace = Boolean(
+    requestedSiteId && sites.some((s) => s.client_id === requestedSiteId),
+  );
+  const needsRequestedLookup = Boolean(requestedSiteId && !requestedInWorkspace);
+  const requestedSiteQuery = useQuery({
+    queryKey: ["site", requestedSiteId],
+    enabled: needsRequestedLookup,
+    queryFn: ({ signal }) => result(api.getSite({ path: { clientId: requestedSiteId! }, signal })),
   });
+  const extraSite = requestedSiteQuery.data?.data ?? null;
+
+  const availableSites = useMemo(() => {
+    if (extraSite && !sites.some((s) => s.client_id === extraSite.client_id)) {
+      return [extraSite, ...sites];
+    }
+    return sites;
+  }, [extraSite, sites]);
+
+  const [selectedSite, setSelectedSite] = useState<string>(
+    () => requestedSiteId ?? sites[0]?.client_id ?? "",
+  );
   const [amountInput, setAmountInput] = useState("0.01");
   const [nonce, setNonce] = useState(0);
   const [submitting, setSubmitting] = useState(false);
@@ -99,27 +117,35 @@ export function TestPaymentForm({
   }, [created, liveOrder]);
 
   useEffect(() => {
-    const valid = selectedSite && sites.some((s) => s.client_id === selectedSite);
-    if (!valid && (defaultSiteId || siteId || sites[0]?.client_id)) {
-      const next =
-        (defaultSiteId && sites.some((s) => s.client_id === defaultSiteId) ? defaultSiteId : null) ??
-        (siteId && sites.some((s) => s.client_id === siteId) ? siteId : null) ??
-        sites[0]?.client_id ??
-        "";
-      if (next !== selectedSite) setSelectedSite(next);
+    if (requestedSiteId) {
+      if (!selectedSite) setSelectedSite(requestedSiteId);
+      return;
     }
-  }, [defaultSiteId, siteId, sites, selectedSite]);
+    const valid = selectedSite && availableSites.some((s) => s.client_id === selectedSite);
+    if (!valid && availableSites[0]?.client_id) {
+      setSelectedSite(availableSites[0].client_id);
+    }
+  }, [requestedSiteId, availableSites, selectedSite]);
 
-  const siteItems = useMemo(
-    () =>
-      sites.map((s) => ({
-        value: s.client_id,
-        label: s.configuration.accepting_orders
-          ? s.configuration.name
-          : `${s.configuration.name}（已暂停接单）`,
-      })),
-    [sites],
-  );
+  const siteItems = useMemo(() => {
+    const items = availableSites.map((s) => ({
+      value: s.client_id,
+      label: s.configuration.accepting_orders
+        ? s.configuration.name
+        : `${s.configuration.name}（已暂停接单）`,
+    }));
+    if (requestedSiteId && !items.some((item) => item.value === requestedSiteId)) {
+      items.unshift({
+        value: requestedSiteId,
+        label: requestedSiteQuery.isPending ? `${requestedSiteId}（加载中…）` : requestedSiteId,
+      });
+    }
+    return items;
+  }, [availableSites, requestedSiteId, requestedSiteQuery.isPending]);
+  const targetSiteMissing =
+    Boolean(requestedSiteId && selectedSite === requestedSiteId && needsRequestedLookup && requestedSiteQuery.isError);
+  const targetSiteLoading =
+    Boolean(requestedSiteId && selectedSite === requestedSiteId && needsRequestedLookup && requestedSiteQuery.isPending);
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -321,7 +347,7 @@ export function TestPaymentForm({
             onValueChange={(v) => {
               if (typeof v === "string") setSelectedSite(v);
             }}
-            disabled={sites.length === 0 || submitting || demoReadOnly}
+            disabled={siteItems.length === 0 || submitting || demoReadOnly}
           >
             <SelectTrigger id={siteFieldId} className="w-full">
               <SelectValue placeholder={sitesLoading ? "正在加载网站…" : "暂无可选网站"} />
@@ -336,8 +362,11 @@ export function TestPaymentForm({
               </SelectGroup>
             </SelectContent>
           </Select>
-          {sites.length === 0 && (
+          {siteItems.length === 0 && (
             <FieldDescription>尚未创建业务网站，请先新建网站。</FieldDescription>
+          )}
+          {targetSiteMissing && (
+            <FieldError>未能加载目标网站配置，请刷新后重试或手动选择其他网站。</FieldError>
           )}
         </Field>
 
@@ -393,7 +422,10 @@ export function TestPaymentForm({
               取消
             </Button>
           )}
-          <Button type="submit" disabled={submitting || demoReadOnly || sites.length === 0}>
+          <Button
+            type="submit"
+            disabled={submitting || demoReadOnly || siteItems.length === 0 || targetSiteLoading || targetSiteMissing}
+          >
             {submitting ? (
               <Spinner data-icon="inline-start" aria-hidden="true" />
             ) : (
@@ -409,7 +441,10 @@ export function TestPaymentForm({
               取消
             </Button>
           )}
-          <Button type="submit" disabled={submitting || demoReadOnly || sites.length === 0}>
+          <Button
+            type="submit"
+            disabled={submitting || demoReadOnly || siteItems.length === 0 || targetSiteLoading || targetSiteMissing}
+          >
             {submitting ? (
               <Spinner data-icon="inline-start" aria-hidden="true" />
             ) : (

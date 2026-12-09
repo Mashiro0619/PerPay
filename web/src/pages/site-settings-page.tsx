@@ -94,6 +94,7 @@ export function SiteSettingsPage() {
   const [draft, setDraft] = useState<SiteConfiguration | null>(null);
   const [draftOwnerId, setDraftOwnerId] = useState<string | null>(null);
   const [baseSnapshot, setBaseSnapshot] = useState<string>("");
+  const [baseRevision, setBaseRevision] = useState<number | null>(null);
   const lastClientIdRef = useRef<string | null>(null);
   const activeIdRef = useRef(clientId);
   activeIdRef.current = clientId;
@@ -109,6 +110,7 @@ export function SiteSettingsPage() {
     setDraft(structuredClone(normalized));
     setDraftOwnerId(site.client_id);
     setBaseSnapshot(JSON.stringify(normalized));
+    setBaseRevision(site.revision);
   }
 
   const isDirty = useMemo(() => {
@@ -145,6 +147,7 @@ export function SiteSettingsPage() {
       setDraft(structuredClone(normalized));
       setDraftOwnerId(site.client_id);
       setBaseSnapshot(snap);
+      setBaseRevision(site.revision);
     }
   }, [site?.client_id, site?.revision]);
 
@@ -178,6 +181,7 @@ export function SiteSettingsPage() {
       setDraft(structuredClone(normalized));
       setDraftOwnerId(updated.client_id);
       setBaseSnapshot(JSON.stringify(normalized));
+      setBaseRevision(updated.revision);
     }
     void invalidateSiteConsumers(updated.client_id);
   };
@@ -189,6 +193,7 @@ export function SiteSettingsPage() {
       setDraft(structuredClone(normalized));
       setDraftOwnerId(updated.client_id);
       setBaseSnapshot(JSON.stringify(normalized));
+      setBaseRevision(updated.revision);
     }
     void invalidateSiteConsumers(updated.client_id);
   };
@@ -248,7 +253,7 @@ export function SiteSettingsPage() {
       const res = await result(
         api.updateSite({
           path: { clientId: site.client_id },
-          body: { revision: site.revision, configuration: payload },
+          body: { revision: baseRevision ?? site.revision, configuration: payload },
         }),
       );
       applyUpdatedSite(res.data);
@@ -270,6 +275,7 @@ export function SiteSettingsPage() {
     setDraft(structuredClone(normalized));
     setDraftOwnerId(site.client_id);
     setBaseSnapshot(JSON.stringify(normalized));
+    setBaseRevision(site.revision);
     setCheckoutInvalid(false);
   };
 
@@ -280,7 +286,7 @@ export function SiteSettingsPage() {
       await result(
         api.deleteSite({
           path: { clientId: site.client_id },
-          body: { revision: site.revision },
+          body: { revision: baseRevision ?? site.revision },
         }),
       );
       const deletedId = site.client_id;

@@ -1,0 +1,1146 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, describe, it } from "node:test";
+
+import { AlipayAccountService, AlipayAccountStore } from "../src/alipay-accounts/index.ts";
+import { serializeAuditContext } from "../src/audit/context.ts";
+import { queryAuditEvents } from "../src/audit/query.ts";
+import { createAsyncBackupHealthProvider } from "../src/backup/health.ts";
+import { inspectBackupHealth, runBackupCommand } from "../src/backup/runner.ts";
+import { AppDatabase } from "../src/database/database.ts";
+import { archiveIdentityDigest } from "../src/database/archived-keys.ts";
+import {
+  clearStaleMaintenanceLock,
+  createOperationalBackup,
+  restoreMigrationBackup,
+  restoreOperationalBackup,
+} from "../src/database/maintenance.ts";
+import { acquireDatabaseMaintenanceLock } from "../src/database/maintenance-lock.ts";
+import { createApp } from "../src/http/app.ts";
+import { disableAdministratorAllowlist } from "../src/identity/allowlist-recovery.ts";
+import { IdentityService } from "../src/identity/service.ts";
+import { normalizeProviderIdentity } from "../src/ledger/model.ts";
+import { LedgerStore } from "../src/ledger/store.ts";
+import { PRODUCTION_PROVIDER_ENDPOINT } from "../src/settings/model.ts";
+import { WebhookStore } from "../src/notifications/store.ts";
+import { digestIdempotencyKey } from "../src/orders/model.ts";
+import { OrderService } from "../src/orders/service.ts";
+import { ReconciliationStore } from "../src/reconciliation/store.ts";
+import { RuntimeController } from "../src/runtime/controller.ts";
+import { RuntimeSettingsStore } from "../src/settings/store.ts";
+import { keyAudit, keyMaster, platformPem, privatePem } from "./application-key-fixture.ts";
+import { HTTP_TEST_ADMIN_PASSWORD } from "./http-fixture.ts";
+import { createSitePaymentFixture } from "./site-payment-fixture.ts";
+import { createV1Database } from "./v1-schema-fixture.ts";
+
+const directories: string[] = [];
+
+function tempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  directories.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  for (const dir of directories.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function shanghaiTime(ms: number): string {
+  return new Date(ms + 8 * 3_600_000).toISOString().slice(0, 19).replace("T", " ");
+}
+
+describe("pre-release audit regressions", () => {
+  it("preserves archived order & ledger keys across v52 -> v54 upgrade and blocks duplicate orders and duplicate settlements", async () => {
+    const dir = tempDir("perpay-reg-archive-upgrade-");
+    const dbPath = join(dir, "perpay.sqlite3");
+    const legacy = createV1Database(dbPath, { schemaVersion: 52 });
+    const now = Date.now();
+    const clientId = `site_${randomUUID()}`;
+    const legacyAccountId = `alipay_${randomUUID()}`;
+    const gen1ProviderKey = `alipay-account:${randomUUID()}`;
+    const archivedIdemKey = "archived-idem-key-001";
+    const archivedMerchantOrderNo = "ARCHIVED-ORD-001";
+    const archivedExternalId = "archived-alipay-log-001";
+    const archivedSemanticFp = "a".repeat(64);
+    try {
+      new RuntimeSettingsStore(legacy.owner, keyMaster).initialize();
+      // Bind legacyAccountId to gen1ProviderKey on v52 so it starts as active Gen 1.
+      const gen1Identity = normalizeProviderIdentity({
+        providerAccountKey: gen1ProviderKey,
+        providerKind: "alipay",
+        endpoint: PRODUCTION_PROVIDER_ENDPOINT,
+        externalAccountId: "archive-app-gen1",
+      });
+      legacy.connection
+        .prepare(
+          `INSERT INTO provider_account_bindings(
+             provider_account_key, provider_kind, provider_endpoint, external_account_id,
+             identity_fingerprint_version, identity_fingerprint, bound_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          gen1ProviderKey,
+          gen1Identity.providerKind,
+          gen1Identity.endpoint,
+          gen1Identity.externalAccountId,
+          gen1Identity.identityFingerprintVersion,
+          gen1Identity.identityFingerprint,
+          now - 10_000,
+        );
+      legacy.connection
+        .prepare(
+          `INSERT INTO alipay_accounts(
+             account_id, revision, name, enabled, code_payload, environment, app_id,
+             provider_account_key, created_at, updated_at, deleted_at
+           ) VALUES (?, 0, 'Legacy Archive Wallet', 1, 'https://qr.alipay.com/archive-reg-test', 'PRODUCTION', 'archive-app-gen1', ?, ?, ?, NULL)`,
+        )
+        .run(legacyAccountId, gen1ProviderKey, now, now);
+      legacy.connection
+        .prepare(
+          `INSERT INTO alipay_account_generations(provider_account_key, account_id, created_at)
+           VALUES (?, ?, ?)`,
+        )
+        .run(gen1ProviderKey, legacyAccountId, now - 10_000);
+      const defaultsRow = legacy.connection
+        .prepare("SELECT policy FROM site_defaults WHERE singleton_key = 1")
+        .get() as { policy: string };
+      const initialSiteConfig = JSON.stringify({
+        name: "Archive Site",
+        accepting_orders: true,
+        notifications_enabled: false,
+        notification_origin: null,
+        return_origin: null,
+        collection: { mode: "FIXED", accounts: [{ account_id: legacyAccountId, weight: 1 }] },
+        policy: JSON.parse(defaultsRow.policy),
+      });
+      legacy.connection
+        .prepare(
+          `INSERT INTO api_client_config(client_id, enabled, created_at, updated_at)
+           VALUES (?, 0, ?, ?)`,
+        )
+        .run(clientId, now, now);
+      legacy.connection
+        .prepare(
+          `INSERT INTO sites(client_id, revision, configuration, created_at, updated_at, deleted_at)
+           VALUES (?, 0, ?, ?, ?, NULL)`,
+        )
+        .run(clientId, initialSiteConfig, now, now);
+      legacy.connection
+        .prepare(
+          `INSERT INTO site_api_client_ids(api_client_id, client_id, is_current, created_at, retired_at)
+           VALUES (?, ?, 1, ?, NULL)`,
+        )
+        .run(clientId, clientId, now);
+      const archiveId = randomUUID();
+      legacy.connection
+        .prepare(
+          `INSERT INTO history_archives(
+             archive_id, created_at, before_timestamp, schema_version, size_bytes, sha256,
+             order_count, ledger_count, record_count, payment_match_event_count, status, deleted_at
+           ) VALUES (?, ?, ?, 52, 1024, ?, 1, 1, 2, 1, 'AVAILABLE', NULL)`,
+        )
+        .run(archiveId, now, now, "b".repeat(64));
+      legacy.connection
+        .prepare(
+          `INSERT INTO archived_order_keys(
+             order_id, archive_id, api_client_id, merchant_order_digest, idempotency_key_digest
+           ) VALUES (?, ?, ?, ?, ?)`,
+        )
+        .run(
+          randomUUID(),
+          archiveId,
+          clientId,
+          archiveIdentityDigest(archivedMerchantOrderNo),
+          digestIdempotencyKey(clientId, archivedIdemKey),
+        );
+      legacy.connection
+        .prepare(
+          `INSERT INTO archived_ledger_keys(
+             ledger_entry_id, archive_id, provider_account_key, external_event_digest,
+             semantic_fingerprint, payment_settled
+           ) VALUES (?, ?, ?, ?, ?, 1)`,
+        )
+        .run(
+          randomUUID(),
+          archiveId,
+          gen1ProviderKey,
+          archiveIdentityDigest(archivedExternalId),
+          archivedSemanticFp,
+        );
+    } finally {
+      legacy.owner.close();
+    }
+
+    const upgraded = await AppDatabase.open(dbPath, { masterKey: keyMaster });
+    try {
+      assert.equal(upgraded.integrityCheck().ok, true);
+      const surviving = upgraded.read((conn) => ({
+        orders: Number((conn.prepare("SELECT COUNT(*) AS c FROM archived_order_keys").get() as { c: bigint }).c),
+        ledgers: Number((conn.prepare("SELECT COUNT(*) AS c FROM archived_ledger_keys").get() as { c: bigint }).c),
+        historyTable: conn.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'history_archives'").get(),
+      }));
+      assert.equal(surviving.orders, 1);
+      assert.equal(surviving.ledgers, 1);
+      assert.equal(surviving.historyTable, undefined);
+
+      // Immutability triggers remain intact.
+      assert.throws(() => upgraded.write((conn) => conn.exec("DELETE FROM archived_order_keys")));
+      assert.throws(() => upgraded.write((conn) => conn.exec("DELETE FROM archived_ledger_keys")));
+
+      const settings = new RuntimeSettingsStore(upgraded, keyMaster);
+      const accountStore = new AlipayAccountStore(upgraded, keyMaster);
+      const accountService = new AlipayAccountService({ store: accountStore });
+      // Attach valid keys to legacyAccountId (still on gen1ProviderKey).
+      const gen1Acc = accountService.get(legacyAccountId);
+      await accountService.update(
+        legacyAccountId,
+        {
+          revision: gen1Acc.revision,
+          name: gen1Acc.name,
+          enabled: true,
+          code_payload: gen1Acc.code_payload,
+          environment: "PRODUCTION",
+          app_id: "archive-app-gen1",
+          private_key: privatePem,
+          platform_public_key: platformPem,
+        },
+        keyAudit(),
+      );
+
+      const sites = settings.siteStore()!;
+      let clock = Date.now();
+      const orderService = new OrderService(
+        upgraded,
+        () => settings.instanceSnapshot(),
+        () => clock,
+        sites,
+        undefined,
+        { accounts: () => accountStore.snapshots() },
+      ).forSite(clientId);
+
+      // Retrying archived idempotency_key or merchant_order_no must reject with order_archived (409).
+      assert.throws(
+        () =>
+          orderService.create({
+            merchant_order_no: "NEW-MERCHANT-NO",
+            idempotency_key: archivedIdemKey,
+            amount_cents: 1000,
+            product_name: "Retry archived idem",
+          }),
+        (error: unknown) =>
+          error instanceof Error &&
+          "code" in error &&
+          (error as { code: string }).code === "order_archived",
+      );
+      assert.throws(
+        () =>
+          orderService.create({
+            merchant_order_no: archivedMerchantOrderNo,
+            idempotency_key: "brand-new-idem-key",
+            amount_cents: 1000,
+            product_name: "Retry archived order no",
+          }),
+        (error: unknown) =>
+          error instanceof Error &&
+          "code" in error &&
+          (error as { code: string }).code === "order_archived",
+      );
+
+      // Re-ingesting archived settled ledger entry on Gen 1 never inserts a new UNALLOCATED entry.
+      const ledger = new LedgerStore(upgraded);
+      const run1 = ledger.startIngestRun({
+        providerAccountKey: gen1ProviderKey,
+        pageSize: 20,
+        start: shanghaiTime(clock - 10_000),
+        end: shanghaiTime(clock + 10_000),
+        now: clock,
+      });
+      const rec1 = ledger.recordPage({
+        ingestRunId: run1.ingestRunId,
+        page: {
+          pageNo: 1,
+          pageSize: 20,
+          totalSize: 1,
+          hasMore: false,
+          details: [
+            {
+              accountLogId: archivedExternalId,
+              occurredAt: shanghaiTime(clock),
+              amount: "10.01",
+              direction: "CREDIT",
+              alipayOrderNo: "ao-archived-1",
+              merchantOrderNo: null,
+              transMemo: null,
+              otherAccount: null,
+              raw: { account_log_id: archivedExternalId, amount: "10.01" },
+            },
+          ],
+        },
+        evidence: {
+          httpStatus: 200,
+          headers: {},
+          body: "{}",
+          traceId: "t1",
+          signatureVerified: true,
+        },
+        now: clock,
+      });
+      assert.notEqual(rec1.kind, "variant");
+      if (rec1.kind !== "variant") {
+        assert.notEqual(rec1.normalized[0]?.kind, "created");
+      }
+      assert.equal(
+        upgraded.read((c) => Number((c.prepare("SELECT COUNT(*) AS c FROM ledger_entries").get() as { c: bigint }).c)),
+        0,
+      );
+
+      // Now rotate legacyAccountId to Gen 2, create an active order, and ingest same archivedExternalId on Gen 2:
+      // settledPaymentIdentitySql (checking archived_ledger_keys) must block BOTH auto and manual settlement!
+      const beforeRotate = accountService.get(legacyAccountId);
+      const rotated = await accountService.update(
+        legacyAccountId,
+        {
+          revision: beforeRotate.revision,
+          name: beforeRotate.name,
+          enabled: true,
+          code_payload: beforeRotate.code_payload,
+          environment: "PRODUCTION",
+          app_id: "archive-app-gen2",
+          platform_public_key: platformPem,
+        },
+        keyAudit(),
+      );
+      const freshOrder = orderService.create({
+        merchant_order_no: "FRESH-ORDER-AFTER-ARCHIVE",
+        idempotency_key: "fresh-idem-after-archive",
+        amount_cents: 1000,
+        product_name: "Fresh order",
+      }).order;
+      clock += 1_000;
+      const run2 = ledger.startIngestRun({
+        providerAccountKey: rotated.provider_account_key!,
+        pageSize: 20,
+        start: shanghaiTime(clock - 10_000),
+        end: shanghaiTime(clock + 10_000),
+        now: clock,
+      });
+      const rec2 = ledger.recordPage({
+        ingestRunId: run2.ingestRunId,
+        page: {
+          pageNo: 1,
+          pageSize: 20,
+          totalSize: 1,
+          hasMore: false,
+          details: [
+            {
+              accountLogId: archivedExternalId,
+              occurredAt: shanghaiTime(clock),
+              amount: (freshOrder.payableAmountCents / 100).toFixed(2),
+              direction: "CREDIT",
+              alipayOrderNo: "ao-archived-gen2",
+              merchantOrderNo: null,
+              transMemo: null,
+              otherAccount: null,
+              raw: { account_log_id: archivedExternalId },
+            },
+          ],
+        },
+        evidence: {
+          httpStatus: 200,
+          headers: {},
+          body: "{}",
+          traceId: "t2",
+          signatureVerified: true,
+        },
+        now: clock,
+      });
+      assert.notEqual(rec2.kind, "variant");
+      const gen2EntryId = rec2.kind !== "variant" && rec2.normalized[0]?.kind === "created"
+        ? rec2.normalized[0].entry.ledgerEntryId
+        : "";
+      assert.ok(gen2EntryId);
+
+      const reconciliation = new ReconciliationStore(upgraded);
+      const auto = reconciliation.reconcileEntry(gen2EntryId, clock);
+      assert.notEqual(auto.kind, "auto_settled");
+      assert.throws(
+        () =>
+          reconciliation.settleManually({
+            financialOperationId: randomUUID(),
+            orderId: freshOrder.orderId,
+            ledgerEntryId: gen2EntryId,
+            actorId: "admin",
+            reason: "Should fail because archived copy was already settled",
+            now: clock,
+          }),
+        /manual settlement facts are not eligible|already|settled/iu,
+      );
+    } finally {
+      upgraded.close();
+    }
+  });
+
+  it("blocks manual and automatic settlement across App generations when a sibling copy has an OPEN conflict or conflicting amount", async () => {
+    const dir = tempDir("perpay-reg-sibling-conflict-");
+    const db = await AppDatabase.open(join(dir, "perpay.sqlite3"), { masterKey: keyMaster });
+    try {
+      const settings = new RuntimeSettingsStore(db, keyMaster);
+      settings.initialize();
+      const accountStore = new AlipayAccountStore(db, keyMaster);
+      const accounts = new AlipayAccountService({ store: accountStore });
+      const acc = await accounts.create(
+        {
+          name: "Rotate Wallet",
+          app_id: "rotate-app-1",
+          code_payload: "https://qr.alipay.com/rotate-conflict-reg",
+          private_key: privatePem,
+          platform_public_key: platformPem,
+        },
+        keyAudit(),
+      );
+      const sites = settings.siteStore()!;
+      const site = sites.create(
+        {
+          operation_id: randomUUID(),
+          configuration: {
+            name: "Rotate Site",
+            accepting_orders: true,
+            notifications_enabled: false,
+            notification_origin: null,
+            return_origin: null,
+            collection: { mode: "FIXED", accounts: [{ account_id: acc.id, weight: 1 }] },
+            policy: sites.defaults().policy,
+          },
+        },
+        keyAudit(),
+      );
+      let now = Date.now();
+      const orders = new OrderService(db, () => settings.instanceSnapshot(), () => now, sites, undefined, {
+        accounts: () => accountStore.snapshots(),
+      }).forSite(site.clientId);
+      const ledger = new LedgerStore(db);
+      const recon = new ReconciliationStore(db);
+
+      // Gen 1 ingests external_event_id with amount 99.99 (different from Gen 2's amount).
+      const run1 = ledger.startIngestRun({
+        providerAccountKey: acc.provider_account_key!,
+        pageSize: 20,
+        start: shanghaiTime(now - 5_000),
+        end: shanghaiTime(now + 5_000),
+        now,
+      });
+      ledger.recordPage({
+        ingestRunId: run1.ingestRunId,
+        page: {
+          pageNo: 1,
+          pageSize: 20,
+          totalSize: 1,
+          hasMore: false,
+          details: [
+            {
+              accountLogId: "shared-log-conflict",
+              occurredAt: shanghaiTime(now),
+              amount: "99.99",
+              direction: "CREDIT",
+              alipayOrderNo: "ao-conflict-1",
+              merchantOrderNo: null,
+              transMemo: null,
+              otherAccount: null,
+              raw: { account_log_id: "shared-log-conflict", amount: "99.99" },
+            },
+          ],
+        },
+        evidence: { httpStatus: 200, headers: {}, body: "{}", traceId: "c1", signatureVerified: true },
+        now,
+      });
+
+      // Rotate to Gen 2, then create order and ingest SAME external_event_id with order's exact payable amount!
+      const gen2 = await accounts.update(
+        acc.id,
+        {
+          revision: acc.revision,
+          name: acc.name,
+          enabled: true,
+          code_payload: acc.code_payload,
+          environment: "PRODUCTION",
+          app_id: "rotate-app-2",
+          platform_public_key: platformPem,
+        },
+        keyAudit(),
+      );
+      const order = orders.create({
+        merchant_order_no: "SIBLING-CONFLICT-ORD",
+        idempotency_key: "sibling-conflict-idem",
+        amount_cents: 1000,
+        product_name: "Conflict test",
+      }).order;
+      now += 1_000;
+      const run2 = ledger.startIngestRun({
+        providerAccountKey: gen2.provider_account_key!,
+        pageSize: 20,
+        start: shanghaiTime(now - 5_000),
+        end: shanghaiTime(now + 5_000),
+        now,
+      });
+      const rec2 = ledger.recordPage({
+        ingestRunId: run2.ingestRunId,
+        page: {
+          pageNo: 1,
+          pageSize: 20,
+          totalSize: 1,
+          hasMore: false,
+          details: [
+            {
+              accountLogId: "shared-log-conflict",
+              occurredAt: shanghaiTime(now),
+              amount: (order.payableAmountCents / 100).toFixed(2),
+              direction: "CREDIT",
+              alipayOrderNo: "ao-conflict-2",
+              merchantOrderNo: null,
+              transMemo: null,
+              otherAccount: null,
+              raw: { account_log_id: "shared-log-conflict", amount: (order.payableAmountCents / 100).toFixed(2) },
+            },
+          ],
+        },
+        evidence: { httpStatus: 200, headers: {}, body: "{}", traceId: "c2", signatureVerified: true },
+        now,
+      });
+      assert.notEqual(rec2.kind, "variant");
+      const gen2EntryId = rec2.kind !== "variant" && rec2.normalized[0]?.kind === "created"
+        ? rec2.normalized[0].entry.ledgerEntryId
+        : "";
+      assert.ok(gen2EntryId);
+
+      // Both auto-settlement AND manual settlement MUST fail closed due to sibling semantic/amount conflict!
+      const auto = recon.reconcileEntry(gen2EntryId, now);
+      assert.notEqual(auto.kind, "auto_settled");
+      assert.throws(
+        () =>
+          recon.settleManually({
+            financialOperationId: randomUUID(),
+            orderId: order.orderId,
+            ledgerEntryId: gen2EntryId,
+            actorId: "admin",
+            reason: "Must fail closed across sibling generations",
+            now,
+          }),
+        /manual settlement facts are not eligible|conflict|冲突/iu,
+      );
+    } finally {
+      db.close();
+    }
+  });
+
+  it("never auto-settles an order created and closed within the same logical millisecond ([T, T) empty payment window)", async () => {
+    const dir = tempDir("perpay-reg-empty-window-");
+    const db = await AppDatabase.open(join(dir, "perpay.sqlite3"), { masterKey: keyMaster });
+    try {
+      const settings = new RuntimeSettingsStore(db, keyMaster);
+      settings.initialize();
+      const accountStore = new AlipayAccountStore(db, keyMaster);
+      const accounts = new AlipayAccountService({ store: accountStore });
+      const acc = await accounts.create(
+        {
+          name: "Window Wallet",
+          app_id: "window-app-1",
+          code_payload: "https://qr.alipay.com/empty-window-reg",
+          private_key: privatePem,
+          platform_public_key: platformPem,
+        },
+        keyAudit(),
+      );
+      const sites = settings.siteStore()!;
+      const site = sites.create(
+        {
+          operation_id: randomUUID(),
+          configuration: {
+            name: "Window Site",
+            accepting_orders: true,
+            notifications_enabled: false,
+            notification_origin: null,
+            return_origin: null,
+            collection: { mode: "FIXED", accounts: [{ account_id: acc.id, weight: 1 }] },
+            policy: sites.defaults().policy,
+          },
+        },
+        keyAudit(),
+      );
+      // Fixed logical timestamp T inside a whole-second bucket [S, S + 1000).
+      const fixedNow = Math.floor(Date.now() / 1_000) * 1_000 + 500;
+      const orders = new OrderService(db, () => settings.instanceSnapshot(), () => fixedNow, sites, undefined, {
+        accounts: () => accountStore.snapshots(),
+      });
+      const created = orders.forSite(site.clientId).create({
+        merchant_order_no: "SAME-MS-CLOSE-ORD",
+        idempotency_key: "same-ms-close-idem",
+        amount_cents: 1000,
+        product_name: "Instant close",
+      }).order;
+      // Close at the exact same logical ms T -> eligible_from == closed_at == released_at == T!
+      orders.forSite(site.clientId).close(created.orderId);
+
+      const ledger = new LedgerStore(db);
+      const run = ledger.startIngestRun({
+        providerAccountKey: acc.provider_account_key!,
+        pageSize: 20,
+        start: shanghaiTime(fixedNow - 5_000),
+        end: shanghaiTime(fixedNow + 5_000),
+        now: fixedNow + 2_000,
+      });
+      const rec = ledger.recordPage({
+        ingestRunId: run.ingestRunId,
+        page: {
+          pageNo: 1,
+          pageSize: 20,
+          totalSize: 1,
+          hasMore: false,
+          details: [
+            {
+              accountLogId: "same-second-credit",
+              occurredAt: shanghaiTime(fixedNow), // second-precision [S, S + 1000) straddling T
+              amount: (created.payableAmountCents / 100).toFixed(2),
+              direction: "CREDIT",
+              alipayOrderNo: "ao-empty-window",
+              merchantOrderNo: null,
+              transMemo: null,
+              otherAccount: null,
+              raw: { account_log_id: "same-second-credit" },
+            },
+          ],
+        },
+        evidence: { httpStatus: 200, headers: {}, body: "{}", traceId: "ew1", signatureVerified: true },
+        now: fixedNow + 2_000,
+      });
+      assert.notEqual(rec.kind, "variant");
+      const entryId = rec.kind !== "variant" && rec.normalized[0]?.kind === "created"
+        ? rec.normalized[0].entry.ledgerEntryId
+        : "";
+      assert.ok(entryId);
+
+      const recon = new ReconciliationStore(db);
+      const settled = recon.reconcileEntry(entryId, fixedNow + 2_000);
+      assert.notEqual(settled.kind, "auto_settled");
+      const reloaded = orders.adminGet(created.orderId);
+      assert.equal(reloaded.payment.status, "UNPAID");
+      assert.equal(db.integrityCheck().ok, true);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("revokes active pre-restore admin sessions during CLI operational & migration restores", async () => {
+    const dir = tempDir("perpay-reg-cli-session-revoke-");
+    const dataDir = join(dir, "data");
+    const backupDir = join(dir, "backups");
+    mkdirSync(dataDir, { mode: 0o700 });
+    mkdirSync(backupDir, { mode: 0o700 });
+    const dbPath = join(dataDir, "perpay.sqlite3");
+
+    const db = await AppDatabase.open(dbPath, { masterKey: keyMaster });
+    let sessionToken!: string;
+    let backup!: Awaited<ReturnType<typeof createOperationalBackup>>;
+    try {
+      new RuntimeSettingsStore(db, keyMaster).initialize();
+      const identity = new IdentityService(db);
+      await identity.initialize();
+      await identity.setupAdmin(HTTP_TEST_ADMIN_PASSWORD);
+      const loggedIn = await identity.login(HTTP_TEST_ADMIN_PASSWORD);
+      sessionToken = loggedIn.sessionToken;
+      const authSession = identity.authenticate(sessionToken);
+      assert.ok(authSession);
+
+      // Take backup while session is active, then log out!
+      backup = await createOperationalBackup({ dataDirectory: dataDir, backupDirectory: backupDir });
+      identity.logout(authSession);
+      assert.equal(identity.authenticate(sessionToken), undefined);
+    } finally {
+      db.close();
+    }
+
+    // Restore operational backup via CLI helper -> session MUST NOT revive!
+    restoreOperationalBackup({
+      dataDirectory: dataDir,
+      backupDirectory: backupDir,
+      backupName: backup.name,
+      expectedSha256: backup.sha256,
+      confirmReplaceCurrentDatabase: true,
+      masterKey: keyMaster,
+    });
+
+    const reopened = await AppDatabase.open(dbPath, { masterKey: keyMaster });
+    try {
+      const identity = new IdentityService(reopened);
+      assert.equal(identity.authenticate(sessionToken), undefined);
+      const activeCount = reopened.read((c) =>
+        Number((c.prepare("SELECT COUNT(*) AS c FROM admin_sessions WHERE revoked_at IS NULL").get() as { c: bigint }).c),
+      );
+      assert.equal(activeCount, 0);
+      assert.equal(reopened.integrityCheck().ok, true);
+    } finally {
+      reopened.close();
+    }
+
+    // Also verify migration backup restore revokes active sessions.
+    const migDir = tempDir("perpay-reg-mig-session-revoke-");
+    const migPath = join(migDir, "perpay.sqlite3");
+    const legacy = createV1Database(migPath, { schemaVersion: 52 });
+    const migNow = Date.now();
+    try {
+      new RuntimeSettingsStore(legacy.owner, keyMaster).initialize();
+      legacy.connection
+        .prepare(
+          `INSERT INTO admin_identity(
+             singleton_key, username, password_hash, session_generation,
+             password_changed_at, created_at, updated_at
+           ) VALUES (1, 'admin', ?, 1, ?, ?, ?)`,
+        )
+        .run(`$perpay$scrypt$16384$8$1$${"a".repeat(32)}$${"b".repeat(64)}`, migNow, migNow, migNow);
+      legacy.connection
+        .prepare(
+          `INSERT INTO admin_sessions(
+             session_id, admin_key, token_digest, csrf_digest, generation,
+             created_at, last_seen_at, idle_expires_at, absolute_expires_at,
+             revoked_at, revoke_reason
+           ) VALUES (?, 1, ?, ?, 1, ?, ?, ?, ?, NULL, NULL)`,
+        )
+        .run(
+          randomUUID(),
+          "c".repeat(64),
+          "d".repeat(64),
+          migNow,
+          migNow,
+          migNow + 3_600_000,
+          migNow + 86_400_000,
+        );
+    } finally {
+      legacy.owner.close();
+    }
+    // Upgrade creates pre-migration-v52-to-v54.sqlite3 containing the active session!
+    const upgraded = await AppDatabase.open(migPath, { masterKey: keyMaster });
+    upgraded.close();
+    restoreMigrationBackup({
+      dataDirectory: migDir,
+      backupName: "perpay.sqlite3.pre-migration-v52-to-v54.sqlite3",
+      confirmReplaceCurrentDatabase: true,
+      masterKey: keyMaster,
+    });
+    const raw = new DatabaseSync(migPath, { readOnly: true, readBigInts: true });
+    try {
+      const remainingActive = Number(
+        (raw.prepare("SELECT COUNT(*) AS c FROM admin_sessions WHERE revoked_at IS NULL").get() as { c: bigint }).c,
+      );
+      const gen = Number(
+        (raw.prepare("SELECT session_generation AS g FROM admin_identity WHERE singleton_key = 1").get() as { g: bigint }).g,
+      );
+      assert.equal(remainingActive, 0);
+      assert.equal(gen, 2);
+    } finally {
+      raw.close();
+    }
+  });
+
+  it("upgrades v52 DB with disabled legacy wildcard IPv6 allowlist and recovers enabled legacy wildcard allowlist offline", async () => {
+    // Case 1: Disabled legacy wildcard allowlist must NOT block v52 -> v54 upgrade.
+    const dir1 = tempDir("perpay-reg-legacy-acl-disabled-");
+    const dbPath1 = join(dir1, "perpay.sqlite3");
+    const legacy1 = createV1Database(dbPath1, { schemaVersion: 52 });
+    try {
+      new RuntimeSettingsStore(legacy1.owner, keyMaster).initialize();
+      legacy1.connection
+        .prepare("UPDATE runtime_configuration SET revision = revision + 1, admin_access = ? WHERE singleton_key = 1")
+        .run(JSON.stringify({ enabled: false, cidrs: ["::ffff:0.0.0.0/96", "::/32"] }));
+    } finally {
+      legacy1.owner.close();
+    }
+    const upgraded = await AppDatabase.open(dbPath1, { masterKey: keyMaster });
+    try {
+      assert.equal(upgraded.integrityCheck().ok, true);
+    } finally {
+      upgraded.close();
+    }
+
+    // Case 2: Enabled legacy wildcard allowlist can still be disabled offline via allowlist recovery!
+    const dir2 = tempDir("perpay-reg-legacy-acl-recover-");
+    const dbPath2 = join(dir2, "perpay.sqlite3");
+    const db2 = await AppDatabase.open(dbPath2, { masterKey: keyMaster });
+    try {
+      new RuntimeSettingsStore(db2, keyMaster).initialize();
+      const id2 = new IdentityService(db2);
+      await id2.initialize();
+      await id2.setupAdmin(HTTP_TEST_ADMIN_PASSWORD);
+      db2.write((c) => {
+        c.prepare("UPDATE runtime_configuration SET revision = revision + 1, admin_access = ? WHERE singleton_key = 1").run(
+          JSON.stringify({ enabled: true, cidrs: ["::ffff:0.0.0.0/96"] }),
+        );
+      });
+    } finally {
+      db2.close();
+    }
+    await disableAdministratorAllowlist({ dataDirectory: dir2, confirmed: true });
+    const recovered = await AppDatabase.open(dbPath2, { masterKey: keyMaster });
+    try {
+      assert.equal(recovered.integrityCheck().ok, true);
+    } finally {
+      recovered.close();
+    }
+  });
+
+  it("refuses clearing maintenance lock or initializing an empty DB when an unreadable DB was quarantined and never replaced", async () => {
+    const dir = tempDir("perpay-reg-missing-quarantined-");
+    const dbPath = join(dir, "perpay.sqlite3");
+    mkdirSync(join(dir, "perpay-unreadable-before-restore-2026-09-01T00-00-00.000Z-11111111-1111-4111-8111-111111111111"), {
+      mode: 0o700,
+    });
+    const lock = acquireDatabaseMaintenanceLock(dbPath, "restore-backup:test", Date.now());
+
+    // Default clearStaleMaintenanceLock refuses!
+    assert.throws(
+      () =>
+        clearStaleMaintenanceLock({
+          dataDirectory: dir,
+          lockToken: lock.token,
+          confirmNoMaintenanceProcess: true,
+        }),
+      /interrupted restore evidence/u,
+    );
+
+    // Even after explicitly clearing with allowMissingDatabase (to unblock re-running restore),
+    // AppDatabase.open STILL refuses to create an empty database beside the quarantine!
+    clearStaleMaintenanceLock({
+      dataDirectory: dir,
+      lockToken: lock.token,
+      confirmNoMaintenanceProcess: true,
+      allowMissingDatabase: true,
+    });
+    await assert.rejects(
+      AppDatabase.open(dbPath, { masterKey: keyMaster }),
+      /refusing to initialize an empty database/u,
+    );
+    assert.equal(existsSync(dbPath), false);
+  });
+
+  it("preserves backup state on failed preflight restore, lists healthy backups despite corrupt DB/copy, and flags sidecar-polluted backups unhealthy", async () => {
+    const dir = tempDir("perpay-reg-backup-resilience-");
+    const dataDir = join(dir, "data");
+    const backupDir = join(dir, "backups");
+    mkdirSync(dataDir, { mode: 0o700 });
+    mkdirSync(backupDir, { mode: 0o700 });
+    const dbPath = join(dataDir, "perpay.sqlite3");
+
+    const db = await AppDatabase.open(dbPath, { masterKey: keyMaster });
+    new RuntimeSettingsStore(db, keyMaster).initialize();
+    db.close();
+
+    const env = {
+      PERPAY_DATA_DIR: dataDir,
+      PERPAY_BACKUP_DIR: backupDir,
+      PERPAY_BACKUP_INTERVAL_SECONDS: "86400",
+      PERPAY_BACKUP_KEEP_COUNT: "7",
+      PERPAY_MASTER_KEY: keyMaster.toString("hex"),
+    };
+
+    const runOut = await captureStdout(() => runBackupCommand(["run-once"], env));
+    const first = JSON.parse(runOut) as { backup: { name: string; sha256: string } };
+    const stateBefore = readFileSync(join(backupDir, "perpay-local-backup-state.json"), "utf8");
+
+    // Failed preflight restore (wrong master key) MUST NOT overwrite state file, and subsequent run-once succeeds!
+    await assert.rejects(
+      runBackupCommand(
+        ["restore", first.backup.name, first.backup.sha256, "--confirm-replace-current-database"],
+        { ...env, PERPAY_MASTER_KEY: Buffer.alloc(32, 0x99).toString("hex") },
+      ),
+    );
+    assert.equal(readFileSync(join(backupDir, "perpay-local-backup-state.json"), "utf8"), stateBefore);
+    await captureStdout(() => runBackupCommand(["run-once"], env));
+
+    // Sidecar beside state-referenced backup must make BOTH sync and async health report unavailable/unhealthy.
+    const latestState = JSON.parse(readFileSync(join(backupDir, "perpay-local-backup-state.json"), "utf8")) as {
+      backupName: string;
+    };
+    const sidecarPath = `${join(backupDir, latestState.backupName)}-wal`;
+    writeFileSync(sidecarPath, "stray-wal", { mode: 0o600 });
+    try {
+      const syncHealth = inspectBackupHealth(
+        { backupDirectory: backupDir, intervalMilliseconds: 86_400_000, keepCount: 7 },
+        Date.now(),
+      );
+      assert.equal(syncHealth.ok, false);
+      assert.equal(syncHealth.backup_available, false);
+
+      const asyncProvider = createAsyncBackupHealthProvider({
+        backupDirectory: backupDir,
+        dataDirectory: dataDir,
+        intervalMilliseconds: 86_400_000,
+        keepCount: 7,
+      });
+      const asyncHealth = await asyncProvider();
+      assert.equal(asyncHealth.ok, false);
+      assert.equal(asyncHealth.backup_available, false);
+    } finally {
+      rmSync(sidecarPath, { force: true });
+    }
+
+    // Corrupt main DB AND drop a damaged backup copy -> list-backups MUST STILL succeed and list valid backups!
+    writeFileSync(dbPath, "corrupt-main-db", { mode: 0o600 });
+    const damagedName =
+      "perpay.sqlite3.backup-2026-08-17T01-00-00.000Z-12345678-1234-4123-8123-123456789abc.sqlite3";
+    writeFileSync(join(backupDir, damagedName), "not-a-sqlite-file", { mode: 0o600 });
+
+    const listOut = await captureStdout(() => runBackupCommand(["list-backups"], env));
+    const listed = JSON.parse(listOut) as {
+      backups: Array<{ name: string }>;
+      invalid_backups?: Array<{ name: string }>;
+    };
+    assert.ok(listed.backups.some((b) => b.name === first.backup.name));
+    assert.ok(listed.invalid_backups?.some((b) => b.name === damagedName));
+  });
+
+  it("allows checkout and QR payment entry during compensation_continuation without returning 503", async () => {
+    const f = await createSitePaymentFixture();
+    try {
+      const site = f.createSite("Compensation Ready Site");
+      const now = f.now();
+      const created = f.orders.forSite(site.clientId).create({
+        merchant_order_no: "COMP-READY-001",
+        idempotency_key: "comp-ready-idem",
+        amount_cents: 1000,
+        product_name: "Compensation item",
+      });
+      const healthy = () => ({
+        enabled: true,
+        state: "healthy" as const,
+        inFlight: false,
+        lastAttemptAt: now - 1_000,
+        lastSuccessAt: now - 1_000,
+        lastErrorCode: null,
+        consecutiveFailures: 0,
+      });
+      const app = createApp({
+        ...f,
+        startedAt: new Date(now),
+        clock: f.now,
+        ledgerHealth: () => ({
+          ...healthy(),
+          state: "catching_up" as const,
+          lastErrorCode: "compensation_continuation",
+        }),
+        reconciliationHealth: () => ({
+          ...healthy(),
+          pendingOrders: 0,
+          continuationPending: false,
+        }),
+        accountHealth: () => ({
+          state: "catching_up",
+          lastSuccessAt: now - 1_000,
+          lastErrorCode: "compensation_continuation",
+          collectionReady: true,
+        }),
+      });
+
+      const checkoutRes = await app.request(`/api/public/v1/checkouts/${created.order.checkoutToken}`);
+      assert.equal(checkoutRes.status, 200);
+      const qrRes = await app.request(`/api/public/v1/checkouts/${created.order.checkoutToken}/qr.svg`);
+      assert.equal(qrRes.status, 200);
+    } finally {
+      f.close();
+    }
+  });
+
+  it("reads 50 Alipay accounts and their runtime health in O(1) SQL statements rather than O(N^2)", async () => {
+    const dir = tempDir("perpay-reg-account-perf-");
+    const db = await AppDatabase.open(join(dir, "perpay.sqlite3"), { masterKey: keyMaster });
+    try {
+      const settings = new RuntimeSettingsStore(db, keyMaster);
+      settings.initialize();
+      const accountStore = new AlipayAccountStore(db, keyMaster);
+      const accountService = new AlipayAccountService({ store: accountStore });
+      const sites = settings.siteStore()!;
+      const webhooks = new WebhookStore(db);
+      const ledger = new LedgerStore(db);
+      const recon = new ReconciliationStore(db);
+      const orders = new OrderService(db, () => settings.instanceSnapshot(), undefined, sites, undefined, {
+        accounts: () => accountStore.snapshots(),
+      });
+
+      for (let i = 0; i < 50; i++) {
+        await accountService.create(
+          {
+            name: `Account ${i}`,
+            app_id: `app-perf-${i}`,
+            code_payload: `https://qr.alipay.com/perf-test-${i}`,
+            private_key: privatePem,
+            platform_public_key: platformPem,
+          },
+          keyAudit(),
+        );
+      }
+
+      const controller = new RuntimeController({
+        database: db,
+        orders,
+        ledger,
+        reconciliation: recon,
+        webhooks,
+        sites,
+        accounts: () => accountStore.snapshots(),
+        accountById: (id) => accountStore.snapshotById(id),
+      });
+
+      // Instrument db.read to count DatabaseSync.prepare calls during snapshots(), list(), and accountHealthMap()!
+      let prepareCalls = 0;
+      const originalRead = db.read.bind(db);
+      db.read = ((operation: (conn: DatabaseSync) => unknown) =>
+        originalRead((conn) => {
+          const proxy = new Proxy(conn, {
+            get(target, prop, receiver) {
+              if (prop === "prepare") {
+                return (...args: unknown[]) => {
+                  prepareCalls += 1;
+                  return (target.prepare as (...a: unknown[]) => unknown)(...args);
+                };
+              }
+              const value = Reflect.get(target, prop, receiver);
+              return typeof value === "function" ? value.bind(target) : value;
+            },
+          });
+          return operation(proxy);
+        })) as typeof db.read;
+
+      prepareCalls = 0;
+      const snapshots = accountStore.snapshots();
+      assert.equal(snapshots.length, 50);
+      assert.ok(prepareCalls <= 6, `expected O(1) SQL for snapshots(), got ${prepareCalls}`);
+
+      prepareCalls = 0;
+      const list = accountStore.list();
+      assert.equal(list.length, 50);
+      assert.ok(prepareCalls <= 10, `expected O(1) SQL for list(), got ${prepareCalls}`);
+
+      prepareCalls = 0;
+      const healthMap = controller.accountHealthMap();
+      assert.equal(healthMap.size, 50);
+      assert.ok(prepareCalls <= 6, `expected O(1) SQL for accountHealthMap(), got ${prepareCalls}`);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("never drops searchable activity rows or non-http.request HTTP rows in deduplicated merged audit view", async () => {
+    const dir = tempDir("perpay-reg-audit-dedup-");
+    const db = await AppDatabase.open(join(dir, "perpay.sqlite3"), { masterKey: keyMaster });
+    try {
+      const now = Date.UTC(2026, 8, 5, 10, 0, 0);
+      const coreEventId = randomUUID();
+      const httpActivityId = randomUUID();
+      const httpEventId = randomUUID();
+      const fallbackEventId = randomUUID();
+      db.write((conn) => {
+        conn
+          .prepare(
+            `INSERT INTO audit_events(
+               event_id, occurred_at, actor_type, actor_id, action, outcome,
+               subject_type, subject_id, request_id, remote_address_hash, details_json
+             ) VALUES (?, ?, 'ADMIN', 'admin', 'site.updated', 'SUCCESS', 'website', 'site_1', 'req-1', NULL, '{}')`,
+          )
+          .run(coreEventId, now);
+        const serializedContext = serializeAuditContext({
+          activityId: httpActivityId,
+          siteId: "site_1",
+          siteName: "Site 1",
+          sourceAddress: "127.0.0.1",
+          userAgent: "test",
+          changes: [],
+        });
+        conn
+          .prepare(
+            `INSERT INTO audit_event_context(
+               event_id, activity_id, site_id, site_name, source_address, user_agent, context_json, context_fingerprint
+             ) VALUES (?, ?, 'site_1', 'Site 1', '127.0.0.1', 'test', ?, ?)`,
+          )
+          .run(coreEventId, httpActivityId, serializedContext.json, serializedContext.fingerprint);
+        conn
+          .prepare(
+            `INSERT INTO activity_events(
+               event_id, occurred_at, first_occurred_at, last_occurred_at, source_type,
+               action, outcome, actor_type, actor_id, subject_type, subject_id,
+               request_id, activity_id, site_id, site_name, source_address, user_agent,
+               event_count, is_aggregate, duration_ms, http_method, route, http_status,
+               details_json, core_event_ids_json
+             ) VALUES (?, ?, ?, ?, 'HTTP', 'http.request', 'SUCCESS', 'ADMIN', 'admin', 'website', 'site_1',
+               'req-1', ?, 'site_1', 'Site 1', '127.0.0.1', 'test', 1, 0, 12, 'PUT', '/api/admin/v1/sites/site_1', 200, '{}', ?)`,
+          )
+          .run(httpEventId, now + 10, now + 10, now + 10, httpActivityId, JSON.stringify([coreEventId]));
+        conn
+          .prepare(
+            `INSERT INTO activity_events(
+               event_id, occurred_at, first_occurred_at, last_occurred_at, source_type,
+               action, outcome, actor_type, actor_id, subject_type, subject_id,
+               request_id, activity_id, site_id, site_name, source_address, user_agent,
+               event_count, is_aggregate, duration_ms, http_method, route, http_status,
+               details_json, core_event_ids_json
+             ) VALUES (?, ?, ?, ?, 'HTTP', 'http.audit_fallback', 'FAILURE', 'ADMIN', 'admin', 'website', 'site_1',
+               'req-2', ?, 'site_1', 'Site 1', '127.0.0.1', 'test', 1, 0, 15, 'POST', '/api/admin/v1/sites/site_1', 500, '{}', ?)`,
+          )
+          .run(fallbackEventId, now + 20, now + 20, now + 20, randomUUID(), JSON.stringify([coreEventId]));
+      });
+
+      // Unfiltered merged deduplicated view: http.request is deduplicated, but non-http.request HTTP row is preserved!
+      const unfiltered = queryAuditEvents(db, { cursor: null, limit: 50, filters: { deduplicate_http: true } }, now + 1_000);
+      assert.equal(unfiltered.data.some((r) => r.event_id === coreEventId), true);
+      assert.equal(unfiltered.data.some((r) => r.event_id === httpEventId), false);
+      assert.equal(unfiltered.data.some((r) => r.event_id === fallbackEventId), true);
+
+      // Searching specifically by the http.request activity's own event_id MUST find it!
+      const byActivityId = queryAuditEvents(
+        db,
+        { cursor: null, limit: 50, filters: { deduplicate_http: true, q: httpEventId } },
+        now + 1_000,
+      );
+      assert.equal(byActivityId.data.some((r) => r.event_id === httpEventId), true);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("pins the v1.1.0 commit SHA (not annotated tag SHA) in Linux validation and exports DEMO_PORT=6196", () => {
+    const validationScript = readFileSync(
+      resolve("scripts/validation/run-linux-validation.mjs"),
+      "utf8",
+    );
+    assert.ok(validationScript.includes("0580b8642ea2cb872269b90acfdbb925550e4d78"));
+    assert.equal(validationScript.includes("b755a2650f456502d2d7ce4a9a6b88b838b9087a"), false);
+
+    const epayHttp = readFileSync(resolve("src/epay/http.ts"), "utf8");
+    assert.ok(epayHttp.includes('DEMO_PORT: "6196"'));
+  });
+});
+
+async function captureStdout(action: () => Promise<unknown>): Promise<string> {
+  const originalWrite = process.stdout.write;
+  let output = "";
+  const replacement = ((chunk: string | Uint8Array) => {
+    output += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+    return true;
+  }) as typeof process.stdout.write;
+  Reflect.set(process.stdout, "write", replacement);
+  try {
+    await action();
+  } finally {
+    Reflect.set(process.stdout, "write", originalWrite);
+  }
+  return output.trim();
+}

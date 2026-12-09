@@ -1675,7 +1675,7 @@ export function OverviewPage() {
         }}
       >
         {activeOrderId && (
-          <OrderDetailView orderId={activeOrderId} siteId={siteId} mode="sheet" />
+          <OrderDetailView key={activeOrderId} orderId={activeOrderId} siteId={siteId} mode="sheet" />
         )}
       </DetailSheet>
     </div>

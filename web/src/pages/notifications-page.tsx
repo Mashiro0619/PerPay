@@ -152,7 +152,9 @@ export function NotificationsPage() {
 
   const currentCursor = paging.cursor;
   const globalDeadLetters = !siteId ? (sysStatus?.webhook.dead_letters ?? 0) : 0;
-  const globalPending = !siteId ? (sysStatus?.webhook.pending_deliveries ?? 0) : 0;
+  const globalQueued = !siteId ? (sysStatus?.webhook.queued_deliveries ?? 0) : 0;
+  const globalLeased = !siteId ? (sysStatus?.webhook.leased_deliveries ?? 0) : 0;
+  const globalRetryWait = !siteId ? (sysStatus?.webhook.retry_wait_deliveries ?? 0) : 0;
 
   const patchParams = (updates: Record<string, string | undefined>) => {
     const next = new URLSearchParams(searchParams);
@@ -259,7 +261,7 @@ export function NotificationsPage() {
   );
 
   const handleBatchRetry = async () => {
-    if (retryableIds.length === 0) return;
+    if (query.isPlaceholderData || retryableIds.length === 0) return;
     setBatchAction("retry");
     try {
       const res = await batchRetryWebhooks(siteId, retryableIds);
@@ -283,7 +285,7 @@ export function NotificationsPage() {
   };
 
   const handleBatchRedeliver = async (reason: string) => {
-    if (redeliverableIds.length === 0) return;
+    if (query.isPlaceholderData || redeliverableIds.length === 0) return;
     const sortedIds = [...redeliverableIds].sort();
     setBatchAction("resend");
     try {
@@ -477,9 +479,13 @@ export function NotificationsPage() {
             const badgeCount =
               t.value === "DEAD_LETTER"
                 ? globalDeadLetters
-                : t.value === "PENDING"
-                  ? globalPending
-                  : 0;
+                : t.value === "RETRY_WAIT"
+                  ? globalRetryWait
+                  : t.value === "PENDING"
+                    ? globalQueued
+                    : t.value === "LEASED"
+                      ? globalLeased
+                      : 0;
             return (
               <TabsTrigger key={t.value} value={t.value} className="shrink-0">
                 <span>{t.label}</span>
@@ -550,10 +556,12 @@ export function NotificationsPage() {
           columns={columns}
           getRowId={(r) => r.delivery_id}
           loading={query.isPending}
-          selectedIds={!demoReadOnly ? selected : undefined}
-          onSelectionChange={!demoReadOnly ? setSelected : undefined}
+          selectedIds={!demoReadOnly && !query.isPlaceholderData ? selected : undefined}
+          onSelectionChange={!demoReadOnly && !query.isPlaceholderData ? setSelected : undefined}
           activeRowId={activeId}
-          onRowClick={(r) => setActiveId(r.delivery_id)}
+          onRowClick={(r) => {
+            if (!query.isPlaceholderData) setActiveId(r.delivery_id);
+          }}
           rowClassName="h-auto"
           cellClassName="h-auto py-2.5"
           sortBy={sortBy}
@@ -688,15 +696,15 @@ export function NotificationsPage() {
 
       {!demoReadOnly && (
         <SelectionBar
-          count={selected.size}
-          disabled={batchBusy}
+          count={query.isPlaceholderData ? 0 : selected.size}
+          disabled={batchBusy || query.isPlaceholderData}
           onClear={() => setSelected(new Set())}
         >
           <Button
             type="button"
             variant="outline"
             size="sm"
-            disabled={batchBusy || retryableIds.length === 0}
+            disabled={batchBusy || query.isPlaceholderData || retryableIds.length === 0}
             title={
               retryableIds.length === 0
                 ? "仅「等待重试」状态的最新批次支持立即重试"
@@ -718,7 +726,7 @@ export function NotificationsPage() {
             type="button"
             size="sm"
             className="tabular-nums"
-            disabled={batchBusy || redeliverableIds.length === 0}
+            disabled={batchBusy || query.isPlaceholderData || redeliverableIds.length === 0}
             title={
               redeliverableIds.length === 0
                 ? "批量补发仅支持未禁用的「投递失败」记录（已送达记录请在详情页单条补发）"
@@ -735,7 +743,7 @@ export function NotificationsPage() {
       )}
 
       <ConfirmDialog
-        open={batchRedeliverOpen}
+        open={batchRedeliverOpen && !query.isPlaceholderData}
         onOpenChange={setBatchRedeliverOpen}
         title={`批量新建补发（${redeliverableIds.length} 条）`}
         description={
@@ -772,6 +780,7 @@ export function NotificationsPage() {
       >
         {activeId && (
           <NotificationDetailView
+            key={activeId}
             deliveryId={activeId}
             siteId={siteId}
             mode="sheet"

@@ -146,8 +146,15 @@ export function OrderDetailView({
   const [noteExpanded, setNoteExpanded] = useState(false);
 
   useEffect(() => {
+    setCloseOpen(false);
+    setManualOpen(false);
+    setReverseMatchId(null);
+    setRefundOpen(false);
+    setRedeliverId(null);
+    setJsonOpen(false);
     setNoteExpanded(false);
-  }, [orderId]);
+    getOpKey.reset();
+  }, [orderId, getOpKey]);
 
   const detailQuery = useQuery({
     queryKey: ["order-detail", siteId ?? "all", orderId],
@@ -210,16 +217,18 @@ export function OrderDetailView({
     );
   }
 
+  const staleOrder = detailQuery.isPlaceholderData || order.order_id !== orderId;
   const primaryStatus = orderPrimaryStatus(order.payment.status, order.checkout.status);
   const isLivePending = order.payment.status === "UNPAID" && order.checkout.status === "OPEN";
   const isTerminalUnpaid = order.payment.status === "UNPAID" && !isLivePending;
   const isTerminal = order.payment.status === "CONFIRMED" || isTerminalUnpaid;
-  const canClose = isLivePending;
+  const canClose = !staleOrder && isLivePending;
   const canRefundMark =
-    order.refund_mark.marked ||
-    ((order.payment.status === "CONFIRMED" || order.payment.status === "DISPUTED") &&
-      (order.payment.received_amount_cents ?? 0) > 0);
-  const canManualSettle = order.payment.status !== "CONFIRMED";
+    !staleOrder &&
+    (order.refund_mark.marked ||
+      ((order.payment.status === "CONFIRMED" || order.payment.status === "DISPUTED") &&
+        (order.payment.received_amount_cents ?? 0) > 0));
+  const canManualSettle = !staleOrder && order.payment.status !== "CONFIRMED";
   const openExceptions = order.reconciliation.exceptions.filter((e) => e.status === "OPEN");
   const hasOffset = order.payable_amount_cents !== order.requested_amount_cents;
   const offsetDelta = order.payable_amount_cents - order.requested_amount_cents;
@@ -312,10 +321,12 @@ export function OrderDetailView({
   ] as const;
 
   const handleClose = async (reason: string) => {
+    if (staleOrder) return;
+    const targetOrderId = order.order_id;
     setClosing(true);
     try {
-      const opId = getOpKey({ kind: "close", orderId, reason });
-      await closeOrder(siteId, orderId, {
+      const opId = getOpKey({ kind: "close", orderId: targetOrderId, reason });
+      await closeOrder(siteId, targetOrderId, {
         operation_id: opId,
         ...(reason ? { reason } : {}),
       });
@@ -335,7 +346,7 @@ export function OrderDetailView({
   };
 
   const handleReverse = async (reason: string) => {
-    if (!reverseMatchId) return;
+    if (staleOrder || !reverseMatchId) return;
     setReversing(true);
     try {
       const opId = getOpKey({ kind: "reverse", reverseMatchId, reason });
@@ -365,16 +376,18 @@ export function OrderDetailView({
   };
 
   const handleSaveRefundMark = async () => {
+    if (staleOrder) return;
+    const targetOrderId = order.order_id;
     setRefundSaving(true);
     try {
       const opId = getOpKey({
         kind: "refund-mark",
-        orderId,
+        orderId: targetOrderId,
         version: order.refund_mark.version,
         marked: refundMarked,
         note: refundNote.trim(),
       });
-      await setOrderRefundMark(siteId, orderId, {
+      await setOrderRefundMark(siteId, targetOrderId, {
         operation_id: opId,
         version: order.refund_mark.version,
         marked: refundMarked,
@@ -396,6 +409,7 @@ export function OrderDetailView({
   };
 
   const handleRetry = async (deliveryId: string) => {
+    if (staleOrder) return;
     setRetryingId(deliveryId);
     try {
       await retryWebhook(siteId, deliveryId);
@@ -413,7 +427,7 @@ export function OrderDetailView({
   };
 
   const handleRedeliver = async (reason: string) => {
-    if (!redeliverId) return;
+    if (staleOrder || !redeliverId) return;
     setRedelivering(true);
     try {
       const opId = getOpKey({ kind: "redeliver", redeliverId, reason });
@@ -1159,7 +1173,7 @@ export function OrderDetailView({
       )}
 
       <ConfirmDialog
-        open={closeOpen}
+        open={closeOpen && !staleOrder}
         onOpenChange={setCloseOpen}
         title="关闭收银台"
         description={`关闭后买家将无法继续为订单 ${order.merchant_order_no} 付款。如买家已转账，后续查账仍会按异常处理。`}
@@ -1172,7 +1186,7 @@ export function OrderDetailView({
       />
 
       <ConfirmDialog
-        open={reverseMatchId !== null}
+        open={reverseMatchId !== null && !staleOrder}
         onOpenChange={(open) => !open && setReverseMatchId(null)}
         title="撤销收款关联"
         description="撤销后该订单的付款确认将被回退为争议状态，对应流水恢复为未关联。请填写清晰的核对原因。"
@@ -1186,7 +1200,7 @@ export function OrderDetailView({
       />
 
       <ConfirmDialog
-        open={redeliverId !== null}
+        open={redeliverId !== null && !staleOrder}
         onOpenChange={(open) => !open && setRedeliverId(null)}
         title="补发回调通知"
         description="将生成一条新的投递任务并向业务网站回调地址重新发送签名请求。"
@@ -1198,7 +1212,7 @@ export function OrderDetailView({
         onConfirm={handleRedeliver}
       />
 
-      <Dialog open={refundOpen} onOpenChange={(open) => !refundSaving && setRefundOpen(open)}>
+      <Dialog open={refundOpen && !staleOrder} onOpenChange={(open) => !refundSaving && setRefundOpen(open)}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader className="min-w-0 pr-8">
             <DialogTitle className="leading-snug">人工退款标记</DialogTitle>
@@ -1257,7 +1271,7 @@ export function OrderDetailView({
       </Dialog>
 
       <ManualSettlementDialog
-        open={manualOpen}
+        open={manualOpen && !staleOrder}
         onOpenChange={setManualOpen}
         siteId={siteId}
         orderId={order.order_id}
