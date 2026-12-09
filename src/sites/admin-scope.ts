@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { AdminOperationError } from "../database/admin-operation-store.ts";
+import { hasOpenLedgerConflictIdentity } from "../reconciliation/payment-identity.ts";
 /** An administrator scope is an explicit operation boundary, not another identity. */
 export function assertSiteOrder(db: DatabaseSync, clientId: string | undefined, orderId: string): void {
     if (!clientId)
@@ -29,7 +30,7 @@ export function assertSiteResource(db: DatabaseSync, clientId: string | undefine
 export function assertSiteLedger(db: DatabaseSync, clientId: string | undefined, ledgerId: string): void {
     if (!clientId)
         return;
-    const conflict = db.prepare("SELECT 1 FROM ledger_conflicts WHERE existing_ledger_entry_id = ? AND status = 'OPEN' LIMIT 1").get(ledgerId);
+    const conflict = hasOpenLedgerConflictIdentity(db, ledgerId);
     const other = db.prepare(`SELECT 1 FROM (
     SELECT order_id FROM payment_matches WHERE ledger_entry_id = ?
     UNION SELECT order_id FROM match_candidates WHERE ledger_entry_id = ?

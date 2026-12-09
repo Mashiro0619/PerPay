@@ -1,7 +1,7 @@
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { listSearch } from "../database/list-query.ts";
 import { siteClientIdSchema } from "../sites/model.ts";
-import { settledPaymentIdentitySql } from "./payment-identity.ts";
+import { openLedgerConflictIdentitySql, settledPaymentIdentitySql } from "./payment-identity.ts";
 import { manualOrderEligibilitySql, manualProviderAccountEligibilitySql } from "./manual-eligibility.ts";
 import {
   ListQueryError,
@@ -119,8 +119,7 @@ export function readManualCandidates(
       // assertSiteLedger before keyset pagination, otherwise a page can be
       // filled by hidden records and return no usable candidates.
       predicates.push(
-        "NOT EXISTS (SELECT 1 FROM ledger_conflicts c " +
-          "WHERE c.existing_ledger_entry_id = l.ledger_entry_id AND c.status = 'OPEN')",
+        "NOT " + openLedgerConflictIdentitySql(connection, "l"),
         "NOT EXISTS (SELECT 1 FROM (" +
           "SELECT m.order_id FROM payment_matches m WHERE m.ledger_entry_id = l.ledger_entry_id " +
           "UNION SELECT c.order_id FROM match_candidates c WHERE c.ledger_entry_id = l.ledger_entry_id " +

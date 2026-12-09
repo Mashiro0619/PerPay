@@ -2223,9 +2223,51 @@ CREATE TRIGGER payment_matches_valid_insert
                orders.received_amount_cents IS NULL AND
                NOT EXISTS (
                  SELECT 1
-                   FROM ledger_conflicts AS conflict
-                  WHERE conflict.existing_ledger_entry_id = NEW.ledger_entry_id
+                   FROM ledger_entries AS conflict_entry
+                   JOIN ledger_conflicts AS conflict
+                     ON conflict.existing_ledger_entry_id = conflict_entry.ledger_entry_id
+                  WHERE conflict_entry.external_event_id = entry.external_event_id
                     AND conflict.status = 'OPEN'
+                    AND conflict_entry.provider_account_key IN (
+                      SELECT entry.provider_account_key
+                      UNION
+                      SELECT sibling.provider_account_key
+                        FROM alipay_account_generations AS original
+                        JOIN alipay_account_generations AS sibling
+                          ON sibling.account_id = original.account_id
+                        JOIN provider_account_bindings AS original_binding
+                          ON original_binding.provider_account_key = original.provider_account_key
+                        JOIN provider_account_bindings AS sibling_binding
+                          ON sibling_binding.provider_account_key = sibling.provider_account_key
+                       WHERE original.provider_account_key = entry.provider_account_key
+                         AND sibling_binding.provider_endpoint = original_binding.provider_endpoint
+                    )
+               ) AND
+               NOT EXISTS (
+                 SELECT 1
+                   FROM ledger_entries AS sibling_entry
+                  WHERE sibling_entry.external_event_id = entry.external_event_id
+                    AND sibling_entry.ledger_entry_id != entry.ledger_entry_id
+                    AND sibling_entry.provider_account_key IN (
+                      SELECT entry.provider_account_key
+                      UNION
+                      SELECT sibling.provider_account_key
+                        FROM alipay_account_generations AS original
+                        JOIN alipay_account_generations AS sibling
+                          ON sibling.account_id = original.account_id
+                        JOIN provider_account_bindings AS original_binding
+                          ON original_binding.provider_account_key = original.provider_account_key
+                        JOIN provider_account_bindings AS sibling_binding
+                          ON sibling_binding.provider_account_key = sibling.provider_account_key
+                       WHERE original.provider_account_key = entry.provider_account_key
+                         AND sibling_binding.provider_endpoint = original_binding.provider_endpoint
+                    )
+                    AND (
+                      sibling_entry.semantic_fingerprint != entry.semantic_fingerprint OR
+                      sibling_entry.amount_cents != entry.amount_cents OR
+                      sibling_entry.direction != entry.direction OR
+                      sibling_entry.currency != entry.currency
+                    )
                ) AND
                (
                  SELECT COUNT(*)
@@ -2249,6 +2291,12 @@ CREATE TRIGGER payment_matches_valid_insert
                     )
                     AND settled_slot.payable_amount_cents = entry.amount_cents
                     AND settled_orders.currency = entry.currency
+                    AND settled_orders.eligible_from < settled_orders.expires_at
+                    AND settled_slot.occupied_from < settled_orders.expires_at
+                    AND (
+                      settled_slot.released_at IS NULL OR
+                      (settled_orders.eligible_from < settled_slot.released_at AND settled_slot.occupied_from < settled_slot.released_at)
+                    )
                     AND entry.occurred_at + entry.occurred_at_precision_ms > settled_orders.eligible_from
                     AND entry.occurred_at + entry.occurred_at_precision_ms > settled_slot.occupied_from
                     AND entry.occurred_at < settled_orders.expires_at
@@ -2278,9 +2326,51 @@ CREATE TRIGGER payment_matches_valid_insert
                 entry.state IN ('UNALLOCATED', 'CANDIDATE', 'CONFLICT') AND
                 NOT EXISTS (
                   SELECT 1
-                    FROM ledger_conflicts AS conflict
-                   WHERE conflict.existing_ledger_entry_id = NEW.ledger_entry_id
+                    FROM ledger_entries AS conflict_entry
+                    JOIN ledger_conflicts AS conflict
+                      ON conflict.existing_ledger_entry_id = conflict_entry.ledger_entry_id
+                   WHERE conflict_entry.external_event_id = entry.external_event_id
                      AND conflict.status = 'OPEN'
+                     AND conflict_entry.provider_account_key IN (
+                       SELECT entry.provider_account_key
+                       UNION
+                       SELECT sibling.provider_account_key
+                         FROM alipay_account_generations AS original
+                         JOIN alipay_account_generations AS sibling
+                           ON sibling.account_id = original.account_id
+                         JOIN provider_account_bindings AS original_binding
+                           ON original_binding.provider_account_key = original.provider_account_key
+                         JOIN provider_account_bindings AS sibling_binding
+                           ON sibling_binding.provider_account_key = sibling.provider_account_key
+                        WHERE original.provider_account_key = entry.provider_account_key
+                          AND sibling_binding.provider_endpoint = original_binding.provider_endpoint
+                     )
+                ) AND
+                NOT EXISTS (
+                  SELECT 1
+                    FROM ledger_entries AS sibling_entry
+                   WHERE sibling_entry.external_event_id = entry.external_event_id
+                     AND sibling_entry.ledger_entry_id != entry.ledger_entry_id
+                     AND sibling_entry.provider_account_key IN (
+                       SELECT entry.provider_account_key
+                       UNION
+                       SELECT sibling.provider_account_key
+                         FROM alipay_account_generations AS original
+                         JOIN alipay_account_generations AS sibling
+                           ON sibling.account_id = original.account_id
+                         JOIN provider_account_bindings AS original_binding
+                           ON original_binding.provider_account_key = original.provider_account_key
+                         JOIN provider_account_bindings AS sibling_binding
+                           ON sibling_binding.provider_account_key = sibling.provider_account_key
+                        WHERE original.provider_account_key = entry.provider_account_key
+                          AND sibling_binding.provider_endpoint = original_binding.provider_endpoint
+                     )
+                     AND (
+                       sibling_entry.semantic_fingerprint != entry.semantic_fingerprint OR
+                       sibling_entry.amount_cents != entry.amount_cents OR
+                       sibling_entry.direction != entry.direction OR
+                       sibling_entry.currency != entry.currency
+                     )
                 ) AND
                 operation.operation_type = 'MANUAL_SETTLEMENT' AND
                 NEW.evidence_type = 'MANUAL' AND
@@ -3004,6 +3094,12 @@ CREATE TRIGGER match_candidates_valid_insert
            AND entry.direction = 'CREDIT'
            AND entry.currency = orders.currency
            AND entry.amount_cents = orders.payable_amount_cents
+           AND orders.eligible_from < orders.expires_at
+           AND slot.occupied_from < orders.expires_at
+           AND (
+             slot.released_at IS NULL OR
+             (orders.eligible_from < slot.released_at AND slot.occupied_from < slot.released_at)
+           )
            AND entry.occurred_at + entry.occurred_at_precision_ms > orders.eligible_from
            AND entry.occurred_at + entry.occurred_at_precision_ms > slot.occupied_from
            AND entry.occurred_at < orders.expires_at
@@ -3993,6 +4089,50 @@ CREATE TRIGGER ledger_entries_valid_insert
       )
       BEGIN
         SELECT RAISE(ABORT, 'normalized ledger entry must match its raw event identity');
+      END;
+
+CREATE TABLE "archived_order_keys" (
+        order_id TEXT PRIMARY KEY,
+        archive_id TEXT NOT NULL,
+        api_client_id TEXT NOT NULL,
+        merchant_order_digest BLOB NOT NULL CHECK(length(merchant_order_digest) = 32),
+        idempotency_key_digest TEXT NOT NULL,
+        UNIQUE(api_client_id, merchant_order_digest),
+        UNIQUE(api_client_id, idempotency_key_digest)
+      ) STRICT;
+
+CREATE TRIGGER archived_order_keys_no_delete
+      BEFORE DELETE ON archived_order_keys
+      BEGIN
+        SELECT RAISE(ABORT, 'archived order identities cannot be reused');
+      END;
+
+CREATE TRIGGER archived_order_keys_no_update
+      BEFORE UPDATE ON archived_order_keys
+      BEGIN
+        SELECT RAISE(ABORT, 'archived order identities are immutable');
+      END;
+
+CREATE TABLE "archived_ledger_keys" (
+        ledger_entry_id TEXT PRIMARY KEY,
+        archive_id TEXT NOT NULL,
+        provider_account_key TEXT NOT NULL,
+        external_event_digest BLOB NOT NULL CHECK(length(external_event_digest) = 32),
+        semantic_fingerprint TEXT NOT NULL,
+        payment_settled INTEGER NOT NULL CHECK(payment_settled IN (0, 1)),
+        UNIQUE(provider_account_key, external_event_digest)
+      ) STRICT;
+
+CREATE TRIGGER archived_ledger_keys_no_delete
+      BEFORE DELETE ON archived_ledger_keys
+      BEGIN
+        SELECT RAISE(ABORT, 'archived ledger identities cannot be reused');
+      END;
+
+CREATE TRIGGER archived_ledger_keys_no_update
+      BEFORE UPDATE ON archived_ledger_keys
+      BEGIN
+        SELECT RAISE(ABORT, 'archived ledger identities are immutable');
       END;
 
 INSERT INTO system_metadata (key, value, updated_at)

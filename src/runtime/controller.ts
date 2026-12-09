@@ -77,6 +77,7 @@ interface RuntimeControllerOptions {
   readonly sites: SiteStore;
   readonly clock?: (() => number) | undefined;
   readonly accounts: () => readonly AlipayAccountSnapshot[];
+  readonly accountById?: ((accountId: string) => AlipayAccountSnapshot | null) | undefined;
 }
 
 interface AccountWorker {
@@ -147,6 +148,7 @@ export class RuntimeController {
   readonly #checkoutVerifier: CheckoutVerifier;
   #ledgerManualScanner: LedgerManualScanner;
   readonly #accounts: () => readonly AlipayAccountSnapshot[];
+  readonly #accountById: ((accountId: string) => AlipayAccountSnapshot | null) | undefined;
   readonly #accountWorkers = new Map<string, AccountWorker>();
   readonly #accountTransitions = new Set<string>();
   readonly #pausedAccountHealth = new Map<string, RevisionedLedgerHealth>();
@@ -179,6 +181,7 @@ export class RuntimeController {
     this.#checkoutVerifier = new CheckoutVerifier(this.#clock);
     this.#ledgerManualScanner = new LedgerManualScanner(this.#clock);
     this.#accounts = options.accounts;
+    this.#accountById = options.accountById;
   }
 
   start(snapshot: InstanceRuntimeSettingsSnapshot): Promise<void> {
@@ -235,7 +238,21 @@ export class RuntimeController {
   }
 
   accountHealth(accountId: string): AccountRuntimeHealth {
-    const account = this.#accounts().find(account => account.id === accountId);
+    const account = this.#accountById
+      ? (this.#accountById(accountId) ?? undefined)
+      : this.#accounts().find(item => item.id === accountId);
+    return this.#accountHealthFromSnapshot(accountId, account);
+  }
+
+  accountHealthMap(): ReadonlyMap<string, AccountRuntimeHealth> {
+    const result = new Map<string, AccountRuntimeHealth>();
+    for (const account of this.#accounts()) {
+      result.set(account.id, this.#accountHealthFromSnapshot(account.id, account));
+    }
+    return result;
+  }
+
+  #accountHealthFromSnapshot(accountId: string, account: AlipayAccountSnapshot | undefined): AccountRuntimeHealth {
     if (account && account.environment !== "PRODUCTION") {
       return { state: "unsupported", lastSuccessAt: null, lastErrorCode: "provider_environment_unsupported", collectionReady: false };
     }

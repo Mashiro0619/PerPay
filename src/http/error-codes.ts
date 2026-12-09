@@ -77,6 +77,7 @@ export const HTTP_ERROR_CODES = Object.freeze([
   "order_already_closed",
   "order_already_expired",
   "order_close_not_allowed",
+  "order_archived",
   "origin_not_allowed",
   "password_unchanged",
   "current_password_incorrect",

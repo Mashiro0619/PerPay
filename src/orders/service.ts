@@ -62,6 +62,7 @@ export type OrderErrorCode =
   | "order_not_found"
   | "idempotency_conflict"
   | "merchant_order_no_conflict"
+  | "order_archived"
   | "amount_slots_exhausted"
   | "checkout_not_found"
   | "order_clock_unavailable"
@@ -248,6 +249,11 @@ export class OrderService {
         return { created: true, order: this.#projectOrder(result.aggregate) };
       case "existing":
         return { created: false, order: this.#projectOrder(result.aggregate) };
+      case "archived_order":
+        throw new OrderError(
+          "order_archived",
+          "订单已归档，请使用新的商户订单号和幂等键创建订单。",
+        );
       case "idempotency_conflict":
         throw new OrderError(
           "idempotency_conflict",

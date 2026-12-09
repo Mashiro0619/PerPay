@@ -282,7 +282,24 @@ export class WebhookStore {
     });
   }
 
-  counts(options: { readonly activePendingOnly?: boolean } = {}): { readonly pending: number; readonly dead: number } {
+  counts(options: { readonly activePendingOnly?: boolean } = {}): {
+    readonly pending: number;
+    readonly dead: number;
+  } {
+    const detailed = this.detailedCounts(options);
+    return {
+      pending: detailed.pending,
+      dead: detailed.dead,
+    };
+  }
+
+  detailedCounts(options: { readonly activePendingOnly?: boolean } = {}): {
+    readonly pending: number;
+    readonly dead: number;
+    readonly queued: number;
+    readonly leased: number;
+    readonly retryWait: number;
+  } {
     return this.#database.read((connection) => {
       const activePending = options.activePendingOnly === true && connection.prepare(
         "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sites'",
@@ -297,6 +314,9 @@ export class WebhookStore {
         .prepare(
           `SELECT
              COALESCE(SUM(delivery.status IN ('PENDING', 'LEASED', 'RETRY_WAIT') ${pendingScope}), 0) AS pending,
+             COALESCE(SUM(delivery.status = 'PENDING' ${pendingScope}), 0) AS queued,
+             COALESCE(SUM(delivery.status = 'LEASED' ${pendingScope}), 0) AS leased,
+             COALESCE(SUM(delivery.status = 'RETRY_WAIT' ${pendingScope}), 0) AS retry_wait,
              COALESCE(SUM(
                delivery.status = 'DEAD_LETTER' AND NOT EXISTS (
                  SELECT 1 FROM webhook_deliveries AS successor
@@ -305,10 +325,19 @@ export class WebhookStore {
              ), 0) AS dead
              FROM webhook_deliveries AS delivery`,
         )
-        .get() as { pending: bigint | number; dead: bigint | number };
+        .get() as {
+          pending: bigint | number;
+          queued: bigint | number;
+          leased: bigint | number;
+          retry_wait: bigint | number;
+          dead: bigint | number;
+        };
       return {
         pending: toSafeInteger(row.pending, "webhook pending count"),
         dead: toSafeInteger(row.dead, "webhook dead letter count"),
+        queued: toSafeInteger(row.queued, "webhook queued count"),
+        leased: toSafeInteger(row.leased, "webhook leased count"),
+        retryWait: toSafeInteger(row.retry_wait, "webhook retry wait count"),
       };
     });
   }

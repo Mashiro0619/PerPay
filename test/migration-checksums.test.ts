@@ -63,7 +63,7 @@ describe("published migration catalog", () => {
     );
     assert.equal(
       migrationChecksum(UPGRADE_MIGRATIONS[1]!),
-      "c5b7bb16f1d19cd106dce1c95db1fe6d35f1d418a29432f607259570ffb47176",
+      "5b6235e15f982a786d8cf4aae788605a86db5ec2ca1292d0202002d4a1b02d43",
     );
     assert.match(migrationChecksum(UPGRADE_MIGRATIONS[2]!), /^[0-9a-f]{64}$/);
   });

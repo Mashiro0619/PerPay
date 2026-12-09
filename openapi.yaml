@@ -9312,6 +9312,10 @@ components:
           type: integer
           minimum: 0
           description: Newly created orders queued for targeted reconsideration.
+        unpaid_orders:
+          type: integer
+          minimum: 0
+          description: Open unpaid orders currently waiting for customer payment.
         continuation_pending:
           type: boolean
           description: True while a bounded compensation sweep still has work to continue.
@@ -9369,6 +9373,18 @@ components:
           type: integer
           minimum: 0
           description: Deliveries currently pending, leased, or waiting for retry.
+        queued_deliveries:
+          type: integer
+          minimum: 0
+          description: Deliveries currently in PENDING status waiting for initial dispatch.
+        leased_deliveries:
+          type: integer
+          minimum: 0
+          description: Deliveries currently in LEASED status being dispatched.
+        retry_wait_deliveries:
+          type: integer
+          minimum: 0
+          description: Deliveries currently in RETRY_WAIT status waiting for retry backoff.
         dead_letters:
           type: integer
           minimum: 0
@@ -12448,6 +12464,7 @@ components:
         - order_already_closed
         - order_already_expired
         - order_close_not_allowed
+        - order_archived
         - origin_not_allowed
         - password_unchanged
         - current_password_incorrect

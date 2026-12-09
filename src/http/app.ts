@@ -273,6 +273,7 @@ export interface AppDependencies {
   readonly activity?: ActivityRecorder | undefined;
   readonly alipayAccounts?: AlipayAccountService | undefined;
   readonly accountHealth?: ((accountId: string) => { state: string; lastSuccessAt: number | null; lastErrorCode: string | null; collectionReady: boolean }) | undefined;
+  readonly accountHealthMap?: (() => ReadonlyMap<string, { state: string; lastSuccessAt: number | null; lastErrorCode: string | null; collectionReady: boolean }>) | undefined;
   readonly sites?: SiteStore | undefined;
   readonly checkoutThemes?: CheckoutThemeStore | undefined;
   readonly config: AppConfig;
@@ -341,7 +342,7 @@ const disabledReconciliationHealth = Object.freeze({
   continuationPending: false,
 });
 
-const disabledWebhookHealth = Object.freeze({
+const disabledWebhookHealth: WebhookSchedulerHealth = Object.freeze({
   enabled: false,
   state: "idle" as const,
   inFlight: false,
@@ -1652,8 +1653,14 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       if (!parsed.success) throw new HttpApiError(404, "alipay_account_not_found", "支付宝账号不存在。");
       return parsed.data;
     };
-    const accountView = (account: AlipayAccountView) => serializeAlipayAccount(account, dependencies);
-    app.get("/api/admin/v1/alipay-accounts", adminSession, context => context.json({ data: alipayAccounts.list().map(accountView) }));
+    const accountView = (
+      account: AlipayAccountView,
+      healthById?: ReadonlyMap<string, { state: string; lastSuccessAt: number | null; lastErrorCode: string | null; collectionReady: boolean }>,
+    ) => serializeAlipayAccount(account, dependencies, healthById);
+    app.get("/api/admin/v1/alipay-accounts", adminSession, context => {
+      const healthById = dependencies.accountHealthMap?.();
+      return context.json({ data: alipayAccounts.list().map(account => accountView(account, healthById)) });
+    });
     app.get("/api/admin/v1/alipay-accounts/:accountId", adminSession, context => context.json({ data: accountView(alipayAccounts.get(accountId(context))) }));
     app.post("/api/admin/v1/alipay-accounts", adminSession, financialWrite, async context => {
       const body = await readJson(context, createAlipayAccountInputSchema, MAX_JSON_BODY_BYTES);
@@ -3192,9 +3199,27 @@ function operationalSummaries(
   return { conflicts, exceptions, workItems, unavailable };
 }
 
-function serializeAlipayAccount(account: AlipayAccountView, dependencies: AppDependencies) {
-  const health = dependencies.accountHealth?.(account.id);
+function serializeAlipayAccount(
+  account: AlipayAccountView,
+  dependencies: AppDependencies,
+  healthById?: ReadonlyMap<string, { state: string; lastSuccessAt: number | null; lastErrorCode: string | null; collectionReady: boolean }>,
+) {
+  const health = healthById ? healthById.get(account.id) : dependencies.accountHealth?.(account.id);
   return { ...account, ...(health ? { health: { state: health.state, last_success_at: nullableIsoTime(health.lastSuccessAt), last_error_code: health.lastErrorCode, collection_ready: health.collectionReady }, manual_scan: dependencies.ledgerManualScan?.(account.id) } : {}) };
+}
+
+function readUnpaidOrdersCount(database: AppDatabase, databaseOk: boolean): number | undefined {
+  if (!databaseOk) return undefined;
+  try {
+    return database.read((connection) => {
+      const row = connection
+        .prepare("SELECT COUNT(*) AS count FROM payment_orders WHERE payment_status = 'UNPAID' AND checkout_status = 'OPEN'")
+        .get() as { count: bigint | number } | undefined;
+      return row ? Number(row.count) : 0;
+    });
+  } catch {
+    return undefined;
+  }
 }
 
 async function systemStatus(dependencies: AppDependencies, administrator = false) {
@@ -3203,9 +3228,25 @@ async function systemStatus(dependencies: AppDependencies, administrator = false
   const ledger = currentLedgerHealth(dependencies);
   const reconciliation = currentReconciliationHealth(dependencies);
   const webhook = dependencies.webhookHealth?.() ?? disabledWebhookHealth;
-  const collection = collectionFreshness(dependencies, ledger);
+  const accountHealthById = dependencies.accountHealthMap?.();
+  const collection = collectionFreshness(dependencies, ledger, accountHealthById);
   const confirmation = confirmationFreshness(dependencies, reconciliation);
   const operations = operationalSummaries(dependencies, database.ok);
+  const unpaidOrders = readUnpaidOrdersCount(dependencies.database, database.ok);
+  const webhookStatusCounts =
+    database.ok &&
+    dependencies.webhookStore &&
+    (webhook.queuedDeliveries === undefined ||
+      webhook.leasedDeliveries === undefined ||
+      webhook.retryWaitDeliveries === undefined)
+      ? (() => {
+          try {
+            return dependencies.webhookStore!.detailedCounts({ activePendingOnly: true });
+          } catch {
+            return undefined;
+          }
+        })()
+      : undefined;
   // Capture diagnostics with the same synchronous runtime snapshot before awaiting backup I/O.
   const diagnostics = administrator ? ledgerDiagnostics(dependencies, runtime, ledger) : undefined;
   const manualScan = administrator ? currentLedgerManualScan(dependencies, database.ok) : undefined;
@@ -3240,13 +3281,13 @@ async function systemStatus(dependencies: AppDependencies, administrator = false
       conflicts: serializeLedgerConflictSummary(operations.conflicts),
     },
     reconciliation: {
-      ...serializeReconciliationHealth(reconciliation, confirmation),
+      ...serializeReconciliationHealth(reconciliation, confirmation, unpaidOrders),
       exceptions: serializeFinancialExceptionSummary(operations.exceptions),
     },
-    webhook: serializeWebhookHealth(webhook),
+    webhook: serializeWebhookHealth(webhook, webhookStatusCounts),
     work_items: operations.workItems,
     ...(dependencies.settings ? { backup_policy: dependencies.settings.publicView().backup } : {}),
-    ...(administrator && dependencies.alipayAccounts ? { alipay_accounts: dependencies.alipayAccounts.list().map(account => serializeAlipayAccount(account, dependencies)) } : {}),
+    ...(administrator && dependencies.alipayAccounts ? { alipay_accounts: dependencies.alipayAccounts.list().map(account => serializeAlipayAccount(account, dependencies, accountHealthById)) } : {}),
     backup,
   };
 }
@@ -3340,12 +3381,15 @@ interface CollectionFreshness {
 function collectionFreshness(
   dependencies: AppDependencies,
   health: RevisionedLedgerHealth,
+  accountHealthById?: ReadonlyMap<string, { state: string; lastSuccessAt: number | null; lastErrorCode: string | null; collectionReady: boolean }>,
 ): CollectionFreshness {
   const runtime = currentRuntimeStatus(dependencies);
   const maximumSuccessAgeMilliseconds = runtime.maximumSuccessAgeMilliseconds;
   if (dependencies.accountHealth && dependencies.alipayAccounts) {
-    const accounts = dependencies.alipayAccounts.list();
-    const ready = accounts.some(account => dependencies.accountHealth!(account.id).collectionReady);
+    const resolvedMap = accountHealthById ?? dependencies.accountHealthMap?.();
+    const ready = resolvedMap
+      ? Array.from(resolvedMap.values()).some(item => item.collectionReady)
+      : dependencies.alipayAccounts.list().some(account => dependencies.accountHealth!(account.id).collectionReady);
     const age = health.lastSuccessAt === null ? null : (dependencies.clock?.() ?? Date.now()) - health.lastSuccessAt;
     return { ready, lastSuccessAgeMilliseconds: age !== null && age >= 0 ? age : null, maximumSuccessAgeMilliseconds };
   }
@@ -3441,7 +3485,8 @@ function requirePaymentEntryReady(dependencies: AppDependencies, orderId?: strin
     const health = dependencies.accountHealth(order.alipayAccountId);
     const age = health.lastSuccessAt === null ? Infinity : (dependencies.clock?.() ?? Date.now()) - health.lastSuccessAt;
     const maximum = currentRuntimeStatus(dependencies).maximumSuccessAgeMilliseconds ?? 0;
-    if (["unconfigured", "transitioning", "stopped"].includes(health.state) || health.lastErrorCode !== null || age < 0 || age > maximum) {
+    const hasBlockingError = health.lastErrorCode !== null && health.lastErrorCode !== "compensation_continuation";
+    if (["unconfigured", "transitioning", "stopped"].includes(health.state) || hasBlockingError || age < 0 || age > maximum) {
       throw new HttpApiError(503, "reconciliation_not_ready", "这笔订单的收款账号暂时无法查账，请稍后重试。", 5);
     }
   }
@@ -3530,6 +3575,7 @@ function orderStatus(code: OrderErrorCode): 404 | 409 | 422 | 503 {
       return 404;
     case "idempotency_conflict":
     case "merchant_order_no_conflict":
+    case "order_archived":
       return 409;
     case "amount_slots_exhausted":
     case "alipay_accounts_unavailable":
@@ -4775,6 +4821,7 @@ function serializeLedgerHealth(
 function serializeReconciliationHealth(
   health: ReconciliationSchedulerHealth & { readonly enabled: boolean },
   freshness: ConfirmationFreshness,
+  unpaidOrders?: number,
 ) {
   return {
     enabled: health.enabled,
@@ -4785,6 +4832,7 @@ function serializeReconciliationHealth(
     last_error_code: health.lastErrorCode,
     consecutive_failures: health.consecutiveFailures,
     pending_orders: health.pendingOrders,
+    ...(unpaidOrders !== undefined ? { unpaid_orders: unpaidOrders } : {}),
     continuation_pending: health.continuationPending,
     confirmation_ready: freshness.ready,
     last_success_age_milliseconds: freshness.lastSuccessAgeMilliseconds,
@@ -4792,7 +4840,13 @@ function serializeReconciliationHealth(
   };
 }
 
-function serializeWebhookHealth(health: WebhookSchedulerHealth) {
+function serializeWebhookHealth(
+  health: WebhookSchedulerHealth,
+  fallbackCounts?: { readonly queued: number; readonly leased: number; readonly retryWait: number },
+) {
+  const queued = health.queuedDeliveries ?? fallbackCounts?.queued;
+  const leased = health.leasedDeliveries ?? fallbackCounts?.leased;
+  const retryWait = health.retryWaitDeliveries ?? fallbackCounts?.retryWait;
   return {
     enabled: health.enabled,
     state: health.state,
@@ -4802,6 +4856,9 @@ function serializeWebhookHealth(health: WebhookSchedulerHealth) {
     last_error_code: health.lastErrorCode,
     consecutive_failures: health.consecutiveFailures,
     pending_deliveries: health.pendingDeliveries,
+    ...(queued !== undefined ? { queued_deliveries: queued } : {}),
+    ...(leased !== undefined ? { leased_deliveries: leased } : {}),
+    ...(retryWait !== undefined ? { retry_wait_deliveries: retryWait } : {}),
     dead_letters: health.deadLetters,
   };
 }

@@ -37,6 +37,23 @@ interface AccountRow {
   environment:"PRODUCTION"|"SANDBOX"; app_id:string|null; provider_account_key:string|null; created_at:Int; updated_at:Int;
 }
 interface SecretRow {secret_version:Int;cipher_version:Int;nonce:Uint8Array;ciphertext:Uint8Array;authentication_tag:Uint8Array;secret_fingerprint:string}
+interface AccountSecretRow extends SecretRow {
+  account_id: string;
+  secret_name: string;
+}
+
+interface PrefetchedSnapshotData {
+  readonly timing: ReturnType<AlipayAccountStore["timing"]>;
+  readonly privateRow: SecretRow | null;
+  readonly publicRow: SecretRow | null;
+  readonly pendingRow: ChangeRow | null;
+}
+
+interface PrefetchedViewData {
+  readonly sitesByAccount: ReadonlyMap<string, Array<{ client_id: string; name: string }>>;
+  readonly checksByAccount: ReadonlyMap<string, { revision: number; ok: boolean; checked_at: number; message: string }>;
+  readonly accountsWithHistory: ReadonlySet<string>;
+}
 interface ChangeRow {
   change_id:string;account_id:string;requested_revision:Int;base_fingerprint:string;new_fingerprint:string;
   provider_account_key:string|null;app_id:string|null;environment:"PRODUCTION"|"SANDBOX"|null;
@@ -99,11 +116,29 @@ export class AlipayAccountStore {
   }
   snapshots():AlipayAccountSnapshot[] {
     return this.#database.read(db=>{
-      const timing=this.#timing(db);
-      return (db.prepare("SELECT * FROM alipay_accounts WHERE deleted_at IS NULL ORDER BY created_at,account_id").all() as unknown as AccountRow[]).map(row=>this.#snapshot(db,row,timing));
+      const rows = db.prepare("SELECT * FROM alipay_accounts WHERE deleted_at IS NULL ORDER BY created_at,account_id").all() as unknown as AccountRow[];
+      if (rows.length === 0) return [];
+      const timing = this.#timing(db);
+      const { secretsByAccount, pendingByAccount } = this.#bulkSnapshotMetadata(db);
+      return rows.map(row => {
+        const secrets = secretsByAccount.get(row.account_id);
+        return this.#snapshot(db, row, {
+          timing,
+          privateRow: secrets?.privateRow ?? null,
+          publicRow: secrets?.publicRow ?? null,
+          pendingRow: pendingByAccount.get(row.account_id) ?? null,
+        });
+      });
     });
   }
   snapshot(id:string):AlipayAccountSnapshot {return this.#database.read(db=>this.#snapshot(db,this.#row(db,id)));}
+  snapshotById(id:string):AlipayAccountSnapshot|null {
+    return this.#database.read(db=>{
+      if (!alipayAccountIdSchema.safeParse(id).success) return null;
+      const row = db.prepare("SELECT * FROM alipay_accounts WHERE account_id=? AND deleted_at IS NULL").get(id) as unknown as AccountRow | undefined;
+      return row ? this.#snapshot(db, row) : null;
+    });
+  }
   keyChange(id:string,changeId:string):ProviderApplicationKeyChange|null {
     return this.#database.read(db=>{
       const row=db.prepare("SELECT * FROM alipay_application_key_changes WHERE account_id=? AND change_id=?").get(id,changeId) as unknown as ChangeRow|undefined;
@@ -122,8 +157,21 @@ export class AlipayAccountStore {
   }
   list():AlipayAccountView[] {
     return this.#database.read(db=>{
-      const timing=this.#timing(db);
-      return (db.prepare("SELECT * FROM alipay_accounts WHERE deleted_at IS NULL ORDER BY created_at,account_id").all() as unknown as AccountRow[]).map(row=>this.#view(db,this.#snapshot(db,row,timing)));
+      const rows = db.prepare("SELECT * FROM alipay_accounts WHERE deleted_at IS NULL ORDER BY created_at,account_id").all() as unknown as AccountRow[];
+      if (rows.length === 0) return [];
+      const timing = this.#timing(db);
+      const { secretsByAccount, pendingByAccount } = this.#bulkSnapshotMetadata(db);
+      const viewData = this.#bulkViewMetadata(db);
+      return rows.map(row => {
+        const secrets = secretsByAccount.get(row.account_id);
+        const snapshot = this.#snapshot(db, row, {
+          timing,
+          privateRow: secrets?.privateRow ?? null,
+          publicRow: secrets?.publicRow ?? null,
+          pendingRow: pendingByAccount.get(row.account_id) ?? null,
+        });
+        return this.#view(db, snapshot, viewData);
+      });
     });
   }
   generationViews():Array<{provider_account_key:string;app_id:string;environment:"PRODUCTION"|"SANDBOX";activated_at:string;active:boolean}> {
@@ -140,11 +188,20 @@ export class AlipayAccountStore {
   view(id:string):AlipayAccountView {
     return this.#database.read(db=>this.#view(db,this.#snapshot(db,this.#row(db,id))));
   }
-  #view(db:DatabaseSync,account:AlipayAccountSnapshot):AlipayAccountView {
+  #view(db:DatabaseSync,account:AlipayAccountSnapshot,prefetched?:PrefetchedViewData):AlipayAccountView {
     const id=account.id;
     const pending=account.pendingApplicationKey;
-    const sites=this.#sites(db,id);
-    const check=db.prepare("SELECT ok,checked_at,message FROM alipay_account_checks WHERE account_id=? AND revision=?").get(id,account.revision) as {ok:Int;checked_at:Int;message:string}|undefined;
+    const sites=prefetched ? (prefetched.sitesByAccount.get(id) ?? []) : this.#sites(db,id);
+    const check=prefetched
+      ? (() => {
+          const entry = prefetched.checksByAccount.get(id);
+          return entry && entry.revision === account.revision ? entry : undefined;
+        })()
+      : (() => {
+          const row = db.prepare("SELECT ok,checked_at,message FROM alipay_account_checks WHERE account_id=? AND revision=?").get(id,account.revision) as {ok:Int;checked_at:Int;message:string}|undefined;
+          return row ? { ok: Number(row.ok) === 1, checked_at: Number(row.checked_at), message: row.message } : undefined;
+        })();
+    const hasHistory = prefetched ? prefetched.accountsWithHistory.has(id) : this.#hasHistory(db,id);
     return {
       id,revision:account.revision,name:account.name,enabled:account.enabled,code_payload:account.codePayload,
       environment:account.environment,app_id:account.appId,platform_public_key:account.platformPublicKey,
@@ -152,8 +209,8 @@ export class AlipayAccountStore {
       application_public_key:account.applicationKey?.uploadPublicKey??null,application_key_fingerprint:account.applicationKey?.fingerprint??null,
       pending_application_key:pending?.key?{change_id:pending.changeId,public_key:pending.key.uploadPublicKey,fingerprint:pending.newFingerprint,
         app_id:pending.appId!,environment:pending.environment!,created_at:new Date(pending.createdAt).toISOString()}:null,
-      sites,deletable:sites.length===0&&!this.#hasHistory(db,id),
-      last_check:check?{ok:Number(check.ok)===1,checked_at:new Date(Number(check.checked_at)).toISOString(),message:check.message}:null,
+      sites,deletable:sites.length===0&&!hasHistory,
+      last_check:check?{ok:check.ok,checked_at:new Date(check.checked_at).toISOString(),message:check.message}:null,
       created_at:new Date(account.createdAt).toISOString(),updated_at:new Date(account.updatedAt).toISOString(),
     };
   }
@@ -313,12 +370,81 @@ export class AlipayAccountStore {
     if(Number(row.revision)!==revision)throw new AlipayAccountError("alipay_account_revision_conflict","账号设置已变化，请刷新后重试。");
     return row;
   }
-  #snapshot(db:DatabaseSync,row:AccountRow,prefetchedTiming?:ReturnType<AlipayAccountStore["timing"]>):AlipayAccountSnapshot {
-    const timing=prefetchedTiming??this.#timing(db);
+  #bulkSnapshotMetadata(db:DatabaseSync): {
+    secretsByAccount: Map<string, { privateRow: SecretRow | null; publicRow: SecretRow | null }>;
+    pendingByAccount: Map<string, ChangeRow>;
+  } {
+    const secretsByAccount = new Map<string, { privateRow: SecretRow | null; publicRow: SecretRow | null }>();
+    const secretRows = db.prepare(
+      "SELECT account_id, secret_name, secret_version, cipher_version, nonce, ciphertext, authentication_tag, secret_fingerprint FROM alipay_account_secrets",
+    ).all() as unknown as AccountSecretRow[];
+    for (const row of secretRows) {
+      let bucket = secretsByAccount.get(row.account_id);
+      if (!bucket) {
+        bucket = { privateRow: null, publicRow: null };
+        secretsByAccount.set(row.account_id, bucket);
+      }
+      if (row.secret_name === "private_key") bucket.privateRow = row;
+      else if (row.secret_name === "public_key") bucket.publicRow = row;
+    }
+    const pendingByAccount = new Map<string, ChangeRow>();
+    const pendingRows = db.prepare(
+      "SELECT * FROM alipay_application_key_changes WHERE state='PENDING'",
+    ).all() as unknown as ChangeRow[];
+    for (const row of pendingRows) {
+      pendingByAccount.set(row.account_id, row);
+    }
+    return { secretsByAccount, pendingByAccount };
+  }
+  #bulkViewMetadata(db:DatabaseSync): PrefetchedViewData {
+    const sitesByAccount = new Map<string, Array<{ client_id: string; name: string }>>();
+    const siteRows = db.prepare(
+      `SELECT DISTINCT json_extract(account.value,'$.account_id') AS account_id,
+              site.client_id, json_extract(site.configuration,'$.name') AS name, site.created_at
+         FROM sites AS site, json_each(site.configuration,'$.collection.accounts') AS account
+        WHERE site.deleted_at IS NULL
+        ORDER BY site.created_at, site.client_id`,
+    ).all() as Array<{ account_id: string; client_id: string; name: string }>;
+    for (const row of siteRows) {
+      if (typeof row.account_id !== "string") continue;
+      let list = sitesByAccount.get(row.account_id);
+      if (!list) {
+        list = [];
+        sitesByAccount.set(row.account_id, list);
+      }
+      list.push({ client_id: row.client_id, name: row.name });
+    }
+    const checksByAccount = new Map<string, { revision: number; ok: boolean; checked_at: number; message: string }>();
+    const checkRows = db.prepare(
+      "SELECT account_id, revision, ok, checked_at, message FROM alipay_account_checks",
+    ).all() as Array<{ account_id: string; revision: Int; ok: Int; checked_at: Int; message: string }>;
+    for (const row of checkRows) {
+      checksByAccount.set(row.account_id, {
+        revision: Number(row.revision),
+        ok: Number(row.ok) === 1,
+        checked_at: Number(row.checked_at),
+        message: row.message,
+      });
+    }
+    const accountsWithHistory = new Set<string>();
+    const historyRows = db.prepare(
+      `SELECT DISTINCT alipay_account_id AS account_id FROM payment_orders WHERE alipay_account_id IS NOT NULL
+       UNION
+       SELECT DISTINCT generation.account_id AS account_id
+         FROM ledger_entries AS entry
+         JOIN alipay_account_generations AS generation USING(provider_account_key)`,
+    ).all() as Array<{ account_id: string }>;
+    for (const row of historyRows) {
+      if (typeof row.account_id === "string") accountsWithHistory.add(row.account_id);
+    }
+    return { sitesByAccount, checksByAccount, accountsWithHistory };
+  }
+  #snapshot(db:DatabaseSync,row:AccountRow,prefetched?:PrefetchedSnapshotData):AlipayAccountSnapshot {
+    const timing=prefetched?.timing??this.#timing(db);
     const timingKey=`${timing.timeoutMilliseconds}:${timing.scanIntervalMilliseconds}:${timing.activeScanIntervalMilliseconds}:${timing.minimumScanIntervalMilliseconds}:${timing.safetyLagMilliseconds}:${timing.maximumSuccessAgeMilliseconds}`;
-    const privateRow=(db.prepare("SELECT * FROM alipay_account_secrets WHERE account_id=? AND secret_name='private_key'").get(row.account_id) as unknown as SecretRow|undefined)??null;
-    const publicRow=(db.prepare("SELECT * FROM alipay_account_secrets WHERE account_id=? AND secret_name='public_key'").get(row.account_id) as unknown as SecretRow|undefined)??null;
-    const pendingRow=(db.prepare("SELECT * FROM alipay_application_key_changes WHERE account_id=? AND state='PENDING'").get(row.account_id) as unknown as ChangeRow|undefined)??null;
+    const privateRow=prefetched ? prefetched.privateRow : ((db.prepare("SELECT * FROM alipay_account_secrets WHERE account_id=? AND secret_name='private_key'").get(row.account_id) as unknown as SecretRow|undefined)??null);
+    const publicRow=prefetched ? prefetched.publicRow : ((db.prepare("SELECT * FROM alipay_account_secrets WHERE account_id=? AND secret_name='public_key'").get(row.account_id) as unknown as SecretRow|undefined)??null);
+    const pendingRow=prefetched ? prefetched.pendingRow : ((db.prepare("SELECT * FROM alipay_application_key_changes WHERE account_id=? AND state='PENDING'").get(row.account_id) as unknown as ChangeRow|undefined)??null);
     const pendingKey=pendingRow?`${pendingRow.change_id}:${pendingRow.new_fingerprint}:${Buffer.from(pendingRow.authentication_tag).toString("hex")}`:"";
     const revision=Number(row.revision);
     const cached=this.#snapshotCache.get(row.account_id);

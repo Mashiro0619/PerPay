@@ -83,6 +83,7 @@ export async function startApplication(
       webhooks,
       sites,
       accounts: () => accountStore.snapshots(),
+      accountById: id => accountStore.snapshotById(id),
     });
     runtime = controller;
     const alipayAccounts = new AlipayAccountService({
@@ -117,6 +118,7 @@ export async function startApplication(
       settings,
       alipayAccounts,
       accountHealth: id => controller.accountHealth(id),
+      accountHealthMap: () => controller.accountHealthMap(),
       sites,
       checkoutThemes,
       runtimeStatus: () => controller.status(),

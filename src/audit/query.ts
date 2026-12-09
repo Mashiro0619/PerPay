@@ -197,21 +197,26 @@ function activityProjection(includeEvidence: boolean): string {
     FROM activity_events`;
 }
 type AuditRow = Record<string, unknown>;
-function selectRows(db: DatabaseSync, filters: AuditFilters, boundary: AuditSnapshot, position: Position | null, limit: number, evidence: boolean, now: number): AuditRow[] {
+function buildFilterConditions(filters: AuditFilters, prefix = ""): { conditions: string[]; parameters: SQLInputValue[] } {
   const conditions: string[] = [];
   const parameters: SQLInputValue[] = [];
   for (const key of ["category", "action", "outcome", "actor_type", "source_address"] as const) {
-    if (filters[key] !== undefined) { conditions.push(key + " = ?"); parameters.push(filters[key]!); }
+    if (filters[key] !== undefined) { conditions.push(`${prefix}${key} = ?`); parameters.push(filters[key]!); }
   }
-  if (filters.site_id === AUDIT_UNASSOCIATED_SITE) conditions.push("site_id IS NULL");
-  else if (filters.site_id !== undefined) { conditions.push("site_id = ?"); parameters.push(filters.site_id); }
+  if (filters.site_id === AUDIT_UNASSOCIATED_SITE) conditions.push(`${prefix}site_id IS NULL`);
+  else if (filters.site_id !== undefined) { conditions.push(`${prefix}site_id = ?`); parameters.push(filters.site_id); }
   const dates = createdDateRange(filters.created_from, filters.created_to);
-  if (dates) { conditions.push("occurred_at >= ? AND occurred_at < ?"); parameters.push(dates.start, dates.end); }
+  if (dates) { conditions.push(`${prefix}occurred_at >= ? AND ${prefix}occurred_at < ?`); parameters.push(dates.start, dates.end); }
   if (filters.q) {
     const search = "%" + filters.q.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_") + "%";
-    conditions.push("(" + ["event_id", "action", "actor_id", "subject_id", "request_id", "activity_id", "site_id", "site_name", "source_address", "route"].map(column => `${column} LIKE ? ESCAPE '\\'`).join(" OR ") + ")");
+    conditions.push("(" + ["event_id", "action", "actor_id", "subject_id", "request_id", "activity_id", "site_id", "site_name", "source_address", "route"].map(column => `${prefix}${column} LIKE ? ESCAPE '\\'`).join(" OR ") + ")");
     for (let index = 0; index < 10; index++) parameters.push(search);
   }
+  return { conditions, parameters };
+}
+
+function selectRows(db: DatabaseSync, filters: AuditFilters, boundary: AuditSnapshot, position: Position | null, limit: number, evidence: boolean, now: number): AuditRow[] {
+  const { conditions, parameters } = buildFilterConditions(filters);
   const activityCutoff = Math.max(0, Math.max(now, boundary.captured_at) - ACTIVITY_RETENTION_DAYS * DAY);
   const sources = filters.source ? [filters.source] : AUDIT_SOURCES;
   const bindings: SQLInputValue[] = [];
@@ -230,14 +235,15 @@ function selectRows(db: DatabaseSync, filters: AuditFilters, boundary: AuditSnap
         filters.category !== "background" &&
         filters.action !== "http.request";
       if (deduplicateEligible) {
-        if (filters.outcome !== undefined) {
-          local.push(
-            "NOT (rows.source_type = 'HTTP' AND rows.core_event_ids_json != '[]' AND EXISTS (SELECT 1 FROM audit_events ce WHERE ce.event_id IN (SELECT value FROM json_each(rows.core_event_ids_json)) AND ce.outcome = ? AND ce.sequence <= ?))",
-          );
-          values.push(filters.outcome, boundary.core_sequence);
-        } else {
-          local.push("NOT (rows.source_type = 'HTTP' AND rows.core_event_ids_json != '[]')");
-        }
+        // Suppress an http.request activity row ONLY when at least one of its
+        // linked core events actually matches the active snapshot and filters,
+        // so rows searchable by ID/route/time/outcome or non-http.request rows never vanish.
+        const coreFilter = buildFilterConditions(filters, "ce.");
+        const ceConditions = ["ce.event_id IN (SELECT value FROM json_each(rows.core_event_ids_json))", "ce.sequence <= ?", ...coreFilter.conditions];
+        local.push(
+          `NOT (rows.source_type = 'HTTP' AND rows.action = 'http.request' AND rows.core_event_ids_json != '[]' AND EXISTS (SELECT 1 FROM (${coreProjection(false, true)}) AS ce WHERE ${ceConditions.join(" AND ")}))`,
+        );
+        values.push(activityCutoff, boundary.activity_sequence, boundary.core_sequence, ...coreFilter.parameters);
       }
     }
     if (position) {

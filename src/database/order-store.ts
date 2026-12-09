@@ -1,5 +1,6 @@
 import { siteClientIdSchema } from "../sites/model.ts";
 import { assertSiteOrder } from "../sites/admin-scope.ts";
+import { findArchivedOrderForRequest } from "./archived-keys.ts";
 import { insertEpayOrder, readEpayOrder } from "../epay/store.ts";
 import type { EpayOrderCreation } from "../epay/order.ts";
 import { assertSiteCanCreate, readSite, SiteError } from "../sites/store.ts";
@@ -188,6 +189,7 @@ export type CreateStoredOrderResult =
   | { readonly kind: "existing"; readonly aggregate: StoredOrderAggregate }
   | { readonly kind: "idempotency_conflict"; readonly orderId: string }
   | { readonly kind: "merchant_order_conflict"; readonly orderId: string }
+  | { readonly kind: "archived_order"; readonly orderId: string; readonly archiveId: string }
   | {
       readonly kind: "webhook_target_rejected";
       readonly code: WebhookTargetErrorCode;
@@ -498,6 +500,20 @@ export class OrderStore {
           return { kind: "idempotency_conflict", orderId: migratedReplay.order.orderId };
         }
         return { kind: "existing", aggregate: withCheckoutToken(connection, migratedReplay) };
+      }
+
+      const archivedOrder = findArchivedOrderForRequest(
+        connection,
+        input.apiClientId,
+        input.idempotencyKeyDigest,
+        input.request.merchant_order_no,
+      );
+      if (archivedOrder) {
+        return {
+          kind: "archived_order",
+          orderId: archivedOrder.orderId,
+          archiveId: archivedOrder.archiveId,
+        };
       }
 
       if (input.siteRevision !== undefined) {

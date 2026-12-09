@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 
 import type { AppDatabase } from "../database/database.ts";
+import { findArchivedLedgerEntry } from "../database/archived-keys.ts";
 import { appendAuditEvent } from "../database/identity-store.ts";
 import type { AccountLogDetail } from "../infrastructure/alipay/types.ts";
 import {
@@ -1751,6 +1752,42 @@ function normalizeAndInsert(
     rawEvent.providerAccountKey,
     rawEvent.externalEventId,
   );
+  const archived = existing
+    ? undefined
+    : findArchivedLedgerEntry(connection, rawEvent.providerAccountKey, rawEvent.externalEventId);
+  if (archived) {
+    if (archived.semanticFingerprint === semantics) {
+      return {
+        kind: "archived_duplicate",
+        ledgerEntryId: archived.ledgerEntryId,
+        archiveId: archived.archiveId,
+        rawEventId: rawEvent.rawEventId,
+      };
+    }
+    const conflict = insertConflict(connection, {
+      providerAccountKey: rawEvent.providerAccountKey,
+      conflictType: "DUPLICATE_EXTERNAL_ID",
+      rawPageId: rawEvent.rawPageId,
+      rawEventId: rawEvent.rawEventId,
+      existingLedgerEntryId: null,
+      externalEventId: rawEvent.externalEventId,
+      existingSemanticFingerprint: archived.semanticFingerprint,
+      incomingSemanticFingerprint: semantics,
+      details: {
+        reason: "已归档流水的内容与本次查询结果不一致",
+        archived_ledger_entry_id: archived.ledgerEntryId,
+        archive_id: archived.archiveId,
+      },
+      fingerprintParts: [
+        "DUPLICATE_EXTERNAL_ID",
+        rawEvent.externalEventId,
+        archived.semanticFingerprint,
+        semantics,
+      ],
+      now,
+    });
+    return { kind: "conflict", conflict, rawEventId: rawEvent.rawEventId };
+  }
   if (existing) {
     const precisionOnlyDifference =
       existing.occurredAt === occurredAt &&

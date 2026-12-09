@@ -15,6 +15,9 @@ export interface WebhookSchedulerHealth {
   readonly consecutiveFailures: number;
   readonly pendingDeliveries: number;
   readonly deadLetters: number;
+  readonly queuedDeliveries?: number | undefined;
+  readonly leasedDeliveries?: number | undefined;
+  readonly retryWaitDeliveries?: number | undefined;
 }
 
 export interface WebhookSchedulerOptions {
@@ -33,7 +36,20 @@ export interface WebhookProcessor {
 }
 
 export interface WebhookCountStore {
-  counts(options?: { readonly activePendingOnly?: boolean }): { readonly pending: number; readonly dead: number };
+  counts(options?: { readonly activePendingOnly?: boolean }): {
+    readonly pending: number;
+    readonly dead: number;
+    readonly queued?: number | undefined;
+    readonly leased?: number | undefined;
+    readonly retryWait?: number | undefined;
+  };
+  detailedCounts?(options?: { readonly activePendingOnly?: boolean }): {
+    readonly pending: number;
+    readonly dead: number;
+    readonly queued: number;
+    readonly leased: number;
+    readonly retryWait: number;
+  };
 }
 
 export interface WebhookRunResult {
@@ -179,17 +195,34 @@ export class WebhookScheduler {
       consecutiveFailures: this.#consecutiveFailures,
       pendingDeliveries: counts.pending,
       deadLetters: counts.dead,
+      ...(counts.queued !== undefined ? { queuedDeliveries: counts.queued } : {}),
+      ...(counts.leased !== undefined ? { leasedDeliveries: counts.leased } : {}),
+      ...(counts.retryWait !== undefined ? { retryWaitDeliveries: counts.retryWait } : {}),
     });
   }
 
-  #storeCounts(): { readonly pending: number; readonly dead: number } {
+  #storeCounts(): {
+    readonly pending: number;
+    readonly dead: number;
+    readonly queued?: number | undefined;
+    readonly leased?: number | undefined;
+    readonly retryWait?: number | undefined;
+  } {
     return this.#storeCountsFromDatabase();
   }
 
-  #storeCountsFromDatabase(): { readonly pending: number; readonly dead: number } {
+  #storeCountsFromDatabase(): {
+    readonly pending: number;
+    readonly dead: number;
+    readonly queued?: number | undefined;
+    readonly leased?: number | undefined;
+    readonly retryWait?: number | undefined;
+  } {
     // The store intentionally exposes only bounded operational counts here;
     // this read is cheap and does not participate in a business transaction.
-    return this.#store.counts({ activePendingOnly: true });
+    return this.#store.detailedCounts
+      ? this.#store.detailedCounts({ activePendingOnly: true })
+      : this.#store.counts({ activePendingOnly: true });
   }
 
   async #run(reason: string, signal: AbortSignal): Promise<WebhookRunResult> {

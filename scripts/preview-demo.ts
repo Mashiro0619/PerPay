@@ -570,8 +570,18 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
           ledgerHealth: healthy,
           ledgerManualScan: () => ({ available: false, unavailable_reason: "demo_read_only", request: null }),
           accountHealth: () => ({ state: "healthy", lastSuccessAt: liveNow() - 2000, lastErrorCode: null, collectionReady: true }),
-          reconciliationHealth: () => ({ ...healthy(), pendingOrders: systemAnalytics(currentDb, 7, liveNow()).pending.orders, continuationPending: false }),
-          webhookHealth: () => ({ ...healthy(), pendingDeliveries: currentWebhooks.counts().pending, deadLetters: currentWebhooks.counts().dead }),
+          reconciliationHealth: () => ({ ...healthy(), pendingOrders: 0, continuationPending: false }),
+          webhookHealth: () => {
+            const counts = currentWebhooks.detailedCounts({ activePendingOnly: true });
+            return {
+              ...healthy(),
+              pendingDeliveries: counts.pending,
+              queuedDeliveries: counts.queued,
+              leasedDeliveries: counts.leased,
+              retryWaitDeliveries: counts.retryWait,
+              deadLetters: counts.dead,
+            };
+          },
           // Official metadata checks never start payment transports.
           updateChecker: options.updateChecker ?? {
             check: async () => ({

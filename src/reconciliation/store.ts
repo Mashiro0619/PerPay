@@ -1,6 +1,11 @@
 import { assertSiteOrder, assertSiteLedger } from "../sites/admin-scope.ts";
 import { readManualCandidates, type ManualCandidateQuery, type ManualCandidatePage } from "./manual-candidates.ts";
-import { hasSettledPaymentIdentity, settledPaymentIdentitySql } from "./payment-identity.ts";
+import {
+  hasOpenLedgerConflictIdentity,
+  hasSettledPaymentIdentity,
+  openLedgerConflictIdentitySql,
+  settledPaymentIdentitySql,
+} from "./payment-identity.ts";
 import { manualOrderEligibilitySql, manualProviderAccountEligibilitySql } from "./manual-eligibility.ts";
 import { normalizeListQuery, MATCH_SORT_FIELDS, EXCEPTION_SORT_FIELDS, type MatchSort, type ExceptionSort, type ListQuery, type ListPosition } from "../shared/list-query.ts";
 import { listKeyset, listSearch } from "../database/list-query.ts";
@@ -551,12 +556,7 @@ export class ReconciliationStore {
                WHERE source.provider_account_key = ledger_entries.provider_account_key
                  AND source.provider_endpoint = ?
             )
-            AND NOT EXISTS (
-              SELECT 1
-                FROM ledger_conflicts AS conflict
-               WHERE conflict.existing_ledger_entry_id = ledger_entries.ledger_entry_id
-                 AND conflict.status = 'OPEN'
-            )
+            AND NOT ${openLedgerConflictIdentitySql(connection, "ledger_entries")}
             AND NOT (
               ledger_entries.state = 'UNALLOCATED'
               AND EXISTS (
@@ -580,6 +580,9 @@ export class ReconciliationStore {
                  WHERE profile_provider.provider_account_key = ledger_entries.provider_account_key
                    AND orders.currency = ledger_entries.currency
                    AND orders.payable_amount_cents = ledger_entries.amount_cents
+                   AND orders.eligible_from < orders.expires_at
+                   AND slot.occupied_from < orders.expires_at
+                   AND (slot.released_at IS NULL OR (orders.eligible_from < slot.released_at AND slot.occupied_from < slot.released_at))
                    AND ledger_entries.occurred_at + ledger_entries.occurred_at_precision_ms > orders.eligible_from
                    AND ledger_entries.occurred_at + ledger_entries.occurred_at_precision_ms > slot.occupied_from
                    AND ledger_entries.occurred_at < orders.expires_at
@@ -634,6 +637,9 @@ export class ReconciliationStore {
               AND entry.direction = 'CREDIT'
               AND entry.currency = orders.currency
               AND entry.amount_cents = orders.payable_amount_cents
+              AND orders.eligible_from < orders.expires_at
+              AND slot.occupied_from < orders.expires_at
+              AND (slot.released_at IS NULL OR (orders.eligible_from < slot.released_at AND slot.occupied_from < slot.released_at))
               AND entry.occurred_at + entry.occurred_at_precision_ms > orders.eligible_from
               AND entry.occurred_at + entry.occurred_at_precision_ms > slot.occupied_from
               AND entry.occurred_at < orders.expires_at
@@ -646,12 +652,7 @@ export class ReconciliationStore {
                  WHERE source.provider_account_key = entry.provider_account_key
                    AND source.provider_endpoint = ?
               )
-              AND NOT EXISTS (
-                SELECT 1
-                  FROM ledger_conflicts AS conflict
-                 WHERE conflict.existing_ledger_entry_id = entry.ledger_entry_id
-                   AND conflict.status = 'OPEN'
-              )
+              AND NOT ${openLedgerConflictIdentitySql(connection, "entry")}
             ORDER BY entry.occurred_at, entry.ledger_entry_id
             LIMIT ?`,
         )
@@ -1221,16 +1222,7 @@ function readLedgerEntry(connection: DatabaseSync, ledgerEntryId: string): Ledge
 }
 
 function hasOpenLedgerConflict(connection: DatabaseSync, ledgerEntryId: string): boolean {
-  const row = connection
-    .prepare(
-      `SELECT EXISTS(
-         SELECT 1
-           FROM ledger_conflicts
-          WHERE existing_ledger_entry_id = ? AND status = 'OPEN'
-       ) AS has_conflict`,
-    )
-    .get(ledgerEntryId) as { has_conflict: bigint | number };
-  return Number(row.has_conflict) === 1;
+  return hasOpenLedgerConflictIdentity(connection, ledgerEntryId);
 }
 
 function readReviewLedgerEntry(
@@ -1410,6 +1402,9 @@ function readCandidateFacts(connection: DatabaseSync, entry: LedgerEntryRow): Ca
         WHERE profile_provider.provider_account_key = ?
           AND orders.currency = ?
           AND orders.payable_amount_cents = ?
+          AND orders.eligible_from < orders.expires_at
+          AND slot.occupied_from < orders.expires_at
+          AND (slot.released_at IS NULL OR (orders.eligible_from < slot.released_at AND slot.occupied_from < slot.released_at))
           AND ? + ? > orders.eligible_from
           AND ? + ? > slot.occupied_from
           AND ? < orders.expires_at
@@ -1462,6 +1457,9 @@ function readSettledOrderOverlap(
                   )
               AND slot.payable_amount_cents = ?
               AND orders.currency = ?
+              AND orders.eligible_from < orders.expires_at
+              AND slot.occupied_from < orders.expires_at
+              AND (slot.released_at IS NULL OR (orders.eligible_from < slot.released_at AND slot.occupied_from < slot.released_at))
               AND ? + ? > orders.eligible_from
               AND ? + ? > slot.occupied_from
               AND ? < orders.expires_at
@@ -1577,6 +1575,9 @@ function classifyUnmatchedCredit(
           AND orders.currency = ?
           AND orders.payable_amount_cents != ?
           AND orders.payment_status = 'UNPAID'
+          AND orders.eligible_from < orders.expires_at
+          AND slot.occupied_from < orders.expires_at
+          AND (slot.released_at IS NULL OR (orders.eligible_from < slot.released_at AND slot.occupied_from < slot.released_at))
           AND ? + ? > orders.eligible_from
           AND ? + ? > slot.occupied_from
           AND ? < orders.expires_at
