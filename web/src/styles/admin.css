@@ -449,3 +449,101 @@
 .dark [data-accent-swatch="amber"] {
   background-color: oklch(0.79 0.14 75);
 }
+
+/* ── Studio v2: CSP-safe Auto-Fit Canvas Scaling (0 inline styles) ───────── */
+.studio-canvas-scaler {
+  position: relative;
+  flex-shrink: 0;
+  width: calc(var(--studio-frame-w, 1280px) * var(--studio-scale, 1));
+  height: calc(var(--studio-frame-h, 860px) * var(--studio-scale, 1));
+  transition: width 160ms ease, height 160ms ease;
+}
+.studio-canvas-scaler[data-viewport="desktop"] {
+  --studio-frame-w: 1280px;
+  --studio-frame-h: 860px;
+}
+.studio-canvas-scaler[data-viewport="tablet"] {
+  --studio-frame-w: 820px;
+  --studio-frame-h: 920px;
+}
+.studio-canvas-scaler[data-viewport="mobile"] {
+  --studio-frame-w: 390px;
+  --studio-frame-h: 844px;
+}
+.studio-canvas-frame {
+  width: var(--studio-frame-w, 1280px);
+  height: var(--studio-frame-h, 860px);
+  transform: scale(var(--studio-scale, 1));
+  transform-origin: top left;
+  transition: transform 160ms ease;
+}
+[data-studio-scale="36"] { --studio-scale: 0.36; }
+[data-studio-scale="38"] { --studio-scale: 0.38; }
+[data-studio-scale="40"] { --studio-scale: 0.4; }
+[data-studio-scale="42"] { --studio-scale: 0.42; }
+[data-studio-scale="44"] { --studio-scale: 0.44; }
+[data-studio-scale="46"] { --studio-scale: 0.46; }
+[data-studio-scale="48"] { --studio-scale: 0.48; }
+[data-studio-scale="50"] { --studio-scale: 0.5; }
+[data-studio-scale="52"] { --studio-scale: 0.52; }
+[data-studio-scale="54"] { --studio-scale: 0.54; }
+[data-studio-scale="56"] { --studio-scale: 0.56; }
+[data-studio-scale="58"] { --studio-scale: 0.58; }
+[data-studio-scale="60"] { --studio-scale: 0.6; }
+[data-studio-scale="62"] { --studio-scale: 0.62; }
+[data-studio-scale="64"] { --studio-scale: 0.64; }
+[data-studio-scale="66"] { --studio-scale: 0.66; }
+[data-studio-scale="68"] { --studio-scale: 0.68; }
+[data-studio-scale="70"] { --studio-scale: 0.7; }
+[data-studio-scale="72"] { --studio-scale: 0.72; }
+[data-studio-scale="74"] { --studio-scale: 0.74; }
+[data-studio-scale="76"] { --studio-scale: 0.76; }
+[data-studio-scale="78"] { --studio-scale: 0.78; }
+[data-studio-scale="80"] { --studio-scale: 0.8; }
+[data-studio-scale="82"] { --studio-scale: 0.82; }
+[data-studio-scale="84"] { --studio-scale: 0.84; }
+[data-studio-scale="86"] { --studio-scale: 0.86; }
+[data-studio-scale="88"] { --studio-scale: 0.88; }
+[data-studio-scale="90"] { --studio-scale: 0.9; }
+[data-studio-scale="92"] { --studio-scale: 0.92; }
+[data-studio-scale="94"] { --studio-scale: 0.94; }
+[data-studio-scale="96"] { --studio-scale: 0.96; }
+[data-studio-scale="98"] { --studio-scale: 0.98; }
+[data-studio-scale="100"] { --studio-scale: 1; }
+
+/* Studio v2 Drag-and-Drop Block Composer */
+.studio-drag-handle {
+  cursor: grab;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.studio-drag-handle:active,
+[data-studio-dragging="true"] .studio-drag-handle {
+  cursor: grabbing;
+}
+.studio-block-row {
+  position: relative;
+  transition: transform 140ms ease, box-shadow 140ms ease, opacity 140ms ease, border-color 140ms ease;
+}
+.studio-block-row[data-dragging="true"] {
+  opacity: 0.45;
+  border-color: var(--foreground);
+}
+.studio-block-row[data-drop-position="before"]::before,
+.studio-block-row[data-drop-position="after"]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  border-radius: 9999px;
+  background-color: var(--primary);
+  pointer-events: none;
+}
+.studio-block-row[data-drop-position="before"]::before {
+  top: -4px;
+}
+.studio-block-row[data-drop-position="after"]::after {
+  bottom: -4px;
+}

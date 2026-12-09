@@ -322,7 +322,7 @@ export function SiteSettingsPage() {
   // Dedicated full-width Checkout Studio (SiteHeader carries the single h1)
   if (checkoutMode) {
     return (
-      <PageShell width="xl">
+      <PageShell width="flush">
         <CheckoutStudio
           siteId={site.client_id}
           value={draft.policy.display}

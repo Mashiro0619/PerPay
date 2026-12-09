@@ -1,25 +1,30 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
-  ArrowDownIcon,
-  ArrowUpIcon,
+  AlertCircleIcon,
+  CheckCircle2Icon,
   CheckIcon,
+  Code2Icon,
   ExpandIcon,
   ImageIcon,
   LayoutGridIcon,
-  ListOrderedIcon,
   MonitorIcon,
   MoonIcon,
-  MousePointerClickIcon,
   PaletteIcon,
+  PanelLeftCloseIcon,
+  PanelLeftOpenIcon,
   PlusIcon,
+  Redo2Icon,
   RotateCcwIcon,
   SaveIcon,
-  SmartphoneIcon,
   SlidersHorizontalIcon,
+  SmartphoneIcon,
+  SparklesIcon,
   SunIcon,
   TabletIcon,
   Trash2Icon,
+  TypeIcon,
+  Undo2Icon,
   UnlinkIcon,
   UploadIcon,
   XIcon,
@@ -56,19 +61,33 @@ import type {
   CheckoutAssetVersions,
 } from "../../../../src/shared/checkout-asset";
 import {
+  CHECKOUT_CUSTOM_CSS_MAX_LENGTH,
+  CHECKOUT_CUSTOM_CSS_SNIPPETS,
+  sanitizeCheckoutCustomCss,
+} from "../../../../src/shared/checkout-custom-css";
+import {
+  CHECKOUT_AMOUNT_EMPHASES,
+  CHECKOUT_AMOUNT_EMPHASIS_LABELS,
   CHECKOUT_AUTO_RETURN_MAX_SECONDS,
   CHECKOUT_AUTO_RETURN_MIN_SECONDS,
   CHECKOUT_AUTO_RETURN_PRESETS,
+  CHECKOUT_BANNER_ALIGN_LABELS,
+  CHECKOUT_BANNER_ALIGNS,
   CHECKOUT_BRAND_ACCENT_LABELS,
   CHECKOUT_BRAND_ACCENTS,
   CHECKOUT_BUTTON_STYLE_LABELS,
   CHECKOUT_BUTTON_STYLES,
   CHECKOUT_CARD_STYLE_LABELS,
   CHECKOUT_CARD_STYLES,
+  CHECKOUT_CARD_WIDTH_LABELS,
+  CHECKOUT_CARD_WIDTHS,
   CHECKOUT_CONFIRMED_GUIDE_BODY_MAX_LENGTH,
   CHECKOUT_CONFIRMED_GUIDE_CTA_MAX_LENGTH,
   CHECKOUT_CONFIRMED_GUIDE_TITLE_MAX_LENGTH,
   CHECKOUT_CORNER_STYLES,
+  CHECKOUT_DENSITIES,
+  CHECKOUT_DENSITY_LABELS,
+  CHECKOUT_DESKTOP_LAYOUT_DESCRIPTIONS,
   CHECKOUT_DESKTOP_LAYOUT_LABELS,
   CHECKOUT_DESKTOP_LAYOUTS,
   CHECKOUT_FAQ_ANSWER_MAX_LENGTH,
@@ -91,6 +110,8 @@ import {
   CHECKOUT_QR_DOT_STYLES,
   CHECKOUT_QR_FRAME_STYLE_LABELS,
   CHECKOUT_QR_FRAME_STYLES,
+  CHECKOUT_QR_SIZE_LABELS,
+  CHECKOUT_QR_SIZES,
   CHECKOUT_QUERY_BUTTON_LABEL_MAX_LENGTH,
   CHECKOUT_STYLE_PRESETS,
   CHECKOUT_SUBTITLE_MAX_LENGTH,
@@ -106,10 +127,14 @@ import {
   DEFAULT_CHECKOUT_SUMMARY_BLOCKS,
   DEFAULT_SITE_CHECKOUT_DISPLAY_EXTRAS,
   normalizeCheckoutHexColor,
-  type CheckoutDesktopLayout,
+  type CheckoutPaymentBlock,
+  type CheckoutSummaryBlock,
   type SiteCheckoutDisplay,
 } from "../../../../src/shared/checkout-display";
-import { deriveBrandColorPalette } from "../../../../src/shared/checkout-theme-color";
+import {
+  calibrateQrForegroundColor,
+  deriveBrandColorPalette,
+} from "../../../../src/shared/checkout-theme-color";
 import {
   CHECKOUT_LOCALE_LABELS,
   CHECKOUT_LOCALES,
@@ -127,6 +152,7 @@ import { CheckoutAssetUploader } from "./checkout-asset-uploader";
 import {
   CheckoutPreviewFrame,
   type StudioViewportMode,
+  type StudioZoomMode,
 } from "./checkout-preview-frame";
 import { CheckoutTemplateMenu } from "./checkout-template-menu";
 import {
@@ -134,17 +160,23 @@ import {
   checkoutThemesKey,
 } from "./checkout-theme-library-dialog";
 import { normalizeSiteDisplay } from "./normalize-display";
+import { StudioBlockComposer } from "./studio-block-composer";
+import { StudioCanvasDock } from "./studio-canvas-dock";
+import { LayoutWireframe, PresetThumbnail } from "./studio-templates";
 
-type InspectorTab = "theme" | "layout" | "content";
+type StudioRailTab = "templates" | "layout" | "style" | "assets" | "content" | "code";
 
-const INSPECTOR_TABS: ReadonlyArray<{
-  readonly id: InspectorTab;
+const RAIL_TABS: ReadonlyArray<{
+  readonly id: StudioRailTab;
   readonly label: string;
-  readonly icon: typeof PaletteIcon;
+  readonly icon: typeof SparklesIcon;
 }> = [
-  { id: "theme", label: "主题配色", icon: PaletteIcon },
-  { id: "layout", label: "版式素材", icon: LayoutGridIcon },
-  { id: "content", label: "积木内容", icon: SlidersHorizontalIcon },
+  { id: "templates", label: "模板", icon: SparklesIcon },
+  { id: "layout", label: "版式", icon: LayoutGridIcon },
+  { id: "style", label: "风格", icon: PaletteIcon },
+  { id: "assets", label: "素材", icon: ImageIcon },
+  { id: "content", label: "内容", icon: TypeIcon },
+  { id: "code", label: "高级", icon: Code2Icon },
 ];
 
 const PREVIEW_STATES: ReadonlyArray<{
@@ -159,10 +191,10 @@ const PREVIEW_STATES: ReadonlyArray<{
 ];
 
 const TARGET_ROUTE_MAP: Readonly<
-  Record<CheckoutStudioTarget, { readonly tab: InspectorTab; readonly section: string }>
+  Record<CheckoutStudioTarget, { readonly tab: StudioRailTab; readonly section: string }>
 > = {
   brand: { tab: "content", section: "brand" },
-  banner: { tab: "layout", section: "assets" },
+  banner: { tab: "assets", section: "assets" },
   notice: { tab: "content", section: "notice" },
   order_meta: { tab: "content", section: "order_meta" },
   breakdown: { tab: "content", section: "order_meta" },
@@ -170,82 +202,28 @@ const TARGET_ROUTE_MAP: Readonly<
   trust_badges: { tab: "content", section: "trust_badges" },
   faq: { tab: "content", section: "faq" },
   pay_header: { tab: "content", section: "payment_copy" },
-  amount: { tab: "content", section: "order_meta" },
-  qr: { tab: "layout", section: "qr" },
+  amount: { tab: "style", section: "style_tokens" },
+  qr: { tab: "style", section: "qr" },
   instructions: { tab: "content", section: "payment_copy" },
   actions: { tab: "content", section: "payment_copy" },
   confirmed_guide: { tab: "content", section: "terminal" },
   footer: { tab: "content", section: "brand" },
 };
 
-function LayoutWireframe({ layout }: { layout: CheckoutDesktopLayout }) {
-  if (layout === "split") {
-    return (
-      <svg viewBox="0 0 64 40" className="h-8 w-full" aria-hidden="true">
-        <rect x="1" y="1" width="62" height="38" rx="4" fill="none" stroke="currentColor" strokeOpacity="0.28" />
-        <rect x="2" y="2" width="29" height="36" rx="3" fill="currentColor" fillOpacity="0.09" />
-        <line x1="32" y1="2" x2="32" y2="38" stroke="currentColor" strokeOpacity="0.22" />
-        <rect x="7" y="12" width="16" height="3" rx="1" fill="currentColor" fillOpacity="0.35" />
-        <rect x="7" y="18" width="12" height="2" rx="1" fill="currentColor" fillOpacity="0.2" />
-        <rect x="41" y="10" width="14" height="14" rx="2" fill="currentColor" fillOpacity="0.35" />
-        <rect x="39" y="27" width="18" height="4" rx="1.5" fill="currentColor" fillOpacity="0.5" />
-      </svg>
-    );
-  }
-  if (layout === "banner") {
-    return (
-      <svg viewBox="0 0 64 40" className="h-8 w-full" aria-hidden="true">
-        <rect x="6" y="3" width="52" height="34" rx="4" fill="none" stroke="currentColor" strokeOpacity="0.28" />
-        <rect x="7" y="4" width="50" height="10" rx="3" fill="currentColor" fillOpacity="0.45" />
-        <rect x="10" y="18" width="16" height="3" rx="1" fill="currentColor" fillOpacity="0.3" />
-        <rect x="10" y="23" width="12" height="2" rx="1" fill="currentColor" fillOpacity="0.2" />
-        <rect x="38" y="17" width="12" height="11" rx="1.5" fill="currentColor" fillOpacity="0.35" />
-        <rect x="36" y="30" width="16" height="3.5" rx="1.5" fill="currentColor" fillOpacity="0.5" />
-      </svg>
-    );
-  }
-  if (layout === "card") {
-    return (
-      <svg viewBox="0 0 64 40" className="h-8 w-full" aria-hidden="true">
-        <rect x="7" y="4" width="50" height="32" rx="4" fill="none" stroke="currentColor" strokeOpacity="0.32" />
-        <line x1="8" y1="11" x2="56" y2="11" stroke="currentColor" strokeOpacity="0.2" />
-        <rect x="8" y="12" width="21" height="23" fill="currentColor" fillOpacity="0.08" />
-        <rect x="11" y="17" width="13" height="2.5" rx="1" fill="currentColor" fillOpacity="0.3" />
-        <rect x="37" y="15" width="12" height="11" rx="1.5" fill="currentColor" fillOpacity="0.35" />
-        <rect x="35" y="29" width="16" height="3.5" rx="1.5" fill="currentColor" fillOpacity="0.5" />
-      </svg>
-    );
-  }
-  if (layout === "receipt") {
-    return (
-      <svg viewBox="0 0 64 40" className="h-8 w-full" aria-hidden="true">
-        <rect x="18" y="3" width="28" height="34" rx="2" fill="none" stroke="currentColor" strokeOpacity="0.35" />
-        <rect x="18" y="3" width="28" height="3" fill="currentColor" fillOpacity="0.55" />
-        <rect x="26" y="9" width="12" height="11" rx="1.5" fill="currentColor" fillOpacity="0.35" />
-        <line x1="21" y1="24" x2="43" y2="24" stroke="currentColor" strokeDasharray="2 2" strokeOpacity="0.4" />
-        <rect x="22" y="28" width="20" height="2" rx="1" fill="currentColor" fillOpacity="0.28" />
-        <rect x="22" y="32" width="14" height="2" rx="1" fill="currentColor" fillOpacity="0.2" />
-      </svg>
-    );
-  }
-  return (
-    <svg viewBox="0 0 64 40" className="h-8 w-full" aria-hidden="true">
-      <rect x="17" y="3" width="30" height="34" rx="4" fill="none" stroke="currentColor" strokeOpacity="0.32" />
-      <rect x="26" y="8" width="12" height="12" rx="2" fill="currentColor" fillOpacity="0.38" />
-      <rect x="23" y="23" width="18" height="3.5" rx="1.5" fill="currentColor" fillOpacity="0.5" />
-      <rect x="21" y="29" width="22" height="4" rx="1.5" fill="currentColor" fillOpacity="0.12" />
-    </svg>
-  );
-}
+const DESIGNER_HEX_SWATCHES: ReadonlyArray<{ readonly hex: string; readonly label: string }> = [
+  { hex: "#1677ff", label: "支付宝蓝" },
+  { hex: "#2563eb", label: "皇家蓝" },
+  { hex: "#0891b2", label: "青碧" },
+  { hex: "#10b981", label: "翡翠绿" },
+  { hex: "#4f46e5", label: "靛紫" },
+  { hex: "#7c3aed", label: "星云紫" },
+  { hex: "#e11d48", label: "玫红" },
+  { hex: "#ea580c", label: "炽橙" },
+  { hex: "#92400e", label: "暖棕" },
+  { hex: "#18181b", label: "曜石黑" },
+];
 
-function moveItem<T>(list: readonly T[], index: number, delta: -1 | 1): T[] {
-  const next = [...list];
-  const target = index + delta;
-  if (target < 0 || target >= next.length) return next;
-  const [item] = next.splice(index, 1);
-  next.splice(target, 0, item!);
-  return next;
-}
+const MAX_HISTORY = 40;
 
 function ColorSwatchDot({ hex }: { hex: string }) {
   return (
@@ -301,9 +279,12 @@ export function CheckoutStudio({
     [assetOwner, siteId],
   );
 
-  const [tab, setTab] = useState<InspectorTab>("theme");
+  const [tab, setTab] = useState<StudioRailTab>("templates");
+  const [drawerOpen, setDrawerOpen] = useState(true);
   const [previewState, setPreviewState] = useState<CheckoutStudioPreviewState>("UNPAID");
   const [viewport, setViewport] = useState<StudioViewportMode>("desktop");
+  const [zoomMode, setZoomMode] = useState<StudioZoomMode>("fit");
+  const [scalePercent, setScalePercent] = useState<number>(72);
   const [previewTheme, setPreviewTheme] = useState<"light" | "dark">(() =>
     display.checkout_theme_mode === "dark" ? "dark" : "light",
   );
@@ -316,22 +297,42 @@ export function CheckoutStudio({
   const [fullscreenOpen, setFullscreenOpen] = useState(false);
   const [themeLibraryOpen, setThemeLibraryOpen] = useState(false);
   const [activeTarget, setActiveTarget] = useState<CheckoutStudioTarget | null>(null);
+  const [dockAutoFocus, setDockAutoFocus] = useState(0);
   const [highlightedSection, setHighlightedSection] = useState<string | null>(null);
   const [logoBusy, setLogoBusy] = useState(false);
+
+  // Undo / Redo local studio history
+  const [past, setPast] = useState<SiteCheckoutDisplay[]>([]);
+  const [future, setFuture] = useState<SiteCheckoutDisplay[]>([]);
+
   const [brandHexInput, setBrandHexInput] = useState<string>(display.checkout_brand_color ?? "");
+  const [secondaryHexInput, setSecondaryHexInput] = useState<string>(
+    display.checkout_brand_secondary_color ?? "",
+  );
+  const [qrFgInput, setQrFgInput] = useState<string>(display.checkout_qr_fg_color ?? "");
   const [bgLightInput, setBgLightInput] = useState<string>(display.checkout_bg_color_light ?? "");
   const [bgDarkInput, setBgDarkInput] = useState<string>(display.checkout_bg_color_dark ?? "");
+  const [cssDraft, setCssDraft] = useState<string>(display.checkout_custom_css ?? "");
 
-  // Sync hex inputs when draft changes externally (presets / theme library / reset)
+  // Sync hex & css inputs when draft changes externally
   useEffect(() => {
     setBrandHexInput(display.checkout_brand_color ?? "");
   }, [display.checkout_brand_color]);
+  useEffect(() => {
+    setSecondaryHexInput(display.checkout_brand_secondary_color ?? "");
+  }, [display.checkout_brand_secondary_color]);
+  useEffect(() => {
+    setQrFgInput(display.checkout_qr_fg_color ?? "");
+  }, [display.checkout_qr_fg_color]);
   useEffect(() => {
     setBgLightInput(display.checkout_bg_color_light ?? "");
   }, [display.checkout_bg_color_light]);
   useEffect(() => {
     setBgDarkInput(display.checkout_bg_color_dark ?? "");
   }, [display.checkout_bg_color_dark]);
+  useEffect(() => {
+    setCssDraft(display.checkout_custom_css ?? "");
+  }, [display.checkout_custom_css]);
 
   // Sync preview theme when merchant explicitly switches theme_mode to light/dark
   useEffect(() => {
@@ -350,6 +351,63 @@ export function CheckoutStudio({
       setPreviewLocale(display.checkout_locale);
     }
   }, [display.checkout_locale]);
+
+  const commitChange = useCallback(
+    (next: SiteCheckoutDisplay) => {
+      setPast((prev) => [...prev.slice(-(MAX_HISTORY - 1)), display]);
+      setFuture([]);
+      onChange(next);
+    },
+    [display, onChange],
+  );
+
+  const patch = useCallback(
+    (updates: Partial<SiteCheckoutDisplay>) => {
+      commitChange({ ...display, ...updates });
+    },
+    [commitChange, display],
+  );
+
+  const handleUndo = useCallback(() => {
+    if (disabled || past.length === 0) return;
+    const previous = past[past.length - 1]!;
+    setPast((prev) => prev.slice(0, -1));
+    setFuture((prev) => [display, ...prev.slice(0, MAX_HISTORY - 1)]);
+    onChange(previous);
+  }, [disabled, past, display, onChange]);
+
+  const handleRedo = useCallback(() => {
+    if (disabled || future.length === 0) return;
+    const next = future[0]!;
+    setFuture((prev) => prev.slice(1));
+    setPast((prev) => [...prev.slice(-(MAX_HISTORY - 1)), display]);
+    onChange(next);
+  }, [disabled, future, display, onChange]);
+
+  // Keyboard shortcuts: Ctrl/Cmd+Z undo, Ctrl/Cmd+Shift+Z or Ctrl+Y redo
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
+        event.preventDefault();
+        if (event.shiftKey) handleRedo();
+        else handleUndo();
+      } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "y") {
+        event.preventDefault();
+        handleRedo();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleUndo, handleRedo]);
 
   const assetsQuery = useQuery({
     queryKey: [
@@ -446,13 +504,19 @@ export function CheckoutStudio({
     }
   }, [display.checkout_brand_color]);
 
-  const patch = (updates: Partial<SiteCheckoutDisplay>) => {
-    onChange({ ...display, ...updates });
-  };
+  const calibratedQrFg = useMemo(
+    () =>
+      display.checkout_qr_fg_color
+        ? calibrateQrForegroundColor(display.checkout_qr_fg_color)
+        : null,
+    [display.checkout_qr_fg_color],
+  );
 
-  const handleSelectTarget = (target: CheckoutStudioTarget) => {
-    setActiveTarget(target);
+  const cssValidation = useMemo(() => sanitizeCheckoutCustomCss(cssDraft), [cssDraft]);
+
+  const jumpToTargetInspector = useCallback((target: CheckoutStudioTarget) => {
     const route = TARGET_ROUTE_MAP[target];
+    setDrawerOpen(true);
     setTab(route.tab);
     setHighlightedSection(route.section);
     window.setTimeout(() => {
@@ -462,11 +526,29 @@ export function CheckoutStudio({
       if (node && typeof node.scrollIntoView === "function") {
         node.scrollIntoView({ behavior: "smooth", block: "nearest" });
       }
-    }, 30);
+    }, 35);
     window.setTimeout(() => {
       setHighlightedSection((curr) => (curr === route.section ? null : curr));
     }, 1800);
-  };
+  }, []);
+
+  const handleSelectTarget = useCallback(
+    (target: CheckoutStudioTarget) => {
+      setActiveTarget(target);
+      const route = TARGET_ROUTE_MAP[target];
+      setTab(route.tab);
+      setHighlightedSection(route.section);
+      window.setTimeout(() => {
+        setHighlightedSection((curr) => (curr === route.section ? null : curr));
+      }, 1500);
+    },
+    [],
+  );
+
+  const handleEditTarget = useCallback((target: CheckoutStudioTarget) => {
+    setActiveTarget(target);
+    setDockAutoFocus((count) => count + 1);
+  }, []);
 
   const handleLogoUpload = async (file: File | undefined) => {
     if (!file) return;
@@ -488,7 +570,7 @@ export function CheckoutStudio({
   };
 
   const handleResetDefaults = () => {
-    onChange({
+    commitChange({
       ...DEFAULT_SITE_CHECKOUT_DISPLAY_EXTRAS,
       checkout_name: display.checkout_name,
       checkout_help_url: display.checkout_help_url,
@@ -503,1725 +585,145 @@ export function CheckoutStudio({
 
   const sectionCls = (name: string) =>
     cn(
-      "flex flex-col gap-3 rounded-lg border border-border/75 bg-background/60 p-3.5 transition-shadow",
+      "flex flex-col gap-3 rounded-lg border border-border/75 bg-background/60 p-3 transition-shadow",
       highlightedSection === name && "ring-2 ring-primary/60",
     );
+
+  const summaryBlockItems = useMemo(
+    () =>
+      display.checkout_summary_blocks.map((block: CheckoutSummaryBlock) => ({
+        id: block,
+        label: CHECKOUT_SUMMARY_BLOCK_LABELS[block],
+        visible:
+          block === "order_meta"
+            ? display.checkout_show_product_name || display.checkout_show_merchant_order_no
+            : block === "breakdown"
+              ? display.checkout_show_amount_adjustment
+              : undefined,
+        onToggleVisible:
+          block === "breakdown"
+            ? () =>
+                patch({
+                  checkout_show_amount_adjustment: !display.checkout_show_amount_adjustment,
+                })
+            : undefined,
+      })),
+    [
+      display.checkout_summary_blocks,
+      display.checkout_show_product_name,
+      display.checkout_show_merchant_order_no,
+      display.checkout_show_amount_adjustment,
+      patch,
+    ],
+  );
+
+  const paymentBlockItems = useMemo(
+    () =>
+      display.checkout_payment_blocks.map((block: CheckoutPaymentBlock) => ({
+        id: block,
+        label: CHECKOUT_PAYMENT_BLOCK_LABELS[block],
+        visible:
+          block === "instructions" ? display.checkout_show_payment_instructions : undefined,
+        onToggleVisible:
+          block === "instructions"
+            ? () =>
+                patch({
+                  checkout_show_payment_instructions: !display.checkout_show_payment_instructions,
+                })
+            : undefined,
+      })),
+    [display.checkout_payment_blocks, display.checkout_show_payment_instructions, patch],
+  );
 
   return (
     <>
       <div
         className={cn(
-          "checkout-studio-workbench grid min-w-0 grid-cols-1 overflow-hidden rounded-xl border border-border bg-card shadow-xs lg:grid-cols-[356px_minmax(0,1fr)] xl:grid-cols-[364px_minmax(0,1fr)]",
+          "checkout-studio-workbench flex min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-card shadow-xs",
           inDialog
             ? "h-full min-h-0 flex-1"
-            : "lg:h-[calc(100svh-9.75rem)] lg:min-h-[540px]",
+            : "lg:h-[calc(100svh-5.25rem)] lg:min-h-[580px]",
         )}
         data-checkout-studio
       >
-        {/* ─── Left Inspector Pane (pinned top bar + tabs + independent scroll) ─── */}
-        <aside className="flex min-h-0 flex-col border-b border-border bg-card lg:border-r lg:border-b-0">
-          {/* Pinned top action bar */}
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border px-3.5 py-2.5">
-            <div className="flex min-w-0 items-center gap-2">
-              <span className="truncate text-sm font-semibold text-foreground">
-                收银台设计器
-              </span>
-              {dirty && !disabled && (
-                <Badge variant="warning" className="h-5 px-1.5 text-[10.5px]">
-                  未保存
-                </Badge>
+        {/* ═══ UNIFIED SINGLE-ROW TOP STUDIO COMMAND BAR (48px) ═══ */}
+        <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-background/95 px-2.5 py-2">
+          {/* Left: Drawer toggle + Undo/Redo + Theme binding status */}
+          <div className="flex min-w-0 items-center gap-1.5">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              className="hidden size-7 lg:inline-flex"
+              aria-label={drawerOpen ? "折叠左侧属性面板（专注画布）" : "展开左侧属性面板"}
+              title={drawerOpen ? "折叠面板 · 专注画布" : "展开属性面板"}
+              onClick={() => setDrawerOpen((prev) => !prev)}
+            >
+              {drawerOpen ? (
+                <PanelLeftCloseIcon className="size-4" aria-hidden="true" />
+              ) : (
+                <PanelLeftOpenIcon className="size-4" aria-hidden="true" />
               )}
-            </div>
-            <div className="flex shrink-0 items-center gap-1.5">
-              <CheckoutTemplateMenu
-                currentSiteId={siteId}
-                currentDisplay={display}
-                disabled={disabled}
-                onApply={onChange}
-                onResetDefaults={handleResetDefaults}
-                onOpenThemeLibrary={() => setThemeLibraryOpen(true)}
-              />
-              {onSave && (
-                <>
-                  {onReset && dirty && !disabled && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      disabled={saving}
-                      onClick={onReset}
-                    >
-                      放弃
-                    </Button>
-                  )}
-                  <Button
-                    type="button"
-                    size="xs"
-                    disabled={disabled || !dirty || saving}
-                    onClick={onSave}
-                  >
-                    <SaveIcon data-icon="inline-start" aria-hidden="true" />
-                    <ButtonBusyContent pending={saving}>保存</ButtonBusyContent>
-                  </Button>
-                </>
-              )}
-            </div>
-          </div>
+            </Button>
 
-          {/* Theme binding status strip */}
-          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 bg-muted/25 px-3.5 py-2 text-xs">
+            <div className="inline-flex items-center rounded-md border border-border bg-muted/40 p-0.5">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                className="size-6"
+                disabled={disabled || past.length === 0}
+                aria-label="撤销更改"
+                title="撤销 (Ctrl+Z)"
+                onClick={handleUndo}
+              >
+                <Undo2Icon className="size-3.5" aria-hidden="true" />
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                className="size-6"
+                disabled={disabled || future.length === 0}
+                aria-label="重做更改"
+                title="重做 (Ctrl+Shift+Z)"
+                onClick={handleRedo}
+              >
+                <Redo2Icon className="size-3.5" aria-hidden="true" />
+              </Button>
+            </div>
+
             {display.checkout_theme_id ? (
-              <>
-                <div className="flex min-w-0 items-center gap-1.5">
-                  <PaletteIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                  <span className="truncate text-muted-foreground">
-                    关联主题：
-                    <strong className="font-medium text-foreground">
-                      {boundTheme?.name ?? display.checkout_theme_id}
-                    </strong>
-                  </span>
-                </div>
-                <div className="flex shrink-0 items-center gap-1">
+              <div className="hidden items-center gap-1 rounded-md border border-border bg-muted/35 px-2 py-1 text-[11px] xl:flex">
+                <PaletteIcon className="size-3 text-muted-foreground" aria-hidden="true" />
+                <span className="max-w-[7rem] truncate font-medium text-foreground">
+                  {boundTheme?.name ?? display.checkout_theme_id}
+                </span>
+                {!disabled && (
                   <Button
                     type="button"
                     variant="ghost"
-                    size="xs"
-                    className="h-6 px-1.5 text-[11px]"
-                    onClick={() => setThemeLibraryOpen(true)}
+                    size="icon-xs"
+                    className="size-4"
+                    aria-label="解除主题绑定"
+                    title="解除主题绑定"
+                    onClick={() => patch({ checkout_theme_id: null })}
                   >
-                    管理
+                    <UnlinkIcon className="size-2.5 text-muted-foreground" aria-hidden="true" />
                   </Button>
-                  {!disabled && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-xs"
-                      className="size-6"
-                      aria-label="解除主题绑定"
-                      title="解除主题绑定"
-                      onClick={() => patch({ checkout_theme_id: null })}
-                    >
-                      <UnlinkIcon className="size-3 text-muted-foreground" aria-hidden="true" />
-                    </Button>
-                  )}
-                </div>
-              </>
-            ) : (
-              <>
-                <span className="truncate text-muted-foreground">
-                  当前为独立自定义外观，可沉淀到主题库多站复用
-                </span>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  className="h-6 shrink-0 px-2 text-[11px]"
-                  onClick={() => setThemeLibraryOpen(true)}
-                >
-                  <PaletteIcon data-icon="inline-start" aria-hidden="true" />
-                  主题库
-                </Button>
-              </>
+                )}
+              </div>
+            ) : null}
+
+            {dirty && !disabled && (
+              <Badge variant="warning" className="h-5 px-1.5 text-[10.5px]">
+                未保存
+              </Badge>
             )}
           </div>
 
-          {/* 3-Tab inspector switch */}
-          <div
-            role="tablist"
-            aria-label="设计器检查器分类"
-            className="grid shrink-0 grid-cols-3 gap-1 border-b border-border/70 bg-muted/20 p-1.5"
-          >
-            {INSPECTOR_TABS.map((item) => {
-              const Icon = item.icon;
-              const active = tab === item.id;
-              return (
-                <Button
-                  key={item.id}
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setTab(item.id)}
-                  className={cn(
-                    "h-auto w-full justify-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium transition-colors",
-                    active
-                      ? "bg-background text-foreground shadow-xs hover:bg-background"
-                      : "text-muted-foreground hover:bg-transparent hover:text-foreground",
-                  )}
-                >
-                  <Icon className="size-3.5" aria-hidden="true" />
-                  <span>{item.label}</span>
-                </Button>
-              );
-            })}
-          </div>
-
-          {/* Scrollable inspector controls */}
-          <div
-            ref={inspectorScrollRef}
-            className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto p-3.5"
-          >
-            {/* ═══════════════════ TAB 1: 主题配色 ═══════════════════ */}
-            {tab === "theme" && (
-              <>
-                <section className={sectionCls("presets")} data-inspector-section="presets">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-xs font-semibold text-foreground">一键成品皮肤</h3>
-                    <span className="text-[11px] text-muted-foreground">点击即刻预览</span>
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    {CHECKOUT_STYLE_PRESETS.map((preset) => {
-                      const active =
-                        display.checkout_desktop_layout === preset.patch.checkout_desktop_layout &&
-                        display.checkout_brand_accent === preset.patch.checkout_brand_accent &&
-                        display.checkout_brand_color === (preset.patch.checkout_brand_color ?? null) &&
-                        display.checkout_surface_style === preset.patch.checkout_surface_style;
-                      return (
-                        <Button
-                          key={preset.id}
-                          type="button"
-                          variant="ghost"
-                          disabled={disabled}
-                          aria-pressed={active}
-                          onClick={() => patch(preset.patch)}
-                          className={cn(
-                            "h-auto w-full justify-start gap-2.5 rounded-lg border p-2 text-left font-normal whitespace-normal transition-colors",
-                            active
-                              ? "border-foreground bg-accent/60 hover:bg-accent/70"
-                              : "border-border bg-card hover:bg-muted/40",
-                          )}
-                        >
-                          <svg
-                            viewBox="0 0 28 28"
-                            className="size-7 shrink-0 rounded-md ring-1 ring-foreground/15"
-                            aria-hidden="true"
-                          >
-                            <rect width="28" height="28" fill={preset.previewSurface} />
-                            <rect x="4" y="16" width="20" height="8" rx="3" fill={preset.previewSwatch} />
-                            <circle cx="14" cy="9" r="3.5" fill={preset.previewSwatch} fillOpacity="0.35" />
-                          </svg>
-                          <div className="min-w-0 flex-1">
-                            <p className="truncate text-xs font-semibold text-foreground">
-                              {preset.name}
-                            </p>
-                            <p className="truncate text-[10.5px] text-muted-foreground">
-                              {preset.summary}
-                            </p>
-                          </div>
-                        </Button>
-                      );
-                    })}
-                  </div>
-                </section>
-
-                <section className={sectionCls("theme_mode")} data-inspector-section="theme_mode">
-                  <h3 className="text-xs font-semibold text-foreground">默认明暗模式</h3>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {CHECKOUT_THEME_MODES.map((mode) => (
-                      <Button
-                        key={mode}
-                        type="button"
-                        variant="ghost"
-                        size="xs"
-                        disabled={disabled}
-                        aria-pressed={display.checkout_theme_mode === mode}
-                        onClick={() => patch({ checkout_theme_mode: mode })}
-                        className={cn(
-                          "h-auto w-full rounded-md border px-2 py-1.5 text-xs font-medium transition-colors",
-                          display.checkout_theme_mode === mode
-                            ? "border-foreground bg-accent text-foreground hover:bg-accent"
-                            : "border-border bg-card text-muted-foreground hover:bg-muted/40 hover:text-foreground",
-                        )}
-                      >
-                        {CHECKOUT_THEME_MODE_LABELS[mode]}
-                      </Button>
-                    ))}
-                  </div>
-                  <div className="flex items-center justify-between gap-2 pt-1">
-                    <FieldLabel htmlFor={`${idPrefix}-show-theme-toggle`} className="text-xs font-normal text-muted-foreground">
-                      允许买家在收银台右上角手动切换浅/深色
-                    </FieldLabel>
-                    <Switch
-                      id={`${idPrefix}-show-theme-toggle`}
-                      checked={display.checkout_show_theme_toggle}
-                      disabled={disabled}
-                      onCheckedChange={(c) => patch({ checkout_show_theme_toggle: Boolean(c) })}
-                    />
-                  </div>
-                </section>
-
-                <section className={sectionCls("colors")} data-inspector-section="colors">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-xs font-semibold text-foreground">品牌主色</h3>
-                    {display.checkout_brand_color && !disabled && (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="xs"
-                        onClick={() => patch({ checkout_brand_color: null })}
-                        className="h-auto px-1 py-0 text-[11px] font-normal text-muted-foreground hover:bg-transparent hover:text-foreground"
-                      >
-                        清除自定义色
-                      </Button>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {CHECKOUT_BRAND_ACCENTS.map((accent) => {
-                      const active = !display.checkout_brand_color && display.checkout_brand_accent === accent;
-                      return (
-                        <Button
-                          key={accent}
-                          type="button"
-                          variant="ghost"
-                          size="xs"
-                          disabled={disabled}
-                          aria-pressed={active}
-                          onClick={() =>
-                            patch({ checkout_brand_accent: accent, checkout_brand_color: null })
-                          }
-                          className={cn(
-                            "h-auto gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors",
-                            active
-                              ? "border-foreground bg-accent text-foreground hover:bg-accent"
-                              : "border-border bg-card text-muted-foreground hover:bg-muted/40 hover:text-foreground",
-                          )}
-                        >
-                          <span
-                            data-accent-swatch={accent}
-                            aria-hidden="true"
-                            className="inline-block size-2.5 rounded-full ring-1 ring-foreground/15 ring-inset"
-                          />
-                          <span>{CHECKOUT_BRAND_ACCENT_LABELS[accent]}</span>
-                        </Button>
-                      );
-                    })}
-                  </div>
-
-                  {/* Arbitrary Hex Brand Color Picker */}
-                  <div className="flex items-center gap-2 pt-1">
-                    <label
-                      className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md border border-border bg-card px-2 py-1 text-xs"
-                      aria-label="自定义品牌主色取色器"
-                    >
-                      <Input
-                        type="color"
-                        value={display.checkout_brand_color ?? "#1677ff"}
-                        disabled={disabled}
-                        onChange={(e) => {
-                          const hex = normalizeCheckoutHexColor(e.target.value);
-                          if (hex) patch({ checkout_brand_color: hex });
-                        }}
-                        className="checkout-color-input size-5 cursor-pointer border-0 bg-transparent p-0 shadow-none focus-visible:ring-0 md:h-5"
-                      />
-                      <span className="text-[11px] text-muted-foreground">自由取色</span>
-                    </label>
-                    <Input
-                      value={brandHexInput}
-                      disabled={disabled}
-                      placeholder="#1677ff"
-                      maxLength={7}
-                      aria-label="自定义品牌主色十六进制色值"
-                      className="h-8 flex-1 font-mono text-xs"
-                      onChange={(e) => {
-                        const next = e.target.value;
-                        setBrandHexInput(next);
-                        if (next.trim() === "") {
-                          patch({ checkout_brand_color: null });
-                        } else {
-                          const normalized = normalizeCheckoutHexColor(next);
-                          if (normalized) patch({ checkout_brand_color: normalized });
-                        }
-                      }}
-                    />
-                  </div>
-                  {customBrandContrast && (
-                    <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                      <ColorSwatchDot hex={customBrandContrast.light.primary} />
-                      <span>
-                        WCAG AA 对比度已自动校准 · 浅色 {customBrandContrast.light.primaryContrast}:1 / 深色{" "}
-                        {customBrandContrast.dark.primaryContrast}:1
-                      </span>
-                    </p>
-                  )}
-                </section>
-
-                <section className={sectionCls("surface")} data-inspector-section="surface">
-                  <h3 className="text-xs font-semibold text-foreground">背景氛围与底色</h3>
-                  <div className="grid grid-cols-5 gap-1">
-                    {CHECKOUT_SURFACE_STYLES.map((style) => (
-                      <Button
-                        key={style}
-                        type="button"
-                        variant="ghost"
-                        size="xs"
-                        disabled={disabled}
-                        aria-pressed={display.checkout_surface_style === style}
-                        onClick={() => patch({ checkout_surface_style: style })}
-                        className={cn(
-                          "h-auto w-full rounded-md border px-1.5 py-1.5 text-[11px] font-medium transition-colors",
-                          display.checkout_surface_style === style
-                            ? "border-foreground bg-accent text-foreground hover:bg-accent"
-                            : "border-border bg-card text-muted-foreground hover:bg-muted/40 hover:text-foreground",
-                        )}
-                      >
-                        {CHECKOUT_SURFACE_STYLE_LABELS[style].replace("底色", "").replace("主题", "")}
-                      </Button>
-                    ))}
-                  </div>
-                  <div className="grid grid-cols-2 gap-2 pt-1">
-                    <div className="flex flex-col gap-1">
-                      <span className="flex items-center justify-between text-[11px] text-muted-foreground">
-                        <span>自定义浅色底色</span>
-                        {display.checkout_bg_color_light && !disabled && (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="xs"
-                            onClick={() => patch({ checkout_bg_color_light: null })}
-                            className="h-auto px-1 py-0 text-[11px] font-normal text-muted-foreground hover:bg-transparent hover:text-foreground"
-                          >
-                            清除
-                          </Button>
-                        )}
-                      </span>
-                      <div className="flex items-center gap-1.5">
-                        <Input
-                          type="color"
-                          aria-label="自定义浅色底色"
-                          value={display.checkout_bg_color_light ?? "#f5f5f5"}
-                          disabled={disabled}
-                          onChange={(e) => {
-                            const hex = normalizeCheckoutHexColor(e.target.value);
-                            if (hex) patch({ checkout_bg_color_light: hex });
-                          }}
-                          className="checkout-color-input size-7 shrink-0 cursor-pointer rounded border border-border bg-transparent p-0.5 md:h-7"
-                        />
-                        <Input
-                          value={bgLightInput}
-                          disabled={disabled}
-                          placeholder="默认"
-                          maxLength={7}
-                          className="h-7 font-mono text-[11px]"
-                          onChange={(e) => {
-                            setBgLightInput(e.target.value);
-                            if (!e.target.value.trim()) patch({ checkout_bg_color_light: null });
-                            else {
-                              const hex = normalizeCheckoutHexColor(e.target.value);
-                              if (hex) patch({ checkout_bg_color_light: hex });
-                            }
-                          }}
-                        />
-                      </div>
-                    </div>
-                    <div className="flex flex-col gap-1">
-                      <span className="flex items-center justify-between text-[11px] text-muted-foreground">
-                        <span>自定义深色底色</span>
-                        {display.checkout_bg_color_dark && !disabled && (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="xs"
-                            onClick={() => patch({ checkout_bg_color_dark: null })}
-                            className="h-auto px-1 py-0 text-[11px] font-normal text-muted-foreground hover:bg-transparent hover:text-foreground"
-                          >
-                            清除
-                          </Button>
-                        )}
-                      </span>
-                      <div className="flex items-center gap-1.5">
-                        <Input
-                          type="color"
-                          aria-label="自定义深色底色"
-                          value={display.checkout_bg_color_dark ?? "#0d1117"}
-                          disabled={disabled}
-                          onChange={(e) => {
-                            const hex = normalizeCheckoutHexColor(e.target.value);
-                            if (hex) patch({ checkout_bg_color_dark: hex });
-                          }}
-                          className="checkout-color-input size-7 shrink-0 cursor-pointer rounded border border-border bg-transparent p-0.5 md:h-7"
-                        />
-                        <Input
-                          value={bgDarkInput}
-                          disabled={disabled}
-                          placeholder="默认"
-                          maxLength={7}
-                          className="h-7 font-mono text-[11px]"
-                          onChange={(e) => {
-                            setBgDarkInput(e.target.value);
-                            if (!e.target.value.trim()) patch({ checkout_bg_color_dark: null });
-                            else {
-                              const hex = normalizeCheckoutHexColor(e.target.value);
-                              if (hex) patch({ checkout_bg_color_dark: hex });
-                            }
-                          }}
-                        />
-                      </div>
-                    </div>
-                  </div>
-                </section>
-
-                <section className={sectionCls("style_tokens")} data-inspector-section="style_tokens">
-                  <h3 className="text-xs font-semibold text-foreground">质感、圆角、字体与按钮</h3>
-                  <div className="flex flex-col gap-2.5">
-                    <div className="flex flex-col gap-1">
-                      <span className="text-[11px] text-muted-foreground">卡片质感</span>
-                      <div className="grid grid-cols-4 gap-1">
-                        {CHECKOUT_CARD_STYLES.map((c) => (
-                          <Button
-                            key={c}
-                            type="button"
-                            variant="ghost"
-                            size="xs"
-                            disabled={disabled}
-                            aria-pressed={display.checkout_card_style === c}
-                            onClick={() => patch({ checkout_card_style: c })}
-                            className={cn(
-                              "h-auto w-full rounded-md border px-1.5 py-1 text-[11px] font-medium transition-colors",
-                              display.checkout_card_style === c
-                                ? "border-foreground bg-accent text-foreground hover:bg-accent"
-                                : "border-border bg-card text-muted-foreground hover:bg-muted/40 hover:text-foreground",
-                            )}
-                          >
-                            {CHECKOUT_CARD_STYLE_LABELS[c]}
-                          </Button>
-                        ))}
-                      </div>
-                    </div>
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <div className="flex flex-col gap-1">
-                        <span className="text-[11px] text-muted-foreground">圆角尺度</span>
-                        <div className="grid grid-cols-3 gap-1">
-                          {CHECKOUT_CORNER_STYLES.map((c) => (
-                            <Button
-                              key={c}
-                              type="button"
-                              variant="ghost"
-                              size="xs"
-                              disabled={disabled}
-                              aria-pressed={display.checkout_corner_style === c}
-                              onClick={() => patch({ checkout_corner_style: c })}
-                              className={cn(
-                                "h-auto w-full rounded-md border px-1 py-1 text-[11px] font-medium transition-colors",
-                                display.checkout_corner_style === c
-                                  ? "border-foreground bg-accent text-foreground hover:bg-accent"
-                                  : "border-border bg-card text-muted-foreground hover:bg-muted/40 hover:text-foreground",
-                              )}
-                            >
-                              {c === "sharp" ? "利落" : c === "rounded" ? "标准" : "柔和"}
-                            </Button>
-                          ))}
-                        </div>
-                      </div>
-                      <div className="flex flex-col gap-1">
-                        <span className="text-[11px] text-muted-foreground">字体风格</span>
-                        <div className="grid grid-cols-3 gap-1">
-                          {CHECKOUT_FONT_STYLES.map((f) => (
-                            <Button
-                              key={f}
-                              type="button"
-                              variant="ghost"
-                              size="xs"
-                              disabled={disabled}
-                              aria-pressed={display.checkout_font_style === f}
-                              onClick={() => patch({ checkout_font_style: f })}
-                              className={cn(
-                                "h-auto w-full rounded-md border px-1 py-1 text-[11px] font-medium transition-colors",
-                                display.checkout_font_style === f
-                                  ? "border-foreground bg-accent text-foreground hover:bg-accent"
-                                  : "border-border bg-card text-muted-foreground hover:bg-muted/40 hover:text-foreground",
-                              )}
-                            >
-                              {f === "sans" ? "无衬线" : f === "serif" ? "衬线" : "等宽"}
-                            </Button>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-                    <div className="flex flex-col gap-1">
-                      <span className="text-[11px] text-muted-foreground">主按钮风格</span>
-                      <div className="grid grid-cols-4 gap-1">
-                        {CHECKOUT_BUTTON_STYLES.map((b) => (
-                          <Button
-                            key={b}
-                            type="button"
-                            variant="ghost"
-                            size="xs"
-                            disabled={disabled}
-                            aria-pressed={display.checkout_button_style === b}
-                            onClick={() => patch({ checkout_button_style: b })}
-                            className={cn(
-                              "h-auto w-full rounded-md border px-1.5 py-1 text-[11px] font-medium transition-colors",
-                              display.checkout_button_style === b
-                                ? "border-foreground bg-accent text-foreground hover:bg-accent"
-                                : "border-border bg-card text-muted-foreground hover:bg-muted/40 hover:text-foreground",
-                            )}
-                          >
-                            {CHECKOUT_BUTTON_STYLE_LABELS[b].replace("经典", "").replace("品牌", "").replace("轻透", "").replace("线性", "")}
-                          </Button>
-                        ))}
-                      </div>
-                    </div>
-                    <div className="flex items-center justify-between pt-0.5">
-                      <FieldLabel htmlFor={`${idPrefix}-pill`} className="text-xs font-normal text-muted-foreground">
-                        按钮全圆角胶囊造型
-                      </FieldLabel>
-                      <Switch
-                        id={`${idPrefix}-pill`}
-                        checked={display.checkout_button_pill}
-                        disabled={disabled}
-                        onCheckedChange={(c) => patch({ checkout_button_pill: Boolean(c) })}
-                      />
-                    </div>
-                  </div>
-                </section>
-              </>
-            )}
-
-            {/* ═══════════════════ TAB 2: 版式素材 ═══════════════════ */}
-            {tab === "layout" && (
-              <>
-                <section className={sectionCls("layout")} data-inspector-section="layout">
-                  <h3 className="text-xs font-semibold text-foreground">桌面端页面版式</h3>
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-2">
-                    {CHECKOUT_DESKTOP_LAYOUTS.map((layout) => {
-                      const active = display.checkout_desktop_layout === layout;
-                      return (
-                        <Button
-                          key={layout}
-                          type="button"
-                          variant="ghost"
-                          disabled={disabled}
-                          aria-pressed={active}
-                          onClick={() => patch({ checkout_desktop_layout: layout })}
-                          className={cn(
-                            "flex h-auto w-full flex-col items-stretch justify-start gap-1.5 rounded-lg border p-2 text-left font-normal whitespace-normal transition-colors",
-                            active
-                              ? "border-foreground bg-accent/60 text-foreground hover:bg-accent/70"
-                              : "border-border bg-card text-muted-foreground hover:bg-muted/40 hover:text-foreground",
-                          )}
-                        >
-                          <LayoutWireframe layout={layout} />
-                          <span className="flex items-center justify-between text-xs font-medium text-foreground">
-                            <span>{CHECKOUT_DESKTOP_LAYOUT_LABELS[layout]}</span>
-                            {active && <CheckIcon className="size-3" aria-hidden="true" />}
-                          </span>
-                        </Button>
-                      );
-                    })}
-                  </div>
-                  {display.checkout_desktop_layout === "split" && (
-                    <div className="flex items-center justify-between border-t border-border/60 pt-2.5">
-                      <FieldLabel htmlFor={`${idPrefix}-split-reverse`} className="text-xs font-normal text-muted-foreground">
-                        分屏左右互换（左付款码 · 右订单详情）
-                      </FieldLabel>
-                      <Switch
-                        id={`${idPrefix}-split-reverse`}
-                        checked={display.checkout_split_reverse}
-                        disabled={disabled}
-                        onCheckedChange={(c) => patch({ checkout_split_reverse: Boolean(c) })}
-                      />
-                    </div>
-                  )}
-                </section>
-
-                <section className={sectionCls("logo")} data-inspector-section="logo">
-                  <h3 className="text-xs font-semibold text-foreground">商户 Logo 与形态</h3>
-                  <div className="flex items-center justify-between gap-2.5">
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <div className="flex size-11 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-border bg-muted/40">
-                        {logoBlobUrl ? (
-                          <img
-                            src={logoBlobUrl}
-                            alt="商户 Logo"
-                            className="block size-full object-contain"
-                          />
-                        ) : (
-                          <ImageIcon className="size-4 text-muted-foreground" aria-hidden="true" />
-                        )}
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-xs font-medium text-foreground">
-                          {display.checkout_logo_png_base64 ? "已配置自定义 Logo" : "使用系统默认图标"}
-                        </p>
-                        <p className="text-[11px] text-muted-foreground">
-                          PNG / JPG / WebP，自动压缩 ≤ 24 KB
-                        </p>
-                      </div>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1">
-                      <Input
-                        ref={logoInputRef}
-                        type="file"
-                        accept="image/png,image/jpeg,image/webp"
-                        className="sr-only"
-                        disabled={disabled || logoBusy}
-                        onChange={(e) => void handleLogoUpload(e.target.files?.[0])}
-                      />
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="xs"
-                        disabled={disabled || logoBusy}
-                        onClick={() => logoInputRef.current?.click()}
-                      >
-                        <UploadIcon data-icon="inline-start" aria-hidden="true" />
-                        <ButtonBusyContent pending={logoBusy}>
-                          {display.checkout_logo_png_base64 ? "更换" : "上传"}
-                        </ButtonBusyContent>
-                      </Button>
-                      {display.checkout_logo_png_base64 && !disabled && (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon-xs"
-                          aria-label="移除商户 Logo"
-                          onClick={() => patch({ checkout_logo_png_base64: null })}
-                        >
-                          <Trash2Icon className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-                  <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-2">
-                    <span className="text-xs text-muted-foreground">Logo 裁切形态</span>
-                    <div className="inline-flex rounded-md border border-border bg-muted/40 p-0.5">
-                      {CHECKOUT_LOGO_SHAPES.map((shape) => (
-                        <Button
-                          key={shape}
-                          type="button"
-                          variant="ghost"
-                          size="xs"
-                          disabled={disabled}
-                          aria-pressed={display.checkout_logo_shape === shape}
-                          onClick={() => patch({ checkout_logo_shape: shape })}
-                          className={cn(
-                            "h-auto rounded px-2 py-0.5 text-[11px] font-medium transition-colors",
-                            display.checkout_logo_shape === shape
-                              ? "bg-background text-foreground shadow-xs hover:bg-background"
-                              : "text-muted-foreground hover:bg-transparent hover:text-foreground",
-                          )}
-                        >
-                          {CHECKOUT_LOGO_SHAPE_LABELS[shape]}
-                        </Button>
-                      ))}
-                    </div>
-                  </div>
-                </section>
-
-                <section className={sectionCls("qr")} data-inspector-section="qr">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-xs font-semibold text-foreground">付款二维码美化</h3>
-                    {display.checkout_qr_center_badge !== "none" && (
-                      <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
-                        ECC-H 30% 高容错
-                      </Badge>
-                    )}
-                  </div>
-                  <div className="flex flex-col gap-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs text-muted-foreground">码点样式</span>
-                      <div className="inline-flex rounded-md border border-border bg-muted/40 p-0.5">
-                        {CHECKOUT_QR_DOT_STYLES.map((dot) => (
-                          <Button
-                            key={dot}
-                            type="button"
-                            variant="ghost"
-                            size="xs"
-                            disabled={disabled}
-                            aria-pressed={display.checkout_qr_dot_style === dot}
-                            onClick={() => patch({ checkout_qr_dot_style: dot })}
-                            className={cn(
-                              "h-auto rounded px-2.5 py-0.5 text-[11px] font-medium transition-colors",
-                              display.checkout_qr_dot_style === dot
-                                ? "bg-background text-foreground shadow-xs hover:bg-background"
-                                : "text-muted-foreground hover:bg-transparent hover:text-foreground",
-                            )}
-                          >
-                            {CHECKOUT_QR_DOT_STYLE_LABELS[dot]}
-                          </Button>
-                        ))}
-                      </div>
-                    </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs text-muted-foreground">中心角标</span>
-                      <div className="inline-flex rounded-md border border-border bg-muted/40 p-0.5">
-                        {CHECKOUT_QR_CENTER_BADGES.map((badge) => (
-                          <Button
-                            key={badge}
-                            type="button"
-                            variant="ghost"
-                            size="xs"
-                            disabled={disabled}
-                            aria-pressed={display.checkout_qr_center_badge === badge}
-                            onClick={() => patch({ checkout_qr_center_badge: badge })}
-                            className={cn(
-                              "h-auto rounded px-2 py-0.5 text-[11px] font-medium transition-colors",
-                              display.checkout_qr_center_badge === badge
-                                ? "bg-background text-foreground shadow-xs hover:bg-background"
-                                : "text-muted-foreground hover:bg-transparent hover:text-foreground",
-                            )}
-                          >
-                            {CHECKOUT_QR_CENTER_BADGE_LABELS[badge]}
-                          </Button>
-                        ))}
-                      </div>
-                    </div>
-                    {display.checkout_qr_center_badge === "logo" && !display.checkout_logo_png_base64 && (
-                      <p className="text-[11px] text-warning-foreground">
-                        尚未上传商户 Logo，请先在上方上传 Logo 后二维码中心才会显示。
-                      </p>
-                    )}
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs text-muted-foreground">二维码外框</span>
-                      <div className="inline-flex rounded-md border border-border bg-muted/40 p-0.5">
-                        {CHECKOUT_QR_FRAME_STYLES.map((frame) => (
-                          <Button
-                            key={frame}
-                            type="button"
-                            variant="ghost"
-                            size="xs"
-                            disabled={disabled}
-                            aria-pressed={display.checkout_qr_frame_style === frame}
-                            onClick={() => patch({ checkout_qr_frame_style: frame })}
-                            className={cn(
-                              "h-auto rounded px-2 py-0.5 text-[11px] font-medium transition-colors",
-                              display.checkout_qr_frame_style === frame
-                                ? "bg-background text-foreground shadow-xs hover:bg-background"
-                                : "text-muted-foreground hover:bg-transparent hover:text-foreground",
-                            )}
-                          >
-                            {CHECKOUT_QR_FRAME_STYLE_LABELS[frame]}
-                          </Button>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                </section>
-
-                <section className={sectionCls("assets")} data-inspector-section="assets">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-xs font-semibold text-foreground">视觉素材上传</h3>
-                    <span className="text-[11px] text-muted-foreground">实时上传立即生效</span>
-                  </div>
-                  <div className="flex flex-col gap-2.5">
-                    <CheckoutAssetUploader
-                      ownerType={effectiveAssetOwner.ownerType}
-                      ownerId={effectiveAssetOwner.ownerId}
-                      kind="banner"
-                      ownVersion={ownAssets.banner_version}
-                      effectiveVersion={effectiveAssets.banner_version}
-                      disabled={disabled}
-                      onUploaded={refreshAssets}
-                      onDeleted={refreshAssets}
-                      bannerHeight={display.checkout_banner_height}
-                      onBannerHeightChange={(h) => patch({ checkout_banner_height: h })}
-                    />
-                    <CheckoutAssetUploader
-                      ownerType={effectiveAssetOwner.ownerType}
-                      ownerId={effectiveAssetOwner.ownerId}
-                      kind="background"
-                      ownVersion={ownAssets.background_version}
-                      effectiveVersion={effectiveAssets.background_version}
-                      disabled={disabled}
-                      onUploaded={refreshAssets}
-                      onDeleted={refreshAssets}
-                      bgBlur={display.checkout_bg_blur}
-                      onBgBlurChange={(b) => patch({ checkout_bg_blur: b })}
-                      bgOverlay={display.checkout_bg_overlay}
-                      onBgOverlayChange={(o) => patch({ checkout_bg_overlay: o })}
-                    />
-                    <CheckoutAssetUploader
-                      ownerType={effectiveAssetOwner.ownerType}
-                      ownerId={effectiveAssetOwner.ownerId}
-                      kind="support_qr"
-                      ownVersion={ownAssets.support_qr_version}
-                      effectiveVersion={effectiveAssets.support_qr_version}
-                      disabled={disabled}
-                      onUploaded={refreshAssets}
-                      onDeleted={refreshAssets}
-                      supportQrLabel={display.checkout_support_qr_label}
-                      onSupportQrLabelChange={(label) =>
-                        patch({ checkout_support_qr_label: label })
-                      }
-                    />
-                  </div>
-                </section>
-              </>
-            )}
-
-            {/* ═══════════════════ TAB 3: 积木内容 ═══════════════════ */}
-            {tab === "content" && (
-              <>
-                {/* Reorderable Block Order */}
-                <Disclosure
-                  variant="bordered"
-                  label={
-                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold">
-                      <ListOrderedIcon className="size-3.5" aria-hidden="true" />
-                      <span>页面积木顺序编排</span>
-                    </span>
-                  }
-                  hint="调整左右区上下顺序"
-                >
-                  <div className="flex flex-col gap-3">
-                    <div className="flex flex-col gap-1.5">
-                      <span className="text-[11px] font-medium text-muted-foreground">
-                        订单信息区顺序
-                      </span>
-                      {display.checkout_summary_blocks.map((block, index) => (
-                        <div
-                          key={block}
-                          className="flex items-center justify-between rounded-md border border-border bg-card px-2.5 py-1.5 text-xs"
-                        >
-                          <span>{CHECKOUT_SUMMARY_BLOCK_LABELS[block]}</span>
-                          <div className="flex items-center gap-0.5">
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon-xs"
-                              aria-label={`上移${CHECKOUT_SUMMARY_BLOCK_LABELS[block]}`}
-                              disabled={disabled || index === 0}
-                              onClick={() =>
-                                patch({
-                                  checkout_summary_blocks: moveItem(
-                                    display.checkout_summary_blocks,
-                                    index,
-                                    -1,
-                                  ),
-                                })
-                              }
-                            >
-                              <ArrowUpIcon className="size-3" aria-hidden="true" />
-                            </Button>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon-xs"
-                              aria-label={`下移${CHECKOUT_SUMMARY_BLOCK_LABELS[block]}`}
-                              disabled={
-                                disabled || index === display.checkout_summary_blocks.length - 1
-                              }
-                              onClick={() =>
-                                patch({
-                                  checkout_summary_blocks: moveItem(
-                                    display.checkout_summary_blocks,
-                                    index,
-                                    1,
-                                  ),
-                                })
-                              }
-                            >
-                              <ArrowDownIcon className="size-3" aria-hidden="true" />
-                            </Button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-
-                    <div className="flex flex-col gap-1.5">
-                      <span className="text-[11px] font-medium text-muted-foreground">
-                        付款主区顺序
-                      </span>
-                      {display.checkout_payment_blocks.map((block, index) => (
-                        <div
-                          key={block}
-                          className="flex items-center justify-between rounded-md border border-border bg-card px-2.5 py-1.5 text-xs"
-                        >
-                          <span>{CHECKOUT_PAYMENT_BLOCK_LABELS[block]}</span>
-                          <div className="flex items-center gap-0.5">
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon-xs"
-                              aria-label={`上移${CHECKOUT_PAYMENT_BLOCK_LABELS[block]}`}
-                              disabled={disabled || index === 0}
-                              onClick={() =>
-                                patch({
-                                  checkout_payment_blocks: moveItem(
-                                    display.checkout_payment_blocks,
-                                    index,
-                                    -1,
-                                  ),
-                                })
-                              }
-                            >
-                              <ArrowUpIcon className="size-3" aria-hidden="true" />
-                            </Button>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon-xs"
-                              aria-label={`下移${CHECKOUT_PAYMENT_BLOCK_LABELS[block]}`}
-                              disabled={
-                                disabled || index === display.checkout_payment_blocks.length - 1
-                              }
-                              onClick={() =>
-                                patch({
-                                  checkout_payment_blocks: moveItem(
-                                    display.checkout_payment_blocks,
-                                    index,
-                                    1,
-                                  ),
-                                })
-                              }
-                            >
-                              <ArrowDownIcon className="size-3" aria-hidden="true" />
-                            </Button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="xs"
-                      disabled={disabled}
-                      onClick={() =>
-                        patch({
-                          checkout_summary_blocks: [...DEFAULT_CHECKOUT_SUMMARY_BLOCKS],
-                          checkout_payment_blocks: [...DEFAULT_CHECKOUT_PAYMENT_BLOCKS],
-                        })
-                      }
-                    >
-                      <RotateCcwIcon data-icon="inline-start" aria-hidden="true" />
-                      恢复默认区块顺序
-                    </Button>
-                  </div>
-                </Disclosure>
-
-                {/* Brand & Footer */}
-                <section className={sectionCls("brand")} data-inspector-section="brand">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-xs font-semibold text-foreground">品牌标识与页脚</h3>
-                    <Switch
-                      aria-label="显示收银台品牌栏"
-                      checked={display.checkout_show_brand}
-                      disabled={disabled}
-                      onCheckedChange={(c) => patch({ checkout_show_brand: Boolean(c) })}
-                    />
-                  </div>
-                  <div className="flex flex-col gap-2.5">
-                    <Field>
-                      <FieldLabel htmlFor={`${idPrefix}-name`} className="text-xs">
-                        收银台品牌名
-                      </FieldLabel>
-                      <Input
-                        id={`${idPrefix}-name`}
-                        value={display.checkout_name}
-                        disabled={disabled}
-                        maxLength={40}
-                        className="h-8 text-xs"
-                        onChange={(e) => patch({ checkout_name: e.target.value })}
-                      />
-                    </Field>
-                    <Field>
-                      <FieldLabel htmlFor={`${idPrefix}-subtitle`} className="text-xs">
-                        品牌副标题（可选）
-                      </FieldLabel>
-                      <Input
-                        id={`${idPrefix}-subtitle`}
-                        value={display.checkout_subtitle ?? ""}
-                        disabled={disabled}
-                        maxLength={CHECKOUT_SUBTITLE_MAX_LENGTH}
-                        placeholder="例如：官方安全收银 · 支付后秒级自动开通"
-                        className="h-8 text-xs"
-                        onChange={(e) => patch({ checkout_subtitle: e.target.value || null })}
-                      />
-                    </Field>
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                      <Field>
-                        <FieldLabel htmlFor={`${idPrefix}-help-url`} className="text-xs">
-                          帮助 / 客服链接
-                        </FieldLabel>
-                        <Input
-                          id={`${idPrefix}-help-url`}
-                          value={display.checkout_help_url ?? ""}
-                          disabled={disabled}
-                          placeholder="https://..."
-                          className="h-8 text-xs"
-                          onChange={(e) => patch({ checkout_help_url: e.target.value || null })}
-                        />
-                      </Field>
-                      <Field>
-                        <FieldLabel htmlFor={`${idPrefix}-help-label`} className="text-xs">
-                          链接文案
-                        </FieldLabel>
-                        <Input
-                          id={`${idPrefix}-help-label`}
-                          value={display.checkout_help_label ?? ""}
-                          disabled={disabled}
-                          maxLength={CHECKOUT_HELP_LABEL_MAX_LENGTH}
-                          placeholder="商家帮助"
-                          className="h-8 text-xs"
-                          onChange={(e) => patch({ checkout_help_label: e.target.value || null })}
-                        />
-                      </Field>
-                    </div>
-                    <Field>
-                      <FieldLabel htmlFor={`${idPrefix}-footer-text`} className="text-xs">
-                        自定义页脚文字（可选）
-                      </FieldLabel>
-                      <Input
-                        id={`${idPrefix}-footer-text`}
-                        value={display.checkout_footer_text ?? ""}
-                        disabled={disabled}
-                        maxLength={CHECKOUT_FOOTER_TEXT_MAX_LENGTH}
-                        placeholder="例如：工作日 09:00–22:00 在线售后支持"
-                        className="h-8 text-xs"
-                        onChange={(e) => patch({ checkout_footer_text: e.target.value || null })}
-                      />
-                    </Field>
-                  </div>
-                </section>
-
-                {/* 4-Tone Notice Banner */}
-                <section className={sectionCls("notice")} data-inspector-section="notice">
-                  <h3 className="text-xs font-semibold text-foreground">公告提醒条</h3>
-                  <div className="grid grid-cols-4 gap-1">
-                    {CHECKOUT_NOTICE_TONES.map((tone) => (
-                      <Button
-                        key={tone}
-                        type="button"
-                        variant="ghost"
-                        size="xs"
-                        disabled={disabled}
-                        aria-pressed={display.checkout_notice_tone === tone}
-                        onClick={() => patch({ checkout_notice_tone: tone })}
-                        className={cn(
-                          "h-auto w-full rounded-md border px-1.5 py-1 text-[11px] font-medium transition-colors",
-                          display.checkout_notice_tone === tone
-                            ? "border-foreground bg-accent text-foreground hover:bg-accent"
-                            : "border-border bg-card text-muted-foreground hover:bg-muted/40 hover:text-foreground",
-                        )}
-                      >
-                        {CHECKOUT_NOTICE_TONE_LABELS[tone]}
-                      </Button>
-                    ))}
-                  </div>
-                  <Textarea
-                    rows={2}
-                    value={display.checkout_notice ?? ""}
-                    disabled={disabled}
-                    maxLength={CHECKOUT_TEXT_MAX_LENGTH}
-                    placeholder="留空则不显示。例如：支付时请严格按页面金额付款，切勿修改小数尾数。"
-                    className="text-xs"
-                    onChange={(e) => patch({ checkout_notice: e.target.value || null })}
-                  />
-                </section>
-
-                {/* Order & Amount toggles + inline copy */}
-                <section className={sectionCls("order_meta")} data-inspector-section="order_meta">
-                  <h3 className="text-xs font-semibold text-foreground">订单与金额展示</h3>
-                  <div className="flex flex-col gap-2.5">
-                    {(
-                      [
-                        ["checkout_show_product_name", "显示商品名称"],
-                        ["checkout_show_merchant_order_no", "显示商家订单号"],
-                        ["checkout_show_countdown", "显示支付倒计时"],
-                        ["checkout_show_alipay_launch", "移动端显示「打开支付宝」按钮"],
-                      ] as const
-                    ).map(([key, label]) => (
-                      <div key={key} className="flex items-center justify-between gap-2">
-                        <FieldLabel htmlFor={`${idPrefix}-${key}`} className="text-xs font-normal">
-                          {label}
-                        </FieldLabel>
-                        <Switch
-                          id={`${idPrefix}-${key}`}
-                          checked={display[key]}
-                          disabled={disabled}
-                          onCheckedChange={(c) => patch({ [key]: Boolean(c) })}
-                        />
-                      </div>
-                    ))}
-                    <div className="flex flex-col gap-1.5 border-t border-border/60 pt-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <FieldLabel htmlFor={`${idPrefix}-adj`} className="text-xs font-normal">
-                          显示尾数微调明细与提醒
-                        </FieldLabel>
-                        <Switch
-                          id={`${idPrefix}-adj`}
-                          checked={display.checkout_show_amount_adjustment}
-                          disabled={disabled}
-                          onCheckedChange={(c) =>
-                            patch({ checkout_show_amount_adjustment: Boolean(c) })
-                          }
-                        />
-                      </div>
-                      {display.checkout_show_amount_adjustment && (
-                        <Input
-                          aria-label="尾数微调说明"
-                          value={display.checkout_adjustment_hint ?? ""}
-                          disabled={disabled}
-                          maxLength={CHECKOUT_TEXT_MAX_LENGTH}
-                          placeholder="留空默认「尾数微调 +{offset}」，支持 {amount} 与 {offset}"
-                          className="h-8 text-xs"
-                          onChange={(e) => patch({ checkout_adjustment_hint: e.target.value || null })}
-                        />
-                      )}
-                    </div>
-                  </div>
-                </section>
-
-                {/* Payment Area Custom Copy */}
-                <section className={sectionCls("payment_copy")} data-inspector-section="payment_copy">
-                  <h3 className="text-xs font-semibold text-foreground">付款区标题与按钮文案</h3>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    <Field>
-                      <FieldLabel htmlFor={`${idPrefix}-pay-head`} className="text-xs">
-                        付款主标题
-                      </FieldLabel>
-                      <Input
-                        id={`${idPrefix}-pay-head`}
-                        value={display.checkout_pay_heading ?? ""}
-                        disabled={disabled}
-                        maxLength={CHECKOUT_PAY_HEADING_MAX_LENGTH}
-                        placeholder="支付宝付款"
-                        className="h-8 text-xs"
-                        onChange={(e) => patch({ checkout_pay_heading: e.target.value || null })}
-                      />
-                    </Field>
-                    <Field>
-                      <FieldLabel htmlFor={`${idPrefix}-query-btn`} className="text-xs">
-                        查询按钮文案
-                      </FieldLabel>
-                      <Input
-                        id={`${idPrefix}-query-btn`}
-                        value={display.checkout_query_button_label ?? ""}
-                        disabled={disabled}
-                        maxLength={CHECKOUT_QUERY_BUTTON_LABEL_MAX_LENGTH}
-                        placeholder="我已付款，查询状态"
-                        className="h-8 text-xs"
-                        onChange={(e) =>
-                          patch({ checkout_query_button_label: e.target.value || null })
-                        }
-                      />
-                    </Field>
-                  </div>
-                  <div className="flex flex-col gap-1.5 border-t border-border/60 pt-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <FieldLabel htmlFor={`${idPrefix}-instr-sw`} className="text-xs font-normal">
-                        显示扫码指引说明
-                      </FieldLabel>
-                      <Switch
-                        id={`${idPrefix}-instr-sw`}
-                        checked={display.checkout_show_payment_instructions}
-                        disabled={disabled}
-                        onCheckedChange={(c) =>
-                          patch({ checkout_show_payment_instructions: Boolean(c) })
-                        }
-                      />
-                    </div>
-                    {display.checkout_show_payment_instructions && (
-                      <Textarea
-                        rows={2}
-                        aria-label="扫码指引"
-                        value={display.checkout_payment_instructions ?? ""}
-                        disabled={disabled}
-                        maxLength={CHECKOUT_TEXT_MAX_LENGTH}
-                        placeholder="留空使用默认指引，可使用 {amount} 插入应付金额"
-                        className="text-xs"
-                        onChange={(e) =>
-                          patch({ checkout_payment_instructions: e.target.value || null })
-                        }
-                      />
-                    )}
-                  </div>
-                </section>
-
-                {/* Trust Badges (0-3) */}
-                <section className={sectionCls("trust_badges")} data-inspector-section="trust_badges">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-xs font-semibold text-foreground">
-                      信任保障标签 ({display.checkout_trust_badges.length}/{CHECKOUT_TRUST_BADGES_MAX_COUNT})
-                    </h3>
-                    {display.checkout_trust_badges.length < CHECKOUT_TRUST_BADGES_MAX_COUNT && !disabled && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="xs"
-                        onClick={() =>
-                          patch({
-                            checkout_trust_badges: [
-                              ...display.checkout_trust_badges,
-                              "官方直连秒到账",
-                            ],
-                          })
-                        }
-                      >
-                        <PlusIcon data-icon="inline-start" aria-hidden="true" />
-                        添加标签
-                      </Button>
-                    )}
-                  </div>
-                  {display.checkout_trust_badges.length === 0 ? (
-                    <p className="text-[11px] text-muted-foreground">
-                      展示在订单区提升买家支付信心，例如「自动发货」「7×24 售后」。
-                    </p>
-                  ) : (
-                    <div className="flex flex-col gap-1.5">
-                      {display.checkout_trust_badges.map((badge, idx) => (
-                        <div key={idx} className="flex items-center gap-1.5">
-                          <Input
-                            value={badge}
-                            disabled={disabled}
-                            maxLength={CHECKOUT_TRUST_BADGE_MAX_LENGTH}
-                            aria-label={`信任标签 ${idx + 1}`}
-                            className="h-8 text-xs"
-                            onChange={(e) => {
-                              const next = [...display.checkout_trust_badges];
-                              next[idx] = e.target.value;
-                              patch({ checkout_trust_badges: next });
-                            }}
-                          />
-                          {!disabled && (
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon-xs"
-                              aria-label={`删除信任标签 ${idx + 1}`}
-                              onClick={() =>
-                                patch({
-                                  checkout_trust_badges: display.checkout_trust_badges.filter(
-                                    (_, i) => i !== idx,
-                                  ),
-                                })
-                              }
-                            >
-                              <XIcon className="size-3.5" aria-hidden="true" />
-                            </Button>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </section>
-
-                {/* Highlights (0-5) */}
-                <section className={sectionCls("highlights")} data-inspector-section="highlights">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-xs font-semibold text-foreground">
-                      权益 / 购买须知 ({display.checkout_highlights.length}/{CHECKOUT_HIGHLIGHTS_MAX_COUNT})
-                    </h3>
-                    {display.checkout_highlights.length < CHECKOUT_HIGHLIGHTS_MAX_COUNT && !disabled && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="xs"
-                        onClick={() =>
-                          patch({
-                            checkout_highlights: [
-                              ...display.checkout_highlights,
-                              "付款确认后系统自动发放权益，无需人工审核",
-                            ],
-                          })
-                        }
-                      >
-                        <PlusIcon data-icon="inline-start" aria-hidden="true" />
-                        添加条目
-                      </Button>
-                    )}
-                  </div>
-                  {display.checkout_highlights.length === 0 ? (
-                    <p className="text-[11px] text-muted-foreground">
-                      以清单形式展示商品包含的权益或重要购买须知。
-                    </p>
-                  ) : (
-                    <div className="flex flex-col gap-1.5">
-                      {display.checkout_highlights.map((item, idx) => (
-                        <div key={idx} className="flex items-center gap-1.5">
-                          <Input
-                            value={item}
-                            disabled={disabled}
-                            maxLength={CHECKOUT_HIGHLIGHT_MAX_LENGTH}
-                            aria-label={`权益条目 ${idx + 1}`}
-                            className="h-8 text-xs"
-                            onChange={(e) => {
-                              const next = [...display.checkout_highlights];
-                              next[idx] = e.target.value;
-                              patch({ checkout_highlights: next });
-                            }}
-                          />
-                          {!disabled && (
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon-xs"
-                              aria-label={`删除权益条目 ${idx + 1}`}
-                              onClick={() =>
-                                patch({
-                                  checkout_highlights: display.checkout_highlights.filter(
-                                    (_, i) => i !== idx,
-                                  ),
-                                })
-                              }
-                            >
-                              <XIcon className="size-3.5" aria-hidden="true" />
-                            </Button>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </section>
-
-                {/* Collapsible FAQ (0-4) */}
-                <section className={sectionCls("faq")} data-inspector-section="faq">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-xs font-semibold text-foreground">
-                      折叠常见问题 FAQ ({display.checkout_faq.length}/{CHECKOUT_FAQ_MAX_COUNT})
-                    </h3>
-                    {display.checkout_faq.length < CHECKOUT_FAQ_MAX_COUNT && !disabled && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="xs"
-                        onClick={() =>
-                          patch({
-                            checkout_faq: [
-                              ...display.checkout_faq,
-                              {
-                                q: "为什么付款金额多了几分钱？",
-                                a: "为确保系统在秒级内自动匹配您的订单，请严格按页面显示的实际金额支付。",
-                              },
-                            ],
-                          })
-                        }
-                      >
-                        <PlusIcon data-icon="inline-start" aria-hidden="true" />
-                        添加问答
-                      </Button>
-                    )}
-                  </div>
-                  {display.checkout_faq.length === 0 ? (
-                    <p className="text-[11px] text-muted-foreground">
-                      以折叠手风琴形式解答买家高频疑问，减少客服压力。
-                    </p>
-                  ) : (
-                    <div className="flex flex-col gap-2">
-                      {display.checkout_faq.map((entry, idx) => (
-                        <div
-                          key={idx}
-                          className="flex flex-col gap-1.5 rounded-md border border-border bg-card p-2.5"
-                        >
-                          <div className="flex items-center gap-1.5">
-                            <Input
-                              value={entry.q}
-                              disabled={disabled}
-                              maxLength={CHECKOUT_FAQ_QUESTION_MAX_LENGTH}
-                              placeholder="问题标题"
-                              aria-label={`问题 ${idx + 1}`}
-                              className="h-7 text-xs font-medium"
-                              onChange={(e) => {
-                                const next = display.checkout_faq.map((row, i) =>
-                                  i === idx ? { ...row, q: e.target.value } : row,
-                                );
-                                patch({ checkout_faq: next });
-                              }}
-                            />
-                            {!disabled && (
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon-xs"
-                                aria-label={`删除问答 ${idx + 1}`}
-                                onClick={() =>
-                                  patch({
-                                    checkout_faq: display.checkout_faq.filter((_, i) => i !== idx),
-                                  })
-                                }
-                              >
-                                <Trash2Icon className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                              </Button>
-                            )}
-                          </div>
-                          <Textarea
-                            rows={2}
-                            value={entry.a}
-                            disabled={disabled}
-                            maxLength={CHECKOUT_FAQ_ANSWER_MAX_LENGTH}
-                            placeholder="回答内容"
-                            aria-label={`回答 ${idx + 1}`}
-                            className="text-xs"
-                            onChange={(e) => {
-                              const next = display.checkout_faq.map((row, i) =>
-                                i === idx ? { ...row, a: e.target.value } : row,
-                              );
-                              patch({ checkout_faq: next });
-                            }}
-                          />
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </section>
-
-                {/* Confirmed Guide Card & Terminal States */}
-                <section className={sectionCls("terminal")} data-inspector-section="terminal">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-xs font-semibold text-foreground">付款成功专属引导卡</h3>
-                    <Switch
-                      aria-label="启用付款成功引导卡"
-                      checked={display.checkout_confirmed_guide !== null}
-                      disabled={disabled}
-                      onCheckedChange={(checked) =>
-                        patch({
-                          checkout_confirmed_guide: checked
-                            ? {
-                                title: "权益已就绪，请前往查收",
-                                body: "如未自动跳转，请点击下方按钮返回您的个人中心或订单页。",
-                                cta_label: "前往订单中心",
-                                cta_url: null,
-                              }
-                            : null,
-                        })
-                      }
-                    />
-                  </div>
-                  {display.checkout_confirmed_guide && (
-                    <div className="flex flex-col gap-2">
-                      <Input
-                        value={display.checkout_confirmed_guide.title}
-                        disabled={disabled}
-                        maxLength={CHECKOUT_CONFIRMED_GUIDE_TITLE_MAX_LENGTH}
-                        placeholder="引导标题（必填）"
-                        className="h-8 text-xs"
-                        onChange={(e) =>
-                          patch({
-                            checkout_confirmed_guide: {
-                              ...display.checkout_confirmed_guide!,
-                              title: e.target.value,
-                            },
-                          })
-                        }
-                      />
-                      <Textarea
-                        rows={2}
-                        value={display.checkout_confirmed_guide.body ?? ""}
-                        disabled={disabled}
-                        maxLength={CHECKOUT_CONFIRMED_GUIDE_BODY_MAX_LENGTH}
-                        placeholder="补充说明（可选）"
-                        className="text-xs"
-                        onChange={(e) =>
-                          patch({
-                            checkout_confirmed_guide: {
-                              ...display.checkout_confirmed_guide!,
-                              body: e.target.value || null,
-                            },
-                          })
-                        }
-                      />
-                      <div className="grid grid-cols-2 gap-2">
-                        <Input
-                          value={display.checkout_confirmed_guide.cta_label ?? ""}
-                          disabled={disabled}
-                          maxLength={CHECKOUT_CONFIRMED_GUIDE_CTA_MAX_LENGTH}
-                          placeholder="按钮文字（如：加入售后群）"
-                          className="h-8 text-xs"
-                          onChange={(e) =>
-                            patch({
-                              checkout_confirmed_guide: {
-                                ...display.checkout_confirmed_guide!,
-                                cta_label: e.target.value || null,
-                              },
-                            })
-                          }
-                        />
-                        <Input
-                          value={display.checkout_confirmed_guide.cta_url ?? ""}
-                          disabled={disabled}
-                          placeholder="https://...（仅限 HTTPS）"
-                          className="h-8 text-xs"
-                          onChange={(e) =>
-                            patch({
-                              checkout_confirmed_guide: {
-                                ...display.checkout_confirmed_guide!,
-                                cta_url: e.target.value || null,
-                              },
-                            })
-                          }
-                        />
-                      </div>
-                    </div>
-                  )}
-
-                  <Disclosure
-                    variant="bordered"
-                    label="各终态提示文案（已付 / 过期 / 核实 / 关闭）"
-                  >
-                    <div className="flex flex-col gap-2.5">
-                      <Field>
-                        <FieldLabel className="text-xs">付款成功说明</FieldLabel>
-                        <Input
-                          value={display.checkout_confirmed_detail ?? ""}
-                          disabled={disabled}
-                          maxLength={CHECKOUT_TEXT_MAX_LENGTH}
-                          placeholder="留空不显示额外说明"
-                          className="h-8 text-xs"
-                          onChange={(e) =>
-                            patch({ checkout_confirmed_detail: e.target.value || null })
-                          }
-                        />
-                      </Field>
-                      {(
-                        [
-                          [
-                            "checkout_show_expired_detail",
-                            "checkout_expired_detail",
-                            "已过期提示",
-                          ],
-                          [
-                            "checkout_show_disputed_detail",
-                            "checkout_disputed_detail",
-                            "核实中提示",
-                          ],
-                          [
-                            "checkout_show_closed_detail",
-                            "checkout_closed_detail",
-                            "已关闭提示",
-                          ],
-                        ] as const
-                      ).map(([showKey, textKey, label]) => (
-                        <div key={showKey} className="flex flex-col gap-1.5">
-                          <div className="flex items-center justify-between">
-                            <span className="text-xs text-muted-foreground">{label}</span>
-                            <Switch
-                              checked={display[showKey]}
-                              disabled={disabled}
-                              onCheckedChange={(c) => patch({ [showKey]: Boolean(c) })}
-                            />
-                          </div>
-                          {display[showKey] && (
-                            <Input
-                              value={display[textKey] ?? ""}
-                              disabled={disabled}
-                              maxLength={CHECKOUT_TEXT_MAX_LENGTH}
-                              placeholder="留空使用系统默认说明"
-                              className="h-8 text-xs"
-                              onChange={(e) => patch({ [textKey]: e.target.value || null })}
-                            />
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </Disclosure>
-                </section>
-
-                {/* Locale & Auto-Return */}
-                <section className={sectionCls("locale_return")} data-inspector-section="locale_return">
-                  <h3 className="text-xs font-semibold text-foreground">语言与自动回跳</h3>
-                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                    <Field>
-                      <FieldLabel htmlFor={`${idPrefix}-locale`} className="text-xs">
-                        默认界面语言
-                      </FieldLabel>
-                      <Select
-                        value={display.checkout_locale}
-                        disabled={disabled}
-                        items={CHECKOUT_LOCALES.map((code) => ({
-                          value: code,
-                          label: CHECKOUT_LOCALE_LABELS[code],
-                        }))}
-                        onValueChange={(v) => {
-                          if (typeof v === "string") {
-                            patch({ checkout_locale: v as CheckoutLocale });
-                          }
-                        }}
-                      >
-                        <SelectTrigger id={`${idPrefix}-locale`} className="h-8 text-xs">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectGroup>
-                            {CHECKOUT_LOCALES.map((code) => (
-                              <SelectItem key={code} value={code}>
-                                {CHECKOUT_LOCALE_LABELS[code]}
-                              </SelectItem>
-                            ))}
-                          </SelectGroup>
-                        </SelectContent>
-                      </Select>
-                    </Field>
-                    <div className="flex items-center justify-between self-end rounded-md border border-border bg-card px-2.5 py-1.5">
-                      <FieldLabel htmlFor={`${idPrefix}-locale-toggle`} className="text-xs font-normal">
-                        允许买家切换语言
-                      </FieldLabel>
-                      <Switch
-                        id={`${idPrefix}-locale-toggle`}
-                        checked={display.checkout_show_locale_toggle}
-                        disabled={disabled}
-                        onCheckedChange={(c) => patch({ checkout_show_locale_toggle: Boolean(c) })}
-                      />
-                    </div>
-                  </div>
-                  <div className="flex flex-col gap-1.5 border-t border-border/60 pt-2">
-                    <span className="text-xs text-muted-foreground">付款成功后自动返回商家</span>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="xs"
-                        disabled={disabled}
-                        aria-pressed={display.checkout_auto_return_seconds === null}
-                        onClick={() => patch({ checkout_auto_return_seconds: null })}
-                        className={cn(
-                          "h-auto rounded-md border px-2 py-1 text-xs font-medium",
-                          display.checkout_auto_return_seconds === null
-                            ? "border-foreground bg-accent text-foreground hover:bg-accent"
-                            : "border-border bg-card text-muted-foreground hover:bg-muted/40",
-                        )}
-                      >
-                        不自动跳
-                      </Button>
-                      {CHECKOUT_AUTO_RETURN_PRESETS.map((sec) => (
-                        <Button
-                          key={sec}
-                          type="button"
-                          variant="ghost"
-                          size="xs"
-                          disabled={disabled}
-                          aria-pressed={display.checkout_auto_return_seconds === sec}
-                          onClick={() => patch({ checkout_auto_return_seconds: sec })}
-                          className={cn(
-                            "h-auto rounded-md border px-2 py-1 text-xs font-medium tabular-nums",
-                            display.checkout_auto_return_seconds === sec
-                              ? "border-foreground bg-accent text-foreground hover:bg-accent"
-                              : "border-border bg-card text-muted-foreground hover:bg-muted/40",
-                          )}
-                        >
-                          {sec} 秒
-                        </Button>
-                      ))}
-                      <IntegerInput
-                        min={CHECKOUT_AUTO_RETURN_MIN_SECONDS}
-                        max={CHECKOUT_AUTO_RETURN_MAX_SECONDS}
-                        value={display.checkout_auto_return_seconds ?? 5}
-                        fallback={5}
-                        disabled={disabled || display.checkout_auto_return_seconds === null}
-                        aria-label="自定义自动返回秒数"
-                        className="h-7 w-16 text-xs tabular-nums"
-                        onCommit={(n) =>
-                          patch({
-                            checkout_auto_return_seconds: Math.max(
-                              CHECKOUT_AUTO_RETURN_MIN_SECONDS,
-                              Math.min(CHECKOUT_AUTO_RETURN_MAX_SECONDS, n),
-                            ),
-                          })
-                        }
-                      />
-                    </div>
-                  </div>
-                </section>
-              </>
-            )}
-          </div>
-        </aside>
-
-        {/* ─── Right Live 1:1 Preview Canvas Pane ─── */}
-        <section className="checkout-preview-stage flex min-h-[560px] min-w-0 flex-col bg-muted/35 lg:min-h-0">
-          {/* Preview toolbar */}
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-background/90 px-3 py-2">
+          {/* Center: Order States + Device + Theme + Locale + Zoom */}
+          <div className="flex flex-wrap items-center gap-1.5">
             {/* Order state switcher */}
             <div className="inline-flex flex-wrap items-center rounded-lg border border-border bg-muted/40 p-0.5">
               {PREVIEW_STATES.map((item) => (
@@ -2233,7 +735,7 @@ export function CheckoutStudio({
                   aria-pressed={previewState === item.value}
                   onClick={() => setPreviewState(item.value)}
                   className={cn(
-                    "h-auto rounded-md px-2 py-1 text-[11px] font-medium transition-colors",
+                    "h-6 rounded-md px-2 text-[11px] font-medium transition-colors",
                     previewState === item.value
                       ? "bg-background text-foreground shadow-xs hover:bg-background"
                       : "text-muted-foreground hover:bg-transparent hover:text-foreground",
@@ -2244,194 +746,2169 @@ export function CheckoutStudio({
               ))}
             </div>
 
-            {/* Device + Theme + Locale + Sample + Fullscreen */}
-            <div className="flex flex-wrap items-center gap-1.5">
-              {/* Viewport */}
-              <div className="inline-flex items-center rounded-lg border border-border bg-muted/40 p-0.5">
-                {(
-                  [
-                    ["desktop", "桌面", MonitorIcon],
-                    ["tablet", "平板", TabletIcon],
-                    ["mobile", "手机", SmartphoneIcon],
-                  ] as const
-                ).map(([mode, label, Icon]) => (
-                  <Button
-                    key={mode}
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    aria-label={`${label}预览`}
-                    aria-pressed={viewport === mode}
-                    title={`${label}预览`}
-                    onClick={() => setViewport(mode)}
-                    className={cn(
-                      "h-auto gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors",
-                      viewport === mode
-                        ? "bg-background text-foreground shadow-xs hover:bg-background"
-                        : "text-muted-foreground hover:bg-transparent hover:text-foreground",
-                    )}
-                  >
-                    <Icon className="size-3.5" aria-hidden="true" />
-                    <span className="hidden xl:inline">{label}</span>
-                  </Button>
-                ))}
-              </div>
-
-              {/* Light / Dark */}
-              <div className="inline-flex items-center rounded-lg border border-border bg-muted/40 p-0.5">
+            {/* Viewport switcher */}
+            <div className="inline-flex items-center rounded-lg border border-border bg-muted/40 p-0.5">
+              {(
+                [
+                  ["desktop", "桌面", MonitorIcon],
+                  ["tablet", "平板", TabletIcon],
+                  ["mobile", "手机", SmartphoneIcon],
+                ] as const
+              ).map(([mode, label, Icon]) => (
                 <Button
+                  key={mode}
                   type="button"
                   variant="ghost"
-                  size="icon-xs"
-                  aria-label="浅色预览"
-                  aria-pressed={previewTheme === "light"}
-                  title="浅色预览"
-                  onClick={() => setPreviewTheme("light")}
+                  size="xs"
+                  aria-label={`${label}预览`}
+                  aria-pressed={viewport === mode}
+                  title={`${label}预览`}
+                  onClick={() => setViewport(mode)}
                   className={cn(
-                    "size-6 rounded-md transition-colors",
-                    previewTheme === "light"
+                    "h-6 gap-1 rounded-md px-2 text-[11px] font-medium transition-colors",
+                    viewport === mode
                       ? "bg-background text-foreground shadow-xs hover:bg-background"
                       : "text-muted-foreground hover:bg-transparent hover:text-foreground",
                   )}
                 >
-                  <SunIcon className="size-3.5" aria-hidden="true" />
+                  <Icon className="size-3.5" aria-hidden="true" />
+                  <span className="hidden 2xl:inline">{label}</span>
                 </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label="深色预览"
-                  aria-pressed={previewTheme === "dark"}
-                  title="深色预览"
-                  onClick={() => setPreviewTheme("dark")}
-                  className={cn(
-                    "size-6 rounded-md transition-colors",
-                    previewTheme === "dark"
-                      ? "bg-background text-foreground shadow-xs hover:bg-background"
-                      : "text-muted-foreground hover:bg-transparent hover:text-foreground",
-                  )}
-                >
-                  <MoonIcon className="size-3.5" aria-hidden="true" />
-                </Button>
-              </div>
+              ))}
+            </div>
 
-              {/* Locale quick switcher */}
-              <div className="inline-flex items-center rounded-lg border border-border bg-muted/40 p-0.5">
-                {RESOLVED_CHECKOUT_LOCALES.map((code) => (
-                  <Button
-                    key={code}
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    aria-pressed={previewLocale === code}
-                    title={`预览语言：${RESOLVED_CHECKOUT_LOCALE_LABELS[code]}`}
-                    onClick={() => setPreviewLocale(code)}
-                    className={cn(
-                      "h-auto rounded-md px-1.5 py-1 text-[10.5px] font-medium transition-colors",
-                      previewLocale === code
-                        ? "bg-background text-foreground shadow-xs hover:bg-background"
-                        : "text-muted-foreground hover:bg-transparent hover:text-foreground",
-                    )}
-                  >
-                    {code === "zh-CN" ? "简" : code === "zh-TW" ? "繁" : "EN"}
-                  </Button>
-                ))}
-              </div>
-
-              {/* Sample order selector */}
-              <Select
-                value={sampleId}
-                items={CHECKOUT_STUDIO_SAMPLE_ORDERS.map((s) => ({
-                  value: s.id,
-                  label: s.label,
-                }))}
-                onValueChange={(v) => {
-                  if (typeof v === "string") setSampleId(v);
-                }}
+            {/* Light / Dark */}
+            <div className="inline-flex items-center rounded-lg border border-border bg-muted/40 p-0.5">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label="浅色预览"
+                aria-pressed={previewTheme === "light"}
+                title="浅色预览"
+                onClick={() => setPreviewTheme("light")}
+                className={cn(
+                  "size-6 rounded-md transition-colors",
+                  previewTheme === "light"
+                    ? "bg-background text-foreground shadow-xs hover:bg-background"
+                    : "text-muted-foreground hover:bg-transparent hover:text-foreground",
+                )}
               >
-                <SelectTrigger
-                  aria-label="切换预览样例订单"
-                  className="h-7 w-auto min-w-[7.5rem] text-[11px]"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent align="end">
-                  <SelectGroup>
-                    {CHECKOUT_STUDIO_SAMPLE_ORDERS.map((s) => (
-                      <SelectItem key={s.id} value={s.id}>
-                        {s.label}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
+                <SunIcon className="size-3.5" aria-hidden="true" />
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label="深色预览"
+                aria-pressed={previewTheme === "dark"}
+                title="深色预览"
+                onClick={() => setPreviewTheme("dark")}
+                className={cn(
+                  "size-6 rounded-md transition-colors",
+                  previewTheme === "dark"
+                    ? "bg-background text-foreground shadow-xs hover:bg-background"
+                    : "text-muted-foreground hover:bg-transparent hover:text-foreground",
+                )}
+              >
+                <MoonIcon className="size-3.5" aria-hidden="true" />
+              </Button>
+            </div>
 
+            {/* Locale switcher */}
+            <div className="inline-flex items-center rounded-lg border border-border bg-muted/40 p-0.5">
+              {RESOLVED_CHECKOUT_LOCALES.map((code) => (
+                <Button
+                  key={code}
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  aria-pressed={previewLocale === code}
+                  title={`预览语言：${RESOLVED_CHECKOUT_LOCALE_LABELS[code]}`}
+                  onClick={() => setPreviewLocale(code)}
+                  className={cn(
+                    "h-6 rounded-md px-1.5 text-[10.5px] font-medium transition-colors",
+                    previewLocale === code
+                      ? "bg-background text-foreground shadow-xs hover:bg-background"
+                      : "text-muted-foreground hover:bg-transparent hover:text-foreground",
+                  )}
+                >
+                  {code === "zh-CN" ? "简" : code === "zh-TW" ? "繁" : "EN"}
+                </Button>
+              ))}
+            </div>
+
+            {/* Zoom Fit vs 100% + Fullscreen */}
+            <div className="hidden items-center gap-1 sm:inline-flex">
               <Button
                 type="button"
                 variant="outline"
                 size="xs"
+                className="h-7 px-2 font-mono text-[11px]"
+                aria-label="切换预览缩放模式"
+                title={zoomMode === "fit" ? "当前自适应完整视野，点击切换 100% 原比例" : "当前 100% 原比例，点击切换自适应完整视野"}
+                onClick={() => setZoomMode((m) => (m === "fit" ? "100" : "fit"))}
+              >
+                {zoomMode === "fit" ? `适配 ${scalePercent}%` : "100%"}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="icon-xs"
+                className="size-7"
+                aria-label="全屏 1:1 预览"
+                title="全屏 1:1 预览"
                 onClick={() => setFullscreenOpen(true)}
               >
-                <ExpandIcon data-icon="inline-start" aria-hidden="true" />
-                全屏 1:1
+                <ExpandIcon className="size-3.5" aria-hidden="true" />
               </Button>
             </div>
           </div>
 
-          {/* Click-to-edit subtle status line */}
-          <div className="flex shrink-0 items-center justify-between border-b border-border/50 bg-background/50 px-3 py-1 text-[11px] text-muted-foreground">
-            <span className="inline-flex items-center gap-1.5">
-              <MousePointerClickIcon className="size-3" aria-hidden="true" />
-              <span>真实收银台 1:1 渲染 · 点击画布任意区块可快速定位编辑</span>
-            </span>
-            <span className="hidden font-mono sm:inline">
-              {viewport === "mobile" ? "375px" : viewport === "tablet" ? "768px" : "1:1 桌面"}
-            </span>
-          </div>
-
-          {/* Real 1:1 CheckoutApp iframe */}
-          <div className="min-h-0 flex-1 overflow-hidden">
-            <CheckoutPreviewFrame
-              display={display}
-              orderState={previewState}
-              viewport={viewport}
-              theme={previewTheme}
-              locale={previewLocale}
-              sample={sampleOrder}
-              assetUrls={assetUrls}
-              activeTarget={activeTarget}
-              interactiveHotspots
-              onSelectTarget={handleSelectTarget}
+          {/* Right: Theme Library + Template Menu + Reset + Save */}
+          <div className="flex shrink-0 items-center gap-1.5">
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              className="h-7"
+              onClick={() => setThemeLibraryOpen(true)}
+            >
+              <PaletteIcon data-icon="inline-start" aria-hidden="true" />
+              <span className="hidden sm:inline">主题库</span>
+            </Button>
+            <CheckoutTemplateMenu
+              currentSiteId={siteId}
+              currentDisplay={display}
+              disabled={disabled}
+              onApply={commitChange}
+              onResetDefaults={handleResetDefaults}
+              onOpenThemeLibrary={() => setThemeLibraryOpen(true)}
             />
-          </div>
-        </section>
-      </div>
-
-      {/* Fullscreen 1:1 Preview Dialog */}
-      <Dialog open={fullscreenOpen} onOpenChange={setFullscreenOpen}>
-        <DialogContent className="flex h-[92vh] w-[96vw] max-w-[1440px] flex-col gap-0 overflow-hidden p-0 sm:max-w-[1440px]">
-          <DialogHeader className="flex shrink-0 flex-row items-center justify-between border-b border-border px-4 py-2.5 pr-12">
-            <DialogTitle className="text-sm font-semibold">
-              真实收银台 1:1 全屏预览（{PREVIEW_STATES.find((s) => s.value === previewState)?.label}）
-            </DialogTitle>
-            <div className="flex items-center gap-1.5">
-              {PREVIEW_STATES.map((item) => (
+            {onSave && (
+              <>
+                {onReset && dirty && !disabled && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    className="h-7"
+                    disabled={saving}
+                    onClick={() => {
+                      setPast([]);
+                      setFuture([]);
+                      onReset();
+                    }}
+                  >
+                    放弃
+                  </Button>
+                )}
                 <Button
-                  key={item.value}
                   type="button"
                   size="xs"
-                  variant={previewState === item.value ? "default" : "outline"}
-                  onClick={() => setPreviewState(item.value)}
+                  className="h-7"
+                  disabled={disabled || !dirty || saving || !cssValidation.ok}
+                  onClick={onSave}
                 >
-                  {item.label}
+                  <SaveIcon data-icon="inline-start" aria-hidden="true" />
+                  <ButtonBusyContent pending={saving}>保存</ButtonBusyContent>
                 </Button>
-              ))}
+              </>
+            )}
+          </div>
+        </header>
+
+        {/* ═══ MAIN WORKSPACE: LEFT ICON RAIL + COLLAPSIBLE DRAWER + FULL CANVAS STAGE ═══ */}
+        <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+          {/* Left Inspector Composite (Rail + Drawer) */}
+          <aside
+            className={cn(
+              "flex min-h-0 shrink-0 flex-col border-b border-border bg-card lg:flex-row lg:border-r lg:border-b-0",
+              drawerOpen ? "lg:w-[372px]" : "lg:w-[60px]",
+            )}
+          >
+            {/* Slim Vertical Tool Rail (horizontal strip on mobile) */}
+            <div
+              role="tablist"
+              aria-label="设计器工具栏"
+              className="flex shrink-0 items-center justify-around gap-1 border-b border-border/70 bg-muted/25 p-1.5 lg:w-[60px] lg:flex-col lg:justify-start lg:border-r lg:border-b-0 lg:px-1.5 lg:py-2"
+            >
+              {RAIL_TABS.map((item) => {
+                const Icon = item.icon;
+                const active = tab === item.id && drawerOpen;
+                return (
+                  <Button
+                    key={item.id}
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => {
+                      if (tab === item.id && drawerOpen) {
+                        setTab(item.id);
+                      } else {
+                        setTab(item.id);
+                        setDrawerOpen(true);
+                      }
+                    }}
+                    className={cn(
+                      "flex h-auto w-full flex-col items-center justify-center gap-0.5 rounded-lg px-1.5 py-2 text-[10.5px] font-medium transition-colors",
+                      active
+                        ? "bg-background text-foreground shadow-xs ring-1 ring-border hover:bg-background"
+                        : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+                    )}
+                  >
+                    <Icon className="size-4" aria-hidden="true" />
+                    <span>{item.label}</span>
+                  </Button>
+                );
+              })}
+            </div>
+
+            {/* Focused Property Drawer */}
+            {drawerOpen && (
+              <div
+                ref={inspectorScrollRef}
+                className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3"
+              >
+                {/* ═══════════════════ RAIL 1: 模板库与成品皮肤 ═══════════════════ */}
+                {tab === "templates" && (
+                  <>
+                    <div className="flex items-center justify-between px-0.5">
+                      <div>
+                        <h3 className="text-xs font-semibold text-foreground">精选收银台模板</h3>
+                        <p className="text-[11px] text-muted-foreground">
+                          8 套独立版式气质，点击即刻切换
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      {CHECKOUT_STYLE_PRESETS.map((preset) => {
+                        const active =
+                          display.checkout_desktop_layout === preset.patch.checkout_desktop_layout &&
+                          display.checkout_brand_accent === preset.patch.checkout_brand_accent &&
+                          display.checkout_brand_color === (preset.patch.checkout_brand_color ?? null) &&
+                          display.checkout_surface_style === preset.patch.checkout_surface_style;
+                        return (
+                          <Button
+                            key={preset.id}
+                            type="button"
+                            variant="ghost"
+                            disabled={disabled}
+                            aria-pressed={active}
+                            onClick={() => patch(preset.patch)}
+                            className={cn(
+                              "flex h-auto w-full flex-col items-stretch justify-start gap-1.5 rounded-xl border p-1.5 text-left font-normal whitespace-normal transition-all",
+                              active
+                                ? "border-foreground bg-accent/55 ring-1 ring-foreground/20 hover:bg-accent/65"
+                                : "border-border bg-card hover:border-foreground/30 hover:bg-muted/35",
+                            )}
+                          >
+                            <PresetThumbnail preset={preset} />
+                            <div className="flex flex-col gap-0.5 px-0.5">
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="truncate text-xs font-semibold text-foreground">
+                                  {preset.name}
+                                </span>
+                                <span className="shrink-0 rounded bg-muted px-1 py-px text-[9.5px] font-medium text-muted-foreground">
+                                  {preset.tag}
+                                </span>
+                              </div>
+                              <span className="truncate text-[10.5px] text-muted-foreground">
+                                {preset.summary}
+                              </span>
+                            </div>
+                          </Button>
+                        );
+                      })}
+                    </div>
+
+                    <section className={sectionCls("theme_mode")} data-inspector-section="theme_mode">
+                      <h3 className="text-xs font-semibold text-foreground">默认明暗模式</h3>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {CHECKOUT_THEME_MODES.map((mode) => (
+                          <Button
+                            key={mode}
+                            type="button"
+                            variant="ghost"
+                            size="xs"
+                            disabled={disabled}
+                            aria-pressed={display.checkout_theme_mode === mode}
+                            onClick={() => patch({ checkout_theme_mode: mode })}
+                            className={cn(
+                              "h-auto w-full rounded-md border px-2 py-1.5 text-xs font-medium transition-colors",
+                              display.checkout_theme_mode === mode
+                                ? "border-foreground bg-accent text-foreground hover:bg-accent"
+                                : "border-border bg-card text-muted-foreground hover:bg-muted/40 hover:text-foreground",
+                            )}
+                          >
+                            {CHECKOUT_THEME_MODE_LABELS[mode]}
+                          </Button>
+                        ))}
+                      </div>
+                      <div className="flex items-center justify-between gap-2 pt-1">
+                        <FieldLabel
+                          htmlFor={`${idPrefix}-show-theme-toggle`}
+                          className="text-xs font-normal text-muted-foreground"
+                        >
+                          允许买家右上角手动切换浅/深色
+                        </FieldLabel>
+                        <Switch
+                          id={`${idPrefix}-show-theme-toggle`}
+                          checked={display.checkout_show_theme_toggle}
+                          disabled={disabled}
+                          onCheckedChange={(c) => patch({ checkout_show_theme_toggle: Boolean(c) })}
+                        />
+                      </div>
+                    </section>
+                  </>
+                )}
+
+                {/* ═══════════════════ RAIL 2: 版式与积木编排 ═══════════════════ */}
+                {tab === "layout" && (
+                  <>
+                    <section className={sectionCls("layout")} data-inspector-section="layout">
+                      <h3 className="text-xs font-semibold text-foreground">页面版式骨架</h3>
+                      <div className="grid grid-cols-2 gap-2">
+                        {CHECKOUT_DESKTOP_LAYOUTS.map((layout) => {
+                          const active = display.checkout_desktop_layout === layout;
+                          return (
+                            <Button
+                              key={layout}
+                              type="button"
+                              variant="ghost"
+                              disabled={disabled}
+                              aria-pressed={active}
+                              onClick={() => patch({ checkout_desktop_layout: layout })}
+                              className={cn(
+                                "flex h-auto w-full flex-col items-stretch justify-start gap-1.5 rounded-lg border p-2 text-left font-normal whitespace-normal transition-colors",
+                                active
+                                  ? "border-foreground bg-accent/60 text-foreground hover:bg-accent/70"
+                                  : "border-border bg-card text-muted-foreground hover:bg-muted/40 hover:text-foreground",
+                              )}
+                            >
+                              <LayoutWireframe layout={layout} />
+                              <div className="flex flex-col gap-0.5">
+                                <span className="flex items-center justify-between text-xs font-semibold text-foreground">
+                                  <span>{CHECKOUT_DESKTOP_LAYOUT_LABELS[layout]}</span>
+                                  {active && <CheckIcon className="size-3" aria-hidden="true" />}
+                                </span>
+                                <span className="line-clamp-1 text-[10px] text-muted-foreground">
+                                  {CHECKOUT_DESKTOP_LAYOUT_DESCRIPTIONS[layout]}
+                                </span>
+                              </div>
+                            </Button>
+                          );
+                        })}
+                      </div>
+
+                      {(display.checkout_desktop_layout === "split" ||
+                        display.checkout_desktop_layout === "showcase") && (
+                        <div className="flex items-center justify-between border-t border-border/60 pt-2.5">
+                          <FieldLabel
+                            htmlFor={`${idPrefix}-split-reverse`}
+                            className="text-xs font-normal text-muted-foreground"
+                          >
+                            左右分栏互换（左付款 · 右订单）
+                          </FieldLabel>
+                          <Switch
+                            id={`${idPrefix}-split-reverse`}
+                            checked={display.checkout_split_reverse}
+                            disabled={disabled}
+                            onCheckedChange={(c) => patch({ checkout_split_reverse: Boolean(c) })}
+                          />
+                        </div>
+                      )}
+                    </section>
+
+                    <section className={sectionCls("spacing")} data-inspector-section="spacing">
+                      <h3 className="text-xs font-semibold text-foreground">空间比例与留白</h3>
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div className="flex flex-col gap-1">
+                          <span className="text-[11px] text-muted-foreground">舞台宽度</span>
+                          <div className="grid grid-cols-3 gap-1">
+                            {CHECKOUT_CARD_WIDTHS.map((w) => (
+                              <Button
+                                key={w}
+                                type="button"
+                                variant="ghost"
+                                size="xs"
+                                disabled={disabled}
+                                aria-pressed={display.checkout_card_width === w}
+                                onClick={() => patch({ checkout_card_width: w })}
+                                className={cn(
+                                  "h-auto w-full rounded-md border px-1 py-1 text-[11px] font-medium",
+                                  display.checkout_card_width === w
+                                    ? "border-foreground bg-accent text-foreground"
+                                    : "border-border bg-card text-muted-foreground hover:bg-muted/40",
+                                )}
+                              >
+                                {CHECKOUT_CARD_WIDTH_LABELS[w]}
+                              </Button>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="flex flex-col gap-1">
+                          <span className="text-[11px] text-muted-foreground">内容密度</span>
+                          <div className="grid grid-cols-3 gap-1">
+                            {CHECKOUT_DENSITIES.map((d) => (
+                              <Button
+                                key={d}
+                                type="button"
+                                variant="ghost"
+                                size="xs"
+                                disabled={disabled}
+                                aria-pressed={display.checkout_density === d}
+                                onClick={() => patch({ checkout_density: d })}
+                                className={cn(
+                                  "h-auto w-full rounded-md border px-1 py-1 text-[11px] font-medium",
+                                  display.checkout_density === d
+                                    ? "border-foreground bg-accent text-foreground"
+                                    : "border-border bg-card text-muted-foreground hover:bg-muted/40",
+                                )}
+                              >
+                                {CHECKOUT_DENSITY_LABELS[d]}
+                              </Button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    </section>
+
+                    <section className={sectionCls("blocks")} data-inspector-section="blocks">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-xs font-semibold text-foreground">页面积木拖拽编排</h3>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          disabled={disabled}
+                          className="h-auto px-1.5 py-0.5 text-[11px] text-muted-foreground"
+                          onClick={() =>
+                            patch({
+                              checkout_summary_blocks: [...DEFAULT_CHECKOUT_SUMMARY_BLOCKS],
+                              checkout_payment_blocks: [...DEFAULT_CHECKOUT_PAYMENT_BLOCKS],
+                            })
+                          }
+                        >
+                          <RotateCcwIcon data-icon="inline-start" aria-hidden="true" />
+                          复位
+                        </Button>
+                      </div>
+                      <StudioBlockComposer
+                        title="订单与信任区积木"
+                        items={summaryBlockItems}
+                        disabled={disabled}
+                        onReorder={(next) => patch({ checkout_summary_blocks: next })}
+                      />
+                      <StudioBlockComposer
+                        title="付款主区积木"
+                        items={paymentBlockItems}
+                        disabled={disabled}
+                        onReorder={(next) => patch({ checkout_payment_blocks: next })}
+                      />
+                    </section>
+                  </>
+                )}
+
+                {/* ═══════════════════ RAIL 3: 色彩、质感与二维码 ═══════════════════ */}
+                {tab === "style" && (
+                  <>
+                    <section className={sectionCls("colors")} data-inspector-section="colors">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-xs font-semibold text-foreground">品牌主色与渐变副色</h3>
+                        {(display.checkout_brand_color || display.checkout_brand_secondary_color) &&
+                          !disabled && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              onClick={() =>
+                                patch({
+                                  checkout_brand_color: null,
+                                  checkout_brand_secondary_color: null,
+                                  checkout_brand_accent: "default",
+                                })
+                              }
+                              className="h-auto px-1 py-0 text-[11px] font-normal text-muted-foreground hover:bg-transparent hover:text-foreground"
+                            >
+                              恢复默认
+                            </Button>
+                          )}
+                      </div>
+
+                      {/* Designer Circular Color Swatch Matrix */}
+                      <div className="grid grid-cols-5 gap-1.5">
+                        {DESIGNER_HEX_SWATCHES.map((swatch) => {
+                          const active = display.checkout_brand_color === swatch.hex;
+                          return (
+                            <Button
+                              key={swatch.hex}
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              disabled={disabled}
+                              aria-label={`选择品牌色 ${swatch.label}`}
+                              aria-pressed={active}
+                              title={`${swatch.label} (${swatch.hex})`}
+                              onClick={() =>
+                                patch({
+                                  checkout_brand_color: swatch.hex,
+                                  checkout_brand_accent: "default",
+                                })
+                              }
+                              className={cn(
+                                "h-8 w-full justify-center rounded-lg border p-1 transition-all",
+                                active
+                                  ? "border-foreground bg-accent ring-1 ring-foreground/25"
+                                  : "border-border/70 bg-card hover:border-foreground/35",
+                              )}
+                            >
+                              <ColorSwatchDot hex={swatch.hex} />
+                            </Button>
+                          );
+                        })}
+                      </div>
+
+                      {/* Primary + Secondary Gradient Hex Pickers */}
+                      <div className="grid grid-cols-2 gap-2 pt-0.5">
+                        <div className="flex flex-col gap-1">
+                          <span className="text-[11px] text-muted-foreground">主色 HEX</span>
+                          <div className="flex items-center gap-1.5">
+                            <Input
+                              type="color"
+                              aria-label="自定义品牌主色取色器"
+                              value={display.checkout_brand_color ?? "#1677ff"}
+                              disabled={disabled}
+                              onChange={(e) => {
+                                const hex = normalizeCheckoutHexColor(e.target.value);
+                                if (hex) patch({ checkout_brand_color: hex });
+                              }}
+                              className="checkout-color-input size-7 shrink-0 cursor-pointer rounded border border-border bg-transparent p-0.5 md:h-7"
+                            />
+                            <Input
+                              value={brandHexInput}
+                              disabled={disabled}
+                              placeholder="#1677ff"
+                              maxLength={7}
+                              aria-label="自定义品牌主色十六进制色值"
+                              className="h-7 font-mono text-[11px]"
+                              onChange={(e) => {
+                                const next = e.target.value;
+                                setBrandHexInput(next);
+                                if (next.trim() === "") {
+                                  patch({ checkout_brand_color: null });
+                                } else {
+                                  const normalized = normalizeCheckoutHexColor(next);
+                                  if (normalized) patch({ checkout_brand_color: normalized });
+                                }
+                              }}
+                            />
+                          </div>
+                        </div>
+                        <div className="flex flex-col gap-1">
+                          <span className="flex items-center justify-between text-[11px] text-muted-foreground">
+                            <span>渐变副色</span>
+                            {display.checkout_brand_secondary_color && !disabled && (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="xs"
+                                onClick={() => patch({ checkout_brand_secondary_color: null })}
+                                className="h-auto px-1 py-0 text-[10px] font-normal text-muted-foreground"
+                              >
+                                自动
+                              </Button>
+                            )}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <Input
+                              type="color"
+                              aria-label="自定义渐变副色"
+                              value={display.checkout_brand_secondary_color ?? "#0284c7"}
+                              disabled={disabled}
+                              onChange={(e) => {
+                                const hex = normalizeCheckoutHexColor(e.target.value);
+                                if (hex) patch({ checkout_brand_secondary_color: hex });
+                              }}
+                              className="checkout-color-input size-7 shrink-0 cursor-pointer rounded border border-border bg-transparent p-0.5 md:h-7"
+                            />
+                            <Input
+                              value={secondaryHexInput}
+                              disabled={disabled}
+                              placeholder="自动推导"
+                              maxLength={7}
+                              aria-label="自定义渐变副色十六进制色值"
+                              className="h-7 font-mono text-[11px]"
+                              onChange={(e) => {
+                                const next = e.target.value;
+                                setSecondaryHexInput(next);
+                                if (next.trim() === "") {
+                                  patch({ checkout_brand_secondary_color: null });
+                                } else {
+                                  const normalized = normalizeCheckoutHexColor(next);
+                                  if (normalized) patch({ checkout_brand_secondary_color: normalized });
+                                }
+                              }}
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      {customBrandContrast && (
+                        <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                          <ColorSwatchDot hex={customBrandContrast.light.primary} />
+                          <span>
+                            WCAG AA 自动对比度 · 浅 {customBrandContrast.light.primaryContrast}:1 / 深{" "}
+                            {customBrandContrast.dark.primaryContrast}:1
+                          </span>
+                        </p>
+                      )}
+
+                      {/* Compact fallback curated accents disclosure */}
+                      <Disclosure label="预设语义色板（可选）">
+                        <div className="flex flex-wrap gap-1.5">
+                          {CHECKOUT_BRAND_ACCENTS.map((accent) => {
+                            const active =
+                              !display.checkout_brand_color &&
+                              display.checkout_brand_accent === accent;
+                            return (
+                              <Button
+                                key={accent}
+                                type="button"
+                                variant="ghost"
+                                size="xs"
+                                disabled={disabled}
+                                aria-pressed={active}
+                                onClick={() =>
+                                  patch({ checkout_brand_accent: accent, checkout_brand_color: null })
+                                }
+                                className={cn(
+                                  "h-auto gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium",
+                                  active
+                                    ? "border-foreground bg-accent text-foreground"
+                                    : "border-border bg-card text-muted-foreground",
+                                )}
+                              >
+                                <span
+                                  data-accent-swatch={accent}
+                                  aria-hidden="true"
+                                  className="inline-block size-2.5 rounded-full ring-1 ring-foreground/15 ring-inset"
+                                />
+                                <span>{CHECKOUT_BRAND_ACCENT_LABELS[accent]}</span>
+                              </Button>
+                            );
+                          })}
+                        </div>
+                      </Disclosure>
+                    </section>
+
+                    <section className={sectionCls("surface")} data-inspector-section="surface">
+                      <h3 className="text-xs font-semibold text-foreground">画布氛围与底色</h3>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {CHECKOUT_SURFACE_STYLES.map((style) => (
+                          <Button
+                            key={style}
+                            type="button"
+                            variant="ghost"
+                            size="xs"
+                            disabled={disabled}
+                            aria-pressed={display.checkout_surface_style === style}
+                            onClick={() => patch({ checkout_surface_style: style })}
+                            className={cn(
+                              "h-auto w-full rounded-md border px-2 py-1.5 text-[11px] font-medium transition-colors",
+                              display.checkout_surface_style === style
+                                ? "border-foreground bg-accent text-foreground hover:bg-accent"
+                                : "border-border bg-card text-muted-foreground hover:bg-muted/40 hover:text-foreground",
+                            )}
+                          >
+                            {CHECKOUT_SURFACE_STYLE_LABELS[style]}
+                          </Button>
+                        ))}
+                      </div>
+                      <div className="grid grid-cols-2 gap-2 pt-1">
+                        <div className="flex flex-col gap-1">
+                          <span className="flex items-center justify-between text-[11px] text-muted-foreground">
+                            <span>浅色底色</span>
+                            {display.checkout_bg_color_light && !disabled && (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="xs"
+                                onClick={() => patch({ checkout_bg_color_light: null })}
+                                className="h-auto px-1 py-0 text-[10px] font-normal text-muted-foreground"
+                              >
+                                清除
+                              </Button>
+                            )}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <Input
+                              type="color"
+                              aria-label="自定义浅色底色"
+                              value={display.checkout_bg_color_light ?? "#f5f5f5"}
+                              disabled={disabled}
+                              onChange={(e) => {
+                                const hex = normalizeCheckoutHexColor(e.target.value);
+                                if (hex) patch({ checkout_bg_color_light: hex });
+                              }}
+                              className="checkout-color-input size-7 shrink-0 cursor-pointer rounded border border-border bg-transparent p-0.5 md:h-7"
+                            />
+                            <Input
+                              value={bgLightInput}
+                              disabled={disabled}
+                              placeholder="默认"
+                              maxLength={7}
+                              className="h-7 font-mono text-[11px]"
+                              onChange={(e) => {
+                                setBgLightInput(e.target.value);
+                                if (!e.target.value.trim()) patch({ checkout_bg_color_light: null });
+                                else {
+                                  const hex = normalizeCheckoutHexColor(e.target.value);
+                                  if (hex) patch({ checkout_bg_color_light: hex });
+                                }
+                              }}
+                            />
+                          </div>
+                        </div>
+                        <div className="flex flex-col gap-1">
+                          <span className="flex items-center justify-between text-[11px] text-muted-foreground">
+                            <span>深色底色</span>
+                            {display.checkout_bg_color_dark && !disabled && (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="xs"
+                                onClick={() => patch({ checkout_bg_color_dark: null })}
+                                className="h-auto px-1 py-0 text-[10px] font-normal text-muted-foreground"
+                              >
+                                清除
+                              </Button>
+                            )}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <Input
+                              type="color"
+                              aria-label="自定义深色底色"
+                              value={display.checkout_bg_color_dark ?? "#0d1117"}
+                              disabled={disabled}
+                              onChange={(e) => {
+                                const hex = normalizeCheckoutHexColor(e.target.value);
+                                if (hex) patch({ checkout_bg_color_dark: hex });
+                              }}
+                              className="checkout-color-input size-7 shrink-0 cursor-pointer rounded border border-border bg-transparent p-0.5 md:h-7"
+                            />
+                            <Input
+                              value={bgDarkInput}
+                              disabled={disabled}
+                              placeholder="默认"
+                              maxLength={7}
+                              className="h-7 font-mono text-[11px]"
+                              onChange={(e) => {
+                                setBgDarkInput(e.target.value);
+                                if (!e.target.value.trim()) patch({ checkout_bg_color_dark: null });
+                                else {
+                                  const hex = normalizeCheckoutHexColor(e.target.value);
+                                  if (hex) patch({ checkout_bg_color_dark: hex });
+                                }
+                              }}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    </section>
+
+                    <section className={sectionCls("style_tokens")} data-inspector-section="style_tokens">
+                      <h3 className="text-xs font-semibold text-foreground">卡片、排印与按钮</h3>
+                      <div className="flex flex-col gap-2.5">
+                        <div className="flex flex-col gap-1">
+                          <span className="text-[11px] text-muted-foreground">卡片材质</span>
+                          <div className="grid grid-cols-4 gap-1">
+                            {CHECKOUT_CARD_STYLES.map((c) => (
+                              <Button
+                                key={c}
+                                type="button"
+                                variant="ghost"
+                                size="xs"
+                                disabled={disabled}
+                                aria-pressed={display.checkout_card_style === c}
+                                onClick={() => patch({ checkout_card_style: c })}
+                                className={cn(
+                                  "h-auto w-full rounded-md border px-1.5 py-1 text-[11px] font-medium",
+                                  display.checkout_card_style === c
+                                    ? "border-foreground bg-accent text-foreground"
+                                    : "border-border bg-card text-muted-foreground hover:bg-muted/40",
+                                )}
+                              >
+                                {CHECKOUT_CARD_STYLE_LABELS[c]}
+                              </Button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <div className="flex flex-col gap-1">
+                            <span className="text-[11px] text-muted-foreground">圆角尺度</span>
+                            <div className="grid grid-cols-3 gap-1">
+                              {CHECKOUT_CORNER_STYLES.map((c) => (
+                                <Button
+                                  key={c}
+                                  type="button"
+                                  variant="ghost"
+                                  size="xs"
+                                  disabled={disabled}
+                                  aria-pressed={display.checkout_corner_style === c}
+                                  onClick={() => patch({ checkout_corner_style: c })}
+                                  className={cn(
+                                    "h-auto w-full rounded-md border px-1 py-1 text-[11px] font-medium",
+                                    display.checkout_corner_style === c
+                                      ? "border-foreground bg-accent text-foreground"
+                                      : "border-border bg-card text-muted-foreground hover:bg-muted/40",
+                                  )}
+                                >
+                                  {c === "sharp" ? "利落" : c === "rounded" ? "标准" : "柔和"}
+                                </Button>
+                              ))}
+                            </div>
+                          </div>
+                          <div className="flex flex-col gap-1">
+                            <span className="text-[11px] text-muted-foreground">字体风格</span>
+                            <div className="grid grid-cols-3 gap-1">
+                              {CHECKOUT_FONT_STYLES.map((f) => (
+                                <Button
+                                  key={f}
+                                  type="button"
+                                  variant="ghost"
+                                  size="xs"
+                                  disabled={disabled}
+                                  aria-pressed={display.checkout_font_style === f}
+                                  onClick={() => patch({ checkout_font_style: f })}
+                                  className={cn(
+                                    "h-auto w-full rounded-md border px-1 py-1 text-[11px] font-medium",
+                                    display.checkout_font_style === f
+                                      ? "border-foreground bg-accent text-foreground"
+                                      : "border-border bg-card text-muted-foreground hover:bg-muted/40",
+                                  )}
+                                >
+                                  {f === "sans" ? "无衬线" : f === "serif" ? "衬线" : "等宽"}
+                                </Button>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-col gap-1">
+                          <span className="text-[11px] text-muted-foreground">应付金额强调</span>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            {CHECKOUT_AMOUNT_EMPHASES.map((em) => (
+                              <Button
+                                key={em}
+                                type="button"
+                                variant="ghost"
+                                size="xs"
+                                disabled={disabled}
+                                aria-pressed={display.checkout_amount_emphasis === em}
+                                onClick={() => patch({ checkout_amount_emphasis: em })}
+                                className={cn(
+                                  "h-auto w-full rounded-md border px-2 py-1 text-[11px] font-medium",
+                                  display.checkout_amount_emphasis === em
+                                    ? "border-foreground bg-accent text-foreground"
+                                    : "border-border bg-card text-muted-foreground hover:bg-muted/40",
+                                )}
+                              >
+                                {CHECKOUT_AMOUNT_EMPHASIS_LABELS[em]}
+                              </Button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-col gap-1">
+                          <span className="text-[11px] text-muted-foreground">主按钮风格</span>
+                          <div className="grid grid-cols-4 gap-1">
+                            {CHECKOUT_BUTTON_STYLES.map((b) => (
+                              <Button
+                                key={b}
+                                type="button"
+                                variant="ghost"
+                                size="xs"
+                                disabled={disabled}
+                                aria-pressed={display.checkout_button_style === b}
+                                onClick={() => patch({ checkout_button_style: b })}
+                                className={cn(
+                                  "h-auto w-full rounded-md border px-1.5 py-1 text-[11px] font-medium",
+                                  display.checkout_button_style === b
+                                    ? "border-foreground bg-accent text-foreground"
+                                    : "border-border bg-card text-muted-foreground hover:bg-muted/40",
+                                )}
+                              >
+                                {CHECKOUT_BUTTON_STYLE_LABELS[b]
+                                  .replace("经典", "")
+                                  .replace("品牌", "")
+                                  .replace("轻透", "")
+                                  .replace("线性", "")}
+                              </Button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between pt-0.5">
+                          <FieldLabel htmlFor={`${idPrefix}-pill`} className="text-xs font-normal text-muted-foreground">
+                            按钮全圆角胶囊造型
+                          </FieldLabel>
+                          <Switch
+                            id={`${idPrefix}-pill`}
+                            checked={display.checkout_button_pill}
+                            disabled={disabled}
+                            onCheckedChange={(c) => patch({ checkout_button_pill: Boolean(c) })}
+                          />
+                        </div>
+                      </div>
+                    </section>
+
+                    <section className={sectionCls("qr")} data-inspector-section="qr">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-xs font-semibold text-foreground">付款二维码美化</h3>
+                        {display.checkout_qr_center_badge !== "none" && (
+                          <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
+                            ECC-H 高容错
+                          </Badge>
+                        )}
+                      </div>
+                      <div className="flex flex-col gap-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs text-muted-foreground">码点样式</span>
+                          <div className="inline-flex rounded-md border border-border bg-muted/40 p-0.5">
+                            {CHECKOUT_QR_DOT_STYLES.map((dot) => (
+                              <Button
+                                key={dot}
+                                type="button"
+                                variant="ghost"
+                                size="xs"
+                                disabled={disabled}
+                                aria-pressed={display.checkout_qr_dot_style === dot}
+                                onClick={() => patch({ checkout_qr_dot_style: dot })}
+                                className={cn(
+                                  "h-auto rounded px-2 py-0.5 text-[11px] font-medium",
+                                  display.checkout_qr_dot_style === dot
+                                    ? "bg-background text-foreground shadow-xs"
+                                    : "text-muted-foreground",
+                                )}
+                              >
+                                {CHECKOUT_QR_DOT_STYLE_LABELS[dot]}
+                              </Button>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs text-muted-foreground">中心角标</span>
+                          <div className="inline-flex rounded-md border border-border bg-muted/40 p-0.5">
+                            {CHECKOUT_QR_CENTER_BADGES.map((badge) => (
+                              <Button
+                                key={badge}
+                                type="button"
+                                variant="ghost"
+                                size="xs"
+                                disabled={disabled}
+                                aria-pressed={display.checkout_qr_center_badge === badge}
+                                onClick={() => patch({ checkout_qr_center_badge: badge })}
+                                className={cn(
+                                  "h-auto rounded px-2 py-0.5 text-[11px] font-medium",
+                                  display.checkout_qr_center_badge === badge
+                                    ? "bg-background text-foreground shadow-xs"
+                                    : "text-muted-foreground",
+                                )}
+                              >
+                                {CHECKOUT_QR_CENTER_BADGE_LABELS[badge]}
+                              </Button>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs text-muted-foreground">二维码外框</span>
+                          <div className="inline-flex rounded-md border border-border bg-muted/40 p-0.5">
+                            {CHECKOUT_QR_FRAME_STYLES.map((frame) => (
+                              <Button
+                                key={frame}
+                                type="button"
+                                variant="ghost"
+                                size="xs"
+                                disabled={disabled}
+                                aria-pressed={display.checkout_qr_frame_style === frame}
+                                onClick={() => patch({ checkout_qr_frame_style: frame })}
+                                className={cn(
+                                  "h-auto rounded px-2 py-0.5 text-[11px] font-medium",
+                                  display.checkout_qr_frame_style === frame
+                                    ? "bg-background text-foreground shadow-xs"
+                                    : "text-muted-foreground",
+                                )}
+                              >
+                                {CHECKOUT_QR_FRAME_STYLE_LABELS[frame]}
+                              </Button>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs text-muted-foreground">二维码尺寸</span>
+                          <div className="inline-flex rounded-md border border-border bg-muted/40 p-0.5">
+                            {CHECKOUT_QR_SIZES.map((sz) => (
+                              <Button
+                                key={sz}
+                                type="button"
+                                variant="ghost"
+                                size="xs"
+                                disabled={disabled}
+                                aria-pressed={display.checkout_qr_size === sz}
+                                onClick={() => patch({ checkout_qr_size: sz })}
+                                className={cn(
+                                  "h-auto rounded px-2 py-0.5 text-[11px] font-medium",
+                                  display.checkout_qr_size === sz
+                                    ? "bg-background text-foreground shadow-xs"
+                                    : "text-muted-foreground",
+                                )}
+                              >
+                                {CHECKOUT_QR_SIZE_LABELS[sz]}
+                              </Button>
+                            ))}
+                          </div>
+                        </div>
+                        {/* QR Foreground Color */}
+                        <div className="flex flex-col gap-1 border-t border-border/60 pt-2">
+                          <span className="flex items-center justify-between text-[11px] text-muted-foreground">
+                            <span>码点前景色（自动 ≥ 8:1 保障扫码率）</span>
+                            {display.checkout_qr_fg_color && !disabled && (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="xs"
+                                onClick={() => patch({ checkout_qr_fg_color: null })}
+                                className="h-auto px-1 py-0 text-[10px] font-normal text-muted-foreground"
+                              >
+                                恢复炭黑
+                              </Button>
+                            )}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <Input
+                              type="color"
+                              aria-label="自定义二维码前景色"
+                              value={display.checkout_qr_fg_color ?? "#2f2f2c"}
+                              disabled={disabled}
+                              onChange={(e) => {
+                                const hex = normalizeCheckoutHexColor(e.target.value);
+                                if (hex) patch({ checkout_qr_fg_color: hex });
+                              }}
+                              className="checkout-color-input size-7 shrink-0 cursor-pointer rounded border border-border bg-transparent p-0.5 md:h-7"
+                            />
+                            <Input
+                              value={qrFgInput}
+                              disabled={disabled}
+                              placeholder="默认 #2f2f2c"
+                              maxLength={7}
+                              aria-label="自定义二维码前景色十六进制色值"
+                              className="h-7 flex-1 font-mono text-[11px]"
+                              onChange={(e) => {
+                                setQrFgInput(e.target.value);
+                                if (!e.target.value.trim()) patch({ checkout_qr_fg_color: null });
+                                else {
+                                  const hex = normalizeCheckoutHexColor(e.target.value);
+                                  if (hex) patch({ checkout_qr_fg_color: hex });
+                                }
+                              }}
+                            />
+                            {calibratedQrFg && (
+                              <ColorSwatchDot hex={calibratedQrFg} />
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </section>
+                  </>
+                )}
+
+                {/* ═══════════════════ RAIL 4: 品牌素材与图片 ═══════════════════ */}
+                {tab === "assets" && (
+                  <>
+                    <section className={sectionCls("logo")} data-inspector-section="logo">
+                      <h3 className="text-xs font-semibold text-foreground">商户 Logo 与形态</h3>
+                      <div className="flex items-center justify-between gap-2.5">
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <div className="flex size-11 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-border bg-muted/40">
+                            {logoBlobUrl ? (
+                              <img
+                                src={logoBlobUrl}
+                                alt="商户 Logo"
+                                className="block size-full object-contain"
+                              />
+                            ) : (
+                              <ImageIcon className="size-4 text-muted-foreground" aria-hidden="true" />
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-xs font-medium text-foreground">
+                              {display.checkout_logo_png_base64 ? "已配置自定义 Logo" : "使用系统默认图标"}
+                            </p>
+                            <p className="text-[11px] text-muted-foreground">
+                              PNG / JPG / WebP，自动压缩 ≤ 24 KB
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <Input
+                            ref={logoInputRef}
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp"
+                            className="sr-only"
+                            disabled={disabled || logoBusy}
+                            onChange={(e) => void handleLogoUpload(e.target.files?.[0])}
+                          />
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            disabled={disabled || logoBusy}
+                            onClick={() => logoInputRef.current?.click()}
+                          >
+                            <UploadIcon data-icon="inline-start" aria-hidden="true" />
+                            <ButtonBusyContent pending={logoBusy}>
+                              {display.checkout_logo_png_base64 ? "更换" : "上传"}
+                            </ButtonBusyContent>
+                          </Button>
+                          {display.checkout_logo_png_base64 && !disabled && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-xs"
+                              aria-label="移除商户 Logo"
+                              onClick={() => patch({ checkout_logo_png_base64: null })}
+                            >
+                              <Trash2Icon className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-2">
+                        <span className="text-xs text-muted-foreground">Logo 裁切形态</span>
+                        <div className="inline-flex rounded-md border border-border bg-muted/40 p-0.5">
+                          {CHECKOUT_LOGO_SHAPES.map((shape) => (
+                            <Button
+                              key={shape}
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              disabled={disabled}
+                              aria-pressed={display.checkout_logo_shape === shape}
+                              onClick={() => patch({ checkout_logo_shape: shape })}
+                              className={cn(
+                                "h-auto rounded px-2 py-0.5 text-[11px] font-medium",
+                                display.checkout_logo_shape === shape
+                                  ? "bg-background text-foreground shadow-xs"
+                                  : "text-muted-foreground",
+                              )}
+                            >
+                              {CHECKOUT_LOGO_SHAPE_LABELS[shape]}
+                            </Button>
+                          ))}
+                        </div>
+                      </div>
+                    </section>
+
+                    <section className={sectionCls("assets")} data-inspector-section="assets">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-xs font-semibold text-foreground">视觉素材与封面</h3>
+                        <span className="text-[11px] text-muted-foreground">支持横幅/展台封面</span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs text-muted-foreground">横幅标题对齐</span>
+                        <div className="inline-flex rounded-md border border-border bg-muted/40 p-0.5">
+                          {CHECKOUT_BANNER_ALIGNS.map((align) => (
+                            <Button
+                              key={align}
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              disabled={disabled}
+                              aria-pressed={display.checkout_banner_align === align}
+                              onClick={() => patch({ checkout_banner_align: align })}
+                              className={cn(
+                                "h-auto rounded px-2 py-0.5 text-[11px] font-medium",
+                                display.checkout_banner_align === align
+                                  ? "bg-background text-foreground shadow-xs"
+                                  : "text-muted-foreground",
+                              )}
+                            >
+                              {CHECKOUT_BANNER_ALIGN_LABELS[align]}
+                            </Button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="flex flex-col gap-2.5">
+                        <CheckoutAssetUploader
+                          ownerType={effectiveAssetOwner.ownerType}
+                          ownerId={effectiveAssetOwner.ownerId}
+                          kind="banner"
+                          ownVersion={ownAssets.banner_version}
+                          effectiveVersion={effectiveAssets.banner_version}
+                          disabled={disabled}
+                          onUploaded={refreshAssets}
+                          onDeleted={refreshAssets}
+                          bannerHeight={display.checkout_banner_height}
+                          onBannerHeightChange={(h) => patch({ checkout_banner_height: h })}
+                        />
+                        <CheckoutAssetUploader
+                          ownerType={effectiveAssetOwner.ownerType}
+                          ownerId={effectiveAssetOwner.ownerId}
+                          kind="background"
+                          ownVersion={ownAssets.background_version}
+                          effectiveVersion={effectiveAssets.background_version}
+                          disabled={disabled}
+                          onUploaded={refreshAssets}
+                          onDeleted={refreshAssets}
+                          bgBlur={display.checkout_bg_blur}
+                          onBgBlurChange={(b) => patch({ checkout_bg_blur: b })}
+                          bgOverlay={display.checkout_bg_overlay}
+                          onBgOverlayChange={(o) => patch({ checkout_bg_overlay: o })}
+                        />
+                        <CheckoutAssetUploader
+                          ownerType={effectiveAssetOwner.ownerType}
+                          ownerId={effectiveAssetOwner.ownerId}
+                          kind="support_qr"
+                          ownVersion={ownAssets.support_qr_version}
+                          effectiveVersion={effectiveAssets.support_qr_version}
+                          disabled={disabled}
+                          onUploaded={refreshAssets}
+                          onDeleted={refreshAssets}
+                          supportQrLabel={display.checkout_support_qr_label}
+                          onSupportQrLabelChange={(label) =>
+                            patch({ checkout_support_qr_label: label })
+                          }
+                        />
+                      </div>
+                    </section>
+                  </>
+                )}
+
+                {/* ═══════════════════ RAIL 5: 文案、开关与内容积木 ═══════════════════ */}
+                {tab === "content" && (
+                  <>
+                    {/* Brand & Footer */}
+                    <section className={sectionCls("brand")} data-inspector-section="brand">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-xs font-semibold text-foreground">品牌标识与页脚</h3>
+                        <Switch
+                          aria-label="显示收银台品牌栏"
+                          checked={display.checkout_show_brand}
+                          disabled={disabled}
+                          onCheckedChange={(c) => patch({ checkout_show_brand: Boolean(c) })}
+                        />
+                      </div>
+                      <div className="flex flex-col gap-2">
+                        <Field>
+                          <FieldLabel htmlFor={`${idPrefix}-name`} className="text-xs">
+                            收银台品牌名
+                          </FieldLabel>
+                          <Input
+                            id={`${idPrefix}-name`}
+                            value={display.checkout_name}
+                            disabled={disabled}
+                            maxLength={40}
+                            className="h-8 text-xs"
+                            onChange={(e) => patch({ checkout_name: e.target.value })}
+                          />
+                        </Field>
+                        <Field>
+                          <FieldLabel htmlFor={`${idPrefix}-subtitle`} className="text-xs">
+                            品牌副标题（可选）
+                          </FieldLabel>
+                          <Input
+                            id={`${idPrefix}-subtitle`}
+                            value={display.checkout_subtitle ?? ""}
+                            disabled={disabled}
+                            maxLength={CHECKOUT_SUBTITLE_MAX_LENGTH}
+                            placeholder="例如：官方安全收银 · 支付后秒级自动开通"
+                            className="h-8 text-xs"
+                            onChange={(e) => patch({ checkout_subtitle: e.target.value || null })}
+                          />
+                        </Field>
+                        <div className="grid grid-cols-2 gap-2">
+                          <Field>
+                            <FieldLabel htmlFor={`${idPrefix}-help-url`} className="text-xs">
+                              帮助 / 客服链接
+                            </FieldLabel>
+                            <Input
+                              id={`${idPrefix}-help-url`}
+                              value={display.checkout_help_url ?? ""}
+                              disabled={disabled}
+                              placeholder="https://..."
+                              className="h-8 text-xs"
+                              onChange={(e) => patch({ checkout_help_url: e.target.value || null })}
+                            />
+                          </Field>
+                          <Field>
+                            <FieldLabel htmlFor={`${idPrefix}-help-label`} className="text-xs">
+                              链接文案
+                            </FieldLabel>
+                            <Input
+                              id={`${idPrefix}-help-label`}
+                              value={display.checkout_help_label ?? ""}
+                              disabled={disabled}
+                              maxLength={CHECKOUT_HELP_LABEL_MAX_LENGTH}
+                              placeholder="商家帮助"
+                              className="h-8 text-xs"
+                              onChange={(e) => patch({ checkout_help_label: e.target.value || null })}
+                            />
+                          </Field>
+                        </div>
+                        <Field>
+                          <FieldLabel htmlFor={`${idPrefix}-footer-text`} className="text-xs">
+                            自定义页脚文字（可选）
+                          </FieldLabel>
+                          <Input
+                            id={`${idPrefix}-footer-text`}
+                            value={display.checkout_footer_text ?? ""}
+                            disabled={disabled}
+                            maxLength={CHECKOUT_FOOTER_TEXT_MAX_LENGTH}
+                            placeholder="例如：由某某品牌提供技术支持 · 7×24 自动发货"
+                            className="h-8 text-xs"
+                            onChange={(e) => patch({ checkout_footer_text: e.target.value || null })}
+                          />
+                        </Field>
+                      </div>
+                    </section>
+
+                    {/* Notice */}
+                    <section className={sectionCls("notice")} data-inspector-section="notice">
+                      <h3 className="text-xs font-semibold text-foreground">顶部公告提醒</h3>
+                      <div className="grid grid-cols-4 gap-1">
+                        {CHECKOUT_NOTICE_TONES.map((tone) => (
+                          <Button
+                            key={tone}
+                            type="button"
+                            variant="ghost"
+                            size="xs"
+                            disabled={disabled}
+                            aria-pressed={display.checkout_notice_tone === tone}
+                            onClick={() => patch({ checkout_notice_tone: tone })}
+                            className={cn(
+                              "h-auto w-full rounded-md border px-1 py-1 text-[10.5px] font-medium",
+                              display.checkout_notice_tone === tone
+                                ? "border-foreground bg-accent text-foreground"
+                                : "border-border bg-card text-muted-foreground hover:bg-muted/40",
+                            )}
+                          >
+                            {CHECKOUT_NOTICE_TONE_LABELS[tone].slice(0, 4)}
+                          </Button>
+                        ))}
+                      </div>
+                      <Textarea
+                        rows={2}
+                        value={display.checkout_notice ?? ""}
+                        disabled={disabled}
+                        maxLength={CHECKOUT_TEXT_MAX_LENGTH}
+                        placeholder="留空不显示。例如：请严格按页面金额付款，切勿修改小数尾数。"
+                        className="text-xs"
+                        onChange={(e) => patch({ checkout_notice: e.target.value || null })}
+                      />
+                    </section>
+
+                    {/* Order & Amount toggles */}
+                    <section className={sectionCls("order_meta")} data-inspector-section="order_meta">
+                      <h3 className="text-xs font-semibold text-foreground">订单与金额展示</h3>
+                      <div className="flex flex-col gap-2">
+                        {(
+                          [
+                            ["checkout_show_product_name", "显示商品名称"],
+                            ["checkout_show_merchant_order_no", "显示商家订单号"],
+                            ["checkout_show_countdown", "显示支付倒计时"],
+                            ["checkout_show_alipay_launch", "移动端显示「打开支付宝」按钮"],
+                          ] as const
+                        ).map(([key, label]) => (
+                          <div key={key} className="flex items-center justify-between gap-2">
+                            <FieldLabel htmlFor={`${idPrefix}-${key}`} className="text-xs font-normal">
+                              {label}
+                            </FieldLabel>
+                            <Switch
+                              id={`${idPrefix}-${key}`}
+                              checked={display[key]}
+                              disabled={disabled}
+                              onCheckedChange={(c) => patch({ [key]: Boolean(c) })}
+                            />
+                          </div>
+                        ))}
+                        <div className="flex flex-col gap-1.5 border-t border-border/60 pt-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <FieldLabel htmlFor={`${idPrefix}-adj`} className="text-xs font-normal">
+                              显示尾数微调明细与提醒
+                            </FieldLabel>
+                            <Switch
+                              id={`${idPrefix}-adj`}
+                              checked={display.checkout_show_amount_adjustment}
+                              disabled={disabled}
+                              onCheckedChange={(c) =>
+                                patch({ checkout_show_amount_adjustment: Boolean(c) })
+                              }
+                            />
+                          </div>
+                          {display.checkout_show_amount_adjustment && (
+                            <Input
+                              aria-label="尾数微调说明"
+                              value={display.checkout_adjustment_hint ?? ""}
+                              disabled={disabled}
+                              maxLength={CHECKOUT_TEXT_MAX_LENGTH}
+                              placeholder="留空默认「尾数微调 +{offset}」，支持 {amount} 与 {offset}"
+                              className="h-8 text-xs"
+                              onChange={(e) =>
+                                patch({ checkout_adjustment_hint: e.target.value || null })
+                              }
+                            />
+                          )}
+                        </div>
+                      </div>
+                    </section>
+
+                    {/* Payment Copy */}
+                    <section className={sectionCls("payment_copy")} data-inspector-section="payment_copy">
+                      <h3 className="text-xs font-semibold text-foreground">付款区标题与指引</h3>
+                      <div className="grid grid-cols-2 gap-2">
+                        <Field>
+                          <FieldLabel htmlFor={`${idPrefix}-pay-head`} className="text-xs">
+                            付款主标题
+                          </FieldLabel>
+                          <Input
+                            id={`${idPrefix}-pay-head`}
+                            value={display.checkout_pay_heading ?? ""}
+                            disabled={disabled}
+                            maxLength={CHECKOUT_PAY_HEADING_MAX_LENGTH}
+                            placeholder="支付宝付款"
+                            className="h-8 text-xs"
+                            onChange={(e) => patch({ checkout_pay_heading: e.target.value || null })}
+                          />
+                        </Field>
+                        <Field>
+                          <FieldLabel htmlFor={`${idPrefix}-query-btn`} className="text-xs">
+                            查询按钮文案
+                          </FieldLabel>
+                          <Input
+                            id={`${idPrefix}-query-btn`}
+                            value={display.checkout_query_button_label ?? ""}
+                            disabled={disabled}
+                            maxLength={CHECKOUT_QUERY_BUTTON_LABEL_MAX_LENGTH}
+                            placeholder="我已付款，查询状态"
+                            className="h-8 text-xs"
+                            onChange={(e) =>
+                              patch({ checkout_query_button_label: e.target.value || null })
+                            }
+                          />
+                        </Field>
+                      </div>
+                      <div className="flex flex-col gap-1.5 border-t border-border/60 pt-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <FieldLabel htmlFor={`${idPrefix}-instr-sw`} className="text-xs font-normal">
+                            显示扫码指引说明
+                          </FieldLabel>
+                          <Switch
+                            id={`${idPrefix}-instr-sw`}
+                            checked={display.checkout_show_payment_instructions}
+                            disabled={disabled}
+                            onCheckedChange={(c) =>
+                              patch({ checkout_show_payment_instructions: Boolean(c) })
+                            }
+                          />
+                        </div>
+                        {display.checkout_show_payment_instructions && (
+                          <Textarea
+                            rows={2}
+                            aria-label="扫码指引"
+                            value={display.checkout_payment_instructions ?? ""}
+                            disabled={disabled}
+                            maxLength={CHECKOUT_TEXT_MAX_LENGTH}
+                            placeholder="留空使用默认指引，可使用 {amount} 插入应付金额"
+                            className="text-xs"
+                            onChange={(e) =>
+                              patch({ checkout_payment_instructions: e.target.value || null })
+                            }
+                          />
+                        )}
+                      </div>
+                    </section>
+
+                    {/* Trust Badges */}
+                    <section className={sectionCls("trust_badges")} data-inspector-section="trust_badges">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-xs font-semibold text-foreground">
+                          信任标签 ({display.checkout_trust_badges.length}/{CHECKOUT_TRUST_BADGES_MAX_COUNT})
+                        </h3>
+                        {display.checkout_trust_badges.length < CHECKOUT_TRUST_BADGES_MAX_COUNT &&
+                          !disabled && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              onClick={() =>
+                                patch({
+                                  checkout_trust_badges: [
+                                    ...display.checkout_trust_badges,
+                                    "官方直连秒到账",
+                                  ],
+                                })
+                              }
+                            >
+                              <PlusIcon data-icon="inline-start" aria-hidden="true" />
+                              添加
+                            </Button>
+                          )}
+                      </div>
+                      {display.checkout_trust_badges.length === 0 ? (
+                        <p className="text-[11px] text-muted-foreground">
+                          例如「自动发货」「加密通道」「7×24 售后」。
+                        </p>
+                      ) : (
+                        <div className="flex flex-col gap-1.5">
+                          {display.checkout_trust_badges.map((badge, idx) => (
+                            <div key={idx} className="flex items-center gap-1.5">
+                              <Input
+                                value={badge}
+                                disabled={disabled}
+                                maxLength={CHECKOUT_TRUST_BADGE_MAX_LENGTH}
+                                aria-label={`信任标签 ${idx + 1}`}
+                                className="h-8 text-xs"
+                                onChange={(e) => {
+                                  const next = [...display.checkout_trust_badges];
+                                  next[idx] = e.target.value;
+                                  patch({ checkout_trust_badges: next });
+                                }}
+                              />
+                              {!disabled && (
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon-xs"
+                                  aria-label={`删除信任标签 ${idx + 1}`}
+                                  onClick={() =>
+                                    patch({
+                                      checkout_trust_badges: display.checkout_trust_badges.filter(
+                                        (_, i) => i !== idx,
+                                      ),
+                                    })
+                                  }
+                                >
+                                  <XIcon className="size-3.5" aria-hidden="true" />
+                                </Button>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </section>
+
+                    {/* Highlights */}
+                    <section className={sectionCls("highlights")} data-inspector-section="highlights">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-xs font-semibold text-foreground">
+                          权益 / 须知 ({display.checkout_highlights.length}/{CHECKOUT_HIGHLIGHTS_MAX_COUNT})
+                        </h3>
+                        {display.checkout_highlights.length < CHECKOUT_HIGHLIGHTS_MAX_COUNT &&
+                          !disabled && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              onClick={() =>
+                                patch({
+                                  checkout_highlights: [
+                                    ...display.checkout_highlights,
+                                    "付款确认后系统自动发放权益，无需人工审核",
+                                  ],
+                                })
+                              }
+                            >
+                              <PlusIcon data-icon="inline-start" aria-hidden="true" />
+                              添加
+                            </Button>
+                          )}
+                      </div>
+                      {display.checkout_highlights.length === 0 ? (
+                        <p className="text-[11px] text-muted-foreground">
+                          以清单形式展示商品包含的权益或重要购买须知。
+                        </p>
+                      ) : (
+                        <div className="flex flex-col gap-1.5">
+                          {display.checkout_highlights.map((item, idx) => (
+                            <div key={idx} className="flex items-center gap-1.5">
+                              <Input
+                                value={item}
+                                disabled={disabled}
+                                maxLength={CHECKOUT_HIGHLIGHT_MAX_LENGTH}
+                                aria-label={`权益条目 ${idx + 1}`}
+                                className="h-8 text-xs"
+                                onChange={(e) => {
+                                  const next = [...display.checkout_highlights];
+                                  next[idx] = e.target.value;
+                                  patch({ checkout_highlights: next });
+                                }}
+                              />
+                              {!disabled && (
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon-xs"
+                                  aria-label={`删除权益条目 ${idx + 1}`}
+                                  onClick={() =>
+                                    patch({
+                                      checkout_highlights: display.checkout_highlights.filter(
+                                        (_, i) => i !== idx,
+                                      ),
+                                    })
+                                  }
+                                >
+                                  <XIcon className="size-3.5" aria-hidden="true" />
+                                </Button>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </section>
+
+                    {/* FAQ */}
+                    <section className={sectionCls("faq")} data-inspector-section="faq">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-xs font-semibold text-foreground">
+                          折叠 FAQ ({display.checkout_faq.length}/{CHECKOUT_FAQ_MAX_COUNT})
+                        </h3>
+                        {display.checkout_faq.length < CHECKOUT_FAQ_MAX_COUNT && !disabled && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            onClick={() =>
+                              patch({
+                                checkout_faq: [
+                                  ...display.checkout_faq,
+                                  {
+                                    q: "为什么付款金额多了几分钱？",
+                                    a: "为确保系统在秒级内自动匹配您的订单，请严格按页面显示的实际金额支付。",
+                                  },
+                                ],
+                              })
+                            }
+                          >
+                            <PlusIcon data-icon="inline-start" aria-hidden="true" />
+                            添加
+                          </Button>
+                        )}
+                      </div>
+                      {display.checkout_faq.length === 0 ? (
+                        <p className="text-[11px] text-muted-foreground">
+                          以折叠手风琴解答高频疑问，降低人工客服压力。
+                        </p>
+                      ) : (
+                        <div className="flex flex-col gap-2">
+                          {display.checkout_faq.map((entry, idx) => (
+                            <div
+                              key={idx}
+                              className="flex flex-col gap-1.5 rounded-md border border-border bg-card p-2"
+                            >
+                              <div className="flex items-center gap-1.5">
+                                <Input
+                                  value={entry.q}
+                                  disabled={disabled}
+                                  maxLength={CHECKOUT_FAQ_QUESTION_MAX_LENGTH}
+                                  placeholder="问题标题"
+                                  aria-label={`问题 ${idx + 1}`}
+                                  className="h-7 text-xs font-medium"
+                                  onChange={(e) => {
+                                    const next = display.checkout_faq.map((row, i) =>
+                                      i === idx ? { ...row, q: e.target.value } : row,
+                                    );
+                                    patch({ checkout_faq: next });
+                                  }}
+                                />
+                                {!disabled && (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon-xs"
+                                    aria-label={`删除问答 ${idx + 1}`}
+                                    onClick={() =>
+                                      patch({
+                                        checkout_faq: display.checkout_faq.filter((_, i) => i !== idx),
+                                      })
+                                    }
+                                  >
+                                    <Trash2Icon className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                                  </Button>
+                                )}
+                              </div>
+                              <Textarea
+                                rows={2}
+                                value={entry.a}
+                                disabled={disabled}
+                                maxLength={CHECKOUT_FAQ_ANSWER_MAX_LENGTH}
+                                placeholder="回答内容"
+                                aria-label={`回答 ${idx + 1}`}
+                                className="text-xs"
+                                onChange={(e) => {
+                                  const next = display.checkout_faq.map((row, i) =>
+                                    i === idx ? { ...row, a: e.target.value } : row,
+                                  );
+                                  patch({ checkout_faq: next });
+                                }}
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </section>
+
+                    {/* Terminal States & Confirmed Guide */}
+                    <section className={sectionCls("terminal")} data-inspector-section="terminal">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-xs font-semibold text-foreground">付款成功专属引导卡</h3>
+                        <Switch
+                          aria-label="启用付款成功引导卡"
+                          checked={display.checkout_confirmed_guide !== null}
+                          disabled={disabled}
+                          onCheckedChange={(checked) =>
+                            patch({
+                              checkout_confirmed_guide: checked
+                                ? {
+                                    title: "权益已就绪，请前往查收",
+                                    body: "如未自动跳转，请点击下方按钮返回您的个人中心或订单页。",
+                                    cta_label: "前往订单中心",
+                                    cta_url: null,
+                                  }
+                                : null,
+                            })
+                          }
+                        />
+                      </div>
+                      {display.checkout_confirmed_guide && (
+                        <div className="flex flex-col gap-2">
+                          <Input
+                            value={display.checkout_confirmed_guide.title}
+                            disabled={disabled}
+                            maxLength={CHECKOUT_CONFIRMED_GUIDE_TITLE_MAX_LENGTH}
+                            placeholder="引导标题（必填）"
+                            className="h-8 text-xs"
+                            onChange={(e) =>
+                              patch({
+                                checkout_confirmed_guide: {
+                                  ...display.checkout_confirmed_guide!,
+                                  title: e.target.value,
+                                },
+                              })
+                            }
+                          />
+                          <Textarea
+                            rows={2}
+                            value={display.checkout_confirmed_guide.body ?? ""}
+                            disabled={disabled}
+                            maxLength={CHECKOUT_CONFIRMED_GUIDE_BODY_MAX_LENGTH}
+                            placeholder="补充说明（可选）"
+                            className="text-xs"
+                            onChange={(e) =>
+                              patch({
+                                checkout_confirmed_guide: {
+                                  ...display.checkout_confirmed_guide!,
+                                  body: e.target.value || null,
+                                },
+                              })
+                            }
+                          />
+                          <div className="grid grid-cols-2 gap-2">
+                            <Input
+                              value={display.checkout_confirmed_guide.cta_label ?? ""}
+                              disabled={disabled}
+                              maxLength={CHECKOUT_CONFIRMED_GUIDE_CTA_MAX_LENGTH}
+                              placeholder="按钮文字"
+                              className="h-8 text-xs"
+                              onChange={(e) =>
+                                patch({
+                                  checkout_confirmed_guide: {
+                                    ...display.checkout_confirmed_guide!,
+                                    cta_label: e.target.value || null,
+                                  },
+                                })
+                              }
+                            />
+                            <Input
+                              value={display.checkout_confirmed_guide.cta_url ?? ""}
+                              disabled={disabled}
+                              placeholder="https://..."
+                              className="h-8 text-xs"
+                              onChange={(e) =>
+                                patch({
+                                  checkout_confirmed_guide: {
+                                    ...display.checkout_confirmed_guide!,
+                                    cta_url: e.target.value || null,
+                                  },
+                                })
+                              }
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      <Disclosure variant="bordered" label="各终态提示文案（已付 / 过期 / 核实 / 关闭）">
+                        <div className="flex flex-col gap-2">
+                          <Field>
+                            <FieldLabel className="text-xs">付款成功说明</FieldLabel>
+                            <Input
+                              value={display.checkout_confirmed_detail ?? ""}
+                              disabled={disabled}
+                              maxLength={CHECKOUT_TEXT_MAX_LENGTH}
+                              placeholder="留空不显示额外说明"
+                              className="h-8 text-xs"
+                              onChange={(e) =>
+                                patch({ checkout_confirmed_detail: e.target.value || null })
+                              }
+                            />
+                          </Field>
+                          {(
+                            [
+                              ["checkout_show_expired_detail", "checkout_expired_detail", "已过期提示"],
+                              ["checkout_show_disputed_detail", "checkout_disputed_detail", "核实中提示"],
+                              ["checkout_show_closed_detail", "checkout_closed_detail", "已关闭提示"],
+                            ] as const
+                          ).map(([showKey, textKey, label]) => (
+                            <div key={showKey} className="flex flex-col gap-1.5">
+                              <div className="flex items-center justify-between">
+                                <span className="text-xs text-muted-foreground">{label}</span>
+                                <Switch
+                                  checked={display[showKey]}
+                                  disabled={disabled}
+                                  onCheckedChange={(c) => patch({ [showKey]: Boolean(c) })}
+                                />
+                              </div>
+                              {display[showKey] && (
+                                <Input
+                                  value={display[textKey] ?? ""}
+                                  disabled={disabled}
+                                  maxLength={CHECKOUT_TEXT_MAX_LENGTH}
+                                  placeholder="留空使用系统默认说明"
+                                  className="h-8 text-xs"
+                                  onChange={(e) => patch({ [textKey]: e.target.value || null })}
+                                />
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </Disclosure>
+                    </section>
+
+                    {/* Locale & Auto-Return */}
+                    <section className={sectionCls("locale_return")} data-inspector-section="locale_return">
+                      <h3 className="text-xs font-semibold text-foreground">语言与自动回跳</h3>
+                      <div className="flex flex-col gap-2">
+                        <Field>
+                          <FieldLabel htmlFor={`${idPrefix}-locale`} className="text-xs">
+                            默认界面语言
+                          </FieldLabel>
+                          <Select
+                            value={display.checkout_locale}
+                            disabled={disabled}
+                            items={CHECKOUT_LOCALES.map((code) => ({
+                              value: code,
+                              label: CHECKOUT_LOCALE_LABELS[code],
+                            }))}
+                            onValueChange={(v) => {
+                              if (typeof v === "string") {
+                                patch({ checkout_locale: v as CheckoutLocale });
+                              }
+                            }}
+                          >
+                            <SelectTrigger id={`${idPrefix}-locale`} className="h-8 text-xs">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectGroup>
+                                {CHECKOUT_LOCALES.map((code) => (
+                                  <SelectItem key={code} value={code}>
+                                    {CHECKOUT_LOCALE_LABELS[code]}
+                                  </SelectItem>
+                                ))}
+                              </SelectGroup>
+                            </SelectContent>
+                          </Select>
+                        </Field>
+                        <div className="flex items-center justify-between rounded-md border border-border bg-card px-2.5 py-1.5">
+                          <FieldLabel htmlFor={`${idPrefix}-locale-toggle`} className="text-xs font-normal">
+                            允许买家切换语言
+                          </FieldLabel>
+                          <Switch
+                            id={`${idPrefix}-locale-toggle`}
+                            checked={display.checkout_show_locale_toggle}
+                            disabled={disabled}
+                            onCheckedChange={(c) => patch({ checkout_show_locale_toggle: Boolean(c) })}
+                          />
+                        </div>
+                      </div>
+                      <div className="flex flex-col gap-1.5 border-t border-border/60 pt-2">
+                        <span className="text-xs text-muted-foreground">付款成功后自动返回商家</span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="xs"
+                            disabled={disabled}
+                            aria-pressed={display.checkout_auto_return_seconds === null}
+                            onClick={() => patch({ checkout_auto_return_seconds: null })}
+                            className={cn(
+                              "h-auto rounded-md border px-2 py-1 text-xs font-medium",
+                              display.checkout_auto_return_seconds === null
+                                ? "border-foreground bg-accent text-foreground"
+                                : "border-border bg-card text-muted-foreground",
+                            )}
+                          >
+                            不自动跳
+                          </Button>
+                          {CHECKOUT_AUTO_RETURN_PRESETS.map((sec) => (
+                            <Button
+                              key={sec}
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              disabled={disabled}
+                              aria-pressed={display.checkout_auto_return_seconds === sec}
+                              onClick={() => patch({ checkout_auto_return_seconds: sec })}
+                              className={cn(
+                                "h-auto rounded-md border px-2 py-1 text-xs font-medium tabular-nums",
+                                display.checkout_auto_return_seconds === sec
+                                  ? "border-foreground bg-accent text-foreground"
+                                  : "border-border bg-card text-muted-foreground",
+                              )}
+                            >
+                              {sec} 秒
+                            </Button>
+                          ))}
+                          <IntegerInput
+                            min={CHECKOUT_AUTO_RETURN_MIN_SECONDS}
+                            max={CHECKOUT_AUTO_RETURN_MAX_SECONDS}
+                            value={display.checkout_auto_return_seconds ?? 5}
+                            fallback={5}
+                            disabled={disabled || display.checkout_auto_return_seconds === null}
+                            aria-label="自定义自动返回秒数"
+                            className="h-7 w-16 text-xs tabular-nums"
+                            onCommit={(n) =>
+                              patch({
+                                checkout_auto_return_seconds: Math.max(
+                                  CHECKOUT_AUTO_RETURN_MIN_SECONDS,
+                                  Math.min(CHECKOUT_AUTO_RETURN_MAX_SECONDS, n),
+                                ),
+                              })
+                            }
+                          />
+                        </div>
+                      </div>
+                    </section>
+                  </>
+                )}
+
+                {/* ═══════════════════ RAIL 6: 高级自定义 CSS 与预览数据 ═══════════════════ */}
+                {tab === "code" && (
+                  <>
+                    <section className={sectionCls("custom_css")} data-inspector-section="custom_css">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-xs font-semibold text-foreground">安全自定义 CSS</h3>
+                        {cssDraft.trim() && !disabled && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="xs"
+                            className="h-auto px-1 py-0 text-[11px] text-muted-foreground"
+                            onClick={() => {
+                              setCssDraft("");
+                              patch({ checkout_custom_css: null });
+                            }}
+                          >
+                            清空
+                          </Button>
+                        )}
+                      </div>
+                      <p className="text-[11px] leading-relaxed text-muted-foreground">
+                        自动隔离在 <code className="font-mono text-[10.5px]">[data-checkout-page]</code> 作用域内并通过 CSP-nonce 注入；禁止外链 <code className="font-mono text-[10.5px]">url()</code> 与 <code className="font-mono text-[10.5px]">@import</code>。
+                      </p>
+
+                      {/* Quick starter CSS snippets */}
+                      <div className="flex flex-wrap gap-1.5">
+                        {CHECKOUT_CUSTOM_CSS_SNIPPETS.map((snippet) => (
+                          <Button
+                            key={snippet.id}
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            disabled={disabled}
+                            title={snippet.description}
+                            className="h-6 px-2 text-[10.5px]"
+                            onClick={() => {
+                              const next = cssDraft.trim()
+                                ? `${cssDraft.trim()}\n\n${snippet.css}`
+                                : snippet.css;
+                              setCssDraft(next);
+                              const checked = sanitizeCheckoutCustomCss(next);
+                              if (checked.ok) {
+                                patch({ checkout_custom_css: next });
+                              }
+                            }}
+                          >
+                            + {snippet.label}
+                          </Button>
+                        ))}
+                      </div>
+
+                      <Textarea
+                        rows={10}
+                        aria-label="自定义收银台 CSS"
+                        value={cssDraft}
+                        disabled={disabled}
+                        maxLength={CHECKOUT_CUSTOM_CSS_MAX_LENGTH}
+                        placeholder={`.checkout-card {\n  box-shadow: 0 28px 64px -20px var(--checkout-accent-border);\n}`}
+                        className="font-mono text-[11.5px] leading-relaxed"
+                        onChange={(e) => {
+                          const next = e.target.value;
+                          setCssDraft(next);
+                          if (!next.trim()) {
+                            patch({ checkout_custom_css: null });
+                          } else {
+                            const check = sanitizeCheckoutCustomCss(next);
+                            if (check.ok) {
+                              patch({ checkout_custom_css: next });
+                            }
+                          }
+                        }}
+                      />
+
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        {cssValidation.ok ? (
+                          <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
+                            <CheckCircle2Icon className="size-3.5 shrink-0" aria-hidden="true" />
+                            <span>
+                              {cssDraft.trim() ? "语法安全 · 已实时生效" : "未添加自定义规则"}
+                            </span>
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-start gap-1 text-destructive">
+                            <AlertCircleIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                            <span>{cssValidation.error}</span>
+                          </span>
+                        )}
+                        <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground">
+                          {cssDraft.length}/{CHECKOUT_CUSTOM_CSS_MAX_LENGTH}
+                        </span>
+                      </div>
+                    </section>
+
+                    <section className={sectionCls("sample_order")} data-inspector-section="sample_order">
+                      <h3 className="text-xs font-semibold text-foreground">预览测试样例订单</h3>
+                      <p className="text-[11px] text-muted-foreground">
+                        切换不同金额位数与长标题，验证边界排印效果。
+                      </p>
+                      <Select
+                        value={sampleId}
+                        items={CHECKOUT_STUDIO_SAMPLE_ORDERS.map((s) => ({
+                          value: s.id,
+                          label: s.label,
+                        }))}
+                        onValueChange={(v) => {
+                          if (typeof v === "string") setSampleId(v);
+                        }}
+                      >
+                        <SelectTrigger aria-label="切换预览样例订单" className="h-8 text-xs">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectGroup>
+                            {CHECKOUT_STUDIO_SAMPLE_ORDERS.map((s) => (
+                              <SelectItem key={s.id} value={s.id}>
+                                {s.label}
+                              </SelectItem>
+                            ))}
+                          </SelectGroup>
+                        </SelectContent>
+                      </Select>
+                    </section>
+                  </>
+                )}
+              </div>
+            )}
+          </aside>
+
+          {/* ═══ RIGHT FULL-HEIGHT LIVE CANVAS STAGE + FLOATING INLINE EDIT DOCK ═══ */}
+          <section className="checkout-preview-stage relative flex min-h-[540px] min-w-0 flex-1 flex-col overflow-hidden bg-muted/35 lg:min-h-0">
+            <div className="min-h-0 flex-1 overflow-hidden">
+              <CheckoutPreviewFrame
+                display={display}
+                orderState={previewState}
+                viewport={viewport}
+                zoomMode={zoomMode}
+                theme={previewTheme}
+                locale={previewLocale}
+                sample={sampleOrder}
+                assetUrls={assetUrls}
+                activeTarget={activeTarget}
+                interactiveHotspots={!disabled}
+                onScaleChange={setScalePercent}
+                onSelectTarget={handleSelectTarget}
+                onEditTarget={handleEditTarget}
+              />
+            </div>
+
+            {/* Floating Contextual Direct-Edit Dock (zero vertical space consumed when idle) */}
+            <div className="pointer-events-none absolute right-0 bottom-3 left-0 z-20 flex justify-center px-3">
+              {activeTarget ? (
+                <StudioCanvasDock
+                  target={activeTarget}
+                  autoFocusTrigger={dockAutoFocus}
+                  display={display}
+                  disabled={disabled}
+                  onPatch={patch}
+                  onOpenInspector={jumpToTargetInspector}
+                  onDismiss={() => setActiveTarget(null)}
+                />
+              ) : (
+                <div className="pointer-events-none hidden items-center gap-1.5 rounded-full border border-border/70 bg-background/80 px-3 py-1 text-[11px] text-muted-foreground shadow-xs backdrop-blur-sm sm:inline-flex">
+                  <SlidersHorizontalIcon className="size-3" aria-hidden="true" />
+                  <span>单击或双击画布任意区域可就地快捷编辑</span>
+                </div>
+              )}
+            </div>
+          </section>
+        </div>
+      </div>
+
+      {/* Fullscreen 1:1 Interactive Preview Dialog */}
+      <Dialog open={fullscreenOpen} onOpenChange={setFullscreenOpen}>
+        <DialogContent className="flex h-[94svh] w-[96vw] max-w-[96vw]! flex-col gap-0 overflow-hidden p-0">
+          <DialogHeader className="flex shrink-0 flex-row items-center justify-between gap-2 border-b border-border px-4 py-2.5">
+            <DialogTitle className="text-sm font-semibold">收银台 1:1 全屏真实预览</DialogTitle>
+            <div className="flex items-center gap-2 pr-8">
+              <div className="inline-flex rounded-md border border-border bg-muted/40 p-0.5">
+                {PREVIEW_STATES.map((item) => (
+                  <Button
+                    key={item.value}
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => setPreviewState(item.value)}
+                    className={cn(
+                      "h-6 rounded px-2 text-xs",
+                      previewState === item.value
+                        ? "bg-background font-medium text-foreground shadow-xs"
+                        : "text-muted-foreground",
+                    )}
+                  >
+                    {item.label}
+                  </Button>
+                ))}
+              </div>
               <Button
                 type="button"
-                size="icon-xs"
                 variant="outline"
+                size="icon-xs"
                 aria-label="切换全屏预览明暗"
-                onClick={() => setPreviewTheme((t) => (t === "dark" ? "light" : "dark"))}
+                onClick={() => setPreviewTheme((t) => (t === "light" ? "dark" : "light"))}
               >
                 {previewTheme === "dark" ? (
                   <SunIcon className="size-3.5" aria-hidden="true" />
@@ -2441,11 +2918,12 @@ export function CheckoutStudio({
               </Button>
             </div>
           </DialogHeader>
-          <div className="min-h-0 flex-1">
+          <div className="min-h-0 flex-1 overflow-hidden">
             <CheckoutPreviewFrame
               display={display}
               orderState={previewState}
               viewport="desktop"
+              zoomMode="100"
               theme={previewTheme}
               locale={previewLocale}
               sample={sampleOrder}
@@ -2457,23 +2935,13 @@ export function CheckoutStudio({
         </DialogContent>
       </Dialog>
 
-      {/* Theme Library Dialog */}
+      {/* Reusable Theme Library Dialog */}
       <CheckoutThemeLibraryDialog
         open={themeLibraryOpen}
         onOpenChange={setThemeLibraryOpen}
         currentDisplay={display}
-        currentAssetOwner={effectiveAssetOwner}
         disabled={disabled}
-        onApplyTheme={(next) => {
-          onChange(next);
-          refreshAssets();
-        }}
-        onUnboundTheme={(removedId) => {
-          if (display.checkout_theme_id === removedId) {
-            patch({ checkout_theme_id: null });
-          }
-          refreshAssets();
-        }}
+        onApplyTheme={commitChange}
       />
     </>
   );

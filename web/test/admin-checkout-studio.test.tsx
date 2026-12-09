@@ -60,7 +60,7 @@ describe("CheckoutStudio 1:1 workbench", () => {
     vi.restoreAllMocks();
   });
 
-  it("drives real CheckoutApp live across presets, custom hex color, layouts, QR styles, block ordering, copy and hotspots", async () => {
+  it("drives real CheckoutApp live across 8 layouts, presets, Undo/Redo, colors, custom CSS, block composer & canvas dock", async () => {
     const user = userEvent.setup();
     const { container } = render(<StudioHarness />);
 
@@ -70,17 +70,22 @@ describe("CheckoutStudio 1:1 workbench", () => {
     expect(checkoutPage()).toHaveAttribute("data-desktop-layout", "split");
     expect(frame).toHaveTextContent("星辰商店");
 
-    // 1. One-click skin preset ("支付宝立牌") updates layout, QR frame, accent and brand color immediately.
+    // 1. One-click template presets ("沉浸展台", "极客终端", "支付宝立牌") switch real layout skeletons immediately.
+    await user.click(screen.getByRole("button", { name: /沉浸展台/ }));
+    expect(checkoutPage()).toHaveAttribute("data-desktop-layout", "showcase");
+    expect(checkoutPage()).toHaveAttribute("data-amount-emphasis", "hero");
+
     await user.click(screen.getByRole("button", { name: /支付宝立牌/ }));
-    expect(checkoutPage()).toHaveAttribute("data-desktop-layout", "banner");
+    expect(checkoutPage()).toHaveAttribute("data-desktop-layout", "cashier");
     expect(checkoutPage()).toHaveAttribute("data-qr-frame-style", "standee");
 
-    // 2. Custom hex color updates cleanly and shows WCAG contrast status.
-    const hexInput = screen.getByLabelText("自定义品牌主色十六进制色值");
-    fireEvent.change(hexInput, { target: { value: "#7c3aed" } });
-    expect(screen.getByText(/对比度/)).toBeVisible();
+    // 2. Undo / Redo restores previous studio states cleanly.
+    await user.click(screen.getByRole("button", { name: "撤销更改" }));
+    expect(checkoutPage()).toHaveAttribute("data-desktop-layout", "showcase");
+    await user.click(screen.getByRole("button", { name: "重做更改" }));
+    expect(checkoutPage()).toHaveAttribute("data-desktop-layout", "cashier");
 
-    // 3. Preview toolbar toggles dark mode, viewport, locale and terminal states.
+    // 3. Preview command bar toggles dark mode, viewport & locale.
     await user.click(screen.getByRole("button", { name: "深色预览" }));
     expect(frame).toHaveAttribute("data-preview-theme", "dark");
 
@@ -91,16 +96,25 @@ describe("CheckoutStudio 1:1 workbench", () => {
     expect(frame).toHaveTextContent("Pay with Alipay");
     await user.click(screen.getByRole("button", { name: "简" }));
 
-    // 4. Switch to Layout tab: receipt layout + split_reverse + QR styling.
-    await user.click(screen.getByRole("tab", { name: "版式素材" }));
-    await user.click(screen.getByRole("button", { name: /票据小票/ }));
+    // 4. Switch to Layout rail: terminal + receipt layouts & block reorder.
+    await user.click(screen.getByRole("tab", { name: "版式" }));
+    await user.click(screen.getByRole("button", { name: /极客终端/ }));
+    expect(checkoutPage()).toHaveAttribute("data-desktop-layout", "terminal");
+
+    await user.click(screen.getByRole("button", { name: /精品票据/ }));
     expect(checkoutPage()).toHaveAttribute("data-desktop-layout", "receipt");
 
     await user.click(screen.getByRole("button", { name: /全屏分屏/ }));
     expect(checkoutPage()).toHaveAttribute("data-desktop-layout", "split");
 
-    // 5. Switch to Content & Blocks tab: edit copy with {amount} / {offset} tokens + reorder summary blocks.
-    await user.click(screen.getByRole("tab", { name: "积木内容" }));
+    // 5. Switch to Style rail: custom hex color shows WCAG contrast & QR foreground calibration.
+    await user.click(screen.getByRole("tab", { name: "风格" }));
+    const hexInput = screen.getByLabelText("自定义品牌主色十六进制色值");
+    fireEvent.change(hexInput, { target: { value: "#7c3aed" } });
+    expect(screen.getByText(/对比度/)).toBeVisible();
+
+    // 6. Switch to Content rail: edit copy with {amount} / {offset} tokens.
+    await user.click(screen.getByRole("tab", { name: "内容" }));
     const instructions = screen.getByLabelText("扫码指引");
     await user.click(instructions);
     await user.paste("请严格转账 {amount}");
@@ -112,11 +126,23 @@ describe("CheckoutStudio 1:1 workbench", () => {
     expect(frame).toHaveTextContent("自动加价 +¥0.01");
     expect(frame).not.toHaveTextContent("++¥0.01");
 
-    // 6. Click-to-edit hotspot inside real CheckoutApp jumps inspector to corresponding tab.
+    // 7. Switch to Advanced rail: Custom CSS live validation accepts safe rules and rejects url().
+    await user.click(screen.getByRole("tab", { name: "高级" }));
+    const cssArea = screen.getByLabelText("自定义收银台 CSS");
+    fireEvent.change(cssArea, { target: { value: ".checkout-card { border-width: 2px; }" } });
+    expect(screen.getByText(/语法安全/)).toBeVisible();
+    fireEvent.change(cssArea, { target: { value: ".checkout-card { background: url(https://evil.test/x.png); }" } });
+    expect(screen.getByText(/禁止使用 url/)).toBeVisible();
+    fireEvent.change(cssArea, { target: { value: "" } });
+
+    // 8. Click-to-edit hotspot inside real CheckoutApp opens Contextual Floating Canvas Dock & inline edits live.
     const qrHotspot = container.querySelector('[data-studio-target="qr"]') as HTMLElement;
     expect(qrHotspot).not.toBeNull();
     fireEvent.click(qrHotspot);
-    expect(screen.getByRole("tab", { name: "版式素材" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "风格" })).toHaveAttribute("aria-selected", "true");
+    const dock = container.querySelector("[data-studio-canvas-dock]");
+    expect(dock).not.toBeNull();
+    expect(dock).toHaveTextContent("付款二维码");
   });
 });
 

@@ -17,9 +17,24 @@ import {
 } from "../../checkout/studio-preview-protocol";
 
 export type StudioViewportMode = "desktop" | "tablet" | "mobile";
+export type StudioZoomMode = "fit" | "100";
+
+const VIRTUAL_FRAME_SIZE: Readonly<
+  Record<StudioViewportMode, { readonly width: number; readonly height: number }>
+> = {
+  desktop: { width: 1280, height: 860 },
+  tablet: { width: 820, height: 920 },
+  mobile: { width: 390, height: 844 },
+};
 
 const IS_JSDOM =
   typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent);
+
+function clampEvenScale(rawRatio: number): number {
+  const clamped = Math.max(0.36, Math.min(1, rawRatio));
+  const percent = Math.floor((clamped * 100) / 2) * 2;
+  return Math.max(36, Math.min(100, percent));
+}
 
 function buildInlineInitial(
   payload: CheckoutStudioPreviewPayload,
@@ -78,13 +93,14 @@ function buildInlineInitial(
 
 /**
  * Hosts the real CheckoutApp 1:1 preview inside a same-origin authenticated iframe
- * (`/admin/checkout-preview`) with 60fps postMessage draft sync and click-to-edit hotspots.
- * Falls back to inline real CheckoutApp rendering in jsdom for Vitest unit tests.
+ * (`/admin/checkout-preview`) with 60fps postMessage draft sync, CSP-safe Auto-Fit
+ * 1280px desktop viewport scaling, click-to-select, and double-click inline editing.
  */
 export function CheckoutPreviewFrame({
   display,
   orderState,
   viewport,
+  zoomMode = "fit",
   theme,
   locale,
   sample,
@@ -92,11 +108,14 @@ export function CheckoutPreviewFrame({
   activeTarget = null,
   interactiveHotspots = true,
   fullscreen = false,
+  onScaleChange,
   onSelectTarget,
+  onEditTarget,
 }: {
   display: SiteCheckoutDisplay;
   orderState: CheckoutStudioPreviewState;
   viewport: StudioViewportMode;
+  zoomMode?: StudioZoomMode;
   theme: "light" | "dark";
   locale: ResolvedCheckoutLocale;
   sample: CheckoutStudioSampleOrder;
@@ -108,10 +127,14 @@ export function CheckoutPreviewFrame({
   activeTarget?: CheckoutStudioTarget | null;
   interactiveHotspots?: boolean;
   fullscreen?: boolean;
+  onScaleChange?: (scalePercent: number) => void;
   onSelectTarget?: (target: CheckoutStudioTarget) => void;
+  onEditTarget?: (target: CheckoutStudioTarget) => void;
 }) {
+  const stageRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [iframeReady, setIframeReady] = useState(false);
+  const [fitScale, setFitScale] = useState<number>(72);
 
   const payload = useMemo<CheckoutStudioPreviewPayload>(
     () => ({
@@ -132,12 +155,47 @@ export function CheckoutPreviewFrame({
   payloadRef.current = payload;
   const onSelectRef = useRef(onSelectTarget);
   onSelectRef.current = onSelectTarget;
+  const onEditRef = useRef(onEditTarget);
+  onEditRef.current = onEditTarget;
+  const onScaleRef = useRef(onScaleChange);
+  onScaleRef.current = onScaleChange;
+
+  useEffect(() => {
+    if (IS_JSDOM || fullscreen) return;
+    const stage = stageRef.current;
+    if (!stage) return;
+
+    const measure = () => {
+      const rect = stage.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const target = VIRTUAL_FRAME_SIZE[viewport];
+      const padX = viewport === "mobile" ? 36 : 28;
+      const padY = viewport === "mobile" ? 48 : 36;
+      const availW = Math.max(240, rect.width - padX);
+      const availH = Math.max(240, rect.height - padY);
+      const ratio = Math.min(availW / target.width, availH / target.height, 1);
+      const next = clampEvenScale(ratio);
+      setFitScale(next);
+      onScaleRef.current?.(zoomMode === "100" ? 100 : next);
+    };
+
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(stage);
+    return () => observer.disconnect();
+  }, [viewport, zoomMode, fullscreen]);
+
+  useEffect(() => {
+    onScaleRef.current?.(fullscreen || zoomMode === "100" ? 100 : fitScale);
+  }, [fullscreen, zoomMode, fitScale]);
 
   useEffect(() => {
     if (IS_JSDOM) return;
     const handleMessage = (event: MessageEvent<unknown>) => {
       if (event.origin !== window.location.origin) return;
-      if (event.source !== iframeRef.current?.contentWindow) return;
+      const frameWin = iframeRef.current?.contentWindow;
+      if (frameWin && event.source && event.source !== frameWin) return;
       const msg = event.data as CheckoutStudioIframeToParentMessage | null;
       if (!msg || typeof msg !== "object") return;
       if (msg.type === "perpay:studio-ready") {
@@ -149,6 +207,8 @@ export function CheckoutPreviewFrame({
         iframeRef.current?.contentWindow?.postMessage(updateMsg, window.location.origin);
       } else if (msg.type === "perpay:studio-select") {
         onSelectRef.current?.(msg.target);
+      } else if (msg.type === "perpay:studio-edit") {
+        onEditRef.current?.(msg.target);
       }
     };
     window.addEventListener("message", handleMessage);
@@ -174,7 +234,11 @@ export function CheckoutPreviewFrame({
         aria-label="收银台实时效果预览"
         className={cn(
           "checkout-studio-frame-shell mx-auto w-full overflow-hidden rounded-xl border border-border bg-background shadow-sm",
-          viewport === "mobile" ? "max-w-[375px]" : viewport === "tablet" ? "max-w-[768px]" : "max-w-full",
+          viewport === "mobile"
+            ? "max-w-[390px]"
+            : viewport === "tablet"
+              ? "max-w-[820px]"
+              : "max-w-full",
         )}
         data-preview-viewport={viewport}
         data-preview-theme={theme}
@@ -185,6 +249,41 @@ export function CheckoutPreviewFrame({
           previewActiveTarget={activeTarget}
           previewInteractive={interactiveHotspots}
           onPreviewSelect={onSelectTarget}
+          onPreviewEdit={onEditTarget}
+        />
+      </div>
+    );
+  }
+
+  const useAutoFit = !fullscreen && zoomMode === "fit";
+  const effectiveScale = fullscreen || zoomMode === "100" ? 100 : fitScale;
+
+  if (fullscreen) {
+    return (
+      <div
+        role="region"
+        aria-label="收银台实时效果预览"
+        className="flex size-full min-h-0 items-center justify-center overflow-hidden bg-background"
+        data-preview-viewport={viewport}
+        data-preview-theme={theme}
+        data-preview-state={orderState}
+      >
+        <iframe
+          ref={iframeRef}
+          src="/admin/checkout-preview"
+          title="收银台 1:1 实时预览"
+          data-checkout-preview-iframe
+          className="block size-full border-0 bg-background"
+          onLoad={() => {
+            const win = iframeRef.current?.contentWindow;
+            if (win) {
+              setIframeReady(true);
+              win.postMessage(
+                { type: "perpay:studio-update", payload: payloadRef.current },
+                window.location.origin,
+              );
+            }
+          }}
         />
       </div>
     );
@@ -192,59 +291,57 @@ export function CheckoutPreviewFrame({
 
   return (
     <div
+      ref={stageRef}
       role="region"
       aria-label="收银台实时效果预览"
       className={cn(
         "checkout-studio-viewport-wrap flex size-full min-h-0 items-center justify-center",
-        fullscreen
-          ? "overflow-hidden p-0"
-          : viewport === "desktop"
-            ? "overflow-hidden p-2"
-            : "overflow-auto p-3",
+        useAutoFit ? "overflow-hidden p-3" : "overflow-auto p-4",
       )}
       data-preview-viewport={viewport}
       data-preview-theme={theme}
       data-preview-state={orderState}
     >
       <div
-        className={cn(
-          "checkout-studio-device relative flex flex-col overflow-hidden bg-background transition-[width,max-width,height,border-radius] duration-200",
-          fullscreen
-            ? "size-full rounded-none border-0 shadow-none"
-            : viewport === "mobile"
-              ? "checkout-studio-phone h-[740px] max-h-full w-[375px] max-w-full shrink-0 rounded-[2.25rem] border-[6px] border-foreground/85 shadow-2xl"
-              : viewport === "tablet"
-                ? "h-full w-full max-w-[768px] rounded-2xl border border-border shadow-lg"
-                : "h-full w-full rounded-xl border border-border shadow-md",
-        )}
+        className="studio-canvas-scaler"
+        data-viewport={viewport}
+        data-studio-scale={String(effectiveScale)}
       >
-        {viewport === "mobile" && !fullscreen && (
-          <div
-            className="flex h-5 shrink-0 items-center justify-center bg-foreground/85"
-            aria-hidden="true"
-          >
-            <span className="h-1.5 w-16 rounded-full bg-background/25" />
-          </div>
-        )}
-        <iframe
-          ref={iframeRef}
-          src="/admin/checkout-preview"
-          title="收银台 1:1 实时预览"
-          data-checkout-preview-iframe
-          className="block size-full flex-1 border-0 bg-background"
-          onLoad={() => {
-            // Also push an initial update on load in case studio-ready fired early
-            const win = iframeRef.current?.contentWindow;
-            if (win) {
-              setIframeReady(true);
-              const msg: CheckoutStudioParentToIframeMessage = {
-                type: "perpay:studio-update",
-                payload: payloadRef.current,
-              };
-              win.postMessage(msg, window.location.origin);
-            }
-          }}
-        />
+        <div
+          className={cn(
+            "studio-canvas-frame relative flex flex-col overflow-hidden bg-background",
+            viewport === "mobile"
+              ? "rounded-[2.75rem] border-[8px] border-foreground/85 shadow-2xl"
+              : "rounded-2xl border border-border/90 shadow-xl ring-1 ring-foreground/5",
+          )}
+        >
+          {viewport === "mobile" && (
+            <div
+              className="flex h-6 shrink-0 items-center justify-center bg-foreground/85"
+              aria-hidden="true"
+            >
+              <span className="h-1.5 w-20 rounded-full bg-background/25" />
+            </div>
+          )}
+          <iframe
+            ref={iframeRef}
+            src="/admin/checkout-preview"
+            title="收银台 1:1 实时预览"
+            data-checkout-preview-iframe
+            className="block size-full flex-1 border-0 bg-background"
+            onLoad={() => {
+              const win = iframeRef.current?.contentWindow;
+              if (win) {
+                setIframeReady(true);
+                const msg: CheckoutStudioParentToIframeMessage = {
+                  type: "perpay:studio-update",
+                  payload: payloadRef.current,
+                };
+                win.postMessage(msg, window.location.origin);
+              }
+            }}
+          />
+        </div>
       </div>
     </div>
   );
