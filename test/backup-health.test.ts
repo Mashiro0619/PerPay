@@ -14,6 +14,7 @@ import {
   createAsyncBackupHealthProvider,
   DEFAULT_BACKUP_HEALTH_CACHE_TTL_MILLISECONDS,
 } from "../src/backup/health.ts";
+import { DATABASE_COMPATIBILITY } from "../src/version.ts";
 
 const NOW = Date.UTC(2026, 7, 17, 8, 0, 0);
 const INTERVAL_MILLISECONDS = 24 * 60 * 60 * 1_000;
@@ -139,7 +140,7 @@ function createFixture(bytes: Buffer): Readonly<{
     backupSha256: sha256,
     backupSizeBytes: bytes.byteLength,
     instanceId: INSTANCE_ID,
-    schemaVersion: 13,
+    schemaVersion: DATABASE_COMPATIBILITY.maximum,
     retainedCount: 1,
   })}\n`, { mode: 0o600 });
   return Object.freeze({

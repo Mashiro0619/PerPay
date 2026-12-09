@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 
 import { ADMIN_USERNAME, appendAuditEvent } from "../database/identity-store.ts";
-import { readAdminAccess } from "../settings/admin-access.ts";
+import { readRecoverableAdminAccess } from "../settings/admin-access.ts";
 import {
   AdminRecoveryError,
   assertRecoverable,
@@ -46,9 +46,9 @@ export async function disableAdministratorAllowlist(input: {
 }
 
 function assertAllowlistRecoverable(database: DatabaseSync): void {
-  assertRecoverable(database);
+  assertRecoverable(database, { allowRecoverableAdminAccess: true });
   try {
-    readAdminAccess(database);
+    readRecoverableAdminAccess(database);
   } catch {
     throw new AdminRecoveryError(
       "白名单配置无效或数据库版本不支持白名单。请使用匹配实例的镜像版本，未作修改。",

@@ -5,6 +5,7 @@ const ipv4MappedPattern = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i;
 export function createIpPolicy(
   entries: readonly string[],
   preserveMappedIpv6Prefixes = false,
+  rejectAllIpv4 = preserveMappedIpv6Prefixes,
 ): TrustedProxyPolicy {
   const blockList = new BlockList();
   for (const entry of entries) {
@@ -34,7 +35,7 @@ export function createIpPolicy(
     if (!Number.isSafeInteger(prefix) || prefix < 1 || prefix > maximumPrefix) {
       throw new Error(`IP policy contains an invalid prefix: ${entry}`);
     }
-    if (preserveMappedIpv6Prefixes && family === 6) {
+    if (preserveMappedIpv6Prefixes && rejectAllIpv4 && family === 6) {
       const checkList = new BlockList();
       checkList.addSubnet(address, prefix, "ipv6");
       if (checkList.check("0.0.0.0", "ipv4") && checkList.check("255.255.255.255", "ipv4")) {

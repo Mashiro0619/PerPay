@@ -265,7 +265,7 @@ try {
   }));
   const candidateVersion = JSON.parse(readFileSync(resolve(scripts, "../../package.json"), "utf8")).version;
   report.images.candidate = { ...await image(options["candidate-image"], candidateVersion), schemaVersion: candidateSchema };
-  if (phase !== "recovery") report.images.baseline = await image(options["baseline-image"], "1.1.0", "b755a2650f456502d2d7ce4a9a6b88b838b9087a");
+  if (phase !== "recovery") report.images.baseline = await image(options["baseline-image"], "1.1.0", "0580b8642ea2cb872269b90acfdbb925550e4d78");
   log("run_started", { phase, output });
   if (phase === "storage" || phase === "all") await storage();
   if (phase === "all" || phase === "upgrade") await upgrade();

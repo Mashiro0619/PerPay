@@ -801,7 +801,8 @@ describe("local backup state and scheduling", () => {
         assert.equal(requestedName, older.backup.name);
         return olderRecord;
       },
-      restore() {
+      restore(_config, _name, _hash, _instanceId, _now, _quarantine, options) {
+        options?.onBeforePublish?.();
         throw new Error("database replacement failed");
       },
     });

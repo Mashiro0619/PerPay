@@ -85,7 +85,10 @@ export async function withOfflineRecoveryDatabase<T>(options: {
   }
 }
 
-export function assertRecoverable(database: DatabaseSync): void {
+export function assertRecoverable(
+  database: DatabaseSync,
+  options: { readonly allowRecoverableAdminAccess?: boolean | undefined } = {},
+): void {
   const hasLease = database
     .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'app_lease'")
     .get();
@@ -103,7 +106,7 @@ export function assertRecoverable(database: DatabaseSync): void {
       "应用仍占用数据库。请先执行 docker compose stop app backup，并确认相关进程已停止。普通应用停止续期后，租约通常在 30 秒内到期；持续被占用时请检查其他进程和维护锁。",
     );
   }
-  const integrity = inspectDatabaseIntegrity(database);
+  const integrity = inspectDatabaseIntegrity(database, options);
   if (!integrity.ok) {
     throw new AdminRecoveryError(
       "数据库版本不匹配或完整性检查失败。请使用与实例一致的镜像版本，未作修改。",

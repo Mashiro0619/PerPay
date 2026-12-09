@@ -1,10 +1,11 @@
 import { HealthProbeCache } from "../infrastructure/health-probe-cache.ts";
-import { readAdminAccess } from "../settings/admin-access.ts";
+import { readAdminAccess, readRecoverableAdminAccess } from "../settings/admin-access.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   closeSync,
   existsSync,
   openSync,
+  readdirSync,
   renameSync,
   statSync,
 } from "node:fs";
@@ -16,7 +17,7 @@ import {
   syncFile,
 } from "../infrastructure/storage/fs.ts";
 export { sha256FileSync };
-import { dirname, resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { DatabaseSync, backup as sqliteBackup } from "node:sqlite";
 
@@ -186,6 +187,9 @@ export class AppDatabase {
     hardenSqliteArtifacts(resolvedPath);
     assertDatabaseMaintenanceIdle(resolvedPath);
     const existed = existsSync(resolvedPath) && statSync(resolvedPath).size > 0;
+    if (!existed) {
+      assertNoUnpublishedRestoreEvidence(dirname(resolvedPath), basename(resolvedPath));
+    }
     const connection = new DatabaseSync(resolvedPath, {
       enableForeignKeyConstraints: true,
       timeout: SQLITE_TIMEOUT_MS,
@@ -779,12 +783,42 @@ async function createPreMigrationBackup(
 ): Promise<void> {
   const target = `${databasePath}.pre-migration-v${fromVersion}-to-v${toVersion}.sqlite3`;
   const staging = `${target}.staging-${randomUUID()}`;
+  let snapshotActive = false;
   try {
+    // Pin a WAL read snapshot on the migration connection so periodic
+    // StartupLeaseHeartbeat writes on its separate connection cannot restart
+    // SQLite's online backup loop on large databases.
+    connection.exec("BEGIN");
+    snapshotActive = true;
+    connection.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get();
     await createVerifiedDatabaseBackup(connection, databasePath, staging);
+    connection.exec("COMMIT");
+    snapshotActive = false;
     replaceFileAtomically(staging, target);
   } catch (error) {
+    if (snapshotActive && connection.isTransaction) {
+      try {
+        connection.exec("ROLLBACK");
+      } catch {
+        // Preserve the original backup failure.
+      }
+    }
     removeSqliteArtifacts(staging);
     throw error;
+  }
+}
+
+function assertNoUnpublishedRestoreEvidence(directory: string, databaseName: string): void {
+  const stagingPrefix = `.${databaseName}.restore-`;
+  for (const entry of readdirSync(directory)) {
+    if (
+      entry.startsWith("perpay-unreadable-before-restore-") ||
+      (entry.startsWith(stagingPrefix) && entry.endsWith(".tmp"))
+    ) {
+      throw new Error(
+        `refusing to initialize an empty database while interrupted restore evidence (${entry}) exists in the data directory; complete recovery from a verified backup first`,
+      );
+    }
   }
 }
 
@@ -912,7 +946,10 @@ function initializeRuntimeSecrets(connection: DatabaseSync): void {
   assertCheckoutTokenKeysMatchSessions(connection, keys);
 }
 
-export function inspectDatabaseIntegrity(connection: DatabaseSync): DatabaseIntegrity {
+export function inspectDatabaseIntegrity(
+  connection: DatabaseSync,
+  options: { readonly allowRecoverableAdminAccess?: boolean | undefined } = {},
+): DatabaseIntegrity {
   let stage: IntegrityStage = "quick_check";
   let quickCheck = "not_checked";
   let foreignKeyViolations = -1;
@@ -927,7 +964,11 @@ export function inspectDatabaseIntegrity(connection: DatabaseSync): DatabaseInte
     stage = "access_settings";
     if (tableExists(connection, "schema_migrations") &&
         connection.prepare("SELECT 1 FROM schema_migrations WHERE version >= 32 LIMIT 1").get()) {
-      readAdminAccess(connection);
+      if (options.allowRecoverableAdminAccess) {
+        readRecoverableAdminAccess(connection);
+      } else {
+        readAdminAccess(connection);
+      }
     }
     stage = "domain";
     const domainCount = countDomainViolations(connection);
@@ -1663,6 +1704,9 @@ function countReconciliationDomainViolations(connection: DatabaseSync): number {
          OR entry.direction != 'CREDIT'
          OR entry.currency != orders.currency
          OR entry.amount_cents != orders.payable_amount_cents
+         OR orders.eligible_from >= orders.expires_at
+         OR slot.occupied_from >= orders.expires_at
+         OR (slot.released_at IS NOT NULL AND (orders.eligible_from >= slot.released_at OR slot.occupied_from >= slot.released_at))
          OR entry.occurred_at + entry.occurred_at_precision_ms <= orders.eligible_from
          OR entry.occurred_at + entry.occurred_at_precision_ms <= slot.occupied_from
          OR entry.occurred_at >= orders.expires_at
@@ -1821,6 +1865,12 @@ function countReconciliationDomainViolations(connection: DatabaseSync): number {
              )
              AND prior_slot.payable_amount_cents = entry.amount_cents
              AND prior_orders.currency = entry.currency
+             AND prior_orders.eligible_from < prior_orders.expires_at
+             AND prior_slot.occupied_from < prior_orders.expires_at
+             AND (
+               prior_slot.released_at IS NULL OR
+               (prior_orders.eligible_from < prior_slot.released_at AND prior_slot.occupied_from < prior_slot.released_at)
+             )
              AND entry.occurred_at + entry.occurred_at_precision_ms > prior_orders.eligible_from
              AND entry.occurred_at + entry.occurred_at_precision_ms > prior_slot.occupied_from
              AND entry.occurred_at < prior_orders.expires_at

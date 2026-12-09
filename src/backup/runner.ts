@@ -55,6 +55,7 @@ import {
   type MaintenanceLogTarget,
 } from "../database/maintenance.ts";
 import type { MaintenanceRequest, MaintenanceResult } from "../maintenance/model.ts";
+import { DATABASE_COMPATIBILITY } from "../version.ts";
 import {
   ensurePrivateDirectory,
   hardenExistingPrivateFile,
@@ -183,6 +184,10 @@ export interface BackupOperations {
     expectedInstanceId: string | undefined,
     now: number,
     quarantineUnreadableCurrent?: boolean,
+    options?: {
+      readonly preserveCurrentDatabase?: boolean | undefined;
+      readonly onBeforePublish?: (() => void) | undefined;
+    },
   ): Readonly<{
     backupName: string;
     restoredSchemaVersion: number;
@@ -341,7 +346,11 @@ async function executeBackupCommand(
   const quarantineUnreadableCurrent = restoreFlags.includes(QUARANTINE_UNREADABLE_ARGUMENT);
   const config = command === "restore"
     ? withRestorePolicy(baseConfig)
-    : command === "schedule" ? baseConfig : withCurrentPolicy(baseConfig);
+    : command === "run-once"
+      ? withCurrentPolicy(baseConfig)
+      : command === "health"
+        ? withCurrentPolicyOrFallback(baseConfig)
+        : baseConfig;
   ensurePrivateDirectory(config.backupDirectory);
   if (arguments_.length === 1 && command === "run-once") {
     const result = await runTrackedCycle(config, operations);
@@ -377,10 +386,36 @@ async function executeBackupCommand(
     return 0;
   }
   if (arguments_.length === 1 && command === "list-backups") {
-    const backups = await withBackupLock(config, "list-backups", undefined, () =>
-      operations.list(config.backupDirectory, Date.now()));
+    const artifacts = await withBackupLock(config, "list-backups", undefined, () =>
+      operations.listArtifacts(config.backupDirectory, Date.now()));
+    const verified = artifacts.filter(
+      (artifact): artifact is LocalBackupArtifact & {
+        readonly status: "verified";
+        readonly sha256: string;
+        readonly sizeBytes: number;
+        readonly schemaVersion: number;
+        readonly instanceId: string;
+      } =>
+        artifact.status === "verified" &&
+        artifact.sha256 !== null &&
+        artifact.sizeBytes !== null &&
+        artifact.schemaVersion !== null &&
+        artifact.instanceId !== null,
+    );
+    const invalid = artifacts.filter((artifact) => artifact.status !== "verified");
     process.stdout.write(`${JSON.stringify({
-      backups: backups.map(serializeBackup),
+      backups: verified.map(serializeBackup),
+      ...(invalid.length > 0
+        ? {
+            invalid_backups: invalid.map((artifact) => ({
+              name: artifact.name,
+              created_at: artifact.createdAt,
+              sha256: artifact.sha256,
+              size_bytes: artifact.sizeBytes,
+              error: artifact.error,
+            })),
+          }
+        : {}),
     })}\n`);
     return 0;
   }
@@ -457,9 +492,7 @@ async function executeBackupCommand(
       const selectedTarget = artifactLogTarget("backup", selected);
       setTarget(selectedTarget);
       let state = restoredBackupState(config, selected, startedAt);
-      // Protect the selected recovery point before replacing the database. If
-      // the process dies after publication, restart retention cannot delete it.
-      writeBackupState(config.backupDirectory, state);
+      let statePublished = false;
       try {
         const restored = operations.restore(
           restoreConfig,
@@ -468,6 +501,15 @@ async function executeBackupCommand(
           selected.instanceId,
           startedAt,
           quarantineUnreadableCurrent,
+          {
+            // Protect the selected recovery point only after every source/target
+            // preflight check succeeds and immediately before quarantine/publish,
+            // so failed preflight attempts never poison persisted backup state.
+            onBeforePublish: () => {
+              writeBackupState(config.backupDirectory, state);
+              statePublished = true;
+            },
+          },
         );
         setTarget({ ...selectedTarget, details: { ...selectedTarget.details,
           schema_version: restored.restoredSchemaVersion, quarantined_database_name: restored.quarantinedDatabaseName,
@@ -482,13 +524,15 @@ async function executeBackupCommand(
         writeBackupState(config.backupDirectory, state);
         return restored;
       } catch (error) {
-        const failedAt = Math.max(Date.now(), startedAt);
-        state = Object.freeze({
-          ...state,
-          lastErrorAt: failedAt,
-          lastErrorStage: "restore",
-        });
-        writeBackupState(config.backupDirectory, state);
+        if (statePublished) {
+          const failedAt = Math.max(Date.now(), startedAt);
+          state = Object.freeze({
+            ...state,
+            lastErrorAt: failedAt,
+            lastErrorStage: "restore",
+          });
+          writeBackupState(config.backupDirectory, state);
+        }
         throw asBackupError("restore", error);
       }
     });
@@ -583,6 +627,14 @@ function withCurrentPolicy(config: BackupConfig): BackupConfig {
     intervalMilliseconds: policy.intervalMilliseconds,
     keepCount: policy.keepCount,
   });
+}
+
+function withCurrentPolicyOrFallback(config: BackupConfig): BackupConfig {
+  try {
+    return withCurrentPolicy(config);
+  } catch {
+    return config;
+  }
 }
 
 function withRestorePolicy(config: BackupConfig): BackupConfig {
@@ -970,20 +1022,28 @@ export async function runManagedMaintenance(
       preserveRestoreSafetyBackup(config.backupDirectory, safety.name);
       signal.throwIfAborted();
       let state = { ...restoredBackupState(config, selected, startedAt), retainedCount: countBackupFiles(config.backupDirectory) };
-      writeBackupState(config.backupDirectory, state);
+      let statePublished = false;
       try {
         progress("RESTORING", "正在恢复所选备份");
-        // A restore can publish the replacement and then fail while releasing its locks.
-        // Require session revocation on reopening after every replacement attempt.
-        result.requires_login = true;
         // 已有已验证且保留的安全副本。
-        restoreLocalBackup(config, selected.name, selected.sha256, selected.instanceId, Date.now(), false, { preserveCurrentDatabase: false });
+        restoreLocalBackup(config, selected.name, selected.sha256, selected.instanceId, Date.now(), false, {
+          preserveCurrentDatabase: false,
+          onBeforePublish: () => {
+            // A restore can publish the replacement and then fail while releasing its locks.
+            // Require session revocation on reopening once replacement begins.
+            result.requires_login = true;
+            writeBackupState(config.backupDirectory, state);
+            statePublished = true;
+          },
+        });
         result.backup_name = selected.name;
         state = { ...state, lastSuccessAt: Date.now(), lastErrorAt: null, lastErrorStage: null };
         writeBackupState(config.backupDirectory, state);
         return result;
       } catch (error) {
-        writeBackupState(config.backupDirectory, { ...state, lastErrorAt: Date.now(), lastErrorStage: "restore" });
+        if (statePublished) {
+          writeBackupState(config.backupDirectory, { ...state, lastErrorAt: Date.now(), lastErrorStage: "restore" });
+        }
         throw error;
       }
     });
@@ -1251,7 +1311,10 @@ function inspectLastBackupAvailability(directoryInput: string, state: BackupStat
   if (
     state.backupName === null ||
     state.backupSha256 === null ||
-    state.backupSizeBytes === null
+    state.backupSizeBytes === null ||
+    state.schemaVersion === null ||
+    state.schemaVersion < DATABASE_COMPATIBILITY.minimum ||
+    state.schemaVersion > DATABASE_COMPATIBILITY.maximum
   ) return false;
   const directory = resolve(directoryInput);
   const path = resolve(directory, state.backupName);
@@ -1265,6 +1328,15 @@ function inspectLastBackupAvailability(directoryInput: string, state: BackupStat
       stat.size !== state.backupSizeBytes ||
       (process.platform !== "win32" && (stat.mode & 0o077) !== 0)
     ) return false;
+    // Restore preflight rejects any backup with lingering SQLite sidecars.
+    for (const suffix of ["-wal", "-shm", "-journal"] as const) {
+      try {
+        lstatSync(`${path}${suffix}`);
+        return false;
+      } catch (sidecarError) {
+        if (!isFileSystemError(sidecarError, "ENOENT")) return false;
+      }
+    }
     // Content verification is performed by the asynchronous health provider
     // (and by every backup cycle) rather than on the HTTP request path. A
     // bounded identity check here keeps probes responsive for large SQLite
@@ -1326,7 +1398,9 @@ function serializeResult(result: BackupCycleResult): Readonly<Record<string, unk
   });
 }
 
-function serializeBackup(backup: LocalBackup): Readonly<Record<string, unknown>> {
+function serializeBackup(
+  backup: Pick<LocalBackup, "name" | "sha256" | "sizeBytes" | "createdAt" | "schemaVersion" | "instanceId">,
+): Readonly<Record<string, unknown>> {
   return Object.freeze({
     name: backup.name,
     sha256: backup.sha256,

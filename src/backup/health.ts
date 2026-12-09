@@ -1,5 +1,5 @@
 import { DEFAULT_BACKUP_INTERVAL_SECONDS } from "../settings/model.ts";
-import { sha256FileStream } from "../infrastructure/storage/fs.ts";
+import { isFileSystemError, sha256FileStream } from "../infrastructure/storage/fs.ts";
 import { lstat } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 
@@ -221,7 +221,14 @@ async function inspectAndVerify(
   verifyContent: VerifyContent,
   reuseUntilScheduledCheck: boolean,
 ): Promise<InspectedHealth> {
-  const policy = config.dataDirectory === undefined ? null : readBackupPolicy(config.dataDirectory);
+  let policy: ReturnType<typeof readBackupPolicy> | null = null;
+  if (config.dataDirectory !== undefined) {
+    try {
+      policy = readBackupPolicy(config.dataDirectory);
+    } catch {
+      policy = null;
+    }
+  }
   const metadata = inspectBackupHealth({
     ...config,
     intervalMilliseconds: config.intervalMilliseconds ?? DEFAULT_BACKUP_INTERVAL_SECONDS * 1_000,
@@ -310,6 +317,14 @@ async function inspectFile(path: string): Promise<FileIdentity> {
     (process.platform !== "win32" && (stat.mode & 0o077n) !== 0n)
   ) {
     throw new Error("backup must be a private ordinary file with one link");
+  }
+  for (const suffix of ["-wal", "-shm", "-journal"] as const) {
+    try {
+      await lstat(`${path}${suffix}`, { bigint: true });
+      throw new Error(`backup is not self-contained because ${suffix} exists`);
+    } catch (error) {
+      if (!isFileSystemError(error, "ENOENT")) throw error;
+    }
   }
   return Object.freeze({
     device: stat.dev,

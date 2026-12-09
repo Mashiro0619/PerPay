@@ -432,7 +432,10 @@ export function restoreLocalBackup(
   expectedInstanceId?: string,
   now: number = Date.now(),
   quarantineUnreadableCurrent: boolean = false,
-  options: { readonly preserveCurrentDatabase?: boolean | undefined } = {},
+  options: {
+    readonly preserveCurrentDatabase?: boolean | undefined;
+    readonly onBeforePublish?: (() => void) | undefined;
+  } = {},
 ): RestoreOperationalBackupResult {
   if (!SHA256_PATTERN.test(expectedSha256)) {
     throw new TypeError("expected backup SHA-256 must be 64 lowercase hexadecimal characters");
@@ -461,6 +464,7 @@ export function restoreLocalBackup(
     confirmReplaceCurrentDatabase: true,
     quarantineUnreadableCurrent,
     preserveCurrentDatabase: options.preserveCurrentDatabase,
+    onBeforePublish: options.onBeforePublish,
     masterKey: config.masterKey,
     now: clock,
   });

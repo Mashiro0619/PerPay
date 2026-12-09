@@ -61,6 +61,7 @@ const PRE_RESTORE_QUARANTINE_NAME_PATTERN =
   /^perpay\.sqlite3\.before-restore-((?:\d{4}|[+-]\d{6})-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.\d{3}Z)-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 const RESTORE_STAGING_NAME_PATTERN =
   /^\.perpay\.sqlite3\.restore-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.tmp$/u;
+const UNREADABLE_QUARANTINE_NAME_PATTERN = /^perpay-unreadable-before-restore-/u;
 const SHA256_PATTERN = /^[0-9a-f]{64}$/u;
 const SQLITE_TIMEOUT_MILLISECONDS = 5_000;
 const BACKUP_PUBLICATION_LOCK_ANCHOR = ".perpay-source-publication";
@@ -110,6 +111,8 @@ export interface RestoreOperationalBackupOptions {
   readonly quarantineUnreadableCurrent?: boolean | undefined;
   /** 已有已验证且保留的安全副本时，可省略第二份当前数据库副本。 */
   readonly preserveCurrentDatabase?: boolean | undefined;
+  /** Invoked after every source/target preflight check passes and immediately before quarantine or publication. */
+  readonly onBeforePublish?: (() => void) | undefined;
   /** Deployment key used to verify the selected backup before swap. */
   readonly masterKey: Uint8Array;
   readonly now?: number | undefined;
@@ -200,6 +203,8 @@ export interface ClearStaleMaintenanceLockOptions {
   readonly forceAbandonMaintenanceLease?: boolean | undefined;
   readonly finalizeInterruptedFreshRestore?: boolean | undefined;
   readonly forceUnreadableLock?: boolean | undefined;
+  /** Explicit operator acknowledgement when clearing a lock beside quarantined/staging restore evidence with no active DB. */
+  readonly allowMissingDatabase?: boolean | undefined;
   readonly now?: number | undefined;
 }
 
@@ -673,6 +678,9 @@ export function clearStaleMaintenanceLock(
     assertNoLiveApplicationLease(target, now);
     if (!pathEntryExists(target)) {
       assertSelfContainedSqlite(target, "missing application database");
+      if (!options.allowMissingDatabase) {
+        assertNoUnpublishedRestoreEvidence(directory);
+      }
     }
     forceClearUnreadableDatabaseMaintenanceLock(target);
     return Object.freeze({
@@ -701,6 +709,9 @@ export function clearStaleMaintenanceLock(
 
   if (!pathEntryExists(target)) {
     assertSelfContainedSqlite(target, "missing application database");
+    if (!options.allowMissingDatabase) {
+      assertNoUnpublishedRestoreEvidence(directory);
+    }
   } else {
     inspectOrdinaryFile(target, "application database");
     const database = new DatabaseSync(target, {
@@ -843,6 +854,7 @@ export function restoreMigrationBackup(
       throw new Error("restored database staging schema changed while copying");
     }
     assertBackupMasterKey(staging, options.masterKey, false);
+    revokeRestoredAdminSessions(staging, now);
     assertSelfContainedSqlite(staging, "restored database staging file");
     syncFile(staging);
 
@@ -1068,8 +1080,11 @@ export function restoreOperationalBackup(
     if (stagedSchemaVersion !== backupSchemaVersion) {
       throw new Error("restored database staging schema changed while copying");
     }
+    revokeRestoredAdminSessions(staging, now);
     assertSelfContainedSqlite(staging, "restored database staging file");
     syncFile(staging);
+
+    options.onBeforePublish?.();
 
     if (unreadableArtifacts !== null) {
       assertCurrentSqliteArtifacts(target, unreadableArtifacts);
@@ -1663,6 +1678,92 @@ function assertFilePathIdentity(
   return actual;
 }
 
+function assertNoUnpublishedRestoreEvidence(directory: string): void {
+  for (const entry of readdirSync(directory)) {
+    if (
+      UNREADABLE_QUARANTINE_NAME_PATTERN.test(entry) ||
+      RESTORE_STAGING_NAME_PATTERN.test(entry)
+    ) {
+      throw new Error(
+        `cannot clear maintenance lock while application database is missing beside interrupted restore evidence (${entry}); ` +
+        `restore a verified backup first or pass --allow-missing-database only to re-run restore`,
+      );
+    }
+  }
+}
+
+/**
+ * Invalidates active admin sessions captured in a backup before publication so
+ * CLI/offline restores can never revive sessions logged out after the backup.
+ * Avoids mutating staging bytes when the backup contains no active sessions.
+ */
+function revokeRestoredAdminSessions(stagingPath: string, now: number): boolean {
+  const probe = new DatabaseSync(stagingPath, {
+    readOnly: true,
+    timeout: SQLITE_TIMEOUT_MILLISECONDS,
+    readBigInts: true,
+    defensive: true,
+  });
+  let hasActiveSessions = false;
+  try {
+    if (tableExists(probe, "admin_sessions")) {
+      const row = probe
+        .prepare("SELECT 1 AS present FROM admin_sessions WHERE revoked_at IS NULL LIMIT 1")
+        .get() as { present: number | bigint } | undefined;
+      hasActiveSessions = row !== undefined && Number(row.present) === 1;
+    }
+  } finally {
+    probe.close();
+  }
+  if (!hasActiveSessions) return false;
+
+  const writable = new DatabaseSync(stagingPath, {
+    enableForeignKeyConstraints: true,
+    timeout: SQLITE_TIMEOUT_MILLISECONDS,
+    readBigInts: true,
+    defensive: true,
+  });
+  try {
+    writable.exec("PRAGMA synchronous = FULL;");
+    writable.exec("PRAGMA trusted_schema = OFF;");
+    const journal = writable.prepare("PRAGMA journal_mode = DELETE").get() as
+      | { journal_mode: string }
+      | undefined;
+    if (journal?.journal_mode.toLowerCase() !== "delete") {
+      throw new Error("restored database staging could not maintain self-contained journal mode");
+    }
+    writable.exec("BEGIN IMMEDIATE");
+    try {
+      const revoked = writable
+        .prepare(
+          `UPDATE admin_sessions
+              SET revoked_at = CASE WHEN created_at > ? THEN created_at ELSE ? END,
+                  revoke_reason = 'backup_restore'
+            WHERE revoked_at IS NULL`,
+        )
+        .run(now, now);
+      if (Number(revoked.changes) > 0 && tableExists(writable, "admin_identity")) {
+        writable
+          .prepare(
+            `UPDATE admin_identity
+                SET session_generation = session_generation + 1,
+                    updated_at = CASE WHEN updated_at > ? THEN updated_at ELSE ? END
+              WHERE singleton_key = 1`,
+          )
+          .run(now, now);
+      }
+      writable.exec("COMMIT");
+    } catch (error) {
+      if (writable.isTransaction) writable.exec("ROLLBACK");
+      throw error;
+    }
+  } finally {
+    writable.close();
+  }
+  inspectDatabase(stagingPath, now, true, "restored database staging file");
+  return true;
+}
+
 function finalizeInterruptedFreshRestorePublication(
   directory: string,
   backupDirectory: string,
@@ -2178,6 +2279,22 @@ async function executeCommand(arguments_: readonly string[], environment: NodeJS
       lockToken: arguments_[1],
       confirmNoMaintenanceProcess: true,
       finalizeInterruptedFreshRestore: true,
+    }), result => [lockLogTarget("database", result)]);
+    return;
+  }
+  if (
+    arguments_.length === 4 &&
+    arguments_[0] === "clear-stale-maintenance-lock" &&
+    arguments_[1] !== undefined &&
+    arguments_[2] === "--confirm-no-maintenance-process" &&
+    arguments_[3] === "--allow-missing-database"
+  ) {
+    output(clearStaleMaintenanceLock({
+      dataDirectory,
+      backupDirectory,
+      lockToken: arguments_[1],
+      confirmNoMaintenanceProcess: true,
+      allowMissingDatabase: true,
     }), result => [lockLogTarget("database", result)]);
     return;
   }
