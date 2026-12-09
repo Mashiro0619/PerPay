@@ -9,6 +9,7 @@ import {
 import { basename, dirname, resolve } from "node:path";
 
 import {
+  isFileSystemError,
   removeSqliteSidecars,
   sha256FileSync as sha256File,
   syncDirectory,
@@ -668,7 +669,13 @@ function assertFileIdentity(path: string, expected: FileIdentity, label: string)
 
 function assertNoSqliteSidecars(path: string): void {
   for (const sidecar of [`${path}-wal`, `${path}-shm`, `${path}-journal`]) {
-    if (existsSync(sidecar)) throw new Error("backup is not a self-contained SQLite database");
+    try {
+      lstatSync(sidecar);
+    } catch (error) {
+      if (isFileSystemError(error, "ENOENT")) continue;
+      throw error;
+    }
+    throw new Error("backup is not a self-contained SQLite database");
   }
 }
 

@@ -124,6 +124,29 @@ export const UPGRADE_MIGRATIONS: readonly Migration[] = Object.freeze([
       BEGIN
         SELECT RAISE(ABORT, 'archived ledger identities are immutable');
       END;
+      CREATE TRIGGER alipay_accounts_archived_history_guard
+      BEFORE UPDATE OF deleted_at ON alipay_accounts
+      WHEN OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL
+        AND EXISTS (
+          SELECT 1
+            FROM archived_ledger_keys AS archived
+            JOIN alipay_account_generations AS generation USING(provider_account_key)
+           WHERE generation.account_id = OLD.account_id
+        )
+      BEGIN
+        SELECT RAISE(ABORT, 'Alipay accounts with archived history cannot be deleted');
+      END;
+      CREATE TRIGGER sites_archived_history_guard
+      BEFORE UPDATE OF deleted_at ON sites
+      WHEN OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL
+        AND EXISTS (
+          SELECT 1
+            FROM archived_order_keys
+           WHERE api_client_id = OLD.client_id
+        )
+      BEGIN
+        SELECT RAISE(ABORT, 'sites with archived history cannot be deleted');
+      END;
 
       DROP INDEX IF EXISTS ledger_request_checkpoints_archive_idx;
       DROP TABLE IF EXISTS ledger_request_checkpoints;
@@ -913,6 +936,26 @@ export const UPGRADE_MIGRATIONS: readonly Migration[] = Object.freeze([
                ) AND
                NOT EXISTS (
                  SELECT 1
+                   FROM ledger_conflicts AS keyed_conflict
+                  WHERE keyed_conflict.external_event_id = entry.external_event_id
+                    AND keyed_conflict.status = 'OPEN'
+                    AND keyed_conflict.provider_account_key IN (
+                      SELECT entry.provider_account_key
+                      UNION
+                      SELECT sibling.provider_account_key
+                        FROM alipay_account_generations AS original
+                        JOIN alipay_account_generations AS sibling
+                          ON sibling.account_id = original.account_id
+                        JOIN provider_account_bindings AS original_binding
+                          ON original_binding.provider_account_key = original.provider_account_key
+                        JOIN provider_account_bindings AS sibling_binding
+                          ON sibling_binding.provider_account_key = sibling.provider_account_key
+                       WHERE original.provider_account_key = entry.provider_account_key
+                         AND sibling_binding.provider_endpoint = original_binding.provider_endpoint
+                    )
+               ) AND
+               NOT EXISTS (
+                 SELECT 1
                    FROM ledger_entries AS sibling_entry
                   WHERE sibling_entry.external_event_id = entry.external_event_id
                     AND sibling_entry.ledger_entry_id != entry.ledger_entry_id
@@ -1000,6 +1043,26 @@ export const UPGRADE_MIGRATIONS: readonly Migration[] = Object.freeze([
                    WHERE conflict_entry.external_event_id = entry.external_event_id
                      AND conflict.status = 'OPEN'
                      AND conflict_entry.provider_account_key IN (
+                       SELECT entry.provider_account_key
+                       UNION
+                       SELECT sibling.provider_account_key
+                         FROM alipay_account_generations AS original
+                         JOIN alipay_account_generations AS sibling
+                           ON sibling.account_id = original.account_id
+                         JOIN provider_account_bindings AS original_binding
+                           ON original_binding.provider_account_key = original.provider_account_key
+                         JOIN provider_account_bindings AS sibling_binding
+                           ON sibling_binding.provider_account_key = sibling.provider_account_key
+                        WHERE original.provider_account_key = entry.provider_account_key
+                          AND sibling_binding.provider_endpoint = original_binding.provider_endpoint
+                     )
+                ) AND
+                NOT EXISTS (
+                  SELECT 1
+                    FROM ledger_conflicts AS keyed_conflict
+                   WHERE keyed_conflict.external_event_id = entry.external_event_id
+                     AND keyed_conflict.status = 'OPEN'
+                     AND keyed_conflict.provider_account_key IN (
                        SELECT entry.provider_account_key
                        UNION
                        SELECT sibling.provider_account_key

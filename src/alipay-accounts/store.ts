@@ -427,12 +427,22 @@ export class AlipayAccountStore {
       });
     }
     const accountsWithHistory = new Set<string>();
+    const hasArchivedLedger = db
+      .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'archived_ledger_keys'")
+      .get() !== undefined;
     const historyRows = db.prepare(
       `SELECT DISTINCT alipay_account_id AS account_id FROM payment_orders WHERE alipay_account_id IS NOT NULL
        UNION
        SELECT DISTINCT generation.account_id AS account_id
          FROM ledger_entries AS entry
-         JOIN alipay_account_generations AS generation USING(provider_account_key)`,
+         JOIN alipay_account_generations AS generation USING(provider_account_key)` +
+      (hasArchivedLedger
+        ? `
+       UNION
+       SELECT DISTINCT generation.account_id AS account_id
+         FROM archived_ledger_keys AS archived
+         JOIN alipay_account_generations AS generation USING(provider_account_key)`
+        : ""),
     ).all() as Array<{ account_id: string }>;
     for (const row of historyRows) {
       if (typeof row.account_id === "string") accountsWithHistory.add(row.account_id);
@@ -572,6 +582,14 @@ export class AlipayAccountStore {
       ORDER BY site.created_at,site.client_id`).all(id) as Array<{client_id:string;name:string}>;
   }
   #hasHistory(db:DatabaseSync,id:string):boolean {
+    const hasArchivedLedger = db
+      .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'archived_ledger_keys'")
+      .get() !== undefined;
+    if (hasArchivedLedger) {
+      return Boolean(db.prepare(`SELECT 1 FROM payment_orders WHERE alipay_account_id=? UNION ALL
+        SELECT 1 FROM ledger_entries AS entry JOIN alipay_account_generations AS generation USING(provider_account_key) WHERE generation.account_id=? UNION ALL
+        SELECT 1 FROM archived_ledger_keys AS archived JOIN alipay_account_generations AS generation USING(provider_account_key) WHERE generation.account_id=? LIMIT 1`).get(id,id,id));
+    }
     return Boolean(db.prepare(`SELECT 1 FROM payment_orders WHERE alipay_account_id=? UNION ALL
       SELECT 1 FROM ledger_entries AS entry JOIN alipay_account_generations AS generation USING(provider_account_key) WHERE generation.account_id=? LIMIT 1`).get(id,id));
   }

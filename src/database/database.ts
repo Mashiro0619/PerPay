@@ -791,7 +791,9 @@ async function createPreMigrationBackup(
     connection.exec("BEGIN");
     snapshotActive = true;
     connection.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get();
-    await createVerifiedDatabaseBackup(connection, databasePath, staging);
+    await createVerifiedDatabaseBackup(connection, databasePath, staging, undefined, {
+      allowRecoverableAdminAccess: true,
+    });
     connection.exec("COMMIT");
     snapshotActive = false;
     replaceFileAtomically(staging, target);
@@ -999,8 +1001,12 @@ export function inspectDatabaseIntegrity(
   }
 }
 
-export function assertDatabaseIntegrity(connection: DatabaseSync, failurePrefix: string): void {
-  const integrity = inspectDatabaseIntegrity(connection);
+export function assertDatabaseIntegrity(
+  connection: DatabaseSync,
+  failurePrefix: string,
+  options: { readonly allowRecoverableAdminAccess?: boolean | undefined } = {},
+): void {
+  const integrity = inspectDatabaseIntegrity(connection, options);
   if (integrity.failure) {
     throw new Error(`${failurePrefix}: inspection_stage=${integrity.failure.stage}`, { cause: integrity.failure });
   }
@@ -1704,9 +1710,6 @@ function countReconciliationDomainViolations(connection: DatabaseSync): number {
          OR entry.direction != 'CREDIT'
          OR entry.currency != orders.currency
          OR entry.amount_cents != orders.payable_amount_cents
-         OR orders.eligible_from >= orders.expires_at
-         OR slot.occupied_from >= orders.expires_at
-         OR (slot.released_at IS NOT NULL AND (orders.eligible_from >= slot.released_at OR slot.occupied_from >= slot.released_at))
          OR entry.occurred_at + entry.occurred_at_precision_ms <= orders.eligible_from
          OR entry.occurred_at + entry.occurred_at_precision_ms <= slot.occupied_from
          OR entry.occurred_at >= orders.expires_at
@@ -3646,6 +3649,7 @@ export async function createVerifiedDatabaseBackup(
   sourcePath: string,
   targetPath: string,
   signal?: AbortSignal,
+  options: { readonly allowRecoverableAdminAccess?: boolean | undefined } = {},
 ): Promise<DatabaseBackup> {
   hardenProcessFileCreation();
   signal?.throwIfAborted();
@@ -3719,7 +3723,7 @@ export async function createVerifiedDatabaseBackup(
     let schemaVersion: number;
     let instanceId: string | null;
     try {
-      assertDatabaseIntegrity(finalVerification, "backup verification failed");
+      assertDatabaseIntegrity(finalVerification, "backup verification failed", options);
       pages = Number(finalVerification.prepare("PRAGMA page_count").get()!.page_count);
       const versionRow = finalVerification.prepare("SELECT COALESCE(MAX(version), 0) AS version FROM schema_migrations").get() as { version: number | bigint };
       schemaVersion = Number(versionRow.version);

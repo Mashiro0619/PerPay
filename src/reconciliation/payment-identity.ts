@@ -98,6 +98,21 @@ export function openLedgerConflictIdentitySql(
     : `sibling_entry.amount_cents != ${entryAlias}.amount_cents
            OR sibling_entry.direction != ${entryAlias}.direction
            OR sibling_entry.currency != ${entryAlias}.currency`;
+  const conflictColumns = new Set(
+    (connection.prepare("PRAGMA table_info(ledger_conflicts)").all() as Array<{ name: string }>).map(
+      (column) => column.name,
+    ),
+  );
+  const keyedConflictCheck =
+    conflictColumns.has("provider_account_key") && conflictColumns.has("external_event_id")
+      ? `OR EXISTS (
+          SELECT 1
+            FROM ledger_conflicts AS keyed_conflict
+           WHERE keyed_conflict.provider_account_key IN (${sources})
+             AND keyed_conflict.external_event_id = ${entryAlias}.external_event_id
+             AND keyed_conflict.status = 'OPEN'
+        )`
+      : "";
   const liveConflict = `(
     EXISTS (
       SELECT 1
@@ -117,6 +132,7 @@ export function openLedgerConflictIdentitySql(
              AND conflict_entry.external_event_id = ${entryAlias}.external_event_id
              AND conflict.status = 'OPEN'
         )
+        ${keyedConflictCheck}
         OR EXISTS (
           SELECT 1
             FROM ledger_entries AS sibling_entry

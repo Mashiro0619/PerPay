@@ -71,8 +71,12 @@ export class MaintenanceController {
     if (this.#latest?.kind !== "RESTORE" || !this.#latest.result?.requires_login) return;
     database.write(connection => {
       const now = Date.now();
-      connection.prepare("UPDATE admin_identity SET session_generation = session_generation + 1, updated_at = ? WHERE singleton_key = 1").run(now);
-      connection.prepare("UPDATE admin_sessions SET revoked_at = ?, revoke_reason = 'backup_restore' WHERE revoked_at IS NULL").run(now);
+      connection.prepare(
+        "UPDATE admin_identity SET session_generation = session_generation + 1, updated_at = CASE WHEN updated_at > ? THEN updated_at ELSE ? END WHERE singleton_key = 1",
+      ).run(now, now);
+      connection.prepare(
+        "UPDATE admin_sessions SET revoked_at = CASE WHEN created_at > ? THEN created_at ELSE ? END, revoke_reason = 'backup_restore' WHERE revoked_at IS NULL",
+      ).run(now, now);
     });
   }
 

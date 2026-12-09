@@ -7,11 +7,13 @@ import {
   linkSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   renameSync,
   rmSync,
   unlinkSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
@@ -782,7 +784,9 @@ export function restoreMigrationBackup(
   const preflightSourceIdentity = inspectOrdinaryFile(source, "migration backup");
   assertSelfContainedSqlite(source, "migration backup");
   const preflightSourceHash = sha256File(source);
-  const preflightSchemaVersion = inspectDatabase(source, now, true);
+  const preflightSchemaVersion = inspectDatabase(source, now, true, "migration backup", {
+    allowRecoverableAdminAccess: true,
+  });
   if (preflightSchemaVersion !== parsedName.fromVersion) {
     throw new Error("migration backup schema does not match its filename");
   }
@@ -831,7 +835,9 @@ export function restoreMigrationBackup(
     if (sourceHash !== preflightSourceHash) {
       throw new Error("migration backup changed after source preflight");
     }
-    const backupSchemaVersion = inspectDatabase(source, now, true);
+    const backupSchemaVersion = inspectDatabase(source, now, true, "migration backup", {
+      allowRecoverableAdminAccess: true,
+    });
     if (backupSchemaVersion !== preflightSchemaVersion) {
       throw new Error("migration backup changed after source preflight");
     }
@@ -849,12 +855,14 @@ export function restoreMigrationBackup(
     if (sha256File(staging) !== sourceHash) {
       throw new Error("restored database staging bytes differ from the selected backup");
     }
-    const stagedSchemaVersion = inspectDatabase(staging, now, true);
+    const stagedSchemaVersion = inspectDatabase(staging, now, true, "migration backup", {
+      allowRecoverableAdminAccess: true,
+    });
     if (stagedSchemaVersion !== backupSchemaVersion) {
       throw new Error("restored database staging schema changed while copying");
     }
     assertBackupMasterKey(staging, options.masterKey, false);
-    revokeRestoredAdminSessions(staging, now);
+    revokeRestoredAdminSessions(staging, now, { allowRecoverableAdminAccess: true });
     assertSelfContainedSqlite(staging, "restored database staging file");
     syncFile(staging);
 
@@ -1697,25 +1705,30 @@ function assertNoUnpublishedRestoreEvidence(directory: string): void {
  * CLI/offline restores can never revive sessions logged out after the backup.
  * Avoids mutating staging bytes when the backup contains no active sessions.
  */
-function revokeRestoredAdminSessions(stagingPath: string, now: number): boolean {
-  const probe = new DatabaseSync(stagingPath, {
+function hasUnrevokedAdminSessions(path: string): boolean {
+  const probe = new DatabaseSync(path, {
     readOnly: true,
     timeout: SQLITE_TIMEOUT_MILLISECONDS,
     readBigInts: true,
     defensive: true,
   });
-  let hasActiveSessions = false;
   try {
-    if (tableExists(probe, "admin_sessions")) {
-      const row = probe
-        .prepare("SELECT 1 AS present FROM admin_sessions WHERE revoked_at IS NULL LIMIT 1")
-        .get() as { present: number | bigint } | undefined;
-      hasActiveSessions = row !== undefined && Number(row.present) === 1;
-    }
+    if (!tableExists(probe, "admin_sessions")) return false;
+    const row = probe
+      .prepare("SELECT 1 AS present FROM admin_sessions WHERE revoked_at IS NULL LIMIT 1")
+      .get() as { present: number | bigint } | undefined;
+    return row !== undefined && Number(row.present) === 1;
   } finally {
     probe.close();
   }
-  if (!hasActiveSessions) return false;
+}
+
+function revokeRestoredAdminSessions(
+  stagingPath: string,
+  now: number,
+  options: { readonly allowRecoverableAdminAccess?: boolean | undefined } = {},
+): boolean {
+  if (!hasUnrevokedAdminSessions(stagingPath)) return false;
 
   const writable = new DatabaseSync(stagingPath, {
     enableForeignKeyConstraints: true,
@@ -1760,8 +1773,30 @@ function revokeRestoredAdminSessions(stagingPath: string, now: number): boolean 
   } finally {
     writable.close();
   }
-  inspectDatabase(stagingPath, now, true, "restored database staging file");
+  inspectDatabase(stagingPath, now, true, "restored database staging file", options);
   return true;
+}
+
+function expectedPublishedRestoreHash(
+  source: string,
+  sourceHash: string,
+  restoreTimestamp: number,
+): string {
+  if (!hasUnrevokedAdminSessions(source)) return sourceHash;
+  if (!Number.isSafeInteger(restoreTimestamp) || restoreTimestamp < 0) {
+    throw new Error("maintenance lock timestamp is invalid for interrupted restore verification");
+  }
+  const verificationDirectory = mkdtempSync(join(tmpdir(), "perpay-finalize-verify-"));
+  const expectedCopy = join(verificationDirectory, DATABASE_NAME);
+  try {
+    copyFileSync(source, expectedCopy, fsConstants.COPYFILE_EXCL);
+    hardenExistingPrivateFile(expectedCopy);
+    revokeRestoredAdminSessions(expectedCopy, restoreTimestamp);
+    assertSelfContainedSqlite(expectedCopy, "interrupted restore verification copy");
+    return sha256File(expectedCopy);
+  } finally {
+    rmSync(verificationDirectory, { recursive: true, force: true });
+  }
 }
 
 function finalizeInterruptedFreshRestorePublication(
@@ -1805,8 +1840,16 @@ function finalizeInterruptedFreshRestorePublication(
   assertSelfContainedSqlite(target, "interrupted restored database");
   assertSelfContainedSqlite(staging, "interrupted fresh restore staging file");
   const sourceHash = sha256File(source);
-  if (sha256File(target) !== sourceHash) {
+  const expectedTargetHash = expectedPublishedRestoreHash(
+    source,
+    sourceHash,
+    Date.parse(record.createdAt),
+  );
+  if (sha256File(target) !== expectedTargetHash) {
     throw new Error("interrupted restored database bytes differ from the selected backup");
+  }
+  if (hasUnrevokedAdminSessions(target)) {
+    throw new Error("interrupted restored database still contains unrevoked administrator sessions");
   }
   const sourceSchemaVersion = inspectDatabase(source, now, true, "operational backup");
   const targetSchemaVersion = inspectDatabase(
@@ -1831,7 +1874,7 @@ function finalizeInterruptedFreshRestorePublication(
 
   inspectOrdinaryFile(target, "application database");
   assertSelfContainedSqlite(target, "application database");
-  if (sha256File(target) !== sourceHash) {
+  if (sha256File(target) !== expectedTargetHash) {
     throw new Error("finalized application database bytes differ from the selected backup");
   }
   if (inspectDatabase(target, now, true, "application database") !== sourceSchemaVersion) {
@@ -1969,6 +2012,7 @@ function inspectDatabase(
   now: number,
   requireReleasedLease: boolean,
   label = "migration backup",
+  integrityOptions: { readonly allowRecoverableAdminAccess?: boolean | undefined } = {},
 ): number {
   const database = openIntegrityDatabase(path, {
     readOnly: true,
@@ -1984,7 +2028,7 @@ function inspectDatabase(
     if (journal?.journal_mode.toLowerCase() !== "delete") {
       throw new Error(`${label} must use self-contained DELETE journal mode`);
     }
-    assertDatabaseIntegrity(database, `${label} failed application integrity checks`);
+    assertDatabaseIntegrity(database, `${label} failed application integrity checks`, integrityOptions);
     const row = database.prepare("SELECT max(version) AS version FROM schema_migrations").get() as
       | { version: bigint | number | null }
       | undefined;
@@ -2192,7 +2236,8 @@ export async function runMaintenanceCommand(arguments_: readonly string[], envir
   let targets: readonly MaintenanceLogTarget[] = [];
   const details = { command: action, operation_id: operationId,
     force_unreadable_lock: arguments_.includes("--force-unreadable-lock"), force_abandon_lease: arguments_.includes("--force-abandon-maintenance-lease"),
-    finalize_interrupted_restore: arguments_.includes("--finalize-interrupted-fresh-restore") };
+    finalize_interrupted_restore: arguments_.includes("--finalize-interrupted-fresh-restore"),
+    allow_missing_database: arguments_.includes("--allow-missing-database") };
   try {
     await executeCommand(arguments_, environment, value => { targets = value; });
     for (const target of targets.length ? targets : [undefined]) {
@@ -2253,7 +2298,24 @@ async function executeCommand(arguments_: readonly string[], environment: NodeJS
   if (
     arguments_.length === 4 &&
     arguments_[0] === "clear-stale-maintenance-lock" &&
+    arguments_[1] === "--force-unreadable-lock" &&
+    arguments_[2] === "--confirm-no-maintenance-process" &&
+    arguments_[3] === "--allow-missing-database"
+  ) {
+    output(clearStaleMaintenanceLock({
+      dataDirectory,
+      backupDirectory,
+      confirmNoMaintenanceProcess: true,
+      forceUnreadableLock: true,
+      allowMissingDatabase: true,
+    }), result => [lockLogTarget("database", result)]);
+    return;
+  }
+  if (
+    arguments_.length === 4 &&
+    arguments_[0] === "clear-stale-maintenance-lock" &&
     arguments_[1] !== undefined &&
+    !arguments_[1].startsWith("--") &&
     arguments_[2] === "--confirm-no-maintenance-process" &&
     arguments_[3] === "--force-abandon-maintenance-lease"
   ) {
@@ -2270,6 +2332,7 @@ async function executeCommand(arguments_: readonly string[], environment: NodeJS
     arguments_.length === 4 &&
     arguments_[0] === "clear-stale-maintenance-lock" &&
     arguments_[1] !== undefined &&
+    !arguments_[1].startsWith("--") &&
     arguments_[2] === "--confirm-no-maintenance-process" &&
     arguments_[3] === "--finalize-interrupted-fresh-restore"
   ) {
@@ -2286,6 +2349,7 @@ async function executeCommand(arguments_: readonly string[], environment: NodeJS
     arguments_.length === 4 &&
     arguments_[0] === "clear-stale-maintenance-lock" &&
     arguments_[1] !== undefined &&
+    !arguments_[1].startsWith("--") &&
     arguments_[2] === "--confirm-no-maintenance-process" &&
     arguments_[3] === "--allow-missing-database"
   ) {
@@ -2302,6 +2366,7 @@ async function executeCommand(arguments_: readonly string[], environment: NodeJS
     arguments_.length === 3 &&
     arguments_[0] === "clear-stale-maintenance-lock" &&
     arguments_[1] !== undefined &&
+    !arguments_[1].startsWith("--") &&
     arguments_[2] === "--confirm-no-maintenance-process"
   ) {
     output(clearStaleMaintenanceLock({
@@ -2384,8 +2449,8 @@ async function executeCommand(arguments_: readonly string[], environment: NodeJS
     `--confirm-delete-pre-restore-quarantine|prune-pre-restore-quarantines KEEP_COUNT ` +
     `--confirm-prune-pre-restore-quarantines|` +
     `clear-stale-maintenance-lock LOCK_TOKEN --confirm-no-maintenance-process ` +
-    `[--force-abandon-maintenance-lease|--finalize-interrupted-fresh-restore]|` +
-    `clear-stale-maintenance-lock --force-unreadable-lock --confirm-no-maintenance-process|` +
+    `[--force-abandon-maintenance-lease|--finalize-interrupted-fresh-restore|--allow-missing-database]|` +
+    `clear-stale-maintenance-lock --force-unreadable-lock --confirm-no-maintenance-process [--allow-missing-database]|` +
     `restore-migration-backup BACKUP_NAME ${RESTORE_CONFIRMATION_ARGUMENT}>`,
   );
 }

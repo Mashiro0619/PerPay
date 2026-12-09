@@ -507,6 +507,7 @@ export class OrderStore {
         input.apiClientId,
         input.idempotencyKeyDigest,
         input.request.merchant_order_no,
+        input.request.idempotency_key,
       );
       if (archivedOrder) {
         return {

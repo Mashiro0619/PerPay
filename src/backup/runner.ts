@@ -11,6 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
 
@@ -46,14 +47,17 @@ import {
   type LocalBackupRetentionResult,
 } from "./repository.ts";
 import { isFileSystemError, syncDirectory } from "../infrastructure/storage/fs.ts";
+import { inspectFileLock } from "../infrastructure/storage/file-lock.ts";
 import {
   artifactLogTarget,
   clearStalePublicationLock,
   emitMaintenanceLog,
   inspectPublicationLock,
   lockLogTarget,
+  publicationLockPath,
   type MaintenanceLogTarget,
 } from "../database/maintenance.ts";
+import { DATABASE_MAINTENANCE_LOCK_STALE_MILLISECONDS } from "../database/maintenance-lock.ts";
 import type { MaintenanceRequest, MaintenanceResult } from "../maintenance/model.ts";
 import { DATABASE_COMPATIBILITY } from "../version.ts";
 import {
@@ -1029,11 +1033,11 @@ export async function runManagedMaintenance(
         restoreLocalBackup(config, selected.name, selected.sha256, selected.instanceId, Date.now(), false, {
           preserveCurrentDatabase: false,
           onBeforePublish: () => {
+            writeBackupState(config.backupDirectory, state);
+            statePublished = true;
             // A restore can publish the replacement and then fail while releasing its locks.
             // Require session revocation on reopening once replacement begins.
             result.requires_login = true;
-            writeBackupState(config.backupDirectory, state);
-            statePublished = true;
           },
         });
         result.backup_name = selected.name;
@@ -1142,13 +1146,26 @@ export function inspectBackupHealth(
   const recentFailure =
     state.lastErrorAt !== null &&
     (state.lastSuccessAt === null || state.lastErrorAt >= state.lastSuccessAt);
-  const backupAvailable = inspectLastBackupAvailability(backupDirectory, state);
+  const activeInstanceId = readActiveInstanceId(config.dataDirectory);
+  const instanceMismatch =
+    activeInstanceId !== null &&
+    state.instanceId !== null &&
+    activeInstanceId !== state.instanceId;
+  const backupAvailable = !instanceMismatch && inspectLastBackupAvailability(backupDirectory, state);
   // A valid, fresh cycle lock means a .creating-* or state staging file is
   // part of a live operation. Only treat such files as recovery evidence once
   // the owner is gone (or its six-hour execution window has elapsed).
   const lock = inspectBackupLock({ backupDirectory }, now);
-  const backupInProgress = lock.status === "active";
-  const lockRequiresRecovery = lock.status !== "missing" && lock.status !== "active";
+  const publicationLock = inspectFileLock(publicationLockPath(backupDirectory), now, {
+    label: "database maintenance lock",
+    maxOperationLength: 128,
+    staleMilliseconds: DATABASE_MAINTENANCE_LOCK_STALE_MILLISECONDS,
+    clockErrorLabel: "maintenance clock",
+  });
+  const backupInProgress = lock.status === "active" || publicationLock.status === "active";
+  const lockRequiresRecovery =
+    (lock.status !== "missing" && lock.status !== "active") ||
+    (publicationLock.status !== "missing" && publicationLock.status !== "active");
   const recoveryRequired = lockRequiresRecovery ||
     (hasInterruptedBackupFiles(backupDirectory) && !backupInProgress);
   const ok =
@@ -1305,6 +1322,27 @@ function writeBackupState(backupDirectory: string, state: BackupState): void {
 
 function isBackupState(value: unknown): value is BackupState {
   return backupStateSchema.safeParse(value).success;
+}
+
+function readActiveInstanceId(dataDirectory: string | undefined): string | null {
+  if (dataDirectory === undefined) return null;
+  const databasePath = join(resolve(dataDirectory), "perpay.sqlite3");
+  let connection: DatabaseSync | undefined;
+  try {
+    const stat = lstatSync(databasePath);
+    if (stat.isSymbolicLink() || !stat.isFile() || stat.size < 1) return null;
+    connection = new DatabaseSync(databasePath, { readOnly: true, timeout: 1_000, defensive: true });
+    const row = connection
+      .prepare("SELECT value FROM system_metadata WHERE key = 'instance_id'")
+      .get() as { value: unknown } | undefined;
+    return typeof row?.value === "string" && INSTANCE_ID_PATTERN.test(row.value)
+      ? row.value
+      : null;
+  } catch {
+    return null;
+  } finally {
+    connection?.close();
+  }
 }
 
 function inspectLastBackupAvailability(directoryInput: string, state: BackupState): boolean {

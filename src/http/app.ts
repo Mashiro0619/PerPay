@@ -3204,17 +3204,19 @@ function serializeAlipayAccount(
   dependencies: AppDependencies,
   healthById?: ReadonlyMap<string, { state: string; lastSuccessAt: number | null; lastErrorCode: string | null; collectionReady: boolean }>,
 ) {
-  const health = healthById ? healthById.get(account.id) : dependencies.accountHealth?.(account.id);
+  const health = healthById?.get(account.id) ?? dependencies.accountHealth?.(account.id);
   return { ...account, ...(health ? { health: { state: health.state, last_success_at: nullableIsoTime(health.lastSuccessAt), last_error_code: health.lastErrorCode, collection_ready: health.collectionReady }, manual_scan: dependencies.ledgerManualScan?.(account.id) } : {}) };
 }
 
-function readUnpaidOrdersCount(database: AppDatabase, databaseOk: boolean): number | undefined {
+function readUnpaidOrdersCount(database: AppDatabase, databaseOk: boolean, now: number): number | undefined {
   if (!databaseOk) return undefined;
   try {
     return database.read((connection) => {
       const row = connection
-        .prepare("SELECT COUNT(*) AS count FROM payment_orders WHERE payment_status = 'UNPAID' AND checkout_status = 'OPEN'")
-        .get() as { count: bigint | number } | undefined;
+        .prepare(
+          "SELECT COUNT(*) AS count FROM payment_orders WHERE payment_status = 'UNPAID' AND checkout_status = 'OPEN' AND expires_at > ?",
+        )
+        .get(now) as { count: bigint | number } | undefined;
       return row ? Number(row.count) : 0;
     });
   } catch {
@@ -3232,9 +3234,14 @@ async function systemStatus(dependencies: AppDependencies, administrator = false
   const collection = collectionFreshness(dependencies, ledger, accountHealthById);
   const confirmation = confirmationFreshness(dependencies, reconciliation);
   const operations = operationalSummaries(dependencies, database.ok);
-  const unpaidOrders = readUnpaidOrdersCount(dependencies.database, database.ok);
+  const unpaidOrders = readUnpaidOrdersCount(
+    dependencies.database,
+    database.ok,
+    dependencies.clock?.() ?? Date.now(),
+  );
   const webhookStatusCounts =
     database.ok &&
+    webhook.enabled &&
     dependencies.webhookStore &&
     (webhook.queuedDeliveries === undefined ||
       webhook.leasedDeliveries === undefined ||
