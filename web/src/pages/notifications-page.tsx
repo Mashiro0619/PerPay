@@ -178,11 +178,11 @@ export function NotificationsPage() {
   useEffect(() => {
     setActiveId(null);
     setSelected(new Set());
+    setBatchRedeliverOpen(false);
   }, [cursorOwner]);
 
   useEffect(() => {
     lastRowRef.current = null;
-    setBatchRedeliverOpen(false);
   }, [siteId]);
 
   const query = useQuery({
@@ -556,8 +556,15 @@ export function NotificationsPage() {
           columns={columns}
           getRowId={(r) => r.delivery_id}
           loading={query.isPending}
-          selectedIds={!demoReadOnly && !query.isPlaceholderData ? selected : undefined}
-          onSelectionChange={!demoReadOnly && !query.isPlaceholderData ? setSelected : undefined}
+          selectedIds={!demoReadOnly ? selected : undefined}
+          onSelectionChange={
+            !demoReadOnly
+              ? (next) => {
+                  if (!query.isPlaceholderData) setSelected(next);
+                }
+              : undefined
+          }
+          isRowSelectable={() => !query.isPlaceholderData}
           activeRowId={activeId}
           onRowClick={(r) => {
             if (!query.isPlaceholderData) setActiveId(r.delivery_id);

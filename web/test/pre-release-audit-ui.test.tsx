@@ -3,14 +3,26 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api, queryClient as appQueryClient, type AdminOrderDetail, type Site, type WebhookDeliveryDetail } from "../src/api/client";
+import {
+  api,
+  queryClient as appQueryClient,
+  type AdminLedgerDetail,
+  type AdminOrderDetail,
+  type AlipayAccount,
+  type OrderWebhookDeliveryDetail,
+  type Site,
+  type WebhookDeliveryDetail,
+} from "../src/api/client";
 import { CheckoutApp } from "../src/checkout/CheckoutApp";
 import { createCheckoutController } from "../src/checkout/controller";
 import { TestPaymentForm } from "../src/components/test-payment-dialog";
+import { LedgerDetailView } from "../src/features/ledger/ledger-detail-view";
 import { NotificationDetailView } from "../src/features/notifications/notification-detail-view";
 import { OrderDetailView } from "../src/features/orders/order-detail-view";
-import { SiteSettingsPage } from "../src/pages/site-settings-page";
+import { AccountDetailPage } from "../src/pages/account-detail-page";
 import { NotificationsPage } from "../src/pages/notifications-page";
+import { SettingsPage } from "../src/pages/settings-page";
+import { SiteSettingsPage } from "../src/pages/site-settings-page";
 import * as siteApi from "../src/lib/site-api";
 import type { CheckoutInitial, CheckoutViewOrder } from "../../src/shared/checkout-view";
 import { order as baseOrder, settings as baseSettings } from "./fixtures";
@@ -67,6 +79,10 @@ const mockWorkspaceState = {
   sitesLoading: false,
   settings: baseSettings,
   status: {
+    ledger: {
+      in_flight: false,
+      manual_scan: null,
+    },
     webhook: {
       pending_deliveries: 5,
       queued_deliveries: 2,
@@ -445,9 +461,13 @@ describe("pre-release audit UI regressions", () => {
     await user.click(screen.getAllByRole("button", { name: /网站/ })[0]!);
     await user.click(await screen.findByText("站点二"));
 
-    // During placeholderData, selection checkboxes are disabled/removed so stale site_1 rows cannot be batch-retried!
+    // During placeholderData, selection checkboxes remain mounted (no table shift) but are disabled so stale site_1 rows cannot be batch-retried!
     await waitFor(() => {
-      expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
+      const boxes = screen.getAllByRole("checkbox");
+      expect(boxes.length).toBeGreaterThan(0);
+      for (const box of boxes) {
+        expect(box).toHaveAttribute("aria-disabled", "true");
+      }
     });
 
     resolveSite2({ data: [], page: { next_cursor: null } });
@@ -486,5 +506,360 @@ describe("pre-release audit UI regressions", () => {
     await waitFor(() => expect(createSpy).toHaveBeenCalledOnce());
     // Target site MUST be site_101, NEVER sites[0] ("site_1")!
     expect(createSpy.mock.calls[0]![1]).toBe("site_101");
+  });
+
+  it("uses read-only GET (not POST /check) when manually refreshing during BFCache revalidation and shows offline notice when restoring offline", async () => {
+    const requests: Array<{ url: string; method: string }> = [];
+    let resolveRestore!: (res: Response) => void;
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const method = (init?.method ?? "GET").toUpperCase();
+      requests.push({ url, method });
+      return new Promise<Response>((resolve) => {
+        resolveRestore = resolve;
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const nowMs = Date.UTC(2026, 8, 6, 0, 0, 0);
+    const initial = makeCheckoutInitial(nowMs, 300_000);
+    const order = initial.checkout!;
+
+    const controller = createCheckoutController(initial);
+    const stop = controller.start();
+    try {
+      const showEvent = new Event("pageshow") as PageTransitionEvent;
+      Object.defineProperty(showEvent, "persisted", { value: true });
+      window.dispatchEvent(showEvent);
+      expect(controller.getSnapshot().revalidatingAfterRestore).toBe(true);
+      expect(requests).toHaveLength(1);
+      expect(requests[0]!.method).toBe("GET");
+
+      // Clicking manual refresh while revalidating MUST stay read-only GET, NEVER POST /check!
+      void controller.refresh(true);
+      expect(requests).toHaveLength(2);
+      expect(requests[1]!.method).toBe("GET");
+      expect(requests[1]!.url.endsWith("/check")).toBe(false);
+
+      resolveRestore(
+        Response.json(
+          { data: order },
+          { status: 200, headers: { date: new Date(nowMs + 500).toUTCString() } },
+        ),
+      );
+      await waitFor(() => expect(controller.getSnapshot().revalidatingAfterRestore).toBe(false));
+
+      // Restoring from BFCache while offline MUST populate the offline message immediately.
+      const onlineSpy = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+      try {
+        const offlineShow = new Event("pageshow") as PageTransitionEvent;
+        Object.defineProperty(offlineShow, "persisted", { value: true });
+        window.dispatchEvent(offlineShow);
+        expect(controller.getSnapshot().revalidatingAfterRestore).toBe(true);
+        expect(controller.getSnapshot().message).toBeTruthy();
+      } finally {
+        onlineSpy.mockRestore();
+      }
+    } finally {
+      stop();
+    }
+  });
+
+  it("blocks OrderDetailView delivery actions while deliveriesQuery still holds placeholder rows from order A", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const deliveryA: OrderWebhookDeliveryDetail = {
+      delivery: {
+        delivery_id: "del_order_A",
+        status: "RETRY_WAIT",
+        attempt_count: 1,
+        created_at: "2026-09-06T00:00:00.000Z",
+        acknowledged_at: null,
+        last_error_code: "http_5xx",
+        next_attempt_at: "2026-09-06T00:05:00.000Z",
+      },
+      event: {
+        event_id: "evt_A",
+        order_id: "ord_A",
+        event_type: "PAYMENT_CONFIRMED",
+        created_at: "2026-09-06T00:00:00.000Z",
+      },
+      target: { format: "NATIVE_JSON_V1", target_url: "https://shop.example.com/webhooks/perpay" },
+      attempts: [],
+      is_latest: true,
+      redelivery_blocked_reason: null,
+    } as unknown as OrderWebhookDeliveryDetail;
+
+    let resolveDeliveriesB!: (v: { data: OrderWebhookDeliveryDetail[]; page: { next_cursor: null } }) => void;
+    vi.spyOn(siteApi, "fetchOrderDetail").mockImplementation((_siteId, id) =>
+      Promise.resolve({ data: makeOrderDetail(id, id === "ord_A" ? "ORD-AAA" : "ORD-BBB") }),
+    );
+    vi.spyOn(siteApi, "fetchOrderDeliveries").mockImplementation((_siteId, id) => {
+      if (id === "ord_A") return Promise.resolve({ data: [deliveryA], page: { next_cursor: null } });
+      return new Promise((resolve) => {
+        resolveDeliveriesB = resolve;
+      });
+    });
+    const retrySpy = vi.spyOn(siteApi, "retryWebhook").mockResolvedValue({ data: {} } as never);
+
+    const { rerender } = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <OrderDetailView orderId="ord_A" mode="sheet" />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    await screen.findByRole("button", { name: /重试/ });
+
+    // Switch to ord_B: detailQuery resolves immediately, but deliveriesQuery still holds ord_A's delivery!
+    rerender(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <OrderDetailView orderId="ord_B" mode="sheet" />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    await screen.findByText("ORD-BBB");
+    expect(screen.queryByRole("button", { name: /重试/ })).not.toBeInTheDocument();
+    expect(retrySpy).not.toHaveBeenCalled();
+
+    resolveDeliveriesB({ data: [], page: { next_cursor: null } });
+  });
+
+  it("hides manual settlement action in LedgerDetailView while displaying placeholder data for entry A", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const makeLedger = (id: string, ext: string): AdminLedgerDetail =>
+      ({
+        ledger_entry_id: id,
+        external_event_id: ext,
+        direction: "CREDIT",
+        amount_cents: 1000,
+        currency: "CNY",
+        occurred_at: "2026-09-06T00:00:00.000Z",
+        states: ["UNALLOCATED"],
+        content_consistent: true,
+        active_match_count: 0,
+        has_conflicts: false,
+        provider_order_no: null,
+        merchant_order_no: null,
+        other_account: null,
+        trans_memo: null,
+        sources: [],
+        matches: [],
+        conflicts: [],
+      }) as unknown as AdminLedgerDetail;
+
+    let resolveB!: (v: unknown) => void;
+    vi.spyOn(api, "getAdministratorLedgerEntry").mockImplementation((opts) => {
+      const id = (opts as { path: { ledgerEntryId: string } }).path.ledgerEntryId;
+      if (id === "led_A") {
+        return Promise.resolve({
+          data: { data: makeLedger("led_A", "EXT-AAA") },
+          error: undefined,
+          response: Response.json({}),
+        }) as never;
+      }
+      return new Promise((resolve) => {
+        resolveB = resolve;
+      }) as never;
+    });
+
+    const { rerender } = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <LedgerDetailView ledgerEntryId="led_A" mode="sheet" />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    await screen.findByRole("button", { name: /人工关联订单/ });
+
+    rerender(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <LedgerDetailView ledgerEntryId="led_B" mode="sheet" />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    // While led_B loads, placeholder led_A must NOT expose manual settlement button!
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: /人工关联订单/ })).not.toBeInTheDocument();
+    });
+
+    resolveB({
+      data: { data: makeLedger("led_B", "EXT-BBB") },
+      error: undefined,
+      response: Response.json({}),
+    });
+    await screen.findByRole("button", { name: /人工关联订单/ });
+  });
+
+  it("syncs untouched DisplaySection on background refetch and resets baseRevision on onReset so second Save uses the latest revision", async () => {
+    const user = userEvent.setup();
+    const originalSettings = mockWorkspaceState.settings;
+    mockWorkspaceState.settings = {
+      ...baseSettings,
+      revision: 1,
+      display: { ...baseSettings.display, system_name: "品牌一" },
+    };
+    const updateSpy = vi.spyOn(api, "updateDisplaySettings").mockResolvedValue({
+      data: {
+        data: {
+          ...baseSettings,
+          revision: 3,
+          display: { ...baseSettings.display, system_name: "品牌三" },
+        },
+      },
+      error: undefined,
+      response: Response.json({}),
+    } as never);
+
+    try {
+      const { rerender } = render(
+        <QueryClientProvider client={appQueryClient}>
+          <MemoryRouter initialEntries={["/settings/general"]}>
+            <Routes>
+              <Route path="/settings/:section" element={<SettingsPage />} />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+
+      const input = (await screen.findByDisplayValue("品牌一")) as HTMLInputElement;
+
+      // 1. Untouched form receives background refetch (rev 1 -> 2): MUST sync cleanly with NO DirtyBar!
+      mockWorkspaceState.settings = {
+        ...baseSettings,
+        revision: 2,
+        display: { ...baseSettings.display, system_name: "品牌二" },
+      };
+      rerender(
+        <QueryClientProvider client={appQueryClient}>
+          <MemoryRouter initialEntries={["/settings/general"]}>
+            <Routes>
+              <Route path="/settings/:section" element={<SettingsPage />} />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      await screen.findByDisplayValue("品牌二");
+      expect(screen.queryByRole("button", { name: /保存更改/ })).not.toBeInTheDocument();
+
+      // 2. Edit field (dirty at baseRevision=2), background refetch brings rev 3, then click 放弃修改 (onReset)
+      await user.clear(input);
+      await user.type(input, "草稿修改");
+      mockWorkspaceState.settings = {
+        ...baseSettings,
+        revision: 3,
+        display: { ...baseSettings.display, system_name: "后台新版" },
+      };
+      rerender(
+        <QueryClientProvider client={appQueryClient}>
+          <MemoryRouter initialEntries={["/settings/general"]}>
+            <Routes>
+              <Route path="/settings/:section" element={<SettingsPage />} />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      await user.click(screen.getByRole("button", { name: /^放弃$/ }));
+      await screen.findByDisplayValue("后台新版");
+
+      // 3. Edit again and Save -> MUST send revision: 3 (NOT stuck at 2)!
+      await user.clear(input);
+      await user.type(input, "品牌三");
+      await user.click(screen.getByRole("button", { name: /保存更改/ }));
+      await waitFor(() => expect(updateSpy).toHaveBeenCalledOnce());
+      expect((updateSpy.mock.calls[0]![0] as { body: { revision: number } }).body.revision).toBe(3);
+    } finally {
+      mockWorkspaceState.settings = originalSettings;
+    }
+  });
+
+  it("syncs untouched AccountDetailPage on background refetch without showing a spurious DirtyBar", async () => {
+    const makeAccount = (revision: number, name: string): AlipayAccount =>
+      ({
+        id: "acc_sync_1",
+        revision,
+        name,
+        enabled: true,
+        environment: "PRODUCTION",
+        app_id: "20260001",
+        code_payload: "https://qr.alipay.com/acc-sync-1",
+        platform_public_key: null,
+        application_public_key: null,
+        pending_application_key: null,
+        configured: false,
+        deletable: true,
+        sites: [],
+        last_check: null,
+        created_at: "2026-09-01T00:00:00.000Z",
+        updated_at: "2026-09-01T00:00:00.000Z",
+      }) as unknown as AlipayAccount;
+
+    vi.spyOn(api, "getAlipayAccount").mockResolvedValue({
+      data: { data: makeAccount(1, "旧账号名") },
+      error: undefined,
+      response: Response.json({}),
+    } as never);
+
+    render(
+      <QueryClientProvider client={appQueryClient}>
+        <MemoryRouter initialEntries={["/accounts/acc_sync_1"]}>
+          <Routes>
+            <Route path="/accounts/:accountId" element={<AccountDetailPage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    await screen.findByDisplayValue("旧账号名");
+
+    // Background refetch updates account revision 1 -> 2 while untouched -> MUST sync cleanly with no DirtyBar!
+    act(() => {
+      appQueryClient.setQueryData(["alipay-account", "acc_sync_1"], {
+        data: makeAccount(2, "新账号名"),
+      });
+    });
+
+    await screen.findByDisplayValue("新账号名");
+    expect(screen.queryByRole("button", { name: /保存更改/ })).not.toBeInTheDocument();
+  });
+
+  it("updates selected target site in TestPaymentForm when defaultSiteId prop changes while mounted", async () => {
+    const user = userEvent.setup();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const createSpy = vi.spyOn(siteApi, "createTestPayment").mockResolvedValue({
+      data: {
+        ...baseOrder,
+        order_id: "ord_test_switch",
+        api_client_id: "site_2",
+      },
+    } as never);
+
+    const { rerender } = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <TestPaymentForm defaultSiteId="site_1" />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    await screen.findByText("站点一");
+
+    rerender(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <TestPaymentForm defaultSiteId="site_2" />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    await screen.findByText("站点二");
+    await user.click(screen.getByRole("button", { name: "创建测试订单" }));
+    await waitFor(() => expect(createSpy).toHaveBeenCalledOnce());
+    expect(createSpy.mock.calls[0]![1]).toBe("site_2");
   });
 });

@@ -191,6 +191,7 @@ export function createCheckoutController(initial: CheckoutInitial) {
       wallAnchor = Date.now();
       emit({
         revalidatingAfterRestore: Boolean(initial.apiUrl),
+        ...(!navigator.onLine ? { message: copy().offline } : {}),
       });
       visibility();
       emit({ initialized: true });
@@ -224,6 +225,7 @@ export function createCheckoutController(initial: CheckoutInitial) {
     const checking =
       manual &&
       !initial.demoMode &&
+      !state.revalidatingAfterRestore &&
       state.order?.checkout.status === "OPEN" &&
       state.order.payment.status === "UNPAID" &&
       // The rendered countdown can be one tick behind the actual send time.

@@ -1330,10 +1330,10 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
           >
             <div className="@container">
               {activeId && tab === "entries" && (
-                <LedgerDetailView ledgerEntryId={activeId} mode="sheet" />
+                <LedgerDetailView key={activeId} ledgerEntryId={activeId} mode="sheet" />
               )}
               {activeId && tab === "matches" && (
-                <MatchDetailView paymentMatchId={activeId} mode="sheet" />
+                <MatchDetailView key={activeId} paymentMatchId={activeId} mode="sheet" />
               )}
             </div>
           </DetailSheet>

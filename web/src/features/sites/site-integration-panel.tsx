@@ -120,7 +120,7 @@ export function SiteIntegrationPanel({
   onSiteUpdated,
 }: {
   site: Site;
-  onSiteUpdated: (updated: Site) => void;
+  onSiteUpdated: (updated: Site, previousRevision?: number) => void;
 }) {
   const { demoReadOnly } = useAuth();
   const { openTestPayment } = useWorkspace();
@@ -242,26 +242,28 @@ export function SiteIntegrationPanel({
     setBusyKey(rotateTarget.kind);
     try {
       if (rotateTarget.kind === "api_secret") {
+        const previousRevision = site.revision;
         const res = await result(
           api.rotateSiteApiSecret({
             path: { clientId: site.client_id },
-            body: { revision: site.revision },
+            body: { revision: previousRevision },
           }),
         );
-        onSiteUpdated(res.data.site);
+        onSiteUpdated(res.data.site, previousRevision);
         setSecretModal({
           title: "新的 API 签名密钥",
           secret: res.data.secret,
           notice: "旧密钥已立即失效，请同步更新业务网站配置。",
         });
       } else if (rotateTarget.kind === "webhook_secret") {
+        const previousRevision = site.revision;
         const res = await result(
           api.rotateSiteWebhookSecret({
             path: { clientId: site.client_id },
-            body: { revision: site.revision },
+            body: { revision: previousRevision },
           }),
         );
-        onSiteUpdated(res.data.site);
+        onSiteUpdated(res.data.site, previousRevision);
         setSecretModal({
           title: "新的回调通知密钥",
           secret: res.data.secret,
@@ -331,14 +333,15 @@ export function SiteIntegrationPanel({
     setRenaming(true);
     setRenameError(null);
     try {
-      const opId = getOpKey({ clientId: site.client_id, revision: site.revision, trimmed });
+      const previousRevision = site.revision;
+      const opId = getOpKey({ clientId: site.client_id, revision: previousRevision, trimmed });
       const res = await result(
         api.changeSiteClientId({
           path: { clientId: site.client_id },
-          body: { operation_id: opId, revision: site.revision, client_id: trimmed },
+          body: { operation_id: opId, revision: previousRevision, client_id: trimmed },
         }),
       );
-      onSiteUpdated(res.data);
+      onSiteUpdated(res.data, previousRevision);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: sitesKey }),
         queryClient.invalidateQueries({ queryKey: ["sites-overview-page"] }),
@@ -805,7 +808,7 @@ export function SiteIntegrationPanel({
           !activeProtocolEnabled
             ? "未启用该协议"
             : hasNotifyOrigin
-              ? "纯文本 .txt"
+              ? ".env 配置文件"
               : "需先配置回调域名"
         }
       >
@@ -884,7 +887,7 @@ export function SiteIntegrationPanel({
                 ) : (
                   <DownloadIcon data-icon="inline-start" aria-hidden="true" />
                 )}
-                下载配置文本
+                下载 .env 配置
               </Button>
             </div>
           </FieldGroup>

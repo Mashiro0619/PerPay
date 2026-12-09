@@ -380,22 +380,31 @@ function DisplaySection({
   const [systemName, setSystemName] = useState(s.display.system_name ?? "PerPay");
   const [chartType, setChartType] = useState<DashboardChartType>(initialChartType);
   const [notFoundDetail, setNotFoundDetail] = useState(s.display.checkout_not_found_detail ?? "");
+  const [baseSnapshot, setBaseSnapshot] = useState(() => ({
+    systemName: s.display.system_name ?? "PerPay",
+    chartType: initialChartType,
+    notFoundDetail: s.display.checkout_not_found_detail ?? "",
+  }));
   const [baseRevision, setBaseRevision] = useState(s.revision);
   const [saving, setSaving] = useState(false);
 
   const dirty =
-    systemName !== (s.display.system_name ?? "PerPay") ||
-    chartType !== initialChartType ||
-    notFoundDetail !== (s.display.checkout_not_found_detail ?? "");
+    systemName !== baseSnapshot.systemName ||
+    chartType !== baseSnapshot.chartType ||
+    notFoundDetail !== baseSnapshot.notFoundDetail;
   const isDirtyRef = useRef(dirty);
   isDirtyRef.current = dirty;
 
   useEffect(() => {
     if (isDirtyRef.current) return;
+    const nextName = s.display.system_name ?? "PerPay";
+    const nextChart = normalizeChartType(s.display.dashboard_chart_type);
+    const nextNotFound = s.display.checkout_not_found_detail ?? "";
     setBaseRevision(s.revision);
-    setSystemName(s.display.system_name ?? "PerPay");
-    setChartType(normalizeChartType(s.display.dashboard_chart_type));
-    setNotFoundDetail(s.display.checkout_not_found_detail ?? "");
+    setBaseSnapshot({ systemName: nextName, chartType: nextChart, notFoundDetail: nextNotFound });
+    setSystemName(nextName);
+    setChartType(nextChart);
+    setNotFoundDetail(nextNotFound);
   }, [s.revision]);
 
   const locked = disabled || saving;
@@ -419,10 +428,14 @@ function DisplaySection({
         }),
       );
       syncRuntimeSettingsCaches(res);
+      const nextName = res.data.display.system_name ?? "PerPay";
+      const nextChart = normalizeChartType(res.data.display.dashboard_chart_type);
+      const nextNotFound = res.data.display.checkout_not_found_detail ?? "";
       setBaseRevision(res.data.revision);
-      setSystemName(res.data.display.system_name ?? "PerPay");
-      setChartType(normalizeChartType(res.data.display.dashboard_chart_type));
-      setNotFoundDetail(res.data.display.checkout_not_found_detail ?? "");
+      setBaseSnapshot({ systemName: nextName, chartType: nextChart, notFoundDetail: nextNotFound });
+      setSystemName(nextName);
+      setChartType(nextChart);
+      setNotFoundDetail(nextNotFound);
       toast.add({ title: "常规与品牌设置已保存", type: "success" });
     } catch (err) {
       toast.add({
@@ -539,9 +552,14 @@ function DisplaySection({
         saving={saving}
         onSave={() => void handleSave()}
         onReset={() => {
-          setSystemName(s.display.system_name ?? "PerPay");
-          setChartType(initialChartType);
-          setNotFoundDetail(s.display.checkout_not_found_detail ?? "");
+          const nextName = s.display.system_name ?? "PerPay";
+          const nextChart = normalizeChartType(s.display.dashboard_chart_type);
+          const nextNotFound = s.display.checkout_not_found_detail ?? "";
+          setBaseRevision(s.revision);
+          setBaseSnapshot({ systemName: nextName, chartType: nextChart, notFoundDetail: nextNotFound });
+          setSystemName(nextName);
+          setChartType(nextChart);
+          setNotFoundDetail(nextNotFound);
         }}
       />
     </>
@@ -599,10 +617,14 @@ function SecurityAndAccessSection({
   const [accessSyncedRev, setAccessSyncedRev] = useState<number | null>(() =>
     accessData ? accessData.revision : null,
   );
+  const [accessBase, setAccessBase] = useState<{ enabled: boolean; cidrs: string[] } | null>(() =>
+    accessData ? { enabled: accessData.enabled, cidrs: [...accessData.cidrs] } : null,
+  );
 
   // Synchronously seed IP allowlist state when cached/fetched data arrives (no Switch OFF->ON flash).
   if (accessData && accessSyncedRev === null) {
     setAccessSyncedRev(accessData.revision);
+    setAccessBase({ enabled: accessData.enabled, cidrs: [...accessData.cidrs] });
     setIpEnabled(accessData.enabled);
     setCidrs([...accessData.cidrs]);
   }
@@ -611,8 +633,9 @@ function SecurityAndAccessSection({
   const ipDirty = Boolean(
     accessData &&
       accessSyncedRev !== null &&
-      (ipEnabled !== accessData.enabled ||
-        JSON.stringify(cidrs) !== JSON.stringify(accessData.cidrs) ||
+      accessBase !== null &&
+      (ipEnabled !== accessBase.enabled ||
+        JSON.stringify(cidrs) !== JSON.stringify(accessBase.cidrs) ||
         (pendingCidr.length > 0 && !cidrs.includes(pendingCidr))),
   );
   const ipDirtyRef = useRef(ipDirty);
@@ -623,6 +646,7 @@ function SecurityAndAccessSection({
     if (accessSyncedRev === accessData.revision) return;
     if (accessSyncedRev !== null && ipDirtyRef.current) return;
     setAccessSyncedRev(accessData.revision);
+    setAccessBase({ enabled: accessData.enabled, cidrs: [...accessData.cidrs] });
     setIpEnabled(accessData.enabled);
     setCidrs([...accessData.cidrs]);
   }, [accessData?.revision, accessSyncedRev]);
@@ -771,9 +795,11 @@ function SecurityAndAccessSection({
       const refreshed = await accessQuery.refetch();
       if (refreshed.data?.data) {
         setAccessSyncedRev(refreshed.data.data.revision);
+        setAccessBase({ enabled: refreshed.data.data.enabled, cidrs: [...refreshed.data.data.cidrs] });
         setIpEnabled(refreshed.data.data.enabled);
         setCidrs([...refreshed.data.data.cidrs]);
       } else {
+        setAccessBase({ enabled: ipEnabled, cidrs: [...nextCidrs] });
         setCidrs(nextCidrs);
       }
       setNewCidr("");
@@ -1180,6 +1206,8 @@ function SecurityAndAccessSection({
         onSave={() => void handleSaveIp()}
         onReset={() => {
           if (!accessData) return;
+          setAccessSyncedRev(accessData.revision);
+          setAccessBase({ enabled: accessData.enabled, cidrs: [...accessData.cidrs] });
           setIpEnabled(accessData.enabled);
           setCidrs([...accessData.cidrs]);
           setNewCidr("");
@@ -1234,8 +1262,21 @@ function PollingAndDefaultsSection({
   const pollData = pollQuery.data?.data;
   const defaultsData = defaultsQuery.data?.data;
 
+  const serializePollFields = (value: CollectionPolicyRequest): string =>
+    JSON.stringify({
+      scan_interval_seconds: value.scan_interval_seconds,
+      active_scan_interval_seconds: value.active_scan_interval_seconds,
+      minimum_scan_interval_seconds: value.minimum_scan_interval_seconds,
+      safety_lag_seconds: value.safety_lag_seconds,
+      timeout_milliseconds: value.timeout_milliseconds,
+      maximum_success_age_seconds: value.maximum_success_age_seconds,
+    });
+
   const [pollDraft, setPollDraft] = useState<CollectionPolicyRequest | null>(() =>
     pollData ? { ...pollData } : null,
+  );
+  const [pollBase, setPollBase] = useState<string>(() =>
+    pollData ? serializePollFields(pollData) : "",
   );
   const [policyDraft, setPolicyDraft] = useState<SitePolicy | null>(() => {
     if (!defaultsData) return null;
@@ -1262,6 +1303,7 @@ function PollingAndDefaultsSection({
   // Synchronously seed drafts when queries resolve so inactive->active tab switches never flash <ErrorState>.
   if (pollData && pollDraft === null) {
     setPollDraft({ ...pollData });
+    setPollBase(serializePollFields(pollData));
   }
   if (defaultsData && policyDraft === null) {
     const norm: SitePolicy = {
@@ -1274,7 +1316,7 @@ function PollingAndDefaultsSection({
   }
 
   const pollDirty = Boolean(
-    pollDraft && pollData && JSON.stringify(pollDraft) !== JSON.stringify(pollData),
+    pollDraft && pollBase && serializePollFields(pollDraft) !== pollBase,
   );
   const policyDirty = Boolean(
     policyDraft && policyBase && JSON.stringify(policyDraft) !== policyBase,
@@ -1288,6 +1330,7 @@ function PollingAndDefaultsSection({
     if (!pollData) return;
     if (pollDraft !== null && pollDirtyRef.current) return;
     setPollDraft({ ...pollData });
+    setPollBase(serializePollFields(pollData));
   }, [pollData?.revision]);
 
   useEffect(() => {
@@ -1347,6 +1390,9 @@ function PollingAndDefaultsSection({
         const refreshed = await pollQuery.refetch();
         if (refreshed.data?.data) {
           setPollDraft({ ...refreshed.data.data });
+          setPollBase(serializePollFields(refreshed.data.data));
+        } else {
+          setPollBase(serializePollFields(pollDraft));
         }
       }
       if (policyDirty && policyDraft && defaultsData) {
@@ -1648,6 +1694,7 @@ function PollingAndDefaultsSection({
                           };
                           setPolicyDraft(structuredClone(norm));
                           setPolicyBase(JSON.stringify(norm));
+                          setPolicyBaseRev(defaultsData.revision);
                         }
                         setStudioInvalid(false);
                       }}
@@ -1685,13 +1732,18 @@ function PollingAndDefaultsSection({
         saving={saving}
         onSave={() => void handleSave()}
         onReset={() => {
-          if (pollData) setPollDraft({ ...pollData });
+          if (pollData) {
+            setPollDraft({ ...pollData });
+            setPollBase(serializePollFields(pollData));
+          }
           if (defaultsData) {
             const norm: SitePolicy = {
               ...defaultsData.policy,
               display: normalizeSiteDisplay(defaultsData.policy.display),
             };
             setPolicyDraft(structuredClone(norm));
+            setPolicyBase(JSON.stringify(norm));
+            setPolicyBaseRev(defaultsData.revision);
           }
         }}
       />
@@ -1723,14 +1775,21 @@ function BackupAndAdvancedSection({
   const [keepCount, setKeepCount] = useState(s.backup.keep_count);
   const [rotationDays, setRotationDays] = useState(s.advanced.checkout_key_rotation_days);
   const [obsSeconds, setObsSeconds] = useState(s.advanced.checkout_terminal_observation_seconds);
+  const [backupBase, setBackupBase] = useState(() => ({
+    intervalSeconds: s.backup.interval_seconds,
+    keepCount: s.backup.keep_count,
+  }));
+  const [advBase, setAdvBase] = useState(() => ({
+    rotationDays: s.advanced.checkout_key_rotation_days,
+    obsSeconds: s.advanced.checkout_terminal_observation_seconds,
+  }));
   const [baseRevision, setBaseRevision] = useState(s.revision);
   const [saving, setSaving] = useState(false);
 
   const backupDirty =
-    intervalSeconds !== s.backup.interval_seconds || keepCount !== s.backup.keep_count;
+    intervalSeconds !== backupBase.intervalSeconds || keepCount !== backupBase.keepCount;
   const advDirty =
-    rotationDays !== s.advanced.checkout_key_rotation_days ||
-    obsSeconds !== s.advanced.checkout_terminal_observation_seconds;
+    rotationDays !== advBase.rotationDays || obsSeconds !== advBase.obsSeconds;
   const backupDirtyRef = useRef(backupDirty);
   backupDirtyRef.current = backupDirty;
   const advDirtyRef = useRef(advDirty);
@@ -1748,10 +1807,18 @@ function BackupAndAdvancedSection({
           : "hours",
       );
       setKeepCount(s.backup.keep_count);
+      setBackupBase({
+        intervalSeconds: s.backup.interval_seconds,
+        keepCount: s.backup.keep_count,
+      });
     }
     if (!advDirtyRef.current) {
       setRotationDays(s.advanced.checkout_key_rotation_days);
       setObsSeconds(s.advanced.checkout_terminal_observation_seconds);
+      setAdvBase({
+        rotationDays: s.advanced.checkout_key_rotation_days,
+        obsSeconds: s.advanced.checkout_terminal_observation_seconds,
+      });
     }
   }, [s.revision]);
 
@@ -1795,6 +1862,10 @@ function BackupAndAdvancedSection({
             : "hours",
         );
         setKeepCount(res.data.backup.keep_count);
+        setBackupBase({
+          intervalSeconds: res.data.backup.interval_seconds,
+          keepCount: res.data.backup.keep_count,
+        });
         currentRev = res.data.revision;
         setBaseRevision(currentRev);
       }
@@ -1811,6 +1882,10 @@ function BackupAndAdvancedSection({
         syncRuntimeSettingsCaches(res);
         setRotationDays(res.data.advanced.checkout_key_rotation_days);
         setObsSeconds(res.data.advanced.checkout_terminal_observation_seconds);
+        setAdvBase({
+          rotationDays: res.data.advanced.checkout_key_rotation_days,
+          obsSeconds: res.data.advanced.checkout_terminal_observation_seconds,
+        });
         setBaseRevision(res.data.revision);
       }
       await queryClient.invalidateQueries({ queryKey: statusKey });
@@ -1986,6 +2061,7 @@ function BackupAndAdvancedSection({
         saving={saving}
         onSave={() => void handleSave()}
         onReset={() => {
+          setBaseRevision(s.revision);
           setIntervalSeconds(s.backup.interval_seconds);
           setUnit(
             s.backup.interval_seconds >= 86_400 && s.backup.interval_seconds % 86_400 === 0
@@ -1993,8 +2069,16 @@ function BackupAndAdvancedSection({
               : "hours",
           );
           setKeepCount(s.backup.keep_count);
+          setBackupBase({
+            intervalSeconds: s.backup.interval_seconds,
+            keepCount: s.backup.keep_count,
+          });
           setRotationDays(s.advanced.checkout_key_rotation_days);
           setObsSeconds(s.advanced.checkout_terminal_observation_seconds);
+          setAdvBase({
+            rotationDays: s.advanced.checkout_key_rotation_days,
+            obsSeconds: s.advanced.checkout_terminal_observation_seconds,
+          });
         }}
       />
     </>

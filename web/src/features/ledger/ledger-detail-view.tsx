@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
 import { AlertTriangleIcon, ArrowUpRightIcon, Link2Icon } from "lucide-react";
@@ -59,6 +59,11 @@ export function LedgerDetailView({
   const [manualOpen, setManualOpen] = useState(false);
   const [jsonTarget, setJsonTarget] = useState<{ title: string; value: unknown } | null>(null);
 
+  useEffect(() => {
+    setManualOpen(false);
+    setJsonTarget(null);
+  }, [ledgerEntryId]);
+
   const detailQuery = useQuery({
     queryKey: ["ledger-detail", ledgerEntryId],
     placeholderData: mode === "sheet" ? keepPreviousData : undefined,
@@ -100,8 +105,10 @@ export function LedgerDetailView({
   }
 
   const entry: AdminLedgerDetail = detailQuery.data.data;
+  const staleEntry = detailQuery.isPlaceholderData || entry.ledger_entry_id !== ledgerEntryId;
   const primaryState = entry.states[0] ?? "UNALLOCATED";
   const canManualLink =
+    !staleEntry &&
     entry.direction === "CREDIT" &&
     entry.content_consistent &&
     entry.active_match_count === 0 &&
@@ -477,7 +484,7 @@ export function LedgerDetailView({
       )}
 
       <ManualSettlementDialog
-        open={manualOpen}
+        open={manualOpen && !staleEntry}
         onOpenChange={setManualOpen}
         ledgerEntryId={entry.ledger_entry_id}
         contextHint={`流水 ${shortId(entry.external_event_id)}（${money(entry.amount_cents)}）`}

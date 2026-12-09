@@ -116,9 +116,19 @@ export function TestPaymentForm({
     }
   }, [created, liveOrder]);
 
+  const prevRequestedSiteIdRef = useRef<string>(requestedSiteId);
   useEffect(() => {
+    const requestedChanged = prevRequestedSiteIdRef.current !== requestedSiteId;
+    prevRequestedSiteIdRef.current = requestedSiteId;
     if (requestedSiteId) {
-      if (!selectedSite) setSelectedSite(requestedSiteId);
+      if (requestedChanged || !selectedSite) {
+        setSelectedSite(requestedSiteId);
+        return;
+      }
+      if (selectedSite !== requestedSiteId) {
+        const stillExists = availableSites.some((s) => s.client_id === selectedSite);
+        if (!stillExists) setSelectedSite(requestedSiteId);
+      }
       return;
     }
     const valid = selectedSite && availableSites.some((s) => s.client_id === selectedSite);
@@ -462,15 +472,20 @@ export function TestPaymentDialog() {
   const { testPaymentOpen, closeTestPayment, testPaymentSiteId } = useWorkspace();
   const [submitting, setSubmitting] = useState(false);
   const [sessionKey, setSessionKey] = useState(0);
+  const prevOpenRef = useRef(testPaymentOpen);
+
+  useEffect(() => {
+    if (testPaymentOpen && !prevOpenRef.current) {
+      setSessionKey((k) => k + 1);
+    }
+    prevOpenRef.current = testPaymentOpen;
+  }, [testPaymentOpen]);
 
   return (
     <Dialog
       open={testPaymentOpen}
       onOpenChange={(open) => {
         if (!open && !submitting) closeTestPayment();
-      }}
-      onOpenChangeComplete={(open) => {
-        if (!open) setSessionKey((k) => k + 1);
       }}
     >
       <DialogContent data-private-surface="" className="sm:max-w-md">

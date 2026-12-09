@@ -120,8 +120,8 @@ export function SiteSettingsPage() {
   isDirtyRef.current = isDirty;
 
   const hasNonDisplayChanges = useMemo(() => {
-    if (!isDirty || !draft || !site || draftOwnerId !== site.client_id) return false;
-    const base = normalizeConfiguration(site.configuration);
+    if (!isDirty || !draft || !site || !baseSnapshot || draftOwnerId !== site.client_id) return false;
+    const base = JSON.parse(baseSnapshot) as SiteConfiguration;
     const { policy: draftPolicy, ...draftRest } = draft;
     const { policy: basePolicy, ...baseRest } = base;
     const { display: _dd, ...draftPolicyRest } = draftPolicy;
@@ -130,7 +130,7 @@ export function SiteSettingsPage() {
       JSON.stringify({ ...draftRest, policy: draftPolicyRest }) !==
       JSON.stringify({ ...baseRest, policy: basePolicyRest })
     );
-  }, [isDirty, draft, site, draftOwnerId]);
+  }, [isDirty, draft, site, baseSnapshot, draftOwnerId]);
 
   useEffect(() => {
     setDeleteOpen(false);
@@ -186,23 +186,27 @@ export function SiteSettingsPage() {
     void invalidateSiteConsumers(updated.client_id);
   };
 
-  const applySiteMetaUpdated = (updated: Site) => {
+  const applySiteMetaUpdated = (updated: Site, previousRevision?: number) => {
     queryClient.setQueryData(["site", updated.client_id], { data: updated });
-    if (activeIdRef.current === updated.client_id && !isDirtyRef.current) {
-      const normalized = normalizeConfiguration(updated.configuration);
-      setDraft(structuredClone(normalized));
-      setDraftOwnerId(updated.client_id);
-      setBaseSnapshot(JSON.stringify(normalized));
-      setBaseRevision(updated.revision);
+    if (activeIdRef.current === updated.client_id) {
+      if (!isDirtyRef.current) {
+        const normalized = normalizeConfiguration(updated.configuration);
+        setDraft(structuredClone(normalized));
+        setDraftOwnerId(updated.client_id);
+        setBaseSnapshot(JSON.stringify(normalized));
+        setBaseRevision(updated.revision);
+      } else if (previousRevision !== undefined && baseRevision === previousRevision) {
+        setBaseRevision(updated.revision);
+      }
     }
     void invalidateSiteConsumers(updated.client_id);
   };
 
   const { hasGeneralChanges, hasPolicyChanges } = useMemo(() => {
-    if (!isDirty || !draft || !site || draftOwnerId !== site.client_id) {
+    if (!isDirty || !draft || !site || !baseSnapshot || draftOwnerId !== site.client_id) {
       return { hasGeneralChanges: false, hasPolicyChanges: false };
     }
-    const base = normalizeConfiguration(site.configuration);
+    const base = JSON.parse(baseSnapshot) as SiteConfiguration;
     const generalChanged =
       draft.name !== base.name ||
       draft.accepting_orders !== base.accepting_orders ||
@@ -215,7 +219,7 @@ export function SiteSettingsPage() {
       JSON.stringify(draft.policy.notification_delivery) !==
         JSON.stringify(base.policy.notification_delivery);
     return { hasGeneralChanges: generalChanged, hasPolicyChanges: policyChanged };
-  }, [isDirty, draft, site, draftOwnerId]);
+  }, [isDirty, draft, site, baseSnapshot, draftOwnerId]);
 
   const handleSave = async () => {
     if (!site || !draft) return;

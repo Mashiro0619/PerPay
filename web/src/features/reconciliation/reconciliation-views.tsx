@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
 import {
@@ -1120,6 +1120,12 @@ export function MatchDetailView({
   const [reversing, setReversing] = useState(false);
   const [jsonOpen, setJsonOpen] = useState(false);
 
+  useEffect(() => {
+    setReverseOpen(false);
+    setJsonOpen(false);
+    getOpKey.reset();
+  }, [paymentMatchId, getOpKey]);
+
   const query = useQuery({
     queryKey: ["match-detail", siteId ?? "all", paymentMatchId],
     queryFn: ({ signal }) => fetchPaymentMatch(siteId, paymentMatchId, signal),
@@ -1144,6 +1150,7 @@ export function MatchDetailView({
   }
 
   const m = query.data.data;
+  const staleMatch = query.isPlaceholderData || m.payment_match_id !== paymentMatchId;
   const meta = MATCH_STATUS_META[m.status] ?? { label: m.status, tone: "muted" as const };
   const orderStatus = orderPrimaryStatus(m.order.payment_status, m.order.checkout_status);
   const ledgerTo = siteId
@@ -1154,10 +1161,12 @@ export function MatchDetailView({
     : `/ledger/${encodeURIComponent(m.ledger_entry_id)}`;
 
   const handleReverse = async (reason: string) => {
+    if (staleMatch) return;
+    const targetMatchId = m.payment_match_id;
     setReversing(true);
     try {
-      const opId = getOpKey({ paymentMatchId, reason });
-      await submitReverseMatch(siteId, paymentMatchId, { financial_operation_id: opId, reason });
+      const opId = getOpKey({ paymentMatchId: targetMatchId, reason });
+      await submitReverseMatch(siteId, targetMatchId, { financial_operation_id: opId, reason });
       toast.add({ title: "已撤销收款关联", type: "success" });
       setReverseOpen(false);
       getOpKey.reset();

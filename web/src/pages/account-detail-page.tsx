@@ -98,10 +98,28 @@ export function AccountDetailPage() {
   const [deleting, setDeleting] = useState(false);
   const [editingPlatformKey, setEditingPlatformKey] = useState(false);
   const [baseRevision, setBaseRevision] = useState<number | null>(null);
+  const [baseValues, setBaseValues] = useState<{
+    name: string;
+    enabled: boolean;
+    appId: string;
+    codePayload: string;
+    platformPublicKey: string;
+    hasAppKey: boolean;
+  } | null>(null);
+
+  const snapshotAccountBase = (acc: AlipayAccount) => ({
+    name: acc.name,
+    enabled: acc.enabled,
+    appId: acc.app_id ?? "",
+    codePayload: acc.code_payload ?? "",
+    platformPublicKey: acc.platform_public_key ?? "",
+    hasAppKey: Boolean(acc.application_public_key),
+  });
 
   const syncFromAccount = (acc: AlipayAccount) => {
     setDraftOwnerId(acc.id);
     setBaseRevision(acc.revision);
+    setBaseValues(snapshotAccountBase(acc));
     setName(acc.name);
     setEnabled(acc.enabled);
     setAppId(acc.app_id ?? "");
@@ -140,6 +158,7 @@ export function AccountDetailPage() {
   if (account && draftOwnerId !== account.id) {
     setDraftOwnerId(account.id);
     setBaseRevision(account.revision);
+    setBaseValues(snapshotAccountBase(account));
     setName(account.name);
     setEnabled(account.enabled);
     setAppId(account.app_id ?? "");
@@ -150,16 +169,16 @@ export function AccountDetailPage() {
   }
 
   const isDirty = useMemo(() => {
-    if (!account || draftOwnerId !== account.id || draftOwnerId !== accountId) return false;
+    if (!account || !baseValues || draftOwnerId !== account.id || draftOwnerId !== accountId) return false;
     return (
-      name !== account.name ||
-      enabled !== account.enabled ||
-      appId.trim() !== (account.app_id ?? "") ||
-      codePayload.trim() !== (account.code_payload ?? "") ||
-      platformPublicKey.trim() !== (account.platform_public_key ?? "") ||
-      (!account.application_public_key && privateKey.trim().length > 0)
+      name !== baseValues.name ||
+      enabled !== baseValues.enabled ||
+      appId.trim() !== baseValues.appId ||
+      codePayload.trim() !== baseValues.codePayload ||
+      platformPublicKey.trim() !== baseValues.platformPublicKey ||
+      (!baseValues.hasAppKey && privateKey.trim().length > 0)
     );
-  }, [account, accountId, draftOwnerId, name, enabled, appId, codePayload, platformPublicKey, privateKey]);
+  }, [account, accountId, baseValues, draftOwnerId, name, enabled, appId, codePayload, platformPublicKey, privateKey]);
   isDirtyRef.current = isDirty;
 
   useEffect(() => {
@@ -170,6 +189,7 @@ export function AccountDetailPage() {
       syncFromAccount(account);
     } else if (account.application_public_key) {
       setPrivateKey("");
+      setBaseValues((prev) => (prev ? { ...prev, hasAppKey: true } : prev));
     }
   }, [account?.id, account?.revision]);
 
@@ -188,6 +208,7 @@ export function AccountDetailPage() {
         }
         if (updated.application_public_key) {
           setPrivateKey("");
+          setBaseValues((prev) => (prev ? { ...prev, hasAppKey: true } : prev));
         }
       }
     }
@@ -423,8 +444,18 @@ export function AccountDetailPage() {
       );
       applyAccount(res.data, true, previousRevision);
       if (activeIdRef.current === res.data.id) {
-        setPlatformPublicKey(res.data.platform_public_key ?? "");
+        const nextPlatformKey = res.data.platform_public_key ?? "";
+        setPlatformPublicKey(nextPlatformKey);
         setPrivateKey("");
+        setBaseValues((prev) =>
+          prev
+            ? {
+                ...prev,
+                platformPublicKey: nextPlatformKey,
+                hasAppKey: Boolean(res.data.application_public_key),
+              }
+            : prev,
+        );
       }
       setActivateOpen(false);
       setActivatePubKey("");

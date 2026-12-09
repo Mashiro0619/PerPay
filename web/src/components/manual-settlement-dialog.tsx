@@ -96,6 +96,12 @@ export function ManualSettlementDialog({
     setSelectedId("");
   }, [view, debouncedQ, currentCursor]);
 
+  useEffect(() => {
+    setSelectedId("");
+    setReason("");
+    setSubmitError(null);
+  }, [orderId, ledgerEntryId]);
+
   const ledgerCandidatesQuery = useQuery({
     queryKey: [
       "manual-settlement-ledger",

@@ -218,6 +218,10 @@ export function OrderDetailView({
   }
 
   const staleOrder = detailQuery.isPlaceholderData || order.order_id !== orderId;
+  const staleDeliveries =
+    staleOrder ||
+    deliveriesQuery.isPlaceholderData ||
+    deliveries.some((item) => item.event.order_id !== orderId);
   const primaryStatus = orderPrimaryStatus(order.payment.status, order.checkout.status);
   const isLivePending = order.payment.status === "UNPAID" && order.checkout.status === "OPEN";
   const isTerminalUnpaid = order.payment.status === "UNPAID" && !isLivePending;
@@ -409,7 +413,7 @@ export function OrderDetailView({
   };
 
   const handleRetry = async (deliveryId: string) => {
-    if (staleOrder) return;
+    if (staleDeliveries) return;
     setRetryingId(deliveryId);
     try {
       await retryWebhook(siteId, deliveryId);
@@ -427,7 +431,7 @@ export function OrderDetailView({
   };
 
   const handleRedeliver = async (reason: string) => {
-    if (staleOrder || !redeliverId) return;
+    if (staleDeliveries || !redeliverId) return;
     setRedelivering(true);
     try {
       const opId = getOpKey({ kind: "redeliver", redeliverId, reason });
@@ -583,7 +587,7 @@ export function OrderDetailView({
               流水
             </Button>
           </div>
-          {match.status === "SETTLED" && !demoReadOnly && (
+          {match.status === "SETTLED" && !demoReadOnly && !staleOrder && (
             <DropdownMenu>
               <DropdownMenuTrigger
                 render={
@@ -602,7 +606,9 @@ export function OrderDetailView({
                 <DropdownMenuGroup>
                   <DropdownMenuItem
                     variant="destructive"
-                    onClick={() => setReverseMatchId(match.payment_match_id)}
+                    onClick={() => {
+                      if (!staleOrder) setReverseMatchId(match.payment_match_id);
+                    }}
                   >
                     <RotateCcwIcon aria-hidden="true" />
                     撤销收款关联
@@ -617,6 +623,7 @@ export function OrderDetailView({
   };
 
   const handleToggleExceptionReminder = async (exceptionId: string, currentlyIgnored: boolean) => {
+    if (staleOrder) return;
     setReminderBusyId(exceptionId);
     try {
       const opId = getOpKey({ exceptionId, ignore: !currentlyIgnored });
@@ -669,6 +676,7 @@ export function OrderDetailView({
         {disputeGuidance && <p className="text-xs leading-relaxed">{disputeGuidance}</p>}
         {openExceptions.map((ex) => {
           const canToggleReminder =
+            !staleOrder &&
             !demoReadOnly &&
             (ex.reminder_ignored ||
               (ex.exception_type !== "UNMATCHED_DEBIT" &&
@@ -789,8 +797,9 @@ export function OrderDetailView({
               label: d.status,
               tone: "muted" as const,
             };
-            const canRetry = item.is_latest && d.status === "RETRY_WAIT";
+            const canRetry = !staleDeliveries && item.is_latest && d.status === "RETRY_WAIT";
             const canRedeliver =
+              !staleDeliveries &&
               !item.redelivery_blocked_reason &&
               (d.status === "DEAD_LETTER" || d.status === "ACKNOWLEDGED");
             const lastHttp =
@@ -882,7 +891,9 @@ export function OrderDetailView({
                       <Button
                         variant="outline"
                         size="xs"
-                        onClick={() => setRedeliverId(d.delivery_id)}
+                        onClick={() => {
+                          if (!staleDeliveries) setRedeliverId(d.delivery_id);
+                        }}
                       >
                         <SendIcon data-icon="inline-start" aria-hidden="true" />
                         补发
@@ -1200,7 +1211,7 @@ export function OrderDetailView({
       />
 
       <ConfirmDialog
-        open={redeliverId !== null && !staleOrder}
+        open={redeliverId !== null && !staleDeliveries}
         onOpenChange={(open) => !open && setRedeliverId(null)}
         title="补发回调通知"
         description="将生成一条新的投递任务并向业务网站回调地址重新发送签名请求。"

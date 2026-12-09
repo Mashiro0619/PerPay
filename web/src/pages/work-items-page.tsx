@@ -499,7 +499,7 @@ export function WorkItemsPage() {
   };
 
   const handleIgnoreSingle = async (item: AdminWorkItem) => {
-    if (demoReadOnly || busy) return;
+    if (demoReadOnly || busy || isPlaceholder) return;
     setBusyKey(itemKey(item));
     try {
       const items = [{ type: item.type, resource_id: item.resource_id }];
@@ -595,7 +595,7 @@ export function WorkItemsPage() {
   };
 
   const handleRestore = async (item: AdminWorkItem) => {
-    if (demoReadOnly || busy) return;
+    if (demoReadOnly || busy || isPlaceholder) return;
     setBusyKey(itemKey(item));
     try {
       const opId = getOpKey({
@@ -1181,7 +1181,7 @@ export function WorkItemsPage() {
                                     type="button"
                                     variant="ghost"
                                     size="xs"
-                                    disabled={busy}
+                                    disabled={busy || isPlaceholder}
                                     onClick={() => void handleIgnoreSingle(splitItem)}
                                     className="text-muted-foreground hover:text-foreground"
                                   />
@@ -1205,7 +1205,7 @@ export function WorkItemsPage() {
                               type="button"
                               variant="outline"
                               size="xs"
-                              disabled={busy}
+                              disabled={busy || isPlaceholder}
                               onClick={() => void handleRestore(splitItem)}
                             >
                               {busyKey === itemKey(splitItem) ? (
@@ -1247,7 +1247,13 @@ export function WorkItemsPage() {
                         ref={inspectorBodyRef}
                         className="max-h-[calc(100dvh-16rem)] flex-1 overflow-y-auto p-5"
                       >
-                        {renderDetailContent(splitItem)}
+                        {isPlaceholder ? (
+                          <div className="flex flex-1 items-center justify-center py-12 text-muted-foreground">
+                            <Spinner aria-hidden="true" />
+                          </div>
+                        ) : (
+                          renderDetailContent(splitItem)
+                        )}
                       </div>
                     </>
                   ) : (
