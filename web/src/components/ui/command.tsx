@@ -77,7 +77,7 @@ function CommandInput({
     return (
       <div
         data-slot="command-input-wrapper"
-        className="flex h-9 items-center gap-2 border-b border-border/70 px-3"
+        className="flex h-9 items-center gap-2 border-b border-border/70 px-3 transition-colors focus-within:border-foreground/25"
       >
         <span className="flex size-5 shrink-0 items-center justify-center text-muted-foreground/75">
           <SearchIcon className="size-3.5" aria-hidden="true" />

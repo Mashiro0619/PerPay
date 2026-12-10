@@ -3285,7 +3285,7 @@ export function CheckoutStudio({
       {/* Fullscreen 1:1 Interactive Preview Dialog */}
       <Dialog open={fullscreenOpen} onOpenChange={setFullscreenOpen}>
         <DialogContent className="flex h-[94dvh] w-[calc(100vw-1rem)] max-w-[96vw]! flex-col gap-0 overflow-hidden p-0 sm:w-[96vw]">
-          <DialogHeader className="flex shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2.5 pr-10 sm:px-4">
+          <DialogHeader className="flex shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-b border-border py-2.5 pr-12 pl-3 sm:pl-4">
             <DialogTitle className="text-sm font-semibold">收银台 1:1 全屏真实预览</DialogTitle>
             <div className="flex max-w-full items-center gap-2">
               <div className="admin-scroll-fade inline-flex max-w-full overflow-x-auto rounded-md border border-border bg-muted/40 p-0.5">

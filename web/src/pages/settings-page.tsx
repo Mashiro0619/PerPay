@@ -73,7 +73,6 @@ import {
   NotificationPolicyCard,
   OrderPolicyCard,
 } from "@/features/sites/site-policy-fields";
-import { useScrollFade } from "@/hooks/use-scroll-fade";
 import {
   backupIntervalLabel,
   durationLabel,
@@ -267,7 +266,6 @@ export function SettingsPage() {
   const { settings, settingsError, refetchSettings } = useWorkspace();
   const [activeDirty, setActiveDirty] = useState(false);
   const [pendingGroup, setPendingGroup] = useState<SettingsGroup | null>(null);
-  const tabScrollRef = useScrollFade<HTMLDivElement>(group);
 
   useEffect(() => {
     setActiveDirty(false);
@@ -307,10 +305,7 @@ export function SettingsPage() {
         }}
         className="max-w-full min-w-0"
       >
-        <TabsList
-          ref={tabScrollRef}
-          className="grid w-full grid-cols-4 sm:inline-flex sm:w-auto"
-        >
+        <TabsList className="grid w-full grid-cols-4 sm:inline-flex sm:w-auto">
           {NAV_ITEMS.map((item) => (
             <TabsTrigger
               key={item.value}
@@ -1678,7 +1673,7 @@ function PollingAndDefaultsSection({
                 }}
               >
                 <DialogContent className="flex h-[94dvh] w-[calc(100vw-1rem)] max-w-[1440px] flex-col gap-0 overflow-hidden p-0 sm:h-[90dvh] sm:w-[96vw] sm:max-w-[1440px]">
-                  <DialogHeader className="shrink-0 border-b border-border px-3.5 py-2.5 pr-12 sm:px-4 sm:py-3">
+                  <DialogHeader className="shrink-0 border-b border-border py-2.5 pr-12 pl-3.5 sm:py-3 sm:pl-4">
                     <DialogTitle className="truncate text-sm font-semibold">
                       新站点默认收银台外观设计器
                     </DialogTitle>

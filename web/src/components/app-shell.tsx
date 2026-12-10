@@ -325,7 +325,7 @@ function WorkspaceBrandSwitcher() {
           {searchable && <CommandInput variant="flush" placeholder="搜索业务网站…" />}
           <CommandList
             aria-label="工作区列表"
-            className="admin-vscroll-fade max-h-[min(21rem,calc(var(--available-height)-7rem))] pb-1"
+            className="admin-vscroll-fade max-h-[min(21rem,max(6rem,calc(var(--available-height)-7rem)))] pb-1"
           >
             <CommandEmpty className="py-5 text-xs text-muted-foreground">
               未找到匹配的网站
@@ -334,13 +334,13 @@ function WorkspaceBrandSwitcher() {
               <CommandItem
                 value="全部网站 global all"
                 onSelect={() => selectScope(null)}
-                className="gap-2 rounded-lg px-2 py-1.5 text-[13px]"
+                className="gap-2 rounded-lg px-2 py-1.5 text-[13px] max-md:px-2"
               >
-                <span className="flex size-5 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
+                <span className="flex size-5 shrink-0 items-center justify-center rounded-md bg-foreground/[0.06] text-muted-foreground">
                   <GlobeIcon className="size-3.5" aria-hidden="true" />
                 </span>
                 <span className="min-w-0 flex-1 truncate font-medium">全部网站</span>
-                <span className="rounded bg-muted/80 px-1.5 py-0.5 font-mono text-[11px] leading-none text-muted-foreground tabular-nums">
+                <span className="rounded bg-foreground/[0.06] px-1.5 py-0.5 font-mono text-[11px] leading-none text-muted-foreground tabular-nums">
                   {sites.length}
                 </span>
                 <span className="flex size-4 shrink-0 items-center justify-center">
@@ -364,7 +364,7 @@ function WorkspaceBrandSwitcher() {
                         key={site.client_id}
                         value={`${site.configuration.name} ${site.client_id} ${site.api_client_id ?? ""}`}
                         onSelect={() => selectScope(site.client_id)}
-                        className="gap-2 rounded-lg px-2 py-1.5 text-[13px]"
+                        className="gap-2 rounded-lg px-2 py-1.5 text-[13px] max-md:px-2"
                       >
                         <span className="flex size-5 shrink-0 items-center justify-center">
                           <span
@@ -381,7 +381,7 @@ function WorkspaceBrandSwitcher() {
                           {site.configuration.name}
                         </span>
                         {!site.configuration.accepting_orders && (
-                          <span className="shrink-0 rounded bg-muted/75 px-1.5 py-0.5 text-[10.5px] leading-none text-muted-foreground">
+                          <span className="shrink-0 rounded bg-foreground/[0.06] px-1.5 py-0.5 text-[10.5px] leading-none text-muted-foreground">
                             已暂停
                           </span>
                         )}

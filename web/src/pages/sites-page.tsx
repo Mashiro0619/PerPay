@@ -459,49 +459,7 @@ export function SitesPage() {
         </div>
       </div>
 
-      <PageToolbar
-        end={
-          <div className="hidden items-center gap-2 sm:flex">
-            <ToolbarSelect
-              value={sortBy}
-              onChange={(v) => {
-                updateParams({ sort: v === "amount" ? null : v });
-                resetCursors();
-              }}
-              items={SORT_ITEMS}
-              ariaLabel="排序方式"
-            />
-            <ToggleGroup
-              value={[viewMode]}
-              onValueChange={(vals) => {
-                const next = vals[0];
-                if (next === "grid" || next === "list") {
-                  updateParams({ view: next === "grid" ? null : next });
-                }
-              }}
-              variant="outline"
-              size="sm"
-              spacing={0}
-              aria-label="切换视图"
-            >
-              <ToggleGroupItem
-                value="grid"
-                aria-label="卡片视图"
-                className="h-9 w-9 px-0 md:h-8 md:w-8"
-              >
-                <LayoutGridIcon className="size-3.5" aria-hidden="true" />
-              </ToggleGroupItem>
-              <ToggleGroupItem
-                value="list"
-                aria-label="列表视图"
-                className="h-9 w-9 px-0 md:h-8 md:w-8"
-              >
-                <ListIcon className="size-3.5" aria-hidden="true" />
-              </ToggleGroupItem>
-            </ToggleGroup>
-          </div>
-        }
-      >
+      <PageToolbar>
         <ToolbarSearch
           value={q}
           onChange={(v) => {
@@ -510,17 +468,7 @@ export function SitesPage() {
           }}
           placeholder="搜索网站名称或站点标识…"
           ariaLabel="搜索业务网站"
-          className="flex-1 sm:flex-none"
-        />
-        <ToolbarSelect
-          value={sortBy}
-          onChange={(v) => {
-            updateParams({ sort: v === "amount" ? null : v });
-            resetCursors();
-          }}
-          items={SORT_ITEMS}
-          ariaLabel="排序方式"
-          className="shrink-0 sm:hidden"
+          className="min-w-[140px] flex-1 sm:min-w-0 sm:flex-none"
         />
         <ToolbarResetButton
           visible={dirty}
@@ -529,6 +477,46 @@ export function SitesPage() {
             resetCursors();
           }}
         />
+        <div className="flex shrink-0 items-center gap-2 sm:ml-auto">
+          <ToolbarSelect
+            value={sortBy}
+            onChange={(v) => {
+              updateParams({ sort: v === "amount" ? null : v });
+              resetCursors();
+            }}
+            items={SORT_ITEMS}
+            ariaLabel="排序方式"
+          />
+          <ToggleGroup
+            value={[viewMode]}
+            onValueChange={(vals) => {
+              const next = vals[0];
+              if (next === "grid" || next === "list") {
+                updateParams({ view: next === "grid" ? null : next });
+              }
+            }}
+            variant="outline"
+            size="sm"
+            spacing={0}
+            aria-label="切换视图"
+            className="hidden sm:inline-flex"
+          >
+            <ToggleGroupItem
+              value="grid"
+              aria-label="卡片视图"
+              className="h-9 w-9 px-0 md:h-8 md:w-8"
+            >
+              <LayoutGridIcon className="size-3.5" aria-hidden="true" />
+            </ToggleGroupItem>
+            <ToggleGroupItem
+              value="list"
+              aria-label="列表视图"
+              className="h-9 w-9 px-0 md:h-8 md:w-8"
+            >
+              <ListIcon className="size-3.5" aria-hidden="true" />
+            </ToggleGroupItem>
+          </ToggleGroup>
+        </div>
       </PageToolbar>
 
       {/* Portfolio breakdown strip placed below PageToolbar so typing/sorting never shifts controls */}

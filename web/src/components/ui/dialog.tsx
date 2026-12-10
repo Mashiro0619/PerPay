@@ -5,6 +5,8 @@ import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { XIcon } from "lucide-react"
 
+const DialogHasCloseContext = React.createContext(false)
+
 function Dialog({ ...props }: DialogPrimitive.Root.Props) {
   return <DialogPrimitive.Root data-slot="dialog" {...props} />
 }
@@ -57,7 +59,9 @@ function DialogContent({
         )}
         {...props}
       >
-        {children}
+        <DialogHasCloseContext.Provider value={showCloseButton}>
+          {children}
+        </DialogHasCloseContext.Provider>
         {showCloseButton && (
           <DialogPrimitive.Close
             data-slot="dialog-close"
@@ -79,10 +83,11 @@ function DialogContent({
 }
 
 function DialogHeader({ className, ...props }: React.ComponentProps<"div">) {
+  const hasClose = React.useContext(DialogHasCloseContext)
   return (
     <div
       data-slot="dialog-header"
-      className={cn("flex flex-col gap-2 has-[~_[data-slot=dialog-close]]:pr-8", className)}
+      className={cn("flex flex-col gap-2", hasClose && "pr-8", className)}
       {...props}
     />
   )
