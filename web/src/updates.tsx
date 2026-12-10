@@ -28,7 +28,7 @@ import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "@/components/ui/toast";
 import { CopyValue } from "@/components/copy-value";
-export const officialUpdateKey = ["official-update", "prerelease"] as const;
+export const officialUpdateKey = ["official-update", "stable"] as const;
 const checkInterval = 6 * 60 * 60 * 1000;
 const channels: { value: UpdateChannel; label: string }[] = [
   { value: "stable", label: "仅稳定版" },

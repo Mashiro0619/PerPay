@@ -38,7 +38,7 @@ const preferencesKey = "perpay:update-preferences";
 const sixHours = 6 * 60 * 60 * 1000;
 const updateLinkName = /运行状态.*有更新/;
 const updateIndicator = () => document.querySelector("[data-update-indicator]");
-function preferences(automatic: boolean, channel = "prerelease") {
+function preferences(automatic: boolean, channel = "stable") {
   localStorage.setItem(preferencesKey, JSON.stringify({ automatic, channel }));
   fireEvent(window, new StorageEvent("storage", { key: preferencesKey, newValue: localStorage.getItem(preferencesKey), storageArea: localStorage }));
 }
@@ -48,7 +48,7 @@ beforeEach(() => {
   vi.spyOn(document, "hasFocus").mockReturnValue(false);
   restoreUpdateReminders("stable");
   restoreUpdateReminders("prerelease");
-  setUpdatePreferences({ automatic: true, channel: "prerelease" });
+  setUpdatePreferences({ automatic: true, channel: "stable" });
   localStorage.removeItem(preferencesKey);
   fireEvent(window, new StorageEvent("storage", { key: preferencesKey, newValue: null }));
 });
@@ -99,8 +99,8 @@ describe("automatic official update checks", () => {
     const view = mountPanel();
     await screen.findByText("有可用更新：v0.2.1");
     expect(screen.getByRole("switch", { name: "自动检查更新" })).toBeChecked();
-    expect(screen.getByRole("combobox", { name: "检查通道" })).toHaveTextContent("包含预发布版");
-    expect(new URL(view.fetchMock.mock.calls[0]![0].url).searchParams.get("channel")).toBe("prerelease");
+    expect(screen.getByRole("combobox", { name: "检查通道" })).toHaveTextContent("仅稳定版");
+    expect(new URL(view.fetchMock.mock.calls[0]![0].url).searchParams.get("channel")).toBe("stable");
     expect(screen.getByText("v0.2.0")).toBeVisible();
     expect(screen.queryByText(/上次检查时间|发布时间|官方稳定版|官方预发布版|备份数据库/)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "发布信息" })).not.toBeInTheDocument();
@@ -120,21 +120,32 @@ describe("automatic official update checks", () => {
     expect(options.map(option => option.textContent)).toEqual(["仅稳定版", "包含预发布版"]);
   });
 
-  it("includes prereleases by default even when the installed version is stable", async () => {
+  it("defaults to stable releases and shows prereleases after switching channels", async () => {
     const latest = "0.3.0-rc.1";
-    const view = mountPanel(() => json({ data: { ...update, latest_version: latest, release_url: `https://github.com/Mashiro0619/PerPay/releases/tag/v${latest}` } }));
+    const view = mountPanel((request) => {
+      const channel = new URL(request.url).searchParams.get("channel");
+      if (channel === "prerelease") {
+        return json({ data: { ...update, latest_version: latest, release_url: `https://github.com/Mashiro0619/PerPay/releases/tag/v${latest}` } });
+      }
+      return json({ data: update });
+    });
+    expect(await screen.findByText("有可用更新：v0.2.1")).toBeVisible();
+    expect(new URL(view.fetchMock.mock.calls[0]![0].url).searchParams.get("channel")).toBe("stable");
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("combobox", { name: "检查通道" }));
+    await user.click(await screen.findByRole("option", { name: "包含预发布版" }));
     expect(await screen.findByText("有可用更新：v0.3.0-rc.1（预发布）")).toBeVisible();
-    expect(new URL(view.fetchMock.mock.calls[0]![0].url).searchParams.get("channel")).toBe("prerelease");
+    expect(new URL(view.fetchMock.mock.calls[1]![0].url).searchParams.get("channel")).toBe("prerelease");
   });
 
   it.each([
-    ['{"automatic":false,"channel":"auto"}', "包含预发布版", false],
-    ['{"automatic":false}', "包含预发布版", false],
-    ['{"automatic":false,"channel":"unknown"}', "包含预发布版", false],
-    ['{"automatic":false,"channel":"stable"}', "仅稳定版", false],
-    ['{"channel":"auto"}', "包含预发布版", true],
-    ['{invalid json', "包含预发布版", true],
-  ] as const)("migrates stored preferences %s without losing a saved opt-out or stable selection", async (stored, label, automatic) => {
+    ['{"automatic":false,"channel":"auto"}', "仅稳定版", false],
+    ['{"automatic":false}', "仅稳定版", false],
+    ['{"automatic":false,"channel":"unknown"}', "仅稳定版", false],
+    ['{"automatic":false,"channel":"prerelease"}', "包含预发布版", false],
+    ['{"channel":"auto"}', "仅稳定版", true],
+    ['{invalid json', "仅稳定版", true],
+  ] as const)("migrates stored preferences %s without losing a saved opt-out or prerelease selection", async (stored, label, automatic) => {
     localStorage.setItem(preferencesKey, stored);
     const view = mountPanel();
     expect(screen.getByRole("combobox", { name: "检查通道" })).toHaveTextContent(label);
@@ -142,7 +153,7 @@ describe("automatic official update checks", () => {
     if (automatic) {
       expect(toggle).toBeChecked();
       await screen.findByText("有可用更新：v0.2.1");
-      expect(new URL(view.fetchMock.mock.calls[0]![0].url).searchParams.get("channel")).toBe("prerelease");
+      expect(new URL(view.fetchMock.mock.calls[0]![0].url).searchParams.get("channel")).toBe("stable");
     } else {
       expect(toggle).not.toBeChecked();
       expect(view.fetchMock).not.toHaveBeenCalled();
@@ -247,50 +258,50 @@ describe("automatic official update checks", () => {
   it("synchronizes browser preferences, separates channel results, and waits for manual checks when disabled", async () => {
     const view = mountPanel();
     await screen.findByText("有可用更新：v0.2.1");
-    act(() => preferences(false, "stable"));
+    act(() => preferences(false, "prerelease"));
     expect(screen.getByRole("switch", { name: "自动检查更新" })).not.toBeChecked();
-    expect(screen.getByRole("combobox", { name: "检查通道" })).toHaveTextContent("仅稳定版");
+    expect(screen.getByRole("combobox", { name: "检查通道" })).toHaveTextContent("包含预发布版");
     expect(screen.queryByText("有可用更新：v0.2.1")).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "查看发布说明" })).not.toBeInTheDocument();
     expect(view.fetchMock).toHaveBeenCalledTimes(1);
     await userEvent.setup().click(screen.getByRole("button", { name: "检查更新" }));
     await screen.findByText("有可用更新：v0.2.1");
-    expect(new URL(view.fetchMock.mock.calls[1]![0].url).searchParams.get("channel")).toBe("stable");
-    act(() => preferences(true, "prerelease"));
+    expect(new URL(view.fetchMock.mock.calls[1]![0].url).searchParams.get("channel")).toBe("prerelease");
+    act(() => preferences(true, "stable"));
     await waitFor(() => expect(view.fetchMock).toHaveBeenCalledTimes(3));
-    expect(new URL(view.fetchMock.mock.calls[2]![0].url).searchParams.get("channel")).toBe("prerelease");
+    expect(new URL(view.fetchMock.mock.calls[2]![0].url).searchParams.get("channel")).toBe("stable");
   });
 
   it("aborts a previous channel request and never flashes its late result or a cached result after switching back", async () => {
     let finishOld!: (response: Response) => void;
     let oldRequest: Request | undefined;
-    const stable = { ...update, latest_version: "0.2.2", release_url: "https://github.com/Mashiro0619/PerPay/releases/tag/v0.2.2" };
+    const prerelease = { ...update, latest_version: "0.2.2", release_url: "https://github.com/Mashiro0619/PerPay/releases/tag/v0.2.2" };
     const view = mountPanel((request) => {
-      if (new URL(request.url).searchParams.get("channel") === "stable") return json({ data: stable });
+      if (new URL(request.url).searchParams.get("channel") === "prerelease") return json({ data: prerelease });
       oldRequest = request;
       return new Promise<Response>((resolve) => { finishOld = resolve; });
     });
     await waitFor(() => expect(oldRequest).toBeDefined());
-    act(() => preferences(true, "stable"));
+    act(() => preferences(true, "prerelease"));
     await screen.findByText("有可用更新：v0.2.2");
     expect(oldRequest?.signal.aborted).toBe(true);
     await act(async () => { finishOld(json({ data: update })); });
     expect(screen.queryByText("有可用更新：v0.2.1")).not.toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "查看发布说明" })).toHaveAttribute("href", stable.release_url);
-    act(() => preferences(false, "prerelease"));
-    expect(screen.queryByRole("link", { name: "查看发布说明" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "查看发布说明" })).toHaveAttribute("href", prerelease.release_url);
     act(() => preferences(false, "stable"));
+    expect(screen.queryByRole("link", { name: "查看发布说明" })).not.toBeInTheDocument();
+    act(() => preferences(false, "prerelease"));
     expect(screen.queryByRole("link", { name: "查看发布说明" })).not.toBeInTheDocument();
     expect(screen.queryByText("有可用更新：v0.2.2")).not.toBeInTheDocument();
     expect(view.fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it("responds to storage clearing and ignores preferences in another storage area", async () => {
-    preferences(false, "stable");
+    preferences(false, "prerelease");
     const view = mountPanel();
-    act(() => fireEvent(window, new StorageEvent("storage", { key: preferencesKey, newValue: JSON.stringify({ automatic: true, channel: "prerelease" }), storageArea: sessionStorage })));
+    act(() => fireEvent(window, new StorageEvent("storage", { key: preferencesKey, newValue: JSON.stringify({ automatic: true, channel: "stable" }), storageArea: sessionStorage })));
     expect(screen.getByRole("switch", { name: "自动检查更新" })).not.toBeChecked();
-    expect(screen.getByRole("combobox", { name: "检查通道" })).toHaveTextContent("仅稳定版");
+    expect(screen.getByRole("combobox", { name: "检查通道" })).toHaveTextContent("包含预发布版");
     expect(view.fetchMock).not.toHaveBeenCalled();
     act(() => {
       localStorage.removeItem(preferencesKey);
@@ -298,7 +309,7 @@ describe("automatic official update checks", () => {
     });
     await screen.findByText("有可用更新：v0.2.1");
     expect(screen.getByRole("switch", { name: "自动检查更新" })).toBeChecked();
-    expect(screen.getByRole("combobox", { name: "检查通道" })).toHaveTextContent("包含预发布版");
+    expect(screen.getByRole("combobox", { name: "检查通道" })).toHaveTextContent("仅稳定版");
     expect(view.fetchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -309,12 +320,12 @@ describe("automatic official update checks", () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole("switch", { name: "自动检查更新" }));
     await user.click(screen.getByRole("combobox", { name: "检查通道" }));
-    await user.click(await screen.findByRole("option", { name: "仅稳定版" }));
-    expect(JSON.parse(localStorage.getItem(preferencesKey)!)).toEqual({ automatic: false, channel: "stable" });
+    await user.click(await screen.findByRole("option", { name: "包含预发布版" }));
+    expect(JSON.parse(localStorage.getItem(preferencesKey)!)).toEqual({ automatic: false, channel: "prerelease" });
     view.unmount();
     const next = mountPanel();
     expect(screen.getByRole("switch", { name: "自动检查更新" })).not.toBeChecked();
-    expect(screen.getByRole("combobox", { name: "检查通道" })).toHaveTextContent("仅稳定版");
+    expect(screen.getByRole("combobox", { name: "检查通道" })).toHaveTextContent("包含预发布版");
     expect(next.fetchMock).not.toHaveBeenCalled();
   });
 
@@ -326,9 +337,9 @@ describe("automatic official update checks", () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole("switch", { name: "自动检查更新" }));
     await user.click(screen.getByRole("combobox", { name: "检查通道" }));
-    await user.click(await screen.findByRole("option", { name: "仅稳定版" }));
+    await user.click(await screen.findByRole("option", { name: "包含预发布版" }));
     expect(screen.getByRole("switch", { name: "自动检查更新" })).not.toBeChecked();
-    expect(screen.getByRole("combobox", { name: "检查通道" })).toHaveTextContent("仅稳定版");
+    expect(screen.getByRole("combobox", { name: "检查通道" })).toHaveTextContent("包含预发布版");
     expect(view.fetchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -343,13 +354,13 @@ describe("automatic official update checks", () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole("switch", { name: "自动检查更新" }));
     await user.click(screen.getByRole("combobox", { name: "检查通道" }));
-    await user.click(await screen.findByRole("option", { name: "仅稳定版" }));
-    expect(screen.getByRole("combobox", { name: "检查通道" })).toHaveTextContent("仅稳定版");
+    await user.click(await screen.findByRole("option", { name: "包含预发布版" }));
+    expect(screen.getByRole("combobox", { name: "检查通道" })).toHaveTextContent("包含预发布版");
     expect(view.fetchMock).toHaveBeenCalledTimes(1);
     await user.click(screen.getByRole("button", { name: "检查更新" }));
     await screen.findByText("有可用更新：v0.2.1");
     expect(view.fetchMock).toHaveBeenCalledTimes(2);
-    expect(new URL(view.fetchMock.mock.calls[1]![0].url).searchParams.get("channel")).toBe("stable");
+    expect(new URL(view.fetchMock.mock.calls[1]![0].url).searchParams.get("channel")).toBe("prerelease");
     expect(screen.queryByText(/暂时无法检查更新/)).not.toBeInTheDocument();
   });
 
@@ -514,7 +525,7 @@ describe("automatic official update checks", () => {
     expect(screen.getByLabelText("查账有效时限（秒）")).toBe(ttl);
     expect(ttl).toHaveValue(450);
     expect(screen.queryByRole("dialog", { name: "发现新版本" })).not.toBeInTheDocument();
-    act(() => preferences(true, "stable"));
+    act(() => preferences(true, "prerelease"));
     expect(screen.getByLabelText("查账有效时限（秒）")).toBe(ttl);
     expect(ttl).toHaveValue(450);
     await act(async () => { finish(json({ data: update })); });
@@ -530,13 +541,13 @@ describe("automatic official update checks", () => {
     await user.click(panel.getByRole("button", { name: "忽略此版本" }));
     expect(screen.queryByRole("link", { name: updateLinkName })).not.toBeInTheDocument();
     expect(updateIndicator()).not.toBeInTheDocument();
-    act(() => preferences(true, "stable"));
+    act(() => preferences(true, "prerelease"));
     expect(await screen.findByRole("link", { name: updateLinkName })).toBeVisible();
     expect(updateIndicator()).toBeVisible();
     expect(panel.queryByText(/已忽略/)).not.toBeInTheDocument();
     expect(panel.getByRole("button", { name: "忽略此版本" })).toBeVisible();
     expect(panel.queryByRole("button", { name: "恢复此通道更新提醒" })).not.toBeInTheDocument();
-    act(() => preferences(true, "prerelease"));
+    act(() => preferences(true, "stable"));
     expect(await panel.findByText("有可用更新：v0.2.1（已忽略）")).toBeVisible();
     expect(screen.queryByRole("link", { name: updateLinkName })).not.toBeInTheDocument();
     expect(updateIndicator()).not.toBeInTheDocument();
@@ -749,6 +760,7 @@ describe("automatic official update checks", () => {
     ["0.3.0-rc.2", "0.3.0-rc.2", "up_to_date", null],
     ["0.3.0-rc.2", "0.3.0-rc.1", "ahead", null],
   ] as const)("displays %s -> %s with the correct channel semantics", async (current, latest, status, message) => {
+    preferences(true, "prerelease");
     const prereleaseUpdate: OfficialUpdate = {
       ...update, current_version: current, latest_version: latest, status,
       release_url: "https://github.com/Mashiro0619/PerPay/releases/tag/v" + latest,
@@ -770,6 +782,7 @@ describe("automatic official update checks", () => {
   });
 
   it("marks a prerelease update only in the runtime navigation while settings remain usable", async () => {
+    preferences(true, "prerelease");
     mount(request => isUpdate(request) ? json({ data: {
       ...update, current_version: "0.3.0-alpha.1", latest_version: "0.3.0-rc.1",
       release_url: "https://github.com/Mashiro0619/PerPay/releases/tag/v0.3.0-rc.1",
@@ -894,11 +907,11 @@ describe("manual official update refresh", () => {
       await user.click(await screen.findByRole("button", { name: "检查更新" }));
       await waitFor(() => expect(pending).toHaveLength(1));
       expect(new URL(pending[0]!.request.url).searchParams.get("refresh")).toBe("true");
-      act(() => preferences(false, "stable"));
+      act(() => preferences(false, "prerelease"));
       expect(pending[0]!.request.signal.aborted).toBe(true);
       await user.click(screen.getByRole("button", { name: "检查更新" }));
       await waitFor(() => expect(pending).toHaveLength(2));
-      expect(new URL(pending[1]!.request.url).searchParams.get("channel")).toBe("stable");
+      expect(new URL(pending[1]!.request.url).searchParams.get("channel")).toBe("prerelease");
       const latest = status === "update_available" ? "9.0.0" : update.current_version;
       const data = { ...update, status, latest_version: latest,
         release_url: `https://github.com/Mashiro0619/PerPay/releases/tag/v${latest}` };
@@ -912,7 +925,7 @@ describe("manual official update refresh", () => {
       expect(notices).not.toHaveBeenCalled();
       expect(screen.queryByRole("dialog", { name: "发现新版本" })).not.toBeInTheDocument();
       expect(queryClient.getQueryData(officialUpdateKey)).toBeUndefined();
-      expect(queryClient.getQueryData(["official-update", "stable"])).toBeUndefined();
+      expect(queryClient.getQueryData(["official-update", "prerelease"])).toBeUndefined();
       expect(queryClient.getQueryData(sessionKey)).toBeNull();
     },
   );

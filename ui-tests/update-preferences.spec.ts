@@ -42,9 +42,9 @@ for (const width of [390, 740, 1440]) {
       const automatic = panel.getByRole("switch", { name: "自动检查更新", exact: true });
       const channel = panel.getByRole("combobox", { name: "检查通道", exact: true });
       await expect(automatic).toBeChecked();
-      await expect(panel).toContainText("1.1.0-alpha.1");
-      await expect(channel).toContainText("包含预发布版");
-      expect(channels).toEqual(["prerelease"]);
+      await expect(panel).toContainText("有可用更新：v1.0.0");
+      await expect(channel).toContainText("仅稳定版");
+      expect(channels).toEqual(["stable"]);
       await expect(panel).not.toContainText(/偏好仅作用|6 小时|不会自动安装|只读演示|演示模式|上次检查时间|发布时间|官方预发布版|官方稳定版|当前版本高于/);
       await expect(panel.getByRole("button", { name: "发布信息", exact: true })).toHaveCount(0);
       const controls = panel.getByRole("group", { name: "更新检查设置", exact: true });
@@ -75,19 +75,19 @@ for (const width of [390, 740, 1440]) {
       await channel.click();
       await expect(page.getByRole("option")).toHaveCount(2);
       await expect(page.getByRole("option", { name: "跟随当前版本", exact: true })).toHaveCount(0);
-      await page.getByRole("option", { name: "仅稳定版", exact: true }).click();
-      await acknowledgeUpdate(page);
-      await expect(panel).toContainText("有可用更新：v1.0.0");
-      expect(channels).toEqual(["prerelease", "stable"]);
-      await channel.click();
       await page.getByRole("option", { name: "包含预发布版", exact: true }).click();
+      await acknowledgeUpdate(page);
       await expect(panel).toContainText("1.1.0-alpha.1");
-      expect(channels).toEqual(["prerelease", "stable", "prerelease"]);
+      expect(channels).toEqual(["stable", "prerelease"]);
+      await channel.click();
+      await page.getByRole("option", { name: "仅稳定版", exact: true }).click();
+      await expect(panel).toContainText("有可用更新：v1.0.0");
+      expect(channels).toEqual(["stable", "prerelease", "stable"]);
 
       if (width === 1440) {
         await page.clock.fastForward(SIX_HOURS + 1_000);
         await expect.poll(() => channels.length).toBe(4);
-        expect(channels[3]).toBe("prerelease");
+        expect(channels[3]).toBe("stable");
       }
       await automatic.click();
       await expect(automatic).not.toBeChecked();
@@ -97,23 +97,25 @@ for (const width of [390, 740, 1440]) {
       await panel.getByRole("button", { name: "检查更新", exact: true }).click();
       await acknowledgeUpdate(page);
       await expect.poll(() => channels.length).toBe(count + 1);
-      await expect(panel).toContainText("1.1.0-alpha.1");
+      await expect(panel).toContainText("有可用更新：v1.0.0");
 
       await page.reload();
       await expect(automatic).not.toBeChecked();
-      await expect(channel).toContainText("包含预发布版");
+      await expect(channel).toContainText("仅稳定版");
       await expect(panel.getByRole("button", { name: "检查更新", exact: true })).toBeEnabled();
       await expect(panel.locator("[role='status']")).toHaveCount(0);
       expect(channels.length).toBe(count + 1);
       if (width === 1440) {
         const other = await page.context().newPage();
         try {
+          await other.setViewportSize({ width, height: 960 });
           await other.goto(fixture.origin + "/admin/system");
           const otherPanel = other.getByRole("region", { name: "官方更新", exact: true });
+          await otherPanel.scrollIntoViewIfNeeded();
           await expect(otherPanel.getByRole("switch", { name: "自动检查更新", exact: true })).not.toBeChecked();
           await otherPanel.getByRole("combobox", { name: "检查通道", exact: true }).click();
-          await other.getByRole("option", { name: "仅稳定版", exact: true }).click();
-          await expect(channel).toContainText("仅稳定版");
+          await other.getByRole("option", { name: "包含预发布版", exact: true }).click();
+          await expect(channel).toContainText("包含预发布版");
           expect(channels.length).toBe(count + 1);
         } finally { await other.close(); }
       }
@@ -124,7 +126,7 @@ for (const width of [390, 740, 1440]) {
         await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
         await page.clock.runFor(100);
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBe(true);
-        await expect(channel).toContainText("包含预发布版");
+        await expect(channel).toContainText("仅稳定版");
         const bounds = await channel.boundingBox();
         expect(bounds).not.toBeNull();
         expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(321);
@@ -154,7 +156,7 @@ test("the preview keeps manual version checks available without explanatory bann
     await page.goto(fixture.origin + "/admin/system");
     await acknowledgeUpdate(page);
     const panel = page.getByRole("region", { name: "官方更新", exact: true });
-    await expect(panel).toContainText("有可用更新：v1.1.0-alpha.1");
+    await expect(panel).toContainText("有可用更新：v1.0.0");
     await expect(panel).not.toContainText(/只读演示|演示模式|偏好仅作用|不会自动安装/);
     const manual = panel.getByRole("button", { name: "检查更新", exact: true });
     await expect(manual).toBeEnabled();
@@ -163,10 +165,10 @@ test("the preview keeps manual version checks available without explanatory bann
     await acknowledgeUpdate(page);
     await expect.poll(() => checks).toBe(2);
     await panel.getByRole("combobox", { name: "检查通道", exact: true }).click();
-    await page.getByRole("option", { name: "仅稳定版", exact: true }).click();
+    await page.getByRole("option", { name: "包含预发布版", exact: true }).click();
     await acknowledgeUpdate(page);
-    await expect(panel.getByRole("combobox", { name: "检查通道", exact: true })).toContainText("仅稳定版");
-    await expect(panel).toContainText("有可用更新：v1.0.0");
+    await expect(panel.getByRole("combobox", { name: "检查通道", exact: true })).toContainText("包含预发布版");
+    await expect(panel).toContainText("有可用更新：v1.1.0-alpha.1");
     expect(checks).toBe(3);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBe(true);
     await panel.screenshot({ path: info.outputPath("demo-update-preferences.png") });
@@ -194,12 +196,12 @@ test("manual update checks can retry immediately after a failure while automatic
     expect(checks).toBe(1);
     await manual.click();
     await acknowledgeUpdate(page);
-    await expect(panel).toContainText("有可用更新：v1.1.0-alpha.1");
+    await expect(panel).toContainText("有可用更新：v1.0.0");
     expect(checks).toBe(2);
   } finally { await fixture.close(); }
 });
 
-test("legacy follow preferences become prerelease while explicit stable and automatic opt-out survive", async ({ page }) => {
+test("legacy follow preferences become stable while explicit prerelease and automatic opt-out survive", async ({ page }) => {
   const epoch = Date.now();
   const channels: OfficialUpdateChannel[] = [];
   const fixture = await createSettingsServer(epoch, { updateChecker: { check: async (channel = "prerelease") => {
@@ -215,24 +217,24 @@ test("legacy follow preferences become prerelease while explicit stable and auto
     await page.goto(fixture.origin + "/admin/system");
     const panel = page.getByRole("region", { name: "官方更新", exact: true });
     const channel = panel.getByRole("combobox", { name: "检查通道", exact: true });
-    await expect(channel).toContainText("包含预发布版");
+    await expect(channel).toContainText("仅稳定版");
     await expect(panel.getByRole("switch", { name: "自动检查更新", exact: true })).not.toBeChecked();
     expect(channels).toEqual([]);
     await panel.getByRole("button", { name: "检查更新", exact: true }).click();
     await acknowledgeUpdate(page);
-    await expect(panel).toContainText("有可用更新：v1.1.0-alpha.1");
-    expect(channels).toEqual(["prerelease"]);
+    await expect(panel).toContainText("有可用更新：v1.0.0");
+    expect(channels).toEqual(["stable"]);
     await channel.click();
     await expect(page.getByRole("option")).toHaveCount(2);
-    await page.getByRole("option", { name: "仅稳定版", exact: true }).click();
-    expect(channels).toEqual(["prerelease"]);
+    await page.getByRole("option", { name: "包含预发布版", exact: true }).click();
+    expect(channels).toEqual(["stable"]);
     await page.reload();
-    await expect(channel).toContainText("仅稳定版");
+    await expect(channel).toContainText("包含预发布版");
     await expect(panel.getByRole("switch", { name: "自动检查更新", exact: true })).not.toBeChecked();
-    expect(channels).toEqual(["prerelease"]);
+    expect(channels).toEqual(["stable"]);
     await panel.getByRole("button", { name: "检查更新", exact: true }).click();
     await acknowledgeUpdate(page);
-    await expect(panel).toContainText("有可用更新：v1.0.0");
-    expect(channels).toEqual(["prerelease", "stable"]);
+    await expect(panel).toContainText("有可用更新：v1.1.0-alpha.1");
+    expect(channels).toEqual(["stable", "prerelease"]);
   } finally { await fixture.close(); }
 });

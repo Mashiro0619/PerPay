@@ -125,15 +125,15 @@ for (const width of [390, 740, 1440]) {
       await expect(dialog(page)).toHaveCount(0);
 
       await panel(page).getByRole("combobox", { name: "检查通道", exact: true }).click();
-      await page.getByRole("option", { name: "仅稳定版", exact: true }).click();
-      await expect.poll(() => checks.at(-1)?.channel).toBe("stable");
+      await page.getByRole("option", { name: "包含预发布版", exact: true }).click();
+      await expect.poll(() => checks.at(-1)?.channel).toBe("prerelease");
       await expect(panel(page)).toContainText("有可用更新：v1.1.0");
       await expect(dialog(page)).toHaveCount(0);
 
       const manual = panel(page).getByRole("button", { name: "检查更新", exact: true });
       await manual.click();
       await expect(dialog(page)).toBeVisible();
-      expect(checks.at(-1)).toEqual({ channel: "stable", refresh: true });
+      expect(checks.at(-1)).toEqual({ channel: "prerelease", refresh: true });
       await page.keyboard.press("Escape");
       await expect(dialog(page)).not.toBeVisible();
       await expect(manual).toBeFocused();
@@ -204,7 +204,7 @@ for (const width of [390, 740, 1440]) {
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBe(true);
         await page.keyboard.press("Escape");
       }
-      expect(checks[0]).toEqual({ channel: "prerelease", refresh: false });
+      expect(checks[0]).toEqual({ channel: "stable", refresh: false });
     } finally { await fixture.close(); }
   });
 }
@@ -214,6 +214,10 @@ test("versions ignored from runtime remain inspectable after reload and a higher
   let latest = "1.1.0-rc.2";
   const fixture = await createSettingsServer(epoch, { updateChecker: { check: async () => update(latest, epoch) } });
   try {
+    await page.addInitScript(() => {
+      if (localStorage.getItem("perpay:update-preferences") === null)
+        localStorage.setItem("perpay:update-preferences", JSON.stringify({ automatic: true, channel: "prerelease" }));
+    });
     await open(page, fixture);
     await expect(dialog(page)).toContainText("v1.1.0-rc.2");
     await acknowledge(page);
@@ -489,11 +493,11 @@ test("real checker keeps automatic cooldown across channels while allowing immed
     const manual = panel(page).getByRole("button", { name: "检查更新", exact: true });
     await expect(manual).toBeEnabled();
     await expect(panel(page)).not.toContainText(/请至少等待/);
-    expect(upstreamRequests).toBe(2);
+    expect(upstreamRequests).toBe(1);
 
     await manual.click();
     await acknowledge(page);
-    expect(upstreamRequests).toBe(4);
+    expect(upstreamRequests).toBe(2);
     await expect(manual).toBeEnabled();
     await expect(manual).toBeFocused();
 
@@ -502,18 +506,18 @@ test("real checker keeps automatic cooldown across channels while allowing immed
     await expect(panel(page)).toContainText(/频率|限流/);
     await expect(panel(page)).not.toContainText(/请至少等待/);
     await expect(manual).toBeEnabled();
-    expect(upstreamRequests).toBe(5);
+    expect(upstreamRequests).toBe(3);
     await panel(page).getByRole("combobox", { name: "检查通道", exact: true }).click();
-    await page.getByRole("option", { name: "仅稳定版", exact: true }).click();
+    await page.getByRole("option", { name: "包含预发布版", exact: true }).click();
     await expect(panel(page)).toContainText(/频率|限流/);
-    expect(upstreamRequests).toBe(5);
+    expect(upstreamRequests).toBe(3);
 
     clock += 60_000;
     await page.clock.fastForward(60_000);
-    expect(upstreamRequests).toBe(5);
+    expect(upstreamRequests).toBe(3);
     limited = false;
     await manual.click();
     await acknowledge(page);
-    expect(upstreamRequests).toBe(6);
+    expect(upstreamRequests).toBe(5);
   } finally { await fixture.close(); }
 });
