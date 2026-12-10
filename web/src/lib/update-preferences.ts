@@ -3,7 +3,7 @@ import { useSyncExternalStore } from "react";
 export type UpdateChannel = "stable" | "prerelease";
 export type UpdatePreferences = Readonly<{ automatic: boolean; channel: UpdateChannel }>;
 export const updatePreferencesKey = "perpay:update-preferences";
-const defaults: UpdatePreferences = { automatic: true, channel: "prerelease" };
+const defaults: UpdatePreferences = { automatic: true, channel: "stable" };
 let snapshot = defaults;
 let rawSnapshot: string | null | undefined;
 let memoryOnly = false;
@@ -20,7 +20,7 @@ function parse(raw: string | null): UpdatePreferences {
     const stored = value as Record<string, unknown>;
     return {
       automatic: typeof stored.automatic === "boolean" ? stored.automatic : true,
-      channel: isUpdateChannel(stored.channel) ? stored.channel : "prerelease",
+      channel: isUpdateChannel(stored.channel) ? stored.channel : "stable",
     };
   } catch {
     return defaults;
