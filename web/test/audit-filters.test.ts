@@ -29,4 +29,15 @@ describe("unified audit filter parsing", () => {
     expect(isAuditActivityIncluded(legacyActivity)).toBe(true);
     expect(readAuditFilters(legacyActivity)).toEqual({ source: "activity" });
   });
+
+  it("canonicalizes multi-site site_id filters including unassociated events", () => {
+    const params = new URLSearchParams({ site_id: "site_b, unassociated, site_a, site_b, ALL" });
+    expect(readAuditFilters(params)).toEqual({
+      source: "core",
+      site_id: "site_a,site_b,unassociated",
+    });
+
+    const emptySite = new URLSearchParams({ site_id: "ALL, ," });
+    expect(readAuditFilters(emptySite)).toEqual({ source: "core" });
+  });
 });

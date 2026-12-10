@@ -24,10 +24,21 @@ const FILTER_KEYS = ["source", "category", "action", "outcome", "actor_type", "s
 const QUERY_KEYS = new Set<string>([...FILTER_KEYS, "limit", "cursor"]);
 const actionSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/);
 const siteSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/);
+const MAX_AUDIT_SITE_FILTERS = 100;
+function parseAuditSiteIds(raw: string): readonly string[] | null {
+  if (!raw) return null;
+  const parts = raw.split(",");
+  if (parts.length === 0 || parts.length > MAX_AUDIT_SITE_FILTERS) return null;
+  for (const part of parts) {
+    if (!siteSchema.safeParse(part).success) return null;
+  }
+  return [...new Set(parts)].sort();
+}
+const siteFilterSchema = z.string().refine((value) => parseAuditSiteIds(value) !== null);
 const filterSchema = z.object({
   source: z.enum(AUDIT_SOURCES).optional(), category: z.enum(AUDIT_CATEGORIES).optional(),
   action: actionSchema.optional(), outcome: z.enum(AUDIT_OUTCOMES).optional(),
-  actor_type: z.enum(AUDIT_ACTOR_TYPES).optional(), site_id: siteSchema.optional(),
+  actor_type: z.enum(AUDIT_ACTOR_TYPES).optional(), site_id: siteFilterSchema.optional(),
   source_address: z.string().max(128).optional(), created_from: z.string().optional(),
   created_to: z.string().optional(), q: z.string().optional(),
   deduplicate_http: z.boolean().optional(),
@@ -97,7 +108,14 @@ function validateFilters(value: unknown): AuditFilters {
       if (input.deduplicate_http === true) output.deduplicate_http = true;
       continue;
     }
-    const item = key === "source_address" ? address : key === "q" ? normalizeKeyword(input.q ?? "") : input[key];
+    const item =
+      key === "source_address"
+        ? address
+        : key === "q"
+          ? normalizeKeyword(input.q ?? "")
+          : key === "site_id" && input.site_id !== undefined
+            ? parseAuditSiteIds(input.site_id)!.join(",")
+            : input[key];
     if (item !== undefined && item !== "") output[key] = item;
   }
   return output as AuditFilters;
@@ -203,8 +221,22 @@ function buildFilterConditions(filters: AuditFilters, prefix = ""): { conditions
   for (const key of ["category", "action", "outcome", "actor_type", "source_address"] as const) {
     if (filters[key] !== undefined) { conditions.push(`${prefix}${key} = ?`); parameters.push(filters[key]!); }
   }
-  if (filters.site_id === AUDIT_UNASSOCIATED_SITE) conditions.push(`${prefix}site_id IS NULL`);
-  else if (filters.site_id !== undefined) { conditions.push(`${prefix}site_id = ?`); parameters.push(filters.site_id); }
+  if (filters.site_id !== undefined) {
+    const parts = filters.site_id.split(",");
+    const includeUnassociated = parts.includes(AUDIT_UNASSOCIATED_SITE);
+    const concrete = parts.filter((part) => part !== AUDIT_UNASSOCIATED_SITE);
+    const siteClauses: string[] = [];
+    if (includeUnassociated) siteClauses.push(`${prefix}site_id IS NULL`);
+    if (concrete.length === 1) {
+      siteClauses.push(`${prefix}site_id = ?`);
+      parameters.push(concrete[0]!);
+    } else if (concrete.length > 1) {
+      siteClauses.push(`${prefix}site_id IN (${concrete.map(() => "?").join(", ")})`);
+      parameters.push(...concrete);
+    }
+    if (siteClauses.length === 1) conditions.push(siteClauses[0]!);
+    else if (siteClauses.length > 1) conditions.push(`(${siteClauses.join(" OR ")})`);
+  }
   const dates = createdDateRange(filters.created_from, filters.created_to);
   if (dates) { conditions.push(`${prefix}occurred_at >= ? AND ${prefix}occurred_at < ?`); parameters.push(dates.start, dates.end); }
   if (filters.q) {
@@ -294,7 +326,7 @@ const SAFE_DETAIL_KEYS = new Set([
   "reason", "error_code", "stage", "status", "generation", "session_generation", "revision", "settings_revision", "payment_revision", "payment_revision_changed",
   "key_version", "version", "purpose", "field", "enabled", "cidrs", "name", "system_name", "checkout_show_brand", "checkout_show_product_name", "checkout_not_found_detail", "dashboard_chart_type", "dashboard_sections", "dashboard_work_items_layout", "summary_cards", "trend", "site_overview", "work_items", "recent_orders", "checkout_desktop_layout", "checkout_brand_accent", "checkout_locale", "checkout_show_locale_toggle", "checkout_auto_return_seconds", "checkout_help_url", "checkout_help_label", "checkout_show_merchant_order_no", "checkout_show_countdown", "checkout_show_amount_adjustment", "checkout_show_qr_tools", "checkout_show_alipay_launch", "checkout_show_theme_toggle", "checkout_show_payment_instructions", "checkout_show_expired_detail", "checkout_show_disputed_detail", "checkout_show_closed_detail", "checkout_payment_instructions", "checkout_adjustment_hint", "checkout_notice", "checkout_confirmed_detail", "checkout_expired_detail", "checkout_disputed_detail", "checkout_closed_detail",
   "target_version", "previous_version", "create_backup", "kind", "before", "archive_id", "sha256", "size_bytes", "order_count", "ledger_count", "safety_backup_name", "requires_login", "scan_request_id", "connected",
-  "operation_id", "financial_operation_id", "reverses_operation_id", "order_id", "order_version", "ledger_entry_id", "payment_match_id", "candidate_id", "conflict_id", "conflict_operation_id", "delivery_id", "redelivery_id", "event_id", "external_event_id", "account_id", "alipay_account_id", "client_id", "api_client_id", "site_id", "site_name", "change_id",
+  "operation_id", "financial_operation_id", "reverses_operation_id", "order_id", "order_version", "ledger_entry_id", "payment_match_id", "candidate_id", "conflict_id", "conflict_operation_id", "delivery_id", "redelivery_id", "event_id", "external_event_id", "account_id", "alipay_account_id", "client_id", "api_client_id", "api_client_ids", "site_id", "site_name", "change_id",
   "ignore_scope", "type", "resource_id", "ignored_count", "selected_count", "restored",
   "request_fingerprint", "result_fingerprint", "membership_fingerprint", "q_fingerprint", "row_count", "snapshot", "filters", "source", "category", "action", "outcome", "actor_type", "source_address", "created_from", "created_to", "deduplicate_http", "core_sequence", "activity_sequence", "captured_at",
   "revoked_sessions", "revoked_count", "session_id", "current_session_revoked", "conflict_type", "resolution_action", "terminal_status", "suppressed_since_previous",

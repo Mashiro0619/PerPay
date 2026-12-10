@@ -91,6 +91,7 @@ export function ignoreSelectedWorkItems(
   body: {
     operation_id: string;
     api_client_id?: string;
+    api_client_ids?: string[];
     items: Array<{
       type: "FINANCIAL_EXCEPTION" | "LEDGER_CONFLICT" | "NOTIFICATION_FAILURE";
       resource_id: string;
@@ -98,7 +99,7 @@ export function ignoreSelectedWorkItems(
   },
 ): Promise<IgnoreSelectedWorkItemsEnvelope> {
   if (clientId) {
-    const { api_client_id: _omit, ...rest } = body;
+    const { api_client_id: _omit, api_client_ids: _omitMany, ...rest } = body;
     return result(api.siteIgnoreSelectedAdministratorWorkItems({ path: { clientId }, body: rest }));
   }
   return result(api.ignoreSelectedAdministratorWorkItems({ body }));
@@ -109,13 +110,14 @@ export function ignoreAllWorkItems(
   body: {
     operation_id: string;
     api_client_id?: string;
+    api_client_ids?: string[];
     type: AdminWorkItemTypeFilter;
     resource_id?: string;
     q?: string;
   },
 ): Promise<IgnoreAllWorkItemsEnvelope> {
   if (clientId) {
-    const { api_client_id: _omit, ...rest } = body;
+    const { api_client_id: _omit, api_client_ids: _omitMany, ...rest } = body;
     return result(api.siteIgnoreAllAdministratorWorkItems({ path: { clientId }, body: rest }));
   }
   return result(api.ignoreAllAdministratorWorkItems({ body }));
@@ -159,6 +161,7 @@ export function exportOrdersCsv(
   clientId: string | null,
   body: {
     api_client_id?: string;
+    api_client_ids?: string[];
     created_from: string;
     created_to: string;
     q?: string;
@@ -169,7 +172,7 @@ export function exportOrdersCsv(
   },
 ): Promise<Blob> {
   if (clientId) {
-    const { api_client_id: _omit, ...rest } = body;
+    const { api_client_id: _omit, api_client_ids: _omitMany, ...rest } = body;
     return csvResult(
       api.siteExportAdministratorOrders({
         path: { clientId },

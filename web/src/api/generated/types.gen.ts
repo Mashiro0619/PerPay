@@ -311,6 +311,7 @@ export type AdminOperationRequest = {
 };
 export type IgnoreAllWorkItemsRequest = {
     api_client_id?: string;
+    api_client_ids?: Array<string>;
     operation_id: ResourceId;
     type: AdminWorkItemTypeFilter;
     resource_id?: ResourceId;
@@ -319,6 +320,7 @@ export type IgnoreAllWorkItemsRequest = {
 export type IgnoreAllWorkItemsEnvelope = {
     data: {
         api_client_id?: string;
+        api_client_ids?: Array<string>;
         operation_id: ResourceId;
         type: AdminWorkItemTypeFilter;
         ignored_count: number;
@@ -332,12 +334,14 @@ export type WorkItemTarget = {
 };
 export type IgnoreSelectedWorkItemsRequest = {
     api_client_id?: string;
+    api_client_ids?: Array<string>;
     operation_id: ResourceId;
     items: Array<WorkItemTarget>;
 };
 export type IgnoreSelectedWorkItemsEnvelope = {
     data: {
         api_client_id?: string;
+        api_client_ids?: Array<string>;
         operation_id: ResourceId;
         type: 'ALL';
         ignored_count: number;
@@ -3210,6 +3214,7 @@ export type UpdateBackupSettingsResponse = UpdateBackupSettingsResponses[keyof U
 export type ExportAdministratorOrdersData = {
     body: {
         api_client_id?: string;
+        api_client_ids?: Array<string>;
         created_from: string;
         created_to: string;
         q?: string;

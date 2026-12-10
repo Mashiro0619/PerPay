@@ -9,7 +9,17 @@ import { Readable } from "node:stream";
 import type { MaintenanceController } from "../maintenance/controller.ts";
 import { MaintenanceError, maintenanceRequestSchema } from "../maintenance/model.ts";
 import { EpayError, hasEpaySchema, readEpayOrder } from "../epay/store.ts";
-import { changeSiteClientIdInputSchema, createSiteInputSchema, updateSiteInputSchema, updateSiteDefaultsInputSchema, siteClientIdSchema, type SiteSnapshot } from "../sites/model.ts";
+import {
+  canonicalSiteFilterScope,
+  changeSiteClientIdInputSchema,
+  createSiteInputSchema,
+  normalizeSiteClientIds,
+  parseSiteClientIdFilter,
+  siteClientIdSchema,
+  updateSiteDefaultsInputSchema,
+  updateSiteInputSchema,
+  type SiteSnapshot,
+} from "../sites/model.ts";
 import { collectionPolicyInputSchema } from "../settings/collection-policy.ts";
 import { readLedgerFailureDiagnostic, type LedgerDiagnostics } from "../ledger/diagnostics.ts";
 import { HealthProbeCache } from "../infrastructure/health-probe-cache.ts";
@@ -1114,13 +1124,17 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
 
   app.get("/api/admin/v1/work-items/summary", adminSession, (context) => {
     const values = adminQuery(context);
-    const clientId = values.get("api_client_id");
-    if ([...values.keys()].some(key => key !== "api_client_id") || values.getAll("api_client_id").length > 1 ||
-      (clientId !== null && !siteClientIdSchema.safeParse(clientId).success)) {
+    const rawClientId = values.get("api_client_id");
+    const clientIds = rawClientId === null ? null : parseSiteClientIdFilter(rawClientId);
+    if (
+      [...values.keys()].some(key => key !== "api_client_id") ||
+      values.getAll("api_client_id").length > 1 ||
+      (rawClientId !== null && clientIds === null)
+    ) {
       throw new HttpApiError(422, "validation_failed", "网站筛选无效");
     }
     // Return only the visible total, not a misleading per-site zero for unallocated conflicts.
-    return context.json({ data: { total: adminWorkItemSummary(dependencies.database, clientId).total } });
+    return context.json({ data: { total: adminWorkItemSummary(dependencies.database, clientIds).total } });
   });
 
   app.get("/api/admin/v1/work-items", adminSession, (context) => {
@@ -1136,7 +1150,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
         order_summary: item.orderId ? identities.get(item.orderId) ?? null : null,
       })),
       page: {
-        next_cursor: encodeAdminWorkItemCursor(page.nextCursor, query.type, query.visibility, query.query, query.apiClientId),
+        next_cursor: encodeAdminWorkItemCursor(page.nextCursor, query.type, query.visibility, query.query, query.apiClientIds),
       },
     });
   });
@@ -1223,11 +1237,17 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     const input = await readJson(context, orderExportSchema, MAX_JSON_BODY_BYTES);
     requireCurrentSession(context, dependencies.identity);
     const csv = exportOrders(dependencies.database, input, dependencies.clock?.() ?? Date.now());
+    const exportSiteIds = normalizeSiteClientIds(input.api_client_id, input.api_client_ids);
     dependencies.database.write(connection => appendAuditEvent(connection, {
       occurredAt: dependencies.clock?.() ?? Date.now(), actorType: "ADMIN", actorId: context.get("adminSession").session.username,
       action: "orders.export_generated", outcome: "SUCCESS", subjectType: "order_export", requestId: context.get("requestId"),
-      context: auditSiteContext(connection, context.get("adminSiteId") ?? input.api_client_id ?? null),
-      details: { created_from: input.created_from, created_to: input.created_to, output_bytes: Buffer.byteLength(csv, "utf8") },
+      context: auditSiteContext(connection, context.get("adminSiteId") ?? (exportSiteIds.length === 1 ? exportSiteIds[0]! : null)),
+      details: {
+        created_from: input.created_from,
+        created_to: input.created_to,
+        output_bytes: Buffer.byteLength(csv, "utf8"),
+        ...(exportSiteIds.length > 1 ? { api_client_ids: exportSiteIds } : {}),
+      },
     }));
     return context.body(csv, 200, { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": 'attachment; filename="perpay-orders.csv"', "Cache-Control": "no-store" });
   });
@@ -2058,7 +2078,11 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   app.get("/api/admin/v1/webhooks/deliveries", adminSession, (context) => {
     const query = readWebhookDeliveryPageQuery(context);
     const page = requireWebhookStore(dependencies).listDeliveries({
-      ...(query.clientId ? { apiClientId: query.clientId } : {}),
+      ...(query.clientIds.length === 1
+        ? { apiClientId: query.clientIds[0]! }
+        : query.clientIds.length > 1
+          ? { apiClientIds: query.clientIds }
+          : {}),
       status: query.status ?? undefined,
       query: query.query,
       cursor: query.cursor,
@@ -2076,7 +2100,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
         order_summary: identities.get(item.orderId) ?? null,
       })),
       page: {
-        next_cursor: encodeWebhookDeliveryCursor(page.nextCursor, query.status, query.query, query.clientId),
+        next_cursor: encodeWebhookDeliveryCursor(page.nextCursor, query.status, query.query, query.clientIds),
       },
     });
   });
@@ -2858,7 +2882,7 @@ async function readJson<T>(
   const parsed = parseJsonBytes(bytes, schema);
   const clientId = context.get("adminSiteId");
   if (clientId && parsed && typeof parsed === "object") {
-    if ("api_client_id" in parsed) throw new HttpApiError(422, "validation_failed", "网站身份只能由路径指定");
+    if ("api_client_id" in parsed || "api_client_ids" in parsed) throw new HttpApiError(422, "validation_failed", "网站身份只能由路径指定");
     if ([orderExportSchema, testPaymentRequestSchema, ignoreAllWorkItemsSchema, ignoreSelectedWorkItemsSchema].some(candidate => candidate as z.ZodType === schema)) {
       return { ...parsed, api_client_id: clientId };
     }
@@ -3730,6 +3754,7 @@ function requireResourceId(value: string, code: HttpErrorCode, message: string):
 
 function readAdminWorkItemPageQuery(context: Context<AppEnvironment>): {
   readonly apiClientId?: string;
+  readonly apiClientIds?: readonly string[];
   readonly query: ListQuery<WorkItemSort>;
   readonly type: AdminWorkItemType; readonly visibility: AdminWorkItemVisibility; readonly limit: number; readonly cursor: AdminWorkItemCursor | null;
 } {
@@ -3739,8 +3764,9 @@ function readAdminWorkItemPageQuery(context: Context<AppEnvironment>): {
       throw new HttpApiError(422, "validation_failed", "查询参数校验失败");
     }
   }
-  const apiClientId = values.get("api_client_id");
-  if (apiClientId !== null && !siteClientIdSchema.safeParse(apiClientId).success) throw new HttpApiError(422, "validation_failed", "网站筛选无效");
+  const rawApiClientId = values.get("api_client_id");
+  const apiClientIds = rawApiClientId === null ? undefined : parseSiteClientIdFilter(rawApiClientId);
+  if (rawApiClientId !== null && !apiClientIds) throw new HttpApiError(422, "validation_failed", "网站筛选无效");
   const type = values.get("type") ?? "ALL";
   const visibility = values.get("visibility") ?? "ACTIVE";
   const limitText = values.get("limit") ?? "100";
@@ -3751,17 +3777,24 @@ function readAdminWorkItemPageQuery(context: Context<AppEnvironment>): {
   const query = readListQuery(values, WORK_ITEM_SORT_FIELDS, visibility === "IGNORED" ? "ignored_at" : "actionable_at", "desc");
   if (query.sortBy === "ignored_at" && visibility !== "IGNORED") throw new ListQueryError("忽略时间仅能用于已忽略视图");
   if (query.sortBy === "priority" && visibility !== "ACTIVE") throw new ListQueryError("优先级排序仅能用于待处理视图");
-  return { ...(apiClientId ? { apiClientId } : {}), query, type: type as AdminWorkItemType, visibility: visibility as AdminWorkItemVisibility, limit: Number(limitText),
-    cursor: values.has("cursor") ? decodeAdminWorkItemCursor(values.get("cursor")!, type as AdminWorkItemType, visibility as AdminWorkItemVisibility, query, apiClientId ?? undefined) : null };
+  return {
+    ...(apiClientIds && apiClientIds.length === 1 ? { apiClientId: apiClientIds[0]! } : {}),
+    ...(apiClientIds && apiClientIds.length > 0 ? { apiClientIds } : {}),
+    query,
+    type: type as AdminWorkItemType,
+    visibility: visibility as AdminWorkItemVisibility,
+    limit: Number(limitText),
+    cursor: values.has("cursor") ? decodeAdminWorkItemCursor(values.get("cursor")!, type as AdminWorkItemType, visibility as AdminWorkItemVisibility, query, apiClientIds ?? undefined) : null,
+  };
 }
 
-function encodeAdminWorkItemCursor(cursor: AdminWorkItemCursor | null, type: AdminWorkItemType, visibility: AdminWorkItemVisibility, query: ListQuery<WorkItemSort>, apiClientId?: string): string | null {
-  return encodeListCursor("work-items", [query, type, visibility, apiClientId ?? null], cursor ? cursor.position ?? {value: cursor.actionableAt, keys: [cursor.kind, cursor.itemId]} : null);
+function encodeAdminWorkItemCursor(cursor: AdminWorkItemCursor | null, type: AdminWorkItemType, visibility: AdminWorkItemVisibility, query: ListQuery<WorkItemSort>, apiClientIds?: readonly string[]): string | null {
+  return encodeListCursor("work-items", [query, type, visibility, canonicalSiteFilterScope(apiClientIds)], cursor ? cursor.position ?? {value: cursor.actionableAt, keys: [cursor.kind, cursor.itemId]} : null);
 }
 
-function decodeAdminWorkItemCursor(value: string, expectedType: AdminWorkItemType, visibility: AdminWorkItemVisibility, query: ListQuery<WorkItemSort>, apiClientId?: string): AdminWorkItemCursor {
+function decodeAdminWorkItemCursor(value: string, expectedType: AdminWorkItemType, visibility: AdminWorkItemVisibility, query: ListQuery<WorkItemSort>, apiClientIds?: readonly string[]): AdminWorkItemCursor {
   const priority = query.sortBy === "priority";
-  const position = decodeListCursor(value, "work-items", [query, expectedType, visibility, apiClientId ?? null], "number", priority ? 3 : 2);
+  const position = decodeListCursor(value, "work-items", [query, expectedType, visibility, canonicalSiteFilterScope(apiClientIds)], "number", priority ? 3 : 2);
   if (!position) throw new HttpApiError(422, "validation_failed", "查询参数校验失败");
   const offset = priority ? 1 : 0;
   const kind = position.keys[offset] as AdminWorkItemKind;
@@ -3816,13 +3849,18 @@ function readAdminOrderPageQuery(context: Context<AppEnvironment>): {
   ) {
     throw new HttpApiError(422, "validation_failed", "查询参数校验失败");
   }
-  const clientIds = values.getAll("api_client_id");
-  if (clientIds.length > 1 || (clientIds.length === 1 && !siteClientIdSchema.safeParse(clientIds[0]).success)) throw new HttpApiError(422, "validation_failed", "网站筛选无效。");
+  const rawClientIds = values.getAll("api_client_id");
+  const parsedClientIds = rawClientIds.length === 1 ? parseSiteClientIdFilter(rawClientIds[0]!) : null;
+  if (rawClientIds.length > 1 || (rawClientIds.length === 1 && !parsedClientIds)) throw new HttpApiError(422, "validation_failed", "网站筛选无效。");
   const accountIds = values.getAll("alipay_account_id");
   if (accountIds.length > 1 || (accountIds.length === 1 && !alipayAccountIdSchema.safeParse(accountIds[0]).success)) throw new HttpApiError(422, "validation_failed", "收款账号筛选无效。");
   const filters: AdminOrderFilters = {
     ...(accountIds[0] ? { alipayAccountId: accountIds[0] } : {}),
-    ...(clientIds[0] ? { apiClientId: clientIds[0] } : {}),
+    ...(parsedClientIds && parsedClientIds.length === 1
+      ? { apiClientId: parsedClientIds[0]! }
+      : parsedClientIds && parsedClientIds.length > 1
+        ? { apiClientIds: parsedClientIds }
+        : {}),
     checkoutStatus: checkoutStatus === null ? null : checkoutStatus.data,
     paymentStatus: paymentStatus === null ? null : paymentStatus.data,
   };
@@ -4066,7 +4104,7 @@ function requireProviderAccountKey(value: string): string {
 }
 
 function readWebhookDeliveryPageQuery(context: Context<AppEnvironment>): {
-  readonly clientId: string | null;
+  readonly clientIds: readonly string[];
   readonly limit: number;
   readonly query: ListQuery<DeliverySort>;
   readonly status: WebhookDeliveryStatus | null;
@@ -4079,9 +4117,10 @@ function readWebhookDeliveryPageQuery(context: Context<AppEnvironment>): {
       throw new HttpApiError(422, "validation_failed", "查询参数校验失败");
     }
   }
-  const clientIds = values.getAll("api_client_id");
-  if (clientIds.length > 1 || (clientIds[0] !== undefined && !siteClientIdSchema.safeParse(clientIds[0]).success)) throw new HttpApiError(422, "validation_failed", "网站筛选无效");
-  const clientId = clientIds[0] ?? null;
+  const rawClientIds = values.getAll("api_client_id");
+  const parsedClientIds = rawClientIds.length === 1 ? parseSiteClientIdFilter(rawClientIds[0]!) : null;
+  if (rawClientIds.length > 1 || (rawClientIds.length === 1 && !parsedClientIds)) throw new HttpApiError(422, "validation_failed", "网站筛选无效");
+  const clientIds = parsedClientIds ?? [];
   const limits = values.getAll("limit");
   if (
     limits.length > 1 ||
@@ -4111,12 +4150,12 @@ function readWebhookDeliveryPageQuery(context: Context<AppEnvironment>): {
   }
   return {
     limit,
-    clientId,
+    clientIds,
     query,
     status: status ?? null,
     cursor: cursors.length === 0
       ? null
-      : decodeWebhookDeliveryCursor(cursors[0] ?? "", status ?? null, query, clientId),
+      : decodeWebhookDeliveryCursor(cursors[0] ?? "", status ?? null, query, clientIds),
   };
 }
 
@@ -4188,17 +4227,17 @@ function decodeOrderWebhookDeliveryCursor(
   return { createdAt, deliveryId: match[3]! };
 }
 
-function encodeWebhookDeliveryCursor(cursor: WebhookDeliveryCursor | null, status: WebhookDeliveryStatus | null, query: ListQuery<DeliverySort>, clientId: string | null): string | null {
-  return encodeListCursor("deliveries", [query, status, clientId], cursor ? cursor.position ?? {value: cursor.createdAt, keys: [cursor.deliveryId]} : null);
+function encodeWebhookDeliveryCursor(cursor: WebhookDeliveryCursor | null, status: WebhookDeliveryStatus | null, query: ListQuery<DeliverySort>, clientIds: readonly string[]): string | null {
+  return encodeListCursor("deliveries", [query, status, canonicalSiteFilterScope(clientIds)], cursor ? cursor.position ?? {value: cursor.createdAt, keys: [cursor.deliveryId]} : null);
 }
 
 function decodeWebhookDeliveryCursor(
   value: string,
   expectedStatus: WebhookDeliveryStatus | null,
   query: ListQuery<DeliverySort>,
-  clientId: string | null,
+  clientIds: readonly string[],
 ): WebhookDeliveryCursor {
-  const position = decodeListCursor(value, "deliveries", [query, expectedStatus, clientId], "number");
+  const position = decodeListCursor(value, "deliveries", [query, expectedStatus, canonicalSiteFilterScope(clientIds)], "number");
   if (!position) throw new HttpApiError(422, "validation_failed", "查询参数校验失败");
   if (!ORDER_ID_PATTERN.test(position.keys[0]!) || (position.value === null && query.sortBy !== "next_attempt_at")) throw new ListQueryError("分页游标无效");
   return {createdAt: query.sortBy === "created_at" ? position.value as number : 0, deliveryId: position.keys[0]!, position};

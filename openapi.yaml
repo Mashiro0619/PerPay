@@ -119,8 +119,8 @@ paths:
           required: false
           schema:
             type: "string"
-            maxLength: 128
-            description: "Historical website ID; unassociated selects only records without a recorded website association."
+            maxLength: 13000
+            description: "One or more comma-separated historical website IDs (max 100); unassociated selects records without a recorded website association."
         -
           name: "source_address"
           in: "query"
@@ -1455,8 +1455,8 @@ paths:
         - name: api_client_id
           in: query
           required: false
-          description: "Omit for global totals; otherwise use the same site scope as the reminder list."
-          schema: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$' }
+          description: "Omit for global totals; otherwise pass one or more comma-separated site client IDs (max 100) matching the reminder list scope."
+          schema: { type: string, minLength: 1, maxLength: 6500 }
       responses:
         '200':
           description: Current actionable reminder totals
@@ -1499,8 +1499,8 @@ paths:
         - name: api_client_id
           in: query
           required: false
-          description: Restrict to explicitly owned order reminders; excludes unallocated ledger conflicts.
-          schema: { type: string, minLength: 1, maxLength: 64 }
+          description: Restrict to explicitly owned order reminders for one or more comma-separated site client IDs (max 100); excludes unallocated ledger conflicts.
+          schema: { type: string, minLength: 1, maxLength: 6500 }
         - $ref: '#/components/parameters/RequestId'
         - name: type
           in: query
@@ -2184,6 +2184,12 @@ paths:
               required: [created_from, created_to]
               properties:
                 api_client_id: { type: string, minLength: 1, maxLength: 64 }
+                api_client_ids:
+                  type: array
+                  minItems: 1
+                  maxItems: 100
+                  items: { type: string, minLength: 1, maxLength: 64 }
+                  description: "Filter export to multiple websites (mutually exclusive with api_client_id)."
                 created_from: { type: string, format: date }
                 created_to: { type: string, format: date }
                 q: { type: string, maxLength: 100 }
@@ -2223,8 +2229,8 @@ paths:
         - name: api_client_id
           in: query
           required: false
-          description: "Restrict results to this site; pagination is bound to the filter."
-          schema: { type: string, minLength: 1, maxLength: 64 }
+          description: "Restrict results to one or more comma-separated site client IDs (max 100); pagination is bound to the canonical filter."
+          schema: { type: string, minLength: 1, maxLength: 6500 }
         - $ref: '#/components/parameters/CreatedFrom'
         - $ref: '#/components/parameters/CreatedTo'
         - $ref: '#/components/parameters/RequestId'
@@ -3049,8 +3055,8 @@ paths:
         - name: api_client_id
           in: query
           required: false
-          description: "Site ownership filter, included in the pagination cursor scope."
-          schema: { type: string, minLength: 1, maxLength: 64 }
+          description: "One or more comma-separated site client IDs (max 100), included in the pagination cursor scope."
+          schema: { type: string, minLength: 1, maxLength: 6500 }
         - $ref: '#/components/parameters/CreatedFrom'
         - $ref: '#/components/parameters/CreatedTo'
         - $ref: '#/components/parameters/RequestId'
@@ -8234,8 +8240,8 @@ components:
             - "API_CLIENT"
         site_id:
           type: "string"
-          maxLength: 128
-          description: "Historical website ID; unassociated selects only records without a recorded website association."
+          maxLength: 13000
+          description: "One or more comma-separated historical website IDs (max 100); unassociated selects records without a recorded website association."
         source_address:
           type: "string"
           maxLength: 128
@@ -8789,7 +8795,13 @@ components:
       additionalProperties: false
       required: [operation_id, type]
       properties:
-        api_client_id: { type: string, description: "Captured site filter; part of operation idempotency." }
+        api_client_id: { type: string, description: "Captured single-site filter; part of operation idempotency." }
+        api_client_ids:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: { type: string }
+          description: "Captured multi-site filter (mutually exclusive with api_client_id); part of operation idempotency."
         operation_id: { $ref: '#/components/schemas/ResourceId' }
         type: { $ref: '#/components/schemas/AdminWorkItemTypeFilter' }
         resource_id:
@@ -8810,6 +8822,10 @@ components:
           required: [operation_id, type, ignored_count]
           properties:
             api_client_id: { type: string, description: "Site captured by this bulk operation." }
+            api_client_ids:
+              type: array
+              items: { type: string }
+              description: "Canonical sorted websites captured by this bulk operation when multiple sites are filtered."
             operation_id: { $ref: '#/components/schemas/ResourceId' }
             type: { $ref: '#/components/schemas/AdminWorkItemTypeFilter' }
             ignored_count: { type: integer, minimum: 0 }
@@ -8827,7 +8843,13 @@ components:
       additionalProperties: false
       required: [operation_id, items]
       properties:
-        api_client_id: { type: string, description: "Captured site filter; part of operation idempotency." }
+        api_client_id: { type: string, description: "Captured single-site filter; part of operation idempotency." }
+        api_client_ids:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: { type: string }
+          description: "Captured multi-site filter (mutually exclusive with api_client_id); part of operation idempotency."
         operation_id: { $ref: '#/components/schemas/ResourceId' }
         items:
           type: array
@@ -8845,6 +8867,10 @@ components:
           required: [operation_id, type, ignored_count, items]
           properties:
             api_client_id: { type: string, description: "Site captured by this selection operation." }
+            api_client_ids:
+              type: array
+              items: { type: string }
+              description: "Canonical sorted websites captured by this selection operation when multiple sites are filtered."
             operation_id: { $ref: '#/components/schemas/ResourceId' }
             type: { type: string, enum: [ALL] }
             ignored_count: { type: integer, minimum: 0 }

@@ -1,6 +1,11 @@
 import type { DatabaseSync } from "node:sqlite";
 import { assertSiteResource } from "../sites/admin-scope.ts";
-import { siteClientIdSchema } from "../sites/model.ts";
+import {
+  buildSiteInClause,
+  normalizeSiteClientIds,
+  siteClientIdListSchema,
+  siteClientIdSchema,
+} from "../sites/model.ts";
 import {
   ListQueryError,
   normalizeKeyword,
@@ -39,11 +44,16 @@ export const ignoreAllWorkItemsSchema = z
   .object({
     operation_id: adminOperationIdSchema,
     api_client_id: siteClientIdSchema.optional(),
+    api_client_ids: siteClientIdListSchema.optional(),
     type: z.enum(ADMIN_WORK_ITEM_TYPES),
     q: z.string().transform(normalizeKeyword).optional(),
     resource_id: adminOperationIdSchema.optional(),
   })
   .strict()
+  .refine(input => !(input.api_client_id !== undefined && input.api_client_ids !== undefined), {
+    message: "不能同时指定 api_client_id 与 api_client_ids",
+    path: ["api_client_ids"],
+  })
   .refine(input => !input.resource_id || input.type !== "ALL", { message: "忽略单条提醒时请选择具体类型", path: ["type"] });
 export const restoreWorkItemSchema = z
   .object({ operation_id: adminOperationIdSchema })
@@ -63,9 +73,14 @@ export const ignoreSelectedWorkItemsSchema = z
   .object({
     operation_id: adminOperationIdSchema,
     api_client_id: siteClientIdSchema.optional(),
+    api_client_ids: siteClientIdListSchema.optional(),
     items: z.array(workItemTargetSchema).min(1).max(200),
   })
   .strict()
+  .refine(input => !(input.api_client_id !== undefined && input.api_client_ids !== undefined), {
+    message: "不能同时指定 api_client_id 与 api_client_ids",
+    path: ["api_client_ids"],
+  })
   .refine(
     (input) =>
       new Set(input.items.map((item) => `${item.type}:${item.resource_id}`)).size ===
@@ -119,6 +134,7 @@ export type AdminWorkItem =
   | AdminNotificationFailureWorkItem;
 export interface AdminWorkItemPageInput {
   readonly apiClientId?: string;
+  readonly apiClientIds?: readonly string[];
   readonly query?: ListQuery<WorkItemSort>;
   readonly type: AdminWorkItemType;
   readonly visibility?: AdminWorkItemVisibility;
@@ -211,9 +227,18 @@ export interface AdminWorkItemSummary {
   readonly notification_failures: number;
 }
 
-/** Same ACTIVE view as the list, optionally scoped by website, without search or pagination. */
-export function adminWorkItemSummary(database: AppDatabase, clientId: string | null = null): AdminWorkItemSummary {
-  if (clientId !== null) siteClientIdSchema.parse(clientId);
+/** Same ACTIVE view as the list, optionally scoped by one or more websites, without search or pagination. */
+export function adminWorkItemSummary(
+  database: AppDatabase,
+  clientScope: string | readonly string[] | null = null,
+): AdminWorkItemSummary {
+  const clientIds =
+    clientScope === null
+      ? []
+      : typeof clientScope === "string"
+        ? normalizeSiteClientIds(clientScope)
+        : normalizeSiteClientIds(undefined, clientScope.length > 0 ? clientScope : undefined);
+  const siteFilter = buildSiteInClause("api_client_id", clientIds);
   return database.read((connection) => {
     const row = connection.prepare(WORK_ITEMS_CTE + `
       SELECT COUNT(*) AS total,
@@ -221,8 +246,8 @@ export function adminWorkItemSummary(database: AppDatabase, clientId: string | n
         COALESCE(SUM(kind = 'LEDGER_CONFLICT'), 0) AS ledger_conflicts,
         COALESCE(SUM(kind = 'NOTIFICATION_FAILURE'), 0) AS notification_failures
       FROM work_items WHERE ${ACTIVE_WORK_ITEMS}
-        ${clientId === null ? "" : "AND order_id IN (SELECT order_id FROM payment_orders WHERE api_client_id = ?)"}
-    `).get(...(clientId === null ? [] : [clientId])) as Record<keyof AdminWorkItemSummary, number | bigint>;
+        ${siteFilter ? `AND order_id IN (SELECT order_id FROM payment_orders WHERE ${siteFilter.where})` : ""}
+    `).get(...(siteFilter ? siteFilter.parameters : [])) as Record<keyof AdminWorkItemSummary, number | bigint>;
     return Object.freeze({
       total: safeInteger(row.total),
       financial_exceptions: safeInteger(row.financial_exceptions),
@@ -283,7 +308,8 @@ export function adminWorkItemPage(
   input: AdminWorkItemPageInput,
 ): AdminWorkItemPage {
   validateInput(input);
-  if (input.apiClientId !== undefined) siteClientIdSchema.parse(input.apiClientId);
+  const clientIds = normalizeSiteClientIds(input.apiClientId, input.apiClientIds);
+  const siteFilter = buildSiteInClause("api_client_id", clientIds);
   const visibility = input.visibility ?? "ACTIVE";
   const defaultSort = visibility === "IGNORED" ? "ignored_at" : "actionable_at";
   const query = normalizeListQuery(
@@ -323,7 +349,7 @@ export function adminWorkItemPage(
       WHERE (? = 'ALL' OR kind = ?) AND ${condition}
         ${seek.where ? "AND " + seek.where : ""}
         ${search.where ? "AND " + search.where : ""}
-        ${input.apiClientId ? "AND order_id IN (SELECT order_id FROM payment_orders WHERE api_client_id = ?)" : ""}
+        ${siteFilter ? `AND order_id IN (SELECT order_id FROM payment_orders WHERE ${siteFilter.where})` : ""}
       ORDER BY ${seek.orderBy} LIMIT ?`,
       )
       .all(
@@ -331,7 +357,7 @@ export function adminWorkItemPage(
         input.type,
         ...seek.parameters,
         ...search.parameters,
-        ...(input.apiClientId ? [input.apiClientId] : []),
+        ...(siteFilter ? siteFilter.parameters : []),
         input.limit + 1,
       ) as unknown as WorkItemRow[];
     const selected = rows.slice(0, input.limit);
@@ -473,14 +499,43 @@ function assertWorkItemInSiteScope(
   }
 }
 
+function assertWorkItemInAnySiteScope(
+  connection: DatabaseSync,
+  clientIds: readonly string[],
+  kind: AdminWorkItemKind,
+  resourceId: string,
+): void {
+  if (clientIds.length === 1) {
+    assertWorkItemInSiteScope(connection, clientIds[0]!, kind, resourceId);
+    return;
+  }
+  if (kind === "LEDGER_CONFLICT") {
+    throw new AdminOperationError(
+      404,
+      "work_item_not_found",
+      "账本冲突请到「待处理（全部网站）」处理",
+    );
+  }
+  const row = connection
+    .prepare(
+      WORK_ITEMS_CTE +
+        "SELECT order_id FROM work_items WHERE kind = ? AND item_id = ?",
+    )
+    .get(kind, resourceId) as { order_id: string | null } | undefined;
+  const orderSiteId = row?.order_id ? resolveWorkItemSiteId(connection, row.order_id) : null;
+  if (!orderSiteId || !clientIds.includes(orderSiteId)) {
+    throw new AdminOperationError(404, "order_not_found", "所选网站筛选范围内不存在该记录");
+  }
+}
+
 function validateTargetWorkItem(
   connection: DatabaseSync,
   kind: AdminWorkItemKind,
   resourceId: string,
-  siteClientId: string | undefined,
+  siteClientIds: readonly string[],
 ): WorkItemRow {
-  if (siteClientId) {
-    assertWorkItemInSiteScope(connection, siteClientId, kind, resourceId);
+  if (siteClientIds.length > 0) {
+    assertWorkItemInAnySiteScope(connection, siteClientIds, kind, resourceId);
   }
   const item = connection
     .prepare(
@@ -514,6 +569,7 @@ function validateTargetWorkItem(
 
 export interface IgnoreAllResult {
   readonly api_client_id?: string;
+  readonly api_client_ids?: readonly string[];
   readonly operation_id: string;
   readonly type: AdminWorkItemType;
   readonly ignored_count: number;
@@ -526,15 +582,26 @@ export function ignoreAllAdminWorkItems(
   context: AdminOperationContext,
 ): IgnoreAllResult {
   const parsed = ignoreAllWorkItemsSchema.parse(input);
+  const siteIds = normalizeSiteClientIds(parsed.api_client_id, parsed.api_client_ids);
+  const siteFilter = buildSiteInClause("api_client_id", siteIds);
+  const siteScopeFields =
+    siteIds.length === 1
+      ? { api_client_id: siteIds[0]! }
+      : siteIds.length > 1
+        ? { api_client_ids: siteIds }
+        : {};
   const q = parsed.q ?? "";
   const fingerprint = adminFingerprint({
     type: parsed.type,
-    ...(parsed.api_client_id ? { api_client_id: parsed.api_client_id } : {}),
+    ...siteScopeFields,
     ...(q ? { q } : {}),
     ...(parsed.resource_id ? { resource_id: parsed.resource_id } : {}),
   });
   return database.write((connection) => {
-    if (context.expectedClientId !== undefined && parsed.api_client_id !== context.expectedClientId) {
+    if (
+      context.expectedClientId !== undefined &&
+      (siteIds.length !== 1 || siteIds[0] !== context.expectedClientId)
+    ) {
       throw new AdminOperationError(409, "site_scope_conflict", "批量忽略范围与当前网站不一致");
     }
     if (parsed.resource_id && context.expectedClientId) {
@@ -559,7 +626,7 @@ export function ignoreAllAdminWorkItems(
         connection,
         parsed.type as AdminWorkItemKind,
         parsed.resource_id,
-        parsed.api_client_id,
+        siteIds,
       );
     }
     const search = workItemSearch(q);
@@ -572,25 +639,25 @@ export function ignoreAllAdminWorkItems(
             WORK_ITEMS_CTE +
               "SELECT kind, item_id FROM work_items WHERE ignored = 0 AND actionable = 1 AND (? = 'ALL' OR kind = ?) " +
               (search.where ? "AND " + search.where : "") +
-              (parsed.api_client_id ? " AND order_id IN (SELECT order_id FROM payment_orders WHERE api_client_id = ?)" : "") +
+              (siteFilter ? ` AND order_id IN (SELECT order_id FROM payment_orders WHERE ${siteFilter.where})` : "") +
               (parsed.resource_id ? " AND item_id = ?" : "") +
               " ORDER BY kind, item_id",
           )
-          .all(parsed.type, parsed.type, ...search.parameters, ...(parsed.api_client_id ? [parsed.api_client_id] : []), ...(parsed.resource_id ? [parsed.resource_id] : [])) as Array<{
+          .all(parsed.type, parsed.type, ...search.parameters, ...(siteFilter ? siteFilter.parameters : []), ...(parsed.resource_id ? [parsed.resource_id] : [])) as Array<{
           kind: AdminWorkItemKind;
           item_id: string;
         }>);
     const now = adminOperationTime(connection, context.now);
-    const result = {
+    const result: IgnoreAllResult = {
       operation_id: parsed.operation_id,
       type: parsed.type,
       ignored_count: members.length,
-      ...(parsed.api_client_id ? { api_client_id: parsed.api_client_id } : {}),
+      ...siteScopeFields,
       ...(q ? { q } : {}),
       ...(parsed.resource_id ? { resource_id: parsed.resource_id } : {}),
     };
     const inferredSiteId =
-      parsed.api_client_id ??
+      (siteIds.length === 1 ? siteIds[0]! : null) ??
       (singleRow ? resolveWorkItemSiteId(connection, singleRow.order_id) : null);
     recordAdminOperation(connection, {
       operationId: parsed.operation_id,
@@ -605,7 +672,7 @@ export function ignoreAllAdminWorkItems(
         ignore_scope: parsed.resource_id ? "single" : "all",
         type: parsed.type,
         ignored_count: members.length,
-        ...(parsed.api_client_id ? { api_client_id: parsed.api_client_id } : {}),
+        ...siteScopeFields,
         ...(parsed.resource_id ? { resource_id: parsed.resource_id } : {}),
       },
     });
@@ -628,6 +695,7 @@ export interface IgnoreSelectedResult {
   readonly type: "ALL";
   readonly ignored_count: number;
   readonly api_client_id?: string;
+  readonly api_client_ids?: readonly string[];
   readonly items: readonly { readonly type: AdminWorkItemKind; readonly resource_id: string }[];
 }
 export function ignoreSelectedAdminWorkItems(
@@ -636,16 +704,26 @@ export function ignoreSelectedAdminWorkItems(
   context: AdminOperationContext,
 ): IgnoreSelectedResult {
   const parsed = ignoreSelectedWorkItemsSchema.parse(input);
+  const siteIds = normalizeSiteClientIds(parsed.api_client_id, parsed.api_client_ids);
+  const siteScopeFields =
+    siteIds.length === 1
+      ? { api_client_id: siteIds[0]! }
+      : siteIds.length > 1
+        ? { api_client_ids: siteIds }
+        : {};
   const canonicalItems = [...parsed.items]
     .map((item) => ({ type: item.type, resource_id: item.resource_id }))
     .sort((a, b) => a.type.localeCompare(b.type) || a.resource_id.localeCompare(b.resource_id));
   const fingerprint = adminFingerprint({
     type: "ALL",
-    ...(parsed.api_client_id ? { api_client_id: parsed.api_client_id } : {}),
+    ...siteScopeFields,
     items: canonicalItems,
   });
   return database.write((connection) => {
-    if (context.expectedClientId !== undefined && parsed.api_client_id !== context.expectedClientId) {
+    if (
+      context.expectedClientId !== undefined &&
+      (siteIds.length !== 1 || siteIds[0] !== context.expectedClientId)
+    ) {
       throw new AdminOperationError(409, "site_scope_conflict", "选择忽略范围与当前网站不一致");
     }
     if (context.expectedClientId) {
@@ -662,7 +740,7 @@ export function ignoreSelectedAdminWorkItems(
     );
     if (replay) return replay;
     const rows = canonicalItems.map((item) =>
-      validateTargetWorkItem(connection, item.type, item.resource_id, parsed.api_client_id),
+      validateTargetWorkItem(connection, item.type, item.resource_id, siteIds),
     );
     const members = rows
       .filter((row) => Number(row.ignored) === 0)
@@ -672,7 +750,7 @@ export function ignoreSelectedAdminWorkItems(
       operation_id: parsed.operation_id,
       type: "ALL",
       ignored_count: members.length,
-      ...(parsed.api_client_id ? { api_client_id: parsed.api_client_id } : {}),
+      ...siteScopeFields,
       items: canonicalItems,
     };
     const distinctSiteIds = new Set(
@@ -681,7 +759,7 @@ export function ignoreSelectedAdminWorkItems(
         .filter((siteId): siteId is string => siteId !== null),
     );
     const inferredSiteId =
-      parsed.api_client_id ??
+      (siteIds.length === 1 ? siteIds[0]! : null) ??
       (distinctSiteIds.size === 1 && rows.every((row) => row.order_id !== null)
         ? [...distinctSiteIds][0]
         : null);
@@ -699,7 +777,7 @@ export function ignoreSelectedAdminWorkItems(
         type: "ALL",
         selected_count: canonicalItems.length,
         ignored_count: members.length,
-        ...(parsed.api_client_id ? { api_client_id: parsed.api_client_id } : {}),
+        ...siteScopeFields,
       },
     });
     const member = connection.prepare(

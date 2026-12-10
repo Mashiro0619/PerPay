@@ -22,7 +22,7 @@ import {
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { DetailSheet } from "@/components/detail-sheet";
 import { ErrorState } from "@/components/error-state";
-import { FacetedFilter } from "@/components/faceted-filter";
+import { MultiFacetedFilter } from "@/components/faceted-filter";
 import { PageShell } from "@/components/page-header";
 import {
   PageToolbar,
@@ -75,6 +75,12 @@ import {
   ignoreSelectedWorkItems,
   restoreWorkItem,
 } from "@/lib/site-api";
+import {
+  apiSiteBodyScope,
+  apiSiteQueryParam,
+  parseMultiSiteParam,
+  serializeMultiSiteParam,
+} from "@/lib/site-filter";
 
 type WorkItemVisibility = "ACTIVE" | "IGNORED";
 type WorkItemSortKey = "priority" | "actionable_at" | "created_at";
@@ -243,15 +249,17 @@ export function WorkItemsPage() {
 
   const visibility = parseVisibility(searchParams.get("visibility"));
   const typeFilter = parseTypeFilter(searchParams.get("type"));
-  const siteFilter = !siteId ? (searchParams.get("site") ?? "ALL") : "ALL";
+  const rawSiteParam = !siteId ? searchParams.get("site") : null;
+  const siteFilters = useMemo(() => parseMultiSiteParam(rawSiteParam), [rawSiteParam]);
+  const siteFilterParam = apiSiteQueryParam(siteFilters);
   const q = searchParams.get("q") ?? "";
   const sortBy = parseSort(searchParams.get("sort"));
 
-  const isSiteScoped = Boolean(siteId) || siteFilter !== "ALL";
+  const isSiteScoped = Boolean(siteId) || siteFilters.length > 0;
   const effectiveTypeFilter: AdminWorkItemTypeFilter =
     isSiteScoped && typeFilter === "LEDGER_CONFLICT" ? "ALL" : typeFilter;
 
-  const cursorOwner = `${siteId ?? "all"}|${visibility}|${effectiveTypeFilter}|${siteFilter}|${q}|${sortBy}`;
+  const cursorOwner = `${siteId ?? "all"}|${visibility}|${effectiveTypeFilter}|${siteFilterParam ?? "ALL"}|${q}|${sortBy}`;
   const paging = useCursorPagination(cursorOwner);
   const tabScrollRef = useScrollFade<HTMLDivElement>(effectiveTypeFilter);
 
@@ -350,7 +358,7 @@ export function WorkItemsPage() {
       siteId ?? "all",
       visibility,
       effectiveTypeFilter,
-      siteFilter,
+      siteFilterParam ?? "ALL",
       q,
       sortBy,
       currentCursor ?? null,
@@ -363,7 +371,7 @@ export function WorkItemsPage() {
           visibility,
           type: effectiveTypeFilter,
           ...(q.trim() ? { q: q.trim() } : {}),
-          ...(!siteId && siteFilter !== "ALL" ? { api_client_id: siteFilter } : {}),
+          ...(!siteId && siteFilterParam ? { api_client_id: siteFilterParam } : {}),
           sort_by: visibility === "IGNORED" && sortBy === "priority" ? "ignored_at" : sortBy,
           sort_order: "desc",
           limit: 50,
@@ -469,13 +477,17 @@ export function WorkItemsPage() {
   const mobileIndex = rawMobileIndex >= 0 ? rawMobileIndex : fallbackMobileIndex;
   const mobileItem = mobileIndex >= 0 ? rows[mobileIndex] : null;
 
-  const siteOptions = useMemo(
-    () => [
-      { value: "ALL", label: "全部网站" },
-      ...sites.map((s) => ({ value: s.client_id, label: s.configuration.name })),
-    ],
-    [sites],
-  );
+  const siteOptions = useMemo(() => {
+    const opts = sites.map((s) => ({ value: s.client_id, label: s.configuration.name }));
+    const seen = new Set(opts.map((o) => o.value));
+    for (const id of siteFilters) {
+      if (!seen.has(id)) {
+        seen.add(id);
+        opts.push({ value: id, label: siteName(id) });
+      }
+    }
+    return opts;
+  }, [sites, siteFilters, siteName]);
 
   const canSelect = !demoReadOnly && visibility === "ACTIVE";
   const selectedRows = useMemo(
@@ -509,12 +521,13 @@ export function WorkItemsPage() {
       const opId = getOpKey({
         kind: "ignore-single",
         siteId: siteId ?? null,
+        siteFilter: !siteId ? (siteFilterParam ?? null) : null,
         type: item.type,
         id: item.resource_id,
       });
       await ignoreSelectedWorkItems(siteId, {
         operation_id: opId,
-        ...(!siteId && siteFilter !== "ALL" ? { api_client_id: siteFilter } : {}),
+        ...(!siteId ? apiSiteBodyScope(siteFilters) : {}),
         items,
       });
       toast.add({ title: "已忽略提醒，已自动切换下一条", type: "success" });
@@ -543,12 +556,12 @@ export function WorkItemsPage() {
       const opId = getOpKey({
         kind: "ignore-selected",
         siteId: siteId ?? null,
-        siteFilter: !siteId ? siteFilter : null,
+        siteFilter: !siteId ? (siteFilterParam ?? null) : null,
         items,
       });
       const res = await ignoreSelectedWorkItems(siteId, {
         operation_id: opId,
-        ...(!siteId && siteFilter !== "ALL" ? { api_client_id: siteFilter } : {}),
+        ...(!siteId ? apiSiteBodyScope(siteFilters) : {}),
         items,
       });
       toast.add({ title: `已忽略 ${res.data.ignored_count} 条事项`, type: "success" });
@@ -574,13 +587,13 @@ export function WorkItemsPage() {
         kind: "ignore-all",
         siteId: siteId ?? null,
         typeFilter: effectiveTypeFilter,
-        siteFilter: !siteId ? siteFilter : null,
+        siteFilter: !siteId ? (siteFilterParam ?? null) : null,
         q: q.trim(),
       });
       const res = await ignoreAllWorkItems(siteId, {
         operation_id: opId,
         type: effectiveTypeFilter,
-        ...(!siteId && siteFilter !== "ALL" ? { api_client_id: siteFilter } : {}),
+        ...(!siteId ? apiSiteBodyScope(siteFilters) : {}),
         ...(q.trim() ? { q: q.trim() } : {}),
       });
       toast.add({ title: `已忽略 ${res.data.ignored_count} 条匹配提醒`, type: "success" });
@@ -718,16 +731,22 @@ export function WorkItemsPage() {
   };
 
   const ignoreAllScopeParts = [
-    siteId ? `站点「${siteName(siteId)}」` : siteFilter !== "ALL" ? `站点「${siteName(siteFilter)}」` : "全部网站",
+    siteId
+      ? `站点「${siteName(siteId)}」`
+      : siteFilters.length === 1
+        ? `站点「${siteName(siteFilters[0])}」`
+        : siteFilters.length > 1
+          ? `站点「${siteName(siteFilters[0])}」等 ${siteFilters.length} 个网站`
+          : "全部网站",
     `分类「${visibleTypeTabs.find((t) => t.value === effectiveTypeFilter)?.label ?? "全部"}」`,
     ...(q.trim() ? [`关键词「${q.trim()}」`] : []),
   ];
   const ignoreAllEstimate =
-    !q.trim() && (siteId || siteFilter === "ALL")
+    !q.trim() && (siteId || siteFilters.length === 0)
       ? tabCountFor(effectiveTypeFilter)
       : null;
 
-  const dirty = (!siteId && siteFilter !== "ALL") || q !== "";
+  const dirty = (!siteId && siteFilters.length > 0) || q !== "";
   const hasPrev = paging.hasPrev;
   const hasNext = Boolean(nextCursor);
 
@@ -823,17 +842,16 @@ export function WorkItemsPage() {
           ariaLabel="搜索待处理事项"
         />
         {!siteId && (
-          <FacetedFilter
+          <MultiFacetedFilter
             label="网站"
-            value={siteFilter}
-            allValue="ALL"
+            values={siteFilters}
             options={siteOptions}
             hideIfSingle
-            onChange={(v) =>
+            onChange={(vals) =>
               patchParams({
-                site: v,
+                site: serializeMultiSiteParam(vals),
                 type:
-                  v !== "ALL" && typeFilter === "LEDGER_CONFLICT"
+                  vals.length > 0 && typeFilter === "LEDGER_CONFLICT"
                     ? "ALL"
                     : effectiveTypeFilter,
               })

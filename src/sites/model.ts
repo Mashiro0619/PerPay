@@ -98,6 +98,66 @@ import {
 
 /** A website identity is independent of its credentials and collection source. */
 export const siteClientIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$/);
+export const MAX_SITE_FILTER_IDS = 100;
+export const siteClientIdListSchema = z.array(siteClientIdSchema).min(1).max(MAX_SITE_FILTER_IDS);
+
+/**
+ * Parse a single or comma-separated `api_client_id` query parameter into a canonical,
+ * deduplicated, lexicographically sorted list of site client IDs.
+ * Returns `null` when empty, containing empty segments, exceeding the limit, or containing invalid IDs.
+ */
+export function parseSiteClientIdFilter(raw: string): readonly string[] | null {
+  if (!raw) return null;
+  const parts = raw.split(",");
+  if (parts.length === 0 || parts.length > MAX_SITE_FILTER_IDS) return null;
+  for (const part of parts) {
+    if (!siteClientIdSchema.safeParse(part).success) return null;
+  }
+  return [...new Set(parts)].sort();
+}
+
+/** Combine optional single `apiClientId` and array `apiClientIds` into a validated canonical list. */
+export function normalizeSiteClientIds(
+  single?: string,
+  list?: readonly string[],
+): readonly string[] {
+  const combined: string[] = [];
+  if (single !== undefined) {
+    siteClientIdSchema.parse(single);
+    combined.push(single);
+  }
+  if (list !== undefined) {
+    siteClientIdListSchema.parse(list);
+    combined.push(...list);
+  }
+  if (combined.length === 0) return [];
+  const unique = [...new Set(combined)].sort();
+  if (unique.length > MAX_SITE_FILTER_IDS) {
+    throw new RangeError("Too many website filters");
+  }
+  return unique;
+}
+
+/** Preserve exact legacy cursor/fingerprint shape for 0 or 1 site, canonical array for 2+ sites. */
+export function canonicalSiteFilterScope(
+  ids?: readonly string[],
+): string | readonly string[] | null {
+  if (!ids || ids.length === 0) return null;
+  return ids.length === 1 ? ids[0]! : ids;
+}
+
+/** Build a parameterized SQL predicate for single or multi-site ownership filtering. */
+export function buildSiteInClause(
+  column: string,
+  ids: readonly string[],
+): { readonly where: string; readonly parameters: readonly string[] } | null {
+  if (ids.length === 0) return null;
+  if (ids.length === 1) return { where: `${column} = ?`, parameters: [ids[0]!] };
+  return {
+    where: `${column} IN (${ids.map(() => "?").join(", ")})`,
+    parameters: ids,
+  };
+}
 const revisionSchema = z.number().int().nonnegative();
 const nameSchema = systemNameSchema;
 

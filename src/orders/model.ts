@@ -266,6 +266,7 @@ export interface AdminOrderCursor {
 
 export interface AdminOrderFilters {
   readonly apiClientId?: string;
+  readonly apiClientIds?: readonly string[];
   readonly alipayAccountId?: string;
   readonly checkoutStatus: CheckoutStatus | null;
   readonly paymentStatus: PaymentStatus | null;

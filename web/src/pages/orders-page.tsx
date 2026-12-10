@@ -8,7 +8,7 @@ import { CopyText } from "@/components/copy-text";
 import { DataTable, type ColumnDef } from "@/components/data-table";
 import { DetailSheet } from "@/components/detail-sheet";
 import { ErrorState } from "@/components/error-state";
-import { FacetedFilter } from "@/components/faceted-filter";
+import { FacetedFilter, MultiFacetedFilter } from "@/components/faceted-filter";
 import { PageShell } from "@/components/page-header";
 import {
   PageToolbar,
@@ -48,6 +48,12 @@ import {
 import { ORDER_NOTIFICATION_META, orderPrimaryStatus } from "@/lib/labels";
 import { scopedPath } from "@/lib/scope";
 import { exportOrdersCsv, fetchOrders } from "@/lib/site-api";
+import {
+  apiSiteBodyScope,
+  apiSiteQueryParam,
+  parseMultiSiteParam,
+  serializeMultiSiteParam,
+} from "@/lib/site-filter";
 import { createdDatePreset } from "../../../src/shared/created-dates";
 
 type OrderTab = "all" | "unpaid" | "confirmed" | "disputed" | "expired" | "closed";
@@ -98,7 +104,9 @@ export function OrdersPage() {
 
   const tab = parseOrderTab(searchParams.get("tab"));
   const q = searchParams.get("q") ?? "";
-  const siteFilter = !siteId ? (searchParams.get("site") ?? "ALL") : "ALL";
+  const rawSiteParam = !siteId ? searchParams.get("site") : null;
+  const siteFilters = useMemo(() => parseMultiSiteParam(rawSiteParam), [rawSiteParam]);
+  const siteFilterParam = apiSiteQueryParam(siteFilters);
   const accountFilter = searchParams.get("account") ?? "ALL";
   const rawFrom = searchParams.get("from") ?? undefined;
   const rawTo = searchParams.get("to") ?? undefined;
@@ -107,7 +115,7 @@ export function OrdersPage() {
 
   const sortBy = parseOrderSort(searchParams.get("sort"));
   const sortOrder: "asc" | "desc" = searchParams.get("dir") === "asc" ? "asc" : "desc";
-  const filterKey = `${siteId ?? "all"}|${tab}|${q}|${siteFilter}|${accountFilter}|${createdFrom ?? ""}|${createdTo ?? ""}|${sortBy}|${sortOrder}`;
+  const filterKey = `${siteId ?? "all"}|${tab}|${q}|${siteFilterParam ?? "ALL"}|${accountFilter}|${createdFrom ?? ""}|${createdTo ?? ""}|${sortBy}|${sortOrder}`;
   const paging = useCursorPagination(filterKey);
   const tabScrollRef = useScrollFade<HTMLDivElement>(tab);
 
@@ -157,7 +165,7 @@ export function OrdersPage() {
       siteId ?? "all",
       tab,
       q,
-      siteFilter,
+      siteFilterParam ?? "ALL",
       accountFilter,
       createdFrom ?? null,
       createdTo ?? null,
@@ -173,7 +181,7 @@ export function OrdersPage() {
           ...(q.trim() ? { q: q.trim() } : {}),
           ...(activeTabSpec.payment ? { payment_status: activeTabSpec.payment } : {}),
           ...(activeTabSpec.checkout ? { checkout_status: activeTabSpec.checkout } : {}),
-          ...(!siteId && siteFilter !== "ALL" ? { api_client_id: siteFilter } : {}),
+          ...(!siteId && siteFilterParam ? { api_client_id: siteFilterParam } : {}),
           ...(accountFilter !== "ALL" ? { alipay_account_id: accountFilter } : {}),
           ...(createdFrom && createdTo
             ? { created_from: createdFrom, created_to: createdTo }
@@ -328,13 +336,17 @@ export function OrdersPage() {
     return cols;
   }, [siteId, siteName]);
 
-  const siteOptions = useMemo(
-    () => [
-      { value: "ALL", label: "全部网站" },
-      ...sites.map((s) => ({ value: s.client_id, label: s.configuration.name })),
-    ],
-    [sites],
-  );
+  const siteOptions = useMemo(() => {
+    const opts = sites.map((s) => ({ value: s.client_id, label: s.configuration.name }));
+    const seen = new Set(opts.map((o) => o.value));
+    for (const id of siteFilters) {
+      if (!seen.has(id)) {
+        seen.add(id);
+        opts.push({ value: id, label: siteName(id) });
+      }
+    }
+    return opts;
+  }, [sites, siteFilters, siteName]);
 
   const accountOptions = useMemo(
     () => [
@@ -368,7 +380,7 @@ export function OrdersPage() {
       const blob = await exportOrdersCsv(siteId, {
         created_from: exportRange.from,
         created_to: exportRange.to,
-        ...(!siteId && siteFilter !== "ALL" ? { api_client_id: siteFilter } : {}),
+        ...(!siteId ? apiSiteBodyScope(siteFilters) : {}),
         ...(q.trim() ? { q: q.trim() } : {}),
         ...(activeTabSpec.payment ? { payment_status: activeTabSpec.payment } : {}),
         ...(activeTabSpec.checkout ? { checkout_status: activeTabSpec.checkout } : {}),
@@ -391,7 +403,7 @@ export function OrdersPage() {
 
   const dirty =
     q !== "" ||
-    siteFilter !== "ALL" ||
+    siteFilters.length > 0 ||
     accountFilter !== "ALL" ||
     Boolean(createdFrom || createdTo);
 
@@ -449,13 +461,12 @@ export function OrdersPage() {
           ariaLabel="搜索订单"
         />
         {!siteId && (
-          <FacetedFilter
+          <MultiFacetedFilter
             label="网站"
-            value={siteFilter}
-            allValue="ALL"
+            values={siteFilters}
             options={siteOptions}
             hideIfSingle
-            onChange={(v) => patchParams({ site: v })}
+            onChange={(vals) => patchParams({ site: serializeMultiSiteParam(vals) })}
           />
         )}
         <FacetedFilter

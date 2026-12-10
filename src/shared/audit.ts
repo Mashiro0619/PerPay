@@ -29,7 +29,7 @@ export interface AuditFilters {
   readonly action?: string;
   readonly outcome?: AuditOutcome;
   readonly actor_type?: AuditActorType;
-  /** A historical site ID, or "unassociated" for events without a recorded site. */
+  /** One or more comma-separated historical site IDs, and/or "unassociated" for events without a recorded site. */
   readonly site_id?: string;
   readonly source_address?: string;
   readonly created_from?: string;

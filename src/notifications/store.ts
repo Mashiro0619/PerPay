@@ -4,7 +4,11 @@ import { AdminOperationError } from "../database/admin-operation-store.ts";
 import type { EpayCredentials } from "../epay/model.ts";
 import { EMPTY_WEBHOOK_BODY_FINGERPRINT, epayConfirmationActive, prepareEpayAttempt } from "./epay.ts";
 import { readSite } from "../sites/store.ts";
-import { siteClientIdSchema } from "../sites/model.ts";
+import {
+  buildSiteInClause,
+  normalizeSiteClientIds,
+  siteClientIdSchema,
+} from "../sites/model.ts";
 import { normalizeListQuery, DELIVERY_SORT_FIELDS, type DeliverySort, type ListQuery, type ListPosition } from "../shared/list-query.ts";
 import { listKeyset, listSearch, listCreatedDates } from "../database/list-query.ts";
 import { randomUUID } from "node:crypto";
@@ -1158,12 +1162,13 @@ export class WebhookStore {
 
   listDeliveries(input: {
     readonly apiClientId?: string;
+    readonly apiClientIds?: readonly string[];
     readonly status?: WebhookDeliveryStatus | undefined;
     readonly cursor?: WebhookDeliveryCursor | null | undefined;
     readonly limit: number;
     readonly query?: ListQuery<DeliverySort>;
   }): WebhookDeliveryPage {
-    if (input.apiClientId !== undefined) siteClientIdSchema.parse(input.apiClientId);
+    const clientIds = normalizeSiteClientIds(input.apiClientId, input.apiClientIds);
     assertPositiveInteger(input.limit, "webhook delivery page limit");
     if (input.limit > 200) throw new RangeError("webhook delivery page limit is too large");
     if (
@@ -1207,9 +1212,10 @@ export class WebhookStore {
       const dates = listCreatedDates("delivery.created_at", query.createdFrom, query.createdTo);
       const where = [seek.where, search.where, dates.where].filter(Boolean);
       const parameters: Array<string | number> = [...seek.parameters, ...search.parameters, ...dates.parameters];
-      if (input.apiClientId) {
-        where.push("target.api_client_id = ?");
-        parameters.push(input.apiClientId);
+      const siteFilter = buildSiteInClause("target.api_client_id", clientIds);
+      if (siteFilter) {
+        where.push(siteFilter.where);
+        parameters.push(...siteFilter.parameters);
       }
       if (input.status) {
         where.push("delivery.status = ?");

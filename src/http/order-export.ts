@@ -1,4 +1,9 @@
-import { siteClientIdSchema } from "../sites/model.ts";
+import {
+  buildSiteInClause,
+  normalizeSiteClientIds,
+  siteClientIdListSchema,
+  siteClientIdSchema,
+} from "../sites/model.ts";
 import { z } from "zod";
 import type { AppDatabase } from "../database/database.ts";
 import {
@@ -17,6 +22,7 @@ export const orderExportSchema = z
   .object({
     q: z.string().optional(),
     api_client_id: siteClientIdSchema.optional(),
+    api_client_ids: siteClientIdListSchema.optional(),
     alipay_account_id: siteClientIdSchema.optional(),
     sort_by: z.enum(ORDER_SORT_FIELDS).optional(),
     sort_order: z.enum(["asc", "desc"]).optional(),
@@ -25,7 +31,11 @@ export const orderExportSchema = z
     created_from: z.string(),
     created_to: z.string(),
   })
-  .strict();
+  .strict()
+  .refine(
+    (input) => !(input.api_client_id !== undefined && input.api_client_ids !== undefined),
+    { message: "不能同时指定 api_client_id 与 api_client_ids", path: ["api_client_ids"] },
+  );
 export type OrderExportInput = z.infer<typeof orderExportSchema>;
 export const MAX_EXPORT_ORDERS = 10_000;
 export function csvCell(value: string): string {
@@ -95,8 +105,11 @@ export function exportOrders(
     ...search.parameters,
     ...dates.parameters,
   ];
-  if (input.api_client_id) {
-    where.push("orders.api_client_id = ?"); parameters.push(input.api_client_id);
+  const siteIds = normalizeSiteClientIds(input.api_client_id, input.api_client_ids);
+  const siteFilter = buildSiteInClause("orders.api_client_id", siteIds);
+  if (siteFilter) {
+    where.push(siteFilter.where);
+    parameters.push(...siteFilter.parameters);
   }
   if (input.alipay_account_id) {
     where.push("orders.alipay_account_id = ?"); parameters.push(input.alipay_account_id);

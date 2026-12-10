@@ -22,7 +22,7 @@ import {
 import { MobileBackLink } from "@/components/detail-layout";
 import { DetailSheet } from "@/components/detail-sheet";
 import { ErrorState } from "@/components/error-state";
-import { FacetedFilter } from "@/components/faceted-filter";
+import { FacetedFilter, MultiFacetedFilter } from "@/components/faceted-filter";
 import { PageShell } from "@/components/page-header";
 import {
   PageToolbar,
@@ -58,6 +58,7 @@ import {
   auditActionLabel,
 } from "@/lib/labels";
 import { formatAuditClient } from "@/lib/session-device";
+import { parseMultiSiteParam, serializeMultiSiteParam } from "@/lib/site-filter";
 import {
   AUDIT_ACTOR_TYPES,
   AUDIT_CATEGORIES,
@@ -244,10 +245,11 @@ export function AuditPage() {
     return opts;
   }, [metaQuery.data, filters.category, filters.action, includeActivity]);
 
+  const rawSiteParam = searchParams.get("site_id");
+  const siteFilters = useMemo(() => parseMultiSiteParam(rawSiteParam), [rawSiteParam]);
   const metaSites = metaQuery.data?.data.sites ?? [];
-  const siteOptions = useMemo(
-    () => [
-      { value: "ALL", label: "全部网站" },
+  const siteOptions = useMemo(() => {
+    const opts: Array<{ value: string; label: string }> = [
       { value: AUDIT_UNASSOCIATED_SITE, label: "无关联网站" },
       ...metaSites.map((s) => ({
         value: s.site_id,
@@ -255,9 +257,16 @@ export function AuditPage() {
           ? `${s.site_name ?? s.site_id}（已删除）`
           : (s.site_name ?? s.site_id),
       })),
-    ],
-    [metaSites],
-  );
+    ];
+    const seen = new Set(opts.map((o) => o.value));
+    for (const id of siteFilters) {
+      if (!seen.has(id)) {
+        seen.add(id);
+        opts.push({ value: id, label: id });
+      }
+    }
+    return opts;
+  }, [metaSites, siteFilters]);
 
   const capture = metaQuery.data?.data.capture;
   const captureDegraded = Boolean(capture && capture.state !== "healthy");
@@ -707,15 +716,17 @@ export function AuditPage() {
                   onChange={(v) => setParam({ outcome: v })}
                 />
               </Field>
-              {(metaSites.length > 0 || filters.site_id) && (
+              {(metaSites.length > 0 || siteFilters.length > 0) && (
                 <Field>
                   <FieldLabel className="text-xs">关联网站</FieldLabel>
-                  <ToolbarSelect
-                    value={filters.site_id ?? "ALL"}
-                    items={siteOptions}
+                  <MultiFacetedFilter
+                    variant="field"
+                    label="关联网站"
+                    placeholder="全部网站"
                     ariaLabel="按关联网站筛选"
-                    className="w-full"
-                    onChange={(v) => setParam({ site_id: v })}
+                    values={siteFilters}
+                    options={siteOptions}
+                    onChange={(vals) => setParam({ site_id: serializeMultiSiteParam(vals) })}
                   />
                 </Field>
               )}

@@ -1,4 +1,5 @@
 import { keepPreviousData, queryOptions } from "@tanstack/react-query";
+import { apiSiteQueryParam, parseMultiSiteParam } from "@/lib/site-filter";
 import { api, result } from "./client";
 import type {
   AuditCategory,
@@ -26,10 +27,18 @@ export function isAuditActivityIncluded(search: URLSearchParams): boolean {
 
 /** URL values are validated by the API; only declared filter keys leave the page. */
 export function readAuditFilters(search: URLSearchParams): AuditFilters {
-  const filters = Object.fromEntries(AUDIT_FILTER_KEYS.flatMap(key => {
-    const value = search.get(key)?.trim();
-    return value ? [[key, value]] : [];
-  })) as AuditFilters;
+  const entries: Array<readonly [string, string]> = [];
+  for (const key of AUDIT_FILTER_KEYS) {
+    const raw = search.get(key)?.trim();
+    if (!raw) continue;
+    if (key === "site_id") {
+      const normalized = apiSiteQueryParam(parseMultiSiteParam(raw));
+      if (normalized) entries.push([key, normalized]);
+      continue;
+    }
+    entries.push([key, raw]);
+  }
+  const filters = Object.fromEntries(entries) as AuditFilters;
   const includeActivity = isAuditActivityIncluded(search);
   if (!includeActivity) {
     return { ...filters, source: "core" };

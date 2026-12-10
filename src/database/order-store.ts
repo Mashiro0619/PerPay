@@ -1,4 +1,7 @@
-import { siteClientIdSchema } from "../sites/model.ts";
+import {
+  buildSiteInClause,
+  normalizeSiteClientIds,
+} from "../sites/model.ts";
 import { assertSiteOrder } from "../sites/admin-scope.ts";
 import { findArchivedOrderForRequest } from "./archived-keys.ts";
 import { insertEpayOrder, readEpayOrder } from "../epay/store.ts";
@@ -770,7 +773,7 @@ export class OrderStore {
     requestedQuery?: ListQuery<OrderSort>,
   ): StoredAdminOrderPage {
     validateAdminOrderPageInput(filters, cursor, limit);
-    if (filters.apiClientId !== undefined) siteClientIdSchema.parse(filters.apiClientId);
+    const clientIds = normalizeSiteClientIds(filters.apiClientId, filters.apiClientIds);
     const query = normalizeListQuery(requestedQuery, ORDER_SORT_FIELDS, "created_at", "desc");
     const fast = this.#database.read((connection) => {
       const now = this.#peekLogicalNow(connection);
@@ -778,32 +781,34 @@ export class OrderStore {
         .prepare("SELECT 1 FROM payment_orders WHERE checkout_status = 'OPEN' AND expires_at <= ? LIMIT 1")
         .get(now);
       if (overdue) return null;
-      return this.#queryAdminOrderPage(connection, filters, cursor, limit, query, now, false);
+      return this.#queryAdminOrderPage(connection, filters, clientIds, cursor, limit, query, now, false);
     });
     if (fast !== null) return fast;
     return this.#database.write((connection) => {
       const now = this.#logicalNow(connection);
       expireDueOrders(connection, now, EXPIRY_SWEEP_LIMIT);
-      return this.#queryAdminOrderPage(connection, filters, cursor, limit, query, now, true);
+      return this.#queryAdminOrderPage(connection, filters, clientIds, cursor, limit, query, now, true);
     });
   }
 
   #queryAdminOrderPage(
     connection: DatabaseSync,
     filters: AdminOrderFilters,
+    clientIds: readonly string[],
     cursor: AdminOrderCursor | null,
     limit: number,
     query: ReturnType<typeof normalizeListQuery<OrderSort>>,
     now: number,
     canExpire: boolean,
   ): StoredAdminOrderPage {
-    if (filters.apiClientId !== undefined || filters.alipayAccountId !== undefined || !isDefaultQuery(query, "created_at", "desc")) {
+    if (clientIds.length > 0 || filters.alipayAccountId !== undefined || !isDefaultQuery(query, "created_at", "desc")) {
       const search = listSearch(["orders.order_id", "orders.merchant_order_no", "orders.product_name"], query.q);
       const seek = listKeyset("orders." + query.sortBy, ["orders.order_id"], query.sortOrder, cursor?.position, query.sortBy === "received_amount_cents");
       const dates = listCreatedDates("orders.created_at", query.createdFrom, query.createdTo);
       const where = [search.where, seek.where, dates.where].filter(Boolean);
       const parameters: Array<string | number> = [...search.parameters, ...seek.parameters, ...dates.parameters];
-      if (filters.apiClientId !== undefined) { where.push("orders.api_client_id = ?"); parameters.push(filters.apiClientId); }
+      const siteFilter = buildSiteInClause("orders.api_client_id", clientIds);
+      if (siteFilter) { where.push(siteFilter.where); parameters.push(...siteFilter.parameters); }
       if (filters.alipayAccountId !== undefined) { where.push("orders.alipay_account_id = ?"); parameters.push(filters.alipayAccountId); }
       if (filters.paymentStatus !== null) { where.push("orders.payment_status = ?"); parameters.push(filters.paymentStatus); }
       if (filters.checkoutStatus === "EXPIRED") {

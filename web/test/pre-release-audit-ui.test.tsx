@@ -434,7 +434,7 @@ describe("pre-release audit UI regressions", () => {
     };
     let resolveSite2!: (v: unknown) => void;
     vi.spyOn(siteApi, "fetchWebhookDeliveries").mockImplementation((_siteId, params) => {
-      if (params.api_client_id === "site_2") {
+      if (params.api_client_id === "site_1,site_2") {
         return new Promise((resolve) => {
           resolveSite2 = resolve;
         }) as never;
@@ -460,9 +460,10 @@ describe("pre-release audit UI regressions", () => {
     // While loaded for site_1, selection checkboxes exist.
     expect(screen.getAllByRole("checkbox").length).toBeGreaterThan(0);
 
-    // Switch site filter to site_2 while site_2 stays pending (placeholderData active).
+    // Expand site filter to site_1 + site_2 while the multi-site query stays pending (placeholderData active).
     await user.click(screen.getAllByRole("button", { name: /网站/ })[0]!);
     await user.click(await screen.findByText("站点二"));
+    await user.keyboard("{Escape}");
 
     // During placeholderData, selection checkboxes remain mounted (no table shift) but are disabled so stale site_1 rows cannot be batch-retried!
     await waitFor(() => {
@@ -1049,7 +1050,7 @@ describe("pre-release audit UI regressions", () => {
     );
 
     const fetchOrdersSpy = vi.spyOn(siteApi, "fetchOrders").mockImplementation((_siteId, query) => {
-      if (query?.api_client_id === "site_2") return siteBPending as never;
+      if (query?.api_client_id === "site_1,site_2") return siteBPending as never;
       return Promise.resolve({
         data: [
           {
@@ -1079,13 +1080,14 @@ describe("pre-release audit UI regressions", () => {
 
     const [siteARow] = await screen.findAllByText("站点一专属商品");
 
-    // Switch site filter to site_2 (site_2 stays pending, so site_1 row is now placeholder data).
+    // Add site_2 to the multi-site filter (site_1,site_2 stays pending, so site_1 row is now placeholder data).
     await user.click(screen.getByRole("button", { name: /筛选.*网站/ }));
     await user.click(await screen.findByText("站点二"));
+    await user.keyboard("{Escape}");
     await waitFor(() =>
       expect(fetchOrdersSpy).toHaveBeenCalledWith(
         null,
-        expect.objectContaining({ api_client_id: "site_2" }),
+        expect.objectContaining({ api_client_id: "site_1,site_2" }),
         expect.anything(),
       ),
     );

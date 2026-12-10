@@ -13,7 +13,7 @@ import { CopyText } from "@/components/copy-text";
 import { DataTable, type ColumnDef } from "@/components/data-table";
 import { DetailSheet } from "@/components/detail-sheet";
 import { ErrorState } from "@/components/error-state";
-import { FacetedFilter } from "@/components/faceted-filter";
+import { MultiFacetedFilter } from "@/components/faceted-filter";
 import { PageShell } from "@/components/page-header";
 import {
   PageToolbar,
@@ -47,6 +47,11 @@ import {
   batchRetryWebhooks,
   fetchWebhookDeliveries,
 } from "@/lib/site-api";
+import {
+  apiSiteQueryParam,
+  parseMultiSiteParam,
+  serializeMultiSiteParam,
+} from "@/lib/site-filter";
 
 const STATUS_TABS: ReadonlyArray<{ value: "ALL" | WebhookDeliveryStatus; label: string }> = [
   { value: "ALL", label: "全部" },
@@ -130,7 +135,9 @@ export function NotificationsPage() {
 
   const q = searchParams.get("q") ?? "";
   const status = parseNotifyStatus(searchParams.get("status"));
-  const siteFilter = !siteId ? (searchParams.get("site") ?? "ALL") : "ALL";
+  const rawSiteParam = !siteId ? searchParams.get("site") : null;
+  const siteFilters = useMemo(() => parseMultiSiteParam(rawSiteParam), [rawSiteParam]);
+  const siteFilterParam = apiSiteQueryParam(siteFilters);
   const rawFrom = searchParams.get("from") ?? undefined;
   const rawTo = searchParams.get("to") ?? undefined;
   const createdFrom = rawFrom ?? rawTo;
@@ -138,7 +145,7 @@ export function NotificationsPage() {
   const sortBy = parseNotifySort(searchParams.get("sort"));
   const sortOrder: "asc" | "desc" = searchParams.get("dir") === "asc" ? "asc" : "desc";
 
-  const cursorOwner = `${siteId ?? "all"}|${q}|${status}|${siteFilter}|${createdFrom ?? ""}|${createdTo ?? ""}|${sortBy}|${sortOrder}`;
+  const cursorOwner = `${siteId ?? "all"}|${q}|${status}|${siteFilterParam ?? "ALL"}|${createdFrom ?? ""}|${createdTo ?? ""}|${sortBy}|${sortOrder}`;
   const paging = useCursorPagination(cursorOwner);
   const tabScrollRef = useScrollFade<HTMLDivElement>(status);
 
@@ -191,7 +198,7 @@ export function NotificationsPage() {
       siteId ?? "all",
       q,
       status,
-      siteFilter,
+      siteFilterParam ?? "ALL",
       createdFrom ?? null,
       createdTo ?? null,
       sortBy,
@@ -205,7 +212,7 @@ export function NotificationsPage() {
         {
           ...(q.trim() ? { q: q.trim() } : {}),
           ...(status !== "ALL" ? { status } : {}),
-          ...(!siteId && siteFilter !== "ALL" ? { api_client_id: siteFilter } : {}),
+          ...(!siteId && siteFilterParam ? { api_client_id: siteFilterParam } : {}),
           ...(createdFrom && createdTo
             ? { created_from: createdFrom, created_to: createdTo }
             : {}),
@@ -321,13 +328,17 @@ export function NotificationsPage() {
     else patchParams({ sort: key, dir: "desc" });
   };
 
-  const siteOptions = useMemo(
-    () => [
-      { value: "ALL", label: "全部网站" },
-      ...sites.map((s) => ({ value: s.client_id, label: s.configuration.name })),
-    ],
-    [sites],
-  );
+  const siteOptions = useMemo(() => {
+    const opts = sites.map((s) => ({ value: s.client_id, label: s.configuration.name }));
+    const seen = new Set(opts.map((o) => o.value));
+    for (const id of siteFilters) {
+      if (!seen.has(id)) {
+        seen.add(id);
+        opts.push({ value: id, label: siteName(id) });
+      }
+    }
+    return opts;
+  }, [sites, siteFilters, siteName]);
 
   const columns = useMemo<ColumnDef<WebhookDeliverySummary>[]>(() => {
     const cols: ColumnDef<WebhookDeliverySummary>[] = [
@@ -464,7 +475,7 @@ export function NotificationsPage() {
   }, [siteId, siteName, effectiveStatus]);
 
   const dirty =
-    q !== "" || (!siteId && siteFilter !== "ALL") || Boolean(createdFrom || createdTo);
+    q !== "" || (!siteId && siteFilters.length > 0) || Boolean(createdFrom || createdTo);
   const filtered = dirty || status !== "ALL";
 
   return (
@@ -519,13 +530,12 @@ export function NotificationsPage() {
           ariaLabel="搜索回调通知"
         />
         {!siteId && (
-          <FacetedFilter
+          <MultiFacetedFilter
             label="网站"
-            value={siteFilter}
-            allValue="ALL"
+            values={siteFilters}
             options={siteOptions}
             hideIfSingle
-            onChange={(v) => patchParams({ site: v })}
+            onChange={(vals) => patchParams({ site: serializeMultiSiteParam(vals) })}
           />
         )}
         <ToolbarDateRange
