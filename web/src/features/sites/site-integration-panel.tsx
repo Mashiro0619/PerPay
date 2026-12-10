@@ -485,7 +485,7 @@ export function SiteIntegrationPanel({
       {/* Active protocol panel */}
       {protocol === "native" ? (
         <div className="overflow-hidden rounded-lg border bg-card">
-          <div className="flex flex-col gap-1 border-b border-border/70 px-5 py-4">
+          <div className="flex flex-col gap-1 border-b border-border/70 px-4 py-3.5 sm:px-5 sm:py-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-col gap-0.5">
                 <h3 className="text-sm font-semibold text-foreground">原生 HMAC 接口</h3>
@@ -522,7 +522,7 @@ export function SiteIntegrationPanel({
           </div>
 
           <div className="divide-y divide-border/70">
-            <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3.5 sm:px-5">
               <div className="flex flex-col gap-0.5">
                 <span className="text-[13.5px] font-medium text-foreground">API 签名密钥</span>
                 <span className="text-xs text-muted-foreground">
@@ -567,7 +567,7 @@ export function SiteIntegrationPanel({
               )}
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3.5 sm:px-5">
               <div className="flex flex-col gap-0.5">
                 <span className="text-[13.5px] font-medium text-foreground">
                   回调通知密钥（Webhook）
@@ -793,21 +793,22 @@ export function SiteIntegrationPanel({
             {PROTOCOL_ENDPOINTS[protocol].map((ep) => (
               <div
                 key={ep.path}
-                className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
+                className="flex flex-col gap-1.5 px-3.5 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between sm:gap-2"
               >
-                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <div className="flex items-center justify-between gap-2 sm:contents">
                   <Badge variant="secondary" className="h-5 shrink-0 font-mono text-[10.5px]">
                     {ep.method}
                   </Badge>
-                  <CopyText
-                    subtle
-                    value={`${gatewayOrigin}${ep.path}`}
-                    display={ep.path}
-                    label="接口地址"
-                    className="text-foreground"
-                  />
+                  <span className="shrink-0 text-muted-foreground sm:order-3">{ep.purpose}</span>
                 </div>
-                <span className="shrink-0 text-muted-foreground">{ep.purpose}</span>
+                <CopyText
+                  subtle
+                  wrap
+                  value={`${gatewayOrigin}${ep.path}`}
+                  display={ep.path}
+                  label="接口地址"
+                  className="max-w-full justify-start text-foreground sm:order-2 sm:min-w-0 sm:flex-1"
+                />
               </div>
             ))}
           </div>

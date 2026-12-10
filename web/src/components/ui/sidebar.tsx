@@ -190,14 +190,14 @@ function Sidebar({
           data-sidebar="sidebar"
           data-sidebar-mobile="true"
           data-mobile="true"
-          className="w-72 overscroll-contain bg-sidebar p-0 text-sidebar-foreground [--sidebar-width:18rem] [&>button]:top-3 [&>button]:right-3 [&>button]:size-8"
+          className="w-72 overscroll-contain bg-sidebar p-0 text-sidebar-foreground [--sidebar-width:18rem] [&>button]:top-3.5 [&>button]:right-3 [&>button]:size-8"
           side={side}
         >
           <SheetHeader className="sr-only">
             <SheetTitle>导航菜单</SheetTitle>
             <SheetDescription>切换控制台工作空间与页面导航。</SheetDescription>
           </SheetHeader>
-          <div className="flex h-full w-full flex-col [&_[data-slot=sidebar-header]]:pr-11">{children}</div>
+          <div className="flex h-full w-full flex-col [&_[data-slot=sidebar-header]]:pr-13">{children}</div>
         </SheetContent>
       </Sheet>
     )

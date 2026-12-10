@@ -888,7 +888,7 @@ export function AccountDetailPage() {
             }
           >
             <div id="ac-keys" className="flex flex-col gap-4">
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card px-4 py-3.5">
+              <div className="flex flex-col gap-3 rounded-lg border bg-card px-4 py-3.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
                 <div className="flex min-w-0 max-w-full flex-col gap-0.5">
                   <div className="flex items-center gap-2 text-sm font-medium">
                     <KeyRoundIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -909,7 +909,7 @@ export function AccountDetailPage() {
                     </span>
                   )}
                 </div>
-                <div className="flex shrink-0 flex-wrap items-center gap-2">
+                <div className="flex shrink-0 flex-wrap items-center gap-2 sm:justify-end">
                   {account.application_public_key && (
                     <Button
                       type="button"

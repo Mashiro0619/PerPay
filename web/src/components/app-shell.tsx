@@ -758,9 +758,9 @@ function SiteHeader({
         />
 
         {singleGlobalTitle ? (
-          <h1 className="truncate text-base font-medium">{crumbs[0]!.label}</h1>
+          <h1 className="min-w-0 flex-1 truncate text-base font-medium">{crumbs[0]!.label}</h1>
         ) : (
-          <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
             <Breadcrumb className="min-w-0">
               <BreadcrumbList className="flex-nowrap">
                 {crumbs.map((crumb, idx) => {
@@ -772,12 +772,12 @@ function SiteHeader({
                           promoteHeading ? (
                             <h1
                               aria-current="page"
-                              className="max-w-[180px] truncate text-base font-medium text-foreground sm:max-w-[280px]"
+                              className="max-w-full truncate text-base font-medium text-foreground sm:max-w-[280px]"
                             >
                               {crumb.label}
                             </h1>
                           ) : (
-                            <BreadcrumbPage className="max-w-[180px] truncate text-sm font-medium sm:max-w-[280px]">
+                            <BreadcrumbPage className="max-w-full truncate text-sm font-medium sm:max-w-[280px]">
                               {crumb.label}
                             </BreadcrumbPage>
                           )

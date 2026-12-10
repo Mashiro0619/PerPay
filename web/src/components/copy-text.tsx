@@ -23,6 +23,7 @@ export function CopyText({
   value,
   display,
   truncate = false,
+  wrap = false,
   mono = true,
   label = "复制",
   subtle = false,
@@ -31,6 +32,8 @@ export function CopyText({
   value: string | null | undefined;
   display?: string;
   truncate?: boolean;
+  /** Allow long values (e.g. API endpoint paths on mobile) to wrap cleanly instead of clipping. */
+  wrap?: boolean;
   mono?: boolean;
   label?: string;
   /** Render as quiet click-to-copy inline text without a trailing copy icon. */
@@ -115,7 +118,9 @@ export function CopyText({
           className,
         )}
       >
-        <span className="min-w-0 truncate">{shown}</span>
+        <span className={cn("min-w-0", wrap ? "break-all whitespace-normal" : "truncate")}>
+          {shown}
+        </span>
       </Button>
     );
   }
@@ -131,7 +136,7 @@ export function CopyText({
       <span
         title={value}
         onClick={(e) => e.stopPropagation()}
-        className="truncate select-all"
+        className={cn("select-all", wrap ? "break-all whitespace-normal" : "truncate")}
       >
         {shown}
       </span>

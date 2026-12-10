@@ -139,7 +139,7 @@ function parseTab(raw: string | null, siteId: string | null): OverviewTab {
 }
 
 const KPI_CARD_BASE =
-  "@container/card gap-3 bg-card py-4 shadow-xs [--card-spacing:--spacing(4)] has-data-[slot=card-footer]:pb-4 sm:gap-4 sm:py-5 sm:[--card-spacing:--spacing(5)] sm:has-data-[slot=card-footer]:pb-5";
+  "@container/card gap-2.5 bg-card py-3.5 shadow-xs [--card-spacing:--spacing(3.5)] has-data-[slot=card-footer]:pb-3.5 sm:gap-4 sm:py-5 sm:[--card-spacing:--spacing(5)] sm:has-data-[slot=card-footer]:pb-5";
 
 export function OverviewPage() {
   const navigate = useNavigate();
@@ -871,7 +871,7 @@ export function OverviewPage() {
             className="admin-progress-line pointer-events-none absolute inset-x-0 top-0 z-10 h-[2px]"
           />
         )}
-        <CardHeader className="gap-2">
+        <CardHeader className="flex flex-col gap-3 @[600px]/card:flex-row @[600px]/card:items-start @[600px]/card:justify-between">
           <div className="flex min-w-0 flex-col gap-1">
             <div className="flex flex-wrap items-center gap-2">
               <CardTitle>{metricHeadline}</CardTitle>
@@ -897,7 +897,7 @@ export function OverviewPage() {
               <span className="@[540px]/card:hidden">近 {displayedRange} 天</span>
             </CardDescription>
           </div>
-          <CardAction className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2">
+          <div className="flex w-full shrink-0 flex-wrap items-center justify-between gap-1.5 sm:gap-2 @[600px]/card:w-auto @[600px]/card:justify-end">
             <Select
               value={metric}
               items={METRIC_ITEMS}
@@ -907,10 +907,10 @@ export function OverviewPage() {
                 }
               }}
             >
-              <SelectTrigger size="sm" aria-label="切换统计指标" className="w-26 md:h-8">
+              <SelectTrigger size="sm" aria-label="切换统计指标" className="w-auto min-w-[92px] px-2 sm:w-[104px] sm:px-2.5 md:h-8">
                 <SelectValue placeholder="收款金额" />
               </SelectTrigger>
-              <SelectContent align="end">
+              <SelectContent align="start">
                 <SelectGroup>
                   {METRIC_ITEMS.map((item) => (
                     <SelectItem key={item.value} value={item.value}>
@@ -934,7 +934,7 @@ export function OverviewPage() {
                 }
               }}
               aria-label="切换图表样式"
-              className="flex *:data-[slot=toggle-group-item]:w-8! *:data-[slot=toggle-group-item]:px-0!"
+              className="flex *:data-[slot=toggle-group-item]:w-7! *:data-[slot=toggle-group-item]:px-0! sm:*:data-[slot=toggle-group-item]:w-8!"
             >
               {CHART_TYPE_ITEMS.map((item) => {
                 const Icon = item.icon;
@@ -985,7 +985,7 @@ export function OverviewPage() {
               <SelectTrigger
                 size="sm"
                 aria-label="统计时间范围"
-                className="flex w-25 **:data-[slot=select-value]:block **:data-[slot=select-value]:truncate md:h-8 @[820px]/card:hidden"
+                className="flex w-auto min-w-[92px] px-2 sm:min-w-[100px] sm:px-2.5 md:h-8 @[820px]/card:hidden"
               >
                 <SelectValue placeholder="近 30 天" />
               </SelectTrigger>
@@ -999,7 +999,7 @@ export function OverviewPage() {
                 </SelectGroup>
               </SelectContent>
             </Select>
-          </CardAction>
+          </div>
         </CardHeader>
 
         {/* Compact telemetry strip + series legend (reserve height during initial pending to avoid Band 3 jump) */}
@@ -1190,15 +1190,15 @@ export function OverviewPage() {
       >
         <div className="flex min-h-8 flex-wrap items-center justify-between gap-2">
           <TabsList aria-label="选择总览明细视图" className="max-w-full flex-nowrap justify-start">
-            <TabsTrigger value="orders" className="shrink-0">
+            <TabsTrigger value="orders" className="shrink-0 px-2.5 text-xs sm:px-3 sm:text-sm">
               近期订单
             </TabsTrigger>
             {!siteId && (
-              <TabsTrigger value="sites" className="shrink-0">
+              <TabsTrigger value="sites" className="shrink-0 px-2.5 text-xs sm:px-3 sm:text-sm">
                 业务网站
               </TabsTrigger>
             )}
-            <TabsTrigger value="daily" className="shrink-0">
+            <TabsTrigger value="daily" className="shrink-0 px-2.5 text-xs sm:px-3 sm:text-sm">
               每日明细
             </TabsTrigger>
           </TabsList>
@@ -1207,7 +1207,7 @@ export function OverviewPage() {
             <Button
               variant="outline"
               size="sm"
-              className="ml-auto shrink-0"
+              className="ml-auto shrink-0 px-2.5 text-xs sm:px-3 sm:text-sm"
               render={<Link to={tabAction.to} />}
               nativeButton={false}
             >
@@ -1216,7 +1216,7 @@ export function OverviewPage() {
             </Button>
           ) : (
             <span className="ml-auto inline-flex h-7 items-center text-xs text-muted-foreground tabular-nums">
-              近 {displayedRange} 天 · 共 {count(dailyDesc.length)} 天
+              <span className="hidden sm:inline">近 {displayedRange} 天 · </span>共 {count(dailyDesc.length)} 天
             </span>
           )}
         </div>
@@ -1347,26 +1347,26 @@ export function OverviewPage() {
                       onClick={() => {
                         if (!recentOrdersQuery.isPlaceholderData) setActiveOrderId(row.order_id);
                       }}
-                      className="flex h-auto w-full items-center justify-between gap-3 rounded-none px-4 py-3 text-left font-normal whitespace-normal hover:bg-muted/45"
+                      className="flex h-auto w-full flex-col items-stretch gap-1.5 rounded-none px-3.5 py-3 text-left font-normal whitespace-normal hover:bg-muted/45"
                     >
-                      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <div className="flex min-w-0 items-baseline justify-between gap-3">
                         <span className="truncate text-sm font-medium text-foreground">
                           {row.product_name}
                         </span>
-                        <span className="truncate font-mono text-xs text-muted-foreground tabular-nums">
-                          {row.merchant_order_no}
+                        <span className="shrink-0 text-sm font-semibold text-foreground tabular-nums">
+                          {money(row.payable_amount_cents)}
                         </span>
                       </div>
-                      <div className="flex shrink-0 items-center gap-2.5">
-                        <div className="flex flex-col items-end gap-0.5">
-                          <span className="text-sm font-medium text-foreground tabular-nums">
-                            {money(row.payable_amount_cents)}
-                          </span>
+                      <div className="flex min-w-0 items-center justify-between gap-2">
+                        <span className="min-w-0 truncate font-mono text-xs text-muted-foreground tabular-nums">
+                          {row.merchant_order_no}
+                        </span>
+                        <div className="flex shrink-0 items-center gap-2">
                           <span className="text-[11px] text-muted-foreground tabular-nums">
                             {compactDateTime(row.created_at)}
                           </span>
+                          <StatusPill spec={st} size="xs" pulse={isLivePending} />
                         </div>
-                        <StatusPill spec={st} size="xs" pulse={isLivePending} />
                       </div>
                     </Button>
                   );

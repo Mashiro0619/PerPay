@@ -441,27 +441,7 @@ export function OrdersPage() {
         </Button>
       </div>
 
-      <PageToolbar
-        end={
-          <Button
-            type="button"
-            variant="outline"
-            size="icon-sm"
-            className="sm:hidden"
-            aria-label="导出 CSV"
-            onClick={() => {
-              if (createdFrom) {
-                setExportRange({ from: createdFrom, to: createdTo ?? createdFrom });
-              } else {
-                setExportRange(createdDatePreset(30));
-              }
-              setExportOpen(true);
-            }}
-          >
-            <DownloadIcon aria-hidden="true" />
-          </Button>
-        }
-      >
+      <PageToolbar>
         <ToolbarSearch
           value={q}
           onChange={(v) => patchParams({ q: v || undefined })}
@@ -504,6 +484,23 @@ export function OrdersPage() {
             })
           }
         />
+        <Button
+          type="button"
+          variant="outline"
+          size="icon-sm"
+          className={cn(TOOLBAR_CONTROL_CLS, "ml-auto w-9 shrink-0 sm:hidden")}
+          aria-label="导出 CSV"
+          onClick={() => {
+            if (createdFrom) {
+              setExportRange({ from: createdFrom, to: createdTo ?? createdFrom });
+            } else {
+              setExportRange(createdDatePreset(30));
+            }
+            setExportOpen(true);
+          }}
+        >
+          <DownloadIcon aria-hidden="true" />
+        </Button>
       </PageToolbar>
 
       {query.error && <ErrorState error={query.error} onRetry={() => void query.refetch()} />}

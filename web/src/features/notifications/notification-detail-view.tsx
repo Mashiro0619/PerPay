@@ -544,10 +544,24 @@ export function NotificationDetailView({
                   <span>{formatLabel}</span>
                 </p>
                 <div className="flex flex-wrap items-center gap-2.5">
-                  <h1 className="min-w-0 text-[22px] leading-tight font-semibold tracking-[-0.025em] text-foreground wrap-anywhere md:text-2xl">
-                    {payloadOrderNo
-                      ? `${payloadOrderNo} · ${webhookEventLabel(event.event_type)}`
-                      : `${webhookEventLabel(event.event_type)} · ${shortId(event.order_id)}`}
+                  <h1 className="min-w-0 text-[22px] leading-tight font-semibold tracking-[-0.025em] text-foreground md:text-2xl">
+                    {payloadOrderNo ? (
+                      <>
+                        <span className="wrap-anywhere">{payloadOrderNo}</span>
+                        {" · "}
+                        <span className="whitespace-nowrap">
+                          {webhookEventLabel(event.event_type)}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <span className="whitespace-nowrap">
+                          {webhookEventLabel(event.event_type)}
+                        </span>
+                        {" · "}
+                        <span className="wrap-anywhere">{shortId(event.order_id)}</span>
+                      </>
+                    )}
                   </h1>
                   <StatusPill
                     spec={statusMeta}

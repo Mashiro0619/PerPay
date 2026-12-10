@@ -309,13 +309,13 @@ export function SettingsPage() {
       >
         <TabsList
           ref={tabScrollRef}
-          className="admin-scroll-fade max-w-full flex-nowrap overflow-x-auto"
+          className="grid w-full grid-cols-4 sm:inline-flex sm:w-auto"
         >
           {NAV_ITEMS.map((item) => (
             <TabsTrigger
               key={item.value}
               value={item.value}
-              className="shrink-0 px-2.5 text-[13px] sm:px-3 sm:text-sm"
+              className="min-w-0 px-1.5 text-xs sm:shrink-0 sm:px-3 sm:text-sm"
             >
               {item.label}
             </TabsTrigger>
@@ -953,31 +953,34 @@ function SecurityAndAccessSection({
           ) : (
             <div className="overflow-hidden rounded-lg border bg-card">
               {!disabled && sessions.length > 0 && (
-                <div className="flex flex-wrap items-center justify-end gap-1.5 border-b border-border/70 bg-muted/35 px-4 py-2">
-                  {otherCount > 0 && (
-                    <>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="xs"
-                        disabled={revokeBusy !== null}
-                        onClick={() => setRevokeOthersOpen(true)}
-                      >
-                        下线其他
-                      </Button>
-                      <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-border" />
-                    </>
-                  )}
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    className="text-danger-foreground hover:bg-danger/40 hover:text-danger-foreground"
-                    disabled={revokeBusy !== null}
-                    onClick={() => setRevokeAllOpen(true)}
-                  >
-                    全部退出（含当前）
-                  </Button>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/35 px-4 py-2">
+                  <span className="text-xs font-medium text-muted-foreground">登录会话管理</span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {otherCount > 0 && (
+                      <>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          disabled={revokeBusy !== null}
+                          onClick={() => setRevokeOthersOpen(true)}
+                        >
+                          下线其他
+                        </Button>
+                        <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-border" />
+                      </>
+                    )}
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      className="text-danger-foreground hover:bg-danger/40 hover:text-danger-foreground"
+                      disabled={revokeBusy !== null}
+                      onClick={() => setRevokeAllOpen(true)}
+                    >
+                      全部退出（含当前）
+                    </Button>
+                  </div>
                 </div>
               )}
               <div className="divide-y divide-border/70">
@@ -1007,13 +1010,18 @@ function SecurityAndAccessSection({
                               </Badge>
                             )}
                           </div>
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground tabular-nums">
-                            <span className="font-mono">{sess.ip_address ?? "未知 IP"}</span>
-                            <span aria-hidden="true" className="text-muted-foreground/50">
-                              ·
-                            </span>
-                            <span>活跃于 {sessionActivity(sess.last_seen_at)}</span>
-                            <span aria-hidden="true" className="text-muted-foreground/50">
+                          <div className="flex flex-col gap-0.5 text-xs text-muted-foreground tabular-nums sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-2">
+                            <div className="flex flex-wrap items-center gap-x-1.5">
+                              <span className="font-mono">{sess.ip_address ?? "未知 IP"}</span>
+                              <span aria-hidden="true" className="text-muted-foreground/50">
+                                ·
+                              </span>
+                              <span>活跃于 {sessionActivity(sess.last_seen_at)}</span>
+                            </div>
+                            <span
+                              aria-hidden="true"
+                              className="hidden text-muted-foreground/50 sm:inline"
+                            >
                               ·
                             </span>
                             <span>到期 {preciseDateTime(sess.expires_at)}</span>
@@ -1608,7 +1616,7 @@ function PollingAndDefaultsSection({
               description="配置新建业务网站时的默认收银台皮肤，或统一管理跨站点复用的共享收银台主题库。"
             >
               <div className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
                   <div className="flex flex-wrap items-center gap-2 text-xs">
                     <Badge variant="outline">版式：{layoutName}</Badge>
                     <Badge variant="outline" className="gap-1.5">
@@ -1637,7 +1645,7 @@ function PollingAndDefaultsSection({
                       <Badge variant="secondary">含默认 Logo</Badge>
                     )}
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="grid grid-cols-2 gap-2 border-t border-border/60 pt-3 sm:flex sm:w-auto sm:items-center sm:border-t-0 sm:pt-0">
                     <Button
                       type="button"
                       variant="outline"
@@ -1669,13 +1677,13 @@ function PollingAndDefaultsSection({
                   if (!open) setStudioInvalid(false);
                 }}
               >
-                <DialogContent className="flex h-[90vh] w-[96vw] max-w-[1440px] flex-col gap-0 overflow-hidden p-0 sm:max-w-[1440px]">
-                  <DialogHeader className="shrink-0 border-b border-border px-4 py-3 pr-12">
-                    <DialogTitle className="text-sm font-semibold">
+                <DialogContent className="flex h-[94dvh] w-[calc(100vw-1rem)] max-w-[1440px] flex-col gap-0 overflow-hidden p-0 sm:h-[90dvh] sm:w-[96vw] sm:max-w-[1440px]">
+                  <DialogHeader className="shrink-0 border-b border-border px-3.5 py-2.5 pr-12 sm:px-4 sm:py-3">
+                    <DialogTitle className="truncate text-sm font-semibold">
                       新站点默认收银台外观设计器
                     </DialogTitle>
                   </DialogHeader>
-                  <div className="flex min-h-0 flex-1 flex-col p-3">
+                  <div className="flex min-h-0 flex-1 flex-col p-1.5 sm:p-3">
                     <CheckoutStudio
                       inDialog
                       assetOwner={{ ownerType: "defaults", ownerId: "defaults" }}

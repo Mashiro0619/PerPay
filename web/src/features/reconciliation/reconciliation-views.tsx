@@ -370,8 +370,8 @@ export function ExceptionDetailView({
               : "bg-muted/35",
           )}
         >
-          <div className="flex flex-wrap items-center gap-2 text-foreground">
-            <span>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-foreground">
+            <span className="whitespace-nowrap">
               订单应付{" "}
               <strong className="font-semibold">{money(orderSummary.payable_amount_cents)}</strong>
             </span>
@@ -379,7 +379,7 @@ export function ExceptionDetailView({
               aria-hidden="true"
               className="size-3.5 shrink-0 text-muted-foreground"
             />
-            <span>
+            <span className="whitespace-nowrap">
               流水{ledgerSummary.direction === "DEBIT" ? "支出" : "实收"}{" "}
               <strong className="font-semibold">
                 {ledgerSummary.direction === "DEBIT" ? "-" : ""}

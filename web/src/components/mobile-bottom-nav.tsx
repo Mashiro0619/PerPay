@@ -29,6 +29,7 @@ import {
 import { useAuth } from "@/context/auth";
 import { useDraftNavigation } from "@/context/drafts";
 import { useWorkspace } from "@/context/workspace";
+import { useScrollFade } from "@/hooks/use-scroll-fade";
 import { scopedPath, stripSiteScope, switchScopePath } from "@/lib/scope";
 import { getSystemHealthBadges } from "@/lib/system-health";
 
@@ -56,6 +57,7 @@ export function MobileBottomNav() {
   const { allowNextNavigation } = useDraftNavigation();
   const { siteId, activeSite, sites, status, workItemCount } = useWorkspace();
   const [moreOpen, setMoreOpen] = useState(false);
+  const workspaceScrollRef = useScrollFade<HTMLDivElement>();
 
   const { impaired: hasRealSystemIssue } = getSystemHealthBadges(status);
 
@@ -180,9 +182,9 @@ export function MobileBottomNav() {
       <Sheet open={moreOpen} onOpenChange={setMoreOpen}>
         <SheetContent
           side="bottom"
-          className="overscroll-contain rounded-t-2xl px-4 pt-3 pb-[calc(1.25rem+env(safe-area-inset-bottom))]"
+          className="overscroll-contain rounded-t-2xl px-4 pt-4 pb-[calc(1.25rem+env(safe-area-inset-bottom))] [&>button]:top-3.5 [&>button]:right-3.5"
         >
-          <SheetHeader className="pr-8 pb-2 text-left">
+          <SheetHeader className="p-0 pr-10 pb-2 text-left">
             <SheetTitle className="truncate text-base">
               {siteId ? (activeSite?.configuration.name ?? "当前站点") : "更多功能"}
             </SheetTitle>
@@ -192,7 +194,10 @@ export function MobileBottomNav() {
           {sites.length > 0 && (
             <div className="mb-2 flex flex-col gap-1.5 border-b pb-3">
               <span className="text-[11px] font-medium text-muted-foreground">切换工作区</span>
-              <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+              <div
+                ref={workspaceScrollRef}
+                className="admin-scroll-fade flex gap-1.5 overflow-x-auto pb-0.5"
+              >
                 <Button
                   type="button"
                   size="xs"

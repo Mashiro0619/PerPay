@@ -339,12 +339,14 @@ export function CheckoutTemplateMenu({
               variant="outline"
               size="xs"
               disabled={disabled}
-              className="shrink-0 text-muted-foreground hover:text-foreground"
+              aria-label="主题与模板"
+              title="主题与模板"
+              className="size-7 shrink-0 justify-center px-0 text-muted-foreground hover:text-foreground sm:w-auto sm:px-2"
             />
           }
         >
-          <LayersIcon data-icon="inline-start" aria-hidden="true" />
-          主题与模板
+          <LayersIcon className="size-3.5 shrink-0" aria-hidden="true" />
+          <span className="hidden sm:inline">主题与模板</span>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-56">
           {onOpenThemeLibrary && (

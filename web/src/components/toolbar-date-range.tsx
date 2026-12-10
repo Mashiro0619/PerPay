@@ -115,7 +115,10 @@ export function ToolbarDateRange({
           <CalendarIcon data-icon="inline-start" aria-hidden="true" />
           <span className="truncate">{display}</span>
         </PopoverTrigger>
-        <PopoverContent align="start" className="w-auto p-3">
+        <PopoverContent
+          align={twoMonths ? "start" : "center"}
+          className="w-auto max-w-[calc(100vw-1.5rem)] p-3"
+        >
           <div className="flex flex-col gap-3">
             <div className="flex flex-wrap gap-1.5">
               {DATE_RANGE_PRESETS.map((preset) => (

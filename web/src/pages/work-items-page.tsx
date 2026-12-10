@@ -734,7 +734,7 @@ export function WorkItemsPage() {
   return (
     <PageShell width="xl">
       {/* Type pill tabs paired with visibility toggle & ignore-all action */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-col gap-2 md:flex-row md:flex-wrap md:items-center md:justify-between">
         <Tabs
           value={effectiveTypeFilter}
           onValueChange={(next) => patchParams({ type: String(next) })}
@@ -747,7 +747,7 @@ export function WorkItemsPage() {
             {visibleTypeTabs.map((t) => {
               const badgeCount = tabCountFor(t.value);
               return (
-                <TabsTrigger key={t.value} value={t.value} className="shrink-0">
+                <TabsTrigger key={t.value} value={t.value} className="shrink-0 px-2.5 sm:px-3">
                   <span>{t.label}</span>
                   {badgeCount !== null && badgeCount > 0 && (
                     <Badge
@@ -762,7 +762,7 @@ export function WorkItemsPage() {
             })}
           </TabsList>
         </Tabs>
-        <div className="ml-auto flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 items-center justify-between gap-2 md:ml-auto md:justify-end">
           <ToggleGroup
             value={[visibility]}
             onValueChange={(vals) => {
@@ -815,16 +815,7 @@ export function WorkItemsPage() {
         </div>
       </div>
 
-      <PageToolbar
-        end={
-          <ToolbarSelect
-            value={sortBy}
-            onChange={(v) => patchParams({ sort: v })}
-            items={sortOptions}
-            ariaLabel="排序方式"
-          />
-        }
-      >
+      <PageToolbar>
         <ToolbarSearch
           value={q}
           onChange={(v) => patchParams({ q: v || undefined })}
@@ -852,6 +843,13 @@ export function WorkItemsPage() {
         <ToolbarResetButton
           visible={dirty}
           onReset={() => patchParams({ site: undefined, q: undefined })}
+        />
+        <ToolbarSelect
+          value={sortBy}
+          onChange={(v) => patchParams({ sort: v })}
+          items={sortOptions}
+          ariaLabel="排序方式"
+          className="ml-auto"
         />
       </PageToolbar>
 

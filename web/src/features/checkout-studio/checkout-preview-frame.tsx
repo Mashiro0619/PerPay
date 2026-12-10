@@ -32,9 +32,9 @@ const IS_JSDOM =
   typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent);
 
 function clampEvenScale(rawRatio: number): number {
-  const clamped = Math.max(0.36, Math.min(1, rawRatio));
+  const clamped = Math.max(0.2, Math.min(1, rawRatio));
   const percent = Math.floor((clamped * 100) / 2) * 2;
-  return Math.max(36, Math.min(100, percent));
+  return Math.max(20, Math.min(100, percent));
 }
 
 function buildInlineInitial(
@@ -178,10 +178,10 @@ export function CheckoutPreviewFrame({
       const rect = stage.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
       const target = VIRTUAL_FRAME_SIZE[viewport];
-      const padX = 24;
-      const padY = 24;
-      const availW = Math.max(240, rect.width - padX);
-      const availH = Math.max(240, rect.height - padY);
+      const padX = rect.width < 460 ? 12 : 24;
+      const padY = rect.width < 460 ? 16 : 24;
+      const availW = Math.max(160, rect.width - padX);
+      const availH = Math.max(180, rect.height - padY);
       const ratio = Math.min(availW / target.width, availH / target.height, 1);
       const next = clampEvenScale(ratio);
       setFitScale(next);
@@ -307,7 +307,7 @@ export function CheckoutPreviewFrame({
       aria-label="收银台实时效果预览"
       className={cn(
         "checkout-studio-viewport-wrap flex size-full min-h-0 items-start justify-start overflow-auto",
-        useAutoFit ? "p-3" : "p-4",
+        useAutoFit ? "p-1.5 sm:p-3" : "p-2 sm:p-4",
       )}
       data-preview-viewport={viewport}
       data-preview-theme={theme}

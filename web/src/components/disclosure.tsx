@@ -39,7 +39,7 @@ export function Disclosure({
     >
       <CollapsibleTrigger
         className={cn(
-          "group/disc flex w-full cursor-pointer items-center justify-between gap-2 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          "group/disc flex w-full cursor-pointer flex-wrap items-center justify-between gap-x-3 gap-y-1 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring sm:flex-nowrap",
           variant === "quiet"
             ? "rounded-md py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
             : "rounded-lg px-4 py-3 text-sm font-medium text-foreground hover:bg-muted/40 data-panel-open:rounded-b-none",
@@ -50,10 +50,10 @@ export function Disclosure({
             aria-hidden="true"
             className="size-3.5 shrink-0 text-muted-foreground transition-transform duration-(--motion-fast) group-data-[panel-open]/disc:rotate-90"
           />
-          <span className="truncate">{label}</span>
+          <span className="min-w-0 sm:truncate">{label}</span>
         </span>
         {hint && (
-          <span className="shrink-0 text-xs font-normal text-muted-foreground tabular-nums">
+          <span className="shrink-0 pl-5 text-xs font-normal text-muted-foreground tabular-nums sm:pl-0">
             {hint}
           </span>
         )}

@@ -446,7 +446,10 @@ export function SystemPage() {
         icon: RefreshCwIcon,
         meta: ledgerMeta,
         ok: ledgerMeta.tone === "success",
-        summary: `最近同步 ${formatRelativeAge(status.ledger.last_success_age_milliseconds)} · 连续失败 ${status.ledger.consecutive_failures} 次`,
+        summaryItems: [
+          `最近同步 ${formatRelativeAge(status.ledger.last_success_age_milliseconds)}`,
+          `连续失败 ${status.ledger.consecutive_failures} 次`,
+        ],
         link:
           ledgerConflicts > 0
             ? { to: "/work-items?type=LEDGER_CONFLICT", label: `待处理冲突 ${count(ledgerConflicts)}` }
@@ -463,7 +466,11 @@ export function SystemPage() {
         icon: ScaleIcon,
         meta: reconMeta,
         ok: reconMeta.tone === "success",
-        summary: `最近运行 ${formatRelativeAge(status.reconciliation.last_success_age_milliseconds)} · 待付订单 ${count(status.reconciliation.unpaid_orders ?? 0)} · 对账任务 ${count(status.reconciliation.pending_orders)}`,
+        summaryItems: [
+          `最近运行 ${formatRelativeAge(status.reconciliation.last_success_age_milliseconds)}`,
+          `待付订单 ${count(status.reconciliation.unpaid_orders ?? 0)}`,
+          `对账任务 ${count(status.reconciliation.pending_orders)}`,
+        ],
         link:
           financialExceptions > 0
             ? { to: "/work-items?type=FINANCIAL_EXCEPTION", label: `待处理异常 ${count(financialExceptions)}` }
@@ -478,10 +485,17 @@ export function SystemPage() {
         icon: SendIcon,
         meta: webhookMeta,
         ok: webhookMeta.tone === "success",
-        summary:
+        summaryItems:
           status.webhook.dead_letters > 0
-            ? `待投递 ${count(status.webhook.pending_deliveries)} · 连续错误 ${status.webhook.consecutive_failures} 次`
-            : `待投递 ${count(status.webhook.pending_deliveries)} · 失败通知 0 · 连续错误 ${status.webhook.consecutive_failures} 次`,
+            ? [
+                `待投递 ${count(status.webhook.pending_deliveries)}`,
+                `连续错误 ${status.webhook.consecutive_failures} 次`,
+              ]
+            : [
+                `待投递 ${count(status.webhook.pending_deliveries)}`,
+                "失败通知 0",
+                `连续错误 ${status.webhook.consecutive_failures} 次`,
+              ],
         link:
           status.webhook.dead_letters > 0
             ? {
@@ -499,7 +513,20 @@ export function SystemPage() {
         icon: DatabaseIcon,
         meta: dbMeta,
         ok: dbBackupOk && backupFlags.length === 0,
-        summary: `${status.database.ok ? "数据库正常" : "数据库连接失败"}${status.backup.status === "disabled" ? " · 自动备份未启用" : status.backup_policy ? ` · ${backupIntervalLabel(status.backup_policy.interval_seconds)}（保留 ${status.backup_policy.keep_count} 份）` : ""}${status.backup.retained_count !== null ? ` · 现存 ${status.backup.retained_count} 份` : ""}`,
+        summaryItems: [
+          status.database.ok ? "数据库正常" : "数据库连接失败",
+          ...(status.backup.status === "disabled"
+            ? ["自动备份未启用"]
+            : status.backup_policy
+              ? [
+                  `${backupIntervalLabel(status.backup_policy.interval_seconds)}`,
+                  `保留 ${status.backup_policy.keep_count} 份`,
+                ]
+              : []),
+          ...(status.backup.retained_count !== null
+            ? [`现存 ${status.backup.retained_count} 份`]
+            : []),
+        ],
         link: { to: "/settings/backup", label: "备份策略" },
         error: backupErrorParts.length > 0 ? backupErrorParts.join(" · ") : null,
       },
@@ -663,8 +690,8 @@ export function SystemPage() {
     <PageShell width="xl">
       {/* Compact health hero summary strip */}
       {status && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card px-4 py-3 shadow-xs sm:px-5">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
+        <div className="flex items-start justify-between gap-3 rounded-lg border bg-card px-4 py-3 shadow-xs sm:items-center sm:px-5">
+          <div className="flex min-w-0 flex-col items-start gap-1.5 text-xs sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-4">
             <StatusPill
               label={
                 !status.database.ok
@@ -695,7 +722,7 @@ export function SystemPage() {
             variant="ghost"
             size="xs"
             disabled={refreshingStatus}
-            className="text-muted-foreground hover:text-foreground"
+            className="shrink-0 text-muted-foreground hover:text-foreground"
             onClick={() => void handleRefreshAll()}
           >
             <RefreshCwIcon
@@ -813,15 +840,27 @@ export function SystemPage() {
                         <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted/70 text-muted-foreground">
                           <Icon className="size-4" aria-hidden="true" />
                         </span>
-                        <div className="flex min-w-0 flex-col gap-0.5">
+                        <div className="flex min-w-0 flex-col gap-1">
                           <span className="text-sm font-medium text-foreground">{svc.name}</span>
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground tabular-nums">
-                            <span>{svc.summary}</span>
+                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-muted-foreground tabular-nums sm:gap-x-1.5">
+                            {svc.summaryItems.map((part, partIdx) => (
+                              <span
+                                key={`${svc.id}-p-${partIdx}`}
+                                className="inline-flex items-center gap-1.5 whitespace-nowrap"
+                              >
+                                {partIdx > 0 && (
+                                  <span aria-hidden="true" className="hidden text-muted-foreground/50 sm:inline">
+                                    ·
+                                  </span>
+                                )}
+                                <span>{part}</span>
+                              </span>
+                            ))}
                             {svc.link && (
-                              <>
+                              <span className="hidden items-center gap-1.5 sm:inline-flex">
                                 <span
                                   aria-hidden="true"
-                                  className="hidden size-0.5 shrink-0 rounded-full bg-muted-foreground/60 sm:inline-block"
+                                  className="size-0.5 shrink-0 rounded-full bg-muted-foreground/60"
                                 />
                                 <Link
                                   to={svc.link.to}
@@ -829,9 +868,19 @@ export function SystemPage() {
                                 >
                                   {svc.link.label}
                                 </Link>
-                              </>
+                              </span>
                             )}
                           </div>
+                          {svc.link && (
+                            <div className="pt-0.5 sm:hidden">
+                              <Link
+                                to={svc.link.to}
+                                className="inline-flex items-center gap-0.5 text-xs font-medium text-foreground/85 underline decoration-border underline-offset-4 hover:text-foreground hover:decoration-foreground/50"
+                              >
+                                {svc.link.label}
+                              </Link>
+                            </div>
+                          )}
                           {svc.error && (
                             <span className="mt-1 rounded-md bg-danger/45 px-2 py-1 text-xs text-danger-foreground wrap-anywhere">
                               {svc.error}

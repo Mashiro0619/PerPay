@@ -319,8 +319,15 @@ export function CheckoutStudio({
 
   const [tab, setTab] = useState<StudioRailTab>("templates");
   const [drawerOpen, setDrawerOpen] = useState(true);
+  const [mobilePane, setMobilePane] = useState<"editor" | "preview">("editor");
   const [previewState, setPreviewState] = useState<CheckoutStudioPreviewState>("UNPAID");
-  const [viewport, setViewport] = useState<StudioViewportMode>("desktop");
+  const [viewport, setViewport] = useState<StudioViewportMode>(() =>
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(max-width: 1023px)").matches
+      ? "mobile"
+      : "desktop",
+  );
   const [zoomMode, setZoomMode] = useState<StudioZoomMode>("fit");
   const [scalePercent, setScalePercent] = useState<number>(72);
   const [previewTheme, setPreviewTheme] = useState<"light" | "dark">(() =>
@@ -672,6 +679,7 @@ export function CheckoutStudio({
 
   const jumpToTargetInspector = useCallback((target: CheckoutStudioTarget) => {
     const route = TARGET_ROUTE_MAP[target];
+    setMobilePane("editor");
     setDrawerOpen(true);
     setTab(route.tab);
     setHighlightedSection(route.section);
@@ -814,10 +822,10 @@ export function CheckoutStudio({
         )}
         data-checkout-studio
       >
-        {/* ═══ UNIFIED SINGLE-ROW TOP STUDIO COMMAND BAR (48px) ═══ */}
-        <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-background/95 px-2.5 py-2">
-          {/* Left: Drawer toggle + Undo/Redo + Theme binding status */}
-          <div className="flex min-w-0 items-center gap-1.5">
+        {/* ═══ UNIFIED SINGLE-ROW TOP STUDIO COMMAND BAR (compact 2-mode bar on mobile) ═══ */}
+        <header className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-border bg-background/95 px-2 py-2 sm:gap-2 sm:px-2.5">
+          {/* Left: Drawer toggle + Undo/Redo + Mobile Editor/Preview switch + Theme binding status */}
+          <div className="flex min-w-0 items-center gap-1 sm:gap-1.5">
             <Button
               type="button"
               variant="ghost"
@@ -861,6 +869,44 @@ export function CheckoutStudio({
               </Button>
             </div>
 
+            {/* Mobile workspace switcher: Editor vs Live Preview */}
+            <div
+              role="group"
+              aria-label="切换配置与预览"
+              className="inline-flex items-center rounded-lg border border-border bg-muted/40 p-0.5 lg:hidden"
+            >
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                aria-pressed={mobilePane === "editor"}
+                onClick={() => setMobilePane("editor")}
+                className={cn(
+                  "h-6 rounded-md px-2 text-[11px] font-medium transition-colors",
+                  mobilePane === "editor"
+                    ? "bg-background text-foreground shadow-xs hover:bg-background"
+                    : "text-muted-foreground hover:bg-transparent hover:text-foreground",
+                )}
+              >
+                配置
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                aria-pressed={mobilePane === "preview"}
+                onClick={() => setMobilePane("preview")}
+                className={cn(
+                  "h-6 rounded-md px-2 text-[11px] font-medium transition-colors",
+                  mobilePane === "preview"
+                    ? "bg-background text-foreground shadow-xs hover:bg-background"
+                    : "text-muted-foreground hover:bg-transparent hover:text-foreground",
+                )}
+              >
+                预览
+              </Button>
+            </div>
+
             {display.checkout_theme_id ? (
               <div className="hidden items-center gap-1 rounded-md border border-border bg-muted/35 px-2 py-1 text-[11px] xl:flex">
                 <PaletteIcon className="size-3 text-muted-foreground" aria-hidden="true" />
@@ -888,16 +934,21 @@ export function CheckoutStudio({
                 配置有误
               </Badge>
             ) : dirty && !disabled ? (
-              <Badge variant="warning" className="h-5 px-1.5 text-[10.5px]">
+              <Badge variant="warning" className="hidden h-5 px-1.5 text-[10.5px] sm:inline-flex">
                 未保存
               </Badge>
             ) : null}
           </div>
 
-          {/* Center: Order States + Device + Theme + Locale + Zoom */}
-          <div className="flex flex-wrap items-center gap-1.5">
+          {/* Center: Order States + Device + Theme + Locale + Zoom (hidden on mobile editor mode; shown in mobile preview mode and always on desktop) */}
+          <div
+            className={cn(
+              "order-3 w-full flex-wrap items-center gap-1.5 border-t border-border/60 pt-2 lg:order-2 lg:flex lg:w-auto lg:border-t-0 lg:pt-0",
+              mobilePane === "preview" ? "flex" : "hidden",
+            )}
+          >
             {/* Order state switcher */}
-            <div className="inline-flex flex-wrap items-center rounded-lg border border-border bg-muted/40 p-0.5">
+            <div className="admin-scroll-fade inline-flex max-w-full flex-nowrap items-center overflow-x-auto rounded-lg border border-border bg-muted/40 p-0.5">
               {PREVIEW_STATES.map((item) => (
                 <Button
                   key={item.value}
@@ -907,7 +958,7 @@ export function CheckoutStudio({
                   aria-pressed={previewState === item.value}
                   onClick={() => setPreviewState(item.value)}
                   className={cn(
-                    "h-6 rounded-md px-2 text-[11px] font-medium transition-colors",
+                    "h-6 shrink-0 rounded-md px-2 text-[11px] font-medium transition-colors",
                     previewState === item.value
                       ? "bg-background text-foreground shadow-xs hover:bg-background"
                       : "text-muted-foreground hover:bg-transparent hover:text-foreground",
@@ -937,7 +988,7 @@ export function CheckoutStudio({
                   title={`${label}预览`}
                   onClick={() => setViewport(mode)}
                   className={cn(
-                    "h-6 gap-1 rounded-md px-2 text-[11px] font-medium transition-colors",
+                    "h-6 gap-1 rounded-md px-1.5 text-[11px] font-medium transition-colors sm:px-2",
                     viewport === mode
                       ? "bg-background text-foreground shadow-xs hover:bg-background"
                       : "text-muted-foreground hover:bg-transparent hover:text-foreground",
@@ -1016,7 +1067,7 @@ export function CheckoutStudio({
                 type="button"
                 variant="outline"
                 size="xs"
-                className="h-7 px-2 font-mono text-[11px]"
+                className="h-7 px-1.5 font-mono text-[10.5px] sm:px-2 sm:text-[11px]"
                 aria-label="切换预览缩放模式"
                 title={zoomMode === "fit" ? "当前自适应完整视野，点击切换 100% 原比例" : "当前 100% 原比例，点击切换自适应完整视野"}
                 onClick={() => setZoomMode((m) => (m === "fit" ? "100" : "fit"))}
@@ -1038,15 +1089,17 @@ export function CheckoutStudio({
           </div>
 
           {/* Right: Theme Library + Template Menu + Reset + Save */}
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="order-2 flex shrink-0 items-center gap-1 sm:gap-1.5 lg:order-3">
             <Button
               type="button"
               variant="outline"
               size="xs"
-              className="h-7"
+              className="size-7 shrink-0 justify-center px-0 sm:w-auto sm:px-2"
+              aria-label="主题库"
+              title="主题库"
               onClick={() => setThemeLibraryOpen(true)}
             >
-              <PaletteIcon data-icon="inline-start" aria-hidden="true" />
+              <PaletteIcon className="size-3.5 shrink-0" aria-hidden="true" />
               <span className="hidden sm:inline">主题库</span>
             </Button>
             <CheckoutTemplateMenu
@@ -1067,7 +1120,7 @@ export function CheckoutStudio({
                     type="button"
                     variant="ghost"
                     size="xs"
-                    className="h-7"
+                    className="h-7 px-2"
                     disabled={saving}
                     onClick={() => {
                       lastCommitRef.current = null;
@@ -1083,7 +1136,7 @@ export function CheckoutStudio({
                 <Button
                   type="button"
                   size="xs"
-                  className="h-7"
+                  className="h-7 px-2.5"
                   disabled={disabled || !dirty || saving || hasInvalidDraft}
                   onClick={onSave}
                 >
@@ -1100,15 +1153,16 @@ export function CheckoutStudio({
           {/* Left Inspector Composite (Rail + Drawer) */}
           <aside
             className={cn(
-              "flex min-h-0 shrink-0 flex-col border-b border-border bg-card lg:flex-row lg:border-r lg:border-b-0",
+              "min-h-0 shrink-0 flex-col border-b border-border bg-card lg:flex lg:flex-row lg:border-r lg:border-b-0",
+              mobilePane === "editor" ? "flex flex-1 lg:flex-none" : "hidden",
               drawerOpen ? "lg:w-[372px]" : "lg:w-[60px]",
             )}
           >
-            {/* Slim Vertical Tool Rail (horizontal strip on mobile) */}
+            {/* Slim Vertical Tool Rail (6-column bar on mobile so all tabs stay visible without overflow) */}
             <div
               role="tablist"
               aria-label="设计器工具栏"
-              className="flex shrink-0 items-center justify-around gap-1 border-b border-border/70 bg-muted/25 p-1.5 lg:w-[60px] lg:flex-col lg:justify-start lg:border-r lg:border-b-0 lg:px-1.5 lg:py-2"
+              className="grid shrink-0 grid-cols-6 gap-1 border-b border-border/70 bg-muted/25 p-1.5 lg:flex lg:w-[60px] lg:flex-col lg:justify-start lg:border-r lg:border-b-0 lg:px-1.5 lg:py-2"
             >
               {RAIL_TABS.map((item, idx) => {
                 const Icon = item.icon;
@@ -1154,7 +1208,7 @@ export function CheckoutStudio({
                       }
                     }}
                     className={cn(
-                      "relative flex h-auto w-full flex-col items-center justify-center gap-0.5 rounded-lg px-1.5 py-2 text-[10.5px] font-medium transition-colors",
+                      "relative flex h-auto min-w-0 w-full flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1.5 text-[10.5px] font-medium transition-colors lg:px-1.5 lg:py-2",
                       active
                         ? "bg-background text-foreground shadow-xs ring-1 ring-border hover:bg-background"
                         : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
@@ -3171,7 +3225,16 @@ export function CheckoutStudio({
           </aside>
 
           {/* ═══ RIGHT FULL-HEIGHT LIVE CANVAS STAGE + FLOATING INLINE EDIT DOCK ═══ */}
-          <section className="checkout-preview-stage relative flex h-[560px] min-w-0 flex-1 flex-col overflow-hidden bg-muted/35 lg:h-auto lg:min-h-0">
+          <section
+            className={cn(
+              "checkout-preview-stage relative min-w-0 flex-1 flex-col overflow-hidden bg-muted/35 lg:flex lg:h-auto lg:min-h-0",
+              mobilePane === "preview"
+                ? inDialog
+                  ? "flex min-h-0 flex-1"
+                  : "flex h-[calc(100dvh-14.5rem)] min-h-[460px]"
+                : "hidden",
+            )}
+          >
             <div
               className={cn(
                 "min-h-0 flex-1 overflow-hidden transition-[padding] duration-150",
@@ -3221,11 +3284,11 @@ export function CheckoutStudio({
 
       {/* Fullscreen 1:1 Interactive Preview Dialog */}
       <Dialog open={fullscreenOpen} onOpenChange={setFullscreenOpen}>
-        <DialogContent className="flex h-[94svh] w-[96vw] max-w-[96vw]! flex-col gap-0 overflow-hidden p-0">
-          <DialogHeader className="flex shrink-0 flex-row items-center justify-between gap-2 border-b border-border px-4 py-2.5">
+        <DialogContent className="flex h-[94dvh] w-[calc(100vw-1rem)] max-w-[96vw]! flex-col gap-0 overflow-hidden p-0 sm:w-[96vw]">
+          <DialogHeader className="flex shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2.5 pr-10 sm:px-4">
             <DialogTitle className="text-sm font-semibold">收银台 1:1 全屏真实预览</DialogTitle>
-            <div className="flex items-center gap-2 pr-8">
-              <div className="inline-flex rounded-md border border-border bg-muted/40 p-0.5">
+            <div className="flex max-w-full items-center gap-2">
+              <div className="admin-scroll-fade inline-flex max-w-full overflow-x-auto rounded-md border border-border bg-muted/40 p-0.5">
                 {PREVIEW_STATES.map((item) => (
                   <Button
                     key={item.value}
@@ -3235,7 +3298,7 @@ export function CheckoutStudio({
                     aria-pressed={previewState === item.value}
                     onClick={() => setPreviewState(item.value)}
                     className={cn(
-                      "h-6 rounded px-2 text-xs",
+                      "h-6 shrink-0 rounded px-2 text-xs",
                       previewState === item.value
                         ? "bg-background font-medium text-foreground shadow-xs"
                         : "text-muted-foreground",

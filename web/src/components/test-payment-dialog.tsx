@@ -309,7 +309,7 @@ export function TestPaymentForm({
             <span className="shrink-0 text-muted-foreground">商户单号</span>
             <CopyText subtle value={liveOrder.merchant_order_no} label="商户单号" />
           </div>
-          <div className="mt-1 flex items-center justify-between gap-2 border-t border-border/60 pt-2 text-xs text-muted-foreground">
+          <div className="mt-1 flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2 text-xs text-muted-foreground">
             <span className="tabular-nums">
               {pollQuery.dataUpdatedAt > 0
                 ? `最近检测：${preciseDateTime(new Date(pollQuery.dataUpdatedAt).toISOString())}`
@@ -335,7 +335,9 @@ export function TestPaymentForm({
         {inDialog ? (
           <DialogFooter>{actions}</DialogFooter>
         ) : (
-          <div className="flex flex-wrap items-center justify-end gap-2">{actions}</div>
+          <div className="flex flex-col-reverse gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-end">
+            {actions}
+          </div>
         )}
       </div>
     );

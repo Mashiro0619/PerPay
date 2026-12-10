@@ -184,7 +184,7 @@ function AmountRangeFilter({
           </Badge>
         )}
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-72 gap-3 p-3.5">
+      <PopoverContent align="start" className="w-72 max-w-[calc(100vw-1.5rem)] gap-3 p-3.5">
         <PopoverHeader>
           <PopoverTitle className="text-sm">按金额范围筛选</PopoverTitle>
           <PopoverDescription className="text-xs">单位为元，最多两位小数，留空不限。</PopoverDescription>
@@ -917,7 +917,7 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
             {openConflicts > 0 && (
               <span className="font-medium text-foreground">{openConflicts} 项同步冲突</span>
             )}
-            待核对
+            {" "}待核对
           </span>
           <div className="flex items-center gap-1.5">
             {openExceptions > 0 && (

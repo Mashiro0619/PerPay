@@ -425,7 +425,7 @@ export function SitesPage() {
           </TabsList>
         </Tabs>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex w-full items-center justify-between gap-2 sm:w-auto sm:justify-end">
           <ToggleGroup
             value={[range]}
             onValueChange={(vals) => {
@@ -441,14 +441,14 @@ export function SitesPage() {
             aria-label="统计周期"
           >
             {RANGE_OPTIONS.map((opt) => (
-              <ToggleGroupItem key={opt.value} value={opt.value} className="h-9 px-2.5 md:h-8">
+              <ToggleGroupItem key={opt.value} value={opt.value} className="h-9 px-2 text-xs sm:px-2.5 sm:text-sm md:h-8">
                 {opt.label}
               </ToggleGroupItem>
             ))}
           </ToggleGroup>
           {!demoReadOnly && (
             <Button
-              className={TOOLBAR_CONTROL_CLS}
+              className={cn(TOOLBAR_CONTROL_CLS, "shrink-0")}
               render={<Link to="/sites/new" />}
               nativeButton={false}
             >
@@ -461,7 +461,7 @@ export function SitesPage() {
 
       <PageToolbar
         end={
-          <div className="flex items-center gap-2">
+          <div className="hidden items-center gap-2 sm:flex">
             <ToolbarSelect
               value={sortBy}
               onChange={(v) => {
@@ -483,7 +483,6 @@ export function SitesPage() {
               size="sm"
               spacing={0}
               aria-label="切换视图"
-              className="hidden sm:inline-flex"
             >
               <ToggleGroupItem
                 value="grid"
@@ -511,6 +510,17 @@ export function SitesPage() {
           }}
           placeholder="搜索网站名称或站点标识…"
           ariaLabel="搜索业务网站"
+          className="flex-1 sm:flex-none"
+        />
+        <ToolbarSelect
+          value={sortBy}
+          onChange={(v) => {
+            updateParams({ sort: v === "amount" ? null : v });
+            resetCursors();
+          }}
+          items={SORT_ITEMS}
+          ariaLabel="排序方式"
+          className="shrink-0 sm:hidden"
         />
         <ToolbarResetButton
           visible={dirty}

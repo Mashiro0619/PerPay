@@ -136,6 +136,13 @@
   :root:has([data-mobile-bottom-nav]) {
     --admin-mobile-nav-height: 3.5rem;
   }
+  html:has(#root) {
+    scroll-padding-top: calc(var(--header-height, 3rem) + 0.75rem);
+    scroll-padding-bottom: calc(
+      1.25rem + var(--admin-mobile-nav-height) + var(--admin-bottom-bar-height) +
+        var(--admin-dirty-bar-offset) + env(safe-area-inset-bottom, 0px)
+    );
+  }
 }
 
 @media (width >= 48rem) {
@@ -477,6 +484,14 @@
   transform-origin: top left;
   transition: transform 160ms ease;
 }
+[data-studio-scale="20"] { --studio-scale: 0.2; }
+[data-studio-scale="22"] { --studio-scale: 0.22; }
+[data-studio-scale="24"] { --studio-scale: 0.24; }
+[data-studio-scale="26"] { --studio-scale: 0.26; }
+[data-studio-scale="28"] { --studio-scale: 0.28; }
+[data-studio-scale="30"] { --studio-scale: 0.3; }
+[data-studio-scale="32"] { --studio-scale: 0.32; }
+[data-studio-scale="34"] { --studio-scale: 0.34; }
 [data-studio-scale="36"] { --studio-scale: 0.36; }
 [data-studio-scale="38"] { --studio-scale: 0.38; }
 [data-studio-scale="40"] { --studio-scale: 0.4; }

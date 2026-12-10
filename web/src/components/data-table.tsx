@@ -294,18 +294,19 @@ export function DataTable<T>({
         ? `第 ${pagination!.pageNumber} 页 · 当前显示 ${rows.length} 条`
         : `当前显示 ${rows.length} 条`);
     return (
-      <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-muted-foreground">
+      <div className="flex flex-col gap-2.5 px-1 text-xs text-muted-foreground sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
           <span>{labelText}</span>
           {footerSummary && <span>{footerSummary}</span>}
         </div>
         {hasNav && pagination && (
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-2 sm:gap-1.5">
             {pagination.onFirst && pagination.pageNumber > 2 && (
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
+                className="shrink-0"
                 disabled={pagination.loading}
                 onClick={pagination.onFirst}
               >
@@ -316,6 +317,7 @@ export function DataTable<T>({
               type="button"
               variant="outline"
               size="sm"
+              className="flex-1 sm:flex-none"
               disabled={!pagination.hasPrev || pagination.loading}
               onClick={pagination.onPrev}
             >
@@ -326,6 +328,7 @@ export function DataTable<T>({
               type="button"
               variant="outline"
               size="sm"
+              className="flex-1 sm:flex-none"
               disabled={!pagination.hasNext || pagination.loading}
               onClick={pagination.onNext}
             >

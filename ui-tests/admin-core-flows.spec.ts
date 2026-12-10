@@ -384,4 +384,84 @@ test.describe("admin core flows & visual verification", () => {
     expect(restoredWidth).toBeGreaterThanOrEqual(240);
     expect(errors).toEqual([]);
   });
+
+  test("narrow 360px mobile layout keeps overview, settings tabs, core pages and checkout studio overflow-free", async ({
+    page,
+    manifest,
+  }) => {
+    const errors = watchRuntimeErrors(page);
+    await page.setViewportSize({ width: 360, height: 800 });
+    await login(page, manifest);
+    await waitPageReady(page);
+
+    // 1. Overview: trend chart title is horizontal (never vertically crushed) and zero doc overflow
+    const overviewCheck = await page.evaluate(() => {
+      const heading = [...document.querySelectorAll('[data-slot="card-title"]')].find((el) =>
+        (el.textContent || "").includes("收款金额趋势"),
+      );
+      const rect = heading?.getBoundingClientRect();
+      return {
+        overflow: document.documentElement.scrollWidth - window.innerWidth,
+        headingWidth: rect ? Math.round(rect.width) : 0,
+        headingHeight: rect ? Math.round(rect.height) : 0,
+      };
+    });
+    expect(overviewCheck.overflow).toBeLessThanOrEqual(1);
+    expect(overviewCheck.headingWidth).toBeGreaterThanOrEqual(80);
+    expect(overviewCheck.headingHeight).toBeLessThanOrEqual(40);
+
+    // 2. Settings 4-tab bar fits inside 360px with zero clipped tabs
+    await page.goto(`${manifest.origin}/admin/settings/display`);
+    await waitPageReady(page);
+    const settingsTabs = await page.evaluate(() => {
+      const tabs = [...document.querySelectorAll('main [role="tab"]')];
+      return {
+        overflow: document.documentElement.scrollWidth - window.innerWidth,
+        count: tabs.length,
+        outOfView: tabs.filter((el) => {
+          const r = el.getBoundingClientRect();
+          return r.right > window.innerWidth + 1 || el.scrollWidth > el.clientWidth + 2;
+        }).length,
+      };
+    });
+    expect(settingsTabs.overflow).toBeLessThanOrEqual(1);
+    expect(settingsTabs.count).toBe(4);
+    expect(settingsTabs.outOfView).toBe(0);
+
+    // 3. Checkout Studio: 6-col rail fits inside 360px, toggles to preview, and Desktop preview fits 360px
+    const siteSettingsRoute = manifest.routes.find((r) => /^\/sites\/[^/]+\/settings$/.test(r));
+    expect(siteSettingsRoute, "manifest should include a concrete site settings route").toBeTruthy();
+    await page.goto(`${manifest.origin}/admin${siteSettingsRoute}/checkout`);
+    await expect(page.locator("[data-checkout-studio]")).toBeVisible();
+    await waitPageReady(page);
+    const studioEditor = await page.evaluate(() => {
+      const tabs = [...document.querySelectorAll('[data-checkout-studio] [role="tab"]')];
+      return {
+        overflow: document.documentElement.scrollWidth - window.innerWidth,
+        tabCount: tabs.length,
+        outOfView: tabs.filter((el) => el.getBoundingClientRect().right > window.innerWidth + 1).length,
+      };
+    });
+    expect(studioEditor.overflow).toBeLessThanOrEqual(1);
+    expect(studioEditor.tabCount).toBe(6);
+    expect(studioEditor.outOfView).toBe(0);
+
+    await page.getByRole("button", { name: "预览", exact: true }).first().click();
+    await page.getByRole("button", { name: "桌面预览" }).click();
+    await page.waitForTimeout(200);
+    const desktopPreviewOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth,
+    );
+    expect(desktopPreviewOverflow).toBeLessThanOrEqual(1);
+
+    // 4. Core list & operational pages stay overflow-free at 360px
+    for (const path of ["/work-items", "/orders", "/sites", "/ledger", "/system", "/settings/backup"]) {
+      await page.goto(`${manifest.origin}/admin${path}`);
+      await waitPageReady(page);
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      expect(overflow, `360px overflow on ${path}`).toBeLessThanOrEqual(1);
+    }
+
+    expect(errors).toEqual([]);
+  });
 });
