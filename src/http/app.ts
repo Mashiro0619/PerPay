@@ -3481,7 +3481,9 @@ function requirePaymentEntryReady(dependencies: AppDependencies, orderId?: strin
     const health = dependencies.accountHealth(order.alipayAccountId);
     const age = health.lastSuccessAt === null ? Infinity : (dependencies.clock?.() ?? Date.now()) - health.lastSuccessAt;
     const maximum = currentRuntimeStatus(dependencies).maximumSuccessAgeMilliseconds ?? 0;
-    if (["unconfigured", "transitioning", "stopped"].includes(health.state) || health.lastErrorCode !== null || age < 0 || age > maximum) {
+    // Compensation progress keeps the completed normal coverage; its age is still checked below.
+    const failed = health.lastErrorCode !== null && health.lastErrorCode !== "compensation_continuation";
+    if (["unconfigured", "transitioning", "stopped"].includes(health.state) || failed || age < 0 || age > maximum) {
       throw new HttpApiError(503, "reconciliation_not_ready", "这笔订单的收款账号暂时无法查账，请稍后重试。", 5);
     }
   }
