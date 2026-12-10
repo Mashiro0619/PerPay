@@ -68,8 +68,32 @@ function CommandDialog({
 
 function CommandInput({
   className,
+  variant = "default",
   ...props
-}: React.ComponentProps<typeof CommandPrimitive.Input>) {
+}: React.ComponentProps<typeof CommandPrimitive.Input> & {
+  variant?: "default" | "flush"
+}) {
+  if (variant === "flush") {
+    return (
+      <div
+        data-slot="command-input-wrapper"
+        className="flex h-9 items-center gap-2 border-b border-border/70 px-3"
+      >
+        <span className="flex size-5 shrink-0 items-center justify-center text-muted-foreground/75">
+          <SearchIcon className="size-3.5" aria-hidden="true" />
+        </span>
+        <CommandPrimitive.Input
+          data-slot="command-input"
+          className={cn(
+            "w-full bg-transparent text-base outline-hidden placeholder:text-muted-foreground/70 disabled:cursor-not-allowed disabled:opacity-50 md:text-[13px]",
+            className
+          )}
+          {...props}
+        />
+      </div>
+    )
+  }
+
   return (
     <div
       data-slot="command-input-wrapper"

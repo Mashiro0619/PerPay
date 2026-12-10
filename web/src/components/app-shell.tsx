@@ -269,7 +269,11 @@ function WorkspaceBrandSwitcher() {
   };
 
   const brandLabel = activeSite ? activeSite.configuration.name : systemName;
-  const brandSubtitle = activeSite ? "单站点工作区" : `全部网站 · ${sites.length}`;
+  const brandSubtitle = activeSite
+    ? activeSite.configuration.accepting_orders
+      ? "单站点 · 接单中"
+      : "单站点 · 已暂停"
+    : `全部网站 · ${sites.length}`;
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -287,7 +291,7 @@ function WorkspaceBrandSwitcher() {
             />
           }
         >
-          <div className="flex aspect-square size-8 shrink-0 items-center justify-center rounded-lg bg-sidebar-primary text-sidebar-primary-foreground">
+          <div className="flex aspect-square size-8 shrink-0 items-center justify-center rounded-lg bg-sidebar-primary text-sidebar-primary-foreground shadow-xs">
             <WalletCardsIcon className="size-4" aria-hidden="true" />
           </div>
           <div className="grid flex-1 text-left text-sm leading-tight">
@@ -308,71 +312,112 @@ function WorkspaceBrandSwitcher() {
         align="start"
         sideOffset={collapsed ? 10 : 6}
         initialFocus={searchable ? undefined : cmdRef}
-        className="w-64 overflow-hidden p-0"
+        className={cn(
+          "gap-0 overflow-hidden rounded-xl p-0",
+          collapsed ? "w-64" : "w-(--anchor-width) min-w-56",
+        )}
       >
-        <Command ref={cmdRef} tabIndex={searchable ? undefined : -1}>
-          {searchable && <CommandInput placeholder="切换业务网站…" />}
-          <CommandList aria-label="工作区列表" className="admin-vscroll-fade max-h-72 pb-2">
-            <CommandEmpty>未找到匹配的网站</CommandEmpty>
-            <CommandGroup heading="工作区">
-              <CommandItem value="全部网站 global all" onSelect={() => selectScope(null)}>
-                <GlobeIcon className="text-muted-foreground" aria-hidden="true" />
-                <span className="min-w-0 flex-1 truncate">全部网站</span>
-                <span className="text-xs text-muted-foreground tabular-nums">{sites.length}</span>
-                {siteId === null && <CheckIcon className="shrink-0" aria-hidden="true" />}
+        <Command
+          ref={cmdRef}
+          tabIndex={searchable ? undefined : -1}
+          className="rounded-none! bg-transparent p-0"
+        >
+          {searchable && <CommandInput variant="flush" placeholder="搜索业务网站…" />}
+          <CommandList
+            aria-label="工作区列表"
+            className="admin-vscroll-fade max-h-[min(21rem,calc(var(--available-height)-7rem))] pb-1"
+          >
+            <CommandEmpty className="py-5 text-xs text-muted-foreground">
+              未找到匹配的网站
+            </CommandEmpty>
+            <CommandGroup className="p-1">
+              <CommandItem
+                value="全部网站 global all"
+                onSelect={() => selectScope(null)}
+                className="gap-2 rounded-lg px-2 py-1.5 text-[13px]"
+              >
+                <span className="flex size-5 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
+                  <GlobeIcon className="size-3.5" aria-hidden="true" />
+                </span>
+                <span className="min-w-0 flex-1 truncate font-medium">全部网站</span>
+                <span className="rounded bg-muted/80 px-1.5 py-0.5 font-mono text-[11px] leading-none text-muted-foreground tabular-nums">
+                  {sites.length}
+                </span>
+                <span className="flex size-4 shrink-0 items-center justify-center">
+                  {siteId === null && (
+                    <CheckIcon className="size-3.5 text-foreground" aria-hidden="true" />
+                  )}
+                </span>
               </CommandItem>
             </CommandGroup>
             {sites.length > 0 && (
               <>
-                <CommandSeparator />
-                <CommandGroup heading={`业务网站（${sites.length}）`}>
-                  {sites.map((site) => (
-                    <CommandItem
-                      key={site.client_id}
-                      value={`${site.configuration.name} ${site.client_id} ${site.api_client_id ?? ""}`}
-                      onSelect={() => selectScope(site.client_id)}
-                    >
-                      <span
-                        aria-hidden="true"
-                        className={cn(
-                          "size-1.5 shrink-0 rounded-full",
-                          site.configuration.accepting_orders
-                            ? "bg-success-foreground"
-                            : "bg-muted-foreground/45",
+                <CommandSeparator className="mx-0 bg-border/70" />
+                <CommandGroup
+                  heading={`业务网站 · ${sites.length}`}
+                  className="p-1 **:[[cmdk-group-heading]]:px-2 **:[[cmdk-group-heading]]:pt-1.5 **:[[cmdk-group-heading]]:pb-1 **:[[cmdk-group-heading]]:text-[11px] **:[[cmdk-group-heading]]:font-medium **:[[cmdk-group-heading]]:text-muted-foreground/80"
+                >
+                  {sites.map((site) => {
+                    const active = siteId === site.client_id;
+                    return (
+                      <CommandItem
+                        key={site.client_id}
+                        value={`${site.configuration.name} ${site.client_id} ${site.api_client_id ?? ""}`}
+                        onSelect={() => selectScope(site.client_id)}
+                        className="gap-2 rounded-lg px-2 py-1.5 text-[13px]"
+                      >
+                        <span className="flex size-5 shrink-0 items-center justify-center">
+                          <span
+                            aria-hidden="true"
+                            className={cn(
+                              "size-2 rounded-full",
+                              site.configuration.accepting_orders
+                                ? "bg-success-foreground ring-2 ring-success-foreground/20"
+                                : "bg-muted-foreground/40",
+                            )}
+                          />
+                        </span>
+                        <span className={cn("min-w-0 flex-1 truncate", active && "font-medium")}>
+                          {site.configuration.name}
+                        </span>
+                        {!site.configuration.accepting_orders && (
+                          <span className="shrink-0 rounded bg-muted/75 px-1.5 py-0.5 text-[10.5px] leading-none text-muted-foreground">
+                            已暂停
+                          </span>
                         )}
-                      />
-                      <span className="min-w-0 flex-1 truncate">{site.configuration.name}</span>
-                      {!site.configuration.accepting_orders && (
-                        <span className="shrink-0 text-[11px] text-muted-foreground">暂停</span>
-                      )}
-                      {siteId === site.client_id && (
-                        <CheckIcon className="shrink-0" aria-hidden="true" />
-                      )}
-                    </CommandItem>
-                  ))}
+                        <span className="flex size-4 shrink-0 items-center justify-center">
+                          {active && (
+                            <CheckIcon className="size-3.5 text-foreground" aria-hidden="true" />
+                          )}
+                        </span>
+                      </CommandItem>
+                    );
+                  })}
                 </CommandGroup>
               </>
             )}
           </CommandList>
-          {!demoReadOnly && (
-            <div className="flex flex-col gap-0.5 border-t bg-muted/20 p-1">
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="h-8 w-full justify-start gap-2 rounded-md px-2 text-sm font-normal text-foreground"
-                onClick={() => {
-                  setOpen(false);
-                  setOpenMobile(false);
-                  void navigate("/sites/new");
-                }}
-              >
-                <PlusIcon data-icon="inline-start" className="text-muted-foreground" aria-hidden="true" />
-                <span>新建业务网站</span>
-              </Button>
-            </div>
-          )}
         </Command>
+        {!demoReadOnly && (
+          <div className="border-t border-border/70 bg-muted/20 p-1">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-8 w-full justify-start gap-2 rounded-lg px-2 text-[13px] font-normal text-muted-foreground hover:text-foreground"
+              onClick={() => {
+                setOpen(false);
+                setOpenMobile(false);
+                void navigate("/sites/new");
+              }}
+            >
+              <span className="flex size-5 shrink-0 items-center justify-center rounded-md border border-dashed border-border text-muted-foreground">
+                <PlusIcon className="size-3" aria-hidden="true" />
+              </span>
+              <span>新建业务网站</span>
+            </Button>
+          </div>
+        )}
       </PopoverContent>
     </Popover>
   );
