@@ -1108,7 +1108,9 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
               getRowId={(r) => r.ledger_entry_id}
               loading={entriesQuery.isPending}
               activeRowId={activeId}
-              onRowClick={(r) => setActiveId(r.ledger_entry_id)}
+              onRowClick={(r) => {
+                if (!entriesQuery.isPlaceholderData) setActiveId(r.ledger_entry_id);
+              }}
               rowClassName="h-auto"
               cellClassName="h-auto py-2.5"
               sortBy={sortBy}
@@ -1231,7 +1233,9 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
               getRowId={(r) => r.payment_match_id}
               loading={matchesQuery.isPending}
               activeRowId={activeId}
-              onRowClick={(r) => setActiveId(r.payment_match_id)}
+              onRowClick={(r) => {
+                if (!matchesQuery.isPlaceholderData) setActiveId(r.payment_match_id);
+              }}
               rowClassName="h-auto"
               cellClassName="h-auto py-2.5"
               emptyTitle={dirty ? "没有匹配的收款关联" : "暂无收款关联"}

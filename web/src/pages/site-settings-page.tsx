@@ -102,6 +102,7 @@ export function SiteSettingsPage() {
   const [saving, setSaving] = useState(false);
   const [checkoutInvalid, setCheckoutInvalid] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteRevision, setDeleteRevision] = useState<number | null>(null);
   const [deleting, setDeleting] = useState(false);
 
   // Synchronously seed draft on mount / site switch so warm-cache visits never flash <Skeleton>.
@@ -134,6 +135,7 @@ export function SiteSettingsPage() {
 
   useEffect(() => {
     setDeleteOpen(false);
+    setDeleteRevision(null);
     setCheckoutInvalid(false);
   }, [clientId]);
 
@@ -290,7 +292,7 @@ export function SiteSettingsPage() {
       await result(
         api.deleteSite({
           path: { clientId: site.client_id },
-          body: { revision: baseRevision ?? site.revision },
+          body: { revision: deleteRevision ?? baseRevision ?? site.revision },
         }),
       );
       const deletedId = site.client_id;
@@ -563,7 +565,10 @@ export function SiteSettingsPage() {
                       type="button"
                       variant="destructive"
                       size="sm"
-                      onClick={() => setDeleteOpen(true)}
+                      onClick={() => {
+                        setDeleteRevision(baseRevision ?? site.revision);
+                        setDeleteOpen(true);
+                      }}
                     >
                       <Trash2Icon data-icon="inline-start" aria-hidden="true" />
                       删除此网站
@@ -644,7 +649,10 @@ export function SiteSettingsPage() {
 
       <ConfirmDialog
         open={deleteOpen}
-        onOpenChange={setDeleteOpen}
+        onOpenChange={(open) => {
+          setDeleteOpen(open);
+          if (!open) setDeleteRevision(null);
+        }}
         title={`删除网站「${site.configuration.name}」`}
         description="删除后该网站的 API 密钥与易支付 PID 将立即失效，无法再发起新订单。"
         confirmLabel="确认删除"

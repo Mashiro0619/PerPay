@@ -291,6 +291,7 @@ export function WorkItemsPage() {
     setSearchParams(next, { replace: true });
     paging.reset();
     setSelected(new Set());
+    setIgnoreAllOpen(false);
     setMobileSheetKey(null);
     lastSplitIndexRef.current = 0;
     lastMobileIndexRef.current = 0;
@@ -300,6 +301,7 @@ export function WorkItemsPage() {
     if (prevOwnerRef.current !== cursorOwner) {
       prevOwnerRef.current = cursorOwner;
       setSelected(new Set());
+      setIgnoreAllOpen(false);
       setMobileSheetKey(null);
       lastSplitIndexRef.current = 0;
       lastMobileIndexRef.current = 0;
@@ -484,12 +486,13 @@ export function WorkItemsPage() {
   const someSelected = canSelect && selectedRows.length > 0 && !allSelected;
 
   const toggleAll = () => {
-    if (!canSelect) return;
+    if (!canSelect || isPlaceholder) return;
     if (allSelected) setSelected(new Set());
     else setSelected(new Set(rows.map(itemKey)));
   };
 
   const toggleOne = (key: string) => {
+    if (!canSelect || isPlaceholder) return;
     setSelected((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
@@ -529,6 +532,7 @@ export function WorkItemsPage() {
   };
 
   const handleIgnoreSelected = async () => {
+    if (demoReadOnly || busy || isPlaceholder) return;
     const items = selectedRows
       .map((r) => ({ type: r.type, resource_id: r.resource_id }))
       .sort((a, b) => `${a.type}:${a.resource_id}`.localeCompare(`${b.type}:${b.resource_id}`));
@@ -563,6 +567,7 @@ export function WorkItemsPage() {
   };
 
   const handleIgnoreAll = async () => {
+    if (demoReadOnly || busy || isPlaceholder) return;
     setBusyKey("batch-all");
     try {
       const opId = getOpKey({
@@ -787,7 +792,7 @@ export function WorkItemsPage() {
                     variant="outline"
                     size="icon-sm"
                     className={TOOLBAR_CONTROL_CLS}
-                    disabled={busy || !canSelect || rows.length === 0}
+                    disabled={busy || !canSelect || isPlaceholder || rows.length === 0}
                     aria-label="待处理批量操作"
                   />
                 }
@@ -1129,9 +1134,9 @@ export function WorkItemsPage() {
                                   variant="ghost"
                                   size="icon-xs"
                                   aria-label="上一条"
-                                  disabled={splitIndex <= 0}
+                                  disabled={isPlaceholder || splitIndex <= 0}
                                   onClick={() => {
-                                    if (splitIndex > 0) {
+                                    if (!isPlaceholder && splitIndex > 0) {
                                       shouldScrollActiveRef.current = true;
                                       lastSplitIndexRef.current = splitIndex - 1;
                                       setSplitKey(itemKey(rows[splitIndex - 1]!));
@@ -1155,9 +1160,9 @@ export function WorkItemsPage() {
                                   variant="ghost"
                                   size="icon-xs"
                                   aria-label="下一条"
-                                  disabled={splitIndex < 0 || splitIndex >= rows.length - 1}
+                                  disabled={isPlaceholder || splitIndex < 0 || splitIndex >= rows.length - 1}
                                   onClick={() => {
-                                    if (splitIndex >= 0 && splitIndex < rows.length - 1) {
+                                    if (!isPlaceholder && splitIndex >= 0 && splitIndex < rows.length - 1) {
                                       shouldScrollActiveRef.current = true;
                                       lastSplitIndexRef.current = splitIndex + 1;
                                       setSplitKey(itemKey(rows[splitIndex + 1]!));
@@ -1216,31 +1221,33 @@ export function WorkItemsPage() {
                               恢复提醒
                             </Button>
                           )}
-                          <Tooltip>
-                            <TooltipTrigger
-                              render={
-                                <Button
-                                  variant="ghost"
-                                  size="icon-xs"
-                                  aria-label="打开完整详情页"
-                                  className="text-muted-foreground hover:text-foreground"
-                                  render={
-                                    <Link
-                                      to={workItemDetailPath(splitItem, siteId)}
-                                      state={{ from: "work-items" }}
-                                    />
-                                  }
-                                  nativeButton={false}
-                                />
-                              }
-                            >
-                              <ArrowUpRightIcon aria-hidden="true" />
-                            </TooltipTrigger>
-                            <TooltipContent className="inline-flex items-center gap-1.5">
-                              <span>打开完整详情页</span>
-                              <Kbd>O</Kbd>
-                            </TooltipContent>
-                          </Tooltip>
+                          {!isPlaceholder && (
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={
+                                  <Button
+                                    variant="ghost"
+                                    size="icon-xs"
+                                    aria-label="打开完整详情页"
+                                    className="text-muted-foreground hover:text-foreground"
+                                    render={
+                                      <Link
+                                        to={workItemDetailPath(splitItem, siteId)}
+                                        state={{ from: "work-items" }}
+                                      />
+                                    }
+                                    nativeButton={false}
+                                  />
+                                }
+                              >
+                                <ArrowUpRightIcon aria-hidden="true" />
+                              </TooltipTrigger>
+                              <TooltipContent className="inline-flex items-center gap-1.5">
+                                <span>打开完整详情页</span>
+                                <Kbd>O</Kbd>
+                              </TooltipContent>
+                            </Tooltip>
+                          )}
                         </div>
                       </div>
                       <div
@@ -1438,14 +1445,14 @@ export function WorkItemsPage() {
       )}
 
       <SelectionBar
-        count={canSelect ? selectedRows.length : 0}
+        count={canSelect && !isPlaceholder ? selectedRows.length : 0}
         onClear={() => setSelected(new Set())}
-        disabled={busy}
+        disabled={busy || isPlaceholder}
       >
         <Button
           type="button"
           size="sm"
-          disabled={busy || selectedRows.length === 0}
+          disabled={busy || isPlaceholder || selectedRows.length === 0}
           onClick={() => void handleIgnoreSelected()}
         >
           {busy ? (
@@ -1458,7 +1465,7 @@ export function WorkItemsPage() {
       </SelectionBar>
 
       <ConfirmDialog
-        open={ignoreAllOpen}
+        open={ignoreAllOpen && !isPlaceholder}
         onOpenChange={setIgnoreAllOpen}
         title="忽略当前筛选的全部提醒"
         description={`影响范围：${ignoreAllScopeParts.join(" · ")}${ignoreAllEstimate !== null ? `（共约 ${count(ignoreAllEstimate)} 条）` : `（当前页显示 ${rows.length} 条${hasNext ? "，含后续分页" : ""}）`}。忽略后仅隐藏待处理提醒，不修改底层订单、流水或异常状态，随时可在「已忽略」中恢复。`}
@@ -1470,7 +1477,7 @@ export function WorkItemsPage() {
 
       {/* Mobile / tablet overlay DetailSheet */}
       <DetailSheet
-        open={mobileItem !== null}
+        open={mobileItem !== null && !isPlaceholder}
         onOpenChange={(open) => !open && setMobileSheetKey(null)}
         scrollResetKey={mobileSheetKey}
         title={mobileItem ? itemSummary(mobileItem).title : "详情"}
@@ -1478,18 +1485,18 @@ export function WorkItemsPage() {
         position={
           mobileIndex >= 0 ? { current: mobileIndex + 1, total: rows.length } : null
         }
-        fullPageTo={mobileItem ? workItemDetailPath(mobileItem, siteId) : undefined}
+        fullPageTo={mobileItem && !isPlaceholder ? workItemDetailPath(mobileItem, siteId) : undefined}
         fullPageState={{ from: "work-items" }}
-        hasPrev={mobileIndex > 0}
-        hasNext={mobileIndex >= 0 && mobileIndex < rows.length - 1}
+        hasPrev={!isPlaceholder && mobileIndex > 0}
+        hasNext={!isPlaceholder && mobileIndex >= 0 && mobileIndex < rows.length - 1}
         onPrev={() => {
-          if (mobileIndex > 0) {
+          if (!isPlaceholder && mobileIndex > 0) {
             lastMobileIndexRef.current = mobileIndex - 1;
             setMobileSheetKey(itemKey(rows[mobileIndex - 1]!));
           }
         }}
         onNext={() => {
-          if (mobileIndex >= 0 && mobileIndex < rows.length - 1) {
+          if (!isPlaceholder && mobileIndex >= 0 && mobileIndex < rows.length - 1) {
             lastMobileIndexRef.current = mobileIndex + 1;
             setMobileSheetKey(itemKey(rows[mobileIndex + 1]!));
           }
@@ -1501,7 +1508,7 @@ export function WorkItemsPage() {
                 type="button"
                 variant="outline"
                 size="sm"
-                disabled={busy}
+                disabled={busy || isPlaceholder}
                 onClick={() => void handleIgnoreSingle(mobileItem)}
               >
                 {busy ? (
@@ -1516,7 +1523,7 @@ export function WorkItemsPage() {
                 type="button"
                 variant="outline"
                 size="sm"
-                disabled={busy}
+                disabled={busy || isPlaceholder}
                 onClick={() => void handleRestore(mobileItem)}
               >
                 {busy ? (
@@ -1530,7 +1537,7 @@ export function WorkItemsPage() {
           ) : undefined
         }
       >
-        {mobileItem && renderDetailContent(mobileItem)}
+        {mobileItem && !isPlaceholder && renderDetailContent(mobileItem)}
       </DetailSheet>
     </PageShell>
   );

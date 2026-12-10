@@ -19,10 +19,13 @@ import { TestPaymentForm } from "../src/components/test-payment-dialog";
 import { LedgerDetailView } from "../src/features/ledger/ledger-detail-view";
 import { NotificationDetailView } from "../src/features/notifications/notification-detail-view";
 import { OrderDetailView } from "../src/features/orders/order-detail-view";
+import { SiteIntegrationPanel } from "../src/features/sites/site-integration-panel";
 import { AccountDetailPage } from "../src/pages/account-detail-page";
 import { NotificationsPage } from "../src/pages/notifications-page";
+import { OrdersPage } from "../src/pages/orders-page";
 import { SettingsPage } from "../src/pages/settings-page";
 import { SiteSettingsPage } from "../src/pages/site-settings-page";
+import * as epayApi from "../src/api/integration";
 import * as siteApi from "../src/lib/site-api";
 import type { CheckoutInitial, CheckoutViewOrder } from "../../src/shared/checkout-view";
 import { order as baseOrder, settings as baseSettings } from "./fixtures";
@@ -861,5 +864,236 @@ describe("pre-release audit UI regressions", () => {
     await user.click(screen.getByRole("button", { name: "创建测试订单" }));
     await waitFor(() => expect(createSpy).toHaveBeenCalledOnce());
     expect(createSpy.mock.calls[0]![1]).toBe("site_2");
+  });
+
+  it("snapshots order refund_mark.version on dialog open so background refetch cannot silently overwrite", async () => {
+    const user = userEvent.setup();
+    const makeRefundableOrder = (refundVersion: number): AdminOrderDetail =>
+      ({
+        ...baseOrder,
+        order_id: "ord_refund_lock",
+        payment: {
+          ...baseOrder.payment,
+          status: "CONFIRMED",
+          received_amount_cents: baseOrder.payable_amount_cents,
+          confirmed_at: "2026-09-01T00:05:00.000Z",
+        },
+        checkout: { ...baseOrder.checkout, status: "CLOSED" },
+        refund_mark: {
+          marked: false,
+          note: null,
+          version: refundVersion,
+          updated_at: null,
+          updated_by: null,
+        },
+        reconciliation: { matches: [], candidates: [], exceptions: [] },
+        events: [],
+      }) as unknown as AdminOrderDetail;
+
+    vi.spyOn(siteApi, "fetchOrderDetail").mockResolvedValue({ data: makeRefundableOrder(1) });
+    vi.spyOn(siteApi, "fetchOrderDeliveries").mockResolvedValue({
+      data: [],
+      page: { next_cursor: null },
+    });
+    const saveRefundSpy = vi
+      .spyOn(siteApi, "setOrderRefundMark")
+      .mockResolvedValue({ data: makeRefundableOrder(2) } as never);
+
+    render(
+      <QueryClientProvider client={appQueryClient}>
+        <MemoryRouter>
+          <OrderDetailView orderId="ord_refund_lock" mode="sheet" />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    await user.click(await screen.findByRole("button", { name: "更多操作" }));
+    await user.click(await screen.findByRole("menuitem", { name: /标记.*退款|人工退款标记/ }));
+
+    // Background refetch bumps refund_mark.version from 1 -> 2 while modal is open.
+    act(() => {
+      appQueryClient.setQueryData(["order", "all", "ord_refund_lock"], {
+        data: makeRefundableOrder(2),
+      });
+    });
+
+    await user.type(await screen.findByPlaceholderText(/支付宝退款单号/), "测试退款");
+    await user.click(screen.getByRole("button", { name: "保存标记" }));
+
+    await waitFor(() => expect(saveRefundSpy).toHaveBeenCalledOnce());
+    expect(saveRefundSpy.mock.calls[0]![2]).toMatchObject({ version: 1 });
+  });
+
+  it("snapshots site.revision in SiteIntegrationPanel secret rotate and Client ID rename dialogs", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(epayApi, "getSiteEpay").mockResolvedValue({
+      revision: 1,
+      pid: "10001",
+      v1_enabled: false,
+      v2_enabled: false,
+      merchant_key_version: 1,
+      platform_key_version: 1,
+      public_origin: "https://pay.example.com",
+    } as never);
+    const rotateSpy = vi.spyOn(api, "rotateSiteApiSecret").mockResolvedValue({
+      data: { data: { site: makeSite("site_int_1", "集成站", 4), secret: "new-sec" } },
+      error: undefined,
+      response: Response.json({}),
+    } as never);
+    const renameSpy = vi.spyOn(api, "changeSiteClientId").mockResolvedValue({
+      data: { data: makeSite("site_int_1", "集成站", 5) },
+      error: undefined,
+      response: Response.json({}),
+    } as never);
+
+    const siteRev3 = {
+      ...makeSite("site_int_1", "集成站", 3),
+      secrets: { api_secret: true, webhook_secret: true },
+    } as unknown as Site;
+    const siteRev4 = {
+      ...makeSite("site_int_1", "集成站", 4),
+      secrets: { api_secret: true, webhook_secret: true },
+    } as unknown as Site;
+
+    const { rerender } = render(
+      <QueryClientProvider client={appQueryClient}>
+        <MemoryRouter>
+          <SiteIntegrationPanel site={siteRev3} onSiteUpdated={() => {}} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    // 1. Open rotate dialog at rev 3, bump prop to rev 4, confirm -> MUST submit rev 3.
+    const rotateButtons = await screen.findAllByRole("button", { name: "轮换" });
+    await user.click(rotateButtons[0]!);
+    rerender(
+      <QueryClientProvider client={appQueryClient}>
+        <MemoryRouter>
+          <SiteIntegrationPanel site={siteRev4} onSiteUpdated={() => {}} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await user.click(await screen.findByRole("button", { name: "确认轮换" }));
+    await waitFor(() => expect(rotateSpy).toHaveBeenCalledOnce());
+    expect((rotateSpy.mock.calls[0]![0] as { body: { revision: number } }).body.revision).toBe(3);
+
+    // Close the generated secret modal if shown.
+    const closeBtns = screen.queryAllByRole("button", { name: /关闭|知道了/ });
+    if (closeBtns.length > 0) await user.click(closeBtns[0]!);
+
+    // 2. Open rename dialog at rev 4, bump prop to rev 5, submit -> MUST submit rev 4.
+    const siteRev5 = { ...siteRev4, revision: 5 } as unknown as Site;
+    await user.click(screen.getByRole("button", { name: "修改 Client ID" }));
+    rerender(
+      <QueryClientProvider client={appQueryClient}>
+        <MemoryRouter>
+          <SiteIntegrationPanel site={siteRev5} onSiteUpdated={() => {}} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const input = await screen.findByLabelText(/新的公开 Client ID/i);
+    await user.clear(input);
+    await user.type(input, "shop-renamed-id");
+    await user.click(screen.getByRole("button", { name: /保存|确认修改/ }));
+    await waitFor(() => expect(renameSpy).toHaveBeenCalledOnce());
+    expect((renameSpy.mock.calls[0]![0] as { body: { revision: number } }).body.revision).toBe(4);
+  });
+
+  it("snapshots revision on clean-form site deletion dialog despite background refetch", async () => {
+    const user = userEvent.setup();
+    const deletableRev3 = { ...makeSite("site_del_1", "待删站", 3), deletable: true } as unknown as Site;
+    const deletableRev4 = { ...makeSite("site_del_1", "待删站", 4), deletable: true } as unknown as Site;
+
+    vi.spyOn(api, "getSite").mockResolvedValue({
+      data: { data: deletableRev3 },
+      error: undefined,
+      response: Response.json({}),
+    } as never);
+    const deleteSpy = vi.spyOn(api, "deleteSite").mockResolvedValue({
+      data: undefined,
+      error: undefined,
+      response: new Response(null, { status: 204 }),
+    } as never);
+
+    render(
+      <QueryClientProvider client={appQueryClient}>
+        <MemoryRouter initialEntries={["/sites/site_del_1/settings"]}>
+          <Routes>
+            <Route path="/sites/:clientId/settings" element={<SiteSettingsPage />} />
+            <Route path="/sites" element={<div>Sites List</div>} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    await screen.findByDisplayValue("待删站");
+    await user.click(screen.getByRole("button", { name: "删除此网站" }));
+
+    // Background refetch updates clean form revision 3 -> 4 while confirm dialog is open.
+    act(() => {
+      appQueryClient.setQueryData(["site", "site_del_1"], { data: deletableRev4 });
+    });
+
+    await user.click(await screen.findByRole("button", { name: "确认删除" }));
+    await waitFor(() => expect(deleteSpy).toHaveBeenCalledOnce());
+    expect((deleteSpy.mock.calls[0]![0] as { body: { revision: number } }).body.revision).toBe(3);
+  });
+
+  it("blocks opening stale Site A order drawer from placeholder rows while Site B filter is loading", async () => {
+    const user = userEvent.setup();
+    let resolveSiteB!: (val: { data: typeof baseOrder[]; page: { next_cursor: string | null } }) => void;
+    const siteBPending = new Promise<{ data: typeof baseOrder[]; page: { next_cursor: string | null } }>(
+      (resolve) => {
+        resolveSiteB = resolve;
+      },
+    );
+
+    const fetchOrdersSpy = vi.spyOn(siteApi, "fetchOrders").mockImplementation((_siteId, query) => {
+      if (query?.api_client_id === "site_2") return siteBPending as never;
+      return Promise.resolve({
+        data: [
+          {
+            ...baseOrder,
+            order_id: "ord_site_a_only",
+            api_client_id: "site_1",
+            site_name: "站点一",
+            product_name: "站点一专属商品",
+          },
+        ],
+        page: { next_cursor: null },
+      }) as never;
+    });
+    const detailSpy = vi.spyOn(siteApi, "fetchOrderDetail").mockResolvedValue({
+      data: baseOrder as unknown as AdminOrderDetail,
+    });
+
+    render(
+      <QueryClientProvider client={appQueryClient}>
+        <MemoryRouter initialEntries={["/orders?site=site_1"]}>
+          <Routes>
+            <Route path="/orders" element={<OrdersPage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const [siteARow] = await screen.findAllByText("站点一专属商品");
+
+    // Switch site filter to site_2 (site_2 stays pending, so site_1 row is now placeholder data).
+    await user.click(screen.getByRole("button", { name: /筛选.*网站/ }));
+    await user.click(await screen.findByText("站点二"));
+    await waitFor(() =>
+      expect(fetchOrdersSpy).toHaveBeenCalledWith(
+        null,
+        expect.objectContaining({ api_client_id: "site_2" }),
+        expect.anything(),
+      ),
+    );
+
+    // Clicking the still-rendered stale Site A row must NOT open the order drawer!
+    await user.click(siteARow!);
+    expect(detailSpy).not.toHaveBeenCalled();
+
+    resolveSiteB({ data: [], page: { next_cursor: null } });
   });
 });

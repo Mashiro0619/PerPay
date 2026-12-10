@@ -1269,6 +1269,7 @@ export function OverviewPage() {
                           data-state={isActive ? "selected" : undefined}
                           onClick={(e) => {
                             if ((e.target as HTMLElement).closest("button, a")) return;
+                            if (recentOrdersQuery.isPlaceholderData) return;
                             setActiveOrderId(row.order_id);
                           }}
                           className="h-12 cursor-pointer"
@@ -1277,8 +1278,10 @@ export function OverviewPage() {
                             <Button
                               type="button"
                               variant="link"
+                              disabled={recentOrdersQuery.isPlaceholderData}
                               onClick={(e) => {
                                 e.stopPropagation();
+                                if (recentOrdersQuery.isPlaceholderData) return;
                                 setActiveOrderId(row.order_id);
                               }}
                               className="h-auto max-w-full justify-start p-0 text-left font-medium text-foreground"
@@ -1340,7 +1343,10 @@ export function OverviewPage() {
                       key={row.order_id}
                       type="button"
                       variant="ghost"
-                      onClick={() => setActiveOrderId(row.order_id)}
+                      disabled={recentOrdersQuery.isPlaceholderData}
+                      onClick={() => {
+                        if (!recentOrdersQuery.isPlaceholderData) setActiveOrderId(row.order_id);
+                      }}
                       className="flex h-auto w-full items-center justify-between gap-3 rounded-none px-4 py-3 text-left font-normal whitespace-normal hover:bg-muted/45"
                     >
                       <div className="flex min-w-0 flex-1 flex-col gap-0.5">

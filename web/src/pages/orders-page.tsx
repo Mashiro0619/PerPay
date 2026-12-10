@@ -516,7 +516,9 @@ export function OrdersPage() {
           getRowId={(r) => r.order_id}
           loading={query.isPending}
           activeRowId={activeOrderId}
-          onRowClick={(row) => setActiveOrderId(row.order_id)}
+          onRowClick={(row) => {
+            if (!query.isPlaceholderData) setActiveOrderId(row.order_id);
+          }}
           rowClassName="h-auto"
           cellClassName="h-auto py-2.5"
           sortBy={sortBy}

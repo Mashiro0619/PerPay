@@ -90,11 +90,20 @@ export function AccountDetailPage() {
   );
   const keyBusy = keyAction !== null;
   const [rotateKeyOpen, setRotateKeyOpen] = useState(false);
+  const [rotateKeyTarget, setRotateKeyTarget] = useState<{
+    revision: number;
+    fingerprint: string;
+  } | null>(null);
   const [activateOpen, setActivateOpen] = useState(false);
+  const [activateTarget, setActivateTarget] = useState<{
+    revision: number;
+    changeId: string;
+  } | null>(null);
   const [activatePubKey, setActivatePubKey] = useState("");
   const [publicKeyOpen, setPublicKeyOpen] = useState(false);
   const [qrZoomOpen, setQrZoomOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteRevision, setDeleteRevision] = useState<number | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [editingPlatformKey, setEditingPlatformKey] = useState(false);
   const [baseRevision, setBaseRevision] = useState<number | null>(null);
@@ -131,11 +140,14 @@ export function AccountDetailPage() {
 
   useEffect(() => {
     setRotateKeyOpen(false);
+    setRotateKeyTarget(null);
     setActivateOpen(false);
+    setActivateTarget(null);
     setActivatePubKey("");
     setPublicKeyOpen(false);
     setQrZoomOpen(false);
     setDeleteOpen(false);
+    setDeleteRevision(null);
     setEditingPlatformKey(false);
   }, [accountId]);
 
@@ -338,7 +350,7 @@ export function AccountDetailPage() {
     if (!account) return;
     setKeyAction("generate");
     try {
-      const previousRevision = account.revision;
+      const previousRevision = baseRevision ?? account.revision;
       const res = await result(
         api.generateAlipayAccountApplicationKey({
           path: { accountId: account.id },
@@ -362,26 +374,28 @@ export function AccountDetailPage() {
   };
 
   const handleStartRotateKey = async () => {
-    if (!account?.application_key_fingerprint) return;
+    const fingerprint = rotateKeyTarget?.fingerprint ?? account?.application_key_fingerprint;
+    if (!account || !fingerprint) return;
     setKeyAction("rotate");
     try {
       const changeId =
         typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
           ? crypto.randomUUID()
           : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-      const previousRevision = account.revision;
+      const previousRevision = rotateKeyTarget?.revision ?? baseRevision ?? account.revision;
       const res = await result(
         api.regenerateAlipayAccountApplicationKey({
           path: { accountId: account.id },
           body: {
             revision: previousRevision,
             change_id: changeId,
-            base_fingerprint: account.application_key_fingerprint,
+            base_fingerprint: fingerprint,
           },
         }),
       );
       applyAccount(res.data, true, previousRevision);
       setRotateKeyOpen(false);
+      setRotateKeyTarget(null);
       toast.add({
         title: res.data.pending_application_key ? "已生成待启用新密钥" : "已更换应用密钥对",
         description: res.data.pending_application_key
@@ -404,7 +418,7 @@ export function AccountDetailPage() {
     if (!account?.pending_application_key) return;
     setKeyAction("discard");
     try {
-      const previousRevision = account.revision;
+      const previousRevision = baseRevision ?? account.revision;
       const res = await result(
         api.discardAlipayAccountApplicationKey({
           path: { accountId: account.id },
@@ -428,16 +442,17 @@ export function AccountDetailPage() {
   };
 
   const handleActivatePending = async () => {
-    if (!account?.pending_application_key || !activatePubKey.trim()) return;
+    const changeId = activateTarget?.changeId ?? account?.pending_application_key?.change_id;
+    if (!account || !changeId || !activatePubKey.trim()) return;
     setKeyAction("activate");
     try {
-      const previousRevision = account.revision;
+      const previousRevision = activateTarget?.revision ?? baseRevision ?? account.revision;
       const res = await result(
         api.activateAlipayAccountApplicationKey({
           path: { accountId: account.id },
           body: {
             revision: previousRevision,
-            change_id: account.pending_application_key.change_id,
+            change_id: changeId,
             platform_public_key: activatePubKey.trim(),
           },
         }),
@@ -458,6 +473,7 @@ export function AccountDetailPage() {
         );
       }
       setActivateOpen(false);
+      setActivateTarget(null);
       setActivatePubKey("");
       toast.add({ title: "新应用密钥验证通过并已启用", type: "success" });
     } catch (err) {
@@ -478,7 +494,7 @@ export function AccountDetailPage() {
       await result(
         api.deleteAlipayAccount({
           path: { accountId: account.id },
-          body: { revision: baseRevision ?? account.revision },
+          body: { revision: deleteRevision ?? baseRevision ?? account.revision },
         }),
       );
       const deletedId = account.id;
@@ -911,7 +927,11 @@ export function AccountDetailPage() {
                       size="sm"
                       disabled={mutationBusy}
                       onClick={() => {
-                        if (account.application_public_key) {
+                        if (account.application_public_key && account.application_key_fingerprint) {
+                          setRotateKeyTarget({
+                            revision: baseRevision ?? account.revision,
+                            fingerprint: account.application_key_fingerprint,
+                          });
                           setRotateKeyOpen(true);
                         } else {
                           void handleGenerateKey();
@@ -965,6 +985,10 @@ export function AccountDetailPage() {
                         size="sm"
                         disabled={mutationBusy}
                         onClick={() => {
+                          setActivateTarget({
+                            revision: baseRevision ?? account.revision,
+                            changeId: pendingKey.change_id,
+                          });
                           setActivatePubKey("");
                           setActivateOpen(true);
                         }}
@@ -1096,7 +1120,10 @@ export function AccountDetailPage() {
                   variant="destructive"
                   size="sm"
                   disabled={!account.deletable || mutationBusy}
-                  onClick={() => setDeleteOpen(true)}
+                  onClick={() => {
+                    setDeleteRevision(baseRevision ?? account.revision);
+                    setDeleteOpen(true);
+                  }}
                 >
                   <Trash2Icon data-icon="inline-start" aria-hidden="true" />
                   删除收款账号
@@ -1140,7 +1167,15 @@ export function AccountDetailPage() {
           </DialogContent>
         </Dialog>
 
-        <Dialog open={activateOpen} onOpenChange={(o) => !keyBusy && setActivateOpen(o)}>
+        <Dialog
+          open={activateOpen}
+          onOpenChange={(o) => {
+            if (!keyBusy) {
+              setActivateOpen(o);
+              if (!o) setActivateTarget(null);
+            }
+          }}
+        >
           <DialogContent data-private-surface="" className="sm:max-w-lg">
             <DialogHeader className="min-w-0 pr-8">
               <DialogTitle className="leading-snug">验证并启用新应用密钥</DialogTitle>
@@ -1206,7 +1241,10 @@ export function AccountDetailPage() {
 
         <ConfirmDialog
           open={rotateKeyOpen}
-          onOpenChange={setRotateKeyOpen}
+          onOpenChange={(open) => {
+            setRotateKeyOpen(open);
+            if (!open) setRotateKeyTarget(null);
+          }}
           title="更换应用密钥对"
           description="系统将先生成一组待启用新密钥，当前线上收款不会中断。你需要将新应用公钥上传至支付宝开放平台，再点击「验证并启用」完成切换。"
           confirmLabel="生成新密钥"
@@ -1216,7 +1254,10 @@ export function AccountDetailPage() {
 
         <ConfirmDialog
           open={deleteOpen}
-          onOpenChange={setDeleteOpen}
+          onOpenChange={(open) => {
+            setDeleteOpen(open);
+            if (!open) setDeleteRevision(null);
+          }}
           title={`删除收款账号「${account.name}」`}
           description="确认删除此收款账号及其本地加密私钥？"
           confirmLabel="确认删除"

@@ -135,6 +135,7 @@ export function OrderDetailView({
   const [reverseMatchId, setReverseMatchId] = useState<string | null>(null);
   const [reversing, setReversing] = useState(false);
   const [refundOpen, setRefundOpen] = useState(false);
+  const [refundBaseVersion, setRefundBaseVersion] = useState<number | null>(null);
   const [refundMarked, setRefundMarked] = useState(false);
   const [refundNote, setRefundNote] = useState("");
   const [refundSaving, setRefundSaving] = useState(false);
@@ -150,6 +151,7 @@ export function OrderDetailView({
     setManualOpen(false);
     setReverseMatchId(null);
     setRefundOpen(false);
+    setRefundBaseVersion(null);
     setRedeliverId(null);
     setJsonOpen(false);
     setNoteExpanded(false);
@@ -374,31 +376,34 @@ export function OrderDetailView({
   };
 
   const openRefundDialog = () => {
+    setRefundBaseVersion(order.refund_mark.version);
     setRefundMarked(order.refund_mark.marked);
     setRefundNote(order.refund_mark.note ?? "");
     setRefundOpen(true);
   };
 
   const handleSaveRefundMark = async () => {
-    if (staleOrder) return;
+    if (staleOrder || refundBaseVersion === null) return;
     const targetOrderId = order.order_id;
+    const expectedVersion = refundBaseVersion;
     setRefundSaving(true);
     try {
       const opId = getOpKey({
         kind: "refund-mark",
         orderId: targetOrderId,
-        version: order.refund_mark.version,
+        version: expectedVersion,
         marked: refundMarked,
         note: refundNote.trim(),
       });
       await setOrderRefundMark(siteId, targetOrderId, {
         operation_id: opId,
-        version: order.refund_mark.version,
+        version: expectedVersion,
         marked: refundMarked,
         note: refundNote.trim() || undefined,
       });
       toast.add({ title: refundMarked ? "已标记为已退款" : "已取消退款标记", type: "success" });
       setRefundOpen(false);
+      setRefundBaseVersion(null);
       getOpKey.reset();
       await refreshOperationalData();
     } catch (err) {

@@ -129,13 +129,14 @@ export function SiteIntegrationPanel({
   const [protocol, setProtocol] = useState<IntegrationProtocol>("native");
   const [secretModal, setSecretModal] = useState<SecretModalState | null>(null);
   const [rotateTarget, setRotateTarget] = useState<
-    | { kind: "api_secret" | "webhook_secret"; label: string }
-    | { kind: EpaySecret; label: string }
+    | { kind: "api_secret" | "webhook_secret"; label: string; revision: number }
+    | { kind: EpaySecret; label: string; revision: number }
     | null
   >(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
   const [renameOpen, setRenameOpen] = useState(false);
+  const [renameBaseRevision, setRenameBaseRevision] = useState<number | null>(null);
   const [nextApiClientId, setNextApiClientId] = useState(site.api_client_id ?? site.client_id);
   const [renameError, setRenameError] = useState<string | null>(null);
   const [renaming, setRenaming] = useState(false);
@@ -242,7 +243,7 @@ export function SiteIntegrationPanel({
     setBusyKey(rotateTarget.kind);
     try {
       if (rotateTarget.kind === "api_secret") {
-        const previousRevision = site.revision;
+        const previousRevision = rotateTarget.revision;
         const res = await result(
           api.rotateSiteApiSecret({
             path: { clientId: site.client_id },
@@ -256,7 +257,7 @@ export function SiteIntegrationPanel({
           notice: "旧密钥已立即失效，请同步更新业务网站配置。",
         });
       } else if (rotateTarget.kind === "webhook_secret") {
-        const previousRevision = site.revision;
+        const previousRevision = rotateTarget.revision;
         const res = await result(
           api.rotateSiteWebhookSecret({
             path: { clientId: site.client_id },
@@ -274,7 +275,7 @@ export function SiteIntegrationPanel({
         const rotated = await rotateEpaySecret(
           site.client_id,
           rotateTarget.kind,
-          epay.revision,
+          rotateTarget.revision,
           controller.signal,
         );
         queryClient.setQueryData(siteEpayKey(site.client_id), rotated.configuration);
@@ -333,7 +334,7 @@ export function SiteIntegrationPanel({
     setRenaming(true);
     setRenameError(null);
     try {
-      const previousRevision = site.revision;
+      const previousRevision = renameBaseRevision ?? site.revision;
       const opId = getOpKey({ clientId: site.client_id, revision: previousRevision, trimmed });
       const res = await result(
         api.changeSiteClientId({
@@ -349,6 +350,7 @@ export function SiteIntegrationPanel({
       ]);
       toast.add({ title: "公开 API Client ID 已更新", type: "success" });
       setRenameOpen(false);
+      setRenameBaseRevision(null);
     } catch (err) {
       setRenameError(err instanceof Error ? err.message : "修改失败。");
     } finally {
@@ -499,6 +501,7 @@ export function SiteIntegrationPanel({
                   onClick={() => {
                     setNextApiClientId(publicClientId);
                     setRenameError(null);
+                    setRenameBaseRevision(site.revision);
                     setRenameOpen(true);
                   }}
                 >
@@ -550,7 +553,11 @@ export function SiteIntegrationPanel({
                     size="xs"
                     disabled={busyKey !== null}
                     onClick={() =>
-                      setRotateTarget({ kind: "api_secret", label: "API 签名密钥" })
+                      setRotateTarget({
+                        kind: "api_secret",
+                        label: "API 签名密钥",
+                        revision: site.revision,
+                      })
                     }
                   >
                     <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
@@ -595,7 +602,11 @@ export function SiteIntegrationPanel({
                     size="xs"
                     disabled={busyKey !== null}
                     onClick={() =>
-                      setRotateTarget({ kind: "webhook_secret", label: "回调通知密钥" })
+                      setRotateTarget({
+                        kind: "webhook_secret",
+                        label: "回调通知密钥",
+                        revision: site.revision,
+                      })
                     }
                   >
                     <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
@@ -662,7 +673,13 @@ export function SiteIntegrationPanel({
                   variant="ghost"
                   size="xs"
                   disabled={busyKey !== null}
-                  onClick={() => setRotateTarget({ kind: "epay_v1", label: "V1 商户密钥" })}
+                  onClick={() =>
+                    setRotateTarget({
+                      kind: "epay_v1",
+                      label: "V1 商户密钥",
+                      revision: epay.revision,
+                    })
+                  }
                 >
                   <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
                   轮换
@@ -746,7 +763,13 @@ export function SiteIntegrationPanel({
                       variant="ghost"
                       size="xs"
                       disabled={busyKey !== null}
-                      onClick={() => setRotateTarget({ kind: item.key, label: item.label })}
+                      onClick={() =>
+                        setRotateTarget({
+                          kind: item.key,
+                          label: item.label,
+                          revision: epay.revision,
+                        })
+                      }
                     >
                       <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
                       轮换
