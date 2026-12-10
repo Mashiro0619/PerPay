@@ -305,6 +305,30 @@ describe("multi-account HTTP payment readiness", () => {
     } finally { f.close(); }
   });
 
+  it("keeps checkout, QR, and checks available while a compensation scan continues, but not for real errors or stale coverage", async () => {
+    const f = await httpFixture();
+    try {
+      const site = f.site("补扫期间收银台", fixed(f.first.id));
+      const created = await f.admin("test-payments", "POST", { api_client_id: site.clientId, amount_cents: 2000, test_payment_id: randomUUID() });
+      assert.equal(created.status, 201);
+      const token = (await created.json() as { data: { checkout: { token: string } } }).data.checkout.token;
+      const path = `/api/public/v1/checkouts/${token}`;
+      const statuses = async () => [
+        (await f.app.request(path)).status,
+        (await f.app.request(`${path}/qr.svg`)).status,
+        (await f.app.request(`${path}/check`, { method: "POST", headers: { origin: f.config.publicOrigin, "content-type": "application/json" }, body: "{}" })).status,
+      ];
+      f.health.set(f.first.id, { state: "catching_up", lastErrorCode: "compensation_continuation", age: 8_000 });
+      assert.deepEqual(await statuses(), [200, 200, 200]);
+      f.health.set(f.first.id, { state: "catching_up", lastErrorCode: "compensation_continuation", age: 60_001 });
+      assert.deepEqual(await statuses(), [503, 503, 503]);
+      for (const lastErrorCode of ["normal_continuation", "request_budget_exhausted", "offline"]) {
+        f.health.set(f.first.id, { state: "catching_up", lastErrorCode, age: 8_000 });
+        assert.deepEqual(await statuses(), [503, 503, 503], lastErrorCode);
+      }
+    } finally { f.close(); }
+  });
+
   it("lists and summarizes conflicts and unmatched income across all accounts with scope-bound pagination", async () => {
     const f = await httpFixture();
     try {
@@ -353,6 +377,7 @@ async function httpFixture() {
   const headers = { cookie: `perpay_session=${session.sessionToken}; perpay_csrf=${session.csrfToken}`, "x-csrf-token": session.csrfToken, origin: config.publicOrigin, "content-type": "application/json" };
   const health = () => ({ state: "healthy" as const, enabled: true, inFlight: false, lastAttemptAt: f.clock(), lastSuccessAt: f.clock(), lastErrorCode: null, consecutiveFailures: 0 });
   const checked: string[] = [], scanned: string[] = [];
+  const accountHealth = new Map<string, { state: "catching_up"; lastErrorCode: string; age: number }>();
   const scans = new Map<string, { id: string; state: "COMPLETED"; requested_at: string; started_at: string; finished_at: string; next_attempt_at: null; outcome: "COMPLETED"; error_code: null; ingest_run_id: null }>();
   const { RuntimeSettingsService } = await import("../src/settings/service.ts");
   const settings = new RuntimeSettingsService({ store: f.settings, alipayAccounts: f.accounts });
@@ -360,7 +385,8 @@ async function httpFixture() {
     ledger: new LedgerStore(f.database), reconciliation: new ReconciliationStore(f.database), startedAt: new Date(f.clock()), clock: f.clock,
     runtimeStatus: () => ({ configured: f.store.snapshots().some(account => account.enabled && account.configured), transitioning: false,
       paymentRevision: f.settings.instanceSnapshot().paymentRevision, activeProviderAccountKey: null, scanIntervalMilliseconds: 10_000, maximumSuccessAgeMilliseconds: 60_000 }),
-    accountHealth: id => ({ state: f.unavailable.has(id) ? "degraded" : "healthy", lastSuccessAt: f.clock(), lastErrorCode: f.unavailable.has(id) ? "offline" : null,
+    accountHealth: id => ({ state: accountHealth.get(id)?.state ?? (f.unavailable.has(id) ? "degraded" : "healthy"), lastSuccessAt: f.clock() - (accountHealth.get(id)?.age ?? 0),
+      lastErrorCode: accountHealth.get(id)?.lastErrorCode ?? (f.unavailable.has(id) ? "offline" : null),
       collectionReady: !f.unavailable.has(id) && f.store.snapshot(id).enabled }),
     ledgerHealth: health, reconciliationHealth: () => ({ ...health(), pendingOrders: 0, continuationPending: false }),
     ledgerManualScan: id => ({ available: !!id, unavailable_reason: id ? null : "not_configured", request: id ? scans.get(id) ?? null : null }),
@@ -368,7 +394,7 @@ async function httpFixture() {
     requestCheckoutVerification: id => { checked.push(id); return { id: randomUUID(), state: "COMPLETED", requested_at: new Date(f.clock()).toISOString(), retry_after_seconds: 0 }; },
   });
   const admin = (path: string, method = "GET", body?: unknown) => app.request("/api/admin/v1/" + path, { method, headers, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
-  return { ...f, config, identity, app, admin, checked, scanned };
+  return { ...f, config, identity, app, admin, checked, scanned, health: accountHealth };
 }
 
 interface IssuePageJson { data: { provider_account_key: string }[]; page: { next_cursor: string | null } }
