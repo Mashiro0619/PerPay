@@ -244,6 +244,10 @@ export class RuntimeController {
     return this.#accountHealthFromSnapshot(accountId, account);
   }
 
+  accountHealthForSnapshot(account: AlipayAccountSnapshot): AccountRuntimeHealth {
+    return this.#accountHealthFromSnapshot(account.id, account);
+  }
+
   accountHealthMap(): ReadonlyMap<string, AccountRuntimeHealth> {
     const result = new Map<string, AccountRuntimeHealth>();
     for (const account of this.#accounts()) {

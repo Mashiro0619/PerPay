@@ -110,7 +110,7 @@ interface ReturnUrlDecision {
 export interface OrderAccountOptions {
   readonly accounts: () => readonly AlipayAccountSnapshot[];
   readonly accountNames?: () => ReadonlyMap<string, string>;
-  readonly available?: (accountId: string) => boolean;
+  readonly available?: (accountId: string, account?: AlipayAccountSnapshot) => boolean;
   readonly random?: () => number;
 }
 

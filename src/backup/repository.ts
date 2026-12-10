@@ -280,7 +280,7 @@ export function deleteLocalBackupArtifact(
   }
   assertNoSqliteSidecars(path);
   assertFileIdentity(path, identity, "backup artifact");
-  const createdAt = backupCreatedAt(backupName);
+  const createdAt = backupCreatedAtOrRaw(backupName);
   unlinkSync(path);
   rmSync(`${path}${RESTORE_SAFETY_BACKUP_SUFFIX}`, { force: true });
   syncDirectory(directory);
@@ -299,7 +299,7 @@ export function deleteLocalBackupArtifact(
 function listLocalBackupReferences(
   backupDirectory: string,
   now: number,
-  allowFutureTimestamp = false,
+  allowInvalidTimestamp = false,
 ): readonly LocalBackupReference[] {
   const directory = ensureBackupDirectory(backupDirectory);
   const names = readdirSync(directory)
@@ -312,8 +312,12 @@ function listLocalBackupReferences(
     if (match === null || match[1] === undefined || basename(name) !== name) {
       throw new TypeError("backup name is invalid");
     }
+    if (allowInvalidTimestamp) {
+      const canonical = parseBackupFilenameTimestamp(match[1]);
+      return Object.freeze({ name, createdAt: canonical ?? match[1] });
+    }
     const createdAt = parseFilenameTimestamp(match[1]);
-    if (!allowFutureTimestamp && createdAt > now) {
+    if (createdAt > now) {
       throw new Error("backup timestamp is ahead of the current clock");
     }
     return Object.freeze({ name, createdAt: new Date(createdAt).toISOString() });
@@ -511,9 +515,13 @@ export function recoverInterruptedBackupFiles(backupDirectory: string): readonly
 }
 
 export function hasInterruptedBackupFiles(backupDirectory: string): boolean {
-  const directory = ensureBackupDirectory(backupDirectory);
-  return readdirSync(directory).some((name) =>
-    TEMPORARY_BACKUP_PATTERN.test(name) || TEMPORARY_STATE_PATTERN.test(name));
+  try {
+    return readdirSync(resolve(backupDirectory)).some((name) =>
+      TEMPORARY_BACKUP_PATTERN.test(name) || TEMPORARY_STATE_PATTERN.test(name));
+  } catch (error) {
+    if (isFileSystemError(error, "ENOENT")) return false;
+    throw error;
+  }
 }
 
 export function hasPublishedBackupFiles(backupDirectory: string): boolean {
@@ -578,7 +586,9 @@ function inspectLocalBackupWithIdentity(
         );
       }
     }
-    assertDatabaseIntegrity(database, "backup failed application integrity checks");
+    assertDatabaseIntegrity(database, "backup failed application integrity checks", {
+      allowRecoverableAdminAccess: true,
+    });
     const schema = database.prepare("SELECT max(version) AS version FROM schema_migrations").get() as
       | { version: bigint | number | null }
       | undefined;
@@ -698,12 +708,12 @@ function parseFilenameTimestamp(value: string): number {
   return Date.parse(canonical);
 }
 
-function backupCreatedAt(name: string): string {
+function backupCreatedAtOrRaw(name: string): string {
   const match = LOCAL_BACKUP_NAME_PATTERN.exec(name);
   if (match === null || match[1] === undefined) {
     throw new TypeError("backup name is invalid");
   }
-  return new Date(parseFilenameTimestamp(match[1])).toISOString();
+  return parseBackupFilenameTimestamp(match[1]) ?? match[1];
 }
 
 function formatArtifactError(error: unknown): string {
@@ -715,8 +725,13 @@ function compareBackupsNewestFirst(
   left: LocalBackupReference,
   right: LocalBackupReference,
 ): number {
-  return Date.parse(right.createdAt) - Date.parse(left.createdAt) ||
-    compareCodeUnits(right.name, left.name);
+  const leftMs = Date.parse(left.createdAt);
+  const rightMs = Date.parse(right.createdAt);
+  const leftValid = Number.isFinite(leftMs);
+  const rightValid = Number.isFinite(rightMs);
+  if (leftValid && rightValid && rightMs !== leftMs) return rightMs - leftMs;
+  if (leftValid !== rightValid) return leftValid ? -1 : 1;
+  return compareCodeUnits(right.name, left.name);
 }
 
 function compareCodeUnits(left: string, right: string): number {

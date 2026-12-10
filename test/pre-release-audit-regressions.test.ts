@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import {
   copyFileSync,
   existsSync,
@@ -7,6 +7,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -19,6 +20,12 @@ import { AlipayAccountService, AlipayAccountStore } from "../src/alipay-accounts
 import { serializeAuditContext } from "../src/audit/context.ts";
 import { queryAuditEvents } from "../src/audit/query.ts";
 import { createAsyncBackupHealthProvider } from "../src/backup/health.ts";
+import {
+  deleteLocalBackupArtifact,
+  inspectLocalBackup,
+  listLocalBackupArtifacts,
+  pruneLocalBackups,
+} from "../src/backup/repository.ts";
 import { inspectBackupHealth, runBackupCommand } from "../src/backup/runner.ts";
 import { AppDatabase } from "../src/database/database.ts";
 import { archiveIdentityDigest, findArchivedOrderForRequest } from "../src/database/archived-keys.ts";
@@ -39,10 +46,14 @@ import { normalizeProviderIdentity, semanticFingerprint } from "../src/ledger/mo
 import { LedgerStore } from "../src/ledger/store.ts";
 import { PRODUCTION_PROVIDER_ENDPOINT } from "../src/settings/model.ts";
 import { WebhookStore } from "../src/notifications/store.ts";
+import { collectionCandidates } from "../src/orders/account-allocation.ts";
 import { digestIdempotencyKey } from "../src/orders/model.ts";
 import { OrderService } from "../src/orders/service.ts";
 import { ReconciliationStore } from "../src/reconciliation/store.ts";
 import { RuntimeController } from "../src/runtime/controller.ts";
+import { signApiRequest } from "../src/security/api-signature.ts";
+import { RuntimeSecretCipher } from "../src/settings/crypto.ts";
+import { ensureRuntimeMasterKeyGuard } from "../src/settings/master-key-guard.ts";
 import { RuntimeSettingsStore } from "../src/settings/store.ts";
 import { keyAudit, keyMaster, platformPem, privatePem } from "./application-key-fixture.ts";
 import { HTTP_TEST_ADMIN_PASSWORD } from "./http-fixture.ts";
@@ -1709,6 +1720,9 @@ describe("pre-release audit regressions", () => {
     const dataDir = tempDir("perpay-reg-health-data-");
     const backupDir = tempDir("perpay-reg-health-bak-");
     const db = await AppDatabase.open(join(dataDir, "perpay.sqlite3"), { masterKey: keyMaster });
+    db.write((connection) => {
+      ensureRuntimeMasterKeyGuard(connection, new RuntimeSecretCipher(keyMaster, db.instanceId()));
+    });
     const now = Date.now();
     try {
       const backup = await createOperationalBackup({ dataDirectory: dataDir, backupDirectory: backupDir, now });
@@ -1767,6 +1781,496 @@ describe("pre-release audit regressions", () => {
       assert.equal(lockedHealth.ok, false);
     } finally {
       db.close();
+    }
+  });
+
+  it("keeps read-only backup health side-effect free and isolates invalid-calendar-date filenames", async () => {
+    const missingBackupDir = join(tempDir("perpay-reg-ro-health-"), "never-created");
+    const syncHealth = inspectBackupHealth(
+      { backupDirectory: missingBackupDir, intervalMilliseconds: 86_400_000, keepCount: 7 },
+      Date.now(),
+    );
+    assert.equal(syncHealth.ok, false);
+    assert.equal(existsSync(missingBackupDir), false, "inspectBackupHealth must not create missing dir");
+
+    const cliHealthCode = await captureStdout(async () => {
+      const code = await runBackupCommand(["health"], {
+        PERPAY_DATA_DIR: tempDir("perpay-reg-ro-data-"),
+        PERPAY_BACKUP_DIR: missingBackupDir,
+      });
+      assert.equal(code, 1);
+    });
+    assert.ok(cliHealthCode.length > 0);
+    assert.equal(existsSync(missingBackupDir), false, "CLI backup-runner health must not create missing dir");
+
+    // Plant an invalid calendar date filename (2026-02-31) alongside a valid backup.
+    const dataDir = tempDir("perpay-reg-bad-date-data-");
+    const backupDir = tempDir("perpay-reg-bad-date-bak-");
+    const db = await AppDatabase.open(join(dataDir, "perpay.sqlite3"), { masterKey: keyMaster });
+    db.write((connection) => {
+      ensureRuntimeMasterKeyGuard(connection, new RuntimeSecretCipher(keyMaster, db.instanceId()));
+    });
+    const now = Date.now();
+    try {
+      const validBackup = await createOperationalBackup({
+        dataDirectory: dataDir,
+        backupDirectory: backupDir,
+        now,
+      });
+      const invalidDateName = `perpay.sqlite3.backup-2026-02-31T00-00-00.000Z-${randomUUID()}.sqlite3`;
+      const invalidDatePath = join(backupDir, invalidDateName);
+      writeFileSync(invalidDatePath, "not-a-valid-date-backup", { mode: 0o600 });
+
+      const artifacts = listLocalBackupArtifacts(backupDir, now + 1_000);
+      assert.equal(artifacts.length, 2);
+      const validArtifact = artifacts.find((a) => a.name === validBackup.name);
+      const invalidArtifact = artifacts.find((a) => a.name === invalidDateName);
+      assert.equal(validArtifact?.status, "verified");
+      assert.equal(invalidArtifact?.status, "invalid");
+      assert.ok(invalidArtifact?.sha256);
+
+      // Retention must also survive invalid calendar date filenames without crashing.
+      const pruned = pruneLocalBackups(
+        backupDir,
+        7,
+        now + 1_000,
+        validBackup.name,
+        validBackup.instanceId ?? undefined,
+      );
+      assert.equal(pruned.kept.some((k) => k.name === validBackup.name), true);
+      assert.equal(pruned.blocked.some((b) => b.name === invalidDateName), true);
+
+      // Explicit operator deletion of the invalid-calendar-date artifact must succeed cleanly.
+      const deleted = deleteLocalBackupArtifact(backupDir, invalidDateName, invalidArtifact!.sha256!);
+      assert.equal(deleted.name, invalidDateName);
+      assert.equal(existsSync(invalidDatePath), false);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("aligns CLI and async backup health with restore preflight (future filename, bitflip, masterKey, instance mismatch)", async () => {
+    const dataDir = tempDir("perpay-reg-health-parity-data-");
+    const backupDir = tempDir("perpay-reg-health-parity-bak-");
+    const db = await AppDatabase.open(join(dataDir, "perpay.sqlite3"), { masterKey: keyMaster });
+    db.write((connection) => {
+      ensureRuntimeMasterKeyGuard(connection, new RuntimeSecretCipher(keyMaster, db.instanceId()));
+    });
+    const now = Date.now();
+    try {
+      const backup = await createOperationalBackup({
+        dataDirectory: dataDir,
+        backupDirectory: backupDir,
+        now,
+      });
+      const writeState = (overrides: Record<string, unknown> = {}) => {
+        writeFileSync(
+          join(backupDir, "perpay-local-backup-state.json"),
+          `${JSON.stringify({
+            version: 2,
+            intervalMilliseconds: 86_400_000,
+            keepCount: 7,
+            lastAttemptAt: now,
+            lastSuccessAt: now,
+            lastErrorAt: null,
+            lastErrorStage: null,
+            backupName: backup.name,
+            backupRequired: false,
+            backupSha256: backup.sha256,
+            backupSizeBytes: backup.sizeBytes,
+            instanceId: backup.instanceId,
+            schemaVersion: backup.schemaVersion,
+            retainedCount: 1,
+            ...overrides,
+          })}\n`,
+          { mode: 0o600 },
+        );
+      };
+      writeState();
+
+      // 1. Future-dated backup filename must report backup_available: false even when state.lastSuccessAt <= now.
+      const futureHealth = inspectBackupHealth(
+        { dataDirectory: dataDir, backupDirectory: backupDir, intervalMilliseconds: 86_400_000, keepCount: 7 },
+        now - 10_000,
+      );
+      assert.equal(futureHealth.backup_available, false);
+      assert.equal(futureHealth.ok, false);
+
+      // 2. Async provider with WRONG masterKey must report backup_available: false, ok: false!
+      const wrongMasterKey = Buffer.alloc(32, 0x77);
+      const wrongKeyProvider = createAsyncBackupHealthProvider(
+        { dataDirectory: dataDir, backupDirectory: backupDir, masterKey: wrongMasterKey, intervalMilliseconds: 86_400_000, keepCount: 7 },
+        { clock: () => now + 1_000 },
+      );
+      const wrongKeyHealth = await wrongKeyProvider();
+      assert.equal(wrongKeyHealth.backup_available, false);
+      assert.equal(wrongKeyHealth.ok, false);
+
+      // 3. Async provider with MATCHING masterKey must report healthy + content_verified_at!
+      const rightKeyProvider = createAsyncBackupHealthProvider(
+        { dataDirectory: dataDir, backupDirectory: backupDir, masterKey: keyMaster, intervalMilliseconds: 86_400_000, keepCount: 7 },
+        { clock: () => now + 1_000 },
+      );
+      const rightKeyHealth = await rightKeyProvider();
+      assert.equal(rightKeyHealth.backup_available, true);
+      assert.equal(rightKeyHealth.ok, true);
+      assert.equal(typeof rightKeyHealth.content_verified_at, "number");
+
+      // 4. HTTP currentBackupHealth must force backup_available: false when instance_matches === false.
+      const f = await createSitePaymentFixture();
+      try {
+        const login = await f.identity.login(HTTP_TEST_ADMIN_PASSWORD);
+        const cookie = `perpay_session=${login.sessionToken}`;
+        const app = createApp({
+          ...f,
+          startedAt: new Date(now),
+          backupHealth: async () => ({
+            ...rightKeyHealth,
+            instance_id: "e".repeat(32), // foreign instance
+            backup_available: true,
+            ok: true,
+          }),
+        });
+        const statusRes = await app.request("/api/admin/v1/system/status", { headers: { cookie } });
+        assert.equal(statusRes.status, 200);
+        const body = (await statusRes.json()) as {
+          data: { backup: { ok: boolean; instance_matches: boolean; backup_available: boolean } };
+        };
+        assert.equal(body.data.backup.instance_matches, false);
+        assert.equal(body.data.backup.ok, false);
+        assert.equal(body.data.backup.backup_available, false);
+      } finally {
+        f.close();
+      }
+
+      // 5. CLI `backup-runner health` must detect same-size in-place bitflip corruption and exit 1.
+      const backupPath = join(backupDir, backup.name);
+      const originalBytes = readFileSync(backupPath);
+      const corruptedBytes = Buffer.from(originalBytes);
+      corruptedBytes[corruptedBytes.length - 1] = corruptedBytes[corruptedBytes.length - 1]! ^ 0xff;
+      writeFileSync(backupPath, corruptedBytes, { mode: 0o600 });
+
+      let cliExitCode = 0;
+      const cliOut = await captureStdout(async () => {
+        cliExitCode = await runBackupCommand(["health"], {
+          PERPAY_DATA_DIR: dataDir,
+          PERPAY_BACKUP_DIR: backupDir,
+        });
+      });
+      assert.equal(cliExitCode, 1);
+      const parsedCli = JSON.parse(cliOut) as { ok: boolean; backup_available: boolean };
+      assert.equal(parsedCli.ok, false);
+      assert.equal(parsedCli.backup_available, false);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("defers onBeforePublish until after current-DB quarantine copy completes", async () => {
+    const dataDir = tempDir("perpay-reg-quarantine-order-data-");
+    const backupDir = tempDir("perpay-reg-quarantine-order-bak-");
+    const dbPath = join(dataDir, "perpay.sqlite3");
+    const db = await AppDatabase.open(dbPath, { masterKey: keyMaster });
+    db.write((connection) => {
+      ensureRuntimeMasterKeyGuard(connection, new RuntimeSecretCipher(keyMaster, db.instanceId()));
+    });
+    const now = Date.now();
+    const backup = await createOperationalBackup({
+      dataDirectory: dataDir,
+      backupDirectory: backupDir,
+      now,
+    });
+    db.close();
+
+    let quarantinePresentBeforePublish = false;
+    restoreOperationalBackup({
+      dataDirectory: dataDir,
+      backupDirectory: backupDir,
+      backupName: backup.name,
+      expectedSha256: backup.sha256,
+      masterKey: keyMaster,
+      confirmReplaceCurrentDatabase: true,
+      preserveCurrentDatabase: true,
+      now: now + 5_000,
+      onBeforePublish: () => {
+        quarantinePresentBeforePublish = readdirSync(dataDir).some((name) =>
+          name.startsWith("perpay.sqlite3.before-restore-"),
+        );
+      },
+    });
+    assert.equal(
+      quarantinePresentBeforePublish,
+      true,
+      "onBeforePublish must run only after the safety quarantine copy is durable",
+    );
+  });
+
+  it("blocks IPv6 full/global-unicast wildcards, supports v52 pre-upgrade allowlist recovery and restores v52 legacy-allowlist backups", async () => {
+    // 1. IPv6 full-space and global-unicast bypasses must be rejected by createIpPolicy(..., true, true).
+    assert.throws(() => createIpPolicy(["2000::/3"], true, true), /entire IPv6 space/iu);
+    assert.throws(() => createIpPolicy(["2000::/4", "3000::/4"], true, true), /entire IPv6 space/iu);
+    assert.throws(
+      () => createIpPolicy(["2000::/3", "fc00::/7", "fe80::/10", "::1/128"], true, true),
+      /entire IPv6 space/iu,
+    );
+    assert.doesNotThrow(() => createIpPolicy(["2001:db8::/32", "fc00::/7", "::1/128"], true, true));
+
+    // 2. Build a v52 database with an ENABLED legacy wildcard allowlist (::ffff:0.0.0.0/96)
+    //    and updated_at ahead of wall clock (simulating clock rollback).
+    const dataDir = tempDir("perpay-reg-v52-legacy-bak-data-");
+    const backupDir = tempDir("perpay-reg-v52-legacy-bak-dir-");
+    const dbPath = join(dataDir, "perpay.sqlite3");
+    const v52 = createV1Database(dbPath, { schemaVersion: 52 });
+    const v52InstanceId = v52.owner.instanceId();
+    try {
+      new RuntimeSettingsStore(v52.owner, keyMaster).initialize();
+      const seedNow = Date.now();
+      v52.connection
+        .prepare(
+          `INSERT INTO admin_identity(singleton_key, username, password_hash, session_generation, password_changed_at, created_at, updated_at)
+           VALUES (1, 'admin', ?, 1, ?, ?, ?)`,
+        )
+        .run(`$perpay$scrypt$16384$8$1$${"a".repeat(32)}$${"b".repeat(64)}`, seedNow, seedNow, seedNow);
+      v52.connection
+        .prepare(
+          "UPDATE runtime_configuration SET admin_access = ?, revision = revision + 1, updated_at = ? WHERE singleton_key = 1",
+        )
+        .run(
+          JSON.stringify({ enabled: true, cidrs: ["::ffff:0.0.0.0/96"] }),
+          seedNow + 120_000, // ahead of wall clock
+        );
+    } finally {
+      v52.owner.close();
+    }
+    const raw = new DatabaseSync(dbPath);
+    try {
+      raw.exec("PRAGMA journal_mode = DELETE;");
+    } finally {
+      raw.close();
+    }
+
+    // 3. Create an operational backup of that v52 DB and verify inspectLocalBackup + restoreOperationalBackup accept it!
+    const now = Date.now();
+    const backupName = `perpay.sqlite3.backup-${new Date(now).toISOString().replaceAll(":", "-")}-${randomUUID()}.sqlite3`;
+    const backupPath = join(backupDir, backupName);
+    copyFileSync(dbPath, backupPath);
+    const inspected = inspectLocalBackup(backupDir, backupName, now + 1_000);
+    assert.equal(inspected.schemaVersion, 52);
+
+    const restoreDir = tempDir("perpay-reg-v52-legacy-restore-");
+    const restored = restoreOperationalBackup({
+      dataDirectory: restoreDir,
+      backupDirectory: backupDir,
+      backupName,
+      expectedSha256: inspected.sha256,
+      masterKey: keyMaster,
+      confirmReplaceCurrentDatabase: true,
+      now: now + 2_000,
+    });
+    assert.equal(restored.restoredSchemaVersion, 52);
+
+    // 3b. Also verify interrupted fresh restore finalize succeeds on that v52 legacy-allowlist backup!
+    const interruptedDir = tempDir("perpay-reg-v52-legacy-interrupted-");
+    const interruptedTarget = join(interruptedDir, "perpay.sqlite3");
+    const interruptedStaging = join(interruptedDir, `.perpay.sqlite3.restore-${randomUUID()}.tmp`);
+    copyFileSync(backupPath, interruptedStaging);
+    linkSync(interruptedStaging, interruptedTarget);
+    const interruptedNow = now + 2_000;
+    const staleLock = acquireDatabaseMaintenanceLock(
+      interruptedTarget,
+      `restore-backup:${backupName}`,
+      interruptedNow - 7 * 60 * 60 * 1_000,
+    );
+    const finalizedLock = clearStaleMaintenanceLock({
+      dataDirectory: interruptedDir,
+      backupDirectory: backupDir,
+      lockToken: staleLock.token,
+      confirmNoMaintenanceProcess: true,
+      finalizeInterruptedFreshRestore: true,
+      now: interruptedNow,
+    });
+    assert.equal(finalizedLock.token, staleLock.token);
+    assert.equal(existsSync(interruptedStaging), false);
+    assert.equal(existsSync(interruptedTarget), true);
+
+    // 4. First AppDatabase.open migrates v52 -> v54 durably, then fails closed with actionable guidance.
+    const restoredPath = join(restoreDir, "perpay.sqlite3");
+    await assert.rejects(
+      () => AppDatabase.open(restoredPath, { masterKey: keyMaster }),
+      /disable-admin-allowlist.*inspection_stage=access_settings$/u,
+    );
+
+    // 5. Offline disableAdministratorAllowlist succeeds on the migrated v54 DB EVEN when
+    //    runtime_configuration.updated_at is ahead of wall clock!
+    await disableAdministratorAllowlist({ dataDirectory: restoreDir, confirmed: true });
+
+    // 6. Now AppDatabase.open starts cleanly on the recovered v54 DB!
+    const opened = await AppDatabase.open(restoredPath, {
+      masterKey: keyMaster,
+    });
+    try {
+      assert.equal(opened.health().ok, true);
+      assert.equal(opened.instanceId(), v52InstanceId);
+    } finally {
+      opened.close();
+    }
+  });
+
+  it("checks 50-account site readiness in O(1) SQL on GET /api/v1/system/status and 0 extra SQL in collectionCandidates", async () => {
+    const f = await createSitePaymentFixture();
+    try {
+      const site = f.createSite("50-Account Site");
+      const accountRefs: Array<{ account_id: string; weight: number }> = [];
+      for (let i = 0; i < 50; i += 1) {
+        const created = f.accountStore.create(
+          {
+            name: `Site50 Acc ${i}`,
+            enabled: true,
+            code_payload: `https://qr.alipay.com/site50_${i}`,
+            environment: "PRODUCTION",
+            app_id: `202699${String(i).padStart(4, "0")}`,
+            platform_public_key: platformPem,
+            private_key: privatePem,
+          },
+          keyAudit(),
+        );
+        accountRefs.push({ account_id: created.id, weight: 1 });
+      }
+      const updatedSite = f.sites.update(
+        site.clientId,
+        {
+          revision: site.revision,
+          configuration: {
+            ...site.configuration,
+            collection: { mode: "WEIGHTED", accounts: accountRefs },
+          },
+        },
+        keyAudit(),
+      );
+      const apiKey = f.sites.rotateSecret(updatedSite.clientId, "api_secret", updatedSite.revision, keyAudit());
+
+      const controller = new RuntimeController({
+        epay: f.settingsStore.epayStore()!,
+        database: f.database,
+        orders: f.orders,
+        ledger: new LedgerStore(f.database),
+        reconciliation: new ReconciliationStore(f.database),
+        webhooks: new WebhookStore(f.database),
+        sites: f.sites,
+        accounts: () => f.accountStore.snapshots(),
+        accountById: (id) => f.accountStore.snapshotById(id),
+      });
+      const now = f.now();
+      const healthy = () => ({
+        enabled: true,
+        state: "healthy" as const,
+        inFlight: false,
+        lastAttemptAt: now - 1_000,
+        lastSuccessAt: now - 1_000,
+        lastErrorCode: null,
+        consecutiveFailures: 0,
+      });
+      const app = createApp({
+        ...f,
+        startedAt: new Date(now),
+        clock: f.now,
+        ledgerHealth: healthy,
+        reconciliationHealth: () => ({ ...healthy(), pendingOrders: 0, continuationPending: false }),
+        accountHealth: (id) => controller.accountHealth(id),
+        accountHealthMap: () => controller.accountHealthMap(),
+      });
+
+      const originalPrepare = DatabaseSync.prototype.prepare;
+      let preparedCount = 0;
+      DatabaseSync.prototype.prepare = function patchedPrepare(...args: Parameters<typeof originalPrepare>) {
+        preparedCount += 1;
+        return originalPrepare.apply(this, args);
+      };
+      try {
+        const measureStatusSql = async () => {
+          const target = "/api/v1/system/status";
+          const signed = signApiRequest({
+            clientId: updatedSite.clientId,
+            secret: Buffer.from(apiKey.secret, "base64url"),
+            method: "GET",
+            target,
+            body: Buffer.alloc(0),
+            timestamp: String(Math.floor(Date.now() / 1000)),
+            nonce: randomBytes(32).toString("base64url"),
+          });
+          preparedCount = 0;
+          const res = await app.request(target, {
+            headers: {
+              "x-perpay-signature-version": signed.version,
+              "x-perpay-client-id": signed.clientId,
+              "x-perpay-timestamp": signed.timestamp,
+              "x-perpay-nonce": signed.nonce,
+              "x-perpay-signature": signed.signature,
+            },
+          });
+          assert.equal(res.status, 200);
+          const body = (await res.json()) as { data: { status: string; code: string } };
+          assert.equal(body.data.status, "not_ready");
+          assert.equal(body.data.code, "alipay_accounts_unavailable");
+          return preparedCount;
+        };
+
+        // 1. Worst-case GET /api/v1/system/status with 50 unavailable accounts (must be O(1), far below 300+ per-account loop)
+        const sqlAt50 = await measureStatusSql();
+        // Add 30 more accounts to the site (total 80) and confirm prepared SQL stays constant (O(1))!
+        const extraRefs: Array<{ account_id: string; weight: number }> = [...accountRefs];
+        DatabaseSync.prototype.prepare = originalPrepare;
+        for (let i = 50; i < 80; i += 1) {
+          const created = f.accountStore.create(
+            {
+              name: `Site80 Acc ${i}`,
+              enabled: true,
+              code_payload: `https://qr.alipay.com/site80_${i}`,
+              environment: "PRODUCTION",
+              app_id: `202699${String(i).padStart(4, "0")}`,
+              platform_public_key: platformPem,
+              private_key: privatePem,
+            },
+            keyAudit(),
+          );
+          extraRefs.push({ account_id: created.id, weight: 1 });
+        }
+        const site80 = f.sites.update(
+          updatedSite.clientId,
+          {
+            revision: updatedSite.revision + 1,
+            configuration: {
+              ...updatedSite.configuration,
+              collection: { mode: "WEIGHTED", accounts: extraRefs },
+            },
+          },
+          keyAudit(),
+        );
+        DatabaseSync.prototype.prepare = function patchedPrepare2(...args: Parameters<typeof originalPrepare>) {
+          preparedCount += 1;
+          return originalPrepare.apply(this, args);
+        };
+        const sqlAt80 = await measureStatusSql();
+        assert.ok(
+          sqlAt80 - sqlAt50 <= 5,
+          `expected O(1) SQL growth from 50 to 80 accounts on /api/v1/system/status, got ${sqlAt50} -> ${sqlAt80}`,
+        );
+
+        // 2. collectionCandidates using accountHealthForSnapshot must prepare 0 extra SQL after snapshots().
+        const allSnapshots = f.accountStore.snapshots();
+        preparedCount = 0;
+        collectionCandidates(
+          site80.configuration.collection,
+          allSnapshots,
+          (id, snap) => (snap ? controller.accountHealthForSnapshot(snap) : controller.accountHealth(id)).collectionReady,
+        );
+        assert.equal(preparedCount, 0, "accountHealthForSnapshot must prepare 0 SQL statements");
+      } finally {
+        DatabaseSync.prototype.prepare = originalPrepare;
+        await controller.stop();
+      }
+    } finally {
+      f.close();
     }
   });
 });

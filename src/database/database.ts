@@ -1008,7 +1008,13 @@ export function assertDatabaseIntegrity(
 ): void {
   const integrity = inspectDatabaseIntegrity(connection, options);
   if (integrity.failure) {
-    throw new Error(`${failurePrefix}: inspection_stage=${integrity.failure.stage}`, { cause: integrity.failure });
+    const recoveryHint =
+      integrity.failure.stage === "access_settings"
+        ? " (if an enabled legacy administrator IP allowlist blocks startup, run the offline disable-admin-allowlist recovery command)"
+        : "";
+    throw new Error(`${failurePrefix}${recoveryHint}: inspection_stage=${integrity.failure.stage}`, {
+      cause: integrity.failure,
+    });
   }
   if (!integrity.ok) {
     throw new Error(

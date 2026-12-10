@@ -28,7 +28,7 @@ export async function disableAdministratorAllowlist(input: {
       const access = JSON.parse(row.admin_access);
       database
         .prepare(
-          "UPDATE runtime_configuration SET admin_access = ?, revision = revision + 1, updated_at = ? WHERE singleton_key = 1",
+          "UPDATE runtime_configuration SET admin_access = ?, revision = revision + 1, updated_at = max(updated_at, ?) WHERE singleton_key = 1",
         )
         .run(JSON.stringify({ ...access, enabled: false }), now);
       appendAuditEvent(database, {

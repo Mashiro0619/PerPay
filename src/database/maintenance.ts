@@ -13,10 +13,11 @@ import {
   rmSync,
   unlinkSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
+
+import { DATABASE_COMPATIBILITY } from "../version.ts";
 
 import { inspectFileLock } from "../infrastructure/storage/file-lock.ts";
 import {
@@ -595,7 +596,7 @@ export function inspectPublicationLock(
   now = Date.now(),
 ): PublicationLockInspection {
   if (!Number.isSafeInteger(now) || now < 0) throw new RangeError("maintenance clock is invalid");
-  const directory = inspectBackupDirectory(backupDirectory);
+  const directory = inspectBackupDirectory(backupDirectory, false);
   const inspected = inspectFileLock(databaseMaintenanceLockPath(publicationLockAnchor(directory)), now, {
     label: "database maintenance lock",
     maxOperationLength: 128,
@@ -974,7 +975,9 @@ export function restoreOperationalBackup(
   if (preflightSourceHash !== options.expectedSha256) {
     throw new Error("operational backup SHA-256 does not match the expected value");
   }
-  const preflightSchemaVersion = inspectDatabase(source, now, true, "operational backup");
+  const preflightSchemaVersion = inspectDatabase(source, now, true, "operational backup", {
+    allowRecoverableAdminAccess: true,
+  });
   assertBackupMasterKey(source, options.masterKey, true);
 
   const publicationLock = options.backupDirectory === undefined
@@ -1066,7 +1069,9 @@ export function restoreOperationalBackup(
     if (sourceHash !== options.expectedSha256) {
       throw new Error("operational backup SHA-256 does not match the expected value");
     }
-    const backupSchemaVersion = inspectDatabase(source, now, true, "operational backup");
+    const backupSchemaVersion = inspectDatabase(source, now, true, "operational backup", {
+      allowRecoverableAdminAccess: true,
+    });
     if (backupSchemaVersion !== preflightSchemaVersion || sourceHash !== preflightSourceHash) {
       throw new Error("operational backup changed after source preflight");
     }
@@ -1084,29 +1089,14 @@ export function restoreOperationalBackup(
       now,
       true,
       "restored database staging file",
+      { allowRecoverableAdminAccess: true },
     );
     if (stagedSchemaVersion !== backupSchemaVersion) {
       throw new Error("restored database staging schema changed while copying");
     }
-    revokeRestoredAdminSessions(staging, now);
+    revokeRestoredAdminSessions(staging, now, { allowRecoverableAdminAccess: true });
     assertSelfContainedSqlite(staging, "restored database staging file");
     syncFile(staging);
-
-    options.onBeforePublish?.();
-
-    if (unreadableArtifacts !== null) {
-      assertCurrentSqliteArtifacts(target, unreadableArtifacts);
-      const unreadableDirectory = createRestoreDirectory(
-        directory,
-        `perpay-unreadable-before-restore-${timestamp.toISOString().replaceAll(":", "-")}-${transactionId}`,
-      );
-      assertCurrentSqliteArtifacts(target, unreadableArtifacts);
-      // A multi-file move cannot be atomic. Persist the existing maintenance
-      // barrier throughout every partial state; never undo a completed move.
-      retainMaintenanceLock = true;
-      moveUnreadableSqliteArtifacts(target, unreadableArtifacts, unreadableDirectory);
-      quarantinedDatabaseName = basename(unreadableDirectory.path);
-    }
 
     if (targetIdentity !== null && options.preserveCurrentDatabase !== false) {
       assertFileIdentity(target, targetIdentity, "application database");
@@ -1126,9 +1116,40 @@ export function restoreOperationalBackup(
       quarantinedDatabaseName = basename(quarantine);
     }
 
+    // Notify state writers once, immediately before the first destructive
+    // target syscall (unreadable move, atomic rename, or fresh hard-link), so
+    // non-destructive preflight/directory checks never pollute backup state.
+    let notifiedBeforePublish = false;
+    const notifyBeforePublish = () => {
+      if (notifiedBeforePublish) return;
+      notifiedBeforePublish = true;
+      options.onBeforePublish?.();
+    };
+
+    if (unreadableArtifacts !== null) {
+      assertCurrentSqliteArtifacts(target, unreadableArtifacts);
+      const unreadableDirectory = createRestoreDirectory(
+        directory,
+        `perpay-unreadable-before-restore-${timestamp.toISOString().replaceAll(":", "-")}-${transactionId}`,
+      );
+      try {
+        assertCurrentSqliteArtifacts(target, unreadableArtifacts);
+        notifyBeforePublish();
+      } catch (error) {
+        rmSync(unreadableDirectory.path, { recursive: true, force: true });
+        throw error;
+      }
+      // A multi-file move cannot be atomic. Persist the existing maintenance
+      // barrier throughout every partial state; never undo a completed move.
+      retainMaintenanceLock = true;
+      moveUnreadableSqliteArtifacts(target, unreadableArtifacts, unreadableDirectory);
+      quarantinedDatabaseName = basename(unreadableDirectory.path);
+    }
+
     if (targetIdentity !== null) {
       assertFileIdentity(target, targetIdentity, "application database");
       assertSelfContainedSqlite(target, "application database");
+      notifyBeforePublish();
       // Replacing an existing path is atomic; its verified safety copy is durable first.
       renameSync(staging, target);
       targetPublished = true;
@@ -1142,6 +1163,7 @@ export function restoreOperationalBackup(
         retainMaintenanceLock = true;
         throw error;
       }
+      notifyBeforePublish();
       linkSync(staging, target);
       targetPublished = true;
       syncDirectory(directory);
@@ -1635,14 +1657,14 @@ function assertPrivateMode(mode: number, label: string): void {
   }
 }
 
-function inspectBackupDirectory(input: string): string {
+function inspectBackupDirectory(input: string, harden = true): string {
   hardenProcessFileCreation();
   const directory = resolve(input);
   const stat = lstatSync(directory);
   if (stat.isSymbolicLink() || !stat.isDirectory()) {
     throw new Error("backup directory must be an ordinary directory");
   }
-  hardenExistingPrivateDirectory(directory);
+  if (harden) hardenExistingPrivateDirectory(directory);
   return directory;
 }
 
@@ -1778,6 +1800,7 @@ function revokeRestoredAdminSessions(
 }
 
 function expectedPublishedRestoreHash(
+  directory: string,
   source: string,
   sourceHash: string,
   restoreTimestamp: number,
@@ -1786,12 +1809,17 @@ function expectedPublishedRestoreHash(
   if (!Number.isSafeInteger(restoreTimestamp) || restoreTimestamp < 0) {
     throw new Error("maintenance lock timestamp is invalid for interrupted restore verification");
   }
-  const verificationDirectory = mkdtempSync(join(tmpdir(), "perpay-finalize-verify-"));
+  // Stage the verification copy on the writable data volume rather than /tmp,
+  // because Compose mounts /tmp as a 64 MiB tmpfs that overflows on larger DBs.
+  const verificationDirectory = mkdtempSync(join(directory, ".perpay-finalize-verify-"));
   const expectedCopy = join(verificationDirectory, DATABASE_NAME);
   try {
+    hardenExistingPrivateDirectory(verificationDirectory);
     copyFileSync(source, expectedCopy, fsConstants.COPYFILE_EXCL);
     hardenExistingPrivateFile(expectedCopy);
-    revokeRestoredAdminSessions(expectedCopy, restoreTimestamp);
+    revokeRestoredAdminSessions(expectedCopy, restoreTimestamp, {
+      allowRecoverableAdminAccess: true,
+    });
     assertSelfContainedSqlite(expectedCopy, "interrupted restore verification copy");
     return sha256File(expectedCopy);
   } finally {
@@ -1841,6 +1869,7 @@ function finalizeInterruptedFreshRestorePublication(
   assertSelfContainedSqlite(staging, "interrupted fresh restore staging file");
   const sourceHash = sha256File(source);
   const expectedTargetHash = expectedPublishedRestoreHash(
+    directory,
     source,
     sourceHash,
     Date.parse(record.createdAt),
@@ -1851,12 +1880,15 @@ function finalizeInterruptedFreshRestorePublication(
   if (hasUnrevokedAdminSessions(target)) {
     throw new Error("interrupted restored database still contains unrevoked administrator sessions");
   }
-  const sourceSchemaVersion = inspectDatabase(source, now, true, "operational backup");
+  const sourceSchemaVersion = inspectDatabase(source, now, true, "operational backup", {
+    allowRecoverableAdminAccess: true,
+  });
   const targetSchemaVersion = inspectDatabase(
     target,
     now,
     true,
     "interrupted restored database",
+    { allowRecoverableAdminAccess: true },
   );
   if (targetSchemaVersion !== sourceSchemaVersion) {
     throw new Error("interrupted restored database schema differs from the selected backup");
@@ -1877,7 +1909,11 @@ function finalizeInterruptedFreshRestorePublication(
   if (sha256File(target) !== expectedTargetHash) {
     throw new Error("finalized application database bytes differ from the selected backup");
   }
-  if (inspectDatabase(target, now, true, "application database") !== sourceSchemaVersion) {
+  if (
+    inspectDatabase(target, now, true, "application database", {
+      allowRecoverableAdminAccess: true,
+    }) !== sourceSchemaVersion
+  ) {
     throw new Error("finalized application database schema differs from the selected backup");
   }
 }
@@ -1942,6 +1978,71 @@ function parseMigrationBackupName(name: string): MigrationBackup | null {
     return null;
   }
   return Object.freeze({ name, fromVersion, toVersion });
+}
+
+/** Verifies that a backup payload satisfies restore-preflight SQLite and key checks. */
+export function verifyBackupRestoreReadiness(
+  path: string,
+  options: {
+    readonly now: number;
+    readonly expectedSchemaVersion?: number | null | undefined;
+    readonly expectedInstanceId?: string | null | undefined;
+    readonly masterKey?: Uint8Array | undefined;
+  },
+): void {
+  const schemaVersion = inspectDatabase(path, options.now, true, "backup", {
+    allowRecoverableAdminAccess: true,
+  });
+  if (
+    schemaVersion < DATABASE_COMPATIBILITY.minimum ||
+    schemaVersion > DATABASE_COMPATIBILITY.maximum
+  ) {
+    throw new Error(
+      `backup schema ${schemaVersion} is outside application compatibility ` +
+      `${DATABASE_COMPATIBILITY.minimum}-${DATABASE_COMPATIBILITY.maximum}`,
+    );
+  }
+  if (
+    options.expectedSchemaVersion !== undefined &&
+    options.expectedSchemaVersion !== null &&
+    schemaVersion !== options.expectedSchemaVersion
+  ) {
+    throw new Error("backup schema version does not match recorded backup state");
+  }
+  const database = new DatabaseSync(path, {
+    readOnly: true,
+    timeout: SQLITE_TIMEOUT_MILLISECONDS,
+    readBigInts: true,
+    defensive: true,
+  });
+  let instanceId: string;
+  try {
+    const instance = database
+      .prepare("SELECT value FROM system_metadata WHERE key = 'instance_id'")
+      .get() as { value: unknown } | undefined;
+    instanceId = typeof instance?.value === "string" ? instance.value : "";
+    if (!/^[0-9a-f]{32}$/u.test(instanceId)) {
+      throw new Error("backup application instance ID is invalid");
+    }
+    const lease = database.prepare("SELECT COUNT(*) AS count FROM app_lease").get() as
+      | { count: bigint | number }
+      | undefined;
+    if (Number(lease?.count ?? -1) !== 0) {
+      throw new Error("backup contains an application lease");
+    }
+  } finally {
+    database.close();
+  }
+  if (
+    options.expectedInstanceId !== undefined &&
+    options.expectedInstanceId !== null &&
+    instanceId !== options.expectedInstanceId
+  ) {
+    throw new Error("backup application instance ID does not match recorded backup state");
+  }
+  if (options.masterKey !== undefined) {
+    assertBackupMasterKey(path, options.masterKey, true);
+  }
 }
 
 /** Verify the deployment key before any restore operation claims the live database. */

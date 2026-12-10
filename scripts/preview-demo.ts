@@ -557,6 +557,7 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
         const currentBackupHealth = createAsyncBackupHealthProvider({
           backupDirectory: config.backupDir,
           dataDirectory: config.dataDir,
+          masterKey: config.masterKey,
         });
         const dependencies: AppDependencies = {
           config, database: currentDb, activity: currentActivity, identity: currentIdentity, settings: currentSettings,

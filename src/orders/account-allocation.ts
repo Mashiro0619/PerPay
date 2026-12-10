@@ -6,13 +6,14 @@ import { isProductionProvider } from "../settings/model.ts";
 export function collectionCandidates(
   collection: SiteConfiguration["collection"],
   accounts: readonly AlipayAccountSnapshot[],
-  available: (accountId: string) => boolean,
+  available: (accountId: string, account?: AlipayAccountSnapshot) => boolean,
   random: () => number = Math.random,
 ): AlipayAccountSnapshot[] {
   if (!collection) return [];
+  const accountById = new Map(accounts.map(account => [account.id, account]));
   const candidates = collection.accounts.flatMap(candidate => {
-    const account = accounts.find(account => account.id === candidate.account_id);
-    return account?.environment === "PRODUCTION" && account.enabled && account.configured && isProductionProvider(account.provider) && available(account.id)
+    const account = accountById.get(candidate.account_id);
+    return account?.environment === "PRODUCTION" && account.enabled && account.configured && isProductionProvider(account.provider) && available(account.id, account)
       ? [{ account, weight: collection.mode === "WEIGHTED" ? candidate.weight : 1 }]
       : [];
   });

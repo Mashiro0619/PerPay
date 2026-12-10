@@ -6,6 +6,8 @@ const IPV4_MAX = 0xffff_ffff;
 const IPV4_MAPPED_START = 0xffff_0000_0000n;
 const IPV4_MAPPED_END = 0xffff_ffff_ffffn;
 const IPV6_MAX = (1n << 128n) - 1n;
+const IPV6_GLOBAL_UNICAST_START = 0x2000_0000_0000_0000_0000_0000_0000_0000n;
+const IPV6_GLOBAL_UNICAST_END = 0x3fff_ffff_ffff_ffff_ffff_ffff_ffff_ffffn;
 
 function ipv4ToUint32(address: string): number {
   const parts = address.split(".");
@@ -64,6 +66,63 @@ function ipv4RangeForSubnet(
   return [start, end];
 }
 
+function ipv6RangeForSubnet(
+  address: string,
+  prefix: number,
+): readonly [bigint, bigint] {
+  const ip6 = ipv6ToBigInt(address);
+  const hostBits = 128n - BigInt(prefix);
+  const hostMask = (1n << hostBits) - 1n;
+  const start6 = ip6 & (IPV6_MAX ^ hostMask);
+  const end6 = start6 | hostMask;
+  return [start6, end6];
+}
+
+function coversBigIntRange(
+  intervals: readonly (readonly [bigint, bigint])[],
+  targetStart: bigint,
+  targetEnd: bigint,
+): boolean {
+  const clipped: Array<readonly [bigint, bigint]> = [];
+  for (const [start, end] of intervals) {
+    if (end < targetStart || start > targetEnd) continue;
+    clipped.push([
+      start > targetStart ? start : targetStart,
+      end < targetEnd ? end : targetEnd,
+    ]);
+  }
+  if (clipped.length === 0) return false;
+  clipped.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  if (clipped[0]![0] !== targetStart) return false;
+  let reach = clipped[0]![1];
+  for (let index = 1; index < clipped.length; index += 1) {
+    const [start, end] = clipped[index]!;
+    if (start > reach + 1n) return false;
+    if (end > reach) reach = end;
+    if (reach >= targetEnd) return true;
+  }
+  return reach >= targetEnd;
+}
+
+function coversEntireIpv6Space(
+  intervals: readonly (readonly [bigint, bigint])[],
+): boolean {
+  if (intervals.length === 0) return false;
+  // Reject covering the entire IPv6 address space, covering all native IPv6
+  // outside ::ffff:0:0/96, or covering the entire IANA global unicast space (2000::/3).
+  if (coversBigIntRange(intervals, 0n, IPV6_MAX)) return true;
+  if (
+    coversBigIntRange(intervals, 0n, IPV4_MAPPED_START - 1n) &&
+    coversBigIntRange(intervals, IPV4_MAPPED_END + 1n, IPV6_MAX)
+  ) {
+    return true;
+  }
+  if (coversBigIntRange(intervals, IPV6_GLOBAL_UNICAST_START, IPV6_GLOBAL_UNICAST_END)) {
+    return true;
+  }
+  return false;
+}
+
 function coversEntireIpv4Space(intervals: readonly (readonly [number, number])[]): boolean {
   if (intervals.length === 0) return false;
   const sorted = [...intervals].sort((a, b) => a[0] - b[0]);
@@ -81,10 +140,11 @@ function coversEntireIpv4Space(intervals: readonly (readonly [number, number])[]
 export function createIpPolicy(
   entries: readonly string[],
   preserveMappedIpv6Prefixes = false,
-  rejectAllIpv4 = preserveMappedIpv6Prefixes,
+  rejectAllSpace = preserveMappedIpv6Prefixes,
 ): TrustedProxyPolicy {
   const blockList = new BlockList();
   const ipv4Intervals: Array<readonly [number, number]> = [];
+  const ipv6Intervals: Array<readonly [bigint, bigint]> = [];
   for (const entry of entries) {
     const separator = entry.lastIndexOf("/");
     const addressText = separator === -1 ? entry : entry.slice(0, separator);
@@ -112,7 +172,7 @@ export function createIpPolicy(
     if (!Number.isSafeInteger(prefix) || prefix < 1 || prefix > maximumPrefix) {
       throw new Error(`IP policy contains an invalid prefix: ${entry}`);
     }
-    if (preserveMappedIpv6Prefixes && rejectAllIpv4 && (family === 4 || family === 6)) {
+    if (preserveMappedIpv6Prefixes && rejectAllSpace && (family === 4 || family === 6)) {
       const range = ipv4RangeForSubnet(address, family, prefix);
       if (range !== null) {
         if (range[0] === 0 && range[1] === IPV4_MAX) {
@@ -120,11 +180,21 @@ export function createIpPolicy(
         }
         ipv4Intervals.push(range);
       }
+      if (family === 6) {
+        const range6 = ipv6RangeForSubnet(address, prefix);
+        if (coversEntireIpv6Space([range6])) {
+          throw new Error(`IP policy must not allow the entire IPv6 space: ${entry}`);
+        }
+        ipv6Intervals.push(range6);
+      }
     }
     blockList.addSubnet(address, prefix, family === 4 ? "ipv4" : "ipv6");
   }
-  if (preserveMappedIpv6Prefixes && rejectAllIpv4 && coversEntireIpv4Space(ipv4Intervals)) {
+  if (preserveMappedIpv6Prefixes && rejectAllSpace && coversEntireIpv4Space(ipv4Intervals)) {
     throw new Error("IP policy must not allow the entire IPv4 space");
+  }
+  if (preserveMappedIpv6Prefixes && rejectAllSpace && coversEntireIpv6Space(ipv6Intervals)) {
+    throw new Error("IP policy must not allow the entire IPv6 space");
   }
 
   const cidrs = Object.freeze([...entries]);

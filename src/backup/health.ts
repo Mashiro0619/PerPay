@@ -1,4 +1,5 @@
 import { DEFAULT_BACKUP_INTERVAL_SECONDS } from "../settings/model.ts";
+import { verifyBackupRestoreReadiness } from "../database/maintenance.ts";
 import { isFileSystemError, sha256FileStream } from "../infrastructure/storage/fs.ts";
 import { lstat } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
@@ -19,6 +20,7 @@ const STREAM_HIGH_WATER_MARK_BYTES = 256 * 1_024;
 export interface AsyncBackupHealthConfig {
   readonly backupDirectory: string;
   readonly dataDirectory?: string | undefined;
+  readonly masterKey?: Uint8Array | undefined;
   readonly intervalMilliseconds?: number | undefined;
   readonly keepCount?: number | undefined;
 }
@@ -55,6 +57,8 @@ interface CachedHealth {
 interface ContentVerification {
   readonly path: string;
   readonly expectedSha256: string;
+  readonly expectedSchemaVersion: number | null;
+  readonly expectedInstanceId: string | null;
   readonly identity: FileIdentity;
   readonly checkedAt: number;
   readonly valid: boolean;
@@ -68,11 +72,19 @@ interface InspectedHealth {
 interface ContentCheck {
   readonly path: string;
   readonly expectedSha256: string;
+  readonly expectedSchemaVersion: number | null;
+  readonly expectedInstanceId: string | null;
   readonly identity: FileIdentity;
   readonly promise: Promise<ContentVerification | null>;
 }
 
-type VerifyContent = (path: string, expectedSha256: string, before: FileIdentity) => Promise<ContentVerification | null>;
+type VerifyContent = (
+  path: string,
+  expectedSha256: string,
+  expectedSchemaVersion: number | null,
+  expectedInstanceId: string | null,
+  before: FileIdentity,
+) => Promise<ContentVerification | null>;
 
 /**
  * Creates the provider used by the HTTP status endpoint.
@@ -98,15 +110,46 @@ export function createAsyncBackupHealthProvider(
   let running = false;
   let generation = 0;
 
-  const verifyContent: VerifyContent = (path, expectedSha256, before) => {
-    if (contentCheck !== null && contentCheck.path === path &&
-      contentCheck.expectedSha256 === expectedSha256 && sameIdentity(contentCheck.identity, before)) {
+  const verifyRestoreReadiness =
+    config.masterKey !== undefined || config.dataDirectory !== undefined;
+
+  const verifyContent: VerifyContent = (
+    path,
+    expectedSha256,
+    expectedSchemaVersion,
+    expectedInstanceId,
+    before,
+  ) => {
+    if (
+      contentCheck !== null &&
+      contentCheck.path === path &&
+      contentCheck.expectedSha256 === expectedSha256 &&
+      contentCheck.expectedSchemaVersion === expectedSchemaVersion &&
+      contentCheck.expectedInstanceId === expectedInstanceId &&
+      sameIdentity(contentCheck.identity, before)
+    ) {
       return contentCheck.promise;
     }
-    const promise = hashBackupContent(path, expectedSha256, before, clock).finally(() => {
+    const promise = hashBackupContent(
+      path,
+      expectedSha256,
+      expectedSchemaVersion,
+      expectedInstanceId,
+      before,
+      clock,
+      verifyRestoreReadiness,
+      config.masterKey,
+    ).finally(() => {
       if (contentCheck?.promise === promise) contentCheck = null;
     });
-    contentCheck = { path, expectedSha256, identity: before, promise };
+    contentCheck = {
+      path,
+      expectedSha256,
+      expectedSchemaVersion,
+      expectedInstanceId,
+      identity: before,
+      promise,
+    };
     return promise;
   };
 
@@ -249,6 +292,8 @@ async function inspectAndVerify(
     path,
     metadata.backup_size_bytes,
     metadata.backup_sha256,
+    metadata.schema_version,
+    metadata.instance_id,
     previousVerification,
     now,
     verifyContent,
@@ -272,6 +317,8 @@ async function verifyBackupDigest(
   path: string,
   expectedSize: number,
   expectedSha256: string,
+  expectedSchemaVersion: number | null,
+  expectedInstanceId: string | null,
   previous: ContentVerification | null,
   now: number,
   verifyContent: VerifyContent,
@@ -280,12 +327,20 @@ async function verifyBackupDigest(
   try {
     const before = await inspectFile(path);
     if (before.size !== BigInt(expectedSize)) return null;
-    if (previous !== null && previous.path === path && previous.expectedSha256 === expectedSha256 &&
-      sameIdentity(previous.identity, before) && now >= previous.checkedAt &&
-      (reuseUntilScheduledCheck || now - previous.checkedAt < BACKUP_CONTENT_VERIFICATION_INTERVAL_MILLISECONDS)) {
+    if (
+      previous !== null &&
+      previous.path === path &&
+      previous.expectedSha256 === expectedSha256 &&
+      previous.expectedSchemaVersion === expectedSchemaVersion &&
+      previous.expectedInstanceId === expectedInstanceId &&
+      sameIdentity(previous.identity, before) &&
+      now >= previous.checkedAt &&
+      (reuseUntilScheduledCheck ||
+        now - previous.checkedAt < BACKUP_CONTENT_VERIFICATION_INTERVAL_MILLISECONDS)
+    ) {
       return previous;
     }
-    return await verifyContent(path, expectedSha256, before);
+    return await verifyContent(path, expectedSha256, expectedSchemaVersion, expectedInstanceId, before);
   } catch {
     return null;
   }
@@ -294,14 +349,39 @@ async function verifyBackupDigest(
 async function hashBackupContent(
   path: string,
   expectedSha256: string,
+  expectedSchemaVersion: number | null,
+  expectedInstanceId: string | null,
   before: FileIdentity,
   clock: () => number,
+  verifyRestoreReadiness: boolean,
+  masterKey: Uint8Array | undefined,
 ): Promise<ContentVerification | null> {
   try {
     const digest = await sha256FileStream(path, { highWaterMark: STREAM_HIGH_WATER_MARK_BYTES });
+    let valid = digest === expectedSha256;
+    if (valid && verifyRestoreReadiness) {
+      try {
+        verifyBackupRestoreReadiness(path, {
+          now: clock(),
+          expectedSchemaVersion,
+          expectedInstanceId,
+          masterKey,
+        });
+      } catch {
+        valid = false;
+      }
+    }
     const after = await inspectFile(path);
     if (!sameIdentity(before, after)) return null;
-    return { path, expectedSha256, identity: after, checkedAt: clock(), valid: digest === expectedSha256 };
+    return {
+      path,
+      expectedSha256,
+      expectedSchemaVersion,
+      expectedInstanceId,
+      identity: after,
+      checkedAt: clock(),
+      valid,
+    };
   } catch {
     return null;
   }

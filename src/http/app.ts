@@ -2373,8 +2373,16 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       try {
         dependencies.sites.checkOrderAdmission(clientId, dependencies.clock?.() ?? Date.now());
         requirePaymentEntryReady(dependencies);
-        if (dependencies.accountHealth && !site.configuration.collection?.accounts.some(account => dependencies.accountHealth!(account.account_id).collectionReady)) {
-          throw new HttpApiError(503, "alipay_accounts_unavailable", "这个网站的收款账号当前都不可用。");
+        if (dependencies.accountHealth) {
+          const healthById = dependencies.accountHealthMap?.();
+          const anyAccountReady = site.configuration.collection?.accounts.some((account) =>
+            healthById
+              ? Boolean(healthById.get(account.account_id)?.collectionReady)
+              : dependencies.accountHealth!(account.account_id).collectionReady,
+          );
+          if (!anyAccountReady) {
+            throw new HttpApiError(503, "alipay_accounts_unavailable", "这个网站的收款账号当前都不可用。");
+          }
         }
       } catch (error) {
         if (error instanceof SiteError || error instanceof HttpApiError) code = error.code;
@@ -3362,11 +3370,13 @@ async function currentBackupHealth(dependencies: AppDependencies) {
       ? null
       : health.instance_id === applicationInstanceId;
     const ok = health.ok && instanceMatches === true;
+    const backupAvailable = health.backup_available && instanceMatches !== false;
     return Object.freeze({
       enabled: true,
       ...health,
       ok,
       status: ok ? "healthy" as const : "unhealthy" as const,
+      backup_available: backupAvailable,
       instance_matches: instanceMatches,
     });
   } catch {

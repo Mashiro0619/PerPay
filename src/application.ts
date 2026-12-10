@@ -56,6 +56,7 @@ export async function startApplication(
     const health = createAsyncBackupHealthProvider({
       backupDirectory: config.backupDir,
       dataDirectory: config.dataDir,
+      masterKey: config.masterKey,
     });
     backupHealth = health;
     const identity = new IdentityService(database);
@@ -71,7 +72,8 @@ export async function startApplication(
     const orders: OrderService = new OrderService(database, () => settings.instanceSnapshot(), undefined, sites, undefined, {
       accounts: () => accountStore.snapshots(),
       accountNames: () => accountStore.accountNames(),
-      available: id => controller.accountHealth(id).collectionReady,
+      available: (id, snapshot) =>
+        (snapshot ? controller.accountHealthForSnapshot(snapshot) : controller.accountHealth(id)).collectionReady,
     }, checkoutThemes);
     const controller = new RuntimeController({
       epay: settingsStore.epayStore() ?? new EpayStore(database, config.masterKey),

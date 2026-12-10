@@ -37,6 +37,7 @@ import {
   listLocalBackupArtifacts,
   LOCAL_BACKUP_NAME_PATTERN,
   listLocalBackups,
+  parseBackupFilenameTimestamp,
   pruneLocalBackups,
   preserveRestoreSafetyBackup,
   recoverInterruptedBackupFiles,
@@ -46,7 +47,7 @@ import {
   type LocalBackupArtifact,
   type LocalBackupRetentionResult,
 } from "./repository.ts";
-import { isFileSystemError, syncDirectory } from "../infrastructure/storage/fs.ts";
+import { isFileSystemError, sha256FileStream, syncDirectory } from "../infrastructure/storage/fs.ts";
 import { inspectFileLock } from "../infrastructure/storage/file-lock.ts";
 import {
   artifactLogTarget,
@@ -55,6 +56,7 @@ import {
   inspectPublicationLock,
   lockLogTarget,
   publicationLockPath,
+  verifyBackupRestoreReadiness,
   type MaintenanceLogTarget,
 } from "../database/maintenance.ts";
 import { DATABASE_MAINTENANCE_LOCK_STALE_MILLISECONDS } from "../database/maintenance-lock.ts";
@@ -355,7 +357,6 @@ async function executeBackupCommand(
       : command === "health"
         ? withCurrentPolicyOrFallback(baseConfig)
         : baseConfig;
-  ensurePrivateDirectory(config.backupDirectory);
   if (arguments_.length === 1 && command === "run-once") {
     const result = await runTrackedCycle(config, operations);
     setTarget({
@@ -375,7 +376,33 @@ async function executeBackupCommand(
     return 0;
   }
   if (arguments_.length === 1 && command === "health") {
-    const health = inspectBackupHealth(config, Date.now());
+    const now = Date.now();
+    let health = inspectBackupHealth(config, now);
+    if (
+      health.backup_available &&
+      health.backup_name !== null &&
+      health.backup_sha256 !== null &&
+      health.backup_size_bytes !== null
+    ) {
+      const verifiedAt = await verifyBackupFileForCliHealth(
+        config.backupDirectory,
+        health.backup_name,
+        health.backup_sha256,
+        health.backup_size_bytes,
+        health.schema_version,
+        health.instance_id,
+        now,
+      );
+      health = verifiedAt !== null
+        ? Object.freeze({ ...health, content_verified_at: verifiedAt })
+        : Object.freeze({
+            ...health,
+            ok: false,
+            status: "unhealthy",
+            backup_available: false,
+            content_verified_at: null,
+          });
+    }
     process.stdout.write(`${JSON.stringify(health)}\n`);
     return health.ok ? 0 : 1;
   }
@@ -1151,7 +1178,7 @@ export function inspectBackupHealth(
     activeInstanceId !== null &&
     state.instanceId !== null &&
     activeInstanceId !== state.instanceId;
-  const backupAvailable = !instanceMismatch && inspectLastBackupAvailability(backupDirectory, state);
+  const backupAvailable = !instanceMismatch && inspectLastBackupAvailability(backupDirectory, state, now);
   // A valid, fresh cycle lock means a .creating-* or state staging file is
   // part of a live operation. Only treat such files as recovery evidence once
   // the owner is gone (or its six-hour execution window has elapsed).
@@ -1345,7 +1372,11 @@ function readActiveInstanceId(dataDirectory: string | undefined): string | null 
   }
 }
 
-function inspectLastBackupAvailability(directoryInput: string, state: BackupState): boolean {
+function inspectLastBackupAvailability(
+  directoryInput: string,
+  state: BackupState,
+  now: number,
+): boolean {
   if (
     state.backupName === null ||
     state.backupSha256 === null ||
@@ -1354,6 +1385,10 @@ function inspectLastBackupAvailability(directoryInput: string, state: BackupStat
     state.schemaVersion < DATABASE_COMPATIBILITY.minimum ||
     state.schemaVersion > DATABASE_COMPATIBILITY.maximum
   ) return false;
+  const parsed = LOCAL_BACKUP_NAME_PATTERN.exec(state.backupName);
+  if (parsed === null || parsed[1] === undefined) return false;
+  const canonicalTimestamp = parseBackupFilenameTimestamp(parsed[1]);
+  if (canonicalTimestamp === null || Date.parse(canonicalTimestamp) > now) return false;
   const directory = resolve(directoryInput);
   const path = resolve(directory, state.backupName);
   if (basename(state.backupName) !== state.backupName || dirname(path) !== directory) return false;
@@ -1376,12 +1411,66 @@ function inspectLastBackupAvailability(directoryInput: string, state: BackupStat
       }
     }
     // Content verification is performed by the asynchronous health provider
-    // (and by every backup cycle) rather than on the HTTP request path. A
-    // bounded identity check here keeps probes responsive for large SQLite
-    // files; the persisted digest remains the evidence the provider compares.
+    // (and by CLI health / every backup cycle) rather than on the HTTP request
+    // path. A bounded identity check here keeps probes responsive for large
+    // SQLite files; the persisted digest remains the evidence compared.
     return true;
   } catch {
     return false;
+  }
+}
+
+async function verifyBackupFileForCliHealth(
+  directoryInput: string,
+  backupName: string,
+  expectedSha256: string,
+  expectedSizeBytes: number,
+  expectedSchemaVersion: number | null,
+  expectedInstanceId: string | null,
+  now: number,
+): Promise<number | null> {
+  const directory = resolve(directoryInput);
+  const path = resolve(directory, backupName);
+  if (basename(backupName) !== backupName || dirname(path) !== directory) return null;
+  try {
+    const before = lstatSync(path, { bigint: true });
+    if (
+      before.isSymbolicLink() ||
+      !before.isFile() ||
+      before.nlink !== 1n ||
+      before.size !== BigInt(expectedSizeBytes) ||
+      (process.platform !== "win32" && (before.mode & 0o077n) !== 0n)
+    ) {
+      return null;
+    }
+    const digest = await sha256FileStream(path);
+    if (digest !== expectedSha256) return null;
+    verifyBackupRestoreReadiness(path, {
+      now,
+      expectedSchemaVersion,
+      expectedInstanceId,
+    });
+    for (const suffix of ["-wal", "-shm", "-journal"] as const) {
+      try {
+        lstatSync(`${path}${suffix}`);
+        return null;
+      } catch (sidecarError) {
+        if (!isFileSystemError(sidecarError, "ENOENT")) return null;
+      }
+    }
+    const after = lstatSync(path, { bigint: true });
+    if (
+      after.dev !== before.dev ||
+      after.ino !== before.ino ||
+      after.size !== before.size ||
+      after.mtimeNs !== before.mtimeNs ||
+      after.ctimeNs !== before.ctimeNs
+    ) {
+      return null;
+    }
+    return Date.now();
+  } catch {
+    return null;
   }
 }
 
