@@ -55,6 +55,7 @@ const pairs = [
   ["muted-foreground", "card"],
   ["muted-foreground", "muted"],
   ["sidebar-foreground", "sidebar"],
+  ["sidebar-primary-foreground", "sidebar-primary"],
   ["accent-foreground", "accent"],
   ["destructive", "background"],
   ["destructive", "muted"],
