@@ -294,6 +294,8 @@ function parseVerification(value: unknown): CheckoutVerification {
     ) ||
     typeof item.requested_at !== "string" ||
     !Number.isFinite(Date.parse(item.requested_at)) ||
+    (item.covered_until !== undefined &&
+      (typeof item.covered_until !== "string" || !Number.isFinite(Date.parse(item.covered_until)))) ||
     !Number.isSafeInteger(item.retry_after_seconds) ||
     Number(item.retry_after_seconds) < 0
   )
@@ -302,6 +304,7 @@ function parseVerification(value: unknown): CheckoutVerification {
     id: item.id,
     state: item.state as CheckoutVerification["state"],
     requested_at: item.requested_at,
+    ...(item.covered_until !== undefined ? { covered_until: item.covered_until } : {}),
     retry_after_seconds: Number(item.retry_after_seconds),
   };
 }

@@ -54,12 +54,19 @@ export interface ReconciliationSchedulerOptions {
 const DEFAULT_INTERVAL_MILLISECONDS = 60_000;
 const DEFAULT_BATCH_SIZE = 64;
 const DEFAULT_MAXIMUM_ENTRIES_PER_RUN = 1_024;
+const WORK_SLICE_MILLISECONDS = 16;
 const DEFAULT_ORDER_RETRY_BASE_MILLISECONDS = 1_000;
 const DEFAULT_MAXIMUM_ORDER_RETRY_ATTEMPTS = 3;
 const MAXIMUM_ORDER_RETRY_DELAY_MILLISECONDS = 60_000;
 const IDENTIFIER_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const REASON_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+
+interface OrderWork {
+  previousFailures: number;
+  cursor: ReconciliationSweepCursor | null;
+  failed: boolean;
+}
 
 /**
  * Coalesces startup, order, ingest, and periodic reconciliation triggers into
@@ -79,7 +86,7 @@ export class ReconciliationScheduler {
   readonly #onEntryError: ReconciliationSchedulerOptions["onEntryError"];
   readonly #onOrderError: ReconciliationSchedulerOptions["onOrderError"];
   readonly #onAutoSettled: ReconciliationSchedulerOptions["onAutoSettled"];
-  readonly #pendingOrders = new Map<string, number>();
+  readonly #pendingOrders = new Map<string, OrderWork>();
   readonly #scheduledOrderRetries = new Map<
     string,
     { readonly retryNumber: number; readonly timer: NodeJS.Timeout }
@@ -179,16 +186,22 @@ export class ReconciliationScheduler {
       this.#scheduledOrderRetries.delete(orderId);
     }
     if (!this.#pendingOrders.has(orderId)) {
-      this.#pendingOrders.set(orderId, scheduled?.retryNumber ?? 0);
+      this.#pendingOrders.set(orderId, { previousFailures: scheduled?.retryNumber ?? 0, cursor: null, failed: false });
     }
     return this.#ensureRun("order_created");
   }
 
   /** Wait for this order, including when it was queued after an existing sweep began. */
   async verifyOrder(orderId: string): Promise<void> {
-    let result = await this.triggerOrder(orderId);
-    while (!this.#stopped && this.#pendingOrders.has(orderId)) result = await this.#ensureRun("checkout_check");
-    if (this.#stopped || result.failures > 0 || this.#scheduledOrderRetries.has(orderId)) {
+    const run = this.triggerOrder(orderId);
+    const work = this.#pendingOrders.get(orderId);
+    // Newly scanned entries can precede a cursor started before the buyer clicked.
+    if (work) work.cursor = null;
+    await run;
+    while (!this.#stopped && work && this.#pendingOrders.get(orderId) === work) {
+      await this.#ensureRun("checkout_check");
+    }
+    if (this.#stopped || !work || work.failed) {
       throw new Error("order reconciliation did not complete");
     }
   }
@@ -252,7 +265,7 @@ export class ReconciliationScheduler {
       this.#inFlight = null;
       if (
         !this.#stopped &&
-        ((this.#sweepRequested && this.#sweepRetryTimer === null) || this.#pendingOrders.size > 0)
+        (this.#canSweep() || this.#pendingOrders.size > 0)
       ) {
         queueMicrotask(() => {
           if (!this.#stopped) void this.#ensureRun("coalesced").catch(() => undefined);
@@ -260,6 +273,10 @@ export class ReconciliationScheduler {
       }
     });
     return this.#inFlight;
+  }
+
+  #canSweep(): boolean {
+    return (this.#sweepRequested || this.#cursor !== null) && this.#sweepRetryTimer === null;
   }
 
   async #run(reason: string): Promise<ReconciliationRunResult> {
@@ -271,27 +288,44 @@ export class ReconciliationScheduler {
     let failures = 0;
     let runErrorCode: string | null = null;
 
-    const orders = [...this.#pendingOrders].sort(([left], [right]) => left.localeCompare(right));
-    for (const [orderId, previousFailures] of orders) {
+    // Each queued order gets at most one page per turn. Leave unfinished
+    // work at the back, including pages whose entries remain unmatched.
+    const deadline = performance.now() + WORK_SLICE_MILLISECONDS;
+    let remaining = this.#maximumEntriesPerRun;
+    let turns = this.#pendingOrders.size;
+    for (const [orderId, work] of this.#pendingOrders) {
       this.#pendingOrders.delete(orderId);
       try {
-        const result = this.#store.reconcileOrder(orderId, this.#batchSize);
+        const result = this.#store.reconcileOrder(
+          orderId, Math.min(this.#batchSize, remaining), undefined, work.cursor, deadline,
+        );
+        remaining -= Math.max(1, result.processed);
         const settled = result.results.filter((item) => item.kind === "auto_settled").length;
         autoSettled += settled;
         if (settled > 0) notifyObserver(this.#onAutoSettled, settled);
+        if (result.hasMore) {
+          work.cursor = result.nextCursor;
+          this.#pendingOrders.set(orderId, work);
+        }
         processedOrders += 1;
       } catch (error) {
+        work.failed = true;
+        remaining--;
         failures += 1;
         runErrorCode ??= "reconciliation_item_failed";
-        this.#scheduleOrderRetry(orderId, previousFailures + 1);
+        this.#scheduleOrderRetry(orderId, work.previousFailures + 1);
         notifyObserver(this.#onOrderError, error, orderId);
       }
+      if (--turns === 0 || remaining <= 0 || performance.now() >= deadline) break;
     }
+    if (this.#pendingOrders.size > 0) await yieldToEventLoop();
 
-    const runSweep = this.#sweepRequested && this.#sweepRetryTimer === null;
-    if (runSweep) {
-      this.#sweepRequested = false;
-      while (processedEntries < this.#maximumEntriesPerRun) {
+    if (this.#canSweep()) {
+      // A continuation must not consume a new scan request. New receipts may
+      // sort before the cursor and need a pass from the head after we finish.
+      if (this.#cursor === null) this.#sweepRequested = false;
+      while (!this.#stopped && processedEntries < this.#maximumEntriesPerRun) {
+        let sliceDeadline = performance.now() + WORK_SLICE_MILLISECONDS;
         const limit = Math.min(
           this.#batchSize,
           this.#maximumEntriesPerRun - processedEntries,
@@ -302,11 +336,18 @@ export class ReconciliationScheduler {
         } catch (error) {
           failures += 1;
           runErrorCode = "pending_page_failed";
-          this.#sweepRequested = true;
+          if (this.#cursor === null) this.#sweepRequested = true;
           this.#scheduleSweepRetry();
           break;
         }
         for (const ledgerEntryId of page.ledgerEntryIds) {
+          if (performance.now() >= sliceDeadline) {
+            // Never yield inside the payment transaction. Finish this page
+            // before moving the cursor, even if another sweep was requested.
+            await yieldToEventLoop();
+            sliceDeadline = performance.now() + WORK_SLICE_MILLISECONDS;
+          }
+          if (this.#stopped) break;
           try {
             const result = this.#store.reconcileEntry(ledgerEntryId);
             if (result.kind === "auto_settled") {
@@ -325,8 +366,8 @@ export class ReconciliationScheduler {
           break;
         }
         this.#cursor = page.nextCursor;
-        if (processedEntries >= this.#maximumEntriesPerRun) {
-          this.#sweepRequested = true;
+        if (processedEntries >= this.#maximumEntriesPerRun || this.#pendingOrders.size > 0) {
+          await yieldToEventLoop();
           break;
         }
         await yieldToEventLoop();
@@ -354,6 +395,7 @@ export class ReconciliationScheduler {
       failures,
       continuationPending:
         this.#sweepRequested ||
+        this.#cursor !== null ||
         this.#pendingOrders.size > 0 ||
         this.#scheduledOrderRetries.size > 0,
     });
@@ -384,7 +426,7 @@ export class ReconciliationScheduler {
       if (!scheduled || scheduled.timer !== timer) return;
       this.#scheduledOrderRetries.delete(orderId);
       if (this.#stopped) return;
-      this.#pendingOrders.set(orderId, retryNumber);
+      this.#pendingOrders.set(orderId, { previousFailures: retryNumber, cursor: null, failed: false });
       void this.#ensureRun("order_retry").catch(() => undefined);
     }, delay);
     timer.unref();

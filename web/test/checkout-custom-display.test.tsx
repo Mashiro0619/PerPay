@@ -81,7 +81,7 @@ afterEach(() => {
 });
 
 describe("admin-customizable checkout display and copy", () => {
-  it("hides toggled-off modules and collapses to single-column when no summary content remains", () => {
+  it("keeps required payment facts even if legacy settings turn them off", () => {
     const order = makeOrder(
       {},
       {
@@ -98,18 +98,18 @@ describe("admin-customizable checkout display and copy", () => {
     expect(container.querySelector("header")).toBeNull();
     expect(container.querySelector(".checkout-brand")).toBeNull();
     expect(document.title).toContain("星河商城");
-    expect(container.querySelector("[data-checkout-status]")).toBeNull();
+    expect(container.querySelector("[data-checkout-status]")).not.toBeNull();
     expect(container.querySelector("[data-product-name]")).toBeNull();
     expect(container.querySelector("[data-merchant-order-no]")).toBeNull();
-    expect(container.querySelector("[data-countdown]")).toBeNull();
-    expect(container.querySelector("[data-checkout-amount-hint]")).toBeNull();
-    expect(container.querySelector("[data-checkout-breakdown]")).toBeNull();
+    expect(container.querySelector("[data-countdown]")).not.toBeNull();
+    expect(container.querySelector("[data-checkout-amount-hint]")).not.toBeNull();
+    expect(container.querySelector("[data-checkout-breakdown]")).not.toBeNull();
     expect(container.querySelector("[data-checkout-qr-tools]")).toBeNull();
     expect(container.querySelector("[data-qr-trigger]")).not.toBeNull();
     expect(container.querySelector("[data-alipay-launch]")).toBeNull();
     expect(container.querySelector(".checkout-theme-control")).toBeNull();
-    expect(container.querySelector("[data-checkout-summary]")).toBeNull();
-    expect(container.querySelector("[data-checkout-layout]")).not.toHaveAttribute("data-two-column");
+    expect(container.querySelector("[data-checkout-summary]")).not.toBeNull();
+    expect(container.querySelector("[data-checkout-layout]")).toHaveAttribute("data-two-column");
     // Exact payable amount is always preserved so buyers never mispay.
     expect(container.querySelector("[data-payable-amount]")).toHaveTextContent("¥19.01");
     unmount();
@@ -135,7 +135,7 @@ describe("admin-customizable checkout display and copy", () => {
   it("shows concise micro-adjustment badge and places anti-error instructions inside the payment column", () => {
     const { container } = render(<CheckoutApp initial={makeInitial(makeOrder())} />);
     expect(container.querySelector("[data-checkout-amount-hint]")).toHaveTextContent(
-      "尾数微调 +¥0.01",
+      "原价 ¥19.00 + ¥0.01 尾数，用于识别订单",
     );
     expect(container.querySelector("[data-checkout-breakdown]")).toHaveTextContent("尾数微调");
     const payment = container.querySelector("[data-checkout-payment]")!;
@@ -199,7 +199,8 @@ describe("admin-customizable checkout display and copy", () => {
     expect(container.querySelector("[data-checkout-payment-instructions]")).toHaveTextContent(
       "请用支付宝严格支付 ¥19.01，支付后自动发货。",
     );
-    expect(container.querySelector("[data-checkout-amount-hint]")).toHaveTextContent(
+    expect(container.querySelector("[data-checkout-amount-hint]")).toHaveTextContent("¥19.00");
+    expect(container).toHaveTextContent(
       "已自动微调 +¥0.01 用于区分订单",
     );
     expect(container.querySelector("[data-checkout-custom-notice]")).toHaveTextContent(
@@ -257,7 +258,7 @@ describe("admin-customizable checkout display and copy", () => {
     expect(html).not.toContain("<script>alert(1)</script>");
   });
 
-  it("hides payment instructions and terminal status details when disabled and uses frameless mobile option A styling", () => {
+  it("keeps the default scan instructions while hiding disabled custom copy and terminal details", () => {
     const unpaidHidden = makeOrder(
       {},
       {
@@ -266,7 +267,8 @@ describe("admin-customizable checkout display and copy", () => {
       },
     );
     const { container } = render(<CheckoutApp initial={makeInitial(unpaidHidden)} />);
-    expect(container.querySelector("[data-checkout-payment-instructions]")).toBeNull();
+    expect(container.querySelector("[data-checkout-payment-instructions]")).toHaveTextContent("¥19.01");
+    expect(container).not.toHaveTextContent("不应显示的自定义指引");
     expect(container.querySelector("[data-checkout-layout]")).toHaveClass(
       "rounded-none",
       "bg-transparent",
@@ -504,7 +506,7 @@ describe("admin-customizable checkout display and copy", () => {
       <CheckoutApp
         initial={makeInitial(
           makeOrder(
-            {},
+            { requested_amount_cents: 1901 },
             {
               desktop_layout: "showcase",
               show_brand: true,

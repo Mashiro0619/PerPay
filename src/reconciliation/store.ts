@@ -630,13 +630,19 @@ export class ReconciliationStore {
     });
   }
 
-  reconcileOrder(orderId: string, limit = MAX_RECONCILIATION_BATCH_SIZE, nowInput?: number): ReconciliationBatchResult {
+  reconcileOrder(
+    orderId: string,
+    limit = MAX_RECONCILIATION_BATCH_SIZE,
+    nowInput?: number,
+    cursor: ReconciliationSweepCursor | null = null,
+    deadline = Infinity,
+  ): ReconciliationBatchResult & { readonly nextCursor: ReconciliationSweepCursor | null } {
     requireIdentifier(orderId, "order ID");
     validateBatchLimit(limit);
-    const ids = this.#database.read((connection) =>
+    const rows = this.#database.read((connection) =>
       (connection
         .prepare(
-          `SELECT entry.ledger_entry_id
+          `SELECT entry.ledger_entry_id, entry.occurred_at
              FROM payment_orders AS orders
              JOIN collection_profiles AS profile
                ON profile.profile_id = orders.collection_profile_id
@@ -648,6 +654,7 @@ export class ReconciliationStore {
               AND entry.direction = 'CREDIT'
               AND entry.currency = orders.currency
               AND entry.amount_cents = orders.payable_amount_cents
+              AND entry.occurred_at > orders.eligible_from - 1000
               AND orders.eligible_from < orders.expires_at
               AND slot.occupied_from < orders.expires_at
               AND (slot.released_at IS NULL OR (orders.eligible_from < slot.released_at AND slot.occupied_from < slot.released_at))
@@ -656,6 +663,7 @@ export class ReconciliationStore {
               AND entry.occurred_at < orders.expires_at
               AND (slot.released_at IS NULL OR entry.occurred_at < slot.released_at)
             WHERE orders.order_id = ?
+              ${cursor ? "AND (entry.occurred_at, entry.ledger_entry_id) > (?, ?)" : ""}
               AND entry.state IN ('UNALLOCATED', 'CANDIDATE')
               AND NOT ${settledPaymentIdentitySql(connection, "entry", "automatic")}
               AND NOT EXISTS (
@@ -667,14 +675,24 @@ export class ReconciliationStore {
             ORDER BY entry.occurred_at, entry.ledger_entry_id
             LIMIT ?`,
         )
-        .all(orderId, SANDBOX_PROVIDER_ENDPOINT, limit + 1) as Array<{ ledger_entry_id: string }>).map((row) => row.ledger_entry_id),
+        .all(orderId, ...(cursor ? [cursor.occurredAt, cursor.ledgerEntryId] : []), SANDBOX_PROVIDER_ENDPOINT, limit + 1) as
+          Array<{ ledger_entry_id: string; occurred_at: number | bigint }>),
     );
-    const selected = ids.slice(0, limit);
-    const results = selected.map((ledgerEntryId) => this.reconcileEntry(ledgerEntryId, nowInput));
+    const results: ReconcileEntryResult[] = [];
+    for (const row of rows) {
+      results.push(this.reconcileEntry(row.ledger_entry_id, nowInput));
+      if (results.length === limit || performance.now() >= deadline) break;
+    }
+    const last = rows[results.length - 1];
+    const hasMore = results.length < rows.length;
     return Object.freeze({
       processed: results.length,
       results: Object.freeze(results),
-      hasMore: ids.length > limit,
+      hasMore,
+      nextCursor: hasMore && last ? {
+        occurredAt: toSafeInteger(last.occurred_at, "order reconciliation cursor occurrence"),
+        ledgerEntryId: last.ledger_entry_id,
+      } : null,
     });
   }
 

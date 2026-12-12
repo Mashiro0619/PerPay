@@ -104,6 +104,8 @@ const PAYMENT_INTEGRITY_DISALLOWED_PROPS = new Set([
 
 const PAYMENT_CRITICAL_SELECTOR_PATTERN =
   /(?:data-payable-amount|data-checkout-amount|data-qr-image|data-qr-trigger|data-qr-dialog|checkout-qr-box|\bimg\b)/i;
+const PAYMENT_DETAIL_SELECTOR_PATTERN =
+  /(?:data-checkout-status|checkout-status-badge|data-countdown|checkout-adjustment-pill|checkout-breakdown|checkout-payment-instructions|checkout-instructions-(?:touch|desktop))/i;
 const QR_CRITICAL_SELECTOR_PATTERN =
   /(?:data-qr-image|data-qr-trigger|data-qr-dialog|checkout-qr-box|\bimg\b)/i;
 const PSEUDO_ELEMENT_PATTERN = /:{1,2}(?:before|after)\b/i;
@@ -344,6 +346,7 @@ function parseDeclarations(
   if (current.trim()) rawItems.push(current.trim());
 
   const targetsPaymentCritical = selectors.some((s) => PAYMENT_CRITICAL_SELECTOR_PATTERN.test(s));
+  const targetsPaymentDetails = selectors.some((s) => PAYMENT_DETAIL_SELECTOR_PATTERN.test(s));
   const targetsQrCritical = selectors.some((s) => QR_CRITICAL_SELECTOR_PATTERN.test(s));
   if (targetsPaymentCritical && selectors.some((s) => PSEUDO_ELEMENT_PATTERN.test(s))) {
     return {
@@ -413,6 +416,12 @@ function parseDeclarations(
     if (val.length > 260) {
       return { ok: false, error: `属性「${prop}」取值过长。` };
     }
+    // Existing sites may have saved these declarations before payment details became mandatory.
+    // Drop them from the rendered CSS without invalidating the site's stored configuration.
+    if (targetsPaymentDetails && (
+      PAYMENT_INTEGRITY_DISALLOWED_PROPS.has(prop) ||
+      (prop === "color" && TRANSPARENT_COLOR_PATTERN.test(val))
+    )) continue;
     decls.push(`${prop}: ${val};`);
   }
 

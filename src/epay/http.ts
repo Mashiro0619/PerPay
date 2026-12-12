@@ -253,8 +253,7 @@ export function registerEpayRoutes(app: Hono<AppEnvironment>, dependencies: AppD
   app.get("/api/public/v1/checkouts/:token/return", context => {
     options.rateLimit(context);
     const token = context.req.param("token");
-    dependencies.orders.publicCheckout(token);
-    const metadata = epay.order(dependencies.orders.publicCheckoutOrderId(token));
+    const metadata = epay.order(dependencies.orders.publicCheckoutContext(token).orderId);
     if (!metadata?.returnUrl) return context.notFound();
     const credentials = epay.credentialsForSite(metadata.siteId);
     if (!credentials) return context.notFound();

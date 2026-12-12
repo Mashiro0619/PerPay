@@ -137,7 +137,7 @@ describe("historical sandbox processing is frozen", () => {
       const liveCredit = credit(context, current, "production-credit");
       const before = financialSnapshot(context.database);
       assert.deepEqual(context.reconciliation.reconcileEntry(historicalCredit.ledgerEntryId, DELIVER), { kind: "ignored", ledgerEntryId: historicalCredit.ledgerEntryId });
-      assert.deepEqual(context.reconciliation.reconcileOrder(legacy.order.orderId, 1, DELIVER), { processed: 0, results: [], hasMore: false });
+      assert.deepEqual(context.reconciliation.reconcileOrder(legacy.order.orderId, 1, DELIVER), { processed: 0, results: [], hasMore: false, nextCursor: null });
       assert.deepEqual(financialSnapshot(context.database), before);
       const page = context.reconciliation.pendingLedgerPage(null, 1);
       assert.deepEqual(page.ledgerEntryIds, [liveCredit.ledgerEntryId]);

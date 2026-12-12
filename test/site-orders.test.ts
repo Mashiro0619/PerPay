@@ -37,7 +37,8 @@ describe("website orders on the shared payment engine", () => {
       assert.equal(f.orders.publicCheckout(first.checkoutToken).display?.name, "A 的收银台");
       assert.equal(f.orders.publicCheckout(first.checkoutToken).display?.show_product_name, false);
       assert.equal(f.orders.publicCheckout(first.checkoutToken).display?.expired_detail, "超时请联系客服补单。");
-      assert.equal(f.orders.publicCheckout(first.checkoutToken).display?.show_payment_instructions, false);
+      // The legacy opt-out hides custom copy, but the payer still gets the standard instructions.
+      assert.equal(f.orders.publicCheckout(first.checkoutToken).display?.show_payment_instructions, true);
       assert.equal(f.orders.publicCheckout(first.checkoutToken).display?.payment_instructions, null);
       assert.equal(f.orders.publicCheckout(second.checkoutToken).display?.desktop_layout, "split");
       assert.equal(f.orders.publicCheckout(second.checkoutToken).display?.name, "PerPay");

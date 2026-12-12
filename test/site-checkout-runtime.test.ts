@@ -76,6 +76,16 @@ it("merges HTTP checks from different websites into one protected scan and await
     assert.equal((await post(1)).status, 202); assert.equal(queries.length, 2);
     assert.equal((await post(0)).status, 202, "pausing new orders must not stop verification of an existing order");
     scan.resolve();
+    await until(() => !current.ledgerHealth().inFlight);
+    for (const order of orders.slice(0, 2)) {
+      const check = current.checkoutVerification(order.orderId)!;
+      assert.equal(check.state, "WAITING");
+      assert.ok(Date.parse(check.covered_until!) < Date.parse(check.requested_at));
+    }
+    assert.equal(confirmations, 0);
+    f.setNow(f.now() + 7999); t.mock.timers.tick(7999); await setImmediate(); assert.equal(queries.length, 2);
+    f.setNow(f.now() + 1); t.mock.timers.tick(1); await until(() => queries.length === 3);
+    assert.equal(queries[2]!.at - queries[1]!.at, 8000);
     await until(() => confirmations === 2);
     for (const index of [0, 1]) assert.equal((await get(index)).verification?.state, "RECONCILING");
     reconcile.resolve();
@@ -83,10 +93,7 @@ it("merges HTTP checks from different websites into one protected scan and await
     for (const index of [0, 1]) {
       const latest = await get(index); assert.equal(latest.verification?.state, "COMPLETED"); assert.equal(latest.payment.status, "UNPAID");
     }
-    assert.equal(queries.length, 2);
-    f.setNow(f.now() + 7999); t.mock.timers.tick(7999); await setImmediate(); assert.equal(queries.length, 2);
-    f.setNow(f.now() + 1); t.mock.timers.tick(1); await until(() => queries.length === 3);
-    assert.equal(queries[2]!.at - queries[1]!.at, 8000);
+    assert.equal(queries.length, 3, "both sites share the normal follow-up scan");
     assert.equal(f.database.integrityCheck().ok, true);
   } finally {
     scan.resolve(); reconcile.resolve(); await runtime?.stop(); t.mock.timers.reset(); f.close();

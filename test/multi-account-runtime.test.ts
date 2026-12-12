@@ -190,7 +190,7 @@ describe("multi-account collection", () => {
     const triggered: LedgerIngestScheduler[] = [];
     t.mock.method(LedgerIngestScheduler.prototype, "start", function(this: LedgerIngestScheduler) { started.push(this); });
     t.mock.method(LedgerIngestScheduler.prototype, "health", () => ({ state: "healthy", inFlight: false, lastAttemptAt: BASE, lastSuccessAt: BASE, lastErrorCode: null, consecutiveFailures: 0 }));
-    t.mock.method(LedgerIngestScheduler.prototype, "trigger", async function(this: LedgerIngestScheduler) { triggered.push(this); return { status: "COMPLETED", normalCompleted: true }; });
+    t.mock.method(LedgerIngestScheduler.prototype, "trigger", async function(this: LedgerIngestScheduler) { triggered.push(this); return { status: "COMPLETED", normalCompleted: true, normalWindowEnd: f.clock() }; });
     t.mock.method(ReconciliationScheduler.prototype, "start", async () => {});
     t.mock.method(ReconciliationScheduler.prototype, "verifyOrder", async () => {});
     t.mock.method(WebhookScheduler.prototype, "start", async () => {});

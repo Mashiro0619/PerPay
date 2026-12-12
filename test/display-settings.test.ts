@@ -181,7 +181,7 @@ for (const failure of [429, 503] as const) {
                 "take",
                 () => false,
               )
-            : mock.method(services.orders, "publicCheckout", () => {
+            : mock.method(services.orders, "publicCheckoutContext", () => {
                 throw new OrderError(
                   "order_clock_unavailable",
                   "clock unavailable",

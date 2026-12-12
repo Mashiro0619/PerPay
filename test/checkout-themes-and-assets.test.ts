@@ -968,6 +968,14 @@ describe("safe scoped custom CSS, calibrated QR foreground colors & Studio v2 to
       customCss: `.checkout-card { border-width: 2px; }`,
     });
     assert.match(built, /\[data-payable-amount\]/);
+    const legacy = sanitizeCheckoutCustomCss(`
+      [data-countdown] { opacity: 0; font-weight: bold; }
+      .checkout-adjustment-pill { font-size: 0; }
+      [data-checkout-payment-instructions] { color: transparent; }
+    `);
+    assert.ok(legacy.ok);
+    assert.match(legacy.css, /font-weight: bold/);
+    assert.doesNotMatch(legacy.css, /opacity:|font-size:|transparent/);
     assert.match(built, /opacity: 1 !important;/);
     assert.match(built, /filter: none !important;/);
     // Bright yellow secondary color must be calibrated >= 4.5:1 against light/dark primaryForeground.

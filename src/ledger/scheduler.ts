@@ -275,6 +275,12 @@ export class LedgerIngestScheduler {
 
   nextRunAt(): number | null { return this.#nextRunAt; }
 
+  /** Join the next scheduled result without accelerating the account cadence. */
+  waitForNextScan(): Promise<LedgerScanResult> {
+    if (!this.#started || this.#stopped) return Promise.reject(new Error("ledger scheduler is not running"));
+    return this.#waitForNextScan();
+  }
+
   /** Diagnostic scan deadline; a storage recovery timer is not a provider attempt. */
   nextScanAt(): number | null {
     if (!this.#started || this.#stopped || this.#current ||

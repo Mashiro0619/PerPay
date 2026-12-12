@@ -256,7 +256,7 @@ describe("checkout enhancements HTTP & SSR integration", () => {
       }),
     );
     assert.equal(projected.show_brand, false);
-    assert.equal(projected.show_amount_adjustment, false);
+    assert.equal(projected.show_amount_adjustment, true);
     assert.equal(projected.adjustment_hint, null);
 
     const defaulted = siteDisplayToPublic(

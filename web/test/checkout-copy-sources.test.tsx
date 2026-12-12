@@ -26,6 +26,7 @@ describe("checkout presents payment results without internal confirmation explan
   it("shows the confirmed result, amount and order without automatic inference details in the first render", () => {
     const html = markup("INFERRED");
     expect(html).toContain("付款成功");
+    expect(html).toContain("如商家页面尚未更新，请刷新原订单");
     expect(html).toContain("¥10.01");
     expect(html).toContain("merchant-source-number");
     expect(html).not.toContain("按支付宝流水的金额和付款时间推断");
@@ -48,6 +49,10 @@ describe("checkout presents payment results without internal confirmation explan
   it("keeps disputed payments actionable without describing internal reversal details", () => {
     const html = markup("INFERRED", "DISPUTED");
     expect(html).toContain("付款待商家核实");
+    expect(html).toContain("订单金额");
+    expect(html).toContain("¥10.00");
+    expect(html).not.toContain("实付金额");
+    expect(html).not.toContain("¥10.01");
     expect(html).toContain("请勿重复付款，联系商家核对付款记录即可。");
     expect(html).not.toContain("商家撤销了这笔收款确认");
     expect(html).not.toContain("已确认这笔收款");

@@ -1,10 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { setImmediate } from "node:timers/promises";
 import type { LedgerIngestScheduler } from "../ledger/scheduler.ts";
 import type { CheckoutVerification } from "../shared/checkout-verification.ts";
 interface Entry {
   value: CheckoutVerification;
-  scheduler: Pick<LedgerIngestScheduler, "trigger" | "health" | "nextRunAt">;
+  scheduler: Pick<LedgerIngestScheduler, "trigger" | "health" | "nextRunAt" | "waitForNextScan">;
   finishedAt: number | null;
 }
 /** Bounded, ephemeral, order-scoped progress. Never used as payment evidence. */
@@ -84,24 +83,20 @@ export class CheckoutVerifier {
     stillCurrent: () => boolean,
   ): Promise<void> {
     try {
-      let complete = false;
-      for (let round = 0; round < 32; round++) {
+      if (!stillCurrent()) throw new Error("runtime changed");
+      const requestedAt = Date.parse(entry.value.requested_at);
+      let result = await entry.scheduler.trigger("checkout_check");
+      for (;;) {
         if (!stillCurrent()) throw new Error("runtime changed");
-        const result = await entry.scheduler.trigger("checkout_check");
-        if (!stillCurrent()) throw new Error("runtime changed");
-        if (
-          result.status === "COMPLETED" ||
-          (result.status === "PARTIAL" && result.normalCompleted)
-        ) {
-          complete = true;
-          break;
+        if (result.status === "FAILED") throw new Error("scan failed");
+        if (result.normalWindowEnd !== undefined) {
+          entry.value.covered_until = new Date(result.normalWindowEnd).toISOString();
+          if (result.normalWindowEnd >= requestedAt) break;
         }
-        if (result.status !== "PARTIAL")
-          throw new Error("scan did not complete");
-        // Let the existing continuation timer own subsequent pages; never spin on a settled promise.
-        await setImmediate();
+        // A scan can succeed before the safety lag reaches the buyer's click.
+        // Join the account's pending scan instead of creating a timer per order.
+        result = await entry.scheduler.waitForNextScan();
       }
-      if (!complete) throw new Error("scan is still catching up");
       entry.value.state = "RECONCILING";
       await reconcile();
       if (!stillCurrent()) throw new Error("runtime changed");

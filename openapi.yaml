@@ -10776,6 +10776,10 @@ components:
         id: { type: string, format: uuid }
         state: { type: string, enum: [WAITING, SCANNING, RECONCILING, COMPLETED, FAILED] }
         requested_at: { type: string, format: date-time }
+        covered_until:
+          type: string
+          format: date-time
+          description: End of the latest completed normal statement window observed by this check. A pending check may still be waiting for the requested payment time.
         retry_after_seconds: { type: integer, minimum: 0 }
     PublicCheckoutEnvelope:
       type: object
