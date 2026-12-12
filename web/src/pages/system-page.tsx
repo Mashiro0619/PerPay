@@ -84,12 +84,13 @@ import {
   SCAN_KIND_LABEL,
 } from "@/lib/labels";
 import { isReleaseVersion } from "../../../src/shared/release-version";
+import upgradeScript from "@/lib/compose-upgrade.sh?raw";
 
-function buildOneLineUpgradeCommand(version: string): string {
+function buildUpgradeCommand(version: string): string {
   if (!isReleaseVersion(version)) {
     throw new RangeError("目标版本号格式无效");
   }
-  return `sed -i 's|^x-perpay-image:.*|x-perpay-image: \\&perpay-image ghcr.io/mashiro0619/perpay:${version}|' docker-compose.yml && docker compose pull && docker compose up -d`;
+  return upgradeScript.replace("__PERPAY_VERSION__", version).trim();
 }
 
 function restoreUnavailable(file: ManagedBackupFile): string | null {
@@ -110,6 +111,7 @@ export function SystemPage() {
 
   const [trackedJobId, setTrackedJobId] = useState<string | null>(restoreHold);
   const [unknownJob, setUnknownJob] = useState<string | null>(null);
+  const [updateFailure, setUpdateFailure] = useState<{channel: string; message: string} | null>(null);
   const [trackedJob, setTrackedJob] = useState<MaintenanceJob | null>(null);
   const prevServerActiveRef = useRef<MaintenanceJob | null>(null);
   const [jobBusy, setJobBusy] = useState(false);
@@ -402,13 +404,14 @@ export function SystemPage() {
         queryClient.refetchQueries({ queryKey: ["backup-files"] }),
       ];
       if (!restoreHold && official?.status !== "disabled") {
+        setUpdateFailure(null);
         tasks.push(
           result(api.checkOfficialUpdate({ query: { channel: updateChannel, refresh: true } }))
             .then((res) => {
               queryClient.setQueryData(["official-update", updateChannel], res);
             })
-            .catch(() => {
-              // Surface through officialUpdateQuery if unavailable.
+            .catch((error: unknown) => {
+              setUpdateFailure({ channel: updateChannel, message: error instanceof Error ? error.message : "请检查网络后重试。" });
             }),
         );
       }
@@ -423,7 +426,7 @@ export function SystemPage() {
   const manualUpgradeCmd = useMemo(() => {
     if (!official || official.status === "disabled") return null;
     try {
-      return buildOneLineUpgradeCommand(official.latest_version);
+      return buildUpgradeCommand(official.latest_version);
     } catch {
       return null;
     }
@@ -982,8 +985,13 @@ export function SystemPage() {
                 </span>
               </div>
 
+              {updateFailure?.channel === updateChannel && (
+                <p role="alert" className="wrap-anywhere text-xs text-destructive">
+                  刷新版本信息失败。{updateFailure.message}{official && " 下方是上次检查结果。"}
+                </p>
+              )}
               {officialUpdateQuery.isPending ? (
-                <Skeleton className="h-14 w-full rounded-lg" />
+                <p role="status" className="text-xs text-muted-foreground">正在检查{updateChannel === "stable" ? "正式版" : "预发布版"}…</p>
               ) : officialUpdateQuery.error ? (
                 <p className="text-xs text-muted-foreground">
                   暂无法获取官方发布信息。
@@ -1041,14 +1049,17 @@ export function SystemPage() {
 
               {manualUpgradeCmd && official?.status === "update_available" && (
                 <Disclosure label="Docker 升级命令">
+                  <p className="mb-2 text-xs wrap-anywhere text-muted-foreground">
+                    在原部署目录用 Bash 执行。先备份并单独保存主密钥。自定义项目名或文件请先设置 COMPOSE_PROJECT_NAME 和 COMPOSE_FILE。多文件部署请按维护指南手动升级。
+                  </p>
                   <CodeBlock size="sm">
                     <CodeBlockHeader>
-                      <CodeBlockTitle>手动升级</CodeBlockTitle>
+                      <CodeBlockTitle>Bash 升级脚本</CodeBlockTitle>
                       <CodeBlockActions>
                         <CodeBlockCopyButton value={manualUpgradeCmd} />
                       </CodeBlockActions>
                     </CodeBlockHeader>
-                    <CodeBlockContent wrap>{manualUpgradeCmd}</CodeBlockContent>
+                    <CodeBlockContent wrap className="max-h-72">{manualUpgradeCmd}</CodeBlockContent>
                   </CodeBlock>
                 </Disclosure>
               )}

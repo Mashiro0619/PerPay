@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -191,6 +191,59 @@ test("the application image contains only the pinned Node runtime and applicatio
   assert.doesNotMatch(dockerfileText, /\/readyz/u);
   assert.doesNotMatch(noticeText, /restic|Go toolchain|golang/iu);
   assert.equal(existsSync(new URL("../third_party/restic/LICENSE", import.meta.url)), false);
+});
+
+test("the copied Bash upgrade preserves the active project and does not stop services on a failed preflight", {
+  skip: process.platform === "win32" && !process.env.PERPAY_TEST_BASH,
+}, () => {
+  const script = readFileSync(new URL("../web/src/lib/compose-upgrade.sh", import.meta.url), "utf8")
+    .replace("__PERPAY_VERSION__", "1.2.0");
+  const target = "ghcr.io/mashiro0619/perpay:1.2.0";
+  const docker = `
+    docker() {
+      echo "$*" >> actions
+      case "$*" in
+        "inspect "*config_files*) realpath "$COMPOSE_FILE" ;;
+        "inspect "*project*) echo "$COMPOSE_PROJECT_NAME" ;;
+        "inspect "*) echo ghcr.io/mashiro0619/perpay:latest ;;
+        "image inspect "*) echo 1.2.0 ;;
+        *" ps --status running -q app") echo test-app ;;
+        "compose -p shop "*' config --images '*)
+          printf '%s\\n' "$target" "$target" "$target"
+          if [ "$scenario" = inconsistent ]; then echo other-image; fi ;;
+        "compose -p shop "*' pull '*)
+          if [ "$scenario" = offline ]; then return 1; fi ;;
+        "compose -p shop "*' stop app backup'|"compose -p shop "*' up '*|"compose -p shop "*' ps') ;;
+        *) return 2 ;;
+      esac
+    }
+  `;
+  for (const scenario of ["wrong-anchor", "inconsistent", "offline", "success"]) {
+    const cwd = mkdtempSync(join(tmpdir(), "perpay-upgrade-"));
+    try {
+      const path = join(cwd, "shop.yml");
+      const original = scenario === "wrong-anchor" ? validCompose.replace("x-perpay-image:", "x-custom:") : validCompose;
+      writeFileSync(path, original);
+      const result = spawnSync(process.env.PERPAY_TEST_BASH ?? "bash", ["--noprofile", "--norc", "-c", docker + script], {
+        cwd, encoding: "utf8", windowsHide: true, input: "1.2.0\n",
+        env: { ...process.env, COMPOSE_PROJECT_NAME: "shop", COMPOSE_FILE: "shop.yml", target, scenario },
+      });
+      const actions = readFileSync(join(cwd, "actions"), "utf8");
+      if (scenario === "success") {
+        assert.equal(result.status, 0, result.stderr);
+        assert.match(actions, /pull app backup maintenance[\s\S]+stop app backup[\s\S]+up -d --pull never/u);
+        assert.equal(inspectComposeContract(readFileSync(path, "utf8")).image, target);
+        const previous = readdirSync(cwd).find(file => file.startsWith("shop.yml.previous."));
+        assert.ok(previous);
+        assert.equal(readFileSync(join(cwd, previous), "utf8"), original);
+      } else {
+        assert.notEqual(result.status, 0);
+        assert.equal(actions.includes(" pull "), scenario === "offline");
+        assert.doesNotMatch(actions, / stop | up /u);
+        assert.equal(readFileSync(path, "utf8"), original);
+      }
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
+  }
 });
 
 test("release builds, scans, verifies, and publishes fixed and latest images", () => {
