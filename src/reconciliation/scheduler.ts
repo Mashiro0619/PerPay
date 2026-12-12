@@ -332,6 +332,11 @@ export class ReconciliationScheduler {
         );
         let page;
         try {
+          while (!this.#stopped && this.#store.indexPendingPage?.()) {
+            await yieldToEventLoop();
+            sliceDeadline = performance.now() + WORK_SLICE_MILLISECONDS;
+          }
+          if (this.#stopped) break;
           page = this.#store.pendingLedgerPage(this.#cursor, limit);
         } catch (error) {
           failures += 1;

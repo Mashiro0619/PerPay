@@ -17,7 +17,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 import type { AppDatabase } from "../database/database.ts";
 import { appendAuditEvent } from "../database/identity-store.ts";
-import { LIVE_NOTIFICATION_TARGET } from "./live-target.ts";
+import { indexPendingWebhooks, LIVE_NOTIFICATION_TARGET } from "./live-target.ts";
 import {
   MAX_WEBHOOK_BATCH_ITEMS,
   MAX_WEBHOOK_RESPONSE_BYTES,
@@ -306,36 +306,22 @@ export class WebhookStore {
     }
     assertPositiveInteger(limit, "webhook materialize limit");
     assertTime(now, "webhook materialize time");
+    this.#database.read(connection => indexPendingWebhooks(connection));
     return this.#database.write((connection) => {
       const rows = connection
         .prepare(
-          `SELECT outbox.outbox_event_id, outbox.financial_operation_id,
-                  outbox.aggregate_id, outbox.aggregate_version, outbox.event_type,
-                  outbox.payload_json, outbox.payload_fingerprint,
-                  outbox.created_at AS event_created_at,
-                  target.target_id, target.order_id, target.api_client_id,
-                  target.target_format, target.target_url, target.allowed_origin,
-                  target.url_fingerprint, target.created_at AS target_created_at
-             FROM outbox_events AS outbox
-             JOIN webhook_targets AS target ON target.order_id = outbox.aggregate_id
-            WHERE (? IS NULL OR target.api_client_id = ?)
-              AND (? IS NULL OR target.allowed_origin = ?)
-              AND ${LIVE_NOTIFICATION_TARGET}
-              AND (target.target_format = 'NATIVE_JSON_V1' OR outbox.event_type = 'PAYMENT_CONFIRMED')
-              AND NOT EXISTS (
-                    SELECT 1 FROM webhook_deliveries AS delivery
-                     WHERE delivery.outbox_event_id = outbox.outbox_event_id
-                       AND delivery.target_id = target.target_id
-                       AND delivery.generation = 1
-                  )
-            ORDER BY outbox.created_at, outbox.outbox_event_id
+          `SELECT pending.outbox_event_id, pending.created_at AS event_created_at,
+                  pending.target_id, target.created_at AS target_created_at
+             FROM pending_webhooks AS pending CROSS JOIN webhook_targets AS target
+            WHERE target.target_id = pending.target_id
+              ${clientId ? "AND pending.client_id = ?" : ""}
+              ${allowedOrigin ? "AND pending.allowed_origin = ?" : ""}
+            ORDER BY pending.created_at, pending.outbox_event_id
             LIMIT ?`,
         )
         .all(
-          clientId ?? null,
-          clientId ?? null,
-          allowedOrigin ?? null,
-          allowedOrigin ?? null,
+          ...(clientId ? [clientId] : []),
+          ...(allowedOrigin ? [allowedOrigin] : []),
           limit,
         ) as unknown as MaterializationRow[];
       let inserted = 0;
@@ -1268,14 +1254,10 @@ export class WebhookStore {
   }
 }
 
-interface MaterializationRow extends EventRow {
+interface MaterializationRow {
+  readonly outbox_event_id: string;
+  readonly event_created_at: bigint | number;
   readonly target_id: string;
-  readonly order_id: string;
-  readonly api_client_id: string;
-  readonly target_format: WebhookTargetFormat;
-  readonly target_url: string;
-  readonly allowed_origin: string;
-  readonly url_fingerprint: string;
   readonly target_created_at: bigint | number;
 }
 
