@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
 /**
- * Run inside isolated RC1/candidate images with --network none and /app/dist.
+ * Run inside isolated v1.1.x/candidate images with --network none and /app/dist.
  * Required: PERPAY_UPGRADE_ISOLATED=1, PERPAY_UPGRADE_RUN_ID, synthetic original
  * PERPAY_MASTER_KEY, and ordinary /data, /backups, /run/perpay-secrets volumes.
  * /validation-state/isolation.json must match kind, run_id, data_dir and backup_dir.
  *
- * seed [--storage-history]              Actual RC1/schema 38 services and optional large history.
+ * seed [--storage-history]              Actual schema 52 services and optional large history.
  * verify --schema=<image maximum> --checkpoint=base|upgraded [--label=lowercase-label]
- * advance                               Candidate/schema 40 or later; separate checkpoint.
+ * advance                               Candidate services; separate checkpoint.
  * http-verify --checkpoint=base|upgraded  Running main, loopback :6190 only.
  * summary                               Secret-free base snapshot.
  *
@@ -485,7 +485,7 @@ export async function runUpgradeFixture(arguments_ = process.argv.slice(2), envi
   const config = m.loadConfig(environment);
   requireCondition(config.databasePath === "/data/perpay.sqlite3", "unexpected_database_path");
   if (mode === "seed") {
-    requireCondition((flags.length === 0 || flags.length === 1 && flags[0] === "--storage-history") && m.APP_VERSION === "1.1.0" && m.DATABASE_COMPATIBILITY.maximum === 52, "seed_requires_actual_v1_1_image");
+    requireCondition((flags.length === 0 || flags.length === 1 && flags[0] === "--storage-history") && ["1.1.0", "1.1.1"].includes(m.APP_VERSION) && m.DATABASE_COMPATIBILITY.maximum === 52, "seed_requires_actual_v1_1_image");
     requireCondition(!existsSync(config.databasePath) && !existsSync(privatePath) && !existsSync(snapshotPath), "refusing_existing_fixture_data");
   } else {
     requireCondition(existsSync(config.databasePath), "verification_requires_existing_database");

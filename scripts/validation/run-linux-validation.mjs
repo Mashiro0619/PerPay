@@ -17,7 +17,13 @@ const options = Object.fromEntries(process.argv.slice(2).map(argument => {
   const match = /^--([a-z][a-z0-9-]*)=(.+)$/.exec(argument);
   assert.ok(match, "Use --name=value options"); return [match[1], match[2]];
 }));
-for (const key of Object.keys(options)) assert.ok(["baseline-image", "candidate-image", "output", "phase", "scenarios"].includes(key), "Unknown option");
+for (const key of Object.keys(options)) assert.ok(["baseline-image", "baseline-version", "candidate-image", "output", "phase", "scenarios"].includes(key), "Unknown option");
+const baselineRevisions = {
+  "1.1.0": "0580b8642ea2cb872269b90acfdbb925550e4d78",
+  "1.1.1": "5b36f1aaae0a30fe264a3932fcb0333b93970682",
+};
+const baselineVersion = options["baseline-version"] ?? "1.1.0";
+assert.ok(Object.hasOwn(baselineRevisions, baselineVersion), "Unsupported baseline version");
 const phase = options.phase ?? "all";
 assert.ok(["all", "upgrade", "recovery", "storage"].includes(phase), "Unknown phase");
 const selectedScenarios = options.scenarios?.split(",") ?? scenarios;
@@ -58,7 +64,18 @@ async function image(name, expectedVersion, expectedRevision) {
   assert.equal(data.Config.Labels?.["org.opencontainers.image.version"], expectedVersion);
   assert.match(data.Config.Labels?.["org.opencontainers.image.revision"] ?? "", /^[a-f0-9]{40}$/);
   if (expectedRevision) assert.equal(data.Config.Labels["org.opencontainers.image.revision"], expectedRevision);
-  return { id: data.Id, version: expectedVersion, revision: data.Config.Labels["org.opencontainers.image.revision"], architecture: data.Architecture };
+  // An image ID identifies the config. Only a pinned reference tells us which
+  // manifest the caller selected when several digests share that config.
+  assert.match(data.Id, /^sha256:[a-f0-9]{64}$/);
+  let manifestDigest = null;
+  if (name.includes("@")) {
+    assert.match(name, /^[^@]+@sha256:[a-f0-9]{64}$/, "Invalid image digest reference");
+    const canonical = name.replace(/:[^/:@]+@/, "@"); // RepoDigests omits an optional tag.
+    assert.ok(data.RepoDigests?.includes(canonical), "Requested digest is missing from the inspected image");
+    manifestDigest = name.split("@")[1];
+  }
+  return { reference: name, manifestDigest, id: data.Id, version: expectedVersion,
+    revision: data.Config.Labels["org.opencontainers.image.revision"], architecture: data.Architecture };
 }
 const labels = ["--label", `com.perpay.validation.owner=${owner}`, "--label", `com.perpay.validation.run=${runId}`];
 async function group(suffix, scenario) {
@@ -105,6 +122,7 @@ async function run(imageId, volumes, suffix, command, { initialize = false, deta
   resources.containers.push(name); persist();
   const result = await docker([...args, imageId, ...command]);
   const inspected = JSON.parse((await docker(["inspect", name])).stdout)[0];
+  assert.equal(inspected.Image, imageId, "Container does not use the inspected image ID");
   assert.equal(inspected.HostConfig.NetworkMode, "none");
   assert.equal(inspected.HostConfig.ReadonlyRootfs, true);
   assert.equal(inspected.HostConfig.Tmpfs["/tmp"], report.tmpfs[role === "fixture" ? "app" : role].split(":")[1]);
@@ -265,7 +283,7 @@ try {
   }));
   const candidateVersion = JSON.parse(readFileSync(resolve(scripts, "../../package.json"), "utf8")).version;
   report.images.candidate = { ...await image(options["candidate-image"], candidateVersion), schemaVersion: candidateSchema };
-  if (phase !== "recovery") report.images.baseline = await image(options["baseline-image"], "1.1.0", "0580b8642ea2cb872269b90acfdbb925550e4d78");
+  if (phase !== "recovery") report.images.baseline = await image(options["baseline-image"], baselineVersion, baselineRevisions[baselineVersion]);
   log("run_started", { phase, output });
   if (phase === "storage" || phase === "all") await storage();
   if (phase === "all" || phase === "upgrade") await upgrade();
