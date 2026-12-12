@@ -14,15 +14,15 @@ import { ReconciliationStore } from "../src/reconciliation/store.ts";
 import { hasSettledPaymentIdentity } from "../src/reconciliation/payment-identity.ts";
 import { keyMaster, privatePem, platformPem, keyAudit } from "./application-key-fixture.ts";
 
-async function withCopies(test: (fixture: Awaited<ReturnType<typeof createCopies>>) => void) {
-  const fixture = await createCopies();
+async function withCopies(test: (fixture: Awaited<ReturnType<typeof createCopies>>) => void, rebuild = false) {
+  const fixture = await createCopies(rebuild);
   try { test(fixture); } finally {
     fixture.database.close();
     rmSync(fixture.directory, { recursive: true, force: true });
   }
 }
 
-async function createCopies() {
+async function createCopies(rebuild: boolean) {
   const directory = mkdtempSync(join(tmpdir(), "perpay-payment-identity-"));
   const database = await AppDatabase.open(join(directory, "database.sqlite3"));
   const settings = new RuntimeSettingsStore(database, keyMaster); settings.initialize();
@@ -32,17 +32,19 @@ async function createCopies() {
     code_payload: "https://qr.alipay.com/payment-identity", private_key: privatePem,
     platform_public_key: platformPem }, keyAudit());
   const sites = settings.siteStore()!;
-  const site = sites.create({ operation_id: randomUUID(), configuration: {
-    name: "Identity test", accepting_orders: true, notifications_enabled: false,
+  const siteFor = (accountId: string, name: string) => sites.create({ operation_id: randomUUID(), configuration: {
+    name, accepting_orders: true, notifications_enabled: false,
     notification_origin: null, return_origin: null,
-    collection: { mode: "FIXED", accounts: [{ account_id: account.id, weight: 1 }] },
+    collection: { mode: "FIXED", accounts: [{ account_id: accountId, weight: 1 }] },
     policy: sites.defaults().policy,
   } }, keyAudit());
+  const site = siteFor(account.id, "Identity test");
   let now = Date.now();
-  const orders = new OrderService(database, () => settings.instanceSnapshot(), () => now,
-    sites, undefined, { accounts: () => accountStore.snapshots() }).forSite(site.clientId);
+  const service = new OrderService(database, () => settings.instanceSnapshot(), () => now,
+    sites, undefined, { accounts: () => accountStore.snapshots() });
+  const orders = service.forSite(site.clientId);
   const ledger = new LedgerStore(database), reconciliation = new ReconciliationStore(database);
-  const createOrder = (name: string) => orders.create({ merchant_order_no: name, idempotency_key: name,
+  const createOrder = (name: string, client = orders) => client.create({ merchant_order_no: name, idempotency_key: name,
     amount_cents: 1000, product_name: "Identity regression" }).order;
   const firstOrder = createOrder("first"); now += 1000;
   const occurredAt = now;
@@ -67,15 +69,35 @@ async function createCopies() {
   assert.equal(firstMatch.kind, "auto_settled");
   if (firstMatch.kind !== "auto_settled") throw new Error("expected first settlement");
   const updated = await accounts.update(account.id, { revision: account.revision, name: account.name,
-    enabled: true, code_payload: account.code_payload, environment: "PRODUCTION", app_id: "replacement-app",
+    enabled: true, code_payload: rebuild ? null : account.code_payload, environment: "PRODUCTION", app_id: "replacement-app",
     platform_public_key: platformPem }, keyAudit());
-  const secondEntry = credit(updated.provider_account_key!);
+  const destination = rebuild ? await accounts.create({
+    name: "Rebuilt wallet", app_id: account.app_id, code_payload: account.code_payload,
+    private_key: privatePem, platform_public_key: platformPem,
+  }, keyAudit()) : updated;
+  const nextSite = rebuild ? siteFor(destination.id, "Second site") : site;
+  const secondEntry = credit(destination.provider_account_key!);
   now = firstOrder.checkout.expiresAt + 601_000;
   orders.get(firstOrder.orderId);
-  const secondOrder = createOrder("second");
+  const secondOrder = createOrder("second", service.forSite(nextSite.clientId));
   return { directory, database, reconciliation, orders, firstOrder, firstEntry,
     firstMatch, secondOrder, secondEntry, now, siteId: site.clientId };
 }
+
+it("prevents a rebuilt account on another site from confirming the original payment again", async () => {
+  await withCopies(f => {
+    const page = f.reconciliation.manualLedgerPage({
+      contextId: f.secondOrder.orderId, q: "", view: "all", limit: 20, position: null,
+    });
+    assert.deepEqual(page?.items, []);
+    assert.equal(f.reconciliation.reconcileEntry(f.secondEntry, f.now).kind, "ignored");
+    assert.throws(() => f.reconciliation.settleManually({
+      financialOperationId: randomUUID(), actorId: "admin", orderId: f.secondOrder.orderId,
+      ledgerEntryId: f.secondEntry, now: f.now,
+    }), { code: "match_state_conflict" });
+    assert.equal(f.database.read(db => Number(db.prepare("SELECT COUNT(*) n FROM outbox_events").get()!.n)), 1);
+  }, true);
+});
 
 it("excludes settled source copies from manual discovery, sweeps and automatic confirmation; permits reuse only after reversal", async () => {
   await withCopies(f => {
@@ -102,8 +124,14 @@ it("excludes settled source copies from manual discovery, sweeps and automatic c
 
     f.reconciliation.reverseSettlement({ financialOperationId: randomUUID(), paymentMatchId: f.firstMatch.paymentMatchId,
       actorId: "admin", reason: "Correct the original allocation", now: f.now });
-    assert.ok(f.reconciliation.manualLedgerPage({ contextId: f.secondOrder.orderId, q: "", view: "recommended", limit: 20, position: null })!
-      .items.some(item => item.record.ledgerEntryId === f.secondEntry));
+    // The second order was created after the original slot and its cooldown.
+    // A reversal allows explicit reassignment, not an in-window recommendation.
+    const query = { contextId: f.secondOrder.orderId, q: "", limit: 20, position: null };
+    assert.deepEqual(f.reconciliation.manualLedgerPage({ ...query, view: "recommended" })!.items, []);
+    const copies = f.reconciliation.manualLedgerPage({ ...query, view: "all" })!.items;
+    assert.equal(copies.length, 1);
+    assert.equal(copies[0]!.record.externalEventId, "one-real-payment");
+    assert.equal(copies[0]!.recommendation!.timeWindowOverlap, false);
     const settled = f.reconciliation.settleManually(input);
     assert.equal(settled.replayed, false);
     assert.equal(f.reconciliation.settleManually(input).replayed, true);

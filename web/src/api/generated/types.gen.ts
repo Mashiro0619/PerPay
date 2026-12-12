@@ -222,6 +222,10 @@ export type ManualSettlementRecommendation = {
     amount_match: boolean;
     time_window_overlap: boolean;
     time_distance_milliseconds: number;
+    order_version: number;
+    order_payment_status: 'UNPAID' | 'DISPUTED';
+    ledger_match_count: number;
+    previous_refund_order_ids?: Array<string>;
 };
 export type ManualSettlementOrderCandidate = {
     order: ReconciliationOrder;
@@ -369,6 +373,8 @@ export type AdminRefundMarkEvent = AdminRefundMark & {
 export type AdminRefundMarkRequest = {
     operation_id: ResourceId;
     version: number;
+    order_version: number;
+    payment_match_id: ResourceId;
     marked: boolean;
     note?: string;
 };
@@ -1105,6 +1111,9 @@ export type ManualSettlementRequest = {
     reason?: string | null;
     order_id: ResourceId;
     ledger_entry_id: ResourceId;
+    order_version: number;
+    ledger_match_count: number;
+    previous_refund_order_ids?: Array<ResourceId>;
 };
 export type LedgerConflictType = 'RAW_PAGE_VARIANT' | 'DUPLICATE_EXTERNAL_ID' | 'MISSING_EXTERNAL_ID' | 'INVALID_AMOUNT' | 'INVALID_TIMESTAMP' | 'INVALID_DIRECTION' | 'INVALID_SHAPE';
 export type LedgerConflictResolutionRequest = {
@@ -1370,6 +1379,7 @@ export type AdminLedgerConflict = {
     resolved_at: string | null;
 };
 export type AdminLedgerDetail = AdminLedgerFacts & AdminLedgerGroupFields & {
+    manual_settlement_allowed: boolean;
     sources: Array<AdminLedgerSource>;
     matches: Array<AdminLedgerMatch>;
     conflicts: Array<AdminLedgerConflict>;

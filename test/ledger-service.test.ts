@@ -36,6 +36,22 @@ describe("LedgerIngestService", () => {
     assert.equal(normalLedgerOverlapMilliseconds(3_600_000), 300_000);
   });
 
+  it("keeps the second normal scan inside the provider activation boundary", async () => {
+    await withDatabase(async ({ store }) => {
+      let now = NOW;
+      const provider = new ScriptedProvider([providerPage(1, 1, 0, false, []), providerPage(1, 1, 0, false, [])]);
+      const service = new LedgerIngestService({
+        provider, store, pageSize: 1, clock: () => now, safetyLagMilliseconds: 0,
+        initialWindowStartMilliseconds: NOW - 20_000, overlapMilliseconds: 120_000,
+      });
+      await service.run();
+      now += 10_000;
+      await service.run();
+      assert.deepEqual(provider.requests.map(request => request.startTime),
+        ["2026-08-14 11:59:40", "2026-08-14 11:59:40"]);
+    });
+  });
+
   it("does not query the provider when the durable account binding is missing", async () => {
     await withDatabase(async ({ database, store }) => {
       const provider = new ScriptedProvider([]);

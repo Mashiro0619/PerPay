@@ -88,7 +88,9 @@ export function buildConflictComparison(detail: LedgerConflictDetail): ConflictC
   const existing = detail.existing_ledger_entry;
   const direction = comparisonDirection(incoming?.direction_text);
   const time = comparisonTime(incoming?.occurred_at_text);
-  const incomingCents = comparisonAmount(incoming?.amount_text);
+  const incomingCents = detail.conflict.conflict_type === "INVALID_AMOUNT"
+    ? null
+    : comparisonAmount(incoming?.amount_text);
   const showMs =
     (existing?.occurred_at_precision_milliseconds ?? 1000) < 1000 ||
     (time?.precision ?? 1000) < 1000;

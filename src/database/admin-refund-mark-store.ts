@@ -1,5 +1,4 @@
 import { assertSiteOrder } from "../sites/admin-scope.ts";
-import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import type { AppDatabase } from "./database.ts";
 import { AdminOperationError, adminFingerprint, adminOperationIdSchema, adminOperationTime,
@@ -13,6 +12,10 @@ export const refundMarkRequestSchema = z.object({
     .refine((s) => Array.from(s).length <= 500, "must contain at most 500 characters")
     .refine((s) => !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u.test(s), "must not contain non-whitespace control characters").trim().optional(),
 }).strict();
+export const reviewedRefundMarkRequestSchema = refundMarkRequestSchema.extend({
+  order_version: z.number().int().positive(),
+  payment_match_id: adminOperationIdSchema,
+});
 export interface AdminRefundMark {
   readonly marked: boolean; readonly version: number; readonly note: string | null;
   readonly updated_at: string | null; readonly updated_by: string | null;
@@ -37,7 +40,13 @@ export function adminRefundMarkHistory(database: AppDatabase, orderId: string): 
   return database.read((connection) => (connection.prepare(EVENT_SELECT + " WHERE event.order_id = ? ORDER BY event.version DESC")
     .all(orderId) as unknown as MarkRow[]).map((row) => ({ ...mapMark(row), operation_id: row.operation_id })));
 }
-export function setAdminRefundMark(database: AppDatabase, orderId: string, input: z.infer<typeof refundMarkRequestSchema>, context: AdminOperationContext): { operation_id: string; refund_mark: AdminRefundMark } {
+export function setAdminRefundMark(
+  database: AppDatabase,
+  orderId: string,
+  input: z.infer<typeof refundMarkRequestSchema>,
+  context: AdminOperationContext,
+  reviewed?: { orderVersion: number; paymentMatchId: string },
+): { operation_id: string; refund_mark: AdminRefundMark } {
   adminOperationIdSchema.parse(orderId);
   const request = refundMarkRequestSchema.parse(input);
   const note = request.note || null;
@@ -46,12 +55,23 @@ export function setAdminRefundMark(database: AppDatabase, orderId: string, input
     assertSiteOrder(connection, context.expectedClientId, orderId);
     const replay = replayAdminOperation<{ operation_id: string; refund_mark: AdminRefundMark }>(connection, request.operation_id, "orders.refund_mark", fingerprint, context.actorId);
     if (replay) return replay;
-    const order = connection.prepare("SELECT payment_status, received_amount_cents FROM payment_orders WHERE order_id = ?").get(orderId) as { payment_status: string; received_amount_cents: number | bigint | null } | undefined;
+    // A disputed order retains the receipt from its last confirmation. Sequence
+    // also orders multiple confirmations that share the same timestamp.
+    const order = connection.prepare(`
+      SELECT o.payment_status, o.received_amount_cents, o.version, mark.version AS mark_version,
+             (SELECT json_extract(details_json, '$.payment_match_id') FROM order_events
+               WHERE order_id = o.order_id AND event_type = 'PAYMENT_CONFIRMED'
+               ORDER BY sequence DESC LIMIT 1) AS payment_match_id
+        FROM payment_orders o LEFT JOIN admin_refund_marks mark ON mark.order_id = o.order_id
+       WHERE o.order_id = ?`).get(orderId);
     if (!order) throw new AdminOperationError(404, "order_not_found", "订单不存在");
-    const version = currentVersion(connection, orderId);
+    const version = Number(order.mark_version ?? 0);
     if (version !== request.version) throw new AdminOperationError(409, "refund_mark_version_conflict", "退款标记已变化，请刷新后重试");
-    if (request.marked && (!["CONFIRMED", "DISPUTED"].includes(order.payment_status) || Number(order.received_amount_cents ?? 0) <= 0)) {
+    if (request.marked && ((order.payment_status !== "CONFIRMED" && order.payment_status !== "DISPUTED") || Number(order.received_amount_cents ?? 0) <= 0)) {
       throw new AdminOperationError(409, "refund_mark_not_allowed", "只有存在实收金额的已确认或争议订单可以标记退款");
+    }
+    if (reviewed && (Number(order.version) !== reviewed.orderVersion || order.payment_match_id !== reviewed.paymentMatchId)) {
+      throw new AdminOperationError(409, "refund_mark_version_conflict", "收款关联已变化，请重新核对实收流水");
     }
     const now = adminOperationTime(connection, context.now);
     const result = { operation_id: request.operation_id, refund_mark: { marked: request.marked, version: version + 1, note,
@@ -67,10 +87,6 @@ export function setAdminRefundMark(database: AppDatabase, orderId: string, input
     }
     return result;
   });
-}
-function currentVersion(connection: DatabaseSync, orderId: string): number {
-  const row = connection.prepare("SELECT version FROM admin_refund_marks WHERE order_id = ?").get(orderId) as { version: bigint | number } | undefined;
-  return Number(row?.version ?? 0);
 }
 function mapMark(row: MarkRow): AdminRefundMark {
   return { marked: Number(row.marked) === 1, version: Number(row.version), note: row.note,

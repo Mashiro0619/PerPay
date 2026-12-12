@@ -2467,11 +2467,14 @@ paths:
     post:
       tags: [Ledger Operations]
       operationId: resolveLedgerConflict
-      summary: Apply the one allowed administrator disposition to an open conflict
+      summary: Apply an allowed administrator disposition to an open conflict
       description: |
-        Duplicate external identifiers may use `KEEP_EXISTING`; isolated malformed evidence may
-        use `ACKNOWLEDGE_ISOLATED`. Raw-page variants are confirmed only by repeated signed provider
-        evidence and cannot be resolved by an administrator. Exact operation replay returns HTTP 200.
+        A duplicate external identifier may use `KEEP_EXISTING` when the conflicting copy was
+        isolated. If incompatible copies of the same payment from different sources are already
+        recorded in the ledger, both are retained and `KEEP_EXISTING` cannot clear the conflict.
+        Isolated malformed evidence may use `ACKNOWLEDGE_ISOLATED`. Raw-page variants are confirmed
+        only by repeated signed provider evidence and cannot be resolved by an administrator.
+        Exact operation replay returns HTTP 200.
       x-perpay-requires-same-origin: true
       security:
         - AdminSessionCookie: []
@@ -2902,13 +2905,13 @@ paths:
       operationId: listManualSettlementOrders
       summary: Search eligible orders for an administrator manual settlement
       description: |
-        Read-only discovery; never creates matching candidates or financial facts. Eligibility preserves
-        unpaid/no-basis orders, compatible historical provider ownership and currency, unallocated credit
-        entries, and the absence of an active settlement. Closed/expired unpaid orders remain eligible.
-        Recommended view restricts to equal amounts, prioritizes overlap of the order/amount-slot window
-        with the transaction timestamp interval, then time distance; ties use record time and ID descending.
-        All view uses record time and ID descending. Search happens before pagination, treats percent and
-        underscore literally, and also matches a valid positive decimal amount by exact integer cents.
+        Read-only discovery for eligible unpaid or disputed orders and unallocated credits from a
+        compatible account in the same currency. Closed and expired unpaid orders remain eligible.
+        Recommended view requires both the exact payable amount and a payment timestamp interval
+        overlapping the order's active amount-slot window. All view also includes different amounts
+        and out-of-window credits. Both sort by record time and ID descending. Search happens before
+        pagination, treats percent and underscore literally, and matches positive decimal amounts
+        by exact integer cents.
         Cursors bind this endpoint, context, normalized keyword and view. Results remain live, not snapshots.
       security:
         - AdminSessionCookie: []
@@ -2921,7 +2924,7 @@ paths:
         - name: q
           in: query
           schema: { type: string, maxLength: 100 }
-          description: Literal substring over identifiers and product name (orders) or counterparty (ledger). Notes, financial reasons and raw payloads are not searched.
+          description: Literal substring over order identifiers and product name. Administrative reasons and raw payloads are not searched.
         - name: view
           in: query
           schema: { type: string, enum: [recommended, all] }
@@ -2956,13 +2959,13 @@ paths:
       operationId: listManualSettlementLedgerEntries
       summary: Search eligible ledger-entries for an administrator manual settlement
       description: |
-        Read-only discovery; never creates matching candidates or financial facts. Eligibility preserves
-        unpaid/no-basis orders, compatible historical provider ownership and currency, unallocated credit
-        entries, and the absence of an active settlement. Closed/expired unpaid orders remain eligible.
-        Recommended view restricts to equal amounts, prioritizes overlap of the order/amount-slot window
-        with the transaction timestamp interval, then time distance; ties use record time and ID descending.
-        All view uses record time and ID descending. Search happens before pagination, treats percent and
-        underscore literally, and also matches a valid positive decimal amount by exact integer cents.
+        Read-only discovery for eligible unpaid or disputed orders and unallocated credits from a
+        compatible account in the same currency. Closed and expired unpaid orders remain eligible.
+        Recommended view requires both the exact payable amount and a payment timestamp interval
+        overlapping the order's active amount-slot window. All view also includes different amounts
+        and out-of-window credits. Both sort by record time and ID descending. Search happens before
+        pagination, treats percent and underscore literally, and matches positive decimal amounts
+        by exact integer cents.
         Cursors bind this endpoint, context, normalized keyword and view. Results remain live, not snapshots.
       security:
         - AdminSessionCookie: []
@@ -2975,7 +2978,7 @@ paths:
         - name: q
           in: query
           schema: { type: string, maxLength: 100 }
-          description: Literal substring over identifiers and product name (orders) or counterparty (ledger). Notes, financial reasons and raw payloads are not searched.
+          description: Literal substring over ledger, transaction and order identifiers, counterparty and transaction memo.
         - name: view
           in: query
           schema: { type: string, enum: [recommended, all] }
@@ -3008,10 +3011,12 @@ paths:
     post:
       tags: [Reconciliation]
       operationId: createManualSettlement
-      summary: Explicitly associate a collected credit with an unpaid order
+      summary: Explicitly associate a collected credit with an unpaid or disputed order
       description: |
         The server does not require the credit amount to equal the requested or payable amount.
         The administrator must have independently reviewed sufficient payer evidence.
+        A reason is required for disputed orders or credits previously linked to an order
+        still marked as refunded. Submit the reviewed order version and ledger match count.
       x-perpay-requires-same-origin: true
       security:
         - AdminSessionCookie: []
@@ -7104,14 +7109,13 @@ paths:
       operationId: siteListManualSettlementLedgerEntries
       summary: 本站：Search eligible ledger-entries for an administrator manual settlement
       description: >
-        Read-only discovery; never creates matching candidates or financial facts.
-        Eligibility preserves unpaid/no-basis orders, compatible historical
-        provider ownership and currency, unallocated credit entries, and the
-        absence of an active settlement. Closed/expired unpaid orders remain
-        eligible. Recommended view restricts to equal amounts, prioritizes overlap
-        of the order/amount-slot window with the transaction timestamp interval,
-        then time distance; ties use record time and ID descending. All view uses
-        record time and ID descending. Search happens before pagination, treats
+        Read-only discovery for eligible unpaid or disputed orders and unallocated
+        credits from a compatible account in the same currency. Closed and expired
+        unpaid orders remain eligible. Recommended view requires both the exact
+        payable amount and a payment timestamp interval overlapping the order's
+        active amount-slot window. All view also includes different amounts
+        and out-of-window credits. Both sort by record time and ID descending.
+        Search happens before pagination, treats
         percent and underscore literally, and also matches a valid positive
         decimal amount by exact integer cents. Cursors bind this endpoint,
         context, normalized keyword and view. Results remain live, not snapshots.
@@ -7135,9 +7139,7 @@ paths:
           schema:
             type: string
             maxLength: 100
-          description: Literal substring over identifiers and product name (orders) or
-            counterparty (ledger). Notes, financial reasons and raw payloads are
-            not searched.
+          description: Literal substring over ledger, transaction and order identifiers, counterparty and transaction memo.
         - name: view
           in: query
           schema:
@@ -7201,11 +7203,13 @@ paths:
       tags:
         - Reconciliation
       operationId: siteCreateManualSettlement
-      summary: 本站：Explicitly associate a collected credit with an unpaid order
+      summary: 本站：Explicitly associate a collected credit with an unpaid or disputed order
       description: >
         The server does not require the credit amount to equal the requested or
         payable amount. The administrator must have independently reviewed
-        sufficient payer evidence.
+        sufficient payer evidence. A reason is required for disputed orders or credits
+        previously linked to an order still marked as refunded. Submit the reviewed
+        order version and ledger match count.
       x-perpay-requires-same-origin: true
       security:
         - AdminSessionCookie: []
@@ -8603,11 +8607,18 @@ components:
     ManualSettlementRecommendation:
       type: object
       additionalProperties: false
-      required: [amount_match, time_window_overlap, time_distance_milliseconds]
+      required: [amount_match, time_window_overlap, time_distance_milliseconds, order_version, order_payment_status, ledger_match_count]
       properties:
         amount_match: { type: boolean }
         time_window_overlap: { type: boolean }
         time_distance_milliseconds: { type: integer, minimum: 0 }
+        order_version: { type: integer, minimum: 1 }
+        order_payment_status: { type: string, enum: [UNPAID, DISPUTED] }
+        ledger_match_count: { type: integer, minimum: 0 }
+        previous_refund_order_ids:
+          type: array
+          items: { type: string }
+          description: Previously linked orders that still have an external refund mark. Present only when a review reason is required for this history.
     ManualSettlementOrderCandidate:
       type: object
       additionalProperties: false
@@ -8950,10 +8961,17 @@ components:
     AdminRefundMarkRequest:
       type: object
       additionalProperties: false
-      required: [operation_id, version, marked]
+      required: [operation_id, version, order_version, payment_match_id, marked]
       properties:
         operation_id: { $ref: '#/components/schemas/ResourceId' }
         version: { type: integer, minimum: 0, maximum: 9007199254740990 }
+        order_version:
+          type: integer
+          minimum: 1
+          description: Version of the order reviewed when opening the refund dialog.
+        payment_match_id:
+          $ref: '#/components/schemas/ResourceId'
+          description: Match from the latest PAYMENT_CONFIRMED event, including the last reversed match on a disputed order. Stale order, match or mark returns 409 on first submission.
         marked: { type: boolean }
         note: { type: string, maxLength: 500, description: Optional administrator-only note of at most 500 Unicode characters; trimmed. Line breaks and tabs are allowed; other control characters are rejected. }
     AdminRefundMarkEnvelope:
@@ -10943,7 +10961,7 @@ components:
     ManualSettlementRequest:
       type: object
       additionalProperties: false
-      required: [financial_operation_id, order_id, ledger_entry_id]
+      required: [financial_operation_id, order_id, ledger_entry_id, order_version, ledger_match_count]
       properties:
         financial_operation_id:
           allOf:
@@ -10959,10 +10977,24 @@ components:
             Optional administrator note. Omitted, null, empty and whitespace-only values
             are stored as null and share the same idempotent request. Nonempty notes
             must be trimmed and contain no Unicode control characters. Reconfirming a
-            disputed order requires a nonempty review reason; refunded orders cannot
-            be reconfirmed. Each new confirmation retains earlier matches and reversals.
+            disputed order or reusing a credit with previous_refund_order_ids requires
+            a nonempty review reason. Refunded orders cannot be reconfirmed.
+            Each new confirmation retains earlier matches and reversals.
         order_id: { $ref: '#/components/schemas/ResourceId' }
         ledger_entry_id: { $ref: '#/components/schemas/ResourceId' }
+        order_version:
+          type: integer
+          minimum: 1
+          description: Order version reviewed by the administrator. A changed version returns 409 on first submission.
+        ledger_match_count:
+          type: integer
+          minimum: 0
+          description: Copy from the selected recommendation. A changed association history returns 409 on first submission. Successful retries replay the original operation.
+        previous_refund_order_ids:
+          type: array
+          items: { $ref: '#/components/schemas/ResourceId' }
+          default: []
+          description: Copy from the selected recommendation. If the set of previously linked orders with a refund mark has changed, review the credit again.
     LedgerConflictType:
       type: string
       enum:
@@ -11564,10 +11596,14 @@ components:
         - $ref: "#/components/schemas/AdminLedgerGroupFields"
         - type: object
           required:
+            - manual_settlement_allowed
             - sources
             - matches
             - conflicts
           properties:
+            manual_settlement_allowed:
+              type: boolean
+              description: Whether the requested source entry can be reviewed for manual settlement. Order and website eligibility are checked separately.
             sources:
               type: array
               minItems: 1

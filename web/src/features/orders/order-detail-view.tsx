@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { cn } from "cn";
 import {
+  ApiError,
   refreshOperationalData,
   type AdminOrderDetail,
   type OrderWebhookDeliveryDetail,
@@ -67,7 +68,6 @@ import {
   compactTimelineTime,
   money,
   preciseDateTime,
-  shortId,
   signedMoneyDelta,
 } from "@/lib/format";
 import { useOperationKey } from "@/lib/idempotency";
@@ -131,11 +131,15 @@ export function OrderDetailView({
 
   const [closeOpen, setCloseOpen] = useState(false);
   const [closing, setClosing] = useState(false);
-  const [manualOpen, setManualOpen] = useState(false);
+  const [manualOrder, setManualOrder] = useState<AdminOrderDetail | null>(null);
   const [reverseMatchId, setReverseMatchId] = useState<string | null>(null);
   const [reversing, setReversing] = useState(false);
-  const [refundOpen, setRefundOpen] = useState(false);
-  const [refundBaseVersion, setRefundBaseVersion] = useState<number | null>(null);
+  const [refundTarget, setRefundTarget] = useState<{
+    orderId: string;
+    orderVersion: number;
+    markVersion: number;
+    match: AdminOrderDetail["reconciliation"]["matches"][number];
+  } | null>(null);
   const [refundMarked, setRefundMarked] = useState(false);
   const [refundNote, setRefundNote] = useState("");
   const [refundSaving, setRefundSaving] = useState(false);
@@ -148,10 +152,9 @@ export function OrderDetailView({
 
   useEffect(() => {
     setCloseOpen(false);
-    setManualOpen(false);
+    setManualOrder(null);
     setReverseMatchId(null);
-    setRefundOpen(false);
-    setRefundBaseVersion(null);
+    setRefundTarget(null);
     setRedeliverId(null);
     setJsonOpen(false);
     setNoteExpanded(false);
@@ -234,7 +237,8 @@ export function OrderDetailView({
     (order.refund_mark.marked ||
       ((order.payment.status === "CONFIRMED" || order.payment.status === "DISPUTED") &&
         (order.payment.received_amount_cents ?? 0) > 0));
-  const canManualSettle = !staleOrder && order.payment.status !== "CONFIRMED";
+  const canManualSettle = !staleOrder && order.payment.status !== "CONFIRMED" &&
+    !order.refund_mark.marked && order.refund.status === "NONE";
   const openExceptions = order.reconciliation.exceptions.filter((e) => e.status === "OPEN");
   const hasOffset = order.payable_amount_cents !== order.requested_amount_cents;
   const offsetDelta = order.payable_amount_cents - order.requested_amount_cents;
@@ -249,6 +253,15 @@ export function OrderDetailView({
   const reversedMatches = order.reconciliation.matches.filter((m) => m.status !== "SETTLED");
 
   const confirmedEv = eventsDesc.find((e) => e.event_type === "PAYMENT_CONFIRMED");
+  const refundMatch = order.reconciliation.matches.find(
+    (match) => match.payment_match_id === confirmedEv?.details.payment_match_id,
+  );
+  const refundChanged = refundTarget !== null && (
+    refundTarget.orderId !== order.order_id ||
+    refundTarget.orderVersion !== order.version ||
+    refundTarget.markVersion !== order.refund_mark.version ||
+    refundTarget.match.payment_match_id !== refundMatch?.payment_match_id
+  );
   const endedEv = eventsDesc.find(
     (e) => e.event_type === "CHECKOUT_CLOSED" || e.event_type === "CHECKOUT_EXPIRED",
   );
@@ -376,37 +389,40 @@ export function OrderDetailView({
   };
 
   const openRefundDialog = () => {
-    setRefundBaseVersion(order.refund_mark.version);
+    if (!refundMatch || staleOrder) return;
+    setRefundTarget({
+      orderId: order.order_id,
+      orderVersion: order.version,
+      markVersion: order.refund_mark.version,
+      match: refundMatch,
+    });
     setRefundMarked(order.refund_mark.marked);
     setRefundNote(order.refund_mark.note ?? "");
-    setRefundOpen(true);
   };
 
   const handleSaveRefundMark = async () => {
-    if (staleOrder || refundBaseVersion === null) return;
-    const targetOrderId = order.order_id;
-    const expectedVersion = refundBaseVersion;
+    if (staleOrder || !refundTarget || refundChanged) return;
+    const payload = {
+      version: refundTarget.markVersion,
+      order_version: refundTarget.orderVersion,
+      payment_match_id: refundTarget.match.payment_match_id,
+      marked: refundMarked,
+      ...(refundNote.trim() ? { note: refundNote.trim() } : {}),
+    };
     setRefundSaving(true);
     try {
-      const opId = getOpKey({
-        kind: "refund-mark",
-        orderId: targetOrderId,
-        version: expectedVersion,
-        marked: refundMarked,
-        note: refundNote.trim(),
-      });
-      await setOrderRefundMark(siteId, targetOrderId, {
-        operation_id: opId,
-        version: expectedVersion,
-        marked: refundMarked,
-        note: refundNote.trim() || undefined,
+      await setOrderRefundMark(siteId, refundTarget.orderId, {
+        operation_id: getOpKey({ kind: "refund-mark", orderId: refundTarget.orderId, ...payload }),
+        ...payload,
       });
       toast.add({ title: refundMarked ? "已标记为已退款" : "已取消退款标记", type: "success" });
-      setRefundOpen(false);
-      setRefundBaseVersion(null);
+      setRefundTarget(null);
       getOpKey.reset();
       await refreshOperationalData();
     } catch (err) {
+      if (err instanceof ApiError && err.code === "refund_mark_version_conflict") {
+        void detailQuery.refetch();
+      }
       toast.add({
         title: "更新退款标记失败",
         description: err instanceof Error ? err.message : undefined,
@@ -465,7 +481,7 @@ export function OrderDetailView({
         <Button
           variant={highlightManualSettle ? "default" : "secondary"}
           size="sm"
-          onClick={() => setManualOpen(true)}
+          onClick={() => setManualOrder(order)}
         >
           <Link2Icon data-icon="inline-start" aria-hidden="true" />
           人工确认收款
@@ -501,7 +517,7 @@ export function OrderDetailView({
                 预览收银台页
               </DropdownMenuItem>
             )}
-            {canRefundMark && !demoReadOnly && (
+            {canRefundMark && refundMatch && !demoReadOnly && (
               <DropdownMenuItem onClick={openRefundDialog}>
                 <TagIcon aria-hidden="true" />
                 {order.refund_mark.marked ? "编辑退款标记" : "标记已退款"}
@@ -1240,7 +1256,10 @@ export function OrderDetailView({
         onConfirm={handleRedeliver}
       />
 
-      <Dialog open={refundOpen && !staleOrder} onOpenChange={(open) => !refundSaving && setRefundOpen(open)}>
+      <Dialog
+        open={refundTarget !== null && refundTarget.orderId === order.order_id && !staleOrder}
+        onOpenChange={(open) => { if (!open && !refundSaving) setRefundTarget(null); }}
+      >
         <DialogContent className="sm:max-w-md">
           <DialogHeader className="min-w-0 pr-8">
             <DialogTitle className="leading-snug">人工退款标记</DialogTitle>
@@ -1255,6 +1274,21 @@ export function OrderDetailView({
               void handleSaveRefundMark();
             }}
           >
+            {refundTarget && (
+              <div className="flex min-w-0 flex-col gap-1 text-sm">
+                <span>
+                  {refundTarget.match.status === "REVERSED" ? "最近一次已撤销的收款" : "本次收款"}
+                  {" · "}{money(refundTarget.match.ledger_entry.amount_cents)}
+                </span>
+                <span className="text-muted-foreground">{preciseDateTime(refundTarget.match.ledger_entry.occurred_at)}</span>
+                <span className="break-all text-muted-foreground">流水号 {refundTarget.match.ledger_entry.external_event_id}</span>
+              </div>
+            )}
+            {refundChanged && (
+              <p role="alert" className="text-sm text-destructive">
+                订单、收款关联或退款标记已变化，请关闭窗口并重新核对。
+              </p>
+            )}
             <Field
               orientation="horizontal"
               className="justify-between rounded-lg border border-border/80 bg-muted/35 p-3"
@@ -1286,11 +1320,11 @@ export function OrderDetailView({
                 type="button"
                 variant="outline"
                 disabled={refundSaving}
-                onClick={() => setRefundOpen(false)}
+                onClick={() => setRefundTarget(null)}
               >
                 取消
               </Button>
-              <Button type="submit" disabled={refundSaving}>
+              <Button type="submit" disabled={refundSaving || refundChanged}>
                 <ButtonBusyContent pending={refundSaving}>保存标记</ButtonBusyContent>
               </Button>
             </DialogFooter>
@@ -1299,11 +1333,10 @@ export function OrderDetailView({
       </Dialog>
 
       <ManualSettlementDialog
-        open={manualOpen && !staleOrder}
-        onOpenChange={setManualOpen}
+        open={manualOrder?.order_id === orderId && !staleOrder}
+        onOpenChange={(open) => !open && setManualOrder(null)}
         siteId={siteId}
-        orderId={order.order_id}
-        contextHint={`订单 ${order.merchant_order_no}（应付 ${money(order.payable_amount_cents)}，系统号 ${shortId(order.order_id)}）`}
+        source={{ order: manualOrder ?? order }}
       />
 
       <JsonDialog

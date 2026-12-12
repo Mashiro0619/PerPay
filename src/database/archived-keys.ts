@@ -67,77 +67,25 @@ export function findArchivedOrderForRequest(
   return undefined;
 }
 
-export function findArchivedLedgerEntry(
-  connection: DatabaseSync,
-  providerAccountKey: string,
-  externalEventId: string,
-):
-  | {
-      readonly ledgerEntryId: string;
-      readonly archiveId: string;
-      readonly semanticFingerprint: string;
-      readonly paymentSettled: boolean;
-    }
-  | undefined {
-  if (
-    !connection
-      .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'archived_ledger_keys'")
-      .get()
-  ) {
-    return undefined;
+export function prepareArchivedLedgerLookup(connection: DatabaseSync, providerAccountKeys: readonly string[]) {
+  if (!connection.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'archived_ledger_keys'").get()) {
+    return () => undefined;
   }
-  const digest = archiveIdentityDigest(externalEventId);
-  const hasAccounts =
-    connection
-      .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'alipay_account_generations'")
-      .get() !== undefined;
-  const row = (
-    hasAccounts
-      ? connection
-          .prepare(
-            `SELECT ledger_entry_id, archive_id, semantic_fingerprint, payment_settled
-               FROM archived_ledger_keys
-              WHERE provider_account_key IN (
-                SELECT ?
-                UNION
-                SELECT sibling.provider_account_key
-                  FROM alipay_account_generations AS original
-                  JOIN alipay_account_generations AS sibling
-                    ON sibling.account_id = original.account_id
-                  JOIN provider_account_bindings AS original_binding
-                    ON original_binding.provider_account_key = original.provider_account_key
-                  JOIN provider_account_bindings AS sibling_binding
-                    ON sibling_binding.provider_account_key = sibling.provider_account_key
-                 WHERE original.provider_account_key = ?
-                   AND sibling_binding.provider_endpoint = original_binding.provider_endpoint
-              )
-                AND external_event_digest = ?
-              ORDER BY payment_settled DESC, ledger_entry_id ASC
-              LIMIT 1`,
-          )
-          .get(providerAccountKey, providerAccountKey, digest)
-      : connection
-          .prepare(
-            `SELECT ledger_entry_id, archive_id, semantic_fingerprint, payment_settled
-               FROM archived_ledger_keys
-              WHERE provider_account_key = ?
-                AND external_event_digest = ?`,
-          )
-          .get(providerAccountKey, digest)
-  ) as
-    | {
-        ledger_entry_id: string;
-        archive_id: string;
-        semantic_fingerprint: string;
-        payment_settled: number | bigint;
-      }
-    | undefined;
-  return row
-    ? {
-        ledgerEntryId: row.ledger_entry_id,
-        archiveId: row.archive_id,
-        semanticFingerprint: row.semantic_fingerprint,
-        paymentSettled: Number(row.payment_settled) === 1,
-      }
-    : undefined;
+  const keys = JSON.stringify(providerAccountKeys);
+  const statement = connection.prepare(`
+    SELECT ledger_entry_id, archive_id, semantic_fingerprint
+      FROM archived_ledger_keys
+     WHERE provider_account_key IN (SELECT value FROM json_each(?))
+       AND external_event_digest = ?
+     ORDER BY payment_settled DESC, ledger_entry_id ASC
+     LIMIT 1`);
+  return (externalEventId: string) => {
+    const row = statement.get(keys, archiveIdentityDigest(externalEventId)) as
+      { ledger_entry_id: string; archive_id: string; semantic_fingerprint: string } | undefined;
+    return row && {
+      ledgerEntryId: row.ledger_entry_id,
+      archiveId: row.archive_id,
+      semanticFingerprint: row.semantic_fingerprint,
+    };
+  };
 }

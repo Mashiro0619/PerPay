@@ -286,6 +286,8 @@ describe("reconciliation HTTP contract", () => {
           financial_operation_id: randomUUID(),
           order_id: manualOrder.orderId,
           ledger_entry_id: manualEntry.ledgerEntryId,
+          order_version: manualOrder.version,
+          ledger_match_count: 0,
           reason: "link an exception after reviewing evidence",
         },
       );

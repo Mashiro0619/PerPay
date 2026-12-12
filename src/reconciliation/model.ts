@@ -56,7 +56,12 @@ export const optionalManualSettlementReasonSchema = z.string()
   .transform((value) => value ?? null);
 
 export const manualSettlementRequestSchema = linkedFinancialDecisionRequestSchema
-  .extend({ reason: optionalManualSettlementReasonSchema })
+  .extend({
+    order_version: z.number().int().positive(),
+    ledger_match_count: z.number().int().nonnegative(),
+    previous_refund_order_ids: z.array(financialOperationIdSchema).default([]),
+    reason: optionalManualSettlementReasonSchema,
+  })
   .strict();
 
 export type CandidateStatus = "ELIGIBLE" | "SELECTED" | "SUPERSEDED";

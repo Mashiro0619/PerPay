@@ -648,8 +648,21 @@ describe("pre-release audit UI regressions", () => {
         provider_order_no: null,
         merchant_order_no: null,
         other_account: null,
-        trans_memo: null,
-        sources: [],
+        memo: null,
+        manual_settlement_allowed: true,
+        sources: [{
+          ledger_entry_id: id,
+          external_event_id: ext,
+          direction: "CREDIT",
+          amount_cents: 1000,
+          currency: "CNY",
+          occurred_at: "2026-09-06T00:00:00.000Z",
+          state: "UNALLOCATED",
+          provider_order_no: null,
+          merchant_order_no: null,
+          other_account: null,
+          memo: null,
+        }],
         matches: [],
         conflicts: [],
       }) as unknown as AdminLedgerDetail;
@@ -867,7 +880,7 @@ describe("pre-release audit UI regressions", () => {
     expect(createSpy.mock.calls[0]![1]).toBe("site_2");
   });
 
-  it("snapshots order refund_mark.version on dialog open so background refetch cannot silently overwrite", async () => {
+  it("keeps the refund draft and prevents submission if a background refresh changes the mark", async () => {
     const user = userEvent.setup();
     const makeRefundableOrder = (refundVersion: number): AdminOrderDetail =>
       ({
@@ -887,8 +900,20 @@ describe("pre-release audit UI regressions", () => {
           updated_at: null,
           updated_by: null,
         },
-        reconciliation: { matches: [], candidates: [], exceptions: [] },
-        events: [],
+        reconciliation: {
+          matches: [{
+            payment_match_id: "receipt-1", ledger_entry_id: "entry-1", status: "SETTLED", evidence_type: "MANUAL",
+            ledger_entry: {
+              external_event_id: "provider-1", amount_cents: baseOrder.payable_amount_cents,
+              occurred_at: "2026-09-01T00:05:00.000Z",
+            },
+          }],
+          candidates: [], exceptions: [],
+        },
+        events: [{
+          event_id: "confirmed-1", event_type: "PAYMENT_CONFIRMED", sequence: 2, occurred_at: "2026-09-01T00:05:00.000Z",
+          details: { payment_match_id: "receipt-1" },
+        }],
       }) as unknown as AdminOrderDetail;
 
     vi.spyOn(siteApi, "fetchOrderDetail").mockResolvedValue({ data: makeRefundableOrder(1) });
@@ -911,18 +936,21 @@ describe("pre-release audit UI regressions", () => {
     await user.click(await screen.findByRole("button", { name: "更多操作" }));
     await user.click(await screen.findByRole("menuitem", { name: /标记.*退款|人工退款标记/ }));
 
+    const note = await screen.findByPlaceholderText(/支付宝退款单号/);
+    await user.type(note, "测试退款");
     // Background refetch bumps refund_mark.version from 1 -> 2 while modal is open.
     act(() => {
-      appQueryClient.setQueryData(["order", "all", "ord_refund_lock"], {
+      appQueryClient.setQueryData(["order-detail", "all", "ord_refund_lock"], {
         data: makeRefundableOrder(2),
       });
     });
 
-    await user.type(await screen.findByPlaceholderText(/支付宝退款单号/), "测试退款");
-    await user.click(screen.getByRole("button", { name: "保存标记" }));
-
-    await waitFor(() => expect(saveRefundSpy).toHaveBeenCalledOnce());
-    expect(saveRefundSpy.mock.calls[0]![2]).toMatchObject({ version: 1 });
+    await screen.findByText(/订单、收款关联或退款标记已变化/);
+    expect((note as HTMLTextAreaElement).value).toBe("测试退款");
+    const save = screen.getByRole("button", { name: "保存标记" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    await user.click(save);
+    expect(saveRefundSpy).not.toHaveBeenCalled();
   });
 
   it("snapshots site.revision in SiteIntegrationPanel secret rotate and Client ID rename dialogs", async () => {

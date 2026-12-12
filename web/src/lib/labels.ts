@@ -126,7 +126,7 @@ export const CONFLICT_TYPE_LABEL: Record<LedgerConflictType, string> = {
   RAW_PAGE_VARIANT: "拉取页内容变动",
   DUPLICATE_EXTERNAL_ID: "重复流水号内容冲突",
   MISSING_EXTERNAL_ID: "缺少流水号",
-  INVALID_AMOUNT: "金额格式异常",
+  INVALID_AMOUNT: "流水金额异常",
   INVALID_TIMESTAMP: "时间格式异常",
   INVALID_DIRECTION: "收支方向异常",
   INVALID_SHAPE: "记录结构异常",
@@ -152,7 +152,7 @@ export const CONFLICT_TYPE_HINT: Record<LedgerConflictType, string> = {
   MISSING_EXTERNAL_ID:
     "上游账单记录缺少外部流水号，已被隔离，未计入正式账本。",
   INVALID_AMOUNT:
-    "上游账单金额字段无法解析为合法人民币数值，已被系统隔离，未计入正式账本。",
+    "账单金额无效或与收支方向不符。该记录已隔离，未计入正式账本。",
   INVALID_TIMESTAMP:
     "上游账单入账时间格式无法解析，已被系统隔离，未计入正式账本。",
   INVALID_DIRECTION:
@@ -269,6 +269,12 @@ export const WEBHOOK_ERROR_CODE_LABEL: Record<string, string> = {
 };
 
 export const EXCEPTION_REASON_LABEL: Record<string, string> = {
+  possible_underpayment: "入账金额低于应付金额，请核对付款凭证。",
+  possible_overpayment: "入账金额高于应付金额，请核对付款凭证。",
+  exact_amount_arrived_after_checkout_end: "收银台结束后收到同额付款。",
+  no_exact_amount_slot_interval: "付款时段内没有找到应付金额一致的订单。",
+  order_already_has_primary_settlement: "该订单已有一笔确认收款，请核对这笔额外入账。",
+  disputed_order_reconfirmed_with_another_payment: "原订单已用另一笔流水重新确认，请核对这笔入账。",
   settlement_reversed: "原收款关联已被管理员撤销，请重新核对订单与流水状态。",
   checkout_closed: "收银台关闭后收到付款流水。",
   checkout_expired: "收银台过期后收到付款流水。",

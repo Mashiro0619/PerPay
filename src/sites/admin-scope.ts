@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { AdminOperationError } from "../database/admin-operation-store.ts";
-import { hasOpenLedgerConflictIdentity } from "../reconciliation/payment-identity.ts";
+import { hasOpenLedgerConflictIdentity, siblingProviderAccountKeysSql } from "../reconciliation/payment-identity.ts";
 /** An administrator scope is an explicit operation boundary, not another identity. */
 export function assertSiteOrder(db: DatabaseSync, clientId: string | undefined, orderId: string): void {
     if (!clientId)
@@ -27,15 +27,28 @@ export function assertSiteResource(db: DatabaseSync, clientId: string | undefine
     return row.order_id;
 }
 /** Shared ledger evidence is not silently reassigned from a different website. */
+export function otherSiteLedgerEvidenceSql(db: DatabaseSync, alias: "entry" | "l"): string {
+    return `EXISTS (
+      SELECT 1 FROM ledger_entries copy
+       WHERE copy.provider_account_key IN (${siblingProviderAccountKeysSql(db, alias)})
+         AND copy.external_event_id = ${alias}.external_event_id
+         AND EXISTS (
+           SELECT 1 FROM (
+             SELECT order_id FROM payment_matches WHERE ledger_entry_id = copy.ledger_entry_id
+             UNION ALL SELECT order_id FROM match_candidates WHERE ledger_entry_id = copy.ledger_entry_id
+             UNION ALL SELECT order_id FROM financial_exceptions WHERE ledger_entry_id = copy.ledger_entry_id
+           ) evidence JOIN payment_orders o ON o.order_id = evidence.order_id
+           WHERE o.api_client_id != ?
+         )
+    )`;
+}
+
 export function assertSiteLedger(db: DatabaseSync, clientId: string | undefined, ledgerId: string): void {
     if (!clientId)
         return;
     const conflict = hasOpenLedgerConflictIdentity(db, ledgerId);
-    const other = db.prepare(`SELECT 1 FROM (
-    SELECT order_id FROM payment_matches WHERE ledger_entry_id = ?
-    UNION SELECT order_id FROM match_candidates WHERE ledger_entry_id = ?
-    UNION SELECT order_id FROM financial_exceptions WHERE ledger_entry_id = ? AND order_id IS NOT NULL
-  ) AS evidence JOIN payment_orders AS o ON o.order_id = evidence.order_id WHERE o.api_client_id != ? LIMIT 1`).get(ledgerId, ledgerId, ledgerId, clientId);
+    const other = db.prepare(`SELECT 1 FROM ledger_entries entry WHERE entry.ledger_entry_id = ?
+        AND ${otherSiteLedgerEvidenceSql(db, "entry")}`).get(ledgerId, clientId);
     if (conflict || other)
         throw new AdminOperationError(409, "site_scope_conflict", "该流水涉及账本冲突或其他网站，请到「对账（全部网站）」处理。");
 }

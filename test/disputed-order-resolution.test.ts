@@ -15,9 +15,10 @@ it("reviews a disputed payment, preserves reversal history and emits one new con
     configureTestSiteNotifications(f.services.settings.siteStore()!, f.services.settings.siteStore()!.list()[0]!.clientId,
       { enabled: true, allowed_origin: "https://merchant.example.test" });
     const settled = f.createSettlement("reconfirm", 999, "https://merchant.example.test/notify");
-    f.reconciliation.reverseSettlement({ financialOperationId: randomUUID(), paymentMatchId: settled.result.paymentMatchId,
+    const reversed = f.reconciliation.reverseSettlement({ financialOperationId: randomUUID(), paymentMatchId: settled.result.paymentMatchId,
       actorId: "admin", reason: "付款凭证需要重新核对" });
     const input = { financial_operation_id: randomUUID(), order_id: settled.order.orderId,
+      order_version: reversed.orderVersion, ledger_match_count: 1,
       ledger_entry_id: settled.entry.ledgerEntryId, reason: "已核对付款人和支付宝交易凭证" };
     const candidates = f.reconciliation.manualOrderPage({ contextId: settled.entry.ledgerEntryId, q: settled.order.merchantOrderNo,
       view: "all", limit: 20, position: null });
@@ -28,7 +29,7 @@ it("reviews a disputed payment, preserves reversal history and emits one new con
     const timestamp = (value: number) => new Date(value + 8 * 3600000).toISOString().slice(0, 19).replace("T", " ");
     const foreign = recordLedgerEntry(f.ledger, { start: timestamp(f.baseTime - 60000), end: timestamp(f.baseTime + 3600000) },
       "unrelated-account-income", settled.entry.amountCents, f.baseTime + 65000, f.baseTime, "CREDIT", "another-receiving-account");
-    assert.equal((await postFinancial(f.app, manual, auth, { ...input, ledger_entry_id: foreign.ledgerEntryId })).status, 409);
+    assert.equal((await postFinancial(f.app, manual, auth, { ...input, ledger_entry_id: foreign.ledgerEntryId, ledger_match_count: 0 })).status, 409);
     assert.deepEqual(f.reconciliation.manualOrderPage({ contextId: foreign.ledgerEntryId, q: "", view: "all", limit: 20, position: null })?.items, []);
     const responses = await Promise.all([postFinancial(f.app, manual, auth, input), postFinancial(f.app, manual, auth, input)]);
     assert.deepEqual(responses.map(response => response.status), [200, 200]);
@@ -87,25 +88,28 @@ it("refuses an allocated original payment and a refunded disputed order, and can
   await withHttpFixture(async f => {
     const auth = await login(f.app);
     const first = f.createSettlement("already-owned", 1999);
-    f.reconciliation.reverseSettlement({ financialOperationId: randomUUID(), paymentMatchId: first.result.paymentMatchId,
+    const reversed = f.reconciliation.reverseSettlement({ financialOperationId: randomUUID(), paymentMatchId: first.result.paymentMatchId,
       actorId: "admin", reason: "原关联错误" });
     const correct = f.createOrder("correct-owner", 2199);
     f.reconciliation.settleManually({ financialOperationId: randomUUID(), orderId: correct.orderId, ledgerEntryId: first.entry.ledgerEntryId,
       actorId: "admin", reason: "核对后关联正确订单" });
     const rejected = { financial_operation_id: randomUUID(), order_id: first.order.orderId,
+      order_version: reversed.orderVersion, ledger_match_count: 2,
       ledger_entry_id: first.entry.ledgerEntryId, reason: "再次核对" };
     assert.equal((await postFinancial(f.app, manual, auth, rejected)).status, 409);
 
     const refunded = f.createSettlement("refunded", 2999);
-    f.reconciliation.reverseSettlement({ financialOperationId: randomUUID(), paymentMatchId: refunded.result.paymentMatchId,
+    const refundedReversal = f.reconciliation.reverseSettlement({ financialOperationId: randomUUID(), paymentMatchId: refunded.result.paymentMatchId,
       actorId: "admin", reason: "收到退款申请" });
     const exception = openExceptions(f).find(item => item.orderId === refunded.order.orderId)!;
     const mark = await f.app.request(`/api/admin/v1/orders/${refunded.order.orderId}/refund-mark`, {
       method: "PUT", headers: financialHeaders(auth),
-      body: JSON.stringify({ operation_id: randomUUID(), version: 0, marked: true, note: "已在支付宝完成退款" }),
+      body: JSON.stringify({ operation_id: randomUUID(), version: 0, marked: true, note: "已在支付宝完成退款",
+        order_version: refundedReversal.orderVersion, payment_match_id: refunded.result.paymentMatchId }),
     });
     assert.equal(mark.status, 200, await mark.clone().text());
     assert.equal((await postFinancial(f.app, manual, auth, { ...rejected, financial_operation_id: randomUUID(),
+      order_version: refundedReversal.orderVersion, ledger_match_count: 1,
       order_id: refunded.order.orderId, ledger_entry_id: refunded.entry.ledgerEntryId })).status, 409);
     assert.equal(f.reconciliation.manualLedgerPage({ contextId: refunded.order.orderId, q: "", view: "all", limit: 20, position: null })?.items.length, 0);
 

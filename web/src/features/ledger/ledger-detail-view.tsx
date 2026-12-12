@@ -4,6 +4,7 @@ import { Link } from "react-router";
 import { AlertTriangleIcon, ArrowUpRightIcon, Link2Icon } from "lucide-react";
 import { cn } from "cn";
 import { api, result, type AdminLedgerDetail } from "@/api/client";
+import { MAX_RECEIVED_AMOUNT_CENTS } from "../../../../src/shared/order-amount";
 import { CopyText } from "@/components/copy-text";
 import { MetaRow, MobileBackLink, SectionBlock } from "@/components/detail-layout";
 import { Disclosure } from "@/components/disclosure";
@@ -105,27 +106,27 @@ export function LedgerDetailView({
   }
 
   const entry: AdminLedgerDetail = detailQuery.data.data;
-  const staleEntry = detailQuery.isPlaceholderData || entry.ledger_entry_id !== ledgerEntryId;
-  const primaryState = entry.states[0] ?? "UNALLOCATED";
-  const canManualLink =
-    !staleEntry &&
-    entry.direction === "CREDIT" &&
-    entry.content_consistent &&
-    entry.active_match_count === 0 &&
-    !entry.has_conflicts &&
-    (primaryState === "UNALLOCATED" || primaryState === "CANDIDATE");
+  const source = entry.sources.find((item) => item.ledger_entry_id === ledgerEntryId);
+  const staleEntry = detailQuery.isPlaceholderData || !source;
+  const canManualLink = !staleEntry && entry.manual_settlement_allowed;
+  const sourcesDisagree = new Set(entry.sources.map((item) => item.semantic_fingerprint)).size > 1;
+  const pendingConflict = entry.conflicts.some((item) => item.status === "OPEN");
+  // Resolved incoming variants remain in the group history. Show the retained ledger record.
+  const facts = source && !sourcesDisagree && !pendingConflict ? source : entry;
+  const overAmountLimit = facts.direction === "CREDIT" && facts.amount_cents !== null &&
+    facts.amount_cents > MAX_RECEIVED_AMOUNT_CENTS;
 
   const amountDisplay =
-    entry.amount_cents !== null
-      ? `${entry.direction === "DEBIT" ? "-" : ""}${money(entry.amount_cents)}`
+    facts.amount_cents !== null
+      ? `${facts.direction === "DEBIT" ? "-" : ""}${money(facts.amount_cents)}`
       : "金额不一致";
 
   const showProviderOrderNo =
-    Boolean(entry.provider_order_no) && entry.provider_order_no !== entry.external_event_id;
+    Boolean(facts.provider_order_no) && facts.provider_order_no !== facts.external_event_id;
   const showMerchantOrderNo =
-    Boolean(entry.merchant_order_no) &&
-    entry.merchant_order_no !== entry.external_event_id &&
-    entry.merchant_order_no !== entry.provider_order_no;
+    Boolean(facts.merchant_order_no) &&
+    facts.merchant_order_no !== facts.external_event_id &&
+    facts.merchant_order_no !== facts.provider_order_no;
 
   const amountValues = new Set(entry.sources.map((s) => s.amount_cents ?? null));
   const timeValues = new Set(entry.sources.map((s) => s.occurred_at ?? null));
@@ -161,27 +162,36 @@ export function LedgerDetailView({
     </div>
   );
 
-  const inconsistencyAlert = !entry.content_consistent && (
+  const inconsistencyAlert = !entry.content_consistent && (sourcesDisagree || pendingConflict) && (
     <Alert variant="destructive">
       <AlertTriangleIcon aria-hidden="true" />
       <AlertTitle>多份拉取副本内容不一致</AlertTitle>
       <AlertDescription>
-        同一外部流水号在不同批次中返回了不一致的字段，请前往账本冲突核对。
+        {pendingConflict
+          ? "这笔流水有待处理的账本冲突，请核对下方记录。"
+          : "不同来源的流水信息仍有差异，请对照下方副本和支付宝原始账单核实。"}
       </AlertDescription>
     </Alert>
   );
 
   const factsCard = (
     <div className="flex flex-col gap-3 rounded-lg border bg-card p-4 sm:p-5">
+      {overAmountLimit && (
+        <Alert variant="warning">
+          <AlertDescription>
+            这笔流水超过订单实收上限 {money(MAX_RECEIVED_AMOUNT_CENTS)}，无法人工关联。
+          </AlertDescription>
+        </Alert>
+      )}
       <div className="flex flex-col">
         <MetaRow
           label="收款账号"
-          value={entry.alipay_account_name ?? entry.alipay_account_id ?? "—"}
+          value={facts.alipay_account_name ?? facts.alipay_account_id ?? "—"}
         />
-        {entry.other_account && <MetaRow label="对方账户" value={entry.other_account} wrap />}
-        {entry.memo && <MetaRow label="账单备注" value={entry.memo} multiline />}
-        {entry.occurred_at && (
-          <MetaRow label="入账时间" value={preciseDateTime(entry.occurred_at)} tabular />
+        {facts.other_account && <MetaRow label="对方账户" value={facts.other_account} wrap />}
+        {facts.memo && <MetaRow label="账单备注" value={facts.memo} multiline />}
+        {facts.occurred_at && (
+          <MetaRow label="入账时间" value={preciseDateTime(facts.occurred_at)} tabular />
         )}
       </div>
       <Separator className="bg-border/70" />
@@ -193,22 +203,22 @@ export function LedgerDetailView({
         {showProviderOrderNo && (
           <MetaRow
             label="支付宝业务号"
-            value={<CopyText subtle value={entry.provider_order_no} label="支付宝业务号" truncate />}
+            value={<CopyText subtle value={facts.provider_order_no} label="支付宝业务号" truncate />}
           />
         )}
         {showMerchantOrderNo && (
           <MetaRow
             label="商户订单号"
-            value={<CopyText subtle value={entry.merchant_order_no} label="商户订单号" truncate />}
+            value={<CopyText subtle value={facts.merchant_order_no} label="商户订单号" truncate />}
           />
         )}
       </div>
       <Disclosure label="技术信息">
         <div className="flex flex-col">
-          <MetaRow label="入库时间" value={preciseDateTime(entry.created_at)} tabular />
+          <MetaRow label="入库时间" value={preciseDateTime(source?.created_at ?? entry.created_at)} tabular />
           <MetaRow
             label="记录 ID"
-            value={<CopyText subtle value={entry.ledger_entry_id} label="记录 ID" truncate />}
+            value={<CopyText subtle value={source?.ledger_entry_id ?? entry.ledger_entry_id} label="记录 ID" truncate />}
           />
         </div>
       </Disclosure>
@@ -307,7 +317,7 @@ export function LedgerDetailView({
                 }
                 nativeButton={false}
               >
-                去核对
+                {c.status === "OPEN" ? "去核对" : "查看详情"}
               </Button>
             </div>
           );
@@ -321,7 +331,7 @@ export function LedgerDetailView({
     <SectionBlock
       title={`来源副本 · ${entry.sources.length}`}
       description={
-        entry.content_consistent ? "全部副本内容一致" : "检测到字段差异"
+        sourcesDisagree ? "检测到字段差异" : "账本副本内容一致"
       }
     >
       <div className="overflow-hidden rounded-lg border bg-card">
@@ -339,7 +349,7 @@ export function LedgerDetailView({
             {entry.sources.map((src) => {
               const spec = ledgerStateSpec(src.state);
               const accountHint =
-                src.environment === "SANDBOX" ? "沙箱" : entry.alipay_account_name ?? null;
+                src.environment === "SANDBOX" ? "沙箱" : src.alipay_account_name;
               return (
                 <TableRow key={src.ledger_entry_id} className="h-11">
                   <TableCell className="pl-4 text-xs">
@@ -408,22 +418,22 @@ export function LedgerDetailView({
                       沙箱
                     </Badge>
                   )}
-                  {entry.direction && (
+                  {facts.direction && (
                     <>
                       <span
                         aria-hidden="true"
                         className="inline-block size-0.5 shrink-0 rounded-full bg-muted-foreground/55"
                       />
-                      <span>{LEDGER_DIRECTION_LABEL[entry.direction] ?? entry.direction}</span>
+                      <span>{LEDGER_DIRECTION_LABEL[facts.direction] ?? facts.direction}</span>
                     </>
                   )}
-                  {entry.occurred_at && (
+                  {facts.occurred_at && (
                     <>
                       <span
                         aria-hidden="true"
                         className="inline-block size-0.5 shrink-0 rounded-full bg-muted-foreground/55"
                       />
-                      <span>{preciseDateTime(entry.occurred_at)}</span>
+                      <span>{preciseDateTime(facts.occurred_at)}</span>
                     </>
                   )}
                 </p>
@@ -440,9 +450,9 @@ export function LedgerDetailView({
                     </Badge>
                   )}
                 </div>
-                {(entry.other_account || entry.memo) && (
+                {(facts.other_account || facts.memo) && (
                   <p className="text-sm text-muted-foreground wrap-anywhere">
-                    {entry.other_account ?? entry.memo}
+                    {facts.other_account ?? facts.memo}
                   </p>
                 )}
               </div>
@@ -483,12 +493,13 @@ export function LedgerDetailView({
         </div>
       )}
 
-      <ManualSettlementDialog
-        open={manualOpen && !staleEntry}
-        onOpenChange={setManualOpen}
-        ledgerEntryId={entry.ledger_entry_id}
-        contextHint={`流水 ${shortId(entry.external_event_id)}（${money(entry.amount_cents)}）`}
-      />
+      {source && (
+        <ManualSettlementDialog
+          open={manualOpen && !staleEntry}
+          onOpenChange={setManualOpen}
+          source={{ ledger: source }}
+        />
+      )}
 
       <JsonDialog
         open={jsonTarget !== null}

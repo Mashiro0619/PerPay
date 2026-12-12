@@ -4,9 +4,10 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 
 import type { AppDatabase } from "../database/database.ts";
-import { findArchivedLedgerEntry } from "../database/archived-keys.ts";
+import { prepareArchivedLedgerLookup } from "../database/archived-keys.ts";
 import { appendAuditEvent } from "../database/identity-store.ts";
 import type { AccountLogDetail } from "../infrastructure/alipay/types.ts";
+import { siblingProviderAccountKeys } from "../reconciliation/payment-identity.ts";
 import {
   LEDGER_CURSOR_DEFAULT_OVERLAP_MILLISECONDS,
   LEDGER_MAX_RAW_EVENT_BYTES,
@@ -657,6 +658,9 @@ export class LedgerStore {
           throw new Error("duplicate accepted leaf does not contain its stored raw events");
         }
       } else {
+        const sources = siblingProviderAccountKeys(connection, run.providerAccountKey);
+        const findArchived = prepareArchivedLedgerLookup(connection, sources);
+        const findSibling = prepareSiblingLookup(connection, sources.filter(key => key !== run.providerAccountKey));
         for (const [ordinal, detail] of input.page.details.entries()) {
           const rawEvent = insertRawEvent(
             connection,
@@ -666,7 +670,7 @@ export class LedgerStore {
             detail,
             prepared.now,
           );
-          normalized.push(normalizeAndInsert(connection, rawEvent, prepared.now));
+          normalized.push(normalizeAndInsert(connection, rawEvent, prepared.now, findSibling, findArchived));
         }
       }
       updateRunProgress(connection, run.ingestRunId, input.page.details.length);
@@ -1683,10 +1687,30 @@ function prepareRawEvent(detail: AccountLogDetail): PreparedRawEvent {
   };
 }
 
+function prepareSiblingLookup(connection: DatabaseSync, keys: readonly string[]) {
+  if (!keys.length) return null;
+  // Only the later copy reports the difference on a rescan. Comparing both
+  // directions would open a second reminder for the same pair of records.
+  const statement = connection.prepare(
+    `SELECT ${LEDGER_ENTRY_COLUMNS} FROM ledger_entries
+      WHERE external_event_id = ? AND provider_account_key IN (SELECT value FROM json_each(?))
+        AND semantic_fingerprint != ?
+        AND (? IS NULL OR rowid < (SELECT rowid FROM ledger_entries WHERE ledger_entry_id = ?))
+      ORDER BY rowid LIMIT 1`,
+  );
+  const sources = JSON.stringify(keys);
+  return (externalId: string, fingerprint: string, currentId: string | null) => {
+    const row = statement.get(externalId, sources, fingerprint, currentId, currentId) as LedgerEntryRow | undefined;
+    return row ? mapLedgerEntry(row) : null;
+  };
+}
+
 function normalizeAndInsert(
   connection: DatabaseSync,
   rawEvent: RawEventRecord & PreparedRawEvent,
   now: number,
+  findSibling: ReturnType<typeof prepareSiblingLookup>,
+  findArchived: ReturnType<typeof prepareArchivedLedgerLookup>,
 ): PageNormalizationResult {
   if (rawEvent.shapeInvalid) {
     const conflict = insertNormalizationConflict(
@@ -1721,6 +1745,9 @@ function normalizeAndInsert(
     occurredAtPrecisionMilliseconds = parsedOccurrence.precisionMilliseconds;
     amountCents = parseAmountCents(rawEvent.amountText);
     direction = parseDirection(rawEvent.directionText);
+    if (direction === "CREDIT" && rawEvent.amountText?.trimStart().startsWith("-")) {
+      throw new LedgerNormalizationError("INVALID_AMOUNT", "账单金额为负数，收支方向却标为收入");
+    }
   } catch (error) {
     const type = error instanceof LedgerNormalizationError ? error.code : "INVALID_SHAPE";
     const message = error instanceof Error ? error.message : "provider event normalization failed";
@@ -1754,7 +1781,7 @@ function normalizeAndInsert(
   );
   const archived = existing
     ? undefined
-    : findArchivedLedgerEntry(connection, rawEvent.providerAccountKey, rawEvent.externalEventId);
+    : findArchived(rawEvent.externalEventId);
   if (archived) {
     if (archived.semanticFingerprint === semantics) {
       return {
@@ -1787,6 +1814,49 @@ function normalizeAndInsert(
       now,
     });
     return { kind: "conflict", conflict, rawEventId: rawEvent.rawEventId };
+  }
+  const sibling = findSibling && (!existing || existing.semanticFingerprint === semantics)
+    ? findSibling(rawEvent.externalEventId, semantics, existing?.ledgerEntryId ?? null)
+    : null;
+  let recordedConflict: LedgerConflict | undefined;
+  if (sibling) {
+    // A change in masking or memo alone can be reviewed against the original
+    // without creating a second, permanently incompatible ledger entry.
+    const bothRecorded = existing !== null ||
+      sibling.amountCents !== amountCents || sibling.direction !== direction ||
+      sibling.occurredAt !== occurredAt || sibling.occurredAtPrecisionMilliseconds !== occurredAtPrecisionMilliseconds ||
+      sibling.alipayOrderNo !== rawEvent.alipayOrderNo || sibling.merchantOrderNo !== merchantOrderNo;
+    const conflict = insertConflict(connection, {
+      providerAccountKey: rawEvent.providerAccountKey,
+      conflictType: "DUPLICATE_EXTERNAL_ID",
+      rawPageId: rawEvent.rawPageId,
+      rawEventId: rawEvent.rawEventId,
+      // The v54 foreign key only allows entries owned by this raw event's source.
+      existingLedgerEntryId: null,
+      externalEventId: rawEvent.externalEventId,
+      existingSemanticFingerprint: sibling.semanticFingerprint,
+      incomingSemanticFingerprint: semantics,
+      details: {
+        reason: bothRecorded
+          ? "不同来源已记录同一流水号的两份冲突账目。请核对支付宝账单，两份记录均保留且不能再次认款。"
+          : "同一流水号在不同来源的对方账户或备注不一致。核对后可保留原流水。",
+        sibling_ledger_entry_id: sibling.ledgerEntryId,
+        both_recorded: bothRecorded,
+        existing_occurred_at_precision_milliseconds: sibling.occurredAtPrecisionMilliseconds,
+        incoming_occurred_at_precision_milliseconds: occurredAtPrecisionMilliseconds,
+      },
+      fingerprintParts: [
+        "DUPLICATE_EXTERNAL_ID", rawEvent.externalEventId, sibling.semanticFingerprint, semantics,
+        sibling.occurredAtPrecisionMilliseconds, occurredAtPrecisionMilliseconds,
+      ],
+      now,
+    });
+    if (!bothRecorded || existing) {
+      return conflict.status === "OPEN"
+        ? { kind: "conflict", conflict, rawEventId: rawEvent.rawEventId }
+        : { kind: "duplicate", entry: existing ?? sibling, rawEventId: rawEvent.rawEventId };
+    }
+    recordedConflict = conflict;
   }
   if (existing) {
     const precisionOnlyDifference =
@@ -1863,7 +1933,7 @@ function normalizeAndInsert(
     );
   assertChangedOnce(inserted.changes, "ledger entry insert");
   const entry = requireLedgerEntry(connection, ledgerEntryId);
-  return { kind: "created", entry, rawEventId: rawEvent.rawEventId };
+  return { kind: "created", entry, rawEventId: rawEvent.rawEventId, ...(recordedConflict && { conflict: recordedConflict }) };
 }
 
 function insertNormalizationConflict(
@@ -2053,9 +2123,11 @@ function readConflictDetail(
   if (conflict.rawEventId !== null && incomingEvent === null) {
     throw new Error("ledger conflict incoming event cannot be read");
   }
-  const existingLedgerEntry = conflict.existingLedgerEntryId === null
+  const siblingId = conflict.details.sibling_ledger_entry_id;
+  const existingId = conflict.existingLedgerEntryId ?? (typeof siblingId === "string" ? siblingId : null);
+  const existingLedgerEntry = existingId === null
     ? null
-    : requireLedgerEntry(connection, conflict.existingLedgerEntryId);
+    : requireLedgerEntry(connection, existingId);
   const resolutionOperation = conflict.resolutionOperationId === null
     ? null
     : readConflictOperation(connection, conflict.resolutionOperationId);
@@ -2205,7 +2277,8 @@ function assertAdministratorConflictAction(
   action: ResolveLedgerConflictInput["action"],
 ): void {
   const allowed =
-    (conflict.conflictType === "DUPLICATE_EXTERNAL_ID" && action === "KEEP_EXISTING") ||
+    (conflict.conflictType === "DUPLICATE_EXTERNAL_ID" && action === "KEEP_EXISTING" &&
+      !conflict.details.both_recorded) ||
     (conflict.conflictType !== "RAW_PAGE_VARIANT" &&
       conflict.conflictType !== "DUPLICATE_EXTERNAL_ID" &&
       action === "ACKNOWLEDGE_ISOLATED");
