@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
 import {
@@ -28,6 +28,7 @@ import { MetaRow } from "@/components/detail-layout";
 import { Disclosure } from "@/components/disclosure";
 import { ErrorState } from "@/components/error-state";
 import { SecretDialog } from "@/components/secret-dialog";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button, ButtonBusyContent } from "@/components/ui/button";
 import {
@@ -102,6 +103,34 @@ interface SecretModalState {
   notice?: string;
 }
 
+const EPAY_LABELS = {
+  epay_v1: { secretLabel: "V1 商户密钥" },
+  epay_merchant: { secretLabel: "商户私钥", publicKeyLabel: "商户公钥" },
+  epay_platform: { secretLabel: "平台私钥", publicKeyLabel: "平台公钥" },
+};
+const PLATFORM_KEY_NOTICE = "业务网站只需要平台公钥。请勿将平台私钥交给商户。";
+
+interface RotationTarget {
+  kind: "api_secret" | "webhook_secret" | EpaySecret;
+  label: string;
+  revision: number;
+  isInitial?: boolean;
+}
+
+function rotationDescription({ kind, isInitial }: RotationTarget): string {
+  if (kind === "epay_platform") {
+    return isInitial ? PLATFORM_KEY_NOTICE : `轮换后请立即更新业务网站的验签公钥。${PLATFORM_KEY_NOTICE}`;
+  }
+  if (kind === "webhook_secret") {
+    return isInitial
+      ? "生成后将创建回调通知密钥和 Webhook Key ID，用于对异步通知进行 HMAC-SHA256 签名。"
+      : "轮换后新发出的异步回调将改用新密钥和新的 Key ID 签名。请及时更新业务端的回调密钥和 Key ID。";
+  }
+  return isInitial
+    ? "生成后将创建该网站的签名密钥，请妥善保存到业务后端环境变量中。"
+    : "轮换后旧密钥将立即失效，使用旧密钥签名的请求会被拒绝。请确认可及时更新业务端配置。";
+}
+
 const PROTOCOL_OPTIONS: ReadonlyArray<{ value: IntegrationProtocol; label: string }> = [
   { value: "native", label: "原生 API" },
   { value: "epay_v1", label: "易支付 V1" },
@@ -113,6 +142,50 @@ const PROTOCOL_LABEL: Record<IntegrationProtocol, string> = {
   epay_v1: "易支付 V1（MD5）",
   epay_v2: "易支付 V2（RSA）",
 };
+
+const PRIVATE_CONTENT = {
+  native: "API 签名密钥和回调通知密钥",
+  epay_v1: "V1 商户密钥",
+  epay_v2: "V2 商户私钥和平台公钥",
+};
+
+// Build the shareable file from placeholders only. It never receives a site or its credentials.
+function integrationTemplate(protocol: IntegrationProtocol): string {
+  const lines = [
+    `PAYMENT_PROTOCOL=${protocol}`,
+    "DEMO_NOTIFY_URL=<YOUR_NOTIFY_URL>",
+    "DEMO_RETURN_URL=",
+    "DEMO_PORT=6196",
+    `DEMO_DATA_DIR=./data/demo-${protocol}`,
+  ];
+  if (protocol === "native") {
+    lines.push(
+      "PERPAY_URL=<YOUR_PERPAY_URL>",
+      "PERPAY_CLIENT_ID=<YOUR_CLIENT_ID>",
+      "PERPAY_API_SECRET=<YOUR_API_SECRET>",
+      "PERPAY_WEBHOOK_SECRET=<YOUR_WEBHOOK_SECRET>",
+      "PERPAY_WEBHOOK_KEY_ID=<YOUR_WEBHOOK_KEY_ID>",
+      "",
+      "# 签名请求头",
+      "# X-PerPay-Signature-Version",
+      "# X-PerPay-Client-Id",
+      "# X-PerPay-Timestamp",
+      "# X-PerPay-Nonce",
+      "# X-PerPay-Signature",
+    );
+  } else {
+    lines.push("EPAY_URL=<YOUR_EPAY_URL>/", "EPAY_PID=<YOUR_EPAY_PID>");
+    if (protocol === "epay_v1") {
+      lines.push("EPAY_V1_KEY=<YOUR_EPAY_V1_KEY>");
+    } else {
+      lines.push(
+        "EPAY_MERCHANT_PRIVATE_KEY=<YOUR_MERCHANT_PRIVATE_KEY>",
+        "EPAY_PLATFORM_PUBLIC_KEY=<YOUR_PLATFORM_PUBLIC_KEY>",
+      );
+    }
+  }
+  return lines.join("\n") + "\n";
+}
 
 /**
  * Protocol-scoped integration workspace: pick ONE protocol (原生 API / 易支付 V1 / 易支付 V2)
@@ -131,11 +204,37 @@ export function SiteIntegrationPanel({
 
   const [protocol, setProtocol] = useState<IntegrationProtocol>("native");
   const [secretModal, setSecretModal] = useState<SecretModalState | null>(null);
-  const [rotateTarget, setRotateTarget] = useState<
-    | { kind: "api_secret" | "webhook_secret"; label: string; revision: number; isInitial?: boolean }
-    | { kind: EpaySecret; label: string; revision: number; isInitial?: boolean }
-    | null
-  >(null);
+  const credentials = useRef<AbortController | null>(null);
+  const credentialSignal = () => (credentials.current ??= new AbortController()).signal;
+  const clearCredentials = useCallback(() => {
+    credentials.current?.abort();
+    credentials.current = null;
+    setSecretModal(null);
+  }, []);
+
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.hidden) clearCredentials();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("pagehide", clearCredentials);
+    window.addEventListener("perpay:session-expired", clearCredentials);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("pagehide", clearCredentials);
+      window.removeEventListener("perpay:session-expired", clearCredentials);
+      credentials.current?.abort();
+      credentials.current = null;
+    };
+  }, [clearCredentials]);
+
+  useEffect(() => {
+    if (!secretModal) return;
+    const timeout = window.setTimeout(() => setSecretModal(null), 60_000);
+    return () => window.clearTimeout(timeout);
+  }, [secretModal]);
+
+  const [rotateTarget, setRotateTarget] = useState<RotationTarget | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
   const [renameOpen, setRenameOpen] = useState(false);
@@ -179,47 +278,30 @@ export function SiteIntegrationPanel({
           ? "需要收款通知时，请在「基本信息」填写回调通知域名并启用回调通知。"
           : "验证回调请从业务网站下单，传入完整的 notify_url，付款后到「回调通知」查看投递结果。";
 
-  const envSnippet =
-    protocol === "native"
-      ? [
-          `PAYMENT_PROTOCOL=native`,
-          `PERPAY_URL=${gatewayOrigin}`,
-          `PERPAY_CLIENT_ID=${publicClientId}`,
-          `PERPAY_API_SECRET=<YOUR_API_SECRET>`,
-          `PERPAY_WEBHOOK_SECRET=<YOUR_WEBHOOK_SECRET>`,
-          ...(site.webhook_key_id ? [`PERPAY_WEBHOOK_KEY_ID=${site.webhook_key_id}`] : []),
-          ``,
-          `# 签名请求头：`,
-          `# X-PerPay-Signature-Version`,
-          `# X-PerPay-Client-Id`,
-          `# X-PerPay-Timestamp`,
-          `# X-PerPay-Nonce`,
-          `# X-PerPay-Signature`,
-        ].join("\n")
-      : protocol === "epay_v1"
-        ? [
-            `PAYMENT_PROTOCOL=epay_v1`,
-            `EPAY_URL=${gatewayOrigin}/`,
-            `EPAY_PID=${epay?.pid ?? "<YOUR_EPAY_PID>"}`,
-            `EPAY_V1_KEY=<YOUR_EPAY_V1_KEY>`,
-          ].join("\n")
-        : [
-            `PAYMENT_PROTOCOL=epay_v2`,
-            `EPAY_URL=${gatewayOrigin}/`,
-            `EPAY_PID=${epay?.pid ?? "<YOUR_EPAY_PID>"}`,
-            `EPAY_MERCHANT_PRIVATE_KEY=<YOUR_MERCHANT_PRIVATE_KEY>`,
-            `EPAY_PLATFORM_PUBLIC_KEY=<YOUR_PLATFORM_PUBLIC_KEY>`,
-          ].join("\n");
+  const envSnippet = integrationTemplate(protocol);
 
-  const handleViewSiteSecret = async (kind: "api_secret" | "webhook_secret", title: string) => {
+  const handleViewSecret = async (kind: RotationTarget["kind"], title: string) => {
+    const signal = credentialSignal();
     setBusyKey(kind);
     try {
+      if (kind !== "api_secret" && kind !== "webhook_secret") {
+        const data = await viewEpaySecret(site.client_id, kind, signal);
+        if (signal.aborted) return;
+        setSecretModal({
+          title,
+          secret: data.secret,
+          publicKey: data.public_key,
+          ...EPAY_LABELS[kind],
+          notice: kind === "epay_platform" ? PLATFORM_KEY_NOTICE : undefined,
+        });
+        return;
+      }
+      const request = { path: { clientId: site.client_id }, body: {}, signal };
       const res =
         kind === "api_secret"
-          ? await result(api.viewSiteApiSecret({ path: { clientId: site.client_id }, body: {} }))
-          : await result(
-              api.viewSiteWebhookSecret({ path: { clientId: site.client_id }, body: {} }),
-            );
+          ? await result(api.viewSiteApiSecret(request))
+          : await result(api.viewSiteWebhookSecret(request));
+      if (signal.aborted) return;
       setSecretModal({
         title,
         secret: res.data.secret,
@@ -231,27 +313,7 @@ export function SiteIntegrationPanel({
           : {}),
       });
     } catch (err) {
-      toast.add({
-        title: "读取密钥失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
-  const handleViewEpaySecret = async (purpose: EpaySecret, title: string) => {
-    setBusyKey(purpose);
-    try {
-      const controller = new AbortController();
-      const data = await viewEpaySecret(site.client_id, purpose, controller.signal);
-      setSecretModal({
-        title,
-        secret: data.secret,
-        publicKey: data.public_key,
-      });
-    } catch (err) {
+      if (signal.aborted) return;
       toast.add({
         title: "读取密钥失败",
         description: err instanceof Error ? err.message : undefined,
@@ -265,6 +327,19 @@ export function SiteIntegrationPanel({
   const handleConfirmRotate = async () => {
     if (!rotateTarget) return;
     const isInitial = Boolean(rotateTarget.isInitial);
+    // Rotation can commit while the tab is hidden. Keep its revision, discard its plaintext.
+    const signal = credentialSignal();
+    const showRotated = (modal: SecretModalState) => {
+      if (!signal.aborted) {
+        setSecretModal(modal);
+      } else {
+        toast.add({
+          title: `${rotateTarget.label}已${isInitial ? "生成" : "轮换"}`,
+          description: "明文已清除。请重新点击「查看」并更新业务网站配置。",
+          type: "success",
+        });
+      }
+    };
     setBusyKey(rotateTarget.kind);
     try {
       if (rotateTarget.kind === "api_secret") {
@@ -276,7 +351,7 @@ export function SiteIntegrationPanel({
           }),
         );
         onSiteUpdated(res.data.site, previousRevision);
-        setSecretModal({
+        showRotated({
           title: isInitial ? "API 签名密钥" : "新的 API 签名密钥",
           secret: res.data.secret,
           notice: isInitial
@@ -292,7 +367,7 @@ export function SiteIntegrationPanel({
           }),
         );
         onSiteUpdated(res.data.site, previousRevision);
-        setSecretModal({
+        showRotated({
           title: isInitial ? "回调通知密钥" : "新的回调通知密钥",
           secret: res.data.secret,
           publicKey: res.data.key_id ?? res.data.site.webhook_key_id,
@@ -312,13 +387,16 @@ export function SiteIntegrationPanel({
           controller.signal,
         );
         queryClient.setQueryData(siteEpayKey(site.client_id), rotated.configuration);
-        setSecretModal({
+        showRotated({
           title: isInitial ? rotateTarget.label : `新的${rotateTarget.label}`,
           secret: rotated.secret,
           publicKey: rotated.public_key,
-          notice: isInitial
-            ? "请妥善保存到业务网站配置中。"
-            : "旧密钥已立即失效，请同步更新业务网站配置。",
+          ...EPAY_LABELS[rotateTarget.kind],
+          notice: rotateTarget.kind === "epay_platform"
+            ? PLATFORM_KEY_NOTICE
+            : isInitial
+              ? "请妥善保存到业务后端配置中。"
+              : "旧密钥已立即失效，请同步更新业务网站配置。",
         });
       }
       setRotateTarget(null);
@@ -399,9 +477,9 @@ export function SiteIntegrationPanel({
       toast.add({ title: "请填写业务网站异步通知地址", type: "warning" });
       return;
     }
+    const signal = credentialSignal();
     setExporting(true);
     try {
-      const controller = new AbortController();
       const blob = await exportSiteIntegration(
         site.client_id,
         {
@@ -411,11 +489,13 @@ export function SiteIntegrationPanel({
           notify_url: notifyUrl.trim(),
           ...(returnUrl.trim() ? { return_url: returnUrl.trim() } : {}),
         },
-        controller.signal,
+        signal,
       );
-      triggerBlobDownload(blob, `perpay-${site.client_id}-${protocol}.env`);
-      toast.add({ title: "对接配置已导出", type: "success" });
+      if (signal.aborted) return;
+      triggerBlobDownload(blob, `perpay-private-${site.client_id}-${protocol}.env`);
+      toast.add({ title: "私有配置已开始下载，请勿转发", type: "success" });
     } catch (err) {
+      if (signal.aborted) return;
       toast.add({
         title: "导出失败",
         description: err instanceof Error ? err.message : undefined,
@@ -435,6 +515,7 @@ export function SiteIntegrationPanel({
           onValueChange={(vals) => {
             const next = vals[0];
             if (next === "native" || next === "epay_v1" || next === "epay_v2") {
+              if (next !== protocol) clearCredentials();
               setProtocol(next);
             }
           }}
@@ -578,7 +659,7 @@ export function SiteIntegrationPanel({
                       variant="outline"
                       size="xs"
                       disabled={busyKey !== null}
-                      onClick={() => void handleViewSiteSecret("api_secret", "API 签名密钥")}
+                      onClick={() => void handleViewSecret("api_secret", "API 签名密钥")}
                     >
                       {busyKey === "api_secret" ? (
                         <Spinner data-icon="inline-start" aria-hidden="true" />
@@ -633,7 +714,7 @@ export function SiteIntegrationPanel({
                       size="xs"
                       disabled={busyKey !== null}
                       onClick={() =>
-                        void handleViewSiteSecret("webhook_secret", "回调通知密钥")
+                        void handleViewSecret("webhook_secret", "回调通知密钥")
                       }
                     >
                       {busyKey === "webhook_secret" ? (
@@ -709,7 +790,7 @@ export function SiteIntegrationPanel({
                     variant="outline"
                     size="xs"
                     disabled={busyKey !== null}
-                    onClick={() => void handleViewEpaySecret("epay_v1", "V1 商户密钥")}
+                    onClick={() => void handleViewSecret("epay_v1", "V1 商户密钥")}
                   >
                     {busyKey === "epay_v1" ? (
                       <Spinner data-icon="inline-start" aria-hidden="true" />
@@ -802,7 +883,7 @@ export function SiteIntegrationPanel({
                         variant="outline"
                         size="xs"
                         disabled={busyKey !== null}
-                        onClick={() => void handleViewEpaySecret(item.key, item.label)}
+                        onClick={() => void handleViewSecret(item.key, item.label)}
                       >
                         {busyKey === item.key ? (
                           <Spinner data-icon="inline-start" aria-hidden="true" />
@@ -841,7 +922,7 @@ export function SiteIntegrationPanel({
       <Disclosure
         variant="bordered"
         label={`${PROTOCOL_LABEL[protocol]} 接口速查与配置模板`}
-        hint={`${PROTOCOL_ENDPOINTS[protocol].length} 个接口`}
+        hint="脱敏模板可分享"
       >
         <div className="flex flex-col gap-4">
           <div className="divide-y divide-border/70 overflow-hidden rounded-lg border bg-card">
@@ -869,26 +950,47 @@ export function SiteIntegrationPanel({
           </div>
           <CodeBlock size="sm">
             <CodeBlockHeader>
-              <CodeBlockTitle>.env 示例（不含真实密钥）</CodeBlockTitle>
+              <CodeBlockTitle>.env 脱敏模板</CodeBlockTitle>
               <CodeBlockActions>
                 <CodeBlockCopyButton value={envSnippet} />
               </CodeBlockActions>
             </CodeBlockHeader>
             <CodeBlockContent wrap>{envSnippet}</CodeBlockContent>
           </CodeBlock>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() =>
+                triggerBlobDownload(
+                  new Blob([envSnippet], { type: "text/plain;charset=utf-8" }),
+                  `perpay-${protocol}.env.example`,
+                )
+              }
+            >
+              <DownloadIcon data-icon="inline-start" aria-hidden="true" />
+              下载脱敏模板
+            </Button>
+            <span className="text-xs text-muted-foreground">
+              模板不含网站信息和密钥，可分享。填入真实配置后请勿转发。
+            </span>
+          </div>
         </div>
       </Disclosure>
 
-      {/* Scoped export checklist inside a calm bordered Disclosure */}
+      {/* Authenticated export includes live credentials for the selected site. */}
       <Disclosure
         variant="bordered"
-        label={`导出 ${PROTOCOL_LABEL[protocol]} 对接清单`}
+        label={`${PROTOCOL_LABEL[protocol]} 私有配置（含密钥）`}
         hint={
           !activeProtocolEnabled
             ? "未启用该协议"
-            : hasNotifyOrigin
-              ? ".env 配置文件"
-              : "需先配置回调域名"
+            : missingNativeKeys
+              ? "需先生成 API 和回调通知密钥"
+              : hasNotifyOrigin
+                ? "仅供业务后端使用"
+                : "需先配置回调域名"
         }
       >
         <form
@@ -898,6 +1000,14 @@ export function SiteIntegrationPanel({
           }}
         >
           <FieldGroup>
+            <Alert variant="warning">
+              <AlertCircleIcon aria-hidden="true" />
+              <AlertTitle>请勿转发或提交到代码仓库</AlertTitle>
+              <AlertDescription className="break-all">
+                「{site.configuration.name}」的 {PROTOCOL_LABEL[protocol]} 配置含{PRIVATE_CONTENT[protocol]}。
+                请仅保存到业务后端。泄露后立即轮换相关密钥并更新后端配置。
+              </AlertDescription>
+            </Alert>
             {!activeProtocolEnabled && (
               <p className="flex flex-wrap items-center gap-1.5 rounded-md border border-warning-foreground/25 bg-warning/20 px-3 py-2 text-xs text-foreground">
                 <AlertCircleIcon
@@ -905,7 +1015,7 @@ export function SiteIntegrationPanel({
                   aria-hidden="true"
                 />
                 <span>
-                  当前尚未开启 {PROTOCOL_LABEL[protocol]}，请先在上方启用该协议开关后再导出对接清单。
+                  请先在上方启用 {PROTOCOL_LABEL[protocol]}，再下载私有配置。
                 </span>
               </p>
             )}
@@ -961,6 +1071,7 @@ export function SiteIntegrationPanel({
                   demoReadOnly ||
                   exporting ||
                   (protocol !== "native" && !epay) ||
+                  missingNativeKeys ||
                   !hasNotifyOrigin ||
                   !activeProtocolEnabled
                 }
@@ -970,7 +1081,7 @@ export function SiteIntegrationPanel({
                 ) : (
                   <DownloadIcon data-icon="inline-start" aria-hidden="true" />
                 )}
-                下载 .env 配置
+                下载含密钥的私有配置
               </Button>
             </div>
           </FieldGroup>
@@ -992,15 +1103,7 @@ export function SiteIntegrationPanel({
         open={rotateTarget !== null}
         onOpenChange={(open) => !open && setRotateTarget(null)}
         title={`${rotateTarget?.isInitial ? "生成" : "轮换"}${rotateTarget?.label ?? "密钥"}`}
-        description={
-          rotateTarget?.isInitial
-            ? rotateTarget.kind === "webhook_secret"
-              ? "生成后将创建回调通知密钥和 Webhook Key ID，用于对异步通知进行 HMAC-SHA256 签名。"
-              : "生成后将创建该网站的签名密钥，请妥善保存到业务后端环境变量中。"
-            : rotateTarget?.kind === "webhook_secret"
-              ? "轮换后新发出的异步回调将改用新密钥和新的 Key ID 签名。若业务端支持按 Key ID 配置多密钥，请及时写入新密钥；否则请同步更新业务端回调密钥。"
-              : "轮换后旧密钥将立即失效，使用旧密钥签名的请求会被拒绝。请确认可及时更新业务端配置。"
-        }
+        description={rotateTarget ? rotationDescription(rotateTarget) : ""}
         confirmLabel={rotateTarget?.isInitial ? "确认生成" : "确认轮换"}
         destructive={!rotateTarget?.isInitial}
         pending={busyKey !== null}

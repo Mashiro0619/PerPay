@@ -63,7 +63,7 @@ export function SecretDialog({
             {description ??
               (oneTime
                 ? "请妥善保管并及时写入业务系统配置，关闭后将无法再次查看明文。"
-                : "请妥善保管并写入服务端配置，勿泄露至前端代码或公开仓库；每次查看均会记入审计日志。")}
+                : "关闭弹窗、切到后台或打开满 1 分钟后会清除明文。每次点击「查看」都会记入审计日志。")}
           </DialogDescription>
         </DialogHeader>
         {notice && (

@@ -1,5 +1,5 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,6 +14,7 @@ import * as epayApi from "../src/api/integration";
 import { NotificationDetailView } from "../src/features/notifications/notification-detail-view";
 import { SiteIntegrationPanel } from "../src/features/sites/site-integration-panel";
 import { apiErrorMessage } from "../src/lib/api-errors";
+import * as downloads from "../src/lib/download";
 import { webhookErrorLabel } from "../src/lib/labels";
 import * as siteApi from "../src/lib/site-api";
 
@@ -145,14 +146,18 @@ describe("1.2.0 native protocol admin UI", () => {
     await user.click(screen.getByRole("button", { name: /接口速查与配置模板/ }));
     expect(screen.getByText("/api/v1/system/status")).toBeInTheDocument();
     expect(screen.getByText("/api/v1/events/{eventId}")).toBeInTheDocument();
-    expect(screen.getByText(/PERPAY_WEBHOOK_KEY_ID=77777777-7777-4777-8777-777777777777/)).toBeInTheDocument();
+    expect(screen.getByText(/PERPAY_WEBHOOK_KEY_ID=<YOUR_WEBHOOK_KEY_ID>/)).toBeInTheDocument();
 
     // Open webhook_secret view modal -> shows secret and Webhook Key ID
     const viewButtons = screen.getAllByRole("button", { name: "查看" });
     await user.click(viewButtons[1]!);
     expect(await screen.findByText("synthetic-webhook-secret-value")).toBeInTheDocument();
     expect(screen.getByText(/Webhook Key ID（X-PerPay-Webhook-Key-Id）/)).toBeInTheDocument();
-    await user.keyboard("{Escape}");
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    hidden.mockReturnValue(false);
+    act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(screen.queryByText("synthetic-webhook-secret-value")).not.toBeInTheDocument();
 
     // Rotate existing webhook_secret -> destructive rotate copy + new key_id in SecretDialog
     const rotateButtons = screen.getAllByRole("button", { name: "轮换" });
@@ -207,8 +212,63 @@ describe("1.2.0 native protocol admin UI", () => {
     expect(screen.getByRole("button", { name: "确认生成" })).toBeInTheDocument();
   });
 
+  it("discards a late secret even when the request completes after returning to the page", async () => {
+    const user = userEvent.setup();
+    const pending = Promise.withResolvers<Awaited<ReturnType<typeof epayApi.viewEpaySecret>>>();
+    const read = vi.spyOn(epayApi, "viewEpaySecret").mockReturnValue(pending.promise);
+    render(
+      <QueryClientProvider client={appQueryClient}>
+        <MemoryRouter>
+          <SiteIntegrationPanel site={makeSite()} onSiteUpdated={() => {}} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await user.click(screen.getByText("易支付 V1"));
+    await user.click(await screen.findByRole("button", { name: "查看" }));
+    const signal = read.mock.calls[0]![2];
+    expect(signal.aborted).toBe(false);
+    act(() => { window.dispatchEvent(new Event("pagehide")); });
+    expect(signal.aborted).toBe(true);
+    await act(async () => { pending.resolve({ secret: "late-synthetic-secret", public_key: null }); });
+    expect(screen.queryByText("late-synthetic-secret")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "查看" }));
+    expect(await screen.findByText("late-synthetic-secret")).toBeInTheDocument();
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it("downloads only placeholders locally for all three protocols", async () => {
+    const user = userEvent.setup();
+    const exportSpy = vi.spyOn(epayApi, "exportSiteIntegration");
+    const download = vi.spyOn(downloads, "triggerBlobDownload").mockImplementation(() => {});
+    render(
+      <QueryClientProvider client={appQueryClient}>
+        <MemoryRouter>
+          <SiteIntegrationPanel site={makeSite()} onSiteUpdated={() => {}} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await screen.findByText("https://pay.example.com");
+    await user.click(screen.getByRole("button", { name: /接口速查与配置模板/ }));
+    for (const [label, protocol, placeholder] of [
+      ["原生 API", "native", "PERPAY_API_SECRET=<YOUR_API_SECRET>"],
+      ["易支付 V1", "epay_v1", "EPAY_V1_KEY=<YOUR_EPAY_V1_KEY>"],
+      ["易支付 V2", "epay_v2", "EPAY_MERCHANT_PRIVATE_KEY=<YOUR_MERCHANT_PRIVATE_KEY>"],
+    ] as const) {
+      await user.click(screen.getByText(label));
+      await user.click(screen.getByRole("button", { name: "下载脱敏模板" }));
+      const [file, filename] = download.mock.calls.at(-1)!;
+      expect(filename).toBe(`perpay-${protocol}.env.example`);
+      const text = await file.text();
+      expect(text).toContain(`PAYMENT_PROTOCOL=${protocol}`);
+      expect(text).toContain(placeholder);
+      expect(text).not.toMatch(/shop_demo|1001|77777777|example\.com|示例商店/);
+    }
+    expect(exportSpy).not.toHaveBeenCalled();
+  });
+
   it("allows native .env export without epay ErrorState even if getSiteEpay fails", async () => {
     const user = userEvent.setup();
+    const download = vi.spyOn(downloads, "triggerBlobDownload").mockImplementation(() => {});
     vi.spyOn(epayApi, "getSiteEpay").mockRejectedValue(new Error("epay unavailable"));
     const exportSpy = vi
       .spyOn(epayApi, "exportSiteIntegration")
@@ -222,9 +282,9 @@ describe("1.2.0 native protocol admin UI", () => {
       </QueryClientProvider>,
     );
 
-    await user.click(screen.getByRole("button", { name: /导出 原生 HMAC API 对接清单/ }));
+    await user.click(screen.getByRole("button", { name: /原生 HMAC API 私有配置（含密钥）/ }));
     expect(screen.queryByText(/epay unavailable/)).not.toBeInTheDocument();
-    const downloadButton = screen.getByRole("button", { name: "下载 .env 配置" });
+    const downloadButton = screen.getByRole("button", { name: "下载含密钥的私有配置" });
     expect(downloadButton).not.toBeDisabled();
     await user.click(downloadButton);
     await waitFor(() => expect(exportSpy).toHaveBeenCalledOnce());
@@ -233,6 +293,7 @@ describe("1.2.0 native protocol admin UI", () => {
       site_revision: 5,
       epay_revision: 0,
     });
+    expect(download).toHaveBeenCalledWith(expect.any(Blob), "perpay-private-shop_demo-native.env");
   });
 
   it("displays latest attempt key_id, hides retry on revoked RETRY_WAIT confirmations, and translates 1.2.0 error codes", async () => {
