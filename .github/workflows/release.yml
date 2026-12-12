@@ -20,6 +20,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
+      release_tag_object: ${{ steps.release.outputs.tag_object }}
       release_commit: ${{ steps.release.outputs.commit }}
       version: ${{ steps.release.outputs.version }}
       prerelease: ${{ steps.release.outputs.prerelease }}
@@ -65,6 +66,9 @@ jobs:
             echo "::error::The remote release tag does not resolve to the checked-out commit"
             exit 1
           fi
+          tag_object="$(git rev-parse "refs/tags/${GITHUB_REF_NAME}")"
+          test "$(git ls-remote --refs origin "refs/tags/${GITHUB_REF_NAME}" | cut -f1)" = "$tag_object"
+          echo "tag_object=${tag_object}" >> "$GITHUB_OUTPUT"
           echo "commit=${release_commit}" >> "$GITHUB_OUTPUT"
 
       - name: Run release checks
@@ -108,12 +112,15 @@ jobs:
           include-hidden-files: true
           retention-days: 7
 
-  publish:
+  images:
+    outputs:
+      amd64: ${{ steps.platform_images.outputs.amd64_digest }}
+      arm64: ${{ steps.platform_images.outputs.arm64_digest }}
     needs: [verify, ui]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
-      contents: write
+      contents: read
       packages: write
     steps:
       - name: Check out the verified release commit
@@ -245,83 +252,102 @@ jobs:
           format: table
           timeout: 10m0s
 
-      - name: Publish or verify the fixed version image
-        id: release_image
+  qualify:
+    name: Validate candidate ${{ matrix.arch }}
+    needs: [verify, images]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Check out the verified release commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ needs.verify.outputs.release_commit }}
+      - name: Use the pinned Node.js release
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.22.1
+      - name: Log in to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Validate native upgrade, backup, restore and large database startup
         env:
-          RELEASE_AMD64_DIGEST: ${{ steps.platform_images.outputs.amd64_digest }}
-          RELEASE_ARM64_DIGEST: ${{ steps.platform_images.outputs.arm64_digest }}
-          RELEASE_COMMIT: ${{ needs.verify.outputs.release_commit }}
-          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+          CANDIDATE_IMAGE: ${{ env.IMAGE_NAME }}@${{ needs.images.outputs[matrix.arch] }}
         run: |
           set -euo pipefail
-          final_image="${IMAGE_NAME}:${RELEASE_VERSION}"
-          remote_commit="$(git ls-remote origin "refs/tags/${GITHUB_REF_NAME}^{}" | awk 'NR == 1 { print $1 }')"
-          if [ -z "$remote_commit" ]; then
-            remote_commit="$(git ls-remote origin "refs/tags/${GITHUB_REF_NAME}" | awk 'NR == 1 { print $1 }')"
-          fi
-          if [ "$remote_commit" != "$RELEASE_COMMIT" ]; then
-            echo "::error::The release tag changed before image publication"
-            exit 1
-          fi
+          docker pull "$CANDIDATE_IMAGE"
+          for baseline in 1.1.0 1.1.1; do
+            docker pull "${IMAGE_NAME}:${baseline}"
+            node scripts/validation/run-linux-validation.mjs --phase=upgrade \
+              --baseline-image="${IMAGE_NAME}:${baseline}" --baseline-version="$baseline" \
+              --candidate-image="$CANDIDATE_IMAGE"
+          done
+          node scripts/validation/run-linux-validation.mjs --phase=storage \
+            --baseline-image="${IMAGE_NAME}:1.1.1" --baseline-version=1.1.1 \
+            --candidate-image="$CANDIDATE_IMAGE"
+      - name: Preserve validation summaries
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-validation-${{ matrix.arch }}-${{ github.run_attempt }}
+          path: .scratch/linux-validation/*/result.json
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
 
-          if ! tag_state="$(node scripts/registry-manifest-status.mjs "$IMAGE_NAME" "$RELEASE_VERSION")"; then
-            echo "::error::Make the GHCR package public in GitHub package settings, then rerun this release"
-            exit 1
-          fi
-          if [ "$tag_state" = exists ]; then
-            # A rerun may reuse a formal tag only after rebuilding this checkout
-            # and proving that both existing platform manifests are byte-identical.
-            manifest="$(docker buildx imagetools inspect "$final_image" --format '{{json .Manifest}}')"
-            image_digest="$(jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$"))' <<<"$manifest")"
-          elif [ "$tag_state" = missing ]; then
-            docker buildx imagetools create \
-              --tag "$final_image" \
-              "${IMAGE_NAME}@${RELEASE_AMD64_DIGEST}" \
-              "${IMAGE_NAME}@${RELEASE_ARM64_DIGEST}"
+  publish:
+    needs: [verify, images, qualify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      packages: write
+    env:
+      RELEASE_TAG_OBJECT: ${{ needs.verify.outputs.release_tag_object }}
+    steps:
+      - name: Check out the verified release commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.verify.outputs.release_commit }}
 
-            manifest=""
-            for _ in $(seq 1 12); do
-              if manifest="$(docker buildx imagetools inspect "$final_image" --format '{{json .Manifest}}' 2>/dev/null)"; then
-                break
-              fi
-              sleep 5
-            done
-            if [ -z "$manifest" ]; then
-              echo "::error::The fixed version image did not become readable"
-              exit 1
-            fi
-            image_digest="$(jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$"))' <<<"$manifest")"
-          else
-            echo "::error::The registry returned an unsupported version-tag state"
-            exit 1
-          fi
+      - name: Use the pinned Node.js release
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.22.1
+          cache: npm
 
-          jq -e \
-            --arg amd64 "$RELEASE_AMD64_DIGEST" \
-            --arg arm64 "$RELEASE_ARM64_DIGEST" '
-              (.manifests | length) == 2
-              and ([.manifests[] | [.platform.os, .platform.architecture]] | sort)
-                == [["linux", "amd64"], ["linux", "arm64"]]
-              and ([.manifests[].digest] | sort) == ([$amd64, $arm64] | sort)
-            ' <<<"$manifest" >/dev/null
+      - name: Install release tooling dependencies
+        run: npm ci --ignore-scripts
 
-          echo "RELEASE_IMAGE_DIGEST=${image_digest}" >> "$GITHUB_ENV"
-          echo "RELEASE_AMD64_DIGEST=${RELEASE_AMD64_DIGEST}" >> "$GITHUB_ENV"
-          echo "RELEASE_ARM64_DIGEST=${RELEASE_ARM64_DIGEST}" >> "$GITHUB_ENV"
-          echo "RELEASE_IMAGE=${final_image}" >> "$GITHUB_ENV"
-          echo "image_digest=${image_digest}" >> "$GITHUB_OUTPUT"
-          echo "image=${final_image}" >> "$GITHUB_OUTPUT"
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
+        with:
+          version: v0.36.1
+          cache-binary: false
+          driver-opts: image=moby/buildkit:v0.32.2@sha256:28a898719c18a33f4e8000685287fa36fd0dd9560c6440227d3a732d79bb41d8
 
-      - name: Require the fixed version image to be public
-        env:
-          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
-        run: |
-          set -euo pipefail
-          if ! public_digest="$(node scripts/registry-manifest-status.mjs "${IMAGE_NAME}" "${RELEASE_VERSION}" --digest)"; then
-            echo "::error::Make the GHCR package public in GitHub package settings, then rerun this release"
-            exit 1
-          fi
-          test "$public_digest" = "$RELEASE_IMAGE_DIGEST"
+      - name: Log in to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Render and validate the release Compose
         env:
@@ -338,7 +364,7 @@ jobs:
 
       - name: Exercise Linux Compose, backup, restore, and persistence
         env:
-          PINNED_IMAGE: ${{ steps.release_image.outputs.image }}@${{ steps.release_image.outputs.image_digest }}
+          PINNED_IMAGE: ${{ env.IMAGE_NAME }}@${{ needs.images.outputs.amd64 }}
         run: |
           set -euo pipefail
           project="perpay-release-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
@@ -448,15 +474,95 @@ jobs:
           cleanup
           trap - EXIT
 
+      - name: Publish or verify the fixed version image
+        id: release_image
+        env:
+          RELEASE_AMD64_DIGEST: ${{ needs.images.outputs.amd64 }}
+          RELEASE_ARM64_DIGEST: ${{ needs.images.outputs.arm64 }}
+          RELEASE_COMMIT: ${{ needs.verify.outputs.release_commit }}
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          final_image="${IMAGE_NAME}:${RELEASE_VERSION}"
+          test "$(git ls-remote --refs origin "refs/tags/${GITHUB_REF_NAME}" | cut -f1)" = "$RELEASE_TAG_OBJECT"
+          remote_commit="$(git ls-remote origin "refs/tags/${GITHUB_REF_NAME}^{}" | awk 'NR == 1 { print $1 }')"
+          if [ -z "$remote_commit" ]; then
+            remote_commit="$(git ls-remote origin "refs/tags/${GITHUB_REF_NAME}" | awk 'NR == 1 { print $1 }')"
+          fi
+          if [ "$remote_commit" != "$RELEASE_COMMIT" ]; then
+            echo "::error::The release tag changed before image publication"
+            exit 1
+          fi
+
+          if ! tag_state="$(node scripts/registry-manifest-status.mjs "$IMAGE_NAME" "$RELEASE_VERSION")"; then
+            echo "::error::Make the GHCR package public in GitHub package settings, then rerun this release"
+            exit 1
+          fi
+          if [ "$tag_state" = exists ]; then
+            # A rerun may reuse a formal tag only after rebuilding this checkout
+            # and proving that both existing platform manifests are byte-identical.
+            manifest="$(docker buildx imagetools inspect "$final_image" --format '{{json .Manifest}}')"
+            image_digest="$(jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$"))' <<<"$manifest")"
+          elif [ "$tag_state" = missing ]; then
+            docker buildx imagetools create \
+              --tag "$final_image" \
+              "${IMAGE_NAME}@${RELEASE_AMD64_DIGEST}" \
+              "${IMAGE_NAME}@${RELEASE_ARM64_DIGEST}"
+
+            manifest=""
+            for _ in $(seq 1 12); do
+              if manifest="$(docker buildx imagetools inspect "$final_image" --format '{{json .Manifest}}' 2>/dev/null)"; then
+                break
+              fi
+              sleep 5
+            done
+            if [ -z "$manifest" ]; then
+              echo "::error::The fixed version image did not become readable"
+              exit 1
+            fi
+            image_digest="$(jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$"))' <<<"$manifest")"
+          else
+            echo "::error::The registry returned an unsupported version-tag state"
+            exit 1
+          fi
+
+          jq -e \
+            --arg amd64 "$RELEASE_AMD64_DIGEST" \
+            --arg arm64 "$RELEASE_ARM64_DIGEST" '
+              (.manifests | length) == 2
+              and ([.manifests[] | [.platform.os, .platform.architecture]] | sort)
+                == [["linux", "amd64"], ["linux", "arm64"]]
+              and all(.manifests[]; .digest == (if .platform.architecture == "amd64" then $amd64 else $arm64 end))
+            ' <<<"$manifest" >/dev/null
+
+          echo "RELEASE_IMAGE_DIGEST=${image_digest}" >> "$GITHUB_ENV"
+          echo "RELEASE_AMD64_DIGEST=${RELEASE_AMD64_DIGEST}" >> "$GITHUB_ENV"
+          echo "RELEASE_ARM64_DIGEST=${RELEASE_ARM64_DIGEST}" >> "$GITHUB_ENV"
+          echo "RELEASE_IMAGE=${final_image}" >> "$GITHUB_ENV"
+          echo "image_digest=${image_digest}" >> "$GITHUB_OUTPUT"
+          echo "image=${final_image}" >> "$GITHUB_OUTPUT"
+
+      - name: Require the fixed version image to be public
+        env:
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          if ! public_digest="$(node scripts/registry-manifest-status.mjs "${IMAGE_NAME}" "${RELEASE_VERSION}" --digest)"; then
+            echo "::error::Make the GHCR package public in GitHub package settings, then rerun this release"
+            exit 1
+          fi
+          test "$public_digest" = "$RELEASE_IMAGE_DIGEST"
+
       - name: Promote the validated image to latest
         if: ${{ needs.verify.outputs.prerelease == 'false' }}
         env:
           RELEASE_PRERELEASE: ${{ needs.verify.outputs.prerelease }}
-          RELEASE_AMD64_DIGEST: ${{ steps.platform_images.outputs.amd64_digest }}
-          RELEASE_ARM64_DIGEST: ${{ steps.platform_images.outputs.arm64_digest }}
+          RELEASE_AMD64_DIGEST: ${{ needs.images.outputs.amd64 }}
+          RELEASE_ARM64_DIGEST: ${{ needs.images.outputs.arm64 }}
           RELEASE_VERSION: ${{ needs.verify.outputs.version }}
         run: |
           set -euo pipefail
+          test "$(git ls-remote --refs origin "refs/tags/${GITHUB_REF_NAME}" | cut -f1)" = "$RELEASE_TAG_OBJECT"
           test "$RELEASE_PRERELEASE" = false
           latest_image="${IMAGE_NAME}:latest"
           if ! latest_state="$(node scripts/registry-manifest-status.mjs "$IMAGE_NAME" latest)"; then
@@ -512,9 +618,7 @@ jobs:
 
           if [ "$publish_latest" = true ]; then
             docker buildx imagetools create \
-              --tag "$latest_image" \
-              "${IMAGE_NAME}@${RELEASE_AMD64_DIGEST}" \
-              "${IMAGE_NAME}@${RELEASE_ARM64_DIGEST}"
+              --tag "$latest_image" "${IMAGE_NAME}@${RELEASE_IMAGE_DIGEST}"
             manifest=""
             for _ in $(seq 1 12); do
               if manifest="$(docker buildx imagetools inspect "$latest_image" --format '{{json .Manifest}}' 2>/dev/null)"; then
@@ -535,7 +639,7 @@ jobs:
               (.manifests | length) == 2
               and ([.manifests[] | [.platform.os, .platform.architecture]] | sort)
                 == [["linux", "amd64"], ["linux", "arm64"]]
-              and ([.manifests[].digest] | sort) == ([$amd64, $arm64] | sort)
+              and all(.manifests[]; .digest == (if .platform.architecture == "amd64" then $amd64 else $arm64 end))
             ' <<<"$manifest" >/dev/null
           test "$latest_digest" = "$RELEASE_IMAGE_DIGEST"
 
@@ -550,6 +654,7 @@ jobs:
           RELEASE_VERSION: ${{ needs.verify.outputs.version }}
         run: |
           set -euo pipefail
+          test "$(git ls-remote --refs origin "refs/tags/${GITHUB_REF_NAME}" | cut -f1)" = "$RELEASE_TAG_OBJECT"
           remote_commit="$(git ls-remote origin "refs/tags/${GITHUB_REF_NAME}^{}" | awk 'NR == 1 { print $1 }')"
           if [ -z "$remote_commit" ]; then
             remote_commit="$(git ls-remote origin "refs/tags/${GITHUB_REF_NAME}" | awk 'NR == 1 { print $1 }')"
@@ -564,10 +669,10 @@ jobs:
 
           if [ "$RELEASE_PRERELEASE" = true ]; then
             release_flags=(--prerelease --latest=false)
-            release_channel_note="这是预发布版本，不会覆盖稳定版 latest。附件固定当前版本，后续升级时修改 x-perpay-image，再拉取并重启。"
+            release_channel_note="这是预发布版本，不会覆盖稳定版 latest。附件固定当前版本。"
           elif [ "$RELEASE_PRERELEASE" = false ]; then
             release_flags=(--latest)
-            release_channel_note="这是正式版本，附件固定当前版本；稳定通道 latest 同步更新。后续升级时修改 x-perpay-image，再拉取并重启。"
+            release_channel_note="这是正式版本，附件固定当前版本。稳定通道 latest 同步更新。"
           else
             echo "::error::Unknown release channel"
             exit 1
@@ -592,6 +697,8 @@ jobs:
           - 调用示例校验值（SHA-256）：\`${demo_sha256}\`
 
           ${release_channel_note}
+
+          已有实例请先备份数据库和原主密钥，在原配置的副本中修改镜像。确认三个服务的目标镜像相同，拉取成功后再停服切换。
 
           首次部署下载附件 \`docker-compose.yml\`，按中文注释填写域名和代理配置，再执行 \`docker compose up -d\`。调用端示例见附件 \`demo.zip\`。
 

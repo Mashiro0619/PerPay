@@ -248,8 +248,20 @@ test("the copied Bash upgrade preserves the active project and does not stop ser
 
 test("release builds, scans, verifies, and publishes fixed and latest images", () => {
   const workflow = parse(releaseWorkflowText);
-  assert.deepEqual(Object.keys(workflow.jobs), ["verify", "ui", "publish"]);
-  assert.deepEqual(workflow.jobs.publish.needs, ["verify", "ui"]);
+  assert.deepEqual(Object.keys(workflow.jobs), ["verify", "ui", "images", "qualify", "publish"]);
+  assert.deepEqual(workflow.jobs.images.needs, ["verify", "ui"]);
+  assert.deepEqual(workflow.jobs.qualify.needs, ["verify", "images"]);
+  assert.deepEqual(workflow.jobs.publish.needs, ["verify", "images", "qualify"]);
+  assert.deepEqual(workflow.jobs.qualify.strategy.matrix.include, [
+    { runner: "ubuntu-24.04", arch: "amd64" }, { runner: "ubuntu-24.04-arm", arch: "arm64" },
+  ]);
+  const native = workflow.jobs.qualify.steps.find(step => step.env?.CANDIDATE_IMAGE);
+  assert.equal(native.env.CANDIDATE_IMAGE, "${{ env.IMAGE_NAME }}@${{ needs.images.outputs[matrix.arch] }}");
+  assert.match(native.run, /for baseline in 1\.1\.0 1\.1\.1/u);
+  assert.match(native.run, /--phase=upgrade/u);
+  assert.match(native.run, /--phase=storage/u);
+  assert.equal(native["continue-on-error"], undefined);
+  assert.equal(workflow.jobs.qualify["continue-on-error"], undefined);
   assert.equal(workflow.jobs.publish.if, undefined, "publication requires every dependency to pass");
   const ui = workflow.jobs.ui;
   assert.equal(ui.needs, "verify");
@@ -283,7 +295,8 @@ test("release builds, scans, verifies, and publishes fixed and latest images", (
   assert.match(gates?.run ?? "", /npm audit --audit-level=high/u);
 
   const publishSteps = workflow.jobs.publish.steps;
-  const builds = publishSteps.filter((step) => step.uses?.includes("docker/build-push-action@"));
+  const imageSteps = workflow.jobs.images.steps;
+  const builds = imageSteps.filter((step) => step.uses?.includes("docker/build-push-action@"));
   assert.equal(builds.length, 2);
   assert.deepEqual(builds.map((step) => step.with.platforms).sort(), [
     "linux/amd64",
@@ -295,7 +308,7 @@ test("release builds, scans, verifies, and publishes fixed and latest images", (
     assert.equal(build.with.provenance, false);
   }
 
-  const scans = publishSteps.filter((step) => step.uses?.includes("aquasecurity/trivy-action@"));
+  const scans = imageSteps.filter((step) => step.uses?.includes("aquasecurity/trivy-action@"));
   assert.equal(scans.length, 2);
   for (const scan of scans) {
     assert.equal(scan.with.version, "v0.70.0");
@@ -308,6 +321,9 @@ test("release builds, scans, verifies, and publishes fixed and latest images", (
     (step) => step.name === "Publish or verify the fixed version image",
   );
   assert.ok(fixedImage);
+  assert.equal(fixedImage.env.RELEASE_AMD64_DIGEST, "${{ needs.images.outputs.amd64 }}");
+  assert.equal(fixedImage.env.RELEASE_ARM64_DIGEST, "${{ needs.images.outputs.arm64 }}");
+  assert.match(fixedImage.run, /RELEASE_TAG_OBJECT/u);
   assert.match(fixedImage.run, /registry-manifest-status\.mjs/u);
   assert.match(fixedImage.run, /both existing platform manifests are byte-identical/u);
   assert.match(fixedImage.run, /tag_state/u);
@@ -363,9 +379,14 @@ test("release builds, scans, verifies, and publishes fixed and latest images", (
 
   const publish = publishSteps.find((step) => step.name === "Publish the GitHub Release");
   assert.ok(smoke);
+  assert.match(smoke.run, /admin_smoke initialize[\s\S]+runner\.js run-once/u);
   assert.ok(latest);
   assert.ok(publish);
-  assert.equal(publishSteps.indexOf(smoke) < publishSteps.indexOf(latest), true);
+  assert.equal(smoke.env.PINNED_IMAGE, "${{ env.IMAGE_NAME }}@${{ needs.images.outputs.amd64 }}");
+  assert.ok(publishSteps.indexOf(render) < publishSteps.indexOf(smoke));
+  assert.ok(publishSteps.indexOf(smoke) < publishSteps.indexOf(fixedImage));
+  assert.ok(publishSteps.indexOf(fixedImage) < publishSteps.indexOf(latest));
+  assert.ok(latest.run.includes('"${IMAGE_NAME}@${RELEASE_IMAGE_DIGEST}"'));
   assert.equal(publishSteps.indexOf(latest) < publishSteps.indexOf(publish), true);
   assert.match(publish?.run ?? "", /gh release create/u);
   assert.match(publish?.run ?? "", /release-assets\/docker-compose\.yml release-assets\/demo\.zip/u);
@@ -385,7 +406,7 @@ test("release builds, scans, verifies, and publishes fixed and latest images", (
   assert.equal(workflow.jobs.verify.outputs.prerelease, "${{ steps.release.outputs.prerelease }}");
   assert.match(render.run, /expected_image="\$\{IMAGE_NAME\}:\$\{RELEASE_COMPOSE_TAG\}"/u);
   assert.match(releaseWorkflowText, /\$\{IMAGE_NAME\}:latest/u);
-  assert.doesNotMatch(releaseWorkflowText, /attest-build-provenance|\.sbom|candidate|bootstrap/iu);
+  assert.doesNotMatch(releaseWorkflowText, /attest-build-provenance|\.sbom|bootstrap/iu);
   assert.equal(
     [...releaseWorkflowText.matchAll(/secrets\.([A-Za-z0-9_]+)/gu)].every(
       (match) => match[1] === "GITHUB_TOKEN",

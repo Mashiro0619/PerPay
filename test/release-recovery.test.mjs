@@ -45,7 +45,11 @@ function fixture(change = {}) {
     ...workflow.jobs.ui.strategy.matrix.shard.map(shard => ({
       name: workflow.jobs.ui.name.replace('${{ matrix.shard }}', String(shard)), conclusion: 'success',
     })),
-    { name: 'publish', conclusion: 'failure', steps },
+    { name: 'images', conclusion: 'success', steps: steps.slice(0, 5) },
+    ...workflow.jobs.qualify.strategy.matrix.include.map(({arch}) => ({
+      name: workflow.jobs.qualify.name.replace('${{ matrix.arch }}', arch), conclusion: 'success',
+    })),
+    { name: 'publish', conclusion: 'failure', steps: steps.slice(5) },
   ];
   change.changeJobs?.(jobs);
   const api = new Map([
@@ -104,6 +108,8 @@ test('recovery promotes only the exact scanned image and leaves fixed version ta
 
 for (const [name, changeJobs] of [
   ['a missing UI shard', jobs => jobs.splice(2, 1)],
+  ['a failed arm64 restore', jobs => { jobs.find(job => job.name === 'Validate candidate arm64').conclusion = 'failure'; }],
+  ['a missing amd64 qualification', jobs => jobs.splice(jobs.findIndex(job => job.name === 'Validate candidate amd64'), 1)],
   ['all missing UI shards', jobs => jobs.splice(1, 3)],
   ['a failed UI shard', jobs => { jobs[2].conclusion = 'failure'; }],
   ['a skipped UI shard', jobs => { jobs[2].conclusion = 'skipped'; }],
