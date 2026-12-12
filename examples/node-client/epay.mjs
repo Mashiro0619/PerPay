@@ -1,6 +1,22 @@
 // SPDX-License-Identifier: MIT
 import { constants, createHash, createPrivateKey, createPublicKey, sign, timingSafeEqual, verify } from 'node:crypto';
-import { DemoError, MERCHANT_NO, perpayOrigin } from './perpay.mjs';
+import { DemoError, MERCHANT_NO, perpayOrigin, responseBytes } from './perpay.mjs';
+
+const reserved = new Set(['pid', 'trade_no', 'out_trade_no', 'api_trade_no', 'type', 'trade_status', 'addtime',
+  'endtime', 'name', 'money', 'param', 'buyer', 'timestamp', 'sign', 'sign_type', 'notify_url', 'return_url',
+  'sitename', 'sub_appid', 'sub_openid']);
+
+function checkCallback(url, merchantNo) {
+  const [path, ...tail] = url.split('?');
+  if (path.includes('&')) throw new DemoError(400, '易支付地址的路径不能含 &。');
+  if (!tail.length) return;
+  const query = tail.join('?');
+  if (query.split('&').some(pair => !pair)) throw new DemoError(400, '易支付地址中有空的查询参数。');
+  for (const [key, value] of Object.entries(parseEpayQuery(query))) {
+    if (key === 'out_trade_no' && value === merchantNo) continue;
+    if (key.includes('.') || reserved.has(key)) throw new DemoError(400, '易支付地址中包含保留参数或带点号的参数名，请检查通知和回跳地址。');
+  }
+}
 
 export function epayContent(parameters, protocol) {
   return Object.keys(parameters).sort().filter(key => {
@@ -87,7 +103,7 @@ export function readEpayConfig(env, protocol) {
 
 export class EpayClient {
   constructor(config, fetchImpl = fetch) { this.config = config; this.fetch = fetchImpl; }
-  async request(path, parameters, query = false) {
+  form(parameters, query = false) {
     const config = this.config;
     const values = { ...parameters, pid: config.pid };
     if (config.protocol === 'epay_v1' && query) values.key = config.epayKey;
@@ -96,51 +112,56 @@ export class EpayClient {
       values.sign = signEpay(values, config);
       values.sign_type = config.protocol === 'epay_v1' ? 'MD5' : 'RSA';
     }
+    const body = new URLSearchParams(values);
+    if (Buffer.byteLength(body.toString()) > 16 * 1024) throw new DemoError(400, '易支付编码后的表单超过 16 KiB，请缩短商品名或回调地址。');
+    return body;
+  }
+  async request(path, body, signal = AbortSignal.timeout(10000), allowMissing = false) {
+    const config = this.config;
     let response;
     try {
       response = await this.fetch(config.url + path, { method: 'POST', redirect: 'error',
         headers: { 'content-type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams(values), signal: AbortSignal.timeout(10000) });
+        body, signal });
     } catch { throw new DemoError(502, '无法读取易支付响应，请保留原业务单号重试。'); }
     if (!/^application\/json(?:;|$)/i.test(response.headers.get('content-type') ?? '')) throw new DemoError(502, '易支付未返回 JSON。');
-    const parts = []; let size = 0;
-    for await (const part of response.body ?? []) {
-      size += part.length;
-      if (size > 256 * 1024) throw new DemoError(502, '易支付响应过大。');
-      parts.push(part);
-    }
+    const bytes = await responseBytes(response);
     let result;
-    try { result = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(parts))); }
+    try { result = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }
     catch { throw new DemoError(502, '易支付返回了无效 JSON。'); }
-    if (!response.ok || result?.code !== (config.protocol === 'epay_v1' ? 1 : 0)) throw new DemoError(502, typeof result?.msg === 'string' ? result.msg.slice(0, 240) : '易支付请求失败。');
+    // The compatibility protocol has no distinct error code for an absent order.
+    // Only PerPay's exact lookup response permits retrying a lost creation.
+    if (allowMissing && response.ok && result?.code === -1 && result.msg === '订单不存在。') {
+      if (config.protocol === 'epay_v2') verifyEpay(result, config);
+      return null;
+    }
+    if (!response.ok || result?.code !== (config.protocol === 'epay_v1' ? 1 : 0)) throw new DemoError(502, typeof result?.msg === 'string' ? result.msg.slice(0, 240) : '易支付请求失败。', {
+      upstreamStatus: response.status, retryAfter: response.headers.get('retry-after'), requestId: response.headers.get('x-request-id'),
+    });
     if (config.protocol === 'epay_v2') verifyEpay(result, config);
     return result;
   }
-  async identity() {
-    const result = await this.request(this.config.protocol === 'epay_v1' ? '/api.php' : '/api/merchant/info',
-      this.config.protocol === 'epay_v1' ? { act: 'query' } : {}, true);
+  async status() {
+    const v1 = this.config.protocol === 'epay_v1';
+    const result = await this.request(v1 ? '/api.php' : '/api/merchant/info', this.form(v1 ? { act: 'query' } : {}, true));
     if (String(result.pid) !== this.config.pid) throw new DemoError(502, '易支付返回的 PID 与配置不一致。');
-    return this.config.pid;
+    const active = v1 ? result.active : result.pay_status;
+    return { siteId: this.config.pid, accepting: active === 1, notifications: null, code: active === 1 ? null : 'site_paused' };
   }
-  async createOrder(payload, onCreated) {
+  prepareOrder(payload, param = '') {
+    // New notes stay local. Only checkout recovery can supply the original remote param.
     const parameters = { type: 'alipay', out_trade_no: payload.merchant_order_no, name: payload.product_name,
       money: (payload.amount_cents / 100).toFixed(2), notify_url: payload.notify_url,
-      clientip: '127.0.0.1', device: 'pc', param: payload.note ?? '' };
+      clientip: '127.0.0.1', device: 'pc', param };
     if (payload.return_url) parameters.return_url = payload.return_url;
-    for (const [key, value] of Object.entries(parameters)) {
-      if (!value.includes('&')) continue;
-      if (key === 'notify_url' || key === 'return_url') {
-        const queryIndex = value.indexOf('?');
-        const rawQuery = queryIndex >= 0 ? value.slice(queryIndex + 1) : '';
-        if (queryIndex >= 0 && !value.includes('#') && !value.slice(0, queryIndex).includes('&') && rawQuery && !rawQuery.split('&').some(pair => !pair)) {
-          parseEpayQuery(rawQuery);
-          continue;
-        }
-      }
-      throw new DemoError(400, '易支付参数值暂不支持 & 字符。');
-    }
+    if (parameters.name.includes('&')) throw new DemoError(400, '易支付商品名不能包含 &，请修改后按原单号提交。');
+    checkCallback(parameters.notify_url);
+    if (parameters.return_url) checkCallback(parameters.return_url, payload.merchant_order_no);
     if (this.config.protocol === 'epay_v2') parameters.method = 'jump';
-    const result = await this.request(this.config.protocol === 'epay_v1' ? '/mapi.php' : '/api/pay/create', parameters);
+    return this.form(parameters);
+  }
+  async createOrder(payload, onCreated, form = this.prepareOrder(payload)) {
+    const result = await this.request(this.config.protocol === 'epay_v1' ? '/mapi.php' : '/api/pay/create', form);
     const payurl = this.config.protocol === 'epay_v1' ? result.payurl : result.pay_type === 'jump' ? result.pay_info : null;
     if (!/^[1-9]\d{0,63}$/.test(String(result.trade_no)) || typeof payurl !== 'string') throw new DemoError(502, '易支付没有返回有效订单号和跳转收银台。');
     const checkout = new URL(payurl);
@@ -151,12 +172,35 @@ export class EpayClient {
         order.requested_amount_cents !== payload.amount_cents) throw new DemoError(502, '创建后的查单结果与原业务订单不一致。');
     return order;
   }
-  async getOrder(id) { return this.query({ trade_no: id }); }
+  async getOrder(id, signal) { return this.query({ trade_no: id }, undefined, signal); }
   async getByMerchantNo(no) { return this.query({ out_trade_no: no }); }
-  async query(parameters, checkoutUrl) {
+  async query(parameters, checkoutUrl, signal) {
+    return (await this.queryWithParam(parameters, { checkoutUrl, signal })).snapshot;
+  }
+  async queryWithParam(parameters, { checkoutUrl, signal, allowMissing = false } = {}) {
     const result = await this.request(this.config.protocol === 'epay_v1' ? '/api.php' : '/api/pay/query',
-      { ...(this.config.protocol === 'epay_v1' ? { act: 'order' } : {}), ...parameters }, true);
-    return this.snapshot(result, checkoutUrl);
+      this.form({ ...(this.config.protocol === 'epay_v1' ? { act: 'order' } : {}), ...parameters }, true), signal, allowMissing);
+    if (result === null) return null;
+    if (parameters.trade_no && String(result.trade_no) !== String(parameters.trade_no)) throw new DemoError(502, '查单响应的交易号与请求不一致。');
+    return { snapshot: this.snapshot(result, checkoutUrl), param: result.param };
+  }
+  // Only used after an explicit manual lookup. Public checkout data never
+  // determines whether to mark a payment confirmed or acknowledge a callback.
+  async checkoutState(url, snapshot) {
+    const unknown = { checkout_status: 'UNKNOWN', checkout_url: null, expires_at: null };
+    try {
+      const checkout = new URL(url);
+      if (checkout.origin !== this.config.url || !/^\/checkout\/pct1_[A-Za-z0-9_-]{43}$/.test(checkout.pathname)) return unknown;
+      const path = '/api/public/v1/checkouts/' + checkout.pathname.split('/').at(-1);
+      const response = await this.fetch(this.config.url + path, { redirect: 'error', signal: AbortSignal.timeout(3000) });
+      if (!response.ok) return unknown;
+      const { data } = JSON.parse((await responseBytes(response)).toString('utf8'));
+      if (data?.merchant_order_no !== snapshot.merchant_order_no || data.requested_amount_cents !== snapshot.requested_amount_cents) return unknown;
+      const { status, expires_at } = data.checkout;
+      if (!['OPEN', 'EXPIRED', 'CLOSED'].includes(status) || !Number.isFinite(Date.parse(expires_at))) return unknown;
+      if (status === 'OPEN' && data.payment?.status !== 'UNPAID') return unknown;
+      return { checkout_status: status, expires_at, checkout_url: status === 'OPEN' ? checkout.href : null };
+    } catch { return unknown; }
   }
   snapshot(order, checkoutUrl) {
     if (!/^[1-9]\d{0,63}$/.test(String(order.trade_no)) || !MERCHANT_NO.test(order.out_trade_no ?? '') ||

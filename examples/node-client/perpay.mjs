@@ -11,6 +11,7 @@ export class DemoError extends Error {
     this.errorCode = details?.errorCode ?? null;
     this.retryAfter = details?.retryAfter ?? null;
     this.requestId = details?.requestId ?? null;
+    this.fields = details?.fields ?? null;
   }
 }
 export function validateClientId(value) {
@@ -52,7 +53,7 @@ export function signRequest(secret, clientId, method, target, body, now = Date.n
     'x-perpay-signature': createHmac('sha256', secret).update(material, 'utf8').digest('hex'),
   };
 }
-async function responseBytes(response, maximum = 256 * 1024) {
+export async function responseBytes(response, maximum = 256 * 1024) {
   const chunks = []; let size = 0;
   if (!response.body) throw new DemoError(502, 'PerPay 返回了空响应。');
   for await (const chunk of response.body) {
@@ -91,6 +92,7 @@ export class PerPayClient {
           errorCode: code,
           retryAfter: response.headers.get('retry-after'),
           requestId: response.headers.get('x-request-id') ?? payload?.error?.request_id ?? null,
+          fields: payload?.error?.fields,
         });
       }
       if (!payload?.data || typeof payload.data !== 'object') throw new DemoError(502, 'PerPay 返回的数据格式不正确。');
