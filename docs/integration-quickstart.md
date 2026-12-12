@@ -19,6 +19,7 @@
 | `PERPAY_CLIENT_ID` | 当前网站的客户端 ID |
 | `PERPAY_API_SECRET` | API 密钥，用于对发往 PerPay 的请求签名 |
 | 通知签名密钥 | 独立密钥，用于验证 PerPay 推送的回调通知签名 |
+| `PERPAY_WEBHOOK_KEY_ID` | 当前回调通知密钥对应的 `X-PerPay-Webhook-Key-Id`，可在「接口接入」查看复制或随 `.env` 一并导出，便于轮换期间按 Key ID 匹配密钥 |
 | `notification_origin` | 后台配置的回调接收域名，如 `https://shop.example.com`（仅协议与域名，不含路径） |
 | `return_origin`（可选） | 收银台「返回商家」目标域名，格式同上 |
 

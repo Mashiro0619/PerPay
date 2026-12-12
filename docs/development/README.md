@@ -4,7 +4,7 @@
 
 单进程 Node.js（Hono + SQLite）承载管理 API、原生支付 API、易支付兼容接口与前端静态/SSR 资源；进程内调度器驱动查账、对账与通知投递，独立备份进程负责定期快照。
 
-相关工程文档：[前端开发](../../web/README.md) · [开发验证与回归](ui-verification.md) · [支付宝 SDK 与易支付设计](integration-epay-plan.md) · [术语与字段词典](../glossary.md)
+相关工程文档：[AGENTS.md](../../AGENTS.md) · [交接状态与 2.0 路线图](handoff-and-roadmap.md) · [前端开发](../../web/README.md) · [开发验证与回归](ui-verification.md) · [支付宝 SDK 与易支付设计](integration-epay-plan.md) · [术语与字段词典](../glossary.md)
 
 外部文档：[项目说明](../../README.md) · [接口与运维参考](../../USAGE.md)
 
@@ -27,15 +27,15 @@ npm run demo:preview -- --interactive
 | 变更域 | 源码入口 | 修改前必查不变量 |
 | --- | --- | --- |
 | 启动配置与运行时生命周期 | [main.ts](../../src/main.ts)、[config.ts](../../src/config.ts)、[runtime/](../../src/runtime/) | 配置解析、账号启停与配置重载时对在途任务（in-flight）的取消/排空处理 |
-| 路由、会话与安全边界 | [http/](../../src/http/)、[identity/](../../src/identity/)、[security/](../../src/security/) | OpenAPI 契约、Session + CSRF + IP 白名单校验、站点/账号租户隔离 |
+| 路由、会话与安全边界 | [http/](../../src/http/)、[identity/](../../src/identity/)、[security/](../../src/security/) | OpenAPI 契约、Session + CSRF + IP 白名单校验、`/api/v1/*` 预认证/站点双层限流与防 `client_id` 枚举、站点/账号租户隔离 |
 | 下单与应付金额分配 | [orders/](../../src/orders/)、[order-store.ts](../../src/database/order-store.ts) | 幂等重放（返回原订单或冲突）、应付金额占用与复用冷却、付款截止边界 |
 | 支付宝 SDK 与账本采集 | [infrastructure/alipay/](../../src/infrastructure/alipay/)、[ledger/](../../src/ledger/)、[alipay-accounts/](../../src/alipay-accounts/) | SDK 验签流程、响应元数据与 SHA-256 指纹校验、正常查账与历史补扫的双轨游标 |
 | 自动对账与人工处置 | [reconciliation/](../../src/reconciliation/) | 金额/时间窗/来源账号匹配条件、确认撤销与争议状态流转 |
-| 回调通知与易支付兼容 | [notifications/](../../src/notifications/)、[epay/](../../src/epay/)、[接入设计](integration-epay-plan.md) | 触发事件类型、协议签名与验签、租约/退避重试、回执判定与同步跳转 |
+| 回调通知与易支付兼容 | [notifications/](../../src/notifications/)、[epay/](../../src/epay/)、[接入设计](integration-epay-plan.md) | 触发事件类型、`webhook_key_id` 与协议签名验签、租约/退避与 `Retry-After`、有界压缩 ACK、已撤销确认拦截与有效域名隔离 |
 | 业务网站与系统设置 | [sites/](../../src/sites/)、[settings/](../../src/settings/) | 不可变 `client_id`、乐观锁 `revision`、密钥轮换与默认模板继承 |
 | SQLite Schema、升级与备份 | [database/](../../src/database/)、[backup/](../../src/backup/) | 迁移校验和不可变性、版本兼容范围、主密钥加密与恢复一致性 |
 | 审计日志与完整性 | [audit/](../../src/audit/)、[audit-routes.ts](../../src/http/audit-routes.ts) | 核心审计事件/活动记录模型、上下文指纹校验与缓冲异步落盘 |
-| 后台 SPA 与公开收银台 | [web/src/](../../web/src/)、[checkout-view.ts](../../src/shared/checkout-view.ts) | [后台交互约束](../../web/README.md#后台交互约束)、收银台公开数据白名单、SSR/Hydration 一致性 |
+| 后台 SPA、收银台工坊与公开收银台 | [web/src/](../../web/src/)、[checkout-view.ts](../../src/shared/checkout-view.ts)、[checkout-themes/](../../src/checkout-themes/) | [后台交互约束](../../web/README.md#后台交互约束)、收银台主题/素材校验与 CSS 沙箱、公开数据白名单、SSR/Hydration 与 1:1 预览一致性 |
 
 测试资产与夹具定位：运行 `rg --files test web/test ui-tests`；HTTP 集成测试夹具见 [http-fixture.ts](../../test/http-fixture.ts)，演示数据生成器见 [preview-demo.ts](../../scripts/preview-demo.ts)。
 
