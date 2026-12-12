@@ -5,6 +5,7 @@ const messages: Record<string, string> = {
   identity_already_initialized: "系统已经初始化，请前往登录。",
   identity_not_initialized: "系统尚未初始化，请先创建管理员。",
   auth_rate_limited: "尝试过于频繁，请等待后再试。",
+  api_rate_limited: "API 请求过于频繁，请稍后再试。",
   password_work_busy: "密码处理繁忙，请稍后再试。",
   password_unchanged: "新密码不能与当前密码相同。",
   current_password_incorrect: "当前密码不正确。",

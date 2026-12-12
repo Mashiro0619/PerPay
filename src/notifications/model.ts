@@ -1,4 +1,10 @@
 import { createHash, createHmac } from "node:crypto";
+import {
+  brotliDecompressSync,
+  gunzipSync,
+  inflateSync,
+  zstdDecompressSync,
+} from "node:zlib";
 
 import { z } from "zod";
 
@@ -317,6 +323,13 @@ export function webhookSignature(input: {
   readonly attemptNumber: number;
   readonly body: Uint8Array;
 }): string {
+  if (typeof input.secret !== "string" || input.secret.length === 0) {
+    throw new RangeError("webhook signing secret is invalid");
+  }
+  const secretBytes = Buffer.from(input.secret, "base64url");
+  if (secretBytes.byteLength < 32) {
+    throw new RangeError("webhook signing secret is invalid");
+  }
   assertUuid(input.keyId, "webhook key ID");
   assertUuid(input.deliveryId, "webhook delivery ID");
   assertUuid(input.eventId, "webhook event ID");
@@ -336,9 +349,177 @@ export function webhookSignature(input: {
     String(input.attemptNumber),
     bodyFingerprint,
   ].join("\n");
-  return `v1=${createHmac("sha256", Buffer.from(input.secret, "base64url"))
+  return `v1=${createHmac("sha256", secretBytes)
     .update(canonical, "utf8")
     .digest("hex")}`;
+}
+
+export function decodeWebhookResponseBody(
+  body: Uint8Array,
+  contentEncoding: string | null,
+): { readonly ok: boolean; readonly body: Buffer } {
+  if (contentEncoding === null) {
+    return { ok: true, body: Buffer.from(body) };
+  }
+  const normalized = contentEncoding.trim().toLowerCase();
+  if (normalized.length === 0 || normalized.includes(",")) {
+    return { ok: false, body: Buffer.alloc(0) };
+  }
+  if (normalized === "identity") {
+    return { ok: true, body: Buffer.from(body) };
+  }
+  try {
+    switch (normalized) {
+      case "gzip":
+      case "x-gzip":
+        return {
+          ok: true,
+          body: gunzipSync(body, { maxOutputLength: MAX_WEBHOOK_RESPONSE_BYTES }),
+        };
+      case "deflate":
+        return {
+          ok: true,
+          body: inflateSync(body, { maxOutputLength: MAX_WEBHOOK_RESPONSE_BYTES }),
+        };
+      case "br":
+        return {
+          ok: true,
+          body: brotliDecompressSync(body, { maxOutputLength: MAX_WEBHOOK_RESPONSE_BYTES }),
+        };
+      case "zstd":
+        return {
+          ok: true,
+          body: zstdDecompressSync(body, { maxOutputLength: MAX_WEBHOOK_RESPONSE_BYTES }),
+        };
+      default:
+        return { ok: false, body: Buffer.alloc(0) };
+    }
+  } catch {
+    return { ok: false, body: Buffer.alloc(0) };
+  }
+}
+
+// RFC 9110 §5.6.7 HTTP-date formats (IMF-fixdate, obsolete RFC 850, and asctime).
+const IMF_FIXDATE_PATTERN =
+  /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT$/;
+const RFC850_DATE_PATTERN =
+  /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (\d{2})-(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-(\d{2}) (\d{2}):(\d{2}):(\d{2}) GMT$/;
+const ASCTIME_DATE_PATTERN =
+  /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) ( \d|\d{2}) (\d{2}):(\d{2}):(\d{2}) (\d{4})$/;
+
+const HTTP_MONTH_INDEX: Readonly<Record<string, number>> = {
+  Jan: 0,
+  Feb: 1,
+  Mar: 2,
+  Apr: 3,
+  May: 4,
+  Jun: 5,
+  Jul: 6,
+  Aug: 7,
+  Sep: 8,
+  Oct: 9,
+  Nov: 10,
+  Dec: 11,
+};
+
+function parseHttpDateMilliseconds(value: string, now: number): number | null {
+  let year: number;
+  let monthName: string;
+  let day: number;
+  let hour: number;
+  let minute: number;
+  let second: number;
+
+  const imf = IMF_FIXDATE_PATTERN.exec(value);
+  if (imf) {
+    day = Number(imf[1]);
+    monthName = imf[2]!;
+    year = Number(imf[3]);
+    hour = Number(imf[4]);
+    minute = Number(imf[5]);
+    second = Number(imf[6]);
+  } else {
+    const rfc850 = RFC850_DATE_PATTERN.exec(value);
+    if (rfc850) {
+      day = Number(rfc850[1]);
+      monthName = rfc850[2]!;
+      const twoDigitYear = Number(rfc850[3]);
+      const nowYear = new Date(now).getUTCFullYear();
+      year = Math.floor(nowYear / 100) * 100 + twoDigitYear;
+      if (year > nowYear + 50) {
+        year -= 100;
+      } else if (year + 100 <= nowYear + 50) {
+        year += 100;
+      }
+      hour = Number(rfc850[4]);
+      minute = Number(rfc850[5]);
+      second = Number(rfc850[6]);
+    } else {
+      const asctime = ASCTIME_DATE_PATTERN.exec(value);
+      if (!asctime) return null;
+      monthName = asctime[1]!;
+      day = Number(asctime[2]);
+      hour = Number(asctime[3]);
+      minute = Number(asctime[4]);
+      second = Number(asctime[5]);
+      year = Number(asctime[6]);
+    }
+  }
+
+  const month = HTTP_MONTH_INDEX[monthName];
+  if (
+    month === undefined ||
+    day < 1 ||
+    day > 31 ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 59
+  ) {
+    return null;
+  }
+  const timestamp = Date.UTC(year, month, day, hour, minute, second);
+  if (!Number.isFinite(timestamp)) return null;
+  const check = new Date(timestamp);
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month ||
+    check.getUTCDate() !== day ||
+    check.getUTCHours() !== hour ||
+    check.getUTCMinutes() !== minute ||
+    check.getUTCSeconds() !== second
+  ) {
+    return null;
+  }
+  return timestamp;
+}
+
+export function parseRetryAfterMilliseconds(
+  value: string | null | undefined,
+  now: number,
+  maximumMilliseconds: number,
+): number | null {
+  if (
+    typeof value !== "string" ||
+    !Number.isSafeInteger(now) ||
+    !Number.isSafeInteger(maximumMilliseconds) ||
+    maximumMilliseconds < 1
+  ) {
+    return null;
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return null;
+  if (/^[0-9]+$/.test(trimmed)) {
+    const normalized = trimmed.replace(/^0+/, "");
+    if (normalized.length === 0) return null;
+    if (normalized.length > 15) return maximumMilliseconds;
+    const seconds = Number(normalized);
+    if (!Number.isSafeInteger(seconds) || seconds <= 0) return null;
+    const clampedSeconds = Math.min(seconds, Math.ceil(maximumMilliseconds / 1_000));
+    return Math.min(maximumMilliseconds, Math.max(1_000, Math.floor(clampedSeconds * 1_000)));
+  }
+  const parsedDate = parseHttpDateMilliseconds(trimmed, now);
+  if (parsedDate === null || parsedDate <= now) return null;
+  return Math.min(maximumMilliseconds, Math.max(1_000, Math.floor(parsedDate - now)));
 }
 
 export interface WebhookAckResult {
@@ -367,12 +548,13 @@ export function assessWebhookAck(input: {
   if (!isJsonUtf8ContentType(input.contentType)) {
     return { acknowledged: false, code: "ack_content_type_invalid" };
   }
-  if (input.contentEncoding !== null && input.contentEncoding.toLowerCase() !== "identity") {
+  const decoded = decodeWebhookResponseBody(input.body, input.contentEncoding);
+  if (!decoded.ok) {
     return { acknowledged: false, code: "ack_content_encoding_invalid" };
   }
   let parsed: unknown;
   try {
-    parsed = parseStrictJson(input.body);
+    parsed = parseStrictJson(decoded.body);
   } catch {
     return { acknowledged: false, code: "ack_json_invalid" };
   }
@@ -423,12 +605,37 @@ export function isCanonicalFingerprint(value: string): boolean {
   return fingerprintPattern.test(value);
 }
 
+const httpTokenPattern = /^[!#$%&'*+\-.^_`|~0-9a-z]+$/;
+
 function isJsonUtf8ContentType(value: string | null): boolean {
   if (value === null) return false;
-  const parts = value.split(";").map((part) => part.trim().toLowerCase());
-  if (parts[0] !== "application/json") return false;
-  if (parts.length === 1) return true;
-  return parts.length === 2 && parts[1] === "charset=utf-8";
+  const rawParts = value.split(";");
+  const mediaType = rawParts[0]?.trim().toLowerCase();
+  if (mediaType !== "application/json") return false;
+  let seenCharset = false;
+  for (let index = 1; index < rawParts.length; index += 1) {
+    const segment = rawParts[index]?.trim() ?? "";
+    if (segment.length === 0) continue;
+    const eqIndex = segment.indexOf("=");
+    if (eqIndex <= 0) return false;
+    const paramName = segment.slice(0, eqIndex).trim().toLowerCase();
+    if (!httpTokenPattern.test(paramName)) return false;
+    let paramValue = segment.slice(eqIndex + 1).trim();
+    if (paramValue.startsWith("\"")) {
+      if (!paramValue.endsWith("\"") || paramValue.length < 2) return false;
+      const inner = paramValue.slice(1, -1);
+      if (inner.includes("\"") || inner.includes("\\")) return false;
+      paramValue = inner;
+    } else if (paramValue.length === 0 || /\s/.test(paramValue)) {
+      return false;
+    }
+    if (paramName === "charset") {
+      if (seenCharset) return false;
+      seenCharset = true;
+      if (paramValue.toLowerCase() !== "utf-8") return false;
+    }
+  }
+  return true;
 }
 
 function fingerprintTuple(value: readonly unknown[]): string {
@@ -440,9 +647,5 @@ function assertUuid(value: string, label: string): void {
 }
 
 function hasOnlyUnicodeScalarValues(value: string): boolean {
-  for (const character of value) {
-    const codePoint = character.codePointAt(0);
-    if (codePoint !== undefined && codePoint >= 0xd800 && codePoint <= 0xdfff) return false;
-  }
-  return true;
+  return value.isWellFormed();
 }

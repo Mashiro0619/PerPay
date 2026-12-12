@@ -1,5 +1,7 @@
 import {
   assessWebhookAck,
+  decodeWebhookResponseBody,
+  parseRetryAfterMilliseconds,
   webhookSignature,
   type WebhookDelivery,
 } from "./model.ts";
@@ -83,8 +85,26 @@ export class WebhookDeliveryService {
   }
 
   async processOne(signal?: AbortSignal): Promise<WebhookProcessResult> {
+    if (signal?.aborted) {
+      return {
+        processed: false,
+        deliveryId: null,
+        status: null,
+        outcome: null,
+        errorCode: null,
+      };
+    }
     const now = safeNow(this.#clock());
     this.#store.materialize(64, now);
+    if (signal?.aborted) {
+      return {
+        processed: false,
+        deliveryId: null,
+        status: null,
+        outcome: null,
+        errorCode: null,
+      };
+    }
     const claimed = this.#store.claimNext({
       now: safeNow(this.#clock()),
       leaseMilliseconds: this.#leaseMilliseconds,
@@ -127,11 +147,18 @@ export class WebhookDeliveryService {
           retryable: true,
           cause: error,
         });
-      const outcome = isUncertainTransportOutcome(transportError.code)
-        ? "OUTCOME_UNKNOWN"
-        : transportError.retryable
-          ? "RETRYABLE_FAILURE"
-          : "PERMANENT_FAILURE";
+      const cancelledBeforeSend =
+        transportError.code === "transport_cancelled" && transportError.beforeSend;
+      const outcome = cancelledBeforeSend
+        ? "RETRYABLE_FAILURE"
+        : isUncertainTransportOutcome(transportError.code)
+          ? "OUTCOME_UNKNOWN"
+          : transportError.retryable
+            ? "RETRYABLE_FAILURE"
+            : "PERMANENT_FAILURE";
+      const errorCode = cancelledBeforeSend
+        ? "transport_cancelled_before_send"
+        : transportError.code;
       const delivery = this.#store.completeAttempt({
         deliveryId: claimed.delivery.deliveryId,
         attemptId: claimed.attempt.attemptId,
@@ -141,11 +168,12 @@ export class WebhookDeliveryService {
         maximumAttempts: this.#config.maximumAttempts,
         retryBaseMilliseconds: this.#config.retryBaseMilliseconds,
         retryMaximumMilliseconds: this.#config.retryMaximumMilliseconds,
+        ...(cancelledBeforeSend ? { retryDelayOverrideMilliseconds: 0 } : {}),
         resolvedAddressesFingerprint: transportError.resolvedAddressesFingerprint,
         connectedAddress: transportError.connectedAddress,
-        errorCode: transportError.code,
+        errorCode,
       });
-      return resultFrom(delivery, outcome, transportError.code);
+      return resultFrom(delivery, outcome, errorCode);
     }
 
     const compatible = claimed.attempt.protocol !== undefined && claimed.attempt.protocol !== "native";
@@ -179,15 +207,26 @@ export class WebhookDeliveryService {
     }
     const retryable = isRetryableAckFailure(response.status, ack.code, compatible);
     const outcome = retryable ? "RETRYABLE_FAILURE" : "PERMANENT_FAILURE";
+    const completionNow = safeNow(this.#clock());
+    const retryAfterDelay =
+      retryable &&
+      (response.status === 429 || response.status === 503 || (response.status >= 300 && response.status < 400))
+        ? parseRetryAfterMilliseconds(
+            response.retryAfter,
+            completionNow,
+            this.#config.retryMaximumMilliseconds,
+          )
+        : null;
     const delivery = this.#store.completeAttempt({
       deliveryId: claimed.delivery.deliveryId,
       attemptId: claimed.attempt.attemptId,
       leaseToken: claimed.attempt.leaseToken,
       outcome,
-      now: safeNow(this.#clock()),
+      now: completionNow,
       maximumAttempts: this.#config.maximumAttempts,
       retryBaseMilliseconds: this.#config.retryBaseMilliseconds,
       retryMaximumMilliseconds: this.#config.retryMaximumMilliseconds,
+      ...(retryAfterDelay !== null ? { retryDelayOverrideMilliseconds: retryAfterDelay } : {}),
       resolvedAddressesFingerprint: response.resolvedAddressesFingerprint,
       connectedAddress: response.connectedAddress,
       httpStatus: response.status,
@@ -200,17 +239,25 @@ export class WebhookDeliveryService {
   }
   async #send(claimed: ClaimedWebhookAttempt, signal: AbortSignal | undefined) {
     if (claimed.preparationError) {
-      throw new WebhookTransportError({ code: claimed.preparationError, message: "历史通知地址不符合当前易支付参数要求，停止投递", retryable: false });
+      throw new WebhookTransportError({ code: claimed.preparationError, message: "历史通知地址不符合当前易支付参数要求，停止投递", retryable: false, beforeSend: true });
     }
+    const beforeSend =
+      claimed.event.eventType === "PAYMENT_CONFIRMED" && this.#store.canDeliver
+        ? () => {
+            if (!this.#store.canDeliver!(claimed.event.eventId)) {
+              throw new WebhookTransportError({
+                code: "payment_confirmation_revoked",
+                message: "原付款确认已撤销，停止投递成功通知",
+                retryable: false,
+                beforeSend: true,
+              });
+            }
+          }
+        : undefined;
+    beforeSend?.();
     if (claimed.attempt.protocol && claimed.attempt.protocol !== "native") {
-      const beforeSend = () => {
-        if (!this.#store.canDeliver?.(claimed.event.eventId)) {
-          throw new WebhookTransportError({ code: "payment_confirmation_revoked", message: "原付款确认已撤销，停止投递成功通知", retryable: false });
-        }
-      };
-      beforeSend();
       if (!this.#transport.get || !claimed.attempt.requestUrl) {
-        throw new WebhookTransportError({ code: "webhook_target_invalid", message: "易支付通知传输未配置", retryable: false });
+        throw new WebhookTransportError({ code: "webhook_target_invalid", message: "易支付通知传输未配置", retryable: false, beforeSend: true });
       }
       return this.#transport.get({ targetUrl: claimed.attempt.requestUrl,
         timeoutMilliseconds: this.#config.timeoutMilliseconds, signal, beforeSend });
@@ -238,7 +285,7 @@ export class WebhookDeliveryService {
 
 
     return this.#transport.post({ targetUrl: claimed.target.targetUrl, body, headers,
-      timeoutMilliseconds: this.#config.timeoutMilliseconds, signal });
+      timeoutMilliseconds: this.#config.timeoutMilliseconds, signal, beforeSend });
   }
 
 }
@@ -249,11 +296,11 @@ function isUncertainTransportOutcome(code: WebhookTransportErrorCode): boolean {
     code === "transport_network";
 }
 
-function isRetryableAckFailure(status: number, code: string, compatible = false): boolean {
-  if (compatible && status >= 200 && status < 300) return code !== "ack_content_encoding_invalid";
+function isRetryableAckFailure(status: number, _code: string, compatible = false): boolean {
+  if (compatible && status >= 200 && status < 300) return true;
   if ((status >= 201 && status <= 204) || (status >= 300 && status < 400) || status >= 500) return true;
   if ([401, 403, 404, 408, 409, 419, 422, 425, 429].includes(status)) return true;
-  return status === 200 && code !== "ack_content_encoding_invalid";
+  return status === 200;
 }
 
 function resultFrom(
@@ -276,9 +323,13 @@ function safeNow(value: number): number {
 }
 
 function assessEpayAck(response: Awaited<ReturnType<WebhookTransport["post"]>>) {
-  if (response.contentEncoding !== null && response.contentEncoding.toLowerCase() !== "identity") {
+  if (response.status < 200 || response.status >= 300) {
+    return { acknowledged: false, code: "ack_text_invalid" };
+  }
+  const decoded = decodeWebhookResponseBody(response.body, response.contentEncoding);
+  if (!decoded.ok) {
     return { acknowledged: false, code: "ack_content_encoding_invalid" };
   }
-  const acknowledged = isEpaySuccessAck(response.status, response.body);
+  const acknowledged = isEpaySuccessAck(response.status, decoded.body);
   return { acknowledged, code: acknowledged ? "acknowledged" : "ack_text_invalid" };
 }

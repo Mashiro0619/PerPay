@@ -233,10 +233,12 @@ export const WEBHOOK_ERROR_CODE_LABEL: Record<string, string> = {
   dns_failed: "域名解析失败",
   transport_timeout: "请求超时",
   transport_cancelled: "请求已取消",
+  transport_cancelled_before_send: "停机前取消，等待重试",
   transport_network: "网络连接失败",
   tls_verification_failed: "TLS 证书校验失败",
   request_headers_invalid: "请求头无效",
   request_body_too_large: "请求体过大",
+  response_status_invalid: "响应状态码无效",
   response_headers_invalid: "响应头无效",
   response_body_too_large: "响应体过大",
   // Ack assessment errors (src/notifications/model.ts)
@@ -262,6 +264,7 @@ export const WEBHOOK_ERROR_CODE_LABEL: Record<string, string> = {
   response_too_large: "响应体过大",
   lease_recovered: "投递租约超时恢复",
   attempt_lease_expired: "投递租约超时",
+  lease_expired_outcome_unknown: "投递租约超时，结果未知",
   signing_key_unavailable: "签名密钥不可用",
 };
 

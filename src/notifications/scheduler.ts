@@ -60,6 +60,14 @@ export interface WebhookRunResult {
   readonly pending: boolean;
 }
 
+interface WebhookStoreCounts {
+  readonly pending: number;
+  readonly dead: number;
+  readonly queued?: number | undefined;
+  readonly leased?: number | undefined;
+  readonly retryWait?: number | undefined;
+}
+
 export class WebhookScheduler {
   readonly #activity: ActivityRecorder | undefined;
   readonly #service: WebhookProcessor;
@@ -121,15 +129,21 @@ export class WebhookScheduler {
     this.#state = "running";
     this.#abortController = new AbortController();
     const runSignal = this.#abortController.signal;
+    let lastCounts: WebhookStoreCounts | null = null;
+    const runWithCounts = async () => {
+      const outcome = await this.#run(reason, runSignal);
+      lastCounts = outcome.counts;
+      return outcome.result;
+    };
     const execution = this.#activity
-      ? this.#activity.runTask("webhook.dispatch", { details: { reason } }, () => this.#run(reason, runSignal), result => ({
+      ? this.#activity.runTask("webhook.dispatch", { details: { reason } }, runWithCounts, result => ({
         outcome: result.failed > 0 ? "FAILURE" : "SUCCESS", aggregate: result.processed === 0 && result.failed === 0 ? "hour" : false,
         details: { processed: result.processed, acknowledged: result.acknowledged, failed: result.failed, pending: result.pending },
       }))
-      : this.#run(reason, runSignal);
+      : runWithCounts();
     const operation = execution
       .then((result) => {
-        const counts = this.#storeCounts();
+        const counts = lastCounts ?? this.#storeCounts();
         if (result.failed > 0) {
           this.#state = "degraded";
           this.#lastErrorCode = "webhook_delivery_failed";
@@ -148,7 +162,7 @@ export class WebhookScheduler {
           this.#lastErrorCode = null;
           this.#consecutiveFailures = 0;
         }
-        notify(this.#onResult, result, this.health());
+        notify(this.#onResult, result, this.#healthFromCounts(counts));
         return result;
       })
       .catch((error) => {
@@ -184,7 +198,10 @@ export class WebhookScheduler {
   }
 
   health(): WebhookSchedulerHealth {
-    const counts = this.#storeCounts();
+    return this.#healthFromCounts(this.#storeCounts());
+  }
+
+  #healthFromCounts(counts: WebhookStoreCounts): WebhookSchedulerHealth {
     return Object.freeze({
       enabled: true,
       state: this.#state,
@@ -201,23 +218,11 @@ export class WebhookScheduler {
     });
   }
 
-  #storeCounts(): {
-    readonly pending: number;
-    readonly dead: number;
-    readonly queued?: number | undefined;
-    readonly leased?: number | undefined;
-    readonly retryWait?: number | undefined;
-  } {
+  #storeCounts(): WebhookStoreCounts {
     return this.#storeCountsFromDatabase();
   }
 
-  #storeCountsFromDatabase(): {
-    readonly pending: number;
-    readonly dead: number;
-    readonly queued?: number | undefined;
-    readonly leased?: number | undefined;
-    readonly retryWait?: number | undefined;
-  } {
+  #storeCountsFromDatabase(): WebhookStoreCounts {
     // The store intentionally exposes only bounded operational counts here;
     // this read is cheap and does not participate in a business transaction.
     return this.#store.detailedCounts
@@ -225,7 +230,10 @@ export class WebhookScheduler {
       : this.#store.counts({ activePendingOnly: true });
   }
 
-  async #run(reason: string, signal: AbortSignal): Promise<WebhookRunResult> {
+  async #run(reason: string, signal: AbortSignal): Promise<{
+    readonly result: WebhookRunResult;
+    readonly counts: WebhookStoreCounts;
+  }> {
     let processed = 0;
     let acknowledged = 0;
     let failed = 0;
@@ -239,13 +247,16 @@ export class WebhookScheduler {
       await yieldToEventLoop();
     }
     const counts = this.#storeCounts();
-    return Object.freeze({
-      reason,
-      processed,
-      acknowledged,
-      failed,
-      pending: counts.pending > 0,
-    });
+    return {
+      counts,
+      result: Object.freeze({
+        reason,
+        processed,
+        acknowledged,
+        failed,
+        pending: counts.pending > 0,
+      }),
+    };
   }
 }
 

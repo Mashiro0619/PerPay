@@ -68,6 +68,7 @@ interface EndpointSpec {
 
 const PROTOCOL_ENDPOINTS: Record<IntegrationProtocol, ReadonlyArray<EndpointSpec>> = {
   native: [
+    { method: "GET", path: "/api/v1/system/status", purpose: "检查接入与通知就绪状态" },
     { method: "POST", path: "/api/v1/orders", purpose: "创建收款订单" },
     { method: "GET", path: "/api/v1/orders/{orderId}", purpose: "按系统订单号查询" },
     {
@@ -76,6 +77,7 @@ const PROTOCOL_ENDPOINTS: Record<IntegrationProtocol, ReadonlyArray<EndpointSpec
       purpose: "按商户单号查询",
     },
     { method: "POST", path: "/api/v1/orders/{orderId}/actions/close", purpose: "关闭待付收银台" },
+    { method: "GET", path: "/api/v1/events/{eventId}", purpose: "查询通知事件详情" },
   ],
   epay_v1: [
     { method: "GET/POST", path: "/submit.php", purpose: "页面跳转支付" },
@@ -96,6 +98,7 @@ interface SecretModalState {
   secret: string;
   secretLabel?: string;
   publicKey?: string | null;
+  publicKeyLabel?: string;
   notice?: string;
 }
 
@@ -129,8 +132,8 @@ export function SiteIntegrationPanel({
   const [protocol, setProtocol] = useState<IntegrationProtocol>("native");
   const [secretModal, setSecretModal] = useState<SecretModalState | null>(null);
   const [rotateTarget, setRotateTarget] = useState<
-    | { kind: "api_secret" | "webhook_secret"; label: string; revision: number }
-    | { kind: EpaySecret; label: string; revision: number }
+    | { kind: "api_secret" | "webhook_secret"; label: string; revision: number; isInitial?: boolean }
+    | { kind: EpaySecret; label: string; revision: number; isInitial?: boolean }
     | null
   >(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -173,6 +176,7 @@ export function SiteIntegrationPanel({
           `PERPAY_CLIENT_ID=${publicClientId}`,
           `PERPAY_API_SECRET=<YOUR_API_SECRET>`,
           `PERPAY_WEBHOOK_SECRET=<YOUR_WEBHOOK_SECRET>`,
+          ...(site.webhook_key_id ? [`PERPAY_WEBHOOK_KEY_ID=${site.webhook_key_id}`] : []),
           ``,
           `# 签名请求头：`,
           `# X-PerPay-Signature-Version`,
@@ -205,7 +209,16 @@ export function SiteIntegrationPanel({
           : await result(
               api.viewSiteWebhookSecret({ path: { clientId: site.client_id }, body: {} }),
             );
-      setSecretModal({ title, secret: res.data.secret });
+      setSecretModal({
+        title,
+        secret: res.data.secret,
+        ...(kind === "webhook_secret" && (res.data.key_id ?? site.webhook_key_id)
+          ? {
+              publicKey: res.data.key_id ?? site.webhook_key_id,
+              publicKeyLabel: "Webhook Key ID（X-PerPay-Webhook-Key-Id）",
+            }
+          : {}),
+      });
     } catch (err) {
       toast.add({
         title: "读取密钥失败",
@@ -240,6 +253,7 @@ export function SiteIntegrationPanel({
 
   const handleConfirmRotate = async () => {
     if (!rotateTarget) return;
+    const isInitial = Boolean(rotateTarget.isInitial);
     setBusyKey(rotateTarget.kind);
     try {
       if (rotateTarget.kind === "api_secret") {
@@ -252,9 +266,11 @@ export function SiteIntegrationPanel({
         );
         onSiteUpdated(res.data.site, previousRevision);
         setSecretModal({
-          title: "新的 API 签名密钥",
+          title: isInitial ? "API 签名密钥" : "新的 API 签名密钥",
           secret: res.data.secret,
-          notice: "旧密钥已立即失效，请同步更新业务网站配置。",
+          notice: isInitial
+            ? "请妥善保存到业务后端环境变量中，用于对 /api/v1/* 请求签名。"
+            : "旧密钥已立即失效，请同步更新业务网站配置。",
         });
       } else if (rotateTarget.kind === "webhook_secret") {
         const previousRevision = rotateTarget.revision;
@@ -266,9 +282,15 @@ export function SiteIntegrationPanel({
         );
         onSiteUpdated(res.data.site, previousRevision);
         setSecretModal({
-          title: "新的回调通知密钥",
+          title: isInitial ? "回调通知密钥" : "新的回调通知密钥",
           secret: res.data.secret,
-          notice: "新发出的回调请求将使用此密钥签名。",
+          publicKey: res.data.key_id ?? res.data.site.webhook_key_id,
+          publicKeyLabel: isInitial
+            ? "Webhook Key ID（X-PerPay-Webhook-Key-Id）"
+            : "新的 Webhook Key ID（X-PerPay-Webhook-Key-Id）",
+          notice: isInitial
+            ? "请将此密钥和 Key ID 写入业务后端配置，用于验证异步通知签名。"
+            : "新发出的回调请求将使用此密钥和 Key ID 签名。",
         });
       } else if (epay) {
         const controller = new AbortController();
@@ -280,16 +302,18 @@ export function SiteIntegrationPanel({
         );
         queryClient.setQueryData(siteEpayKey(site.client_id), rotated.configuration);
         setSecretModal({
-          title: `新的${rotateTarget.label}`,
+          title: isInitial ? rotateTarget.label : `新的${rotateTarget.label}`,
           secret: rotated.secret,
           publicKey: rotated.public_key,
-          notice: "旧密钥已立即失效，请同步更新业务网站配置。",
+          notice: isInitial
+            ? "请妥善保存到业务网站配置中。"
+            : "旧密钥已立即失效，请同步更新业务网站配置。",
         });
       }
       setRotateTarget(null);
     } catch (err) {
       toast.add({
-        title: "轮换失败",
+        title: isInitial ? "生成失败" : "轮换失败",
         description: err instanceof Error ? err.message : undefined,
         type: "error",
       });
@@ -359,7 +383,7 @@ export function SiteIntegrationPanel({
   };
 
   const handleExport = async () => {
-    if (!epay) return;
+    if (protocol !== "native" && !epay) return;
     if (!notifyUrl.trim()) {
       toast.add({ title: "请填写业务网站异步通知地址", type: "warning" });
       return;
@@ -372,7 +396,7 @@ export function SiteIntegrationPanel({
         {
           protocol,
           site_revision: site.revision,
-          epay_revision: epay.revision,
+          epay_revision: epay?.revision ?? 0,
           notify_url: notifyUrl.trim(),
           ...(returnUrl.trim() ? { return_url: returnUrl.trim() } : {}),
         },
@@ -471,6 +495,14 @@ export function SiteIntegrationPanel({
             )}
             {hasNotifyOrigin ? "回调域名已配置" : "未配置回调域名"}
           </span>
+          {protocol === "native" &&
+            site.configuration.notifications_enabled &&
+            !site.secrets.webhook_secret && (
+              <span className="inline-flex items-center gap-1.5 text-warning-foreground">
+                <AlertCircleIcon className="size-3.5" aria-hidden="true" />
+                已开通知但尚未生成原生回调密钥
+              </span>
+            )}
         </div>
         {!hasNotifyOrigin && (
           <Link
@@ -557,6 +589,7 @@ export function SiteIntegrationPanel({
                         kind: "api_secret",
                         label: "API 签名密钥",
                         revision: site.revision,
+                        isInitial: !site.secrets.api_secret,
                       })
                     }
                   >
@@ -568,13 +601,19 @@ export function SiteIntegrationPanel({
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3.5 sm:px-5">
-              <div className="flex flex-col gap-0.5">
+              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <span className="text-[13.5px] font-medium text-foreground">
                   回调通知密钥（Webhook）
                 </span>
                 <span className="text-xs text-muted-foreground">
                   {site.secrets.webhook_secret ? "已生成 · 用于验证异步回调签名" : "尚未生成"}
                 </span>
+                {site.webhook_key_id && (
+                  <div className="mt-1 flex min-w-0 max-w-full items-center gap-1.5 text-xs text-muted-foreground">
+                    <span className="shrink-0">Key ID：</span>
+                    <CopyText subtle value={site.webhook_key_id} label="Webhook Key ID" truncate />
+                  </div>
+                )}
               </div>
               {!demoReadOnly && (
                 <div className="flex items-center gap-1.5">
@@ -606,6 +645,7 @@ export function SiteIntegrationPanel({
                         kind: "webhook_secret",
                         label: "回调通知密钥",
                         revision: site.revision,
+                        isInitial: !site.secrets.webhook_secret,
                       })
                     }
                   >
@@ -649,25 +689,27 @@ export function SiteIntegrationPanel({
             <div className="flex items-center gap-2">
               <span className="text-[13.5px] font-medium text-foreground">V1 商户密钥</span>
               <Badge variant="outline" className="h-5 font-mono text-[10.5px]">
-                v{epay.v1_key_version}
+                {epay.v1_key_version > 0 ? `v${epay.v1_key_version}` : "未生成"}
               </Badge>
             </div>
             {!demoReadOnly && (
               <div className="flex items-center gap-1.5">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  disabled={busyKey !== null}
-                  onClick={() => void handleViewEpaySecret("epay_v1", "V1 商户密钥")}
-                >
-                  {busyKey === "epay_v1" ? (
-                    <Spinner data-icon="inline-start" aria-hidden="true" />
-                  ) : (
-                    <EyeIcon data-icon="inline-start" aria-hidden="true" />
-                  )}
-                  查看
-                </Button>
+                {epay.v1_key_version > 0 && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={busyKey !== null}
+                    onClick={() => void handleViewEpaySecret("epay_v1", "V1 商户密钥")}
+                  >
+                    {busyKey === "epay_v1" ? (
+                      <Spinner data-icon="inline-start" aria-hidden="true" />
+                    ) : (
+                      <EyeIcon data-icon="inline-start" aria-hidden="true" />
+                    )}
+                    查看
+                  </Button>
+                )}
                 <Button
                   type="button"
                   variant="ghost"
@@ -678,11 +720,12 @@ export function SiteIntegrationPanel({
                       kind: "epay_v1",
                       label: "V1 商户密钥",
                       revision: epay.revision,
+                      isInitial: epay.v1_key_version === 0,
                     })
                   }
                 >
                   <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
-                  轮换
+                  {epay.v1_key_version > 0 ? "轮换" : "生成"}
                 </Button>
               </div>
             )}
@@ -737,27 +780,29 @@ export function SiteIntegrationPanel({
                   <div className="flex items-center gap-2">
                     <span className="text-[13.5px] font-medium text-foreground">{item.label}</span>
                     <Badge variant="outline" className="h-5 font-mono text-[10.5px]">
-                      v{item.ver}
+                      {item.ver > 0 ? `v${item.ver}` : "未生成"}
                     </Badge>
                   </div>
                   <span className="text-xs text-muted-foreground">{item.hint}</span>
                 </div>
                 {!demoReadOnly && (
                   <div className="flex items-center gap-1.5">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="xs"
-                      disabled={busyKey !== null}
-                      onClick={() => void handleViewEpaySecret(item.key, item.label)}
-                    >
-                      {busyKey === item.key ? (
-                        <Spinner data-icon="inline-start" aria-hidden="true" />
-                      ) : (
-                        <EyeIcon data-icon="inline-start" aria-hidden="true" />
-                      )}
-                      查看
-                    </Button>
+                    {item.ver > 0 && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        disabled={busyKey !== null}
+                        onClick={() => void handleViewEpaySecret(item.key, item.label)}
+                      >
+                        {busyKey === item.key ? (
+                          <Spinner data-icon="inline-start" aria-hidden="true" />
+                        ) : (
+                          <EyeIcon data-icon="inline-start" aria-hidden="true" />
+                        )}
+                        查看
+                      </Button>
+                    )}
                     <Button
                       type="button"
                       variant="ghost"
@@ -768,11 +813,12 @@ export function SiteIntegrationPanel({
                           kind: item.key,
                           label: item.label,
                           revision: epay.revision,
+                          isInitial: item.ver === 0,
                         })
                       }
                     >
                       <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
-                      轮换
+                      {item.ver > 0 ? "轮换" : "生成"}
                     </Button>
                   </div>
                 )}
@@ -870,7 +916,7 @@ export function SiteIntegrationPanel({
                 <span>中填写并保存“回调通知域名”。</span>
               </p>
             )}
-            {epayQuery.error && (
+            {protocol !== "native" && epayQuery.error && (
               <ErrorState error={epayQuery.error} onRetry={() => void epayQuery.refetch()} />
             )}
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -903,7 +949,11 @@ export function SiteIntegrationPanel({
                 variant="outline"
                 size="sm"
                 disabled={
-                  demoReadOnly || exporting || !epay || !hasNotifyOrigin || !activeProtocolEnabled
+                  demoReadOnly ||
+                  exporting ||
+                  (protocol !== "native" && !epay) ||
+                  !hasNotifyOrigin ||
+                  !activeProtocolEnabled
                 }
               >
                 {exporting ? (
@@ -925,16 +975,25 @@ export function SiteIntegrationPanel({
         secret={secretModal?.secret ?? null}
         secretLabel={secretModal?.secretLabel}
         publicKey={secretModal?.publicKey}
+        publicKeyLabel={secretModal?.publicKeyLabel}
         notice={secretModal?.notice}
       />
 
       <ConfirmDialog
         open={rotateTarget !== null}
         onOpenChange={(open) => !open && setRotateTarget(null)}
-        title={`轮换${rotateTarget?.label ?? "密钥"}`}
-        description="轮换后旧密钥将立即失效，使用旧密钥签名的请求会被拒绝。请确认可及时更新业务端配置。"
-        confirmLabel="确认轮换"
-        destructive
+        title={`${rotateTarget?.isInitial ? "生成" : "轮换"}${rotateTarget?.label ?? "密钥"}`}
+        description={
+          rotateTarget?.isInitial
+            ? rotateTarget.kind === "webhook_secret"
+              ? "生成后将创建回调通知密钥和 Webhook Key ID，用于对异步通知进行 HMAC-SHA256 签名。"
+              : "生成后将创建该网站的签名密钥，请妥善保存到业务后端环境变量中。"
+            : rotateTarget?.kind === "webhook_secret"
+              ? "轮换后新发出的异步回调将改用新密钥和新的 Key ID 签名。若业务端支持按 Key ID 配置多密钥，请及时写入新密钥；否则请同步更新业务端回调密钥。"
+              : "轮换后旧密钥将立即失效，使用旧密钥签名的请求会被拒绝。请确认可及时更新业务端配置。"
+        }
+        confirmLabel={rotateTarget?.isInitial ? "确认生成" : "确认轮换"}
+        destructive={!rotateTarget?.isInitial}
         pending={busyKey !== null}
         onConfirm={handleConfirmRotate}
       />

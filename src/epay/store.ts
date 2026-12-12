@@ -190,7 +190,9 @@ export class EpayStore {
       const site = requiredSite(connection, siteId);
       if (site.revision !== input.siteRevision) throw new SiteError("site_revision_conflict", "网站配置已变更，请刷新后重新下载。");
       const current = requiredConfiguration(connection, siteId);
-      checkRevision(current, input.epayRevision);
+      if (input.protocol !== "native") {
+        checkRevision(current, input.epayRevision);
+      }
       const configuration = snapshot(connection, site);
       let apiSecret: string | null = null;
       let webhookSecret: string | null = null;

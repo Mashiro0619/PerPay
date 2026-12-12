@@ -121,7 +121,12 @@ import {
 } from "../notifications/index.ts";
 import type { SiteRetryWebhookInput } from "../notifications/site-processor.ts";
 import type { SiteBatchRetryWebhookInput } from "../runtime/controller.ts";
-import { verifyApiRequestSignature, type ApiRequestAuthentication } from "../security/api-signature.ts";
+import {
+  ApiSignatureError,
+  validateApiClientId,
+  verifyApiRequestSignature,
+  type ApiRequestAuthentication,
+} from "../security/api-signature.ts";
 import type {
   PaymentRuntimeStatus,
   RevisionedLedgerHealth,
@@ -296,6 +301,7 @@ export interface AppDependencies {
   readonly orders: OrderService;
   readonly startedAt: Date;
   readonly clock?: (() => number) | undefined;
+  readonly apiClock?: (() => number) | undefined;
   readonly demoMode?: boolean;
   readonly updateChecker?: {
     check(channel?: OfficialUpdateChannel, options?: { refresh?: boolean }): Promise<OfficialUpdateResult>;
@@ -403,6 +409,17 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   const publicCheckoutBudget = new PublicCheckoutRateLimiter();
   const manualCheckoutBudget = new PublicCheckoutRateLimiter({sourceBurst:5,sourceRequestsPerSecond:1,globalBurst:30,globalRequestsPerSecond:10});
   const cspReportBudget = new PublicCheckoutRateLimiter({sourceBurst:10,sourceRequestsPerSecond:2,globalBurst:60,globalRequestsPerSecond:20});
+  const apiPreAuthBudget = new PublicCheckoutRateLimiter({
+    sourceBurst: 120,
+    sourceRequestsPerSecond: 30,
+    disableGlobalLimit: true,
+  });
+  const apiClientBudget = new PublicCheckoutRateLimiter({
+    sourceBurst: 120,
+    sourceRequestsPerSecond: 30,
+    globalBurst: 600,
+    globalRequestsPerSecond: 150,
+  });
   const collectionCodeCache = new CollectionCodeSvgCache();
   const checkoutThemes = dependencies.checkoutThemes ?? new CheckoutThemeStore(dependencies.database);
   const adminSession = requireAdminSession(dependencies.identity, dependencies.config.secureCookies);
@@ -415,28 +432,31 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     const supplied = context.req.header("x-request-id");
     const requestId = supplied && /^[A-Za-z0-9._-]{1,128}$/.test(supplied) ? supplied : randomUUID();
     context.set("requestId", requestId);
-    const cspNonce = randomBytes(18).toString("base64");
-    context.set("cspNonce", cspNonce);
     context.header("x-request-id", requestId);
     context.header("x-content-type-options", "nosniff");
     context.header("x-frame-options", "DENY");
     context.header("referrer-policy", "no-referrer");
     context.header("cache-control", "no-store");
-    context.header("permissions-policy", "camera=(), microphone=(), geolocation=(), payment=()");
-    context.header("cross-origin-resource-policy", "same-origin");
-    context.header("cross-origin-opener-policy", "same-origin");
-    context.header("reporting-endpoints", 'csp-endpoint="/api/public/v1/csp-report"');
-    context.header(
-      "content-security-policy",
-      `default-src 'none'; script-src 'nonce-${cspNonce}' 'strict-dynamic' 'report-sample'; style-src-elem 'self' 'nonce-${cspNonce}'; ` +
-        "style-src-attr 'none'; connect-src 'self'; " +
-        "img-src 'self'; font-src 'self'; object-src 'none'; frame-ancestors 'none'; " +
-        "base-uri 'none'; form-action 'self'; worker-src 'none'; report-to csp-endpoint",
-    );
-    context.header(
-      "content-security-policy-report-only",
-      "require-trusted-types-for 'script'; report-to csp-endpoint",
-    );
+    const isMachineApi = context.req.path.startsWith("/api/v1/");
+    if (!isMachineApi) {
+      const cspNonce = randomBytes(18).toString("base64");
+      context.set("cspNonce", cspNonce);
+      context.header("permissions-policy", "camera=(), microphone=(), geolocation=(), payment=()");
+      context.header("cross-origin-resource-policy", "same-origin");
+      context.header("cross-origin-opener-policy", "same-origin");
+      context.header("reporting-endpoints", 'csp-endpoint="/api/public/v1/csp-report"');
+      context.header(
+        "content-security-policy",
+        `default-src 'none'; script-src 'nonce-${cspNonce}' 'strict-dynamic' 'report-sample'; style-src-elem 'self' 'nonce-${cspNonce}'; ` +
+          "style-src-attr 'none'; connect-src 'self'; " +
+          "img-src 'self'; font-src 'self'; object-src 'none'; frame-ancestors 'none'; " +
+          "base-uri 'none'; form-action 'self'; worker-src 'none'; report-to csp-endpoint",
+      );
+      context.header(
+        "content-security-policy-report-only",
+        "require-trusted-types-for 'script'; report-to csp-endpoint",
+      );
+    }
     if (dependencies.config.secureCookies) {
       context.header("strict-transport-security", "max-age=31536000; includeSubDomains");
     }
@@ -1393,12 +1413,24 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
         const clientId = siteId(context);
         const body = await readJson(context, z.object({ revision: z.number().int().nonnegative() }).strict(), 1024);
         const result = sites.rotateSecret(clientId, purpose, body.revision, siteWrite(context));
-        return context.json({ data: { site: serializeSite(result.site), secret: result.secret } });
+        return context.json({
+          data: {
+            site: serializeSite(result.site),
+            secret: result.secret,
+            ...(purpose === "webhook_secret" ? { key_id: result.site.webhookKeyId } : {}),
+          },
+        });
       });
       app.post(`/api/admin/v1/sites/:clientId/secrets/${purpose}/actions/view`, adminSession, financialWrite, async context => {
         const clientId = siteId(context);
         await readJson(context, z.object({}).strict(), 1024);
-        return context.json({ data: { secret: sites.revealSecret(clientId, purpose, siteWrite(context)) } });
+        const secret = sites.revealSecret(clientId, purpose, siteWrite(context));
+        return context.json({
+          data: {
+            secret,
+            ...(purpose === "webhook_secret" ? { key_id: sites.get(clientId)?.webhookKeyId ?? null } : {}),
+          },
+        });
       });
     }
   }
@@ -2161,7 +2193,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
         actorId: session.session.username,
         reason: body.reason,
         activeAllowedOrigin: null,
-        now: Date.now(),
+        now: dependencies.clock?.() ?? Date.now(),
         requestId: context.get("requestId"),
         remoteAddressHash: dependencies.identity.sourceHash(
           remoteAddress(context, dependencies.config.trustedProxy),
@@ -2263,7 +2295,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
         actorId: session.session.username,
         reason: body.reason,
         activeAllowedOrigin: null,
-        now: Date.now(),
+        now: dependencies.clock?.() ?? Date.now(),
         requestId: context.get("requestId"),
         remoteAddressHash: dependencies.identity.sourceHash(
           remoteAddress(context, dependencies.config.trustedProxy),
@@ -2282,11 +2314,20 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   );
 
   const apiFailureAuditLimiter = new ApiFailureAuditLimiter();
-  const signedApi = (maximumBodyBytes: number) =>
-    requireApiClient(dependencies, maximumBodyBytes, apiFailureAuditLimiter);
+  const signedApi = (
+    maximumBodyBytes: number,
+    options?: { readonly requireDatabaseReady?: boolean },
+  ) =>
+    requireApiClient(
+      dependencies,
+      maximumBodyBytes,
+      apiFailureAuditLimiter,
+      apiPreAuthBudget,
+      apiClientBudget,
+      options,
+    );
 
-  app.post("/api/v1/orders", signedApi(MAX_JSON_BODY_BYTES), (context) => {
-    requirePaymentDatabaseReady(dependencies);
+  app.post("/api/v1/orders", signedApi(MAX_JSON_BODY_BYTES, { requireDatabaseReady: true }), (context) => {
     requireJsonContentType(context);
     const request = parseJsonBytes(context.get("apiRawBody"), createOrderRequestSchema);
     const result = scopedOrders(dependencies, context).create(
@@ -2327,7 +2368,12 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     return context.json({ data: serializeOrder(order, dependencies.config.publicOrigin) });
   });
 
-  app.post("/api/v1/orders/:orderId/actions/close", signedApi(0), (context) => {
+  app.post("/api/v1/orders/:orderId/actions/close", signedApi(1024), (context) => {
+    const rawBody = context.get("apiRawBody");
+    if (rawBody.byteLength > 0) {
+      requireJsonContentType(context);
+      parseJsonBytes(rawBody, emptyObjectSchema);
+    }
     const orderId = requireOrderId(context.req.param("orderId"));
     const order = scopedOrders(dependencies, context).close(orderId);
     return context.json({ data: serializeOrder(order, dependencies.config.publicOrigin) });
@@ -2412,7 +2458,20 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
         if (error instanceof SiteError || error instanceof HttpApiError) code = error.code;
         else throw error;
       }
-      return context.json({ data: { status: code === null ? "ready" : "not_ready", code, client_id: site.apiClientId, site_id: site.clientId, accepting_orders: site.configuration.accepting_orders, notifications_enabled: site.configuration.notifications_enabled } });
+      return context.json({
+        data: {
+          status: code === null ? "ready" : "not_ready",
+          code,
+          client_id: site.apiClientId,
+          site_id: site.clientId,
+          accepting_orders: site.configuration.accepting_orders,
+          notifications_enabled: Boolean(
+            site.configuration.notifications_enabled &&
+              site.configuration.notification_origin &&
+              site.secrets.webhook_secret,
+          ),
+        },
+      });
     }
     return context.json({ data: await systemStatus(dependencies) });
   });
@@ -2499,7 +2558,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       if (error.retryAfterSeconds !== undefined) {
         context.header("retry-after", String(error.retryAfterSeconds));
       }
-      return errorResponse(context, error.status, error.code, error.message);
+      return errorResponse(context, error.status, error.code, error.message, error.fields);
     }
     if (error instanceof IdentityError) {
       if (error.retryAfterSeconds !== undefined) {
@@ -2709,27 +2768,48 @@ function requireApiClient(
   dependencies: AppDependencies,
   maximumBodyBytes: number,
   failureAuditLimiter: ApiFailureAuditLimiter,
+  preAuthBudget: PublicCheckoutRateLimiter,
+  clientBudget: PublicCheckoutRateLimiter,
+  options?: { readonly requireDatabaseReady?: boolean },
 ): MiddlewareHandler<AppEnvironment> {
   return async (context, next) => {
     if (!dependencies.sites) {
       throw new HttpApiError(503, "system_not_configured", "收款系统尚未完成配置");
+    }
+    const sourceAddress = remoteAddress(context, dependencies.config.trustedProxy);
+    if (!preAuthBudget.take(sourceAddress)) {
+      throw new HttpApiError(429, "api_rate_limited", "API 请求过于频繁，请稍后重试", 1);
     }
     const authentication = readApiAuthentication(context);
     const declaredLength = parseContentLength(context.req.header("content-length"));
     if (declaredLength !== undefined && declaredLength > maximumBodyBytes) {
       throw new HttpApiError(413, "request_body_too_large", "请求体超过允许大小");
     }
-    const credential = dependencies.sites.credential(authentication.clientId);
+    const body = await readBodyLimited(context, maximumBodyBytes);
+    const nowMs = dependencies.apiClock?.() ?? Date.now();
+    const verifiedAt = new Date(nowMs);
+    try {
+      validateApiClientId(authentication.clientId);
+    } catch {
+      throw new HttpApiError(401, "api_authentication_failed", "API 认证失败");
+    }
+    let credential: ReturnType<SiteStore["credential"]>;
+    try {
+      credential = dependencies.sites.credential(authentication.clientId);
+    } catch (error) {
+      if (!dependencies.database.probeHealth().ok) {
+        throw new HttpApiError(503, "system_not_ready", "收款系统当前未就绪", 5);
+      }
+      throw error;
+    }
     if (credential === null) {
       throw new HttpApiError(401, "api_authentication_failed", "API 认证失败");
     }
     const client = authentication.clientId === credential.apiClientId ? credential : undefined;
     if (!client) throw new HttpApiError(401, "api_authentication_failed", "API 认证失败");
-    const body = await readBodyLimited(context, maximumBodyBytes);
     context.set("apiRawBody", body);
 
     let verified;
-    const verifiedAt = new Date();
     try {
       verified = verifyApiRequestSignature({
         secret: Buffer.from(credential.secret, "base64url"),
@@ -2739,41 +2819,59 @@ function requireApiClient(
         authentication,
         now: verifiedAt,
       });
-    } catch {
+    } catch (error) {
+      const errorCode = error instanceof ApiSignatureError ? error.code : "INVALID_SIGNATURE";
       auditApiFailure(
         dependencies.identity,
         failureAuditLimiter,
-        authentication.clientId,
+        client.clientId,
         "signature_invalid",
         context.get("requestId"),
+        nowMs,
+        errorCode,
       );
       throw new HttpApiError(401, "api_authentication_failed", "API 认证失败");
     }
 
-    let nonceAccepted: boolean;
+    if (!clientBudget.take(client.clientId)) {
+      throw new HttpApiError(429, "api_rate_limited", "API 请求过于频繁，请稍后重试", 1);
+    }
+    if (options?.requireDatabaseReady) {
+      requirePaymentDatabaseReady(dependencies);
+    }
+
+    let nonceOutcome: "accepted" | "replayed" | "credential_mismatch";
     try {
-      nonceAccepted = dependencies.identity.consumeApiNonce(
+      nonceOutcome = dependencies.identity.consumeApiNonceWithStatus(
         client.clientId,
         verified.nonce,
         verified.timestamp,
         client.keyVersion,
         client.secretFingerprint,
-        verifiedAt.getTime(),
+        nowMs,
         dependencies.sites ? authentication.clientId : undefined,
       );
     } catch (error) {
       if (error instanceof IdentityError && error.code === "api_client_invalid") {
         throw new HttpApiError(401, "api_authentication_failed", "API 认证失败");
       }
+      if (!dependencies.database.probeHealth().ok) {
+        throw new HttpApiError(503, "system_not_ready", "收款系统当前未就绪", 5);
+      }
       throw error;
     }
-    if (!nonceAccepted) {
+    if (nonceOutcome === "credential_mismatch") {
+      throw new HttpApiError(401, "api_authentication_failed", "API 认证失败");
+    }
+    if (nonceOutcome === "replayed") {
       auditApiFailure(
         dependencies.identity,
         failureAuditLimiter,
         client.clientId,
         "nonce_replayed",
         context.get("requestId"),
+        nowMs,
+        "NONCE_REPLAYED",
       );
       throw new HttpApiError(409, "api_nonce_replayed", "请求 nonce 已被使用");
     }
@@ -2793,17 +2891,21 @@ function auditApiFailure(
   clientId: string,
   reason: "signature_invalid" | "nonce_replayed",
   requestId: string,
+  now: number,
+  errorCode: string,
 ): void {
-  const decision = limiter.record(`${clientId}\0${reason}`, Date.now());
+  const decision = limiter.record(`${clientId}\0${reason}`, now);
   if (!decision.audit) return;
   try {
     identity.auditApi({
       clientId,
+      siteId: clientId,
       action: "api.authentication",
       outcome: "FAILURE",
       requestId,
       details: {
         reason,
+        error_code: errorCode,
         suppressed_since_previous: decision.suppressed,
       },
     });
@@ -2821,15 +2923,32 @@ function auditApiFailure(
 
 class ApiFailureAuditLimiter {
   static readonly WINDOW_MS = 60_000;
+  static readonly MAX_BUCKETS = 1024;
   readonly #buckets = new Map<string, { windowStartedAt: number; count: number }>();
 
   record(key: string, now: number): { readonly audit: boolean; readonly suppressed: number } {
     const previous = this.#buckets.get(key);
+    if (this.#buckets.size >= 256) {
+      for (const [entryKey, entry] of this.#buckets) {
+        if (
+          entryKey !== key &&
+          (now < entry.windowStartedAt || now - entry.windowStartedAt >= ApiFailureAuditLimiter.WINDOW_MS)
+        ) {
+          this.#buckets.delete(entryKey);
+        }
+      }
+    }
     if (
       !previous ||
       now < previous.windowStartedAt ||
       now - previous.windowStartedAt >= ApiFailureAuditLimiter.WINDOW_MS
     ) {
+      if (previous) {
+        this.#buckets.delete(key);
+      } else if (this.#buckets.size >= ApiFailureAuditLimiter.MAX_BUCKETS) {
+        const oldest = this.#buckets.keys().next().value;
+        if (oldest !== undefined) this.#buckets.delete(oldest);
+      }
       this.#buckets.set(key, { windowStartedAt: now, count: 1 });
       return { audit: true, suppressed: Math.max(0, (previous?.count ?? 1) - 1) };
     }
@@ -2920,6 +3039,15 @@ function parseJsonBytes<T>(bytes: Uint8Array, schema: z.ZodType<T>): T {
     if ([createSiteInputSchema, changeSiteClientIdInputSchema, updateSiteInputSchema, updateSiteDefaultsInputSchema, createAlipayAccountInputSchema, updateAlipayAccountInputSchema].some(candidate => (candidate as z.ZodType) === schema)) {
       const issue = parsed.error.issues[0];
       if (issue?.path.length) throw new SettingsFieldError(issue.path.join("."), issue.message);
+    }
+    if ((schema as z.ZodType) === createOrderRequestSchema) {
+      const fields: Record<string, string> = {};
+      for (const issue of parsed.error.issues) {
+        const key = issue.path.length > 0 ? issue.path.join(".") : "_root";
+        if (!(key in fields)) fields[key] = issue.message;
+        if (Object.keys(fields).length >= 20) break;
+      }
+      throw new HttpApiError(422, "validation_failed", "请求字段校验失败", undefined, fields);
     }
     throw new HttpApiError(422, "validation_failed", "请求字段校验失败");
   }
@@ -4973,18 +5101,21 @@ class HttpApiError extends Error {
   readonly status: 400 | 401 | 403 | 404 | 409 | 413 | 415 | 422 | 429 | 503;
   readonly code: HttpErrorCode;
   readonly retryAfterSeconds: number | undefined;
+  readonly fields: Readonly<Record<string, string>> | undefined;
 
   constructor(
     status: 400 | 401 | 403 | 404 | 409 | 413 | 415 | 422 | 429 | 503,
     code: HttpErrorCode,
     message: string,
     retryAfterSeconds?: number,
+    fields?: Readonly<Record<string, string>>,
   ) {
     super(message);
     this.name = "HttpApiError";
     this.status = status;
     this.code = code;
     this.retryAfterSeconds = retryAfterSeconds;
+    this.fields = fields;
   }
 }
 
@@ -4996,8 +5127,17 @@ function scopedOrders(dependencies: AppDependencies, context: Context<AppEnviron
   return dependencies.sites ? dependencies.orders.forSite(context.get("apiClientId")) : dependencies.orders;
 }
 function serializeSite(site: SiteSnapshot) {
-  return { client_id: site.clientId, api_client_id: site.apiClientId, revision: site.revision, configuration: site.configuration, secrets: site.secrets,
-    created_at: new Date(site.createdAt).toISOString(), updated_at: new Date(site.updatedAt).toISOString(), deleted_at: site.deletedAt === null ? null : new Date(site.deletedAt).toISOString() };
+  return {
+    client_id: site.clientId,
+    api_client_id: site.apiClientId,
+    revision: site.revision,
+    configuration: site.configuration,
+    secrets: site.secrets,
+    webhook_key_id: site.webhookKeyId,
+    created_at: new Date(site.createdAt).toISOString(),
+    updated_at: new Date(site.updatedAt).toISOString(),
+    deleted_at: site.deletedAt === null ? null : new Date(site.deletedAt).toISOString(),
+  };
 }
 
 function adminQuery(context: Context<AppEnvironment>): URLSearchParams {

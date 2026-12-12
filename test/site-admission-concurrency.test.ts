@@ -152,7 +152,7 @@ describe("multi-site admission under concurrent requests", () => {
       const slow = slowRequest(f.app, f.config.publicOrigin, "/api/v1/orders", "POST", f.headers(a, "POST", "/api/v1/orders", Buffer.from(JSON.stringify(input)), nonce), input);
       await slow.reading;
       const next = f.sites.rotateSecret(a.clientId, "api_secret", f.sites.get(a.clientId)!.revision, audit);
-      slow.release(); assert.equal((await slow.response).status, 409);
+      slow.release(); assert.equal((await slow.response).status, 401);
       assert.equal(f.database.read(db => db.prepare("SELECT count(*) AS n FROM api_nonces WHERE client_id = ?").get(a.clientId)?.n), 0n);
       assert.equal((await f.send({ ...a, secret: next.secret }, "POST", "/api/v1/orders", input, nonce)).status, 201);
     } finally { f.close(); }

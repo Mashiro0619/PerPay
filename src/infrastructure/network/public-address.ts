@@ -32,23 +32,33 @@ export function runWithDeadline<T>(
     };
     const stop = (error: Error) =>
       finish(() => {
-        errors.cancelOperation?.();
-        reject(error);
+        try {
+          errors.cancelOperation?.();
+        } catch {
+          // Best-effort cancellation must never escape async timer/abort callbacks.
+        } finally {
+          reject(error);
+        }
       });
     const onAbort = () => stop(errors.onAbort());
+    // Always attach handlers to `operation` before any early return so cancelling
+    // an underlying operation at a tight deadline never leaves an unhandled rejection.
+    operation.then(
+      (value) => finish(() => resolve(value)),
+      (error: unknown) => finish(() => reject(error)),
+    );
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
     const remainingMilliseconds = Math.floor(deadline - clock.now());
-    if (remainingMilliseconds < 1) {
+    if (!Number.isFinite(remainingMilliseconds) || remainingMilliseconds < 1) {
       stop(errors.onTimeout());
       return;
     }
     timer = clock.scheduleTimeout(() => stop(errors.onTimeout()), remainingMilliseconds);
     timer.unref();
-    operation.then(
-      (value) => finish(() => resolve(value)),
-      (error: unknown) => finish(() => reject(error)),
-    );
-    if (signal?.aborted) onAbort();
-    else signal?.addEventListener("abort", onAbort, { once: true });
+    signal?.addEventListener("abort", onAbort, { once: true });
   });
 }
 
@@ -63,7 +73,11 @@ export function isValidWebhookDnsHostname(hostname: string): boolean {
   ) {
     return false;
   }
-  return hostname.split(".").every((label) =>
+  const labels = hostname.split(".");
+  if (labels.length < 2) {
+    return false;
+  }
+  return labels.every((label) =>
     Buffer.byteLength(label, "utf8") <= 63 && dnsLabelPattern.test(label)
   );
 }

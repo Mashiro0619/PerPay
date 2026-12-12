@@ -983,33 +983,35 @@ export class OrderStore {
       let aggregate = readAggregateById(connection, apiClientId, orderId);
       if (!aggregate) return undefined;
 
+      if (aggregate.order.checkoutStatus === "OPEN" && aggregate.order.expiresAt <= now) {
+        expireOrder(connection, aggregate.order.orderId, now);
+        aggregate = readAggregateById(connection, apiClientId, orderId);
+        if (!aggregate) throw new Error("expired order aggregate cannot be read");
+      }
+
       if (aggregate.order.checkoutStatus === "OPEN" && aggregate.order.paymentStatus === "UNPAID") {
-        if (aggregate.order.expiresAt <= now) {
-          expireOrder(connection, aggregate.order.orderId, now);
-        } else {
-          const result = connection
-            .prepare(
-              `UPDATE payment_orders
-                  SET checkout_status = 'CLOSED',
-                      closed_at = ?,
-                      updated_at = ?,
-                      version = version + 1
-                WHERE order_id = ?
-                  AND api_client_id = ?
-                  AND checkout_status = 'OPEN'
-                  AND payment_status = 'UNPAID'
-                  AND expires_at > ?`,
-            )
-            .run(now, now, orderId, apiClientId, now);
-          assertChangedOnce(result.changes, "checkout close");
-          insertOrderEvent(connection, {
-            orderId,
-            sequence: aggregate.order.version + 1,
-            type: "CHECKOUT_CLOSED",
-            occurredAt: now,
-            details: { reason: "api_request" },
-          });
-        }
+        const result = connection
+          .prepare(
+            `UPDATE payment_orders
+                SET checkout_status = 'CLOSED',
+                    closed_at = ?,
+                    updated_at = ?,
+                    version = version + 1
+              WHERE order_id = ?
+                AND api_client_id = ?
+                AND checkout_status = 'OPEN'
+                AND payment_status = 'UNPAID'
+                AND expires_at > ?`,
+          )
+          .run(now, now, orderId, apiClientId, now);
+        assertChangedOnce(result.changes, "checkout close");
+        insertOrderEvent(connection, {
+          orderId,
+          sequence: aggregate.order.version + 1,
+          type: "CHECKOUT_CLOSED",
+          occurredAt: now,
+          details: { reason: "api_request" },
+        });
         aggregate = readAggregateById(connection, apiClientId, orderId);
         if (!aggregate) throw new Error("closed order aggregate cannot be read");
       }

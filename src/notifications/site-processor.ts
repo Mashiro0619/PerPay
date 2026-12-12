@@ -165,15 +165,15 @@ export class SiteWebhookProcessor {
   ): WebhookDeliveryService {
     const clientId = site.clientId;
     const policy = site.configuration.policy.notification_delivery;
-    const secretFingerprint = secret ? fingerprintSecret(secret, "webhook-signing-key") : undefined;
+    const secretFingerprint = secret ? fingerprintSecret(secret, "webhook-signing-key") : "";
     return new WebhookDeliveryService({
       activity: this.#activity,
       siteId: clientId,
       siteName: site.configuration.name,
       store: {
-        materialize: (limit, now) => this.#webhooks.materialize(limit, now, clientId),
+        materialize: (limit, now) => this.#webhooks.materialize(limit, now, clientId, origin),
         claimNext: input => this.#webhooks.claimNext({ ...input, clientId, siteRevision: site.revision,
-          ...(secretFingerprint ? { secretFingerprint } : {}), ...(epayCredentials ? { epayCredentials } : {}) }),
+          secretFingerprint, ...(epayCredentials ? { epayCredentials } : {}) }),
         completeAttempt: input => this.#webhooks.completeAttempt(input),
         canDeliver: eventId => this.#webhooks.isPaymentConfirmationActive(eventId),
       },

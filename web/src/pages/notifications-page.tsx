@@ -83,7 +83,7 @@ function parseNotifySort(raw: string | null): NotifySortKey {
 }
 
 function isRetryableRow(row: WebhookDeliverySummary): boolean {
-  return row.is_latest && row.status === "RETRY_WAIT";
+  return row.is_latest && !row.redelivery_blocked_reason && row.status === "RETRY_WAIT";
 }
 
 function isBatchRedeliverableRow(row: WebhookDeliverySummary): boolean {
@@ -374,6 +374,14 @@ export function NotificationsPage() {
                     补发
                   </span>
                 )}
+                {row.redelivery_blocked_reason === "payment_confirmation_revoked" && (
+                  <span
+                    className="shrink-0 rounded bg-warning/25 px-1.5 py-0.5 text-[10.5px] text-warning-foreground"
+                    title="原收款确认已撤销，已禁止重试或补发"
+                  >
+                    确认已撤销
+                  </span>
+                )}
               </div>
               <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
                 <span className="truncate">{webhookEventLabel(row.event.event_type)}</span>
@@ -651,6 +659,14 @@ export function NotificationsPage() {
                         旧批次
                       </span>
                     )}
+                    {row.redelivery_blocked_reason === "payment_confirmation_revoked" && (
+                      <span
+                        className="shrink-0 rounded bg-warning/25 px-1.5 py-0.5 text-[10px] text-warning-foreground"
+                        title="原收款确认已撤销，已禁止重试或补发"
+                      >
+                        确认已撤销
+                      </span>
+                    )}
                   </div>
                   <StatusPill
                     spec={m}
@@ -724,7 +740,7 @@ export function NotificationsPage() {
             disabled={batchBusy || query.isPlaceholderData || retryableIds.length === 0}
             title={
               retryableIds.length === 0
-                ? "仅「等待重试」状态的最新批次支持立即重试"
+                ? "仅未禁用的「等待重试」最新批次支持立即重试（已撤销的确认收款通知不可重试）"
                 : undefined
             }
             className="tabular-nums"

@@ -63,6 +63,7 @@ function summarizeConfigurationForAudit(configuration: SiteConfiguration): SiteC
 interface SiteRow {
   client_id: string; api_client_id: string; revision: number | bigint; configuration: string;
   has_api_secret: number | bigint; has_webhook_secret: number | bigint;
+  webhook_key_id?: string | null;
   created_at: number | bigint; updated_at: number | bigint; deleted_at: number | bigint | null;
 }
 interface SecretRow {
@@ -104,7 +105,7 @@ export class SiteStore {
           AND (? = '' OR instr(lower(site.client_id), lower(?)) > 0 OR instr(lower(${publicId}), lower(?)) > 0
             OR instr(lower(json_extract(site.configuration, '$.name')), lower(?)) > 0)
           ORDER BY site.client_id LIMIT ?`,
-      ).all(afterClientId, afterClientId, search, search, search, search, limit) as unknown as SiteRow[]).map(mapSite);
+      ).all(afterClientId, afterClientId, search, search, search, search, limit) as unknown as SiteRow[]).map(row => mapSite(row, connection));
     });
   }
 
@@ -258,7 +259,7 @@ export class SiteStore {
     });
   }
 
-  rotateSecret(clientId: string, purpose: SiteSecretPurpose, revision: number, audit: SettingsAuditContext, now = Date.now()): { site: SiteSnapshot; secret: string } {
+  rotateSecret(clientId: string, purpose: SiteSecretPurpose, revision: number, audit: SettingsAuditContext, now = Date.now()): { site: SiteSnapshot; secret: string; keyId?: string | null } {
     siteClientIdSchema.parse(clientId);
     if (purpose !== "api_secret" && purpose !== "webhook_secret") throw new RangeError("invalid website secret purpose");
     return this.#database.write(connection => {
@@ -273,11 +274,15 @@ export class SiteStore {
       connection.prepare(
         "INSERT INTO site_secrets(client_id, secret_name, secret_version, cipher_version, nonce, ciphertext, authentication_tag, secret_fingerprint, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(client_id, secret_name) DO UPDATE SET secret_version = excluded.secret_version, cipher_version = excluded.cipher_version, nonce = excluded.nonce, ciphertext = excluded.ciphertext, authentication_tag = excluded.authentication_tag, secret_fingerprint = excluded.secret_fingerprint, updated_at = excluded.updated_at",
       ).run(clientId, purpose, version, encrypted.cipherVersion, encrypted.nonce, encrypted.ciphertext, encrypted.authenticationTag, fingerprint, writtenAt);
+      let keyId: string | undefined;
       if (purpose === "api_secret") new IdentityTransaction(connection).syncApiClient(clientId, fingerprint, writtenAt);
-      else syncSiteSigningKey(connection, clientId, fingerprint, writtenAt);
+      else keyId = syncSiteSigningKey(connection, clientId, fingerprint, writtenAt);
       changed(connection.prepare("UPDATE sites SET revision = revision + 1, updated_at = ? WHERE client_id = ? AND revision = ? AND deleted_at IS NULL").run(writtenAt, clientId, revision).changes);
       auditSite(connection, audit, "site.secret_rotated", clientId, writtenAt, { purpose, revision: revision + 1, version });
-      return { site: requiredSite(connection, clientId), secret };
+      const updated = requiredSite(connection, clientId);
+      return purpose === "webhook_secret"
+        ? { site: updated, secret, keyId: keyId ?? updated.webhookKeyId }
+        : { site: updated, secret };
     });
   }
 
@@ -319,11 +324,14 @@ export class SiteStore {
           AND (EXISTS (
             SELECT 1 FROM outbox_events AS event JOIN webhook_targets AS target ON target.order_id = event.aggregate_id
             WHERE target.api_client_id = site.client_id AND ${LIVE_NOTIFICATION_TARGET}
+              AND json_extract(site.configuration, '$.notification_origin') = target.allowed_origin
               AND (target.target_format = 'NATIVE_JSON_V1' OR event.event_type = 'PAYMENT_CONFIRMED') AND NOT EXISTS (
               SELECT 1 FROM webhook_deliveries WHERE outbox_event_id = event.outbox_event_id AND target_id = target.target_id AND generation = 1))
           OR EXISTS (
             SELECT 1 FROM webhook_deliveries AS delivery JOIN webhook_targets AS target ON target.target_id = delivery.target_id
-            WHERE target.api_client_id = site.client_id AND ${LIVE_NOTIFICATION_TARGET} AND (
+            WHERE target.api_client_id = site.client_id AND ${LIVE_NOTIFICATION_TARGET}
+              AND json_extract(site.configuration, '$.notification_origin') = target.allowed_origin
+              AND (
               (delivery.status IN ('PENDING', 'RETRY_WAIT') AND delivery.next_attempt_at <= ?) OR
               (delivery.status = 'LEASED' AND delivery.lease_expires_at <= ?))))
           ORDER BY CASE WHEN ? IS NULL OR site.client_id > ? THEN 0 ELSE 1 END, site.client_id LIMIT 1`,
@@ -354,7 +362,7 @@ export class SiteStore {
 
 export function readSite(connection: DatabaseSync, clientId: string): SiteSnapshot | null {
   const row = connection.prepare(siteSelect(connection) + " WHERE site.client_id = ? AND site.deleted_at IS NULL").get(clientId) as unknown as SiteRow | undefined;
-  return row ? mapSite(row) : null;
+  return row ? mapSite(row, connection) : null;
 }
 export function assertSiteCanCreate(connection: DatabaseSync, clientId: string, now: number): SiteConfiguration {
   const site = requiredSite(connection, clientId);
@@ -371,17 +379,81 @@ function requiredSite(connection: DatabaseSync, clientId: string): SiteSnapshot 
   if (!site) throw new SiteError("site_not_found", "业务网站不存在。");
   return site;
 }
-function mapSite(row: SiteRow): SiteSnapshot {
-  return { clientId: row.client_id, apiClientId: siteClientIdSchema.parse(row.api_client_id), revision: integer(row.revision), configuration: siteConfigurationSchema.parse(JSON.parse(row.configuration)),
+const apiClientIdsTableCache = new WeakMap<DatabaseSync, boolean>();
+const scopedWebhookKeysCache = new WeakMap<DatabaseSync, boolean>();
+const parsedSiteConfigurationCache = new WeakMap<
+  DatabaseSync,
+  Map<string, { readonly revision: number; readonly raw: string; readonly configuration: SiteConfiguration }>
+>();
+
+function deepFreeze<T>(value: T): T {
+  if (value !== null && typeof value === "object") {
+    Object.freeze(value);
+    for (const child of Object.values(value as Record<string, unknown>)) {
+      deepFreeze(child);
+    }
+  }
+  return value;
+}
+
+function parseCachedSiteConfiguration(
+  connection: DatabaseSync | undefined,
+  clientId: string,
+  revision: number,
+  raw: string,
+): SiteConfiguration {
+  if (!connection) return siteConfigurationSchema.parse(JSON.parse(raw));
+  let cache = parsedSiteConfigurationCache.get(connection);
+  if (!cache) {
+    cache = new Map();
+    parsedSiteConfigurationCache.set(connection, cache);
+  }
+  const existing = cache.get(clientId);
+  if (existing && existing.revision === revision && existing.raw === raw) {
+    return structuredClone(existing.configuration);
+  }
+  const parsed = deepFreeze(siteConfigurationSchema.parse(JSON.parse(raw)));
+  if (cache.size >= 512 && !cache.has(clientId)) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(clientId, { revision, raw, configuration: parsed });
+  return structuredClone(parsed);
+}
+
+function mapSite(row: SiteRow, connection?: DatabaseSync): SiteSnapshot {
+  const revision = integer(row.revision);
+  return {
+    clientId: row.client_id,
+    apiClientId: siteClientIdSchema.parse(row.api_client_id),
+    revision,
+    configuration: parseCachedSiteConfiguration(connection, row.client_id, revision, row.configuration),
     secrets: { api_secret: Boolean(row.has_api_secret), webhook_secret: Boolean(row.has_webhook_secret) },
-    createdAt: integer(row.created_at), updatedAt: integer(row.updated_at), deletedAt: row.deleted_at === null ? null : integer(row.deleted_at) };
+    webhookKeyId: typeof row.webhook_key_id === "string" ? row.webhook_key_id : null,
+    createdAt: integer(row.created_at),
+    updatedAt: integer(row.updated_at),
+    deletedAt: row.deleted_at === null ? null : integer(row.deleted_at),
+  };
 }
 function hasApiClientIds(connection: DatabaseSync): boolean {
-  return !!connection.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'site_api_client_ids'").get();
+  if (apiClientIdsTableCache.get(connection) === true) return true;
+  const present = !!connection.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'site_api_client_ids'").get();
+  if (present) apiClientIdsTableCache.set(connection, true);
+  return present;
+}
+function hasScopedWebhookKeys(connection: DatabaseSync): boolean {
+  if (scopedWebhookKeysCache.get(connection) === true) return true;
+  const present = !!connection.prepare("SELECT 1 FROM pragma_table_info('webhook_signing_keys') WHERE name = 'client_id'").get();
+  if (present) scopedWebhookKeysCache.set(connection, true);
+  return present;
 }
 function siteSelect(connection: DatabaseSync): string {
+  const keyIdColumn = hasScopedWebhookKeys(connection)
+    ? "(SELECT key_id FROM webhook_signing_keys WHERE client_id = site.client_id AND retired_at IS NULL LIMIT 1) AS webhook_key_id"
+    : "NULL AS webhook_key_id";
   const secrets = `EXISTS(SELECT 1 FROM site_secrets WHERE client_id = site.client_id AND secret_name = 'api_secret') AS has_api_secret,
-    EXISTS(SELECT 1 FROM site_secrets WHERE client_id = site.client_id AND secret_name = 'webhook_secret') AS has_webhook_secret`;
+    EXISTS(SELECT 1 FROM site_secrets WHERE client_id = site.client_id AND secret_name = 'webhook_secret') AS has_webhook_secret,
+    ${keyIdColumn}`;
   if (!hasApiClientIds(connection)) return `SELECT site.*, site.client_id AS api_client_id, ${secrets} FROM sites AS site`;
   return `SELECT site.*, public.api_client_id, ${secrets} FROM sites AS site
     LEFT JOIN site_api_client_ids AS public ON public.client_id = site.client_id AND public.is_current = 1`;
@@ -437,11 +509,13 @@ function auditSite(connection: DatabaseSync, audit: SettingsAuditContext, action
     context: { ...auditSiteContext(connection, clientId === "defaults" ? null : clientId), changes: action === "site.secret_rotated"
       ? [redactedAuditChange(String(details.purpose), Number(details.version) > 1, true)] : changes } });
 }
-export function syncSiteSigningKey(connection: DatabaseSync, clientId: string, fingerprint: string, now: number): void {
-  const active = connection.prepare("SELECT key_version, site_key_version, secret_fingerprint, activated_at FROM webhook_signing_keys WHERE client_id = ? AND retired_at IS NULL").get(clientId) as { key_version: number | bigint; site_key_version: number | bigint; secret_fingerprint: string; activated_at: number | bigint } | undefined;
-  if (active?.secret_fingerprint === fingerprint) return;
+export function syncSiteSigningKey(connection: DatabaseSync, clientId: string, fingerprint: string, now: number): string {
+  const active = connection.prepare("SELECT key_version, site_key_version, key_id, secret_fingerprint, activated_at FROM webhook_signing_keys WHERE client_id = ? AND retired_at IS NULL").get(clientId) as { key_version: number | bigint; site_key_version: number | bigint; key_id: string; secret_fingerprint: string; activated_at: number | bigint } | undefined;
+  if (active?.secret_fingerprint === fingerprint) return active.key_id;
   const timestamp = Math.max(now, active ? integer(active.activated_at) : now);
   if (active) connection.prepare("UPDATE webhook_signing_keys SET retired_at = ? WHERE key_version = ? AND client_id = ? AND retired_at IS NULL").run(timestamp, active.key_version, clientId);
   const next = connection.prepare("SELECT coalesce(max(key_version), 0) + 1 AS version FROM webhook_signing_keys").get() as { version: number | bigint };
-  connection.prepare("INSERT INTO webhook_signing_keys(client_id, site_key_version, key_version, key_id, secret_fingerprint, activated_at, retired_at) VALUES (?, ?, ?, ?, ?, ?, NULL)").run(clientId, active ? integer(active.site_key_version) + 1 : 1, next.version, randomUUID(), fingerprint, timestamp);
+  const keyId = randomUUID();
+  connection.prepare("INSERT INTO webhook_signing_keys(client_id, site_key_version, key_version, key_id, secret_fingerprint, activated_at, retired_at) VALUES (?, ?, ?, ?, ?, ?, NULL)").run(clientId, active ? integer(active.site_key_version) + 1 : 1, next.version, keyId, fingerprint, timestamp);
+  return keyId;
 }

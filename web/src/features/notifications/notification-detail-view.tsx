@@ -76,7 +76,7 @@ export function NotificationDetailView({
   onSelectId?: (nextDeliveryId: string) => void;
 }) {
   const { demoReadOnly } = useAuth();
-  const { siteName } = useWorkspace();
+  const { siteName, sites } = useWorkspace();
   const getOpKey = useOperationKey();
   const [retrying, setRetrying] = useState(false);
   const [toggling, setToggling] = useState(false);
@@ -147,7 +147,15 @@ export function NotificationDetailView({
     label: delivery.status,
     tone: "muted" as const,
   };
-  const canRetry = !staleDelivery && detail.is_latest && delivery.status === "RETRY_WAIT";
+  const canRetry =
+    !staleDelivery &&
+    detail.is_latest &&
+    !detail.redelivery_blocked_reason &&
+    delivery.status === "RETRY_WAIT";
+  const latestAttemptKeyId =
+    !staleDelivery && !attemptsQuery.isPlaceholderData
+      ? (attempts.at(-1)?.key_id ?? null)
+      : null;
   const canRedeliver =
     !staleDelivery &&
     !detail.redelivery_blocked_reason &&
@@ -156,12 +164,21 @@ export function NotificationDetailView({
     typeof (event.payload as Record<string, unknown> | null)?.merchant_order_no === "string"
       ? String((event.payload as Record<string, unknown>).merchant_order_no)
       : null;
+  const deliverySite = sites.find((s) => s.client_id === target.api_client_id);
+  const targetOriginInactive = Boolean(
+    deliverySite &&
+      (Boolean(deliverySite.deleted_at) ||
+        (deliverySite.configuration.notification_origin ?? null) !== target.allowed_origin),
+  );
   const reminderIgnored = Boolean(detail.reminder_ignored);
   const canToggleReminder =
     !staleDelivery &&
     !hideReminderAction &&
     !demoReadOnly &&
     detail.is_latest &&
+    !detail.redelivery_blocked_reason &&
+    !targetOriginInactive &&
+    delivery.status !== "ACKNOWLEDGED" &&
     (delivery.status === "DEAD_LETTER" || delivery.status === "RETRY_WAIT" || reminderIgnored);
   const formatLabel = WEBHOOK_FORMAT_LABEL[target.format] ?? target.format;
   const resolvedSite = target.site_name ?? siteName(target.api_client_id);
@@ -390,6 +407,7 @@ export function NotificationDetailView({
                 </div>
                 {(a.error_code ||
                   a.ack_code ||
+                  a.key_id ||
                   a.request_method ||
                   a.connected_address ||
                   a.response_bytes !== null) && (
@@ -402,6 +420,12 @@ export function NotificationDetailView({
                     {a.ack_code && (
                       <span className="wrap-anywhere">
                         应答：<span className="font-mono">{a.ack_code}</span>
+                      </span>
+                    )}
+                    {a.key_id && (
+                      <span className="inline-flex items-center gap-1">
+                        <span>Key ID：</span>
+                        <CopyText subtle value={a.key_id} label="签名 Key ID" truncate />
                       </span>
                     )}
                     {a.request_method && <span className="font-mono">{a.request_method}</span>}
@@ -489,6 +513,19 @@ export function NotificationDetailView({
             label="事件 ID"
             value={<CopyText subtle value={event.event_id} label="事件 ID" truncate />}
           />
+          {latestAttemptKeyId && (
+            <MetaRow
+              label="最近签名 Key ID"
+              value={
+                <CopyText
+                  subtle
+                  value={latestAttemptKeyId}
+                  label="签名 Key ID"
+                  truncate
+                />
+              }
+            />
+          )}
           {delivery.predecessor_delivery_id && (
             <MetaRow
               label="前序投递"

@@ -505,6 +505,12 @@ export class RuntimeController {
 
   #startManualWebhookRetry(input: SiteRetryWebhookInput): WebhookDelivery {
     const prepared = this.#prepareManualWebhookRetry(input);
+    if (this.#queuedWebhookRetryIds.delete(input.deliveryId)) {
+      const queuedIndex = this.#webhookRetryQueue.findIndex(
+        (candidate) => candidate.deliveryId === input.deliveryId,
+      );
+      if (queuedIndex >= 0) this.#webhookRetryQueue.splice(queuedIndex, 1);
+    }
     this.#launchManualWebhookRetry(prepared);
     return prepared.delivery;
   }
