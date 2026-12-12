@@ -167,6 +167,17 @@ export function SiteIntegrationPanel({
   const activeProtocolEnabled =
     protocol === "native" ||
     (protocol === "epay_v1" ? Boolean(epay?.v1_enabled) : Boolean(epay?.v2_enabled));
+  const missingNativeKeys = protocol === "native" && (!site.secrets.api_secret || !site.secrets.webhook_secret);
+  const needsCallbackSetup = !hasNotifyOrigin || !site.configuration.notifications_enabled;
+  const callbackHint = missingNativeKeys
+    ? "使用原生回调需要 API 签名密钥和回调通知密钥，请在下方生成并保存到业务后端。"
+    : protocol !== "native" && !epay
+      ? null
+      : !activeProtocolEnabled
+        ? `请在下方启用 ${PROTOCOL_LABEL[protocol]} 并将凭据填入业务网站。`
+        : needsCallbackSetup
+          ? "需要收款通知时，请在「基本信息」填写回调通知域名并启用回调通知。"
+          : "验证回调请从业务网站下单，传入完整的 notify_url，付款后到「回调通知」查看投递结果。";
 
   const envSnippet =
     protocol === "native"
@@ -435,7 +446,7 @@ export function SiteIntegrationPanel({
           {PROTOCOL_OPTIONS.map((opt) => {
             const enabled =
               opt.value === "native"
-                ? true
+                ? Boolean(site.secrets.api_secret)
                 : opt.value === "epay_v1"
                   ? Boolean(epay?.v1_enabled)
                   : Boolean(epay?.v2_enabled);
@@ -495,16 +506,13 @@ export function SiteIntegrationPanel({
             )}
             {hasNotifyOrigin ? "回调域名已配置" : "未配置回调域名"}
           </span>
-          {protocol === "native" &&
-            site.configuration.notifications_enabled &&
-            !site.secrets.webhook_secret && (
-              <span className="inline-flex items-center gap-1.5 text-warning-foreground">
-                <AlertCircleIcon className="size-3.5" aria-hidden="true" />
-                已开通知但尚未生成原生回调密钥
-              </span>
-            )}
+          <span className="inline-flex items-center gap-1.5">
+            {protocol === "native" && site.configuration.notifications_enabled && !site.secrets.webhook_secret
+              ? "已开通知但尚未生成原生回调密钥"
+              : site.configuration.notifications_enabled ? "回调通知已开启" : "回调通知未开启"}
+          </span>
         </div>
-        {!hasNotifyOrigin && (
+        {needsCallbackSetup && (
           <Link
             to={`${siteBasePath(site.client_id)}/settings`}
             className="shrink-0 font-medium text-foreground underline underline-offset-4"
@@ -512,6 +520,7 @@ export function SiteIntegrationPanel({
             前往基本信息配置
           </Link>
         )}
+        {callbackHint && <p className="basis-full text-muted-foreground">{callbackHint}</p>}
       </div>
 
       {/* Active protocol panel */}

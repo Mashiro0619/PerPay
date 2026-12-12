@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams } from "react-router";
-import { AlertCircleIcon, Trash2Icon } from "lucide-react";
+import { Trash2Icon } from "lucide-react";
 import {
   api,
   queryClient,
@@ -15,7 +15,7 @@ import { DirtyBar } from "@/components/dirty-bar";
 import { ErrorState } from "@/components/error-state";
 import { PageShell } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
-import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
@@ -74,6 +74,7 @@ export function SiteSettingsPage() {
   const { allowNextNavigation } = useDraftNavigation();
   const checkoutMode = isCheckoutStudioRoute(rawSection);
   const navKey = parseNavSection(rawSection);
+  const notifyOriginRef = useRef<HTMLInputElement>(null);
   const settingsBase = `${siteBasePath(clientId)}/settings`;
   const allowSameSiteSettings = (nextPath: string) =>
     nextPath === settingsBase || nextPath.startsWith(`${settingsBase}/`);
@@ -223,6 +224,7 @@ export function SiteSettingsPage() {
     return { hasGeneralChanges: generalChanged, hasPolicyChanges: policyChanged };
   }, [isDirty, draft, site, baseSnapshot, draftOwnerId]);
 
+  const missingNotifyOrigin = draft?.notifications_enabled && !draft.notification_origin?.trim();
   const handleSave = async () => {
     if (!site || !draft) return;
     if (checkoutMode && checkoutInvalid) {
@@ -239,6 +241,11 @@ export function SiteSettingsPage() {
     }
     if ((draft.collection?.accounts.length ?? 0) === 0) {
       toast.add({ title: "请至少选择一个收款账号", type: "warning" });
+      return;
+    }
+    if (missingNotifyOrigin) {
+      toast.add({ title: "请在「基本信息」填写回调通知域名或关闭通知", type: "warning" });
+      notifyOriginRef.current?.focus();
       return;
     }
     if (
@@ -472,7 +479,7 @@ export function SiteSettingsPage() {
                           启用回调通知
                         </FieldLabel>
                         <span className="text-xs text-muted-foreground">
-                          确认收款或出现争议时推送签名异步通知
+                          向下单时指定的地址推送收款通知。原生接口还会通知收款争议。
                         </span>
                       </div>
                       <Switch
@@ -493,10 +500,13 @@ export function SiteSettingsPage() {
                 description="仅允许公网 HTTPS 域名（不含路径），防止回调被恶意重定向。"
               >
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  <Field>
+                  <Field data-invalid={missingNotifyOrigin || undefined}>
                     <FieldLabel htmlFor="ss-notify-origin">回调通知域名</FieldLabel>
                     <Input
                       id="ss-notify-origin"
+                      ref={notifyOriginRef}
+                      aria-invalid={missingNotifyOrigin || undefined}
+                      required={draft.notifications_enabled}
                       type="url"
                       value={draft.notification_origin ?? ""}
                       disabled={formDisabled}
@@ -514,6 +524,7 @@ export function SiteSettingsPage() {
                         })
                       }
                     />
+                    {missingNotifyOrigin && <FieldError>开启通知须填写回调通知域名。</FieldError>}
                     {!draft.notifications_enabled && (
                       <FieldDescription>关闭回调通知时不会发送请求。</FieldDescription>
                     )}
@@ -542,12 +553,6 @@ export function SiteSettingsPage() {
                     <FieldDescription>限制支付完成后允许跳回的域名。</FieldDescription>
                   </Field>
                 </div>
-                {draft.notifications_enabled && !draft.notification_origin?.trim() && (
-                  <p className="mt-3 flex items-center gap-1.5 text-xs text-warning-foreground">
-                    <AlertCircleIcon className="size-3.5 shrink-0" aria-hidden="true" />
-                    当前已开启回调通知但尚未配置域名，系统将无法投递回调或导出对接清单。
-                  </p>
-                )}
               </SettingsSectionRow>
 
               {!demoReadOnly && (

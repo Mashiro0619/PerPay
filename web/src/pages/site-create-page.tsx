@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router";
-import { AlertCircleIcon, PlusIcon } from "lucide-react";
+import { PlusIcon } from "lucide-react";
 import {
   api,
   queryClient,
@@ -50,7 +50,6 @@ export function SiteCreatePage() {
   const [name, setName] = useState("");
   const [clientId, setClientId] = useState("");
   const [accepting, setAccepting] = useState(true);
-  const [notificationsEnabled, setNotificationsEnabled] = useState(false);
   const [notificationOrigin, setNotificationOrigin] = useState("");
   const [returnOrigin, setReturnOrigin] = useState("");
   const [collection, setCollection] = useState<SiteCollection>({ mode: "FIXED", accounts: [] });
@@ -84,7 +83,6 @@ export function SiteCreatePage() {
         clientId.trim() ||
         notificationOrigin.trim() ||
         returnOrigin.trim() ||
-        notificationsEnabled ||
         !accepting,
     );
   useRegisterDraft(hasUnsavedDraft, {
@@ -116,7 +114,7 @@ export function SiteCreatePage() {
       configuration: {
         name: trimmedName,
         accepting_orders: accepting,
-        notifications_enabled: notificationsEnabled,
+        notifications_enabled: false,
         notification_origin: notificationOrigin.trim() || null,
         return_origin: returnOrigin.trim() || null,
         collection,
@@ -238,42 +236,20 @@ export function SiteCreatePage() {
               </Field>
             </div>
 
-            <div className="divide-y divide-border/70 overflow-hidden rounded-lg border bg-card">
-              <Field
-                orientation="horizontal"
-                className="items-center justify-between px-4 py-3"
-              >
-                <FieldLabel htmlFor="ns-accepting" className="text-[13.5px] font-medium">
-                  创建后立即接收新订单
-                </FieldLabel>
-                <Switch
-                  id="ns-accepting"
-                  checked={accepting}
-                  disabled={demoReadOnly || submitting}
-                  onCheckedChange={(c) => setAccepting(Boolean(c))}
-                />
-              </Field>
-              <Field
-                orientation="horizontal"
-                className="items-center justify-between px-4 py-3"
-              >
-                <FieldLabel htmlFor="ns-notify-on" className="text-[13.5px] font-medium">
-                  启用异步回调通知
-                </FieldLabel>
-                <Switch
-                  id="ns-notify-on"
-                  checked={notificationsEnabled}
-                  disabled={demoReadOnly || submitting}
-                  onCheckedChange={(c) => setNotificationsEnabled(Boolean(c))}
-                />
-              </Field>
-            </div>
-            {notificationsEnabled && !notificationOrigin.trim() && (
-              <p className="flex items-center gap-1.5 text-xs text-warning-foreground">
-                <AlertCircleIcon className="size-3.5 shrink-0" aria-hidden="true" />
-                已开启异步回调，建议同步填写上方“回调通知域名”，否则无法发送回调或导出对接清单。
-              </p>
-            )}
+            <FieldDescription>
+              新网站默认关闭回调通知。创建后先在「接口接入」配置凭据，再到「基本信息」启用通知。
+            </FieldDescription>
+            <Field orientation="horizontal" className="items-center justify-between rounded-lg border px-4 py-3">
+              <FieldLabel htmlFor="ns-accepting" className="text-[13.5px] font-medium">
+                创建后立即接收新订单
+              </FieldLabel>
+              <Switch
+                id="ns-accepting"
+                checked={accepting}
+                disabled={demoReadOnly || submitting}
+                onCheckedChange={(c) => setAccepting(Boolean(c))}
+              />
+            </Field>
           </FieldGroup>
         </SettingsSectionRow>
 
