@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { EpayStore } from "../epay/store.ts";
-import { LIVE_NOTIFICATION_TARGET } from "../notifications/live-target.ts";
+import { indexPendingWebhooks, LIVE_NOTIFICATION_TARGET } from "../notifications/live-target.ts";
 import type { DatabaseSync } from "node:sqlite";
 import type { AppDatabase } from "../database/database.ts";
 import { appendAuditEvent, IdentityTransaction } from "../database/identity-store.ts";
@@ -315,21 +315,25 @@ export class SiteStore {
     });
   }
 
+  indexNotificationPage(): boolean {
+    return this.#database.read(connection => indexPendingWebhooks(connection, true));
+  }
+
   nextNotificationSite(afterClientId: string | null, now: number): string | null {
     if (afterClientId !== null) siteClientIdSchema.parse(afterClientId);
     return this.#database.read(connection => {
+      indexPendingWebhooks(connection);
       const row = connection.prepare(
         `SELECT site.client_id FROM sites AS site WHERE site.deleted_at IS NULL
           AND json_extract(site.configuration, '$.notifications_enabled') = 1
           AND (EXISTS (
-            SELECT 1 FROM outbox_events AS event JOIN webhook_targets AS target ON target.order_id = event.aggregate_id
-            WHERE target.api_client_id = site.client_id AND ${LIVE_NOTIFICATION_TARGET}
-              AND json_extract(site.configuration, '$.notification_origin') = target.allowed_origin
-              AND (target.target_format = 'NATIVE_JSON_V1' OR event.event_type = 'PAYMENT_CONFIRMED') AND NOT EXISTS (
-              SELECT 1 FROM webhook_deliveries WHERE outbox_event_id = event.outbox_event_id AND target_id = target.target_id AND generation = 1))
+            SELECT 1 FROM pending_webhooks AS pending
+             WHERE pending.client_id = site.client_id
+               AND pending.allowed_origin = json_extract(site.configuration, '$.notification_origin'))
           OR EXISTS (
-            SELECT 1 FROM webhook_deliveries AS delivery JOIN webhook_targets AS target ON target.target_id = delivery.target_id
-            WHERE target.api_client_id = site.client_id AND ${LIVE_NOTIFICATION_TARGET}
+            SELECT 1 FROM webhook_deliveries AS delivery CROSS JOIN webhook_targets AS target
+            WHERE delivery.status IN ('PENDING', 'RETRY_WAIT', 'LEASED')
+              AND target.target_id = delivery.target_id AND target.api_client_id = site.client_id AND ${LIVE_NOTIFICATION_TARGET}
               AND json_extract(site.configuration, '$.notification_origin') = target.allowed_origin
               AND (
               (delivery.status IN ('PENDING', 'RETRY_WAIT') AND delivery.next_attempt_at <= ?) OR

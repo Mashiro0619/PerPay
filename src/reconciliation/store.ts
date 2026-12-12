@@ -16,6 +16,7 @@ import { appendAuditEvent } from "../database/identity-store.ts";
 import type { DatabaseSync } from "node:sqlite";
 
 import type { AppDatabase } from "../database/database.ts";
+import { queueIndex } from "../database/queue-index.ts";
 import { OrderClockError, orderClockForDatabase, type OrderClock } from "../database/order-clock.ts";
 import { SANDBOX_PROVIDER_ENDPOINT } from "../settings/model.ts";
 import {
@@ -361,10 +362,87 @@ interface ReviewOrderRow {
   readonly version: bigint | number;
 }
 
-/**
- * Reconciliation repository. Every decision method owns exactly one short
- * BEGIN IMMEDIATE transaction through AppDatabase.write().
- */
+// An open exception with no candidate normally waits for the administrator.
+// Revisit it if a later order occupies the matching time/amount interval,
+// or if the ledger state or resolution changes. Never cache identity checks.
+const requiresReconciliation = `
+    state IN ('UNALLOCATED', 'CANDIDATE') AND direction = 'CREDIT'
+    AND NOT (
+      ledger_entries.state = 'UNALLOCATED'
+      AND EXISTS (
+        SELECT 1
+          FROM financial_exceptions AS open_exception
+         WHERE open_exception.ledger_entry_id = ledger_entries.ledger_entry_id
+           AND open_exception.status = 'OPEN'
+      )
+      AND NOT EXISTS (
+        SELECT 1
+          FROM match_candidates AS active_candidate
+         WHERE active_candidate.ledger_entry_id = ledger_entries.ledger_entry_id
+           AND active_candidate.status = 'ELIGIBLE'
+      )
+      AND NOT EXISTS (
+        SELECT 1
+          FROM payment_orders AS orders
+          JOIN collection_profile_provider_accounts AS profile_provider
+            ON profile_provider.profile_id = orders.collection_profile_id
+          JOIN amount_slots AS slot ON slot.order_id = orders.order_id
+         WHERE profile_provider.provider_account_key = ledger_entries.provider_account_key
+           AND orders.currency = ledger_entries.currency
+           AND orders.payable_amount_cents = ledger_entries.amount_cents
+           AND orders.eligible_from < orders.expires_at
+           AND slot.occupied_from < orders.expires_at
+           AND (slot.released_at IS NULL OR (orders.eligible_from < slot.released_at AND slot.occupied_from < slot.released_at))
+           AND ledger_entries.occurred_at + ledger_entries.occurred_at_precision_ms > orders.eligible_from
+           AND ledger_entries.occurred_at + ledger_entries.occurred_at_precision_ms > slot.occupied_from
+           AND ledger_entries.occurred_at < orders.expires_at
+           AND (slot.released_at IS NULL OR ledger_entries.occurred_at < slot.released_at)
+           AND orders.payment_status = 'UNPAID'
+      )
+    )`;
+
+const indexPendingLedger = queueIndex("ledger_entries", `
+  CREATE TEMP TABLE pending_ledger (
+    occurred_at INTEGER NOT NULL, ledger_entry_id TEXT NOT NULL UNIQUE,
+    PRIMARY KEY(occurred_at, ledger_entry_id)
+  ) WITHOUT ROWID;
+  CREATE TEMP VIEW eligible_ledger AS
+    SELECT occurred_at, ledger_entry_id FROM main.ledger_entries WHERE ${requiresReconciliation};
+  CREATE TEMP TRIGGER ledger_state_changed AFTER UPDATE OF state ON main.ledger_entries BEGIN
+    DELETE FROM pending_ledger WHERE ledger_entry_id = NEW.ledger_entry_id;
+    INSERT INTO pending_ledger SELECT occurred_at, ledger_entry_id FROM eligible_ledger
+      WHERE ledger_entry_id = NEW.ledger_entry_id;
+  END;
+  CREATE TEMP TRIGGER ledger_exception_opened AFTER INSERT ON main.financial_exceptions
+    WHEN NEW.ledger_entry_id IS NOT NULL BEGIN
+      DELETE FROM pending_ledger WHERE ledger_entry_id = NEW.ledger_entry_id
+        AND NOT EXISTS (SELECT 1 FROM eligible_ledger WHERE ledger_entry_id = NEW.ledger_entry_id);
+    END;
+  CREATE TEMP TRIGGER ledger_exception_resolved AFTER UPDATE OF status ON main.financial_exceptions
+    WHEN NEW.ledger_entry_id IS NOT NULL BEGIN
+      INSERT INTO pending_ledger SELECT occurred_at, ledger_entry_id FROM eligible_ledger
+        WHERE ledger_entry_id = NEW.ledger_entry_id ON CONFLICT DO NOTHING;
+    END;
+  CREATE TEMP TRIGGER ledger_new_slot AFTER INSERT ON main.amount_slots BEGIN
+    INSERT INTO pending_ledger
+      SELECT entry.occurred_at, entry.ledger_entry_id
+        FROM collection_profile_provider_accounts AS source
+        JOIN ledger_entries AS entry ON entry.provider_account_key = source.provider_account_key
+       WHERE source.profile_id = NEW.collection_profile_id
+         AND entry.direction = 'CREDIT' AND entry.state = 'UNALLOCATED'
+         AND entry.amount_cents = NEW.payable_amount_cents
+         AND entry.occurred_at > NEW.occupied_from - 1000
+         AND entry.occurred_at + entry.occurred_at_precision_ms > NEW.occupied_from
+         AND entry.occurred_at < (SELECT expires_at FROM payment_orders WHERE order_id = NEW.order_id)
+      ON CONFLICT DO NOTHING;
+  END;
+`, `
+  -- A state-index scan would revisit every unallocated row for every page.
+  INSERT INTO pending_ledger SELECT occurred_at, ledger_entry_id FROM main.ledger_entries NOT INDEXED
+   WHERE rowid > ? AND rowid <= ? AND ${requiresReconciliation} ON CONFLICT DO NOTHING
+`);
+
+/** Each decision owns a short BEGIN IMMEDIATE transaction through AppDatabase.write(). */
 export class ReconciliationStore {
   readonly #database: DatabaseOwner;
   readonly #clock: OrderClock;
@@ -545,6 +623,10 @@ export class ReconciliationStore {
     });
   }
 
+  indexPendingPage(): boolean {
+    return this.#database.read((connection) => indexPendingLedger(connection, true));
+  }
+
   pendingLedgerPage(
     cursor: ReconciliationSweepCursor | null,
     limit = MAX_RECONCILIATION_BATCH_SIZE,
@@ -556,11 +638,13 @@ export class ReconciliationStore {
         throw new RangeError("reconciliation cursor occurrence is invalid");
       }
     }
-    const rows = this.#database.read((connection) => connection
-      .prepare(
-        `SELECT ledger_entry_id, occurred_at
-          FROM ledger_entries
-          WHERE state IN ('UNALLOCATED', 'CANDIDATE') AND direction = 'CREDIT'
+    const rows = this.#database.read((connection) => {
+      indexPendingLedger(connection);
+      return connection.prepare(
+        `SELECT pending.ledger_entry_id, pending.occurred_at
+           FROM pending_ledger AS pending CROSS JOIN ledger_entries
+          WHERE ledger_entries.ledger_entry_id = pending.ledger_entry_id
+            ${cursor ? "AND (pending.occurred_at, pending.ledger_entry_id) > (?, ?)" : ""}
             AND NOT ${settledPaymentIdentitySql(connection, "ledger_entries", "automatic")}
             AND NOT EXISTS (
               SELECT 1 FROM provider_account_bindings AS source
@@ -568,54 +652,14 @@ export class ReconciliationStore {
                  AND source.provider_endpoint = ?
             )
             AND NOT ${openLedgerConflictIdentitySql(connection, "ledger_entries")}
-            AND NOT (
-              ledger_entries.state = 'UNALLOCATED'
-              AND EXISTS (
-                SELECT 1
-                  FROM financial_exceptions AS open_exception
-                 WHERE open_exception.ledger_entry_id = ledger_entries.ledger_entry_id
-                   AND open_exception.status = 'OPEN'
-              )
-              AND NOT EXISTS (
-                SELECT 1
-                  FROM match_candidates AS active_candidate
-                 WHERE active_candidate.ledger_entry_id = ledger_entries.ledger_entry_id
-                   AND active_candidate.status = 'ELIGIBLE'
-              )
-              AND NOT EXISTS (
-                SELECT 1
-                  FROM payment_orders AS orders
-                  JOIN collection_profile_provider_accounts AS profile_provider
-                    ON profile_provider.profile_id = orders.collection_profile_id
-                  JOIN amount_slots AS slot ON slot.order_id = orders.order_id
-                 WHERE profile_provider.provider_account_key = ledger_entries.provider_account_key
-                   AND orders.currency = ledger_entries.currency
-                   AND orders.payable_amount_cents = ledger_entries.amount_cents
-                   AND orders.eligible_from < orders.expires_at
-                   AND slot.occupied_from < orders.expires_at
-                   AND (slot.released_at IS NULL OR (orders.eligible_from < slot.released_at AND slot.occupied_from < slot.released_at))
-                   AND ledger_entries.occurred_at + ledger_entries.occurred_at_precision_ms > orders.eligible_from
-                   AND ledger_entries.occurred_at + ledger_entries.occurred_at_precision_ms > slot.occupied_from
-                   AND ledger_entries.occurred_at < orders.expires_at
-                   AND (slot.released_at IS NULL OR ledger_entries.occurred_at < slot.released_at)
-                   AND orders.payment_status = 'UNPAID'
-              )
-            )
-            AND (
-              ? IS NULL OR occurred_at > ? OR
-              (occurred_at = ? AND ledger_entry_id > ?)
-            )
-          ORDER BY occurred_at, ledger_entry_id
+          ORDER BY pending.occurred_at, pending.ledger_entry_id
           LIMIT ?`,
-      )
-      .all(
+      ).all(
+        ...(cursor ? [cursor.occurredAt, cursor.ledgerEntryId] : []),
         SANDBOX_PROVIDER_ENDPOINT,
-        cursor?.occurredAt ?? null,
-        cursor?.occurredAt ?? null,
-        cursor?.occurredAt ?? null,
-        cursor?.ledgerEntryId ?? null,
         limit + 1,
-      ) as unknown as Array<{ ledger_entry_id: string; occurred_at: bigint | number }>);
+      ) as unknown as Array<{ ledger_entry_id: string; occurred_at: bigint | number }>;
+    });
     const selected = rows.slice(0, limit);
     const last = selected.at(-1);
     return Object.freeze({

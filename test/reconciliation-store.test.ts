@@ -230,16 +230,19 @@ describe("automatic reconciliation settlement", () => {
     await withStores(async ({ database, orders, reconciliation, recordCredit, setNow }) => {
       const firstOrder = createOrder(orders, "cross-order-exception-first", 999);
       const entry = recordCredit("cross-order-exception-entry", 1_500, BASE_TIME);
+      assert.deepEqual(reconciliation.pendingLedgerPage(null).ledgerEntryIds, [entry.ledgerEntryId]);
       const unmatched = reconciliation.reconcileEntry(entry.ledgerEntryId, BASE_TIME + 200);
       assert.equal(unmatched.kind, "unmatched");
       if (unmatched.kind !== "unmatched") throw new Error("expected an amount exception");
       const originalException = reconciliation.exception(unmatched.exceptionId);
       assert.equal(originalException?.exceptionType, "AMOUNT_MISMATCH");
       assert.equal(originalException?.orderId, firstOrder.order.orderId);
+      assert.deepEqual(reconciliation.pendingLedgerPage(null).ledgerEntryIds, []);
 
       setNow(BASE_TIME + 500);
       const secondOrder = createOrder(orders, "cross-order-exception-second", 1_499);
       assert.equal(secondOrder.order.payableAmountCents, entry.amountCents);
+      assert.deepEqual(reconciliation.pendingLedgerPage(null).ledgerEntryIds, [entry.ledgerEntryId]);
       const settled = reconciliation.reconcileEntry(entry.ledgerEntryId, BASE_TIME + 3_000);
       assert.equal(settled.kind, "auto_settled");
 
@@ -253,6 +256,7 @@ describe("automatic reconciliation settlement", () => {
       );
       const supersededException = reconciliation.exception(unmatched.exceptionId);
       assert.equal(supersededException?.status, "RESOLVED");
+      assert.deepEqual(reconciliation.pendingLedgerPage(null).ledgerEntryIds, []);
       assert.equal(supersededException?.resolution?.resolution, "superseded_by_settlement");
       assert.equal(
         supersededException?.resolution?.payment_match_id,
@@ -623,6 +627,7 @@ describe("automatic reconciliation settlement", () => {
     await withStores(async ({ database, orders, reconciliation, recordCredit }) => {
       const order = createOrder(orders, "rollback", 999);
       const entry = recordCredit("rollback-entry", order.order.payableAmountCents, EVENT_TIME);
+      assert.deepEqual(reconciliation.pendingLedgerPage(null).ledgerEntryIds, [entry.ledgerEntryId]);
       database.write((connection) => connection.exec(`
         CREATE TRIGGER test_abort_outbox
         BEFORE INSERT ON outbox_events
@@ -635,6 +640,7 @@ describe("automatic reconciliation settlement", () => {
         /test outbox failure/,
       );
       database.write((connection) => connection.exec("DROP TRIGGER test_abort_outbox"));
+      assert.deepEqual(reconciliation.pendingLedgerPage(null).ledgerEntryIds, [entry.ledgerEntryId]);
       assert.equal(orders.orderById(API_CLIENT_ID, order.order.orderId)?.order.paymentStatus, "UNPAID");
       database.read((connection) => {
         assert.equal(readCount(connection, "match_candidates"), 0);

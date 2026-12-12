@@ -25,7 +25,7 @@ function configure(f: Fixture, name: string) {
 function timestamp(value: number) {
   return new Date(value + 8 * 3600000).toISOString().slice(0, 19).replace("T", " ");
 }
-function createEvent(f: Fixture, clientId: string, target: string) {
+function createEvent(f: Fixture, clientId: string, target: string, reconciliation = new ReconciliationStore(f.database)) {
   const order = f.orders.forSite(clientId).create(createOrderRequestSchema.parse({ merchant_order_no: randomUUID(), idempotency_key: randomUUID(), amount_cents: 10000, product_name: "notification", notify_url: target })).order;
   const ledger = new LedgerStore(f.database);
   const occurredAt = order.createdAt + 1000;
@@ -40,8 +40,10 @@ function createEvent(f: Fixture, clientId: string, target: string) {
   const entry = recorded.normalized[0];
   assert.equal(entry?.kind, "created");
   if (!entry || entry.kind !== "created") throw new Error("missing test ledger entry");
-  new ReconciliationStore(f.database).settleManually({ financialOperationId: randomUUID(), orderId: order.orderId, ledgerEntryId: entry.entry.ledgerEntryId, actorId: "admin", now: now + 1 });
+  // The ledger page is already committed even if the subsequent settlement rolls back.
+  // Advance the fixture clock so the next page is not a different payload for the same window.
   f.setNow(now + 2);
+  reconciliation.settleManually({ financialOperationId: randomUUID(), orderId: order.orderId, ledgerEntryId: entry.entry.ledgerEntryId, actorId: "admin", now: now + 1 });
   return order;
 }
 function networkFailure(): never {
@@ -49,6 +51,44 @@ function networkFailure(): never {
 }
 
 describe("website notification processing", () => {
+  it("keeps unmaterialized events after rollback and discovers later arrivals after the queue empties", async () => {
+    const f = await createSitePaymentFixture();
+    try {
+      const site = configure(f, "Pending");
+      const webhooks = new WebhookStore(f.database);
+      const nextSite = () => f.sites.nextNotificationSite(null, f.now());
+      assert.equal(nextSite(), null);
+      const frontier = () => f.database.read(db => db.prepare("SELECT max(rowid) AS id FROM outbox_events").get()!.id);
+      const uncommitted = new ReconciliationStore({
+        read: operation => f.database.read(operation),
+        write: operation => f.database.write(db => {
+          operation(db);
+          assert.equal(Number(db.prepare("PRAGMA trusted_schema").get()!.trusted_schema), 0);
+          assert.equal(Number(frontier()), 1);
+          assert.throws(nextSite, /outside a transaction/);
+          throw new Error("rollback confirmation");
+        }),
+      });
+      assert.throws(() => createEvent(f, site.clientId, "https://pending.example.com/notify", uncommitted),
+        /rollback confirmation/);
+      assert.equal(frontier(), null);
+      f.setNow(f.now() + 3_000); // Use a new ledger scan window after the failed settlement.
+      createEvent(f, site.clientId, "https://pending.example.com/notify");
+      assert.equal(Number(frontier()), 1, "rolled back rowid is reused");
+      assert.equal(nextSite(), site.clientId);
+      f.database.write(db => db.exec(`CREATE TEMP TRIGGER fail_queue_insert
+        AFTER INSERT ON webhook_deliveries BEGIN SELECT RAISE(ABORT, 'test rollback'); END`));
+      assert.throws(() => webhooks.materialize(1, f.now()), /test rollback/);
+      f.database.write(db => db.exec("DROP TRIGGER fail_queue_insert"));
+      assert.equal(webhooks.materialize(1, f.now()), 1);
+      assert.equal(webhooks.materialize(1, f.now()), 0);
+      createEvent(f, site.clientId, "https://pending.example.com/notify");
+      assert.equal(webhooks.materialize(1, f.now()), 1);
+      assert.equal(webhooks.materialize(1, f.now()), 0);
+      assert.equal(webhooks.counts().pending, 2);
+    } finally { f.close(); }
+  });
+
   it("recovers after successful deliveries while keeping an ignored historical failure in the store", async () => {
     const f = await createSitePaymentFixture();
     const webhooks = new WebhookStore(f.database);

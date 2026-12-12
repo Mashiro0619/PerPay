@@ -94,22 +94,15 @@ export class WebhookDeliveryService {
         errorCode: null,
       };
     }
-    const now = safeNow(this.#clock());
-    this.#store.materialize(64, now);
-    if (signal?.aborted) {
-      return {
-        processed: false,
-        deliveryId: null,
-        status: null,
-        outcome: null,
-        errorCode: null,
-      };
-    }
-    const claimed = this.#store.claimNext({
+    const claim = () => this.#store.claimNext({
       now: safeNow(this.#clock()),
       leaseMilliseconds: this.#leaseMilliseconds,
       maximumAttempts: this.#config.maximumAttempts,
     });
+    let claimed = claim();
+    if (!claimed && !signal?.aborted && this.#store.materialize(64, safeNow(this.#clock())) > 0) {
+      if (!signal?.aborted) claimed = claim();
+    }
     if (!claimed) {
       return {
         processed: false,
