@@ -10404,6 +10404,7 @@ components:
         - refund_mark_history
         - eligible_from
         - notification
+        - latest_notification
         - events
         - reconciliation
         - created_at
@@ -10466,6 +10467,18 @@ components:
           format: date-time
         notification:
           $ref: "#/components/schemas/OrderNotification"
+        latest_notification:
+          type: [object, 'null']
+          additionalProperties: false
+          description: 按订单版本选取当前协议应通知的最近事件及其最新投递，未配置或尚无适用事件时为 null。
+          required: [event_type, status, completed_at]
+          properties:
+            event_type: { type: string, enum: [PAYMENT_CONFIRMED, PAYMENT_DISPUTED, REFUND_UPDATED] }
+            status: { type: string, enum: [UNMATERIALIZED, PENDING, LEASED, RETRY_WAIT, ACKNOWLEDGED, DEAD_LETTER] }
+            completed_at:
+              type: [string, 'null']
+              format: date-time
+              description: 送达或最终失败的时间。
         events:
           type: array
           items:

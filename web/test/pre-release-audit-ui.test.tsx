@@ -294,6 +294,31 @@ describe("pre-release audit UI regressions", () => {
     }
   });
 
+  it("shows the dispute timestamp and its pending notification before a delivery exists", async () => {
+    const order: AdminOrderDetail = {
+      ...makeOrderDetail("ord_disputed", "ORD-DISPUTED"),
+      payment: { status: "DISPUTED", basis: "NONE", received_amount_cents: null },
+      events: [
+        { event_id: "a", sequence: 2, event_type: "PAYMENT_CONFIRMED", occurred_at: "2026-09-06T00:00:12Z", details: {} },
+        { event_id: "b", sequence: 3, event_type: "PAYMENT_DISPUTED", occurred_at: "2026-09-06T00:00:25Z", details: {} },
+      ],
+      notification: { notify_url: "https://shop.example.com/webhooks/perpay" },
+      latest_notification: { event_type: "PAYMENT_DISPUTED", status: "UNMATERIALIZED", completed_at: null },
+    };
+    vi.spyOn(siteApi, "fetchOrderDetail").mockResolvedValue({ data: order });
+    vi.spyOn(siteApi, "fetchOrderDeliveries").mockResolvedValue({ data: [], page: { next_cursor: null } });
+    render(
+      <QueryClientProvider client={appQueryClient}>
+        <MemoryRouter>
+          <OrderDetailView orderId={order.order_id} mode="sheet" />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const progress = await screen.findByRole("list", { name: "订单生命周期进度" });
+    expect(progress).toHaveTextContent(/有争议.*08:00:25.*争议通知待生成/);
+    expect(progress).not.toHaveTextContent("08:00:12");
+  });
+
   it("prevents OrderDetailView from closing order B while displaying placeholder data for order A", async () => {
     const user = userEvent.setup();
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });

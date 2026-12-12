@@ -21,6 +21,30 @@ interface NotificationSummaryRow {
   acknowledged_events: number | bigint;
 }
 
+/** Event order follows the order version. An older event can be replayed later. */
+export function latestOrderNotification(database: AppDatabase, orderId: string) {
+  return database.read((connection) => {
+    const row = connection.prepare(
+      `SELECT event.event_type, COALESCE(delivery.status, 'UNMATERIALIZED') AS status,
+              COALESCE(delivery.acknowledged_at, delivery.dead_lettered_at) AS completed_at
+         FROM webhook_targets AS target
+         JOIN outbox_events AS event ON event.aggregate_id = target.order_id
+          AND (target.target_format = 'NATIVE_JSON_V1' OR event.event_type = 'PAYMENT_CONFIRMED')
+         LEFT JOIN webhook_deliveries AS delivery ON delivery.outbox_event_id = event.outbox_event_id
+          AND delivery.target_id = target.target_id
+        WHERE target.order_id = ?
+        ORDER BY event.aggregate_version DESC, delivery.generation DESC
+        LIMIT 1`,
+    ).get(orderId);
+    if (!row) return null;
+    return {
+      event_type: row.event_type,
+      status: row.status,
+      completed_at: row.completed_at === null ? null : new Date(Number(row.completed_at)).toISOString(),
+    };
+  });
+}
+
 /** Summarizes one page without reading payloads, attempts or signing secrets. */
 export function adminOrderNotificationSummaries(
   database: AppDatabase,

@@ -3,7 +3,6 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import {
   ArrowUpRightIcon,
-  CheckCircle2Icon,
   ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -95,7 +94,7 @@ const TYPE_TABS: ReadonlyArray<{ value: AdminWorkItemTypeFilter; label: string }
   { value: "ALL", label: "全部" },
   { value: "FINANCIAL_EXCEPTION", label: "账务异常" },
   { value: "LEDGER_CONFLICT", label: "账本冲突" },
-  { value: "NOTIFICATION_FAILURE", label: "通知失败" },
+  { value: "NOTIFICATION_FAILURE", label: "需关注的通知" },
 ];
 
 const SORT_ITEMS: ReadonlyArray<{ value: WorkItemSortKey; label: string }> = [
@@ -146,11 +145,12 @@ function itemSummary(item: AdminWorkItem): {
   }
   const retrying = item.status === "RETRY_WAIT";
   const diagParts = [
+    retrying && !item.ended && item.next_attempt_at ? `下次重试 ${compactDateTime(item.next_attempt_at)}` : null,
     item.last_error_code ? webhookErrorLabel(item.last_error_code) : null,
     item.attempt_count > 0 ? `${item.attempt_count} 次` : null,
   ].filter(Boolean);
   return {
-    title: `${retrying ? "待重试" : "通知失败"} · ${webhookEventLabel(item.event_type)}`,
+    title: `${item.ended ? "已结束" : retrying ? "待重试" : "最终失败"} · ${webhookEventLabel(item.event_type)}`,
     tone: item.ended ? "muted" : retrying ? "warning" : "danger",
     diag: diagParts.length > 0 ? diagParts.join(" · ") : undefined,
   };
@@ -244,7 +244,7 @@ export function WorkItemsPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { demoReadOnly } = useAuth();
-  const { siteId, sites, siteName, workItemsSummary } = useWorkspace();
+  const { siteId, sites, siteName, workItemsSummary, status } = useWorkspace();
   const getOpKey = useOperationKey();
 
   const visibility = parseVisibility(searchParams.get("visibility"));
@@ -761,12 +761,12 @@ export function WorkItemsPage() {
         >
           <TabsList
             ref={tabScrollRef}
-            className="admin-scroll-fade flex-nowrap overflow-x-auto **:data-[slot=badge]:h-5 **:data-[slot=badge]:min-w-5 **:data-[slot=badge]:rounded-full **:data-[slot=badge]:px-1.5"
+            className="admin-scroll-fade flex-nowrap overflow-x-auto max-sm:grid max-sm:w-full max-sm:grid-cols-2 **:data-[slot=badge]:h-5 **:data-[slot=badge]:min-w-5 **:data-[slot=badge]:rounded-full **:data-[slot=badge]:px-1.5"
           >
             {visibleTypeTabs.map((t) => {
               const badgeCount = tabCountFor(t.value);
               return (
-                <TabsTrigger key={t.value} value={t.value} className="shrink-0 px-2.5 sm:px-3">
+                <TabsTrigger key={t.value} value={t.value} className="shrink-0 px-1 text-xs sm:px-3 sm:text-sm">
                   <span>{t.label}</span>
                   {badgeCount !== null && badgeCount > 0 && (
                     <Badge
@@ -871,6 +871,14 @@ export function WorkItemsPage() {
         />
       </PageToolbar>
 
+      {isPlaceholder && <p role="status" className="text-sm text-muted-foreground">正在筛选，以下为上次结果。</p>}
+      {effectiveTypeFilter === "NOTIFICATION_FAILURE" && (
+        <p className="text-xs text-muted-foreground">
+          {visibility === "ACTIVE"
+            ? "每个通知事件只看最新投递，包含等待重试和最终失败，排除已撤销或已忽略的提醒。"
+            : "仅显示已忽略的通知提醒。已结束的提醒只保留历史，不能恢复。"}
+        </p>
+      )}
       {query.error && <ErrorState error={query.error} onRetry={() => void query.refetch()} />}
 
       {(!query.error || rows.length > 0) && (
@@ -878,11 +886,7 @@ export function WorkItemsPage() {
           {!query.isPending && rows.length === 0 ? (
             <div className="flex min-h-[320px] flex-col items-center justify-center gap-2 rounded-lg border bg-card px-6 py-16 text-center">
               <span className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
-                {visibility === "ACTIVE" && !hasPrev && !dirty && effectiveTypeFilter === "ALL" ? (
-                  <CheckCircle2Icon className="size-5 text-success-foreground" aria-hidden="true" />
-                ) : (
-                  <InboxIcon className="size-5" aria-hidden="true" />
-                )}
+                <InboxIcon className="size-5" aria-hidden="true" />
               </span>
               <h2 className="mt-1 text-sm font-semibold text-foreground">
                 {hasPrev
@@ -892,7 +896,7 @@ export function WorkItemsPage() {
                       ? "没有匹配的待处理事项"
                       : "没有匹配的已忽略事项"
                     : visibility === "ACTIVE"
-                      ? "收件箱已清空"
+                      ? "暂无未忽略的待处理提醒"
                       : "没有已忽略的事项"}
               </h2>
               <p className="max-w-xs text-xs leading-relaxed text-muted-foreground">
@@ -901,9 +905,22 @@ export function WorkItemsPage() {
                   : dirty || effectiveTypeFilter !== "ALL"
                     ? "尝试调整搜索关键词、网站或类型筛选条件。"
                     : visibility === "ACTIVE"
-                      ? "所有收款对账、账本副本与回调通知均运转正常。"
-                      : "被忽略的提醒会保存在此处，随时可以恢复。"}
+                      ? "忽略只会隐藏提醒，原来的问题可能仍未解决。"
+                      : "未结束的提醒可以恢复，已结束的提醒只保留历史。"}
               </p>
+              {visibility === "ACTIVE" && !hasPrev && !dirty && effectiveTypeFilter === "ALL" && (
+                <>
+                  {!siteId && status?.ledger.last_success_at && (
+                    <p className="text-xs text-muted-foreground">最近成功同步 {preciseDateTime(status.ledger.last_success_at)}</p>
+                  )}
+                  <div className="flex flex-wrap justify-center gap-2">
+                    <Button type="button" variant="outline" size="sm" onClick={() => patchParams({ visibility: "IGNORED" })}>
+                      查看已忽略
+                    </Button>
+                    <Button variant="outline" size="sm" render={<Link to="/accounts" />}>查看收款账号</Button>
+                  </div>
+                </>
+              )}
               {hasPrev ? (
                 <div className="mt-2 flex items-center gap-2">
                   <Button
@@ -1056,7 +1073,7 @@ export function WorkItemsPage() {
                                   </span>
                                   {row.order_summary ? (
                                     <span className="shrink-0 text-xs font-semibold text-foreground tabular-nums">
-                                      {money(row.order_summary.payable_amount_cents)}
+                                      应付 {money(row.order_summary.payable_amount_cents)}
                                     </span>
                                   ) : row.ended ? (
                                     <Badge variant="outline" className="h-4 px-1 text-[10px]">
@@ -1371,7 +1388,7 @@ export function WorkItemsPage() {
                                 />
                                 {amountCents !== null && (
                                   <span className="shrink-0 text-sm font-semibold text-foreground tabular-nums">
-                                    {money(amountCents)}
+                                    应付 {money(amountCents)}
                                   </span>
                                 )}
                               </span>
@@ -1484,7 +1501,7 @@ export function WorkItemsPage() {
         open={ignoreAllOpen && !isPlaceholder}
         onOpenChange={setIgnoreAllOpen}
         title="忽略当前筛选的全部提醒"
-        description={`影响范围：${ignoreAllScopeParts.join(" · ")}${ignoreAllEstimate !== null ? `（共约 ${count(ignoreAllEstimate)} 条）` : `（当前页显示 ${rows.length} 条${hasNext ? "，含后续分页" : ""}）`}。忽略后仅隐藏待处理提醒，不修改底层订单、流水或异常状态，随时可在「已忽略」中恢复。`}
+        description={`影响范围：${ignoreAllScopeParts.join(" · ")}${ignoreAllEstimate !== null ? `（共约 ${count(ignoreAllEstimate)} 条）` : `（当前页显示 ${rows.length} 条${hasNext ? "，含后续分页" : ""}）`}。忽略后仅隐藏待处理提醒，不修改底层订单、流水或异常状态，未结束的提醒可在「已忽略」中恢复，已结束的仅保留历史。`}
         confirmLabel="确认全部忽略"
         destructive
         pending={busyKey === "batch-all"}

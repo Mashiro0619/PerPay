@@ -907,6 +907,11 @@ export type AdminOrderDetail = {
     refund_mark_history: Array<AdminRefundMarkEvent>;
     eligible_from: string;
     notification: OrderNotification;
+    latest_notification: {
+        event_type: 'PAYMENT_CONFIRMED' | 'PAYMENT_DISPUTED' | 'REFUND_UPDATED';
+        status: 'UNMATERIALIZED' | 'PENDING' | 'LEASED' | 'RETRY_WAIT' | 'ACKNOWLEDGED' | 'DEAD_LETTER';
+        completed_at: string | null;
+    } | null;
     events: Array<AdminOrderEvent>;
     reconciliation: AdminOrderReconciliation;
     created_at: string;

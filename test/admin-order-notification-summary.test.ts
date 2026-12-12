@@ -6,6 +6,7 @@ import { describe, it } from "node:test";
 import type { AppDatabase } from "../src/database/database.ts";
 import {
   adminOrderNotificationSummaries,
+  latestOrderNotification,
   type AdminOrderNotificationSummary,
 } from "../src/http/admin-order-notification-summary.ts";
 import type { ClaimedWebhookAttempt, CompleteWebhookAttemptInput } from "../src/notifications/store.ts";
@@ -38,6 +39,11 @@ describe("admin order notification summaries", () => {
       assert.deepEqual(summaries.get(paidWithoutTarget.orderId), expected("NOT_CONFIGURED", 0));
       assert.deepEqual(summaries.get(noEvent.orderId), expected("NO_EVENT", 0));
       assert.deepEqual(summaries.get(unmaterialized.orderId), expected("UNMATERIALIZED"));
+      assert.equal(latestOrderNotification(fixture.database, paidWithoutTarget.orderId), null);
+      assert.equal(latestOrderNotification(fixture.database, noEvent.orderId), null);
+      assert.deepEqual(latestOrderNotification(fixture.database, unmaterialized.orderId), {
+        event_type: "PAYMENT_CONFIRMED", status: "UNMATERIALIZED", completed_at: null,
+      });
       assert.equal(summaries.has(missingId), false);
       assert.equal(summaries.size, 4);
       assert.deepEqual(connection.prepare("SELECT total_changes() AS count").get(), before);
@@ -105,12 +111,18 @@ describe("admin order notification summaries", () => {
         actorId: "admin", reason: "disputed receipt", now: now + 2,
       });
       assertSummary(fixture, order.orderId, "UNMATERIALIZED", 2, 1);
+      assert.deepEqual(latestOrderNotification(fixture.database, order.orderId), {
+        event_type: "PAYMENT_DISPUTED", status: "UNMATERIALIZED", completed_at: null,
+      });
       assert.equal(fixture.webhooks.materialize(10, now + 3), 1);
       assertSummary(fixture, order.orderId, "PENDING", 2, 1);
       const disputed = claim(fixture, now + 3);
       assert.equal(disputed.event.eventType, "PAYMENT_DISPUTED");
       assertSummary(fixture, order.orderId, "LEASED", 2, 1);
       const dead = finish(fixture, disputed, "PERMANENT_FAILURE", now + 4);
+      assert.deepEqual(latestOrderNotification(fixture.database, order.orderId), {
+        event_type: "PAYMENT_DISPUTED", status: "DEAD_LETTER", completed_at: new Date(now + 4).toISOString(),
+      });
       assertSummary(fixture, order.orderId, "DEAD_LETTER", 2, 1);
       fixture.webhooks.replay({
         redeliveryId: randomUUID(), deliveryId: dead.deliveryId,
