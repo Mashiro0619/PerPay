@@ -123,6 +123,9 @@ export function registerEpayRoutes(app: Hono<AppEnvironment>, dependencies: AppD
         returnUrl = prepareReturnUrl(body.return_url, site.configuration.return_origin);
       } catch { throw new SettingsFieldError("return_url", "返回地址须符合已保存的 HTTPS 来源。"); }
       validateExportCallback(returnUrl, body.protocol, "return_url");
+      if (body.protocol !== "native" && new URL(notifyUrl).pathname === new URL(returnUrl).pathname) {
+        throw new SettingsFieldError("return_url", "易支付示例的通知与回跳须使用不同路径，请修改回跳地址或留空。");
+      }
     }
     const snapshot = epay.exportConfiguration(id, {
       protocol: body.protocol, siteRevision: body.site_revision, epayRevision: body.epay_revision,
