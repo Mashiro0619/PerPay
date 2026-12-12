@@ -284,7 +284,8 @@ function WorkspaceBrandSwitcher() {
               render={
                 <SidebarMenuButton
                   size="lg"
-                  aria-label={`${brandLabel}，切换工作区`}
+                  aria-label={`${brandLabel} ${brandSubtitle}`}
+                  aria-description="切换工作区"
                   className="data-popup-open:bg-sidebar-accent data-popup-open:text-sidebar-accent-foreground"
                 />
               }
@@ -444,7 +445,8 @@ function NavUser() {
                   render={
                     <SidebarMenuButton
                       size="lg"
-                      aria-label={`${username}，账户菜单`}
+                      aria-label={collapsed ? `${username} 实例管理员` : undefined}
+                      aria-description="账户菜单"
                       className="aria-expanded:bg-sidebar-accent"
                     />
                   }
@@ -864,12 +866,12 @@ function SiteHeader({
             variant="outline"
             size="sm"
             className="hidden h-8 gap-2 px-2.5 text-muted-foreground hover:text-foreground md:inline-flex"
-            aria-label={`快速搜索（${shortcutDisplay}）`}
+            aria-description="快速搜索"
             onClick={() => setCommandOpen(true)}
           >
             <SearchIcon className="size-3.5" aria-hidden="true" />
             <span className="text-xs">搜索…</span>
-            <Kbd aria-hidden="true" className="border bg-muted/50 text-[10px]">
+            <Kbd className="border bg-muted/50 text-[10px]">
               {shortcutDisplay}
             </Kbd>
           </Button>
