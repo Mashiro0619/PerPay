@@ -4,6 +4,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { it, type TestContext } from "node:test";
+import { IdentityService } from "../src/identity/service.ts";
 import { AppDatabase } from "../src/database/database.ts";
 import { createOperationalBackup, restoreOperationalBackup } from "../src/database/maintenance.ts";
 import { databaseMaintenanceLockPath } from "../src/database/maintenance-lock.ts";
@@ -20,6 +21,7 @@ async function fixture(context: TestContext, keepOpen = false) {
   const path = join(data, "perpay.sqlite3");
   const database = await AppDatabase.open(path, { masterKey });
   new RuntimeSettingsStore(database, masterKey).initialize();
+  await new IdentityService(database).setupAdmin("a-test-only-backup-password");
   let closed = false;
   const close = () => { if (!closed) { database.close(); closed = true; } };
   context.after(() => {

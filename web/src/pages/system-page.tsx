@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
+import { getSystemHealthBadges } from "@/lib/system-health";
 import { Link, useNavigate } from "react-router";
 import {
   AlertTriangleIcon,
@@ -70,7 +71,7 @@ import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
 import { statusKey, useWorkspace } from "@/context/workspace";
 import { triggerBlobDownload } from "@/lib/download";
-import { backupIntervalLabel, compactDateTime, count, dateTime, shortId } from "@/lib/format";
+import { backupIntervalLabel, compactDateTime, count, dateTime, preciseDateTime, shortId } from "@/lib/format";
 import { useOperationKey } from "@/lib/idempotency";
 import {
   BACKUP_ERROR_STAGE_LABEL,
@@ -91,13 +92,24 @@ function buildOneLineUpgradeCommand(version: string): string {
   return `sed -i 's|^x-perpay-image:.*|x-perpay-image: \\&perpay-image ghcr.io/mashiro0619/perpay:${version}|' docker-compose.yml && docker compose pull && docker compose up -d`;
 }
 
+function restoreUnavailable(file: ManagedBackupFile): string | null {
+  switch (file.restore_status) {
+    case "candidate": return file.sha256 ? null : "无法读取文件摘要";
+    case "incompatible": return `数据库 v${file.schema_version} 与当前版本不兼容，请使用匹配版本恢复`;
+    case "foreign_instance": return "属于其他实例";
+    case "uninitialized": return "初始化前的备份，没有管理员";
+    default: return "无法核验备份，请刷新列表后检查文件";
+  }
+}
+
 export function SystemPage() {
   const navigate = useNavigate();
   const { demoReadOnly, restoreHold, forceSignedOut } = useAuth();
   const { status, statusError, refetchStatus } = useWorkspace();
   const getOpKey = useOperationKey();
 
-  const [trackedJobId, setTrackedJobId] = useState<string | null>(null);
+  const [trackedJobId, setTrackedJobId] = useState<string | null>(restoreHold);
+  const [unknownJob, setUnknownJob] = useState<string | null>(null);
   const [trackedJob, setTrackedJob] = useState<MaintenanceJob | null>(null);
   const prevServerActiveRef = useRef<MaintenanceJob | null>(null);
   const [jobBusy, setJobBusy] = useState(false);
@@ -123,7 +135,6 @@ export function SystemPage() {
 
   const officialUpdateQuery = useQuery({
     queryKey: ["official-update", updateChannel],
-    placeholderData: keepPreviousData,
     enabled: !restoreHold,
     staleTime: 5 * 60_000,
     queryFn: ({ signal }) =>
@@ -133,15 +144,33 @@ export function SystemPage() {
   useEffect(() => {
     if (!trackedJobId) return;
     let alive = true;
-    let inFlight = false;
+    let failures = 0;
+    let timer: number;
     let activeController: AbortController | null = null;
     const poll = async () => {
-      if (inFlight || !alive) return;
-      inFlight = true;
+      if (!alive) return;
       activeController = new AbortController();
       try {
-        const job = await getMaintenanceJob(trackedJobId, activeController.signal);
+        const signal = activeController.signal;
+        const job = await getMaintenanceJob(trackedJobId, signal).catch(async (error: unknown) => {
+          if (!(error instanceof ApiError) || error.status !== 404) throw error;
+          const snapshot = await getMaintenanceState(signal);
+          if (!alive) return null;
+          queryClient.setQueryData(maintenanceKey, snapshot);
+          return [snapshot.active, snapshot.latest].find((item) => item?.id === trackedJobId) ?? null;
+        });
         if (!alive) return;
+        failures = 0;
+        if (!job) {
+          setTrackedJobId(null);
+          setTrackedJob(null);
+          setUnknownJob(trackedJobId);
+          setRestoreSessionHold(null);
+          void queryClient.invalidateQueries({ queryKey: ["backup-files"] });
+          void queryClient.invalidateQueries({ queryKey: statusKey });
+          return;
+        }
+        setUnknownJob(null);
         setTrackedJob(job);
         if (job.status === "SUCCEEDED" || job.status === "FAILED") {
           setTrackedJobId(null);
@@ -160,18 +189,26 @@ export function SystemPage() {
               queryClient.invalidateQueries({ queryKey: statusKey }),
             ]);
           }
+          return;
         }
-      } catch {
-        // Transient restart / network pause while maintenance runs.
-      } finally {
-        inFlight = false;
+      } catch (error) {
+        if (!alive) return;
+        if (error instanceof ApiError && error.status === 401) {
+          setTrackedJobId(null);
+          setTrackedJob(null);
+          void queryClient.invalidateQueries({ queryKey: maintenanceKey });
+          return;
+        }
+        failures++;
+        if (failures >= 3) setUnknownJob(trackedJobId);
       }
+      if (alive) timer = window.setTimeout(() => void poll(), Math.min(15_000, 1000 * 2 ** failures));
     };
-    const timer = window.setInterval(() => void poll(), 1000);
+    void poll();
     return () => {
       alive = false;
       activeController?.abort();
-      window.clearInterval(timer);
+      window.clearTimeout(timer);
     };
   }, [trackedJobId]);
 
@@ -206,7 +243,7 @@ export function SystemPage() {
       : serverLatestJob) ??
     null;
   const maintenanceRunning = isInFlightJob(activeJob);
-  const maintenanceActionBusy = jobBusy || maintenanceRunning;
+  const maintenanceActionBusy = jobBusy || maintenanceRunning || activeJob?.stage === "recovery_required";
   const requiresRelogin = maintenanceJobRequiresLogin(activeJob);
   const maintenanceUnauthorizedHold =
     restoreHold !== null &&
@@ -272,7 +309,7 @@ export function SystemPage() {
   };
 
   const handleConfirmRestore = async () => {
-    if (!restoreTarget?.sha256) return;
+    if (!restoreTarget?.sha256 || restoreUnavailable(restoreTarget)) return;
     setJobBusy(true);
     try {
       const controller = new AbortController();
@@ -406,12 +443,7 @@ export function SystemPage() {
       label: status.webhook.state,
       tone: "muted" as const,
     };
-    const waitingFirstBackup =
-      status.database.ok &&
-      status.backup.status !== "healthy" &&
-      status.backup.status !== "disabled" &&
-      status.backup.last_success_at === null &&
-      status.backup.last_error_at === null;
+    const waitingFirstBackup = getSystemHealthBadges(status).waitingFirstBackup;
     const dbBackupOk =
       status.database.ok &&
       (status.backup.status === "healthy" ||
@@ -426,6 +458,18 @@ export function SystemPage() {
           : { label: "备份异常", tone: "warning" as const };
 
     const backupFlags: string[] = [];
+    if (status.backup.status === "unavailable" || status.backup.last_error_stage === "state") {
+      backupFlags.push("无法读取备份状态，请检查备份卷、状态文件和备份服务日志");
+    }
+    const source = status.backup.source_status;
+    if (source && source !== "ready") backupFlags.push({
+      missing: "找不到源数据库，请检查数据卷挂载",
+      empty: "源数据库为空，请检查数据卷",
+      uninitialized: "等待创建管理员，尚未备份",
+      unreadable: "无法读取源数据库或实例标识",
+      uninitialized_backup: "最新快照创建于初始化前，等待首次有效备份",
+      first_backup_overdue: "首次备份已超时，请检查备份服务",
+    }[source]);
     if (status.backup.recovery_required) backupFlags.push("需要恢复检查");
     if (status.backup.clock_moved_backwards) backupFlags.push("检测到系统时钟回拨");
     if (status.backup.configuration_mismatch) backupFlags.push("备份配置与容器不一致");
@@ -515,6 +559,8 @@ export function SystemPage() {
         ok: dbBackupOk && backupFlags.length === 0,
         summaryItems: [
           status.database.ok ? "数据库正常" : "数据库连接失败",
+          ...(status.backup.last_success_at ? [`最近备份 ${dateTime(status.backup.last_success_at)}`] : []),
+          ...(status.backup.content_verified_at ? [`内容核验 ${dateTime(status.backup.content_verified_at)}`] : []),
           ...(status.backup.status === "disabled"
             ? ["自动备份未启用"]
             : status.backup_policy
@@ -546,6 +592,7 @@ export function SystemPage() {
         id: "name",
         header: "备份文件",
         cell: (f) => (
+          <div className="flex flex-col gap-1">
           <span className="inline-flex max-w-[300px] items-center gap-2 font-mono text-xs font-medium">
             <span className="truncate" title={f.name}>
               {f.name}
@@ -556,6 +603,8 @@ export function SystemPage() {
               </Badge>
             )}
           </span>
+          {restoreUnavailable(f) && <span className="text-xs text-warning-foreground">{restoreUnavailable(f)}</span>}
+          </div>
         ),
       },
       {
@@ -640,7 +689,7 @@ export function SystemPage() {
                       </DropdownMenuItem>
                       {canMutate && (
                         <DropdownMenuItem
-                          disabled={maintenanceActionBusy}
+                          disabled={maintenanceActionBusy || Boolean(restoreUnavailable(f))}
                           onClick={() => setRestoreTarget(f)}
                         >
                           <RotateCcwIcon aria-hidden="true" />
@@ -685,6 +734,23 @@ export function SystemPage() {
         status.backup.clock_moved_backwards ||
         status.backup.configuration_mismatch),
   );
+
+  if (activeJob?.stage === "recovery_required") {
+    return (
+      <PageShell width="xl">
+        <Alert variant="destructive">
+          <AlertTriangleIcon aria-hidden="true" />
+          <AlertTitle>维护失败，服务未恢复</AlertTitle>
+          <AlertDescription className="wrap-anywhere">
+            <p>{activeJob.error ?? activeJob.message}</p>
+            <p>任务编号 {activeJob.id}</p>
+            {activeJob.result?.safety_backup_name && <p>已保留安全备份 {activeJob.result.safety_backup_name}</p>}
+            <p>请检查应用日志和磁盘状态，排除故障后重启 PerPay。核对订单和通知后再恢复接单，请勿重复提交恢复。</p>
+          </AlertDescription>
+        </Alert>
+      </PageShell>
+    );
+  }
 
   return (
     <PageShell width="xl">
@@ -750,10 +816,18 @@ export function SystemPage() {
           </AlertDescription>
         </Alert>
       )}
+      {unknownJob && (
+        <Alert variant="destructive">
+          <AlertTitle>上次维护结果未知</AlertTitle>
+          <AlertDescription className="wrap-anywhere">
+            暂时无法确认任务 {unknownJob} 的结果。请核对最新备份、系统状态和服务日志，避免重复操作。
+          </AlertDescription>
+        </Alert>
+      )}
       {maintenanceUnauthorizedHold && (
         <Alert variant="destructive">
           <AlertTriangleIcon aria-hidden="true" />
-          <AlertTitle>登录会话已因数据库恢复失效</AlertTitle>
+          <AlertTitle>登录会话已失效，恢复结果待核对</AlertTitle>
           <AlertDescription>
             当前无法读取维护任务状态，请重新登录以继续操作。
           </AlertDescription>
@@ -763,7 +837,7 @@ export function SystemPage() {
               size="xs"
               onClick={() => {
                 setRestoreSessionHold(null);
-                forceSignedOut("数据库恢复已完成，请重新登录。");
+                forceSignedOut("登录会话已失效，请重新登录并核对恢复结果。");
                 void navigate("/login", { replace: true });
               }}
             >
@@ -808,7 +882,8 @@ export function SystemPage() {
                 type="button"
                 size="xs"
                 onClick={() => {
-                  forceSignedOut("数据库恢复已完成，请重新登录。");
+                  setRestoreSessionHold(null);
+                  forceSignedOut(activeJob.status === "SUCCEEDED" ? "数据库恢复已完成，请重新登录。" : "数据库恢复失败，请重新登录并核对数据。");
                   void navigate("/login", { replace: true });
                 }}
               >
@@ -1062,6 +1137,7 @@ export function SystemPage() {
                   </span>
                   {f.sha256 && <CopyText subtle value={f.sha256} truncate className="text-xs" />}
                 </div>
+                {restoreUnavailable(f) && <span className="text-xs text-warning-foreground">{restoreUnavailable(f)}</span>}
               </div>
             )}
             renderMobileActions={(f) => (
@@ -1086,7 +1162,7 @@ export function SystemPage() {
                       type="button"
                       variant="outline"
                       size="xs"
-                      disabled={!f.sha256 || maintenanceActionBusy}
+                      disabled={Boolean(restoreUnavailable(f)) || maintenanceActionBusy}
                       onClick={() => setRestoreTarget(f)}
                     >
                       <RotateCcwIcon data-icon="inline-start" aria-hidden="true" />
@@ -1125,12 +1201,17 @@ export function SystemPage() {
         open={restoreTarget !== null}
         onOpenChange={(o) => !o && setRestoreTarget(null)}
         title="恢复数据库备份"
-        description={`将把当前数据库替换为 ${restoreTarget?.name ?? ""}。系统会先自动保存一份安全快照；恢复完成后需重新登录。`}
-        confirmLabel="确认恢复"
+        description={`整库将回到北京时间 ${restoreTarget ? preciseDateTime(restoreTarget.created_at) : ""}。此后新增或修改的订单、流水、配置和通知状态都将回退。支付宝实际收款和商户已发货的商品不会撤回。`}
+        confirmLabel="确认回退整库"
         destructive
         pending={jobBusy}
         onConfirm={handleConfirmRestore}
-      />
+      >
+        <p className="wrap-anywhere font-mono text-xs">{restoreTarget?.name}</p>
+        <p className="text-sm leading-relaxed">
+          请先暂停接单并保留最新账单。在线预检通过后，系统将暂停服务并保存安全快照。恢复后请重新登录，核对期间的收款、发货和待发通知。
+        </p>
+      </ConfirmDialog>
 
       <ConfirmDialog
         open={deleteBackupTarget !== null}

@@ -183,6 +183,7 @@ jobs:
           test "$(docker inspect --format '{{.HostConfig.ReadonlyRootfs}}' "$backup_container")" = true
           test "$(docker inspect --format '{{join .HostConfig.CapDrop ","}}' "$backup_container")" = ALL
           test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$backup_container")" = none
+          compose exec -T backup node dist/backup/runner.js probe | jq -e '.ok == true' >/dev/null
           compose exec -T backup node dist/backup/runner.js health | jq -e '.ok == true' >/dev/null
 
           compose exec -T app node --input-type=module -e \

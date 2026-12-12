@@ -7,6 +7,7 @@ import { it, type TestContext } from "node:test";
 import { runBackupCommand } from "../src/backup/runner.ts";
 import { AppDatabase } from "../src/database/database.ts";
 import { RuntimeSettingsStore } from "../src/settings/store.ts";
+import { IdentityService } from "../src/identity/service.ts";
 
 const syntheticSecret = "synthetic-private-configuration-value";
 
@@ -41,7 +42,12 @@ it("scheduled state-read failures expose protected metadata reasons", { timeout:
   const { data, backups } = directories(context);
   const key = Buffer.alloc(32, 0x54);
   const database = await AppDatabase.open(join(data, "perpay.sqlite3"), { masterKey: key });
-  try { new RuntimeSettingsStore(database, key).initialize(); } finally { database.close(); }
+  try {
+    new RuntimeSettingsStore(database, key).initialize();
+    const identity = new IdentityService(database);
+    await identity.initialize();
+    await identity.setupAdmin("a-test-only-backup-password");
+  } finally { database.close(); }
   writeFileSync(join(backups, "perpay-local-backup-state.json"), `{${syntheticSecret}`, { mode: 0o600 });
   const logs: Record<string, unknown>[] = [];
   context.mock.method(process.stderr, "write", (chunk: string | Uint8Array) => {

@@ -15,6 +15,7 @@ const SAFE_MESSAGE_PATTERNS: readonly RegExp[] = [
   /^(?:(?:operational )?backup(?: artifact)? SHA-256 does not match the expected value|published backup SHA-256 differs from the online backup result)$/,
   /^(?:backup belongs to another application instance|application instance identity changed|backup repository verification does not match the new recovery point)$/,
   /^(?:PERPAY_MASTER_KEY does not match this database or its key guard is damaged|deployment master key is required to restore a backup(?:; set PERPAY_MASTER_KEY or PERPAY_SECRETS_DIR\/master-key)?|restore master key must contain exactly 32 bytes)$/,
+  /^selected backup has no administrator$/,
   /^selected backup (?:does not contain|is missing) (?:a|its) runtime master key guard$|^selected backup is missing a valid instance identity$/,
   /^(?:backup |backup restore |restore )configuration validation failed: (?:secrets\/master-key (?:is missing|must be a private ordinary file|must contain 64 hexadecimal characters)|PERPAY_MASTER_KEY must contain 64 hexadecimal characters|set PERPAY_MASTER_KEY or PERPAY_SECRETS_DIR\/master-key|data and backup directories must be separate|PERPAY_BACKUP_DIR must not be empty)$/,
   /^(?:application database is still owned; stop the app service before restore|another process already owns the database lease|(?:application database|operational backup) contains a live application lease|backup contains an application lease)$/,

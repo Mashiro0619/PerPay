@@ -84,7 +84,7 @@ export function inspectComposeContract(source) {
   array(backup.command, ["node", "dist/backup/runner.js", "schedule"], "Compose backup.command");
   if (JSON.stringify(backup.depends_on) !== JSON.stringify({ app: { condition: "service_healthy" } })) throw new Error("Compose backup must wait for the healthy app service");
   checkCommon(backup, "backup", "none");
-  array(backup.healthcheck.test, ["CMD", "node", "dist/backup/runner.js", "health"], "Compose backup.healthcheck.test");
+  array(backup.healthcheck.test, ["CMD", "node", "dist/backup/runner.js", "probe"], "Compose backup.healthcheck.test");
   if (backup.healthcheck.interval !== "5m" || backup.healthcheck.timeout !== "10s" || backup.healthcheck.start_period !== "10m" || backup.healthcheck.retries !== 3) throw new Error("Compose backup healthcheck settings are unsafe");
   checkLogging(backup.logging, "Compose backup.logging");
 

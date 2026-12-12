@@ -428,7 +428,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   const probeOperations = new HealthProbeCache<OperationalSummaries>();
   const adminFrontend = loadAdminFrontend();
   const updateChecker = dependencies.updateChecker ?? new OfficialUpdateChecker();
-  const backupCatalog = createBackupCatalogProvider(dependencies.config.backupDir);
+  const backupCatalog = createBackupCatalogProvider(dependencies.config.backupDir, dependencies.database.instanceId());
 
   app.use("*", async (context, next) => {
     const supplied = context.req.header("x-request-id");
@@ -932,11 +932,12 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
 
   app.get("/api/admin/v1/maintenance/jobs", adminSession, context => {
     if (!dependencies.maintenance) throw new MaintenanceError(503, "maintenance_unavailable", "维护服务尚未启动");
-    return context.json({ data: dependencies.maintenance.state() });
+    const state = dependencies.maintenance.state();
+    return context.json({ data: { active: state.active, latest: authenticatedJob(state.latest) } });
   });
   app.get("/api/admin/v1/maintenance/jobs/:id", adminSession, context => {
     if (!dependencies.maintenance) throw new MaintenanceError(503, "maintenance_unavailable", "维护服务尚未启动");
-    return context.json({ data: dependencies.maintenance.get(context.req.param("id")) });
+    return context.json({ data: authenticatedJob(dependencies.maintenance.get(context.req.param("id"))) });
   });
   app.post("/api/admin/v1/maintenance/jobs", adminSession, async context => {
     requireSameOrigin(context, dependencies.config.publicOrigin);
@@ -3554,6 +3555,12 @@ function isBackgroundHealthDegraded(health: {
     (health.lastErrorCode !== null && !compensationProgress) ||
     health.consecutiveFailures > 0
   );
+}
+
+// The old session's short-lived receipt is served by MaintenanceController before this route.
+function authenticatedJob(job: import("../maintenance/model.ts").MaintenanceJob | null) {
+  if (!job?.result?.requires_login) return job;
+  return { ...job, result: { ...job.result, requires_login: false } };
 }
 
 async function currentBackupHealth(dependencies: AppDependencies) {

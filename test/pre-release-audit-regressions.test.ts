@@ -1022,6 +1022,9 @@ describe("pre-release audit regressions", () => {
     const dbPath = join(dataDir, "perpay.sqlite3");
 
     const db = await AppDatabase.open(dbPath, { masterKey: keyMaster });
+    const identity = new IdentityService(db);
+    await identity.initialize();
+    await identity.setupAdmin(HTTP_TEST_ADMIN_PASSWORD);
     new RuntimeSettingsStore(db, keyMaster).initialize();
     db.close();
 
@@ -1807,6 +1810,7 @@ describe("pre-release audit regressions", () => {
     const dataDir = tempDir("perpay-reg-bad-date-data-");
     const backupDir = tempDir("perpay-reg-bad-date-bak-");
     const db = await AppDatabase.open(join(dataDir, "perpay.sqlite3"), { masterKey: keyMaster });
+    await new IdentityService(db).setupAdmin(HTTP_TEST_ADMIN_PASSWORD);
     db.write((connection) => {
       ensureRuntimeMasterKeyGuard(connection, new RuntimeSecretCipher(keyMaster, db.instanceId()));
     });
@@ -1853,6 +1857,9 @@ describe("pre-release audit regressions", () => {
     const dataDir = tempDir("perpay-reg-health-parity-data-");
     const backupDir = tempDir("perpay-reg-health-parity-bak-");
     const db = await AppDatabase.open(join(dataDir, "perpay.sqlite3"), { masterKey: keyMaster });
+    const identity = new IdentityService(db);
+    await identity.initialize();
+    await identity.setupAdmin(HTTP_TEST_ADMIN_PASSWORD);
     db.write((connection) => {
       ensureRuntimeMasterKeyGuard(connection, new RuntimeSecretCipher(keyMaster, db.instanceId()));
     });
