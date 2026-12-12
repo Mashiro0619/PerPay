@@ -61,6 +61,34 @@ describe("CheckoutStudio 1:1 workbench", () => {
     vi.restoreAllMocks();
   });
 
+  it("preserves hidden legacy copy through other edits without hiding the required payment guidance", async () => {
+    const user = userEvent.setup();
+    const { container } = render(<StudioHarness initial={{
+      checkout_show_countdown: false,
+      checkout_show_amount_adjustment: false,
+      checkout_adjustment_hint: "旧版尾数说明",
+      checkout_show_payment_instructions: false,
+      checkout_payment_instructions: "旧版付款指引",
+    }} />);
+    await user.click(screen.getByRole("button", { name: /沉浸展台/ }));
+    await user.click(screen.getByRole("tab", { name: "内容" }));
+    const preview = container.querySelector("[data-preview-viewport]")!;
+    expect(preview.querySelector("[data-checkout-payment-instructions]")).toHaveTextContent("¥99.01");
+    expect(preview.querySelector("[data-checkout-amount-hint]")).toHaveTextContent("¥0.01");
+    expect(preview.querySelector("[data-countdown]")).not.toBeNull();
+    expect(preview).not.toHaveTextContent("旧版");
+    expect(screen.getByLabelText("尾数微调说明")).toHaveValue("旧版尾数说明");
+    expect(screen.getByLabelText("扫码指引")).toHaveValue("旧版付款指引");
+    expect(screen.getByLabelText("扫码指引")).toBeDisabled();
+    fireEvent.click(preview.querySelector('[data-studio-target="instructions"]')!);
+    expect(screen.queryByLabelText("快捷修改扫码指引")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("switch", { name: "显示自定义扫码指引" }));
+    expect(preview).toHaveTextContent("旧版付款指引");
+    expect(preview).not.toHaveTextContent("旧版尾数说明");
+    await user.click(screen.getByRole("switch", { name: "显示自定义尾数说明" }));
+    expect(preview).toHaveTextContent("旧版尾数说明");
+  });
+
   it("drives real CheckoutApp live across 8 layouts, presets, Undo/Redo, colors, custom CSS, block composer & canvas dock", async () => {
     const user = userEvent.setup();
     const { container } = render(<StudioHarness />);
@@ -75,6 +103,14 @@ describe("CheckoutStudio 1:1 workbench", () => {
     await user.click(screen.getByRole("button", { name: /沉浸展台/ }));
     expect(checkoutPage()).toHaveAttribute("data-desktop-layout", "showcase");
     expect(checkoutPage()).toHaveAttribute("data-amount-emphasis", "hero");
+    expect(screen.getByRole("button", { name: /沉浸展台/ })).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("tab", { name: "风格" }));
+    await user.click(screen.getByRole("switch", { name: "按钮全圆角胶囊造型" }));
+    await user.click(screen.getByRole("tab", { name: "模板" }));
+    const modified = screen.getByRole("button", { name: /沉浸展台/ });
+    expect(modified).toHaveAttribute("aria-pressed", "false");
+    expect(modified).toHaveTextContent("已改 1 项");
+    await user.click(modified);
 
     await user.click(screen.getByRole("button", { name: /支付宝立牌/ }));
     expect(checkoutPage()).toHaveAttribute("data-desktop-layout", "cashier");
@@ -246,7 +282,7 @@ describe("CheckoutStudio 1:1 workbench", () => {
     expect(onSave).not.toHaveBeenCalled();
     expect(onBlockedSave).toHaveBeenCalledTimes(1);
 
-    await user.click(screen.getByRole("button", { name: "放弃" }));
+    await user.click(screen.getByRole("button", { name: "放弃草稿" }));
     expect(container.querySelector('[data-rail-error-dot="code"]')).toBeNull();
     expect(screen.getByRole("button", { name: "保存" })).toBeEnabled();
 
@@ -294,6 +330,9 @@ describe("CheckoutTemplateMenu safety, JSON import & 409 recovery", () => {
       checkout_show_product_name: true,
       checkout_logo_png_base64: "iVBORw0KGgoAAAANSUhEUg==",
       checkout_brand_accent: "emerald",
+      checkout_auto_return_seconds: null,
+      checkout_notice: "本站公告",
+      checkout_theme_id: "existing-theme",
     });
     const basePolicy = {
       orders: { order_ttl_seconds: 900, amount_offset_maximum_cents: 99 },
@@ -303,6 +342,8 @@ describe("CheckoutTemplateMenu safety, JSON import & 409 recovery", () => {
         checkout_show_product_name: true,
         checkout_logo_png_base64: null,
         checkout_brand_accent: "indigo",
+        checkout_auto_return_seconds: 3,
+        checkout_notice: "默认公告",
       }),
     };
 
@@ -370,6 +411,9 @@ describe("CheckoutTemplateMenu safety, JSON import & 409 recovery", () => {
     expect(onApply).toHaveBeenCalledTimes(1);
     const applied = onApply.mock.calls[0]![0] as SiteCheckoutDisplay;
     expect(applied.checkout_brand_accent).toBe("indigo");
+    expect(applied.checkout_notice).toBe("本站公告");
+    expect(applied.checkout_auto_return_seconds).toBeNull();
+    expect(applied.checkout_theme_id).toBe("existing-theme");
     expect(applied.checkout_logo_png_base64).toBe("iVBORw0KGgoAAAANSUhEUg==");
 
     // 2. JSON theme import applies layout/color while preserving site name & logo.
@@ -393,6 +437,7 @@ describe("CheckoutTemplateMenu safety, JSON import & 409 recovery", () => {
     expect(imported.checkout_desktop_layout).toBe("receipt");
     expect(imported.checkout_brand_color).toBe("#0ea5e9");
     expect(imported.checkout_name).toBe("星辰商店");
+    expect(imported.checkout_theme_id).toBe("existing-theme");
     expect(imported.checkout_logo_png_base64).toBe("iVBORw0KGgoAAAANSUhEUg==");
 
     // 3. Saving as defaults recovers cleanly from a 409 stale revision without closing the dialog.

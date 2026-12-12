@@ -4284,6 +4284,37 @@ paths:
                 $ref: "#/components/schemas/ErrorEnvelope"
         "409":
           $ref: "#/components/responses/SettingsConflict"
+  /api/admin/v1/checkout-themes/{themeId}/sync-preview:
+    get:
+      tags:
+        - Admin Settings
+      operationId: previewCheckoutThemeSync
+      summary: List bound websites and the visual settings that synchronization will replace
+      security:
+        - AdminSessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - name: themeId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$'
+      responses:
+        "200":
+          description: Current revision and per-site changes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckoutThemeSyncPreviewEnvelope"
+        "401":
+          $ref: "#/components/responses/AdminUnauthorized"
+        "404":
+          description: Checkout theme not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
   /api/admin/v1/checkout-themes/{themeId}/sync:
     post:
       tags:
@@ -4311,11 +4342,14 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [revision]
+              required: [revision, preview_token]
               properties:
                 revision:
                   type: integer
                   minimum: 0
+                preview_token:
+                  type: string
+                  pattern: '^[0-9a-f]{64}$'
       responses:
         "200":
           description: Synced checkout theme result
@@ -4427,6 +4461,7 @@ paths:
         - Admin Settings
       operationId: uploadAdminCheckoutAsset
       summary: Upload or replace a checkout visual asset (PNG or static WebP)
+      description: Publishes immediately. Check the owner's own version even when a theme asset is visible.
       security:
         - AdminSessionCookie: []
           AdminCsrfCookie: []
@@ -4434,6 +4469,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/RequestId"
         - $ref: "#/components/parameters/AdminOrigin"
+        - $ref: "#/components/parameters/ExpectedCheckoutAssetVersion"
         - name: ownerType
           in: path
           required: true
@@ -4477,6 +4513,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          $ref: "#/components/responses/CheckoutAssetConflict"
         "413":
           $ref: "#/components/responses/TooLarge"
         "415":
@@ -4495,6 +4533,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/RequestId"
         - $ref: "#/components/parameters/AdminOrigin"
+        - $ref: "#/components/parameters/ExpectedCheckoutAssetVersion"
         - name: ownerType
           in: path
           required: true
@@ -4527,6 +4566,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          $ref: "#/components/responses/CheckoutAssetConflict"
+        "422":
+          $ref: "#/components/responses/SettingsValidationFailed"
   /api/admin/v1/settings/site-defaults:
     get:
       tags:
@@ -7586,6 +7629,12 @@ components:
       required: true
       schema:
         $ref: '#/components/schemas/ResourceId'
+    ExpectedCheckoutAssetVersion:
+      name: expected_version
+      in: query
+      required: true
+      description: Use the own version from the asset list, or none when this owner has no override. A stale write leaves the asset unchanged.
+      schema: { type: string, pattern: '^(none|[0-9a-f]{12})$' }
     AdminOrigin:
       name: Origin
       in: header
@@ -12583,6 +12632,7 @@ components:
         - checkout_theme_limit_exceeded
         - checkout_asset_not_found
         - checkout_asset_invalid
+        - checkout_asset_version_conflict
         - checkout_asset_owner_not_found
         - csrf_invalid
         - duplicate_json_key
@@ -13643,6 +13693,7 @@ components:
           $ref: "#/components/schemas/CheckoutAssetMetadata"
     CheckoutThemeConfig:
       type: object
+      description: Visual settings only. Text, support contacts, navigation and payment instructions belong to the website.
       additionalProperties: false
       properties:
         checkout_theme_mode: { type: string, enum: [system, light, dark] }
@@ -13673,57 +13724,37 @@ components:
         checkout_banner_height: { type: string, enum: [sm, md, lg] }
         checkout_banner_align: { type: string, enum: [left, center] }
         checkout_custom_css: { type: [string, "null"], maxLength: 4000 }
-        checkout_support_qr_label: { type: [string, "null"], maxLength: 30 }
-        checkout_locale: { type: string, enum: [auto, zh-CN, zh-TW, en] }
-        checkout_show_locale_toggle: { type: boolean }
-        checkout_auto_return_seconds: { type: [integer, "null"], minimum: 3, maximum: 30 }
-        checkout_subtitle: { type: [string, "null"], maxLength: 60 }
-        checkout_help_label: { type: [string, "null"], maxLength: 24 }
-        checkout_show_brand: { type: boolean }
-        checkout_show_product_name: { type: boolean }
-        checkout_show_merchant_order_no: { type: boolean }
-        checkout_show_countdown: { type: boolean }
-        checkout_show_amount_adjustment: { type: boolean }
-        checkout_show_alipay_launch: { type: boolean }
-        checkout_show_theme_toggle: { type: boolean }
-        checkout_show_payment_instructions: { type: boolean }
-        checkout_show_expired_detail: { type: boolean }
-        checkout_show_disputed_detail: { type: boolean }
-        checkout_show_closed_detail: { type: boolean }
-        checkout_payment_instructions: { type: [string, "null"], maxLength: 200 }
-        checkout_adjustment_hint: { type: [string, "null"], maxLength: 200 }
-        checkout_notice: { type: [string, "null"], maxLength: 200 }
-        checkout_notice_tone: { type: string, enum: [info, warning, danger, success] }
-        checkout_trust_badges:
-          type: array
-          maxItems: 3
-          items: { type: string, maxLength: 20 }
-        checkout_pay_heading: { type: [string, "null"], maxLength: 32 }
-        checkout_query_button_label: { type: [string, "null"], maxLength: 24 }
-        checkout_footer_text: { type: [string, "null"], maxLength: 120 }
-        checkout_highlights:
-          type: array
-          maxItems: 5
-          items: { type: string, maxLength: 60 }
-        checkout_faq:
-          type: array
-          maxItems: 4
-          items:
-            $ref: "#/components/schemas/CheckoutFaqItem"
-        checkout_confirmed_guide:
-          anyOf:
-            - $ref: "#/components/schemas/CheckoutConfirmedGuide"
-            - type: "null"
         checkout_summary_blocks:
           type: array
           items: { type: string, enum: [notice, order_meta, breakdown, highlights, trust_badges, faq] }
         checkout_payment_blocks:
           type: array
           items: { type: string, enum: [header, amount, qr, instructions, actions] }
-        checkout_confirmed_detail: { type: [string, "null"], maxLength: 200 }
-        checkout_expired_detail: { type: [string, "null"], maxLength: 200 }
-        checkout_disputed_detail: { type: [string, "null"], maxLength: 200 }
-        checkout_closed_detail: { type: [string, "null"], maxLength: 200 }
+    CheckoutThemeSyncPreviewEnvelope:
+      type: object
+      additionalProperties: false
+      required: [data]
+      properties:
+        data:
+          type: object
+          additionalProperties: false
+          required: [revision, preview_token, sites]
+          properties:
+            revision: { type: integer, minimum: 0 }
+            preview_token: { type: string, pattern: '^[0-9a-f]{64}$' }
+            sites:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required: [client_id, name, revision, changed_fields]
+                properties:
+                  client_id: { type: string }
+                  name: { type: string }
+                  revision: { type: integer, minimum: 0 }
+                  changed_fields:
+                    type: array
+                    items: { type: string }
     CheckoutThemeSnapshot:
       type: object
       additionalProperties: false
@@ -13804,11 +13835,16 @@ components:
           $ref: "#/components/schemas/CheckoutThemeConfig"
         clone_assets_from:
           type: object
+          description: Copy only the banner and background, preferring the owner's images over the selected theme.
           additionalProperties: false
           required: [owner_type, owner_id]
           properties:
             owner_type: { type: string, enum: [site, theme, defaults] }
             owner_id: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$' }
+            inherit_theme_id:
+              type: [string, "null"]
+              description: Theme selected in the draft. Use null to disable inheritance.
+              pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$'
     UpdateCheckoutThemeRequest:
       type: object
       additionalProperties: false
@@ -13819,10 +13855,13 @@ components:
         description: { type: [string, "null"], maxLength: 120 }
         theme_config:
           $ref: "#/components/schemas/CheckoutThemeConfig"
-        sync_bound_sites:
-          type: boolean
-          default: false
   responses:
+    CheckoutAssetConflict:
+      description: The asset changed after it was loaded. Reload before choosing a new change.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
     AdminOperationConflict:
       description: Operation UUID reuse, stale mark version, ineligible order, or an ended reminder.
       content:

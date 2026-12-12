@@ -17,6 +17,7 @@ import {
   type ParsedCheckoutAssetImage,
 } from "../shared/checkout-asset.ts";
 import {
+  CHECKOUT_THEME_FIELD_LABELS,
   CHECKOUT_THEME_ID_PATTERN,
   type CheckoutThemeConfig,
 } from "../shared/checkout-display.ts";
@@ -38,12 +39,11 @@ export const checkoutAssetOwnerIdSchema = z
   .string()
   .regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/, "素材归属 ID 格式无效。");
 
-export const checkoutThemeConfigSchema = z
-  .object({
-    ...checkoutThemeConfigShape,
-    checkout_show_product_name: z.boolean().optional(),
-  })
-  .strict();
+// Older stored themes may contain site content. Strip it on read, including before sync.
+export const checkoutThemeConfigSchema = z.object(checkoutThemeConfigShape).pick(
+  Object.fromEntries(Object.keys(CHECKOUT_THEME_FIELD_LABELS).map((key) => [key, true])) as
+    Record<keyof CheckoutThemeConfig, true>,
+);
 
 export const createCheckoutThemeInputSchema = z
   .object({
@@ -56,6 +56,7 @@ export const createCheckoutThemeInputSchema = z
       .object({
         owner_type: checkoutAssetOwnerTypeSchema,
         owner_id: checkoutAssetOwnerIdSchema,
+        inherit_theme_id: checkoutThemeIdSchema.nullable().optional(),
       })
       .strict()
       .optional(),
@@ -70,13 +71,13 @@ export const updateCheckoutThemeInputSchema = z
       CHECKOUT_THEME_DESCRIPTION_MAX_LENGTH,
     ).default(null),
     theme_config: checkoutThemeConfigSchema,
-    sync_bound_sites: z.boolean().default(false),
   })
   .strict();
 
 export const syncCheckoutThemeInputSchema = z
   .object({
     revision: z.number().int().nonnegative(),
+    preview_token: z.string().regex(/^[0-9a-f]{64}$/),
   })
   .strict();
 

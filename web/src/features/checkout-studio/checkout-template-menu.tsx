@@ -53,7 +53,6 @@ import {
   parseCheckoutThemeJson,
   type SiteCheckoutDisplay,
 } from "../../../../src/shared/checkout-display";
-import { CHECKOUT_LOCALE_LABELS } from "../../../../src/shared/checkout-i18n";
 import { normalizeSiteDisplay } from "./normalize-display";
 
 type TemplateModal = "copy-site" | "apply-defaults" | "save-defaults" | "import-json" | null;
@@ -64,7 +63,7 @@ function mergeDisplayTemplate(
   options: { includeLogo: boolean; includeIdentity: boolean },
 ): SiteCheckoutDisplay {
   return {
-    ...source,
+    ...applyCheckoutThemeConfigToDisplay(target, source),
     checkout_logo_png_base64: options.includeLogo
       ? source.checkout_logo_png_base64
       : target.checkout_logo_png_base64,
@@ -84,7 +83,6 @@ function DisplaySummaryBadges({ display }: { display: SiteCheckoutDisplay }) {
     display.checkout_brand_color ??
     CHECKOUT_BRAND_ACCENT_LABELS[display.checkout_brand_accent] ??
     display.checkout_brand_accent;
-  const locale = CHECKOUT_LOCALE_LABELS[display.checkout_locale] ?? display.checkout_locale;
   return (
     <div className="flex flex-wrap items-center gap-1.5">
       <Badge variant="outline" className="text-[11px]">
@@ -92,9 +90,6 @@ function DisplaySummaryBadges({ display }: { display: SiteCheckoutDisplay }) {
       </Badge>
       <Badge variant="outline" className="text-[11px]">
         主题色：{accent}
-      </Badge>
-      <Badge variant="outline" className="text-[11px]">
-        语言：{locale}
       </Badge>
       <Badge variant="outline" className="text-[11px]">
         {display.checkout_logo_png_base64 ? "含自定义 Logo" : "默认图标"}
@@ -171,13 +166,13 @@ export function CheckoutTemplateMenu({
   };
 
   const handleExportJson = () => {
-    const content = exportCheckoutThemeJson(currentDisplay, currentDisplay.checkout_name);
+    const content = exportCheckoutThemeJson(currentDisplay);
     const slug = (currentSiteId ?? "checkout-theme").replace(/[^A-Za-z0-9._-]/g, "_");
     triggerBlobDownload(
       new Blob([content], { type: "application/json;charset=utf-8" }),
       `perpay-theme-${slug}.json`,
     );
-    toast.add({ title: "已导出收银台主题 JSON", type: "success" });
+    toast.add({ title: "已导出外观设置，不含图片、文案和链接", type: "success" });
   };
 
   const handleImportJsonFile = async (file: File | undefined) => {
@@ -197,11 +192,11 @@ export function CheckoutTemplateMenu({
       setJsonError(parsed.error);
       return;
     }
-    const next = applyCheckoutThemeConfigToDisplay(currentDisplay, parsed.config, null);
+    const next = applyCheckoutThemeConfigToDisplay(currentDisplay, parsed.config);
     onApply(next);
     toast.add({
       title: parsed.name ? `已导入主题「${parsed.name}」` : "已导入 JSON 主题配置",
-      description: "已载入草稿并保留当前站点名称、Logo 与帮助链接。",
+      description: "仅载入外观，保留当前网站的图片、文案、链接和主题绑定。",
       type: "success",
     });
     setModal(null);
@@ -423,7 +418,7 @@ export function CheckoutTemplateMenu({
                 : activeModal === "apply-defaults"
                   ? "从全局「查账与默认」配置载入收银台外观模板到当前草稿。"
                   : activeModal === "import-json"
-                    ? "选择之前导出的 JSON 主题文件或直接粘贴内容，导入时会自动保留站点名称与 Logo。"
+                    ? "选择主题 JSON 文件或粘贴内容。只导入外观，不更改图片、客服、文案、跳转和主题绑定。"
                     : "仅更新全局默认收银台外观，不影响其他已创建网站的现有配置。"}
             </DialogDescription>
           </DialogHeader>

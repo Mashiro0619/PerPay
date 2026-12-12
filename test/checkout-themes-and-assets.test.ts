@@ -11,6 +11,7 @@ import { createApp } from "../src/http/app.ts";
 import { renderCollectionCodeSvg } from "../src/http/web/collection-code.ts";
 import { createOrderRequestSchema } from "../src/orders/model.ts";
 import {
+  applyCheckoutThemeConfigToDisplay,
   DEFAULT_SITE_CHECKOUT_DISPLAY_EXTRAS,
   exportCheckoutThemeJson,
   extractCheckoutThemeConfig,
@@ -383,6 +384,9 @@ describe("checkout custom color calibration & theme JSON", () => {
         checkout_logo_png_base64: "AAAA",
         checkout_desktop_layout: "banner",
         checkout_brand_color: "#7c3aed",
+        checkout_auto_return_seconds: 3,
+        checkout_notice: "来源网站公告",
+        checkout_confirmed_guide: { title: "来源网站", body: null, cta_label: "领取", cta_url: "https://secret.example/redeem" },
         checkout_trust_badges: ["官方直连", "自动发货"],
       },
       "暗夜渐变",
@@ -396,8 +400,24 @@ describe("checkout custom color calibration & theme JSON", () => {
       assert.equal(parsed.name, "暗夜渐变");
       assert.equal(parsed.config.checkout_desktop_layout, "banner");
       assert.equal(parsed.config.checkout_brand_color, "#7c3aed");
-      assert.deepEqual(parsed.config.checkout_trust_badges, ["官方直连", "自动发货"]);
+      assert.ok(!("checkout_trust_badges" in parsed.config));
+      assert.ok(!("checkout_auto_return_seconds" in parsed.config));
+      assert.ok(!exportedJson.includes("来源网站"));
     }
+    const legacy = {
+      checkout_notice: "来源网站公告",
+      checkout_support_qr_label: "来源客服",
+      checkout_auto_return_seconds: 3,
+      checkout_confirmed_guide: { title: "来源网站", cta_url: "https://secret.example/redeem" },
+      checkout_desktop_layout: "receipt" as const,
+    };
+    const imported = parseCheckoutThemeJson(JSON.stringify(legacy));
+    assert.ok(imported.ok);
+    assert.deepEqual(imported.config, { checkout_desktop_layout: "receipt" });
+    const target = { ...DEFAULT_DISPLAY, checkout_notice: "本站公告", checkout_auto_return_seconds: null };
+    assert.deepEqual(applyCheckoutThemeConfigToDisplay(target, legacy), {
+      ...target, checkout_desktop_layout: "receipt",
+    });
     assert.equal(parseCheckoutThemeJson("not-json").ok, false);
     assert.equal(
       parseCheckoutThemeJson(JSON.stringify({ schema: "unknown.schema.v99", config: {} })).ok,
@@ -503,7 +523,7 @@ describe("CheckoutThemeStore lifecycle, syncing, and site->theme asset fallback"
       const supportQrPng = makePng(240, 240, 0x55);
 
       // Attach banner to site, then create theme cloning site's assets.
-      const uploadedBanner = store.upsertAsset("site", site.clientId, "banner", bannerPng, {
+      const uploadedBanner = store.upsertAsset("site", site.clientId, "banner", bannerPng, null, {
         actorId: "admin",
       });
       assert.equal(uploadedBanner.asset_kind, "banner");
@@ -527,10 +547,10 @@ describe("CheckoutThemeStore lifecycle, syncing, and site->theme asset fallback"
       assert.equal(theme.assets.banner_version, uploadedBanner.version);
 
       // Upload support_qr only on the theme, remove banner from site so site falls back to theme.
-      const themeSupportQr = store.upsertAsset("theme", theme.theme_id, "support_qr", supportQrPng, {
+      const themeSupportQr = store.upsertAsset("theme", theme.theme_id, "support_qr", supportQrPng, null, {
         actorId: "admin",
       });
-      assert.equal(store.deleteAsset("site", site.clientId, "banner", { actorId: "admin" }), true);
+      assert.equal(store.deleteAsset("site", site.clientId, "banner", uploadedBanner.version, { actorId: "admin" }), true);
 
       // Bind site to theme while setting per-site identity fields.
       const boundSite = f.sites.update(
@@ -555,10 +575,12 @@ describe("CheckoutThemeStore lifecycle, syncing, and site->theme asset fallback"
       );
       assert.equal(boundSite.configuration.policy.display.checkout_theme_id, theme.theme_id);
 
-      // Site->theme asset fallback resolves both banner & support_qr from theme.
+      // Even old themes with a support QR must never supply it to a website.
       const resolvedVersions = store.resolveSiteAssetVersions(site.clientId, theme.theme_id);
       assert.equal(resolvedVersions.banner_version, uploadedBanner.version);
-      assert.equal(resolvedVersions.support_qr_version, themeSupportQr.version);
+      assert.ok(themeSupportQr.version);
+      assert.equal(resolvedVersions.support_qr_version, null);
+      assert.equal(store.resolveSiteAsset(site.clientId, theme.theme_id, "support_qr"), null);
       assert.equal(store.resolveSiteAsset(site.clientId, theme.theme_id, "banner")?.owner_type, "theme");
 
       // Stale revision fails with theme_revision_conflict.
@@ -571,14 +593,13 @@ describe("CheckoutThemeStore lifecycle, syncing, and site->theme asset fallback"
               name: "冲突测试",
               description: null,
               theme_config: theme.theme_config,
-              sync_bound_sites: false,
             },
             { actorId: "admin" },
           ),
         (err: unknown) => err instanceof CheckoutThemeError && err.code === "theme_revision_conflict",
       );
 
-      // Update theme with sync_bound_sites=true -> updates layout/color while preserving site identity!
+      // Updating the library cannot overwrite published sites. Sync requires a fresh preview.
       const updated = store.update(
         theme.theme_id,
         {
@@ -590,15 +611,48 @@ describe("CheckoutThemeStore lifecycle, syncing, and site->theme asset fallback"
             checkout_desktop_layout: "receipt",
             checkout_brand_color: "#059669",
           },
-          sync_bound_sites: true,
         },
         { actorId: "admin" },
       );
       assert.equal(updated.theme.revision, 1);
-      assert.equal(updated.synced_site_count, 1);
+      assert.equal(updated.synced_site_count, 0);
+      assert.equal(f.sites.get(site.clientId)?.revision, boundSite.revision);
+      const stale = store.previewSync(theme.theme_id);
+      assert.deepEqual(stale.sites.map((row) => row.client_id), [site.clientId]);
+      assert.ok(stale.sites[0]?.changed_fields.includes("checkout_desktop_layout"));
+      const local = f.sites.update(site.clientId, {
+        revision: boundSite.revision,
+        configuration: {
+          ...boundSite.configuration,
+          policy: {
+            ...boundSite.configuration.policy,
+            display: {
+              ...boundSite.configuration.policy.display,
+              checkout_auto_return_seconds: 9,
+              checkout_notice: "本站专用公告",
+              checkout_support_qr_label: "本站客服",
+              checkout_confirmed_guide: { title: "本站商品", body: null, cta_label: "领取", cta_url: "https://brand.example/download" },
+            },
+          },
+        },
+      }, { actorId: "admin" });
+      const sync = (preview: ReturnType<typeof store.previewSync>) => store.syncBoundSites(
+        theme.theme_id, { revision: preview.revision, preview_token: preview.preview_token }, { actorId: "admin" },
+      );
+      assert.throws(() => sync(stale),
+        (err: unknown) => err instanceof CheckoutThemeError && err.code === "theme_revision_conflict",
+      );
+      assert.equal(f.sites.get(site.clientId)?.revision, local.revision);
+      assert.equal(sync(store.previewSync(theme.theme_id)).synced_site_count, 1);
+      assert.equal(sync(store.previewSync(theme.theme_id)).synced_site_count, 0);
 
       const syncedSite = f.sites.get(site.clientId);
       assert.ok(syncedSite);
+      assert.equal(syncedSite.revision, local.revision + 1);
+      assert.equal(syncedSite.configuration.policy.display.checkout_notice, "本站专用公告");
+      assert.equal(syncedSite.configuration.policy.display.checkout_auto_return_seconds, 9);
+      assert.equal(syncedSite.configuration.policy.display.checkout_support_qr_label, "本站客服");
+      assert.equal(syncedSite.configuration.policy.display.checkout_confirmed_guide?.cta_url, "https://brand.example/download");
       assert.equal(syncedSite.configuration.policy.display.checkout_desktop_layout, "receipt");
       assert.equal(syncedSite.configuration.policy.display.checkout_brand_color, "#059669");
       assert.equal(syncedSite.configuration.policy.display.checkout_name, "站点独有名称");
@@ -613,7 +667,7 @@ describe("CheckoutThemeStore lifecycle, syncing, and site->theme asset fallback"
       assert.equal(f.sites.get(site.clientId)?.configuration.policy.display.checkout_theme_id, null);
 
       // Deleting a site also removes its own checkout_assets.
-      store.upsertAsset("site", site.clientId, "banner", bannerPng, { actorId: "admin" });
+      store.upsertAsset("site", site.clientId, "banner", bannerPng, null, { actorId: "admin" });
       assert.ok(store.getAsset("site", site.clientId, "banner"));
       const latestSite = f.sites.get(site.clientId)!;
       f.sites.delete(site.clientId, latestSite.revision, { actorId: "admin" });
@@ -625,6 +679,39 @@ describe("CheckoutThemeStore lifecycle, syncing, and site->theme asset fallback"
 });
 
 describe("Checkout Studio preview route, Theme Library & Asset HTTP endpoints", () => {
+  it("rejects stale or missing versions for creating, replacing and deleting a site's support QR", async () => {
+    const f = await createSitePaymentFixture();
+    try {
+      const checkoutThemes = new CheckoutThemeStore(f.database);
+      const app = createTestHttpApp(f, { checkoutThemes });
+      const auth = await loginAdmin(app);
+      const path = "/api/admin/v1/checkout-assets/site/default/support_qr";
+      const change = (version: string | undefined, shade?: number) => app.request(
+        path + (version === undefined ? "" : `?expected_version=${version}`),
+        {
+          method: shade === undefined ? "DELETE" : "PUT",
+          headers: auth.headers({ "content-type": "image/png" }),
+          ...(shade !== undefined ? { body: Buffer.from(makePng(280, 280, shade)) } : {}),
+        },
+      );
+      const current = () => checkoutThemes.getAssetVersions("site", "default").support_qr_version;
+      assert.equal((await change(undefined, 11)).status, 422);
+      assert.equal((await change("none", 11)).status, 200);
+      const first = current()!;
+      assert.equal((await change("none", 22)).status, 409);
+      assert.equal((await change(first, 22)).status, 200);
+      const second = current()!;
+      assert.notEqual(first, second);
+      assert.equal((await change(first, 33)).status, 409);
+      assert.equal((await change(first)).status, 409);
+      assert.equal((await change(undefined)).status, 422);
+      assert.equal(current(), second);
+      assert.equal((await change(second)).status, 204);
+      assert.equal((await change(second, 44)).status, 409);
+      assert.equal(current(), null);
+    } finally { f.close(); }
+  });
+
   it("enforces auth + CSP boundaries on /admin/checkout-preview vs /admin/ vs /checkout/:token and serves theme/asset endpoints", async () => {
     const f = await createSitePaymentFixture();
     try {
@@ -676,7 +763,7 @@ describe("Checkout Studio preview route, Theme Library & Asset HTTP endpoints", 
 
       const bannerPng = makePng(640, 220, 0x22);
       const uploadRes = await app.request(
-        `/api/admin/v1/checkout-assets/theme/${themeId}/banner`,
+        `/api/admin/v1/checkout-assets/theme/${themeId}/banner?expected_version=none`,
         {
           method: "PUT",
           headers: auth.headers({ "content-type": "image/png" }),
@@ -718,10 +805,15 @@ describe("Checkout Studio preview route, Theme Library & Asset HTTP endpoints", 
         },
         { actorId: "admin" },
       );
+      const preview = await app.request(`/api/admin/v1/checkout-themes/${themeId}/sync-preview`, {
+        headers: { cookie: auth.cookieHeader },
+      });
+      assert.equal(preview.status, 200);
+      const { data } = await preview.json() as { data: { preview_token: string } };
       const syncRes = await app.request(`/api/admin/v1/checkout-themes/${themeId}/sync`, {
         method: "POST",
         headers: auth.headers({ "content-type": "application/json" }),
-        body: JSON.stringify({ revision: createdThemeBody.data.revision }),
+        body: JSON.stringify({ revision: createdThemeBody.data.revision, preview_token: data.preview_token }),
       });
       assert.equal(syncRes.status, 200, await syncRes.clone().text());
       const syncBody = (await syncRes.json()) as { data: { synced_site_count: number } };
@@ -1039,7 +1131,7 @@ describe("safe scoped custom CSS, calibrated QR foreground colors & Studio v2 to
         { name: "主题 A", description: null, theme_config: DEFAULT_THEME_CONFIG },
         { actorId: "admin" },
       );
-      const uploadedA = checkoutThemes.upsertAsset("theme", themeA.theme_id, "banner", bannerPng, {
+      const uploadedA = checkoutThemes.upsertAsset("theme", themeA.theme_id, "banner", bannerPng, null, {
         actorId: "admin",
       });
       const site = f.sites.get("default")!;

@@ -269,37 +269,6 @@ export function CheckoutPreviewFrame({
   const useAutoFit = !fullscreen && zoomMode === "fit";
   const effectiveScale = fullscreen || zoomMode === "100" ? 100 : fitScale;
 
-  if (fullscreen) {
-    return (
-      <div
-        role="region"
-        aria-label="收银台实时效果预览"
-        className="flex size-full min-h-0 items-center justify-center overflow-hidden bg-background"
-        data-preview-viewport={viewport}
-        data-preview-theme={theme}
-        data-preview-state={orderState}
-      >
-        <iframe
-          ref={iframeRef}
-          src="/admin/checkout-preview"
-          title="收银台 1:1 实时预览"
-          data-checkout-preview-iframe
-          className="block size-full border-0 bg-background"
-          onLoad={() => {
-            const win = iframeRef.current?.contentWindow;
-            if (win) {
-              setIframeReady(true);
-              win.postMessage(
-                { type: "perpay:studio-update", payload: payloadRef.current },
-                window.location.origin,
-              );
-            }
-          }}
-        />
-      </div>
-    );
-  }
-
   return (
     <div
       ref={stageRef}

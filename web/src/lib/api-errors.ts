@@ -135,6 +135,7 @@ const messages: Record<string, string> = {
   checkout_theme_limit_exceeded: "保存的收银台主题已达上限，请删除闲置主题后再新建。",
   checkout_asset_not_found: "未找到该收银台视觉素材。",
   checkout_asset_invalid: "图片未通过校验，请上传符合尺寸与体积要求的静态 PNG 或 WebP 图片。",
+  checkout_asset_version_conflict: "素材已在其他页面更改，本次操作未生效。请核对最新图片后再操作。",
   checkout_asset_owner_not_found: "素材所属的网站或主题不存在，请刷新后重试。",
   duplicate_json_key: "请求 JSON 包含重复字段。",
   event_not_found: "找不到请求的事件记录。",

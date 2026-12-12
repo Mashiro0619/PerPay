@@ -14,6 +14,7 @@ import {
   queryClient,
   result,
   type CheckoutThemeSnapshot,
+  type CheckoutThemeSyncPreviewEnvelope,
 } from "@/api/client";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Badge } from "@/components/ui/badge";
@@ -27,7 +28,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/toast";
@@ -35,6 +36,7 @@ import { sitesKey } from "@/context/workspace";
 import {
   applyCheckoutThemeConfigToDisplay,
   CHECKOUT_BRAND_ACCENT_LABELS,
+  CHECKOUT_THEME_FIELD_LABELS,
   CHECKOUT_DESKTOP_LAYOUT_LABELS,
   extractCheckoutThemeConfig,
   type CheckoutThemeConfig,
@@ -93,10 +95,14 @@ export function CheckoutThemeLibraryDialog({
   const [createOpen, setCreateOpen] = useState(false);
   const [newName, setNewName] = useState("");
   const [newDescription, setNewDescription] = useState("");
-  const [cloneAssets, setCloneAssets] = useState(true);
+  const [cloneAssets, setCloneAssets] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [overwriteTheme, setOverwriteTheme] = useState<CheckoutThemeSnapshot | null>(null);
-  const [overwriteSync, setOverwriteSync] = useState(true);
+  const [syncPreview, setSyncPreview] = useState<{
+    theme: CheckoutThemeSnapshot;
+    data: CheckoutThemeSyncPreviewEnvelope["data"];
+  } | null>(null);
+  const changedSites = syncPreview?.data.sites.filter((site) => site.changed_fields.length) ?? [];
   const [deleteTarget, setDeleteTarget] = useState<CheckoutThemeSnapshot | null>(null);
 
   const boundThemeId = currentDisplay?.checkout_theme_id ?? null;
@@ -130,6 +136,7 @@ export function CheckoutThemeLibraryDialog({
                   clone_assets_from: {
                     owner_type: currentAssetOwner.ownerType,
                     owner_id: currentAssetOwner.ownerId,
+                    inherit_theme_id: currentDisplay.checkout_theme_id,
                   },
                 }
               : {}),
@@ -179,15 +186,13 @@ export function CheckoutThemeLibraryDialog({
             name: overwriteTheme.name,
             description: overwriteTheme.description,
             theme_config: themeConfig as unknown as Record<string, unknown>,
-            sync_bound_sites: overwriteSync,
           },
         }),
       );
       await invalidateAll();
-      const synced = res.data.synced_site_count;
       toast.add({
         title: `已更新主题「${res.data.theme.name}」`,
-        description: synced > 0 ? `同时已同步更新 ${synced} 个绑定站点。` : undefined,
+        description: "已保留原有图片。绑定网站尚未更新，可通过「同步绑定站」核对并发布。",
         type: "success",
       });
       setOverwriteTheme(null);
@@ -202,24 +207,50 @@ export function CheckoutThemeLibraryDialog({
     }
   };
 
-  const handleSync = async (theme: CheckoutThemeSnapshot) => {
+  const previewSync = async (theme: CheckoutThemeSnapshot) => {
+    setBusyId(`sync-${theme.theme_id}`);
+    try {
+      const { data } = await result(api.previewCheckoutThemeSync({ path: { themeId: theme.theme_id } }));
+      if (data.revision !== theme.revision) {
+        await invalidateAll();
+        toast.add({ title: "主题已更新，请核对最新外观后再同步", type: "warning" });
+        return;
+      }
+      setSyncPreview({ theme, data });
+    } catch (err) {
+      toast.add({
+        title: "无法读取同步清单",
+        description: err instanceof Error ? err.message : undefined,
+        type: "error",
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleSync = async () => {
+    if (!syncPreview || !changedSites.length) return;
+    const { theme, data } = syncPreview;
     setBusyId(`sync-${theme.theme_id}`);
     try {
       const res = await result(
         api.syncCheckoutTheme({
           path: { themeId: theme.theme_id },
-          body: { revision: theme.revision },
+          body: { revision: data.revision, preview_token: data.preview_token },
         }),
       );
+      setSyncPreview(null);
       await invalidateAll();
       toast.add({
         title: `已同步主题「${theme.name}」`,
-        description: `已更新 ${res.data.synced_site_count} 个绑定站点的收银台样式（各站名称、Logo 与帮助链接已保留）。`,
+        description: `已更新 ${res.data.synced_site_count} 个网站的外观。`,
         type: "success",
       });
     } catch (err) {
+      setSyncPreview(null);
+      await invalidateAll();
       toast.add({
-        title: "同步失败",
+        title: "同步失败，请重新核对清单",
         description: err instanceof Error ? err.message : undefined,
         type: "error",
       });
@@ -297,7 +328,7 @@ export function CheckoutThemeLibraryDialog({
               <span>收银台主题库</span>
             </DialogTitle>
             <DialogDescription>
-              将配色、版式、二维码风格与公共视觉素材保存为可复用皮肤，多站点一键套用与同步更新。
+              共享配色、版式、二维码样式、区块顺序和 CSS。各站保留自己的文案、客服、兑换链接与自动返回设置。
             </DialogDescription>
           </DialogHeader>
 
@@ -310,7 +341,7 @@ export function CheckoutThemeLibraryDialog({
                       将当前画布外观保存为新主题
                     </p>
                     <p className="text-xs text-muted-foreground">
-                      自动保留各站点专属名称、帮助链接与商户 Logo，仅共享视觉样式与公共素材。
+                      网站自己的横幅和背景优先于主题图片。Logo 和客服码不随主题复制。
                     </p>
                   </div>
                   <Button
@@ -319,7 +350,7 @@ export function CheckoutThemeLibraryDialog({
                     onClick={() => {
                       setNewName("");
                       setNewDescription("");
-                      setCloneAssets(true);
+                      setCloneAssets(false);
                       setCreateOpen(true);
                     }}
                   >
@@ -368,7 +399,7 @@ export function CheckoutThemeLibraryDialog({
                         htmlFor={`${idPrefix}-clone-assets`}
                         className="cursor-pointer text-xs font-normal text-muted-foreground"
                       >
-                        同时复制当前已上传的横幅图、背景图与客服二维码到该主题
+                        同时复制当前预览使用的横幅和背景图，不含 Logo 与客服码
                       </FieldLabel>
                     </Field>
                   )}
@@ -442,7 +473,6 @@ export function CheckoutThemeLibraryDialog({
                   const assetCount = [
                     theme.assets.banner_version,
                     theme.assets.background_version,
-                    theme.assets.support_qr_version,
                   ].filter(Boolean).length;
 
                   return (
@@ -519,7 +549,6 @@ export function CheckoutThemeLibraryDialog({
                               size="xs"
                               variant="outline"
                               onClick={() => {
-                                setOverwriteSync(theme.bound_site_count > 0);
                                 setOverwriteTheme(theme);
                               }}
                             >
@@ -531,8 +560,8 @@ export function CheckoutThemeLibraryDialog({
                               type="button"
                               size="xs"
                               variant="outline"
-                              disabled={busyId === `sync-${theme.theme_id}`}
-                              onClick={() => void handleSync(theme)}
+                              disabled={busyId !== null}
+                              onClick={() => void previewSync(theme)}
                             >
                               <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
                               <ButtonBusyContent pending={busyId === `sync-${theme.theme_id}`}>
@@ -589,26 +618,9 @@ export function CheckoutThemeLibraryDialog({
           <DialogHeader>
             <DialogTitle>更新主题「{overwriteTheme?.name}」</DialogTitle>
             <DialogDescription>
-              将当前画布的收银台配色、版式、积木顺序和文案覆盖保存到该主题。
+              只替换外观设置，保留主题原有横幅和背景图。要使用新图片，请另存为新主题并勾选复制图片。此操作不会同步到网站。
             </DialogDescription>
           </DialogHeader>
-          {overwriteTheme && overwriteTheme.bound_site_count > 0 && (
-            <Field orientation="horizontal" className="items-start gap-2.5 rounded-lg border bg-muted/30 p-3">
-              <Checkbox
-                id={`${idPrefix}-overwrite-sync`}
-                checked={overwriteSync}
-                onCheckedChange={(c) => setOverwriteSync(Boolean(c))}
-              />
-              <div className="min-w-0">
-                <FieldLabel htmlFor={`${idPrefix}-overwrite-sync`} className="cursor-pointer text-xs font-medium">
-                  同时同步到已绑定的 {overwriteTheme.bound_site_count} 个业务网站
-                </FieldLabel>
-                <FieldDescription className="text-[11px]">
-                  同步时自动保留每个网站各自的收银台名称、帮助链接与商户 Logo。
-                </FieldDescription>
-              </div>
-            </Field>
-          )}
           <DialogFooter>
             <Button
               type="button"
@@ -629,13 +641,58 @@ export function CheckoutThemeLibraryDialog({
         </DialogContent>
       </Dialog>
 
+      <Dialog
+        open={syncPreview !== null}
+        onOpenChange={(open) => {
+          if (!open && !busyId) setSyncPreview(null);
+        }}
+      >
+        <DialogContent className="flex max-h-[85dvh] flex-col sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>同步主题「{syncPreview?.theme.name}」</DialogTitle>
+            <DialogDescription>
+              {syncPreview?.data.sites.length} 个绑定网站中，{changedSites.length} 个有差异。
+              同步会立即覆盖下列网站已保存的单独设置。图片、客服、文案和跳转不变。
+            </DialogDescription>
+          </DialogHeader>
+          {changedSites.length ? (
+            <ul className="min-h-0 divide-y overflow-y-auto">
+              {changedSites.map((site) => (
+                <li key={site.client_id} className="flex flex-col gap-1 py-2 text-sm wrap-anywhere">
+                  <strong>{site.name}（{site.client_id}）</strong>
+                  <p className="text-muted-foreground">
+                    {site.changed_fields
+                      .map((key) => CHECKOUT_THEME_FIELD_LABELS[key as keyof CheckoutThemeConfig] ?? key)
+                      .join("、")}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-sm text-muted-foreground">没有需要更新的网站。</p>
+          )}
+          <DialogFooter>
+            <Button type="button" variant="outline" disabled={!!busyId} onClick={() => setSyncPreview(null)}>
+              {changedSites.length ? "取消" : "关闭"}
+            </Button>
+            {changedSites.length > 0 && (
+              <Button type="button" disabled={!!busyId} onClick={() => void handleSync()}>
+                <ButtonBusyContent pending={!!busyId}>
+                  确认同步到 {changedSites.length} 个网站
+                </ButtonBusyContent>
+              </Button>
+            )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <ConfirmDialog
         open={deleteTarget !== null}
         onOpenChange={(o) => !o && setDeleteTarget(null)}
         title={`删除主题「${deleteTarget?.name ?? ""}」`}
         description={
           deleteTarget && deleteTarget.bound_site_count > 0
-            ? `当前有 ${deleteTarget.bound_site_count} 个业务网站绑定此主题。删除后这些站点会自动解除绑定并保留各自的收银台样式，但主题上的共享横幅/背景/客服码将被清除。`
+            ? `当前有 ${deleteTarget.bound_site_count} 个业务网站绑定此主题。删除后这些站点会自动解除绑定并保留各自的收银台样式，但引用的主题横幅和背景会消失。`
             : "删除后将一并清除该主题的共享视觉素材，且无法恢复。"
         }
         confirmLabel="确认删除"
