@@ -931,7 +931,7 @@ function SecurityAndAccessSection({
               <span className="tabular-nums">活跃设备 · {sessions.length}</span>
             )
           }
-          description="空闲 30 分钟后自动失效，可远程下线异常设备。"
+          description="普通登录空闲 30 分钟后失效，最长 12 小时。勾选「保持登录」后最长 30 天，空闲 30 分钟也不会退出。发现异常设备可将其下线。"
         >
           {sessionsQuery.isPending ? (
             <Skeleton className="h-20 w-full rounded-lg" />
@@ -1011,7 +1011,7 @@ function SecurityAndAccessSection({
                             >
                               ·
                             </span>
-                            <span>到期 {preciseDateTime(sess.expires_at)}</span>
+                            <span>当前到期时间 {preciseDateTime(sess.expires_at)}</span>
                           </div>
                         </div>
                       </div>

@@ -402,20 +402,28 @@ export function AuthPage() {
             )}
 
             {!isSetup && (
-              <div className="flex items-center gap-2">
-                <Checkbox
-                  id="auth-remember"
-                  checked={rememberMe}
-                  onCheckedChange={(checked) => setRememberMe(Boolean(checked))}
-                  disabled={submitting}
-                />
-                <Label
-                  htmlFor="auth-remember"
-                  className="cursor-pointer text-sm font-normal text-muted-foreground"
-                >
-                  在此设备上保持登录
-                </Label>
-              </div>
+              <Field>
+                <div className="flex items-center gap-2">
+                  <Checkbox
+                    id="auth-remember"
+                    aria-describedby="auth-remember-hint"
+                    checked={rememberMe}
+                    onCheckedChange={(checked) => setRememberMe(Boolean(checked))}
+                    disabled={submitting}
+                  />
+                  <Label
+                    htmlFor="auth-remember"
+                    className="cursor-pointer text-sm font-normal text-muted-foreground"
+                  >
+                    在此设备上保持登录，最长 30 天
+                  </Label>
+                </div>
+                <FieldDescription id="auth-remember-hint">
+                  {rememberMe
+                    ? "空闲 30 分钟也不会退出。仅在个人设备上使用。"
+                    : "普通登录空闲 30 分钟后失效，最长 12 小时。"}
+                </FieldDescription>
+              </Field>
             )}
 
             <Field className="pt-1">
