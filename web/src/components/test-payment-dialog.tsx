@@ -9,7 +9,7 @@ import {
   RefreshCwIcon,
   ZapIcon,
 } from "lucide-react";
-import { api, refreshOperationalData, result, type Order } from "@/api/client";
+import { api, refreshOperationalData, result, type AdminTestPaymentOrder } from "@/api/client";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button, ButtonBusyContent } from "@/components/ui/button";
 import {
@@ -87,7 +87,7 @@ export function TestPaymentForm({
   const [submitting, setSubmitting] = useState(false);
   const [manualRefreshing, setManualRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [created, setCreated] = useState<Order | null>(null);
+  const [created, setCreated] = useState<AdminTestPaymentOrder | null>(null);
   const lastTerminalRef = useRef<string | null>(null);
 
   const targetScope = siteId ? selectedSite : null;

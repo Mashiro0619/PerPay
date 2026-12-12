@@ -23,7 +23,7 @@ PerPay 在服务端通过支付宝开放平台接口定时拉取账务明细，�
 
 ## 1. 准备配置
 
-常规初始化通过后台 `/admin/` 向导完成：创建管理员 → 配置支付宝账号与收款码 → 创建业务网站 → 在「接入与通知」获取密钥并配置来源域名。
+常规初始化通过后台 `/admin/` 向导完成：创建管理员 → 配置支付宝账号与收款码 → 创建业务网站 → 在「基本信息」配置来源域名并在「接口接入」获取密钥。
 
 ### 界面显示与收银台
 
@@ -106,7 +106,7 @@ Unix 秒时间戳
 | `X-PerPay-Signature-Version` | `v1` |
 | `X-PerPay-Signature` | 64 位小写十六进制 HMAC |
 
-`GET` 及关闭订单 `POST` 必须发送零字节空正文，其 SHA-256 固定为 `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`。每次重试均须更换新 `nonce` 并重新签名，重复 `nonce` 返回 `409 / api_nonce_replayed`。
+`GET` 必须发送零字节空正文（其 SHA-256 固定为 `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`）；关闭订单 `POST` 推荐发送零字节空正文，也兼容带 `Content-Type: application/json` 的 `{}`（签名始终基于实际发送的原始请求体字节）。每次重试均须更换新 `nonce` 并重新签名，重复 `nonce` 返回 `409 / api_nonce_replayed`。
 
 ### 请求目标规范化规则
 
@@ -172,9 +172,9 @@ Unix 秒时间戳
 | --- | --- |
 | `GET /api/v1/orders/{order_id}` | 按 PerPay 内部订单 ID 查询订单 |
 | `GET /api/v1/orders/by-merchant-no/{merchant_order_no}` | 按商户订单号查询订单（用于下单超时恢复） |
-| `POST /api/v1/orders/{order_id}/actions/close` | 关闭开放中的收银台（空正文，不传 `{}`；不影响迟到流水处理） |
+| `POST /api/v1/orders/{order_id}/actions/close` | 关闭开放中的收银台（支持空正文或 `{}`；不影响迟到流水处理） |
 | `GET /api/v1/events/{event_id}` | 查询历史通知事件发生时的订单快照 |
-| `GET /api/v1/system/status` | 查询本站接单就绪状态（`status: ready/not_ready`、`site_id`、`client_id`） |
+| `GET /api/v1/system/status` | 查询本站接单与原生通知有效就绪状态（`status: ready/not_ready`、`notifications_enabled` 需已开启通知且配置 `notification_origin` 与 `webhook_secret`、`site_id`、`client_id`） |
 
 ---
 
@@ -221,7 +221,7 @@ attempt
   "refund_status": "NONE",
   "event_details": {
     "payment_match_id": "44444444-4444-4444-8444-444444444444",
-    "ledger_entry_id": "66666666-6666-4666-8666-666666666666"
+    "evidence_type": "AMOUNT_INFERRED"
   },
   "order_version": 2,
   "occurred_at": 1794394320000
@@ -249,11 +249,11 @@ attempt
 
 | 接收端响应 | PerPay 处理 |
 | --- | --- |
-| 合规的 `200` + 4 字段原生 ACK（或易支付 `2xx` + `success`） | 标记为「通知已确认」 |
-| 网络/TLS 错误、`201–204`、`3xx`、`5xx`、`401/403/404/408/409/419/422/425/429` 或 `200` 但 ACK 无效 | 按网站策略退避重试（不跟随重定向，重试仍校验 TLS） |
-| `410`、目标地址违规、不支持的响应压缩等永久错误 | 停止自动重试并记录失败 |
+| 合规的 `200` + 4 字段原生 ACK（或易支付 `2xx` + `success`），支持 `gzip`/`deflate`/`br`/`zstd` 有界解压（≤16 KiB） | 标记为「通知已确认」 |
+| 网络/TLS 错误、`201–204`、`3xx`、`5xx`（含超 16 KiB 错误页）、`401/403/404/408/409/419/422/425/429` 或 `200` 但 ACK/压缩无效 | 按网站策略退避重试（`429`/`503`/`3xx` 尊重 `Retry-After`，不跟随重定向，重试仍校验 TLS） |
+| `410`、目标地址违规、原收款确认已撤销等永久错误 | 停止自动重试并记录失败 |
 
-重试次数与退避间隔在网站设置中调整；自动重试停止后，可在后台对最新已结束投递任务点击 **重新发送**（生成新 `delivery_id`，`event_id` 保持不变）。易支付订单若撤销原收款确认，对应旧成功通知立即终止且禁止重发。
+重试次数与退避间隔在网站设置中调整；自动重试停止后，可在后台对最新已结束投递任务点击 **重新发送**（生成新 `delivery_id`，`event_id` 保持不变）。无论是原生订单还是易支付订单，若管理员撤销了原收款确认，对应旧成功通知均会立即终止投递并禁止重发（原生订单会另发 `PAYMENT_DISPUTED` 争议通知）。
 
 ---
 

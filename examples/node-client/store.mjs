@@ -99,13 +99,22 @@ export class DemoStore {
   }
   receive(verified) {
     return this.transaction(() => {
-      const { event, snapshot, digest } = verified;
+      const { event, snapshot, digest, ignoredFutureEvent } = verified;
       const existing = this.db.prepare('SELECT body_sha256 FROM received_events WHERE event_id = ?').get(event.event_id);
       if (existing) {
         if (existing.body_sha256 !== digest) throw new DemoError(409, '相同事件 ID 对应不同正文，拒绝确认。');
         return 'duplicate';
       }
+      if (ignoredFutureEvent || !snapshot) {
+        const merchantNo = typeof event.merchant_order_no === 'string' ? event.merchant_order_no : 'unknown';
+        const orderVersion = Number.isSafeInteger(event.order_version) ? event.order_version : 0;
+        this.db.prepare('INSERT INTO received_events VALUES (?, ?, ?, ?, ?, ?, ?)').run(event.event_id, digest, merchantNo, event.event_type, orderVersion, 'ignored_future_event', Date.now());
+        return 'ignored_future_event';
+      }
       const disposition = this.applyInsideTransaction(snapshot, 'webhook');
+      if (disposition === 'ignored_unknown_order') {
+        throw new DemoError(503, '本地尚未记录该业务订单，暂不确认通知以便稍后重试。');
+      }
       // Commit the event receipt and local projection together before returning ACK.
       // Production fulfillment belongs in this transaction or a transactional outbox.
       // This demo deliberately performs no shipping, balance credit or refund.

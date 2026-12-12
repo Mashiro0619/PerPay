@@ -1947,7 +1947,7 @@ paths:
               schema: { type: string }
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/OrderEnvelope' }
+              schema: { $ref: '#/components/schemas/AdminTestPaymentOrderEnvelope' }
         '201':
           description: Test order created
           headers:
@@ -1955,7 +1955,7 @@ paths:
               schema: { type: string }
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/OrderEnvelope' }
+              schema: { $ref: '#/components/schemas/AdminTestPaymentOrderEnvelope' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/AdminUnauthorized' }
         '403': { $ref: '#/components/responses/FinancialWriteForbidden' }
@@ -3160,8 +3160,9 @@ paths:
         different input or after the source state changes returns HTTP 409. An already-created
         exact replay remains readable after delivery is disabled or the allowed origin changes;
         only creation of a new generation is constrained by the current configuration.
-        EasyPay success events whose payment confirmation was revoked cannot create a new
-        delivery and return `webhook_payment_confirmation_revoked` (HTTP 409).
+        Payment confirmation events (`PAYMENT_CONFIRMED`, both Native and EasyPay) whose payment
+        confirmation was revoked cannot create a new delivery and return
+        `webhook_payment_confirmation_revoked` (HTTP 409). `PAYMENT_DISPUTED` events remain deliverable.
       x-perpay-requires-same-origin: true
       security:
         - AdminSessionCookie: []
@@ -3369,6 +3370,9 @@ paths:
                 $ref: '#/components/schemas/OrderEnvelope'
         '200':
           description: Exact idempotent replay
+          headers:
+            Location:
+              schema: { type: string }
           content:
             application/json:
               schema:
@@ -3379,6 +3383,7 @@ paths:
         '413': { $ref: '#/components/responses/TooLarge' }
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
         '422': { $ref: '#/components/responses/OrderValidationFailed' }
+        '429': { $ref: '#/components/responses/RateLimited' }
         '503': { $ref: '#/components/responses/Unavailable' }
   /api/v1/orders/by-merchant-no/{merchantOrderNo}:
     get:
@@ -3405,10 +3410,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OrderEnvelope'
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '413': { $ref: '#/components/responses/TooLarge' }
+        '429': { $ref: '#/components/responses/RateLimited' }
         '503': { $ref: '#/components/responses/Unavailable' }
   /api/v1/orders/{orderId}:
     get:
@@ -3431,17 +3438,19 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OrderEnvelope'
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '413': { $ref: '#/components/responses/TooLarge' }
+        '429': { $ref: '#/components/responses/RateLimited' }
         '503': { $ref: '#/components/responses/Unavailable' }
   /api/v1/orders/{orderId}/actions/close:
     post:
       tags: [Orders]
       operationId: closeOrder
       summary: Close an open checkout
-      description: No request body is accepted. Repeated calls return the current terminal state.
+      description: "Accepts an empty request body or an empty JSON object `{}` (with `Content-Type: application/json`). Repeated calls return the current state (with expired checkouts refreshed to EXPIRED)."
       security:
         - ApiClientId: []
           ApiTimestamp: []
@@ -3451,6 +3460,12 @@ paths:
       parameters:
         - $ref: '#/components/parameters/RequestId'
         - $ref: '#/components/parameters/OrderId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmptyObjectRequest'
       responses:
         '200':
           description: Current order projection
@@ -3458,10 +3473,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OrderEnvelope'
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '413': { $ref: '#/components/responses/TooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+        '429': { $ref: '#/components/responses/RateLimited' }
         '503': { $ref: '#/components/responses/Unavailable' }
   /api/v1/events/{eventId}:
     get:
@@ -3488,10 +3507,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WebhookEventEnvelope'
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/WebhookEventNotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '413': { $ref: '#/components/responses/TooLarge' }
+        '429': { $ref: '#/components/responses/RateLimited' }
         '503': { $ref: '#/components/responses/WebhookUnavailable' }
   /api/public/v1/checkouts/{token}/check:
     post:
@@ -3695,10 +3716,12 @@ paths:
     get:
       tags: [Checkout]
       operationId: redirectPublicCheckoutReturn
-      summary: Redirect payer to the merchant return URL (with signed EasyPay parameters when confirmed)
+      summary: Redirect EasyPay payer to the merchant return URL (with signed EasyPay parameters when confirmed)
       description: >-
-        Issues a 302 redirect to the order's verified merchant return URL. For confirmed EasyPay orders,
-        appends freshly signed protocol callback parameters when supported by the return URL.
+        EasyPay-only endpoint that issues a 302 redirect to the order's verified merchant return URL
+        and appends freshly signed EasyPay callback parameters when confirmed. Native protocol orders
+        do not use this endpoint (returns HTTP 404); buyers on native checkout navigate directly to
+        the configured `return_url` without signed query parameters.
       security: []
       parameters:
         - $ref: '#/components/parameters/RequestId'
@@ -3751,7 +3774,7 @@ paths:
       tags:
         - System
       operationId: getSystemStatus
-      summary: Read authenticated instance status
+      summary: Read authenticated site readiness status
       security:
         - ApiClientId: []
           ApiTimestamp: []
@@ -3762,17 +3785,23 @@ paths:
         - $ref: "#/components/parameters/RequestId"
       responses:
         "200":
-          description: System status, including persisted backup health
+          description: Site-scoped order admission and native webhook readiness status
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/SiteSystemStatusEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "409":
           $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/TooLarge"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/Unavailable"
 
   /api/admin/v1/sites:
     get:
@@ -5043,7 +5072,7 @@ paths:
               $ref: "#/components/schemas/IntegrationExportRequest"
       responses:
         "200":
-          description: A complete UTF-8 .env file for the selected Demo protocol, including current credentials.
+          description: A complete UTF-8 .env file for the selected Demo protocol, including current credentials (and `PERPAY_WEBHOOK_KEY_ID` when exporting `native`).
           headers:
             Cache-Control:
               $ref: "#/components/headers/NoStore"
@@ -6096,7 +6125,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/OrderEnvelope"
+                $ref: "#/components/schemas/AdminTestPaymentOrderEnvelope"
         "201":
           description: Test order created
           headers:
@@ -6106,7 +6135,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/OrderEnvelope"
+                $ref: "#/components/schemas/AdminTestPaymentOrderEnvelope"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -6617,8 +6646,9 @@ paths:
         replay remains readable after delivery is disabled or the allowed origin
         changes; only creation of a new generation is constrained by the current
         configuration.
-        EasyPay success events whose payment confirmation was revoked cannot create a new
-        delivery and return `webhook_payment_confirmation_revoked` (HTTP 409).
+        Payment confirmation events (`PAYMENT_CONFIRMED`, both Native and EasyPay) whose payment
+        confirmation was revoked cannot create a new delivery and return
+        `webhook_payment_confirmation_revoked` (HTTP 409). `PAYMENT_DISPUTED` events remain deliverable.
       x-perpay-requires-same-origin: true
       security:
         - AdminSessionCookie: []
@@ -7410,23 +7440,28 @@ webhooks:
       summary: Receive a signed payment-order event
       description: |
         PerPay sends the exact persisted event payload as the request body. The signature value is
-        `v1=` followed by lowercase hexadecimal HMAC-SHA256 over these LF-separated UTF-8 fields:
+        `v1=` followed by lowercase hexadecimal HMAC-SHA256 using the **base64url-decoded raw bytes**
+        of the site's `webhook_secret` over these LF-separated UTF-8 fields:
         `perpay:webhook:v1`, key ID, Unix epoch timestamp in milliseconds, delivery ID, event ID,
         attempt number, and the lowercase SHA-256 digest of the body. Recipients should select the
-        secret by key ID, verify the signature over the raw body before parsing JSON, and make event
-        handling idempotent because an unknown outcome may be retried.
+        secret by key ID, decode it from unpadded base64url into 32 raw bytes, verify the signature
+        over the raw body before parsing JSON, and make event handling idempotent because an unknown
+        outcome may be retried.
 
-        A delivery is acknowledged only by HTTP 200, an absent or `identity` Content-Encoding,
-        `application/json` optionally followed by `charset=utf-8`, and the exact strict ACK object
-        below. Redirects are not followed and any additional ACK field is rejected.
+        A delivery is acknowledged by HTTP 200, an absent/identity or supported compressed
+        Content-Encoding (`gzip`, `deflate`, `br`, `zstd` bounded to 16 KiB decompressed),
+        `application/json` (optionally with `charset=utf-8` or `charset="utf-8"`), and the exact
+        strict ACK object below. Redirects are not followed and any additional ACK field is rejected.
 
         Network and TLS certificate errors, HTTP 201-204, all 3xx, 401, 403, 404, 408,
-        409, 419, 422, 425, 429 and 5xx are retried using the configured backoff and attempt
-        limit. Invalid HTTP 200 ACKs are also retried, except unsupported Content-Encoding.
+        409, 419, 422, 425, 429 and 5xx (including >16 KiB error pages) are retried using the
+        configured backoff and attempt limit (respecting clamped `Retry-After` on 429/503/3xx).
+        Invalid HTTP 200 ACKs and unsupported/corrupt Content-Encoding are also retried.
         Certificate verification remains strict on every retry. HTTP 410 means the recipient
         explicitly refuses delivery and is not retried. Origin or address policy violations,
-        including `target_address_forbidden` and `webhook_target_not_allowed`, remain permanent
-        failures. Exhausted retries enter dead letter; retry does not guarantee delivery.
+        including `target_address_forbidden` and `webhook_target_invalid`, and revoked payment
+        confirmations (`payment_confirmation_revoked`) remain permanent failures. Exhausted retries
+        enter dead letter; retry does not guarantee delivery.
       security:
         - WebhookSignature: []
       parameters:
@@ -7475,7 +7510,8 @@ components:
       in: header
       name: X-PerPay-Signature
       description: |
-        Lowercase hexadecimal HMAC-SHA256 over these LF-separated UTF-8 fields:
+        Lowercase hexadecimal HMAC-SHA256 using the **base64url-decoded raw bytes** (32 bytes)
+        of the site's `api_secret` over these LF-separated UTF-8 fields:
         `PERPAY-HMAC-SHA256`, `v1`, uppercase method, canonical origin-form target,
         timestamp, nonce, client ID, and lowercase SHA-256 body digest. Query names are
         unique and sorted in the canonical target. The secret is never sent with a request.
@@ -7484,7 +7520,8 @@ components:
       in: header
       name: X-PerPay-Webhook-Signature
       description: |
-        `v1=` plus lowercase hexadecimal HMAC-SHA256 of the outbound webhook canonical
+        `v1=` plus lowercase hexadecimal HMAC-SHA256 using the **base64url-decoded raw bytes**
+        (32 bytes) of the site's `webhook_secret` over the outbound webhook canonical
         fields documented on the OpenAPI webhook operation. This uses the dedicated webhook
         secret, never the API client secret or administrator password.
     AdminSessionCookie:
@@ -10545,6 +10582,27 @@ components:
           type: integer
           minimum: 1
           maximum: 10000
+    AdminTestPaymentOrderEnvelope:
+      type: object
+      additionalProperties: false
+      required: [data]
+      properties:
+        data:
+          $ref: '#/components/schemas/AdminTestPaymentOrder'
+    AdminTestPaymentOrder:
+      type: object
+      allOf:
+        - $ref: '#/components/schemas/OrderFields'
+        - type: object
+          required:
+            - alipay_account_id
+            - alipay_account_name
+          properties:
+            alipay_account_id:
+              type: [string, 'null']
+            alipay_account_name:
+              type: [string, 'null']
+      unevaluatedProperties: false
     OrderEnvelope:
       type: object
       additionalProperties: false
@@ -10554,7 +10612,11 @@ components:
           $ref: '#/components/schemas/Order'
     Order:
       type: object
-      additionalProperties: false
+      allOf:
+        - $ref: '#/components/schemas/OrderFields'
+      unevaluatedProperties: false
+    OrderFields:
+      type: object
       required:
         - order_id
         - merchant_order_no
@@ -10625,14 +10687,6 @@ components:
         version:
           type: integer
           minimum: 1
-        alipay_account_id:
-          type:
-            - string
-            - "null"
-        alipay_account_name:
-          type:
-            - string
-            - "null"
     OrderNotification:
       type: object
       additionalProperties: false
@@ -11867,11 +11921,21 @@ components:
         - schema
         - event_id
         - event_type
+        - financial_operation_id
         - order_id
         - merchant_order_no
         - product_name
         - note
+        - requested_amount_cents
+        - payable_amount_cents
+        - received_amount_cents
+        - currency
+        - payment_status
+        - payment_basis
+        - refund_status
+        - event_details
         - order_version
+        - occurred_at
       properties:
         schema:
           type: string
@@ -11879,7 +11943,7 @@ components:
         event_id: { $ref: '#/components/schemas/ResourceId' }
         event_type:
           type: string
-          description: Current values include PAYMENT_CONFIRMED, PAYMENT_DISPUTED, and REFUND_UPDATED.
+          description: Current values emitted by PerPay are PAYMENT_CONFIRMED and PAYMENT_DISPUTED. Consumers must ignore unknown future event types cleanly.
         financial_operation_id:
           $ref: '#/components/schemas/ResourceId'
         order_id: { $ref: '#/components/schemas/ResourceId' }
@@ -12159,7 +12223,7 @@ components:
     WebhookRedeliveryBlockedReason:
       type: [string, 'null']
       enum: [payment_confirmation_revoked, null]
-      description: 原易支付付款确认已撤销时禁止重发成功通知；null 表示仍需按最新投递状态及网站通知配置判断是否可重发。
+      description: 原付款确认（含原生 `PAYMENT_CONFIRMED` 与易支付）已撤销时禁止重试或重发成功通知；`PAYMENT_DISPUTED` 不受此限；null 表示仍需按最新投递状态及网站通知配置判断是否可操作。
     OrderWebhookDeliveryPageEnvelope:
       type: object
       additionalProperties: false
@@ -12437,6 +12501,7 @@ components:
         - api_authentication_failed
         - api_client_invalid
         - api_nonce_replayed
+        - api_rate_limited
         - asset_not_found
         - auth_rate_limited
         - backup_list_unavailable
@@ -13225,6 +13290,7 @@ components:
           type: integer
           minimum: 0
           maximum: 9007199254740991
+          description: Current EasyPay configuration revision for optimistic concurrency; ignored when `protocol` is `native`.
         notify_url:
           type: string
           format: uri
@@ -13263,6 +13329,12 @@ components:
             webhook_secret:
               type: boolean
           required: [api_secret, webhook_secret]
+        webhook_key_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+          description: Active outbound webhook signing key ID (`X-PerPay-Webhook-Key-Id`), or null before a webhook secret is generated.
         created_at: &a1
           type: string
           format: date-time
@@ -13338,6 +13410,12 @@ components:
           properties:
             secret:
               type: string
+            key_id:
+              type:
+                - string
+                - "null"
+              format: uuid
+              description: Active webhook signing key ID returned when viewing `webhook_secret`.
           required:
             - secret
       required:
@@ -13354,6 +13432,12 @@ components:
               $ref: "#/components/schemas/Site"
             secret:
               type: string
+            key_id:
+              type:
+                - string
+                - "null"
+              format: uuid
+              description: New active webhook signing key ID returned when rotating `webhook_secret`.
           required:
             - site
             - secret
@@ -13407,6 +13491,7 @@ components:
               type: boolean
             notifications_enabled:
               type: boolean
+              description: Effective native webhook readiness (`notifications_enabled` enabled, `notification_origin` configured, and `webhook_secret` generated).
     CheckoutFaqItem:
       type: object
       additionalProperties: false
@@ -13738,7 +13823,7 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorEnvelope' }
     Conflict:
-      description: Idempotency, merchant order number, or nonce conflict.
+      description: Idempotency, merchant order number, archived order, site revision, or nonce conflict (`idempotency_conflict`, `merchant_order_no_conflict`, `order_archived`, `site_revision_conflict`, or `api_nonce_replayed`).
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorEnvelope' }
@@ -13839,7 +13924,7 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorEnvelope' }
     RateLimited:
-      description: Public checkout request budget is exhausted
+      description: Request rate limit budget is exhausted (`public_checkout_rate_limited` or `api_rate_limited`).
       headers:
         Retry-After:
           schema: { type: integer, minimum: 1 }
@@ -13911,7 +13996,7 @@ components:
     WebhookConflict:
       description: >-
         Notification delivery is disabled, the historical target is no longer active, the
-        delivery state changed, the EasyPay payment confirmation was revoked, or a redelivery identifier was reused with different input
+        delivery state changed, the payment confirmation (`PAYMENT_CONFIRMED`, Native or EasyPay) was revoked, or a redelivery identifier was reused with different input
         (`webhook_disabled`, `webhook_target_inactive`, `webhook_delivery_state_conflict`,
         `webhook_payment_confirmation_revoked`, or `webhook_operation_conflict`).
       content:
@@ -13928,7 +14013,9 @@ components:
     Unavailable:
       description: >-
         No amount slot is available, core storage or the order clock is unsafe
-        (`system_not_ready` or `order_clock_unavailable`), provider collection or automatic
+        (`system_not_ready` or `order_clock_unavailable`), the website is paused or at its pending
+        order limit (`site_paused` or `site_order_limit_exceeded`), bound Alipay accounts are
+        unavailable (`alipay_accounts_unavailable`), provider collection or automatic
         reconciliation has no sufficiently recent successful run (`reconciliation_not_ready`),
         or the payment runtime has not been configured (`system_not_configured`).
         QR rendering may also fail closed with `checkout_code_generation_failed`.

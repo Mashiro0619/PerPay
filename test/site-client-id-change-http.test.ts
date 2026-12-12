@@ -104,17 +104,10 @@ it("authenticates ID changes and returns current state for an old operation repl
   } finally { f.close(); }
 });
 
-it("rejects an old public ID renamed while its signed request body is still arriving", async context => {
+it("rejects an old public ID renamed while its signed request body is still arriving or before nonce consumption", async context => {
   const f = await fixture();
   try {
-    let releaseCredential!: () => void;
-    const credentialRead = new Promise<void>(resolve => { releaseCredential = resolve; });
-    const readCredential = f.sites.credential.bind(f.sites);
-    context.mock.method(f.sites, "credential", (publicId: string) => {
-      const credential = readCredential(publicId);
-      releaseCredential();
-      return credential;
-    });
+    // Case 1: renamed while request body is still streaming in
     let bodyController!: ReadableStreamDefaultController<Uint8Array>;
     const stream = new ReadableStream<Uint8Array>({ start(controller) { bodyController = controller; } });
     const body = JSON.stringify(f.command);
@@ -123,7 +116,6 @@ it("rejects an old public ID renamed while its signed request body is still arri
     const pending = f.app.request(new Request(f.config.publicOrigin + "/api/v1/orders", {
       method: "POST", headers, body: stream, duplex: "half",
     }));
-    await credentialRead;
     const renamed = f.sites.changeClientId(f.site.clientId, {
       operation_id: randomUUID(), revision: f.site.revision, client_id: "After.Body.Wait",
     }, { actorId: "admin" });
@@ -133,8 +125,33 @@ it("rejects an old public ID renamed while its signed request body is still arri
     assert.equal(response.status, 401);
     assert.equal((await response.json() as { error: { code: string } }).error.code, "api_authentication_failed");
     assert.equal(f.database.read(db => db.prepare("SELECT count(*) AS total FROM api_nonces WHERE client_id=? AND nonce=?").get(f.site.clientId, nonce)!.total), 0n);
+
+    // Case 2: renamed concurrently right after sites.credential() read and before consumeApiNonceWithStatus()
+    const nonce2 = randomBytes(32).toString("base64url");
+    const readCredential = f.sites.credential.bind(f.sites);
+    let renamedDuringVerify = false;
+    let renamedAgain!: typeof renamed;
+    context.mock.method(f.sites, "credential", (publicId: string) => {
+      const credential = readCredential(publicId);
+      if (!renamedDuringVerify && publicId === renamed.apiClientId) {
+        renamedDuringVerify = true;
+        renamedAgain = f.sites.changeClientId(f.site.clientId, {
+          operation_id: randomUUID(), revision: renamed.revision, client_id: "After.Cred.Read",
+        }, { actorId: "admin" });
+      }
+      return credential;
+    });
+    const raceRes = await f.app.request("/api/v1/orders", {
+      method: "POST",
+      body,
+      headers: signedHeaders(renamed.apiClientId, f.secret, "POST", "/api/v1/orders", body, nonce2),
+    });
+    assert.equal(raceRes.status, 401);
+    assert.equal((await raceRes.json() as { error: { code: string } }).error.code, "api_authentication_failed");
+    assert.equal(f.database.read(db => db.prepare("SELECT count(*) AS total FROM api_nonces WHERE client_id=? AND nonce=?").get(f.site.clientId, nonce2)!.total), 0n);
+
     const retry = await data(await f.app.request("/api/v1/orders", { method: "POST", body,
-      headers: signedHeaders(renamed.apiClientId, f.secret, "POST", "/api/v1/orders", body, nonce) }));
+      headers: signedHeaders(renamedAgain.apiClientId, f.secret, "POST", "/api/v1/orders", body, nonce2) }));
     assert.equal(retry.order_id, f.order.orderId);
     assert.equal(f.database.integrityCheck().ok, true);
   } finally { f.close(); }

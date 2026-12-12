@@ -26,7 +26,7 @@ cp .env.example .env
 Copy-Item .env.example .env
 ```
 
-在 PerPay 完成 [支付宝配置](https://github.com/Mashiro0619/PerPay/blob/main/docs/alipay-setup.md) 并创建业务网站后，于 **网站设置 → 接入与通知** 获取对应协议凭据（也可通过后台「接入助手」直接导出 `.env`）：
+在 PerPay 完成 [支付宝配置](https://github.com/Mashiro0619/PerPay/blob/main/docs/alipay-setup.md) 并创建业务网站后，于 **网站设置 → 接口接入** 获取对应协议凭据（也可在同页底部的「导出 ... 对接清单」直接下载 `.env`）：
 
 | `PAYMENT_PROTOCOL` | 必填凭据变量 |
 | --- | --- |
@@ -57,6 +57,8 @@ location = /webhooks/perpay {
     proxy_pass http://127.0.0.1:6196;
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-Proto https;
+    # PerPay 支持解压 gzip/deflate/br/zstd（≤16 KiB），对极小 JSON 回执建议关闭压缩以降低延迟
+    gzip off;
 }
 
 # 配置了 DEMO_RETURN_URL 时添加
@@ -97,13 +99,15 @@ PERPAY_WEBHOOK_SECRET=
 PERPAY_WEBHOOK_KEYS='{"11111111-1111-4111-8111-111111111111":"当前通知密钥","22222222-2222-4222-8222-222222222222":"上一把通知密钥"}'
 ```
 
-`key-id` 可在 PerPay 通知详情的技术信息中查看。轮换时先将新旧密钥同时写入映射并重启示例，待过渡期结束后移除旧密钥。
+`key-id` 可直接在 PerPay **网站设置 → 接口接入**（回调通知密钥条目及查看/轮换弹窗、导出的 `.env` 中 `PERPAY_WEBHOOK_KEY_ID`）及通知详情的技术信息中查看。轮换时先将新旧密钥同时写入映射并重启示例，待过渡期结束后移除旧密钥。
 
 | 回调异常场景 | 示例返回状态 | 处理建议 |
 | --- | --- | --- |
 | 映射中缺少对应 `key-id` | `503` | 更新 `.env` 并重启示例，等待 PerPay 自动重试 |
 | 通知毫秒时间戳与本机偏差超过 5 分钟 | `503` | 校准服务器时钟后等待自动重试 |
+| 验签通过但本地尚未查到对应订单 | `503` | 防止下单落库未完成时被误确认丢单，等待 PerPay 自动重试 |
 | 签名不匹配或请求头格式非法 | `401` | 核对密钥配置及反向代理是否改动原始请求体 |
+| 验签通过但遇到未知未来事件类型 | `200` + 标准 ACK | 记入已接收事件并忽略状态覆盖（前向兼容） |
 | 验签通过且入库成功 | `200` + 标准 ACK | 页面状态更新为已确认 |
 
 ---

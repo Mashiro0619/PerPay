@@ -1,7 +1,7 @@
 import type { AppDatabase } from "../database/database.ts";
 import { siteConfigurationSchema } from "../sites/model.ts";
 import { ListQueryError } from "../shared/list-query.ts";
-import { WORK_ITEMS_CTE } from "./admin-work-items.ts";
+import { workItemsCte } from "./admin-work-items.ts";
 import { decodeListCursor, encodeListCursor } from "./list-cursor.ts";
 
 const CONFIRMATION_TOTALS_SQL = `
@@ -37,7 +37,17 @@ export function siteOverview(database: AppDatabase, values: URLSearchParams, now
         throw new ListQueryError("网站概览游标无效");
     const day = 86400000, end = Math.floor((now + 8 * 3600000) / day) * day - 8 * 3600000 + day, start = end - range * day;
     return database.read(db => {
-        const hasPublicIds = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='site_api_client_ids'").get() !== undefined;
+        const schema = db.prepare(`
+            SELECT
+              EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='site_api_client_ids') AS has_public_ids,
+              (
+                EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='sites')
+                AND EXISTS(SELECT 1 FROM pragma_table_info('webhook_targets') WHERE name='allowed_origin')
+                AND EXISTS(SELECT 1 FROM pragma_table_info('webhook_targets') WHERE name='api_client_id')
+              ) AS has_target_origin
+        `).get() as { has_public_ids?: number | bigint; has_target_origin?: number | bigint } | undefined;
+        const hasPublicIds = Number(schema?.has_public_ids ?? 0) === 1;
+        const workItemsSql = workItemsCte(Number(schema?.has_target_origin ?? 0) === 1);
         const publicId = hasPublicIds ? "identity.api_client_id" : "site.client_id";
         const publicJoin = hasPublicIds ? "JOIN site_api_client_ids AS identity ON identity.client_id=site.client_id AND identity.is_current=1" : "";
         const searchPredicate = `(? = '' OR instr(lower(${publicId}),lower(?)) > 0 OR instr(lower(json_extract(site.configuration,'$.name')),lower(?)) > 0)`;
@@ -82,7 +92,7 @@ export function siteOverview(database: AppDatabase, values: URLSearchParams, now
             const cursorAmount = position ? Number(position.keys[0]) : null;
             const cursorClientId = position ? position.keys[1]! : null;
             rows = db.prepare(`
-                ${WORK_ITEMS_CTE},
+                ${workItemsSql},
                 work_totals AS (
                     SELECT o.api_client_id, count(*) AS n
                       FROM work_items w JOIN payment_orders o ON o.order_id = w.order_id
@@ -130,7 +140,7 @@ export function siteOverview(database: AppDatabase, values: URLSearchParams, now
             : [];
         const work = sortBy === "work_items"
             ? []
-            : db.prepare(WORK_ITEMS_CTE + " SELECT o.api_client_id, count(*) AS n FROM work_items w JOIN payment_orders o ON o.order_id = w.order_id WHERE w.ignored = 0 AND w.actionable = 1 AND o.api_client_id IN (SELECT value FROM json_each(?)) GROUP BY o.api_client_id").all(ids);
+            : db.prepare(workItemsSql + " SELECT o.api_client_id, count(*) AS n FROM work_items w JOIN payment_orders o ON o.order_id = w.order_id WHERE w.ignored = 0 AND w.actionable = 1 AND o.api_client_id IN (SELECT value FROM json_each(?)) GROUP BY o.api_client_id").all(ids);
         const totals = db.prepare(`
             SELECT
                 (SELECT count(*) FROM sites WHERE deleted_at IS NULL) AS total_sites,

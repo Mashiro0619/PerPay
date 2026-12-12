@@ -14,6 +14,7 @@ import {
   SESSION_ABSOLUTE_TTL_MS,
   SESSION_IDLE_TTL_MS,
   type AdminSession,
+  type ApiNonceConsumeOutcome,
   type AuthLimit,
   type IdentityReadTransaction,
 } from "../database/identity-store.ts";
@@ -109,6 +110,7 @@ export interface ApiClientAuthentication {
 
 export interface ApiAuditInput {
   readonly clientId: string;
+  readonly siteId?: string | null | undefined;
   readonly action: string;
   readonly outcome: "SUCCESS" | "FAILURE";
   readonly requestId?: string | undefined;
@@ -548,13 +550,35 @@ export class IdentityService {
     verifiedAt = this.#clock(),
     expectedApiClientId?: string,
   ): boolean {
+    return (
+      this.consumeApiNonceWithStatus(
+        clientId,
+        nonce,
+        timestampSeconds,
+        expectedKeyVersion,
+        expectedSecretFingerprint,
+        verifiedAt,
+        expectedApiClientId,
+      ) === "accepted"
+    );
+  }
+
+  consumeApiNonceWithStatus(
+    clientId: string,
+    nonce: string,
+    timestampSeconds: number,
+    expectedKeyVersion: number,
+    expectedSecretFingerprint: string,
+    verifiedAt = this.#clock(),
+    expectedApiClientId?: string,
+  ): ApiNonceConsumeOutcome {
     return this.#store.transaction((transaction) => {
       // The public identity can change while the request body is being read.
       // Verify it again under the same write lock that consumes the nonce.
       if (expectedApiClientId !== undefined && !transaction.isCurrentSiteApiClientId(clientId, expectedApiClientId)) {
         throw new IdentityError("api_client_invalid", "API 客户端身份已变更");
       }
-      return transaction.consumeApiNonce(
+      return transaction.consumeApiNonceWithStatus(
         clientId,
         nonce,
         timestampSeconds,
@@ -567,13 +591,16 @@ export class IdentityService {
 
   auditApi(input: ApiAuditInput): void {
     const now = this.#clock();
+    const siteId = input.siteId !== undefined
+      ? input.siteId
+      : (input.outcome === "SUCCESS" ? input.clientId : null);
     this.#store.transaction((transaction) => {
       transaction.appendAudit({
         occurredAt: now,
         actorType: input.outcome === "SUCCESS" ? "API_CLIENT" : "ANONYMOUS",
         actorId: input.outcome === "SUCCESS" ? input.clientId : undefined,
         action: input.action,
-        context: { siteId: input.outcome === "SUCCESS" ? input.clientId : null },
+        context: { siteId },
         outcome: input.outcome,
         subjectType: "api_client",
         subjectId: input.clientId,

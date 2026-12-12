@@ -6,6 +6,7 @@ import {
   type AdminOrderDetailEnvelope,
   type AdminOrderPageEnvelope,
   type AdminRefundMarkEnvelope,
+  type AdminTestPaymentOrderEnvelope,
   type AdminWorkItemPageEnvelope,
   type AdminWorkItemTypeFilter,
   type FinancialDecisionEnvelope,
@@ -14,7 +15,6 @@ import {
   type IgnoreSelectedWorkItemsEnvelope,
   type MatchCandidateEnvelope,
   type MatchCandidateListEnvelope,
-  type OrderEnvelope,
   type OrderWebhookDeliveryPageEnvelope,
   type PaymentMatchEnvelope,
   type ReconciliationLedgerEntryEnvelope,
@@ -245,7 +245,7 @@ export function createTestPayment(
   apiClientId: string,
   testPaymentId: string,
   amountCents: number,
-): Promise<OrderEnvelope> {
+): Promise<AdminTestPaymentOrderEnvelope> {
   if (scopedSiteId && scopedSiteId === apiClientId) {
     return result(
       api.siteCreateAdministratorTestPayment({

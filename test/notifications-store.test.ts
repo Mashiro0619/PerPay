@@ -356,7 +356,7 @@ describe("WebhookStore", () => {
       }), null);
       const dead = store.delivery(claimed.delivery.deliveryId)?.delivery;
       assert.equal(dead?.status, "DEAD_LETTER");
-      assert.equal(dead?.lastErrorCode, "maximum_attempts_reached");
+      assert.equal(dead?.lastErrorCode, "lease_expired_outcome_unknown");
       assert.deepEqual(store.counts(), { pending: 0, dead: 1 });
 
       const replay = store.replay({

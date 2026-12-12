@@ -12,6 +12,10 @@
   - **深度视觉与内容定制**：支持 5 套桌面版式（全屏分屏含左右互换、品牌横幅、聚焦双栏卡、居中单栏、票据小票）、6 套一键成品皮肤、任意 HEX 品牌色与背景底色（自动校准浅/深色 WCAG AA 对比度并通过 CSP Nonce 注入变量）、5 种背景氛围、4 种卡片质感、3 种圆角/字体、4 种主按钮与胶囊形态、二维码美化（圆润码点、ECC-H 支付宝/商户 Logo 中心角标、立牌外框），以及可调序的内容积木（信任标签、购买须知、折叠 FAQ、付款成功引导卡与 4 级公告提醒条）。
 - 重构管理端前端界面并新增总览/设置「累计图」视图（与趋势图、柱状图三选一，支持桌面/移动双端浅深色主题、顶栏内容宽度切换与自定义默认图表）。
 - 升级后台高频操作与安全边界：统一审计日志表并展示来源 IP、客户端与 HTTP 请求上下文（支持在「更多筛选」按需开启低噪声活动流）；桌面侧边栏支持收缩为图标栏与悬浮提示；补齐手动备份确认弹窗并修复操作后按钮状态；优化轮询策略预设与双月日期范围选择器，并完成全项目安全、对账不变量与性能加固。
+- 原生协议（`/api/v1/*` 与异步通知）100% 兼容加固（零数据库迁移）：
+  - **Webhook 投递与 ACK 健壮性**：支持 `gzip`/`deflate`/`br`/`zstd` 有界解压（≤16 KiB，拦截压缩炸弹与串联编码）及 RFC 9110 引号 `charset="utf-8"`；解析 `429`/`503`/`3xx` 的 `Retry-After`（秒数与 RFC 9110 HTTP-date）；保留超 16 KiB 非 ACK 错误页的真实状态码并正常重试；拦截超范围 HTTP 状态码（`response_status_invalid`）与单标签主机名；停机前未发出的取消（`transport_cancelled_before_send`）不消耗最大重试次数；已撤销的原生 `PAYMENT_CONFIRMED` 与易支付统一拦截（`payment_confirmation_revoked` / `webhook_payment_confirmation_revoked`，不影响 `PAYMENT_DISPUTED`）；更换 `notification_origin` 时隔离旧域名队列与待办、消除空转和全表扫描写锁退化。
+  - **`/api/v1/*` 安全、限流与开发者体验**：消除 `401`/`413` 的 `client_id` 枚举预言机；接入单 IP 预认证与单站点验签后双层限流（`429 / api_rate_limited` + `Retry-After`）；区分密钥轮换/改名竞态（`401`）与真实 nonce 重放（`409`）；`/api/v1/*` 跳过浏览器 CSP 开销并优化 nonce 有界清理与站点头配置缓存；`POST /api/v1/orders` 的 `422` 返回结构化 `error.fields`；`POST /api/v1/orders/:id/actions/close` 兼容空正文与 `{}` 且惰性刷新已过期已付订单；`GET /api/v1/system/status` 的 `notifications_enabled` 准确反映原生通知有效就绪态。
+  - **`webhook_key_id` 可见性与示例客户端同步**：在站点 API、通知密钥查看/轮换接口、原生 `.env` 导出（`PERPAY_WEBHOOK_KEY_ID`，不再受旧 `epay_revision` 阻断）以及后台「接口接入」/通知详情全面展示可复制的 `Webhook Key ID`；同步补齐 `examples/node-client`（新增 `closeOrder`/`getEvent`、上游错误元数据、未知本地订单返 `503`、未知未来事件前向兼容 ACK、原生 `CONFIRMED` 实收金额校验）与 OpenAPI / 接入文档。
 - 系统性精简后端架构并修复统计口径、IPv6 地址判断与易支付重复签名缺陷：
   - 移除 Docker 在线自更新伴生器（保留官方新版本检查与单行升级命令）及历史分库归档子系统与后台归档页。
   - 移除单账号旧站兼容层、11 个已退役的旧 `410` 接口（现直接返回 `404`）与旧版 ASCII 游标，同步更新 OpenAPI 规范。

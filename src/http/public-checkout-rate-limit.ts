@@ -7,6 +7,7 @@ export interface PublicCheckoutRateLimiterOptions {
   readonly sourceRequestsPerSecond: number;
   readonly globalBurst: number;
   readonly globalRequestsPerSecond: number;
+  readonly disableGlobalLimit?: boolean | undefined;
   readonly maximumTrackedSources: number;
   readonly sourceIdleTtlMilliseconds: number;
   readonly cleanupIntervalMilliseconds: number;
@@ -29,7 +30,7 @@ interface SourceBucket {
 
 export class PublicCheckoutRateLimiter {
   readonly #options: PublicCheckoutRateLimiterOptions;
-  readonly #globalBudget: FixedTokenBucket;
+  readonly #globalBudget: FixedTokenBucket | null;
   readonly #sourceBuckets = new Map<string, SourceBucket>();
   #lastCleanupAt: number | undefined;
 
@@ -39,10 +40,12 @@ export class PublicCheckoutRateLimiter {
       ...options,
     });
     validateOptions(this.#options);
-    this.#globalBudget = new FixedTokenBucket(
-      this.#options.globalBurst,
-      this.#options.globalRequestsPerSecond,
-    );
+    this.#globalBudget = this.#options.disableGlobalLimit
+      ? null
+      : new FixedTokenBucket(
+          this.#options.globalBurst,
+          this.#options.globalRequestsPerSecond,
+        );
   }
 
   get trackedSourceCount(): number {
@@ -73,8 +76,11 @@ export class PublicCheckoutRateLimiter {
       this.#sourceBuckets.set(sourceKey, source);
     }
 
-    if (!source.budget.take(now)) return false;
-    return this.#globalBudget.take(now);
+    if (!source.budget.canTake(now)) return false;
+    if (this.#globalBudget && !this.#globalBudget.canTake(now)) return false;
+    source.budget.consume();
+    this.#globalBudget?.consume();
+    return true;
   }
 
   #evictLeastRecentlySeenSource(): void {
@@ -125,7 +131,7 @@ class FixedTokenBucket {
     this.#refillPerMillisecond = refillPerSecond / 1000;
   }
 
-  take(now: number): boolean {
+  canTake(now: number): boolean {
     const previousRefillAt = this.#lastRefillAt;
     if (previousRefillAt === undefined) {
       this.#lastRefillAt = now;
@@ -137,9 +143,11 @@ class FixedTokenBucket {
       );
       this.#lastRefillAt = now;
     }
-    if (this.#tokens < 1) return false;
+    return this.#tokens >= 1;
+  }
+
+  consume(): void {
     this.#tokens -= 1;
-    return true;
   }
 }
 

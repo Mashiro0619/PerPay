@@ -4,7 +4,14 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 export const MERCHANT_NO = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 export class DemoError extends Error {
-  constructor(status, message) { super(message); this.status = status; }
+  constructor(status, message, details = undefined) {
+    super(message);
+    this.status = status;
+    this.upstreamStatus = details?.upstreamStatus ?? null;
+    this.errorCode = details?.errorCode ?? null;
+    this.retryAfter = details?.retryAfter ?? null;
+    this.requestId = details?.requestId ?? null;
+  }
 }
 export function validateClientId(value) {
   if (typeof value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$/.test(value)) throw new Error('请填写 PERPAY_CLIENT_ID，使用业务网站页面显示的客户端 ID。');
@@ -29,12 +36,17 @@ export function signRequest(secret, clientId, method, target, body, now = Date.n
   clientId = validateClientId(clientId);
   // Only fixed ASCII paths without queries are used here. Arbitrary paths/queries
   // require PerPay canonicalization; do not copy this shortcut into a generic SDK.
-  if (target !== '/api/v1/system/status' && !/^\/api\/v1\/orders(?:\/[A-Za-z0-9._-]+|\/by-merchant-no\/[A-Za-z0-9._-]+)?$/.test(target)) throw new Error('Unsupported demo request target');
+  if (
+    target !== '/api/v1/system/status' &&
+    !/^\/api\/v1\/(?:orders(?:\/[A-Za-z0-9._-]+(?:\/actions\/close)?|\/by-merchant-no\/[A-Za-z0-9._-]+)?|events\/[A-Za-z0-9._-]+)$/.test(target)
+  ) {
+    throw new Error('Unsupported demo request target');
+  }
   const timestamp = String(Math.floor(now / 1000));
   const digest = createHash('sha256').update(body).digest('hex');
   const material = ['PERPAY-HMAC-SHA256', 'v1', method, target, timestamp, nonce, clientId, digest].join('\n');
   return {
-    'content-type': 'application/json',
+    ...(body.byteLength > 0 ? { 'content-type': 'application/json' } : {}),
     'x-perpay-client-id': clientId, 'x-perpay-timestamp': timestamp,
     'x-perpay-nonce': nonce, 'x-perpay-signature-version': 'v1',
     'x-perpay-signature': createHmac('sha256', secret).update(material, 'utf8').digest('hex'),
@@ -63,12 +75,23 @@ export class PerPayClient {
         method, headers: signRequest(this.secret, this.clientId, method, target, body),
         ...(method === 'GET' ? {} : { body }), redirect: 'error', signal: AbortSignal.timeout(this.timeout),
       });
-      if (!/^application\/json(?:;|$)/i.test(response.headers.get('content-type') ?? '')) throw new DemoError(502, 'PerPay 未返回 JSON，请检查地址和反向代理。');
+      if (!/^application\/json(?:;|$)/i.test(response.headers.get('content-type') ?? '')) {
+        throw new DemoError(502, 'PerPay 未返回 JSON，请检查地址和反向代理。', {
+          upstreamStatus: response.status,
+          retryAfter: response.headers.get('retry-after'),
+          requestId: response.headers.get('x-request-id'),
+        });
+      }
       const payload = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(await responseBytes(response)));
       if (!response.ok) {
         const code = typeof payload?.error?.code === 'string' ? payload.error.code.slice(0, 100) : 'request_failed';
         const message = typeof payload?.error?.message === 'string' ? payload.error.message.slice(0, 240) : '请求失败';
-        throw new DemoError(502, 'PerPay ' + response.status + ' [' + code + ']：' + message);
+        throw new DemoError(502, 'PerPay ' + response.status + ' [' + code + ']：' + message, {
+          upstreamStatus: response.status,
+          errorCode: code,
+          retryAfter: response.headers.get('retry-after'),
+          requestId: response.headers.get('x-request-id') ?? payload?.error?.request_id ?? null,
+        });
       }
       if (!payload?.data || typeof payload.data !== 'object') throw new DemoError(502, 'PerPay 返回的数据格式不正确。');
       return payload.data;
@@ -86,6 +109,14 @@ export class PerPayClient {
     if (!MERCHANT_NO.test(no)) throw new DemoError(400, '业务单号不正确。');
     return this.request('GET', '/api/v1/orders/by-merchant-no/' + no);
   }
+  closeOrder(id) {
+    if (!UUID.test(id)) throw new DemoError(400, '订单 ID 不正确。');
+    return this.request('POST', '/api/v1/orders/' + id + '/actions/close');
+  }
+  getEvent(id) {
+    if (!UUID.test(id)) throw new DemoError(400, '事件 ID 不正确。');
+    return this.request('GET', '/api/v1/events/' + id);
+  }
 }
 export function validateSnapshot(snapshot) {
   const epay = ['epay_v1', 'epay_v2'].includes(snapshot?.payment_protocol);
@@ -94,6 +125,7 @@ export function validateSnapshot(snapshot) {
     !Number.isSafeInteger(snapshot.requested_amount_cents) || snapshot.requested_amount_cents < 1 ||
     (!(epay && snapshot.payable_amount_cents === null) && (!Number.isSafeInteger(snapshot.payable_amount_cents) || snapshot.payable_amount_cents < snapshot.requested_amount_cents)) ||
     (snapshot.received_amount_cents !== null && (!Number.isSafeInteger(snapshot.received_amount_cents) || snapshot.received_amount_cents < 0)) ||
+    (!epay && snapshot.payment_status === 'CONFIRMED' && (!Number.isSafeInteger(snapshot.received_amount_cents) || snapshot.received_amount_cents < 1)) ||
     !['UNPAID', 'CONFIRMED', 'DISPUTED'].includes(snapshot.payment_status) || !['NONE', 'PARTIAL', 'FULL'].includes(snapshot.refund_status)) {
     throw new DemoError(422, '订单数据缺少有效的 ID、金额、状态或版本。');
   }
@@ -140,8 +172,11 @@ export function verifyWebhook(headers, bytes, secret, now = Date.now()) {
   try { event = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }
   catch { throw new DemoError(400, '通知不是有效的 UTF-8 JSON。'); }
   if (event?.schema !== 'perpay:outbox-event:v2' || event.event_id !== eventId ||
-    !['PAYMENT_CONFIRMED', 'PAYMENT_DISPUTED', 'REFUND_UPDATED'].includes(event.event_type)) {
+    typeof event.event_type !== 'string' || event.event_type.length === 0) {
     throw new DemoError(422, '通知 schema、事件类型或正文事件 ID 不正确。');
+  }
+  if (!['PAYMENT_CONFIRMED', 'PAYMENT_DISPUTED', 'REFUND_UPDATED'].includes(event.event_type)) {
+    return { event, snapshot: null, ignoredFutureEvent: true, digest, deliveryId, keyId };
   }
   const snapshot = validateSnapshot({
     order_id: event.order_id, merchant_order_no: event.merchant_order_no, currency: event.currency,
@@ -152,5 +187,5 @@ export function verifyWebhook(headers, bytes, secret, now = Date.now()) {
   if ((event.event_type === 'PAYMENT_CONFIRMED' && snapshot.payment_status !== 'CONFIRMED') ||
     (event.event_type === 'PAYMENT_DISPUTED' && snapshot.payment_status !== 'DISPUTED') ||
     (event.event_type === 'REFUND_UPDATED' && snapshot.refund_status === 'NONE')) throw new DemoError(422, '通知类型与订单状态不一致。');
-  return { event, snapshot, digest, deliveryId, keyId };
+  return { event, snapshot, ignoredFutureEvent: false, digest, deliveryId, keyId };
 }

@@ -6,7 +6,7 @@ let csrf = null;
 let busy = false;
 let ordersSignature = '';
 let eventsSignature = '';
-const labels = { UNPAID: '未确认付款', CONFIRMED: '已确认付款', DISPUTED: '付款存在争议', NONE: '无退款', PARTIAL: '部分退款已登记', FULL: '全额退款已登记', OPEN: '收银台开放', CLOSED: '收银台已关闭', EXPIRED: '收银台已过期', PAYMENT_CONFIRMED: '付款确认', PAYMENT_DISPUTED: '付款争议', REFUND_UPDATED: '退款记录更新', updated: '已更新', same_version: '同版本', ignored_older_version: '已忽略旧版本', ignored_unknown_order: '非本机订单，未处理' };
+const labels = { UNPAID: '未确认付款', CONFIRMED: '已确认付款', DISPUTED: '付款存在争议', NONE: '无退款', PARTIAL: '部分退款已登记', FULL: '全额退款已登记', OPEN: '收银台开放', CLOSED: '收银台已关闭', EXPIRED: '收银台已过期', PAYMENT_CONFIRMED: '付款确认', PAYMENT_DISPUTED: '付款争议', REFUND_UPDATED: '退款记录更新', updated: '已更新', same_version: '同版本', ignored_older_version: '已忽略旧版本', ignored_unknown_order: '非本机订单，未处理', ignored_future_event: '已忽略未来事件类型' };
 const money = cents => cents == null ? '未知' : new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' }).format(cents / 100);
 function element(tag, text, className) { const node = document.createElement(tag); node.textContent = text; if (className) node.className = className; return node; }
 function report(text, error = false) { feedback.textContent = text; feedback.classList.toggle('is-error', error); feedback.setAttribute('role', error ? 'alert' : 'status'); }

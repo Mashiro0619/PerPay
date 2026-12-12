@@ -157,6 +157,25 @@ export function signApiRequest(input: ApiRequestToSign): SignedApiRequestAuthent
   });
 }
 
+export function validateApiClientId(clientId: string): void {
+  validateClientId(clientId);
+}
+
+export function validateApiAuthenticationFormat(
+  authentication: ApiRequestAuthentication,
+  now = new Date(),
+  maxClockSkewSeconds = DEFAULT_API_SIGNATURE_MAX_SKEW_SECONDS,
+): void {
+  if (authentication.version !== API_SIGNATURE_VERSION) {
+    throw new ApiSignatureError("UNSUPPORTED_VERSION", "unsupported API signature version");
+  }
+  validateClientId(authentication.clientId);
+  const { seconds } = parseTimestamp(authentication.timestamp);
+  validateNonce(authentication.nonce);
+  decodeSignature(authentication.signature);
+  validateTimestampWindow(seconds, now, maxClockSkewSeconds);
+}
+
 export function verifyApiRequestSignature(input: ApiRequestToVerify): VerifiedApiRequest {
   validateSecret(input.secret);
   if (input.authentication.version !== API_SIGNATURE_VERSION) {

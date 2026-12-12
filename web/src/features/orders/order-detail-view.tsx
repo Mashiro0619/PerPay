@@ -802,7 +802,11 @@ export function OrderDetailView({
               label: d.status,
               tone: "muted" as const,
             };
-            const canRetry = !staleDeliveries && item.is_latest && d.status === "RETRY_WAIT";
+            const canRetry =
+              !staleDeliveries &&
+              item.is_latest &&
+              !item.redelivery_blocked_reason &&
+              d.status === "RETRY_WAIT";
             const canRedeliver =
               !staleDeliveries &&
               !item.redelivery_blocked_reason &&
@@ -842,6 +846,14 @@ export function OrderDetailView({
                     {!item.is_latest && (
                       <span className="rounded bg-muted px-1 py-0.5 text-[10.5px] text-muted-foreground">
                         旧批次
+                      </span>
+                    )}
+                    {item.redelivery_blocked_reason === "payment_confirmation_revoked" && (
+                      <span
+                        className="rounded bg-warning/25 px-1.5 py-0.5 text-[10.5px] text-warning-foreground"
+                        title="原收款确认已撤销，已禁止重试或补发"
+                      >
+                        确认已撤销
                       </span>
                     )}
                   </div>

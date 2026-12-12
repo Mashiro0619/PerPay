@@ -1078,8 +1078,11 @@ function seedFixture(connection: DatabaseSync): void {
     "INSERT INTO payment_orders(order_id, collection_profile_id, payment_status) VALUES (?, ?, 'DISPUTED')",
   ).run(IDS.orderFallback, "profile-fallback");
   connection.prepare(
-    "INSERT INTO outbox_events(outbox_event_id, aggregate_id, event_type) VALUES (?, ?, ?)",
-  ).run("outbox-linked", IDS.orderLinked, "PAYMENT_CONFIRMED");
+    "INSERT INTO outbox_events(outbox_event_id, aggregate_id, event_type, financial_operation_id) VALUES (?, ?, ?, ?)",
+  ).run("outbox-linked", IDS.orderLinked, "PAYMENT_CONFIRMED", "op-linked");
+  connection.prepare(
+    "INSERT INTO payment_matches(payment_match_id, created_by_operation_id, status) VALUES (?, ?, 'SETTLED')",
+  ).run("match-linked", "op-linked");
   connection.prepare(
     "INSERT INTO outbox_events(outbox_event_id, aggregate_id, event_type) VALUES (?, ?, ?)",
   ).run("outbox-fallback", IDS.orderFallback, "PAYMENT_DISPUTED");

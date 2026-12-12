@@ -170,9 +170,9 @@ describe("WebhookDeliveryService", () => {
         code: "ack_delivery_mismatch",
       },
       {
-        name: "unsupported content encoding",
+        name: "corrupt or unsupported content encoding",
         response: response({ contentEncoding: "gzip", body: ackBody() }),
-        outcome: "PERMANENT_FAILURE",
+        outcome: "RETRYABLE_FAILURE",
         code: "ack_content_encoding_invalid",
       },
       ...[201, 202, 203, 204, 300, 301, 302, 303, 304, 307, 308, 399, 401, 403, 404, 408, 409, 419, 422, 425, 429, 500, 503].map((status) => ({

@@ -20,6 +20,8 @@ const SESSION_RECORD_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
 type DatabaseOwner = Pick<AppDatabase, "read" | "write" | "instanceId">;
 
+export type ApiNonceConsumeOutcome = "accepted" | "replayed" | "credential_mismatch";
+
 export interface AdminIdentity {
   readonly username: string;
   readonly passwordHash: string;
@@ -651,6 +653,26 @@ export class IdentityTransaction extends IdentityReadTransaction {
     expectedSecretFingerprint: string,
     now: number,
   ): boolean {
+    return (
+      this.consumeApiNonceWithStatus(
+        clientId,
+        nonce,
+        requestTimestamp,
+        expectedKeyVersion,
+        expectedSecretFingerprint,
+        now,
+      ) === "accepted"
+    );
+  }
+
+  consumeApiNonceWithStatus(
+    clientId: string,
+    nonce: string,
+    requestTimestamp: number,
+    expectedKeyVersion: number,
+    expectedSecretFingerprint: string,
+    now: number,
+  ): ApiNonceConsumeOutcome {
     if (
       !Number.isSafeInteger(requestTimestamp) ||
       requestTimestamp < 1 ||
@@ -658,25 +680,32 @@ export class IdentityTransaction extends IdentityReadTransaction {
       now < 0 ||
       !/^[A-Za-z0-9_-]{43}$/.test(nonce)
     ) {
-      return false;
+      return "credential_mismatch";
     }
     const decodedNonce = Buffer.from(nonce, "base64url");
     if (decodedNonce.byteLength !== 32 || decodedNonce.toString("base64url") !== nonce) {
-      return false;
+      return "credential_mismatch";
     }
     const nowSeconds = Math.floor(now / 1000);
     if (Math.abs(nowSeconds - requestTimestamp) > API_SIGNATURE_SKEW_MS / 1000) {
-      return false;
+      return "credential_mismatch";
     }
     const client = this.activeApiClient(clientId);
-    if (!client || !client.enabled) return false;
+    if (!client || !client.enabled) return "credential_mismatch";
     if (
       client.keyVersion !== expectedKeyVersion ||
       client.secretFingerprint !== expectedSecretFingerprint
     ) {
-      return false;
+      return "credential_mismatch";
     }
-    this.connection.prepare("DELETE FROM api_nonces WHERE expires_at <= ?").run(now);
+    this.connection
+      .prepare(
+        `DELETE FROM api_nonces
+          WHERE rowid IN (
+            SELECT rowid FROM api_nonces WHERE expires_at <= ? LIMIT 256
+          )`,
+      )
+      .run(now);
     const result = this.connection
       .prepare(
         `INSERT INTO api_nonces(
@@ -692,7 +721,7 @@ export class IdentityTransaction extends IdentityReadTransaction {
         (requestTimestamp * 1000) + API_SIGNATURE_SKEW_MS + 1000,
         now,
       );
-    return Number(result.changes) === 1;
+    return Number(result.changes) === 1 ? "accepted" : "replayed";
   }
 
   appendAudit(input: AuditInput): AuditEvent {

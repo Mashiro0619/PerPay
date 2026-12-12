@@ -134,8 +134,13 @@ export function registerEpayRoutes(app: Hono<AppEnvironment>, dependencies: AppD
       DEMO_DATA_DIR: `./data/${id}-${body.protocol}`,
     };
     if (body.protocol === "native") {
-      Object.assign(values, { PERPAY_URL: origin, PERPAY_CLIENT_ID: snapshot.site.apiClientId,
-        PERPAY_API_SECRET: snapshot.apiSecret!, PERPAY_WEBHOOK_SECRET: snapshot.webhookSecret! });
+      Object.assign(values, {
+        PERPAY_URL: origin,
+        PERPAY_CLIENT_ID: snapshot.site.apiClientId,
+        PERPAY_API_SECRET: snapshot.apiSecret!,
+        PERPAY_WEBHOOK_SECRET: snapshot.webhookSecret!,
+        ...(snapshot.site.webhookKeyId ? { PERPAY_WEBHOOK_KEY_ID: snapshot.site.webhookKeyId } : {}),
+      });
     } else {
       Object.assign(values, { EPAY_URL: `${origin.replace(/\/$/, "")}/`, EPAY_PID: snapshot.configuration.pid });
       if (body.protocol === "epay_v1") values.EPAY_V1_KEY = snapshot.credentials!.v1Key!;

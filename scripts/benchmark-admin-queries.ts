@@ -64,10 +64,13 @@ await withHttpFixture(async (f) => {
     for (const trigger of triggers)
       db.exec('DROP TRIGGER "' + trigger.name.replaceAll('"', '""') + '"');
     const tables = [
+      "provider_raw_events",
+      "ledger_entries",
       "payment_orders",
       "checkout_sessions",
       "webhook_targets",
       "financial_operations",
+      "payment_matches",
       "outbox_events",
       "webhook_deliveries",
     ];
@@ -92,13 +95,27 @@ await withHttpFixture(async (f) => {
       };
     });
     for (let i = 1; i < count; i++) {
-      const orderId = randomUUID(),
+      const rawEventId = randomUUID(),
+        ledgerEntryId = randomUUID(),
+        orderId = randomUUID(),
         eventId = randomUUID(),
         targetId = randomUUID(),
         operationId = randomUUID();
       for (const item of clones) {
         const row = { ...item.original };
         const digest = createHash("sha256").update(orderId).digest("hex");
+        if (item.table === "provider_raw_events")
+          Object.assign(row, {
+            raw_event_id: rawEventId,
+            ordinal: i,
+            external_event_id: "bench-ext-" + String(i).padStart(5, "0"),
+          });
+        if (item.table === "ledger_entries")
+          Object.assign(row, {
+            ledger_entry_id: ledgerEntryId,
+            raw_event_id: rawEventId,
+            external_event_id: "bench-ext-" + String(i).padStart(5, "0"),
+          });
         if (item.table === "payment_orders")
           Object.assign(row, {
             order_id: orderId,
@@ -121,7 +138,17 @@ await withHttpFixture(async (f) => {
           Object.assign(row, {
             financial_operation_id: operationId,
             order_id: orderId,
+            ledger_entry_id: ledgerEntryId,
             operation_key: operationId,
+          });
+        if (item.table === "payment_matches")
+          Object.assign(row, {
+            payment_match_id: randomUUID(),
+            ledger_entry_id: ledgerEntryId,
+            order_id: orderId,
+            candidate_id: null,
+            created_by_operation_id: operationId,
+            resolved_by_operation_id: row.resolved_by_operation_id ? operationId : null,
           });
         if (item.table === "outbox_events")
           Object.assign(row, {

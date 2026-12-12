@@ -17,7 +17,10 @@ import {
 } from "../shared/list-query.ts";
 import { listKeyset, listSearch } from "../database/list-query.ts";
 import type { AppDatabase } from "../database/database.ts";
-import { ACTIONABLE_NOTIFICATION_FAILURE, ENDED_NOTIFICATION_FAILURE } from "../notifications/failure-state.ts";
+import {
+  actionableNotificationFailureSql,
+  endedNotificationFailureSql,
+} from "../notifications/failure-state.ts";
 import { z } from "zod";
 import {
   AdminOperationError,
@@ -172,8 +175,27 @@ interface WorkItemRow {
 }
 
 // One projection drives tabs, home-page reminders, status counts, bulk selection and restore checks.
+const targetOriginSchemaCache = new WeakMap<DatabaseSync, boolean>();
+
+function hasTargetOriginSchema(connection: DatabaseSync): boolean {
+  if (targetOriginSchemaCache.get(connection) === true) return true;
+  const row = connection
+    .prepare(
+      `SELECT (
+         EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sites')
+         AND EXISTS(SELECT 1 FROM pragma_table_info('webhook_targets') WHERE name = 'allowed_origin')
+         AND EXISTS(SELECT 1 FROM pragma_table_info('webhook_targets') WHERE name = 'api_client_id')
+       ) AS present`,
+    )
+    .get() as { present?: number | bigint } | undefined;
+  const present = Number(row?.present ?? 0) === 1;
+  if (present) targetOriginSchemaCache.set(connection, true);
+  return present;
+}
+
 // It includes ended records so ignored history survives the underlying resolution.
-export const WORK_ITEMS_CTE = `
+export function workItemsCte(includeInactiveOrigin = false): string {
+  return `
   WITH resources AS (
     SELECT 'FINANCIAL_EXCEPTION' AS kind, exception.exception_id AS item_id,
       exception.provider_account_key, exception.status, exception.exception_type AS category,
@@ -200,8 +222,8 @@ export const WORK_ITEMS_CTE = `
       delivery.created_at,
       CASE WHEN delivery.status = 'DEAD_LETTER' THEN COALESCE(delivery.dead_lettered_at, delivery.updated_at) ELSE delivery.updated_at END,
       delivery.updated_at,
-      CASE WHEN ${ACTIONABLE_NOTIFICATION_FAILURE} THEN 1 ELSE 0 END,
-      CASE WHEN ${ENDED_NOTIFICATION_FAILURE} THEN 1 ELSE 0 END
+      CASE WHEN ${actionableNotificationFailureSql(includeInactiveOrigin)} THEN 1 ELSE 0 END,
+      CASE WHEN ${endedNotificationFailureSql(includeInactiveOrigin)} THEN 1 ELSE 0 END
     FROM webhook_deliveries AS delivery
     JOIN webhook_targets AS target ON target.target_id = delivery.target_id
     JOIN outbox_events AS outbox ON outbox.outbox_event_id = delivery.outbox_event_id
@@ -217,6 +239,13 @@ export const WORK_ITEMS_CTE = `
     LEFT JOIN admin_work_item_states AS state ON state.kind = resources.kind AND state.item_id = resources.item_id
     LEFT JOIN admin_operation_log AS operation ON operation.operation_id = state.operation_id
   )`;
+}
+
+export const WORK_ITEMS_CTE = workItemsCte(false);
+
+function workItemsCteFor(connection: DatabaseSync): string {
+  return workItemsCte(hasTargetOriginSchema(connection));
+}
 
 const ACTIVE_WORK_ITEMS = "ignored = 0 AND actionable = 1";
 
@@ -240,7 +269,7 @@ export function adminWorkItemSummary(
         : normalizeSiteClientIds(undefined, clientScope.length > 0 ? clientScope : undefined);
   const siteFilter = buildSiteInClause("api_client_id", clientIds);
   return database.read((connection) => {
-    const row = connection.prepare(WORK_ITEMS_CTE + `
+    const row = connection.prepare(workItemsCteFor(connection) + `
       SELECT COUNT(*) AS total,
         COALESCE(SUM(kind = 'FINANCIAL_EXCEPTION'), 0) AS financial_exceptions,
         COALESCE(SUM(kind = 'LEDGER_CONFLICT'), 0) AS ledger_conflicts,
@@ -343,7 +372,7 @@ export function adminWorkItemPage(
         : ACTIVE_WORK_ITEMS;
     const rows = connection
       .prepare(
-        WORK_ITEMS_CTE +
+        workItemsCteFor(connection) +
           `
       SELECT *, ${sort} AS sort_at FROM work_items
       WHERE (? = 'ALL' OR kind = ?) AND ${condition}
@@ -438,7 +467,7 @@ export function adminActiveIgnoredWorkItemIds(
         (
           connection
             .prepare(
-              WORK_ITEMS_CTE +
+              workItemsCteFor(connection) +
                 "SELECT item_id FROM work_items WHERE kind = ? AND ignored = 1 AND ended = 0 AND item_id IN (SELECT value FROM json_each(?))",
             )
             .all(kind, JSON.stringify(ids)) as Array<{ item_id: string }>
@@ -485,7 +514,7 @@ function assertWorkItemInSiteScope(
   }
   const row = connection
     .prepare(
-      WORK_ITEMS_CTE +
+      workItemsCteFor(connection) +
         "SELECT order_id FROM work_items WHERE kind = ? AND item_id = ?",
     )
     .get(kind, resourceId) as { order_id: string | null } | undefined;
@@ -518,7 +547,7 @@ function assertWorkItemInAnySiteScope(
   }
   const row = connection
     .prepare(
-      WORK_ITEMS_CTE +
+      workItemsCteFor(connection) +
         "SELECT order_id FROM work_items WHERE kind = ? AND item_id = ?",
     )
     .get(kind, resourceId) as { order_id: string | null } | undefined;
@@ -539,7 +568,7 @@ function validateTargetWorkItem(
   }
   const item = connection
     .prepare(
-      WORK_ITEMS_CTE +
+      workItemsCteFor(connection) +
         "SELECT * FROM work_items WHERE kind = ? AND item_id = ?",
     )
     .get(kind, resourceId) as WorkItemRow | undefined;
@@ -636,7 +665,7 @@ export function ignoreAllAdminWorkItems(
           : [])
       : (connection
           .prepare(
-            WORK_ITEMS_CTE +
+            workItemsCteFor(connection) +
               "SELECT kind, item_id FROM work_items WHERE ignored = 0 AND actionable = 1 AND (? = 'ALL' OR kind = ?) " +
               (search.where ? "AND " + search.where : "") +
               (siteFilter ? ` AND order_id IN (SELECT order_id FROM payment_orders WHERE ${siteFilter.where})` : "") +
@@ -826,7 +855,7 @@ export function restoreAdminWorkItem(
     if (replay) return replay;
     const item = connection
       .prepare(
-        WORK_ITEMS_CTE +
+        workItemsCteFor(connection) +
           "SELECT * FROM work_items WHERE kind = ? AND item_id = ?",
       )
       .get(input.type, input.resource_id) as WorkItemRow | undefined;

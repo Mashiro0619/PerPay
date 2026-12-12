@@ -24,6 +24,7 @@ export const HTTP_ERROR_CODES = Object.freeze([
   "api_authentication_failed",
   "api_client_invalid",
   "api_nonce_replayed",
+  "api_rate_limited",
   "asset_not_found",
   "auth_rate_limited",
   "backup_list_unavailable",

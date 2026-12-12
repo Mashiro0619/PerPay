@@ -278,8 +278,8 @@ describe("webhook outbound transport", () => {
     ["UNABLE_TO_VERIFY_LEAF_SIGNATURE", "tls_verification_failed"],
     ["ERR_TLS_CERT_ALTNAME_INVALID", "tls_verification_failed"],
     ["ERR_TLS_CERT_ALTNAME_FORMAT", "tls_verification_failed"],
-    ["SELF_SIGNED_CERT_IN_CHAIN", "transport_network"],
-    ["CERT_NOT_YET_VALID", "transport_network"],
+    ["SELF_SIGNED_CERT_IN_CHAIN", "tls_verification_failed"],
+    ["CERT_NOT_YET_VALID", "tls_verification_failed"],
   ] as const) {
     it(`keeps strict TLS enabled and permits retry after ${code}`, async () => {
       const harness = createHarness();
