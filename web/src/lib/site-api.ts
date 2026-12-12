@@ -6,6 +6,7 @@ import {
   type AdminOrderDetailEnvelope,
   type AdminOrderPageEnvelope,
   type AdminRefundMarkEnvelope,
+  type AdminRefundMarkRequest,
   type AdminTestPaymentOrderEnvelope,
   type AdminWorkItemPageEnvelope,
   type AdminWorkItemTypeFilter,
@@ -13,6 +14,7 @@ import {
   type FinancialExceptionEnvelope,
   type IgnoreAllWorkItemsEnvelope,
   type IgnoreSelectedWorkItemsEnvelope,
+  type ManualSettlementRequest,
   type MatchCandidateEnvelope,
   type MatchCandidateListEnvelope,
   type OrderWebhookDeliveryPageEnvelope,
@@ -232,7 +234,7 @@ export function closeOrder(
 export function setOrderRefundMark(
   clientId: string | null,
   orderId: string,
-  body: { operation_id: string; version: number; marked: boolean; note?: string },
+  body: AdminRefundMarkRequest,
 ): Promise<AdminRefundMarkEnvelope> {
   if (clientId) {
     return result(api.siteSetAdministratorRefundMark({ path: { clientId, orderId }, body }));
@@ -414,7 +416,7 @@ export function fetchReconciliationLedgerCandidates(
 
 export function submitManualSettlement(
   clientId: string | null,
-  body: { financial_operation_id: string; order_id: string; ledger_entry_id: string; reason?: string | null },
+  body: ManualSettlementRequest,
 ): Promise<FinancialDecisionEnvelope> {
   if (clientId) {
     return result(api.siteCreateManualSettlement({ path: { clientId }, body }));

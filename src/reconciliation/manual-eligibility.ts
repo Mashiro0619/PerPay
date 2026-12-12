@@ -1,4 +1,20 @@
 import type { DatabaseSync } from "node:sqlite";
+import { MAX_RECEIVED_AMOUNT_CENTS } from "../shared/order-amount.ts";
+import { accountGenerationKeysSql, openLedgerConflictIdentitySql, settledPaymentIdentitySql } from "./payment-identity.ts";
+
+/** One receipt rule for detail actions, both candidate directions and the final write. */
+export function manualLedgerEligibilitySql(db: DatabaseSync, entry: "entry" | "l"): string {
+  return `(${entry}.direction = 'CREDIT'
+    AND ${entry}.amount_cents <= ${MAX_RECEIVED_AMOUNT_CENTS}
+    AND ${entry}.state IN ('UNALLOCATED', 'CANDIDATE', 'CONFLICT')
+    AND NOT ${settledPaymentIdentitySql(db, entry)}
+    AND NOT ${openLedgerConflictIdentitySql(db, entry)})`;
+}
+
+export function manualLedgerBlocked(db: DatabaseSync, ledgerEntryId: string): boolean {
+  return db.prepare(`SELECT 1 FROM ledger_entries AS entry
+    WHERE entry.ledger_entry_id = ? AND NOT ${manualLedgerEligibilitySql(db, "entry")}`).get(ledgerEntryId) !== undefined;
+}
 
 /** Manual review may cross application generations of the same account and gateway. */
 export function manualProviderAccountEligibilitySql(
@@ -6,22 +22,10 @@ export function manualProviderAccountEligibilitySql(
   order: "o" | "orders",
   entry: "l" | "entry",
 ): string {
-  const hasGenerations = connection.prepare(
-    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'alipay_account_generations'",
-  ).get() !== undefined;
-  const sameAccount = hasGenerations ? ` OR EXISTS (
-    SELECT 1 FROM alipay_account_generations AS original
-      JOIN alipay_account_generations AS current ON current.account_id = original.account_id
-      JOIN provider_account_bindings AS original_binding ON original_binding.provider_account_key = original.provider_account_key
-      JOIN provider_account_bindings AS current_binding ON current_binding.provider_account_key = current.provider_account_key
-     WHERE original.provider_account_key = profile_provider.provider_account_key
-       AND current.provider_account_key = ${entry}.provider_account_key
-       AND original_binding.provider_endpoint = current_binding.provider_endpoint
-  )` : "";
   return `EXISTS (
     SELECT 1 FROM collection_profile_provider_accounts AS profile_provider
      WHERE profile_provider.profile_id = ${order}.collection_profile_id
-       AND (profile_provider.provider_account_key = ${entry}.provider_account_key${sameAccount})
+       AND ${entry}.provider_account_key IN (${accountGenerationKeysSql(connection, "profile_provider")})
   )`;
 }
 

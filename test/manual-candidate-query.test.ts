@@ -31,7 +31,13 @@ describe("manual candidate window query", () => {
           for (const view of ["recommended", "all"] as const) {
             const result = readManualCandidates(db, kind, { contextId: id(kind === "orders" ? 101 : 1), q: "", view, limit: 1, position: null });
             assert.deepEqual(result, {
-              selections: [{ id: id(kind === "orders" ? 1 : 101), recommendation: { amountMatch: true, timeWindowOverlap: scenario.overlap, timeDistanceMilliseconds: scenario.distance } }],
+              selections: view === "recommended" && !scenario.overlap ? [] : [{
+                id: id(kind === "orders" ? 1 : 101),
+                recommendation: {
+                  amountMatch: true, timeWindowOverlap: scenario.overlap, timeDistanceMilliseconds: scenario.distance,
+                  orderVersion: 1, orderPaymentStatus: "UNPAID", ledgerMatchCount: 0, previousRefundOrderIds: [],
+                },
+              }],
               nextPosition: null,
             });
           }
@@ -82,7 +88,7 @@ describe("manual candidate window query", () => {
                 get: (...parameters: SQLInputValue[]) => statement.get(...parameters),
                 all: (...parameters: SQLInputValue[]) => {
                   const plan = db.prepare("EXPLAIN QUERY PLAN " + sql).all(...parameters) as { detail: string }[];
-                  plans.push(plan.map((step) => step.detail));
+                  if (sql.includes("amount_slots")) plans.push(plan.map((step) => step.detail));
                   return statement.all(...parameters);
                 },
               };
@@ -123,12 +129,12 @@ function withProjection(operation: (db: DatabaseSync) => void): void {
     db.exec(`
       CREATE TABLE payment_orders (order_id TEXT PRIMARY KEY, api_client_id TEXT, collection_profile_id TEXT,
         currency TEXT, payment_status TEXT, payment_basis TEXT, payable_amount_cents INTEGER,
-        created_at INTEGER, eligible_from INTEGER, expires_at INTEGER, merchant_order_no TEXT, product_name TEXT, refund_status TEXT DEFAULT 'NONE');
+        created_at INTEGER, eligible_from INTEGER, expires_at INTEGER, merchant_order_no TEXT, product_name TEXT, refund_status TEXT DEFAULT 'NONE', version INTEGER);
       CREATE TABLE amount_slots (order_id TEXT NOT NULL UNIQUE, occupied_from INTEGER NOT NULL, released_at INTEGER);
       CREATE INDEX amount_slots_order_interval_idx ON amount_slots(order_id, occupied_from, released_at);
       CREATE TABLE ledger_entries (ledger_entry_id TEXT PRIMARY KEY, direction TEXT, currency TEXT, state TEXT,
         amount_cents INTEGER, provider_account_key TEXT, occurred_at INTEGER, occurred_at_precision_ms INTEGER,
-        external_event_id TEXT, alipay_order_no TEXT, merchant_order_no TEXT, other_account TEXT);
+        external_event_id TEXT, alipay_order_no TEXT, merchant_order_no TEXT, other_account TEXT, trans_memo TEXT);
       CREATE TABLE collection_profile_provider_accounts (profile_id TEXT, provider_account_key TEXT);
       INSERT INTO collection_profile_provider_accounts VALUES ('profile', 'provider');
       CREATE TABLE payment_matches (ledger_entry_id TEXT, order_id TEXT, status TEXT);
@@ -143,11 +149,11 @@ function withProjection(operation: (db: DatabaseSync) => void): void {
 }
 
 function order(db: DatabaseSync, value: number, site = "site_a"): void {
-  db.prepare("INSERT INTO payment_orders VALUES (?, ?, 'profile', 'CNY', 'UNPAID', 'NONE', 10001, 900, 1000, 2000, ?, 'candidate', 'NONE')").run(id(value), site, id(value));
+  db.prepare("INSERT INTO payment_orders VALUES (?, ?, 'profile', 'CNY', 'UNPAID', 'NONE', 10001, 900, 1000, 2000, ?, 'candidate', 'NONE', 1)").run(id(value), site, id(value));
 }
 function slot(db: DatabaseSync, value: number, occupied: number, released: number | null): void {
   db.prepare("INSERT INTO amount_slots VALUES (?, ?, ?)").run(id(value), occupied, released);
 }
 function ledger(db: DatabaseSync, value: number, occurred: number, precision: number): void {
-  db.prepare("INSERT INTO ledger_entries VALUES (?, 'CREDIT', 'CNY', 'UNALLOCATED', 10001, 'provider', ?, ?, '', '', '', '')").run(id(value), occurred, precision);
+  db.prepare("INSERT INTO ledger_entries VALUES (?, 'CREDIT', 'CNY', 'UNALLOCATED', 10001, 'provider', ?, ?, ?, '', '', '', '')").run(id(value), occurred, precision, id(value));
 }

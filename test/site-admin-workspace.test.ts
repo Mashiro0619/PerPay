@@ -147,7 +147,8 @@ it('filters site-conflicting manual ledger candidates before pagination', async 
     try {
         const a = f.createSite('Manual scope A'), b = f.createSite('Manual scope B');
         const target = f.order(a.clientId, 'manual-scope-target');
-        const now = f.now();
+        // The fixture clock starts ten seconds behind the durable order clock.
+        const now = target.createdAt;
         const window = {
             start: new Date(now - 60_000 + 8 * 3600000).toISOString().slice(0, 19).replace('T', ' '),
             end: new Date(now + 60 * 60_000 + 8 * 3600000).toISOString().slice(0, 19).replace('T', ' '),
@@ -260,7 +261,8 @@ it('filters site-conflicting manual ledger candidates before pagination', async 
             const globalNext = await page(query + '&cursor=' + encodeURIComponent(globalFirst.page.next_cursor));
             assert.equal(globalNext.page.next_cursor, null);
             const globalIds = [...ids(globalFirst), ...ids(globalNext)];
-            const expectedGlobal = [...foreignEntries.map(entry => entry.ledgerEntryId), conflictedEntry.ledgerEntryId, ...expected];
+            assert.ok(!globalIds.includes(conflictedEntry.ledgerEntryId));
+            const expectedGlobal = [...foreignEntries.map(entry => entry.ledgerEntryId), ...expected];
             assert.equal(globalIds.length, expectedGlobal.length);
             assert.deepEqual(new Set(globalIds), new Set(expectedGlobal));
             assert.equal((await f.req(sitePath + '&cursor=' + encodeURIComponent(globalFirst.page.next_cursor))).status, 422);
@@ -281,23 +283,26 @@ it('validates ownership inside financial writes and idempotent replay, preservin
         const entry = f.credit(oa.payableAmountCents), base = '/sites/' + a.clientId;
         assert.equal((await f.req(base + '/reconciliation/ledger-entries/' + entry.ledgerEntryId)).status, 404);
         assert.equal((await f.req(base + '/reconciliation/ledger-entries/' + entry.ledgerEntryId + '?order_id=' + oa.orderId)).status, 200);
-        const bad = { financial_operation_id: randomUUID(), order_id: ob.orderId, ledger_entry_id: entry.ledgerEntryId, reason: 'test' };
+        const bad = { financial_operation_id: randomUUID(), order_id: ob.orderId, ledger_entry_id: entry.ledgerEntryId, reason: 'test',
+            order_version: ob.version, ledger_match_count: 0 };
         assert.equal((await f.req(base + '/reconciliation/settlements/manual', 'POST', bad)).status, 404);
-        const input = { ...bad, financial_operation_id: randomUUID(), order_id: oa.orderId };
+        const input = { ...bad, financial_operation_id: randomUUID(), order_id: oa.orderId, order_version: oa.version };
         const response = await f.req(base + '/reconciliation/settlements/manual', 'POST', input);
         assert.equal(response.status, 200, await response.clone().text());
         assert.equal((await f.req('/sites/' + b.clientId + '/reconciliation/settlements/manual', 'POST', input)).status, 404);
         assert.equal((await f.req('/reconciliation/settlements/manual', 'POST', input)).status, 200);
         const mark = { operation_id: randomUUID(), version: 0, marked: true };
-        assert.equal((await f.req(base + '/orders/' + oa.orderId + '/refund-mark', 'PUT', mark)).status, 200);
-        assert.throws(() => setAdminRefundMark(f.database, oa.orderId, mark, { actorId: 'admin', expectedClientId: b.clientId }), /当前网站/);
         const match = f.reconciliation.paymentMatchDetailsForOrder(oa.orderId)[0]!;
         const matchId = match.paymentMatch.paymentMatchId;
+        assert.equal((await f.req(base + '/orders/' + oa.orderId + '/refund-mark', 'PUT', {
+            ...mark, order_version: match.order.version, payment_match_id: matchId,
+        })).status, 200);
+        assert.throws(() => setAdminRefundMark(f.database, oa.orderId, mark, { actorId: 'admin', expectedClientId: b.clientId }), /当前网站/);
         assert.equal((await f.req('/sites/' + b.clientId + '/reconciliation/matches/' + matchId)).status, 404);
         const reverse = { financial_operation_id: randomUUID(), reason: 'test reversal' };
         assert.equal((await f.req(base + '/reconciliation/matches/' + matchId + '/actions/reverse', 'POST', reverse)).status, 200);
         assert.equal((await f.req(base + '/reconciliation/matches/' + matchId + '/actions/reverse', 'POST', reverse)).status, 200);
-        const cross = { financial_operation_id: randomUUID(), order_id: ob.orderId, ledger_entry_id: entry.ledgerEntryId, reason: 'cross site' };
+        const cross = { ...bad, financial_operation_id: randomUUID(), ledger_match_count: 1, reason: 'cross site' };
         const denied = await f.req('/sites/' + b.clientId + '/reconciliation/settlements/manual', 'POST', cross);
         assert.equal(denied.status, 409);
         assert.equal((await denied.json() as {
@@ -510,10 +515,12 @@ it('covers every registered site route with real foreign resources and scoped po
             operation_id: randomUUID(),
             items: [{ type: 'FINANCIAL_EXCEPTION', resource_id: foreign.exceptionId }],
         };
-        const mark = { operation_id: randomUUID(), version: 0, marked: true };
+        const mark = { operation_id: randomUUID(), version: 0, marked: true,
+            order_version: foreign.paid.version + 1, payment_match_id: foreign.matchId };
         const restore = { operation_id: randomUUID() };
         const redeliver = { redelivery_id: randomUUID(), reason: 'matrix receiver repaired' };
         const manual = { financial_operation_id: randomUUID(), order_id: foreign.manual.orderId,
+            order_version: foreign.manual.version, ledger_match_count: 0,
             ledger_entry_id: foreign.manualEntry.ledgerEntryId, reason: 'matrix manual confirmation' };
         const reverse = { financial_operation_id: randomUUID(), reason: 'matrix correction' };
         const testPayment = { test_payment_id: randomUUID(), amount_cents: 100 };

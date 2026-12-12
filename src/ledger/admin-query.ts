@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 import type { AppDatabase } from "../database/database.ts";
 import { ALIPAY_ACCOUNT_GENERATION_PREFIX } from "../alipay-accounts/model.ts";
+import { paymentGroupSql, siblingProviderAccountKeysSql } from "../reconciliation/payment-identity.ts";
 import { listCreatedDates, listKeyset, listSearch } from "../database/list-query.ts";
 import { providerEndpoint, type ProviderEnvironment } from "../settings/model.ts";
 import { CreatedDateError } from "../shared/created-dates.ts";
@@ -207,7 +208,7 @@ export function readAdminLedgerPage(
   const { limit, sortBy, includeDuplicateVariants } = normalized;
   const rows = database.read(db => {
     if (includeDuplicateVariants) registerDuplicateFacts(db);
-    const statement = groupedQuery(normalized, limit + 1, query.environment === null || query.alipayAccountId !== undefined);
+    const statement = groupedQuery(db, normalized, limit + 1, query.environment === null || query.alipayAccountId !== undefined);
     return db.prepare(statement.sql).all(...statement.parameters);
   }) as unknown as GroupRow[];
   const selected = rows.slice(0, limit);
@@ -231,17 +232,17 @@ export function readAdminLedgerDetail(
 ): AdminLedgerDetail | null {
   const endpoint = environmentEndpoint(environment);
   if (!UUID.test(ledgerEntryId)) return null;
-  const row = database.read(db => {
-    const statement = groupedQuery({
-    endpoint, where: ["entry.ledger_entry_id = ?"], parameters: [ledgerEntryId], order: "desc",
-    sortBy: "occurred_at", cursor: null, includeDuplicateVariants: false, groupWhere: [], groupParameters: [],
-    includeMatchMetrics: false,
+  return database.read(db => {
+    const statement = groupedQuery(db, {
+      endpoint, where: ["entry.ledger_entry_id = ?"], parameters: [ledgerEntryId], order: "desc",
+      sortBy: "occurred_at", cursor: null, includeDuplicateVariants: false, groupWhere: [], groupParameters: [],
+      includeMatchMetrics: false,
     }, 1, accounts);
-    return db.prepare(statement.sql).get(...statement.parameters);
-  }) as unknown as GroupRow | undefined;
-  if (!row) return null;
-  const { summary, sources, matches, conflicts } = summarize(row, environment);
-  return { ...summary, sources, matches, conflicts };
+    const row = db.prepare(statement.sql).get(...statement.parameters) as unknown as GroupRow | undefined;
+    if (!row) return null;
+    const { summary, sources, matches, conflicts } = summarize(row, environment);
+    return { ...summary, sources, matches, conflicts };
+  });
 }
 
 function environmentEndpoint(environment: ProviderEnvironment | null): string | null {
@@ -364,15 +365,17 @@ function registerDuplicateFacts(database: DatabaseSync) {
 }
 
 function groupedQuery(
+  connection: DatabaseSync,
   options: Omit<ReturnType<typeof normalizeQuery>, "limit">,
   limit: number,
   accounts: boolean,
 ) {
   const { endpoint, where: predicates, parameters: filterParameters, order, sortBy, cursor,
     includeDuplicateVariants, groupWhere, groupParameters, includeMatchMetrics } = options;
+  const conflictSources = accounts ? siblingProviderAccountKeysSql(connection, "entry") : "SELECT entry.provider_account_key";
   const scopedEntries = `account_entries AS NOT MATERIALIZED (
     SELECT scoped_ledger.ledger_entry_id, scoped_ledger.provider_account_key, scoped_ledger.raw_event_id,
-           ${accounts ? "json_array(generation.account_id, identity.provider_endpoint, scoped_ledger.external_event_id)" : "scoped_ledger.external_event_id"} AS external_event_id,
+           ${accounts ? paymentGroupSql(connection) : "scoped_ledger.external_event_id"} AS external_event_id,
            scoped_ledger.external_event_id AS external_provider_event_id,
            ${accounts ? "generation.account_id" : "NULL"} AS alipay_account_id,
            ${accounts ? "account.name" : "NULL"} AS alipay_account_name,
@@ -433,10 +436,10 @@ function groupedQuery(
      WHERE conflict.existing_ledger_entry_id = source.ledger_entry_id
        AND conflict.conflict_type = 'DUPLICATE_EXTERNAL_ID'
     UNION
-    SELECT source.*, conflict.raw_event_id
-      FROM duplicate_sources AS source CROSS JOIN ledger_conflicts AS conflict
-     WHERE conflict.provider_account_key = source.provider_account_key
-       AND conflict.external_event_id = source.external_provider_event_id
+    SELECT entry.*, conflict.raw_event_id
+      FROM duplicate_sources AS entry CROSS JOIN ledger_conflicts AS conflict
+     WHERE conflict.provider_account_key IN (${conflictSources})
+       AND conflict.external_event_id = entry.external_provider_event_id
        AND conflict.conflict_type = 'DUPLICATE_EXTERNAL_ID'
   ), duplicate_inputs AS MATERIALIZED (
     SELECT source.ledger_entry_id, source.provider_account_key, source.external_event_id, source.external_provider_event_id,
@@ -530,11 +533,11 @@ function groupedQuery(
      WHERE match.ledger_entry_id = member.ledger_entry_id
      GROUP BY member.external_event_id
   ), conflict_links AS MATERIALIZED (
-    SELECT member.external_event_id, conflict.conflict_id
-      FROM selected_members AS member
+    SELECT entry.external_event_id, conflict.conflict_id
+      FROM selected_members AS entry
       CROSS JOIN ledger_conflicts AS conflict
-     WHERE conflict.provider_account_key = member.provider_account_key
-       AND conflict.external_event_id = member.external_provider_event_id
+     WHERE conflict.provider_account_key IN (${conflictSources})
+       AND conflict.external_event_id = entry.external_provider_event_id
     UNION
     SELECT member.external_event_id, conflict.conflict_id
       FROM selected_members AS member

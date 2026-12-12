@@ -31,6 +31,7 @@ import { adminOrderIdentities, type OrderIdentitySummary } from "./admin-order-s
 import { loadReconciliationIssueContexts, reconciliationIssueContext, type ReconciliationIssueContext } from "./reconciliation-issue-context.ts";
 import { adminOrderNotificationSummaries } from "./admin-order-notification-summary.ts";
 import { readManualCandidateQuery } from "./manual-candidates.ts";
+import { manualLedgerBlocked } from "../reconciliation/manual-eligibility.ts";
 import type { ManualRecommendation } from "../reconciliation/manual-candidates.ts";
 import { MATCH_SORT_FIELDS, CONFLICT_SORT_FIELDS, EXCEPTION_SORT_FIELDS, WORK_ITEM_SORT_FIELDS, type MatchSort, type ConflictSort, type ExceptionSort, type WorkItemSort } from "../shared/list-query.ts";
 import { ListQueryError, readListQuery, ORDER_SORT_FIELDS, DELIVERY_SORT_FIELDS, type ListQuery, type OrderSort, type DeliverySort } from "../shared/list-query.ts";
@@ -178,7 +179,7 @@ import { type HttpErrorCode } from "./error-codes.ts";
 import { systemAnalytics } from "./system-analytics.ts";
 import { AdminOperationError } from "../database/admin-operation-store.ts";
 import { adminCloseOrderRequestSchema } from "../database/order-store.ts";
-import { adminRefundMarks, adminRefundMarkHistory, refundMarkRequestSchema, setAdminRefundMark } from "../database/admin-refund-mark-store.ts";
+import { adminRefundMarks, adminRefundMarkHistory, reviewedRefundMarkRequestSchema, setAdminRefundMark } from "../database/admin-refund-mark-store.ts";
 import type { ActivityRecorder } from "../audit/activity.ts";
 import { auditSiteContext, currentAuditContext } from "../audit/context.ts";
 import { appendAuditEvent } from "../database/identity-store.ts";
@@ -1643,8 +1644,10 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
 
   app.put("/api/admin/v1/orders/:orderId/refund-mark", adminSession, financialWrite, async (context) => {
     const orderId = requireOrderId(context.req.param("orderId"));
-    const body = await readJson(context, refundMarkRequestSchema, MAX_JSON_BODY_BYTES);
-    return context.json({ data: setAdminRefundMark(dependencies.database, orderId, body, settingsAuditContext(context, dependencies)) });
+    const { order_version, payment_match_id, ...body } = await readJson(context, reviewedRefundMarkRequestSchema, MAX_JSON_BODY_BYTES);
+    return context.json({ data: setAdminRefundMark(dependencies.database, orderId, body, settingsAuditContext(context, dependencies), {
+      orderVersion: order_version, paymentMatchId: payment_match_id,
+    }) });
   });
 
   app.post("/api/admin/v1/orders/:orderId/actions/close", adminSession, financialWrite, async (context) => {
@@ -1857,7 +1860,10 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     const environment = adminLedgerEntryEnvironment(dependencies.database, id);
     const detail = environment === null ? null : readAdminLedgerDetail(dependencies.database, environment, id, Boolean(alipayAccounts));
     if (!detail) throw new HttpApiError(404, "ledger_entry_not_found", "支付宝流水不存在");
-    return context.json({ data: detail });
+    // The group is shared by all copies. The review action belongs to the
+    // particular source ID in the request, not necessarily the group's anchor.
+    const allowed = dependencies.database.read(db => !manualLedgerBlocked(db, id));
+    return context.json({ data: { ...detail, manual_settlement_allowed: allowed } });
   });
 
   app.get("/api/admin/v1/ledger/conflicts", adminSession, (context) => {
@@ -2099,6 +2105,11 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
         financialOperationId: body.financial_operation_id,
         orderId: body.order_id,
         ledgerEntryId: body.ledger_entry_id,
+        reviewed: {
+          orderVersion: body.order_version,
+          ledgerMatchCount: body.ledger_match_count,
+          previousRefundOrderIds: body.previous_refund_order_ids,
+        },
         actorId: session.session.username,
         reason: body.reason,
       });
@@ -4746,6 +4757,8 @@ function serializePaymentMatchDetail(review: PaymentMatchDetail, identity: Order
 function serializeReconciliationLedger(entry: ReconciliationLedgerProjection) {
   return {
     ledger_entry_id: entry.ledgerEntryId,
+    alipay_account_id: entry.alipayAccountId,
+    alipay_account_name: entry.alipayAccountName,
     external_event_id: entry.externalEventId,
     semantic_fingerprint: entry.semanticFingerprint,
     occurred_at: new Date(entry.occurredAt).toISOString(),
@@ -5120,7 +5133,15 @@ class HttpApiError extends Error {
 }
 
 function serializeManualRecommendation(value: ManualRecommendation | null) {
-  return value ? {amount_match: value.amountMatch, time_window_overlap: value.timeWindowOverlap, time_distance_milliseconds: value.timeDistanceMilliseconds} : null;
+  return value ? {
+    amount_match: value.amountMatch,
+    time_window_overlap: value.timeWindowOverlap,
+    time_distance_milliseconds: value.timeDistanceMilliseconds,
+    order_version: value.orderVersion,
+    order_payment_status: value.orderPaymentStatus,
+    ledger_match_count: value.ledgerMatchCount,
+    ...(value.previousRefundOrderIds.length ? { previous_refund_order_ids: value.previousRefundOrderIds } : {}),
+  } : null;
 }
 
 function scopedOrders(dependencies: AppDependencies, context: Context<AppEnvironment>): OrderService {

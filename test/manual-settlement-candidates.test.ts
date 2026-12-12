@@ -137,7 +137,7 @@ describe("read-only manual settlement candidate discovery", () => {
       assert.ok(orders.every((o) => found.includes(o.orderId)));
     });
   });
-  it("ranks equal-amount overlapping windows before near and remote times, paging without duplicates", async () => {
+  it("recommends only equal-amount overlapping windows, paging without duplicates", async () => {
     await withHttpFixture(async (f) => {
       const order = f.createOrder("recommend", 10000);
       const early = f.recordCredit("early", order.payableAmountCents, -110);
@@ -166,20 +166,16 @@ describe("read-only manual settlement candidate discovery", () => {
         ids,
         [inside1.ledgerEntryId, inside2.ledgerEntryId]
           .sort()
-          .reverse()
-          .concat([early.ledgerEntryId, late.ledgerEntryId]),
+          .reverse(),
       );
       const recommended = await c.page(base);
       assert.equal(
         recommended.data[0].recommendation.time_window_overlap,
         true,
       );
-      assert.equal(
-        recommended.data[2].recommendation.time_window_overlap,
-        false,
-      );
       const all = await c.page(base + "&view=all");
       assert.equal(all.data.length, 5);
+      assert.equal(all.data.find(item => item.ledger_entry.ledger_entry_id === early.ledgerEntryId)?.recommendation.time_window_overlap, false);
       assert.equal(
         all.data[0].ledger_entry.ledger_entry_id,
         late.ledgerEntryId,
@@ -228,14 +224,11 @@ describe("read-only manual settlement candidate discovery", () => {
       const c = await client(f);
       const before = financialSnapshot(f);
       const rec = await c.page("orders?ledger_entry_id=" + entry.ledgerEntryId);
-      assert.deepEqual(
-        rec.data.map((x) => x.order.order_id),
-        [closed.orderId],
-      );
-      assert.equal(rec.data[0].recommendation.time_window_overlap, false);
+      assert.deepEqual(rec.data, []);
       const all = await c.page(
         "orders?ledger_entry_id=" + entry.ledgerEntryId + "&view=all",
       );
+      assert.equal(all.data.find(item => item.order.order_id === closed.orderId)?.recommendation.time_window_overlap, false);
       assert.deepEqual(
         new Set(all.data.map((x) => x.order.checkout_status)),
         new Set(["CLOSED", "EXPIRED"]),
@@ -321,6 +314,8 @@ describe("read-only manual settlement candidate discovery", () => {
       const body = {
         order_id: local.orderId,
         ledger_entry_id: entry.ledgerEntryId,
+        order_version: before.data[0].recommendation.order_version,
+        ledger_match_count: before.data[0].recommendation.ledger_match_count,
         reason: "独立候选验收",
         financial_operation_id: randomUUID(),
       };

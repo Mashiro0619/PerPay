@@ -1,14 +1,19 @@
 import { useEffect, useId, useState } from "react";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, Link2Icon, SearchIcon } from "lucide-react";
 import { cn } from "cn";
 import {
   api,
+  ApiError,
   refreshOperationalData,
   result,
+  type AdminLedgerSummary,
   type ManualSettlementLedgerCandidate,
   type ManualSettlementOrderCandidate,
+  type ManualSettlementPageInfo,
+  type OrderIdentitySummary,
 } from "@/api/client";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -19,218 +24,274 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Field, FieldLabel } from "@/components/ui/field";
+import { Empty, EmptyDescription } from "@/components/ui/empty";
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { SegmentedControl, type SegmentedOption } from "@/components/ui/segmented-control";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
-import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
 import { useCursorPagination } from "@/hooks/use-cursor-pagination";
-import { dateTime, money, shortId } from "@/lib/format";
+import { money, preciseDateTime, signedMoneyDelta } from "@/lib/format";
 import { useOperationKey } from "@/lib/idempotency";
 import { submitManualSettlement } from "@/lib/site-api";
 import { TOOLBAR_CONTROL_CLS } from "./page-toolbar";
 import { ErrorState } from "./error-state";
 
-const VIEW_OPTIONS: readonly SegmentedOption<"recommended" | "all">[] = [
+type View = "recommended" | "all";
+const VIEW_OPTIONS: readonly SegmentedOption<View>[] = [
   { value: "recommended", label: "推荐候选" },
   { value: "all", label: "全部可选" },
 ];
 
-/**
- * Manual reconciliation dialog supporting both directions:
- * - Given an `orderId`, pick a matching ledger entry candidate.
- * - Given a `ledgerEntryId`, pick a matching order candidate.
- */
-export function ManualSettlementDialog({
-  open,
-  onOpenChange,
-  siteId = null,
-  orderId,
-  ledgerEntryId,
-  contextHint,
-  onSettled,
-}: {
+type Order = Pick<OrderIdentitySummary,
+  "order_id" | "merchant_order_no" | "site_name" | "api_client_id" |
+  "requested_amount_cents" | "payable_amount_cents"
+> & { version?: number };
+type Ledger = Pick<AdminLedgerSummary,
+  "ledger_entry_id" | "external_event_id" | "occurred_at" | "amount_cents" |
+  "alipay_account_name" | "alipay_account_id" | "other_account" | "memo" | "provider_order_no"
+>;
+type Source = { order: Order; relatedLedgerId?: string } | { ledger: Ledger };
+type Candidate = ManualSettlementLedgerCandidate | ManualSettlementOrderCandidate;
+
+function candidateId(item: Candidate) {
+  return "ledger_entry" in item ? item.ledger_entry.ledger_entry_id : item.order.order_id;
+}
+
+function LedgerEvidence({ entry }: { entry: Ledger }) {
+  const account = entry.alipay_account_name ?? entry.alipay_account_id;
+  return (
+    <span className="flex min-w-0 flex-col gap-0.5 text-xs tabular-nums wrap-anywhere">
+      <span className="flex flex-wrap gap-x-3">
+        <span>流水号 {entry.external_event_id}</span>
+        {entry.provider_order_no && entry.provider_order_no !== entry.external_event_id && (
+          <span>支付宝业务号 {entry.provider_order_no}</span>
+        )}
+      </span>
+      <span className="flex flex-wrap gap-x-3 text-muted-foreground">
+        <span>{preciseDateTime(entry.occurred_at)}</span>
+        {account && <span>收款 {account}</span>}
+        {entry.other_account && <span>付款 {entry.other_account}</span>}
+      </span>
+      {entry.memo && <span className="text-muted-foreground">备注 {entry.memo}</span>}
+    </span>
+  );
+}
+
+function CandidateButton({ item, checked, disabled, onSelect }: {
+  item: Candidate;
+  checked: boolean;
+  disabled: boolean;
+  onSelect: () => void;
+}) {
+  const facts = item.recommendation;
+  const entry = "ledger_entry" in item ? item.ledger_entry : null;
+  const order = "order" in item ? item.order : null;
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      aria-pressed={checked}
+      disabled={disabled || !facts}
+      onClick={onSelect}
+      className={cn(
+        "h-auto w-full justify-between gap-2 px-3 py-2.5 text-left font-normal whitespace-normal",
+        checked && "border-foreground bg-background shadow-xs",
+      )}
+    >
+      <span className="flex min-w-0 flex-col gap-1 wrap-anywhere">
+        <span className="flex flex-wrap items-center gap-1.5">
+          <span className="font-medium tabular-nums">
+            {order ? `应付 ${money(order.payable_amount_cents)}` : money(entry?.amount_cents)}
+          </span>
+          {facts && !facts.amount_match && <Badge variant="warning">金额不同</Badge>}
+          {facts && !facts.time_window_overlap && <Badge variant="warning">付款时段外</Badge>}
+          {facts?.order_payment_status === "DISPUTED" && <Badge variant="warning">订单有争议</Badge>}
+          {Boolean(facts?.previous_refund_order_ids?.length) && <Badge variant="warning">原单有退款登记</Badge>}
+          {checked && <CheckIcon data-icon="inline-end" aria-hidden="true" />}
+        </span>
+        {entry && <LedgerEvidence entry={entry} />}
+        {order && (
+          <>
+            <span className="text-sm">{order.site_name ?? order.api_client_id} · {order.merchant_order_no}</span>
+            <span className="text-xs text-muted-foreground">
+              {preciseDateTime(order.created_at)} · {order.product_name}
+            </span>
+          </>
+        )}
+      </span>
+    </Button>
+  );
+}
+
+export function ManualSettlementDialog({ open, onOpenChange, siteId = null, source }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   siteId?: string | null;
-  orderId?: string;
-  ledgerEntryId?: string;
-  contextHint?: string;
-  onSettled?: () => void;
+  source: Source;
 }) {
-  const mode = orderId ? "pick-ledger" : "pick-order";
+  const [submitting, setSubmitting] = useState(false);
+  return (
+    <Dialog open={open} onOpenChange={(next) => !submitting && onOpenChange(next)}>
+      <DialogContent className="sm:max-w-2xl" showCloseButton={!submitting}>
+        <SettlementForm
+          key={`${siteId}:${"order" in source ? source.order.order_id : source.ledger.ledger_entry_id}`}
+          source={source}
+          siteId={siteId}
+          submitting={submitting}
+          setSubmitting={setSubmitting}
+          onClose={() => onOpenChange(false)}
+        />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function SettlementForm({ source, siteId, submitting, setSubmitting, onClose }: {
+  source: Source;
+  siteId: string | null;
+  submitting: boolean;
+  setSubmitting: (value: boolean) => void;
+  onClose: () => void;
+}) {
   const reasonId = useId();
-  const [view, setView] = useState<"recommended" | "all">("recommended");
+  const getOpKey = useOperationKey();
+  const fixedOrder = "order" in source ? source.order : null;
+  const fixedLedger = "ledger" in source ? source.ledger : null;
+  const [relatedId, setRelatedId] = useState("order" in source ? source.relatedLedgerId : undefined);
+  const [view, setView] = useState<View>(relatedId ? "all" : "recommended");
   const [q, setQ] = useState("");
   const [debouncedQ, setDebouncedQ] = useState("");
-  const [selectedId, setSelectedId] = useState<string>("");
+  const [selected, setSelected] = useState<Candidate | null>(null);
   const [reason, setReason] = useState("");
-  const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const getOpKey = useOperationKey();
-  const paging = useCursorPagination(
-    `${open ? "1" : "0"}|${siteId ?? ""}|${mode}|${orderId ?? ""}|${ledgerEntryId ?? ""}|${view}|${debouncedQ}`,
-  );
-  const currentCursor = paging.cursor;
+  const keyword = relatedId ?? debouncedQ;
+  const paging = useCursorPagination(JSON.stringify([view, keyword]));
+  const { cursor } = paging;
 
-  const resetDialogState = () => {
-    setView("recommended");
-    setQ("");
-    setDebouncedQ("");
-    setSelectedId("");
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedQ(q.trim()), 250);
+    return () => window.clearTimeout(timer);
+  }, [q]);
+
+  const candidates = useQuery({
+    queryKey: ["manual-settlement", siteId, fixedOrder?.order_id, fixedLedger?.ledger_entry_id, view, keyword, cursor],
+    staleTime: 0,
+    refetchOnWindowFocus: false,
+    queryFn: ({ signal }): Promise<{ data: Candidate[]; page: ManualSettlementPageInfo }> => {
+      const filters = { view, limit: 20, ...(keyword ? { q: keyword } : {}), cursor };
+      if ("ledger" in source) {
+        const query = { ...filters, ledger_entry_id: source.ledger.ledger_entry_id };
+        return result(api.listManualSettlementOrders({ query, signal }));
+      }
+      const query = { ...filters, order_id: source.order.order_id };
+      return siteId
+        ? result(api.siteListManualSettlementLedgerEntries({ path: { clientId: siteId }, query, signal }))
+        : result(api.listManualSettlementLedgerEntries({ query, signal }));
+    },
+  });
+  const rows = candidates.data?.data ?? [];
+  const nextCursor = candidates.data?.page.next_cursor;
+  const waiting = candidates.isFetching || q.trim() !== debouncedQ;
+
+  // Recheck the exact exception entry against the same eligibility rules as a normal selection.
+  const related = relatedId ? rows.find((item) => candidateId(item) === relatedId) : undefined;
+  useEffect(() => {
+    if (related && !waiting && !selected) setSelected(related);
+  }, [related, waiting, selected]);
+
+  const select = (item: Candidate | null) => {
+    setSelected(item);
     setReason("");
     setSubmitError(null);
   };
-
-  useEffect(() => {
-    if (!open) return;
-    const timer = window.setTimeout(() => {
-      setDebouncedQ(q.trim());
-    }, 250);
-    return () => window.clearTimeout(timer);
-  }, [open, q]);
-
-  useEffect(() => {
-    setSelectedId("");
-  }, [view, debouncedQ, currentCursor]);
-
-  useEffect(() => {
-    setSelectedId("");
-    setReason("");
-    setSubmitError(null);
-  }, [orderId, ledgerEntryId]);
-
-  const ledgerCandidatesQuery = useQuery({
-    queryKey: [
-      "manual-settlement-ledger",
-      siteId ?? "all",
-      orderId,
-      view,
-      debouncedQ,
-      currentCursor ?? null,
-    ],
-    enabled: open && mode === "pick-ledger" && Boolean(orderId),
-    placeholderData: keepPreviousData,
-    queryFn: ({ signal }) => {
-      const query = {
-        order_id: orderId!,
-        view,
-        limit: 20,
-        ...(debouncedQ ? { q: debouncedQ } : {}),
-        ...(currentCursor ? { cursor: currentCursor } : {}),
-      };
-      if (siteId) {
-        return result(
-          api.siteListManualSettlementLedgerEntries({
-            path: { clientId: siteId },
-            query,
-            signal,
-          }),
-        );
-      }
-      return result(api.listManualSettlementLedgerEntries({ query, signal }));
-    },
-  });
-
-  const orderCandidatesQuery = useQuery({
-    queryKey: [
-      "manual-settlement-orders",
-      ledgerEntryId,
-      view,
-      debouncedQ,
-      currentCursor ?? null,
-    ],
-    enabled: open && mode === "pick-order" && Boolean(ledgerEntryId),
-    placeholderData: keepPreviousData,
-    queryFn: ({ signal }) =>
-      result(
-        api.listManualSettlementOrders({
-          query: {
-            ledger_entry_id: ledgerEntryId!,
-            view,
-            limit: 20,
-            ...(debouncedQ ? { q: debouncedQ } : {}),
-            ...(currentCursor ? { cursor: currentCursor } : {}),
-          },
-          signal,
-        }),
-      ),
-  });
-
-  const activeQuery = mode === "pick-ledger" ? ledgerCandidatesQuery : orderCandidatesQuery;
-  const isPlaceholder = activeQuery.isPlaceholderData;
-  const ledgerRows: readonly ManualSettlementLedgerCandidate[] =
-    ledgerCandidatesQuery.data?.data ?? [];
-  const orderRows: readonly ManualSettlementOrderCandidate[] =
-    orderCandidatesQuery.data?.data ?? [];
-  const selectedInCurrentRows =
-    !isPlaceholder &&
-    Boolean(selectedId) &&
-    (mode === "pick-ledger"
-      ? ledgerRows.some((r) => r.ledger_entry.ledger_entry_id === selectedId)
-      : orderRows.some((r) => r.order.order_id === selectedId));
-  const nextCursor =
-    mode === "pick-ledger"
-      ? (ledgerCandidatesQuery.data?.page.next_cursor ?? null)
-      : (orderCandidatesQuery.data?.page.next_cursor ?? null);
+  const facts = selected?.recommendation;
+  const order = fixedOrder ?? (selected && "order" in selected ? selected.order : null);
+  const ledger = fixedLedger ?? (selected && "ledger_entry" in selected ? selected.ledger_entry : null);
+  const delta = order && ledger?.amount_cents != null ? ledger.amount_cents - order.payable_amount_cents : null;
+  const previousRefunds = facts?.previous_refund_order_ids ?? [];
+  const disputed = facts?.order_payment_status === "DISPUTED";
+  const reasonRequired = disputed || previousRefunds.length > 0;
+  // Keep the selected response as the submitted snapshot. A query refresh must never replace it.
+  const stale = selected && (
+    !rows.includes(selected) ||
+    (fixedOrder?.version !== undefined && fixedOrder.version !== facts?.order_version)
+  );
+  const canSubmit = !submitting && !waiting && !candidates.error && !stale &&
+    facts && order && ledger && delta !== null && (!reasonRequired || reason.trim().length > 0);
 
   const handleConfirm = async () => {
-    const resolvedOrderId = orderId ?? selectedId;
-    const resolvedLedgerId = ledgerEntryId ?? selectedId;
-    if (!resolvedOrderId || !resolvedLedgerId) return;
-
+    if (!canSubmit || !order || !ledger || !facts) return;
+    const payload = {
+      order_id: order.order_id,
+      order_version: facts.order_version,
+      ledger_entry_id: ledger.ledger_entry_id,
+      ledger_match_count: facts.ledger_match_count,
+      previous_refund_order_ids: previousRefunds,
+      reason: reason.trim() || null,
+    };
     setSubmitting(true);
     setSubmitError(null);
     try {
-      const opId = getOpKey({
-        order_id: resolvedOrderId,
-        ledger_entry_id: resolvedLedgerId,
-        reason: reason.trim() || null,
-      });
-      await submitManualSettlement(siteId, {
-        financial_operation_id: opId,
-        order_id: resolvedOrderId,
-        ledger_entry_id: resolvedLedgerId,
-        reason: reason.trim() || null,
-      });
+      await submitManualSettlement(siteId, { ...payload, financial_operation_id: getOpKey(payload) });
       toast.add({ title: "人工关联收款已完成", type: "success" });
       getOpKey.reset();
-      await refreshOperationalData();
-      onSettled?.();
-      onOpenChange(false);
+      onClose();
+      void refreshOperationalData();
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : "人工关联失败，请核对后重试。");
+      if (err instanceof ApiError && err.code === "match_state_conflict") {
+        void refreshOperationalData();
+      }
     } finally {
       setSubmitting(false);
     }
   };
 
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => !submitting && onOpenChange(next)}
-      onOpenChangeComplete={(next) => {
-        if (!next) resetDialogState();
-      }}
-    >
-      <DialogContent className="sm:max-w-2xl">
-        <DialogHeader className="min-w-0 pr-8">
-          <DialogTitle className="leading-snug">
-            {mode === "pick-ledger" ? "选择收款流水并人工确认" : "选择订单并人工关联"}
-          </DialogTitle>
-          <DialogDescription>
-            {contextHint ?? "核对金额与付款时间后提交关联，系统将同步记录审计日志。"}
-          </DialogDescription>
-        </DialogHeader>
+    <>
+      <DialogHeader className="min-w-0">
+        <DialogTitle>{fixedOrder ? "核对收款流水" : "选择关联订单"}</DialogTitle>
+        <DialogDescription className="wrap-anywhere">
+          {fixedOrder && (
+            <span className="flex flex-wrap gap-x-3">
+              <span>{fixedOrder.site_name ?? fixedOrder.api_client_id}</span>
+              <span>应付 {money(fixedOrder.payable_amount_cents)}</span>
+              <span>商户单号 {fixedOrder.merchant_order_no}</span>
+            </span>
+          )}
+          {fixedLedger && (
+            <>
+              实收 {money(fixedLedger.amount_cents)}
+              <LedgerEvidence entry={fixedLedger} />
+            </>
+          )}
+        </DialogDescription>
+      </DialogHeader>
 
-        <div className="flex flex-col gap-3">
+      <FieldGroup className="gap-3">
+        {relatedId ? (
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-sm font-medium">本次异常流水</span>
+            <Button variant="outline" size="sm" disabled={submitting} onClick={() => {
+              setRelatedId(undefined);
+              select(null);
+            }}>
+              改选流水
+            </Button>
+          </div>
+        ) : (
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
             <SegmentedControl
               size="sm"
               value={view}
-              onChange={setView}
+              onChange={(next) => {
+                setView(next);
+                select(null);
+              }}
+              disabled={submitting}
               options={VIEW_OPTIONS}
               ariaLabel="切换候选列表范围"
             />
@@ -240,198 +301,134 @@ export function ManualSettlementDialog({
               </InputGroupAddon>
               <InputGroupInput
                 value={q}
-                onChange={(e) => setQ(e.target.value)}
-                aria-label={mode === "pick-ledger" ? "搜索候选流水" : "搜索候选订单"}
-                className="text-base md:text-sm"
-                placeholder={mode === "pick-ledger" ? "搜索流水号/备注/付款方…" : "搜索商户单号/商品名…"}
+                maxLength={100}
+                disabled={submitting}
+                onChange={(e) => {
+                  setQ(e.target.value);
+                  select(null);
+                }}
+                aria-label={fixedOrder ? "搜索候选流水" : "搜索候选订单"}
+                placeholder={fixedOrder ? "流水号、备注、付款方或金额" : "商户单号、商品名或金额"}
               />
             </InputGroup>
           </div>
+        )}
 
-          {activeQuery.error ? (
-            <ErrorState error={activeQuery.error} onRetry={() => void activeQuery.refetch()} />
-          ) : (
-          <div className="relative h-60 overflow-y-auto overscroll-contain rounded-lg border bg-muted/20 p-1.5">
-            {activeQuery.isFetching && !activeQuery.isPending && (
-              <div
-                aria-hidden="true"
-                className="admin-progress-line pointer-events-none sticky inset-x-0 top-0 z-10 h-[2px]"
-              />
+        {candidates.error ? (
+          <ErrorState error={candidates.error} onRetry={() => void candidates.refetch()} />
+        ) : (
+          <div
+            key={`${view}:${keyword}:${cursor}`}
+            aria-busy={waiting}
+            className={cn(
+              "flex min-w-0 flex-col gap-1 overflow-y-auto overscroll-contain rounded-lg border bg-muted/20 p-1.5",
+              relatedId ? "max-h-48" : "max-h-56 min-h-28",
             )}
-            {activeQuery.isPending ? (
-              <div className="flex flex-col gap-2 p-2">
-                <Skeleton className="h-12 w-full rounded-md" />
-                <Skeleton className="h-12 w-full rounded-md" />
-                <Skeleton className="h-12 w-full rounded-md" />
-              </div>
-            ) : mode === "pick-ledger" ? (
-              ledgerRows.length === 0 ? (
-                <div className="py-10 text-center text-sm text-muted-foreground">
-                  {view === "recommended" ? "暂无推荐流水，可切换到「全部可选」查找。" : "没有可关联的流水记录。"}
-                </div>
-              ) : (
-                <div className="flex flex-col gap-1">
-                  {ledgerRows.map((item) => {
-                    const entry = item.ledger_entry;
-                    const checked = selectedId === entry.ledger_entry_id;
-                    return (
-                      <Button
-                        key={entry.ledger_entry_id}
-                        type="button"
-                        variant="ghost"
-                        aria-pressed={checked}
-                        onClick={() => setSelectedId(entry.ledger_entry_id)}
-                        className={cn(
-                          "h-auto w-full justify-between rounded-md border px-3 py-2.5 text-left font-normal",
-                          checked
-                            ? "border-foreground bg-background shadow-xs"
-                            : "border-transparent hover:bg-background/80",
-                        )}
-                      >
-                        <div className="flex min-w-0 flex-col gap-0.5">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-sm font-medium tabular-nums">
-                              {money(entry.amount_cents)}
-                            </span>
-                            {item.recommendation?.amount_match && (
-                              <Badge variant="success">金额一致</Badge>
-                            )}
-                            {item.recommendation?.time_window_overlap && (
-                              <Badge variant="secondary">时间吻合</Badge>
-                            )}
-                          </div>
-                          <span className="truncate text-xs text-muted-foreground tabular-nums">
-                            {dateTime(entry.occurred_at)} ·{" "}
-                            {entry.other_account ?? entry.memo ?? shortId(entry.external_event_id)}
-                          </span>
-                        </div>
-                        {checked && <CheckIcon className="shrink-0 text-foreground" aria-hidden="true" />}
-                      </Button>
-                    );
-                  })}
-                </div>
-              )
-            ) : orderRows.length === 0 ? (
-              <div className="py-10 text-center text-sm text-muted-foreground">
-                {view === "recommended" ? "暂无推荐订单，可切换到「全部可选」查找。" : "没有可关联的订单。"}
-              </div>
+          >
+            {waiting ? (
+              <Skeleton className="h-20 w-full rounded-md" />
+            ) : (relatedId ? !related : rows.length === 0) ? (
+              <Empty>
+                <EmptyDescription>
+                  {relatedId
+                    ? "这笔流水已不可关联，请核对已有关联和账本冲突，或改选其他流水。"
+                    : view === "recommended"
+                      ? "未找到金额和付款时段都吻合的记录，可切换到「全部可选」查找。"
+                      : "没有符合条件的可选记录。"}
+                </EmptyDescription>
+              </Empty>
             ) : (
-              <div className="flex flex-col gap-1">
-                {orderRows.map((item) => {
-                  const order = item.order;
-                  const checked = selectedId === order.order_id;
-                  return (
-                    <Button
-                      key={order.order_id}
-                      type="button"
-                      variant="ghost"
-                      aria-pressed={checked}
-                      onClick={() => setSelectedId(order.order_id)}
-                      className={cn(
-                        "h-auto w-full justify-between rounded-md border px-3 py-2.5 text-left font-normal",
-                        checked
-                          ? "border-foreground bg-background shadow-xs"
-                          : "border-transparent hover:bg-background/80",
-                      )}
-                    >
-                      <div className="flex min-w-0 flex-col gap-0.5">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="truncate font-mono text-sm font-medium">
-                            {order.merchant_order_no}
-                          </span>
-                          <span className="text-xs text-muted-foreground tabular-nums">
-                            {money(order.payable_amount_cents)}
-                          </span>
-                          {item.recommendation?.amount_match && (
-                            <Badge variant="success">金额一致</Badge>
-                          )}
-                          {item.recommendation?.time_window_overlap && (
-                            <Badge variant="secondary">时间吻合</Badge>
-                          )}
-                        </div>
-                        <span className="truncate text-xs text-muted-foreground tabular-nums">
-                          {order.product_name} · {dateTime(order.created_at)}
-                        </span>
-                      </div>
-                      {checked && <CheckIcon className="shrink-0 text-foreground" aria-hidden="true" />}
-                    </Button>
-                  );
-                })}
-              </div>
+              (related ? [related] : rows).map((item) => (
+                <CandidateButton
+                  key={candidateId(item)}
+                  item={item}
+                  checked={selected === item}
+                  disabled={submitting}
+                  onSelect={() => selected !== item && select(item)}
+                />
+              ))
             )}
           </div>
-          )}
+        )}
 
-          {!activeQuery.error && (paging.hasPrev || Boolean(nextCursor)) && (
-            <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-              <span className="tabular-nums">
-                第 {paging.pageIndex} 页 · 本页{" "}
-                {mode === "pick-ledger" ? ledgerRows.length : orderRows.length} 条
-              </span>
-              <div className="flex items-center gap-1.5">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  disabled={!paging.hasPrev || activeQuery.isFetching}
-                  onClick={paging.goPrev}
-                >
-                  <ChevronLeftIcon data-icon="inline-start" aria-hidden="true" />
-                  上一页
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  disabled={!nextCursor || activeQuery.isFetching}
-                  onClick={() => paging.goNext(nextCursor)}
-                >
-                  下一页
-                  <ChevronRightIcon data-icon="inline-end" aria-hidden="true" />
-                </Button>
-              </div>
+        {!relatedId && !candidates.error && (paging.hasPrev || nextCursor) && (
+          <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+            <span className="tabular-nums">第 {paging.pageIndex} 页 · {rows.length} 条</span>
+            <div className="flex gap-1.5">
+              <Button
+                variant="outline"
+                size="xs"
+                disabled={!paging.hasPrev || waiting || submitting}
+                onClick={() => { select(null); paging.goPrev(); }}
+              >
+                <ChevronLeftIcon data-icon="inline-start" aria-hidden="true" />
+                上一页
+              </Button>
+              <Button
+                variant="outline"
+                size="xs"
+                disabled={!nextCursor || waiting || submitting}
+                onClick={() => { select(null); paging.goNext(nextCursor); }}
+              >
+                下一页
+                <ChevronRightIcon data-icon="inline-end" aria-hidden="true" />
+              </Button>
             </div>
-          )}
+          </div>
+        )}
 
-          <Field>
-            <FieldLabel htmlFor={reasonId}>备注说明（可选）</FieldLabel>
-            <Textarea
+        {stale ? (
+          <Alert variant="warning" role="alert">
+            <AlertDescription>订单或流水已变化，请关闭弹窗并重新核对。</AlertDescription>
+          </Alert>
+        ) : facts && order && ledger && delta !== null && (
+          <Alert variant={delta || !facts.time_window_overlap || reasonRequired ? "warning" : "default"} aria-live="polite">
+            <AlertTitle className="grid grid-cols-2 gap-x-3 gap-y-1 tabular-nums wrap-anywhere sm:grid-cols-4">
+              <span>原价 {money(order.requested_amount_cents)}</span>
+              <span>应付 {money(order.payable_amount_cents)}</span>
+              <span>实收 {money(ledger.amount_cents)}</span>
+              <span>差额 {signedMoneyDelta(delta)}</span>
+            </AlertTitle>
+            <AlertDescription className="wrap-anywhere">
+              {!facts.time_window_overlap && "入账时间与订单付款时段不符。"}
+              {delta < 0 ? `少收 ${money(-delta)}。` : delta > 0 ? `多收 ${money(delta)}。` : null}
+              确认后商户查单会显示已收款，可据此发货或充值。有回调地址时还会发送收款通知。
+              {disputed && <p>原收款确认已撤销，请说明重新确认的依据。</p>}
+              {previousRefunds.length > 0 && (
+                <p>这笔流水的原订单已登记外部退款，请核对退款并说明改认理由。原订单号 {previousRefunds.join("、")}</p>
+              )}
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {facts && !stale && (
+          <Field data-disabled={submitting}>
+            <FieldLabel htmlFor={reasonId}>{reasonRequired ? "核对理由（必填）" : "备注说明（可选）"}</FieldLabel>
+            <Input
               id={reasonId}
-              rows={2}
+              required={reasonRequired}
               maxLength={512}
               value={reason}
               onChange={(e) => setReason(e.target.value)}
-              placeholder="例如：买家过期后补转，已核对支付宝账单尾号…"
+              placeholder={reasonRequired ? "请说明核对过的凭证和重新确认的原因" : "可记录付款凭证和核对结果"}
               disabled={submitting}
             />
           </Field>
+        )}
+        {submitError && <ErrorState error={new Error(submitError)} title="关联失败" />}
+      </FieldGroup>
 
-          {submitError && <ErrorState error={new Error(submitError)} title="关联失败" />}
-        </div>
-
-        <DialogFooter>
-          <Button
-            type="button"
-            variant="outline"
-            disabled={submitting}
-            onClick={() => onOpenChange(false)}
-          >
-            取消
-          </Button>
-          <Button
-            type="button"
-            disabled={!selectedInCurrentRows || submitting}
-            onClick={() => void handleConfirm()}
-          >
-            {submitting ? (
-              <Spinner data-icon="inline-start" aria-hidden="true" />
-            ) : (
-              <Link2Icon data-icon="inline-start" aria-hidden="true" />
-            )}
-            确认关联
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+      <DialogFooter>
+        <Button variant="outline" disabled={submitting} onClick={onClose}>取消</Button>
+        <Button disabled={!canSubmit} onClick={() => void handleConfirm()}>
+          {submitting ? (
+            <Spinner data-icon="inline-start" aria-hidden="true" />
+          ) : (
+            <Link2Icon data-icon="inline-start" aria-hidden="true" />
+          )}
+          确认已收款
+        </Button>
+      </DialogFooter>
+    </>
   );
 }

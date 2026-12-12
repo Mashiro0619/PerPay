@@ -62,7 +62,7 @@ const messages: Record<string, string> = {
   work_item_not_found: "找不到提醒对应的记录，请刷新列表。",
   work_item_ended: "提醒已结束，无需恢复提醒。请刷新列表查看最新状态。",
   refund_mark_version_conflict:
-    "退款标记已在其他请求中修改。请关闭窗口并刷新订单后重试，当前修改未覆盖已有记录。",
+    "订单、收款关联或退款标记已变化。请关闭窗口，刷新订单并重新核对实收流水。",
   refund_mark_not_allowed: "只有存在实收金额的已确认或争议订单可以标记退款。",
   idempotency_conflict: "该操作请求与之前提交的内容不一致，请先核对已有操作结果。",
   webhook_delivery_not_found: "找不到此通知记录，请刷新通知列表。",

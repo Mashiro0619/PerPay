@@ -1,8 +1,9 @@
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { listSearch } from "../database/list-query.ts";
 import { siteClientIdSchema } from "../sites/model.ts";
-import { openLedgerConflictIdentitySql, settledPaymentIdentitySql } from "./payment-identity.ts";
-import { manualOrderEligibilitySql, manualProviderAccountEligibilitySql } from "./manual-eligibility.ts";
+import { accountGenerationKeysSql, readPaymentHistories } from "./payment-identity.ts";
+import { otherSiteLedgerEvidenceSql } from "../sites/admin-scope.ts";
+import { manualLedgerEligibilitySql, manualOrderEligibilitySql } from "./manual-eligibility.ts";
 import {
   ListQueryError,
   normalizeKeyword,
@@ -20,6 +21,10 @@ export interface ManualCandidateQuery {
   readonly siteClientId?: string;
 }
 export interface ManualRecommendation {
+  readonly orderVersion: number;
+  readonly orderPaymentStatus: "UNPAID" | "DISPUTED";
+  readonly ledgerMatchCount: number;
+  readonly previousRefundOrderIds: readonly string[];
   readonly amountMatch: boolean;
   readonly timeWindowOverlap: boolean;
   readonly timeDistanceMilliseconds: number;
@@ -33,12 +38,12 @@ export interface ManualCandidatePage<T> {
 }
 interface CandidateRow {
   id: string;
+  order_version: number | bigint;
+  payment_status: "UNPAID" | "DISPUTED";
   record_time: number | bigint;
   amount_match: number | bigint;
   overlaps: number | bigint;
   distance: number | bigint;
-  priority: number | bigint;
-  sort_distance: number | bigint;
 }
 const uuid =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -83,17 +88,29 @@ export function readManualCandidates(
     throw new ListQueryError("人工关联可能匹配的记录查询无效");
   }
   const paired = query.contextId !== null;
+  let providers: string[] = [];
   if (paired) {
-    const source = orders ? "ledger_entries" : "payment_orders";
-    const key = orders ? "ledger_entry_id" : "order_id";
-    if (
-      !connection
-        .prepare("SELECT 1 FROM " + source + " WHERE " + key + " = ?")
-        .get(query.contextId!)
-    )
-      return null;
+    // Resolve the fixed side once. A single source can seek in the time index
+    // without grouping, and a fixed receipt only needs one eligibility check.
+    const keys = accountGenerationKeysSql(connection, orders ? "entry" : "profile_provider");
+    const context = connection.prepare(orders ? `
+      SELECT (SELECT json_group_array(provider_account_key) FROM (${keys})) AS providers,
+             ${manualLedgerEligibilitySql(connection, "entry")} AS eligible
+        FROM ledger_entries entry WHERE entry.ledger_entry_id = ?` : `
+      SELECT (SELECT json_group_array(provider_account_key) FROM (${keys})) AS providers
+        FROM payment_orders o JOIN collection_profile_provider_accounts profile_provider
+          ON profile_provider.profile_id = o.collection_profile_id
+       WHERE o.order_id = ?`).get(query.contextId);
+    if (!context) return null;
+    if (orders && !context.eligible) return { selections: [], nextPosition: null };
+    providers = JSON.parse(String(context.providers)) as string[];
   }
-  const id = orders ? "o.order_id" : "l.ledger_entry_id";
+  // A fixed order limits candidates to one receiving account and gateway.
+  // Collapse its identical source copies *after* search, so an exception can
+  // still select its precise ledger entry when searching by internal ID.
+  const groupCopies = !orders && providers.length > 1;
+  const id = orders ? "o.order_id" : groupCopies ? "min(l.ledger_entry_id)" : "l.ledger_entry_id";
+  let grouping = groupCopies ? " GROUP BY l.external_event_id" : "";
   const time = orders ? "o.created_at" : "l.occurred_at";
   const predicates = [manualOrderEligibilitySql("o")];
   const parameters: SQLInputValue[] = [];
@@ -102,31 +119,31 @@ export function readManualCandidates(
     from =
       "payment_orders o JOIN ledger_entries l ON " +
       (orders ? "l.ledger_entry_id = ?" : "o.order_id = ?") +
-      // Each order has at most one slot. Reuse its covered fields for ranking and cursor filtering.
+      // Each order has at most one slot. Its covered fields define the payment window.
       " LEFT JOIN amount_slots s INDEXED BY amount_slots_order_interval_idx ON s.order_id = o.order_id";
     parameters.push(query.contextId!);
-    predicates.push(
-      "l.direction = 'CREDIT'",
-      "l.currency = o.currency",
-      "l.state IN ('UNALLOCATED', 'CANDIDATE', 'CONFLICT')",
-      "NOT " + settledPaymentIdentitySql(connection, "l"),
-      manualProviderAccountEligibilitySql(connection, "o", "l"),
-    );
-    if (query.view === "recommended")
-      predicates.push("l.amount_cents = o.payable_amount_cents");
+    if (orders) {
+      predicates.push(`o.collection_profile_id IN (
+        SELECT profile_id FROM collection_profile_provider_accounts
+         WHERE provider_account_key IN (SELECT value FROM json_each(?)))`);
+      parameters.push(JSON.stringify(providers));
+    } else {
+      predicates.push(groupCopies ? "l.provider_account_key IN (SELECT value FROM json_each(?))" : "l.provider_account_key = ?");
+      parameters.push(groupCopies ? JSON.stringify(providers) : providers[0]!);
+      predicates.push(manualLedgerEligibilitySql(connection, "l"));
+    }
+    if (query.view === "recommended") {
+      // Use the indexed range first. The exact interval check below also
+      // handles lower precision and slots released before expiry.
+      predicates.push("l.amount_cents = o.payable_amount_cents",
+        "l.occurred_at > o.eligible_from - 1000", "l.occurred_at < o.expires_at");
+    }
+    predicates.push("l.currency = o.currency");
     if (siteClientId !== undefined) {
       // Site-scoped discovery must apply the same evidence boundary as
       // assertSiteLedger before keyset pagination, otherwise a page can be
       // filled by hidden records and return no usable candidates.
-      predicates.push(
-        "NOT " + openLedgerConflictIdentitySql(connection, "l"),
-        "NOT EXISTS (SELECT 1 FROM (" +
-          "SELECT m.order_id FROM payment_matches m WHERE m.ledger_entry_id = l.ledger_entry_id " +
-          "UNION SELECT c.order_id FROM match_candidates c WHERE c.ledger_entry_id = l.ledger_entry_id " +
-          "UNION SELECT e.order_id FROM financial_exceptions e WHERE e.ledger_entry_id = l.ledger_entry_id AND e.order_id IS NOT NULL" +
-          ") evidence JOIN payment_orders other_order ON other_order.order_id = evidence.order_id " +
-          "WHERE other_order.api_client_id != ?)",
-      );
+      predicates.push("NOT " + otherSiteLedgerEvidenceSql(connection, "l"));
       parameters.push(siteClientId);
     }
   }
@@ -138,6 +155,7 @@ export function readManualCandidates(
           "l.external_event_id",
           "l.alipay_order_no",
           "l.merchant_order_no",
+          "l.trans_memo",
           "l.other_account",
         ],
     q,
@@ -166,6 +184,7 @@ export function readManualCandidates(
     start +
     " AND l.occurred_at < " +
     end;
+  if (query.view === "recommended") predicates.push(validWindow, overlap);
   const overlaps = paired
     ? "CASE WHEN " +
       validWindow +
@@ -186,40 +205,30 @@ export function readManualCandidates(
       end +
       " END ELSE abs(l.occurred_at - o.created_at) END"
     : "0";
-  let seek = "";
+  // Every recommendation now overlaps the payment window. Both views page by
+  // time and ID, retaining the two zero fields in the existing opaque cursor.
   if (query.position) {
     const { value, keys } = query.position;
     const priority = numericKey(keys[0]);
     const recordTime = numericKey(keys[1]);
     if (
       keys.length !== 3 ||
-      priority > 1 ||
-      typeof value !== "number" ||
-      !Number.isSafeInteger(value) ||
-      value < 0 ||
-      !uuid.test(keys[2] ?? "") ||
-      (query.view === "all" && (priority !== 0 || value !== 0))
+      priority !== 0 ||
+      value !== 0 ||
+      !uuid.test(keys[2] ?? "")
     )
       throw new ListQueryError("可能匹配的记录分页游标无效");
-    seek =
-      "WHERE (priority > ? OR (priority = ? AND sort_distance > ?) OR (priority = ? AND sort_distance = ? AND (record_time < ? OR (record_time = ? AND id < ?))))";
-    parameters.push(
-      priority,
-      priority,
-      value,
-      priority,
-      value,
-      recordTime,
-      recordTime,
-      keys[2]!,
-    );
+    const seek = `(${time}, ${id}) < (?, ?)`;
+    if (groupCopies) grouping += " HAVING " + seek;
+    else predicates.push(seek);
+    parameters.push(recordTime, keys[2]!);
   }
   parameters.push(query.limit + 1);
   const rows = connection
     .prepare(
-      "WITH facts AS (SELECT " +
+      "SELECT " +
         id +
-        " AS id, " +
+        " AS id, o.version AS order_version, o.payment_status, " +
         time +
         " AS record_time, " +
         (paired ? "(o.payable_amount_cents = l.amount_cents)" : "0") +
@@ -231,22 +240,21 @@ export function readManualCandidates(
         from +
         " WHERE " +
         predicates.join(" AND ") +
-        "), ranked AS (SELECT *, " +
-        (query.view === "recommended"
-          ? "CASE WHEN overlaps THEN 0 ELSE 1 END AS priority, distance AS sort_distance"
-          : "0 AS priority, 0 AS sort_distance") +
-        " FROM facts) SELECT * FROM ranked " +
-        seek +
-        " ORDER BY priority, sort_distance, record_time DESC, id DESC LIMIT ?",
+        grouping +
+        " ORDER BY record_time DESC, id DESC LIMIT ?",
     )
     .all(...parameters) as unknown as CandidateRow[];
   const selected = rows.slice(0, query.limit);
   const last = selected.at(-1);
+  const histories = readPaymentHistories(connection, !paired ? [] : orders ? [query.contextId!] : selected.map(row => row.id));
   return {
     selections: selected.map((row) => ({
       id: row.id,
       recommendation: paired
         ? {
+            ...histories.get(orders ? query.contextId! : row.id)!,
+            orderVersion: Number(row.order_version),
+            orderPaymentStatus: row.payment_status,
             amountMatch: Boolean(row.amount_match),
             timeWindowOverlap: Boolean(row.overlaps),
             timeDistanceMilliseconds: Number(row.distance),
@@ -256,8 +264,8 @@ export function readManualCandidates(
     nextPosition:
       rows.length > query.limit && last
         ? {
-            value: Number(last.sort_distance),
-            keys: [String(last.priority), String(last.record_time), last.id],
+            value: 0,
+            keys: ["0", String(last.record_time), last.id],
           }
         : null,
   };

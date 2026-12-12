@@ -4,9 +4,10 @@ import {
   hasOpenLedgerConflictIdentity,
   hasSettledPaymentIdentity,
   openLedgerConflictIdentitySql,
+  readPaymentHistory,
   settledPaymentIdentitySql,
 } from "./payment-identity.ts";
-import { manualOrderEligibilitySql, manualProviderAccountEligibilitySql } from "./manual-eligibility.ts";
+import { manualLedgerBlocked, manualOrderEligibilitySql, manualProviderAccountEligibilitySql } from "./manual-eligibility.ts";
 import { normalizeListQuery, MATCH_SORT_FIELDS, EXCEPTION_SORT_FIELDS, type MatchSort, type ExceptionSort, type ListQuery, type ListPosition } from "../shared/list-query.ts";
 import { listKeyset, listSearch } from "../database/list-query.ts";
 import { randomUUID } from "node:crypto";
@@ -103,6 +104,8 @@ export interface FinancialExceptionSummary {
 }
 
 export interface ReconciliationLedgerProjection {
+  readonly alipayAccountId?: string | null;
+  readonly alipayAccountName?: string | null;
   readonly ledgerEntryId: string;
   readonly externalEventId: string;
   readonly semanticFingerprint: string;
@@ -172,6 +175,11 @@ export interface FinancialDecisionInput {
 
 export interface ManualSettlementInput {
   readonly expectedClientId?: string | undefined;
+  readonly reviewed?: {
+    readonly orderVersion: number;
+    readonly ledgerMatchCount: number;
+    readonly previousRefundOrderIds: readonly string[];
+  };
   readonly financialOperationId: string;
   readonly orderId: string;
   readonly ledgerEntryId: string;
@@ -370,6 +378,12 @@ export class ReconciliationStore {
     requireIdentifier(ledgerEntryId, "ledger entry ID");
     const preflight = this.#database.read<ReconcileEntryResult | null>((connection) => {
       const entry = readLedgerEntry(connection, ledgerEntryId);
+      // A new credit requires a decision. Check its source, matches and
+      // conflicts once inside the write transaction, not twice per receipt.
+      const existingOpen = entry?.state === "UNALLOCATED" && entry.direction === "CREDIT"
+        ? findOpenExceptionForLedgerEntry(connection, ledgerEntryId)
+        : null;
+      if (entry?.state === "UNALLOCATED" && entry.direction === "CREDIT" && !existingOpen) return null;
       if (entry && connection.prepare(
         "SELECT 1 FROM provider_account_bindings WHERE provider_account_key = ? AND provider_endpoint = ?",
       ).get(entry.provider_account_key, SANDBOX_PROVIDER_ENDPOINT)) {
@@ -390,18 +404,15 @@ export class ReconciliationStore {
         return { kind: "allocated", ledgerEntryId, paymentMatchId: activeMatch.paymentMatchId };
       }
       if (entry.state === "ALLOCATED") return null;
-      if (hasSettledPaymentIdentity(connection, ledgerEntryId)) {
+      if (hasSettledPaymentIdentity(connection, ledgerEntryId, "automatic")) {
         return { kind: "ignored", ledgerEntryId };
       }
-      if (entry.state === "UNALLOCATED") {
-        const existingOpen = findOpenExceptionForLedgerEntry(connection, ledgerEntryId);
-        if (existingOpen) {
-          const hasEligibleCandidate = connection.prepare(
-            "SELECT 1 FROM match_candidates WHERE ledger_entry_id = ? AND status = 'ELIGIBLE' LIMIT 1",
-          ).get(ledgerEntryId) !== undefined;
-          if (!hasEligibleCandidate && readCandidateFacts(connection, entry).length === 0) {
-            return { kind: "unmatched", ledgerEntryId, exceptionId: existingOpen.exceptionId };
-          }
+      if (existingOpen) {
+        const hasEligibleCandidate = connection.prepare(
+          "SELECT 1 FROM match_candidates WHERE ledger_entry_id = ? AND status = 'ELIGIBLE' LIMIT 1",
+        ).get(ledgerEntryId) !== undefined;
+        if (!hasEligibleCandidate && readCandidateFacts(connection, entry).length === 0) {
+          return { kind: "unmatched", ledgerEntryId, exceptionId: existingOpen.exceptionId };
         }
       }
       return null;
@@ -416,7 +427,6 @@ export class ReconciliationStore {
       ).get(entry.provider_account_key, SANDBOX_PROVIDER_ENDPOINT)) {
         return { kind: "ignored", ledgerEntryId };
       }
-      const now = financialNow(connection, nowInput, this.#clock);
       if (
         !entry ||
         entry.state === "CONFLICT" ||
@@ -440,8 +450,9 @@ export class ReconciliationStore {
       }
       // A different source copy already represents this payment. Keep its
       // immutable evidence, but never create a second settlement or candidate.
-      if (hasSettledPaymentIdentity(connection, ledgerEntryId)) return { kind: "ignored", ledgerEntryId };
+      if (hasSettledPaymentIdentity(connection, ledgerEntryId, "automatic")) return { kind: "ignored", ledgerEntryId };
 
+      const now = financialNow(connection, nowInput, this.#clock);
       const settledOrderOverlap = readSettledOrderOverlap(connection, entry);
       const facts = readCandidateFacts(connection, entry);
       const candidates = facts
@@ -550,7 +561,7 @@ export class ReconciliationStore {
         `SELECT ledger_entry_id, occurred_at
           FROM ledger_entries
           WHERE state IN ('UNALLOCATED', 'CANDIDATE') AND direction = 'CREDIT'
-            AND NOT ${settledPaymentIdentitySql(connection, "ledger_entries")}
+            AND NOT ${settledPaymentIdentitySql(connection, "ledger_entries", "automatic")}
             AND NOT EXISTS (
               SELECT 1 FROM provider_account_bindings AS source
                WHERE source.provider_account_key = ledger_entries.provider_account_key
@@ -646,7 +657,7 @@ export class ReconciliationStore {
               AND (slot.released_at IS NULL OR entry.occurred_at < slot.released_at)
             WHERE orders.order_id = ?
               AND entry.state IN ('UNALLOCATED', 'CANDIDATE')
-              AND NOT ${settledPaymentIdentitySql(connection, "entry")}
+              AND NOT ${settledPaymentIdentitySql(connection, "entry", "automatic")}
               AND NOT EXISTS (
                 SELECT 1 FROM provider_account_bindings AS source
                  WHERE source.provider_account_key = entry.provider_account_key
@@ -686,9 +697,17 @@ export class ReconciliationStore {
     return this.#database.read(connection => {
       const page = readManualCandidates(connection, "ledger-entries", query);
       if (!page) return null;
-      const rows = connection.prepare(REVIEW_LEDGER_COLUMNS + " WHERE ledger_entry_id IN (SELECT value FROM json_each(?))")
-        .all(JSON.stringify(page.selections.map(item => item.id))) as unknown as ReviewLedgerRow[];
-      const records = new Map(rows.map(row => [row.ledger_entry_id, mapReviewLedger(row)]));
+      const rows = connection.prepare(`
+        SELECT entry.*, generation.account_id, account.name AS account_name
+          FROM ledger_entries entry
+          LEFT JOIN alipay_account_generations generation USING (provider_account_key)
+          LEFT JOIN alipay_accounts account ON account.account_id = generation.account_id
+         WHERE entry.ledger_entry_id IN (SELECT value FROM json_each(?))`)
+        .all(JSON.stringify(page.selections.map(item => item.id))) as unknown as
+          Array<ReviewLedgerRow & { account_id: string | null; account_name: string | null }>;
+      const records = new Map(rows.map(row => [row.ledger_entry_id, {
+        ...mapReviewLedger(row), alipayAccountId: row.account_id, alipayAccountName: row.account_name,
+      }]));
       return { items: page.selections.map(item => ({record: records.get(item.id)!, recommendation: item.recommendation})), nextPosition: page.nextPosition };
     });
   }
@@ -720,14 +739,21 @@ export class ReconciliationStore {
       assertSiteLedger(connection, input.expectedClientId, input.ledgerEntryId);
       const entry = requireLedgerEntry(connection, input.ledgerEntryId);
       const order = requireOrderDecision(connection, input.orderId);
+      const history = readPaymentHistory(connection, input.ledgerEntryId);
+      const reviewed = input.reviewed;
+      if (reviewed && (
+        reviewed.orderVersion !== Number(order.version) ||
+        reviewed.ledgerMatchCount !== history.ledgerMatchCount ||
+        reviewed.previousRefundOrderIds.length !== history.previousRefundOrderIds.length ||
+        history.previousRefundOrderIds.some((id) => !reviewed.previousRefundOrderIds.includes(id))
+      )) {
+        throw new ReconciliationError("match_state_conflict", "order or ledger association changed after review");
+      }
       if (
-        entry.direction !== "CREDIT" ||
         entry.currency !== order.currency ||
-        !["UNALLOCATED", "CANDIDATE", "CONFLICT"].includes(entry.state) ||
-        hasOpenLedgerConflict(connection, entry.ledger_entry_id) ||
+        manualLedgerBlocked(connection, entry.ledger_entry_id) ||
         !connection.prepare(`SELECT 1 FROM payment_orders AS orders WHERE orders.order_id = ? AND ${manualOrderEligibilitySql("orders")}`).get(order.order_id) ||
-        (order.payment_status === "DISPUTED" && reason === null) ||
-        hasSettledPaymentIdentity(connection, entry.ledger_entry_id) ||
+        ((order.payment_status === "DISPUTED" || history.previousRefundOrderIds.length > 0) && reason === null) ||
         !manualOrderUsesProviderAccount(connection, order.order_id, entry.ledger_entry_id)
       ) {
         throw new ReconciliationError("match_state_conflict", "manual settlement facts are not eligible");
@@ -1729,7 +1755,7 @@ function autoSettleCandidate(
     order.payment_status !== "UNPAID" ||
     order.payment_basis !== "NONE" ||
     order.received_amount_cents !== null ||
-    hasSettledPaymentIdentity(connection, entry.ledger_entry_id) ||
+    hasSettledPaymentIdentity(connection, entry.ledger_entry_id, "automatic") ||
     readActiveMatchForOrder(connection, order.order_id) !== null
   ) {
     throw new ReconciliationError("match_state_conflict", "automatic settlement facts have changed");
@@ -2121,7 +2147,9 @@ function resolveEntryExceptions(
           SET status = 'RESOLVED', resolution_operation_id = ?,
               resolution_json = ?, resolution_fingerprint = ?, resolved_at = ?
         WHERE ledger_entry_id = ? AND status = 'OPEN'
-          AND order_id IS NOT NULL AND order_id != ?`,
+          AND order_id IS NOT NULL AND order_id != ?
+          AND NOT (exception_type = 'RECONCILIATION_CONFLICT'
+            AND json_extract(details_json, '$.reason') = 'settlement_reversed')`,
     )
     .run(
       operation.financialOperationId,

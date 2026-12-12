@@ -326,8 +326,10 @@ export class LedgerIngestService {
 
         details += page.details.length;
         for (const result of recorded.normalized) {
-          if (result.kind === "created") createdEntries += 1;
-          else if (result.kind === "duplicate" || result.kind === "archived_duplicate") duplicateEntries += 1;
+          if (result.kind === "created") {
+            createdEntries += 1;
+            if (result.conflict) conflicts += 1;
+          } else if (result.kind === "duplicate" || result.kind === "archived_duplicate") duplicateEntries += 1;
           else if (result.kind === "isolated") isolatedDetails += 1;
           else conflicts += 1;
         }
@@ -583,7 +585,8 @@ function chooseWindow(
       startMilliseconds = Math.min(startMilliseconds, rewound);
     }
   }
-  const start = formatShanghai(Math.max(0, startMilliseconds));
+  // Neither overlap nor a cursor rewind may import a previous binding's history.
+  const start = formatShanghai(Math.max(initialWindowStartMilliseconds ?? 0, startMilliseconds));
   const normalAvailable = start < boundedEnd;
 
   if (compensationCursor && !compensationCursor.complete) {

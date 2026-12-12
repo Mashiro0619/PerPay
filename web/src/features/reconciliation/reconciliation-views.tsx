@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { cn } from "cn";
 import { api, refreshOperationalData, result } from "@/api/client";
+import { MAX_RECEIVED_AMOUNT_CENTS } from "../../../../src/shared/order-amount";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { CopyText } from "@/components/copy-text";
 import { MetaRow, MobileBackLink, SectionBlock } from "@/components/detail-layout";
@@ -156,7 +157,7 @@ export function ExceptionDetailView({
 }) {
   const { demoReadOnly } = useAuth();
   const getOpKey = useOperationKey();
-  const [manualOpen, setManualOpen] = useState(false);
+  const [manualExceptionId, setManualExceptionId] = useState<string | null>(null);
   const [jsonOpen, setJsonOpen] = useState(false);
   const [toggling, setToggling] = useState(false);
 
@@ -190,14 +191,12 @@ export function ExceptionDetailView({
 
   // For DUPLICATE_PAYMENT the referenced order is already confirmed; bind the extra ledger entry instead.
   const isDuplicatePayment = ex.exception_type === "DUPLICATE_PAYMENT";
-  const manualOrderId = isDuplicatePayment ? undefined : (ex.order_id ?? undefined);
-  const manualLedgerId = isDuplicatePayment
-    ? (ex.ledger_entry_id ?? undefined)
-    : !ex.order_id
-      ? (ex.ledger_entry_id ?? undefined)
-      : undefined;
-  const canManualSettle =
-    ex.status === "OPEN" && !demoReadOnly && Boolean(manualOrderId || (manualLedgerId && !siteId));
+  const credit = ledgerSummary?.direction === "CREDIT" ? ledgerSummary : null;
+  const overAmountLimit = credit && credit.amount_cents > MAX_RECEIVED_AMOUNT_CENTS;
+  const manualSource = !isDuplicatePayment && orderSummary
+    ? { order: orderSummary, relatedLedgerId: credit?.ledger_entry_id }
+    : credit && !siteId ? { ledger: credit } : null;
+  const canManualSettle = ex.status === "OPEN" && !demoReadOnly && manualSource && !overAmountLimit;
 
   const differenceCents =
     readDetailNumber(details, "difference_cents") ??
@@ -278,7 +277,7 @@ export function ExceptionDetailView({
         </div>
         <div className="flex flex-wrap items-center gap-2 pt-1">
           {canManualSettle && (
-            <Button size="sm" onClick={() => setManualOpen(true)}>
+            <Button size="sm" onClick={() => setManualExceptionId(exceptionId)}>
               <Link2Icon data-icon="inline-start" aria-hidden="true" />
               {isDuplicatePayment ? "关联至其他订单" : "人工关联核销"}
             </Button>
@@ -360,6 +359,13 @@ export function ExceptionDetailView({
         </div>
       </div>
 
+      {overAmountLimit && (
+        <Alert variant="warning">
+          <AlertDescription>
+            这笔流水超过订单实收上限 {money(MAX_RECEIVED_AMOUNT_CENTS)}，无法人工关联。
+          </AlertDescription>
+        </Alert>
+      )}
       {/* Visual amount / time comparison banner when both sides exist */}
       {orderSummary && ledgerSummary && (
         <div
@@ -552,20 +558,14 @@ export function ExceptionDetailView({
         </div>
       </Disclosure>
 
-      <ManualSettlementDialog
-        open={manualOpen}
-        onOpenChange={setManualOpen}
-        siteId={siteId}
-        orderId={manualOrderId}
-        ledgerEntryId={manualLedgerId}
-        contextHint={
-          isDuplicatePayment && ledgerSummary
-            ? `额外流水 ${shortId(ledgerSummary.external_event_id)}（${money(ledgerSummary.amount_cents)}）`
-            : orderSummary
-              ? `订单 ${orderSummary.merchant_order_no}（应付 ${money(orderSummary.payable_amount_cents)}）`
-              : undefined
-        }
-      />
+      {manualSource && (
+        <ManualSettlementDialog
+          open={manualExceptionId === exceptionId}
+          onOpenChange={(open) => !open && setManualExceptionId(null)}
+          siteId={siteId}
+          source={manualSource}
+        />
+      )}
 
       <JsonDialog open={jsonOpen} onOpenChange={setJsonOpen} title="异常原始数据" value={ex} />
     </div>
@@ -643,7 +643,8 @@ export function ConflictDetailView({
   // - MISSING_EXTERNAL_ID / INVALID_* -> ONLY ACKNOWLEDGE_ISOLATED
   const isDuplicate = conflict.conflict_type === "DUPLICATE_EXTERNAL_ID";
   const isRawVariant = conflict.conflict_type === "RAW_PAGE_VARIANT";
-  const canKeepExisting = conflict.status === "OPEN" && isDuplicate && Boolean(existing);
+  const canKeepExisting = conflict.status === "OPEN" && isDuplicate && Boolean(existing) &&
+    !conflict.details.both_recorded;
   const canAckIsolated = conflict.status === "OPEN" && !isRawVariant && !isDuplicate;
 
   const diagnosticHint = CONFLICT_TYPE_HINT[conflict.conflict_type];

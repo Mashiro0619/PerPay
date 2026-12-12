@@ -1777,7 +1777,7 @@ function countReconciliationDomainViolations(connection: DatabaseSync): number {
          OR (
            payment_match.status = 'SETTLED' AND (
              entry.state != 'ALLOCATED' OR
-             ${settledPaymentIdentitySql(connection, "entry", "payment_match.payment_match_id")} OR
+             ${settledPaymentIdentitySql(connection, "entry", "integrity")} OR
              orders.payment_status != 'CONFIRMED' OR
              orders.payment_basis NOT IN ('INFERRED', 'MANUAL') OR
              orders.received_amount_cents != entry.amount_cents OR
