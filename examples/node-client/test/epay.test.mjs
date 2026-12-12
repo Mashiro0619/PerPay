@@ -28,8 +28,17 @@ function platformSigned(fields, config) {
 
 async function orderServerFixture(t, protocol, persistent = false) {
   const config = readConfig({ ...env, PAYMENT_PROTOCOL: protocol });
-  const state = { status: 1, acceptingOrders: true, failingQueries: 0, failNextCreatedQuery: false, createRequests: [] };
+  const state = { status: 1, param: '', acceptingOrders: true, failingQueries: 0, failNextCreatedQuery: false, createRequests: [] };
   const client = new EpayClient(config, async (url, options) => {
+    if (url.startsWith(config.url + '/api/public/v1/checkouts/')) {
+      state.checkoutQueries = (state.checkoutQueries ?? 0) + 1;
+      if (state.checkoutUnavailable) return new Response(null, { status: 503 });
+      return Response.json({ data: {
+        merchant_order_no: 'SHOP-1', requested_amount_cents: 1000,
+        checkout: { status: state.checkoutStatus ?? 'OPEN', expires_at: new Date(Date.now() + 60000).toISOString() },
+        payment: { status: 'UNPAID' },
+      } });
+    }
     const creating = url.endsWith('/mapi.php') || url.endsWith('/api/pay/create');
     if (creating) {
       const parameters = new URLSearchParams(options.body);
@@ -44,10 +53,15 @@ async function orderServerFixture(t, protocol, persistent = false) {
       state.failingQueries--;
       throw new Error('synthetic query outage');
     }
+    if (!creating && state.lookupFailure) {
+      const failure = { code: -1, msg: state.lookupFailure };
+      state.lookupFailure = null;
+      return Response.json(protocol === 'epay_v2' && !state.unsigned ? platformSigned(failure, config) : failure);
+    }
     const checkout = 'https://pay.example/checkout/pct1_' + 'a'.repeat(43);
     const fields = creating
       ? { code: protocol === 'epay_v1' ? 1 : 0, trade_no: '202611070001', payurl: checkout, pay_type: 'jump', pay_info: checkout }
-      : { code: protocol === 'epay_v1' ? 1 : 0, pid: '1001', trade_no: '202611070001', out_trade_no: 'SHOP-1', status: state.status, money: '10.00' };
+      : { code: protocol === 'epay_v1' ? 1 : 0, pid: '1001', trade_no: '202611070001', out_trade_no: 'SHOP-1', status: state.status, money: '10.00', param: state.param };
     return Response.json(protocol === 'epay_v2' ? platformSigned(fields, config) : fields);
   });
   const directory = persistent ? mkdtempSync(join(tmpdir(), 'perpay-epay-demo-test-')) : null;
@@ -70,7 +84,12 @@ async function orderServerFixture(t, protocol, persistent = false) {
   await start();
   const post = (path, body = {}) => fetch(base + path, { method: 'POST',
     headers: { origin: base, 'content-type': 'application/json', 'x-demo-csrf': csrf }, body: JSON.stringify(body) });
-  return { get store() { return store; }, state, post, client,
+  const callback = () => {
+    const fields = platformSigned({ pid: '1001', trade_no: '202611070001', out_trade_no: 'SHOP-1', money: '10.00',
+      type: 'alipay', trade_status: 'TRADE_SUCCESS' }, config);
+    return fetch(base + '/webhooks/perpay?' + new URLSearchParams(fields));
+  };
+  return { get store() { return store; }, state, post, client, callback,
     restart: async () => { assert.ok(directory); await stop(); await start(); },
     create: () => post('/demo/orders', { merchant_order_no: 'SHOP-1', amount: '10.00',
       product_name: payload.product_name, confirm_real_payment: true }),
@@ -79,6 +98,67 @@ async function orderServerFixture(t, protocol, persistent = false) {
 }
 
 for (const protocol of ['epay_v1', 'epay_v2']) {
+  test(protocol + ' checks parameters before binding a number and keeps local notes off the wire', async t => {
+    const f = await orderServerFixture(t, protocol);
+    const input = { merchant_order_no: 'SHOP-1', amount: '10.00', product_name: 'A&B', note: 'private & local', confirm_real_payment: true };
+    assert.equal((await f.post('/demo/orders', input)).status, 400);
+    assert.equal(f.store.get('SHOP-1'), null);
+    assert.equal((await f.post('/demo/orders', { ...input, product_name: 'A 和 B' })).status, 200);
+    assert.equal(f.state.createRequests[0].param, '');
+    assert.equal(f.store.list()[0].note, input.note);
+  });
+
+  test(protocol + ' hides a closed or unavailable checkout without recreating it', async t => {
+    const f = await orderServerFixture(t, protocol);
+    f.state.status = 0;
+    await f.create();
+    assert.equal(f.state.checkoutQueries, undefined);
+    for (const status of ['UNKNOWN', 'CLOSED']) {
+      f.state.checkoutUnavailable = status === 'UNKNOWN';
+      f.state.checkoutStatus = status;
+      assert.equal((await f.action('refresh')).status, 200);
+      const snapshot = f.store.get('SHOP-1').snapshot;
+      assert.equal(snapshot.checkout_status, status);
+      assert.equal(snapshot.checkout_url, null);
+    }
+    assert.equal(f.state.createRequests.length, 1);
+    assert.equal((await f.action('retry')).status, 200);
+    assert.equal(f.store.get('SHOP-1').snapshot.checkout_status, 'CLOSED');
+    assert.equal(f.store.get('SHOP-1').snapshot.checkout_url, null);
+  });
+
+  test(protocol + ' discards a late unpaid response and reprojects verified reconfirmations once', async t => {
+    const f = await orderServerFixture(t, protocol);
+    f.state.status = 0;
+    await f.create();
+    const old = f.client.getOrder.bind(f.client);
+    const slow = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    f.client.getOrder = async (id, signal) => {
+      if (signal) return old(id, signal);
+      const stale = await old(id);
+      started.resolve();
+      await slow.promise;
+      return stale;
+    };
+    const refresh = f.action('refresh');
+    await started.promise;
+    f.state.status = 1;
+    assert.equal(await (await f.callback()).text(), 'success');
+    slow.resolve();
+    assert.equal((await (await refresh).json()).disposition, 'ignored_older_version');
+    assert.equal(f.store.get('SHOP-1').snapshot.payment_status, 'CONFIRMED');
+    f.state.status = 0;
+    await f.action('refresh');
+    assert.equal(f.store.get('SHOP-1').snapshot.payment_status, 'DISPUTED');
+    f.state.status = 1;
+    for (let i = 0; i < 2; i++) assert.equal(await (await f.callback()).text(), 'success');
+    assert.equal(f.store.get('SHOP-1').snapshot.payment_status, 'CONFIRMED');
+    assert.equal(f.store.events().length, 1);
+    assert.equal(f.store.events()[0].disposition, 'reconfirmed');
+    assert.equal(f.store.events()[0].order_version, 4);
+  });
+
   test(protocol + ' loads exported configuration, creates and queries through the correct protocol', async () => {
     const config = readConfig({ ...env, PAYMENT_PROTOCOL: protocol });
     assert.equal(config.returnUrl, env.DEMO_RETURN_URL);
@@ -150,8 +230,7 @@ for (const protocol of ['epay_v1', 'epay_v2']) {
     assert.deepEqual(f.store.get('SHOP-1').snapshot, paid);
     assert.equal(f.store.get('SHOP-1').last_error, null);
     assert.equal(f.store.list().length, 1);
-    assert.equal(f.state.createRequests.length, 2);
-    assert.deepEqual(f.state.createRequests[1], f.state.createRequests[0]);
+    assert.equal(f.state.createRequests.length, 1);
   });
 
   test(protocol + ' recovers the original order when its post-create query fails', async t => {
@@ -167,7 +246,7 @@ for (const protocol of ['epay_v1', 'epay_v2']) {
     assert.equal(f.store.get('SHOP-1').snapshot.payment_status, 'CONFIRMED');
     assert.equal(f.store.get('SHOP-1').request_json, saved.request_json);
     assert.equal(f.store.list().length, 1);
-    assert.deepEqual(f.state.createRequests[1], f.state.createRequests[0]);
+    assert.equal(f.state.createRequests.length, 1);
     const paid = f.store.get('SHOP-1').snapshot;
     f.state.failingQueries = 1;
     assert.equal((await f.action('retry')).status, 502);
@@ -238,6 +317,96 @@ for (const protocol of ['epay_v1', 'epay_v2']) {
     if (historical) assert.deepEqual(f.state.createRequests[1], f.state.createRequests[0]);
   });
 
+  test(protocol + ' recovers a lost creation response using only the verified original param', async t => {
+    const f = await orderServerFixture(t, protocol);
+    f.state.status = 0;
+    f.store.prepare({ ...payload, note: 'historical note' });
+    for (const param of [undefined, 'unrelated']) {
+      f.state.param = param;
+      const response = await f.action('refresh');
+      assert.equal(response.status, 200);
+      assert.match((await response.json()).checkout_warning, /无法核对原下单参数/);
+      assert.equal(f.store.get('SHOP-1').snapshot.payment_status, 'UNPAID');
+      assert.equal(f.state.createRequests.length, 0);
+    }
+    f.state.param = 'historical note';
+    assert.equal((await f.action('refresh')).status, 200);
+    assert.equal(f.state.createRequests[0].param, f.state.param);
+    assert.match(f.store.get('SHOP-1').snapshot.checkout_url, /\/checkout\/pct1_/);
+    assert.equal(f.store.get('SHOP-1').last_error, null);
+  });
+
+  test(protocol + ' checks the original param before directly retrying a lost creation', async t => {
+    const f = await orderServerFixture(t, protocol);
+    f.state.status = 0;
+    f.state.param = 'old note';
+    f.store.prepare({ ...payload, note: f.state.param });
+    assert.equal((await f.action('retry')).status, 200);
+    assert.deepEqual(f.state.createRequests.map(order => order.param), ['old note']);
+    assert.equal(f.state.checkoutQueries, 1);
+    assert.match(f.store.get('SHOP-1').snapshot.checkout_url, /\/checkout\/pct1_/);
+  });
+
+  test(protocol + ' directly retries a lost lookup without resending a saved legacy checkout', async t => {
+    const f = await orderServerFixture(t, protocol);
+    f.state.status = 0;
+    f.store.prepare({ ...payload, note: 'old note' });
+    const url = env.EPAY_URL + 'checkout/pct1_' + 'a'.repeat(43);
+    f.store.saveCheckout('SHOP-1', { order_id: '202611070001', checkout_url: url });
+    assert.equal((await f.action('retry')).status, 200);
+    assert.equal(f.state.createRequests.length, 0);
+    assert.equal(f.store.get('SHOP-1').snapshot.checkout_url, url);
+    assert.equal(f.state.checkoutQueries, 1);
+  });
+
+  test(protocol + ' retries with an empty param only after an explicit order-not-found lookup', async t => {
+    const f = await orderServerFixture(t, protocol);
+    f.state.status = 0;
+    f.store.prepare({ ...payload, note: 'local & private' });
+    f.state.failingQueries = 1;
+    assert.equal((await f.action('retry')).status, 502);
+    f.state.lookupFailure = 'temporary failure';
+    assert.equal((await f.action('retry')).status, 502);
+    if (protocol === 'epay_v2') {
+      f.state.unsigned = true;
+      f.state.lookupFailure = '订单不存在。';
+      assert.equal((await f.action('retry')).status, 503);
+      f.state.unsigned = false;
+    }
+    assert.equal(f.state.createRequests.length, 0);
+    f.state.lookupFailure = '订单不存在。';
+    assert.equal((await f.action('retry')).status, 200);
+    assert.deepEqual(f.state.createRequests.map(order => order.param), ['']);
+  });
+
+  test(protocol + ' never recreates after a callback overtakes a retry lookup', async t => {
+    const f = await orderServerFixture(t, protocol);
+    f.store.prepare(payload);
+    const pending = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    const lookup = f.client.queryWithParam.bind(f.client);
+    f.client.queryWithParam = (parameters, options) => {
+      if (!options?.allowMissing) return lookup(parameters, options);
+      started.resolve();
+      return pending.promise;
+    };
+    const retry = f.action('retry');
+    await started.promise;
+    assert.equal(await (await f.callback()).text(), 'success');
+    pending.resolve(null);
+    assert.equal((await (await retry).json()).disposition, 'ignored_older_version');
+    assert.equal(f.state.createRequests.length, 0);
+    assert.equal(f.store.get('SHOP-1').snapshot.payment_status, 'CONFIRMED');
+  });
+
+  test(protocol + ' keeps a new local note private when recovering a missing checkout', async t => {
+    const f = await orderServerFixture(t, protocol);
+    f.state.status = 0;
+    f.store.prepare({ ...payload, note: 'local & private' });
+    assert.equal((await f.action('refresh')).status, 200);
+    assert.equal(f.state.createRequests[0].param, '');
+  });
+
   test(protocol + ' preserves a recoverable error when checkout recovery fails again', async t => {
     const f = await orderServerFixture(t, protocol, true);
     f.state.status = 0;
@@ -247,7 +416,9 @@ for (const protocol of ['epay_v1', 'epay_v2']) {
     // Legacy rows have no saved creation metadata and must recover it once.
     f.store.db.prepare('UPDATE orders SET checkout_url = NULL').run();
     f.state.failNextCreatedQuery = true;
-    assert.equal((await f.action('refresh')).status, 502);
+    const response = await f.action('refresh');
+    assert.equal(response.status, 200);
+    assert.match((await response.json()).checkout_warning, /已查到订单/);
     const failed = f.store.get('SHOP-1');
     assert.equal(failed.snapshot.payment_status, 'UNPAID');
     assert.equal(failed.snapshot.checkout_url, undefined);
@@ -291,7 +462,9 @@ for (const protocol of ['epay_v1', 'epay_v2']) {
     assert.equal((await f.create()).status, 502);
     f.store.db.prepare('UPDATE orders SET checkout_url = NULL').run();
     f.state.acceptingOrders = false;
-    assert.equal((await f.action('refresh')).status, 502);
+    const response = await f.action('refresh');
+    assert.equal(response.status, 200);
+    assert.match((await response.json()).checkout_warning, /已查到订单/);
     assert.equal(f.store.get('SHOP-1').snapshot.payment_status, 'UNPAID');
     assert.ok(f.store.get('SHOP-1').last_error);
     f.state.acceptingOrders = true;
@@ -316,8 +489,15 @@ for (const protocol of ['epay_v1', 'epay_v2']) {
     const query = new URLSearchParams(fields);
     const receiveReturn = async () => assert.match(await (await fetch(base + '/proxy/complete?' + query)).text(), /付款已确认/);
     const receiveNotify = async () => assert.equal(await (await fetch(base + '/proxy/callback?' + query)).text(), 'success');
-    if (first === 'return') { await receiveReturn(); await receiveNotify(); }
+    if (first === 'return') {
+      await receiveReturn();
+      assert.equal(store.get('SHOP-1').snapshot.source, 'return');
+      assert.equal(store.events().length, 0);
+      await receiveNotify();
+    }
     else { await receiveNotify(); await receiveReturn(); }
+    assert.ok(store.get('SHOP-1').snapshot.return_received_at);
+    assert.ok(store.get('SHOP-1').snapshot.notification_received_at);
     assert.equal(store.events().length, 1);
     assert.equal(store.get('SHOP-1').snapshot.payment_status, 'CONFIRMED');
     fields.money = '11.00';

@@ -13,7 +13,8 @@ a { color: #1d4ed8; text-underline-offset: 3px; }
 .page-heading p { font-size: 13px; overflow-wrap: anywhere; } .hint { font-size: 12px; }
 .notice { background: #fcf5e7; color: #724506; padding: 16px 20px; border-radius: 8px; margin-bottom: 12px; }
 .notice p { margin-top: 5px; font-size: 13px; }
-#notification-hint { font-size: 13px; } #feedback { min-height: 30px; margin: 8px 0 14px; font-size: 13px; } #feedback.is-error, .error { color: #a92933; }
+#notification-hint, #readiness { font-size: 13px; } #feedback { min-height: 30px; margin: 8px 0 14px; font-size: 13px; overflow-wrap: anywhere; } #feedback.is-error, .error { color: #a92933; }
+#create:disabled { cursor: not-allowed; }
 .workspace { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 32px; align-items: start; }
 .workspace > section { min-width: 0; } .editor { background: #fff; border: 1px solid #e1e4ea; border-radius: 9px; padding: 22px; }
 form { display: flex; flex-direction: column; gap: 12px; margin-top: 20px; }

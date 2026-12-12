@@ -29,9 +29,10 @@ export class DemoStore {
         const website = this.db.prepare('SELECT value FROM meta WHERE name = ?').get('perpay_client_id');
         const savedProtocol = this.db.prepare('SELECT value FROM meta WHERE name = ?').get('payment_protocol');
         const historical = this.db.prepare('SELECT 1 FROM orders LIMIT 1').get();
+        const originalProtocol = savedProtocol?.value ?? (existing ? 'native' : protocol);
         if ((existing && existing.value !== origin) || (website && website.value !== siteId) ||
-            ((savedProtocol?.value ?? (existing ? 'native' : protocol)) !== protocol) || (!website && historical && siteId !== 'default')) {
-          throw new Error('数据目录已绑定另一个 PerPay 实例或业务网站。请使用新的 DEMO_DATA_DIR，不要把旧业务单号发到另一个网站。');
+            originalProtocol !== protocol || (!website && historical && siteId !== 'default')) {
+          throw new Error(`数据目录已绑定其他实例、网站或协议（原协议 ${originalProtocol}，当前 ${protocol}）。请保留原目录，改用新的 DEMO_DATA_DIR。`);
         }
         this.db.prepare('INSERT OR IGNORE INTO meta VALUES (?, ?)').run('perpay_origin', origin);
         this.db.prepare('INSERT OR IGNORE INTO meta VALUES (?, ?)').run('perpay_client_id', siteId);
@@ -73,8 +74,8 @@ export class DemoStore {
         .run(created.order_id, url.href, Date.now(), no);
     });
   }
-  apply(snapshot, source) { return this.transaction(() => this.applyInsideTransaction(snapshot, source)); }
-  applyInsideTransaction(snapshot, source) {
+  apply(snapshot, source, expectedVersion) { return this.transaction(() => this.applyInsideTransaction(snapshot, source, expectedVersion)); }
+  applyInsideTransaction(snapshot, source, expectedVersion) {
     validateSnapshot(snapshot);
     if ((snapshot.payment_protocol ?? 'native') !== this.protocol) throw new DemoError(409, '订单协议与数据目录不一致。');
     const row = this.get(snapshot.merchant_order_no);
@@ -82,7 +83,11 @@ export class DemoStore {
     if (row.request.amount_cents !== snapshot.requested_amount_cents || (row.order_id && row.order_id !== snapshot.order_id)) throw new DemoError(409, '订单 ID 或金额与本地业务订单不一致，未更新状态。');
     const previous = row.snapshot;
     if (this.protocol !== 'native') {
-      if (row.checkout_url) snapshot = { ...snapshot, checkout_url: row.checkout_url, checkout_status: 'OPEN', expires_at: null };
+      // A notification may have committed while this lookup was in flight.
+      if (expectedVersion !== undefined && (previous?.version ?? 0) !== expectedVersion) return 'ignored_older_version';
+      if (['CLOSED', 'EXPIRED'].includes(previous?.checkout_status)) {
+        snapshot = { ...snapshot, checkout_status: previous.checkout_status, checkout_url: null, expires_at: previous.expires_at };
+      }
       // Compatibility responses have no remote order version. Version this local projection.
       const payment = ['CONFIRMED', 'DISPUTED'].includes(previous?.payment_status) && snapshot.payment_status === 'UNPAID'
         ? 'DISPUTED' : snapshot.payment_status;
@@ -94,16 +99,22 @@ export class DemoStore {
       throw new DemoError(409, '同一订单版本出现不一致的状态，未更新本地记录。');
     }
     const next = { ...previous, ...snapshot, source };
+    if (source === 'return') next.return_received_at = Date.now();
+    if (source === 'webhook') next.notification_received_at = Date.now();
     this.db.prepare('UPDATE orders SET order_id = ?, snapshot_json = ?, last_error = NULL, updated_at = ? WHERE merchant_order_no = ?').run(snapshot.order_id, JSON.stringify(next), Date.now(), snapshot.merchant_order_no);
     return previous && snapshot.version === previous.version ? 'same_version' : 'updated';
   }
   receive(verified) {
     return this.transaction(() => {
       const { event, snapshot, digest, ignoredFutureEvent } = verified;
-      const existing = this.db.prepare('SELECT body_sha256 FROM received_events WHERE event_id = ?').get(event.event_id);
+      const existing = this.db.prepare('SELECT body_sha256, order_version FROM received_events WHERE event_id = ?').get(event.event_id);
       if (existing) {
         if (existing.body_sha256 !== digest) throw new DemoError(409, '相同事件 ID 对应不同正文，拒绝确认。');
-        return 'duplicate';
+        if (this.protocol === 'native') return 'duplicate';
+        // EasyPay reuses the same success ID after a dispute. Keep one receipt
+        // per trade, but apply a newly verified confirmation to the local order.
+        const current = this.get(snapshot.merchant_order_no)?.snapshot;
+        if (current?.payment_status === 'CONFIRMED' && current.version === existing.order_version && current.notification_received_at) return 'duplicate';
       }
       if (ignoredFutureEvent || !snapshot) {
         const merchantNo = typeof event.merchant_order_no === 'string' ? event.merchant_order_no : 'unknown';
@@ -118,7 +129,13 @@ export class DemoStore {
       // Commit the event receipt and local projection together before returning ACK.
       // Production fulfillment belongs in this transaction or a transactional outbox.
       // This demo deliberately performs no shipping, balance credit or refund.
-      this.db.prepare('INSERT INTO received_events VALUES (?, ?, ?, ?, ?, ?, ?)').run(event.event_id, digest, snapshot.merchant_order_no, event.event_type, snapshot.version, disposition, Date.now());
+      const version = this.protocol === 'native' ? snapshot.version : this.get(snapshot.merchant_order_no).snapshot.version;
+      if (existing) {
+        this.db.prepare('UPDATE received_events SET order_version = ?, disposition = ?, received_at = ? WHERE event_id = ?')
+          .run(version, version > existing.order_version ? 'reconfirmed' : disposition, Date.now(), event.event_id);
+      } else {
+        this.db.prepare('INSERT INTO received_events VALUES (?, ?, ?, ?, ?, ?, ?)').run(event.event_id, digest, snapshot.merchant_order_no, event.event_type, version, disposition, Date.now());
+      }
       return disposition;
     });
   }
@@ -128,6 +145,13 @@ export class DemoStore {
       return { merchant_order_no, product_name: row.request.product_name, amount_cents: row.request.amount_cents, note: row.request.note ?? '', notifications: Boolean(row.request.notify_url), snapshot: row.snapshot, last_error: row.last_error, updated_at: row.updated_at };
     });
   }
-  events() { return this.db.prepare('SELECT event_id, merchant_order_no, event_type, order_version, disposition, received_at FROM received_events ORDER BY received_at DESC LIMIT 30').all(); }
+  events() {
+    // Old EasyPay releases also wrote signed browser returns into this table.
+    // Only count receipts that the asynchronous route can substantiate.
+    return this.db.prepare(`SELECT event_id, merchant_order_no, event_type, order_version, disposition, received_at
+      FROM received_events ${this.protocol === 'native' ? '' : `JOIN orders USING (merchant_order_no)
+        WHERE json_extract(snapshot_json, '$.notification_received_at') IS NOT NULL`}
+      ORDER BY received_at DESC LIMIT 30`).all();
+  }
   close() { this.db.close(); }
 }
