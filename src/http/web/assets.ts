@@ -1,11 +1,18 @@
 import { checkoutFrontend } from "./checkout-frontend.ts";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { brotliCompressSync, constants, gzipSync } from "node:zlib";
+import { parseAccept } from "hono/utils/accept";
 
-export interface WebAsset {
+interface Representation {
   readonly body: string | Uint8Array<ArrayBuffer>;
-  readonly contentType: string;
   readonly etag: string;
+  readonly encoding?: "br" | "gzip";
+}
+
+export interface WebAsset extends Representation {
+  readonly contentType: string;
+  readonly compressed?: Readonly<Record<"br" | "gzip", Representation>>;
 }
 
 interface AssetSource {
@@ -58,8 +65,40 @@ const assets = new Map<string, WebAsset>(
   }),
 );
 
-for (const [path, asset] of checkoutFrontend?.assets ?? [])
-  assets.set(path, asset);
+function compressed(body: Buffer<ArrayBuffer>, encoding: "br" | "gzip"): Representation {
+  return { body, encoding, etag: '"' + createHash("sha256").update(body).digest("base64url") + '"' };
+}
+
+// Prepare immutable checkout code once at startup, never on the payment request path.
+for (const [path, asset] of checkoutFrontend?.assets ?? []) {
+  if (!/\.(js|css)$/.test(path)) {
+    assets.set(path, asset);
+    continue;
+  }
+  assets.set(path, {
+    ...asset,
+    compressed: {
+      br: compressed(brotliCompressSync(asset.body, {
+        params: { [constants.BROTLI_PARAM_QUALITY]: 5 },
+      }), "br"),
+      gzip: compressed(gzipSync(asset.body), "gzip"),
+    },
+  });
+}
+
+export function selectWebAsset(asset: WebAsset, acceptEncoding?: string): Representation | null {
+  if (!acceptEncoding) return asset;
+  const entries = parseAccept(acceptEncoding);
+  const quality = (name: string) => entries.find(({ type }) => type.toLowerCase() === name)?.q;
+  const wildcard = quality("*");
+  const identity = quality("identity");
+  const br = asset.compressed ? (quality("br") ?? wildcard ?? 0) : 0;
+  const gzip = asset.compressed ? (quality("gzip") ?? wildcard ?? 0) : 0;
+  if (asset.compressed && Math.max(br, gzip) > 0 && Math.max(br, gzip) >= (identity ?? 0)) {
+    return br >= gzip ? asset.compressed.br : asset.compressed.gzip;
+  }
+  return identity === 0 || (identity === undefined && wildcard === 0) ? null : asset;
+}
 
 export const WEB_ASSET_PATHS = Object.freeze([...assets.keys()]);
 
