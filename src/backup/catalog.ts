@@ -3,6 +3,7 @@ import { constants as fsConstants, createReadStream } from "node:fs";
 import { lstat, open, opendir, type FileHandle } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { isFileSystemError } from "../infrastructure/storage/fs.ts";
+import { describeSnapshot } from "./metadata.ts";
 import {
   LOCAL_BACKUP_NAME_PATTERN,
   RESTORE_SAFETY_BACKUP_SUFFIX,
@@ -39,6 +40,8 @@ export interface OpenedBackupDownload {
 }
 
 export interface BackupCatalogItem {
+  readonly schema_version: number | null;
+  readonly restore_status: ReturnType<typeof describeSnapshot>["restore_status"];
   readonly name: string;
   readonly created_at: string;
   readonly size_bytes: number | null;
@@ -58,16 +61,17 @@ interface DirectoryIdentity {
 interface FileFingerprint {
   readonly identity: string;
   readonly sha256: string;
+  readonly metadata: ReturnType<typeof describeSnapshot>;
 }
 
 /** Hash each published file once; changed files are checked again on the next read. */
-export function createBackupCatalogProvider(backupDirectory: string): () => Promise<BackupCatalog> {
+export function createBackupCatalogProvider(backupDirectory: string, instanceId?: string): () => Promise<BackupCatalog> {
   const directory = resolve(backupDirectory);
   const fingerprints = new Map<string, FileFingerprint>();
   let inFlight: Promise<BackupCatalog> | null = null;
   return () => {
     if (inFlight !== null) return inFlight;
-    const pending: Promise<BackupCatalog> = readCatalog(directory, fingerprints).finally(() => {
+    const pending: Promise<BackupCatalog> = readCatalog(directory, fingerprints, instanceId).finally(() => {
       if (inFlight === pending) inFlight = null;
     });
     inFlight = pending;
@@ -75,7 +79,7 @@ export function createBackupCatalogProvider(backupDirectory: string): () => Prom
   };
 }
 
-async function readCatalog(directory: string, fingerprints: Map<string, FileFingerprint>): Promise<BackupCatalog> {
+async function readCatalog(directory: string, fingerprints: Map<string, FileFingerprint>, instanceId?: string): Promise<BackupCatalog> {
   let identity: DirectoryIdentity;
   try {
     identity = await inspectDirectory(directory);
@@ -113,7 +117,10 @@ async function readCatalog(directory: string, fingerprints: Map<string, FileFing
           const identity = fileIdentity(stat);
           const cached = fingerprints.get(entry.name);
           sha256 = await hasSqliteSidecars(path) ? null : cached?.identity === identity ? cached.sha256 : await hashBackup(path, identity);
-          if (sha256 !== null) fingerprints.set(entry.name, { identity, sha256 });
+          if (sha256 !== null) fingerprints.set(entry.name, {
+            identity, sha256,
+            metadata: cached?.identity === identity ? cached.metadata : describeSnapshot(path, instanceId),
+          });
           else fingerprints.delete(entry.name);
           try {
             const marker = await lstat(`${path}${RESTORE_SAFETY_BACKUP_SUFFIX}`);
@@ -128,7 +135,8 @@ async function readCatalog(directory: string, fingerprints: Map<string, FileFing
         // Retention can remove a published file between enumeration and lstat.
         if (isFileSystemError(error, "ENOENT")) continue;
       }
-      items.push(Object.freeze({ name: entry.name, created_at: createdAt, size_bytes: size, sha256, safety_backup: safetyBackup }));
+      const metadata = fingerprints.get(entry.name)?.metadata ?? { schema_version: null, restore_status: "unreadable" as const };
+      items.push(Object.freeze({ name: entry.name, created_at: createdAt, size_bytes: size, sha256, safety_backup: safetyBackup, ...metadata }));
     }
   } finally {
     // Iteration closes the handle; an error before iteration must also close it.
@@ -143,7 +151,7 @@ async function readCatalog(directory: string, fingerprints: Map<string, FileFing
   return Object.freeze({ items: Object.freeze(items) });
 }
 
-function fileIdentity(stat: { dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint }): string {
+export function fileIdentity(stat: { dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint }): string {
   return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
 }
 

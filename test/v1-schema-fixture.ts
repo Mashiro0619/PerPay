@@ -3,6 +3,8 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { gunzipSync } from "node:zlib";
+import { IdentityTransaction } from "../src/database/identity-store.ts";
+import { hashPassword } from "../src/identity/crypto.ts";
 
 import {
   createVerifiedDatabaseBackup,
@@ -11,6 +13,13 @@ import {
 } from "../src/database/database.ts";
 import { LEGACY_MIGRATIONS_V1_TO_V52 } from "../src/database/legacy-manifest.ts";
 import { UPGRADE_MIGRATIONS } from "../src/database/migrations.ts";
+
+// Newer audit inserts cannot populate the legacy event hash. Seed only the
+// administrator identity needed by snapshots made before the v53 upgrade.
+export async function seedV1Admin(connection: DatabaseSync): Promise<void> {
+  const hash = await hashPassword("a-test-only-backup-password");
+  new IdentityTransaction(connection).initializeAdmin(hash, Date.now());
+}
 
 let cachedV51Ddl: { readonly tablesAndIndexes: string; readonly triggers: string } | undefined;
 

@@ -422,6 +422,7 @@ jobs:
             'any(.backups[]; .name == $name and .sha256 == $sha)' <<<"$list_json" >/dev/null
 
           compose up -d --wait --wait-timeout 900 backup
+          compose exec -T backup node dist/backup/runner.js probe | jq -e '.ok == true' >/dev/null
           compose exec -T backup node dist/backup/runner.js health | jq -e '.ok == true' >/dev/null
           compose exec -T app node --input-type=module -e \
             "import {DatabaseSync} from 'node:sqlite';const db=new DatabaseSync('/data/perpay.sqlite3',{timeout:5000});try{const result=db.prepare(\"UPDATE system_metadata SET value='post-backup-state',updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE key='release_restore_marker'\").run();if(Number(result.changes)!==1)process.exit(1)}finally{db.close()}"

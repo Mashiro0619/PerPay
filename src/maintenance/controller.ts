@@ -15,6 +15,7 @@ interface StoredJob {
 export const RECEIPT_TTL_MILLISECONDS = 60_000;
 
 interface MaintenanceHooks {
+  preflight?(request: Extract<MaintenanceRequest, { kind: "RESTORE" }>): Promise<void>;
   pause(): Promise<void>;
   resume(): Promise<void>;
   run(request: MaintenanceRequest, progress: (stage: string, message: string) => void): Promise<MaintenanceResult>;
@@ -57,7 +58,8 @@ export class MaintenanceController {
     this.#active = this.#latest = job;
     const exclusive = request.kind === "RESTORE";
     if (exclusive) {
-      this.#paused = true;
+      // Keep serving traffic while the selected snapshot is checked online.
+      this.#paused = !this.#hooks.preflight;
       this.#observer = {
         digest: digest(observer.session.token), address: observer.address, username: observer.session.session.username,
         idle: observer.session.session.idleExpiresAt, absolute: observer.session.session.absoluteExpiresAt,
@@ -135,7 +137,15 @@ export class MaintenanceController {
         }
       }
     }
-    if (request.method === "GET" && path === "/healthz") return json({ status: "maintenance", operation: this.#active?.kind ?? null });
+    const failed = this.#active === null;
+    if (request.method === "GET" && (path === "/healthz" || path === "/readyz")) {
+      return json({ status: failed ? "maintenance_failed" : "maintenance", operation: "RESTORE" },
+        failed || path === "/readyz" ? 503 : 200);
+    }
+    if (failed) return json({ error: {
+      code: "maintenance_unavailable",
+      message: "维护后服务未能恢复。请管理员检查日志和安全备份，排除故障后重启 PerPay。",
+    } }, 503);
     return json({ error: { code: "maintenance_in_progress", message: "系统正在维护，完成后会自动恢复服务" } }, 503);
   }
 
@@ -179,7 +189,12 @@ export class MaintenanceController {
     job.status = "RUNNING";
     const progress = (stage: string, message: string) => { job.stage = stage; job.message = message; };
     try {
-      if (exclusive) {
+      if (request.kind === "RESTORE") {
+        if (this.#hooks.preflight) {
+          progress("preflight", "正在在线核对备份、实例和部署密钥，收款服务仍在运行");
+          await this.#hooks.preflight(request);
+        }
+        this.#paused = true;
         progress("pausing", "正在等待当前请求结束并暂停收款、查账和通知");
         await this.#hooks.pause();
         stopped = true;
@@ -196,8 +211,10 @@ export class MaintenanceController {
     }
     job.finished_at = Date.now();
     job.status = failure === undefined ? "SUCCEEDED" : "FAILED";
-    job.stage = failure === undefined ? "completed" : "failed";
-    job.message = failure === undefined ? "操作已完成" : this.#paused ? "维护未完成，服务仍处于维护状态" : "操作未完成，服务已恢复";
+    const preflightFailed = job.stage === "preflight";
+    job.stage = failure === undefined ? "completed" : this.#paused ? "recovery_required" : "failed";
+    job.message = failure === undefined ? "操作已完成" : this.#paused ? "维护失败，服务未恢复，需人工处理"
+      : preflightFailed ? "恢复预检未通过，收款服务未暂停" : "操作未完成，服务已恢复";
     job.error = failure === undefined ? null : (failure instanceof Error ? failure.message : "维护操作失败") +
       (this.#paused ? "；服务仍处于维护状态，请检查服务日志并重启 PerPay。" : "");
     this.#active = null;

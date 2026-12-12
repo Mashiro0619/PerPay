@@ -88,7 +88,7 @@ services:
         - CMD
         - node
         - dist/backup/runner.js
-        - health
+        - probe
       interval: 5m
       timeout: 10s
       start_period: 10m

@@ -5,6 +5,7 @@ import type { AppDatabase } from "../database/database.ts";
 import { appendAuditEvent } from "../database/identity-store.ts";
 import { MaintenanceController } from "./controller.ts";
 import { runMaintenanceWorker } from "./worker-client.ts";
+import { preflightRestore } from "../backup/health.ts";
 
 export interface HostedApplication {
   app: { fetch(request: Request, environment?: Partial<HttpBindings>): Response | Promise<Response> };
@@ -32,12 +33,24 @@ export async function createApplicationHost(config: AppConfig, start: (maintenan
   };
   let current: HostedApplication;
   const maintenance = new MaintenanceController({
+    preflight: async (request) => {
+      if (!current.database) throw new Error("无法核对当前实例，已取消恢复。");
+      await preflightRestore(config.backupDir, request.name, request.expected_sha256,
+        current.database.instanceId(), config.masterKey, { rebuildState: true });
+    },
     pause: async () => { await waitForRequests(); await current.close(); },
     resume: async () => { current = await start(maintenance); },
     run: (request, progress) => runMaintenanceWorker(request,
       { dataDir: config.dataDir, backupDir: config.backupDir, masterKey: config.masterKey }, progress),
     completed: job => {
-      if (maintenance.paused) return;
+      if (maintenance.paused) {
+        console.error(JSON.stringify({
+          level: "error", event: "maintenance_recovery_required", operation_id: job.id,
+          kind: job.kind, stage: job.stage, safety_backup: job.result?.safety_backup_name,
+          message: job.error,
+        }));
+        return;
+      }
       if (job.kind === "BACKUP" || job.kind === "DELETE_BACKUP") {
         current.backupHealth?.invalidate?.();
       }

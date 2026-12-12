@@ -54,6 +54,7 @@ test("Compose contract accepts the default services and profile-gated maintenanc
   assert.equal(parsed.services.backup.environment.PERPAY_SETUP_TOKEN_ENABLED, undefined);
   assert.equal(parsed.services.maintenance.environment.PERPAY_SETUP_TOKEN_ENABLED, undefined);
   assert.equal(parsed.services.backup.healthcheck.interval, "5m");
+  assert.deepEqual(parsed.services.backup.healthcheck.test, ["CMD", "node", "dist/backup/runner.js", "probe"]);
   assert.equal(parsed.services.backup.healthcheck.timeout, "10s");
   assert.deepEqual(parsed.services.app.volumes, [
     "perpay-data:/data",
@@ -296,6 +297,7 @@ test("release builds, scans, verifies, and publishes fixed and latest images", (
     "value.status!=='not_ready'",
     "node dist/backup/runner.js run-once",
     "node dist/backup/runner.js list-backups",
+    "node dist/backup/runner.js probe",
     "node dist/backup/runner.js health",
     "compose stop backup",
     "compose stop app",
@@ -421,6 +423,7 @@ test("container validation is manual and exercises the real deployment lifecycle
     "http://127.0.0.1:6190/healthz",
     "node dist/backup/runner.js run-once",
     "node dist/backup/runner.js list-backups",
+    "node dist/backup/runner.js probe",
     "node dist/backup/runner.js health",
     "compose run --rm --no-deps maintenance",
     "--confirm-replace-current-database",

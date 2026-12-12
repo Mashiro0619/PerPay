@@ -22,7 +22,8 @@ export type ManagedBackupFile = BackupFile & { sha256: string | null; safety_bac
 export const maintenanceKey = ["maintenance"] as const;
 
 export function maintenanceJobRequiresLogin(job: MaintenanceJob | null | undefined): boolean {
-  return (job?.status === "SUCCEEDED" || job?.status === "FAILED") && job.result?.requires_login === true;
+  return (job?.status === "SUCCEEDED" || job?.status === "FAILED") &&
+    job.stage !== "recovery_required" && job.result?.requires_login === true;
 }
 
 export async function getMaintenanceState(signal: AbortSignal): Promise<MaintenanceState> {

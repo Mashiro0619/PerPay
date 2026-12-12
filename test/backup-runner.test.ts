@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { IdentityService } from "../src/identity/service.ts";
 import { spawnSync } from "node:child_process";
 import fs, {
   existsSync,
@@ -46,7 +47,7 @@ import {
 import { acquireDatabaseMaintenanceLock } from "../src/database/maintenance-lock.ts";
 import { DATABASE_COMPATIBILITY } from "../src/version.ts";
 import { RuntimeSettingsStore } from "../src/settings/store.ts";
-import { createV1Database } from "./v1-schema-fixture.ts";
+import { createV1Database, seedV1Admin } from "./v1-schema-fixture.ts";
 
 const instanceId = "c".repeat(32);
 const sha256 = "d236906afac4baaba89924427135f1f0f5d22fbb1c46a0e176e276aabb215add";
@@ -75,6 +76,24 @@ function configuration(): BackupConfig {
     intervalMilliseconds: 86_400_000,
     keepCount: 7,
   });
+}
+
+function seedActiveSource(config: BackupConfig): void {
+  const source = new DatabaseSync(join(config.dataDirectory, "perpay.sqlite3"));
+  try {
+    source.exec(`CREATE TABLE system_metadata(key TEXT PRIMARY KEY, value TEXT);
+      INSERT INTO system_metadata VALUES ('instance_id', '${instanceId}');
+      CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY);
+      INSERT INTO schema_migrations VALUES (${DATABASE_COMPATIBILITY.maximum});
+      CREATE TABLE admin_identity(singleton_key INTEGER PRIMARY KEY, created_at INTEGER);
+      INSERT INTO admin_identity VALUES (1, 0);`);
+  } finally { source.close(); }
+}
+
+async function initializeAdmin(database: AppDatabase): Promise<void> {
+  const identity = new IdentityService(database);
+  await identity.initialize();
+  await identity.setupAdmin("a-test-only-backup-password");
 }
 
 function fakeBackup(config: BackupConfig): LocalBackup {
@@ -166,6 +185,7 @@ describe("local backup state and scheduling", () => {
     it(`${change.name} a sleeping schedule using the saved policy and its retention count`, async context => {
       context.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.parse("2026-11-10T00:00:00Z") });
       const config = { ...configuration(), intervalMilliseconds: change.initialSeconds * 1_000 };
+      seedActiveSource(config);
       const policy = new DatabaseSync(join(config.dataDirectory, "perpay.sqlite3"));
       policy.exec(`CREATE TABLE runtime_configuration (
         singleton_key INTEGER PRIMARY KEY, backup_interval_seconds INTEGER, backup_keep_count INTEGER
@@ -451,6 +471,7 @@ describe("local backup state and scheduling", () => {
 
   it("tracks one verified cycle and reports healthy persisted state", async () => {
     const config = configuration();
+    seedActiveSource(config);
     const fake = fakeOperations(config);
     const result = await runTrackedCycle(config, fake.operations);
 
@@ -542,6 +563,7 @@ describe("local backup state and scheduling", () => {
 
   it("fails retention as a separate stage after preserving the new backup", async () => {
     const config = configuration();
+    seedActiveSource(config);
     const fake = fakeOperations(config, {
       prune() {
         throw new Error("retention preflight failed");
@@ -665,6 +687,7 @@ describe("local backup state and scheduling", () => {
 
   it("fails health closed while an interrupted publication awaits recovery", async () => {
     const config = configuration();
+    seedActiveSource(config);
     const result = await runTrackedCycle(config, fakeOperations(config).operations);
     const temporary = join(
       config.backupDirectory,
@@ -773,6 +796,7 @@ describe("local backup state and scheduling", () => {
     };
     const database = await AppDatabase.open(join(config.dataDirectory, "perpay.sqlite3"));
     new RuntimeSettingsStore(database, RESTORE_MASTER_KEY).initialize();
+    await initializeAdmin(database);
     database.write((connection) => {
       connection.prepare(
         "INSERT INTO system_metadata(key,value,updated_at) VALUES ('restore_marker','older',strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
@@ -895,6 +919,7 @@ describe("local backup state and scheduling", () => {
     const config = configuration();
     const database = await AppDatabase.open(join(config.dataDirectory, "perpay.sqlite3"));
     new RuntimeSettingsStore(database, RESTORE_MASTER_KEY).initialize();
+    await initializeAdmin(database);
     const backup = await createLocalBackup(config);
     database.close();
     writeFileSync(
@@ -909,6 +934,10 @@ describe("local backup state and scheduling", () => {
       PERPAY_BACKUP_KEEP_COUNT: "7",
       PERPAY_MASTER_KEY: RESTORE_MASTER_KEY_HEX,
     };
+    const preflight = ["check-restore", backup.name, backup.sha256];
+    await assert.rejects(runBackupCommand(preflight, environment), /--rebuild-state/u);
+    await captureStandardOutput(() => runBackupCommand([...preflight, "--rebuild-state"], environment));
+    assert.equal(readFileSync(join(config.backupDirectory, "perpay-local-backup-state.json"), "utf8"), "{damaged\n");
     await assert.rejects(
       runBackupCommand([
         "restore",
@@ -945,6 +974,7 @@ describe("local backup state and scheduling", () => {
       let backup: LocalBackup;
       try {
         new RuntimeSettingsStore(legacy.owner, RESTORE_MASTER_KEY).initialize();
+        await seedV1Admin(legacy.connection);
         await createVerifiedDatabaseBackup(legacy.connection, path, backupPath);
         backup = inspectLocalBackup(config.backupDirectory, backupName);
       } finally {
@@ -1031,6 +1061,7 @@ describe("local backup state and scheduling", () => {
     const config = configuration();
     const database = await AppDatabase.open(join(config.dataDirectory, "perpay.sqlite3"));
     new RuntimeSettingsStore(database, RESTORE_MASTER_KEY).initialize();
+    await initializeAdmin(database);
     database.close();
     const environment = {
       PERPAY_DATA_DIR: config.dataDirectory,

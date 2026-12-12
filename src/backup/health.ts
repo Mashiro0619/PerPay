@@ -1,11 +1,16 @@
 import { DEFAULT_BACKUP_INTERVAL_SECONDS } from "../settings/model.ts";
-import { verifyBackupRestoreReadiness } from "../database/maintenance.ts";
+import { fileIdentity } from "./catalog.ts";
+import { Worker } from "node:worker_threads";
+import type { verifyBackupRestoreReadiness } from "../database/maintenance.ts";
+import { LOCAL_BACKUP_NAME_PATTERN, parseBackupFilenameTimestamp } from "./repository.ts";
 import { isFileSystemError, sha256FileStream } from "../infrastructure/storage/fs.ts";
 import { lstat } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 
 import {
   inspectBackupHealth,
+  verifiedBackupIdentity,
+  readBackupStateForRestore,
   type BackupHealth,
 } from "./runner.ts";
 import { readBackupPolicy } from "./policy.ts";
@@ -40,13 +45,7 @@ export type AsyncBackupHealthProvider = (() => Promise<BackupHealth>) & {
   readonly stop: () => Promise<void>;
 };
 
-interface FileIdentity {
-  readonly device: bigint;
-  readonly inode: bigint;
-  readonly size: bigint;
-  readonly modifiedAtNanoseconds: bigint;
-  readonly changedAtNanoseconds: bigint;
-}
+type FileIdentity = string;
 
 interface CachedHealth {
   readonly value: BackupHealth;
@@ -126,7 +125,7 @@ export function createAsyncBackupHealthProvider(
       contentCheck.expectedSha256 === expectedSha256 &&
       contentCheck.expectedSchemaVersion === expectedSchemaVersion &&
       contentCheck.expectedInstanceId === expectedInstanceId &&
-      sameIdentity(contentCheck.identity, before)
+      contentCheck.identity === before
     ) {
       return contentCheck.promise;
     }
@@ -301,7 +300,7 @@ async function inspectAndVerify(
   );
   return {
     health: verification?.valid
-      ? { ...metadata, content_verified_at: verification.checkedAt }
+      ? { ...metadata, content_verified_at: verification.checkedAt, [verifiedBackupIdentity]: verification.identity }
       : markUnavailable(metadata),
     verification,
   };
@@ -325,15 +324,14 @@ async function verifyBackupDigest(
   reuseUntilScheduledCheck: boolean,
 ): Promise<ContentVerification | null> {
   try {
-    const before = await inspectFile(path);
-    if (before.size !== BigInt(expectedSize)) return null;
+    const before = await inspectFile(path, expectedSize);
     if (
       previous !== null &&
       previous.path === path &&
       previous.expectedSha256 === expectedSha256 &&
       previous.expectedSchemaVersion === expectedSchemaVersion &&
       previous.expectedInstanceId === expectedInstanceId &&
-      sameIdentity(previous.identity, before) &&
+      previous.identity === before &&
       now >= previous.checkedAt &&
       (reuseUntilScheduledCheck ||
         now - previous.checkedAt < BACKUP_CONTENT_VERIFICATION_INTERVAL_MILLISECONDS)
@@ -361,7 +359,7 @@ async function hashBackupContent(
     let valid = digest === expectedSha256;
     if (valid && verifyRestoreReadiness) {
       try {
-        verifyBackupRestoreReadiness(path, {
+        await verifyInWorker(path, {
           now: clock(),
           expectedSchemaVersion,
           expectedInstanceId,
@@ -372,7 +370,7 @@ async function hashBackupContent(
       }
     }
     const after = await inspectFile(path);
-    if (!sameIdentity(before, after)) return null;
+    if (before !== after) return null;
     return {
       path,
       expectedSha256,
@@ -387,13 +385,49 @@ async function hashBackupContent(
   }
 }
 
-async function inspectFile(path: string): Promise<FileIdentity> {
+function verifyInWorker(path: string, options: Parameters<typeof verifyBackupRestoreReadiness>[1]) {
+  return new Promise<void>((resolve, reject) => {
+    const source = import.meta.url.endsWith(".ts");
+    const worker = new Worker(new URL(source ? "./verification-worker.ts" : "./verification-worker.js", import.meta.url), {
+      workerData: { path, options },
+      execArgv: source ? ["--experimental-strip-types"] : [],
+    });
+    let verified = false;
+    worker.once("message", (result) => { verified = result === true; });
+    worker.once("error", reject);
+    worker.once("exit", (code) => {
+      if (code === 0 && verified) resolve();
+      else reject(new Error("备份内容核验未完成。"));
+    });
+  });
+}
+
+/** Online preflight. The exclusive restore checks the selected name and digest again. */
+export async function preflightRestore(
+  directory: string, name: string, digest: string, instanceId: string, masterKey: Uint8Array,
+  options: { rebuildState: boolean } = { rebuildState: false },
+): Promise<void> {
+  const path = safeBackupPath(directory, name);
+  const stamp = LOCAL_BACKUP_NAME_PATTERN.exec(name)?.[1];
+  const created = stamp && parseBackupFilenameTimestamp(stamp);
+  if (!path || !created || Date.parse(created) > Date.now()) throw new Error("备份文件名或时间无效。");
+  const state = readBackupStateForRestore(directory, options.rebuildState);
+  if (state?.instanceId && state.instanceId !== instanceId) {
+    throw new Error("备份目录与当前实例不匹配，已取消恢复。");
+  }
+  const before = await inspectFile(path);
+  const check = await hashBackupContent(path, digest, null, instanceId, before, Date.now, true, masterKey);
+  if (!check?.valid) throw new Error("恢复预检未通过，未暂停服务。请核对备份内容、版本、实例和部署主密钥。");
+}
+
+async function inspectFile(path: string, expectedSize?: number): Promise<FileIdentity> {
   const stat = await lstat(path, { bigint: true });
   if (
     stat.isSymbolicLink() ||
     !stat.isFile() ||
     stat.nlink !== 1n ||
     stat.size < 1n ||
+    (expectedSize !== undefined && stat.size !== BigInt(expectedSize)) ||
     (process.platform !== "win32" && (stat.mode & 0o077n) !== 0n)
   ) {
     throw new Error("backup must be a private ordinary file with one link");
@@ -406,21 +440,7 @@ async function inspectFile(path: string): Promise<FileIdentity> {
       if (!isFileSystemError(error, "ENOENT")) throw error;
     }
   }
-  return Object.freeze({
-    device: stat.dev,
-    inode: stat.ino,
-    size: stat.size,
-    modifiedAtNanoseconds: stat.mtimeNs,
-    changedAtNanoseconds: stat.ctimeNs,
-  });
-}
-
-function sameIdentity(left: FileIdentity, right: FileIdentity): boolean {
-  return left.device === right.device &&
-    left.inode === right.inode &&
-    left.size === right.size &&
-    left.modifiedAtNanoseconds === right.modifiedAtNanoseconds &&
-    left.changedAtNanoseconds === right.changedAtNanoseconds;
+  return fileIdentity(stat);
 }
 
 function markUnavailable(health: BackupHealth): BackupHealth {

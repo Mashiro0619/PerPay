@@ -547,6 +547,10 @@ export type WebhookHealth = {
     retry_wait_deliveries?: number;
     dead_letters: number;
 };
+export type MaintenanceHealth = {
+    status: 'maintenance' | 'maintenance_failed';
+    operation: 'RESTORE';
+};
 export type MaintenanceKind = 'BACKUP' | 'RESTORE' | 'DELETE_BACKUP';
 export type MaintenanceRequest = {
     operation_id: string;
@@ -589,6 +593,8 @@ export type MaintenanceStateEnvelope = {
     data: MaintenanceState;
 };
 export type BackupFile = {
+    schema_version?: number | null;
+    restore_status?: 'candidate' | 'incompatible' | 'foreign_instance' | 'uninitialized' | 'unreadable';
     name: string;
     created_at: string;
     size_bytes: number | null;
@@ -604,6 +610,7 @@ export type BackupHealth = {
     enabled: boolean;
     ok: boolean;
     status: 'disabled' | 'healthy' | 'unhealthy' | 'unavailable';
+    source_status?: 'ready' | 'missing' | 'empty' | 'uninitialized' | 'unreadable' | 'uninitialized_backup' | 'first_backup_overdue';
     last_attempt_at: number | null;
     last_success_at: number | null;
     last_error_at: number | null;

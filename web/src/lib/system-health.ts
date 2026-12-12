@@ -21,8 +21,10 @@ export function getSystemHealthBadges(status: SystemStatus | null | undefined): 
     (a) => a.enabled && a.configured && a.last_check && !a.last_check.ok,
   ).length;
   const waitingFirstBackup = Boolean(
-    status.backup.status !== "healthy" &&
-      status.backup.status !== "disabled" &&
+    status.backup.status === "unhealthy" &&
+      (!status.backup.source_status || status.backup.source_status === "ready") &&
+      !status.backup.last_error_stage &&
+      !status.backup.backup_required &&
       !status.backup.last_success_at &&
       !status.backup.last_error_at &&
       !status.backup.recovery_required &&

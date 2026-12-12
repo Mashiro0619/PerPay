@@ -11,7 +11,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { fileIdentity } from "./catalog.ts";
+import { readDatabaseMetadata, type SourceStatus } from "./metadata.ts";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
 
@@ -202,8 +203,14 @@ export interface BackupOperations {
   }>;
 }
 
+function createInitializedBackup(config: BackupConfig, options: CreateLocalBackupOptions) {
+  const source = readDatabaseMetadata(join(config.dataDirectory, "perpay.sqlite3"));
+  if (source.status !== "ready") throw new Error(`backup source is not ready: ${source.status}`);
+  return createLocalBackup(config, options);
+}
+
 const defaultBackupOperations: BackupOperations = Object.freeze({
-  create: createLocalBackup,
+  create: createInitializedBackup,
   inspect: inspectLocalBackup,
   list: listLocalBackups,
   listArtifacts: listLocalBackupArtifacts,
@@ -220,7 +227,12 @@ export interface BackupCycleResult {
   readonly verifiedAt: number;
 }
 
+// Symbol keys keep the verified filesystem identity out of JSON responses.
+export const verifiedBackupIdentity = Symbol("verifiedBackupIdentity");
+
 export interface BackupHealth {
+  readonly [verifiedBackupIdentity]?: string;
+  readonly source_status?: SourceStatus | "uninitialized_backup" | "first_backup_overdue";
   readonly ok: boolean;
   readonly status: "healthy" | "unhealthy";
   readonly last_attempt_at: number | null;
@@ -257,7 +269,7 @@ export async function runBackupCommand(
   let target: MaintenanceLogTarget | undefined;
   try {
     const code = await executeBackupCommand(arguments_, environment, operations, value => { target = value; });
-    if (command === "health" && code === 0) return code;
+    if ((command === "health" || command === "probe") && code === 0) return code;
     emitMaintenanceLog({
       level: code === 0 ? "info" : "error",
       action,
@@ -348,13 +360,27 @@ async function executeBackupCommand(
   }
 
   const baseConfig = loadBackupConfig(environment);
+  if (command === "check-restore" && (arguments_.length === 3 ||
+      (arguments_.length === 4 && arguments_[3] === REBUILD_STATE_ARGUMENT))) {
+    const name = arguments_[1]!;
+    const digest = arguments_[2]!;
+    if (!SHA256_PATTERN.test(digest)) throw new TypeError("expected backup SHA-256 must be 64 lowercase hexadecimal characters");
+    const source = readDatabaseMetadata(join(baseConfig.dataDirectory, "perpay.sqlite3"));
+    if (source.status !== "ready") throw new Error(`backup source is not ready: ${source.status}`);
+    const { preflightRestore } = await import("./health.ts");
+    await preflightRestore(baseConfig.backupDirectory, name, digest, source.instanceId,
+      loadBackupRestoreMasterKey(environment), { rebuildState: arguments_[3] === REBUILD_STATE_ARGUMENT });
+    setTarget({ subjectType: "backup", subjectId: name, details: { backup_sha256: digest } });
+    process.stdout.write(`${JSON.stringify({ ok: true, name, sha256: digest, verified_at: Date.now() })}\n`);
+    return 0;
+  }
   const restoreFlags = arguments_.slice(4);
   const quarantineUnreadableCurrent = restoreFlags.includes(QUARANTINE_UNREADABLE_ARGUMENT);
   const config = command === "restore"
     ? withRestorePolicy(baseConfig)
     : command === "run-once"
       ? withCurrentPolicy(baseConfig)
-      : command === "health"
+      : command === "health" || command === "probe"
         ? withCurrentPolicyOrFallback(baseConfig)
         : baseConfig;
   if (arguments_.length === 1 && command === "run-once") {
@@ -374,6 +400,11 @@ async function executeBackupCommand(
     });
     process.stdout.write(`${JSON.stringify(serializeResult(result))}\n`);
     return 0;
+  }
+  if (arguments_.length === 1 && command === "probe") {
+    const health = inspectSchedulerProbe(config, Date.now());
+    process.stdout.write(`${JSON.stringify(health)}\n`);
+    return health.ok ? 0 : 1;
   }
   if (arguments_.length === 1 && command === "health") {
     const now = Date.now();
@@ -575,18 +606,23 @@ async function executeBackupCommand(
     return 0;
   }
   throw new Error(
-    "usage: backup-runner <schedule|run-once|health|inspect-lock|inspect-publication-lock|" +
+    "usage: backup-runner <schedule|run-once|health|probe|inspect-lock|inspect-publication-lock|" +
     "list-backups|" +
     `clear-lock LOCK_TOKEN ${CLEAR_LOCK_CONFIRMATION_ARGUMENT}|` +
     `clear-lock ${FORCE_UNREADABLE_LOCK_ARGUMENT} ${CLEAR_LOCK_CONFIRMATION_ARGUMENT}|` +
     `clear-stale-publication-lock LOCK_TOKEN ${CLEAR_PUBLICATION_LOCK_CONFIRMATION_ARGUMENT}|` +
     `clear-stale-publication-lock ${FORCE_UNREADABLE_LOCK_ARGUMENT} ` +
     `${CLEAR_PUBLICATION_LOCK_CONFIRMATION_ARGUMENT}|` +
-    `restore BACKUP_NAME SHA256 ${RESTORE_CONFIRMATION_ARGUMENT} [${REBUILD_STATE_ARGUMENT}] [${QUARANTINE_UNREADABLE_ARGUMENT}]>`,
+    `check-restore BACKUP_NAME SHA256 [${REBUILD_STATE_ARGUMENT}]|restore BACKUP_NAME SHA256 ${RESTORE_CONFIRMATION_ARGUMENT} [${REBUILD_STATE_ARGUMENT}] [${QUARANTINE_UNREADABLE_ARGUMENT}]>`,
   );
 }
 
 async function schedule(config: BackupConfig, operations: BackupOperations): Promise<void> {
+  const { createAsyncBackupHealthProvider } = await import("./health.ts");
+  const health = createAsyncBackupHealthProvider({
+    dataDirectory: config.dataDirectory, backupDirectory: config.backupDirectory,
+  });
+  let probe: Promise<void> | null = null;
   const controller = new AbortController();
   const stop = () => controller.abort();
   process.once("SIGINT", stop);
@@ -596,6 +632,13 @@ async function schedule(config: BackupConfig, operations: BackupOperations): Pro
     while (!controller.signal.aborted) {
       let activeConfig = config;
       try {
+        const source = readDatabaseMetadata(join(config.dataDirectory, "perpay.sqlite3"));
+        if (source.status === "unreadable") throw new Error("backup source cannot be read");
+        if (source.status !== "ready") {
+          process.stderr.write(`${JSON.stringify({ event: "backup_source_not_ready", status: source.status })}\n`);
+          await waitFor(POLICY_REFRESH_MILLISECONDS, controller.signal);
+          continue;
+        }
         activeConfig = withCurrentPolicy(config);
         const state = readBackupState(activeConfig.backupDirectory);
         if (
@@ -620,12 +663,20 @@ async function schedule(config: BackupConfig, operations: BackupOperations): Pro
         }
         const delayMilliseconds = nextScheduledDelayMilliseconds(activeConfig, Date.now());
         if (delayMilliseconds > 0) {
+          // A slow disk check must not postpone a newly due backup or policy change.
+          probe ??= health()
+            .then(verified => recordSchedulerProbe(activeConfig, verified, Date.now()))
+            .catch(error => {
+              process.stderr.write(`${JSON.stringify({ event: "backup_probe_failed", ...backupErrorDetails(error) })}\n`);
+            })
+            .finally(() => { probe = null; });
           // A policy saved during the wait may move the deadline in either
           // direction. Re-read it before deciding whether to start a cycle.
           await waitFor(Math.min(delayMilliseconds, POLICY_REFRESH_MILLISECONDS), controller.signal);
           continue;
         }
         const result = await runTrackedCycle(activeConfig, operations, controller.signal);
+        health.invalidate();
         process.stdout.write(`${JSON.stringify({
           level: "info",
           event: "backup_cycle_succeeded",
@@ -648,6 +699,7 @@ async function schedule(config: BackupConfig, operations: BackupOperations): Pro
   } finally {
     process.removeListener("SIGINT", stop);
     process.removeListener("SIGTERM", stop);
+    await probe;
   }
 }
 
@@ -812,6 +864,9 @@ export function nextScheduledDelayMilliseconds(
     throw new Error("system clock moved backwards relative to persisted backup state");
   }
   if (state.backupRequired) return 0;
+  if (state.backupName && inspectLastBackupAvailability(config.backupDirectory, state, now) &&
+      readDatabaseMetadata(join(config.backupDirectory, state.backupName)).status === "uninitialized" &&
+      state.lastErrorAt === null) return 0;
   const recentFailure =
     state.lastErrorAt !== null &&
     (state.lastSuccessAt === null || state.lastErrorAt >= state.lastSuccessAt);
@@ -1016,7 +1071,7 @@ export async function runManagedMaintenance(
       ...defaultBackupOperations,
       create: (current, options) => {
         progress("CREATING_BACKUP", "正在备份当前数据");
-        return createLocalBackup(current, options);
+        return createInitializedBackup(current, options);
       },
       inspect: (directory, name, now) => {
         progress("VERIFYING_BACKUP", "正在校验备份");
@@ -1136,6 +1191,7 @@ function countBackupFiles(backupDirectory: string): number {
 
 function backupCommandAction(command: string): string {
   const actions: Record<string, string> = { schedule: "backup.scheduler", "run-once": "backup.run_once", health: "backup.health",
+    probe: "backup.health", "check-restore": "backup.check_restore",
     restore: "backup.restore", "clear-lock": "backup.lock.clear",
     "clear-stale-publication-lock": "maintenance.publication_lock.clear", "list-backups": "backup.list",
     "inspect-lock": "backup.lock.inspect", "inspect-publication-lock": "maintenance.publication_lock.inspect" };
@@ -1173,12 +1229,17 @@ export function inspectBackupHealth(
   const recentFailure =
     state.lastErrorAt !== null &&
     (state.lastSuccessAt === null || state.lastErrorAt >= state.lastSuccessAt);
-  const activeInstanceId = readActiveInstanceId(config.dataDirectory);
+  const source = config.dataDirectory === undefined ? null
+    : readDatabaseMetadata(join(config.dataDirectory, "perpay.sqlite3"));
+  const activeInstanceId = source && "instanceId" in source ? source.instanceId : null;
   const instanceMismatch =
     activeInstanceId !== null &&
     state.instanceId !== null &&
     activeInstanceId !== state.instanceId;
-  const backupAvailable = !instanceMismatch && inspectLastBackupAvailability(backupDirectory, state, now);
+  const available = !instanceMismatch && inspectLastBackupAvailability(backupDirectory, state, now);
+  const emptySnapshot = source?.status === "ready" && available && state.backupName !== null &&
+    readDatabaseMetadata(join(backupDirectory, state.backupName)).status === "uninitialized";
+  const backupAvailable = available && !emptySnapshot;
   // A valid, fresh cycle lock means a .creating-* or state staging file is
   // part of a live operation. Only treat such files as recovery evidence once
   // the owner is gone (or its six-hour execution window has elapsed).
@@ -1195,7 +1256,11 @@ export function inspectBackupHealth(
     (publicationLock.status !== "missing" && publicationLock.status !== "active");
   const recoveryRequired = lockRequiresRecovery ||
     (hasInterruptedBackupFiles(backupDirectory) && !backupInProgress);
+  const firstOverdue = source?.status === "ready" && source.initializedAt !== null &&
+    state.lastSuccessAt === null && state.lastErrorAt === null && !backupInProgress &&
+    now - source.initializedAt > 15 * 60_000;
   const ok =
+    (!source || (source.status === "ready" && state.instanceId !== null)) &&
     age !== null &&
     age >= 0 &&
     age <= maximumAge &&
@@ -1208,6 +1273,10 @@ export function inspectBackupHealth(
   return Object.freeze({
     ok,
     status: ok ? "healthy" : "unhealthy",
+    ...(source ? {
+      source_status: emptySnapshot ? "uninitialized_backup" as const
+        : firstOverdue ? "first_backup_overdue" as const : source.status,
+    } : {}),
     last_attempt_at: state.lastAttemptAt,
     last_success_at: state.lastSuccessAt,
     last_error_at: state.lastErrorAt,
@@ -1264,7 +1333,7 @@ function readBackupState(backupDirectory: string): BackupState {
 }
 
 /** A damaged metadata file must not make an explicitly selected SQLite copy unrecoverable. */
-function readBackupStateForRestore(
+export function readBackupStateForRestore(
   backupDirectory: string,
   allowRebuild: boolean,
 ): BackupState | null {
@@ -1351,25 +1420,61 @@ function isBackupState(value: unknown): value is BackupState {
   return backupStateSchema.safeParse(value).success;
 }
 
-function readActiveInstanceId(dataDirectory: string | undefined): string | null {
-  if (dataDirectory === undefined) return null;
-  const databasePath = join(resolve(dataDirectory), "perpay.sqlite3");
-  let connection: DatabaseSync | undefined;
-  try {
-    const stat = lstatSync(databasePath);
-    if (stat.isSymbolicLink() || !stat.isFile() || stat.size < 1) return null;
-    connection = new DatabaseSync(databasePath, { readOnly: true, timeout: 1_000, defensive: true });
-    const row = connection
-      .prepare("SELECT value FROM system_metadata WHERE key = 'instance_id'")
-      .get() as { value: unknown } | undefined;
-    return typeof row?.value === "string" && INSTANCE_ID_PATTERN.test(row.value)
-      ? row.value
-      : null;
-  } catch {
-    return null;
-  } finally {
-    connection?.close();
+const SCHEDULER_PROBE_FILE = "perpay-backup-probe.json";
+const schedulerProbeSchema = z.object({
+  observed: z.number().int().nonnegative(),
+  verified: z.number().int().nonnegative(),
+  name: z.string(),
+  sha256: z.string().regex(SHA256_PATTERN),
+  identity: z.string(),
+});
+
+function probeIdentity(directory: string, name: string): string {
+  return fileIdentity(lstatSync(join(directory, name), { bigint: true }));
+}
+
+/** The scheduler publishes only a completed, healthy content check. Never modify backup state here. */
+export function recordSchedulerProbe(config: BackupConfig, health: BackupHealth, now: number): void {
+  const directory = config.backupDirectory;
+  const path = join(directory, SCHEDULER_PROBE_FILE);
+  const identity = health[verifiedBackupIdentity];
+  if (!health.ok || !health.backup_name || !health.content_verified_at ||
+      !identity || identity !== probeIdentity(directory, health.backup_name)) {
+    rmSync(path, { force: true });
+    return;
   }
+  const temporary = join(directory, `.probe-${randomUUID()}.tmp`);
+  try {
+    const receipt = {
+      observed: now, verified: health.content_verified_at,
+      name: health.backup_name, sha256: health.backup_sha256,
+      identity,
+    };
+    writeFileSync(temporary, JSON.stringify(receipt), { flag: "wx", mode: 0o600 });
+    renameSync(temporary, path);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
+}
+
+export function inspectSchedulerProbe(config: BackupConfig, now: number): BackupHealth {
+  const health = inspectBackupHealth(config, now);
+  if (!health.ok || !health.backup_name) return health;
+  try {
+    const path = join(config.backupDirectory, SCHEDULER_PROBE_FILE);
+    const stat = lstatSync(path);
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 4096) throw new Error("invalid probe receipt");
+    const receipt = schedulerProbeSchema.parse(JSON.parse(readFileSync(path, "utf8")));
+    if (receipt.name === health.backup_name && receipt.sha256 === health.backup_sha256 &&
+        receipt.observed <= now && receipt.verified <= receipt.observed &&
+        now - receipt.observed <= 5 * 60_000 && now - receipt.verified <= 70 * 60_000 &&
+        receipt.identity === probeIdentity(config.backupDirectory, health.backup_name)) {
+      return { ...health, content_verified_at: receipt.verified };
+    }
+  } catch {
+    // Missing, truncated or stale receipts must not produce a green container.
+  }
+  return { ...health, ok: false, status: "unhealthy" };
 }
 
 function inspectLastBackupAvailability(

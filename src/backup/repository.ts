@@ -31,6 +31,8 @@ import {
 } from "../infrastructure/storage/permissions.ts";
 import { DATABASE_COMPATIBILITY } from "../version.ts";
 
+const UNINITIALIZED_BACKUP = "selected backup has no administrator";
+class LegacyBackupError extends Error {}
 const MAXIMUM_BACKUPS = 4_096;
 const MAXIMUM_ARTIFACT_ERROR_LENGTH = 256;
 const SQLITE_TIMEOUT_MILLISECONDS = 5_000;
@@ -197,16 +199,16 @@ export function listLocalBackupArtifacts(
   const references = listLocalBackupReferences(directory, clock, true);
   return Object.freeze(references.map((reference) => {
     try {
-      const backup = inspectLocalBackup(directory, reference.name, clock);
+      const { backup, initialized } = inspectLocalBackupWithIdentity(directory, reference.name, clock);
       return Object.freeze({
         name: backup.name,
         createdAt: backup.createdAt,
-        status: "verified" as const,
+        status: initialized ? "verified" as const : "invalid" as const,
         sha256: backup.sha256,
         sizeBytes: backup.sizeBytes,
         schemaVersion: backup.schemaVersion,
         instanceId: backup.instanceId,
-        error: null,
+        error: initialized ? null : UNINITIALIZED_BACKUP,
       });
     } catch (error) {
       let sha256: string | null = null;
@@ -366,6 +368,7 @@ export function pruneLocalBackups(
     identity: FileIdentity;
   }>> = [];
   const blocked: LocalBackupReference[] = [];
+  let legacyCount = 0;
   for (const reference of backups) {
     try {
       const inspected = inspectLocalBackupWithIdentity(directory, reference.name, clock);
@@ -385,7 +388,12 @@ export function pruneLocalBackups(
         continue;
       }
       verified.push(inspected);
-    } catch {
+    } catch (error) {
+      if (error instanceof LegacyBackupError && reference.name !== protectedBackupName) {
+        // Keep old archives outside the current retention quota.
+        legacyCount++;
+        continue;
+      }
       // Unknown, damaged, or concurrently changing files are preserved for an
       // explicit name-and-digest cleanup operation. They must not prevent a
       // newly verified recovery point from being published.
@@ -426,7 +434,7 @@ export function pruneLocalBackups(
     kept: Object.freeze(kept),
     deleted: Object.freeze(verifiedForDeletion.map((entry) => entry.backup)),
     blocked: Object.freeze(blocked),
-    retainedCount: kept.length + blocked.length,
+    retainedCount: kept.length + blocked.length + legacyCount,
   });
 }
 
@@ -449,7 +457,7 @@ export function restoreLocalBackup(
     throw new TypeError("expected application instance ID is invalid");
   }
   const clock = inspectClock(now);
-  const backup = inspectLocalBackup(config.backupDirectory, backupName, clock);
+  const { backup, initialized } = inspectLocalBackupWithIdentity(config.backupDirectory, backupName, clock);
   if (backup.sha256 !== expectedSha256) {
     throw new Error("backup SHA-256 does not match the expected value");
   }
@@ -459,6 +467,8 @@ export function restoreLocalBackup(
   if (config.masterKey === undefined) {
     throw new Error("deployment master key is required to restore a backup");
   }
+  // Recheck the actual file even for a direct CLI restore with no prior preflight.
+  if (!initialized) throw new Error(UNINITIALIZED_BACKUP);
   // Compatibility is checked before replacement; application startup owns any
   // migration of a compatible older backup.
   return restoreOperationalBackup({
@@ -541,7 +551,7 @@ function inspectLocalBackupWithIdentity(
   backupDirectory: string,
   backupName: string,
   now: number = Date.now(),
-): Readonly<{ backup: LocalBackup; identity: FileIdentity }> {
+): Readonly<{ backup: LocalBackup; identity: FileIdentity; initialized: boolean }> {
   const clock = inspectClock(now);
   const directory = ensureBackupDirectory(backupDirectory);
   const parsed = LOCAL_BACKUP_NAME_PATTERN.exec(backupName);
@@ -563,6 +573,7 @@ function inspectLocalBackupWithIdentity(
   });
   let schemaVersion: number;
   let instanceId: string;
+  let initialized: boolean;
   try {
     const journal = database.prepare("PRAGMA journal_mode").get() as
       | { journal_mode: string }
@@ -580,7 +591,7 @@ function inspectLocalBackupWithIdentity(
         | undefined;
       const version = Number(quickSchema?.version ?? Number.NaN);
       if (Number.isSafeInteger(version) && version >= 1 && version < DATABASE_COMPATIBILITY.minimum) {
-        throw new Error(
+        throw new LegacyBackupError(
           `backup schema ${version} is outside application compatibility ` +
           `${DATABASE_COMPATIBILITY.minimum}-${DATABASE_COMPATIBILITY.maximum}`,
         );
@@ -609,6 +620,7 @@ function inspectLocalBackupWithIdentity(
     if (!INSTANCE_ID_PATTERN.test(instanceId)) {
       throw new Error("backup application instance ID is invalid");
     }
+    initialized = database.prepare("SELECT 1 FROM admin_identity WHERE singleton_key = 1").get() !== undefined;
     const lease = database.prepare("SELECT COUNT(*) AS count FROM app_lease").get() as
       | { count: bigint | number }
       | undefined;
@@ -626,6 +638,7 @@ function inspectLocalBackupWithIdentity(
   }
   return Object.freeze({
     identity,
+    initialized,
     backup: Object.freeze({
       name: backupName,
       sha256,

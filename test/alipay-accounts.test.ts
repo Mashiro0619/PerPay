@@ -7,6 +7,7 @@ import { describe, it } from "node:test";
 import { AppDatabase } from "../src/database/database.ts";
 import { RuntimeSettingsService, RuntimeSettingsStore, SettingsError } from "../src/settings/index.ts";
 import { AlipayAccountStore, AlipayAccountService, AlipayAccountError, type AlipayAccountView } from "../src/alipay-accounts/index.ts";
+import { IdentityService } from "../src/identity/service.ts";
 import { createLocalBackup, restoreLocalBackup } from "../src/backup/repository.ts";
 import { OrderService } from "../src/orders/service.ts";
 import { keyMaster, privatePem, platformPem, nextPlatformPem, keyAudit } from "./application-key-fixture.ts";
@@ -227,6 +228,7 @@ describe("Alipay account configuration",()=>{
       const service=new AlipayAccountService({store:new AlipayAccountStore(db,keyMaster)});
       const account=await configured(service,"备份账号","backup-app");
       const pending=await service.regenerateApplicationKey(account.id,{revision:account.revision,change_id:randomUUID(),base_fingerprint:account.application_key_fingerprint!},keyAudit());
+      await new IdentityService(db).setupAdmin("a-test-only-backup-password");
       const config={dataDirectory,backupDirectory,intervalMilliseconds:86_400_000,keepCount:7,masterKey:keyMaster};
       const backup=await createLocalBackup(config);
       db.close();db=null;

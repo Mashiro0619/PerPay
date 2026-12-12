@@ -34,10 +34,12 @@ import {
   createVerifiedDatabaseBackup,
 } from "../src/database/database.ts";
 import { DATABASE_COMPATIBILITY } from "../src/version.ts";
+import { IdentityService } from "../src/identity/service.ts";
 import { RuntimeSettingsStore } from "../src/settings/store.ts";
 import {
   createUnsupportedPreV1Database,
   createV1Database,
+  seedV1Admin,
 } from "./v1-schema-fixture.ts";
 
 const RESTORE_MASTER_KEY = Buffer.alloc(32, 0x41);
@@ -395,6 +397,7 @@ describe("local SQLite backup repository", () => {
     const path = join(config.dataDirectory, "perpay.sqlite3");
     const database = await AppDatabase.open(path);
     new RuntimeSettingsStore(database, RESTORE_MASTER_KEY).initialize();
+    await new IdentityService(database).setupAdmin("a-test-only-backup-password");
     database.write((connection) => {
       connection.prepare(
         "INSERT INTO system_metadata(key, value, updated_at) VALUES ('restore_marker', 'backup-state', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
@@ -492,6 +495,7 @@ describe("local SQLite backup repository", () => {
     let backup: LocalBackup;
     try {
       new RuntimeSettingsStore(legacy.owner, RESTORE_MASTER_KEY).initialize();
+      await seedV1Admin(legacy.connection);
       await createVerifiedDatabaseBackup(legacy.connection, path, backupPath);
       backup = inspectLocalBackup(config.backupDirectory, backupName);
     } finally {

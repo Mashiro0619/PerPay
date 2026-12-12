@@ -912,13 +912,17 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Health'
+                oneOf:
+                  - $ref: '#/components/schemas/Health'
+                  - $ref: '#/components/schemas/MaintenanceHealth'
         '503':
           description: The database, lease, schema, clock, maintenance state, or storage is unhealthy
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Health'
+                oneOf:
+                  - $ref: '#/components/schemas/Health'
+                  - $ref: '#/components/schemas/MaintenanceHealth'
   /readyz:
     get:
       tags: [System]
@@ -949,7 +953,9 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Readiness'
+                oneOf:
+                  - $ref: '#/components/schemas/Readiness'
+                  - $ref: '#/components/schemas/MaintenanceHealth'
   /api/admin/v1/setup:
     post:
       tags: [Admin Session]
@@ -9525,6 +9531,13 @@ components:
           type: integer
           minimum: 0
           description: Latest-generation dead letters that have no administrative successor.
+    MaintenanceHealth:
+      type: object
+      additionalProperties: false
+      required: [status, operation]
+      properties:
+        status: { type: string, enum: [maintenance, maintenance_failed] }
+        operation: { type: string, enum: [RESTORE] }
     MaintenanceKind:
       type: string
       enum: [BACKUP, RESTORE, DELETE_BACKUP]
@@ -9562,7 +9575,7 @@ components:
           description: 恢复前保存的副本，长期保留，由管理员手动删除。
         requires_login:
           type: boolean
-          description: 恢复使原管理员会话失效，发起者读取结果后需重新登录。
+          description: 仅在恢复发起者的旧会话回执中表示需要重新登录。恢复成败以任务状态为准。
     MaintenanceJob:
       type: object
       additionalProperties: false
@@ -9620,6 +9633,11 @@ components:
       additionalProperties: false
       required: [name, created_at, size_bytes, sha256, safety_backup]
       properties:
+        schema_version: { type: [integer, 'null'], minimum: 1 }
+        restore_status:
+          type: string
+          enum: [candidate, incompatible, foreign_instance, uninitialized, unreadable]
+          description: 文件元数据初筛。候选文件在暂停服务之前还需通过摘要、数据库完整性、实例与部署密钥检查。
         name:
           type: string
           description: 备份文件名，不包含目录。
@@ -9689,6 +9707,10 @@ components:
         status:
           type: string
           enum: [disabled, healthy, unhealthy, unavailable]
+        source_status:
+          type: string
+          enum: [ready, missing, empty, uninitialized, unreadable, uninitialized_backup, first_backup_overdue]
+          description: 已挂载源数据库及首次有效快照的状态。
         last_attempt_at:
           type: [integer, 'null']
           minimum: 0
