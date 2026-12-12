@@ -64,3 +64,36 @@ test("storage validates and restores the declared candidate schema without chang
     assert.ok(calls.some(call => call.label === `storage-restored${maximum}`));
   }
 });
+
+test("Linux validation records only the requested digest bound to the inspected image ID", async () => {
+  const start = source.indexOf("async function image(");
+  const end = source.indexOf("const labels =", start);
+  assert.ok(start >= 0 && end > start);
+  const repository = "ghcr.io/mashiro0619/perpay";
+  const digest = "sha256:" + "a".repeat(64), id = "sha256:" + "b".repeat(64);
+  const reference = repository + "@" + digest;
+  const other = repository + "@sha256:" + "c".repeat(64);
+  const context = { assert, report: { engine: { architecture: "arm64" } } };
+  runInNewContext(source.slice(start, end), context);
+  const inspect = (name, repoDigests) => {
+    context.docker = async args => {
+      assert.deepEqual([...args], ["image", "inspect", name]);
+      return { stdout: JSON.stringify([{ Id: id, RepoDigests: repoDigests, Os: "linux", Architecture: "arm64",
+        Config: { Labels: { "org.opencontainers.image.version": "1.2.0", "org.opencontainers.image.revision": "d".repeat(40) } } }]) };
+    };
+    return context.image(name, "1.2.0");
+  };
+  const pinned = await inspect(reference, [other, reference]);
+  assert.equal(pinned.reference, reference);
+  assert.equal(pinned.manifestDigest, digest);
+  assert.equal(pinned.id, id);
+  await assert.rejects(inspect(reference, [other]), /digest/);
+  await assert.rejects(inspect(reference, undefined), /digest/);
+  await assert.rejects(inspect(repository + "@sha256:abc", [repository + "@sha256:abc"]), /digest/);
+  for (const aliases of [undefined, [reference]]) {
+    const local = await inspect("perpay-validation:candidate", aliases);
+    assert.equal(local.reference, "perpay-validation:candidate");
+    assert.equal(local.manifestDigest, null);
+    assert.equal(local.id, id);
+  }
+});
