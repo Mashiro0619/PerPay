@@ -30,7 +30,7 @@ import { adminAccessInputSchema, readAdminAccess, createAdminAccessPolicy } from
 import { exportOrders, orderExportSchema } from "./order-export.ts";
 import { adminOrderIdentities, type OrderIdentitySummary } from "./admin-order-summary.ts";
 import { loadReconciliationIssueContexts, reconciliationIssueContext, type ReconciliationIssueContext } from "./reconciliation-issue-context.ts";
-import { adminOrderNotificationSummaries } from "./admin-order-notification-summary.ts";
+import { adminOrderNotificationSummaries, latestOrderNotification } from "./admin-order-notification-summary.ts";
 import { readManualCandidateQuery } from "./manual-candidates.ts";
 import { manualLedgerBlocked } from "../reconciliation/manual-eligibility.ts";
 import type { ManualRecommendation } from "../reconciliation/manual-candidates.ts";
@@ -4490,6 +4490,7 @@ function serializeAdminOrderDetail(order: AdminOrderDetailProjection, database: 
     site_name: identity.site_name,
     note: order.note,
     notification: { notify_url: order.notification.notifyUrl },
+    latest_notification: latestOrderNotification(database, order.orderId),
     events: order.events.map((event) => ({
       event_id: event.eventId,
       sequence: event.sequence,

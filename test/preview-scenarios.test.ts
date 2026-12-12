@@ -308,6 +308,7 @@ describe("complete local preview scenarios", () => {
         }
         const noNotification = details.find(order => order.notification.notify_url === null);
         assert.ok(noNotification, "Include an order with no callback configured");
+        assert.equal(noNotification.latest_notification, null);
         assert.deepEqual(await all<OrderWebhookDeliveryDetail>("/api/admin/v1/orders/" + noNotification.order_id + "/notifications/deliveries"), []);
         assert.ok(details.some(order => order.payment.status === "UNPAID" && order.reconciliation.matches.length === 0), "Unpaid orders must keep the genuine no-payment-evidence state");
       });
@@ -372,6 +373,9 @@ describe("complete local preview scenarios", () => {
         const unmaterialized = details.find(order => order.order_id === unmaterializedId)!;
         assert.equal(unmaterialized.payment.status, "CONFIRMED");
         assert.ok(unmaterialized.notification.notify_url);
+        assert.deepEqual(unmaterialized.latest_notification, {
+          event_type: "PAYMENT_CONFIRMED", status: "UNMATERIALIZED", completed_at: null,
+        });
         assert.deepEqual(await all<OrderWebhookDeliveryDetail>("/api/admin/v1/orders/" + unmaterializedId + "/notifications/deliveries"), [], "A configured callback awaiting materialization must retain the real empty state");
         const global = await all<WebhookDeliverySummary>("/api/admin/v1/webhooks/deliveries");
         for (const item of deliveries) assert.ok(global.some(row => row.delivery_id === item.delivery.delivery_id));

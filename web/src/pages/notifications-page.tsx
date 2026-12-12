@@ -23,7 +23,6 @@ import {
 import { ToolbarDateRange } from "@/components/toolbar-date-range";
 import { SelectionBar } from "@/components/selection-bar";
 import { StatusPill } from "@/components/status-badge";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -158,10 +157,7 @@ export function NotificationsPage() {
   const settledStatusRef = useRef(status);
 
   const currentCursor = paging.cursor;
-  const globalDeadLetters = !siteId ? (sysStatus?.webhook.dead_letters ?? 0) : 0;
-  const globalQueued = !siteId ? (sysStatus?.webhook.queued_deliveries ?? 0) : 0;
-  const globalLeased = !siteId ? (sysStatus?.webhook.leased_deliveries ?? 0) : 0;
-  const globalRetryWait = !siteId ? (sysStatus?.webhook.retry_wait_deliveries ?? 0) : 0;
+  const globalQueue = !siteId && sysStatus?.webhook;
 
   const patchParams = (updates: Record<string, string | undefined>) => {
     const next = new URLSearchParams(searchParams);
@@ -493,42 +489,25 @@ export function NotificationsPage() {
         onValueChange={(v) => patchParams({ status: String(v) })}
         className="max-w-full min-w-0"
       >
-        <TabsList ref={tabScrollRef} className="admin-scroll-fade flex-nowrap overflow-x-auto">
-          {STATUS_TABS.map((t) => {
-            const badgeCount =
-              t.value === "DEAD_LETTER"
-                ? globalDeadLetters
-                : t.value === "RETRY_WAIT"
-                  ? globalRetryWait
-                  : t.value === "PENDING"
-                    ? globalQueued
-                    : t.value === "LEASED"
-                      ? globalLeased
-                      : 0;
-            return (
-              <TabsTrigger key={t.value} value={t.value} className="shrink-0">
-                <span>{t.label}</span>
-                {badgeCount > 0 && (
-                  <Badge
-                    variant="outline"
-                    title={
-                      t.value === "DEAD_LETTER"
-                        ? "当前最新批次失败条数（列表可能包含历史补发前的旧批次）"
-                        : undefined
-                    }
-                    className={cn(
-                      "h-5 min-w-5 rounded-full bg-background px-1.5 text-xs text-foreground tabular-nums transition-opacity duration-(--motion-fast)",
-                      dirty && "opacity-45",
-                    )}
-                  >
-                    {badgeCount > 99 ? "99+" : count(badgeCount)}
-                  </Badge>
-                )}
-              </TabsTrigger>
-            );
-          })}
+        <TabsList ref={tabScrollRef} className="admin-scroll-fade flex-nowrap overflow-x-auto max-sm:grid max-sm:w-full max-sm:grid-cols-3">
+          {STATUS_TABS.map((t) => (
+            <TabsTrigger key={t.value} value={t.value} className="shrink-0 max-sm:px-1 max-sm:text-xs">
+              {t.label}
+            </TabsTrigger>
+          ))}
         </TabsList>
       </Tabs>
+      <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground tabular-nums">
+        {globalQueue && !dirty && status === "ALL" && (
+          <span>
+            全部网站最新投递 · 最终失败 {count(globalQueue.dead_letters)}
+            {globalQueue.retry_wait_deliveries != null && ` · 等待重试 ${count(globalQueue.retry_wait_deliveries)}`}
+            {globalQueue.queued_deliveries != null && ` · 待发送 ${count(globalQueue.queued_deliveries)}`}
+            {globalQueue.leased_deliveries != null && ` · 发送中 ${count(globalQueue.leased_deliveries)}`}
+          </span>
+        )}
+        <span>列表按投递批次筛选，含补发前的旧批次。每批可尝试多次。</span>
+      </div>
 
       <PageToolbar>
         <ToolbarSearch
@@ -565,12 +544,14 @@ export function NotificationsPage() {
         />
       </PageToolbar>
 
+      {query.isPlaceholderData && <p role="status" className="text-sm text-muted-foreground">正在筛选投递批次，以下为上次结果。</p>}
       {query.error && <ErrorState error={query.error} onRetry={() => void query.refetch()} />}
 
       {!(query.error && rows.length === 0) && (
         <DataTable
           tableLabel="回调通知列表"
           rows={rows}
+          className={cn(query.isPlaceholderData && "opacity-60")}
           columns={columns}
           getRowId={(r) => r.delivery_id}
           loading={query.isPending}
@@ -721,6 +702,9 @@ export function NotificationsPage() {
                     {compactDateTime(row.created_at)}
                   </span>
                 </div>
+                {row.status === "RETRY_WAIT" && row.next_attempt_at && (
+                  <span className="text-xs text-muted-foreground">下次重试 {preciseDateTime(row.next_attempt_at)}</span>
+                )}
               </div>
             );
           }}

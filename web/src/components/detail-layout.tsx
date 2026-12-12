@@ -144,11 +144,12 @@ export function SettingsSectionRow({
   );
 }
 
-const STEP_STATE_SR: Record<"done" | "active" | "error" | "idle", string> = {
+const STEP_STATE_SR = {
   done: "已完成",
   active: "进行中",
   error: "异常",
   idle: "未开始",
+  skipped: "不适用",
 };
 
 /** Accessible multi-step hairline lifecycle bar (e.g. 下单 → 收款 → 通知). */
@@ -160,7 +161,7 @@ export function StepProgressBar({
   steps: ReadonlyArray<{
     readonly label: string;
     readonly meta?: string;
-    readonly state: "done" | "active" | "error" | "idle";
+    readonly state: keyof typeof STEP_STATE_SR;
   }>;
   ariaLabel?: string;
   className?: string;
@@ -187,16 +188,16 @@ export function StepProgressBar({
                 s.state === "done" && "bg-foreground",
                 s.state === "active" && "bg-warning-foreground",
                 s.state === "error" && "bg-danger-foreground",
-                s.state === "idle" && "bg-border",
+                (s.state === "idle" || s.state === "skipped") && "bg-border",
               )}
             />
             <span
               className={cn(
-                "max-w-full truncate text-xs",
+                "max-w-full text-xs text-balance",
                 s.state === "done" && "font-medium text-foreground",
                 s.state === "active" && "font-medium text-warning-foreground",
                 s.state === "error" && "font-medium text-danger-foreground",
-                s.state === "idle" && "text-muted-foreground",
+                (s.state === "idle" || s.state === "skipped") && "text-muted-foreground",
               )}
             >
               {s.label}

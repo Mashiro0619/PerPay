@@ -24,7 +24,7 @@ export const order: AdminOrderDetail = {
   payable_amount_cents: 101, received_amount_cents: null, currency: "CNY", product_name: "测试商品", note: null,
   checkout: { status: "OPEN", expires_at: "2026-09-06T01:00:00.000Z", closed_at: null },
   payment: { status: "UNPAID", basis: "NONE", received_amount_cents: null }, refund: { status: "NONE" },
-  eligible_from: "2026-09-06T00:00:00.000Z", notification: { notify_url: null },
+  eligible_from: "2026-09-06T00:00:00.000Z", notification: { notify_url: null }, latest_notification: null,
   events: [], reconciliation: { matches: [], exceptions: [] },
   refund_mark: { marked: false, version: 0, note: null, updated_at: null, updated_by: null }, refund_mark_history: [],
   created_at: "2026-09-06T00:00:00.000Z", updated_at: "2026-09-06T00:00:00.000Z", version: 1,

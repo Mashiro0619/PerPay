@@ -77,6 +77,7 @@ import {
   MATCH_EVIDENCE_LABEL,
   MATCH_STATUS_META,
   ORDER_EVENT_LABEL,
+  ORDER_NOTIFICATION_META,
   orderPrimaryStatus,
   PAYMENT_BASIS_LABEL,
   REFUND_STATUS_META,
@@ -265,7 +266,15 @@ export function OrderDetailView({
   const endedEv = eventsDesc.find(
     (e) => e.event_type === "CHECKOUT_CLOSED" || e.event_type === "CHECKOUT_EXPIRED",
   );
-  const latestDelivery = deliveries[0]?.delivery;
+  const paymentEvent = order.payment.status === "DISPUTED"
+    ? eventsDesc.find((event) => event.event_type === "PAYMENT_DISPUTED")
+    : confirmedEv;
+  const notification = order.latest_notification;
+  const eventLabel = notification && {
+    PAYMENT_CONFIRMED: "收款通知",
+    PAYMENT_DISPUTED: "争议通知",
+    REFUND_UPDATED: "退款通知",
+  }[notification.event_type];
 
   // 3-step hairline lifecycle bar: 下单 → 收款 → 通知
   const paymentStepState =
@@ -277,34 +286,19 @@ export function OrderDetailView({
           ? "active"
           : "idle";
   const notifyStepState = !order.notification.notify_url
-    ? order.payment.status === "CONFIRMED"
-      ? "done"
-      : "idle"
-    : deliveriesQuery.isPending
+    ? "skipped"
+    : !notification
       ? "idle"
-      : latestDelivery?.status === "ACKNOWLEDGED"
+      : notification.status === "ACKNOWLEDGED"
         ? "done"
-        : latestDelivery?.status === "DEAD_LETTER"
+        : notification.status === "DEAD_LETTER"
           ? "error"
-          : latestDelivery
-            ? "active"
-            : "idle";
-
+          : "active";
   const notifyStepLabel = !order.notification.notify_url
     ? "未配置回调"
-    : deliveriesQuery.isPending
-      ? "读取中…"
-      : latestDelivery?.status === "ACKNOWLEDGED"
-        ? "已送达"
-        : latestDelivery?.status === "DEAD_LETTER"
-          ? "通知失败"
-          : latestDelivery
-            ? "投递中"
-            : isTerminalUnpaid
-              ? "未触发"
-              : order.payment.status === "CONFIRMED"
-                ? "无需通知"
-                : "待通知";
+    : notification
+      ? `${eventLabel}${ORDER_NOTIFICATION_META[notification.status].label}`
+      : "尚无通知事件";
 
   const lifecycleSteps = [
     {
@@ -321,8 +315,8 @@ export function OrderDetailView({
             : isLivePending
               ? "待付款"
               : CHECKOUT_STATUS_META[order.checkout.status].label,
-      meta: confirmedEv
-        ? compactTimelineTime(confirmedEv.occurred_at, order.created_at)
+      meta: paymentEvent
+        ? compactTimelineTime(paymentEvent.occurred_at, order.created_at)
         : endedEv
           ? compactTimelineTime(endedEv.occurred_at, order.created_at)
           : undefined,
@@ -330,11 +324,9 @@ export function OrderDetailView({
     },
     {
       label: notifyStepLabel,
-      meta: latestDelivery?.acknowledged_at
-        ? compactTimelineTime(latestDelivery.acknowledged_at, order.created_at)
-        : latestDelivery?.dead_lettered_at
-          ? compactTimelineTime(latestDelivery.dead_lettered_at, order.created_at)
-          : undefined,
+      meta: notification?.completed_at
+        ? compactTimelineTime(notification.completed_at, order.created_at)
+        : undefined,
       state: notifyStepState,
     },
   ] as const;
@@ -808,7 +800,9 @@ export function OrderDetailView({
         />
       ) : deliveries.length === 0 ? (
         <div className="rounded-lg border border-dashed px-4 py-6 text-center text-xs text-muted-foreground">
-          暂无回调投递记录。
+          {notification?.status === "UNMATERIALIZED"
+            ? `${eventLabel}事件已记录，等待生成投递。`
+            : !order.notification.notify_url ? "未配置回调地址。" : "暂无回调投递记录。"}
         </div>
       ) : (
         <div className="divide-y divide-border/70 overflow-hidden rounded-lg border bg-card">
@@ -995,9 +989,11 @@ export function OrderDetailView({
     </SectionBlock>
   );
 
-  // Single context-aware headline timestamp (confirmed OR closed OR expiry)
-  const primaryTimestamp = confirmedEv
-    ? { label: "确认时间", value: preciseDateTime(confirmedEv.occurred_at) }
+  const primaryTimestamp = paymentEvent
+    ? {
+        label: paymentEvent.event_type === "PAYMENT_DISPUTED" ? "争议时间" : "确认时间",
+        value: preciseDateTime(paymentEvent.occurred_at),
+      }
     : order.checkout.closed_at
       ? { label: "关闭时间", value: preciseDateTime(order.checkout.closed_at) }
       : { label: "过期时间", value: preciseDateTime(order.checkout.expires_at) };
