@@ -36,7 +36,16 @@ npm run demo:preview -- --interactive
 | 账务与通知展示 | 下单/应付/实收金额区分、付款截止、收款确认状态、通知回执与重试原因；展开“核对凭据”/“支付宝交易编号”核对完整编号、来源标签与复制按钮 |
 | 公开收银台 | SSR 首屏 HTML、Hydration 接管、禁用 JS 刷新降级、二维码展示、到期/关闭/争议终态、返回商家跳转 |
 
-手工验证记录应包含：Commit SHA、构建产物版本、浏览器版本、页面 URL、操作步骤与实际结果；涉及真实支付宝小额实付、真实下游回调或真机测试时单独留痕。
+记录提交号、构建版本、浏览器版本、脱敏后的页面地址、操作步骤与实际结果。模拟数据、支付宝实付、真实商户回调和真机结果分开记录。
+
+## 收银台工坊
+
+1. 在可编辑预览中准备两个网站，给它们设置不同的客服码、兑换链接和付款后跳转。记录买家页原貌，便于对照放弃、保存和跨站套用主题的结果。
+2. 分别检查[版式与预设](../../src/shared/checkout-display.ts)。`CHECKOUT_DESKTOP_LAYOUTS` 定义可选版式，`CHECKOUT_STYLE_PRESETS` 定义整套预设。多个预设可使用同一版式，逐个点击预设会漏掉部分版式。
+3. 按[预览框](../../web/src/features/checkout-studio/checkout-preview-frame.tsx)检查桌面、平板和手机。当前手机内页为 390 × 844，设备边框和画布缩放另计。分别从手机、平板进入全屏，记录实际视口是否保持。另开真实买家路由，在窄屏核对长标题、应付差额、码图、倒计时和按钮。
+4. 修改版式，选择客服码，在图片预览中取消，再放弃草稿。检查没有写入请求，刷新原订单确认图片未变。随后明确发布，刷新原订单并打开客服码核对。移除时也需确认。
+5. 两个窗口先后打开同一图片的发布或移除确认框。第一处换图后，第二处仍用旧版本提交，应返回 `409`，买家页继续显示新图。
+6. 另存主题并勾选复制横幅和背景。乙站套用后检查自己的客服码、公告、兑换和回跳。更新主题后先打开同步清单，再从另一窗口修改乙站。旧清单提交应返回 `409`，两站都不变。重新预览并确认后对照两站外观与业务配置。把实际结果记到[后台与工坊清单](handoff-and-roadmap.md#第三批后台与工坊)。
 
 ## README 截图
 
@@ -61,7 +70,7 @@ npm run test:ui -- --project core
 | 命令 | 作用 |
 | --- | --- |
 | `npm run test:ui` | 运行全部核心业务流、CSP 与无障碍回归 |
-| `npm run test:ui -- ui-tests/business-flow.spec.ts` | 运行单个 spec 文件 |
+| `npm run test:ui -- ui-tests/admin-core-flows.spec.ts` | 运行单个 spec 文件 |
 | `npm run typecheck:ui` | 检查 `ui-tests/` 及测试夹具类型 |
 | `node scripts/summarize-ui-run.mjs <输出目录>` | 汇总单次运行结果（含失败 trace、截图及 axe 人工复核项） |
 
@@ -74,7 +83,7 @@ npm run test:ui -- --project core
 | 入口 | 覆盖范围 |
 | --- | --- |
 | [ci.yml](../../.github/workflows/ci.yml) | `npm run check`、依赖审计、分片 Chromium `core` |
-| [release.yml](../../.github/workflows/release.yml) | 版本号、OpenAPI、类型、单测、构建、依赖审计、Chromium `core` 及发布流水线 |
+| [release.yml](../../.github/workflows/release.yml) | 版本号、OpenAPI、类型、单测、构建、依赖审计、Chromium `core`、双架构候选镜像的升级恢复与发布 |
 | [container-validation.yml](../../.github/workflows/container-validation.yml) | Linux `amd64`/`arm64` 存储权限、Compose、备份与恢复验证 |
 | [支付宝 SDK 验证](../../scripts/validation/alipay-sdk/README.md) | SDK 适配器签名、验签、原始响应保存与传输限制（已纳入常规 Node 测试） |
 | [易支付兼容验证](../../scripts/validation/epay/README.md) | 独立环境下用固定版本 PHP/Go SDK 与 New API 实测交互 |
@@ -85,7 +94,7 @@ npm run test:ui -- --project core
 
 [run-linux-validation.mjs](../../scripts/validation/run-linux-validation.mjs) 针对预构建的本地 Linux 镜像执行升级、备份恢复与故障注入测试。宿主机需具备支持版本的 Node.js 与同架构 Docker，镜像须携带版本与 40 位 Commit SHA 的 OCI 标签。
 
-- **升级基线**：固定起点为 `1.1.0`（Schema v52），目标版本为候选镜像对应的 [DATABASE_COMPATIBILITY.maximum](../../src/version.ts)。
+- **升级基线**默认为 `1.1.0`。核对 `1.1.1` 时同时传入 `--baseline-version=1.1.1` 和对应的 `--baseline-image`。两者均为结构版本 52，脚本核验各自的提交号，目标取自 [DATABASE_COMPATIBILITY.maximum](../../src/version.ts)。
 
 ```sh
 node scripts/validation/run-linux-validation.mjs \
@@ -98,7 +107,7 @@ node scripts/validation/run-linux-validation.mjs \
 | 参数 | 覆盖内容 |
 | --- | --- |
 | `--phase=all` | 依次运行升级、崩溃恢复与存储专项 |
-| `--phase=upgrade` | `1.1.0` → 候选版本迁移（先校验站点 ID 与审计上下文指纹，再执行业务写入、备份与同版本恢复） |
+| `--phase=upgrade` | 升级选定基线，校验站点和审计记录，新增业务并备份，在独立卷恢复新快照，再核对升级前的原版备份 |
 | `--phase=recovery` | `SIGKILL` 故障注入恢复验证（可省略 `--baseline-image`） |
 | `--phase=storage` | 容器存储权限专项（与容器 CI 对齐） |
 | `--scenarios=...` | 逗号分隔指定恢复场景（可选值见脚本内 `scenarios` 定义） |
@@ -108,3 +117,11 @@ node scripts/validation/run-linux-validation.mjs \
 - 每次运行生成唯一 Run ID、临时主密钥与独立数据卷，容器启用 `--network none`、只读根文件系统与受限权限，绝不触碰生产卷；通过后自动清理资源，失败时保留资源供排障。
 - 故障注入在**付款事务落库**、**通知任务 claim（租约）**、**通知 ACK 处理**等断点精确发送 `SIGKILL`，重启后校验租约回收与数据一致性（记录结果时须写明具体注入点）。
 - 输出产物：`result.json`（断言结果）、`resources.json`（创建的容器/卷清单）、`private-run.json`（含临时密钥，仅留本地）。
+- `result.json` 的 `images.candidate` 和 `images.baseline` 记录传入的镜像引用 `reference` 和实际运行的镜像配置 ID `id`。用 `仓库@sha256:…` 指定镜像时，脚本核对本地 `RepoDigests`，将指定摘要写入 `manifestDigest`。只传标签或配置 ID 时，该字段为 `null`。发布验收时，逐架构比对候选的 `manifestDigest` 与正式镜像清单中的平台摘要。
+
+### 发布顺序与失败处理
+
+1. [发布流程](../../.github/workflows/release.yml)按提交构建两个无版本标签的平台镜像，记录各自摘要并扫描。原生 amd64、arm64 运行器分别拉取对应摘要，在两个基线上执行升级、备份与恢复，并从 1.1.1 演练大库启动。归档只上传 `result.json`。进程崩溃恢复另跑 `--phase=recovery`。
+2. 上述检查通过后生成附件，校验三个服务的目标镜像，在 amd64 上用候选摘要覆盖附件中的镜像并演练 Compose 初始化、备份、恢复与重启。此前任一步失败，均不创建正式版本标签。
+3. 重新核对 Git 标签对象与提交，按原平台摘要创建固定版本镜像，逐架构核对清单和公开摘要。稳定版从已验收的完整索引更新 `latest`，预发布跳过此步。最后发布 GitHub Release 和附件。
+4. 三个公开步骤无法同时完成。中断时先核对固定标签、`latest` 和 Release 各自的状态。固定标签已存在时，重跑只接受两个平台摘要均与新构建一致的镜像。若 `latest` 已更新且缺少 Release，重跑会核对相同版本的索引摘要后跳过重复推广。若仅推广失败，先排查网络和权限，[恢复流程](../../.github/workflows/release-recovery.yml)只处理满足其前置条件的损坏索引。摘要不符时停止，不覆盖固定版本。

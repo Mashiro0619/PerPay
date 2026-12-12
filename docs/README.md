@@ -42,7 +42,8 @@
 | 文档 | 内容范围 |
 | --- | --- |
 | [开发导航](development/README.md) | 本地启动、模块源码索引、数据流、改动验证矩阵与契约约束 |
-| [交接状态与 2.0 路线图](development/handoff-and-roadmap.md) | 当前分支与发布清单、已完成里程碑、2.0.0 协议与 Agent 生态规划 |
+| [1.2.0 开发清单](development/handoff-and-roadmap.md#120-开发清单) | 按账务、商户、后台与工坊、性能与恢复四批推进，完成后按[发布验收](development/handoff-and-roadmap.md#发布验收)核对 |
+| [2.0.0 路线图](development/handoff-and-roadmap.md#200-已定方案) | 原生协议切换、通知调度和 Agent 权限，另列[待决定的问题](development/handoff-and-roadmap.md#待决定的问题)和[候选功能](development/handoff-and-roadmap.md#候选功能) |
 | [前端开发](../web/README.md) | 目录结构、Vite 联调、浏览器基线、组件维护与后台交互不变量 |
 | [开发验证](development/ui-verification.md) | 本地预览参数、手工核对清单、README 截图规范、Playwright 与 Linux 容器回归 |
 | [支付宝 SDK 与易支付接入设计](development/integration-epay-plan.md) | SDK 适配层、易支付协议实现、数据库事务与导出设计 |

@@ -4,7 +4,9 @@
 
 单进程 Node.js（Hono + SQLite）承载管理 API、原生支付 API、易支付兼容接口与前端静态/SSR 资源；进程内调度器驱动查账、对账与通知投递，独立备份进程负责定期快照。
 
-相关工程文档：[AGENTS.md](../../AGENTS.md) · [交接状态与 2.0 路线图](handoff-and-roadmap.md) · [前端开发](../../web/README.md) · [开发验证与回归](ui-verification.md) · [支付宝 SDK 与易支付设计](integration-epay-plan.md) · [术语与字段词典](../glossary.md)
+接手开发先看[开发原则](../../AGENTS.md)和[版本边界](handoff-and-roadmap.md#版本边界)。当前进度记在 [1.2.0 开发清单](handoff-and-roadmap.md#120-开发清单)，下一代协议和工具见 [2.0.0 路线图](handoff-and-roadmap.md#200-已定方案)。
+
+相关工程文档：[前端开发](../../web/README.md) · [开发验证与回归](ui-verification.md) · [支付宝 SDK 与易支付设计](integration-epay-plan.md) · [术语与字段词典](../glossary.md)
 
 外部文档：[项目说明](../../README.md) · [接口与运维参考](../../USAGE.md)
 
@@ -63,12 +65,12 @@ npm run demo:preview -- --interactive
 
 | 改动范围 | 必跑命令 | 核对重点 |
 | --- | --- | --- |
-| 后台组件 / 页面 / 交互 | `npm run typecheck:admin && npm run build:admin` | 在可编辑预览中实操受影响流程 |
-| 收银台或共享公开模型 | `npm run typecheck && npm run build:checkout` | 重启后端，验证 SSR 首屏、Hydration、无脚本降级及终态 |
-| 服务端 / 业务逻辑 | `npm run typecheck:server && npm run build:server` | 跑对应单测或在独立实例复现输入/边界输出 |
-| OpenAPI 字段 / 错误码 | 编辑 [openapi.yaml](../../openapi.yaml) → `npm run api:types && npm run typecheck` | 检查 `web/src/api/generated/` diff 及前后端调用方 |
+| 后台组件 / 页面 / 交互 | `npm run typecheck:admin` → `npm run build:admin` | 在可编辑预览中实操受影响流程 |
+| 收银台或共享公开模型 | `npm run typecheck` → `npm run build:checkout` | 重启后端，验证 SSR 首屏、Hydration、无脚本降级及终态 |
+| 服务端 / 业务逻辑 | `npm run typecheck:server` → `npm run build:server` | 在独立实例复现输入，核对边界条件和输出 |
+| OpenAPI 字段 / 错误码 | 编辑 [openapi.yaml](../../openapi.yaml) → `npm run api:types` → `npm run typecheck` | 检查 `web/src/api/generated/` diff 及前后端调用方 |
 | 文档 / 命令 / 链接 / 截图 | `git diff --check` | 核对命令与代码一致、相对路径/锚点有效、Markdown 渲染正常 |
-| 批量功能收口 | `npm run typecheck && npm run build` | 按[日常手工核对](ui-verification.md#日常手工核对)过一遍受影响路径 |
+| 多项功能联调 | `npm run typecheck` → `npm run build` | 按[日常手工核对](ui-verification.md#日常手工核对)过一遍受影响路径 |
 
 - `npm run check`：聚合版本一致性、OpenAPI、类型检查、Node/React 测试与服务端构建。
 - `npm test`：会先构建后台与收银台再执行测试。
