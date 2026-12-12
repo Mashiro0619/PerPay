@@ -172,7 +172,7 @@ import {
   syncCheckoutThemeInputSchema,
   updateCheckoutThemeInputSchema,
 } from "../checkout-themes/index.ts";
-import { CHECKOUT_ASSET_RULES, isCheckoutAssetKind } from "../shared/checkout-asset.ts";
+import { CHECKOUT_ASSET_RULES, isCheckoutAssetKind, isCheckoutAssetVersion } from "../shared/checkout-asset.ts";
 import { CollectionCodeRenderError, CollectionCodeSvgCache } from "./web/collection-code.ts";
 import { WEB_ASSET_PATHS, WEB_ASSET_URLS, selectWebAsset, webAsset } from "./web/assets.ts";
 import { loadAdminFrontend } from "./web/admin.ts";
@@ -1476,6 +1476,13 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     const result = checkoutThemes.update(themeId, body, settingsAuditContext(context, dependencies), dependencies.clock?.() ?? Date.now());
     return context.json({ data: result });
   });
+  app.get("/api/admin/v1/checkout-themes/:themeId/sync-preview", adminSession, (context) => {
+    const themeId = context.req.param("themeId");
+    if (!checkoutThemeIdSchema.safeParse(themeId).success) {
+      throw new HttpApiError(404, "checkout_theme_not_found", "收银台主题不存在。");
+    }
+    return context.json({ data: checkoutThemes.previewSync(themeId) });
+  });
   app.post("/api/admin/v1/checkout-themes/:themeId/sync", adminSession, financialWrite, async (context) => {
     if (dependencies.demoMode) throw new HttpApiError(403, "demo_read_only", "当前操作不可用。");
     const themeId = context.req.param("themeId");
@@ -1551,7 +1558,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     const ownerId = ownerIdParsed.data;
     const kind = kindParsed.data;
     let asset = checkoutThemes.getAsset(ownerType, ownerId, kind);
-    if (!asset && ownerType === "site" && dependencies.sites) {
+    if (!asset && kind !== "support_qr" && ownerType === "site" && dependencies.sites) {
       const site = dependencies.sites.get(ownerId);
       if (site?.configuration.policy.display.checkout_theme_id) {
         asset = checkoutThemes.getAsset("theme", site.configuration.policy.display.checkout_theme_id, kind);
@@ -1591,12 +1598,14 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       throw new HttpApiError(415, "unsupported_media_type", "仅支持上传静态 PNG 或 WebP 图片。");
     }
     const rule = CHECKOUT_ASSET_RULES[kindParsed.data];
+    const expectedVersion = expectedAssetVersion(context);
     const body = await readBodyLimited(context, rule.maxBytes);
     const saved = checkoutThemes.upsertAsset(
       ownerTypeParsed.data,
       ownerIdParsed.data,
       kindParsed.data,
       new Uint8Array(body),
+      expectedVersion,
       settingsAuditContext(context, dependencies),
       dependencies.clock?.() ?? Date.now(),
     );
@@ -1622,6 +1631,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       ownerTypeParsed.data,
       ownerIdParsed.data,
       kindParsed.data,
+      expectedAssetVersion(context),
       settingsAuditContext(context, dependencies),
       dependencies.clock?.() ?? Date.now(),
     );
@@ -2553,6 +2563,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
         asset_owner_not_found: [404, "checkout_asset_owner_not_found"],
         asset_not_found: [404, "checkout_asset_not_found"],
         asset_invalid: [422, "checkout_asset_invalid"],
+        asset_version_conflict: [409, "checkout_asset_version_conflict"],
       } as const;
       const [status, code] = codeMap[error.code];
       return errorResponse(context, status, code, error.message);
@@ -2700,6 +2711,16 @@ function requireSettingsService(dependencies: AppDependencies): RuntimeSettingsS
     throw new HttpApiError(503, "settings_unavailable", "运行配置服务不可用");
   }
   return dependencies.settings;
+}
+
+function expectedAssetVersion(context: Context<AppEnvironment>): string | null {
+  const versions = context.req.queries("expected_version");
+  const version = versions?.length === 1 ? versions[0] : undefined;
+  if (version === "none") return null;
+  if (!isCheckoutAssetVersion(version)) {
+    throw new HttpApiError(422, "validation_failed", "请重新载入素材，核对版本后再操作。");
+  }
+  return version;
 }
 
 function settingsAuditContext(

@@ -1,14 +1,16 @@
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { ImageIcon, Trash2Icon, UploadIcon } from "lucide-react";
+import { ApiError } from "@/api/client";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button, ButtonBusyContent } from "@/components/ui/button";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { toast } from "@/components/ui/toast";
 import {
-  checkoutAssetAdminUrl,
   deleteCheckoutAsset,
   processCheckoutAssetFile,
+  type ProcessedCheckoutAsset,
   uploadCheckoutAsset,
 } from "@/lib/checkout-asset-upload";
 import {
@@ -34,9 +36,9 @@ export function CheckoutAssetUploader({
   kind,
   ownVersion,
   effectiveVersion,
+  previewUrl,
   disabled = false,
-  onUploaded,
-  onDeleted,
+  onRefresh,
   bannerHeight,
   onBannerHeightChange,
   bgBlur,
@@ -51,9 +53,9 @@ export function CheckoutAssetUploader({
   kind: CheckoutAssetKind;
   ownVersion: string | null;
   effectiveVersion: string | null;
+  previewUrl: string | null;
   disabled?: boolean;
-  onUploaded: (version: string) => void;
-  onDeleted: () => void;
+  onRefresh: () => void;
   bannerHeight?: CheckoutBannerHeight;
   onBannerHeightChange?: (height: CheckoutBannerHeight) => void;
   bgBlur?: number;
@@ -66,9 +68,25 @@ export function CheckoutAssetUploader({
   const idPrefix = useId();
   const inputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
+  // Freeze the version at selection time. A background refetch must not authorize a stale edit.
+  const [change, setChange] = useState<
+    | { asset: ProcessedCheckoutAsset; version: string | null }
+    | { asset: null; version: string }
+    | null
+  >(null);
+  const [localUrl, setLocalUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!change?.asset) {
+      setLocalUrl(null);
+      return;
+    }
+    const { bytes, mimeType } = change.asset;
+    const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: mimeType }));
+    setLocalUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [change]);
   const rule = CHECKOUT_ASSET_RULES[kind];
   const isInherited = !ownVersion && Boolean(effectiveVersion);
-  const previewUrl = checkoutAssetAdminUrl(ownerType, ownerId, kind, effectiveVersion);
   const maxKb = Math.round(rule.maxBytes / 1024);
 
   const handleFile = async (file: File | undefined) => {
@@ -76,16 +94,10 @@ export function CheckoutAssetUploader({
     setBusy(true);
     try {
       const processed = await processCheckoutAssetFile(file, kind);
-      const saved = await uploadCheckoutAsset(ownerType, ownerId, kind, processed);
-      onUploaded(saved.version);
-      toast.add({
-        title: `已上传${rule.label}`,
-        description: `${saved.width}×${saved.height}px · ${(saved.byte_size / 1024).toFixed(1)} KB`,
-        type: "success",
-      });
+      setChange({ asset: processed, version: ownVersion });
     } catch (err) {
       toast.add({
-        title: `上传${rule.label}失败`,
+        title: `处理${rule.label}失败`,
         description: err instanceof Error ? err.message : undefined,
         type: "error",
       });
@@ -95,15 +107,27 @@ export function CheckoutAssetUploader({
     }
   };
 
-  const handleDelete = async () => {
+  const removing = change?.asset === null;
+  const action = removing ? "移除" : "发布";
+  const handlePublish = async () => {
+    if (!change || busy || disabled) return;
     setBusy(true);
     try {
-      await deleteCheckoutAsset(ownerType, ownerId, kind);
-      onDeleted();
-      toast.add({ title: `已移除${rule.label}`, type: "success" });
+      if (change.asset) {
+        await uploadCheckoutAsset(ownerType, ownerId, kind, change.asset, change.version);
+      } else {
+        await deleteCheckoutAsset(ownerType, ownerId, kind, change.version);
+      }
+      onRefresh();
+      setChange(null);
+      toast.add({ title: `已${action}${rule.label}`, type: "success" });
     } catch (err) {
+      if (err instanceof ApiError && err.code === "checkout_asset_version_conflict") {
+        setChange(null);
+        onRefresh();
+      }
       toast.add({
-        title: `移除${rule.label}失败`,
+        title: `${action}${rule.label}失败`,
         description: err instanceof Error ? err.message : undefined,
         type: "error",
       });
@@ -114,12 +138,12 @@ export function CheckoutAssetUploader({
 
   return (
     <div className="flex flex-col gap-2.5 rounded-lg border border-border/80 bg-card/60 p-3">
-      <div className="flex items-start justify-between gap-2.5">
+      <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2.5">
           <div
             className={cn(
               "flex shrink-0 items-center justify-center overflow-hidden rounded-md border border-border bg-muted/40",
-              kind === "support_qr" ? "size-11" : "h-11 w-16",
+              kind === "support_qr" ? "size-10" : "h-10 w-14",
             )}
           >
             {previewUrl ? (
@@ -146,9 +170,6 @@ export function CheckoutAssetUploader({
                 </Badge>
               )}
             </div>
-            <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
-              建议 {rule.recommendedWidth}×{rule.recommendedHeight}px · PNG/WebP ≤ {maxKb} KB
-            </p>
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
@@ -167,12 +188,13 @@ export function CheckoutAssetUploader({
             type="button"
             variant="outline"
             size="xs"
+            aria-label={`${ownVersion ? "更换" : "选择"}${rule.label}`}
             disabled={disabled || busy}
             onClick={() => inputRef.current?.click()}
           >
             <UploadIcon data-icon="inline-start" aria-hidden="true" />
             <ButtonBusyContent pending={busy}>
-              {ownVersion ? "更换" : isInherited ? "覆盖" : "上传"}
+              {ownVersion ? "换图" : "选图"}
             </ButtonBusyContent>
           </Button>
           {ownVersion && (
@@ -182,13 +204,43 @@ export function CheckoutAssetUploader({
               size="icon-xs"
               aria-label={`删除${rule.label}`}
               disabled={disabled || busy}
-              onClick={() => void handleDelete()}
+              onClick={() => setChange({ asset: null, version: ownVersion })}
             >
               <Trash2Icon className="size-3.5 text-muted-foreground" aria-hidden="true" />
             </Button>
           )}
         </div>
       </div>
+
+      <p className="text-[11px] leading-snug text-muted-foreground">
+        建议 {rule.recommendedWidth}×{rule.recommendedHeight}px · PNG/WebP ≤ {maxKb} KB
+      </p>
+      <ConfirmDialog
+        open={change !== null}
+        onOpenChange={(open) => { if (!open) setChange(null); }}
+        title={`立即${action}${rule.label}？`}
+        description={
+          (ownerType === "site" ? "本站买家刷新付款页后即可看到变化。" :
+            ownerType === "defaults" ? "将更新默认工坊的素材，新建网站不会自动复制图片。" : "变更会影响使用该素材的所有网站。") +
+          (removing && ownerType === "site" && kind !== "support_qr"
+            ? "若已绑定的主题有同类图片，将重新显示主题图片。"
+            : "") +
+          "放弃外观草稿不会撤销这次操作。"
+        }
+        confirmLabel={`立即${action}`}
+        destructive={removing}
+        pending={busy}
+        confirmDisabled={disabled || (!removing && !localUrl)}
+        onConfirm={handlePublish}
+      >
+        {(removing ? previewUrl : localUrl) && (
+          <img
+            alt={`即将${action}的${rule.label}`}
+            src={(removing ? previewUrl : localUrl) ?? undefined}
+            className="mx-auto max-h-[32dvh] max-w-full rounded-md object-contain"
+          />
+        )}
+      </ConfirmDialog>
 
       {kind === "banner" && bannerHeight && onBannerHeightChange && (
         <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-2">

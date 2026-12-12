@@ -47,6 +47,7 @@ export const HTTP_ERROR_CODES = Object.freeze([
   "checkout_theme_limit_exceeded",
   "checkout_asset_not_found",
   "checkout_asset_invalid",
+  "checkout_asset_version_conflict",
   "checkout_asset_owner_not_found",
   "csrf_invalid",
   "duplicate_json_key",

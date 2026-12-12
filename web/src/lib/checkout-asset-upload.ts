@@ -148,6 +148,7 @@ export async function uploadCheckoutAsset(
   ownerId: string,
   kind: CheckoutAssetKind,
   asset: ProcessedCheckoutAsset,
+  expectedVersion: string | null,
 ): Promise<CheckoutAssetMetadata> {
   const headers = new Headers();
   headers.set("Content-Type", asset.mimeType);
@@ -158,7 +159,7 @@ export async function uploadCheckoutAsset(
   bodyBytes.set(asset.bytes);
 
   const response = await fetch(
-    `/api/admin/v1/checkout-assets/${encodeURIComponent(ownerType)}/${encodeURIComponent(ownerId)}/${encodeURIComponent(kind)}`,
+    `/api/admin/v1/checkout-assets/${encodeURIComponent(ownerType)}/${encodeURIComponent(ownerId)}/${encodeURIComponent(kind)}?expected_version=${expectedVersion ?? "none"}`,
     {
       method: "PUT",
       credentials: "same-origin",
@@ -178,13 +179,14 @@ export async function deleteCheckoutAsset(
   ownerType: CheckoutAssetOwnerType,
   ownerId: string,
   kind: CheckoutAssetKind,
+  expectedVersion: string,
 ): Promise<void> {
   const headers = new Headers();
   const csrf = readCsrfToken();
   if (csrf) headers.set("X-CSRF-Token", csrf);
 
   const response = await fetch(
-    `/api/admin/v1/checkout-assets/${encodeURIComponent(ownerType)}/${encodeURIComponent(ownerId)}/${encodeURIComponent(kind)}`,
+    `/api/admin/v1/checkout-assets/${encodeURIComponent(ownerType)}/${encodeURIComponent(ownerId)}/${encodeURIComponent(kind)}?expected_version=${expectedVersion}`,
     {
       method: "DELETE",
       credentials: "same-origin",

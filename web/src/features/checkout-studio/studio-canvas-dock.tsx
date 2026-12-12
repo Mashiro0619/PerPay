@@ -282,7 +282,10 @@ export function StudioCanvasDock({
         </div>
       )}
 
-      {target === "instructions" && (
+      {target === "instructions" && !display.checkout_show_payment_instructions && (
+        <Badge variant="secondary">自定义指引已隐藏，可在「内容」中开启</Badge>
+      )}
+      {target === "instructions" && display.checkout_show_payment_instructions && (
         <Input
           ref={inlineInputRef}
           aria-label="快捷修改扫码指引"

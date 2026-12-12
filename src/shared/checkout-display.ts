@@ -650,40 +650,53 @@ export interface SiteCheckoutDisplay extends SiteCheckoutDisplayDefaults {
   readonly checkout_show_product_name: boolean;
 }
 
-/**
- * Reusable theme config stored in checkout_themes and exported/imported as JSON.
- * Deliberately excludes site identity fields (checkout_name, checkout_help_url,
- * checkout_logo_png_base64, checkout_theme_id) so a single theme can cleanly serve
- * multiple websites without overwriting each site's brand identity.
- */
-export type CheckoutThemeConfig = Omit<
-  SiteCheckoutDisplayDefaults,
-  "checkout_theme_id" | "checkout_logo_png_base64"
-> & {
-  readonly checkout_show_product_name?: boolean;
-};
+/** Only visual settings cross site boundaries, including when reading older themes. */
+export const CHECKOUT_THEME_FIELD_LABELS = {
+  checkout_theme_mode: "默认明暗主题",
+  checkout_desktop_layout: "页面版式",
+  checkout_split_reverse: "分屏左右互换",
+  checkout_brand_accent: "预设主题色",
+  checkout_brand_color: "自定义品牌主色",
+  checkout_brand_secondary_color: "自定义渐变副色",
+  checkout_bg_color_light: "自定义浅色底色",
+  checkout_bg_color_dark: "自定义深色底色",
+  checkout_surface_style: "背景氛围",
+  checkout_card_style: "卡片质感",
+  checkout_card_width: "容器宽度",
+  checkout_density: "留白密度",
+  checkout_corner_style: "圆角风格",
+  checkout_font_style: "字体风格",
+  checkout_amount_emphasis: "金额强调风格",
+  checkout_button_style: "按钮风格",
+  checkout_button_pill: "胶囊按钮",
+  checkout_logo_shape: "Logo 形状",
+  checkout_qr_dot_style: "二维码码点",
+  checkout_qr_center_badge: "二维码中心角标",
+  checkout_qr_frame_style: "二维码外框",
+  checkout_qr_fg_color: "二维码前景色",
+  checkout_qr_size: "二维码尺寸",
+  checkout_banner_height: "横幅高度",
+  checkout_banner_align: "横幅对齐",
+  checkout_bg_blur: "背景模糊",
+  checkout_bg_overlay: "背景遮罩",
+  checkout_custom_css: "自定义 CSS",
+  checkout_summary_blocks: "订单区排序",
+  checkout_payment_blocks: "付款区排序",
+} as const satisfies Partial<Record<keyof SiteCheckoutDisplayDefaults, string>>;
 
+export type CheckoutThemeConfig = Pick<
+  SiteCheckoutDisplayDefaults,
+  keyof typeof CHECKOUT_THEME_FIELD_LABELS
+>;
+
+export function extractCheckoutThemeConfig(display: SiteCheckoutDisplay): CheckoutThemeConfig;
+export function extractCheckoutThemeConfig(display: Partial<CheckoutThemeConfig>): Partial<CheckoutThemeConfig>;
 export function extractCheckoutThemeConfig(
-  display: SiteCheckoutDisplay,
-): CheckoutThemeConfig {
-  const {
-    checkout_theme_id: _themeId,
-    checkout_logo_png_base64: _logo,
-    checkout_name: _name,
-    checkout_help_url: _helpUrl,
-    ...rest
-  } = display;
-  return {
-    ...rest,
-    checkout_trust_badges: [...display.checkout_trust_badges],
-    checkout_highlights: [...display.checkout_highlights],
-    checkout_faq: display.checkout_faq.map((item) => ({ q: item.q, a: item.a })),
-    checkout_confirmed_guide: display.checkout_confirmed_guide
-      ? { ...display.checkout_confirmed_guide }
-      : null,
-    checkout_summary_blocks: [...display.checkout_summary_blocks],
-    checkout_payment_blocks: [...display.checkout_payment_blocks],
-  };
+  display: Partial<CheckoutThemeConfig>,
+): Partial<CheckoutThemeConfig> {
+  return Object.fromEntries(
+    Object.entries(display).filter(([key]) => Object.hasOwn(CHECKOUT_THEME_FIELD_LABELS, key)),
+  );
 }
 
 export function applyCheckoutThemeConfigToDisplay(
@@ -693,14 +706,8 @@ export function applyCheckoutThemeConfigToDisplay(
 ): SiteCheckoutDisplay {
   return {
     ...current,
-    ...themeConfig,
+    ...extractCheckoutThemeConfig(themeConfig),
     checkout_theme_id: themeId,
-    // Always preserve per-site identity fields
-    checkout_name: current.checkout_name,
-    checkout_help_url: current.checkout_help_url,
-    checkout_logo_png_base64: current.checkout_logo_png_base64,
-    checkout_show_product_name:
-      themeConfig.checkout_show_product_name ?? current.checkout_show_product_name,
   };
 }
 
@@ -1226,7 +1233,7 @@ export const CHECKOUT_STYLE_PRESETS: readonly CheckoutStylePreset[] = Object.fre
   {
     id: "brand-showcase",
     name: "沉浸展台",
-    tag: "旗舰推荐",
+    tag: "悬浮卡片",
     summary: "主视觉展台 · 悬浮扫码岛",
     previewSwatch: "#2563eb",
     previewSecondary: "#0284c7",
@@ -1296,7 +1303,7 @@ export const CHECKOUT_STYLE_PRESETS: readonly CheckoutStylePreset[] = Object.fre
   {
     id: "alipay-standee",
     name: "支付宝立牌",
-    tag: "高转化",
+    tag: "立牌",
     summary: "聚焦扫码台 · 海洋蓝立牌",
     previewSwatch: "#1677ff",
     previewSecondary: "#0284c7",
@@ -1586,18 +1593,6 @@ export function parseCheckoutThemeJson(
     out[key] = hex;
     return null;
   };
-  const setText = (
-    key: keyof CheckoutThemeConfig,
-    maxLen: number,
-    label: string,
-  ): string | null => {
-    if (!(key in source) || source[key] === undefined) return null;
-    const normalized = normalizeCheckoutOptionalText(source[key], maxLen);
-    if (normalized === undefined) return `${label}格式或长度无效（最多 ${maxLen} 字）。`;
-    out[key] = normalized;
-    return null;
-  };
-
   const errors = [
     setEnum("checkout_theme_mode", isCheckoutThemeMode, "默认明暗主题"),
     setEnum("checkout_desktop_layout", isCheckoutDesktopLayout, "页面版式"),
@@ -1624,33 +1619,6 @@ export function parseCheckoutThemeJson(
     setEnum("checkout_qr_size", isCheckoutQrSize, "二维码尺寸"),
     setEnum("checkout_banner_height", isCheckoutBannerHeight, "横幅高度"),
     setEnum("checkout_banner_align", isCheckoutBannerAlign, "横幅对齐"),
-    setEnum("checkout_locale", isCheckoutLocale, "默认语言"),
-    setEnum("checkout_notice_tone", isCheckoutNoticeTone, "公告样式"),
-    setBool("checkout_show_locale_toggle", "语言切换开关"),
-    setBool("checkout_show_brand", "显示品牌名"),
-    setBool("checkout_show_product_name", "显示商品名称"),
-    setBool("checkout_show_merchant_order_no", "显示商家订单号"),
-    setBool("checkout_show_countdown", "显示倒计时"),
-    setBool("checkout_show_amount_adjustment", "显示尾数微调"),
-    setBool("checkout_show_alipay_launch", "显示打开支付宝按钮"),
-    setBool("checkout_show_theme_toggle", "显示主题切换按钮"),
-    setBool("checkout_show_payment_instructions", "显示扫码指引"),
-    setBool("checkout_show_expired_detail", "显示过期说明"),
-    setBool("checkout_show_disputed_detail", "显示核实说明"),
-    setBool("checkout_show_closed_detail", "显示关闭说明"),
-    setText("checkout_subtitle", CHECKOUT_SUBTITLE_MAX_LENGTH, "品牌副标题"),
-    setText("checkout_help_label", CHECKOUT_HELP_LABEL_MAX_LENGTH, "帮助链接文案"),
-    setText("checkout_support_qr_label", CHECKOUT_SUPPORT_QR_LABEL_MAX_LENGTH, "客服二维码标题"),
-    setText("checkout_pay_heading", CHECKOUT_PAY_HEADING_MAX_LENGTH, "付款主标题"),
-    setText("checkout_query_button_label", CHECKOUT_QUERY_BUTTON_LABEL_MAX_LENGTH, "查询按钮文案"),
-    setText("checkout_footer_text", CHECKOUT_FOOTER_TEXT_MAX_LENGTH, "自定义页脚"),
-    setText("checkout_payment_instructions", CHECKOUT_TEXT_MAX_LENGTH, "扫码指引文案"),
-    setText("checkout_adjustment_hint", CHECKOUT_TEXT_MAX_LENGTH, "尾数微调说明"),
-    setText("checkout_notice", CHECKOUT_TEXT_MAX_LENGTH, "公告文案"),
-    setText("checkout_confirmed_detail", CHECKOUT_TEXT_MAX_LENGTH, "成功提示文案"),
-    setText("checkout_expired_detail", CHECKOUT_TEXT_MAX_LENGTH, "过期提示文案"),
-    setText("checkout_disputed_detail", CHECKOUT_TEXT_MAX_LENGTH, "核实提示文案"),
-    setText("checkout_closed_detail", CHECKOUT_TEXT_MAX_LENGTH, "关闭提示文案"),
   ].filter((item): item is string => item !== null);
 
   if (errors.length > 0) {
@@ -1668,48 +1636,6 @@ export function parseCheckoutThemeJson(
       return { ok: false, error: "背景遮罩深度必须为 0–80 的整数。" };
     }
     out.checkout_bg_overlay = source.checkout_bg_overlay;
-  }
-  if (
-    "checkout_auto_return_seconds" in source &&
-    source.checkout_auto_return_seconds !== undefined
-  ) {
-    if (!isCheckoutAutoReturnSeconds(source.checkout_auto_return_seconds)) {
-      return { ok: false, error: "自动返回秒数无效（3–30 秒或留空）。" };
-    }
-    out.checkout_auto_return_seconds = source.checkout_auto_return_seconds;
-  }
-  if ("checkout_trust_badges" in source && source.checkout_trust_badges !== undefined) {
-    const badges = normalizeCheckoutStringList(
-      source.checkout_trust_badges,
-      CHECKOUT_TRUST_BADGES_MAX_COUNT,
-      CHECKOUT_TRUST_BADGE_MAX_LENGTH,
-    );
-    if (!badges) return { ok: false, error: "信任保障标签格式无效（最多 3 条）。" };
-    out.checkout_trust_badges = badges;
-  }
-  if ("checkout_highlights" in source && source.checkout_highlights !== undefined) {
-    const items = normalizeCheckoutStringList(
-      source.checkout_highlights,
-      CHECKOUT_HIGHLIGHTS_MAX_COUNT,
-      CHECKOUT_HIGHLIGHT_MAX_LENGTH,
-    );
-    if (!items) return { ok: false, error: "权益/购买须知格式无效（最多 5 条）。" };
-    out.checkout_highlights = items;
-  }
-  if ("checkout_faq" in source && source.checkout_faq !== undefined) {
-    const faq = normalizeCheckoutFaqList(source.checkout_faq);
-    if (!faq) return { ok: false, error: "常见问题 FAQ 格式无效（最多 4 条）。" };
-    out.checkout_faq = faq;
-  }
-  if (
-    "checkout_confirmed_guide" in source &&
-    source.checkout_confirmed_guide !== undefined
-  ) {
-    const guide = normalizeCheckoutConfirmedGuide(source.checkout_confirmed_guide);
-    if (guide === undefined) {
-      return { ok: false, error: "付款成功引导卡格式无效（链接需为 HTTPS）。" };
-    }
-    out.checkout_confirmed_guide = guide;
   }
   if ("checkout_summary_blocks" in source && source.checkout_summary_blocks !== undefined) {
     const blocks = normalizeCheckoutBlockOrder(

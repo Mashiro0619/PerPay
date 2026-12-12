@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { AppDatabase } from "../database/database.ts";
 import { appendAuditEvent } from "../database/identity-store.ts";
@@ -44,6 +44,7 @@ export type CheckoutThemeErrorCode =
   | "theme_limit_exceeded"
   | "asset_owner_not_found"
   | "asset_not_found"
+  | "asset_version_conflict"
   | "asset_invalid";
 
 export class CheckoutThemeError extends Error {
@@ -124,6 +125,22 @@ function readAssetVersionsMap(
     background_version: background,
     support_qr_version: supportQr,
   };
+}
+
+function assertAssetVersion(
+  connection: DatabaseSync,
+  ownerType: CheckoutAssetOwnerType,
+  ownerId: string,
+  kind: CheckoutAssetKind,
+  expectedVersion: string | null,
+): void {
+  const current = readAssetVersionsMap(connection, ownerType, ownerId)[`${kind}_version`];
+  if (current !== expectedVersion) {
+    throw new CheckoutThemeError(
+      "asset_version_conflict",
+      "素材已在其他页面更改，本次操作未生效。请核对最新图片后再操作。",
+    );
+  }
 }
 
 function mapAssetMeta(row: AssetMetaRow): CheckoutAssetMetadata {
@@ -216,13 +233,9 @@ function summarizeThemeConfigDiff(
   return changed.sort();
 }
 
-function syncBoundSitesTx(
-  connection: DatabaseSync,
-  themeId: string,
-  themeConfig: CheckoutThemeConfig,
-  audit: SettingsAuditContext,
-  now: number,
-): number {
+function planThemeSync(connection: DatabaseSync, theme: ThemeRow) {
+  const themeId = theme.theme_id;
+  const themeConfig = checkoutThemeConfigSchema.parse(JSON.parse(theme.theme_config));
   const rows = connection
     .prepare(
       `SELECT client_id, revision, configuration, updated_at
@@ -238,48 +251,70 @@ function syncBoundSitesTx(
     updated_at: number | bigint;
   }>;
 
-  let synced = 0;
-  for (const row of rows) {
-    const currentConfig = siteConfigurationSchema.parse(JSON.parse(row.configuration));
-    const nextDisplay = applyCheckoutThemeConfigToDisplay(
-      currentConfig.policy.display,
-      themeConfig,
-      themeId,
-    );
-    const nextConfig = siteConfigurationSchema.parse({
-      ...currentConfig,
-      policy: {
-        ...currentConfig.policy,
-        display: nextDisplay,
+  const sites = rows.map((row) => {
+    const current = siteConfigurationSchema.parse(JSON.parse(row.configuration));
+    const display = applyCheckoutThemeConfigToDisplay(current.policy.display, themeConfig, themeId);
+    const changedFields = summarizeThemeConfigDiff(current.policy.display, { ...display });
+    return {
+      preview: {
+        client_id: row.client_id,
+        name: current.name,
+        revision: Number(row.revision),
+        changed_fields: changedFields,
       },
-    });
-    const changedKeys = summarizeThemeConfigDiff(
-      currentConfig.policy.display as unknown as Record<string, unknown>,
-      nextDisplay as unknown as Record<string, unknown>,
+      updatedAt: Number(row.updated_at),
+      configuration: changedFields.length
+        ? { ...current, policy: { ...current.policy, display } }
+        : null,
+    };
+  });
+  const revision = Number(theme.revision);
+  const previewSites = sites.map((site) => site.preview);
+  // Include unchanged sites too. A new binding or edit invalidates the entire confirmation.
+  const token = createHash("sha256")
+    .update(JSON.stringify([themeId, revision, previewSites]))
+    .digest("hex");
+  return { sites, preview: { revision, preview_token: token, sites: previewSites } };
+}
+
+function syncBoundSitesTx(
+  connection: DatabaseSync,
+  themeId: string,
+  sites: ReturnType<typeof planThemeSync>["sites"],
+  audit: SettingsAuditContext,
+  now: number,
+): number {
+  const update = connection.prepare(
+    "UPDATE sites SET configuration = ?, revision = revision + 1, updated_at = ? WHERE client_id = ? AND revision = ? AND deleted_at IS NULL",
+  );
+  let synced = 0;
+  for (const { preview, updatedAt, configuration } of sites) {
+    if (!configuration) continue;
+    const writtenAt = Math.max(now, updatedAt);
+    const updated = update.run(
+      JSON.stringify(configuration), writtenAt, preview.client_id, preview.revision,
     );
-    const rev = Number(row.revision);
-    const writtenAt = Math.max(now, Number(row.updated_at));
-    const updated = connection
-      .prepare(
-        "UPDATE sites SET configuration = ?, revision = revision + 1, updated_at = ? WHERE client_id = ? AND revision = ? AND deleted_at IS NULL",
-      )
-      .run(JSON.stringify(nextConfig), writtenAt, row.client_id, rev);
-    if (Number(updated.changes) === 1) {
-      synced += 1;
-      appendAuditEvent(connection, {
-        occurredAt: writtenAt,
-        actorType: "ADMIN",
-        actorId: audit.actorId,
-        action: "site.checkout_theme_synced",
-        outcome: "SUCCESS",
-        subjectType: "website",
-        subjectId: row.client_id,
-        requestId: audit.requestId,
-        remoteAddressHash: audit.remoteAddressHash,
-        details: { theme_id: themeId, revision: rev + 1, changed_fields: changedKeys },
-        context: auditSiteContext(connection, row.client_id),
-      });
+    if (Number(updated.changes) !== 1) {
+      throw new CheckoutThemeError("theme_revision_conflict", "网站已更新，请重新核对同步清单。");
     }
+    synced += 1;
+    appendAuditEvent(connection, {
+      occurredAt: writtenAt,
+      actorType: "ADMIN",
+      actorId: audit.actorId,
+      action: "site.checkout_theme_synced",
+      outcome: "SUCCESS",
+      subjectType: "website",
+      subjectId: preview.client_id,
+      requestId: audit.requestId,
+      remoteAddressHash: audit.remoteAddressHash,
+      details: {
+        theme_id: themeId,
+        revision: preview.revision + 1,
+        changed_fields: preview.changed_fields,
+      },
+      context: auditSiteContext(connection, preview.client_id),
+    });
   }
   return synced;
 }
@@ -358,67 +393,29 @@ export class CheckoutThemeStore {
         );
 
       if (parsed.clone_assets_from && hasAssetsTable(connection)) {
-        type AssetRow = {
-          asset_kind: CheckoutAssetKind;
-          mime_type: CheckoutAssetMimeType;
-          width: number | bigint;
-          height: number | bigint;
-          byte_size: number | bigint;
-          sha256: string;
-          content: Uint8Array;
-        };
-        const sourceByKind = new Map<CheckoutAssetKind, AssetRow>();
-        if (parsed.clone_assets_from.owner_type === "site") {
-          const siteRow = connection
+        const source = parsed.clone_assets_from;
+        let inheritedId = source.inherit_theme_id;
+        if (inheritedId === undefined && source.owner_type === "site") {
+          const row = connection
             .prepare(
               `SELECT json_extract(configuration, '$.policy.display.checkout_theme_id') AS bound_theme_id
                  FROM sites
                 WHERE client_id = ? AND deleted_at IS NULL`,
             )
-            .get(parsed.clone_assets_from.owner_id) as { bound_theme_id: string | null } | undefined;
-          if (siteRow?.bound_theme_id) {
-            const inheritedAssets = connection
-              .prepare(
-                `SELECT asset_kind, mime_type, width, height, byte_size, sha256, content
-                   FROM checkout_assets
-                  WHERE owner_type = 'theme' AND owner_id = ?`,
-              )
-              .all(siteRow.bound_theme_id) as AssetRow[];
-            for (const asset of inheritedAssets) {
-              sourceByKind.set(asset.asset_kind, asset);
-            }
-          }
+            .get(source.owner_id) as { bound_theme_id: string | null };
+          inheritedId = row.bound_theme_id;
         }
-        const ownAssets = connection
-          .prepare(
-            `SELECT asset_kind, mime_type, width, height, byte_size, sha256, content
-               FROM checkout_assets
-              WHERE owner_type = ? AND owner_id = ?`,
-          )
-          .all(
-            parsed.clone_assets_from.owner_type,
-            parsed.clone_assets_from.owner_id,
-          ) as AssetRow[];
-        for (const asset of ownAssets) {
-          sourceByKind.set(asset.asset_kind, asset);
-        }
-        const insertAsset = connection.prepare(
+        const copyAsset = connection.prepare(
           `INSERT INTO checkout_assets(asset_id, owner_type, owner_id, asset_kind, mime_type, width, height, byte_size, sha256, content, updated_at)
-           VALUES (?, 'theme', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           SELECT ?, 'theme', ?, asset_kind, mime_type, width, height, byte_size, sha256, content, ?
+             FROM checkout_assets
+            WHERE owner_type = ? AND owner_id = ? AND asset_kind = ?`,
         );
-        for (const asset of sourceByKind.values()) {
-          insertAsset.run(
-            randomUUID(),
-            themeId,
-            asset.asset_kind,
-            asset.mime_type,
-            Number(asset.width),
-            Number(asset.height),
-            Number(asset.byte_size),
-            asset.sha256,
-            asset.content,
-            now,
-          );
+        for (const kind of ["banner", "background"]) {
+          const copied = copyAsset.run(randomUUID(), themeId, now, source.owner_type, source.owner_id, kind);
+          if (!copied.changes && inheritedId) {
+            copyAsset.run(randomUUID(), themeId, now, "theme", inheritedId, kind);
+          }
         }
       }
 
@@ -485,17 +482,6 @@ export class CheckoutThemeStore {
         );
       }
 
-      let syncedSiteCount = 0;
-      if (parsed.sync_bound_sites) {
-        syncedSiteCount = syncBoundSitesTx(
-          connection,
-          themeId,
-          parsed.theme_config as CheckoutThemeConfig,
-          audit,
-          writtenAt,
-        );
-      }
-
       const previousThemeConfig = JSON.parse(current.theme_config) as Record<string, unknown>;
       const changedConfigKeys = summarizeThemeConfigDiff(
         previousThemeConfig,
@@ -516,7 +502,7 @@ export class CheckoutThemeStore {
           theme_id: themeId,
           name: parsed.name,
           revision: parsed.revision + 1,
-          synced_site_count: syncedSiteCount,
+          synced_site_count: 0,
           changed_config_fields: changedConfigKeys,
         },
         context: {
@@ -532,8 +518,17 @@ export class CheckoutThemeStore {
       if (!next) throw new Error("updated checkout theme missing");
       return {
         theme: mapTheme(connection, next),
-        synced_site_count: syncedSiteCount,
+        synced_site_count: 0,
       };
+    });
+  }
+
+  previewSync(themeId: string) {
+    checkoutThemeIdSchema.parse(themeId);
+    return this.#database.read((connection) => {
+      const theme = readThemeRow(connection, themeId);
+      if (!theme) throw new CheckoutThemeError("theme_not_found", "收银台主题不存在。");
+      return planThemeSync(connection, theme).preview;
     });
   }
 
@@ -556,13 +551,17 @@ export class CheckoutThemeStore {
           "收银台主题已更新，请刷新后再同步。",
         );
       }
-      const themeConfig = checkoutThemeConfigSchema.parse(
-        JSON.parse(current.theme_config),
-      ) as CheckoutThemeConfig;
+      const plan = planThemeSync(connection, current);
+      if (parsed.preview_token !== plan.preview.preview_token) {
+        throw new CheckoutThemeError(
+          "theme_revision_conflict",
+          "绑定网站或网站设置已变化，请重新核对同步清单。",
+        );
+      }
       const syncedSiteCount = syncBoundSitesTx(
         connection,
         themeId,
-        themeConfig,
+        plan.sites,
         audit,
         now,
       );
@@ -764,8 +763,7 @@ export class CheckoutThemeStore {
         banner_version: siteVersions.banner_version ?? themeVersions.banner_version,
         background_version:
           siteVersions.background_version ?? themeVersions.background_version,
-        support_qr_version:
-          siteVersions.support_qr_version ?? themeVersions.support_qr_version,
+        support_qr_version: siteVersions.support_qr_version,
       };
     });
   }
@@ -804,7 +802,7 @@ export class CheckoutThemeStore {
     checkoutAssetKindSchema.parse(kind);
     const direct = this.getAsset("site", clientId, kind);
     if (direct) return direct;
-    if (themeId) {
+    if (themeId && kind !== "support_qr") {
       return this.getAsset("theme", themeId, kind);
     }
     return null;
@@ -815,6 +813,7 @@ export class CheckoutThemeStore {
     ownerId: string,
     kind: CheckoutAssetKind,
     bytes: Uint8Array,
+    expectedVersion: string | null,
     audit: SettingsAuditContext,
     now = Date.now(),
   ): CheckoutAssetMetadata {
@@ -832,6 +831,7 @@ export class CheckoutThemeStore {
 
     return this.#database.write((connection) => {
       assertOwnerExists(connection, ownerType, ownerId);
+      assertAssetVersion(connection, ownerType, ownerId, kind, expectedVersion);
       const assetId = randomUUID();
       connection
         .prepare(
@@ -899,6 +899,7 @@ export class CheckoutThemeStore {
     ownerType: CheckoutAssetOwnerType,
     ownerId: string,
     kind: CheckoutAssetKind,
+    expectedVersion: string | null,
     audit: SettingsAuditContext,
     now = Date.now(),
   ): boolean {
@@ -908,6 +909,7 @@ export class CheckoutThemeStore {
 
     return this.#database.write((connection) => {
       assertOwnerExists(connection, ownerType, ownerId);
+      assertAssetVersion(connection, ownerType, ownerId, kind, expectedVersion);
       const result = connection
         .prepare(
           "DELETE FROM checkout_assets WHERE owner_type = ? AND owner_id = ? AND asset_kind = ?",

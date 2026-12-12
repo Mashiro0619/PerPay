@@ -44,7 +44,7 @@ export const CHECKOUT_ASSET_RULES: Readonly<Record<CheckoutAssetKind, CheckoutAs
     },
     support_qr: {
       kind: "support_qr",
-      label: "客服联系二维码",
+      label: "客服二维码",
       maxBytes: 64 * 1024,
       minWidth: 64,
       maxWidth: 512,

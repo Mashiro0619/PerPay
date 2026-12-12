@@ -40,7 +40,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Field, FieldLabel } from "@/components/ui/field";
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -617,31 +617,24 @@ export function CheckoutStudio({
     background_version: null,
     support_qr_version: null,
   };
-  const effectiveAssets: CheckoutAssetVersions = assetsQuery.data?.data.effective ?? ownAssets;
-
-  const assetUrls = useMemo(
-    () => ({
-      banner: checkoutAssetAdminUrl(
-        effectiveAssetOwner.ownerType,
-        effectiveAssetOwner.ownerId,
-        "banner",
-        effectiveAssets.banner_version,
-      ),
-      background: checkoutAssetAdminUrl(
-        effectiveAssetOwner.ownerType,
-        effectiveAssetOwner.ownerId,
-        "background",
-        effectiveAssets.background_version,
-      ),
-      support_qr: checkoutAssetAdminUrl(
-        effectiveAssetOwner.ownerType,
-        effectiveAssetOwner.ownerId,
-        "support_qr",
-        effectiveAssets.support_qr_version,
-      ),
-    }),
-    [effectiveAssetOwner, effectiveAssets],
-  );
+  // A draft may be bound to a different theme than the published website.
+  const effectiveAssets: CheckoutAssetVersions = {
+    banner_version: ownAssets.banner_version ?? boundTheme?.assets.banner_version ?? null,
+    background_version: ownAssets.background_version ?? boundTheme?.assets.background_version ?? null,
+    support_qr_version: ownAssets.support_qr_version,
+  };
+  const assetUrls = useMemo(() => {
+    const { ownerType, ownerId } = effectiveAssetOwner;
+    const image = (kind: "banner" | "background", ownVersion: string | null) =>
+      !ownVersion && boundTheme
+        ? checkoutAssetAdminUrl("theme", boundTheme.theme_id, kind, boundTheme.assets[`${kind}_version`])
+        : checkoutAssetAdminUrl(ownerType, ownerId, kind, ownVersion);
+    return {
+      banner: image("banner", ownAssets.banner_version),
+      background: image("background", ownAssets.background_version),
+      support_qr: checkoutAssetAdminUrl(ownerType, ownerId, "support_qr", ownAssets.support_qr_version),
+    };
+  }, [effectiveAssetOwner, ownAssets, boundTheme]);
 
   const logoBlobUrl = useCheckoutLogoBlobUrl(display.checkout_logo_png_base64);
 
@@ -773,24 +766,9 @@ export function CheckoutStudio({
         visible:
           block === "order_meta"
             ? display.checkout_show_product_name || display.checkout_show_merchant_order_no
-            : block === "breakdown"
-              ? display.checkout_show_amount_adjustment
-              : undefined,
-        onToggleVisible:
-          block === "breakdown"
-            ? () =>
-                patch({
-                  checkout_show_amount_adjustment: !display.checkout_show_amount_adjustment,
-                })
             : undefined,
       })),
-    [
-      display.checkout_summary_blocks,
-      display.checkout_show_product_name,
-      display.checkout_show_merchant_order_no,
-      display.checkout_show_amount_adjustment,
-      patch,
-    ],
+    [display.checkout_summary_blocks, display.checkout_show_product_name, display.checkout_show_merchant_order_no],
   );
 
   const paymentBlockItems = useMemo(
@@ -798,17 +776,8 @@ export function CheckoutStudio({
       display.checkout_payment_blocks.map((block: CheckoutPaymentBlock) => ({
         id: block,
         label: CHECKOUT_PAYMENT_BLOCK_LABELS[block],
-        visible:
-          block === "instructions" ? display.checkout_show_payment_instructions : undefined,
-        onToggleVisible:
-          block === "instructions"
-            ? () =>
-                patch({
-                  checkout_show_payment_instructions: !display.checkout_show_payment_instructions,
-                })
-            : undefined,
       })),
-    [display.checkout_payment_blocks, display.checkout_show_payment_instructions, patch],
+    [display.checkout_payment_blocks],
   );
 
   return (
@@ -1130,7 +1099,7 @@ export function CheckoutStudio({
                       onReset();
                     }}
                   >
-                    放弃
+                    放弃草稿
                   </Button>
                 )}
                 <Button
@@ -1247,18 +1216,18 @@ export function CheckoutStudio({
                       <div>
                         <h3 className="text-xs font-semibold text-foreground">精选收银台模板</h3>
                         <p className="text-[11px] text-muted-foreground">
-                          8 套独立版式气质，点击即刻切换
+                          切换外观，保留区块排序、图片和网站文案
                         </p>
                       </div>
                     </div>
 
                     <div className="grid grid-cols-2 gap-2">
                       {CHECKOUT_STYLE_PRESETS.map((preset) => {
-                        const active =
-                          display.checkout_desktop_layout === preset.patch.checkout_desktop_layout &&
-                          display.checkout_brand_accent === preset.patch.checkout_brand_accent &&
-                          display.checkout_brand_color === (preset.patch.checkout_brand_color ?? null) &&
-                          display.checkout_surface_style === preset.patch.checkout_surface_style;
+                        const modified = Object.entries(preset.patch).filter(
+                          ([key, value]) => display[key as keyof SiteCheckoutDisplay] !== value,
+                        ).length;
+                        const sameLayout = display.checkout_desktop_layout === preset.patch.checkout_desktop_layout;
+                        const active = modified === 0;
                         return (
                           <Button
                             key={preset.id}
@@ -1285,7 +1254,7 @@ export function CheckoutStudio({
                                   {preset.name}
                                 </span>
                                 <span className="shrink-0 rounded bg-muted px-1 py-px text-[9.5px] font-medium text-muted-foreground">
-                                  {preset.tag}
+                                  {sameLayout && modified ? `已改 ${modified} 项` : preset.tag}
                                 </span>
                               </div>
                               <span className="truncate text-[10.5px] text-muted-foreground">
@@ -2313,16 +2282,30 @@ export function CheckoutStudio({
                           ))}
                         </div>
                       </div>
-                      <div className="flex flex-col gap-2.5">
+                      <p className="text-xs leading-relaxed text-muted-foreground">
+                        {effectiveAssetOwner.ownerType === "defaults"
+                          ? "图片单独保存，可用于预览。新站不会自动复制这些图片。"
+                          : "横幅、背景和客服码单独发布。选图后需确认，发布或移除立即生效。"}
+                        Logo、文案和样式随草稿保存。放弃草稿不会撤回已发布的图片。
+                      </p>
+                      {!assetsQuery.data && !assetsQuery.isFetching && (
+                        <div className="flex items-center gap-2 text-xs text-destructive" role="alert">
+                          未能读取素材版本。
+                          <Button type="button" variant="outline" size="xs" onClick={() => void assetsQuery.refetch()}>
+                            重新加载
+                          </Button>
+                        </div>
+                      )}
+                      <div key={ownerKey} className="flex flex-col gap-2.5">
                         <CheckoutAssetUploader
                           ownerType={effectiveAssetOwner.ownerType}
                           ownerId={effectiveAssetOwner.ownerId}
                           kind="banner"
                           ownVersion={ownAssets.banner_version}
                           effectiveVersion={effectiveAssets.banner_version}
-                          disabled={disabled}
-                          onUploaded={refreshAssets}
-                          onDeleted={refreshAssets}
+                          previewUrl={assetUrls.banner}
+                          disabled={disabled || !assetsQuery.data || assetsQuery.isFetching}
+                          onRefresh={refreshAssets}
                           bannerHeight={display.checkout_banner_height}
                           onBannerHeightChange={(h) => patch({ checkout_banner_height: h })}
                         />
@@ -2332,9 +2315,9 @@ export function CheckoutStudio({
                           kind="background"
                           ownVersion={ownAssets.background_version}
                           effectiveVersion={effectiveAssets.background_version}
-                          disabled={disabled}
-                          onUploaded={refreshAssets}
-                          onDeleted={refreshAssets}
+                          previewUrl={assetUrls.background}
+                          disabled={disabled || !assetsQuery.data || assetsQuery.isFetching}
+                          onRefresh={refreshAssets}
                           bgBlur={display.checkout_bg_blur}
                           onBgBlurChange={(b) => patch({ checkout_bg_blur: b })}
                           bgOverlay={display.checkout_bg_overlay}
@@ -2346,9 +2329,9 @@ export function CheckoutStudio({
                           kind="support_qr"
                           ownVersion={ownAssets.support_qr_version}
                           effectiveVersion={effectiveAssets.support_qr_version}
-                          disabled={disabled}
-                          onUploaded={refreshAssets}
-                          onDeleted={refreshAssets}
+                          previewUrl={assetUrls.support_qr}
+                          disabled={disabled || !assetsQuery.data || assetsQuery.isFetching}
+                          onRefresh={refreshAssets}
                           supportQrLabel={display.checkout_support_qr_label}
                           onSupportQrLabelChange={(label) =>
                             patch({ checkout_support_qr_label: label })
@@ -2486,12 +2469,14 @@ export function CheckoutStudio({
                     {/* Order & Amount toggles */}
                     <section className={sectionCls("order_meta")} data-inspector-section="order_meta">
                       <h3 className="text-xs font-semibold text-foreground">订单与金额展示</h3>
+                      <FieldDescription>
+                        隐藏商品名称或商家订单号只影响页面显示。持有付款链接的人仍可通过订单状态接口读取这两项。
+                      </FieldDescription>
                       <div className="flex flex-col gap-2">
                         {(
                           [
                             ["checkout_show_product_name", "显示商品名称"],
                             ["checkout_show_merchant_order_no", "显示商家订单号"],
-                            ["checkout_show_countdown", "显示支付倒计时"],
                             ["checkout_show_alipay_launch", "移动端显示「打开支付宝」按钮"],
                           ] as const
                         ).map(([key, label]) => (
@@ -2508,32 +2493,32 @@ export function CheckoutStudio({
                           </div>
                         ))}
                         <div className="flex flex-col gap-1.5 border-t border-border/60 pt-2">
-                          <div className="flex items-center justify-between gap-2">
-                            <FieldLabel htmlFor={`${idPrefix}-adj`} className="text-xs font-normal">
-                              显示尾数微调明细与提醒
-                            </FieldLabel>
+                          <Field orientation="horizontal">
+                            <FieldLabel htmlFor={`${idPrefix}-show-adj`}>显示自定义尾数说明</FieldLabel>
                             <Switch
-                              id={`${idPrefix}-adj`}
+                              id={`${idPrefix}-show-adj`}
                               checked={display.checkout_show_amount_adjustment}
                               disabled={disabled}
-                              onCheckedChange={(c) =>
-                                patch({ checkout_show_amount_adjustment: Boolean(c) })
-                              }
+                              onCheckedChange={(checked) => patch({ checkout_show_amount_adjustment: checked })}
                             />
-                          </div>
-                          {display.checkout_show_amount_adjustment && (
+                          </Field>
+                          <Field data-disabled={!display.checkout_show_amount_adjustment || disabled || undefined}>
+                            <FieldLabel htmlFor={`${idPrefix}-adj`}>尾数微调说明</FieldLabel>
                             <Input
-                              aria-label="尾数微调说明"
+                              id={`${idPrefix}-adj`}
                               value={display.checkout_adjustment_hint ?? ""}
-                              disabled={disabled}
+                              disabled={disabled || !display.checkout_show_amount_adjustment}
                               maxLength={CHECKOUT_TEXT_MAX_LENGTH}
-                              placeholder="留空默认「尾数微调 +{offset}」，支持 {amount} 与 {offset}"
+                              placeholder="可补充说明，支持 {amount} 与 {offset}"
                               className="h-8 text-xs"
                               onChange={(e) =>
                                 patch({ checkout_adjustment_hint: e.target.value || null })
                               }
                             />
-                          )}
+                            <FieldDescription>
+                              付款时始终显示倒计时和扫码指引。应付金额有调整时，同时显示原价和差额。
+                            </FieldDescription>
+                          </Field>
                         </div>
                       </div>
                     </section>
@@ -2574,33 +2559,30 @@ export function CheckoutStudio({
                         </Field>
                       </div>
                       <div className="flex flex-col gap-1.5 border-t border-border/60 pt-2">
-                        <div className="flex items-center justify-between gap-2">
-                          <FieldLabel htmlFor={`${idPrefix}-instr-sw`} className="text-xs font-normal">
-                            显示扫码指引说明
-                          </FieldLabel>
+                        <Field orientation="horizontal">
+                          <FieldLabel htmlFor={`${idPrefix}-show-instr`}>显示自定义扫码指引</FieldLabel>
                           <Switch
-                            id={`${idPrefix}-instr-sw`}
+                            id={`${idPrefix}-show-instr`}
                             checked={display.checkout_show_payment_instructions}
                             disabled={disabled}
-                            onCheckedChange={(c) =>
-                              patch({ checkout_show_payment_instructions: Boolean(c) })
-                            }
+                            onCheckedChange={(checked) => patch({ checkout_show_payment_instructions: checked })}
                           />
-                        </div>
-                        {display.checkout_show_payment_instructions && (
+                        </Field>
+                        <Field data-disabled={!display.checkout_show_payment_instructions || disabled || undefined}>
+                          <FieldLabel htmlFor={`${idPrefix}-instr`}>扫码指引</FieldLabel>
                           <Textarea
+                            id={`${idPrefix}-instr`}
                             rows={2}
-                            aria-label="扫码指引"
                             value={display.checkout_payment_instructions ?? ""}
-                            disabled={disabled}
+                            disabled={disabled || !display.checkout_show_payment_instructions}
                             maxLength={CHECKOUT_TEXT_MAX_LENGTH}
-                            placeholder="留空使用默认指引，可使用 {amount} 插入应付金额"
+                            placeholder="补充在系统指引下方，可使用 {amount} 插入应付金额"
                             className="text-xs"
                             onChange={(e) =>
                               patch({ checkout_payment_instructions: e.target.value || null })
                             }
                           />
-                        )}
+                        </Field>
                       </div>
                     </section>
 
@@ -3328,7 +3310,7 @@ export function CheckoutStudio({
             <CheckoutPreviewFrame
               display={display}
               orderState={previewState}
-              viewport="desktop"
+              viewport={viewport}
               zoomMode="100"
               theme={previewTheme}
               locale={previewLocale}
