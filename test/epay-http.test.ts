@@ -151,6 +151,13 @@ test("V1 and V2 normal entry points authenticate, replay once and isolate orders
 test("invalid signatures, stale timestamps, duplicate fields and conflicting native numbers create no compatibility orders", async () => {
   const f = await fixture();
   try {
+    for (const path of ["/mapi.php", "/api/pay/create"]) {
+      const response = await f.send(path, { param: "中".repeat(2048) });
+      assert.equal(response.status, 200);
+      const body = await response.json() as { code: number; msg: string };
+      assert.equal(body.code, -1);
+      assert.match(body.msg, /表单编码后不能超过 16 KiB/);
+    }
     const signed = f.parameters(f.first.credentials, "epay_v2", { type: "alipay", method: "jump", out_trade_no: "invalid-signature", name: "item", money: "1.00", notify_url: merchantOrigin + "/notify" });
     for (const parameters of [{ ...signed, money: "2.00" }, { ...signed, timestamp: "1000000000" }]) {
       assert.equal((await (await f.send("/api/pay/create", parameters)).json() as { code: number }).code, -1);
@@ -427,6 +434,14 @@ test("complete configuration downloads bind both versions, remain available whil
       if (protocol === "epay_v2") assert.match(values.EPAY_MERCHANT_PRIVATE_KEY!, /^[A-Za-z0-9+/]+=*$/);
       assert.ok(!text.includes(f.second.apiSecret));
       assert.ok(!text.includes(f.second.credentials.v1Key!));
+
+      const sharedPath = await request({ ...base, protocol,
+        notify_url: merchantOrigin + "/cb?phase=notify", return_url: merchantOrigin + "/cb?phase=return" });
+      assert.equal(sharedPath.status, protocol === "native" ? 200 : 422);
+      if (protocol !== "native") {
+        const response = await sharedPath.json() as { error: { fields: { return_url: string } } };
+        assert.match(response.error.fields.return_url, /不同路径/);
+      }
     }
     assert.equal((await request({ ...base, protocol: "epay_v1", epay_revision: config.revision })).status, 409);
     const quotedUrl = await request({ ...base, protocol: "epay_v1", notify_url: merchantOrigin + '/notify"quoted', return_url: merchantOrigin + '/return"quoted' });

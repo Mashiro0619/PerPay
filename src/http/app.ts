@@ -5,6 +5,7 @@ import { siteOverview } from "./site-overview.ts";
 import { instanceDisplayInputSchema, isProductionProvider } from "../settings/model.ts";
 import { SiteError, type SiteStore } from "../sites/store.ts";
 import { registerEpayRoutes } from "../epay/http.ts";
+import { EpayProtocolError } from "../epay/protocol.ts";
 import { Readable } from "node:stream";
 import type { MaintenanceController } from "../maintenance/controller.ts";
 import { MaintenanceError, maintenanceRequestSchema } from "../maintenance/model.ts";
@@ -1341,7 +1342,17 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   );
 
   registerEpayRoutes(app, dependencies, {
-    adminSession, financialWrite, readJson, readBody: readBodyLimited,
+    adminSession, financialWrite, readJson,
+    async readBody(context, maximumBytes) {
+      try {
+        return await readBodyLimited(context, maximumBytes);
+      } catch (error) {
+        if (error instanceof HttpApiError && error.code === "request_body_too_large") {
+          throw new EpayProtocolError("invalid_parameter", `表单编码后不能超过 ${maximumBytes / 1024} KiB，请缩短地址或透传参数。`);
+        }
+        throw error;
+      }
+    },
     audit: context => {
       if (dependencies.demoMode) throw new HttpApiError(403, "demo_read_only", "当前操作不可用。");
       requireCurrentSession(context, dependencies.identity);
