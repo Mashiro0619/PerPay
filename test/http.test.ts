@@ -1,5 +1,6 @@
 import { readCheckoutInitial } from "./checkout-view-fixture.ts";
 import assert from "node:assert/strict";
+import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import fs, { mkdtempSync, rmSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -1633,6 +1634,31 @@ describe("order HTTP contract", () => {
         { headers: { "if-none-match": stylesheet.headers.get("etag")! } },
       );
       assert.equal(notModified.status, 304);
+      const raw = Buffer.from(await stylesheet.arrayBuffer());
+      const etags = new Set([stylesheet.headers.get("etag")]);
+      for (const [accept, coding] of [["gzip, br", "br"], ["br;q=0, gzip", "gzip"]] as const) {
+        const compressed = await app.request(WEB_ASSET_URLS.checkoutStylesheet, {
+          headers: { "accept-encoding": accept, "if-none-match": stylesheet.headers.get("etag")! },
+        });
+        assert.equal(compressed.status, 200);
+        assert.equal(compressed.headers.get("vary"), "Accept-Encoding");
+        assert.equal(compressed.headers.get("content-encoding"), coding);
+        const body = Buffer.from(await compressed.arrayBuffer());
+        assert.ok(body.length < raw.length);
+        assert.deepEqual(coding === "br" ? brotliDecompressSync(body) : gunzipSync(body), raw);
+        const etag = compressed.headers.get("etag")!;
+        etags.add(etag);
+        const cached = await app.request(WEB_ASSET_URLS.checkoutStylesheet, {
+          headers: { "accept-encoding": accept, "if-none-match": etag },
+        });
+        assert.equal(cached.status, 304);
+        assert.equal(cached.headers.get("vary"), "Accept-Encoding");
+      }
+      assert.equal(etags.size, 3);
+      const unsupported = await app.request(WEB_ASSET_URLS.checkoutScript, {
+        headers: { "accept-encoding": "*;q=0" },
+      });
+      assert.equal(unsupported.status, 406);
 
       const closeTarget = `/api/v1/orders/${createdBody.data.order_id}/actions/close`;
       const closed = await app.request(closeTarget, {

@@ -173,7 +173,7 @@ import {
 } from "../checkout-themes/index.ts";
 import { CHECKOUT_ASSET_RULES, isCheckoutAssetKind } from "../shared/checkout-asset.ts";
 import { CollectionCodeRenderError, CollectionCodeSvgCache } from "./web/collection-code.ts";
-import { WEB_ASSET_PATHS, WEB_ASSET_URLS, webAsset } from "./web/assets.ts";
+import { WEB_ASSET_PATHS, WEB_ASSET_URLS, selectWebAsset, webAsset } from "./web/assets.ts";
 import { loadAdminFrontend } from "./web/admin.ts";
 import { type HttpErrorCode } from "./error-codes.ts";
 import { systemAnalytics } from "./system-analytics.ts";
@@ -623,16 +623,18 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     app.get(path, (context) => {
       const asset = webAsset(path);
       if (!asset) throw new HttpApiError(404, "asset_not_found", "静态资源不存在");
-      if (context.req.header("if-none-match") === asset.etag) {
-        context.header("etag", asset.etag);
-        context.header("cache-control", "public, max-age=31536000, immutable");
+      context.header("vary", "Accept-Encoding");
+      const selected = selectWebAsset(asset, context.req.header("accept-encoding"));
+      if (!selected) return context.body(null, 406);
+      context.header("etag", selected.etag);
+      context.header("cache-control", "public, max-age=31536000, immutable");
+      if (selected.encoding) context.header("content-encoding", selected.encoding);
+      if (context.req.header("if-none-match") === selected.etag) {
         return context.body(null, 304);
       }
       context.header("content-type", asset.contentType);
-      context.header("etag", asset.etag);
-      context.header("cache-control", "public, max-age=31536000, immutable");
-      if (typeof asset.body === "string") return context.body(asset.body);
-      return context.body(asset.body);
+      if (typeof selected.body === "string") return context.body(selected.body);
+      return context.body(selected.body);
     });
   }
 
