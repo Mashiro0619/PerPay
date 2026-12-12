@@ -9,7 +9,7 @@ import {
   RefreshCwIcon,
   ZapIcon,
 } from "lucide-react";
-import { api, refreshOperationalData, result, type AdminTestPaymentOrder } from "@/api/client";
+import { api, refreshOperationalData, result, type AdminOrderDetail, type AdminTestPaymentOrder } from "@/api/client";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button, ButtonBusyContent } from "@/components/ui/button";
 import {
@@ -31,16 +31,42 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
-import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
 import { useWorkspace } from "@/context/workspace";
-import { money, parseAmount, preciseDateTime, safeCheckoutUrl } from "@/lib/format";
+import { money, parseAmount, preciseDateTime } from "@/lib/format";
 import { useOperationKey } from "@/lib/idempotency";
 import { scopedPath } from "@/lib/scope";
 import { createTestPayment, fetchOrderDetail, orderCheckoutRedirectUrl } from "@/lib/site-api";
 import { CopyText } from "./copy-text";
 
 const PRESET_AMOUNTS = ["0.01", "0.10", "1.00", "5.00"] as const;
+export const TEST_PAYMENT_DESCRIPTION =
+  "用小额实付验证收银台和自动查账。付款后不会自动退款，测试订单不发送商户回调。";
+
+function paymentFeedback(order: AdminOrderDetail | AdminTestPaymentOrder, failed: boolean) {
+  if (failed) {
+    return { title: "暂时无法获取最新状态", detail: "请刷新状态或查看订单详情。若已付款，请勿重复支付。" };
+  }
+  if (order.payment.status === "CONFIRMED") {
+    if (order.payment.basis === "MANUAL") {
+      return { title: "已人工确认收款", detail: "管理员已关联收款流水，这笔订单未验证自动匹配。" };
+    }
+    if (order.payment.basis === "INFERRED") {
+      return { title: "收款已自动确认", detail: "系统已将支付宝流水自动匹配到这笔订单。" };
+    }
+    return { title: "收款已确认", detail: "请在订单详情核对确认方式和收款流水。" };
+  }
+  if (order.payment.status === "DISPUTED") {
+    return { title: "收款确认已撤销", detail: "请进入订单详情核对原关联流水，切勿重复付款。" };
+  }
+  if (order.checkout.status !== "OPEN") {
+    return {
+      title: order.checkout.status === "EXPIRED" ? "收银台已过期" : "收银台已关闭",
+      detail: "如已转账，请刷新状态或进入订单详情核对。",
+    };
+  }
+  return { title: "等待付款确认", detail: "请按收银台应付金额付款。此处每 5 秒刷新订单状态。" };
+}
 
 export function TestPaymentForm({
   defaultSiteId,
@@ -87,10 +113,11 @@ export function TestPaymentForm({
   const [submitting, setSubmitting] = useState(false);
   const [manualRefreshing, setManualRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [created, setCreated] = useState<AdminTestPaymentOrder | null>(null);
+  const [testPayment, setTestPayment] = useState<{ order: AdminTestPaymentOrder; scope: string | null } | null>(null);
   const lastTerminalRef = useRef<string | null>(null);
 
-  const targetScope = siteId ? selectedSite : null;
+  const created = testPayment?.order;
+  const targetScope = testPayment?.scope ?? null;
   const pollQuery = useQuery({
     queryKey: ["test-payment-status", targetScope ?? "all", created?.order_id ?? null],
     enabled: Boolean(created),
@@ -177,9 +204,8 @@ export function TestPaymentForm({
     try {
       const testPaymentId = getOpKey({ selectedSite, cents, nonce });
       const res = await createTestPayment(siteId, selectedSite, testPaymentId, cents);
-      setCreated(res.data);
+      setTestPayment({ order: res.data, scope: siteId ? selectedSite : null });
       getOpKey.reset();
-      toast.add({ title: "测试收款订单已创建", type: "success" });
       await refreshOperationalData();
     } catch (err) {
       setError(err instanceof Error ? err.message : "创建测试订单失败。");
@@ -190,13 +216,10 @@ export function TestPaymentForm({
   };
 
   if (created && liveOrder) {
-    const rawUrl = (created as { checkout_url?: string }).checkout_url;
-    const checkoutHref =
-      (rawUrl ? safeCheckoutUrl(rawUrl) : null) ??
-      orderCheckoutRedirectUrl(targetScope, created.order_id);
+    const checkoutHref = orderCheckoutRedirectUrl(targetScope, created.order_id);
     const confirmed = liveOrder.payment.status === "CONFIRMED";
     const disputed = liveOrder.payment.status === "DISPUTED";
-    const canPay = liveOrder.payment.status === "UNPAID" && liveOrder.checkout.status === "OPEN";
+    const canPay = !pollQuery.isError && liveOrder.payment.status === "UNPAID" && liveOrder.checkout.status === "OPEN";
     const accountLabel =
       liveOrder.alipay_account_name ??
       accounts.find((a) => a.id === liveOrder.alipay_account_id)?.name ??
@@ -205,31 +228,9 @@ export function TestPaymentForm({
     const receivedCents = liveOrder.payment.received_amount_cents;
     const orderHref = scopedPath(`/orders/${encodeURIComponent(created.order_id)}`, targetScope);
 
-    const statusTitle = confirmed
-      ? "收款已自动确认"
-      : disputed
-        ? "收款存在异常，需要核对"
-        : liveOrder.checkout.status === "EXPIRED"
-          ? "收银台已过期"
-          : liveOrder.checkout.status === "CLOSED"
-            ? "收银台已关闭"
-            : pollQuery.isError
-              ? "状态轮询暂时失败"
-              : "等待付款确认";
-    const statusDesc = confirmed
-      ? "支付宝流水已自动匹配并入账，后台统计与订单列表已同步刷新。"
-      : disputed
-        ? "请进入订单详情核对实收金额与流水记录，切勿重复付款。"
-        : pollQuery.isError
-          ? "无法获取最新订单状态，系统将继续重试；也可点击下方按钮进入订单详情手动查看。"
-          : canPay
-            ? "打开收银台完成小额扫码，此处每 5 秒自动检测入账结果。"
-            : "当前收银台已结束；如已转账请点击刷新或进入订单详情核对。";
-    const StatusIcon = confirmed
-      ? CheckCircle2Icon
-      : disputed || pollQuery.isError
-        ? AlertCircleIcon
-        : Clock3Icon;
+    const { title, detail } = paymentFeedback(liveOrder, pollQuery.isError);
+    const needsReview = disputed || pollQuery.isError;
+    const StatusIcon = needsReview ? AlertCircleIcon : confirmed ? CheckCircle2Icon : Clock3Icon;
 
     const actions = (
       <>
@@ -238,7 +239,7 @@ export function TestPaymentForm({
           variant="ghost"
           onClick={() => {
             lastTerminalRef.current = null;
-            setCreated(null);
+            setTestPayment(null);
             setNonce((n) => n + 1);
           }}
         >
@@ -273,14 +274,14 @@ export function TestPaymentForm({
     );
 
     return (
-      <div className="flex flex-col gap-4">
-        <Alert role="status" variant={disputed ? "destructive" : "default"}>
+      <div className="flex min-w-0 flex-col gap-4">
+        <Alert role="status" variant={needsReview ? "destructive" : "default"}>
           <StatusIcon
             aria-hidden="true"
-            className={confirmed ? "text-success-foreground" : undefined}
+            className={confirmed && !needsReview ? "text-success-foreground" : undefined}
           />
-          <AlertTitle>{statusTitle}</AlertTitle>
-          <AlertDescription>{statusDesc}</AlertDescription>
+          <AlertTitle>{title}</AlertTitle>
+          <AlertDescription>{detail}</AlertDescription>
         </Alert>
 
         <div className="flex flex-col gap-2 rounded-lg border bg-muted/30 p-4">
@@ -292,28 +293,28 @@ export function TestPaymentForm({
           </div>
           {liveOrder.payable_amount_cents !== liveOrder.requested_amount_cents && (
             <p className="text-xs text-muted-foreground tabular-nums">
-              原始金额 {money(liveOrder.requested_amount_cents)}，已自动分配防重应付尾数
+              测试金额 {money(liveOrder.requested_amount_cents)}，系统已调整尾数以区分订单。
             </p>
           )}
           {receivedCents !== null && (
             <div className="flex items-center justify-between gap-2 text-xs tabular-nums">
-              <span className="text-muted-foreground">实收金额</span>
+              <span className="text-muted-foreground">{disputed ? "原关联金额" : "实收金额"}</span>
               <span className="font-medium text-foreground">{money(receivedCents)}</span>
             </div>
           )}
           <div className="flex items-center justify-between gap-2 text-xs">
-            <span className="text-muted-foreground">收款账号</span>
+            <span className="shrink-0 text-muted-foreground">收款账号</span>
             <span className="truncate font-medium text-foreground">{accountLabel}</span>
           </div>
-          <div className="flex items-center justify-between gap-2 text-xs">
+          <div className="flex items-start justify-between gap-2 text-xs">
             <span className="shrink-0 text-muted-foreground">商户单号</span>
-            <CopyText subtle value={liveOrder.merchant_order_no} label="商户单号" />
+            <CopyText subtle wrap value={liveOrder.merchant_order_no} label="商户单号" />
           </div>
           <div className="mt-1 flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2 text-xs text-muted-foreground">
             <span className="tabular-nums">
               {pollQuery.dataUpdatedAt > 0
-                ? `最近检测：${preciseDateTime(new Date(pollQuery.dataUpdatedAt).toISOString())}`
-                : "准备检测状态…"}
+                ? `上次更新 ${preciseDateTime(new Date(pollQuery.dataUpdatedAt).toISOString())}`
+                : pollQuery.isError ? "尚未取得最新状态" : "正在获取状态…"}
             </span>
             <Button
               type="button"
@@ -490,12 +491,10 @@ export function TestPaymentDialog() {
         if (!open && !submitting) closeTestPayment();
       }}
     >
-      <DialogContent data-private-surface="" className="sm:max-w-md">
+      <DialogContent data-private-surface="" className="grid-cols-1 sm:max-w-md">
         <DialogHeader className="min-w-0 pr-8">
           <DialogTitle className="leading-snug">发起测试收款</DialogTitle>
-          <DialogDescription>
-            创建一笔小额订单，验证收银台展示、查账自动匹配与回调通知链路。
-          </DialogDescription>
+          <DialogDescription>{TEST_PAYMENT_DESCRIPTION}</DialogDescription>
         </DialogHeader>
         <TestPaymentForm
           key={`${sessionKey}-${testPaymentSiteId ?? ""}`}

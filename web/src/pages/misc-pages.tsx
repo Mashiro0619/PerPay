@@ -1,7 +1,7 @@
 import { Link, useNavigate } from "react-router";
 import { ArrowLeftIcon, CompassIcon } from "lucide-react";
 import { PageShell } from "@/components/page-header";
-import { TestPaymentForm } from "@/components/test-payment-dialog";
+import { TEST_PAYMENT_DESCRIPTION, TestPaymentForm } from "@/components/test-payment-dialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -19,9 +19,7 @@ export function TestPaymentPage() {
         <Card className="bg-card shadow-xs">
           <CardHeader className="border-b border-border/75">
             <CardTitle>新建测试订单</CardTitle>
-            <CardDescription>
-              创建一笔小额订单（¥0.01 至 ¥100.00），验证收银台、支付宝自动查账与回调链路。
-            </CardDescription>
+            <CardDescription>{TEST_PAYMENT_DESCRIPTION}</CardDescription>
           </CardHeader>
           <CardContent>
             <TestPaymentForm />

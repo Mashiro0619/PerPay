@@ -512,6 +512,39 @@ describe("pre-release audit UI regressions", () => {
     expect(createSpy.mock.calls[0]![1]).toBe("site_101");
   });
 
+  it.each([
+    ["MANUAL", "已人工确认收款"],
+    ["INFERRED", "收款已自动确认"],
+  ] as const)("reports the actual confirmation basis for a %s test payment", async (basis, title) => {
+    const user = userEvent.setup();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    vi.spyOn(siteApi, "createTestPayment").mockResolvedValue({
+      data: {
+        ...baseOrder,
+        return_url: null,
+        checkout: { ...baseOrder.checkout, token: "test", state_url: "/test", checkout_url: "/checkout/test" },
+        alipay_account_id: "acc_1",
+        alipay_account_name: "测试账号",
+      },
+    });
+    vi.spyOn(siteApi, "fetchOrderDetail").mockResolvedValue({
+      data: {
+        ...baseOrder,
+        payment: { status: "CONFIRMED", basis, received_amount_cents: 101 },
+        received_amount_cents: 101,
+      },
+    });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter><TestPaymentForm defaultSiteId="site_1" /></MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await user.click(screen.getByRole("button", { name: "创建测试订单" }));
+    expect(await screen.findByText(title)).toBeInTheDocument();
+    expect(screen.queryByText("打开收银台")).not.toBeInTheDocument();
+    expect(screen.queryByText(/统计与订单列表已同步刷新/)).not.toBeInTheDocument();
+  });
+
   it("uses read-only GET (not POST /check) when manually refreshing during BFCache revalidation and shows offline notice when restoring offline", async () => {
     const requests: Array<{ url: string; method: string }> = [];
     let resolveRestore!: (res: Response) => void;

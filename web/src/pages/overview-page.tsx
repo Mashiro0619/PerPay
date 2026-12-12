@@ -441,7 +441,7 @@ export function OverviewPage() {
                 done: false,
                 current: hasReadyAccount && sites.length > 0,
                 title: "发起一笔测试收款",
-                desc: "用 ¥0.01 小额订单验证扫码收银台、查账入账与回调链路。",
+                desc: "用小额实付验证收银台和自动查账。验证回调请从业务网站下单。",
                 cta: "发起测试收款",
                 onClick: () => openTestPayment(),
                 disabled: !hasReadyAccount || sites.length === 0,
