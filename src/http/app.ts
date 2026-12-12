@@ -714,9 +714,9 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     let initialError: CheckoutPageInitialError | null = null;
     let status: 200 | 404 | 503 = 200;
     try {
-      checkout = publicCheckout(dependencies, token);
-      captureCheckoutAuditContext(dependencies, token);
-      if (checkout.paymentInstructions !== null) requirePaymentEntryReady(dependencies, dependencies.orders.publicCheckoutOrderId(token));
+      const snapshot = publicCheckout(dependencies, token);
+      checkout = snapshot.checkout;
+      if (checkout.paymentInstructions !== null) requirePaymentEntryReady(dependencies, snapshot.alipayAccountId);
     } catch (error) {
       if (error instanceof OrderError) {
         if (error.code === "checkout_not_found") {
@@ -787,12 +787,11 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
         1,
       );
     }
-    const checkout = publicCheckout(dependencies, context.req.param("token"));
-    captureCheckoutAuditContext(dependencies, context.req.param("token"));
+    const { checkout, alipayAccountId } = publicCheckout(dependencies, context.req.param("token"));
     if (checkout.paymentInstructions === null) {
       throw new HttpApiError(404, "checkout_code_not_found", "收款码不可用");
     }
-    requirePaymentEntryReady(dependencies, dependencies.orders.publicCheckoutOrderId(context.req.param("token")));
+    requirePaymentEntryReady(dependencies, alipayAccountId);
     let svg: string;
     try {
       svg = collectionCodeCache.render(checkout.paymentInstructions.collectionCodePayload, {
@@ -2412,16 +2411,15 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     }
     await readJson(context, emptyObjectSchema, 1024);
     const token = context.req.param("token");
-    let checkout = publicCheckout(dependencies, token);
-    captureCheckoutAuditContext(dependencies, token);
-    const orderId = dependencies.orders.publicCheckoutOrderId(token);
+    const { orderId, alipayAccountId, checkout: beforeCheck } = publicCheckout(dependencies, token);
+    let checkout = beforeCheck;
     let verification = dependencies.checkoutVerification?.(orderId);
     if (checkout.checkout.status === "OPEN" && checkout.payment.status === "UNPAID") {
-      requirePaymentEntryReady(dependencies, orderId);
+      requirePaymentEntryReady(dependencies, alipayAccountId);
       if (!dependencies.requestCheckoutVerification) throw new HttpApiError(503, "system_not_ready", "暂时无法发起付款核实");
       try { verification = dependencies.requestCheckoutVerification(orderId); }
       catch { throw new HttpApiError(503, "system_not_ready", "付款核实暂时不可用，请稍后重试"); }
-      checkout = publicCheckout(dependencies, token);
+      checkout = publicCheckout(dependencies, token).checkout;
     }
     const pending = checkout.checkout.status === "OPEN" && checkout.payment.status === "UNPAID" && verification && !["COMPLETED", "FAILED"].includes(verification.state);
     if (pending && verification) context.header("retry-after", String(Math.max(1, verification.retry_after_seconds)));
@@ -2438,10 +2436,9 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
         1,
       );
     }
-    const checkout = publicCheckout(dependencies, context.req.param("token"));
-    captureCheckoutAuditContext(dependencies, context.req.param("token"));
-    if (checkout.paymentInstructions !== null) requirePaymentEntryReady(dependencies, dependencies.orders.publicCheckoutOrderId(context.req.param("token")));
-    const verification = dependencies.checkoutVerification?.(dependencies.orders.publicCheckoutOrderId(context.req.param("token")));
+    const { checkout, orderId, alipayAccountId } = publicCheckout(dependencies, context.req.param("token"));
+    if (checkout.paymentInstructions !== null) requirePaymentEntryReady(dependencies, alipayAccountId);
+    const verification = dependencies.checkoutVerification?.(orderId);
     return context.json({ data: { ...serializePublicCheckout(checkout), ...(verification ? {verification} : {}) } });
   });
 
@@ -3657,12 +3654,11 @@ function confirmationFreshness(
   };
 }
 
-function requirePaymentEntryReady(dependencies: AppDependencies, orderId?: string): void {
+function requirePaymentEntryReady(dependencies: AppDependencies, alipayAccountId?: string): void {
   requirePaymentDatabaseReady(dependencies);
   requirePaymentBackgroundReady(dependencies);
-  if (orderId && dependencies.accountHealth) {
-    const order = dependencies.orders.adminGet(orderId);
-    const health = dependencies.accountHealth(order.alipayAccountId);
+  if (alipayAccountId && dependencies.accountHealth) {
+    const health = dependencies.accountHealth(alipayAccountId);
     const age = health.lastSuccessAt === null ? Infinity : (dependencies.clock?.() ?? Date.now()) - health.lastSuccessAt;
     const maximum = currentRuntimeStatus(dependencies).maximumSuccessAgeMilliseconds ?? 0;
     const hasBlockingError = health.lastErrorCode !== null && health.lastErrorCode !== "compensation_continuation";
@@ -5173,13 +5169,21 @@ function administratorEndpoint(context: Context<AppEnvironment>, suffix: string)
   return "/api/admin/v1" + (clientId ? "/sites/" + encodeURIComponent(clientId) : "") + suffix;
 }
 
-function publicCheckout(dependencies: AppDependencies, token: string): PublicCheckoutProjection {
-  const checkout = dependencies.orders.publicCheckout(token);
-  if (!checkout.returnUrl || !dependencies.database.read(hasEpaySchema)) return checkout;
-  const orderId = dependencies.orders.publicCheckoutOrderId(token);
-  if (!dependencies.database.read(connection => readEpayOrder(connection, orderId))) return checkout;
-  return { ...checkout, returnUrl: new URL(
+function publicCheckout(dependencies: AppDependencies, token: string) {
+  const snapshot = dependencies.orders.publicCheckoutContext(token);
+  const { checkout, orderId } = snapshot;
+  const scope = currentAuditContext();
+  if (scope) {
+    scope.siteId = snapshot.siteId;
+    scope.siteName = snapshot.siteName;
+    scope.subjectType = "order";
+    scope.subjectId = orderId;
+  }
+  if (!checkout.returnUrl || !dependencies.database.read(hasEpaySchema)) return snapshot;
+  if (!dependencies.database.read(connection => readEpayOrder(connection, orderId))) return snapshot;
+  const returnUrl = new URL(
     `/api/public/v1/checkouts/${encodeURIComponent(token)}/return`,
     dependencies.config.publicOrigin,
-  ).href };
+  ).href;
+  return { ...snapshot, checkout: { ...checkout, returnUrl } };
 }

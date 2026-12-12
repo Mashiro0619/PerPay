@@ -203,6 +203,7 @@ export function CheckoutApp({
         now: initial.serverTime,
         suspended: false,
         busy: false,
+        reviewing: false,
         unavailable: false,
         feedback: "",
         message: "",
@@ -359,14 +360,17 @@ export function CheckoutApp({
       state.qrAvailable &&
       !initial.qrUrl,
   );
-  const canPay =
+  const openPayment =
     state.initialized &&
     !state.revalidatingAfterRestore &&
     state.visual === "UNPAID" &&
     !state.suspended &&
     !!order?.payment_instructions &&
-    state.qrAvailable &&
     (!!initial.qrUrl || isPreviewLoadingQr);
+  const reviewing = openPayment && state.reviewing;
+  const paymentPaused = openPayment && (state.unavailable || !state.qrAvailable);
+  const canPay = openPayment && !reviewing && !paymentPaused;
+  const showQrBlock = canPay || (paymentPaused && expanded);
   const directLaunchUrl = order?.payment_instructions?.collection_code_payload
     ? alipayQrLaunchUrl(order.payment_instructions.collection_code_payload)
     : null;
@@ -463,22 +467,16 @@ export function CheckoutApp({
   useEffect(() => {
     if (!canPay) {
       launchToken.current += 1;
-      setExpanded(false);
+      if (!paymentPaused) setExpanded(false);
       setQrFailed(false);
       setLaunchingAlipay(false);
       setLaunchHint("");
-      if (wasExpanded.current) heading.current?.focus();
+      if (wasExpanded.current && !paymentPaused) heading.current?.focus();
     } else if (qrFailed && wasExpanded.current) {
       qrRetryButton.current?.focus();
     }
-    wasExpanded.current = canPay && expanded;
-  }, [canPay, expanded, qrFailed]);
-  useEffect(() => {
-    if (state.unavailable) {
-      launchToken.current += 1;
-      setLaunchingAlipay(false);
-    }
-  }, [state.unavailable]);
+    wasExpanded.current = showQrBlock && expanded;
+  }, [canPay, expanded, paymentPaused, qrFailed, showQrBlock]);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -537,16 +535,17 @@ export function CheckoutApp({
     document.title = messages.pageTitle(subject, systemName);
   }, [isPreview, state.visual, order, showMerchantOrderNo, copy.heading, systemName, messages]);
 
+  const paidAmount = state.visual === "CONFIRMED" ? order?.payment.received_amount_cents : null;
   const cents =
     order?.payment_instructions?.payable_amount_cents ??
-    order?.payment.received_amount_cents ??
+    paidAmount ??
     order?.requested_amount_cents ??
     0;
   const formattedAmount = checkoutMoney(cents);
   const amountIntegerDigits = Math.floor(cents / 100).toString().length;
   const amountLabel = order?.payment_instructions
     ? messages.amountLabels.payable
-    : order?.payment.received_amount_cents != null
+    : paidAmount != null
       ? messages.amountLabels.paid
       : messages.amountLabels.order;
   const adjustmentCents = order?.payment_instructions
@@ -666,7 +665,7 @@ export function CheckoutApp({
           ? "warning"
           : "neutral";
 
-  const terminalIcon = order && !canPay && !awaitingStartup ? (
+  const terminalIcon = order && !openPayment && !awaitingStartup ? (
     <div className="checkout-state-icon" data-tone={stateTone} aria-hidden="true">
       {state.visual === "CONFIRMED" ? (
         <CheckCircle2 />
@@ -684,13 +683,17 @@ export function CheckoutApp({
     ? messages.loadingHeading
     : state.suspended
       ? messages.suspendedHeading
-      : canPay && display.pay_heading
-        ? display.pay_heading
-        : copy.heading;
+      : paymentPaused
+        ? messages.suspendedHeading
+        : reviewing
+          ? messages.actions.reviewPayment
+          : canPay && display.pay_heading
+            ? display.pay_heading
+            : copy.heading;
 
   const statusDetail =
     state.visual === "CONFIRMED"
-      ? (display.confirmed_detail ?? copy.detail)
+      ? [copy.detail, display.confirmed_detail].filter(Boolean).join(" ")
       : state.visual === "EXPIRED"
         ? (display.show_expired_detail ? (display.expired_detail ?? copy.detail) : "")
         : state.visual === "DISPUTED"
@@ -701,7 +704,7 @@ export function CheckoutApp({
               ? (initial.notFoundDetail ?? copy.detail)
               : copy.detail;
 
-  const showStatusBadge = !(canPay && order && !showCountdown);
+  const showStatusBadge = !openPayment || (canPay && showCountdown);
   const countdownUrgent = Boolean(
     canPay && order && showCountdown && remaining > 0 && remaining < 60,
   );
@@ -835,9 +838,9 @@ export function CheckoutApp({
     }
   }
 
-  const desktopQueryIsPrimary = canPay && !returnUrl;
+  const desktopQueryIsPrimary = openPayment && !returnUrl;
   const hasActions = Boolean(canLaunchAlipay || retryAllowed || returnUrl);
-  const isTerminalOrder = Boolean(order && !canPay && !awaitingStartup);
+  const isTerminalOrder = Boolean(order && !openPayment && !awaitingStartup);
   const terminalNoteText = isTerminalOrder
     ? state.suspended
       ? messages.suspendedDetail
@@ -913,8 +916,9 @@ export function CheckoutApp({
       : null;
 
   const isPrimaryMobileQuery =
-    (!order && !returnUrl) || (canPay && !canLaunchAlipay);
+    (!order && !returnUrl) || (openPayment && !canLaunchAlipay);
   const queryOpenLabel = display.query_button_label ?? messages.actions.queryOpen;
+  const actionFeedback = launchHint || state.feedback;
 
   const actionsContent = hasActions && (
     <div
@@ -927,6 +931,11 @@ export function CheckoutApp({
             : "md:mx-auto md:max-w-[16rem]",
       )}
     >
+      {reviewing && !paymentPaused && (
+        <p className="checkout-review-feedback" role="status" data-checkout-action-feedback>
+          {state.feedback || messages.controller.syncing}
+        </p>
+      )}
       {returnUrl && (
         <div
           className={cn(
@@ -1024,7 +1033,7 @@ export function CheckoutApp({
           {retryAllowed &&
             (state.initialized ? (
               <Button
-                key={!order ? "missing-retry" : canPay ? "open-query" : "terminal-refresh"}
+                key={!order ? "missing-retry" : openPayment ? "open-query" : "terminal-refresh"}
                 variant={isPrimaryMobileQuery ? "default" : canPay && canLaunchAlipay ? "outline" : "secondary"}
                 size="lg"
                 className={cn(
@@ -1050,7 +1059,7 @@ export function CheckoutApp({
                 )}
                 {!order
                   ? messages.actions.retryOrder
-                  : canPay
+                  : openPayment && !reviewing && (!paymentPaused || state.unavailable)
                     ? queryOpenLabel
                     : state.visual === "DISPUTED"
                       ? messages.actions.queryDisputed
@@ -1073,9 +1082,34 @@ export function CheckoutApp({
                 {messages.actions.reloadPage}
               </a>
             ))}
+          {reviewing && !paymentPaused && (
+            <Button
+              type="button"
+              variant="outline"
+              size="lg"
+              className="checkout-query-action h-auto min-h-9 w-full rounded-lg py-1.5 text-sm"
+              onClick={controller.returnToPayment}
+            >
+              <QrCode aria-hidden="true" data-icon="inline-start" />
+              {messages.actions.resumePayment}
+            </Button>
+          )}
         </div>
       )}
     </div>
+  );
+
+  const feedback = !reviewing && (
+    <p
+      className={cn(
+        "checkout-action-feedback text-center text-sm text-muted-foreground",
+        !actionFeedback && "sr-only",
+      )}
+      role="status"
+      data-checkout-action-feedback
+    >
+      {actionFeedback}
+    </p>
   );
 
   const actions = hasActions && !actionsInlineInPayment && (
@@ -1101,18 +1135,7 @@ export function CheckoutApp({
       {...studioTargetProps("actions")}
     >
       {actionsContent}
-      <div className="mt-1 flex min-h-[2.25rem] w-full items-start justify-center">
-        <p
-          className={cn(
-            "checkout-action-feedback text-center text-sm text-muted-foreground transition-opacity duration-(--motion-fast)",
-            !(launchHint || (!state.busy && state.feedback)) && "sr-only",
-          )}
-          role="status"
-          data-checkout-action-feedback
-        >
-          {launchHint || state.feedback}
-        </p>
-      </div>
+      {feedback}
     </CardFooter>
   );
 
@@ -1379,7 +1402,7 @@ export function CheckoutApp({
     ) : null;
 
   function renderPayHeader(): ReactNode {
-    if (canPay) {
+    if (openPayment) {
       return (
         <CardHeader
           className={cn(
@@ -1508,11 +1531,21 @@ export function CheckoutApp({
     if (!order) return null;
     return (
       <div className="checkout-amount-block" {...studioTargetProps("amount")}>
+        {openPayment && hasOrderMeta && (
+          <div className="checkout-mobile-order" data-checkout-mobile-order>
+            {hasOrderProduct && <span className="truncate">{order.product_name}</span>}
+            {hasOrderNumber && (
+              <span className="shrink-0 font-mono text-muted-foreground" title={order.merchant_order_no}>
+                #{order.merchant_order_no.slice(-8)}
+              </span>
+            )}
+          </div>
+        )}
         <div
           className="flex w-full min-w-0 flex-wrap items-baseline justify-center gap-x-1 gap-y-1 text-center"
           data-checkout-amount
         >
-          <span className="sr-only" data-amount-label>
+          <span className={state.visual === "DISPUTED" ? "text-xs text-muted-foreground" : "sr-only"} data-amount-label>
             {amountLabel}
           </span>
           {canPay ? (
@@ -1562,9 +1595,11 @@ export function CheckoutApp({
             className="checkout-adjustment-pill h-auto max-w-full whitespace-normal px-2.5 py-0.5 text-center text-xs leading-snug tabular-nums"
             data-checkout-amount-hint
           >
-            {customAdjustmentHint ??
-              messages.summary.adjustmentBadge(formattedAdjustment)}
+            {messages.summary.adjustmentBadge(formattedAdjustment, checkoutMoney(order.requested_amount_cents))}
           </Badge>
+        )}
+        {customAdjustmentHint && (
+          <p className="text-center text-xs text-muted-foreground">{customAdjustmentHint}</p>
         )}
       </div>
     );
@@ -1602,7 +1637,7 @@ export function CheckoutApp({
   }
 
   function renderQrBlock(): ReactNode {
-    if (!canPay) return null;
+    if (!showQrBlock) return null;
     if (qrFailed) {
       return (
         <Alert variant="destructive" data-checkout-qr-failed>
@@ -1626,7 +1661,7 @@ export function CheckoutApp({
     const isStandee = display.qr_frame_style === "standee";
     return (
       <div className="flex flex-col items-center gap-2" {...studioTargetProps("qr")}>
-        <div
+        {canPay && <div
           className="checkout-qr-frame"
           data-qr-frame-style={display.qr_frame_style}
         >
@@ -1690,8 +1725,8 @@ export function CheckoutApp({
               {messages.summary.standeeFooter}
             </div>
           )}
-        </div>
-        <div
+        </div>}
+        {canPay && <div
           className="flex flex-wrap items-center justify-center gap-1.5"
           data-checkout-qr-actions
         >
@@ -1721,7 +1756,7 @@ export function CheckoutApp({
             <Maximize aria-hidden="true" data-icon="inline-start" />
             {messages.qr.zoom}
           </Button>
-        </div>
+        </div>}
         <CheckoutQrDialog
           open={expanded}
           onOpenChange={setExpanded}
@@ -1734,7 +1769,11 @@ export function CheckoutApp({
           copying={download.copying}
           copied={download.copied}
           saving={download.busy}
-          actionsDisabled={state.unavailable}
+          merchantName={showBrand ? systemName : null}
+          orderSuffix={hasOrderNumber ? order!.merchant_order_no.slice(-8) : null}
+          countdown={showCountdown ? messages.countdownPrefix + countdown : null}
+          pauseMessage={paymentPaused ? state.message || messages.suspendedHeading : null}
+          pauseHeading={messages.suspendedHeading}
           actionMessage={download.message}
           qrMessages={messages.qr}
           brandAccent={brandAccent}
@@ -1758,20 +1797,15 @@ export function CheckoutApp({
         data-checkout-payment-instructions
         {...studioTargetProps("instructions")}
       >
-        {customPaymentInstructions ? (
-          customPaymentInstructions
-        ) : (
-          <>
-            <span className="checkout-instructions-touch">
-              {canLaunchAlipay
-                ? messages.instructions.mobileLaunch(formattedAmount)
-                : messages.instructions.mobileScan(formattedAmount)}
-            </span>
-            <span className="checkout-instructions-desktop">
-              {messages.instructions.desktop(formattedAmount)}
-            </span>
-          </>
-        )}
+        <span className="checkout-instructions-touch">
+          {canLaunchAlipay
+            ? messages.instructions.mobileLaunch(formattedAmount)
+            : messages.instructions.mobileScan(formattedAmount)}
+        </span>
+        <span className="checkout-instructions-desktop">
+          {messages.instructions.desktop(formattedAmount)}
+        </span>
+        {customPaymentInstructions && <span className="block">{customPaymentInstructions}</span>}
       </p>
     );
   }
@@ -1786,18 +1820,7 @@ export function CheckoutApp({
         {...studioTargetProps("actions")}
       >
         {actionsContent}
-        <div className="mt-1 flex min-h-[2.25rem] w-full items-start justify-center">
-          <p
-            className={cn(
-              "checkout-action-feedback text-center text-sm text-muted-foreground transition-opacity duration-(--motion-fast)",
-              !(launchHint || (!state.busy && state.feedback)) && "sr-only",
-            )}
-            role="status"
-            data-checkout-action-feedback
-          >
-            {launchHint || state.feedback}
-          </p>
-        </div>
+        {feedback}
       </div>
     );
   }
@@ -1823,7 +1846,7 @@ export function CheckoutApp({
             >
               {renderAmountBlock()}
               {renderConfirmedGuide()}
-              {canPay && (
+              {showQrBlock && (
                 <div className="flex flex-col items-center gap-2">
                   {renderQrBlock()}
                   {renderInstructionsBlock()}
@@ -1852,7 +1875,7 @@ export function CheckoutApp({
             {renderConfirmedGuide()}
           </div>,
         );
-      } else if (block === "qr" && canPay) {
+      } else if (block === "qr" && showQrBlock) {
         nodes.push(
           <div
             key="qr"
@@ -2132,6 +2155,7 @@ export function CheckoutApp({
     <div
       className="checkout-page checkout-stage grid h-svh min-h-min grid-cols-[minmax(0,1fr)] grid-rows-[1fr_auto_1fr]"
       data-checkout-page
+      data-payment-paused={paymentPaused || undefined}
       data-desktop-layout={desktopLayout}
       data-split-reverse={isFullBleedSplit && display.split_reverse ? "true" : undefined}
       data-checkout-accent={
@@ -2485,7 +2509,7 @@ export function CheckoutApp({
             ? ""
             : state.suspended
               ? messages.suspendedStatusLive
-              : copy.heading}
+              : headingText}
         </p>
       </main>
       <p

@@ -9,6 +9,47 @@ import {
 } from "../src/reconciliation/index.ts";
 
 describe("ReconciliationScheduler", () => {
+  it("finishes each requested order independently and resumes its remaining candidates", async () => {
+    const good = randomUUID(), bad = randomUUID();
+    const cursor = { occurredAt: 1, ledgerEntryId: randomUUID() };
+    const visited: string[] = [];
+    const scheduler = new ReconciliationScheduler({
+      batchSize: 1, maximumEntriesPerRun: 1, maximumOrderRetryAttempts: 0,
+      store: {
+        reconcileOrder(id: string, limit: number, _now: unknown, position: ReconciliationSweepCursor | null) {
+          assert.equal(limit, 1);
+          visited.push(id);
+          if (id === bad) throw new Error("one order failed");
+          if (position) assert.deepEqual(position, cursor);
+          return { processed: 1, results: [], hasMore: !position, nextCursor: position ? null : cursor };
+        },
+      } as unknown as ReconciliationStore,
+    });
+    try {
+      const results = await Promise.allSettled([scheduler.verifyOrder(good), scheduler.verifyOrder(bad)]);
+      assert.deepEqual(results.map(result => result.status), ["fulfilled", "rejected"]);
+      assert.deepEqual(visited, [good, bad, good]);
+      assert.equal(scheduler.health().pendingOrders, 0);
+    } finally { await scheduler.stop(); }
+  });
+
+  it("does not report other orders' failures to a buyer in the same run", async () => {
+    const bad = randomUUID();
+    const scheduler = new ReconciliationScheduler({
+      store: {
+        reconcileOrder(id: string) {
+          if (id === bad) throw new Error("one order failed");
+          return { processed: 0, results: [], hasMore: false };
+        },
+      } as unknown as ReconciliationStore,
+    });
+    try {
+      const result = await Promise.allSettled([scheduler.verifyOrder(randomUUID()), scheduler.verifyOrder(bad)]);
+      assert.deepEqual(result.map(item => item.status), ["fulfilled", "rejected"]);
+      assert.equal(scheduler.health().pendingOrders, 1);
+    } finally { await scheduler.stop(); }
+  });
+
   it("continues a bounded cursor sweep without starving later unmatched entries", async () => {
     const ids = Array.from({ length: 7 }, () => randomUUID()).sort();
     const processed: string[] = [];
@@ -39,6 +80,39 @@ describe("ReconciliationScheduler", () => {
     });
     await scheduler.stop();
     assert.equal(scheduler.health().state, "stopped");
+  });
+
+  it("revisits the head after a backdated receipt arrives during a multi-run sweep", async () => {
+    const [late, first, second] = [randomUUID(), randomUUID(), randomUUID()] as const;
+    const pending = new Map<string, number>([[first, 2], [second, 3]]);
+    const processed: string[] = [];
+    const store = {
+      pendingLedgerPage(cursor: ReconciliationSweepCursor | null) {
+        const rows = [...pending].filter(([, time]) => time > (cursor?.occurredAt ?? 0))
+          .sort((a, b) => a[1] - b[1]);
+        const row = rows[0];
+        return {
+          ledgerEntryIds: row ? [row[0]] : [],
+          nextCursor: row ? { occurredAt: row[1], ledgerEntryId: row[0] } : null,
+          hasMore: rows.length > 1,
+        };
+      },
+      reconcileEntry(id: string) {
+        processed.push(id);
+        pending.delete(id);
+        if (id === first) {
+          pending.set(late, 1);
+          void scheduler.triggerSweep("ledger_scan");
+        }
+        return { kind: "unmatched", ledgerEntryId: id, exceptionId: randomUUID() };
+      },
+    } as unknown as ReconciliationStore;
+    const scheduler = new ReconciliationScheduler({ store, batchSize: 1, maximumEntriesPerRun: 1 });
+    try {
+      await scheduler.start();
+      await waitUntil(() => !scheduler.health().inFlight && !scheduler.health().continuationPending);
+      assert.deepEqual(processed, [first, second, late]);
+    } finally { await scheduler.stop(); }
   });
 
   it("coalesces order triggers and isolates one item failure", async () => {

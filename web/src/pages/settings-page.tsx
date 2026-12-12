@@ -191,15 +191,11 @@ const POLLING_PRESETS: ReadonlyArray<{
   id: string;
   label: string;
   recommended?: boolean;
-  summary: string;
-  detail: string;
   values: Omit<CollectionPolicyRequest, "revision">;
 }> = [
   {
     id: "fast",
     label: "高频活跃",
-    summary: "待付 5s · 空闲 120s",
-    detail: "有待付订单时 5 秒极速查账，无单期间每 2 分钟保活",
     values: {
       active_scan_interval_seconds: 5,
       scan_interval_seconds: 120,
@@ -213,8 +209,6 @@ const POLLING_PRESETS: ReadonlyArray<{
     id: "balanced",
     label: "标准均衡",
     recommended: true,
-    summary: "待付 8s · 空闲 180s",
-    detail: "日常 8 秒快速确认，空闲每 3 分钟保活，兼顾体验与配额",
     values: {
       active_scan_interval_seconds: 8,
       scan_interval_seconds: 180,
@@ -227,8 +221,6 @@ const POLLING_PRESETS: ReadonlyArray<{
   {
     id: "quiet",
     label: "低频省流",
-    summary: "待付 15s · 空闲 300s",
-    detail: "适合低频订单场景，空闲每 5 分钟探活，尽量减少接口轮询",
     values: {
       active_scan_interval_seconds: 15,
       scan_interval_seconds: 300,
@@ -1430,7 +1422,7 @@ function PollingAndDefaultsSection({
       <div className="flex flex-col">
         <SettingsSectionRow
           title="支付宝查账节奏"
-          description="有待付订单时自动加速查账，空闲时降低频率保护接口额度。"
+          description="有待付订单时查账更频繁。每次查询会暂缓读取最近几秒的流水，实际确认时间还取决于支付宝何时更新账单。"
         >
           {pollQuery.error || !pollDraft ? (
             <ErrorState error={pollQuery.error} onRetry={() => void pollQuery.refetch()} />
@@ -1473,10 +1465,10 @@ function PollingAndDefaultsSection({
                         )}
                       </div>
                       <span className="font-mono text-[11px] text-foreground/80 tabular-nums">
-                        {preset.summary}
+                        待付 {preset.values.active_scan_interval_seconds} 秒 · 空闲 {preset.values.scan_interval_seconds} 秒
                       </span>
                       <span className="text-[11px] leading-snug text-muted-foreground">
-                        {preset.detail}
+                        暂不查最近 {preset.values.safety_lag_seconds} 秒的流水
                       </span>
                     </Button>
                   );
@@ -1495,7 +1487,7 @@ function PollingAndDefaultsSection({
                     )}
                   </span>
                 }
-                hint={`活跃 ${pollDraft.active_scan_interval_seconds}s · 空闲 ${pollDraft.scan_interval_seconds}s`}
+                hint={`待付 ${pollDraft.active_scan_interval_seconds}s · 空闲 ${pollDraft.scan_interval_seconds}s · 延迟 ${pollDraft.safety_lag_seconds}s`}
               >
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   {(
@@ -1503,7 +1495,7 @@ function PollingAndDefaultsSection({
                       { key: "active_scan_interval_seconds", label: "活跃间隔（秒）", hint: "存在待付订单时（5–3600）", min: 5, max: 3600 },
                       { key: "scan_interval_seconds", label: "常规间隔（秒）", hint: "无待付订单时（5–3600）", min: 5, max: 3600 },
                       { key: "minimum_scan_interval_seconds", label: "最小间隔（秒）", hint: "防接口限流（5–3600）", min: 5, max: 3600 },
-                      { key: "safety_lag_seconds", label: "回看延迟（秒）", hint: "防账单延迟漏单（5–300）", min: 5, max: 300 },
+                      { key: "safety_lag_seconds", label: "回看延迟（秒）", hint: "本轮查询截止时间比当前时间早多少秒（5–300）", min: 5, max: 300 },
                     ] as const
                   ).map((f) => (
                     <Field key={f.key}>

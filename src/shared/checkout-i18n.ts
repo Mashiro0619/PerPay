@@ -179,6 +179,8 @@ export interface CheckoutMessages {
     readonly returnMerchantResolve: string;
     readonly openAlipay: string;
     readonly queryOpen: string;
+    readonly reviewPayment: string;
+    readonly resumePayment: string;
     readonly queryTerminal: string;
     readonly queryDisputed: string;
     readonly queryClosed: string;
@@ -224,7 +226,7 @@ export interface CheckoutMessages {
     readonly merchantOrderNo: string;
     readonly originalAmount: string;
     readonly adjustment: string;
-    readonly adjustmentBadge: (offset: string) => string;
+    readonly adjustmentBadge: (offset: string, original: string) => string;
     readonly actualPayable: string;
     readonly refundFullTitle: string;
     readonly refundPartialTitle: string;
@@ -263,7 +265,8 @@ export interface CheckoutMessages {
     readonly scanning: string;
     readonly reconciling: string;
     readonly notFoundCompleted: string;
-    readonly notFoundFailed: string;
+    readonly waitingForCoverage: string;
+    readonly verificationFailed: string;
     readonly syncing: string;
     readonly queryFailedOrder: string;
     readonly refreshTimeout: string;
@@ -286,7 +289,7 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
   "zh-CN": {
     states: {
       UNPAID: { badge: "待付款", heading: "支付宝付款", detail: "" },
-      CONFIRMED: { badge: "已付款", heading: "付款成功", detail: "" },
+      CONFIRMED: { badge: "已付款", heading: "付款成功", detail: "收款已确认。如商家页面尚未更新，请刷新原订单，勿重复付款。" },
       DISPUTED: {
         badge: "核实中",
         heading: "付款待商家核实",
@@ -349,6 +352,8 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
       returnMerchantResolve: "返回商家处理",
       openAlipay: "打开支付宝",
       queryOpen: "我已付款，查询状态",
+      reviewPayment: "核对付款结果",
+      resumePayment: "还没付款，返回付款码",
       queryTerminal: "刷新付款状态",
       queryDisputed: "刷新核实结果",
       queryClosed: "已付款？刷新确认",
@@ -400,7 +405,7 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
       merchantOrderNo: "商家订单号",
       originalAmount: "商品原价",
       adjustment: "尾数微调",
-      adjustmentBadge: (offset) => `尾数微调 +${offset}`,
+      adjustmentBadge: (offset, original) => `原价 ${original} + ${offset} 尾数，用于识别订单`,
       actualPayable: "实际应付",
       refundFullTitle: "订单已有全额退款记录",
       refundPartialTitle: "订单已有部分退款记录",
@@ -430,20 +435,21 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
       stillChecking: "仍在查询付款结果，页面会自动更新，请勿重复付款。",
       offline: "网络已断开，恢复连接后会自动刷新订单状态。",
       online: "网络已恢复，正在刷新订单状态…",
-      checking: "正在查询付款结果…",
+      checking: "正在查询付款结果，请勿重复付款。",
       queryIncompleteOrder:
         "本次查询未完成，页面会继续自动刷新，请勿重复付款。",
       queryIncompleteMissing: "暂时无法获取订单，页面会继续自动刷新。",
       rateLimited: "查询过于频繁，请稍候，页面会自动刷新。",
       refreshUnavailable: "订单状态暂时无法刷新，当前显示的是上次获取的结果。",
       queueWaiting: (seconds) =>
-        `正在排队查询，约 ${seconds} 秒后自动刷新，请稍候。`,
-      scanning: "正在查询付款记录，请稍候…",
-      reconciling: "正在确认付款结果，请稍候…",
+        `正在排队查询，约 ${seconds} 秒后再次查账，请勿重复付款。`,
+      waitingForCoverage: "账单还没同步到本次查询时刻，正在等待更新，请勿重复付款。",
+      scanning: "正在查询付款记录，请勿重复付款。",
+      reconciling: "正在确认付款结果，请勿重复付款。",
       notFoundCompleted:
-        "暂未查到付款，支付宝到账可能有几秒延迟，页面会自动刷新，请勿重复付款。",
-      notFoundFailed:
-        "暂未查到付款或同步稍有延迟，页面会自动刷新，请勿重复付款。",
+        "暂未查到付款。若支付宝已扣款，请等待自动更新或联系商家核对，勿重复付款。",
+      verificationFailed:
+        "本次查账失败，付款结果尚不确定。页面会自动刷新，请勿重复付款。",
       syncing: "付款结果同步中，页面会自动刷新，请勿重复付款。",
       queryFailedOrder: "查询暂时失败，页面会继续自动刷新，请勿重复付款。",
       refreshTimeout: "刷新超时，页面会自动重试。",
@@ -464,7 +470,7 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
   "zh-TW": {
     states: {
       UNPAID: { badge: "待付款", heading: "支付寶付款", detail: "" },
-      CONFIRMED: { badge: "已付款", heading: "付款成功", detail: "" },
+      CONFIRMED: { badge: "已付款", heading: "付款成功", detail: "收款已確認。如商家頁面尚未更新，請重新整理原訂單，勿重複付款。" },
       DISPUTED: {
         badge: "核實中",
         heading: "付款待商家核實",
@@ -527,6 +533,8 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
       returnMerchantResolve: "返回商家處理",
       openAlipay: "開啟支付寶",
       queryOpen: "我已付款，查詢狀態",
+      reviewPayment: "核對付款結果",
+      resumePayment: "還沒付款，返回付款碼",
       queryTerminal: "重新整理付款狀態",
       queryDisputed: "重新整理核實結果",
       queryClosed: "已付款？重新整理確認",
@@ -578,7 +586,7 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
       merchantOrderNo: "商家訂單編號",
       originalAmount: "商品原價",
       adjustment: "尾數微調",
-      adjustmentBadge: (offset) => `尾數微調 +${offset}`,
+      adjustmentBadge: (offset, original) => `原價 ${original} + ${offset} 尾數，用於識別訂單`,
       actualPayable: "實際應付",
       refundFullTitle: "訂單已有全額退款紀錄",
       refundPartialTitle: "訂單已有部分退款紀錄",
@@ -608,20 +616,21 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
       stillChecking: "仍在查詢付款結果，頁面會自動更新，請勿重複付款。",
       offline: "網路已中斷，恢復連線後會自動重新整理訂單狀態。",
       online: "網路已恢復，正在重新整理訂單狀態…",
-      checking: "正在查詢付款結果…",
+      checking: "正在查詢付款結果，請勿重複付款。",
       queryIncompleteOrder:
         "本次查詢未完成，頁面會繼續自動重新整理，請勿重複付款。",
       queryIncompleteMissing: "暫時無法取得訂單，頁面會繼續自動重新整理。",
       rateLimited: "查詢過於頻繁，請稍候，頁面會自動重新整理。",
       refreshUnavailable: "訂單狀態暫時無法重新整理，目前顯示的是上次取得的結果。",
       queueWaiting: (seconds) =>
-        `正在排隊查詢，約 ${seconds} 秒後自動重新整理，請稍候。`,
-      scanning: "正在查詢付款紀錄，請稍候…",
-      reconciling: "正在確認付款結果，請稍候…",
+        `正在排隊查詢，約 ${seconds} 秒後再次查帳，請勿重複付款。`,
+      waitingForCoverage: "帳單還沒同步到本次查詢時刻，正在等待更新，請勿重複付款。",
+      scanning: "正在查詢付款紀錄，請勿重複付款。",
+      reconciling: "正在確認付款結果，請勿重複付款。",
       notFoundCompleted:
-        "暫未查到付款，支付寶入帳可能有幾秒延遲，頁面會自動重新整理，請勿重複付款。",
-      notFoundFailed:
-        "暫未查到付款或同步稍有延遲，頁面會自動重新整理，請勿重複付款。",
+        "暫未查到付款。若支付寶已扣款，請等待自動更新或聯繫商家核對，勿重複付款。",
+      verificationFailed:
+        "本次查帳失敗，付款結果尚不確定。頁面會自動重新整理，請勿重複付款。",
       syncing: "付款結果同步中，頁面會自動重新整理，請勿重複付款。",
       queryFailedOrder: "查詢暫時失敗，頁面會繼續自動重新整理，請勿重複付款。",
       refreshTimeout: "重新整理逾時，頁面會自動重試。",
@@ -642,7 +651,7 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
   en: {
     states: {
       UNPAID: { badge: "Awaiting payment", heading: "Pay with Alipay", detail: "" },
-      CONFIRMED: { badge: "Paid", heading: "Payment confirmed", detail: "" },
+      CONFIRMED: { badge: "Paid", heading: "Payment confirmed", detail: "Payment received. If the merchant hasn’t updated your order yet, refresh it on their site. Do not pay again." },
       DISPUTED: {
         badge: "Under review",
         heading: "Payment under review",
@@ -705,6 +714,8 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
       returnMerchantResolve: "Return to merchant",
       openAlipay: "Open Alipay",
       queryOpen: "I've paid, check status",
+      reviewPayment: "Payment status",
+      resumePayment: "Not paid yet? Show QR code",
       queryTerminal: "Refresh payment status",
       queryDisputed: "Refresh review status",
       queryClosed: "Already paid? Refresh",
@@ -756,7 +767,7 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
       merchantOrderNo: "Order number",
       originalAmount: "Subtotal",
       adjustment: "Matching adjustment",
-      adjustmentBadge: (offset) => `+${offset} for auto-matching`,
+      adjustmentBadge: (offset, original) => `Price ${original} + ${offset} to match your order`,
       actualPayable: "Total due",
       refundFullTitle: "Full refund recorded",
       refundPartialTitle: "Partial refund recorded",
@@ -786,20 +797,21 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
       stillChecking: "Still checking your payment. This page updates automatically; do not pay again.",
       offline: "You are offline. Order status will refresh automatically once reconnected.",
       online: "Back online. Refreshing order status…",
-      checking: "Checking payment status…",
+      checking: "Checking payment status. Do not pay again.",
       queryIncompleteOrder:
         "Status check did not complete. Automatic refresh continues; do not pay again.",
       queryIncompleteMissing: "Unable to load order right now. Retrying automatically.",
       rateLimited: "Checking too frequently. Please wait for automatic refresh.",
       refreshUnavailable: "Unable to refresh order status. Showing the last known result.",
       queueWaiting: (seconds) =>
-        `Queued for verification. Refreshing in about ${seconds}s…`,
-      scanning: "Checking payment records…",
-      reconciling: "Confirming payment result…",
+        `Verification queued. Checking in about ${seconds}s. Do not pay again.`,
+      waitingForCoverage: "The latest Alipay records are still syncing. Please wait and do not pay again.",
+      scanning: "Checking payment records. Do not pay again.",
+      reconciling: "Matching payment records to your order. Do not pay again.",
       notFoundCompleted:
-        "Payment not detected yet. Alipay settlement can take a few seconds; do not pay again.",
-      notFoundFailed:
-        "Payment not detected yet or sync is delayed. Automatic refresh continues; do not pay again.",
+        "No matching payment found yet. If Alipay charged you, wait for an update or contact the merchant. Do not pay again.",
+      verificationFailed:
+        "Unable to check Alipay records. Your payment status is unknown. Automatic refresh continues. Do not pay again.",
       syncing: "Syncing payment status automatically. Do not pay again.",
       queryFailedOrder: "Status check failed. Automatic refresh continues; do not pay again.",
       refreshTimeout: "Refresh timed out. Retrying automatically.",

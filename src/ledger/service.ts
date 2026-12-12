@@ -75,6 +75,8 @@ export interface LedgerScanResult {
   readonly retryable: boolean;
   /** A normal scan covered this run's starting safe tail, even if compensation remains. */
   readonly normalCompleted: boolean;
+  /** Inclusive end of the most recent fully read normal statement window. */
+  readonly normalWindowEnd?: number;
   /** Returned without contacting the provider because a durable cooldown remains active. */
   readonly cooldownActive: boolean;
 }
@@ -369,6 +371,7 @@ export class LedgerIngestService {
             retryAfterSeconds: null,
             retryable: false,
             normalCompleted: run.scanKind === "NORMAL" && !normalPending,
+            ...(normalCursorAfter?.complete ? { normalWindowEnd: parseShanghai(normalCursorAfter.windowEnd) } : {}),
             cooldownActive: false,
           };
         }

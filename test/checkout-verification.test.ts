@@ -5,7 +5,7 @@ import { CheckoutVerifier } from "../src/runtime/checkout-verification.ts";
 import type { LedgerScanResult } from "../src/ledger/service.ts";
 import type { LedgerIngestScheduler } from "../src/ledger/scheduler.ts";
 const result = (status: LedgerScanResult["status"] = "COMPLETED") =>
-  ({ status, normalCompleted: status === "COMPLETED" }) as LedgerScanResult;
+  ({ status, normalCompleted: status === "COMPLETED", normalWindowEnd: Date.now() + 1000 }) as LedgerScanResult;
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((yes) => {

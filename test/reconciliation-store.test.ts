@@ -90,6 +90,23 @@ describe("automatic reconciliation settlement", () => {
     });
   });
 
+  it("continues order review past same-second candidates without rechecking earlier exceptions", async () => {
+    await withStores(({ database, orders, reconciliation, recordCredit }) => {
+      const order = createOrder(orders, "review-cursor", 999).order;
+      const ids = ["first", "second", "third"].map(id =>
+        recordCredit(id, order.payableAmountCents, EVENT_TIME).ledgerEntryId,
+      ).sort();
+      const first = reconciliation.reconcileOrder(order.orderId, 1, BASE_TIME + 120_000);
+      assert.ok(first.hasMore && first.nextCursor);
+      const second = reconciliation.reconcileOrder(order.orderId, 1, BASE_TIME + 120_000, first.nextCursor);
+      assert.ok(second.hasMore && second.nextCursor);
+      const last = reconciliation.reconcileOrder(order.orderId, 1, BASE_TIME + 120_000, second.nextCursor);
+      assert.equal(last.hasMore, false);
+      assert.deepEqual([first, second, last].flatMap(page => page.results.map(row => row.ledgerEntryId)), ids);
+      assert.equal(database.integrityCheck().ok, true);
+    });
+  });
+
   it("settles one safe amount match atomically and emits one notification", async () => {
     await withStores(async ({ database, orders, reconciliation, recordCredit }) => {
       const order = createOrder(orders, "automatic", 999);

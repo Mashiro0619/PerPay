@@ -1005,6 +1005,7 @@ export type CheckoutVerification = {
     id: string;
     state: 'WAITING' | 'SCANNING' | 'RECONCILING' | 'COMPLETED' | 'FAILED';
     requested_at: string;
+    covered_until?: string;
     retry_after_seconds: number;
 };
 export type PublicCheckoutEnvelope = {

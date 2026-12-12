@@ -350,14 +350,12 @@ export class OrderService {
     };
   }
 
-  publicCheckoutOrderId(token: string): string {
-    if (!isCanonicalCheckoutToken(token)) throw checkoutNotFound();
-    const aggregate = this.#runStoreOperation(() => this.#store.publicCheckoutByTokenDigest(digestCheckoutToken(token)));
-    if (!aggregate) throw checkoutNotFound();
-    return aggregate.order.orderId;
+  publicCheckout(token: string): PublicCheckoutProjection {
+    return this.publicCheckoutContext(token).checkout;
   }
 
-  publicCheckout(token: string): PublicCheckoutProjection {
+  /** One verified snapshot per read. Only checkout may be sent to the payer. */
+  publicCheckoutContext(token: string) {
     if (!isCanonicalCheckoutToken(token)) throw checkoutNotFound();
     const aggregate = this.#runStoreOperation(() =>
       this.#store.publicCheckoutByTokenDigest(digestCheckoutToken(token)),
@@ -371,7 +369,7 @@ export class OrderService {
           site.configuration.policy.display.checkout_theme_id,
         )
       : undefined;
-    return {
+    const checkout: PublicCheckoutProjection = {
       ...(site ? { display: siteDisplayToPublic(site.configuration.policy.display, assetVersions) } : {}),
       merchantOrderNo: aggregate.order.merchantOrderNo,
       requestedAmountCents: aggregate.order.requestedAmountCents,
@@ -390,6 +388,13 @@ export class OrderService {
       checkout: checkoutProjection(aggregate),
       payment: paymentProjection(aggregate),
       refund: { status: aggregate.order.refundStatus },
+    };
+    return {
+      checkout,
+      orderId: aggregate.order.orderId,
+      alipayAccountId: aggregate.order.alipayAccountId,
+      siteId: aggregate.order.apiClientId,
+      siteName: site?.configuration.name ?? null,
     };
   }
 

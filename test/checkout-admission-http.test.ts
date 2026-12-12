@@ -23,7 +23,7 @@ describe("checkout page admission", () => {
         });
         const app = createApp({ ...services, startedAt: new Date() });
         const display = t.mock.method(services.settings, "display");
-        const lookup = t.mock.method(services.orders, "publicCheckout");
+        const lookup = t.mock.method(services.orders, "publicCheckoutContext");
         assert.ok(checkoutFrontend);
         const render = t.mock.method(checkoutFrontend, "render");
         const request = (token: string, address = "192.0.2.1", forwarded = address) => app.request(

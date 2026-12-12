@@ -3,11 +3,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
+import { OrderStore } from "../src/database/order-store.ts";
 import { createApp } from "../src/http/app.ts";
 import { createConfiguredHttpServices } from "./http-fixture.ts";
 import { createOrderRequestSchema } from "../src/orders/model.ts";
 import type { CheckoutVerification } from "../src/shared/checkout-verification.ts";
-it("keeps GET passive, guards manual POST and scopes progress to a valid checkout", async () => {
+it("keeps GET passive, guards manual POST and scopes progress to a valid checkout", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "perpay-manual-check-"));
   const services = await createConfiguredHttpServices({
     directory,
@@ -48,6 +49,10 @@ it("keeps GET passive, guards manual POST and scopes progress to a valid checkou
       startedAt: new Date(),
       clock: () => now,
       ledgerHealth: () => health,
+      accountHealth: (id: string) => {
+        assert.equal(id, "default");
+        return { ...health, collectionReady: true };
+      },
       reconciliationHealth: () => ({
         ...health,
         pendingOrders: 0,
@@ -68,7 +73,13 @@ it("keeps GET passive, guards manual POST and scopes progress to a valid checkou
     };
     const app = createApp(dependencies);
     const url = "/api/public/v1/checkouts/" + order.checkoutToken;
-    assert.equal((await app.request(url)).status, 200);
+    const lookup = t.mock.method(OrderStore.prototype, "publicCheckoutByTokenDigest");
+    const detail = t.mock.method(services.orders, "adminGet");
+    const first = await app.request(url);
+    assert.equal(first.status, 200);
+    assert.equal((await first.text()).includes(order.orderId), false);
+    assert.equal(lookup.mock.callCount(), 1);
+    assert.equal(detail.mock.callCount(), 0);
     assert.equal(calls, 0);
     const post = (target = url, origin = "http://localhost:6190") =>
       app.request(target + "/check", {
@@ -80,6 +91,8 @@ it("keeps GET passive, guards manual POST and scopes progress to a valid checkou
     assert.equal(calls, 0);
     const accepted = await post();
     assert.equal(accepted.status, 202);
+    // The POST verifies before triggering work, then rereads the possibly changed payment.
+    assert.equal(lookup.mock.callCount(), 3);
     assert.equal(accepted.headers.get("retry-after"), "5");
     assert.equal(accepted.headers.get("cache-control"), "no-store");
     assert.equal(calls, 1);
