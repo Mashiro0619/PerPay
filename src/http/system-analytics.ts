@@ -16,6 +16,7 @@ export interface SystemAnalytics {
     readonly confirmed: number;
     readonly disputed: number;
     readonly ever_confirmed: number;
+    readonly current_received_amount_cents: number;
   };
   readonly confirmations: {
     readonly count: number;
@@ -47,6 +48,7 @@ interface DailyRow {
   readonly orders_confirmed: number | bigint;
   readonly orders_disputed: number | bigint;
   readonly orders_ever_confirmed: number | bigint;
+  readonly current_received_amount_cents: number | bigint;
   readonly confirmations: number | bigint;
   readonly confirmed_amount_cents: number | bigint | null;
   readonly notifications_acknowledged: number | bigint;
@@ -113,7 +115,8 @@ function readAnalytics(
              SUM(CASE WHEN payment_status = 'UNPAID' THEN 1 ELSE 0 END) AS orders_unpaid,
              SUM(CASE WHEN payment_status = 'CONFIRMED' THEN 1 ELSE 0 END) AS orders_confirmed,
              SUM(CASE WHEN payment_status = 'DISPUTED' THEN 1 ELSE 0 END) AS orders_disputed,
-             SUM(CASE WHEN payment_status IN ('CONFIRMED', 'DISPUTED') THEN 1 ELSE 0 END) AS orders_ever_confirmed
+             SUM(CASE WHEN payment_status IN ('CONFIRMED', 'DISPUTED') THEN 1 ELSE 0 END) AS orders_ever_confirmed,
+             SUM(CASE WHEN payment_status = 'CONFIRMED' THEN received_amount_cents ELSE 0 END) AS current_received_amount_cents
         FROM payment_orders
        WHERE created_at >= ? AND created_at < ?
          AND (? IS NULL OR api_client_id = ?)
@@ -144,6 +147,7 @@ function readAnalytics(
            COALESCE(order_daily.orders_confirmed, 0) AS orders_confirmed,
            COALESCE(order_daily.orders_disputed, 0) AS orders_disputed,
            COALESCE(order_daily.orders_ever_confirmed, 0) AS orders_ever_confirmed,
+           COALESCE(order_daily.current_received_amount_cents, 0) AS current_received_amount_cents,
            COALESCE(confirmation_daily.confirmations, 0) AS confirmations,
            COALESCE(confirmation_daily.confirmed_amount_cents, 0) AS confirmed_amount_cents,
            COALESCE(notification_daily.notifications_acknowledged, 0) AS notifications_acknowledged,
@@ -161,6 +165,7 @@ function readAnalytics(
   let ordersConfirmed = 0;
   let ordersDisputed = 0;
   let ordersEverConfirmed = 0;
+  let currentReceivedAmount = 0;
   let confirmationsCount = 0;
   let confirmationsAmountCents = 0;
   let notificationsAcknowledged = 0;
@@ -174,6 +179,7 @@ function readAnalytics(
     ordersConfirmed += integer(row.orders_confirmed);
     ordersDisputed += integer(row.orders_disputed);
     ordersEverConfirmed += integer(row.orders_ever_confirmed);
+    currentReceivedAmount += integer(row.current_received_amount_cents);
     confirmationsCount += integer(row.confirmations);
     confirmationsAmountCents += integer(row.confirmed_amount_cents);
     notificationsAcknowledged += integer(row.notifications_acknowledged);
@@ -202,6 +208,7 @@ function readAnalytics(
       confirmed: ordersConfirmed,
       disputed: ordersDisputed,
       ever_confirmed: ordersEverConfirmed,
+      current_received_amount_cents: currentReceivedAmount,
     },
     confirmations: {
       count: confirmationsCount,

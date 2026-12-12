@@ -1126,7 +1126,7 @@ describe("pre-release audit UI regressions", () => {
     expect((deleteSpy.mock.calls[0]![0] as { body: { revision: number } }).body.revision).toBe(3);
   });
 
-  it("blocks opening stale Site A order drawer from placeholder rows while Site B filter is loading", async () => {
+  it("hides stale amounts and blocks export and detail actions while a new order filter loads", async () => {
     const user = userEvent.setup();
     let resolveSiteB!: (val: { data: typeof baseOrder[]; page: { next_cursor: string | null } }) => void;
     const siteBPending = new Promise<{ data: typeof baseOrder[]; page: { next_cursor: string | null } }>(
@@ -1145,6 +1145,9 @@ describe("pre-release audit UI regressions", () => {
             api_client_id: "site_1",
             site_name: "站点一",
             product_name: "站点一专属商品",
+            payable_amount_cents: 5401,
+            received_amount_cents: 5276,
+            payment: { status: "CONFIRMED", basis: "MANUAL", received_amount_cents: 5276 },
           },
         ],
         page: { next_cursor: null },
@@ -1165,6 +1168,9 @@ describe("pre-release audit UI regressions", () => {
     );
 
     const [siteARow] = await screen.findAllByText("站点一专属商品");
+    expect(screen.getAllByText("实收 ¥52.76")).toHaveLength(2);
+    expect(screen.getAllByText("少收 ¥1.25 · 人工确认")).toHaveLength(2);
+    expect(screen.getByText(/本页应付 ¥54.01 · 已确认实收 ¥52.76/)).toBeInTheDocument();
 
     // Add site_2 to the multi-site filter (site_1,site_2 stays pending, so site_1 row is now placeholder data).
     await user.click(screen.getByRole("button", { name: /筛选.*网站/ }));
@@ -1178,8 +1184,12 @@ describe("pre-release audit UI regressions", () => {
       ),
     );
 
-    // Clicking the still-rendered stale Site A row must NOT open the order drawer!
-    await user.click(siteARow!);
+    expect(screen.getByText("正在筛选订单…")).toBeInTheDocument();
+    expect(siteARow).not.toBeInTheDocument();
+    expect(screen.queryByText(/本页应付/)).not.toBeInTheDocument();
+    for (const button of screen.getAllByRole("button", { name: "导出 CSV" })) {
+      expect(button).toBeDisabled();
+    }
     expect(detailSpy).not.toHaveBeenCalled();
 
     resolveSiteB({ data: [], page: { next_cursor: null } });

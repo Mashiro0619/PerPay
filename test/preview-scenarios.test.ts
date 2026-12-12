@@ -162,6 +162,12 @@ describe("complete local preview scenarios", () => {
             return d >= firstDate && d <= lastDate;
           });
           assert.equal(listed.length, analytics.orders.created, "Trend order counts must describe real listed orders");
+          const confirmed = listed.filter(order => order.payment.status === "CONFIRMED");
+          assert.equal(confirmed.length, analytics.orders.confirmed);
+          assert.equal(
+            confirmed.reduce((sum, order) => sum + order.received_amount_cents!, 0),
+            analytics.orders.current_received_amount_cents,
+          );
         }
         const week = ranges.get(7)!, month = ranges.get(30)!, quarter = ranges.get(90)!;
         assert.deepEqual(week.daily, month.daily.slice(-7));

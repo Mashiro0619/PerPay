@@ -33,6 +33,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "@/components/ui/toast";
 import { useWorkspace } from "@/context/workspace";
+import { OrderAmount, orderAmount } from "@/features/orders/order-amount";
 import { OrderDetailView } from "@/features/orders/order-detail-view";
 import { useCursorPagination } from "@/hooks/use-cursor-pagination";
 import { useScrollFade } from "@/hooks/use-scroll-fade";
@@ -43,7 +44,6 @@ import {
   money,
   preciseDateTime,
   shortId,
-  signedMoneyDelta,
 } from "@/lib/format";
 import { ORDER_NOTIFICATION_META, orderPrimaryStatus } from "@/lib/labels";
 import { scopedPath } from "@/lib/scope";
@@ -204,10 +204,8 @@ export function OrdersPage() {
   const activeOrder =
     matchedOrder ?? (lastOrderRef.current?.order_id === activeOrderId ? lastOrderRef.current : null);
 
-  const pagePayableSubtotal = useMemo(
-    () => rows.reduce((sum, r) => sum + r.payable_amount_cents, 0),
-    [rows],
-  );
+  const pagePayableSubtotal = rows.reduce((sum, row) => sum + row.payable_amount_cents, 0);
+  const pageReceivedSubtotal = rows.reduce((sum, row) => sum + (orderAmount(row).received ?? 0), 0);
 
   const columns = useMemo<ColumnDef<AdminOrderSummary>[]>(() => {
     const cols: ColumnDef<AdminOrderSummary>[] = [
@@ -282,40 +280,11 @@ export function OrdersPage() {
       },
       {
         id: "payable",
-        header: "应付金额",
+        header: "金额（按应付）",
         align: "right",
         sortKey: "payable_amount_cents",
-        className: "w-[124px]",
-        cell: (row) => {
-          const offset = row.payable_amount_cents - row.requested_amount_cents;
-          const received = row.payment.received_amount_cents;
-          const hasVariance =
-            received !== null &&
-            received !== undefined &&
-            received !== row.payable_amount_cents;
-          return (
-            <div className="flex flex-col items-end">
-              <span className="text-sm font-medium text-foreground tabular-nums">
-                {money(row.payable_amount_cents)}
-              </span>
-              {hasVariance ? (
-                <span
-                  title={`实收 ${money(received)}，与应付相差 ${signedMoneyDelta(received - row.payable_amount_cents)}`}
-                  className="text-xs font-medium text-warning-foreground tabular-nums"
-                >
-                  实收 {money(received)}
-                </span>
-              ) : offset !== 0 ? (
-                <span
-                  title={`原价 ${money(row.requested_amount_cents)}`}
-                  className="text-xs text-muted-foreground tabular-nums"
-                >
-                  {signedMoneyDelta(offset)}
-                </span>
-              ) : null}
-            </div>
-          );
-        },
+        className: "w-[156px]",
+        cell: (row) => <OrderAmount order={row} />,
       },
       {
         id: "created_at",
@@ -381,6 +350,7 @@ export function OrdersPage() {
         created_from: exportRange.from,
         created_to: exportRange.to,
         ...(!siteId ? apiSiteBodyScope(siteFilters) : {}),
+        ...(accountFilter !== "ALL" ? { alipay_account_id: accountFilter } : {}),
         ...(q.trim() ? { q: q.trim() } : {}),
         ...(activeTabSpec.payment ? { payment_status: activeTabSpec.payment } : {}),
         ...(activeTabSpec.checkout ? { checkout_status: activeTabSpec.checkout } : {}),
@@ -414,19 +384,16 @@ export function OrdersPage() {
         <Tabs
           value={tab}
           onValueChange={(next) => patchParams({ tab: parseOrderTab(String(next)) })}
-          className="max-w-full min-w-0"
+          className="max-w-full min-w-0 max-sm:w-full"
         >
-          <TabsList ref={tabScrollRef} className="admin-scroll-fade flex-nowrap overflow-x-auto">
+          <TabsList ref={tabScrollRef} className="admin-scroll-fade flex-nowrap overflow-x-auto max-sm:grid max-sm:w-full max-sm:grid-cols-3">
             {ORDER_TABS.map((t) => (
-              <TabsTrigger key={t.value} value={t.value} className="shrink-0">
+              <TabsTrigger key={t.value} value={t.value} className="shrink-0 max-sm:gap-1 max-sm:px-1 max-sm:text-xs">
                 <span>{t.label}</span>
-                {t.value === "unpaid" && globalPendingOrders > 0 && (
+                {t.value === "unpaid" && !dirty && globalPendingOrders > 0 && (
                   <Badge
                     variant="outline"
-                    className={cn(
-                      "h-5 min-w-5 rounded-full bg-background px-1.5 text-xs text-foreground tabular-nums transition-opacity duration-(--motion-fast)",
-                      dirty && "opacity-45",
-                    )}
+                    className="h-5 min-w-5 rounded-full bg-background px-1.5 text-xs text-foreground tabular-nums"
                   >
                     {globalPendingOrders > 99 ? "99+" : count(globalPendingOrders)}
                   </Badge>
@@ -438,6 +405,7 @@ export function OrdersPage() {
         <Button
           type="button"
           variant="outline"
+          disabled={query.isPlaceholderData}
           className={`${TOOLBAR_CONTROL_CLS} ml-auto hidden shrink-0 sm:inline-flex`}
           onClick={() => {
             if (createdFrom) {
@@ -501,6 +469,7 @@ export function OrdersPage() {
           size="icon-sm"
           className={cn(TOOLBAR_CONTROL_CLS, "ml-auto w-9 shrink-0 sm:hidden")}
           aria-label="导出 CSV"
+          disabled={query.isPlaceholderData}
           onClick={() => {
             if (createdFrom) {
               setExportRange({ from: createdFrom, to: createdTo ?? createdFrom });
@@ -514,15 +483,16 @@ export function OrdersPage() {
         </Button>
       </PageToolbar>
 
+      {query.isPlaceholderData && <p role="status" className="text-sm text-muted-foreground">正在筛选订单…</p>}
       {query.error && <ErrorState error={query.error} onRetry={() => void query.refetch()} />}
 
       {!(query.error && rows.length === 0) && (
         <DataTable
           tableLabel="订单列表"
-          rows={rows}
+          rows={query.isPlaceholderData ? [] : rows}
           columns={columns}
           getRowId={(r) => r.order_id}
-          loading={query.isPending}
+          loading={query.isPending || query.isPlaceholderData}
           activeRowId={activeOrderId}
           onRowClick={(row) => {
             if (!query.isPlaceholderData) setActiveOrderId(row.order_id);
@@ -560,11 +530,13 @@ export function OrdersPage() {
             ) : undefined
           }
           footerSummary={
-            rows.length > 0 ? `本页应付合计 ${money(pagePayableSubtotal)}` : undefined
+            !query.isPlaceholderData && rows.length > 0
+              ? `本页应付 ${money(pagePayableSubtotal)} · 已确认实收 ${money(pageReceivedSubtotal)}`
+              : undefined
           }
           pagination={{
-            hasPrev: paging.hasPrev,
-            hasNext: Boolean(nextCursor),
+            hasPrev: !query.isPlaceholderData && paging.hasPrev,
+            hasNext: !query.isPlaceholderData && Boolean(nextCursor),
             pageNumber: paging.pageIndex,
             loading: query.isFetching,
             onPrev: paging.goPrev,
@@ -574,7 +546,6 @@ export function OrdersPage() {
           renderMobileCard={(row) => {
             const st = orderPrimaryStatus(row.payment.status, row.checkout.status);
             const pulse = row.payment.status === "UNPAID" && row.checkout.status === "OPEN";
-            const offset = row.payable_amount_cents - row.requested_amount_cents;
             const notifyStatus = row.notification_summary?.status;
             const notifyMeta =
               notifyStatus && notifyStatus !== "NO_EVENT" && notifyStatus !== "NOT_CONFIGURED"
@@ -589,16 +560,7 @@ export function OrdersPage() {
                   <span className="truncate text-sm font-medium text-foreground">
                     {row.product_name}
                   </span>
-                  <div className="flex shrink-0 flex-col items-end">
-                    <span className="text-sm font-semibold tabular-nums">
-                      {money(row.payable_amount_cents)}
-                    </span>
-                    {offset !== 0 && (
-                      <span className="text-[11px] text-muted-foreground tabular-nums">
-                        {signedMoneyDelta(offset)}
-                      </span>
-                    )}
-                  </div>
+                  <OrderAmount order={row} />
                 </div>
                 <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
                   <span className="truncate font-mono">{row.merchant_order_no}</span>
@@ -670,7 +632,7 @@ export function OrdersPage() {
           <DialogHeader>
             <DialogTitle>导出订单 CSV</DialogTitle>
             <DialogDescription>
-              将继承当前的状态、网站与关键词筛选条件，可直接用 Excel 打开（无乱码）。
+              按当前网站、收款账号、状态和关键词筛选，导出所选日期内创建的订单。
             </DialogDescription>
           </DialogHeader>
           <Field>
@@ -691,7 +653,7 @@ export function OrdersPage() {
             )}
             {accountFilter !== "ALL" && (
               <FieldDescription>
-                提示：CSV 导出暂不按收款账号过滤，将包含该范围内符合其他条件的全部订单。
+                仅导出收款账号「{accounts.find((account) => account.id === accountFilter)?.name ?? accountFilter}」的订单。
               </FieldDescription>
             )}
           </Field>
@@ -706,7 +668,7 @@ export function OrdersPage() {
             </Button>
             <Button
               type="button"
-              disabled={exporting || exportRangeTooLong}
+              disabled={exporting || exportRangeTooLong || query.isPlaceholderData}
               onClick={() => void handleExport()}
             >
               {exporting ? (
