@@ -19,7 +19,7 @@ import {
 import { CopyText } from "@/components/copy-text";
 import { DetailSheet } from "@/components/detail-sheet";
 import { ErrorState } from "@/components/error-state";
-import { MiniSparkline, ProportionalBar, ShareBar } from "@/components/micro-viz";
+import { ProportionalBar, ShareBar } from "@/components/micro-viz";
 import { StatusPill } from "@/components/status-badge";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -55,6 +55,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useWorkspace } from "@/context/workspace";
+import { OrderAmount } from "@/features/orders/order-amount";
 import { OrderDetailView } from "@/features/orders/order-detail-view";
 import type {
   OverviewDailyPoint as DailyPoint,
@@ -66,12 +67,11 @@ import {
   money,
   preciseDateTime,
   shortId,
-  signedMoneyDelta,
 } from "@/lib/format";
 import { orderPrimaryStatus } from "@/lib/labels";
 import { scopedPath, siteBasePath } from "@/lib/scope";
 import { fetchAnalytics, fetchOrders } from "@/lib/site-api";
-import { beijingDate } from "../../../src/shared/created-dates";
+import { beijingDate, createdDatePreset } from "../../../src/shared/created-dates";
 
 const OverviewTrendChart = lazy(() => import("@/features/overview/overview-trend-chart"));
 
@@ -193,12 +193,11 @@ export function OverviewPage() {
   const analyticsQuery = useQuery({
     queryKey: ["analytics", siteId ?? "all", rangeNum],
     queryFn: ({ signal }) => fetchAnalytics(siteId, rangeNum, signal),
-    placeholderData: keepPreviousData,
   });
 
   const siteOverviewQuery = useQuery({
     queryKey: ["site-overview", rangeNum],
-    enabled: !siteId,
+    enabled: !siteId && tableTab === "sites",
     queryFn: ({ signal }) =>
       result(
         api.listSiteOverview({
@@ -221,11 +220,6 @@ export function OverviewPage() {
   });
 
   const analytics = analyticsQuery.data?.data;
-  const settledRangeRef = useRef(range);
-  if (!analyticsQuery.isPlaceholderData && analytics) {
-    settledRangeRef.current = range;
-  }
-  const displayedRange = analyticsQuery.isPlaceholderData ? settledRangeRef.current : range;
   const chartData = useMemo<DailyPoint[]>(() => {
     let cumAmountCents = 0;
     let cumOrdersCreated = 0;
@@ -302,19 +296,15 @@ export function OverviewPage() {
       totalFailed,
       totalAck,
       halfDeltaPct,
-      sparkValues: sample.map((d) => d.confirmed_amount_cents),
     };
   }, [chartData, todayIso]);
 
-  const avgTicketCents = useMemo(() => {
-    if (!analytics || analytics.confirmations.count === 0) return null;
-    return Math.round(analytics.confirmations.amount_cents / analytics.confirmations.count);
-  }, [analytics]);
-
-  const conversionRate = useMemo(() => {
-    if (!analytics || analytics.orders.created === 0) return null;
-    return Math.round((analytics.orders.ever_confirmed / analytics.orders.created) * 100);
-  }, [analytics]);
+  const everRate = analytics?.orders.created
+    ? Math.round((analytics.orders.ever_confirmed / analytics.orders.created) * 100)
+    : null;
+  const currentRate = analytics?.orders.created
+    ? Math.round((analytics.orders.confirmed / analytics.orders.created) * 100)
+    : null;
 
   const webhookRate = useMemo(() => {
     if (!analytics) return null;
@@ -347,16 +337,17 @@ export function OverviewPage() {
       confirmedAmountCents,
       ack,
       failed,
-      rate: ordersCreated > 0 ? `${Math.round((confirmations / ordersCreated) * 100)}%` : "—",
     };
   }, [chartData]);
 
-  const dateRangeText = useMemo(() => {
-    const first = analytics?.daily[0]?.date;
-    const last = analytics?.daily.at(-1)?.date;
-    if (first && last) return `${first} 至 ${last}`;
-    return null;
-  }, [analytics]);
+  // Match the Beijing dates returned by the server, even across midnight.
+  const preset = createdDatePreset(rangeNum);
+  const from = analytics?.daily[0]?.date ?? preset.from;
+  const to = analytics?.daily.at(-1)?.date ?? preset.to;
+  const periodPath = (path: "/orders" | "/notifications", filters: Record<string, string> = {}) => {
+    const params = new URLSearchParams({ ...filters, from, to });
+    return `${scopedPath(path, siteId)}?${params}`;
+  };
 
   const activeOrderIndex = activeOrderId
     ? recentOrders.findIndex((o) => o.order_id === activeOrderId)
@@ -539,21 +530,71 @@ export function OverviewPage() {
         />
       )}
 
-      {/* Band 1: Bespoke financial telemetry cards — compact 2-col hero layout on mobile so chart stays above the fold */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs text-muted-foreground tabular-nums">
+          <span className="hidden sm:inline">{from} 至 {to}</span>
+          <span className="sm:hidden">{shortDateLabel(from)} 至 {shortDateLabel(to)}</span>
+          {" · 北京时间"}
+        </span>
+        <ToggleGroup
+          spacing={0}
+          multiple={false}
+          variant="outline"
+          size="sm"
+          value={[range]}
+          onValueChange={(value) => {
+            const next = value[0];
+            if (next === "90" || next === "30" || next === "7") {
+              updateParam("range", next, "30");
+            }
+          }}
+          aria-label="统计时间范围"
+          className="hidden *:data-[slot=toggle-group-item]:px-3! sm:flex"
+        >
+          <ToggleGroupItem value="7">近 7 天</ToggleGroupItem>
+          <ToggleGroupItem value="30">近 30 天</ToggleGroupItem>
+          <ToggleGroupItem value="90">近 90 天</ToggleGroupItem>
+        </ToggleGroup>
+
+        <Select
+          value={range}
+          items={RANGE_ITEMS}
+          onValueChange={(value) => {
+            if (value === "90" || value === "30" || value === "7") {
+              updateParam("range", value, "30");
+            }
+          }}
+        >
+          <SelectTrigger
+            size="sm"
+            aria-label={`统计时间范围 近 ${range} 天`}
+            className="flex w-auto min-w-[92px] px-2 sm:min-w-[100px] sm:px-2.5 md:h-8 sm:hidden"
+          >
+            <SelectValue placeholder="近 30 天" />
+          </SelectTrigger>
+          <SelectContent align="end">
+            <SelectGroup>
+              {RANGE_ITEMS.map((item) => (
+                <SelectItem key={item.value} value={item.value}>
+                  {item.label}
+                </SelectItem>
+              ))}
+            </SelectGroup>
+          </SelectContent>
+        </Select>
+      </div>
       <section
         aria-label="核心收款指标"
         className="grid grid-cols-2 gap-3 sm:gap-4 @4xl/main:grid-cols-4"
       >
-        {/* Card 1: Confirmed Revenue (confirmation-event cohort) */}
         <Card className={cn(KPI_CARD_BASE, "col-span-2 @xl/main:col-span-1")}>
           <CardHeader className="gap-1">
-            <CardDescription className="flex items-center gap-1.5">
+            <CardDescription>
               <Link
-                to={`${scopedPath("/orders", siteId)}?tab=confirmed`}
-                className="inline-flex min-h-6 items-center gap-1 text-muted-foreground transition-colors hover:text-foreground"
-                title="按确认收款事件时间汇总（包含跨期确认与后续争议订单），点击查看已确认订单"
+                to={periodPath("/orders", { tab: "confirmed" })}
+                className="inline-flex min-h-6 items-center gap-1 hover:text-foreground"
               >
-                <span>确认收款金额</span>
+                当前实收
                 <ArrowUpRightIcon className="size-3 opacity-60" aria-hidden="true" />
               </Link>
             </CardDescription>
@@ -561,41 +602,22 @@ export function OverviewPage() {
               {analyticsQuery.isPending ? (
                 <Skeleton className="h-8 w-32" />
               ) : analytics ? (
-                money(analytics.confirmations.amount_cents)
+                money(analytics.orders.current_received_amount_cents)
               ) : (
                 "—"
               )}
             </CardTitle>
             <CardAction>
-              {analytics && (
-                <Badge
-                  variant="outline"
-                  className="tabular-nums"
-                  title={`近 ${range} 天确认收款事件次数`}
-                >
-                  {count(analytics.confirmations.count)} 笔
-                </Badge>
-              )}
+              {analytics && <Badge variant="outline">{count(analytics.orders.confirmed)} 笔</Badge>}
             </CardAction>
           </CardHeader>
-          <CardFooter className="mt-auto flex-col items-stretch gap-2 border-t-0 bg-transparent py-0 text-xs">
-            <div className="flex h-5 items-end">
-              {dailyStats && dailyStats.sparkValues.length >= 2 && (
-                <MiniSparkline values={dailyStats.sparkValues} className="h-5" />
-              )}
-            </div>
-            <div className="flex min-h-6 flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-muted-foreground tabular-nums">
-              <span className="font-medium text-foreground">
-                {avgTicketCents !== null ? `笔均 ${money(avgTicketCents)}` : `近 ${range} 天确认汇总`}
+          <CardFooter className="mt-auto flex-col items-start gap-1 border-t-0 bg-transparent py-0 text-xs text-muted-foreground">
+            <span>本期创建的已确认订单，未扣线下退款</span>
+            {analytics && (
+              <span className="tabular-nums">
+                本期确认流水 {money(analytics.confirmations.amount_cents)} · {count(analytics.confirmations.count)} 次
               </span>
-              <span>
-                {analytics
-                  ? `待付 ${count(analytics.pending.orders)} 笔`
-                  : analyticsQuery.error
-                    ? "指标加载失败"
-                    : "加载中…"}
-              </span>
-            </div>
+            )}
           </CardFooter>
         </Card>
 
@@ -604,9 +626,9 @@ export function OverviewPage() {
           <CardHeader className="gap-1">
             <CardDescription>
               <Link
-                to={scopedPath("/orders", siteId)}
+                to={periodPath("/orders")}
                 className="inline-flex min-h-6 items-center gap-1 whitespace-nowrap text-[11.5px] text-muted-foreground transition-colors hover:text-foreground sm:text-xs"
-                title="按订单创建时间汇总，成交率 =（已确认 + 争议）/ 创建总数"
+                title="查看本期创建的所有订单"
               >
                 <span>创建订单</span>
                 <ArrowUpRightIcon
@@ -624,21 +646,7 @@ export function OverviewPage() {
                 "—"
               )}
             </CardTitle>
-            <CardAction>
-              {conversionRate !== null && (
-                <Badge
-                  variant="outline"
-                  className="px-1.5 text-[10.5px] tabular-nums @[175px]/card:px-2 @[175px]/card:text-xs"
-                  title={
-                    analytics
-                      ? `曾确认 ${count(analytics.orders.ever_confirmed)} / 创建 ${count(analytics.orders.created)}`
-                      : undefined
-                  }
-                >
-                  成交 {conversionRate}%
-                </Badge>
-              )}
-            </CardAction>
+
           </CardHeader>
           <CardFooter className="mt-auto flex-col items-stretch gap-2 border-t-0 bg-transparent py-0 text-xs">
             <div className="flex h-5 items-end pb-1">
@@ -668,21 +676,21 @@ export function OverviewPage() {
                 />
               )}
             </div>
-            <div className="flex min-h-6 flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-muted-foreground tabular-nums">
-              <span className="truncate font-medium text-foreground">
-                {analytics
-                  ? analytics.orders.disputed > 0
-                    ? `确认 ${count(analytics.orders.confirmed)} · 争议 ${count(analytics.orders.disputed)}`
-                    : `已确认 ${count(analytics.orders.confirmed)} 笔`
-                  : "订单统计"}
-              </span>
-              <span className="truncate">
-                {analytics
-                  ? `未付 ${count(analytics.orders.unpaid)} 笔`
-                  : analyticsQuery.error
-                    ? "指标加载失败"
-                    : "加载中…"}
-              </span>
+            <div className="flex flex-col gap-1 text-muted-foreground tabular-nums">
+              {analytics && everRate !== null ? (
+                <>
+                  <span className="flex flex-wrap gap-x-2">
+                    <span>曾确认率 {everRate}%</span>
+                    <span>当前确认率 {currentRate}%</span>
+                  </span>
+                  <span className="flex flex-wrap gap-x-2">
+                    <span>曾确认 {count(analytics.orders.ever_confirmed)} 笔</span>
+                    <Link className="hover:underline" to={periodPath("/orders", { tab: "disputed" })}>
+                      争议 {count(analytics.orders.disputed)} 笔
+                    </Link>
+                  </span>
+                </>
+              ) : analytics ? "本期暂无订单" : "—"}
             </div>
           </CardFooter>
         </Card>
@@ -692,7 +700,7 @@ export function OverviewPage() {
           <CardHeader className="gap-1">
             <CardDescription>
               <Link
-                to={scopedPath("/notifications", siteId)}
+                to={periodPath("/notifications")}
                 className="inline-flex min-h-6 items-center gap-1 whitespace-nowrap text-[11.5px] text-muted-foreground transition-colors hover:text-foreground sm:text-xs"
                 title="统计周期内已终态回调的送达比例（按周期投递批次统计，含后续已补发的旧失败批次）"
               >
@@ -712,22 +720,7 @@ export function OverviewPage() {
                 "—"
               )}
             </CardTitle>
-            <CardAction>
-              {analytics && (
-                <Badge
-                  variant="outline"
-                  className={cn(
-                    "px-1.5 text-[10.5px] tabular-nums @[175px]/card:px-2 @[175px]/card:text-xs",
-                    analytics.notifications.failed > 0 && "text-danger-foreground",
-                  )}
-                  title="统计周期内累计进入死信的投递批次（含已重发替代的旧批次）"
-                >
-                  {analytics.notifications.failed > 0
-                    ? `失败 ${count(analytics.notifications.failed)}`
-                    : "正常"}
-                </Badge>
-              )}
-            </CardAction>
+
           </CardHeader>
           <CardFooter className="mt-auto flex-col items-stretch gap-2 border-t-0 bg-transparent py-0 text-xs">
             <div className="flex h-5 items-end pb-1">
@@ -757,19 +750,18 @@ export function OverviewPage() {
                 />
               )}
             </div>
-            <div className="flex min-h-6 flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-muted-foreground tabular-nums">
-              <span className="truncate font-medium text-foreground">
-                {analytics
-                  ? `已送达 ${count(analytics.notifications.acknowledged)} 笔`
-                  : "异步通知"}
-              </span>
-              <span className="truncate">
-                {analytics
-                  ? `待发 ${count(analytics.pending.notifications)} 笔`
-                  : analyticsQuery.error
-                    ? "指标加载失败"
-                    : "加载中…"}
-              </span>
+            <div className="flex flex-col gap-1 text-muted-foreground tabular-nums">
+              <span>本期创建的终态批次，含补发前的旧批次</span>
+              {analytics && (
+                <div className="flex flex-wrap gap-x-2">
+                  <Link className="hover:underline" to={periodPath("/notifications", { status: "ACKNOWLEDGED" })}>
+                    已送达 {count(analytics.notifications.acknowledged)} 批
+                  </Link>
+                  <Link className="hover:underline" to={periodPath("/notifications", { status: "DEAD_LETTER" })}>
+                    失败 {count(analytics.notifications.failed)} 批
+                  </Link>
+                </div>
+              )}
             </div>
           </CardFooter>
         </Card>
@@ -796,7 +788,7 @@ export function OverviewPage() {
             </CardTitle>
             <CardAction>
               {!workItemsLoading && workItemCount === 0 && (
-                <StatusPill size="xs" label="已清空" tone="success" />
+                <StatusPill size="xs" label="暂无提醒" tone="muted" />
               )}
             </CardAction>
           </CardHeader>
@@ -820,7 +812,7 @@ export function OverviewPage() {
                     },
                     {
                       key: "webhooks",
-                      label: "通知失败",
+                      label: "需关注的通知",
                       value: workItemsSummary.notification_failures,
                       className: "fill-foreground/65",
                     },
@@ -852,11 +844,11 @@ export function OverviewPage() {
                     className="inline-flex min-h-6 items-center gap-1 transition-colors hover:text-foreground hover:underline"
                   >
                     <span aria-hidden="true" className="size-1.5 rounded-full bg-foreground/65" />
-                    通知 {count(workItemsSummary.notification_failures)}
+                    需关注的通知 {count(workItemsSummary.notification_failures)}
                   </Link>
                 </div>
               ) : (
-                <span className="text-muted-foreground">未忽略的异常与失败通知</span>
+                <span className="text-muted-foreground">未忽略的异常、重试和失败通知</span>
               )}
             </div>
           </CardFooter>
@@ -883,18 +875,21 @@ export function OverviewPage() {
                     className="h-5 px-1.5 text-[11px] font-medium tabular-nums"
                     title={`近 7 个完整日较前 7 日 ${dailyStats.halfDeltaPct >= 0 ? "+" : ""}${dailyStats.halfDeltaPct}%`}
                   >
-                    近 7 日 {dailyStats.halfDeltaPct >= 0 ? "+" : ""}
+                    近 7 个完整日环比 {dailyStats.halfDeltaPct >= 0 ? "+" : ""}
                     {dailyStats.halfDeltaPct}%
                   </Badge>
                 )}
             </div>
             <CardDescription className="tabular-nums">
               <span className="hidden @[540px]/card:inline">
-                {dateRangeText
-                  ? `近 ${displayedRange} 天汇总 · ${dateRangeText}`
-                  : `近 ${displayedRange} 天汇总`}
+                近 {range} 天汇总 · {from} 至 {to}
               </span>
-              <span className="@[540px]/card:hidden">近 {displayedRange} 天</span>
+              <span className="@[540px]/card:hidden">近 {range} 天</span>
+              <span className="block">
+                {metric === "webhooks"
+                  ? "按投递批次创建日期统计，含补发前的旧批次。"
+                  : "按确认时间逐次统计，含跨期、后来撤销和重新确认的收款。"}
+              </span>
             </CardDescription>
           </div>
           <div className="flex w-full shrink-0 flex-wrap items-center justify-between gap-1.5 sm:gap-2 @[600px]/card:w-auto @[600px]/card:justify-end">
@@ -907,7 +902,12 @@ export function OverviewPage() {
                 }
               }}
             >
-              <SelectTrigger size="sm" aria-label="切换统计指标" className="w-auto min-w-[92px] px-2 sm:w-[104px] sm:px-2.5 md:h-8">
+              <SelectTrigger
+                size="sm"
+                aria-label={METRIC_ITEMS.find((item) => item.value === metric)?.label}
+                aria-description="切换统计指标"
+                className="w-auto min-w-[92px] px-2 sm:w-[104px] sm:px-2.5 md:h-8"
+              >
                 <SelectValue placeholder="收款金额" />
               </SelectTrigger>
               <SelectContent align="start">
@@ -953,52 +953,7 @@ export function OverviewPage() {
               })}
             </ToggleGroup>
 
-            <ToggleGroup
-              spacing={0}
-              multiple={false}
-              variant="outline"
-              size="sm"
-              value={[range]}
-              onValueChange={(value) => {
-                const next = value[0];
-                if (next === "90" || next === "30" || next === "7") {
-                  updateParam("range", next, "30");
-                }
-              }}
-              aria-label="统计时间范围"
-              className="hidden *:data-[slot=toggle-group-item]:px-3! @[820px]/card:flex"
-            >
-              <ToggleGroupItem value="7">近 7 天</ToggleGroupItem>
-              <ToggleGroupItem value="30">近 30 天</ToggleGroupItem>
-              <ToggleGroupItem value="90">近 90 天</ToggleGroupItem>
-            </ToggleGroup>
 
-            <Select
-              value={range}
-              items={RANGE_ITEMS}
-              onValueChange={(value) => {
-                if (value === "90" || value === "30" || value === "7") {
-                  updateParam("range", value, "30");
-                }
-              }}
-            >
-              <SelectTrigger
-                size="sm"
-                aria-label="统计时间范围"
-                className="flex w-auto min-w-[92px] px-2 sm:min-w-[100px] sm:px-2.5 md:h-8 @[820px]/card:hidden"
-              >
-                <SelectValue placeholder="近 30 天" />
-              </SelectTrigger>
-              <SelectContent align="end">
-                <SelectGroup>
-                  {RANGE_ITEMS.map((item) => (
-                    <SelectItem key={item.value} value={item.value}>
-                      {item.label}
-                    </SelectItem>
-                  ))}
-                </SelectGroup>
-              </SelectContent>
-            </Select>
           </div>
         </CardHeader>
 
@@ -1025,7 +980,7 @@ export function OverviewPage() {
                         </strong>
                       </span>
                       <span className="text-muted-foreground">
-                        日均增速{" "}
+                        日均确认金额（不含今日）{" "}
                         <strong className="font-medium text-foreground">
                           {money(dailyStats.avgAmountCents)}
                         </strong>
@@ -1046,7 +1001,7 @@ export function OverviewPage() {
                           aria-hidden="true"
                           className="inline-block w-3 border-t border-dashed border-muted-foreground/75"
                         />
-                        日均 <strong className="font-medium text-foreground">{money(dailyStats.avgAmountCents)}</strong>
+                        日均确认金额（不含今日） <strong className="font-medium text-foreground">{money(dailyStats.avgAmountCents)}</strong>
                       </span>
                       <span className="text-muted-foreground">
                         峰值{" "}
@@ -1084,7 +1039,7 @@ export function OverviewPage() {
                         创建
                       </span>
                       <span>
-                        日均增速 <strong className="font-medium text-foreground">{dailyStats.avgOrders}</strong> 笔
+                        日均创建（不含今日） <strong className="font-medium text-foreground">{dailyStats.avgOrders}</strong> 笔
                       </span>
                       {dailyStats.today && (
                         <span>
@@ -1099,7 +1054,7 @@ export function OverviewPage() {
                   ) : (
                     <>
                       <span>
-                        日均创建 <strong className="font-medium text-foreground">{dailyStats.avgOrders}</strong> 笔
+                        日均创建（不含今日） <strong className="font-medium text-foreground">{dailyStats.avgOrders}</strong> 笔
                       </span>
                       <span>
                         峰值{" "}
@@ -1149,7 +1104,7 @@ export function OverviewPage() {
                   </span>
                   <span className="inline-flex items-center gap-1.5">
                     <span aria-hidden="true" className="size-2 rounded-full bg-danger-foreground" />
-                    通知失败
+                    失败批次
                   </span>
                 </div>
               </>
@@ -1161,28 +1116,21 @@ export function OverviewPage() {
           {analyticsQuery.isPending ? (
             <Skeleton className="h-[220px] w-full rounded-lg sm:h-[250px]" />
           ) : (
-            <div
-              className={cn(
-                "transition-opacity duration-(--motion-fast)",
-                analyticsQuery.isPlaceholderData && "opacity-65",
-              )}
-            >
-              <Suspense fallback={<Skeleton className="h-[220px] w-full rounded-lg sm:h-[250px]" />}>
-                <OverviewTrendChart
-                  chartType={chartType}
-                  chartData={chartData}
-                  metric={metric}
-                  isCumulative={isCumulative}
-                  avgAmountYuan={dailyStats?.avgAmountYuan ?? 0}
-                  todayIso={todayIso}
-                />
-              </Suspense>
-            </div>
+            <Suspense fallback={<Skeleton className="h-[220px] w-full rounded-lg sm:h-[250px]" />}>
+              <OverviewTrendChart
+                chartType={chartType}
+                chartData={chartData}
+                metric={metric}
+                isCumulative={isCumulative}
+                avgAmountYuan={dailyStats?.avgAmountYuan ?? 0}
+                todayIso={todayIso}
+              />
+            </Suspense>
           )}
         </CardContent>
       </Card>
 
-      {/* Band 3: Interactive Detail Explorer (prefetched tabs with stable min-height to eliminate flicker/jumps) */}
+        {/* Band 3: Interactive Detail Explorer */}
       <Tabs
         value={tableTab}
         onValueChange={(value) => updateParam("tab", value as OverviewTab, "orders")}
@@ -1216,7 +1164,7 @@ export function OverviewPage() {
             </Button>
           ) : (
             <span className="ml-auto inline-flex h-7 items-center text-xs text-muted-foreground tabular-nums">
-              <span className="hidden sm:inline">近 {displayedRange} 天 · </span>共 {count(dailyDesc.length)} 天
+              <span className="hidden sm:inline">近 {range} 天 · </span>共 {count(dailyDesc.length)} 天
             </span>
           )}
         </div>
@@ -1252,7 +1200,7 @@ export function OverviewPage() {
                       <TableHead>商户单号</TableHead>
                       {!siteId && <TableHead>业务网站</TableHead>}
                       <TableHead>状态</TableHead>
-                      <TableHead className="text-right">应付金额</TableHead>
+                      <TableHead className="text-right">订单金额</TableHead>
                       <TableHead className="pr-4 text-right">创建时间</TableHead>
                     </TableRow>
                   </TableHeader>
@@ -1262,7 +1210,7 @@ export function OverviewPage() {
                       const isLivePending =
                         row.payment.status === "UNPAID" && row.checkout.status === "OPEN";
                       const isActive = activeOrderId === row.order_id;
-                      const offset = row.payable_amount_cents - row.requested_amount_cents;
+
                       return (
                         <TableRow
                           key={row.order_id}
@@ -1306,19 +1254,7 @@ export function OverviewPage() {
                             <StatusPill spec={st} size="xs" pulse={isLivePending} />
                           </TableCell>
                           <TableCell className="text-right tabular-nums">
-                            <div className="flex flex-col items-end">
-                              <span className="text-sm font-medium text-foreground">
-                                {money(row.payable_amount_cents)}
-                              </span>
-                              {offset !== 0 && (
-                                <span
-                                  title={`原价 ${money(row.requested_amount_cents)}`}
-                                  className="text-xs text-muted-foreground"
-                                >
-                                  {signedMoneyDelta(offset)}
-                                </span>
-                              )}
-                            </div>
+                            <OrderAmount order={row} />
                           </TableCell>
                           <TableCell
                             title={preciseDateTime(row.created_at)}
@@ -1353,9 +1289,7 @@ export function OverviewPage() {
                         <span className="truncate text-sm font-medium text-foreground">
                           {row.product_name}
                         </span>
-                        <span className="shrink-0 text-sm font-semibold text-foreground tabular-nums">
-                          {money(row.payable_amount_cents)}
-                        </span>
+                        <OrderAmount order={row} />
                       </div>
                       <div className="flex min-w-0 items-center justify-between gap-2">
                         <span className="min-w-0 truncate font-mono text-xs text-muted-foreground tabular-nums">
@@ -1546,8 +1480,7 @@ export function OverviewPage() {
                   <TableRow className="hover:bg-transparent">
                     <TableHead className="pl-4">日期</TableHead>
                     <TableHead className="text-right">创建</TableHead>
-                    <TableHead className="text-right">确认</TableHead>
-                    <TableHead className="hidden text-right md:table-cell">确认/创建</TableHead>
+                    <TableHead className="text-right">确认次数</TableHead>
                     <TableHead className="hidden w-36 lg:table-cell">金额分布</TableHead>
                     <TableHead className="text-right">确认金额</TableHead>
                     <TableHead className="hidden pr-4 text-right sm:table-cell">
@@ -1558,10 +1491,7 @@ export function OverviewPage() {
                 <TableBody>
                   {dailyDesc.map((d) => {
                     const isToday = d.date === todayIso;
-                    const rate =
-                      d.orders_created > 0
-                        ? `${Math.round((d.confirmations / d.orders_created) * 100)}%`
-                        : "—";
+
                     const peakRatio = dailyStats
                       ? d.confirmed_amount_cents / dailyStats.maxAmountCents
                       : 0;
@@ -1585,9 +1515,7 @@ export function OverviewPage() {
                         <TableCell className="text-right tabular-nums">
                           {count(d.confirmations)}
                         </TableCell>
-                        <TableCell className="hidden text-right text-xs text-muted-foreground tabular-nums md:table-cell">
-                          {rate}
-                        </TableCell>
+
                         <TableCell className="hidden lg:table-cell">
                           <ShareBar ratio={peakRatio} height={4} />
                         </TableCell>
@@ -1616,7 +1544,7 @@ export function OverviewPage() {
                 <TableFooter>
                   <TableRow className="h-11 hover:bg-transparent">
                     <TableCell className="pl-4 text-xs font-medium text-foreground">
-                      近 {displayedRange} 天合计
+                      近 {range} 天合计
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
                       {count(dailyTotals.ordersCreated)}
@@ -1624,9 +1552,7 @@ export function OverviewPage() {
                     <TableCell className="text-right tabular-nums">
                       {count(dailyTotals.confirmations)}
                     </TableCell>
-                    <TableCell className="hidden text-right text-xs text-muted-foreground tabular-nums md:table-cell">
-                      {dailyTotals.rate}
-                    </TableCell>
+
                     <TableCell className="hidden lg:table-cell" />
                     <TableCell className="text-right font-semibold tabular-nums">
                       {money(dailyTotals.confirmedAmountCents)}

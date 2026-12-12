@@ -5,7 +5,7 @@ import { createApp } from "../src/http/app.ts";
 import { AlipayAccountService } from "../src/alipay-accounts/service.ts";
 import type { AlipayAccountView } from "../src/alipay-accounts/model.ts";
 import { createSitePaymentFixture } from "./site-payment-fixture.ts";
-import { HTTP_TEST_ADMIN_PASSWORD } from "./http-fixture.ts";
+import { HTTP_TEST_ADMIN_PASSWORD, TEST_APPLICATION_PRIVATE_KEY, TEST_PLATFORM_PUBLIC_KEY } from "./http-fixture.ts";
 import { createOrderRequestSchema } from "../src/orders/model.ts";
 
 async function fixture() {
@@ -103,6 +103,41 @@ describe("Alipay account management HTTP", () => {
         assert.equal(response.status, 404);
       }
       assert.equal((await f.request("alipay-accounts/default", "DELETE", { revision: account.revision + 1 })).status, 409);
+    } finally { f.close(); }
+  });
+
+  it("keeps the selected account in global and site CSV exports after the site switches accounts", async () => {
+    const f = await fixture();
+    try {
+      const create = (id: string) => f.orders.forSite("default").create(createOrderRequestSchema.parse({
+        merchant_order_no: id, idempotency_key: id, amount_cents: 1234, product_name: "核账",
+      })).order;
+      const first = create("export-first-account");
+      const secondAccount = await f.settings.accountService()!.create({
+        name: "备用账号", app_id: "second-app", code_payload: "https://qr.alipay.com/export_second",
+        private_key: TEST_APPLICATION_PRIVATE_KEY, platform_public_key: TEST_PLATFORM_PUBLIC_KEY,
+      }, { actorId: "admin" });
+      const site = f.sites.get("default")!;
+      f.sites.update("default", {
+        revision: site.revision,
+        configuration: {
+          ...site.configuration,
+          collection: { mode: "FIXED", accounts: [{ account_id: secondAccount.id, weight: 1 }] },
+        },
+      }, { actorId: "admin" }, f.now());
+      const second = create("export-second-account");
+      const day = new Date(f.now() + 8 * 3_600_000).toISOString().slice(0, 10);
+      for (const path of ["orders/export", "sites/default/orders/export"]) {
+        for (const account of ["default", secondAccount.id]) {
+          const response = await f.request(path, "POST", {
+            created_from: day, created_to: day, alipay_account_id: account,
+          });
+          assert.equal(response.status, 200);
+          const csv = await response.text();
+          assert.equal(csv.includes(first.orderId), account === "default");
+          assert.equal(csv.includes(second.orderId), account === secondAccount.id);
+        }
+      }
     } finally { f.close(); }
   });
 

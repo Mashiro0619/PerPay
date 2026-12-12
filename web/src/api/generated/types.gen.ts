@@ -287,6 +287,7 @@ export type SystemAnalytics = {
         confirmed: number;
         disputed: number;
         ever_confirmed: number;
+        current_received_amount_cents: number;
     };
     confirmations: {
         count: number;
@@ -3240,6 +3241,7 @@ export type ExportAdministratorOrdersData = {
     body: {
         api_client_id?: string;
         api_client_ids?: Array<string>;
+        alipay_account_id?: string;
         created_from: string;
         created_to: string;
         q?: string;
@@ -5004,6 +5006,7 @@ export type SiteListAdministratorOrdersResponses = {
 export type SiteListAdministratorOrdersResponse = SiteListAdministratorOrdersResponses[keyof SiteListAdministratorOrdersResponses];
 export type SiteExportAdministratorOrdersData = {
     body: {
+        alipay_account_id?: string;
         created_from: string;
         created_to: string;
         q?: string;

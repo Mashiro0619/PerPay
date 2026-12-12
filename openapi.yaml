@@ -2190,6 +2190,7 @@ paths:
                   maxItems: 100
                   items: { type: string, minLength: 1, maxLength: 64 }
                   description: "Filter export to multiple websites (mutually exclusive with api_client_id)."
+                alipay_account_id: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$' }
                 created_from: { type: string, format: date }
                 created_to: { type: string, format: date }
                 q: { type: string, maxLength: 100 }
@@ -6016,6 +6017,7 @@ paths:
                 - created_from
                 - created_to
               properties:
+                alipay_account_id: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$' }
                 created_from:
                   type: string
                   format: date
@@ -8785,7 +8787,7 @@ components:
         orders:
           type: object
           additionalProperties: false
-          required: [created, unpaid, confirmed, disputed, ever_confirmed]
+          required: [created, unpaid, confirmed, disputed, ever_confirmed, current_received_amount_cents]
           properties:
             created: { type: integer, minimum: 0 }
             unpaid: { type: integer, minimum: 0 }
@@ -8795,6 +8797,10 @@ components:
               type: integer
               minimum: 0
               description: 时间窗口内新建且曾确认过收款的订单数（包含当前有效确认与后续转为争议的订单）。
+            current_received_amount_cents:
+              type: integer
+              minimum: 0
+              description: 时间窗口内创建且目前仍为已确认的订单实收合计。每单只计一次，未扣除线下退款标记。
         confirmations:
           type: object
           additionalProperties: false

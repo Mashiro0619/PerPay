@@ -72,6 +72,11 @@ test.describe("admin core flows & visual verification", () => {
     manifest,
   }, info) => {
     const errors = watchRuntimeErrors(page);
+    const rankingPath = "/api/admin/v1/sites/overview";
+    let rankingRequests = 0;
+    page.on("request", (request) => {
+      if (new URL(request.url()).pathname === rankingPath) rankingRequests++;
+    });
     await page.setViewportSize({ width: 1440, height: 900 });
     await login(page, manifest);
     await waitPageReady(page);
@@ -88,6 +93,10 @@ test.describe("admin core flows & visual verification", () => {
     await capture(page, "02-overview-desktop-dark", true);
 
     await setTheme(page, "light");
+    expect(rankingRequests).toBe(0);
+    const ranking = page.waitForResponse((response) => new URL(response.url()).pathname === rankingPath);
+    await page.getByRole("tab", { name: "业务网站", exact: true }).click();
+    expect((await ranking).status()).toBe(200);
 
     // Orders list -> strict single-line 48px rows -> click row opens right-side DetailSheet -> expand to full page
     await page.goto(`${manifest.origin}/admin/orders`);

@@ -1269,6 +1269,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
         created_from: input.created_from,
         created_to: input.created_to,
         output_bytes: Buffer.byteLength(csv, "utf8"),
+        ...(input.alipay_account_id ? { alipay_account_id: input.alipay_account_id } : {}),
         ...(exportSiteIds.length > 1 ? { api_client_ids: exportSiteIds } : {}),
       },
     }));

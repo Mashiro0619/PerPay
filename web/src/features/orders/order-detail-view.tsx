@@ -100,6 +100,8 @@ import {
   submitReverseMatch,
 } from "@/lib/site-api";
 
+import { orderAmount } from "./order-amount";
+
 function formatElapsedDelta(baseIso: string, targetIso: string): string | null {
   const diffSec = Math.round((Date.parse(targetIso) - Date.parse(baseIso)) / 1000);
   if (!Number.isFinite(diffSec) || diffSec <= 0) return null;
@@ -243,10 +245,8 @@ export function OrderDetailView({
   const openExceptions = order.reconciliation.exceptions.filter((e) => e.status === "OPEN");
   const hasOffset = order.payable_amount_cents !== order.requested_amount_cents;
   const offsetDelta = order.payable_amount_cents - order.requested_amount_cents;
-  const receivedDiffers =
-    order.payment.received_amount_cents !== null &&
-    order.payment.received_amount_cents !== order.payable_amount_cents;
-  const showAmountBreakdown = hasOffset || receivedDiffers;
+  const { headline, received, variance } = orderAmount(order);
+  const showAmountBreakdown = hasOffset || variance !== null;
   const resolvedSiteName = order.site_name ?? siteName(order.api_client_id);
   const checkoutUrl = orderCheckoutRedirectUrl(siteId, order.order_id);
 
@@ -1013,14 +1013,11 @@ export function OrderDetailView({
               </>
             )}
             <MetaRow label="应付金额" value={money(order.payable_amount_cents)} tabular />
-            {order.payment.received_amount_cents !== null && (
+            {received != null && <MetaRow label="实收金额" value={money(received)} tabular />}
+            {variance && (
               <MetaRow
-                label="实收金额"
-                value={
-                  <span className={cn(receivedDiffers && "font-medium text-warning-foreground")}>
-                    {money(order.payment.received_amount_cents)}
-                  </span>
-                }
+                label="收款差额"
+                value={<span className="font-medium text-warning-foreground">{variance}</span>}
                 tabular
               />
             )}
@@ -1148,7 +1145,7 @@ export function OrderDetailView({
                 </p>
                 <div className="flex flex-wrap items-center gap-2.5">
                   <h1 className="text-3xl leading-none font-semibold tracking-[-0.03em] text-foreground tabular-nums md:text-[34px]">
-                    {money(order.payable_amount_cents)}
+                    {headline}
                   </h1>
                   <StatusPill spec={primaryStatus} pulse={isLivePending} />
                   {order.refund_mark.marked && <Badge variant="outline">已退</Badge>}
@@ -1189,7 +1186,7 @@ export function OrderDetailView({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-2xl font-semibold tracking-[-0.03em] text-foreground tabular-nums">
-                  {money(order.payable_amount_cents)}
+                  {headline}
                 </span>
                 <StatusPill spec={primaryStatus} size="xs" pulse={isLivePending} />
                 {order.refund_mark.marked && (

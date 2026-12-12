@@ -10,6 +10,7 @@ import {
   type AdminTestPaymentOrderEnvelope,
   type AdminWorkItemPageEnvelope,
   type AdminWorkItemTypeFilter,
+  type ExportAdministratorOrdersData,
   type FinancialDecisionEnvelope,
   type FinancialExceptionEnvelope,
   type IgnoreAllWorkItemsEnvelope,
@@ -161,17 +162,7 @@ export function fetchOrders(
 
 export function exportOrdersCsv(
   clientId: string | null,
-  body: {
-    api_client_id?: string;
-    api_client_ids?: string[];
-    created_from: string;
-    created_to: string;
-    q?: string;
-    sort_by?: "created_at" | "payable_amount_cents" | "received_amount_cents";
-    sort_order?: "asc" | "desc";
-    payment_status?: "UNPAID" | "CONFIRMED" | "DISPUTED";
-    checkout_status?: "OPEN" | "EXPIRED" | "CLOSED";
-  },
+  body: ExportAdministratorOrdersData["body"],
 ): Promise<Blob> {
   if (clientId) {
     const { api_client_id: _omit, api_client_ids: _omitMany, ...rest } = body;
