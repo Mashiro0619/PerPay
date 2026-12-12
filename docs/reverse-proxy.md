@@ -9,7 +9,7 @@
 | 宿主机代理 | Nginx 直接运行在宿主机，通过 `127.0.0.1:6190` 转发 | [宿主机代理](#宿主机代理) |
 | 同网络容器代理 | Nginx 以容器方式运行并与 PerPay 共享自定义 Docker 网络 | [同网络容器代理](#同网络容器代理) |
 
-配置前先在 `docker-compose.yml` 顶部确认以下两个参数：
+在原部署目录操作。使用自定义 Compose 项目名或配置文件时，每条命令沿用原来的 `-p`、`-f` 参数。在 `docker-compose.yml` 顶部确认两个参数。
 
 - `x-perpay-public-url`：外部访问地址，如 `https://pay.example.com`（必须为 HTTPS 且不含路径）。
 - `x-perpay-trusted-proxy-cidrs`：可信反向代理来源网段（CIDR），用于正确解析 `X-Forwarded-For` 中的真实客户端 IP（登录限流、审计日志与管理员 IP 白名单均依赖该值）。
@@ -26,11 +26,11 @@
 
 ```sh
 docker compose config --quiet
-docker compose create app
+docker compose create --no-recreate app
 docker network inspect perpay_default --format '{{range .IPAM.Config}}{{println .Gateway}}{{end}}'
 ```
 
-若使用 `-p` 指定了自定义 Compose 项目名，请将 `perpay_default` 替换为 `<项目名>_default`。
+若使用 `-p` 指定了自定义 Compose 项目名，请将 `perpay_default` 替换为 `<项目名>_default`。例如，按恢复指南使用 `-p perpay-recovery` 时，默认网络为 `perpay-recovery_default`。
 
 ### 2. 配置可信代理网段
 
@@ -40,26 +40,40 @@ docker network inspect perpay_default --format '{{range .IPAM.Config}}{{println 
 
 ### 3. 配置 Nginx
 
-替换域名和证书路径：
+替换域名和证书路径。将示例放在 Nginx 的 `http` 配置段内，`map` 与 `log_format` 放在 `server` 外。收银台令牌在路径中，易支付请求可能带签名和业务参数。示例只记录路由分类、请求 ID、时间、方法、状态码和耗时。
 
 ```nginx
+map $uri $perpay_route {
+    default                         other;
+    ~^/checkout/                    checkout;
+    ~^/api/public/v1/checkouts/     checkout_api;
+    ~^/api/admin/                   admin_api;
+    ~^/api/v1/                      merchant_api;
+    ~^/(submit|mapi|api)\.php$      epay;
+}
+log_format perpay '$time_iso8601 $request_id $request_method $perpay_route $status $request_time';
+
 server {
     listen 443 ssl;
     server_name pay.example.com;
 
     ssl_certificate /etc/nginx/tls/fullchain.pem;
     ssl_certificate_key /etc/nginx/tls/privkey.pem;
+    access_log /var/log/nginx/access.log perpay;
 
     location / {
         proxy_pass http://127.0.0.1:6190;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-Proto https;
         proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Request-ID $request_id;
     }
 }
 ```
 
-> **说明**：若 Nginx 前端还接入了 CDN，须先在 Nginx 中通过 `set_real_ip_from` 与 `real_ip_header` 还原真实客户端 IP，上述 `$remote_addr` 即可正确传递访客地址。
+**上线前检查日志**。在测试环境访问带虚构标识的 `/checkout/LOGCHECK-ONLY?note=LOGCHECK-ONLY`，通过响应头 `X-Request-ID` 找到本次请求。访问日志应显示 `checkout`，不应出现 `LOGCHECK-ONLY`。检查是否还有另一条 `access_log` 使用默认格式。CDN、WAF、错误追踪和反代错误日志需分别检查，不能依靠这个访问日志配置自动脱敏。关闭完整 URL、查询串、请求正文、Cookie 和 Referer 的采集，无法删减的日志限制访问和保存时间。对外排查时仅提供去敏记录。
+
+若 Nginx 前面还有 CDN，按服务商公布的回源网段配置 `set_real_ip_from`，用 `real_ip_header` 指定服务商传递访客地址的请求头。PerPay 只需信任直连它的 Nginx。收银台、管理后台和接口请求均应直达源站，关闭这些路径上的页面缓存。
 
 ### 4. 启动与验证
 
@@ -69,7 +83,7 @@ docker compose up -d
 curl -fsS https://pay.example.com/healthz
 ```
 
-健康检查通过后，访问 `https://你的域名/admin/` 完成 [初始化](../README.md#初始化)。登录后进入 **系统设置 → 密钥与安全 → 管理员 IP 白名单 → 编辑**，核对页面显示的 **当前识别 IP** 是否为客户端真实公网 IP。
+健康检查通过后，新部署访问 `https://你的域名/admin/` 完成[初始化](../README.md#初始化)。登录后进入 **系统设置 → 安全与访问 → IP 访问白名单**，核对 **当前出口 IP** 与实际公网出口一致，再决定是否启用限制。恢复原实例时用备份中的管理员账号登录，若出现初始化页，先检查数据卷和恢复结果。
 
 ---
 
@@ -92,7 +106,7 @@ allow 203.0.113.10;
 deny all;
 ```
 
-重载 Nginx 后其余来源将返回 `403`。管理员初始化并登录确认后，务必移除这两行规则并重载 Nginx，避免拦截公开收银台和业务回调请求。
+重载 Nginx 后其余来源将返回 `403`。管理员初始化并登录确认后，移除这两行规则并重载 Nginx，恢复公开收银台和商户 API 访问。
 
 ---
 
@@ -140,7 +154,7 @@ deny all;
    curl -fsS https://pay.example.com/healthz
    ```
 
-4. 登录后台核对 **当前识别 IP** 是否为真实公网 IP。
+4. 登录后台，在 **系统设置 → 安全与访问 → IP 访问白名单** 核对 **当前出口 IP**。
 
 ---
 
@@ -149,6 +163,6 @@ deny all;
 | 现象 | 排查方向 |
 | --- | --- |
 | 访问域名返回 `502` | 执行 `docker compose ps` 检查 `app` 状态；确认 `proxy_pass` 目标正确（宿主机用 `127.0.0.1:6190`，容器代理用 `app:6190`） |
-| 「当前识别 IP」仍显示为 Docker 网关 | 核对 Nginx 是否传递 `X-Forwarded-For`，以及 `x-perpay-trusted-proxy-cidrs` 是否与代理来源 IP 一致；修改后执行 `docker compose up -d app` |
+| 「当前出口 IP」仍显示为 Docker 网关 | 核对 Nginx 是否传递 `X-Forwarded-For`，以及 `x-perpay-trusted-proxy-cidrs` 是否与代理来源 IP 一致。修改后执行 `docker compose up -d app` |
 | 登录、保存或导出提示“来源不一致” | 确认浏览器地址与 `x-perpay-public-url` 的协议、域名和端口完全一致，并检查 Nginx 是否正确传递 `Host` 与 `X-Forwarded-Proto https` |
 | 管理员被 IP 白名单拦截 | 按 [管理员 IP 白名单离线恢复](maintenance.md#管理员-ip-白名单与离线恢复) 在服务器关闭白名单，无需删除数据 |
