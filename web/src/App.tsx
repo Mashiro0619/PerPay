@@ -430,6 +430,7 @@ function createAdminRouter(basename: string) {
           { path: "/settings/onboarding/accounts", element: <Navigate to="/accounts" replace /> },
           { path: "/settings/onboarding/sites", element: <Navigate to="/sites/new" replace /> },
           { path: "/settings/onboarding/check", element: <Navigate to="/system" replace /> },
+          { path: "/settings/site-defaults/checkout", element: <SettingsPage defaultsStudio /> },
           { path: "/settings/:tab", element: <SettingsPage /> },
 
           { path: "/test-payment", element: <TestPaymentPage /> },

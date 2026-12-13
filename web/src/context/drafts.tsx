@@ -12,11 +12,13 @@ import { useBlocker } from "react-router";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 
 interface DraftEntry {
+  customLeavePrompt?: boolean;
   message?: string;
   allowPathname?: (nextPathname: string) => boolean;
 }
 
 interface DraftContextValue {
+  blockedNavigation?: { pathname: string; proceed: () => void; reset: () => void };
   setDraft: (id: string, entry: DraftEntry | null) => void;
   allowNextNavigation: () => void;
 }
@@ -35,6 +37,7 @@ const DraftContext = createContext<DraftContextValue>(NOOP_CONTEXT);
 export function DraftProvider({ children }: { children: ReactNode }) {
   const draftsRef = useRef<Map<string, DraftEntry>>(new Map());
   const bypassRef = useRef(false);
+  const pending = useRef<{ draft: DraftEntry; pathname: string } | null>(null);
 
   const setDraft = useCallback((id: string, entry: DraftEntry | null) => {
     if (entry) {
@@ -64,30 +67,31 @@ export function DraftProvider({ children }: { children: ReactNode }) {
     }
     for (const entry of draftsRef.current.values()) {
       if (!entry.allowPathname?.(nextLocation.pathname)) {
+        pending.current = { draft: entry, pathname: nextLocation.pathname };
         return true;
       }
     }
     return false;
   });
 
-  const activeMessage = useMemo(() => {
-    if (blocker.state !== "blocked") return null;
-    for (const entry of draftsRef.current.values()) {
-      if (entry.message) return entry.message;
-    }
-    return null;
-  }, [blocker.state]);
+  // Keep the app-relative destination supplied to useBlocker (without the router basename).
+  const blocked = blocker.state === "blocked" ? pending.current : null;
+  const activeMessage = blocked?.draft.message;
+  const blockedNavigation = useMemo(() => {
+    if (blocker.state !== "blocked" || !blocked?.draft.customLeavePrompt) return undefined;
+    return { pathname: blocked.pathname, proceed: blocker.proceed, reset: blocker.reset };
+  }, [blocker, blocked]);
 
   const value = useMemo<DraftContextValue>(
-    () => ({ setDraft, allowNextNavigation }),
-    [setDraft, allowNextNavigation],
+    () => ({ setDraft, allowNextNavigation, blockedNavigation }),
+    [setDraft, allowNextNavigation, blockedNavigation],
   );
 
   return (
     <DraftContext.Provider value={value}>
       {children}
       <ConfirmDialog
-        open={blocker.state === "blocked"}
+        open={blocker.state === "blocked" && !blockedNavigation}
         onOpenChange={(open) => {
           if (!open && blocker.state === "blocked") {
             blocker.reset();
@@ -118,16 +122,14 @@ export function DraftProvider({ children }: { children: ReactNode }) {
  */
 export function useRegisterDraft(
   dirty: boolean,
-  options?: {
-    message?: string;
-    allowPathname?: (nextPathname: string) => boolean;
-  },
+  options?: DraftEntry,
 ) {
   const id = useId();
   const { setDraft } = useContext(DraftContext);
   const allowRef = useRef(options?.allowPathname);
   allowRef.current = options?.allowPathname;
   const message = options?.message;
+  const customLeavePrompt = options?.customLeavePrompt;
 
   useEffect(() => {
     if (!dirty) {
@@ -136,14 +138,15 @@ export function useRegisterDraft(
     }
     setDraft(id, {
       message,
+      customLeavePrompt,
       allowPathname: (nextPathname) => allowRef.current?.(nextPathname) ?? false,
     });
     return () => setDraft(id, null);
-  }, [dirty, id, message, setDraft]);
+  }, [dirty, id, message, customLeavePrompt, setDraft]);
 }
 
 /** Allows programmatic post-delete or confirmed tab-switch navigations to bypass the blocker once. */
 export function useDraftNavigation() {
-  const { allowNextNavigation } = useContext(DraftContext);
-  return { allowNextNavigation };
+  const { allowNextNavigation, blockedNavigation } = useContext(DraftContext);
+  return { allowNextNavigation, blockedNavigation };
 }

@@ -27,6 +27,7 @@ const VIRTUAL_FRAME_SIZE: Readonly<
   // 390x844 inner iframe + 8px bezel on each side (16px) + 24px top notch
   mobile: { width: 406, height: 884 },
 };
+const MOBILE_SCREEN = { width: 390, height: 844 };
 
 const IS_JSDOM =
   typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent);
@@ -170,16 +171,16 @@ export function CheckoutPreviewFrame({
   }, [fullscreen]);
 
   useEffect(() => {
-    if (IS_JSDOM || fullscreen) return;
+    if (IS_JSDOM) return;
     const stage = stageRef.current;
     if (!stage) return;
 
     const measure = () => {
       const rect = stage.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
-      const target = VIRTUAL_FRAME_SIZE[viewport];
-      const padX = rect.width < 460 ? 12 : 24;
-      const padY = rect.width < 460 ? 16 : 24;
+      const target = fullscreen && viewport === "mobile" ? MOBILE_SCREEN : VIRTUAL_FRAME_SIZE[viewport];
+      const padX = fullscreen ? 0 : rect.width < 460 ? 12 : 24;
+      const padY = fullscreen ? 0 : rect.width < 460 ? 16 : 24;
       const availW = Math.max(160, rect.width - padX);
       const availH = Math.max(180, rect.height - padY);
       const ratio = Math.min(availW / target.width, availH / target.height, 1);
@@ -196,8 +197,8 @@ export function CheckoutPreviewFrame({
   }, [viewport, zoomMode, fullscreen]);
 
   useEffect(() => {
-    onScaleRef.current?.(fullscreen || zoomMode === "100" ? 100 : fitScale);
-  }, [fullscreen, zoomMode, fitScale]);
+    onScaleRef.current?.(zoomMode === "100" ? 100 : fitScale);
+  }, [zoomMode, fitScale]);
 
   useEffect(() => {
     if (IS_JSDOM) return;
@@ -266,8 +267,7 @@ export function CheckoutPreviewFrame({
     );
   }
 
-  const useAutoFit = !fullscreen && zoomMode === "fit";
-  const effectiveScale = fullscreen || zoomMode === "100" ? 100 : fitScale;
+  const effectiveScale = zoomMode === "100" ? 100 : fitScale;
 
   return (
     <div
@@ -276,8 +276,9 @@ export function CheckoutPreviewFrame({
       aria-label="收银台实时效果预览"
       className={cn(
         "checkout-studio-viewport-wrap flex size-full min-h-0 items-start justify-start overflow-auto",
-        useAutoFit ? "p-1.5 sm:p-3" : "p-2 sm:p-4",
+        !fullscreen && (zoomMode === "fit" ? "p-1.5 sm:p-3" : "p-2 sm:p-4"),
       )}
+      data-fullscreen={fullscreen || undefined}
       data-preview-viewport={viewport}
       data-preview-theme={theme}
       data-preview-state={orderState}
@@ -290,12 +291,12 @@ export function CheckoutPreviewFrame({
         <div
           className={cn(
             "studio-canvas-frame relative flex flex-col overflow-hidden bg-background",
-            viewport === "mobile"
+            !fullscreen && (viewport === "mobile"
               ? "rounded-[2.75rem] border-[8px] border-foreground/85 shadow-2xl"
-              : "rounded-2xl border border-border/90 shadow-xl ring-1 ring-foreground/5",
+              : "rounded-2xl border border-border/90 shadow-xl ring-1 ring-foreground/5"),
           )}
         >
-          {viewport === "mobile" && (
+          {!fullscreen && viewport === "mobile" && (
             <div
               className="flex h-6 shrink-0 items-center justify-center bg-foreground/85"
               aria-hidden="true"

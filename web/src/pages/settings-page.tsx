@@ -33,12 +33,6 @@ import { ErrorState } from "@/components/error-state";
 import { PageShell } from "@/components/page-header";
 import { Badge } from "@/components/ui/badge";
 import { Button, ButtonBusyContent } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import {
@@ -66,7 +60,7 @@ import { useAuth } from "@/context/auth";
 import { useDraftNavigation } from "@/context/drafts";
 import { settingsKey, statusKey, useWorkspace } from "@/context/workspace";
 import { normalizeSiteDisplay } from "@/features/checkout-studio/normalize-display";
-import { CheckoutStudio } from "@/features/checkout-studio/checkout-studio";
+import { StudioWorkspace } from "@/features/checkout-studio/studio-workspace";
 import { CheckoutThemeLibraryDialog } from "@/features/checkout-studio/checkout-theme-library-dialog";
 import {
   IntegerInput,
@@ -195,7 +189,7 @@ const POLLING_PRESETS: ReadonlyArray<{
 }> = [
   {
     id: "fast",
-    label: "高频活跃",
+    label: "高频",
     values: {
       active_scan_interval_seconds: 5,
       scan_interval_seconds: 120,
@@ -207,7 +201,7 @@ const POLLING_PRESETS: ReadonlyArray<{
   },
   {
     id: "balanced",
-    label: "标准均衡",
+    label: "标准",
     recommended: true,
     values: {
       active_scan_interval_seconds: 8,
@@ -220,7 +214,7 @@ const POLLING_PRESETS: ReadonlyArray<{
   },
   {
     id: "quiet",
-    label: "低频省流",
+    label: "低频",
     values: {
       active_scan_interval_seconds: 15,
       scan_interval_seconds: 300,
@@ -249,10 +243,10 @@ const UNIT_ITEMS = [
  * Consolidated 4-group settings layout with a single horizontal pill tab bar
  * across desktop & mobile (no 3-column crush at narrow desktop widths, no duplicate h1).
  */
-export function SettingsPage() {
+export function SettingsPage({ defaultsStudio = false }: { defaultsStudio?: boolean }) {
   const { tab: rawTab } = useParams();
   const navigate = useNavigate();
-  const group = parseGroup(rawTab);
+  const group = defaultsStudio ? "defaults" : parseGroup(rawTab);
   const { demoReadOnly } = useAuth();
   const { allowNextNavigation } = useDraftNavigation();
   const { settings, settingsError, refetchSettings } = useWorkspace();
@@ -287,7 +281,7 @@ export function SettingsPage() {
   };
 
   return (
-    <PageShell width="md">
+    <PageShell width={defaultsStudio ? "flush" : "md"}>
       <Tabs
         value={group}
         onValueChange={(v) => {
@@ -295,7 +289,7 @@ export function SettingsPage() {
             switchGroup(v);
           }
         }}
-        className="max-w-full min-w-0"
+        className={defaultsStudio ? "hidden" : "max-w-full min-w-0"}
       >
         <TabsList className="grid w-full grid-cols-4 sm:inline-flex sm:w-auto">
           {NAV_ITEMS.map((item) => (
@@ -319,7 +313,7 @@ export function SettingsPage() {
           <SecurityAndAccessSection disabled={demoReadOnly} onDirtyChange={setActiveDirty} />
         )}
         {group === "defaults" && (
-          <PollingAndDefaultsSection disabled={demoReadOnly} onDirtyChange={setActiveDirty} />
+          <PollingAndDefaultsSection studio={defaultsStudio} disabled={demoReadOnly} onDirtyChange={setActiveDirty} />
         )}
         {group === "backup" &&
           renderSettingsGate(
@@ -335,7 +329,7 @@ export function SettingsPage() {
         open={pendingGroup !== null}
         onOpenChange={(open) => !open && setPendingGroup(null)}
         title="放弃未保存的更改？"
-        description="当前分组存在尚未保存的修改，切换后这些草稿更改将会丢失。"
+        description="切换后会丢失本页未保存的修改。"
         confirmLabel="放弃并切换"
         destructive
         onConfirm={() => {
@@ -440,7 +434,7 @@ function DisplaySection({
       <div className="flex flex-col">
         <SettingsSectionRow
           title="实例品牌"
-          description="展示在登录页、侧边栏顶部与浏览器标签页。"
+          description="显示在登录页、侧边栏和浏览器标签页。"
         >
           <div className="max-w-lg">
             <Field>
@@ -459,7 +453,6 @@ function DisplaySection({
 
         <SettingsSectionRow
           title="总览图表"
-          description="控制总览页趋势图的默认展示样式。"
         >
           <Field>
             <FieldLabel>默认图表类型</FieldLabel>
@@ -502,8 +495,8 @@ function DisplaySection({
         </SettingsSectionRow>
 
         <SettingsSectionRow
-          title="兜底提示文案"
-          description="买家打开已失效或不完整的收银台链接时显示。"
+          title="失效链接"
+          description="买家打开失效或不完整的付款链接时会看到这段提示。"
         >
           <div className="max-w-lg">
             <Field>
@@ -810,7 +803,7 @@ function SecurityAndAccessSection({
       <div className="flex flex-col">
         <SettingsSectionRow
           title="管理员密码"
-          description={`长度至少 ${MIN_ADMIN_PASSWORD_CHARACTERS} 位，建议定期更换。`}
+          description={`新密码至少 ${MIN_ADMIN_PASSWORD_CHARACTERS} 位。`}
         >
           <form
             onSubmit={(e) => void handleChangePassword(e)}
@@ -931,7 +924,7 @@ function SecurityAndAccessSection({
               <span className="tabular-nums">活跃设备 · {sessions.length}</span>
             )
           }
-          description="普通登录空闲 30 分钟后失效，最长 12 小时。勾选「保持登录」后最长 30 天，空闲 30 分钟也不会退出。发现异常设备可将其下线。"
+          description="默认 30 分钟无操作自动退出，最长登录 12 小时。勾选「保持登录」后，最长 30 天，不因空闲退出。"
         >
           {sessionsQuery.isPending ? (
             <Skeleton className="h-20 w-full rounded-lg" />
@@ -940,8 +933,7 @@ function SecurityAndAccessSection({
           ) : (
             <div className="overflow-hidden rounded-lg border bg-card">
               {!disabled && sessions.length > 0 && (
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/35 px-4 py-2">
-                  <span className="text-xs font-medium text-muted-foreground">登录会话管理</span>
+                <div className="flex justify-end border-b border-border/70 bg-muted/35 px-4 py-2">
                   <div className="flex flex-wrap items-center gap-1.5">
                     {otherCount > 0 && (
                       <>
@@ -1067,7 +1059,7 @@ function SecurityAndAccessSection({
                     启用 IP 访问限制
                   </FieldLabel>
                   <span className="text-xs text-muted-foreground">
-                    开启前请确认白名单包含当前出口 IP，避免将自己锁在后台外
+                    请先将当前 IP 加入白名单，以免无法登录。
                   </span>
                 </div>
                 <Switch
@@ -1146,9 +1138,9 @@ function SecurityAndAccessSection({
                       aria-hidden="true"
                     />
                     <span>
-                      当前白名单未精确包含你的出口 IP（
+                      白名单中没有当前 IP（
                       <code className="font-mono">{accessData.current_ip}</code>
-                      ）；如未被宽网段覆盖，保存后可能无法访问后台。
+                      ）。若已有网段也不包含它，保存后将无法访问后台。
                     </span>
                   </p>
                 )}
@@ -1214,7 +1206,7 @@ function SecurityAndAccessSection({
         open={revokeOthersOpen}
         onOpenChange={setRevokeOthersOpen}
         title={`下线其他 ${otherCount} 台设备`}
-        description="除当前浏览器外，其余管理员登录会话将立即失效并需要重新登录。"
+        description="其他设备将立即退出，当前浏览器保持登录。"
         confirmLabel="确认下线"
         destructive
         pending={revokeBusy === "others"}
@@ -1225,7 +1217,7 @@ function SecurityAndAccessSection({
         open={revokeAllOpen}
         onOpenChange={setRevokeAllOpen}
         title="退出全部设备"
-        description="包括当前浏览器在内的所有管理员会话都将立即失效，你需要重新输入密码登录。"
+        description="所有设备将立即退出，包括当前浏览器。请确保记得管理员密码。"
         confirmLabel="确认退出全部"
         destructive
         pending={revokeBusy === "all"}
@@ -1239,12 +1231,15 @@ function SecurityAndAccessSection({
 /* 3. 查账与默认 (Human polling presets + site default policy + studio)        */
 /* -------------------------------------------------------------------------- */
 function PollingAndDefaultsSection({
+  studio,
   disabled,
   onDirtyChange,
 }: {
+  studio: boolean;
   disabled: boolean;
   onDirtyChange: (dirty: boolean) => void;
 }) {
+  const navigate = useNavigate();
   const pollQuery = useQuery({
     queryKey: ["collection-policy"],
     queryFn: ({ signal }) => result(api.getCollectionPolicy({ signal })),
@@ -1291,8 +1286,6 @@ function PollingAndDefaultsSection({
     defaultsData ? defaultsData.revision : null,
   );
   const [saving, setSaving] = useState(false);
-  const [studioModalOpen, setStudioModalOpen] = useState(false);
-  const [studioInvalid, setStudioInvalid] = useState(false);
   const [themeLibOpen, setThemeLibOpen] = useState(false);
 
   // Synchronously seed drafts when queries resolve so inactive->active tab switches never flash <ErrorState>.
@@ -1367,18 +1360,11 @@ function PollingAndDefaultsSection({
 
   const locked = disabled || saving;
 
-  const handleSave = async () => {
-    if (studioModalOpen && studioInvalid) {
-      toast.add({
-        title: "存在未通过校验的自定义样式或色值，请先修正后再保存",
-        type: "warning",
-      });
-      return;
-    }
+  const handleSave = async (appearanceOnly = false) => {
     setSaving(true);
     let pollSaved = false;
     try {
-      if (pollDirty && pollDraft) {
+      if (!appearanceOnly && pollDirty && pollDraft) {
         const res = await result(api.updateCollectionPolicy({ body: pollDraft }));
         syncRuntimeSettingsCaches(res, "collection-policy");
         pollSaved = true;
@@ -1391,9 +1377,12 @@ function PollingAndDefaultsSection({
         }
       }
       if (policyDirty && policyDraft && defaultsData) {
+        const policy = appearanceOnly
+          ? { ...(JSON.parse(policyBase) as SitePolicy), display: policyDraft.display }
+          : policyDraft;
         const res = await result(
           api.updateSiteDefaults({
-            body: { revision: policyBaseRev ?? defaultsData.revision, policy: policyDraft },
+            body: { revision: policyBaseRev ?? defaultsData.revision, policy },
           }),
         );
         queryClient.setQueryData(["site-defaults"], res);
@@ -1401,28 +1390,60 @@ function PollingAndDefaultsSection({
           ...res.data.policy,
           display: normalizeSiteDisplay(res.data.policy.display),
         };
-        setPolicyDraft(structuredClone(norm));
+        setPolicyDraft(appearanceOnly ? { ...policyDraft, display: norm.display } : structuredClone(norm));
         setPolicyBase(JSON.stringify(norm));
         setPolicyBaseRev(res.data.revision);
       }
-      toast.add({ title: "查账与默认策略已保存", type: "success" });
+      toast.add({ title: appearanceOnly ? "新网站默认外观已保存" : "查账与默认策略已保存", type: "success" });
+      return true;
     } catch (err) {
       toast.add({
         title: pollSaved ? "查账策略已保存，但默认策略保存失败" : "保存失败",
         description: err instanceof Error ? err.message : undefined,
         type: pollSaved ? "warning" : "error",
       });
+      return false;
     } finally {
       setSaving(false);
     }
   };
+
+  if (studio) {
+    if (!policyDraft || !defaultsData || !policyBase) {
+      return (
+        <div className="flex flex-col items-start gap-3 p-4">
+          <Button variant="ghost" onClick={() => void navigate("/settings/site-defaults", { replace: true })}>
+            返回系统设置
+          </Button>
+          <ErrorState error={defaultsQuery.error} onRetry={() => void defaultsQuery.refetch()} />
+        </div>
+      );
+    }
+    const base = JSON.parse(policyBase) as SitePolicy;
+    const updateDisplay = (display: SitePolicy["display"]) => setPolicyDraft({ ...policyDraft, display });
+    return (
+      <StudioWorkspace
+        title="新网站默认外观"
+        backTo="/settings/site-defaults"
+        value={policyDraft.display}
+        dirty={JSON.stringify(policyDraft.display) !== JSON.stringify(base.display)}
+        otherDirty={pollDirty || JSON.stringify({ ...policyDraft, display: base.display }) !== policyBase}
+        withinSettings={(path) => ["/settings/site-defaults", "/settings/defaults", "/settings/collection-policy"].includes(path)}
+        disabled={locked}
+        saving={saving}
+        onChange={updateDisplay}
+        onReset={() => updateDisplay(base.display)}
+        onSave={() => handleSave(true)}
+      />
+    );
+  }
 
   return (
     <>
       <div className="flex flex-col">
         <SettingsSectionRow
           title="支付宝查账节奏"
-          description="有待付订单时查账更频繁。每次查询会暂缓读取最近几秒的流水，实际确认时间还取决于支付宝何时更新账单。"
+          description="有待付订单时会加快查账。付款确认还需等待支付宝更新账单。"
         >
           {pollQuery.error || !pollDraft ? (
             <ErrorState error={pollQuery.error} onRetry={() => void pollQuery.refetch()} />
@@ -1468,7 +1489,7 @@ function PollingAndDefaultsSection({
                         待付 {preset.values.active_scan_interval_seconds} 秒 · 空闲 {preset.values.scan_interval_seconds} 秒
                       </span>
                       <span className="text-[11px] leading-snug text-muted-foreground">
-                        暂不查最近 {preset.values.safety_lag_seconds} 秒的流水
+                        账单延迟 {preset.values.safety_lag_seconds} 秒查询
                       </span>
                     </Button>
                   );
@@ -1477,17 +1498,8 @@ function PollingAndDefaultsSection({
 
               <Disclosure
                 variant="bordered"
-                label={
-                  <span className="inline-flex items-center gap-2">
-                    <span>自定义轮询参数</span>
-                    {!matchedPresetId && (
-                      <Badge variant="secondary" className="h-4 px-1.5 text-[10px] font-medium">
-                        自定义
-                      </Badge>
-                    )}
-                  </span>
-                }
-                hint={`待付 ${pollDraft.active_scan_interval_seconds}s · 空闲 ${pollDraft.scan_interval_seconds}s · 延迟 ${pollDraft.safety_lag_seconds}s`}
+                label={matchedPresetId ? "自定义查账间隔" : "自定义查账间隔（当前）"}
+                hint={`待付 ${pollDraft.active_scan_interval_seconds} 秒 · 空闲 ${pollDraft.scan_interval_seconds} 秒 · 延迟 ${pollDraft.safety_lag_seconds} 秒`}
               >
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   {(
@@ -1495,7 +1507,7 @@ function PollingAndDefaultsSection({
                       { key: "active_scan_interval_seconds", label: "活跃间隔（秒）", hint: "存在待付订单时（5–3600）", min: 5, max: 3600 },
                       { key: "scan_interval_seconds", label: "常规间隔（秒）", hint: "无待付订单时（5–3600）", min: 5, max: 3600 },
                       { key: "minimum_scan_interval_seconds", label: "最小间隔（秒）", hint: "防接口限流（5–3600）", min: 5, max: 3600 },
-                      { key: "safety_lag_seconds", label: "回看延迟（秒）", hint: "本轮查询截止时间比当前时间早多少秒（5–300）", min: 5, max: 300 },
+                      { key: "safety_lag_seconds", label: "回看延迟（秒）", hint: "暂不查最近多少秒的流水（5–300）", min: 5, max: 300 },
                     ] as const
                   ).map((f) => (
                     <Field key={f.key}>
@@ -1566,7 +1578,7 @@ function PollingAndDefaultsSection({
 
         <SettingsSectionRow
           title="新站点默认策略"
-          description="仅作为新建网站时的初始值，不会覆盖已有网站的自定义配置。"
+          description="只对新建网站生效。"
         >
           {defaultsQuery.error || !policyDraft ? (
             <ErrorState error={defaultsQuery.error} onRetry={() => void defaultsQuery.refetch()} />
@@ -1600,7 +1612,7 @@ function PollingAndDefaultsSection({
           return (
             <SettingsSectionRow
               title="默认收银台外观与主题库"
-              description="配置新建业务网站时的默认收银台皮肤，或统一管理跨站点复用的共享收银台主题库。"
+              description="默认外观只用于新网站。主题可供多个网站使用。"
             >
               <div className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
                 <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
@@ -1645,58 +1657,15 @@ function PollingAndDefaultsSection({
                     <Button
                       type="button"
                       size="sm"
-                      onClick={() => setStudioModalOpen(true)}
+                      disabled={saving}
+                      onClick={() => void navigate("/settings/site-defaults/checkout")}
                     >
                       <SlidersHorizontalIcon data-icon="inline-start" aria-hidden="true" />
-                      打开可视化设计器
+                      打开收银台工坊
                     </Button>
                   </div>
                 </div>
-                <p className="text-xs text-muted-foreground">
-                  在独立全宽工作台中支持 1:1 真实收银台实时预览、自由取色、上传素材、积木编排与 JSON 主题导入导出。
-                </p>
               </div>
-
-              <Dialog
-                open={studioModalOpen}
-                onOpenChange={(open) => {
-                  setStudioModalOpen(open);
-                  if (!open) setStudioInvalid(false);
-                }}
-              >
-                <DialogContent className="flex h-[94dvh] w-[calc(100vw-1rem)] max-w-[1440px] flex-col gap-0 overflow-hidden p-0 sm:h-[90dvh] sm:w-[96vw] sm:max-w-[1440px]">
-                  <DialogHeader className="shrink-0 border-b border-border py-2.5 pr-12 pl-3.5 sm:py-3 sm:pl-4">
-                    <DialogTitle className="truncate text-sm font-semibold">
-                      新站点默认收银台外观设计器
-                    </DialogTitle>
-                  </DialogHeader>
-                  <div className="flex min-h-0 flex-1 flex-col p-1.5 sm:p-3">
-                    <CheckoutStudio
-                      inDialog
-                      assetOwner={{ ownerType: "defaults", ownerId: "defaults" }}
-                      value={policyDraft.display}
-                      disabled={locked}
-                      dirty={policyDirty && !disabled}
-                      saving={saving}
-                      onChange={(display) => setPolicyDraft({ ...policyDraft, display })}
-                      onValidationChange={setStudioInvalid}
-                      onSave={() => void handleSave()}
-                      onReset={() => {
-                        if (defaultsData) {
-                          const norm: SitePolicy = {
-                            ...defaultsData.policy,
-                            display: normalizeSiteDisplay(defaultsData.policy.display),
-                          };
-                          setPolicyDraft(structuredClone(norm));
-                          setPolicyBase(JSON.stringify(norm));
-                          setPolicyBaseRev(defaultsData.revision);
-                        }
-                        setStudioInvalid(false);
-                      }}
-                    />
-                  </div>
-                </DialogContent>
-              </Dialog>
 
               <CheckoutThemeLibraryDialog
                 open={themeLibOpen}
@@ -1725,6 +1694,7 @@ function PollingAndDefaultsSection({
       <DirtyBar
         dirty={dirty && !disabled}
         saving={saving}
+        allowPathname={(path) => path === "/settings/site-defaults/checkout"}
         onSave={() => void handleSave()}
         onReset={() => {
           if (pollData) {
@@ -1906,7 +1876,7 @@ function BackupAndAdvancedSection({
           title="自动备份计划"
           description={
             <span className="tabular-nums">
-              当前计划：{backupIntervalLabel(intervalSeconds)}，保留最近 {keepCount} 份（约覆盖最近{" "}
+              {backupIntervalLabel(intervalSeconds)}备份一次，保留 {keepCount} 份（约{" "}
               {durationLabel(intervalSeconds * keepCount)}）。
             </span>
           }
@@ -1983,7 +1953,7 @@ function BackupAndAdvancedSection({
                   );
                 })}
               </div>
-              <FieldDescription>支持 1 小时至 7 天之间。</FieldDescription>
+              <FieldDescription>间隔 1 小时至 7 天。</FieldDescription>
             </Field>
 
             <Field className="max-w-xs">
@@ -1998,19 +1968,19 @@ function BackupAndAdvancedSection({
                 className="tabular-nums"
                 onCommit={(n) => setKeepCount(Math.max(1, Math.min(365, n)))}
               />
-              <FieldDescription>超出后自动清理最旧常规备份（1–365）。</FieldDescription>
+              <FieldDescription>可保留 1–365 份，超出后自动删除最早的常规备份。</FieldDescription>
             </Field>
           </FieldGroup>
         </SettingsSectionRow>
 
         <SettingsSectionRow
           title="高级参数"
-          description="底层令牌密钥轮换与终态收银台保留时间，常规部署无需调整。"
+          description="通常无需修改。"
           className="border-b-0"
         >
           <Disclosure
             variant="bordered"
-            label="展开底层运行参数"
+            label="密钥轮换与收银台保留时间"
             hint={`轮换 ${rotationDays} 天 · 可查看 ${obsMinutes} 分钟`}
             defaultOpen={defaultAdvancedOpen}
           >

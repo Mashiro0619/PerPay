@@ -15,7 +15,7 @@ import { DirtyBar } from "@/components/dirty-bar";
 import { ErrorState } from "@/components/error-state";
 import { PageShell } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
-import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
@@ -25,7 +25,7 @@ import { useAuth } from "@/context/auth";
 import { useDraftNavigation } from "@/context/drafts";
 import { accountsKey, sitesKey, statusKey, workItemsSummaryKey } from "@/context/workspace";
 import { normalizeSiteDisplay } from "@/features/checkout-studio/normalize-display";
-import { CheckoutStudio } from "@/features/checkout-studio/checkout-studio";
+import { StudioWorkspace } from "@/features/checkout-studio/studio-workspace";
 import { SiteIntegrationPanel } from "@/features/sites/site-integration-panel";
 import {
   CollectionRoutingCard,
@@ -101,7 +101,6 @@ export function SiteSettingsPage() {
   activeIdRef.current = clientId;
   const isDirtyRef = useRef(false);
   const [saving, setSaving] = useState(false);
-  const [checkoutInvalid, setCheckoutInvalid] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteRevision, setDeleteRevision] = useState<number | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -137,7 +136,6 @@ export function SiteSettingsPage() {
   useEffect(() => {
     setDeleteOpen(false);
     setDeleteRevision(null);
-    setCheckoutInvalid(false);
   }, [clientId]);
 
   useEffect(() => {
@@ -181,7 +179,9 @@ export function SiteSettingsPage() {
     queryClient.setQueryData(["site", updated.client_id], { data: updated });
     if (activeIdRef.current === updated.client_id) {
       const normalized = normalizeConfiguration(updated.configuration);
-      setDraft(structuredClone(normalized));
+      setDraft((current) => checkoutMode && current
+        ? { ...current, policy: { ...current.policy, display: normalized.policy.display } }
+        : structuredClone(normalized));
       setDraftOwnerId(updated.client_id);
       setBaseSnapshot(JSON.stringify(normalized));
       setBaseRevision(updated.revision);
@@ -227,13 +227,6 @@ export function SiteSettingsPage() {
   const missingNotifyOrigin = draft?.notifications_enabled && !draft.notification_origin?.trim();
   const handleSave = async () => {
     if (!site || !draft) return;
-    if (checkoutMode && checkoutInvalid) {
-      toast.add({
-        title: "存在未通过校验的自定义样式或色值，请先修正后再保存",
-        type: "warning",
-      });
-      return;
-    }
     const trimmedName = draft.name.trim();
     if (!trimmedName) {
       toast.add({ title: "请填写网站名称", type: "warning" });
@@ -261,6 +254,11 @@ export function SiteSettingsPage() {
       notification_origin: draft.notification_origin?.trim() || null,
       return_origin: draft.return_origin?.trim() || null,
     };
+    await saveConfiguration(payload);
+  };
+
+  const saveConfiguration = async (payload: SiteConfiguration) => {
+    if (!site || saving) return false;
     setSaving(true);
     try {
       const res = await result(
@@ -270,13 +268,15 @@ export function SiteSettingsPage() {
         }),
       );
       applyUpdatedSite(res.data);
-      toast.add({ title: "站点设置已保存", type: "success" });
+      toast.add({ title: checkoutMode ? "收银台外观已保存" : "网站设置已保存", type: "success" });
+      return true;
     } catch (err) {
       toast.add({
         title: "保存失败",
         description: err instanceof Error ? err.message : undefined,
         type: "error",
       });
+      return false;
     } finally {
       setSaving(false);
     }
@@ -289,7 +289,6 @@ export function SiteSettingsPage() {
     setDraftOwnerId(site.client_id);
     setBaseSnapshot(JSON.stringify(normalized));
     setBaseRevision(site.revision);
-    setCheckoutInvalid(false);
   };
 
   const handleDelete = async () => {
@@ -329,9 +328,14 @@ export function SiteSettingsPage() {
     );
   }
 
-  if (siteQuery.error || !site) {
+  if (!site || (siteQuery.error && !checkoutMode)) {
     return (
       <PageShell width="md">
+        {checkoutMode && (
+          <Button variant="ghost" className="self-start" onClick={() => void navigate(settingsBase, { replace: true })}>
+            返回网站设置
+          </Button>
+        )}
         <ErrorState error={siteQuery.error} onRetry={() => void siteQuery.refetch()} />
       </PageShell>
     );
@@ -348,45 +352,29 @@ export function SiteSettingsPage() {
 
   const formDisabled = demoReadOnly || saving;
 
-  // Dedicated full-width Checkout Studio (SiteHeader carries the single h1)
   if (checkoutMode) {
+    // Build the write from the saved version. Other settings may have a separate draft.
+    const base = JSON.parse(baseSnapshot) as SiteConfiguration;
+    const display = draft.policy.display;
+    const updateDisplay = (next: SiteConfiguration["policy"]["display"]) =>
+      setDraft({ ...draft, policy: { ...draft.policy, display: next } });
+
     return (
-      <PageShell width="flush">
-        <CheckoutStudio
-          key={site.client_id}
-          siteId={site.client_id}
-          value={draft.policy.display}
-          disabled={formDisabled}
-          dirty={isDirty && !demoReadOnly}
-          saving={saving}
-          onChange={(display) =>
-            setDraft({ ...draft, policy: { ...draft.policy, display } })
-          }
-          onValidationChange={setCheckoutInvalid}
-          onSave={() => void handleSave()}
-          onReset={handleReset}
-        />
-        <DirtyBar
-          headless
-          dirty={(isDirty || checkoutInvalid) && !demoReadOnly}
-          saving={saving}
-          disabled={checkoutInvalid}
-          allowPathname={allowSameSiteSettings}
-          message={
-            hasNonDisplayChanges
-              ? "收银台外观及其他站点配置有未保存的更改"
-              : "收银台外观有未保存的更改"
-          }
-          onSave={() => void handleSave()}
-          onBlockedSave={() =>
-            toast.add({
-              title: "存在未通过校验的自定义样式或色值，请先修正后再保存",
-              type: "warning",
-            })
-          }
-          onReset={handleReset}
-        />
-      </PageShell>
+      <StudioWorkspace
+        key={site.client_id}
+        siteId={site.client_id}
+        title={site.configuration.name}
+        backTo={settingsBase}
+        value={display}
+        dirty={JSON.stringify(display) !== JSON.stringify(base.policy.display)}
+        otherDirty={hasNonDisplayChanges}
+        withinSettings={allowSameSiteSettings}
+        disabled={formDisabled}
+        saving={saving}
+        onChange={updateDisplay}
+        onReset={() => updateDisplay(base.policy.display)}
+        onSave={() => saveConfiguration({ ...base, policy: { ...base.policy, display } })}
+      />
     );
   }
 
@@ -434,7 +422,7 @@ export function SiteSettingsPage() {
             <div className="flex flex-col">
               <SettingsSectionRow
                 title="网站概况"
-                description="用于控制台展示与收银台默认抬头。"
+                description="收银台默认显示网站名称。"
               >
                 <FieldGroup>
                   <Field>
@@ -458,7 +446,7 @@ export function SiteSettingsPage() {
                           接收新订单
                         </FieldLabel>
                         <span className="text-xs text-muted-foreground">
-                          暂停后不再创建新收银台，不影响已有订单自动查账
+                          暂停后，已有订单仍会自动查账。
                         </span>
                       </div>
                       <Switch
@@ -479,7 +467,7 @@ export function SiteSettingsPage() {
                           启用回调通知
                         </FieldLabel>
                         <span className="text-xs text-muted-foreground">
-                          向下单时指定的地址推送收款通知。原生接口还会通知收款争议。
+                          收款后通知下单时指定的地址。原生 API 还会通知收款争议。
                         </span>
                       </div>
                       <Switch
@@ -497,7 +485,7 @@ export function SiteSettingsPage() {
 
               <SettingsSectionRow
                 title="安全域名"
-                description="仅允许公网 HTTPS 域名（不含路径），防止回调被恶意重定向。"
+                description="只填公网 HTTPS 域名，不带路径。下单时再传完整地址。"
               >
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <Field data-invalid={missingNotifyOrigin || undefined}>
@@ -525,9 +513,6 @@ export function SiteSettingsPage() {
                       }
                     />
                     {missingNotifyOrigin && <FieldError>开启通知须填写回调通知域名。</FieldError>}
-                    {!draft.notifications_enabled && (
-                      <FieldDescription>关闭回调通知时不会发送请求。</FieldDescription>
-                    )}
                   </Field>
                   <Field>
                     <FieldLabel htmlFor="ss-return-origin">付款回跳域名</FieldLabel>
@@ -550,7 +535,6 @@ export function SiteSettingsPage() {
                         })
                       }
                     />
-                    <FieldDescription>限制支付完成后允许跳回的域名。</FieldDescription>
                   </Field>
                 </div>
               </SettingsSectionRow>
@@ -561,9 +545,8 @@ export function SiteSettingsPage() {
                 >
                   <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-danger-foreground/25 bg-danger/10 px-4 py-3.5">
                     <div className="flex min-w-0 flex-col gap-0.5">
-                      <span className="text-[13.5px] font-medium text-foreground">删除此业务网站</span>
                       <span className="text-xs text-muted-foreground">
-                        操作不可撤销，API 密钥与易支付 PID 将立即失效；历史订单与审计日志仍保留。
+                        删除后无法恢复。API 密钥和易支付 PID 立即失效，历史订单和审计日志保留。
                       </span>
                     </div>
                     <Button
@@ -586,10 +569,7 @@ export function SiteSettingsPage() {
 
           {navKey === "policy" && (
             <div className="flex flex-col">
-              <SettingsSectionRow
-                title="收款账号路由"
-                description="选择接收该网站付款的支付宝账号与分配策略。"
-              >
+              <SettingsSectionRow title="收款账号">
                 {accountsQuery.error ? (
                   <ErrorState
                     error={accountsQuery.error}
@@ -607,10 +587,7 @@ export function SiteSettingsPage() {
                 )}
               </SettingsSectionRow>
 
-              <SettingsSectionRow
-                title="订单与回调策略"
-                description="控制二维码有效期、同额复用冷却、微调偏移与回调重试策略。"
-              >
+              <SettingsSectionRow title="订单与回调策略">
                 <div className="flex flex-col gap-5">
                   <OrderPolicyCard
                     value={draft.policy.orders}
@@ -647,7 +624,7 @@ export function SiteSettingsPage() {
         dirty={isDirty && !demoReadOnly}
         saving={saving}
         allowPathname={allowSameSiteSettings}
-        message="站点配置有未保存的更改"
+        message="网站设置有未保存的更改"
         onSave={() => void handleSave()}
         onReset={handleReset}
       />
@@ -659,7 +636,7 @@ export function SiteSettingsPage() {
           if (!open) setDeleteRevision(null);
         }}
         title={`删除网站「${site.configuration.name}」`}
-        description="删除后该网站的 API 密钥与易支付 PID 将立即失效，无法再发起新订单。"
+        description="网站无法恢复。API 密钥和易支付 PID 立即失效，无法再下单。历史订单和审计日志保留。"
         confirmLabel="确认删除"
         destructive
         pending={deleting}

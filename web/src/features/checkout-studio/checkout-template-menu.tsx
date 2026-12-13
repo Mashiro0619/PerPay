@@ -6,8 +6,8 @@ import {
   DownloadIcon,
   FileDownIcon,
   FileUpIcon,
-  LayersIcon,
-  PaletteIcon,
+  EllipsisIcon,
+  Trash2Icon,
   RotateCcwIcon,
 } from "lucide-react";
 import { api, queryClient, result, type Site } from "@/api/client";
@@ -30,7 +30,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -113,7 +113,7 @@ export function CheckoutTemplateMenu({
   onApply,
   onResetDefaults,
   resetDisabled = false,
-  onOpenThemeLibrary,
+  onDiscard,
 }: {
   currentSiteId?: string;
   currentDisplay: SiteCheckoutDisplay;
@@ -121,7 +121,7 @@ export function CheckoutTemplateMenu({
   onApply: (next: SiteCheckoutDisplay) => void;
   onResetDefaults?: () => void;
   resetDisabled?: boolean;
-  onOpenThemeLibrary?: () => void;
+  onDiscard?: () => void;
 }) {
   const idPrefix = useId();
   const importFileRef = useRef<HTMLInputElement>(null);
@@ -178,7 +178,7 @@ export function CheckoutTemplateMenu({
   const handleImportJsonFile = async (file: File | undefined) => {
     if (!file) return;
     if (file.size > 128 * 1024) {
-      setJsonError("主题 JSON 文件超过 128 KB 限制。");
+      setJsonError("请选择不超过 128 KB 的主题文件。");
       return;
     }
     const text = await file.text();
@@ -195,8 +195,7 @@ export function CheckoutTemplateMenu({
     const next = applyCheckoutThemeConfigToDisplay(currentDisplay, parsed.config);
     onApply(next);
     toast.add({
-      title: parsed.name ? `已导入主题「${parsed.name}」` : "已导入 JSON 主题配置",
-      description: "仅载入外观，保留当前网站的图片、文案、链接和主题绑定。",
+      title: parsed.name ? `已导入主题「${parsed.name}」` : "已导入主题外观",
       type: "success",
     });
     setModal(null);
@@ -219,7 +218,7 @@ export function CheckoutTemplateMenu({
     const sourceDisplay = normalizeSiteDisplay(defaultsData.policy.display);
     onApply(mergeDisplayTemplate(currentDisplay, sourceDisplay, { includeLogo, includeIdentity }));
     toast.add({
-      title: "已套用新站点默认外观模板",
+      title: "已载入默认外观",
       type: "success",
     });
     setModal(null);
@@ -249,7 +248,6 @@ export function CheckoutTemplateMenu({
       queryClient.setQueryData(["site-defaults"], res);
       toast.add({
         title: "已保存为新站点默认外观",
-        description: "后续新建业务网站将默认沿用此收银台外观。",
         type: "success",
       });
       setModal(null);
@@ -291,14 +289,9 @@ export function CheckoutTemplateMenu({
           <FieldLabel htmlFor={`${idPrefix}-logo`} className="cursor-pointer text-[13px]">
             同时{optionVerb}商户 Logo
           </FieldLabel>
-          <FieldDescription className="text-xs">
-            {activeModal === "save-defaults"
-              ? "默认不覆盖新站点默认模板中的 Logo。"
-              : "默认保留当前网站已上传的 Logo，避免误清空。"}
-          </FieldDescription>
           {willClearTargetLogo && (
             <p className="text-xs text-warning-foreground">
-              来源未配置自定义 Logo，勾选后将清空目标已有 Logo。
+              来源没有 Logo，继续将清空原有 Logo。
             </p>
           )}
         </div>
@@ -314,11 +307,6 @@ export function CheckoutTemplateMenu({
           <FieldLabel htmlFor={`${idPrefix}-identity`} className="cursor-pointer text-[13px]">
             同时{optionVerb}收银台名称与帮助链接
           </FieldLabel>
-          <FieldDescription className="text-xs">
-            {activeModal === "save-defaults"
-              ? "默认不覆盖新站点默认模板中的名称与帮助链接。"
-              : "默认保留当前网站专属名称与客服链接，避免误覆盖。"}
-          </FieldDescription>
         </div>
       </Field>
     </FieldGroup>
@@ -334,27 +322,16 @@ export function CheckoutTemplateMenu({
               variant="outline"
               size="xs"
               disabled={disabled}
-              aria-label="主题与模板"
-              title="主题与模板"
+              aria-label="更多操作"
+              title="更多操作"
               className="size-7 shrink-0 justify-center px-0 text-muted-foreground hover:text-foreground sm:w-auto sm:px-2"
             />
           }
         >
-          <LayersIcon className="size-3.5 shrink-0" aria-hidden="true" />
-          <span className="hidden sm:inline">主题与模板</span>
+          <EllipsisIcon data-icon="inline-start" aria-hidden="true" />
+          <span className="hidden sm:inline">更多</span>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-56">
-          {onOpenThemeLibrary && (
-            <>
-              <DropdownMenuGroup>
-                <DropdownMenuItem onClick={onOpenThemeLibrary}>
-                  <PaletteIcon aria-hidden="true" />
-                  管理收银台主题库…
-                </DropdownMenuItem>
-              </DropdownMenuGroup>
-              <DropdownMenuSeparator />
-            </>
-          )}
           <DropdownMenuGroup>
             {otherSites.length > 0 && (
               <DropdownMenuItem onClick={() => openModal("copy-site")}>
@@ -397,6 +374,17 @@ export function CheckoutTemplateMenu({
               </DropdownMenuGroup>
             </>
           )}
+          {onDiscard && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuGroup>
+                <DropdownMenuItem variant="destructive" onClick={onDiscard}>
+                  <Trash2Icon aria-hidden="true" />
+                  放弃全部修改…
+                </DropdownMenuItem>
+              </DropdownMenuGroup>
+            </>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
 
@@ -414,12 +402,12 @@ export function CheckoutTemplateMenu({
             </DialogTitle>
             <DialogDescription>
               {activeModal === "copy-site"
-                ? "将所选网站的收银台外观载入当前草稿，保存前可随时预览调整。"
+                ? "仅复制到草稿，保存后生效。"
                 : activeModal === "apply-defaults"
-                  ? "从全局「查账与默认」配置载入收银台外观模板到当前草稿。"
+                  ? "仅套用到草稿，保存后生效。"
                   : activeModal === "import-json"
-                    ? "选择主题 JSON 文件或粘贴内容。只导入外观，不更改图片、客服、文案、跳转和主题绑定。"
-                    : "仅更新全局默认收银台外观，不影响其他已创建网站的现有配置。"}
+                    ? "选择文件或粘贴 JSON。仅导入外观，保留图片、文案、链接和主题绑定。"
+                    : "仅用于新建网站，已有网站不变。"}
             </DialogDescription>
           </DialogHeader>
 

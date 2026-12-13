@@ -19,6 +19,7 @@ export function DirtyBar({
   saving = false,
   disabled = false,
   headless = false,
+  customLeavePrompt,
   message = "有未保存的更改",
   saveLabel = "保存更改",
   allowPathname,
@@ -30,6 +31,7 @@ export function DirtyBar({
   saving?: boolean;
   disabled?: boolean;
   headless?: boolean;
+  customLeavePrompt?: boolean;
   message?: string;
   saveLabel?: string;
   allowPathname?: (nextPathname: string) => boolean;
@@ -41,7 +43,7 @@ export function DirtyBar({
   onSaveRef.current = onSave;
   const onBlockedSaveRef = useRef(onBlockedSave);
   onBlockedSaveRef.current = onBlockedSave;
-  useRegisterDraft(dirty, { message, allowPathname });
+  useRegisterDraft(dirty, { message, allowPathname, customLeavePrompt });
 
   const [rendered, setRendered] = useState(dirty);
   if (dirty && !rendered) {

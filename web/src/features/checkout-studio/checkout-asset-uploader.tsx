@@ -4,7 +4,7 @@ import { ApiError } from "@/api/client";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button, ButtonBusyContent } from "@/components/ui/button";
-import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { toast } from "@/components/ui/toast";
 import {
@@ -221,11 +221,11 @@ export function CheckoutAssetUploader({
         title={`立即${action}${rule.label}？`}
         description={
           (ownerType === "site" ? "本站买家刷新付款页后即可看到变化。" :
-            ownerType === "defaults" ? "将更新默认工坊的素材，新建网站不会自动复制图片。" : "变更会影响使用该素材的所有网站。") +
+            ownerType === "defaults" ? "仅更新默认预览，新网站不会复制这张图片。" : "变更会影响使用该素材的所有网站。") +
           (removing && ownerType === "site" && kind !== "support_qr"
-            ? "若已绑定的主题有同类图片，将重新显示主题图片。"
+            ? "如有对应的主题图片，将恢复使用该图片。"
             : "") +
-          "放弃外观草稿不会撤销这次操作。"
+          "放弃草稿不会撤销此操作。"
         }
         confirmLabel={`立即${action}`}
         destructive={removing}
@@ -320,7 +320,7 @@ export function CheckoutAssetUploader({
       {kind === "support_qr" && onSupportQrLabelChange && (
         <Field className="border-t border-border/60 pt-2">
           <FieldLabel htmlFor={`${idPrefix}-qr-label`} className="text-xs">
-            按钮文案
+            页脚客服按钮文字
           </FieldLabel>
           <Input
             id={`${idPrefix}-qr-label`}
@@ -331,9 +331,6 @@ export function CheckoutAssetUploader({
             className="h-8 text-xs"
             onChange={(e) => onSupportQrLabelChange(e.target.value || null)}
           />
-          <FieldDescription className="text-[11px]">
-            买家付款遇阻时，可点击页脚按钮弹出客服二维码。
-          </FieldDescription>
         </Field>
       )}
     </div>

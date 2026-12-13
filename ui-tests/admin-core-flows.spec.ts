@@ -493,3 +493,75 @@ test.describe("admin core flows & visual verification", () => {
     expect(errors).toEqual([]);
   });
 });
+
+test("defaults and site checkout editors fill the viewport and return to their source", async ({ page, manifest }) => {
+  await login(page, manifest);
+  const site = manifest.routes.find((path) => /^\/sites\/[^/]+\/settings$/.test(path))!;
+  const studio = page.locator("[data-checkout-studio]");
+  const expectWorkspace = async () => {
+    await expect(studio).toBeVisible();
+    await expect(page.locator("main h1:visible")).toHaveCount(1);
+    await expect(page.locator(
+      '[data-slot="sidebar"]:visible, [data-slot="site-header"]:visible, [data-mobile-bottom-nav]:visible',
+    )).toHaveCount(0);
+    await expect.poll(() => studio.evaluate((el) => {
+      const { left, top, right, bottom } = el.getBoundingClientRect();
+      // A stable scrollbar gutter can reserve space at the right edge.
+      const rightGap = Math.min(Math.abs(right - document.body.clientWidth), Math.abs(right - innerWidth));
+      return Math.max(Math.abs(left), Math.abs(top), rightGap, Math.abs(bottom - innerHeight));
+    })).toBeLessThanOrEqual(1);
+  };
+
+  for (const path of ["/settings/site-defaults", site]) {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`${manifest.origin}/admin${path}`);
+    const entry = path === site
+      ? page.getByRole("navigation", { name: "单站点导航" }).getByRole("link", { name: "收银台" })
+      : page.getByRole("button", { name: "打开收银台工坊" });
+    await expect(entry).toBeVisible();
+    const sourceUrl = page.url();
+    await entry.click();
+    await expectWorkspace();
+
+    await studio.getByRole("button", { name: "全屏预览", exact: true }).click();
+    const preview = page.getByRole("dialog", { name: /预览/ });
+    await expect(preview).toBeVisible();
+    const stage = preview.getByRole("region", { name: "收银台实时效果预览" });
+    await expect.poll(() => stage.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await preview.getByRole("button", { name: "原尺寸 1:1" }).click();
+    await expect(stage.locator("[data-studio-scale]")).toHaveAttribute("data-studio-scale", "100");
+    await preview.getByRole("button", { name: "适应窗口" }).click();
+    await page.keyboard.press("Escape");
+    await expect(preview).toBeHidden();
+    await page.setViewportSize({ width: 360, height: 800 });
+    await expectWorkspace();
+    await studio.getByRole("button", { name: "返回", exact: true }).click();
+    await expect(studio).toBeHidden();
+    await expect(page).toHaveURL(sourceUrl);
+  }
+});
+
+test.describe("touch header sizing", () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+
+  test("site name and title fit the header and studio actions use their own sizes", async ({ page, manifest }) => {
+    await login(page, manifest);
+    const site = manifest.routes.find((path) => /^\/sites\/[^/]+\/settings$/.test(path))!;
+    await page.goto(manifest.origin + "/admin" + site);
+    const header = page.locator('[data-slot="site-header"]');
+    const scope = header.getByRole("button", { name: /^切换网站，当前为/ });
+    const title = header.locator('[aria-current="page"]');
+    await expect(scope).toBeVisible();
+    await expect(title).toBeVisible();
+    const bounds = (await header.boundingBox())!;
+    const label = (await title.boundingBox())!;
+    expect((await scope.boundingBox())!.y).toBeGreaterThanOrEqual(bounds.y);
+    expect(label.y + label.height).toBeLessThanOrEqual(bounds.y + bounds.height);
+
+    await page.goto(manifest.origin + "/admin" + site + "/checkout");
+    const tools = page.locator("[data-checkout-studio] header");
+    await expect(tools.getByRole("button", { name: "主题库", exact: true })).toHaveCSS("height", "28px");
+    await expect(tools.getByRole("button", { name: "更多操作", exact: true })).toHaveCSS("height", "28px");
+    await expect(tools.getByRole("button", { name: "撤销更改" })).toHaveCSS("height", "24px");
+  });
+});
