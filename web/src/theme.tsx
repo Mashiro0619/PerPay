@@ -60,6 +60,10 @@ function resolveThemeMode(preference: ThemePreference): "light" | "dark" {
   return "light";
 }
 
+export function useSystemTheme() {
+  return useSyncExternalStore(subscribe, () => resolveThemeMode("system"), () => "light" as const);
+}
+
 export function applyThemePreferenceValue(
   current: ThemePreference,
   next: ThemePreference,

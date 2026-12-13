@@ -69,22 +69,24 @@ function useContentWidth() {
 }
 
 export function AdminContent({
+  unframed = false,
   children,
   className,
 }: {
   children: ReactNode;
+  unframed?: boolean;
   className?: string;
 }) {
   const { mode } = useContentWidth();
   return (
-    <div className="flex min-w-0 flex-1 flex-col px-4 lg:px-6">
+    <div className={cn("flex min-w-0 flex-1 flex-col", !unframed && "px-4 lg:px-6")}>
       <div
         id="main-content"
         data-route-stage=""
         data-content-width={mode}
         className={cn(
           "@container/main mx-auto flex w-full min-w-0 flex-1 flex-col",
-          mode === "compact" ? "max-w-7xl" : "max-w-none",
+          !unframed && mode === "compact" ? "max-w-7xl" : "max-w-none",
           className,
         )}
       >

@@ -1,7 +1,8 @@
 import { Fragment, useMemo, useRef, useState, type ReactNode } from "react";
-import { Link, useLocation, useNavigate } from "react-router";
+import { Link, useLocation, useMatch, useNavigate } from "react-router";
 import {
   ActivityIcon,
+  ArrowLeftIcon,
   BellIcon,
   BookOpenCheckIcon,
   CheckIcon,
@@ -128,6 +129,7 @@ function isTopLevelHeaderRoute(pathname: string, siteId: string | null): boolean
     pathname === "/ledger" ||
     pathname === "/reconciliation" ||
     pathname === "/sites" ||
+    pathname === "/sites/new" ||
     pathname === "/accounts" ||
     pathname === "/audit" ||
     pathname === "/system" ||
@@ -237,7 +239,7 @@ function buildBreadcrumbs(
     return [{ label: "流水对账", to: "/ledger" }, { label: "记录详情" }];
   }
   if (pathname === "/sites") return [{ label: "业务网站" }];
-  if (pathname === "/sites/new") return [{ label: "业务网站", to: "/sites" }, { label: "新建网站" }];
+  if (pathname === "/sites/new") return [{ label: "业务网站", to: "/sites" }, { label: "新建业务网站" }];
   if (pathname === "/accounts") return [{ label: "收款账号" }];
   if (pathname.startsWith("/accounts/"))
     return [{ label: "收款账号", to: "/accounts" }, { label: activeAccountName ?? "账号配置" }];
@@ -752,7 +754,7 @@ function SiteHeader({
   const location = useLocation();
   const { demoReadOnly } = useAuth();
   const { siteId, activeSite, accounts, setCommandOpen } = useWorkspace();
-  const { state: sidebarState } = useSidebar();
+  const { state: sidebarState, setOpenMobile } = useSidebar();
   const fromState = (location.state as { from?: string } | null)?.from;
 
   const activeAccountName = useMemo(() => {
@@ -808,41 +810,68 @@ function SiteHeader({
           <h1 className="min-w-0 flex-1 truncate text-base font-medium">{crumbs[0]!.label}</h1>
         ) : (
           <div className="flex min-w-0 flex-1 items-center gap-2">
-            <Breadcrumb className="min-w-0">
-              <BreadcrumbList className="flex-nowrap">
-                {crumbs.map((crumb, idx) => {
-                  const last = idx === crumbs.length - 1;
-                  return (
-                    <Fragment key={`${crumb.to ?? "current"}-${idx}`}>
-                      <BreadcrumbItem className={cn(!last && "hidden sm:inline-flex", "min-w-0")}>
-                        {last || !crumb.to ? (
-                          promoteHeading ? (
-                            <h1
-                              aria-current="page"
-                              className="max-w-full truncate text-base font-medium text-foreground sm:max-w-[280px]"
+            {location.pathname === "/sites/new" && (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="-ml-2 sm:hidden"
+                aria-label="返回业务网站"
+                nativeButton={false}
+                render={<Link to="/sites" />}
+              >
+                <ArrowLeftIcon aria-hidden="true" />
+              </Button>
+            )}
+            <div className="flex min-w-0 flex-col sm:contents">
+              {siteId && !isOverview && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="link"
+                  className="relative h-4 max-w-full self-start gap-1 px-0 text-muted-foreground after:absolute after:inset-x-0 after:-inset-y-1 sm:hidden"
+                  onClick={() => setOpenMobile(true)}
+                  aria-label={`切换网站，当前为${activeSite?.configuration.name ?? shortId(siteId)}`}
+                >
+                  <span className="truncate">{activeSite?.configuration.name ?? shortId(siteId)}</span>
+                  <ChevronsUpDownIcon className="size-3" aria-hidden="true" />
+                </Button>
+              )}
+              <Breadcrumb className="min-w-0">
+                <BreadcrumbList className="flex-nowrap">
+                  {crumbs.map((crumb, idx) => {
+                    const last = idx === crumbs.length - 1;
+                    return (
+                      <Fragment key={`${crumb.to ?? "current"}-${idx}`}>
+                        <BreadcrumbItem className={cn(!last && "hidden sm:inline-flex", "min-w-0")}>
+                          {last || !crumb.to ? (
+                            promoteHeading ? (
+                              <h1
+                                aria-current="page"
+                                className="max-w-full truncate text-base font-medium text-foreground sm:max-w-[280px]"
+                              >
+                                {crumb.label}
+                              </h1>
+                            ) : (
+                              <BreadcrumbPage className="max-w-full truncate text-sm font-medium sm:max-w-[280px]">
+                                {crumb.label}
+                              </BreadcrumbPage>
+                            )
+                          ) : (
+                            <BreadcrumbLink
+                              className="max-w-[160px] truncate text-sm"
+                              render={<Link to={crumb.to} />}
                             >
                               {crumb.label}
-                            </h1>
-                          ) : (
-                            <BreadcrumbPage className="max-w-full truncate text-sm font-medium sm:max-w-[280px]">
-                              {crumb.label}
-                            </BreadcrumbPage>
-                          )
-                        ) : (
-                          <BreadcrumbLink
-                            className="max-w-[160px] truncate text-sm"
-                            render={<Link to={crumb.to} />}
-                          >
-                            {crumb.label}
-                          </BreadcrumbLink>
-                        )}
-                      </BreadcrumbItem>
-                      {!last && <BreadcrumbSeparator className="hidden sm:inline-flex" />}
-                    </Fragment>
-                  );
-                })}
-              </BreadcrumbList>
-            </Breadcrumb>
+                            </BreadcrumbLink>
+                          )}
+                        </BreadcrumbItem>
+                        {!last && <BreadcrumbSeparator className="hidden sm:inline-flex" />}
+                      </Fragment>
+                    );
+                  })}
+                </BreadcrumbList>
+              </Breadcrumb>
+            </div>
             {isOverview && activeSite && (
               <StatusPill
                 size="xs"
@@ -899,35 +928,39 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const shortcutDisplay = shortcutLabel("K");
   const [defaultSidebarOpen] = useState(readInitialSidebarOpen);
+  const defaultsStudio = useMatch("/settings/site-defaults/checkout");
+  const siteSettings = useMatch("/sites/:clientId/settings/:section");
+  const section = siteSettings?.params.section;
+  const studio = Boolean(defaultsStudio) || section === "checkout" || section === "display";
   const overview = isOverviewRoute(location.pathname, siteId);
   const promoteHeading = isTopLevelHeaderRoute(location.pathname, siteId);
 
   return (
     <ContentWidthProvider>
       <SidebarProvider defaultOpen={defaultSidebarOpen}>
-        <AppSidebar />
+        {!studio && <AppSidebar />}
         <SidebarInset className="min-w-0">
           <main className="flex min-w-0 flex-1 flex-col">
-            <SiteHeader
-              isOverview={overview}
-              promoteHeading={promoteHeading}
-              shortcutDisplay={shortcutDisplay}
-            />
+            {!studio && (
+              <SiteHeader
+                isOverview={overview}
+                promoteHeading={promoteHeading}
+                shortcutDisplay={shortcutDisplay}
+              />
+            )}
+            {/* Keep the settings tree mounted when entering the editor with a draft. */}
             <AdminContent
-              className="
-                pt-4
-                pb-[calc(5.5rem+var(--admin-mobile-nav-height)+env(safe-area-inset-bottom))]
-                md:pt-6 md:pb-24
-              "
+              unframed={studio}
+              className={studio ? undefined : "pt-4 pb-[calc(5.5rem+var(--admin-mobile-nav-height)+env(safe-area-inset-bottom))] md:pt-6 md:pb-24"}
             >
               {children}
             </AdminContent>
           </main>
         </SidebarInset>
 
-        <MobileBottomNav />
-        <CommandPalette />
-        <TestPaymentDialog />
+        {!studio && <MobileBottomNav />}
+        {!studio && <CommandPalette />}
+        {!studio && <TestPaymentDialog />}
       </SidebarProvider>
     </ContentWidthProvider>
   );

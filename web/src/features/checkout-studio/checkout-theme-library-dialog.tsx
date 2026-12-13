@@ -145,8 +145,8 @@ export function CheckoutThemeLibraryDialog({
       );
       await invalidateAll();
       toast.add({
-        title: `已保存到主题库「${res.data.name}」`,
-        description: "后续可在任意业务网站中一键套用并同步更新。",
+        title: `已保存主题「${res.data.name}」`,
+        description: onApplyTheme ? "已载入草稿，保存收银台后生效。" : undefined,
         type: "success",
       });
       if (onApplyTheme) {
@@ -192,7 +192,7 @@ export function CheckoutThemeLibraryDialog({
       await invalidateAll();
       toast.add({
         title: `已更新主题「${res.data.theme.name}」`,
-        description: "已保留原有图片。绑定网站尚未更新，可通过「同步绑定站」核对并发布。",
+        description: "已保留图片。选择「同步绑定站」后可核对并发布。",
         type: "success",
       });
       setOverwriteTheme(null);
@@ -296,13 +296,16 @@ export function CheckoutThemeLibraryDialog({
           body: { revision: deleteTarget.revision },
         }),
       );
-      await invalidateAll();
+      await Promise.all([
+        invalidateAll(),
+        queryClient.invalidateQueries({ queryKey: ["site-defaults"] }),
+      ]);
       onUnboundTheme?.(deleteTarget.theme_id);
       toast.add({
         title: `已删除主题「${deleteTarget.name}」`,
         description:
           res.data.unbound_site_count > 0
-            ? `${res.data.unbound_site_count} 个站点已安全解除关联并保留当前样式。`
+            ? `${res.data.unbound_site_count} 个网站已解绑，保留各自样式。`
             : undefined,
         type: "success",
       });
@@ -328,7 +331,7 @@ export function CheckoutThemeLibraryDialog({
               <span>收银台主题库</span>
             </DialogTitle>
             <DialogDescription>
-              共享配色、版式、二维码样式、区块顺序和 CSS。各站保留自己的文案、客服、兑换链接与自动返回设置。
+              各网站共用外观，文案、客服和跳转设置各自保留。
             </DialogDescription>
           </DialogHeader>
 
@@ -337,11 +340,8 @@ export function CheckoutThemeLibraryDialog({
               {!createOpen ? (
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="min-w-0">
-                    <p className="text-[13px] font-medium text-foreground">
-                      将当前画布外观保存为新主题
-                    </p>
                     <p className="text-xs text-muted-foreground">
-                      网站自己的横幅和背景优先于主题图片。Logo 和客服码不随主题复制。
+                      网站已有的横幅和背景优先于主题图片。
                     </p>
                   </div>
                   <Button
@@ -376,7 +376,7 @@ export function CheckoutThemeLibraryDialog({
                     </Field>
                     <Field>
                       <FieldLabel htmlFor={`${idPrefix}-desc`} className="text-xs">
-                        备注说明（可选）
+                        备注（可选）
                       </FieldLabel>
                       <Input
                         id={`${idPrefix}-desc`}
@@ -399,7 +399,7 @@ export function CheckoutThemeLibraryDialog({
                         htmlFor={`${idPrefix}-clone-assets`}
                         className="cursor-pointer text-xs font-normal text-muted-foreground"
                       >
-                        同时复制当前预览使用的横幅和背景图，不含 Logo 与客服码
+                        复制预览中的横幅和背景，不含 Logo 和客服码
                       </FieldLabel>
                     </Field>
                   )}
@@ -449,10 +449,7 @@ export function CheckoutThemeLibraryDialog({
             ) : themes.length === 0 ? (
               <div className="flex flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed py-10 text-center">
                 <PaletteIcon className="size-5 text-muted-foreground" aria-hidden="true" />
-                <p className="text-sm font-medium text-foreground">主题库还没有保存的主题</p>
-                <p className="text-xs text-muted-foreground">
-                  点击上方「保存为新主题」，即可将当前配色与版式沉淀为多站点复用皮肤。
-                </p>
+                <p className="text-sm font-medium text-foreground">暂无主题</p>
               </div>
             ) : (
               <div className="flex flex-col gap-2.5">
@@ -493,7 +490,7 @@ export function CheckoutThemeLibraryDialog({
                             {isBound && (
                               <Badge variant="default" className="h-5 gap-1 px-1.5 text-[10.5px]">
                                 <CheckIcon className="size-3" aria-hidden="true" />
-                                {theme.bound_site_count > 0 ? "当前绑定" : "草稿已选用"}
+                                已选用
                               </Badge>
                             )}
                             <Badge variant="secondary" className="h-5 px-1.5 text-[10.5px]">
@@ -533,8 +530,8 @@ export function CheckoutThemeLibraryDialog({
                                 );
                                 onApplyTheme(next, theme);
                                 toast.add({
-                                  title: `已套用并关联主题「${theme.name}」`,
-                                  description: "记得点击保存以应用到当前网站。",
+                                  title: `已将「${theme.name}」载入草稿`,
+                                  description: "保存收银台后生效。",
                                   type: "success",
                                 });
                                 onOpenChange(false);
@@ -618,7 +615,7 @@ export function CheckoutThemeLibraryDialog({
           <DialogHeader>
             <DialogTitle>更新主题「{overwriteTheme?.name}」</DialogTitle>
             <DialogDescription>
-              只替换外观设置，保留主题原有横幅和背景图。要使用新图片，请另存为新主题并勾选复制图片。此操作不会同步到网站。
+              只更新主题外观，保留原图，绑定网站不变。要换图，请另存为新主题并勾选复制图片。
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -651,8 +648,8 @@ export function CheckoutThemeLibraryDialog({
           <DialogHeader>
             <DialogTitle>同步主题「{syncPreview?.theme.name}」</DialogTitle>
             <DialogDescription>
-              {syncPreview?.data.sites.length} 个绑定网站中，{changedSites.length} 个有差异。
-              同步会立即覆盖下列网站已保存的单独设置。图片、客服、文案和跳转不变。
+              {syncPreview?.data.sites.length} 个绑定网站中，{changedSites.length} 个外观不同。
+              同步会立即覆盖下列网站的外观。图片、客服、文案和跳转不变。
             </DialogDescription>
           </DialogHeader>
           {changedSites.length ? (
@@ -692,8 +689,8 @@ export function CheckoutThemeLibraryDialog({
         title={`删除主题「${deleteTarget?.name ?? ""}」`}
         description={
           deleteTarget && deleteTarget.bound_site_count > 0
-            ? `当前有 ${deleteTarget.bound_site_count} 个业务网站绑定此主题。删除后这些站点会自动解除绑定并保留各自的收银台样式，但引用的主题横幅和背景会消失。`
-            : "删除后将一并清除该主题的共享视觉素材，且无法恢复。"
+            ? `${deleteTarget.bound_site_count} 个网站将解绑并保留原有样式。引用的主题横幅和背景将永久删除。`
+            : "主题及其图片将永久删除。"
         }
         confirmLabel="确认删除"
         destructive

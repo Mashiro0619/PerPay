@@ -10,6 +10,8 @@ import { normalizeSiteDisplay } from "../src/features/checkout-studio/normalize-
 import { CheckoutTemplateMenu } from "../src/features/checkout-studio/checkout-template-menu";
 import { StudioBlockComposer } from "../src/features/checkout-studio/studio-block-composer";
 import {
+  CHECKOUT_DESKTOP_LAYOUTS,
+  CHECKOUT_STYLE_PRESETS,
   exportCheckoutThemeJson,
   type SiteCheckoutDisplay,
 } from "../../src/shared/checkout-display";
@@ -70,7 +72,7 @@ describe("CheckoutStudio 1:1 workbench", () => {
       checkout_show_payment_instructions: false,
       checkout_payment_instructions: "旧版付款指引",
     }} />);
-    await user.click(screen.getByRole("button", { name: /沉浸展台/ }));
+    await user.click(screen.getByRole("button", { name: /靛蓝双栏/ }));
     await user.click(screen.getByRole("tab", { name: "内容" }));
     const preview = container.querySelector("[data-preview-viewport]")!;
     expect(preview.querySelector("[data-checkout-payment-instructions]")).toHaveTextContent("¥99.01");
@@ -90,6 +92,28 @@ describe("CheckoutStudio 1:1 workbench", () => {
     expect(preview).toHaveTextContent("旧版尾数说明");
   });
 
+  it("applies curated presets with distinct valid layouts, restores the preview theme and preserves custom CSS", async () => {
+    const user = userEvent.setup();
+    const css = ".checkout-card { border-width: 2px; }";
+    const { container } = render(<StudioHarness initial={{ checkout_custom_css: css }} />);
+    const layouts = CHECKOUT_STYLE_PRESETS.map((preset) => preset.patch.checkout_desktop_layout);
+    expect(layouts.length).toBeGreaterThanOrEqual(4);
+    expect(new Set(layouts).size).toBe(layouts.length);
+    for (const layout of layouts) {
+      expect(CHECKOUT_DESKTOP_LAYOUTS).toContain(layout);
+    }
+    expect(screen.getByRole("button", { name: /极简分屏/ })).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "深色预览" }));
+    await user.click(screen.getByRole("button", { name: /纸质小票/ }));
+    expect(container.querySelector("[data-preview-theme]")).toHaveAttribute("data-preview-theme", "light");
+    await user.click(screen.getByRole("button", { name: /深色单卡/ }));
+    expect(container.querySelector("[data-preview-theme]")).toHaveAttribute("data-preview-theme", "dark");
+    await user.click(screen.getByRole("button", { name: /极简分屏/ }));
+    expect(container.querySelector("[data-preview-theme]")).toHaveAttribute("data-preview-theme", "light");
+    await user.click(screen.getByRole("tab", { name: "高级" }));
+    expect(screen.getByLabelText("自定义收银台 CSS")).toHaveValue(css);
+  });
+
   it("drives real CheckoutApp live across 8 layouts, presets, Undo/Redo, colors, custom CSS, block composer & canvas dock", async () => {
     const user = userEvent.setup();
     const { container } = render(<StudioHarness />);
@@ -100,26 +124,25 @@ describe("CheckoutStudio 1:1 workbench", () => {
     expect(checkoutPage()).toHaveAttribute("data-desktop-layout", "split");
     expect(frame).toHaveTextContent("星辰商店");
 
-    // 1. One-click template presets ("沉浸展台", "极客终端", "支付宝立牌") switch real layout skeletons immediately.
-    await user.click(screen.getByRole("button", { name: /沉浸展台/ }));
-    expect(checkoutPage()).toHaveAttribute("data-desktop-layout", "showcase");
-    expect(checkoutPage()).toHaveAttribute("data-amount-emphasis", "hero");
-    expect(screen.getByRole("button", { name: /沉浸展台/ })).toHaveAttribute("aria-pressed", "true");
+    // 1. One-click template presets ("靛蓝双栏", "蓝色收银台") switch real layout skeletons immediately.
+    await user.click(screen.getByRole("button", { name: /靛蓝双栏/ }));
+    expect(checkoutPage()).toHaveAttribute("data-desktop-layout", "card");
+    expect(screen.getByRole("button", { name: /靛蓝双栏/ })).toHaveAttribute("aria-pressed", "true");
     await user.click(screen.getByRole("tab", { name: "风格" }));
-    await user.click(screen.getByRole("switch", { name: "按钮全圆角胶囊造型" }));
+    await user.click(screen.getByRole("switch", { name: "胶囊按钮" }));
     await user.click(screen.getByRole("tab", { name: "模板" }));
-    const modified = screen.getByRole("button", { name: /沉浸展台/ });
+    const modified = screen.getByRole("button", { name: /靛蓝双栏/ });
     expect(modified).toHaveAttribute("aria-pressed", "false");
     expect(modified).toHaveTextContent("已改 1 项");
     await user.click(modified);
 
-    await user.click(screen.getByRole("button", { name: /支付宝立牌/ }));
+    await user.click(screen.getByRole("button", { name: /蓝色收银台/ }));
     expect(checkoutPage()).toHaveAttribute("data-desktop-layout", "cashier");
-    expect(checkoutPage()).toHaveAttribute("data-qr-frame-style", "standee");
+    expect(checkoutPage()).toHaveAttribute("data-checkout-accent", "custom");
 
     // 2. Undo / Redo restores previous studio states cleanly.
     await user.click(screen.getByRole("button", { name: "撤销更改" }));
-    expect(checkoutPage()).toHaveAttribute("data-desktop-layout", "showcase");
+    expect(checkoutPage()).toHaveAttribute("data-desktop-layout", "card");
     await user.click(screen.getByRole("button", { name: "重做更改" }));
     expect(checkoutPage()).toHaveAttribute("data-desktop-layout", "cashier");
 
@@ -149,7 +172,7 @@ describe("CheckoutStudio 1:1 workbench", () => {
     await user.click(screen.getByRole("tab", { name: "风格" }));
     const hexInput = screen.getByLabelText("自定义品牌主色十六进制色值");
     fireEvent.change(hexInput, { target: { value: "#7c3aed" } });
-    expect(screen.getByText(/对比度/)).toBeVisible();
+    expect(screen.getByText(/^对比度 · 浅 [\d.]+:1 \/ 深 [\d.]+:1$/)).toBeVisible();
 
     // 6. Switch to Content rail: edit copy with {amount} / {offset} tokens.
     await user.click(screen.getByRole("tab", { name: "内容" }));
@@ -168,7 +191,7 @@ describe("CheckoutStudio 1:1 workbench", () => {
     await user.click(screen.getByRole("tab", { name: "高级" }));
     const cssArea = screen.getByLabelText("自定义收银台 CSS");
     fireEvent.change(cssArea, { target: { value: ".checkout-card { border-width: 2px; }" } });
-    expect(screen.getByText(/语法安全/)).toBeVisible();
+    expect(screen.getByText(/已应用到预览/)).toBeVisible();
     fireEvent.change(cssArea, { target: { value: ".checkout-card { background: url(https://evil.test/x.png); }" } });
     expect(screen.getByText(/禁止使用 url/)).toBeVisible();
     fireEvent.change(cssArea, { target: { value: "" } });
@@ -181,6 +204,9 @@ describe("CheckoutStudio 1:1 workbench", () => {
     const dock = container.querySelector("[data-studio-canvas-dock]");
     expect(dock).not.toBeNull();
     expect(dock).toHaveTextContent("付款二维码");
+    expect(screen.getByRole("button", { name: "移动快捷栏" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "已付款" }));
+    expect(container.querySelector("[data-studio-canvas-dock]")).toBeNull();
   });
 
   it("isolates undo history across site switches, blocks Ctrl+S on invalid CSS, clears stale drafts on discard/blur, and coalesces rapid edits", async () => {
@@ -283,7 +309,13 @@ describe("CheckoutStudio 1:1 workbench", () => {
     expect(onSave).not.toHaveBeenCalled();
     expect(onBlockedSave).toHaveBeenCalledTimes(1);
 
-    await user.click(screen.getByRole("button", { name: "放弃草稿" }));
+    await user.click(screen.getByRole("button", { name: "更多操作" }));
+    await user.click(await screen.findByRole("menuitem", { name: /放弃全部修改/ }));
+    await user.click(screen.getByRole("button", { name: "继续编辑" }));
+    expect(container.querySelector('[data-rail-error-dot="code"]')).not.toBeNull();
+    await user.click(screen.getByRole("button", { name: "更多操作" }));
+    await user.click(await screen.findByRole("menuitem", { name: /放弃全部修改/ }));
+    await user.click(screen.getByRole("button", { name: "放弃全部修改" }));
     expect(container.querySelector('[data-rail-error-dot="code"]')).toBeNull();
     expect(screen.getByRole("button", { name: "保存" })).toBeEnabled();
 
@@ -404,7 +436,7 @@ describe("CheckoutTemplateMenu safety, JSON import & 409 recovery", () => {
     );
 
     // 1. Applying logo-less defaults preserves the site's custom logo by default.
-    await user.click(screen.getByRole("button", { name: "主题与模板" }));
+    await user.click(screen.getByRole("button", { name: "更多操作" }));
     await user.click(await screen.findByRole("menuitem", { name: "套用新站点默认模板" }));
     const logoCheckbox = await screen.findByRole("checkbox", { name: /同时复制商户 Logo/ });
     expect(logoCheckbox).not.toBeChecked();
@@ -428,7 +460,7 @@ describe("CheckoutTemplateMenu safety, JSON import & 409 recovery", () => {
       }),
       "导入票据",
     );
-    await user.click(screen.getByRole("button", { name: "主题与模板" }));
+    await user.click(screen.getByRole("button", { name: "更多操作" }));
     await user.click(await screen.findByRole("menuitem", { name: "导入主题 JSON…" }));
     const textarea = await screen.findByLabelText("主题 JSON 内容");
     fireEvent.change(textarea, { target: { value: jsonPayload } });
@@ -442,7 +474,7 @@ describe("CheckoutTemplateMenu safety, JSON import & 409 recovery", () => {
     expect(imported.checkout_logo_png_base64).toBe("iVBORw0KGgoAAAANSUhEUg==");
 
     // 3. Saving as defaults recovers cleanly from a 409 stale revision without closing the dialog.
-    await user.click(screen.getByRole("button", { name: "主题与模板" }));
+    await user.click(screen.getByRole("button", { name: "更多操作" }));
     await user.click(await screen.findByRole("menuitem", { name: "保存为新站点默认" }));
     const saveBtn = await screen.findByRole("button", { name: "保存为默认" });
     await user.click(saveBtn);

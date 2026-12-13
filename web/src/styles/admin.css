@@ -541,6 +541,10 @@ html:has([data-admin-auth]) {
   background-color: oklch(0.79 0.14 75);
 }
 
+html:has([data-checkout-studio]) {
+  scrollbar-gutter: auto;
+}
+
 /* ── Studio v2: CSP-safe Auto-Fit Canvas Scaling (0 inline styles) ───────── */
 .studio-canvas-scaler {
   position: relative;
@@ -560,6 +564,13 @@ html:has([data-admin-auth]) {
 .studio-canvas-scaler[data-viewport="mobile"] {
   --studio-frame-w: 406px;
   --studio-frame-h: 884px;
+}
+.checkout-studio-viewport-wrap[data-fullscreen] .studio-canvas-scaler {
+  overflow: clip;
+}
+.checkout-studio-viewport-wrap[data-fullscreen] .studio-canvas-scaler[data-viewport="mobile"] {
+  --studio-frame-w: 390px;
+  --studio-frame-h: 844px;
 }
 .studio-canvas-frame {
   width: var(--studio-frame-w, 1280px);

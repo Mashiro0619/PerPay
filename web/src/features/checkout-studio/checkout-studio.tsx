@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { useQuery } from "@tanstack/react-query";
 import {
   AlertCircleIcon,
+  ArrowLeftIcon,
   CheckCircle2Icon,
   CheckIcon,
   Code2Icon,
@@ -17,7 +18,6 @@ import {
   Redo2Icon,
   RotateCcwIcon,
   SaveIcon,
-  SlidersHorizontalIcon,
   SmartphoneIcon,
   SparklesIcon,
   SunIcon,
@@ -30,6 +30,8 @@ import {
   XIcon,
 } from "lucide-react";
 import { api, queryClient, result } from "@/api/client";
+import { useSystemTheme } from "@/theme";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Disclosure } from "@/components/disclosure";
 import { IntegerInput } from "@/features/sites/site-policy-fields";
 import { Badge } from "@/components/ui/badge";
@@ -274,7 +276,8 @@ export interface CheckoutStudioProps {
   disabled?: boolean;
   dirty?: boolean;
   saving?: boolean;
-  inDialog?: boolean;
+  title?: string;
+  onBack?: () => void;
   onChange: (next: SiteCheckoutDisplay) => void;
   onValidationChange?: (hasInvalidDraft: boolean) => void;
   onSave?: () => void;
@@ -288,7 +291,8 @@ export function CheckoutStudio({
   disabled = false,
   dirty = false,
   saving = false,
-  inDialog = false,
+  title,
+  onBack,
   onChange,
   onValidationChange,
   onSave,
@@ -319,6 +323,7 @@ export function CheckoutStudio({
 
   const [tab, setTab] = useState<StudioRailTab>("templates");
   const [drawerOpen, setDrawerOpen] = useState(true);
+  const [lastPreset, setLastPreset] = useState<string | null>(null);
   const [mobilePane, setMobilePane] = useState<"editor" | "preview">("editor");
   const [previewState, setPreviewState] = useState<CheckoutStudioPreviewState>("UNPAID");
   const [viewport, setViewport] = useState<StudioViewportMode>(() =>
@@ -330,9 +335,10 @@ export function CheckoutStudio({
   );
   const [zoomMode, setZoomMode] = useState<StudioZoomMode>("fit");
   const [scalePercent, setScalePercent] = useState<number>(72);
-  const [previewTheme, setPreviewTheme] = useState<"light" | "dark">(() =>
-    display.checkout_theme_mode === "dark" ? "dark" : "light",
-  );
+  const systemTheme = useSystemTheme();
+  const [previewOverride, setPreviewTheme] = useState<"light" | "dark" | null>(null);
+  const previewTheme = previewOverride ??
+    (display.checkout_theme_mode === "system" ? systemTheme : display.checkout_theme_mode);
   const [previewLocale, setPreviewLocale] = useState<ResolvedCheckoutLocale>(() =>
     display.checkout_locale === "zh-TW" || display.checkout_locale === "en"
       ? display.checkout_locale
@@ -340,8 +346,15 @@ export function CheckoutStudio({
   );
   const [sampleId, setSampleId] = useState<string>(CHECKOUT_STUDIO_SAMPLE_ORDERS[0]!.id);
   const [fullscreenOpen, setFullscreenOpen] = useState(false);
+  const [fullscreenZoom, setFullscreenZoom] = useState<StudioZoomMode>("fit");
+  const [discardOpen, setDiscardOpen] = useState(false);
   const [themeLibraryOpen, setThemeLibraryOpen] = useState(false);
   const [activeTarget, setActiveTarget] = useState<CheckoutStudioTarget | null>(null);
+  const switchPreviewState = (next: CheckoutStudioPreviewState) => {
+    if (next === previewState) return;
+    setActiveTarget(null);
+    setPreviewState(next);
+  };
   const [dockAutoFocus, setDockAutoFocus] = useState(0);
   const [highlightedSection, setHighlightedSection] = useState<string | null>(null);
   const [logoBusy, setLogoBusy] = useState(false);
@@ -359,19 +372,25 @@ export function CheckoutStudio({
   const [bgDarkInput, setBgDarkInput] = useState<string>(display.checkout_bg_color_dark ?? "");
   const [cssDraft, setCssDraft] = useState<string>(display.checkout_custom_css ?? "");
 
-  const syncAllDrafts = useCallback((target: SiteCheckoutDisplay) => {
+  const syncColorDrafts = useCallback((target: SiteCheckoutDisplay) => {
     setBrandHexInput(target.checkout_brand_color ?? "");
     setSecondaryHexInput(target.checkout_brand_secondary_color ?? "");
     setQrFgInput(target.checkout_qr_fg_color ?? "");
     setBgLightInput(target.checkout_bg_color_light ?? "");
     setBgDarkInput(target.checkout_bg_color_dark ?? "");
-    setCssDraft(target.checkout_custom_css ?? "");
   }, []);
+
+  const syncAllDrafts = useCallback((target: SiteCheckoutDisplay) => {
+    syncColorDrafts(target);
+    setCssDraft(target.checkout_custom_css ?? "");
+  }, [syncColorDrafts]);
 
   // Reset history, selection, and local input drafts whenever switching site/owner.
   useEffect(() => {
     if (lastOwnerKeyRef.current === ownerKey) return;
     lastOwnerKeyRef.current = ownerKey;
+    setLastPreset(null);
+    setDiscardOpen(false);
     setPast([]);
     setFuture([]);
     setActiveTarget(null);
@@ -399,12 +418,10 @@ export function CheckoutStudio({
     setCssDraft(display.checkout_custom_css ?? "");
   }, [display.checkout_custom_css]);
 
-  // Sync preview theme when merchant explicitly switches theme_mode to light/dark
+  // A manual preview is temporary and never changes the buyer's preference.
   useEffect(() => {
-    if (display.checkout_theme_mode === "light" || display.checkout_theme_mode === "dark") {
-      setPreviewTheme(display.checkout_theme_mode);
-    }
-  }, [display.checkout_theme_mode]);
+    setPreviewTheme(null);
+  }, [ownerKey, display.checkout_theme_mode]);
 
   // Sync preview locale when merchant explicitly switches configured checkout_locale
   useEffect(() => {
@@ -493,7 +510,7 @@ export function CheckoutStudio({
       } else if (shortcut === "save") {
         if (hasInvalidDraft) {
           toast.add({
-            title: "存在未通过校验的自定义样式或色值，请先修正后再保存",
+            title: "请先修正 CSS 或颜色格式",
             type: "warning",
           });
           return;
@@ -506,7 +523,7 @@ export function CheckoutStudio({
     [disabled, handleUndo, handleRedo, hasInvalidDraft, onSave, dirty, saving],
   );
 
-  // Keyboard shortcuts: Ctrl/Cmd+Z undo, Ctrl/Cmd+Shift+Z or Ctrl+Y redo (plus Ctrl+S inDialog)
+  // Keyboard shortcuts: Ctrl/Cmd+Z undo, Ctrl/Cmd+Shift+Z or Ctrl+Y redo
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (disabled || event.altKey || event.isComposing) return;
@@ -514,17 +531,11 @@ export function CheckoutStudio({
       const openModals = document.querySelectorAll(
         '[data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"]',
       ).length;
-      if (openModals > (inDialog ? 1 : 0)) return;
+      if (openModals > 0) return;
 
       const mod = event.ctrlKey || event.metaKey;
       if (!mod) return;
       const key = event.key.toLowerCase();
-
-      if (inDialog && key === "s" && !event.shiftKey) {
-        event.preventDefault();
-        handlePreviewShortcut("save");
-        return;
-      }
 
       const target = event.target as HTMLElement | null;
       if (
@@ -558,12 +569,10 @@ export function CheckoutStudio({
     disabled,
     fullscreenOpen,
     themeLibraryOpen,
-    inDialog,
     past.length,
     future.length,
     handleUndo,
     handleRedo,
-    handlePreviewShortcut,
   ]);
 
   const assetsQuery = useQuery({
@@ -670,22 +679,19 @@ export function CheckoutStudio({
     [],
   );
 
-  const jumpToTargetInspector = useCallback((target: CheckoutStudioTarget) => {
+  const revealSection = useCallback((target: CheckoutStudioTarget) => {
     const route = TARGET_ROUTE_MAP[target];
-    setMobilePane("editor");
-    setDrawerOpen(true);
     setTab(route.tab);
     setHighlightedSection(route.section);
     if (scrollTimerRef.current !== null) window.clearTimeout(scrollTimerRef.current);
     if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
     scrollTimerRef.current = window.setTimeout(() => {
       scrollTimerRef.current = null;
-      const node = inspectorScrollRef.current?.querySelector(
-        `[data-inspector-section="${route.section}"]`,
-      );
-      if (node && typeof node.scrollIntoView === "function") {
-        node.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      }
+      const panel = inspectorScrollRef.current;
+      const node = panel?.querySelector(`[data-inspector-section="${route.section}"]`);
+      if (!panel || !node) return;
+      const top = node.getBoundingClientRect().top - panel.getBoundingClientRect().top;
+      panel.scrollBy?.({ top: top - 12, behavior: "instant" });
     }, 35);
     highlightTimerRef.current = window.setTimeout(() => {
       highlightTimerRef.current = null;
@@ -693,17 +699,16 @@ export function CheckoutStudio({
     }, 1800);
   }, []);
 
+  const jumpToTargetInspector = useCallback((target: CheckoutStudioTarget) => {
+    setMobilePane("editor");
+    setDrawerOpen(true);
+    revealSection(target);
+  }, [revealSection]);
+
   const handleSelectTarget = useCallback((target: CheckoutStudioTarget) => {
     setActiveTarget(target);
-    const route = TARGET_ROUTE_MAP[target];
-    setTab(route.tab);
-    setHighlightedSection(route.section);
-    if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
-    highlightTimerRef.current = window.setTimeout(() => {
-      highlightTimerRef.current = null;
-      setHighlightedSection((curr) => (curr === route.section ? null : curr));
-    }, 1500);
-  }, []);
+    revealSection(target);
+  }, [revealSection]);
 
   const handleEditTarget = useCallback(
     (target: CheckoutStudioTarget) => {
@@ -745,7 +750,7 @@ export function CheckoutStudio({
     };
     commitChange(nextDefaults, { coalesce: false });
     syncAllDrafts(nextDefaults);
-    toast.add({ title: "已恢复默认收银台外观（保留名称与帮助链接）", type: "success" });
+    toast.add({ title: "已恢复默认外观，保留名称和帮助链接", type: "success" });
   };
 
   const refreshAssets = () => {
@@ -783,136 +788,141 @@ export function CheckoutStudio({
   return (
     <>
       <div
-        className={cn(
-          "checkout-studio-workbench flex min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-card shadow-xs",
-          inDialog
-            ? "h-full min-h-0 flex-1"
-            : "lg:h-[calc(100svh-5.25rem)] lg:min-h-[580px]",
-        )}
+        className="checkout-studio-workbench flex h-dvh min-h-0 min-w-0 flex-col overflow-hidden bg-card pb-[env(safe-area-inset-bottom)]"
         data-checkout-studio
       >
-        {/* ═══ UNIFIED SINGLE-ROW TOP STUDIO COMMAND BAR (compact 2-mode bar on mobile) ═══ */}
-        <header className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-border bg-background/95 px-2 py-2 sm:gap-2 sm:px-2.5">
-          {/* Left: Drawer toggle + Undo/Redo + Mobile Editor/Preview switch + Theme binding status */}
-          <div className="flex min-w-0 items-center gap-1 sm:gap-1.5">
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              className="hidden size-7 lg:inline-flex"
-              aria-label={drawerOpen ? "折叠左侧属性面板（专注画布）" : "展开左侧属性面板"}
-              title={drawerOpen ? "折叠面板 · 专注画布" : "展开属性面板"}
-              onClick={() => setDrawerOpen((prev) => !prev)}
-            >
-              {drawerOpen ? (
-                <PanelLeftCloseIcon className="size-4" aria-hidden="true" />
-              ) : (
-                <PanelLeftOpenIcon className="size-4" aria-hidden="true" />
+        <header className="grid shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 border-b bg-background px-2 pt-[calc(0.5rem+env(safe-area-inset-top))] pb-2 sm:px-3 xl:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
+          <div className="contents lg:flex lg:min-w-0 lg:items-center lg:gap-2">
+            <div className="flex min-w-0 flex-1 items-center gap-1.5">
+              {onBack && (
+                <Button type="button" variant="ghost" size="icon-sm" aria-label="返回" title="返回" onClick={onBack} disabled={saving}>
+                  <ArrowLeftIcon aria-hidden="true" />
+                </Button>
               )}
-            </Button>
-
-            <div className="inline-flex items-center rounded-md border border-border bg-muted/40 p-0.5">
+              <h1 className="truncate text-sm font-semibold" title={title}>
+                {title ?? "收银台工坊"}
+              </h1>
+            </div>
+            <div className="order-3 col-span-2 flex min-w-0 items-center gap-1.5 lg:order-none">
               <Button
                 type="button"
                 variant="ghost"
                 size="icon-xs"
-                className="size-6"
-                disabled={disabled || past.length === 0}
-                aria-label="撤销更改"
-                title="撤销 (Ctrl+Z)"
-                onClick={handleUndo}
+                className="hidden size-7 lg:inline-flex"
+                aria-label={drawerOpen ? "折叠左侧属性面板（专注画布）" : "展开左侧属性面板"}
+                title={drawerOpen ? "折叠属性面板" : "展开属性面板"}
+                onClick={() => setDrawerOpen((prev) => !prev)}
               >
-                <Undo2Icon className="size-3.5" aria-hidden="true" />
+                {drawerOpen ? (
+                  <PanelLeftCloseIcon className="size-4" aria-hidden="true" />
+                ) : (
+                  <PanelLeftOpenIcon className="size-4" aria-hidden="true" />
+                )}
               </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                className="size-6"
-                disabled={disabled || future.length === 0}
-                aria-label="重做更改"
-                title="重做 (Ctrl+Shift+Z)"
-                onClick={handleRedo}
-              >
-                <Redo2Icon className="size-3.5" aria-hidden="true" />
-              </Button>
-            </div>
 
-            {/* Mobile workspace switcher: Editor vs Live Preview */}
-            <div
-              role="group"
-              aria-label="切换配置与预览"
-              className="inline-flex items-center rounded-lg border border-border bg-muted/40 p-0.5 lg:hidden"
-            >
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                aria-pressed={mobilePane === "editor"}
-                onClick={() => setMobilePane("editor")}
-                className={cn(
-                  "h-6 rounded-md px-2 text-[11px] font-medium transition-colors",
-                  mobilePane === "editor"
-                    ? "bg-background text-foreground shadow-xs hover:bg-background"
-                    : "text-muted-foreground hover:bg-transparent hover:text-foreground",
-                )}
-              >
-                配置
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                aria-pressed={mobilePane === "preview"}
-                onClick={() => setMobilePane("preview")}
-                className={cn(
-                  "h-6 rounded-md px-2 text-[11px] font-medium transition-colors",
-                  mobilePane === "preview"
-                    ? "bg-background text-foreground shadow-xs hover:bg-background"
-                    : "text-muted-foreground hover:bg-transparent hover:text-foreground",
-                )}
-              >
-                预览
-              </Button>
-            </div>
-
-            {display.checkout_theme_id ? (
-              <div className="hidden items-center gap-1 rounded-md border border-border bg-muted/35 px-2 py-1 text-[11px] xl:flex">
-                <PaletteIcon className="size-3 text-muted-foreground" aria-hidden="true" />
-                <span className="max-w-[7rem] truncate font-medium text-foreground">
-                  {boundTheme?.name ?? display.checkout_theme_id}
-                </span>
-                {!disabled && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    className="size-4"
-                    aria-label="解除主题绑定"
-                    title="解除主题绑定"
-                    onClick={() => patch({ checkout_theme_id: null })}
-                  >
-                    <UnlinkIcon className="size-2.5 text-muted-foreground" aria-hidden="true" />
-                  </Button>
-                )}
+              <div className="inline-flex items-center rounded-md border border-border bg-muted/40 p-0.5">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  className="size-6"
+                  disabled={disabled || past.length === 0}
+                  aria-label="撤销更改"
+                  title="撤销 (Ctrl+Z)"
+                  onClick={handleUndo}
+                >
+                  <Undo2Icon className="size-3.5" aria-hidden="true" />
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  className="size-6"
+                  disabled={disabled || future.length === 0}
+                  aria-label="重做更改"
+                  title="重做 (Ctrl+Shift+Z)"
+                  onClick={handleRedo}
+                >
+                  <Redo2Icon className="size-3.5" aria-hidden="true" />
+                </Button>
               </div>
-            ) : null}
 
-            {hasInvalidDraft && !disabled ? (
-              <Badge variant="destructive" className="h-5 px-1.5 text-[10.5px]">
-                配置有误
-              </Badge>
-            ) : dirty && !disabled ? (
-              <Badge variant="warning" className="hidden h-5 px-1.5 text-[10.5px] sm:inline-flex">
-                未保存
-              </Badge>
-            ) : null}
+              {/* Mobile workspace switcher: Editor vs Live Preview */}
+              <div
+                role="group"
+                aria-label="切换配置与预览"
+                className="inline-flex items-center rounded-lg border border-border bg-muted/40 p-0.5 lg:hidden"
+              >
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  aria-pressed={mobilePane === "editor"}
+                  onClick={() => setMobilePane("editor")}
+                  className={cn(
+                    "h-6 rounded-md px-2 text-[11px] font-medium transition-colors",
+                    mobilePane === "editor"
+                      ? "bg-background text-foreground shadow-xs hover:bg-background"
+                      : "text-muted-foreground hover:bg-transparent hover:text-foreground",
+                  )}
+                >
+                  配置
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  aria-pressed={mobilePane === "preview"}
+                  onClick={() => setMobilePane("preview")}
+                  className={cn(
+                    "h-6 rounded-md px-2 text-[11px] font-medium transition-colors",
+                    mobilePane === "preview"
+                      ? "bg-background text-foreground shadow-xs hover:bg-background"
+                      : "text-muted-foreground hover:bg-transparent hover:text-foreground",
+                  )}
+                >
+                  预览
+                </Button>
+              </div>
+
+              {display.checkout_theme_id ? (
+                <div className="hidden items-center gap-1 rounded-md border border-border bg-muted/35 px-2 py-1 text-[11px] 2xl:flex">
+                  <PaletteIcon className="size-3 text-muted-foreground" aria-hidden="true" />
+                  <span className="max-w-[5rem] truncate font-medium text-foreground">
+                    {boundTheme?.name ?? display.checkout_theme_id}
+                  </span>
+                  {!disabled && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      className="size-4"
+                      aria-label="解除主题绑定"
+                      title="解除主题绑定"
+                      onClick={() => patch({ checkout_theme_id: null })}
+                    >
+                      <UnlinkIcon className="size-2.5 text-muted-foreground" aria-hidden="true" />
+                    </Button>
+                  )}
+                </div>
+              ) : null}
+
+              {hasInvalidDraft && !disabled ? (
+                <Badge variant="destructive" className="h-5 px-1.5 text-[10.5px]">
+                  配置有误
+                </Badge>
+              ) : dirty && !disabled ? (
+                <Badge variant="warning" className="hidden h-5 px-1.5 text-[10.5px] sm:inline-flex">
+                  未保存
+                </Badge>
+              ) : null}
+            </div>
           </div>
 
           {/* Center: Order States + Device + Theme + Locale + Zoom (hidden on mobile editor mode; shown in mobile preview mode and always on desktop) */}
           <div
             className={cn(
-              "order-3 w-full flex-wrap items-center gap-1.5 border-t border-border/60 pt-2 lg:order-2 lg:flex lg:w-auto lg:border-t-0 lg:pt-0",
+              "order-4 col-span-2 min-w-0 flex-wrap items-center gap-1.5 border-t pt-2 lg:flex lg:justify-center xl:order-2 xl:col-span-1 xl:border-t-0 xl:pt-0",
               mobilePane === "preview" ? "flex" : "hidden",
             )}
           >
@@ -925,7 +935,7 @@ export function CheckoutStudio({
                   variant="ghost"
                   size="xs"
                   aria-pressed={previewState === item.value}
-                  onClick={() => setPreviewState(item.value)}
+                  onClick={() => switchPreviewState(item.value)}
                   className={cn(
                     "h-6 shrink-0 rounded-md px-2 text-[11px] font-medium transition-colors",
                     previewState === item.value
@@ -1038,7 +1048,7 @@ export function CheckoutStudio({
                 size="xs"
                 className="h-7 px-1.5 font-mono text-[10.5px] sm:px-2 sm:text-[11px]"
                 aria-label="切换预览缩放模式"
-                title={zoomMode === "fit" ? "当前自适应完整视野，点击切换 100% 原比例" : "当前 100% 原比例，点击切换自适应完整视野"}
+                title={zoomMode === "fit" ? "按原尺寸预览" : "适应窗口"}
                 onClick={() => setZoomMode((m) => (m === "fit" ? "100" : "fit"))}
               >
                 {zoomMode === "fit" ? `适配 ${scalePercent}%` : "100%"}
@@ -1047,10 +1057,13 @@ export function CheckoutStudio({
                 type="button"
                 variant="outline"
                 size="icon-xs"
-                className="hidden size-7 sm:inline-flex"
-                aria-label="全屏 1:1 预览"
-                title="全屏 1:1 预览"
-                onClick={() => setFullscreenOpen(true)}
+                className="size-7"
+                aria-label="全屏预览"
+                title="全屏预览"
+                onClick={() => {
+                  setFullscreenZoom("fit");
+                  setFullscreenOpen(true);
+                }}
               >
                 <ExpandIcon className="size-3.5" aria-hidden="true" />
               </Button>
@@ -1058,7 +1071,7 @@ export function CheckoutStudio({
           </div>
 
           {/* Right: Theme Library + Template Menu + Reset + Save */}
-          <div className="order-2 flex shrink-0 items-center gap-1 sm:gap-1.5 lg:order-3">
+          <div className="order-2 flex items-center justify-end gap-1 sm:gap-1.5 xl:order-3">
             <Button
               type="button"
               variant="outline"
@@ -1080,39 +1093,19 @@ export function CheckoutStudio({
                 syncAllDrafts(next);
               }}
               onResetDefaults={handleResetDefaults}
-              onOpenThemeLibrary={() => setThemeLibraryOpen(true)}
+              onDiscard={onReset && (dirty || hasInvalidDraft) && !saving ? () => setDiscardOpen(true) : undefined}
             />
             {onSave && (
-              <>
-                {onReset && (dirty || hasInvalidDraft) && !disabled && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    className="h-7 px-2"
-                    disabled={saving}
-                    onClick={() => {
-                      lastCommitRef.current = null;
-                      setPast([]);
-                      setFuture([]);
-                      syncAllDrafts(display);
-                      onReset();
-                    }}
-                  >
-                    放弃草稿
-                  </Button>
-                )}
-                <Button
-                  type="button"
-                  size="xs"
-                  className="h-7 px-2.5"
-                  disabled={disabled || !dirty || saving || hasInvalidDraft}
-                  onClick={onSave}
-                >
-                  <SaveIcon data-icon="inline-start" aria-hidden="true" />
-                  <ButtonBusyContent pending={saving}>保存</ButtonBusyContent>
-                </Button>
-              </>
+              <Button
+                type="button"
+                size="xs"
+                className="h-7 px-2.5"
+                disabled={disabled || !dirty || saving || hasInvalidDraft}
+                onClick={onSave}
+              >
+                <SaveIcon data-icon="inline-start" aria-hidden="true" />
+                <ButtonBusyContent pending={saving}>保存</ButtonBusyContent>
+              </Button>
             )}
           </div>
         </header>
@@ -1212,55 +1205,67 @@ export function CheckoutStudio({
                 {/* ═══════════════════ RAIL 1: 模板库与成品皮肤 ═══════════════════ */}
                 {tab === "templates" && (
                   <>
-                    <div className="flex items-center justify-between px-0.5">
-                      <div>
-                        <h3 className="text-xs font-semibold text-foreground">精选收银台模板</h3>
-                        <p className="text-[11px] text-muted-foreground">
-                          切换外观，保留区块排序、图片和网站文案
-                        </p>
+                    <div className="flex flex-col gap-1.5" role="group" aria-label="收银台模板">
+                      <div className="flex items-center justify-between px-0.5 pb-0.5">
+                        <span className="text-[11px] font-medium text-muted-foreground">精选预设</span>
+                        <span className="font-mono text-[10.5px] text-muted-foreground/75">
+                          {CHECKOUT_STYLE_PRESETS.length} 套
+                        </span>
                       </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2">
                       {CHECKOUT_STYLE_PRESETS.map((preset) => {
                         const modified = Object.entries(preset.patch).filter(
                           ([key, value]) => display[key as keyof SiteCheckoutDisplay] !== value,
                         ).length;
-                        const sameLayout = display.checkout_desktop_layout === preset.patch.checkout_desktop_layout;
                         const active = modified === 0;
+                        const adjusted = !active && lastPreset === preset.id &&
+                          preset.patch.checkout_desktop_layout === display.checkout_desktop_layout;
                         return (
                           <Button
                             key={preset.id}
                             type="button"
                             variant="ghost"
                             disabled={disabled}
+                            data-studio-preset={preset.id}
                             aria-pressed={active}
                             onClick={() => {
-                              const next: SiteCheckoutDisplay = { ...display, ...preset.patch };
+                              const next = { ...display, ...preset.patch };
                               commitChange(next, { coalesce: false });
-                              syncAllDrafts(next);
+                              setLastPreset(preset.id);
+                              syncColorDrafts(next);
+                              setPreviewTheme(null);
+                              setActiveTarget(null);
                             }}
                             className={cn(
-                              "flex h-auto w-full flex-col items-stretch justify-start gap-1.5 rounded-xl border p-1.5 text-left font-normal whitespace-normal transition-all",
+                              "group h-auto w-full min-w-0 items-center justify-start gap-2.5 rounded-xl border bg-background/50 p-1.5 pr-2.5 text-left transition-all",
                               active
-                                ? "border-foreground bg-accent/55 ring-1 ring-foreground/20 hover:bg-accent/65"
-                                : "border-border bg-card hover:border-foreground/30 hover:bg-muted/35",
+                                ? "border-foreground/85 bg-accent/45 shadow-xs ring-1 ring-foreground/20 hover:bg-accent/55"
+                                : "border-border/75 hover:border-foreground/35 hover:bg-muted/35",
                             )}
                           >
-                            <PresetThumbnail preset={preset} />
-                            <div className="flex flex-col gap-0.5 px-0.5">
-                              <div className="flex items-center justify-between gap-1">
-                                <span className="truncate text-xs font-semibold text-foreground">
+                            <span className="relative block h-[58px] w-[96px] shrink-0 overflow-hidden rounded-[7px] ring-1 ring-inset ring-black/10 dark:ring-white/12">
+                              <span className="block size-full transition-transform duration-200 ease-out group-hover:scale-[1.03]">
+                                <PresetThumbnail preset={preset} />
+                              </span>
+                            </span>
+                            <span className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
+                              <span className="flex min-w-0 items-center justify-between gap-1.5">
+                                <span className="truncate text-[13px] font-semibold tracking-tight text-foreground">
                                   {preset.name}
                                 </span>
-                                <span className="shrink-0 rounded bg-muted px-1 py-px text-[9.5px] font-medium text-muted-foreground">
-                                  {sameLayout && modified ? `已改 ${modified} 项` : preset.tag}
-                                </span>
-                              </div>
-                              <span className="truncate text-[10.5px] text-muted-foreground">
-                                {preset.summary}
+                                {active ? (
+                                  <span className="inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-foreground text-background">
+                                    <CheckIcon className="size-2.5 stroke-[2.5]" aria-label="已选用" />
+                                  </span>
+                                ) : adjusted ? (
+                                  <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                                    已改 {modified} 项
+                                  </span>
+                                ) : null}
                               </span>
-                            </div>
+                              <span className="truncate text-[11px] font-normal text-muted-foreground">
+                                {preset.subtitle}
+                              </span>
+                            </span>
                           </Button>
                         );
                       })}
@@ -1277,7 +1282,10 @@ export function CheckoutStudio({
                             size="xs"
                             disabled={disabled}
                             aria-pressed={display.checkout_theme_mode === mode}
-                            onClick={() => patch({ checkout_theme_mode: mode })}
+                            onClick={() => {
+                              patch({ checkout_theme_mode: mode });
+                              setPreviewTheme(null);
+                            }}
                             className={cn(
                               "h-auto w-full rounded-md border px-2 py-1.5 text-xs font-medium transition-colors",
                               display.checkout_theme_mode === mode
@@ -1294,7 +1302,7 @@ export function CheckoutStudio({
                           htmlFor={`${idPrefix}-show-theme-toggle`}
                           className="text-xs font-normal text-muted-foreground"
                         >
-                          允许买家右上角手动切换浅/深色
+                          允许买家切换明暗模式
                         </FieldLabel>
                         <Switch
                           id={`${idPrefix}-show-theme-toggle`}
@@ -1311,7 +1319,7 @@ export function CheckoutStudio({
                 {tab === "layout" && (
                   <>
                     <section className={sectionCls("layout")} data-inspector-section="layout">
-                      <h3 className="text-xs font-semibold text-foreground">页面版式骨架</h3>
+                      <h3 className="text-xs font-semibold text-foreground">页面版式</h3>
                       <div className="grid grid-cols-2 gap-2">
                         {CHECKOUT_DESKTOP_LAYOUTS.map((layout) => {
                           const active = display.checkout_desktop_layout === layout;
@@ -1352,7 +1360,7 @@ export function CheckoutStudio({
                             htmlFor={`${idPrefix}-split-reverse`}
                             className="text-xs font-normal text-muted-foreground"
                           >
-                            左右分栏互换（左付款 · 右订单）
+                            付款区在左，订单在右
                           </FieldLabel>
                           <Switch
                             id={`${idPrefix}-split-reverse`}
@@ -1365,10 +1373,10 @@ export function CheckoutStudio({
                     </section>
 
                     <section className={sectionCls("spacing")} data-inspector-section="spacing">
-                      <h3 className="text-xs font-semibold text-foreground">空间比例与留白</h3>
+                      <h3 className="text-xs font-semibold text-foreground">宽度与间距</h3>
                       <div className="grid grid-cols-2 gap-2.5">
                         <div className="flex flex-col gap-1">
-                          <span className="text-[11px] text-muted-foreground">舞台宽度</span>
+                          <span className="text-[11px] text-muted-foreground">页面宽度</span>
                           <div className="grid grid-cols-3 gap-1">
                             {CHECKOUT_CARD_WIDTHS.map((w) => (
                               <Button
@@ -1420,7 +1428,7 @@ export function CheckoutStudio({
 
                     <section className={sectionCls("blocks")} data-inspector-section="blocks">
                       <div className="flex items-center justify-between">
-                        <h3 className="text-xs font-semibold text-foreground">页面积木拖拽编排</h3>
+                        <h3 className="text-xs font-semibold text-foreground">区块顺序</h3>
                         <Button
                           type="button"
                           variant="ghost"
@@ -1439,13 +1447,13 @@ export function CheckoutStudio({
                         </Button>
                       </div>
                       <StudioBlockComposer
-                        title="订单与信任区积木"
+                        title="订单区"
                         items={summaryBlockItems}
                         disabled={disabled}
                         onReorder={(next) => patch({ checkout_summary_blocks: next })}
                       />
                       <StudioBlockComposer
-                        title="付款主区积木"
+                        title="付款区"
                         items={paymentBlockItems}
                         disabled={disabled}
                         onReorder={(next) => patch({ checkout_payment_blocks: next })}
@@ -1596,7 +1604,7 @@ export function CheckoutStudio({
                             <Input
                               value={secondaryHexInput}
                               disabled={disabled}
-                              placeholder="自动推导"
+                              placeholder="自动"
                               maxLength={7}
                               aria-label="自定义渐变副色十六进制色值"
                               aria-invalid={secondaryHexInvalid || undefined}
@@ -1632,7 +1640,7 @@ export function CheckoutStudio({
 
                       {(brandHexInvalid || secondaryHexInvalid) && (
                         <p className="text-[11px] text-destructive">
-                          请输入 6 位十六进制色值（如 #1677ff），失焦将自动还原。
+                          请按 #1677ff 格式填写，离开输入框后会还原无效值。
                         </p>
                       )}
 
@@ -1640,14 +1648,14 @@ export function CheckoutStudio({
                         <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
                           <ColorSwatchDot hex={customBrandContrast.light.primary} />
                           <span>
-                            WCAG AA 自动对比度 · 浅 {customBrandContrast.light.primaryContrast}:1 / 深{" "}
+                            对比度 · 浅 {customBrandContrast.light.primaryContrast}:1 / 深{" "}
                             {customBrandContrast.dark.primaryContrast}:1
                           </span>
                         </p>
                       )}
 
                       {/* Compact fallback curated accents disclosure */}
-                      <Disclosure label="预设语义色板（可选）">
+                      <Disclosure label="预设色板">
                         <div className="flex flex-wrap gap-1.5">
                           {CHECKOUT_BRAND_ACCENTS.map((accent) => {
                             const active =
@@ -1692,7 +1700,7 @@ export function CheckoutStudio({
                     </section>
 
                     <section className={sectionCls("surface")} data-inspector-section="surface">
-                      <h3 className="text-xs font-semibold text-foreground">画布氛围与底色</h3>
+                      <h3 className="text-xs font-semibold text-foreground">页面背景</h3>
                       <div className="grid grid-cols-3 gap-1.5">
                         {CHECKOUT_SURFACE_STYLES.map((style) => (
                           <Button
@@ -1834,13 +1842,13 @@ export function CheckoutStudio({
                       </div>
                       {(bgLightInvalid || bgDarkInvalid) && (
                         <p className="text-[11px] text-destructive">
-                          请输入 6 位十六进制底色（如 #f5f5f5），失焦将自动还原。
+                          请按 #f5f5f5 格式填写，离开输入框后会还原无效值。
                         </p>
                       )}
                     </section>
 
                     <section className={sectionCls("style_tokens")} data-inspector-section="style_tokens">
-                      <h3 className="text-xs font-semibold text-foreground">卡片、排印与按钮</h3>
+                      <h3 className="text-xs font-semibold text-foreground">卡片、字体和按钮</h3>
                       <div className="flex flex-col gap-2.5">
                         <div className="flex flex-col gap-1">
                           <span className="text-[11px] text-muted-foreground">卡片材质</span>
@@ -1869,7 +1877,7 @@ export function CheckoutStudio({
 
                         <div className="grid grid-cols-2 gap-2">
                           <div className="flex flex-col gap-1">
-                            <span className="text-[11px] text-muted-foreground">圆角尺度</span>
+                            <span className="text-[11px] text-muted-foreground">圆角大小</span>
                             <div className="grid grid-cols-3 gap-1">
                               {CHECKOUT_CORNER_STYLES.map((c) => (
                                 <Button
@@ -1974,7 +1982,7 @@ export function CheckoutStudio({
 
                         <div className="flex items-center justify-between pt-0.5">
                           <FieldLabel htmlFor={`${idPrefix}-pill`} className="text-xs font-normal text-muted-foreground">
-                            按钮全圆角胶囊造型
+                            胶囊按钮
                           </FieldLabel>
                           <Switch
                             id={`${idPrefix}-pill`}
@@ -1987,14 +1995,7 @@ export function CheckoutStudio({
                     </section>
 
                     <section className={sectionCls("qr")} data-inspector-section="qr">
-                      <div className="flex items-center justify-between">
-                        <h3 className="text-xs font-semibold text-foreground">付款二维码美化</h3>
-                        {display.checkout_qr_center_badge !== "none" && (
-                          <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
-                            ECC-H 高容错
-                          </Badge>
-                        )}
-                      </div>
+                      <h3 className="text-xs font-semibold text-foreground">付款二维码</h3>
                       <div className="flex flex-col gap-2">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-xs text-muted-foreground">码点样式</span>
@@ -2021,7 +2022,7 @@ export function CheckoutStudio({
                           </div>
                         </div>
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs text-muted-foreground">中心角标</span>
+                          <span className="text-xs text-muted-foreground">中心图标</span>
                           <div className="inline-flex rounded-md border border-border bg-muted/40 p-0.5">
                             {CHECKOUT_QR_CENTER_BADGES.map((badge) => (
                               <Button
@@ -2045,7 +2046,7 @@ export function CheckoutStudio({
                           </div>
                         </div>
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs text-muted-foreground">二维码外框</span>
+                          <span className="text-xs text-muted-foreground">外框</span>
                           <div className="inline-flex rounded-md border border-border bg-muted/40 p-0.5">
                             {CHECKOUT_QR_FRAME_STYLES.map((frame) => (
                               <Button
@@ -2069,7 +2070,7 @@ export function CheckoutStudio({
                           </div>
                         </div>
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs text-muted-foreground">二维码尺寸</span>
+                          <span className="text-xs text-muted-foreground">尺寸</span>
                           <div className="inline-flex rounded-md border border-border bg-muted/40 p-0.5">
                             {CHECKOUT_QR_SIZES.map((sz) => (
                               <Button
@@ -2095,7 +2096,7 @@ export function CheckoutStudio({
                         {/* QR Foreground Color */}
                         <div className="flex flex-col gap-1 border-t border-border/60 pt-2">
                           <span className="flex items-center justify-between text-[11px] text-muted-foreground">
-                            <span>码点前景色（自动 ≥ 8:1 保障扫码率）</span>
+                            <span>码点颜色（自动调整对比度）</span>
                             {display.checkout_qr_fg_color && !disabled && (
                               <Button
                                 type="button"
@@ -2155,7 +2156,7 @@ export function CheckoutStudio({
                           </div>
                           {qrFgInvalid && (
                             <p className="text-[11px] text-destructive">
-                              请输入 6 位十六进制前景色（如 #1677ff），失焦将自动还原。
+                              请按 #1677ff 格式填写，离开输入框后会还原无效值。
                             </p>
                           )}
                         </div>
@@ -2168,7 +2169,7 @@ export function CheckoutStudio({
                 {tab === "assets" && (
                   <>
                     <section className={sectionCls("logo")} data-inspector-section="logo">
-                      <h3 className="text-xs font-semibold text-foreground">商户 Logo 与形态</h3>
+                      <h3 className="text-xs font-semibold text-foreground">商户 Logo</h3>
                       <div className="flex items-center justify-between gap-2.5">
                         <div className="flex min-w-0 items-center gap-2.5">
                           <div className="flex size-11 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-border bg-muted/40">
@@ -2184,7 +2185,7 @@ export function CheckoutStudio({
                           </div>
                           <div className="min-w-0">
                             <p className="text-xs font-medium text-foreground">
-                              {display.checkout_logo_png_base64 ? "已配置自定义 Logo" : "使用系统默认图标"}
+                              {display.checkout_logo_png_base64 ? "自定义 Logo" : "默认图标"}
                             </p>
                             <p className="text-[11px] text-muted-foreground">
                               PNG / JPG / WebP，自动压缩 ≤ 24 KB
@@ -2228,7 +2229,7 @@ export function CheckoutStudio({
                         </div>
                       </div>
                       <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-2">
-                        <span className="text-xs text-muted-foreground">Logo 裁切形态</span>
+                        <span className="text-xs text-muted-foreground">Logo 形状</span>
                         <div className="inline-flex rounded-md border border-border bg-muted/40 p-0.5">
                           {CHECKOUT_LOGO_SHAPES.map((shape) => (
                             <Button
@@ -2254,10 +2255,7 @@ export function CheckoutStudio({
                     </section>
 
                     <section className={sectionCls("assets")} data-inspector-section="assets">
-                      <div className="flex items-center justify-between">
-                        <h3 className="text-xs font-semibold text-foreground">视觉素材与封面</h3>
-                        <span className="text-[11px] text-muted-foreground">支持横幅/展台封面</span>
-                      </div>
+                      <h3 className="text-xs font-semibold text-foreground">横幅、背景和客服码</h3>
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-xs text-muted-foreground">横幅标题对齐</span>
                         <div className="inline-flex rounded-md border border-border bg-muted/40 p-0.5">
@@ -2284,9 +2282,9 @@ export function CheckoutStudio({
                       </div>
                       <p className="text-xs leading-relaxed text-muted-foreground">
                         {effectiveAssetOwner.ownerType === "defaults"
-                          ? "图片单独保存，可用于预览。新站不会自动复制这些图片。"
-                          : "横幅、背景和客服码单独发布。选图后需确认，发布或移除立即生效。"}
-                        Logo、文案和样式随草稿保存。放弃草稿不会撤回已发布的图片。
+                          ? "图片仅用于默认预览，新网站不会自动复制。"
+                          : "确认发布或移除图片后立即生效。"}
+                        放弃草稿不会撤销图片变更。Logo 随草稿保存。
                       </p>
                       {!assetsQuery.data && !assetsQuery.isFetching && (
                         <div className="flex items-center gap-2 text-xs text-destructive" role="alert">
@@ -2379,7 +2377,7 @@ export function CheckoutStudio({
                             value={display.checkout_subtitle ?? ""}
                             disabled={disabled}
                             maxLength={CHECKOUT_SUBTITLE_MAX_LENGTH}
-                            placeholder="例如：官方安全收银 · 支付后秒级自动开通"
+                            placeholder="例如：会员订阅"
                             className="h-8 text-xs"
                             onChange={(e) => patch({ checkout_subtitle: e.target.value || null })}
                           />
@@ -2422,7 +2420,7 @@ export function CheckoutStudio({
                             value={display.checkout_footer_text ?? ""}
                             disabled={disabled}
                             maxLength={CHECKOUT_FOOTER_TEXT_MAX_LENGTH}
-                            placeholder="例如：由某某品牌提供技术支持 · 7×24 自动发货"
+                            placeholder="例如：客服时间 9:00 至 18:00"
                             className="h-8 text-xs"
                             onChange={(e) => patch({ checkout_footer_text: e.target.value || null })}
                           />
@@ -2460,7 +2458,7 @@ export function CheckoutStudio({
                         value={display.checkout_notice ?? ""}
                         disabled={disabled}
                         maxLength={CHECKOUT_TEXT_MAX_LENGTH}
-                        placeholder="留空不显示。例如：请严格按页面金额付款，切勿修改小数尾数。"
+                        placeholder="例如：本周末暂停发货"
                         className="text-xs"
                         onChange={(e) => patch({ checkout_notice: e.target.value || null })}
                       />
@@ -2470,7 +2468,7 @@ export function CheckoutStudio({
                     <section className={sectionCls("order_meta")} data-inspector-section="order_meta">
                       <h3 className="text-xs font-semibold text-foreground">订单与金额展示</h3>
                       <FieldDescription>
-                        隐藏商品名称或商家订单号只影响页面显示。持有付款链接的人仍可通过订单状态接口读取这两项。
+                        隐藏后，持有付款链接的人仍可通过接口查看商品名称和商家订单号。
                       </FieldDescription>
                       <div className="flex flex-col gap-2">
                         {(
@@ -2516,7 +2514,7 @@ export function CheckoutStudio({
                               }
                             />
                             <FieldDescription>
-                              付款时始终显示倒计时和扫码指引。应付金额有调整时，同时显示原价和差额。
+                              倒计时和扫码指引始终显示。金额调整时会显示原价和差额。
                             </FieldDescription>
                           </Field>
                         </div>
@@ -2602,7 +2600,7 @@ export function CheckoutStudio({
                                 patch({
                                   checkout_trust_badges: [
                                     ...display.checkout_trust_badges,
-                                    "官方直连秒到账",
+                                    "支付宝收款",
                                   ],
                                 })
                               }
@@ -2614,7 +2612,7 @@ export function CheckoutStudio({
                       </div>
                       {display.checkout_trust_badges.length === 0 ? (
                         <p className="text-[11px] text-muted-foreground">
-                          例如「自动发货」「加密通道」「7×24 售后」。
+                          例如「支付宝收款」。
                         </p>
                       ) : (
                         <div className="flex flex-col gap-1.5">
@@ -2671,7 +2669,7 @@ export function CheckoutStudio({
                                 patch({
                                   checkout_highlights: [
                                     ...display.checkout_highlights,
-                                    "付款确认后系统自动发放权益，无需人工审核",
+                                    "如需售后，请保留付款凭证。",
                                   ],
                                 })
                               }
@@ -2681,11 +2679,7 @@ export function CheckoutStudio({
                             </Button>
                           )}
                       </div>
-                      {display.checkout_highlights.length === 0 ? (
-                        <p className="text-[11px] text-muted-foreground">
-                          以清单形式展示商品包含的权益或重要购买须知。
-                        </p>
-                      ) : (
+                      {display.checkout_highlights.length > 0 && (
                         <div className="flex flex-col gap-1.5">
                           {display.checkout_highlights.map((item, idx) => (
                             <div key={idx} className="flex items-center gap-1.5">
@@ -2728,7 +2722,7 @@ export function CheckoutStudio({
                     <section className={sectionCls("faq")} data-inspector-section="faq">
                       <div className="flex items-center justify-between">
                         <h3 className="text-xs font-semibold text-foreground">
-                          折叠 FAQ ({display.checkout_faq.length}/{CHECKOUT_FAQ_MAX_COUNT})
+                          常见问题 ({display.checkout_faq.length}/{CHECKOUT_FAQ_MAX_COUNT})
                         </h3>
                         {display.checkout_faq.length < CHECKOUT_FAQ_MAX_COUNT && !disabled && (
                           <Button
@@ -2741,7 +2735,7 @@ export function CheckoutStudio({
                                   ...display.checkout_faq,
                                   {
                                     q: "为什么付款金额多了几分钱？",
-                                    a: "为确保系统在秒级内自动匹配您的订单，请严格按页面显示的实际金额支付。",
+                                    a: "尾数用于识别订单，请按页面显示的应付金额付款。",
                                   },
                                 ],
                               })
@@ -2752,11 +2746,7 @@ export function CheckoutStudio({
                           </Button>
                         )}
                       </div>
-                      {display.checkout_faq.length === 0 ? (
-                        <p className="text-[11px] text-muted-foreground">
-                          以折叠手风琴解答高频疑问，降低人工客服压力。
-                        </p>
-                      ) : (
+                      {display.checkout_faq.length > 0 && (
                         <div className="flex flex-col gap-2">
                           {display.checkout_faq.map((entry, idx) => (
                             <div
@@ -2818,7 +2808,7 @@ export function CheckoutStudio({
                     {/* Terminal States & Confirmed Guide */}
                     <section className={sectionCls("terminal")} data-inspector-section="terminal">
                       <div className="flex items-center justify-between">
-                        <h3 className="text-xs font-semibold text-foreground">付款成功专属引导卡</h3>
+                        <h3 className="text-xs font-semibold text-foreground">付款成功引导卡</h3>
                         <Switch
                           aria-label="启用付款成功引导卡"
                           checked={display.checkout_confirmed_guide !== null}
@@ -2827,8 +2817,8 @@ export function CheckoutStudio({
                             patch({
                               checkout_confirmed_guide: checked
                                 ? {
-                                    title: "权益已就绪，请前往查收",
-                                    body: "如未自动跳转，请点击下方按钮返回您的个人中心或订单页。",
+                                    title: "订单进度",
+                                    body: "请在商家网站查看发货或开通进度。",
                                     cta_label: "前往订单中心",
                                     cta_url: null,
                                   }
@@ -2908,7 +2898,7 @@ export function CheckoutStudio({
                         </div>
                       )}
 
-                      <Disclosure variant="bordered" label="各终态提示文案（已付 / 过期 / 核实 / 关闭）">
+                      <Disclosure variant="bordered" label="已付款、过期、核实中和关闭提示">
                         <div className="flex flex-col gap-2">
                           <Field>
                             <FieldLabel htmlFor={`${idPrefix}-confirmed-detail`} className="text-xs">
@@ -2967,7 +2957,7 @@ export function CheckoutStudio({
 
                     {/* Locale & Auto-Return */}
                     <section className={sectionCls("locale_return")} data-inspector-section="locale_return">
-                      <h3 className="text-xs font-semibold text-foreground">语言与自动回跳</h3>
+                      <h3 className="text-xs font-semibold text-foreground">语言与自动返回</h3>
                       <div className="flex flex-col gap-2">
                         <Field>
                           <FieldLabel htmlFor={`${idPrefix}-locale`} className="text-xs">
@@ -3029,7 +3019,7 @@ export function CheckoutStudio({
                                 : "border-border bg-card text-muted-foreground",
                             )}
                           >
-                            不自动跳
+                            不自动返回
                           </Button>
                           {CHECKOUT_AUTO_RETURN_PRESETS.map((sec) => (
                             <Button
@@ -3078,7 +3068,7 @@ export function CheckoutStudio({
                   <>
                     <section className={sectionCls("custom_css")} data-inspector-section="custom_css">
                       <div className="flex items-center justify-between gap-2">
-                        <h3 className="text-xs font-semibold text-foreground">安全自定义 CSS</h3>
+                        <h3 className="text-xs font-semibold text-foreground">自定义 CSS</h3>
                         {cssDraft.trim() && !disabled && (
                           <Button
                             type="button"
@@ -3095,7 +3085,7 @@ export function CheckoutStudio({
                         )}
                       </div>
                       <p className="text-[11px] leading-relaxed text-muted-foreground">
-                        自动隔离在 <code className="font-mono text-[10.5px]">[data-checkout-page]</code> 作用域内并通过 CSP-nonce 注入；禁止外链 <code className="font-mono text-[10.5px]">url()</code> 与 <code className="font-mono text-[10.5px]">@import</code>。
+                        样式仅应用于收银台。禁用 <code className="font-mono text-[10.5px]">url()</code> 与 <code className="font-mono text-[10.5px]">@import</code>。
                       </p>
 
                       {/* Quick starter CSS snippets */}
@@ -3153,29 +3143,26 @@ export function CheckoutStudio({
 
                       <div className="flex items-center justify-between gap-2 text-[11px]">
                         {cssValidation.ok ? (
-                          <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
-                            <CheckCircle2Icon className="size-3.5 shrink-0" aria-hidden="true" />
-                            <span>
-                              {cssDraft.trim() ? "语法安全 · 已实时生效" : "未添加自定义规则"}
+                          cssDraft.trim() && (
+                            <span className="inline-flex items-center gap-1 text-muted-foreground">
+                              <CheckCircle2Icon className="size-3.5 shrink-0" aria-hidden="true" />
+                              已应用到预览
                             </span>
-                          </span>
+                          )
                         ) : (
                           <span className="inline-flex items-start gap-1 text-destructive">
                             <AlertCircleIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
                             <span>{cssValidation.error}</span>
                           </span>
                         )}
-                        <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground">
+                        <span className="ml-auto shrink-0 font-mono text-[10.5px] text-muted-foreground">
                           {cssDraft.length}/{CHECKOUT_CUSTOM_CSS_MAX_LENGTH}
                         </span>
                       </div>
                     </section>
 
                     <section className={sectionCls("sample_order")} data-inspector-section="sample_order">
-                      <h3 className="text-xs font-semibold text-foreground">预览测试样例订单</h3>
-                      <p className="text-[11px] text-muted-foreground">
-                        切换不同金额位数与长标题，验证边界排印效果。
-                      </p>
+                      <h3 className="text-xs font-semibold text-foreground">预览订单</h3>
                       <Select
                         value={sampleId}
                         items={CHECKOUT_STUDIO_SAMPLE_ORDERS.map((s) => ({
@@ -3209,20 +3196,11 @@ export function CheckoutStudio({
           {/* ═══ RIGHT FULL-HEIGHT LIVE CANVAS STAGE + FLOATING INLINE EDIT DOCK ═══ */}
           <section
             className={cn(
-              "checkout-preview-stage relative min-w-0 flex-1 flex-col overflow-hidden bg-muted/35 lg:flex lg:h-auto lg:min-h-0",
-              mobilePane === "preview"
-                ? inDialog
-                  ? "flex min-h-0 flex-1"
-                  : "flex h-[calc(100dvh-14.5rem)] min-h-[460px]"
-                : "hidden",
+              "checkout-preview-stage @container/canvas relative min-w-0 flex-1 flex-col overflow-hidden bg-muted/35 lg:flex lg:h-auto lg:min-h-0",
+              mobilePane === "preview" ? "flex min-h-0" : "hidden",
             )}
           >
-            <div
-              className={cn(
-                "min-h-0 flex-1 overflow-hidden transition-[padding] duration-150",
-                activeTarget && "pb-16",
-              )}
-            >
+            <div className="min-h-0 flex-1 overflow-hidden">
               <CheckoutPreviewFrame
                 display={display}
                 orderState={previewState}
@@ -3241,35 +3219,55 @@ export function CheckoutStudio({
               />
             </div>
 
-            {/* Floating Contextual Direct-Edit Dock (zero vertical space consumed when idle) */}
-            <div className="pointer-events-none absolute right-0 bottom-3 left-0 z-20 flex justify-center px-3">
-              {activeTarget ? (
-                <StudioCanvasDock
-                  target={activeTarget}
-                  autoFocusTrigger={dockAutoFocus}
-                  display={display}
-                  disabled={disabled}
-                  onPatch={patch}
-                  onOpenInspector={jumpToTargetInspector}
-                  onDismiss={() => setActiveTarget(null)}
-                />
-              ) : (
-                <div className="pointer-events-none hidden items-center gap-1.5 rounded-full border border-border/70 bg-background/80 px-3 py-1 text-[11px] text-muted-foreground shadow-xs backdrop-blur-sm sm:inline-flex">
-                  <SlidersHorizontalIcon className="size-3" aria-hidden="true" />
-                  <span>单击或双击画布任意区域可就地快捷编辑</span>
-                </div>
-              )}
-            </div>
+            <StudioCanvasDock
+              target={activeTarget}
+              autoFocusTrigger={dockAutoFocus}
+              display={display}
+              disabled={disabled}
+              onPatch={patch}
+              onOpenInspector={jumpToTargetInspector}
+              onDismiss={() => setActiveTarget(null)}
+            />
           </section>
         </div>
       </div>
 
-      {/* Fullscreen 1:1 Interactive Preview Dialog */}
+      <ConfirmDialog
+        open={discardOpen}
+        onOpenChange={setDiscardOpen}
+        title="放弃全部修改？"
+        description="将恢复到上次保存的收银台外观，未保存的修改和撤销记录都会清空。"
+        confirmLabel="放弃全部修改"
+        cancelLabel="继续编辑"
+        destructive
+        confirmDisabled={disabled || saving}
+        onConfirm={() => {
+          setDiscardOpen(false);
+          lastCommitRef.current = null;
+          setPast([]);
+          setFuture([]);
+          syncAllDrafts(display);
+          setLastPreset(null);
+          onReset?.();
+        }}
+      />
+
+      {/* Fit first, then allow pixel-for-pixel inspection without leaving the preview. */}
       <Dialog open={fullscreenOpen} onOpenChange={setFullscreenOpen}>
-        <DialogContent className="flex h-[94dvh] w-[calc(100vw-1rem)] max-w-[96vw]! flex-col gap-0 overflow-hidden p-0 sm:w-[96vw]">
+        <DialogContent className="flex h-dvh max-h-dvh w-full max-w-none flex-col gap-0 overflow-hidden rounded-none p-0 sm:max-w-none">
           <DialogHeader className="flex shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-b border-border py-2.5 pr-12 pl-3 sm:pl-4">
-            <DialogTitle className="text-sm font-semibold">收银台 1:1 全屏真实预览</DialogTitle>
-            <div className="flex max-w-full items-center gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <DialogTitle className="text-sm font-semibold">收银台预览</DialogTitle>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={() => setFullscreenZoom((mode) => mode === "fit" ? "100" : "fit")}
+              >
+                {fullscreenZoom === "fit" ? "原尺寸 1:1" : "适应窗口"}
+              </Button>
+            </div>
+            <div className="flex min-w-0 max-w-full items-center gap-2">
               <div className="admin-scroll-fade inline-flex max-w-full overflow-x-auto rounded-md border border-border bg-muted/40 p-0.5">
                 {PREVIEW_STATES.map((item) => (
                   <Button
@@ -3278,7 +3276,7 @@ export function CheckoutStudio({
                     variant="ghost"
                     size="xs"
                     aria-pressed={previewState === item.value}
-                    onClick={() => setPreviewState(item.value)}
+                    onClick={() => switchPreviewState(item.value)}
                     className={cn(
                       "h-6 shrink-0 rounded px-2 text-xs",
                       previewState === item.value
@@ -3296,7 +3294,7 @@ export function CheckoutStudio({
                 size="icon-xs"
                 aria-label="切换全屏预览明暗"
                 aria-pressed={previewTheme === "dark"}
-                onClick={() => setPreviewTheme((t) => (t === "light" ? "dark" : "light"))}
+                onClick={() => setPreviewTheme(previewTheme === "light" ? "dark" : "light")}
               >
                 {previewTheme === "dark" ? (
                   <SunIcon className="size-3.5" aria-hidden="true" />
@@ -3311,7 +3309,7 @@ export function CheckoutStudio({
               display={display}
               orderState={previewState}
               viewport={viewport}
-              zoomMode="100"
+              zoomMode={fullscreenZoom}
               theme={previewTheme}
               locale={previewLocale}
               sample={sampleOrder}
