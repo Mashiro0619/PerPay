@@ -533,7 +533,7 @@ function AppSidebar() {
         to: scopedPath("/work-items", siteId),
         icon: InboxIcon,
         active: isSection(scopedPath("/work-items", siteId)),
-        badge: workItemCount > 0 ? (workItemCount > 99 ? "99+" : String(workItemCount)) : undefined,
+        badge: workItemCount ? (workItemCount > 99 ? "99+" : String(workItemCount)) : undefined,
       },
       {
         label: "订单",

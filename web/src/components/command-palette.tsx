@@ -152,7 +152,7 @@ export function CommandPalette() {
             >
               <InboxIcon aria-hidden="true" />
               <span>待处理</span>
-              {workItemCount > 0 && (
+              {workItemCount !== undefined && workItemCount > 0 && (
                 <CommandShortcut className="tabular-nums">
                   {workItemCount > 99 ? "99+" : workItemCount}
                 </CommandShortcut>
