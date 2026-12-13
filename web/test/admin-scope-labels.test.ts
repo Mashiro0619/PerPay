@@ -5,6 +5,7 @@ import {
   orderPrimaryStatus,
   webhookEventLabel,
 } from "../src/lib/labels";
+import { formatPercent } from "../src/lib/format";
 import { checkoutLogoDataUrl } from "../src/lib/logo-png";
 import {
   extractSiteScope,
@@ -59,6 +60,15 @@ describe("admin scope routing helpers", () => {
 });
 
 describe("admin domain labels & formatters", () => {
+  it("reserves exact percentages for all or none", () => {
+    expect(formatPercent(203, 204)).toBe("99.5%");
+    expect(formatPercent(9999, 10000)).toBe(">99.9%");
+    expect(formatPercent(100, 100)).toBe("100%");
+    expect(formatPercent(1, 200)).toBe("<1%");
+    expect(formatPercent(0, 200)).toBe("0%");
+    expect(formatPercent(83, 100)).toBe("83%");
+  });
+
   it("maps combined payment and checkout statuses cleanly", () => {
     expect(orderPrimaryStatus("CONFIRMED", "EXPIRED")).toEqual({ label: "已确认", tone: "success" });
     expect(orderPrimaryStatus("DISPUTED", "OPEN")).toEqual({ label: "有争议", tone: "danger" });

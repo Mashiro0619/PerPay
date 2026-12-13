@@ -48,7 +48,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useAuth } from "@/context/auth";
 import { useCursorPagination } from "@/hooks/use-cursor-pagination";
 import { useScrollFade } from "@/hooks/use-scroll-fade";
-import { count, money, shortId } from "@/lib/format";
+import { count, formatPercent, money, shortId } from "@/lib/format";
 import { siteBasePath } from "@/lib/scope";
 
 type RangeDays = "7" | "30" | "90";
@@ -79,12 +79,6 @@ const SORT_ITEMS: ReadonlyArray<{ value: SortKey; label: string }> = [
   { value: "work_items", label: "按待处理数" },
   { value: "client_id", label: "按站点标识" },
 ];
-
-function formatShareLabel(amountCents: number, totalCents: number): string {
-  if (amountCents <= 0 || totalCents <= 0) return "0%";
-  const pct = (amountCents / totalCents) * 100;
-  return pct > 0 && pct < 1 ? "<1%" : `${Math.round(pct)}%`;
-}
 
 function parseRangeParam(raw: string | null): RangeDays {
   return raw === "7" || raw === "90" ? raw : "30";
@@ -224,7 +218,7 @@ export function SitesPage() {
         align: "right",
         className: "w-[200px]",
         cell: (row) => {
-          const share = formatShareLabel(row.confirmed_amount_cents, totalAmount);
+          const share = formatPercent(row.confirmed_amount_cents, totalAmount);
           const ratio = totalAmount > 0 ? row.confirmed_amount_cents / totalAmount : 0;
           return (
             <div className="flex flex-col items-end gap-1">
@@ -604,7 +598,7 @@ export function SitesPage() {
                   <span className="text-xs text-muted-foreground">
                     确认 {count(row.confirmed_count)}
                     {totalSites > 1
-                      ? ` · 占比 ${formatShareLabel(row.confirmed_amount_cents, totalAmount)}`
+                      ? ` · 占比 ${formatPercent(row.confirmed_amount_cents, totalAmount)}`
                       : ""}
                   </span>
                 </div>
@@ -645,7 +639,7 @@ export function SitesPage() {
             {rows.map((row) => {
               const cid = row.api_client_id ?? row.client_id;
               const ratio = totalAmount > 0 ? row.confirmed_amount_cents / totalAmount : 0;
-              const shareLabel = formatShareLabel(row.confirmed_amount_cents, totalAmount);
+              const shareLabel = formatPercent(row.confirmed_amount_cents, totalAmount);
               const baseTo = siteBasePath(row.client_id);
 
               return (

@@ -68,6 +68,7 @@ import type {
 import {
   compactDateTime,
   count,
+  formatPercent,
   money,
   preciseDateTime,
   shortId,
@@ -111,11 +112,7 @@ function shortDateLabel(isoDate: string): string {
 }
 
 function formatSharePct(part: number, total: number): { label: string; ratio: number } {
-  if (total <= 0 || part <= 0) return { label: "0%", ratio: 0 };
-  const ratio = part / total;
-  const pct = Math.round(ratio * 100);
-  if (pct === 0) return { label: "<1%", ratio };
-  return { label: `${pct}%`, ratio };
+  return { label: formatPercent(part, total), ratio: total > 0 ? part / total : 0 };
 }
 
 function parseRange(raw: string | null): RangeDays {
@@ -306,18 +303,16 @@ export function OverviewPage() {
   }, [chartData, todayIso]);
 
   const everRate = analytics?.orders.created
-    ? Math.round((analytics.orders.ever_confirmed / analytics.orders.created) * 100)
+    ? formatPercent(analytics.orders.ever_confirmed, analytics.orders.created)
     : null;
   const currentRate = analytics?.orders.created
-    ? Math.round((analytics.orders.confirmed / analytics.orders.created) * 100)
+    ? formatPercent(analytics.orders.confirmed, analytics.orders.created)
     : null;
-
-  const webhookRate = useMemo(() => {
-    if (!analytics) return null;
-    const total = analytics.notifications.acknowledged + analytics.notifications.failed;
-    if (total === 0) return null;
-    return Math.round((analytics.notifications.acknowledged / total) * 100);
-  }, [analytics]);
+  const notifications = analytics?.notifications;
+  const finished = notifications ? notifications.acknowledged + notifications.failed : 0;
+  const webhookRate = notifications && finished
+    ? formatPercent(notifications.acknowledged, finished)
+    : null;
 
   const recentOrders = recentOrdersQuery.data?.data ?? [];
   const siteRanking = siteOverviewQuery.data?.data ?? [];
@@ -561,7 +556,7 @@ export function OverviewPage() {
                   <dd className="text-muted-foreground">
                     本期创建的订单中，当前已确认的占比。
                     {analytics && everRate !== null && analytics.orders.disputed > 0 && (
-                      <>加上后来转为争议的订单，共 {count(analytics.orders.ever_confirmed)} 笔（{everRate}%）。</>
+                      <>加上后来转为争议的订单，共 {count(analytics.orders.ever_confirmed)} 笔（{everRate}）。</>
                     )}
                   </dd>
                 </div>
@@ -689,7 +684,7 @@ export function OverviewPage() {
           <CardFooter className={KPI_BREAKDOWN}>
             {analytics && currentRate !== null ? (
               <>
-                <span>确认率 {currentRate}%</span>
+                <span>确认率 {currentRate}</span>
                 <Link className="hover:underline" to={periodPath("/orders", { tab: "disputed" })}>
                   争议 {count(analytics.orders.disputed)} 笔
                 </Link>
@@ -716,7 +711,7 @@ export function OverviewPage() {
               {analyticsQuery.isPending ? (
                 <Skeleton className="h-8 w-16" />
               ) : webhookRate !== null ? (
-                `${webhookRate}%`
+                webhookRate
               ) : (
                 "—"
               )}
