@@ -12,8 +12,10 @@ import {
 } from "lucide-react";
 import { cn } from "cn";
 import { ApiError } from "@/api/client";
+import { useSystemName } from "@/branding";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button, ButtonBusyContent } from "@/components/ui/button";
+import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Field,
@@ -36,10 +38,51 @@ import { MIN_ADMIN_PASSWORD_CHARACTERS, validatePassword } from "@/lib/format";
 import { safeNextPath } from "@/lib/scope";
 import { ThemeControl } from "@/theme";
 
-/**
- * Official shadcn `login-05` minimal cardless centered layout on `bg-background`.
- * Tagged `data-admin-auth` so theme view transitions never snapshot credentials.
- */
+// Fine lines inspired by the engraving on banknotes. Keep the paths static
+// so typing in the form never regenerates the background.
+const engraving = (
+  <svg
+    aria-hidden="true"
+    focusable="false"
+    viewBox="0 0 1600 900"
+    preserveAspectRatio="none"
+    className="pointer-events-none absolute inset-0 size-full"
+    fill="none"
+    stroke="currentColor"
+  >
+    {Array.from({ length: 37 }, (_, i) => (
+      <path
+        key={i}
+        vectorEffect="non-scaling-stroke"
+        d={`M-10 ${370 + i * 13} C 300 ${280 + i * 18}, 425 ${799 + i * 2}, 800 450
+            S 1300 ${620 - i * 18}, 1610 ${530 - i * 13}`}
+      />
+    ))}
+  </svg>
+);
+
+function AuthPanel({ title, children }: { title: string; children: React.ReactNode }) {
+  const systemName = useSystemName();
+
+  return (
+    <Card className="admin-panel-enter w-full max-w-[26rem] gap-6 rounded-2xl [--card-spacing:--spacing(5)] sm:[--card-spacing:--spacing(8)]">
+      <CardHeader className="items-center gap-x-3 gap-y-0">
+        <CardTitle className="min-w-0 text-lg font-semibold tracking-tight wrap-anywhere">
+          {systemName}
+        </CardTitle>
+        <CardAction className="self-center">
+          <ThemeControl iconOnly />
+        </CardAction>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-5">
+        <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
+        {children}
+      </CardContent>
+    </Card>
+  );
+}
+
+// Theme transitions must never snapshot credentials on this surface.
 export function AuthPage() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -144,7 +187,6 @@ export function AuthPage() {
           setPassword("");
           setConfirmPassword("");
           setSetupToken("");
-          toast.add({ title: "管理员已创建，请使用新密码登录", type: "success" });
           void navigate("/login", { replace: true });
         }
       } catch (err) {
@@ -192,19 +234,12 @@ export function AuthPage() {
   };
 
   return (
-    <div
+    <main
       data-admin-auth=""
-      className="relative flex min-h-svh flex-col items-center justify-center bg-background p-6 pb-12 md:p-10 md:pb-16"
+      className="relative isolate flex min-h-svh items-center justify-center overflow-clip px-4 py-8 sm:px-8"
     >
-      <div className="absolute top-4 right-4 md:top-6 md:right-6">
-        <ThemeControl iconOnly />
-      </div>
-
-      <main className="flex w-full max-w-[352px] flex-col gap-6">
-        <h1 className="text-2xl font-semibold tracking-tight text-foreground">
-          {isSetup ? "初始化管理员" : "登录控制台"}
-        </h1>
-
+      {engraving}
+      <AuthPanel title={isSetup ? "初始化管理员" : "登录控制台"}>
         {expiredNotice && !isSetup && (
           <Alert>
             <LockKeyholeIcon aria-hidden="true" />
@@ -223,7 +258,7 @@ export function AuthPage() {
           <Alert>
             <ShieldCheckIcon aria-hidden="true" />
             <AlertDescription>
-              当前为只读演示实例，可浏览全部数据，写操作已锁定。
+              只读演示，可查看数据，不能修改。
             </AlertDescription>
           </Alert>
         )}
@@ -299,6 +334,7 @@ export function AuthPage() {
               <InputGroup className="h-10 md:h-10">
                 <InputGroupInput
                   id="auth-password"
+                  aria-describedby={errorField === "password" ? "auth-password-error" : undefined}
                   type={showPassword ? "text" : "password"}
                   autoComplete={isSetup ? "new-password" : "current-password"}
                   autoFocus={!(isSetup && setupTokenRequired)}
@@ -318,7 +354,7 @@ export function AuthPage() {
                   placeholder={
                     isSetup
                       ? `至少 ${MIN_ADMIN_PASSWORD_CHARACTERS} 个字符`
-                      : "输入管理员密码"
+                      : "输入密码"
                   }
                   disabled={submitting}
                   className="h-full px-3 md:h-full"
@@ -339,6 +375,9 @@ export function AuthPage() {
                   </InputGroupButton>
                 </InputGroupAddon>
               </InputGroup>
+              {error && errorField === "password" && (
+                <FieldError id="auth-password-error" className="admin-fade-enter">{error}</FieldError>
+              )}
               {isSetup && (
                 <FieldDescription>
                   建议使用 12 位以上随机密码并妥善保存。
@@ -406,23 +445,14 @@ export function AuthPage() {
                 <div className="flex items-center gap-2">
                   <Checkbox
                     id="auth-remember"
-                    aria-describedby="auth-remember-hint"
                     checked={rememberMe}
                     onCheckedChange={(checked) => setRememberMe(Boolean(checked))}
                     disabled={submitting}
                   />
-                  <Label
-                    htmlFor="auth-remember"
-                    className="cursor-pointer text-sm font-normal text-muted-foreground"
-                  >
-                    在此设备上保持登录，最长 30 天
+                  <Label htmlFor="auth-remember" className="cursor-pointer font-normal">
+                    保持登录，最长 30 天
                   </Label>
                 </div>
-                <FieldDescription id="auth-remember-hint">
-                  {rememberMe
-                    ? "空闲 30 分钟也不会退出。仅在个人设备上使用。"
-                    : "普通登录空闲 30 分钟后失效，最长 12 小时。"}
-                </FieldDescription>
               </Field>
             )}
 
@@ -434,27 +464,29 @@ export function AuthPage() {
               </Button>
             </Field>
 
-            <div className="flex min-h-6 flex-col items-start gap-2">
-              {error && <FieldError role="alert" className="admin-fade-enter">{error}</FieldError>}
-              {error && alreadyInitialized && isSetup && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  onClick={() => {
-                    markInitialized();
-                    setError(null);
-                    setAlreadyInitialized(false);
-                    void navigate("/login", { replace: true });
-                  }}
-                >
-                  前往登录
-                </Button>
-              )}
-            </div>
+            {error && errorField !== "password" && (
+              <div className="flex flex-col items-start gap-2">
+                <FieldError role="alert" className="admin-fade-enter">{error}</FieldError>
+                {alreadyInitialized && isSetup && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={() => {
+                      markInitialized();
+                      setError(null);
+                      setAlreadyInitialized(false);
+                      void navigate("/login", { replace: true });
+                    }}
+                  >
+                    前往登录
+                  </Button>
+                )}
+              </div>
+            )}
           </FieldGroup>
         </form>
-      </main>
-    </div>
+      </AuthPanel>
+    </main>
   );
 }

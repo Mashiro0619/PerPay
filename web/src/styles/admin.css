@@ -1,6 +1,50 @@
 /* PerPay Admin — Architectural monochrome styling, CSP-safe motion,
-   AuthSilkMatrix quiet-zone layout, and isolated checkout preview tokens.
+   admin sign-in and isolated checkout preview tokens.
    NOTE: Never use color-mix(in oklch, ...) — stick to oklab or OKLCH literals. */
+
+/* The admin lists reserve a scrollbar gutter. Let the sign-in background
+   reach both edges when the page fits without a scrollbar. */
+html:has([data-admin-auth]) {
+  scrollbar-gutter: auto;
+}
+
+[data-admin-auth] {
+  background: radial-gradient(ellipse at center, var(--background) 25%, color-mix(in oklab, var(--muted) 60%, var(--background)));
+}
+
+[data-admin-auth] > svg {
+  opacity: .09;
+}
+
+@media (max-aspect-ratio: 4/5) {
+  [data-admin-auth] > svg {
+    width: 100svh;
+    height: 100vw;
+    inset: 50% auto auto 50%;
+    translate: -50% -50%;
+    rotate: 90deg;
+  }
+}
+
+@media (forced-colors: active) {
+  [data-admin-auth] > svg {
+    display: none;
+  }
+}
+
+[data-admin-auth] > [data-slot="card"] {
+  position: relative;
+  box-shadow:
+    0 0 0 1px color-mix(in oklab, var(--foreground) 10%, transparent),
+    0 3px 8px rgb(0 0 0 / 4%),
+    0 18px 60px rgb(0 0 0 / 8%);
+}
+
+[data-admin-auth] [data-slot="input-group"]:has(input:focus-visible:not([aria-invalid="true"])),
+[data-admin-auth] [data-slot="input"]:focus-visible:not([aria-invalid="true"]) {
+  border-color: color-mix(in oklab, var(--foreground) 55%, var(--card));
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--foreground) 7%, transparent);
+}
 
 @supports (interpolate-size: allow-keywords) {
   :root {
