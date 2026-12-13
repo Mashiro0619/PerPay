@@ -26,6 +26,7 @@ const versionSchemaMaximum = Object.freeze({
   "1.0.0": 51,
   "1.1.0": 52,
   "1.1.1": 52,
+  "1.2.0": 54,
 });
 
 export function inspectVersionFiles(root, requestedTag) {
@@ -120,6 +121,11 @@ export function inspectVersionFiles(root, requestedTag) {
   if (requestedTag !== undefined) {
     if (requestedTag !== `v${packageVersion}`) {
       errors.push(`release tag=${requestedTag} does not match package.json=${packageVersion}`);
+    } else if (/^v\d+\.\d+\.\d+$/u.test(requestedTag)) {
+      const notes = resolve(root, "docs/releases", requestedTag + ".md");
+      if (existsSync(notes) && /发布候选稿|正式发布后|本版发布后/u.test(readFileSync(notes, "utf8"))) {
+        errors.push(`docs/releases/${requestedTag}.md still contains draft release notes`);
+      }
     }
   }
 

@@ -120,6 +120,9 @@ const recordedSchemaMaximum = [
   ["1.0.0-rc.4", 42],
   ["1.0.0-rc.5", 47],
   ["1.0.0", 51],
+  ["1.1.0", 52],
+  ["1.1.1", 52],
+  ["1.2.0", 54],
 ];
 
 for (const [version, schemaMaximum] of recordedSchemaMaximum) {
@@ -136,6 +139,21 @@ for (const [version, schemaMaximum] of recordedSchemaMaximum) {
     }, schemaMaximum);
   });
 }
+
+test("blocks draft release notes only for a stable tag", () => {
+  for (const version of ["1.2.0", "1.2.0-rc.1"]) {
+    withVersionFiles(version, root => {
+      mkdirSync(join(root, "docs/releases"), { recursive: true });
+      const notes = join(root, "docs/releases/v" + version + ".md");
+      writeFileSync(notes, "**发布候选稿**。");
+      assert.deepEqual(inspectVersionFiles(root).errors, []);
+      const inspect = () => inspectVersionFiles(root, "v" + version).errors;
+      assert.equal(inspect().some(error => error.includes("draft release notes")), version === "1.2.0");
+      writeFileSync(notes, "安装与更新");
+      assert.deepEqual(inspect(), []);
+    }, 54);
+  }
+});
 
 test("permits a new schema ceiling with a new source version", () => {
   withVersionFiles("1.0.0-alpha.3", root => {
