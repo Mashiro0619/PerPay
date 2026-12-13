@@ -80,14 +80,23 @@ test("checkout keeps one query before order information on phones and scales the
   await expect(mobileQrTrigger).toBeFocused();
 });
 
-test("checkout omits the inline amount copy button and keeps paired mobile action buttons equal height", async ({ page, manifest }) => {
+test("checkout keeps one full-width Alipay action and the default checkout button height", async ({ page, manifest }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(manifest.origin + manifest.checkouts.open!);
   await expect(page.getByRole("button", { name: "复制应付金额" })).toHaveCount(0);
-  const alipayBox = (await page.locator("[data-alipay-launch]").boundingBox())!;
-  const queryBox = (await page.getByRole("button", { name: "我已付款，查询状态", exact: true }).boundingBox())!;
-  expect(alipayBox.height).toBeLessThanOrEqual(42);
-  expect(Math.abs(alipayBox.height - queryBox.height)).toBeLessThanOrEqual(1);
+  const launch = page.locator("[data-alipay-launch]");
+  const query = page.getByRole("button", { name: "我已付款，查询状态", exact: true });
+  await expect(page.locator("[data-save-payment-qr]")).toBeHidden();
+  await expect(launch).toBeVisible();
+  await expect(query).toBeVisible();
+  const alipayBox = (await launch.boundingBox())!;
+  const queryBox = (await query.boundingBox())!;
+  expect(alipayBox.width).toBe(queryBox.width);
+  expect(alipayBox.height).toBe(36);
+  expect(queryBox.height).toBe(36);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(launch).toBeHidden();
+  await expect(query).toHaveCSS("height", "36px");
 });
 
 test("mobile checkout vertically centers not-found and terminal order states", async ({ page, manifest }) => {
@@ -192,10 +201,9 @@ test("desktop checkout renders card and compact layouts cleanly when configured"
         const separatorBox = (await page.locator('[data-checkout-layout] [data-slot="separator"]').boundingBox())!;
         expect(Math.abs(separatorBox.y - cardBox.y)).toBeLessThanOrEqual(2);
         expect(Math.abs(separatorBox.y + separatorBox.height - (cardBox.y + cardBox.height))).toBeLessThanOrEqual(2);
-        const qrActionsBox = (await page.locator("[data-checkout-qr-actions]").boundingBox())!;
         const noteBox = (await page.locator("[data-checkout-payment-instructions]").boundingBox())!;
         expect(noteBox.x).toBeGreaterThanOrEqual(summaryBox.x + summaryBox.width - 2);
-        expect(noteBox.y).toBeGreaterThanOrEqual(qrActionsBox.y + qrActionsBox.height - 2);
+        expect(noteBox.y).toBeGreaterThanOrEqual(qrBox.y + qrBox.height - 2);
         expect(noteBox.y + noteBox.height).toBeLessThanOrEqual(actionsBox.y + 2);
       } else {
         expect(cardBox.width).toBeLessThanOrEqual(442);
@@ -231,12 +239,8 @@ test("desktop checkout renders card and compact layouts cleanly when configured"
   await page.keyboard.press("Escape");
   await expect(qrTrigger).toBeFocused();
 
-  // Visible inline QR actions right below QR (no right-click context menu hijacking).
-  const inlineActions = page.locator("[data-checkout-qr-actions]");
-  await expect(inlineActions.getByRole("button", { name: "放大二维码" })).toBeVisible();
-  const downloadPromise = page.waitForEvent("download");
-  await inlineActions.getByRole("button", { name: "保存二维码" }).click();
-  expect((await downloadPromise).suggestedFilename()).toMatch(/\.png$/);
+  // Desktop QR tools stay in the zoom dialog.
+  await expect(page.locator("[data-checkout-qr-actions]")).toHaveCount(0);
   const mainQrAfter = (await page.locator("[data-qr-image]").boundingBox())!;
   expect(Math.abs(mainQrAfter.y - mainQrBefore.y)).toBeLessThanOrEqual(0.5);
   expect(Math.abs(mainQrAfter.height - mainQrBefore.height)).toBeLessThanOrEqual(0.5);
@@ -259,4 +263,20 @@ test("mobile checkout upgrades to a direct alipays:// scheme link after payload 
     "href",
     /^alipays:\/\/platformapi\/startapp\?saId=10000007&qrcode=https%3A%2F%2Fqr\.alipay\.com%2F/,
   );
+});
+
+test.describe("mobile browsers without Alipay launch", () => {
+  test.use({ userAgent: "Mozilla/5.0 (iPhone) Mobile MicroMessenger/8.0", hasTouch: true, isMobile: true });
+
+  test("saves a payment QR directly without opening the zoom dialog", async ({ page, manifest }) => {
+    await page.setViewportSize({ width: 360, height: 700 });
+    await page.goto(manifest.origin + manifest.checkouts.open!);
+    await expect(page.locator("[data-alipay-launch]")).toHaveCount(0);
+    const save = page.getByRole("button", { name: "保存二维码", exact: true });
+    await expect(save).toBeInViewport();
+    const download = page.waitForEvent("download");
+    await save.click();
+    expect((await download).suggestedFilename()).toMatch(/\.png$/);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  });
 });

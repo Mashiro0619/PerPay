@@ -1245,7 +1245,7 @@ describe("manual verification versus background refresh", () => {
   it("keeps stale QR codes hidden inside the dialog until the reconnected order has been refreshed", async () => {
     const pending = pendingFetch();
     const { container } = render(createElement(CheckoutApp, { initial: initial() }));
-    fireEvent.click(screen.getByRole("button", { name: "放大二维码" }));
+    fireEvent.click(container.querySelector("[data-qr-trigger]")!);
     const dialog = screen.getByRole("dialog");
     expect(dialog.querySelector("[data-qr-dialog-image]")).toBeInTheDocument();
     act(() => {
@@ -1411,6 +1411,7 @@ describe("mobile one-click Alipay launch", () => {
     // Before the first poll completes, a deferred button is rendered (coarse-pointer / narrow viewport class)
     const deferredButton = screen.getByRole("button", { name: "打开支付宝" });
     expect(deferredButton).toHaveClass("checkout-alipay-launch");
+    expect(container.querySelector("[data-save-payment-qr]")).toBeNull();
 
     // After the 1500ms initial poll returns collection_code_payload, it upgrades to a direct <a> scheme link
     await act(async () => {
@@ -1434,6 +1435,7 @@ describe("mobile one-click Alipay launch", () => {
       });
       expect(clickEvent.defaultPrevented).toBe(true);
       expect(writeText).toHaveBeenCalledWith("10.01");
+      expect(container.querySelector("[data-save-payment-qr]")).toBeVisible();
       expect(container.querySelector("[data-checkout-action-feedback]")).toHaveTextContent(
         "微信或 QQ 内置浏览器不支持直接唤起支付宝",
       );
