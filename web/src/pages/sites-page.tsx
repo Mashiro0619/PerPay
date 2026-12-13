@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import {
   ChevronLeftIcon,
@@ -134,11 +134,10 @@ export function SitesPage() {
     goNext: pushCursor,
     goPrev: popCursor,
     reset: resetCursors,
-  } = useCursorPagination(`${rangeNum}|${sortBy}|${q}`);
+  } = useCursorPagination(`${rangeNum}|${sortBy}|${statusTab}|${q}`);
 
   const query = useQuery({
-    queryKey: ["sites-overview-page", rangeNum, sortBy, q, currentCursor ?? null],
-    placeholderData: keepPreviousData,
+    queryKey: ["sites-overview-page", rangeNum, sortBy, statusTab, q, currentCursor ?? null],
     queryFn: ({ signal }) =>
       result(
         api.listSiteOverview({
@@ -146,6 +145,7 @@ export function SitesPage() {
             range: rangeNum,
             sort_by: sortBy,
             limit: 50,
+            ...(statusTab !== "all" ? { accepting_orders: statusTab === "accepting" } : {}),
             ...(q.trim() ? { q: q.trim() } : {}),
             ...(currentCursor ? { cursor: currentCursor } : {}),
           },
@@ -154,36 +154,20 @@ export function SitesPage() {
       ),
   });
 
-  const allRows: readonly SiteOverviewRow[] = query.data?.data ?? [];
-  const rows = useMemo(() => {
-    if (statusTab === "accepting") return allRows.filter((r) => r.accepting_orders);
-    if (statusTab === "paused") return allRows.filter((r) => !r.accepting_orders);
-    return allRows;
-  }, [allRows, statusTab]);
-
-  const acceptingCount = useMemo(
-    () => allRows.filter((r) => r.accepting_orders).length,
-    [allRows],
-  );
-  const pausedCount = allRows.length - acceptingCount;
-  const totalSites = query.data?.total_sites ?? allRows.length;
-  const totalAmount =
-    query.data?.total_confirmed_amount_cents ??
-    allRows.reduce((sum, r) => sum + r.confirmed_amount_cents, 0);
-  const totalConfirmedCount = useMemo(
-    () => allRows.reduce((sum, r) => sum + r.confirmed_count, 0),
-    [allRows],
-  );
-  const totalWorkItems = useMemo(
-    () => allRows.reduce((sum, r) => sum + r.work_items, 0),
-    [allRows],
-  );
+  const rows: readonly SiteOverviewRow[] = query.data?.data ?? [];
+  const totalSites = query.data?.total_sites ?? rows.length;
+  const acceptingCount = query.data?.total_accepting_sites;
+  const totalAmount = query.data?.total_confirmed_amount_cents ??
+    rows.reduce((sum, row) => sum + row.confirmed_amount_cents, 0);
+  const totalConfirmedCount = rows.reduce((sum, row) => sum + row.confirmed_count, 0);
+  const totalWorkItems = rows.reduce((sum, row) => sum + row.work_items, 0);
   const nextCursor = query.data?.page.next_cursor ?? null;
-  const isPaginated = totalSites > allRows.length || hasPrev || Boolean(nextCursor);
   const dirty = q !== "" || sortBy !== "amount" || statusTab !== "all";
+  const noSites = totalSites === 0 && !q && statusTab === "all";
 
-  // Only the amount is returned as a global total. Counts require the full set of sites.
-  const showSiteSummary = !isPaginated && allRows.length > 1 && totalAmount > 0 && !q.trim();
+  // Only show totals derived from rows when all sites are on this page.
+  const showSiteSummary = !hasPrev && !nextCursor && statusTab === "all" && !q.trim() &&
+    rows.length === totalSites && rows.length > 1 && totalAmount > 0;
 
   const listColumns = useMemo<ColumnDef<SiteOverviewRow>[]>(
     () => [
@@ -351,6 +335,7 @@ export function SitesPage() {
           onValueChange={(v) => {
             if (v === "all" || v === "accepting" || v === "paused") {
               updateParams({ status: v === "all" ? null : v });
+              resetCursors();
             }
           }}
           className="max-w-full min-w-0"
@@ -365,11 +350,11 @@ export function SitesPage() {
             </TabsTrigger>
             <TabsTrigger value="accepting" className="shrink-0">
               接单中
-              {!isPaginated && renderTabCount(acceptingCount, statusTab === "accepting")}
+              {acceptingCount !== undefined && renderTabCount(acceptingCount, statusTab === "accepting")}
             </TabsTrigger>
             <TabsTrigger value="paused" className="shrink-0">
               已暂停
-              {!isPaginated && renderTabCount(pausedCount, statusTab === "paused")}
+              {acceptingCount !== undefined && renderTabCount(totalSites - acceptingCount, statusTab === "paused")}
             </TabsTrigger>
           </TabsList>
         </Tabs>
@@ -507,21 +492,21 @@ export function SitesPage() {
                   <GlobeIcon aria-hidden="true" />
                 </EmptyMedia>
                 <EmptyTitle>
-                  {hasPrev && allRows.length === 0
+                  {hasPrev
                     ? "当前页无网站"
-                    : allRows.length === 0 && !q
+                    : noSites
                       ? "还没有业务网站"
                       : "没有符合条件的网站"}
                 </EmptyTitle>
                 <EmptyDescription>
-                  {hasPrev && allRows.length === 0
+                  {hasPrev
                     ? "请返回上一页。"
-                    : allRows.length === 0 && !q
+                    : noSites
                       ? "先建站并绑定收款账号，再生成接口密钥。"
                       : "试试其他关键词或重置筛选。"}
                 </EmptyDescription>
               </EmptyHeader>
-              {!hasPrev && allRows.length === 0 && !q && !demoReadOnly ? (
+              {!hasPrev && noSites && !demoReadOnly ? (
                 <EmptyContent>
                   <Button size="sm" render={<Link to="/sites/new" />} nativeButton={false}>
                     <PlusIcon data-icon="inline-start" aria-hidden="true" />

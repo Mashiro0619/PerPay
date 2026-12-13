@@ -232,6 +232,29 @@ describe("website overview period and global amount scale", () => {
                ('ex-top-1', 'o-top-1', ?, 'OPEN')
       `).run(now, now, now);
 
+      for (const sort_by of ["client_id", "amount", "work_items"]) {
+        const params = new URLSearchParams({ sort_by, limit: "1", accepting_orders: "false" });
+        const paused = siteOverview(database, params, now);
+        assert.deepEqual(paused.data.map(site => site.client_id), ["s-zero-paused"]);
+        assert.equal(paused.page.next_cursor, null);
+        assert.equal(paused.total_accepting_sites, 4);
+        assert.equal(paused.total_sites, 5);
+        assert.equal(paused.total_confirmed_amount_cents, 13500);
+        params.set("accepting_orders", "true");
+        const first = siteOverview(database, params, now);
+        assert.ok(first.page.next_cursor);
+        params.set("cursor", first.page.next_cursor);
+        assert.notEqual(siteOverview(database, params, now).data[0]?.client_id, first.data[0]?.client_id);
+        params.set("accepting_orders", "false");
+        assert.throws(() => siteOverview(database, params, now), /游标/);
+        params.delete("cursor");
+        params.set("q", "Active");
+        assert.equal(siteOverview(database, params, now).data.length, 0);
+      }
+      for (const query of ["accepting_orders=", "accepting_orders=1", "accepting_orders=true&accepting_orders=false"]) {
+        assert.throws(() => siteOverview(database, new URLSearchParams(query), now), /无效/);
+      }
+
       const byAmountPages: string[] = [];
       let cursor: string | null = null;
       do {

@@ -16,14 +16,18 @@ type SiteOverviewSort = (typeof SORT_FIELDS)[number];
 
 export function siteOverview(database: AppDatabase, values: URLSearchParams, now = Date.now()) {
     for (const key of values.keys())
-        if (!["q", "range", "limit", "cursor", "sort_by"].includes(key) || values.getAll(key).length !== 1)
+        if (!["q", "range", "limit", "cursor", "sort_by", "accepting_orders"].includes(key) || values.getAll(key).length !== 1)
             throw new ListQueryError("网站概览查询无效");
     const q = values.get("q") ?? "", range = Number(values.get("range") ?? 30), limit = Number(values.get("limit") ?? 20);
     const sortBy = (values.get("sort_by") ?? "client_id") as SiteOverviewSort;
     if (q.length > 128 || ![7, 30, 90].includes(range) || !Number.isInteger(limit) || limit < 1 || limit > 100 || !SORT_FIELDS.includes(sortBy))
         throw new ListQueryError("网站概览查询无效");
+    const state = values.get("accepting_orders");
+    if (state !== null && state !== "true" && state !== "false")
+        throw new ListQueryError("网站接单状态无效");
+    const accepting = state === null ? null : Number(state === "true");
     const cursor = values.get("cursor");
-    const cursorBinding = [q, range, sortBy];
+    const cursorBinding = accepting === null ? [q, range, sortBy] : [q, range, sortBy, accepting];
     const position = cursor
         ? decodeListCursor(cursor, "site-overview", cursorBinding, sortBy === "client_id" ? "string" : "number", sortBy === "client_id" ? 1 : 2)
         : null;
@@ -50,7 +54,8 @@ export function siteOverview(database: AppDatabase, values: URLSearchParams, now
         const workItemsSql = workItemsCte(Number(schema?.has_target_origin ?? 0) === 1);
         const publicId = hasPublicIds ? "identity.api_client_id" : "site.client_id";
         const publicJoin = hasPublicIds ? "JOIN site_api_client_ids AS identity ON identity.client_id=site.client_id AND identity.is_current=1" : "";
-        const searchPredicate = `(? = '' OR instr(lower(${publicId}),lower(?)) > 0 OR instr(lower(json_extract(site.configuration,'$.name')),lower(?)) > 0)`;
+        const searchPredicate = `(? IS NULL OR json_extract(site.configuration,'$.accepting_orders') = ?)
+                   AND (? = '' OR instr(lower(${publicId}),lower(?)) > 0 OR instr(lower(json_extract(site.configuration,'$.name')),lower(?)) > 0)`;
         let rows: Array<{
             client_id: string;
             api_client_id: string;
@@ -85,7 +90,7 @@ export function siteOverview(database: AppDatabase, values: URLSearchParams, now
             `).all(
                 start, end,
                 cursorAmount, cursorAmount, cursorAmount, cursorAccepting, cursorAmount, cursorAccepting, cursorClientId,
-                q, q, q, limit + 1,
+                accepting, accepting, q, q, q, limit + 1,
             ) as typeof rows;
         } else if (sortBy === "work_items") {
             const cursorWork = position ? Number(position.value) : null;
@@ -121,7 +126,7 @@ export function siteOverview(database: AppDatabase, values: URLSearchParams, now
             `).all(
                 start, end,
                 cursorWork, cursorWork, cursorWork, cursorAmount, cursorWork, cursorAmount, cursorClientId,
-                q, q, q, limit + 1,
+                accepting, accepting, q, q, q, limit + 1,
             ) as typeof rows;
         } else {
             rows = db.prepare(`
@@ -131,7 +136,7 @@ export function siteOverview(database: AppDatabase, values: URLSearchParams, now
                  WHERE site.deleted_at IS NULL AND (? IS NULL OR site.client_id > ?)
                    AND ${searchPredicate}
                  ORDER BY site.client_id LIMIT ?
-            `).all(position?.value ?? null, position?.value ?? null, q, q, q, limit + 1) as typeof rows;
+            `).all(position?.value ?? null, position?.value ?? null, accepting, accepting, q, q, q, limit + 1) as typeof rows;
         }
         const selected = rows.slice(0, limit), ids = JSON.stringify(selected.map(row => row.client_id));
         const pending = db.prepare("SELECT api_client_id, count(*) AS n FROM payment_orders WHERE checkout_status = 'OPEN' AND payment_status = 'UNPAID' AND expires_at > ? AND api_client_id IN (SELECT value FROM json_each(?)) GROUP BY api_client_id").all(now, ids);
@@ -143,13 +148,14 @@ export function siteOverview(database: AppDatabase, values: URLSearchParams, now
             : db.prepare(workItemsSql + " SELECT o.api_client_id, count(*) AS n FROM work_items w JOIN payment_orders o ON o.order_id = w.order_id WHERE w.ignored = 0 AND w.actionable = 1 AND o.api_client_id IN (SELECT value FROM json_each(?)) GROUP BY o.api_client_id").all(ids);
         const totals = db.prepare(`
             SELECT
-                (SELECT count(*) FROM sites WHERE deleted_at IS NULL) AS total_sites,
-                coalesce(sum(amount), 0) AS total_amount
-              FROM (
+                count(*) AS total_sites,
+                count(*) FILTER (WHERE json_extract(configuration, '$.accepting_orders') = 1) AS accepting_sites,
+                (SELECT coalesce(sum(amount), 0) FROM (
                 ${CONFIRMATION_TOTALS_SQL}
                   AND o.api_client_id IN (SELECT client_id FROM sites WHERE deleted_at IS NULL)
                 GROUP BY o.api_client_id
-            )
+                )) AS total_amount
+              FROM sites WHERE deleted_at IS NULL
         `).get(start, end);
         const byId = (values: typeof pending) => new Map(values.map(row => [String(row.api_client_id), row]));
         const p = byId(pending), c = byId(confirmed), w = byId(work);
@@ -172,6 +178,7 @@ export function siteOverview(database: AppDatabase, values: URLSearchParams, now
         return {
             total_confirmed_amount_cents: Number(totals?.total_amount ?? 0),
             total_sites: Number(totals?.total_sites ?? 0),
+            total_accepting_sites: Number(totals?.accepting_sites ?? 0),
             data,
             page: { next_cursor: nextCursor },
         };
