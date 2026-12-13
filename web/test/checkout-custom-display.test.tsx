@@ -81,6 +81,18 @@ afterEach(() => {
 });
 
 describe("admin-customizable checkout display and copy", () => {
+  it.each([[true, true], [true, false], [false, true], [false, false]])(
+    "keeps exactly one cashier timer with brand=%s and order number=%s",
+    (show_brand, show_merchant_order_no) => {
+      const order = makeOrder({}, { desktop_layout: "cashier", show_brand, show_merchant_order_no });
+      const { container } = render(<CheckoutApp initial={makeInitial(order)} />);
+      const timers = container.querySelectorAll("[data-countdown]");
+      expect(timers).toHaveLength(1);
+      expect(timers[0]!.closest(show_brand ? ".checkout-cashier-ribbon" : ".checkout-pay-header")).not.toBeNull();
+      expect(Boolean(container.querySelector(".checkout-cashier-ribbon"))).toBe(show_brand);
+    },
+  );
+
   it("keeps required payment facts even if legacy settings turn them off", () => {
     const order = makeOrder(
       {},
@@ -102,11 +114,12 @@ describe("admin-customizable checkout display and copy", () => {
     expect(container.querySelector("[data-product-name]")).toBeNull();
     expect(container.querySelector("[data-merchant-order-no]")).toBeNull();
     expect(container.querySelector("[data-countdown]")).not.toBeNull();
-    expect(container.querySelector("[data-checkout-amount-hint]")).not.toBeNull();
+    expect(container.querySelector("[data-checkout-amount-hint]")).toBeNull();
     expect(container.querySelector("[data-checkout-breakdown]")).not.toBeNull();
     expect(container.querySelector("[data-checkout-qr-tools]")).toBeNull();
     expect(container.querySelector("[data-qr-trigger]")).not.toBeNull();
     expect(container.querySelector("[data-alipay-launch]")).toBeNull();
+    expect(container.querySelector("[data-save-payment-qr]")).toHaveTextContent("保存二维码");
     expect(container.querySelector(".checkout-theme-control")).toBeNull();
     expect(container.querySelector("[data-checkout-summary]")).not.toBeNull();
     expect(container.querySelector("[data-checkout-layout]")).toHaveAttribute("data-two-column");
@@ -132,17 +145,15 @@ describe("admin-customizable checkout display and copy", () => {
     brandHiddenOnly.unmount();
   });
 
-  it("shows concise micro-adjustment badge and places anti-error instructions inside the payment column", () => {
+  it("keeps amount breakdown without the redundant inline badge and places anti-error instructions inside the payment column", () => {
     const { container } = render(<CheckoutApp initial={makeInitial(makeOrder())} />);
-    expect(container.querySelector("[data-checkout-amount-hint]")).toHaveTextContent(
-      "原价 ¥19.00 + ¥0.01 尾数，用于识别订单",
-    );
-    expect(container.querySelector("[data-checkout-breakdown]")).toHaveTextContent("尾数微调");
+    expect(container.querySelector("[data-checkout-amount-hint]")).toBeNull();
+    expect(container.querySelector("[data-checkout-breakdown]")).toHaveTextContent("订单识别尾数");
     const payment = container.querySelector("[data-checkout-payment]")!;
     expect(payment).toContainElement(
       container.querySelector("[data-checkout-payment-instructions]"),
     );
-    expect(payment).toContainElement(container.querySelector("[data-checkout-qr-actions]"));
+    expect(container.querySelector("[data-checkout-qr-actions]")).toBeNull();
   });
 
   it("supports split, card, and compact desktop checkout layouts", () => {
@@ -199,8 +210,7 @@ describe("admin-customizable checkout display and copy", () => {
     expect(container.querySelector("[data-checkout-payment-instructions]")).toHaveTextContent(
       "请用支付宝严格支付 ¥19.01，支付后自动发货。",
     );
-    expect(container.querySelector("[data-checkout-amount-hint]")).toHaveTextContent("¥19.00");
-    expect(container).toHaveTextContent(
+    expect(container.querySelector("[data-checkout-amount-hint]")).toHaveTextContent(
       "已自动微调 +¥0.01 用于区分订单",
     );
     expect(container.querySelector("[data-checkout-custom-notice]")).toHaveTextContent(
@@ -438,12 +448,12 @@ describe("admin-customizable checkout display and copy", () => {
       faqEl.compareDocumentPosition(productEl) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
 
-    // Mobile CTA hierarchy: Alipay launch is primary solid CTA; query button is distinct secondary outline button on mobile and primary on desktop.
+    // Keep the payment action primary and the status check secondary.
     const alipayBtn = container.querySelector("[data-alipay-launch]")!;
     const queryBtn = screen.getByRole("button", { name: "立即核验到账" });
     expect(alipayBtn).toHaveClass("checkout-primary-btn");
     expect(queryBtn).toHaveAttribute("data-variant", "outline");
-    expect(queryBtn).toHaveClass("checkout-desktop-primary");
+    expect(queryBtn).not.toHaveClass("checkout-primary-btn");
     unmount();
 
     // Confirmed guide card renders on CONFIRMED orders.

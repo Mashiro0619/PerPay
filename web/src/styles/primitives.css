@@ -82,18 +82,6 @@
   overscroll-behavior: contain;
 }
 
-@media (pointer: coarse) and (max-width: 767px) {
-  #checkout-root header [data-slot="button"],
-  #root header [data-slot="button"] {
-    min-height: 2.25rem;
-    min-width: 2.25rem;
-  }
-  #checkout-root header [data-slot="button"] {
-    min-height: 2.5rem;
-    min-width: 2.5rem;
-  }
-}
-
 /* Hide closing theme menu immediately before view-transition snapshot so it never ghosts. */
 :root[data-theme-transition] [data-theme-menu] {
   opacity: 0 !important;

@@ -48,9 +48,9 @@
   --checkout-radius-qr: 0.375rem;
 }
 [data-checkout-page][data-corner-style="soft"] {
-  --checkout-radius-card: 1.5rem;
-  --checkout-radius-control: 0.875rem;
-  --checkout-radius-qr: 1.125rem;
+  --checkout-radius-card: 1.25rem;
+  --checkout-radius-control: 0.5625rem;
+  --checkout-radius-qr: 0.875rem;
 }
 
 /* Font stacks (static data attribute). */
@@ -347,35 +347,72 @@
   /* Surface atmosphere treatments (non-split cards & backdrops). */
   [data-checkout-page][data-surface-style="tinted"]:not([data-split-active="true"]) {
     background-image: radial-gradient(
-      90% 55% at 50% 0%,
-      var(--checkout-accent-tint, color-mix(in oklab, var(--primary) 11%, transparent)),
+      76% 48% at 50% -8%,
+      var(--checkout-accent-tint, color-mix(in oklab, var(--primary) 9%, transparent)),
+      transparent 72%
+    );
+  }
+  .dark [data-checkout-page][data-surface-style="tinted"]:not([data-split-active="true"]) {
+    background-image: radial-gradient(
+      68% 44% at 50% -10%,
+      var(--checkout-accent-tint, oklch(1 0 0 / 5.5%)),
       transparent 70%
     );
   }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme]) [data-checkout-page][data-surface-style="tinted"]:not([data-split-active="true"]) {
+      background-image: radial-gradient(
+        68% 44% at 50% -10%,
+        var(--checkout-accent-tint, oklch(1 0 0 / 5.5%)),
+        transparent 70%
+      );
+    }
+  }
   [data-checkout-page][data-surface-style="gradient"]:not([data-split-active="true"]) {
     background-image:
-      radial-gradient(60% 55% at 12% 8%, var(--checkout-accent-soft, color-mix(in oklab, var(--primary) 14%, transparent)), transparent 65%),
-      radial-gradient(55% 55% at 90% 92%, color-mix(in oklab, var(--checkout-gradient-end, var(--primary)) 14%, transparent), transparent 68%);
+      radial-gradient(58% 52% at 14% 6%, var(--checkout-accent-soft, color-mix(in oklab, var(--primary) 11%, transparent)), transparent 68%),
+      radial-gradient(54% 52% at 88% 94%, color-mix(in oklab, var(--checkout-gradient-end, var(--primary)) 11%, transparent), transparent 70%);
   }
   [data-checkout-page][data-surface-style="mesh"]:not([data-split-active="true"]) {
     background-image:
-      radial-gradient(52% 48% at 14% 12%, color-mix(in oklab, var(--primary) 22%, transparent), transparent 68%),
-      radial-gradient(48% 52% at 88% 18%, color-mix(in oklab, var(--checkout-gradient-end, var(--primary)) 20%, transparent), transparent 66%),
-      radial-gradient(55% 50% at 72% 92%, color-mix(in oklab, var(--primary) 14%, transparent), transparent 70%),
-      radial-gradient(45% 42% at 18% 86%, color-mix(in oklab, var(--checkout-gradient-end, var(--primary)) 14%, transparent), transparent 68%);
+      radial-gradient(54% 48% at 16% 8%, color-mix(in oklab, var(--primary) 11%, transparent), transparent 72%),
+      radial-gradient(48% 52% at 86% 14%, color-mix(in oklab, var(--checkout-gradient-end, var(--primary)) 10%, transparent), transparent 70%),
+      radial-gradient(56% 50% at 72% 94%, color-mix(in oklab, var(--primary) 7.5%, transparent), transparent 74%);
+  }
+  .dark [data-checkout-page][data-surface-style="mesh"]:not([data-split-active="true"]) {
+    background-image:
+      radial-gradient(56% 48% at 18% 6%, color-mix(in oklab, var(--primary) 14%, transparent), transparent 68%),
+      radial-gradient(48% 50% at 84% 92%, color-mix(in oklab, var(--checkout-gradient-end, var(--primary)) 11%, transparent), transparent 70%);
   }
   [data-checkout-page][data-surface-style="grid"]:not([data-split-active="true"]) {
     background-image:
-      linear-gradient(to right, color-mix(in oklab, var(--foreground) 5.5%, transparent) 1px, transparent 1px),
-      linear-gradient(to bottom, color-mix(in oklab, var(--foreground) 5.5%, transparent) 1px, transparent 1px);
-    background-size: 24px 24px;
+      radial-gradient(64% 44% at 50% -6%, color-mix(in oklab, var(--foreground) 3.5%, transparent), transparent 70%),
+      linear-gradient(to right, color-mix(in oklab, var(--foreground) 4.5%, transparent) 1px, transparent 1px),
+      linear-gradient(to bottom, color-mix(in oklab, var(--foreground) 4.5%, transparent) 1px, transparent 1px);
+    background-size: 100% 100%, 28px 28px, 28px 28px;
+  }
+  .dark [data-checkout-page][data-surface-style="grid"]:not([data-split-active="true"]) {
+    background-image:
+      radial-gradient(64% 48% at 50% -8%, oklch(1 0 0 / 6.5%), transparent 68%),
+      linear-gradient(to right, oklch(1 0 0 / 4.5%) 1px, transparent 1px),
+      linear-gradient(to bottom, oklch(1 0 0 / 4.5%) 1px, transparent 1px);
+    background-size: 100% 100%, 28px 28px, 28px 28px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme]) [data-checkout-page][data-surface-style="grid"]:not([data-split-active="true"]) {
+      background-image:
+        radial-gradient(64% 48% at 50% -8%, oklch(1 0 0 / 6.5%), transparent 68%),
+        linear-gradient(to right, oklch(1 0 0 / 4.5%) 1px, transparent 1px),
+        linear-gradient(to bottom, oklch(1 0 0 / 4.5%) 1px, transparent 1px);
+      background-size: 100% 100%, 28px 28px, 28px 28px;
+    }
   }
   [data-checkout-page][data-surface-style="dots"]:not([data-split-active="true"]) {
     background-image: radial-gradient(
-      color-mix(in oklab, var(--foreground) 12%, transparent) 1px,
+      color-mix(in oklab, var(--foreground) 9.5%, transparent) 1px,
       transparent 1px
     );
-    background-size: 16px 16px;
+    background-size: 18px 18px;
   }
 }
 
@@ -527,7 +564,11 @@
   );
 }
 .checkout-banner:not([data-has-banner-image="true"]) .checkout-banner-scrim {
-  background: radial-gradient(circle at 85% 20%, rgba(255, 255, 255, 0.16), transparent 55%);
+  background:
+    radial-gradient(70% 120% at 86% 12%, color-mix(in oklab, var(--primary-foreground) 16%, transparent), transparent 62%),
+    radial-gradient(45% 90% at 16% 100%, rgba(0, 0, 0, 0.16), transparent 66%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.05) 0%, transparent 45%, rgba(0, 0, 0, 0.14) 100%);
+  box-shadow: inset 0 -1px 0 color-mix(in oklab, var(--primary-foreground) 14%, transparent);
 }
 .checkout-banner[data-banner-align="center"][data-has-banner-image="true"] .checkout-banner-scrim {
   background: linear-gradient(180deg, rgba(0, 0, 0, 0.44) 0%, rgba(0, 0, 0, 0.56) 100%);
@@ -737,11 +778,46 @@
   min-width: 0;
   flex-direction: column;
   align-items: center;
-  gap: 0.375rem;
+  gap: 0.25rem;
+}
+
+.checkout-money-symbol {
+  font-size: 0.58em;
+  font-weight: 500;
+  opacity: 0.75;
+  margin-inline-end: 0.1em;
+}
+
+.checkout-adjustment-pill {
+  background-color: transparent;
+  border-color: transparent;
+  color: color-mix(in oklab, var(--muted-foreground) 88%, transparent);
+}
+
+.checkout-breakdown-adjustment {
+  color: var(--checkout-accent-text, var(--foreground));
 }
 
 .checkout-status-badge {
   transition: background-color 200ms ease, color 200ms ease, border-color 200ms ease;
+}
+.checkout-status-badge[data-variant="secondary"] {
+  border-color: transparent;
+  background-color: color-mix(in oklab, var(--foreground) 4.5%, transparent);
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  font-weight: 500;
+}
+.dark .checkout-status-badge[data-variant="secondary"] {
+  border-color: transparent;
+  background-color: color-mix(in oklab, var(--foreground) 7%, transparent);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) .checkout-status-badge[data-variant="secondary"] {
+    border-color: transparent;
+    background-color: color-mix(in oklab, var(--foreground) 7%, transparent);
+  }
 }
 
 .checkout-mobile-order {
@@ -804,18 +880,41 @@
   max-width: 100%;
   border-radius: var(--checkout-radius-qr);
   background-color: #ffffff;
-  border: 1px solid color-mix(in oklab, var(--foreground) 12%, transparent);
-  box-shadow: 0 8px 22px -14px oklch(0 0 0 / 28%);
+  border: 1px solid oklch(0 0 0 / 8%);
+  box-shadow:
+    0 1px 2px oklch(0 0 0 / 4%),
+    0 12px 30px -14px oklch(0 0 0 / 13%);
   overflow: hidden;
   transition: border-color 160ms ease, box-shadow 160ms ease;
 }
+.dark .checkout-qr-frame {
+  border-color: oklch(1 0 0 / 18%);
+  box-shadow:
+    0 0 0 5px oklch(1 0 0 / 4.5%),
+    0 0 0 1px oklch(1 0 0 / 12%),
+    0 22px 44px -16px oklch(0 0 0 / 74%);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) .checkout-qr-frame {
+    border-color: oklch(1 0 0 / 18%);
+    box-shadow:
+      0 0 0 5px oklch(1 0 0 / 4.5%),
+      0 0 0 1px oklch(1 0 0 / 12%),
+      0 22px 44px -16px oklch(0 0 0 / 74%);
+  }
+}
 .checkout-qr-frame[data-qr-frame-style="accent"] {
-  border: 2px solid var(--checkout-accent-border, color-mix(in oklab, var(--primary) 42%, transparent));
-  box-shadow: 0 12px 30px -16px color-mix(in oklab, var(--primary) 45%, transparent);
+  border: 1.5px solid var(--checkout-accent-border, color-mix(in oklab, var(--primary) 34%, transparent));
+  box-shadow:
+    0 0 0 4px color-mix(in oklab, var(--primary) 7%, transparent),
+    0 14px 32px -16px color-mix(in oklab, var(--primary) 34%, oklch(0 0 0 / 16%));
 }
 .checkout-qr-frame[data-qr-frame-style="standee"] {
-  border: 1.5px solid var(--checkout-accent-border, color-mix(in oklab, var(--primary) 35%, transparent));
-  box-shadow: 0 14px 32px -16px color-mix(in oklab, var(--primary) 35%, transparent);
+  border-radius: min(var(--checkout-radius-qr), 0.875rem);
+  border: 1px solid var(--checkout-accent-border, color-mix(in oklab, var(--primary) 28%, transparent));
+  box-shadow:
+    0 2px 6px oklch(0 0 0 / 4%),
+    0 16px 36px -18px color-mix(in oklab, var(--primary) 38%, oklch(0 0 0 / 20%));
 }
 .checkout-qr-standee-head {
   display: flex;
@@ -823,20 +922,27 @@
   align-items: center;
   justify-content: center;
   gap: 0.375rem;
-  padding: 0.4375rem 0.75rem;
+  padding: 0.46875rem 0.75rem;
   background-color: var(--primary);
+  background-image: linear-gradient(
+    180deg,
+    color-mix(in oklab, var(--primary) 90%, #ffffff) 0%,
+    var(--primary) 100%
+  );
+  box-shadow: inset 0 1px 0 oklch(1 0 0 / 24%);
   color: var(--primary-foreground);
   font-size: 0.75rem;
   font-weight: 600;
-  letter-spacing: 0.01em;
+  letter-spacing: 0.015em;
 }
 .checkout-qr-standee-foot {
   width: 100%;
-  padding: 0.375rem 0.75rem;
-  background-color: #f4f6fa;
-  color: #3f4654;
-  border-top: 1px solid rgba(17, 17, 20, 0.06);
+  padding: 0.40625rem 0.75rem;
+  background-color: #f7f9fc;
+  color: #526075;
+  border-top: 1px solid rgba(15, 23, 42, 0.06);
   font-size: 0.6875rem;
+  letter-spacing: 0.01em;
   text-align: center;
 }
 
@@ -1182,6 +1288,13 @@ button[data-payable-amount][data-checkout-money-digits] {
       0 1px 2px oklch(0 0 0 / 5%),
       0 22px 48px -24px oklch(0 0 0 / 20%);
   }
+  .dark .checkout-card {
+    border-color: color-mix(in oklab, var(--foreground) 12%, transparent);
+    box-shadow:
+      inset 0 1px 0 oklch(1 0 0 / 6%),
+      0 1px 2px oklch(0 0 0 / 28%),
+      0 24px 56px -22px oklch(0 0 0 / 62%);
+  }
 
   /* 4 Card Surface Variants (bordered | glass | flat; elevated is base). */
   [data-checkout-page][data-card-style="bordered"]:not([data-split-active="true"]):not([data-showcase-active="true"]) .checkout-card {
@@ -1205,23 +1318,60 @@ button[data-payable-amount][data-checkout-money-digits] {
   }
   [data-qr-image] { width: 200px; height: auto; }
 
-  /* Layout A (default): Stripe-style full-bleed 50/50 split with optional reverse swap. */
+  /* Layout A (default): Stripe-style full-bleed 50/50 split with subtle spine depth and optional reverse swap. */
   [data-checkout-page][data-split-active="true"] {
     --checkout-split-a: var(--checkout-split-left);
     --checkout-split-b: var(--checkout-split-right);
     background-color: var(--checkout-split-b);
-    background-image: linear-gradient(
-      to right,
-      var(--checkout-split-a) 0%,
-      var(--checkout-split-a) 50%,
-      var(--checkout-split-b) 50%,
-      var(--checkout-split-b) 100%
-    );
+    background-image:
+      linear-gradient(
+        to right,
+        transparent calc(50% - 24px),
+        oklch(0 0 0 / 3.2%) 50%,
+        transparent 50%
+      ),
+      linear-gradient(
+        to right,
+        var(--checkout-split-a) 0%,
+        var(--checkout-split-a) 50%,
+        var(--checkout-split-b) 50%,
+        var(--checkout-split-b) 100%
+      );
     grid-template-rows: auto 1fr;
+  }
+  .dark [data-checkout-page][data-split-active="true"] {
+    background-image:
+      linear-gradient(
+        to right,
+        transparent calc(50% - 28px),
+        oklch(0 0 0 / 28%) 50%,
+        transparent 50%
+      ),
+      linear-gradient(
+        to right,
+        var(--checkout-split-a) 0%,
+        var(--checkout-split-a) 50%,
+        var(--checkout-split-b) 50%,
+        var(--checkout-split-b) 100%
+      );
   }
   [data-checkout-page][data-split-active="true"][data-split-reverse="true"] {
     --checkout-split-a: var(--checkout-split-right);
     --checkout-split-b: var(--checkout-split-left);
+    background-image:
+      linear-gradient(
+        to left,
+        transparent calc(50% - 24px),
+        oklch(0 0 0 / 3.2%) 50%,
+        transparent 50%
+      ),
+      linear-gradient(
+        to right,
+        var(--checkout-split-a) 0%,
+        var(--checkout-split-a) 50%,
+        var(--checkout-split-b) 50%,
+        var(--checkout-split-b) 100%
+      );
   }
   [data-checkout-page][data-split-active="true"][data-surface-style="tinted"] {
     background-image:
@@ -1270,6 +1420,12 @@ button[data-payable-amount][data-checkout-money-digits] {
     grid-row: 1;
     z-index: 2;
     pointer-events: none;
+  }
+  [data-checkout-page][data-split-active="true"]:not([data-split-reverse="true"]) > header {
+    padding-inline-start: max(
+      1.5rem,
+      calc(50% - 26rem - min((50% - 26rem) / 2, 4rem) + clamp(1.5rem, 3vw, 2.5rem))
+    );
   }
   [data-checkout-page][data-split-active="true"] > header > * {
     pointer-events: auto;
@@ -1402,6 +1558,18 @@ button[data-payable-amount][data-checkout-money-digits] {
     border-bottom: 1px solid color-mix(in oklab, var(--border) 85%, transparent);
     box-shadow: 0 -2px 12px -8px oklch(0 0 0 / 8%);
   }
+  .dark [data-checkout-page][data-desktop-layout="card"] > header {
+    border-color: oklch(1 0 0 / 11%);
+    border-bottom-color: oklch(1 0 0 / 8%);
+    box-shadow: inset 0 1px 0 oklch(1 0 0 / 11%);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme]) [data-checkout-page][data-desktop-layout="card"] > header {
+      border-color: oklch(1 0 0 / 11%);
+      border-bottom-color: oklch(1 0 0 / 8%);
+      box-shadow: inset 0 1px 0 oklch(1 0 0 / 11%);
+    }
+  }
   [data-checkout-page][data-desktop-layout="card"][data-card-style="bordered"] > header {
     border-width: 1.5px;
     border-bottom-width: 1px;
@@ -1444,6 +1612,14 @@ button[data-payable-amount][data-checkout-money-digits] {
       0 24px 54px -26px oklch(0 0 0 / 20%),
       0 4px 12px -6px oklch(0 0 0 / 7%);
   }
+  [data-checkout-page][data-desktop-layout="card"][data-card-style="bordered"] [data-checkout-layout],
+  [data-checkout-page][data-desktop-layout="card"][data-card-style="flat"] [data-checkout-layout] {
+    box-shadow: none;
+  }
+  [data-checkout-page][data-desktop-layout="card"][data-card-style="glass"] > header {
+    box-shadow: none;
+    border-bottom-color: color-mix(in oklab, var(--foreground) 9%, transparent);
+  }
   [data-checkout-page][data-desktop-layout="card"]:not(:has(> header)) [data-checkout-layout],
   [data-checkout-page][data-desktop-layout="banner"] [data-checkout-layout] {
     border-radius: var(--checkout-radius-card);
@@ -1453,7 +1629,25 @@ button[data-payable-amount][data-checkout-money-digits] {
   [data-checkout-page][data-desktop-layout="card"][data-has-two-columns="true"] .checkout-summary-note,
   [data-checkout-page][data-desktop-layout="banner"][data-has-two-columns="true"] [data-checkout-summary],
   [data-checkout-page][data-desktop-layout="banner"][data-has-two-columns="true"] .checkout-summary-note {
-    background-color: var(--checkout-pane);
+    background-color: color-mix(in oklab, var(--checkout-pane) 55%, var(--card));
+  }
+  .dark [data-checkout-page][data-desktop-layout="card"][data-has-two-columns="true"] [data-checkout-summary],
+  .dark [data-checkout-page][data-desktop-layout="card"][data-has-two-columns="true"] .checkout-summary-note {
+    background-color: color-mix(in oklab, var(--foreground) 3%, var(--card));
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme]) [data-checkout-page][data-desktop-layout="card"][data-has-two-columns="true"] [data-checkout-summary],
+    :root:not([data-theme]) [data-checkout-page][data-desktop-layout="card"][data-has-two-columns="true"] .checkout-summary-note {
+      background-color: color-mix(in oklab, var(--foreground) 3%, var(--card));
+    }
+  }
+
+  /* Keep short order summaries together even when the QR column is taller. */
+  :is([data-desktop-layout="card"], [data-desktop-layout="banner"], [data-desktop-layout="terminal"])[data-has-two-columns] [data-checkout-summary] {
+    justify-content: center;
+  }
+  :is([data-desktop-layout="card"], [data-desktop-layout="banner"], [data-desktop-layout="terminal"])[data-has-two-columns] [data-checkout-summary] > [data-slot="card-content"] {
+    flex: none;
   }
 
   /* Single-column desktop cards with an order summary after CardFooter keep balanced bottom padding. */
@@ -1461,35 +1655,64 @@ button[data-payable-amount][data-checkout-money-digits] {
     padding-bottom: var(--card-spacing);
   }
 
-  /* Layout C: Centered single-column receipt card on studio canvas. */
+  /* Layout C: Centered single-column focused card with card-aligned top brand bar. */
+  [data-checkout-page][data-desktop-layout="compact"] {
+    --checkout-card-width: 27.5rem;
+    grid-template-rows: minmax(1.5rem, 1fr) auto auto minmax(1.5rem, 1fr);
+    padding-inline: 1.5rem;
+  }
+  [data-checkout-page][data-desktop-layout="compact"]:has(.checkout-notice-banner) {
+    grid-template-rows: minmax(4.25rem, 1fr) auto auto minmax(1.5rem, 1fr);
+  }
+  [data-checkout-page][data-desktop-layout="compact"] > header {
+    grid-row: 2;
+    width: 100%;
+    max-width: var(--checkout-card-width);
+    margin-inline: auto;
+    padding: 0 0.25rem 0.625rem;
+  }
+  [data-checkout-page][data-desktop-layout="compact"] > main {
+    grid-row: 3;
+    width: 100%;
+    max-width: var(--checkout-card-width);
+    margin-inline: auto;
+    padding: 0;
+  }
   [data-checkout-page][data-desktop-layout="compact"] [data-checkout-summary] {
-    background-color: var(--checkout-pane);
+    background-color: color-mix(in oklab, var(--foreground) 2.8%, var(--card));
+    border: 1px solid color-mix(in oklab, var(--foreground) 6.5%, transparent);
+  }
+  .dark [data-checkout-page][data-desktop-layout="compact"] [data-checkout-summary] {
+    background-color: color-mix(in oklab, var(--foreground) 3.8%, var(--card));
+    border-color: color-mix(in oklab, var(--foreground) 8%, transparent);
   }
   [data-checkout-page][data-desktop-layout="compact"] [data-qr-image] {
     width: 196px;
     height: auto;
   }
 
-  /* Layout D: Boutique Ticket / Receipt style with genuine perforated ticket notches. */
+  /* Layout D: Boutique Ticket / Receipt style with letterpress double-rule top and die-cut notches. */
   [data-checkout-page][data-desktop-layout="receipt"] .checkout-card {
     position: relative;
     overflow: visible;
-    border-color: color-mix(in oklab, var(--foreground) 14%, transparent);
-    border-top-width: 4px;
+    border-color: color-mix(in oklab, var(--foreground) 11%, transparent);
+    border-top-width: 2.5px;
     border-top-color: var(--primary);
     box-shadow:
-      0 2px 4px oklch(0 0 0 / 5%),
-      0 22px 46px -22px oklch(0 0 0 / 26%);
+      inset 0 3px 0 0 var(--card),
+      inset 0 4px 0 0 color-mix(in oklab, var(--foreground) 14%, transparent),
+      0 1px 2px oklch(0 0 0 / 5%),
+      0 20px 44px -22px oklch(0 0 0 / 20%);
   }
   [data-checkout-page][data-desktop-layout="receipt"][data-card-style] .checkout-card {
-    border-top-width: 4px;
+    border-top-width: 2.5px;
     border-top-color: var(--primary);
   }
   [data-checkout-page][data-desktop-layout="receipt"] [data-checkout-summary] {
     position: relative;
     background-color: transparent;
     border-radius: 0;
-    border-top: 1.5px dashed color-mix(in oklab, var(--foreground) 24%, transparent);
+    border-top: 1px dashed color-mix(in oklab, var(--foreground) 20%, transparent);
     padding-top: 1.125rem;
     margin-inline: 0;
     padding-inline: var(--card-spacing);
@@ -1503,7 +1726,8 @@ button[data-payable-amount][data-checkout-money-digits] {
     height: 22px;
     border-radius: 9999px;
     background-color: var(--checkout-canvas);
-    border: 1px solid color-mix(in oklab, var(--foreground) 14%, transparent);
+    border: 1px solid color-mix(in oklab, var(--foreground) 12%, transparent);
+    box-shadow: inset 0 1px 2px oklch(0 0 0 / 6%);
     pointer-events: none;
   }
   [data-checkout-page][data-desktop-layout="receipt"] [data-checkout-summary]::before {
@@ -1514,12 +1738,10 @@ button[data-payable-amount][data-checkout-money-digits] {
     right: -12px;
     clip-path: inset(0 50% 0 0);
   }
-  @supports (mask-image: radial-gradient(circle 10px at 0 0, transparent 10px, black 10.5px)) {
-    [data-checkout-page][data-desktop-layout="receipt"]:is([data-has-bg-image="true"], [data-card-style="glass"], [data-surface-style="mesh"], [data-surface-style="grid"], [data-surface-style="dots"], [data-surface-style="gradient"]) [data-checkout-summary]::before,
-    [data-checkout-page][data-desktop-layout="receipt"]:is([data-has-bg-image="true"], [data-card-style="glass"], [data-surface-style="mesh"], [data-surface-style="grid"], [data-surface-style="dots"], [data-surface-style="gradient"]) [data-checkout-summary]::after {
-      background-color: transparent;
-      border-color: color-mix(in oklab, var(--foreground) 18%, transparent);
-    }
+  [data-checkout-page][data-desktop-layout="receipt"]:is([data-has-bg-image="true"], [data-card-style="glass"]) [data-checkout-summary]::before,
+  [data-checkout-page][data-desktop-layout="receipt"]:is([data-has-bg-image="true"], [data-card-style="glass"]) [data-checkout-summary]::after {
+    background-color: transparent;
+    border-color: color-mix(in oklab, var(--foreground) 18%, transparent);
   }
 }
 
@@ -1535,14 +1757,11 @@ button[data-payable-amount][data-checkout-money-digits] {
   text-align: center;
 }
 .checkout-receipt-serial {
-  display: inline-flex;
-  align-items: center;
-  border-radius: 9999px;
-  border: 1px solid color-mix(in oklab, var(--foreground) 14%, transparent);
-  padding: 0.125rem 0.5625rem;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.625rem;
-  letter-spacing: 0.08em;
+  font-size: 0.6875rem;
+  letter-spacing: 0.06em;
   color: var(--muted-foreground);
 }
 
@@ -1587,6 +1806,11 @@ button[data-payable-amount][data-checkout-money-digits] {
   font-size: 0.6875rem;
   font-weight: 600;
 }
+.checkout-terminal-ttl[data-countdown-urgent="true"] {
+  border-color: color-mix(in oklab, var(--warning-foreground) 35%, transparent);
+  background-color: var(--warning);
+  color: var(--warning-foreground);
+}
 .checkout-terminal-index {
   display: inline-block;
   font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
@@ -1603,18 +1827,14 @@ button[data-payable-amount][data-checkout-money-digits] {
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  padding: 0.875rem 1.25rem;
-  border-bottom: 1px solid color-mix(in oklab, var(--border) 85%, transparent);
-  background: linear-gradient(
-    90deg,
-    var(--checkout-accent-tint, color-mix(in oklab, var(--primary) 7%, var(--card))) 0%,
-    var(--card) 70%
-  );
+  padding: 0.875rem 1.375rem;
+  border-bottom: 1px solid color-mix(in oklab, var(--border) 75%, transparent);
+  background-color: transparent;
 }
 .checkout-cashier-mark {
-  background-color: var(--primary);
-  color: var(--primary-foreground);
-  border-color: transparent;
+  background-color: color-mix(in oklab, var(--muted) 90%, var(--foreground) 4%);
+  color: var(--foreground);
+  border-color: color-mix(in oklab, var(--foreground) 10%, transparent);
 }
 .checkout-cashier-mark:has(img) {
   background-color: #ffffff;
@@ -1782,12 +2002,15 @@ button[data-payable-amount][data-checkout-money-digits] {
     flex-direction: column;
     justify-content: center;
     background:
-      radial-gradient(75% 55% at 15% 12%, rgba(255, 255, 255, 0.18), transparent 65%),
+      linear-gradient(to right, color-mix(in oklab, var(--primary-foreground) 4.5%, transparent) 1px, transparent 1px),
+      linear-gradient(to bottom, color-mix(in oklab, var(--primary-foreground) 4.5%, transparent) 1px, transparent 1px),
+      radial-gradient(74% 50% at 18% 0%, color-mix(in oklab, var(--primary-foreground) 8%, transparent), transparent 64%),
       linear-gradient(
-        152deg,
+        156deg,
         var(--primary) 0%,
         var(--checkout-gradient-end, color-mix(in oklab, var(--primary) 68%, #09090b)) 100%
       );
+    background-size: 32px 32px, 32px 32px, 100% 100%, 100% 100%;
     color: var(--primary-foreground);
     --foreground: var(--primary-foreground);
     --card-foreground: var(--primary-foreground);
@@ -1795,6 +2018,62 @@ button[data-payable-amount][data-checkout-money-digits] {
     --border: color-mix(in oklab, var(--primary-foreground) 22%, transparent);
     --card: color-mix(in oklab, var(--primary-foreground) 12%, transparent);
     --checkout-accent-text: var(--primary-foreground);
+  }
+  .dark [data-checkout-page][data-showcase-active="true"]:not([data-has-showcase-cover="true"]) [data-checkout-summary] {
+    background:
+      linear-gradient(to right, rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+      radial-gradient(72% 48% at 18% 0%, color-mix(in oklab, var(--primary) 13%, transparent), transparent 64%),
+      linear-gradient(
+        158deg,
+        color-mix(in oklab, var(--primary) 14%, #101219) 0%,
+        color-mix(in oklab, var(--checkout-gradient-end, var(--primary)) 9%, #090a0f) 100%
+      );
+    background-size: 32px 32px, 32px 32px, 100% 100%, 100% 100%;
+    color: #f4f5f8;
+    --foreground: #f4f5f8;
+    --card-foreground: #f4f5f8;
+    --muted-foreground: rgba(244, 245, 248, 0.66);
+    --border: rgba(255, 255, 255, 0.11);
+    --card: rgba(255, 255, 255, 0.06);
+    --checkout-accent-text: #f4f5f8;
+    box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.08);
+  }
+  .dark [data-checkout-page][data-showcase-active="true"][data-split-reverse="true"]:not([data-has-showcase-cover="true"]) [data-checkout-summary] {
+    box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.08);
+  }
+  .dark [data-checkout-page][data-showcase-active="true"]:not([data-has-showcase-cover="true"]) [data-checkout-terminal-note] {
+    color: rgba(244, 245, 248, 0.78);
+    --border: rgba(255, 255, 255, 0.12);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme]) [data-checkout-page][data-showcase-active="true"]:not([data-has-showcase-cover="true"]) [data-checkout-summary] {
+      background:
+        linear-gradient(to right, rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+        radial-gradient(72% 48% at 18% 0%, color-mix(in oklab, var(--primary) 13%, transparent), transparent 64%),
+        linear-gradient(
+          158deg,
+          color-mix(in oklab, var(--primary) 14%, #101219) 0%,
+          color-mix(in oklab, var(--checkout-gradient-end, var(--primary)) 9%, #090a0f) 100%
+        );
+      background-size: 32px 32px, 32px 32px, 100% 100%, 100% 100%;
+      color: #f4f5f8;
+      --foreground: #f4f5f8;
+      --card-foreground: #f4f5f8;
+      --muted-foreground: rgba(244, 245, 248, 0.66);
+      --border: rgba(255, 255, 255, 0.11);
+      --card: rgba(255, 255, 255, 0.06);
+      --checkout-accent-text: #f4f5f8;
+      box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.08);
+    }
+    :root:not([data-theme]) [data-checkout-page][data-showcase-active="true"][data-split-reverse="true"]:not([data-has-showcase-cover="true"]) [data-checkout-summary] {
+      box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.08);
+    }
+    :root:not([data-theme]) [data-checkout-page][data-showcase-active="true"]:not([data-has-showcase-cover="true"]) [data-checkout-terminal-note] {
+      color: rgba(244, 245, 248, 0.78);
+      --border: rgba(255, 255, 255, 0.12);
+    }
   }
   [data-checkout-page][data-showcase-active="true"] [data-checkout-layout]:has([data-checkout-terminal-note]) [data-checkout-summary] {
     padding-bottom: 6.5rem;
@@ -1812,22 +2091,24 @@ button[data-payable-amount][data-checkout-money-digits] {
     position: relative;
     z-index: 1;
     flex: 0 1 auto;
-    max-width: 28rem;
+    width: 100%;
+    max-width: 23rem;
+    margin-inline: auto;
   }
   [data-checkout-page][data-showcase-active="true"] [data-checkout-summary] .checkout-showcase-hero {
-    max-width: 28rem;
+    width: 100%;
+    max-width: 23rem;
+    margin-inline: auto;
   }
   [data-checkout-page][data-showcase-active="true"] [data-checkout-summary] [data-product-name] {
-    font-size: 1.0625rem;
+    font-size: 1.375rem;
     font-weight: 600;
-    line-height: 1.4;
+    line-height: 1.3;
+    letter-spacing: -0.02em;
   }
   [data-checkout-page][data-showcase-active="true"] [data-checkout-summary] .checkout-breakdown-adjustment {
     color: var(--foreground);
-    background-color: color-mix(in oklab, var(--foreground) 16%, transparent);
-    border-radius: 9999px;
-    padding: 0.0625rem 0.5rem;
-    font-weight: 600;
+    font-weight: 500;
   }
   [data-checkout-page][data-showcase-active="true"] [data-checkout-terminal-note] {
     position: relative;
@@ -2034,16 +2315,12 @@ button[data-payable-amount][data-checkout-money-digits] {
   }
   [data-checkout-page][data-desktop-layout="terminal"] .checkout-qr-frame {
     position: relative;
-    padding: 0.375rem;
-    border-color: var(--checkout-accent-border, color-mix(in oklab, var(--primary) 42%, transparent));
-  }
-  [data-checkout-page][data-desktop-layout="terminal"] .checkout-qr-frame[data-qr-frame-style="standee"] {
-    padding: 0;
+    border-color: var(--checkout-accent-border, color-mix(in oklab, var(--primary) 36%, transparent));
   }
 
-  /* LAYOUT G: Cashier Standee — Top Order Ribbon + Centered Dominant Payment Podium + Bottom Grid */
+  /* LAYOUT G: Cashier — Clean Top Order Ribbon + Centered Payment + Tidy Bottom Summary */
   [data-checkout-page][data-desktop-layout="cashier"] {
-    --checkout-card-width: 39rem;
+    --checkout-card-width: 34rem;
     grid-template-rows: minmax(1.25rem, 1fr) auto auto minmax(1.25rem, 1fr);
     padding-inline: 1.5rem;
   }
@@ -2064,25 +2341,17 @@ button[data-payable-amount][data-checkout-money-digits] {
     margin-inline: auto;
     padding: 0;
   }
-  [data-checkout-page][data-desktop-layout="cashier"] .checkout-card,
-  [data-checkout-page][data-desktop-layout="cashier"][data-card-style] .checkout-card {
+  [data-checkout-page][data-desktop-layout="cashier"] .checkout-card:has(.checkout-cashier-ribbon, .checkout-banner) {
     padding-top: 0;
-    border-top-width: 3px;
-    border-top-color: var(--primary);
   }
   [data-checkout-page][data-desktop-layout="cashier"] .checkout-card {
     box-shadow:
-      0 2px 6px oklch(0 0 0 / 5%),
-      0 26px 56px -26px color-mix(in oklab, var(--primary) 30%, oklch(0 0 0 / 28%));
+      0 1px 3px oklch(0 0 0 / 5%),
+      0 24px 52px -26px color-mix(in oklab, var(--primary) 22%, oklch(0 0 0 / 22%));
   }
   [data-checkout-page][data-desktop-layout="cashier"] [data-checkout-payment] {
-    padding-top: 1rem;
+    padding-top: 1.125rem;
     gap: 0.625rem;
-    background: radial-gradient(
-      68% 58% at 50% 0%,
-      var(--checkout-accent-tint, color-mix(in oklab, var(--primary) 9%, transparent)),
-      transparent 72%
-    );
   }
   [data-checkout-page][data-desktop-layout="cashier"] [data-qr-image] {
     width: 192px;
@@ -2106,8 +2375,8 @@ button[data-payable-amount][data-checkout-money-digits] {
   [data-checkout-page][data-desktop-layout="cashier"] [data-checkout-summary] {
     margin-inline: 1.5rem;
     border-radius: calc(var(--checkout-radius-control) + 0.25rem);
-    border: 1px solid color-mix(in oklab, var(--border) 85%, transparent);
-    background-color: color-mix(in oklab, var(--checkout-pane) 78%, transparent);
+    border: 1px solid color-mix(in oklab, var(--foreground) 7%, transparent);
+    background-color: color-mix(in oklab, var(--foreground) 2.5%, var(--card));
     padding: 0.875rem 1.125rem;
   }
   [data-checkout-page][data-desktop-layout="cashier"] [data-checkout-summary] > [data-slot="card-content"] {
@@ -2248,7 +2517,7 @@ button[data-payable-amount][data-checkout-money-digits] {
   [data-checkout-page][data-desktop-layout="card"][data-has-two-columns="true"],
   [data-checkout-page][data-desktop-layout="banner"][data-has-two-columns="true"],
   [data-checkout-page][data-desktop-layout="terminal"][data-has-two-columns="true"] {
-    --checkout-card-width: 55rem;
+    --checkout-card-width: 50rem;
   }
   [data-checkout-page][data-card-width="narrow"][data-has-two-columns="true"] {
     --checkout-card-width: 48rem;
@@ -2268,55 +2537,22 @@ button[data-payable-amount][data-checkout-money-digits] {
   opacity: 0.72;
 }
 
-/* Show direct Alipay launch & touch instructions on narrow screens OR coarse-pointer touch devices (phones & tablets). */
+/* Keep the mobile payment action separate from the status query. */
+.checkout-mobile-actions {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: 0.5rem;
+}
+.checkout-mobile-actions > * {
+  min-width: 0;
+}
 .checkout-instructions-desktop {
   display: none;
 }
 @media (min-width: 768px) and (pointer: fine) {
-  .checkout-alipay-launch {
+  .checkout-mobile-actions {
     display: none;
-  }
-  .checkout-desktop-primary {
-    border-color: transparent;
-    background-color: var(--primary);
-    color: var(--primary-foreground);
-  }
-  [data-checkout-page][data-button-style="gradient"] .checkout-desktop-primary {
-    background-image: linear-gradient(
-      135deg,
-      var(--primary) 0%,
-      var(--checkout-gradient-end, color-mix(in oklab, var(--primary) 72%, var(--foreground))) 100%
-    );
-    color: var(--primary-foreground);
-  }
-  [data-checkout-page][data-button-style="soft"] .checkout-desktop-primary {
-    background-color: var(--checkout-accent-soft, color-mix(in oklab, var(--primary) 13%, var(--card)));
-    color: var(--checkout-accent-text, var(--primary));
-    border: 1px solid var(--checkout-accent-border, color-mix(in oklab, var(--primary) 26%, transparent));
-  }
-  [data-checkout-page][data-button-style="outline"] .checkout-desktop-primary {
-    background-color: transparent;
-    color: var(--checkout-accent-text, var(--primary));
-    border: 1.5px solid var(--checkout-accent-text, var(--primary));
-  }
-  .checkout-desktop-primary:hover:not(:disabled) {
-    background-color: color-mix(in oklab, var(--primary) 86%, var(--card));
-    color: var(--primary-foreground);
-  }
-  [data-checkout-page][data-checkout-accent]:not([data-button-style="soft"]):not([data-button-style="outline"]):not([data-button-style="gradient"]) .checkout-desktop-primary:hover:not(:disabled) {
-    background-color: color-mix(in oklab, var(--primary) 88%, var(--foreground));
-    color: var(--primary-foreground);
-  }
-  [data-checkout-page][data-button-style="gradient"] .checkout-desktop-primary:hover:not(:disabled) {
-    filter: brightness(1.06);
-  }
-  [data-checkout-page][data-button-style="soft"] .checkout-desktop-primary:hover:not(:disabled) {
-    background-color: color-mix(in oklab, var(--primary) 20%, var(--card));
-    color: var(--checkout-accent-text, var(--primary));
-  }
-  [data-checkout-page][data-button-style="outline"] .checkout-desktop-primary:hover:not(:disabled) {
-    background-color: var(--checkout-accent-soft, color-mix(in oklab, var(--primary) 10%, transparent));
-    color: var(--checkout-accent-text, var(--primary));
   }
   .checkout-instructions-touch {
     display: none;
@@ -2341,9 +2577,7 @@ button[data-payable-amount][data-checkout-money-digits] {
   outline: 2px solid var(--primary);
   outline-offset: 4px;
 }
-[data-studio-preview="true"] [data-studio-target][data-studio-label]:hover::after,
-[data-studio-preview="true"] [data-studio-target][data-studio-label]:focus-visible::after,
-[data-studio-preview="true"] [data-studio-target][data-studio-active="true"][data-studio-label]::after {
+[data-studio-preview="true"] [data-studio-target][data-studio-label]:not([data-studio-active]):is(:hover, :focus-visible)::after {
   content: attr(data-studio-label);
   position: absolute;
   top: -1.35rem;
@@ -2515,6 +2749,23 @@ button[data-payable-amount][data-checkout-money-digits] {
 }
 
 @media (width < 768px) {
+  [data-desktop-layout="card"][data-surface-style="tinted"]:not([data-has-bg-image]) {
+    background-image: radial-gradient(ellipse at top, color-mix(in oklab, var(--primary) 8%, transparent), transparent 54%);
+  }
+  [data-desktop-layout="card"][data-surface-style="tinted"] [data-checkout-summary] {
+    background-color: var(--card);
+    border: 1px solid var(--border);
+  }
+  [data-desktop-layout="compact"][data-surface-style="tinted"] [data-checkout-summary] {
+    background-color: color-mix(in oklab, var(--foreground) 4%, var(--card));
+    border: 1px solid var(--border);
+  }
+  [data-desktop-layout="receipt"] [data-checkout-summary] {
+    border-radius: 0;
+    border-top: 1px dashed var(--muted-foreground);
+    background: transparent;
+    padding-inline: 0;
+  }
   .checkout-mobile-order {
     display: flex;
     align-items: baseline;
@@ -2663,5 +2914,44 @@ button[data-payable-amount][data-checkout-money-digits] {
   }
   [data-checkout-page][data-desktop-layout="receipt"] .checkout-receipt-stamp {
     padding: 0.5rem 0 0.75rem;
+  }
+}
+
+@media (min-width: 768px) {
+  /* Subtle tonal separation for summary panels without hurting contrast. */
+  [data-desktop-layout="card"][data-card-style="glass"] [data-checkout-summary] {
+    background-color: color-mix(in oklab, var(--primary) 5%, transparent);
+  }
+  [data-desktop-layout="banner"] [data-checkout-summary] {
+    background-color: color-mix(in oklab, var(--primary) 4%, var(--card));
+  }
+  [data-desktop-layout="terminal"] .checkout-terminal-chrome {
+    background-color: color-mix(in oklab, var(--primary) 6%, var(--card));
+  }
+  .dark [data-checkout-page][data-showcase-active="true"] [data-checkout-payment],
+  .dark [data-checkout-page][data-showcase-active="true"] [data-checkout-layout] > [data-checkout-actions] {
+    border-color: color-mix(in oklab, var(--foreground) 12%, transparent);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme]) [data-checkout-page][data-surface-style="mesh"]:not([data-split-active="true"]) {
+      background-image:
+        radial-gradient(52% 46% at 18% 8%, color-mix(in oklab, var(--primary) 15%, transparent), transparent 68%),
+        radial-gradient(46% 48% at 86% 90%, color-mix(in oklab, var(--checkout-gradient-end, var(--primary)) 12%, transparent), transparent 68%);
+    }
+    :root:not([data-theme]) .checkout-card {
+      border-color: color-mix(in oklab, var(--foreground) 12%, transparent);
+      box-shadow:
+        inset 0 1px 0 oklch(1 0 0 / 6%),
+        0 1px 2px oklch(0 0 0 / 28%),
+        0 24px 56px -22px oklch(0 0 0 / 62%);
+    }
+    :root:not([data-theme]) [data-checkout-page][data-desktop-layout="compact"] [data-checkout-summary] {
+      background-color: color-mix(in oklab, var(--foreground) 4.5%, var(--card));
+      border-color: color-mix(in oklab, var(--foreground) 9%, transparent);
+    }
+    :root:not([data-theme]) [data-checkout-page][data-showcase-active="true"] [data-checkout-payment],
+    :root:not([data-theme]) [data-checkout-page][data-showcase-active="true"] [data-checkout-layout] > [data-checkout-actions] {
+      border-color: color-mix(in oklab, var(--foreground) 12%, transparent);
+    }
   }
 }

@@ -41,7 +41,6 @@ import {
   ExternalLink,
   Info,
   Languages,
-  Maximize,
   MessageSquare,
   QrCode,
   RefreshCw,
@@ -156,6 +155,16 @@ function LocaleControl({
   );
 }
 
+// Only the currency symbol is secondary. The cents identify the order.
+function renderCheckoutAmount(formatted: string): ReactNode {
+  return (
+    <span>
+      <span className="checkout-money-symbol">{formatted[0]}</span>
+      {formatted.slice(1)}
+    </span>
+  );
+}
+
 const STUDIO_TARGET_LABELS: Readonly<Record<CheckoutStudioTarget, string>> = {
   brand: "品牌标识",
   banner: "顶部横幅",
@@ -218,6 +227,10 @@ export function CheckoutApp({
     [qrRetry, setQrRetry] = useState(0),
     [logoFailed, setLogoFailed] = useState(false),
     [launchingAlipay, setLaunchingAlipay] = useState(false),
+    [launchAttempted, setLaunchAttempted] = useState(false),
+    [blockedBrowser] = useState(() =>
+      !isPreview && typeof navigator !== "undefined" && isAlipaySchemeBlockedBrowser(navigator.userAgent),
+    ),
     [launchHint, setLaunchHint] = useState(""),
     [copyToast, setCopyToast] = useState(""),
     [copiedField, setCopiedField] = useState<"amount" | "orderNo" | null>(null),
@@ -376,8 +389,11 @@ export function CheckoutApp({
     : null;
   const canLaunchAlipay =
     showAlipayLaunch &&
+    !blockedBrowser &&
     canPay &&
     (directLaunchUrl !== null || Boolean(initial.alipayLaunchAvailable));
+  const canSaveQr = canPay && !isPreviewLoadingQr && !qrFailed;
+  const showMobileSave = canSaveQr && (!canLaunchAlipay || launchAttempted);
   const isInlineQrUri =
     initial.qrUrl.startsWith("blob:") || initial.qrUrl.startsWith("data:");
   const qrSource =
@@ -389,7 +405,7 @@ export function CheckoutApp({
     display.qr_center_badge === "logo" && logoUrl && !logoFailed ? logoUrl : null;
   const download = useQrDownload(
     qrImage,
-    canPay && !isPreviewLoadingQr && !qrFailed,
+    canSaveQr,
     systemName,
     messages.qr,
     {
@@ -470,6 +486,7 @@ export function CheckoutApp({
       if (!paymentPaused) setExpanded(false);
       setQrFailed(false);
       setLaunchingAlipay(false);
+      setLaunchAttempted(false);
       setLaunchHint("");
       if (wasExpanded.current && !paymentPaused) heading.current?.focus();
     } else if (qrFailed && wasExpanded.current) {
@@ -756,6 +773,7 @@ export function CheckoutApp({
       event.preventDefault();
       return;
     }
+    setLaunchAttempted(true);
     const token = ++launchToken.current;
     setLaunchingAlipay(false);
     if (isAlipaySchemeBlockedBrowser(navigator.userAgent)) {
@@ -773,6 +791,7 @@ export function CheckoutApp({
   }
   async function handleDeferredAlipayLaunch() {
     if (isPreview || launchingAlipay || !canLaunchAlipay || state.unavailable || !initial.apiUrl) return;
+    setLaunchAttempted(true);
     const token = ++launchToken.current;
     if (isAlipaySchemeBlockedBrowser(navigator.userAgent)) {
       void copyCheckoutAmount(exactPayableText);
@@ -838,8 +857,7 @@ export function CheckoutApp({
     }
   }
 
-  const desktopQueryIsPrimary = openPayment && !returnUrl;
-  const hasActions = Boolean(canLaunchAlipay || retryAllowed || returnUrl);
+  const hasActions = Boolean(canLaunchAlipay || showMobileSave || retryAllowed || returnUrl);
   const isTerminalOrder = Boolean(order && !openPayment && !awaitingStartup);
   const terminalNoteText = isTerminalOrder
     ? state.suspended
@@ -915,8 +933,6 @@ export function CheckoutApp({
         })
       : null;
 
-  const isPrimaryMobileQuery =
-    (!order && !returnUrl) || (openPayment && !canLaunchAlipay);
   const queryOpenLabel = display.query_button_label ?? messages.actions.queryOpen;
   const actionFeedback = launchHint || state.feedback;
 
@@ -927,7 +943,9 @@ export function CheckoutApp({
         sideBySideTerminalActions
           ? "md:mx-auto md:grid md:max-w-[22rem] md:grid-cols-2"
           : order
-            ? "md:mx-auto md:max-w-[18.5rem]"
+            ? useTwoColumns
+              ? "md:mx-auto md:max-w-[16rem]"
+              : "md:mx-auto md:max-w-[15rem]"
             : "md:mx-auto md:max-w-[16rem]",
       )}
     >
@@ -989,57 +1007,86 @@ export function CheckoutApp({
           )}
         </div>
       )}
-      {(canLaunchAlipay || retryAllowed) && (
+      {(canLaunchAlipay || showMobileSave || retryAllowed) && (
         <div
           className={cn(
             "checkout-primary-actions flex w-full flex-col items-stretch gap-2.5 md:gap-2",
             sideBySideTerminalActions && "md:h-full",
           )}
         >
-          {canLaunchAlipay &&
-            (directLaunchUrl && !state.unavailable ? (
-              <a
-                href={directLaunchUrl}
-                className={buttonVariants({
-                  variant: "default",
-                  size: "lg",
-                  className:
-                    "checkout-query-action checkout-primary-btn checkout-alipay-launch h-auto min-h-9 w-full rounded-lg py-1.5 text-sm font-medium",
-                })}
-                data-alipay-launch
-                onClick={handleDirectAlipayLaunch}
-              >
-                <ExternalLink aria-hidden="true" data-icon="inline-start" />
-                {messages.actions.openAlipay}
-              </a>
-            ) : (
-              <Button
-                variant="default"
-                size="lg"
-                className="checkout-query-action checkout-primary-btn checkout-alipay-launch h-auto min-h-9 w-full rounded-lg py-1.5 text-sm font-medium"
-                disabled={launchingAlipay || state.unavailable}
-                aria-busy={launchingAlipay || undefined}
-                data-alipay-launch
-                onClick={() => void handleDeferredAlipayLaunch()}
-              >
-                {launchingAlipay ? (
-                  <Spinner aria-hidden="true" data-icon="inline-start" />
+          {(canLaunchAlipay || showMobileSave) && (
+            <div className="checkout-mobile-actions w-full">
+              {canLaunchAlipay &&
+                (directLaunchUrl && !state.unavailable ? (
+                  <a
+                    href={directLaunchUrl}
+                    className={buttonVariants({
+                      variant: "default",
+                      size: "lg",
+                      className:
+                        "checkout-query-action checkout-primary-btn checkout-alipay-launch h-auto min-h-9 w-full rounded-lg py-1.5 text-sm font-medium",
+                    })}
+                    data-alipay-launch
+                    onClick={handleDirectAlipayLaunch}
+                  >
+                    <ExternalLink aria-hidden="true" data-icon="inline-start" />
+                    {messages.actions.openAlipay}
+                  </a>
                 ) : (
-                  <ExternalLink aria-hidden="true" data-icon="inline-start" />
-                )}
-                {messages.actions.openAlipay}
-              </Button>
-            ))}
+                  <Button
+                    variant="default"
+                    size="lg"
+                    className="checkout-query-action checkout-primary-btn checkout-alipay-launch h-auto min-h-9 w-full rounded-lg py-1.5 text-sm font-medium"
+                    disabled={launchingAlipay || state.unavailable}
+                    aria-busy={launchingAlipay || undefined}
+                    data-alipay-launch
+                    onClick={() => void handleDeferredAlipayLaunch()}
+                  >
+                    {launchingAlipay ? (
+                      <Spinner aria-hidden="true" data-icon="inline-start" />
+                    ) : (
+                      <ExternalLink aria-hidden="true" data-icon="inline-start" />
+                    )}
+                    {messages.actions.openAlipay}
+                  </Button>
+                ))}
+              {showMobileSave && (
+                <Button
+                  type="button"
+                  variant={canLaunchAlipay ? "outline" : "default"}
+                  size="lg"
+                  className={cn(
+                    "checkout-query-action min-h-9 w-full rounded-lg py-1.5 text-sm font-medium",
+                    !canLaunchAlipay && "checkout-primary-btn",
+                  )}
+                  data-save-payment-qr
+                  disabled={download.busy || download.copying}
+                  aria-busy={download.busy || undefined}
+                  onClick={() => {
+                    if (isPreview) return;
+                    setLaunchHint("");
+                    download.save();
+                  }}
+                >
+                  {download.busy ? (
+                    <Spinner aria-hidden="true" data-icon="inline-start" />
+                  ) : (
+                    <Download aria-hidden="true" data-icon="inline-start" />
+                  )}
+                  {messages.qr.save}
+                </Button>
+              )}
+            </div>
+          )}
           {retryAllowed &&
             (state.initialized ? (
               <Button
                 key={!order ? "missing-retry" : openPayment ? "open-query" : "terminal-refresh"}
-                variant={isPrimaryMobileQuery ? "default" : canPay && canLaunchAlipay ? "outline" : "secondary"}
+                variant={!order && !returnUrl ? "default" : canPay ? "outline" : "secondary"}
                 size="lg"
                 className={cn(
                   "checkout-query-action h-auto min-h-9 w-full rounded-lg py-1.5 text-sm font-medium",
-                  isPrimaryMobileQuery && "checkout-primary-btn",
-                  desktopQueryIsPrimary && "checkout-desktop-primary",
+                  !order && !returnUrl && "checkout-primary-btn",
                   sideBySideTerminalActions && "md:h-full",
                 )}
                 disabled={blocked}
@@ -1245,7 +1292,7 @@ export function CheckoutApp({
               </div>
             </div>
           )}
-          {display.banner_align === "left" && order && (
+          {display.banner_align === "left" && !showBrand && order && (
             <div className="checkout-banner-meta">
               <span className="checkout-banner-pill tabular-nums">{formattedAmount}</span>
               {canPay && showCountdown && (
@@ -1286,12 +1333,6 @@ export function CheckoutApp({
               <span className="truncate font-semibold text-foreground">{systemName}</span>
             </span>
           )}
-          {showBrand && (
-            <span className="hidden text-muted-foreground/60 sm:inline">//</span>
-          )}
-          <span className="hidden truncate text-[11px] uppercase tracking-wider text-muted-foreground sm:inline">
-            {canPay ? "ALIPAY_DIRECT" : state.visual}
-          </span>
         </div>
         <div className="flex shrink-0 items-center gap-2.5 tabular-nums text-[11px] text-muted-foreground">
           {showMerchantOrderNo && order.merchant_order_no && (
@@ -1300,65 +1341,65 @@ export function CheckoutApp({
             </span>
           )}
           {canPay && showCountdown && (
-            <span className="checkout-terminal-ttl">TTL {countdown}</span>
+            <time
+              className="checkout-terminal-ttl tabular-nums"
+              dateTime={order.checkout.expires_at}
+              role="timer"
+              aria-live="off"
+              data-countdown
+              data-countdown-urgent={countdownUrgent || undefined}
+            >
+              {messages.countdownPrefix}
+              {countdown}
+            </time>
           )}
         </div>
       </div>
     ) : null;
 
   const cashierRibbonElement =
-    isCashierLayout && order && (showBrand || hasOrderNumber) ? (
+    isCashierLayout && order && showBrand ? (
       <div
-        className={cn("checkout-cashier-ribbon", !showBrand && "hidden sm:flex")}
+        className="checkout-cashier-ribbon"
         {...studioTargetProps("brand")}
       >
         <div className="flex min-w-0 items-center gap-2.5">
-          {showBrand && (
-            <>
-              <span
-                className="checkout-brand-mark checkout-cashier-mark"
-                data-logo-shape={display.logo_shape}
-                aria-hidden="true"
-              >
-                {logoUrl && !logoFailed ? (
-                  <img
-                    ref={brandLogoImage}
-                    src={logoUrl}
-                    alt=""
-                    width={32}
-                    height={32}
-                    className="block size-full object-cover"
-                    data-checkout-brand-logo
-                    onError={() => setLogoFailed(true)}
-                  />
-                ) : (
-                  <WalletCards className="size-4" />
-                )}
-              </span>
-              <div className="min-w-0">
-                <p className="truncate text-sm font-semibold leading-tight text-foreground">
-                  {systemName}
-                </p>
-                {display.subtitle ? (
-                  <p className="truncate text-[11px] text-muted-foreground" data-checkout-subtitle>
-                    {display.subtitle}
-                  </p>
-                ) : (
-                  hasOrderProduct && (
-                    <p className="truncate text-[11px] text-muted-foreground">
-                      {order.product_name}
-                    </p>
-                  )
-                )}
-              </div>
-            </>
-          )}
-        </div>
-        {hasOrderNumber && (
-          <span className="hidden max-w-[11rem] truncate rounded-full border border-border/70 bg-background/70 px-2.5 py-0.5 font-mono text-[11px] text-muted-foreground sm:inline">
-            {order.merchant_order_no}
+          <span
+            className="checkout-brand-mark checkout-cashier-mark"
+            data-logo-shape={display.logo_shape}
+            aria-hidden="true"
+          >
+            {logoUrl && !logoFailed ? (
+              <img
+                ref={brandLogoImage}
+                src={logoUrl}
+                alt=""
+                width={32}
+                height={32}
+                className="block size-full object-cover"
+                data-checkout-brand-logo
+                onError={() => setLogoFailed(true)}
+              />
+            ) : (
+              <WalletCards className="size-4" />
+            )}
           </span>
-        )}
+          <div className="min-w-0">
+            <p className="truncate text-sm font-semibold leading-tight text-foreground">
+              {systemName}
+            </p>
+            {display.subtitle && (
+              <p className="truncate text-[11px] text-muted-foreground" data-checkout-subtitle>
+                {display.subtitle}
+              </p>
+            )}
+          </div>
+        </div>
+        {canPay && statusBadge ? (
+          <div className="flex shrink-0 items-center" data-checkout-status>
+            {statusBadge}
+          </div>
+        ) : null}
       </div>
     ) : null;
 
@@ -1395,11 +1436,13 @@ export function CheckoutApp({
             {display.subtitle}
           </p>
         )}
-        <span className="checkout-receipt-serial">
-          RECEIPT · {hasOrderNumber ? order.merchant_order_no.slice(-10) : "OFFICIAL"}
-        </span>
+        {hasOrderNumber && (
+          <span className={cn("checkout-receipt-serial", openPayment && "max-md:hidden")}>#{order.merchant_order_no}</span>
+        )}
       </div>
     ) : null;
+
+  const countdownInHeader = canPay && (terminalChromeElement || cashierRibbonElement);
 
   function renderPayHeader(): ReactNode {
     if (openPayment) {
@@ -1416,16 +1459,16 @@ export function CheckoutApp({
               tabIndex={-1}
               ref={heading}
               className={cn(
-                "flex items-center justify-center gap-2 text-lg leading-snug font-semibold tracking-tight outline-none",
-                useTwoColumns && "md:justify-center lg:text-xl",
+                "flex items-center justify-center gap-1.5 text-[0.8125rem] leading-snug font-medium text-muted-foreground outline-none",
+                useTwoColumns && "md:justify-center",
               )}
               data-status-heading
             >
-              <AlipayLogo className="size-7 md:size-8" />
+              <AlipayLogo className="size-4 md:size-4" />
               <span>{headingText}</span>
             </h1>
           </CardTitle>
-          {statusBadge && (
+          {statusBadge && !countdownInHeader && (
             <div className="flex shrink-0 items-center" data-checkout-status>
               {statusBadge}
             </div>
@@ -1491,7 +1534,7 @@ export function CheckoutApp({
               <span>{headingText}</span>
             </h1>
           </CardTitle>
-          {statusBadge && (
+          {statusBadge && !countdownInHeader && (
             <div className="flex shrink-0 items-center" data-checkout-status>
               {statusBadge}
             </div>
@@ -1552,7 +1595,7 @@ export function CheckoutApp({
             <Button
               type="button"
               variant="ghost"
-              className="group checkout-copy-trigger inline-flex h-auto min-h-0 min-w-0 max-w-full items-center justify-center rounded-lg border-0 bg-transparent! px-1.5 py-0.5 text-[2.25rem] leading-none font-semibold tracking-tight whitespace-nowrap tabular-nums text-foreground hover:bg-muted/60! lg:text-[2.5rem]"
+              className="group checkout-copy-trigger inline-flex h-auto min-h-0 min-w-0 max-w-full items-baseline justify-center gap-0 rounded-lg border-0 bg-transparent! px-1.5 py-0.5 text-[2.25rem] leading-none font-bold tracking-[-0.035em] whitespace-nowrap tabular-nums text-foreground hover:bg-muted/60! lg:text-[2.625rem]"
               data-payable-amount
               data-checkout-money-digits={amountIntegerDigits}
               aria-label={messages.copyAmountAria(formattedAmount)}
@@ -1566,22 +1609,22 @@ export function CheckoutApp({
               }
             >
               <span aria-hidden="true" className="w-[0.56em] shrink-0" />
-              {formattedAmount}
+              {renderCheckoutAmount(formattedAmount)}
               {copiedField === "amount" ? (
                 <Check
-                  className="ml-[0.18em] size-[0.38em] shrink-0 text-emerald-600 dark:text-emerald-400"
+                  className="ml-[0.18em] size-[0.38em] shrink-0 self-center text-emerald-600 dark:text-emerald-400"
                   aria-hidden="true"
                 />
               ) : (
                 <Copy
-                  className="ml-[0.18em] size-[0.38em] shrink-0 text-muted-foreground transition-colors group-hover:text-foreground"
+                  className="ml-[0.18em] size-[0.38em] shrink-0 self-center text-muted-foreground transition-colors group-hover:text-foreground"
                   aria-hidden="true"
                 />
               )}
             </Button>
           ) : (
             <strong
-              className="min-w-0 text-[2.25rem] leading-none font-semibold tracking-tight whitespace-nowrap tabular-nums lg:text-[2.5rem]"
+              className="min-w-0 text-[2.25rem] leading-none font-bold tracking-[-0.035em] whitespace-nowrap tabular-nums lg:text-[2.625rem]"
               data-payable-amount
               data-checkout-money-digits={amountIntegerDigits}
             >
@@ -1589,17 +1632,13 @@ export function CheckoutApp({
             </strong>
           )}
         </div>
-        {showAdjustmentDetails && (
-          <Badge
-            variant="warning"
-            className="checkout-adjustment-pill h-auto max-w-full whitespace-normal px-2.5 py-0.5 text-center text-xs leading-snug tabular-nums"
+        {customAdjustmentHint && (
+          <p
+            className="checkout-adjustment-pill text-center text-xs text-muted-foreground"
             data-checkout-amount-hint
           >
-            {messages.summary.adjustmentBadge(formattedAdjustment, checkoutMoney(order.requested_amount_cents))}
-          </Badge>
-        )}
-        {customAdjustmentHint && (
-          <p className="text-center text-xs text-muted-foreground">{customAdjustmentHint}</p>
+            {customAdjustmentHint}
+          </p>
         )}
       </div>
     );
@@ -1726,37 +1765,6 @@ export function CheckoutApp({
             </div>
           )}
         </div>}
-        {canPay && <div
-          className="flex flex-wrap items-center justify-center gap-1.5"
-          data-checkout-qr-actions
-        >
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
-            disabled={isPreview || download.busy || download.copying || state.unavailable}
-            aria-busy={download.busy || undefined}
-            onClick={download.save}
-          >
-            {download.busy ? (
-              <Spinner aria-hidden="true" data-icon="inline-start" />
-            ) : (
-              <Download aria-hidden="true" data-icon="inline-start" />
-            )}
-            {messages.qr.save}
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
-            onClick={(event) => openQrDialog(event.currentTarget)}
-          >
-            <Maximize aria-hidden="true" data-icon="inline-start" />
-            {messages.qr.zoom}
-          </Button>
-        </div>}
         <CheckoutQrDialog
           open={expanded}
           onOpenChange={setExpanded}
@@ -1793,7 +1801,7 @@ export function CheckoutApp({
     if (!showOpenInstructions) return null;
     return (
       <p
-        className="mx-auto max-w-[26rem] text-center text-xs leading-relaxed text-balance text-muted-foreground"
+        className="mx-auto max-w-[24rem] text-center text-[13px] leading-relaxed text-balance text-muted-foreground"
         data-checkout-payment-instructions
         {...studioTargetProps("instructions")}
       >
@@ -1847,7 +1855,7 @@ export function CheckoutApp({
               {renderAmountBlock()}
               {renderConfirmedGuide()}
               {showQrBlock && (
-                <div className="flex flex-col items-center gap-2">
+                <div className="flex flex-col items-center gap-3.5">
                   {renderQrBlock()}
                   {renderInstructionsBlock()}
                 </div>
@@ -1958,13 +1966,13 @@ export function CheckoutApp({
                 useTwoColumns && "md:flex-col md:items-stretch md:gap-1",
               )}
             >
-              <dt className="shrink-0 text-xs text-muted-foreground">
+              <dt className={cn("shrink-0 text-xs text-muted-foreground", useTwoColumns && "md:sr-only")}>
                 {messages.summary.product}
               </dt>
               <dd
                 className={cn(
                   "min-w-0 text-right font-medium text-foreground wrap-anywhere",
-                  useTwoColumns && "md:text-left",
+                  useTwoColumns && "md:text-left md:text-[1.25rem] md:font-semibold md:leading-snug md:tracking-[-0.02em]",
                 )}
                 data-product-name
               >
@@ -2060,11 +2068,11 @@ export function CheckoutApp({
           </div>
           <div className="checkout-breakdown-row">
             <span className="text-muted-foreground">{messages.summary.adjustment}</span>
-            <span className="checkout-breakdown-adjustment tabular-nums font-medium text-amber-700 dark:text-amber-300">
+            <span className="checkout-breakdown-adjustment tabular-nums font-medium">
               +{formattedAdjustment}
             </span>
           </div>
-          <div className="checkout-breakdown-row pt-0.5 font-semibold md:mt-1 md:border-t md:border-dashed md:border-border/70 md:pt-2 md:text-sm">
+          <div className="checkout-breakdown-row pt-0.5 font-semibold md:mt-1 md:border-t md:border-border/80 md:pt-2.5 md:text-[0.9375rem]">
             <span className="text-foreground">{messages.summary.actualPayable}</span>
             <span className="tabular-nums text-foreground">{formattedAmount}</span>
           </div>
@@ -2296,7 +2304,7 @@ export function CheckoutApp({
             data-checkout-payment
           >
             {isTerminalLayout && order && useTwoColumns && (
-              <span className="checkout-terminal-index">02 // PAYMENT_TERMINAL</span>
+              <span className="checkout-terminal-index">02 // {messages.summary.paymentHeading}</span>
             )}
             {orderedPaymentBlocks}
           </div>
@@ -2387,17 +2395,19 @@ export function CheckoutApp({
                         </div>
                       </div>
                     )}
-                    <div className="checkout-showcase-amount-hero">
-                      <span className="checkout-showcase-amount-label">{amountLabel}</span>
-                      <span className="checkout-showcase-amount-value tabular-nums">
-                        {formattedAmount}
-                      </span>
-                    </div>
+                    {!canPay && (
+                      <div className="checkout-showcase-amount-hero">
+                        <span className="checkout-showcase-amount-label">{amountLabel}</span>
+                        <span className="checkout-showcase-amount-value tabular-nums">
+                          {renderCheckoutAmount(formattedAmount)}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 )}
                 {showBannerArea && isSplitDesktop && bannerElement}
                 {isTerminalLayout && (
-                  <span className="checkout-terminal-index">01 // ORDER_MANIFEST</span>
+                  <span className="checkout-terminal-index">01 // {messages.summary.heading}</span>
                 )}
                 {useTwoColumns && !isShowcaseLayout && !isTerminalLayout && (
                   <CardHeader className="hidden min-w-0 flex-wrap items-center justify-between gap-2 md:flex md:px-0">

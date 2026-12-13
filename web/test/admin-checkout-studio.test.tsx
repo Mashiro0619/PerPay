@@ -74,7 +74,8 @@ describe("CheckoutStudio 1:1 workbench", () => {
     await user.click(screen.getByRole("tab", { name: "内容" }));
     const preview = container.querySelector("[data-preview-viewport]")!;
     expect(preview.querySelector("[data-checkout-payment-instructions]")).toHaveTextContent("¥99.01");
-    expect(preview.querySelector("[data-checkout-amount-hint]")).toHaveTextContent("¥0.01");
+    expect(preview.querySelector("[data-checkout-breakdown]")).toHaveTextContent("¥0.01");
+    expect(preview.querySelector("[data-checkout-amount-hint]")).toBeNull();
     expect(preview.querySelector("[data-countdown]")).not.toBeNull();
     expect(preview).not.toHaveTextContent("旧版");
     expect(screen.getByLabelText("尾数微调说明")).toHaveValue("旧版尾数说明");
