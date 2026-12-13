@@ -25,6 +25,19 @@ export function money(cents: number | null | undefined): string {
   return cents === null || cents === undefined ? "—" : moneyFormatter.format(cents / 100);
 }
 
+/** Keep 0% and 100% exclusive to exact endpoints. */
+export function formatPercent(part: number, total: number): string {
+  if (total <= 0 || part <= 0) return "0%";
+  if (part === total) return "100%";
+  const percent = (part / total) * 100;
+  if (percent < 1) return "<1%";
+  if (percent >= 99.5) {
+    const rounded = Math.round(percent * 10) / 10;
+    return rounded === 100 ? ">99.9%" : `${rounded}%`;
+  }
+  return `${Math.round(percent)}%`;
+}
+
 export function count(value: number): string {
   return numberFormatter.format(value);
 }
