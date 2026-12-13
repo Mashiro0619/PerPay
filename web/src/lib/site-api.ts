@@ -261,6 +261,7 @@ export function fetchWebhookDeliveries(
     created_from?: string;
     created_to?: string;
     status?: WebhookDeliveryStatus;
+    latest_only?: boolean;
     q?: string;
     sort_by?: "created_at" | "attempt_count" | "next_attempt_at";
     sort_order?: "asc" | "desc";

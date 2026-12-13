@@ -3072,6 +3072,7 @@ paths:
         - $ref: '#/components/parameters/CreatedFrom'
         - $ref: '#/components/parameters/CreatedTo'
         - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/LatestDeliveryOnly'
         - name: status
           in: query
           required: false
@@ -6531,6 +6532,7 @@ paths:
         - $ref: "#/components/parameters/CreatedFrom"
         - $ref: "#/components/parameters/CreatedTo"
         - $ref: "#/components/parameters/RequestId"
+        - $ref: '#/components/parameters/LatestDeliveryOnly'
         - name: status
           in: query
           required: false
@@ -7610,6 +7612,12 @@ components:
         type: string
         const: no-store
   parameters:
+    LatestDeliveryOnly:
+      name: latest_only
+      in: query
+      required: false
+      description: Return only the most recent generation for each event and target. Status and date filters apply to that generation.
+      schema: { type: boolean, default: false }
     CreatedFrom:
       name: created_from
       in: query

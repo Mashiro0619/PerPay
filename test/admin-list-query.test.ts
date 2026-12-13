@@ -399,6 +399,20 @@ describe("administrator global list queries", () => {
           );
         }
       const first = await get("limit=1");
+      const latest = await get("latest_only=true&limit=1");
+      assert.ok(latest.page.next_cursor);
+      assert.deepEqual((await get("latest_only=false&limit=1")).data, first.data);
+      for (const filter of [
+        "latest_only=maybe",
+        "latest_only=true&latest_only=false",
+        "latest_only=true&cursor=" + first.page.next_cursor,
+        "cursor=" + latest.page.next_cursor,
+      ]) {
+        const invalid = await f.app.request("/api/admin/v1/webhooks/deliveries?" + filter, {
+          headers: { cookie: auth.cookie },
+        });
+        assert.equal(invalid.status, 422);
+      }
       const row = first.data[0]!;
       const legacy = Buffer.from(
         "perpay:webhook-deliveries:v1\n*\n" +

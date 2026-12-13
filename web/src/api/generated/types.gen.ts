@@ -2082,6 +2082,7 @@ export type UpdateCheckoutThemeRequest = {
     description?: string | null;
     theme_config: CheckoutThemeConfig;
 };
+export type LatestDeliveryOnly = boolean;
 export type CreatedFrom = string;
 export type CreatedTo = string;
 export type RequestId = string;
@@ -3763,6 +3764,7 @@ export type ListWebhookDeliveriesData = {
         api_client_id?: string;
         created_from?: string;
         created_to?: string;
+        latest_only?: boolean;
         status?: WebhookDeliveryStatus;
         q?: string;
         sort_by?: 'created_at' | 'attempt_count' | 'next_attempt_at';
@@ -5222,6 +5224,7 @@ export type SiteListWebhookDeliveriesData = {
     query?: {
         created_from?: string;
         created_to?: string;
+        latest_only?: boolean;
         status?: WebhookDeliveryStatus;
         q?: string;
         sort_by?: 'created_at' | 'attempt_count' | 'next_attempt_at';
