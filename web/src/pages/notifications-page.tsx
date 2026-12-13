@@ -42,6 +42,7 @@ import {
   webhookEventLabel,
 } from "@/lib/labels";
 import { scopedPath } from "@/lib/scope";
+import { batchRedeliveryFeedback, canRedeliverWebhook } from "@/lib/webhook-actions";
 import {
   batchRedeliverWebhooks,
   batchRetryWebhooks,
@@ -87,7 +88,7 @@ function isRetryableRow(row: WebhookDeliverySummary): boolean {
 }
 
 function isBatchRedeliverableRow(row: WebhookDeliverySummary): boolean {
-  return !row.redelivery_blocked_reason && row.status === "DEAD_LETTER";
+  return canRedeliverWebhook(row, row.status, true);
 }
 
 function canBatchProcess(row: WebhookDeliverySummary): boolean {
@@ -267,10 +268,10 @@ export function NotificationsPage() {
     try {
       const res = await batchRetryWebhooks(siteId, retryableIds);
       toast.add({
-        title: `已提交 ${res.data.accepted_count} 条重试`,
+        title: res.data.accepted_count ? `已提交 ${res.data.accepted_count} 条重试` : "未能重试通知",
         description:
           res.data.skipped_count > 0 ? `跳过 ${res.data.skipped_count} 条不可重试记录` : undefined,
-        type: "success",
+        type: res.data.skipped_count ? "warning" : "success",
       });
       setSelected(new Set());
       await refreshOperationalData();
@@ -296,11 +297,7 @@ export function NotificationsPage() {
         reason,
         delivery_ids: sortedIds,
       });
-      toast.add({
-        title: `已安排补发 ${res.data.created_count} 条通知`,
-        description: res.data.skipped_count > 0 ? `跳过 ${res.data.skipped_count} 条` : undefined,
-        type: "success",
-      });
+      toast.add(batchRedeliveryFeedback(res.data));
       setBatchRedeliverOpen(false);
       setSelected(new Set());
       getOpKey.reset();
