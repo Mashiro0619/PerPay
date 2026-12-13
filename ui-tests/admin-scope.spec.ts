@@ -82,3 +82,22 @@ test("changing periods and searches removes stale amounts, cards and ledger rows
   }
   await expect(main).toContainText("没有匹配的流水记录");
 });
+
+test("a site beyond the first page remains searchable and keeps its own workspace label", async ({ page, manifest }) => {
+  await login(page, manifest);
+  const endpoint = manifest.origin + "/api/admin/v1/sites";
+  const sites = (await (await page.request.get(endpoint)).json()).data as { client_id: string; configuration: { name: string } }[];
+  const target = sites.find(s => s.configuration.name === "示例网站 B")!;
+  const firstPage = sites.filter(s => s !== target);
+  await page.route(u => u.pathname === "/api/admin/v1/sites" && !u.searchParams.has("q"),
+    route => route.fulfill({ json: { data: firstPage, page: { next_cursor: firstPage.at(-1)!.client_id } } }));
+  await page.goto(manifest.origin + "/admin/sites");
+  const switcher = page.locator('[aria-description="切换工作区"]').first();
+  await expect(switcher).toHaveAttribute("aria-label", /全部网站 · \d+\+/u);
+  await switcher.click();
+  await page.getByPlaceholder("搜索业务网站…").fill(target.configuration.name);
+  await page.getByRole("option").filter({ hasText: target.configuration.name }).click();
+  await expect(switcher).toHaveAttribute("aria-label", /示例网站 B 单站点/u);
+  await page.goto(manifest.origin + "/admin/sites/" + target.client_id + "/settings");
+  await expect(switcher).toHaveAttribute("aria-label", /示例网站 B 单站点/u);
+});
