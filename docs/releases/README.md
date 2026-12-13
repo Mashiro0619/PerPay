@@ -8,13 +8,13 @@
 
 <a id="当前版本"></a>
 
-## 当前开发版本与发布进度
+## 当前源码版本
 
 | 版本 | 重点 | 数据库结构版本（schema） |
 | --- | --- | --- |
 | [1.2.0](v1.2.0.md) | 自定义收银台 1:1 设计器与主题库、管理端前端重写、原生协议安全与可靠性加固、后端架构精简与缺陷修复 | 54 |
 
-1.2.0 正在准备发布。已完成的新增改动记录在[待发布变更](unreleased.md)，剩余工作和验收进度见[开发清单](../development/handoff-and-roadmap.md#120-开发清单)。
+可下载的版本以 [GitHub Releases](https://github.com/Mashiro0619/PerPay/releases) 为准。源码变更见[待发布变更](unreleased.md)，验收记录见[开发清单](../development/handoff-and-roadmap.md#发布验收)。
 
 ## 已发布版本
 
