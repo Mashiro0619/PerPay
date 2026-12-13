@@ -88,6 +88,15 @@ test.describe("admin core flows & visual verification", () => {
     await login(page, manifest);
     await waitPageReady(page);
 
+    const help = page.getByRole("button", { name: "统计说明" });
+    await help.click();
+    const definitions = page.getByRole("dialog", { name: "统计说明" });
+    await expect(definitions).toContainText("未扣除线下退款");
+    await expect(definitions).toContainText("按确认时间统计");
+    await page.keyboard.press("Escape");
+    await expect(definitions).toBeHidden();
+    await expect(help).toBeFocused();
+
     // Overview desktop light & dark
     await setTheme(page, "light");
     await expect(page.locator(".recharts-surface").first()).toBeVisible();
@@ -409,6 +418,9 @@ test.describe("admin core flows & visual verification", () => {
     await page.setViewportSize({ width: 360, height: 800 });
     await login(page, manifest);
     await waitPageReady(page);
+    const workItems = page.getByText("待处理事项", { exact: true });
+    await expect(workItems).toBeVisible();
+    expect((await workItems.boundingBox())!.height).toBeLessThanOrEqual(26);
 
     // 1. Overview: trend chart title is horizontal (never vertically crushed) and zero doc overflow
     const overviewCheck = await page.evaluate(() => {

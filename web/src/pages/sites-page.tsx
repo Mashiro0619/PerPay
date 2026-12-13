@@ -15,11 +15,7 @@ import { api, result } from "@/api/client";
 import { CopyText } from "@/components/copy-text";
 import { DataTable, type ColumnDef } from "@/components/data-table";
 import { ErrorState } from "@/components/error-state";
-import {
-  ProportionalBar,
-  ShareBar,
-  type ProportionalSegment,
-} from "@/components/micro-viz";
+import { ShareBar } from "@/components/micro-viz";
 import { PageShell } from "@/components/page-header";
 import {
   PageToolbar,
@@ -83,13 +79,6 @@ const SORT_ITEMS: ReadonlyArray<{ value: SortKey; label: string }> = [
   { value: "work_items", label: "按待处理数" },
   { value: "client_id", label: "按站点标识" },
 ];
-
-const SEGMENT_TONES = [
-  { bar: "fill-foreground", dot: "bg-foreground" },
-  { bar: "fill-foreground/65", dot: "bg-foreground/65" },
-  { bar: "fill-foreground/42", dot: "bg-foreground/42" },
-  { bar: "fill-foreground/24", dot: "bg-foreground/24" },
-] as const;
 
 function formatShareLabel(amountCents: number, totalCents: number): string {
   if (amountCents <= 0 || totalCents <= 0) return "0%";
@@ -193,48 +182,8 @@ export function SitesPage() {
   const isPaginated = totalSites > allRows.length || hasPrev || Boolean(nextCursor);
   const dirty = q !== "" || sortBy !== "amount" || statusTab !== "all";
 
-  // Stepped monochrome portfolio breakdown for top 4 sites + "其他" (only when all sites are loaded in amount order)
-  const portfolio = useMemo(() => {
-    if (isPaginated || sortBy !== "amount" || allRows.length <= 1 || totalAmount <= 0 || q.trim() !== "") {
-      return null;
-    }
-    const sorted = [...allRows]
-      .filter((r) => r.confirmed_amount_cents > 0)
-      .sort((a, b) => b.confirmed_amount_cents - a.confirmed_amount_cents);
-    if (sorted.length === 0) return null;
-    const top = sorted.slice(0, 4);
-    const topSum = top.reduce((s, r) => s + r.confirmed_amount_cents, 0);
-    const otherSum = Math.max(0, totalAmount - topSum);
-    const segments: ProportionalSegment[] = top.map((r, i) => ({
-      key: r.client_id,
-      label: r.name,
-      value: r.confirmed_amount_cents,
-      className: SEGMENT_TONES[i]!.bar,
-    }));
-    const legend: Array<{ key: string; label: string; dot: string; share: string }> = top.map(
-      (r, i) => ({
-        key: r.client_id,
-        label: r.name,
-        dot: SEGMENT_TONES[i]!.dot,
-        share: formatShareLabel(r.confirmed_amount_cents, totalAmount),
-      }),
-    );
-    if (otherSum > 0) {
-      segments.push({
-        key: "_other",
-        label: "其他站点",
-        value: otherSum,
-        className: "fill-muted-foreground/28",
-      });
-      legend.push({
-        key: "_other",
-        label: "其他",
-        dot: "bg-muted-foreground/40",
-        share: formatShareLabel(otherSum, totalAmount),
-      });
-    }
-    return { segments, legend };
-  }, [isPaginated, sortBy, allRows, totalAmount, q]);
+  // Only the amount is returned as a global total. Counts require the full set of sites.
+  const showSiteSummary = !isPaginated && allRows.length > 1 && totalAmount > 0 && !q.trim();
 
   const listColumns = useMemo<ColumnDef<SiteOverviewRow>[]>(
     () => [
@@ -519,35 +468,18 @@ export function SitesPage() {
         </div>
       </PageToolbar>
 
-      {/* Portfolio breakdown strip placed below PageToolbar so typing/sorting never shifts controls */}
-      {portfolio && (
-        <Card className="flex flex-col gap-3 px-5 py-4 shadow-xs">
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <div className="flex flex-wrap items-baseline gap-2.5 tabular-nums">
-              <span className="text-xs text-muted-foreground">近 {range} 天全部站点确认收款</span>
-              <span className="text-lg font-semibold tracking-tight text-foreground">
-                {money(totalAmount)}
-              </span>
-            </div>
-            <span className="text-xs text-muted-foreground tabular-nums">
-              共 {count(totalSites)} 个站点 · {totalSites > allRows.length ? "本页 " : ""}
-              {count(totalConfirmedCount)} 笔确认
-              {totalWorkItems > 0 ? ` · 站点待处理 ${count(totalWorkItems)} 条` : ""}
+      {showSiteSummary && (
+        <Card className="flex-row flex-wrap items-baseline justify-between gap-x-5 gap-y-1.5 px-4 py-3 text-muted-foreground tabular-nums shadow-xs sm:px-5">
+          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+            <span className="text-xs sm:text-sm">近 {range} 天全部网站确认收款</span>
+            <span className="text-lg font-semibold tracking-tight text-foreground">
+              {money(totalAmount)}
             </span>
           </div>
-          <ProportionalBar
-            segments={portfolio.segments}
-            height={8}
-            ariaLabel={`近 ${range} 天站点收款占比分布`}
-          />
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-            {portfolio.legend.map((item) => (
-              <span key={item.key} className="inline-flex max-w-[200px] items-center gap-1.5">
-                <span aria-hidden="true" className={cn("size-2 shrink-0 rounded-full", item.dot)} />
-                <span className="truncate text-foreground/90">{item.label}</span>
-                <span className="shrink-0 font-mono text-[11px] tabular-nums">{item.share}</span>
-              </span>
-            ))}
+          <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs">
+            <span>{count(totalSites)} 个网站</span>
+            <span>已确认 {count(totalConfirmedCount)} 笔</span>
+            {totalWorkItems > 0 && <span>待处理 {count(totalWorkItems)} 项</span>}
           </div>
         </Card>
       )}
@@ -583,10 +515,10 @@ export function SitesPage() {
                 </EmptyTitle>
                 <EmptyDescription>
                   {hasPrev && allRows.length === 0
-                    ? "该页数据可能已被移除，可返回上一页继续查看。"
+                    ? "请返回上一页。"
                     : allRows.length === 0 && !q
-                      ? "创建业务网站即可获取专属接口密钥与独立收银台外观。"
-                      : "当前筛选条件下没有匹配的业务网站。"}
+                      ? "先建站并绑定收款账号，再生成接口密钥。"
+                      : "试试其他关键词或重置筛选。"}
                 </EmptyDescription>
               </EmptyHeader>
               {!hasPrev && allRows.length === 0 && !q && !demoReadOnly ? (
@@ -775,7 +707,7 @@ export function SitesPage() {
                         />
                         {isSingleCard && (
                           <span className="pt-2 text-xs text-muted-foreground">
-                            异步回调：{row.notifications_enabled ? "已开启" : "未开启"}
+                            {row.notifications_enabled ? "回调已开启" : "回调未开启"}
                           </span>
                         )}
                       </div>
@@ -804,7 +736,7 @@ export function SitesPage() {
                             <DropdownMenuItem
                               onClick={() => void navigate(`${baseTo}/settings`)}
                             >
-                              基本信息与接入
+                              基本信息
                             </DropdownMenuItem>
                             <DropdownMenuItem
                               onClick={() => void navigate(`${baseTo}/settings/checkout`)}
@@ -814,7 +746,7 @@ export function SitesPage() {
                             <DropdownMenuItem
                               onClick={() => void navigate(`${baseTo}/settings/integration`)}
                             >
-                              接口与密钥
+                              接口接入
                             </DropdownMenuItem>
                           </DropdownMenuContent>
                         </DropdownMenu>
