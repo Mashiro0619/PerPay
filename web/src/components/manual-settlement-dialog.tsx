@@ -33,7 +33,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { toast } from "@/components/ui/toast";
 import { useCursorPagination } from "@/hooks/use-cursor-pagination";
-import { money, preciseDateTime, signedMoneyDelta } from "@/lib/format";
+import { money, preciseDateTime } from "@/lib/format";
 import { useOperationKey } from "@/lib/idempotency";
 import { submitManualSettlement } from "@/lib/site-api";
 import { TOOLBAR_CONTROL_CLS } from "./page-toolbar";
@@ -236,7 +236,7 @@ function SettlementForm({ source, siteId, submitting, setSubmitting, onClose }: 
     setSubmitError(null);
     try {
       await submitManualSettlement(siteId, { ...payload, financial_operation_id: getOpKey(payload) });
-      toast.add({ title: "人工关联收款已完成", type: "success" });
+      toast.add({ title: disputed ? "已重新确认收款" : "已人工确认收款", type: "success" });
       getOpKey.reset();
       onClose();
       void refreshOperationalData();
@@ -253,7 +253,7 @@ function SettlementForm({ source, siteId, submitting, setSubmitting, onClose }: 
   return (
     <>
       <DialogHeader className="min-w-0">
-        <DialogTitle>{fixedOrder ? "核对收款流水" : "选择关联订单"}</DialogTitle>
+        <DialogTitle>{!fixedOrder ? "选择关联订单" : disputed ? "重新核对收款" : "核对收款流水"}</DialogTitle>
         <DialogDescription className="wrap-anywhere">
           {fixedOrder && (
             <span className="flex flex-wrap gap-x-3">
@@ -331,10 +331,10 @@ function SettlementForm({ source, siteId, submitting, setSubmitting, onClose }: 
               <Empty>
                 <EmptyDescription>
                   {relatedId
-                    ? "这笔流水已不可关联，请核对已有关联和账本冲突，或改选其他流水。"
+                    ? "这笔流水无法关联。请检查已有收款关联和账本冲突，或改选其他流水。"
                     : view === "recommended"
-                      ? "未找到金额和付款时段都吻合的记录，可切换到「全部可选」查找。"
-                      : "没有符合条件的可选记录。"}
+                      ? "没有金额和时间都匹配的记录，请查看「全部可选」。"
+                      : "没有符合条件的记录。"}
                 </EmptyDescription>
               </Empty>
             ) : (
@@ -387,15 +387,14 @@ function SettlementForm({ source, siteId, submitting, setSubmitting, onClose }: 
               <span>原价 {money(order.requested_amount_cents)}</span>
               <span>应付 {money(order.payable_amount_cents)}</span>
               <span>实收 {money(ledger.amount_cents)}</span>
-              <span>差额 {signedMoneyDelta(delta)}</span>
+              <span>{delta < 0 ? `少收 ${money(-delta)}` : delta > 0 ? `多收 ${money(delta)}` : "金额一致"}</span>
             </AlertTitle>
             <AlertDescription className="wrap-anywhere">
               {!facts.time_window_overlap && "入账时间与订单付款时段不符。"}
-              {delta < 0 ? `少收 ${money(-delta)}。` : delta > 0 ? `多收 ${money(delta)}。` : null}
-              确认后商户查单会显示已收款，可据此发货或充值。有回调地址时还会发送收款通知。
+              确认后商户查单将看到已收款，可能立即发货或充值。已配置回调时还会发送通知。
               {disputed && <p>原收款确认已撤销，请说明重新确认的依据。</p>}
               {previousRefunds.length > 0 && (
-                <p>这笔流水的原订单已登记外部退款，请核对退款并说明改认理由。原订单号 {previousRefunds.join("、")}</p>
+                <p>原订单已登记线下退款，请核对退款并说明改认理由。原订单号 {previousRefunds.join("、")}</p>
               )}
             </AlertDescription>
           </Alert>
@@ -403,14 +402,14 @@ function SettlementForm({ source, siteId, submitting, setSubmitting, onClose }: 
 
         {facts && !stale && (
           <Field data-disabled={submitting}>
-            <FieldLabel htmlFor={reasonId}>{reasonRequired ? "核对理由（必填）" : "备注说明（可选）"}</FieldLabel>
+            <FieldLabel htmlFor={reasonId}>{reasonRequired ? "核对理由（必填）" : "备注（可选）"}</FieldLabel>
             <Input
               id={reasonId}
               required={reasonRequired}
               maxLength={512}
               value={reason}
               onChange={(e) => setReason(e.target.value)}
-              placeholder={reasonRequired ? "请说明核对过的凭证和重新确认的原因" : "可记录付款凭证和核对结果"}
+              placeholder={reasonRequired ? "填写核对依据和确认原因" : "可记录付款凭证和核对结果"}
               disabled={submitting}
             />
           </Field>
@@ -426,7 +425,7 @@ function SettlementForm({ source, siteId, submitting, setSubmitting, onClose }: 
           ) : (
             <Link2Icon data-icon="inline-start" aria-hidden="true" />
           )}
-          确认已收款
+          {disputed ? "重新确认收款" : "确认已收款"}
         </Button>
       </DialogFooter>
     </>

@@ -1,9 +1,11 @@
-import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { Component, lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   createBrowserRouter,
   Navigate,
   Outlet,
   RouterProvider,
+  useLocation,
+  useNavigationType,
   useParams,
   useRouteError,
 } from "react-router";
@@ -106,6 +108,22 @@ function RouteFallback() {
   );
 }
 
+// Same-page selections live in history too. Leave POP restoration to the
+// browser and keep the current position for filters, drawers and anchors.
+function PageScrollReset() {
+  const { pathname, hash } = useLocation();
+  const action = useNavigationType();
+  const previous = useRef(pathname);
+  useLayoutEffect(() => {
+    const changed = previous.current !== pathname;
+    previous.current = pathname;
+    if (changed && action !== "POP" && !hash && window.scrollY !== 0) {
+      window.scrollTo({ top: 0, behavior: "instant" });
+    }
+  }, [pathname, hash, action]);
+  return null;
+}
+
 function DocumentTitleSync() {
   const systemName = useSystemName();
   useEffect(() => {
@@ -201,6 +219,7 @@ function AdminLayout() {
 
   return (
     <DraftProvider>
+      <PageScrollReset />
       <AppShell>
         <Suspense fallback={<RouteFallback />}>
           <Outlet />

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { Link } from "react-router";
-import { AlertTriangleIcon, ArrowUpRightIcon, Link2Icon } from "lucide-react";
+import { DetailLink } from "@/components/detail-navigation";
+import { AlertTriangleIcon, ChevronRightIcon, Link2Icon } from "lucide-react";
 import { cn } from "cn";
 import { api, result, type AdminLedgerDetail } from "@/api/client";
 import { MAX_RECEIVED_AMOUNT_CENTS } from "../../../../src/shared/order-amount";
@@ -138,7 +138,7 @@ export function LedgerDetailView({
   const firstSettledMatch = entry.matches.find((m) => m.status === "SETTLED") ?? entry.matches[0];
 
   const actionControls = (
-    <div className="flex shrink-0 flex-wrap items-center gap-2">
+    <div className="flex min-w-0 flex-wrap items-center gap-2">
       {canManualLink && !demoReadOnly && (
         <Button size="sm" onClick={() => setManualOpen(true)}>
           <Link2Icon data-icon="inline-start" aria-hidden="true" />
@@ -149,11 +149,11 @@ export function LedgerDetailView({
         <Button
           variant="outline"
           size="sm"
-          render={<Link to={`/orders/${encodeURIComponent(firstSettledMatch.order_id)}`} />}
+          render={<DetailLink hideOnReturn to={`/orders/${encodeURIComponent(firstSettledMatch.order_id)}`} />}
           nativeButton={false}
         >
           查看关联订单
-          <ArrowUpRightIcon data-icon="inline-end" aria-hidden="true" />
+          <ChevronRightIcon data-icon="inline-end" aria-hidden="true" />
         </Button>
       )}
       <RawJsonMenu
@@ -165,11 +165,11 @@ export function LedgerDetailView({
   const inconsistencyAlert = !entry.content_consistent && (sourcesDisagree || pendingConflict) && (
     <Alert variant="destructive">
       <AlertTriangleIcon aria-hidden="true" />
-      <AlertTitle>多份拉取副本内容不一致</AlertTitle>
+      <AlertTitle>同一流水的记录不一致</AlertTitle>
       <AlertDescription>
         {pendingConflict
-          ? "这笔流水有待处理的账本冲突，请核对下方记录。"
-          : "不同来源的流水信息仍有差异，请对照下方副本和支付宝原始账单核实。"}
+          ? "请在下方「相关账本冲突」中核对差异。"
+          : "请对照支付宝原始账单核实各来源的记录。"}
       </AlertDescription>
     </Alert>
   );
@@ -267,7 +267,7 @@ export function LedgerDetailView({
                 <Button
                   variant="ghost"
                   size="xs"
-                  render={<Link to={`/orders/${encodeURIComponent(m.order_id)}`} />}
+                  render={<DetailLink returnLabel="返回订单" to={`/orders/${encodeURIComponent(m.order_id)}`} />}
                   nativeButton={false}
                 >
                   订单
@@ -276,7 +276,10 @@ export function LedgerDetailView({
                   variant="ghost"
                   size="xs"
                   render={
-                    <Link to={`/reconciliation/matches/${encodeURIComponent(m.payment_match_id)}`} />
+                    <DetailLink
+                      returnLabel="返回匹配"
+                      to={`/reconciliation/matches/${encodeURIComponent(m.payment_match_id)}`}
+                    />
                   }
                   nativeButton={false}
                 >
@@ -313,7 +316,7 @@ export function LedgerDetailView({
                 variant="outline"
                 size="xs"
                 render={
-                  <Link to={`/reconciliation/conflicts/${encodeURIComponent(c.conflict_id)}`} />
+                  <DetailLink returnLabel="返回冲突" to={`/reconciliation/conflicts/${encodeURIComponent(c.conflict_id)}`} />
                 }
                 nativeButton={false}
               >
@@ -329,9 +332,9 @@ export function LedgerDetailView({
   // Only show multi-source duplicate table when there are actually multiple pulled copies
   const sourcesSection = entry.sources.length > 1 && (
     <SectionBlock
-      title={`来源副本 · ${entry.sources.length}`}
+      title={`流水来源 · ${entry.sources.length}`}
       description={
-        sourcesDisagree ? "检测到字段差异" : "账本副本内容一致"
+        sourcesDisagree ? "内容有差异" : "内容一致"
       }
     >
       <div className="overflow-hidden rounded-lg border bg-card">
@@ -386,7 +389,7 @@ export function LedgerDetailView({
                       size="xs"
                       onClick={() =>
                         setJsonTarget({
-                          title: `来源副本 ${shortId(src.ledger_entry_id)}`,
+                          title: `来源记录 ${shortId(src.ledger_entry_id)}`,
                           value: src,
                         })
                       }
@@ -474,7 +477,7 @@ export function LedgerDetailView({
         </div>
       ) : (
         <div className="flex flex-col gap-5">
-          <div className="flex flex-col gap-3 border-b border-border/75 pb-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/75 pb-4">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-2xl font-semibold tracking-[-0.03em] text-foreground tabular-nums">
                 {amountDisplay}

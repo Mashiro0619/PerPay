@@ -1,48 +1,22 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router";
-import { ArrowUpRightIcon, ChevronDownIcon, ChevronUpIcon, XIcon } from "lucide-react";
+import { ArrowUpRightIcon, ChevronDownIcon, ChevronUpIcon, CornerUpLeftIcon, XIcon } from "lucide-react";
 import { cn } from "cn";
+import { DetailLinks, resolveDetail, useRelatedDetails } from "@/components/detail-navigation";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import {
   Sheet,
   SheetClose,
   SheetContent,
-  SheetDescription,
   SheetHeader,
-  SheetTitle,
 } from "@/components/ui/sheet";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
-/**
- * Right-side slide-over detail drawer paired with a direct full-page URL (`↗`).
- * Keeps list scroll position intact while offering instant step-through (`J`/`K`),
- * automatic body scroll reset on record change, and full-width mobile ergonomics.
- */
-export function DetailSheet({
-  open,
-  onOpenChange,
-  onOpenChangeComplete,
-  scrollResetKey,
-  title,
-  description,
-  fullPageTo,
-  fullPageState,
-  headerBadge,
-  position,
-  onPrev,
-  onNext,
-  hasPrev,
-  hasNext,
-  wide = false,
-  privateSurface = false,
-  children,
-  footer,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  onOpenChangeComplete?: (open: boolean) => void;
-  scrollResetKey?: string | number | null;
+const RelatedDetailView = lazy(() => import("@/components/related-detail-view"));
+
+interface Pane {
   title: string;
   description?: string;
   fullPageTo?: string;
@@ -53,55 +27,60 @@ export function DetailSheet({
   onNext?: () => void;
   hasPrev?: boolean;
   hasNext?: boolean;
-  wide?: boolean;
-  privateSurface?: boolean;
+  scrollResetKey?: string | number | null;
   children: ReactNode;
   footer?: ReactNode;
-}) {
+}
+
+interface DetailSheetProps extends Pane {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onOpenChangeComplete?: (open: boolean) => void;
+  wide?: boolean;
+  privateSurface?: boolean;
+}
+
+// One dialog owns focus and the backdrop. The start of the trail may also be
+// a link from the desktop work-item inspector, with no list drawer underneath.
+export function DetailSheet({
+  open,
+  onOpenChange,
+  onOpenChangeComplete,
+  wide,
+  privateSurface,
+  ...root
+}: DetailSheetProps) {
   const navigate = useNavigate();
-  const bodyRef = useRef<HTMLDivElement | null>(null);
-  const prevBtnRef = useRef<HTMLButtonElement | null>(null);
-  const nextBtnRef = useRef<HTMLButtonElement | null>(null);
-  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
-  const resetToken = scrollResetKey ?? fullPageTo ?? title;
-
-  // Retain last open content while closing so slide-out animations never flash empty placeholders ("—"),
-  // then drop the snapshot once closed so closed children are not retained in memory.
-  const liveView = {
-    title,
-    description,
-    headerBadge,
-    position,
-    fullPageTo,
-    fullPageState,
-    children,
-    footer,
-  };
-  const snapshotRef = useRef<typeof liveView | null>(null);
-  if (open) {
-    snapshotRef.current = liveView;
+  const popupRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  const descriptionId = useId();
+  const trail = useRelatedDetails();
+  const panes: Array<Pane & { key: string }> = open ? [{ ...root, key: "list" }] : [];
+  for (const to of trail) {
+    const record = resolveDetail(to);
+    if (!record) break;
+    panes.push({
+      key: `${panes.length}:${to}`,
+      title: record.title,
+      fullPageTo: to,
+      description: `来自${panes.at(-1)?.title ?? root.title}`,
+      children: (
+        <Suspense fallback={<Skeleton className="h-32 w-full" />}>
+          <RelatedDetailView detail={record} />
+        </Suspense>
+      ),
+    });
   }
-  const view = open ? liveView : (snapshotRef.current ?? liveView);
+
+  // Preserve the last view until the outer sheet finishes sliding out.
+  const visible = panes.length > 0;
+  const snapshot = useRef<typeof panes>([]);
+  if (visible) snapshot.current = panes;
+  const current = panes.at(-1);
+  const { onPrev, onNext, hasPrev, hasNext, fullPageTo, fullPageState } = current ?? {};
 
   useEffect(() => {
-    if (open && bodyRef.current) {
-      bodyRef.current.scrollTop = 0;
-    }
-  }, [open, resetToken]);
-
-  // Preserve keyboard focus if stepping onto a boundary disables the active nav button.
-  useEffect(() => {
-    if (!open) return;
-    const active = document.activeElement;
-    if (active === prevBtnRef.current && !hasPrev) {
-      (hasNext ? nextBtnRef.current : closeBtnRef.current)?.focus();
-    } else if (active === nextBtnRef.current && !hasNext) {
-      (hasPrev ? prevBtnRef.current : closeBtnRef.current)?.focus();
-    }
-  }, [open, hasPrev, hasNext]);
-
-  useEffect(() => {
-    if (!open || (!onPrev && !onNext && !fullPageTo)) return;
+    if (!visible || (!onPrev && !onNext && !fullPageTo)) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.isComposing) {
         return;
@@ -116,11 +95,12 @@ export function DetailSheet({
       ) {
         return;
       }
+      const panels = document.querySelectorAll('[data-slot="sheet-content"]');
       if (
         document.querySelector(
           '[data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="dropdown-menu-content"], [data-slot="select-content"], [data-slot="popover-content"], [data-slot="context-menu-content"]',
         ) ||
-        document.querySelectorAll('[data-slot="sheet-content"]').length > 1
+        panels[panels.length - 1] !== popupRef.current
       ) {
         return;
       }
@@ -138,40 +118,133 @@ export function DetailSheet({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, hasPrev, hasNext, onPrev, onNext, fullPageTo, fullPageState, navigate]);
+  }, [visible, hasPrev, hasNext, onPrev, onNext, fullPageTo, fullPageState, navigate]);
 
   return (
     <Sheet
-      open={open}
-      onOpenChange={onOpenChange}
-      onOpenChangeComplete={(nextOpen) => {
-        if (!nextOpen) snapshotRef.current = null;
-        onOpenChangeComplete?.(nextOpen);
+      open={visible}
+      onOpenChange={(next, details) => {
+        if (!next && trail.length) {
+          if (panes.length > 1) details.cancel();
+          void navigate(-1);
+          return;
+        }
+        onOpenChange(next);
+      }}
+      onOpenChangeComplete={(next) => {
+        if (!next) snapshot.current = [];
+        onOpenChangeComplete?.(next);
       }}
     >
       <SheetContent
+        ref={popupRef}
         side="right"
         showCloseButton={false}
+        aria-labelledby={titleId}
+        aria-describedby={descriptionId}
         data-private-surface={privateSurface ? "" : undefined}
         className={cn(
-          "flex h-full flex-col gap-0 overflow-hidden bg-popover p-0 text-popover-foreground data-[side=right]:w-full",
-          wide
-            ? "data-[side=right]:sm:max-w-2xl"
-            : "data-[side=right]:sm:max-w-[540px]",
+          "detail-stack flex-row-reverse gap-0 overflow-hidden max-w-full bg-transparent p-0 shadow-none data-[side=right]:border-l-0 data-[side=right]:w-fit data-[side=right]:sm:max-w-none",
+          wide && "detail-stack-wide",
         )}
       >
-        <SheetHeader className="flex shrink-0 flex-row items-start justify-between gap-3 border-b bg-popover px-4 py-3.5 sm:px-5">
-          <div className="flex min-w-0 flex-1 flex-col gap-1">
-            <div className="flex min-w-0 items-center gap-2">
-              <SheetTitle className="truncate text-base font-semibold tracking-tight">
-                {view.title}
-              </SheetTitle>
-              {view.headerBadge}
-            </div>
-            <SheetDescription className={view.description ? "truncate text-xs" : "sr-only"}>
-              {view.description ?? view.title}
-            </SheetDescription>
+        {snapshot.current.map((view, index, stack) => (
+          <DetailLinks.Provider
+            key={view.key}
+            value={{ root: root.fullPageTo, depth: open ? index : index + 1 }}
+          >
+            <DetailPane
+              view={view}
+              onReturn={index < stack.length - 1 ? () => void navigate(index + 1 - stack.length) : undefined}
+              titleId={titleId}
+              descriptionId={descriptionId}
+            />
+          </DetailLinks.Provider>
+        ))}
+      </SheetContent>
+    </Sheet>
+  );
+}
+
+function DetailPane({ view, onReturn, titleId, descriptionId }: {
+  view: Pane;
+  onReturn?: () => void;
+  titleId: string;
+  descriptionId: string;
+}) {
+  const active = !onReturn;
+  const { onPrev, onNext, hasPrev, hasNext } = view;
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const prevBtnRef = useRef<HTMLButtonElement>(null);
+  const nextBtnRef = useRef<HTMLButtonElement>(null);
+  const closeBtnRef = useRef<HTMLButtonElement>(null);
+  const lastFocus = useRef<HTMLElement | null>(null);
+  const resetToken = view.scrollResetKey ?? view.fullPageTo ?? view.title;
+
+  useLayoutEffect(() => {
+    if (bodyRef.current) bodyRef.current.scrollTop = 0;
+    lastFocus.current = null;
+  }, [resetToken]);
+
+  // Removing a focused control makes the dialog reclaim focus on the next
+  // frame. Restore the source link after that, without scrolling its column.
+  useEffect(() => {
+    if (!active) return;
+    const target = lastFocus.current;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        const focused = document.activeElement;
+        if (focused !== document.body && focused !== bodyRef.current?.closest('[role="dialog"]')) return;
+        const next = target?.isConnected ? target : closeBtnRef.current;
+        next?.focus({ preventScroll: true });
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [active]);
+
+  // Preserve keyboard focus if stepping onto a boundary disables the active nav button.
+  useEffect(() => {
+    if (!active) return;
+    const focused = document.activeElement;
+    if (focused === prevBtnRef.current && !hasPrev) {
+      (hasNext ? nextBtnRef.current : closeBtnRef.current)?.focus();
+    } else if (focused === nextBtnRef.current && !hasNext) {
+      (hasPrev ? prevBtnRef.current : closeBtnRef.current)?.focus();
+    }
+  }, [active, hasPrev, hasNext]);
+
+  return (
+    <section
+      data-detail-pane=""
+      data-active={active ? "" : undefined}
+      aria-label={view.title}
+      className="flex h-full min-w-0 flex-col border-l bg-popover text-popover-foreground"
+    >
+      <SheetHeader className="flex shrink-0 flex-row items-start justify-between gap-3 border-b bg-popover px-4 py-3.5 sm:px-5">
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <div className="flex min-w-0 items-center gap-2">
+            <h2 id={active ? titleId : undefined} className="truncate text-base font-semibold tracking-tight">
+              {view.title}
+            </h2>
+            {view.headerBadge}
           </div>
+          <p id={active ? descriptionId : undefined} className={view.description ? "truncate text-xs text-muted-foreground" : "sr-only"}>
+            {view.description ?? view.title}
+          </p>
+        </div>
+        {onReturn ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="shrink-0"
+            aria-label={`回到此栏，${view.title}`}
+            onClick={onReturn}
+          >
+            <CornerUpLeftIcon data-icon="inline-start" aria-hidden="true" />
+            回到此栏
+          </Button>
+        ) : (
           <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
             {view.position && view.position.total > 0 && view.position.current > 0 && (
               <span
@@ -234,7 +307,7 @@ export function DetailSheet({
                     <Link
                       to={view.fullPageTo}
                       state={view.fullPageState}
-                      aria-label="在新页面展开完整详情"
+                      aria-label="在独立页面打开"
                       className={buttonVariants({ variant: "ghost", size: "icon-sm" })}
                     />
                   }
@@ -242,7 +315,7 @@ export function DetailSheet({
                   <ArrowUpRightIcon aria-hidden="true" />
                 </TooltipTrigger>
                 <TooltipContent className="inline-flex items-center gap-1.5">
-                  <span>打开完整页</span>
+                  <span>在独立页面打开</span>
                   <Kbd>O</Kbd>
                 </TooltipContent>
               </Tooltip>
@@ -261,21 +334,27 @@ export function DetailSheet({
               <XIcon aria-hidden="true" />
             </SheetClose>
           </div>
-        </SheetHeader>
-
-        <div
-          ref={bodyRef}
-          className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-4 pt-4 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:px-5 sm:pt-5 sm:pb-[calc(1.25rem+env(safe-area-inset-bottom))]"
-        >
-          {view.children}
-        </div>
-
-        {view.footer && (
-          <div className="flex shrink-0 items-center justify-end gap-2 border-t bg-muted/50 px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:px-5">
-            {view.footer}
-          </div>
         )}
-      </SheetContent>
-    </Sheet>
+      </SheetHeader>
+
+      <div
+        ref={bodyRef}
+        tabIndex={active ? undefined : 0}
+        aria-label={active ? undefined : view.title}
+        onFocusCapture={(event) => {
+          if (active && event.currentTarget.contains(event.target)) lastFocus.current = event.target;
+        }}
+        className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-4 pt-4 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:px-5 sm:pt-5 sm:pb-[calc(1.25rem+env(safe-area-inset-bottom))]"
+      >
+        {/* Only the current record accepts actions. Keep the comparison scroller interactive. */}
+        <div inert={!active}>{view.children}</div>
+      </div>
+
+      {view.footer && (
+        <div inert={!active} className="flex shrink-0 items-center justify-end gap-2 border-t bg-muted/50 px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:px-5">
+          {view.footer}
+        </div>
+      )}
+    </section>
   );
 }

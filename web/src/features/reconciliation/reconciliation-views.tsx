@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { Link } from "react-router";
+import { DetailLink } from "@/components/detail-navigation";
 import {
   ArrowLeftRightIcon,
-  ArrowUpRightIcon,
+  ChevronRightIcon,
   CheckIcon,
   EyeIcon,
   EyeOffIcon,
@@ -207,11 +207,12 @@ export function ExceptionDetailView({
   const candidateCount = readDetailNumber(details, "candidate_count");
   const overlappingCount = readDetailNumber(details, "overlapping_settled_order_count");
   const detailReason = readDetailString(details, "reason");
+  const wasReversed = detailReason === "settlement_reversed";
   const hasDiagnosticFacts =
     checkoutStatusRaw !== null ||
     candidateCount !== null ||
     overlappingCount !== null ||
-    detailReason !== null ||
+    (detailReason !== null && !wasReversed) ||
     (differenceCents !== null && (!orderSummary || !ledgerSummary));
 
   const timeDelta =
@@ -275,11 +276,14 @@ export function ExceptionDetailView({
             {ex.resolved_at ? ` · 解决于 ${preciseDateTime(ex.resolved_at)}` : ""}
           </p>
         </div>
+        {wasReversed && (
+          <p className="text-sm text-warning-foreground">{EXCEPTION_REASON_LABEL.settlement_reversed}</p>
+        )}
         <div className="flex flex-wrap items-center gap-2 pt-1">
           {canManualSettle && (
             <Button size="sm" onClick={() => setManualExceptionId(exceptionId)}>
               <Link2Icon data-icon="inline-start" aria-hidden="true" />
-              {isDuplicatePayment ? "关联至其他订单" : "人工关联核销"}
+              {isDuplicatePayment ? "关联至其他订单" : wasReversed ? "重新核对收款" : "人工确认收款"}
             </Button>
           )}
           {!hideReminderAction &&
@@ -308,11 +312,11 @@ export function ExceptionDetailView({
             <Button
               variant="outline"
               size="sm"
-              render={<Link to={scopedPath(`/orders/${encodeURIComponent(ex.order_id)}`, siteId)} />}
+              render={<DetailLink returnLabel="返回订单" to={scopedPath(`/orders/${encodeURIComponent(ex.order_id)}`, siteId)} />}
               nativeButton={false}
             >
               查看订单
-              <ArrowUpRightIcon data-icon="inline-end" aria-hidden="true" />
+              <ChevronRightIcon data-icon="inline-end" aria-hidden="true" />
             </Button>
           )}
           {ex.ledger_entry_id && (
@@ -320,7 +324,8 @@ export function ExceptionDetailView({
               variant="outline"
               size="sm"
               render={
-                <Link
+                <DetailLink
+                  returnLabel="返回流水"
                   to={
                     siteId
                       ? scopedPath(
@@ -334,7 +339,7 @@ export function ExceptionDetailView({
               nativeButton={false}
             >
               查看流水
-              <ArrowUpRightIcon data-icon="inline-end" aria-hidden="true" />
+              <ChevronRightIcon data-icon="inline-end" aria-hidden="true" />
             </Button>
           )}
           <RawJsonMenu
@@ -343,7 +348,8 @@ export function ExceptionDetailView({
               ex.candidate_id ? (
                 <DropdownMenuItem
                   render={
-                    <Link
+                    <DetailLink
+                      returnLabel="返回候选记录"
                       to={scopedPath(
                         `/reconciliation/candidates/${encodeURIComponent(ex.candidate_id)}`,
                         siteId,
@@ -431,9 +437,9 @@ export function ExceptionDetailView({
             <MetaRow label="候选匹配数" value={`${candidateCount} 笔`} tabular />
           )}
           {overlappingCount !== null && (
-            <MetaRow label="重叠已确认订单" value={`${overlappingCount} 笔`} tabular />
+            <MetaRow label="同时段已确认订单" value={`${overlappingCount} 笔`} tabular />
           )}
-          {detailReason && (
+          {detailReason && !wasReversed && (
             <MetaRow
               label="异常说明"
               value={EXCEPTION_REASON_LABEL[detailReason] ?? detailReason}
@@ -647,7 +653,7 @@ export function ConflictDetailView({
     !conflict.details.both_recorded;
   const canAckIsolated = conflict.status === "OPEN" && !isRawVariant && !isDuplicate;
 
-  const diagnosticHint = CONFLICT_TYPE_HINT[conflict.conflict_type];
+  const diagnosticHint = conflict.status === "OPEN" ? CONFLICT_TYPE_HINT[conflict.conflict_type] : null;
   const detailReason = readDetailString(conflict.details, "reason");
 
   const handleResolve = async (reason: string) => {
@@ -727,19 +733,10 @@ export function ConflictDetailView({
     rawPage?.response_fingerprint ??
     null;
 
-  const suggestedActionText =
-    conflict.status !== "OPEN"
-      ? (CONFLICT_ACTION_LABEL[conflict.resolution_action ?? resOp?.action ?? ""] ?? "已处理")
-      : isRawVariant
-        ? "等待后续补查自动确认"
-        : isDuplicate
-          ? "核对后保留既有记录"
-          : "核对后确认隔离异常";
-
   const alertBlock = (diagnosticHint || detailReason) && (
     <Alert>
       <InfoIcon aria-hidden="true" />
-      <AlertTitle>处理说明</AlertTitle>
+      <AlertTitle>冲突说明</AlertTitle>
       <AlertDescription className="flex flex-col gap-1">
         {diagnosticHint && <span>{diagnosticHint}</span>}
         {detailReason && (
@@ -752,8 +749,7 @@ export function ConflictDetailView({
   const variantCard = isRawVariant && (existingFp || incomingFp || existingRawPageId || incomingRawPageId) && (
     <Disclosure
       variant="bordered"
-      label="拉取内容核对（摘要与页指纹）"
-      hint="同一时段两次拉取结果存在差异"
+      label="账单页编号与指纹"
     >
       <div className="flex flex-col">
         {existingRawPageId && (
@@ -797,11 +793,11 @@ export function ConflictDetailView({
           <TableRow className="hover:bg-transparent">
             <TableHead className="w-28 pl-4 text-xs sm:w-32">字段</TableHead>
             {isSingleRecordView ? (
-              <TableHead className="pr-4 text-xs">本次收到原始值</TableHead>
+              <TableHead className="pr-4 text-xs">原始值</TableHead>
             ) : (
               <>
-                <TableHead className="text-xs">本次收到新值</TableHead>
-                <TableHead className="pr-4 text-xs">已有入账旧值</TableHead>
+                <TableHead className="text-xs">本次账单</TableHead>
+                <TableHead className="pr-4 text-xs">原有记录</TableHead>
               </>
             )}
           </TableRow>
@@ -865,13 +861,13 @@ export function ConflictDetailView({
 
   const diffSection = (existing || incoming) && comparisonRows.length > 0 && (
     <SectionBlock
-      title={isSingleRecordView ? "隔离记录字段" : "逐字段差异对比"}
+      title={isSingleRecordView ? "隔离记录" : "流水对比"}
       description={
         isSingleRecordView
-          ? "该记录因格式或关键字段缺失被隔离"
+          ? undefined
           : attentionRows.length > 0
             ? `${attentionRows.length} 项差异 · ${matchingRows.length} 项一致`
-            : "当前对照字段均一致"
+            : "所比对的字段均一致"
       }
     >
       <div className="flex flex-col gap-3">
@@ -911,10 +907,10 @@ export function ConflictDetailView({
   );
 
   const rawPageSection = rawPage && (
-    <Disclosure label="拉取批次信息" defaultOpen={!existing && !incoming}>
+    <Disclosure label="查账批次" defaultOpen={!existing && !incoming}>
       <div className="rounded-lg border border-border/75 bg-muted/20 px-4 py-2.5">
         <MetaRow
-          label="时间窗口"
+          label="查账时段"
           value={`${preciseDateTime(rawPage.window_start)} 至 ${preciseDateTime(rawPage.window_end)}`}
           tabular
           wrap
@@ -939,12 +935,12 @@ export function ConflictDetailView({
   const summaryCard = (
     <div className="flex flex-col gap-3 rounded-lg border bg-card p-4 sm:p-5">
       <div className="flex flex-col">
-        <MetaRow
-          label="冲突类型"
-          value={CONFLICT_TYPE_LABEL[conflict.conflict_type] ?? conflict.conflict_type}
-        />
-        <MetaRow label="当前状态" value={<StatusPill spec={statusMeta} size="xs" />} />
-        <MetaRow label="发现时间" value={preciseDateTime(conflict.created_at)} tabular />
+        {!resOp && conflict.resolution_action && (
+          <MetaRow
+            label="处理方式"
+            value={CONFLICT_ACTION_LABEL[conflict.resolution_action] ?? conflict.resolution_action}
+          />
+        )}
         {conflict.resolved_at && (
           <MetaRow label="解决时间" value={preciseDateTime(conflict.resolved_at)} tabular />
         )}
@@ -961,7 +957,6 @@ export function ConflictDetailView({
             }
           />
         )}
-        <MetaRow label="建议处理" value={suggestedActionText} />
       </div>
       <Disclosure label="技术标识">
         <div className="flex flex-col">
@@ -1009,20 +1004,20 @@ export function ConflictDetailView({
                 ·{" "}
               </>
             )}
-            记录于 {preciseDateTime(conflict.created_at)}
+            发现于 {preciseDateTime(conflict.created_at)}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 pt-1">
           {canKeepExisting && !demoReadOnly && (
             <Button size="sm" onClick={() => setResolveAction("KEEP_EXISTING")}>
               <ShieldCheckIcon data-icon="inline-start" aria-hidden="true" />
-              保留既有记录
+              保留原流水
             </Button>
           )}
           {canAckIsolated && !demoReadOnly && (
             <Button size="sm" onClick={() => setResolveAction("ACKNOWLEDGE_ISOLATED")}>
               <CheckIcon data-icon="inline-start" aria-hidden="true" />
-              确认隔离异常
+              确认隔离
             </Button>
           )}
           {!hideReminderAction && conflict.status === "OPEN" && !demoReadOnly && (
@@ -1046,11 +1041,11 @@ export function ConflictDetailView({
             <Button
               variant="outline"
               size="sm"
-              render={<Link to={`/ledger/${encodeURIComponent(existing.ledger_entry_id)}`} />}
+              render={<DetailLink returnLabel="返回流水" to={`/ledger/${encodeURIComponent(existing.ledger_entry_id)}`} />}
               nativeButton={false}
             >
               已有流水
-              <ArrowUpRightIcon data-icon="inline-end" aria-hidden="true" />
+              <ChevronRightIcon data-icon="inline-end" aria-hidden="true" />
             </Button>
           )}
           <RawJsonMenu onInspectJson={() => setJsonOpen(true)} />
@@ -1083,17 +1078,17 @@ export function ConflictDetailView({
       <ConfirmDialog
         open={resolveAction !== null}
         onOpenChange={(open) => !open && setResolveAction(null)}
-        title={dialogResolveAction === "KEEP_EXISTING" ? "保留既有入账记录" : "确认隔离异常记录"}
+        title={dialogResolveAction === "KEEP_EXISTING" ? "保留原流水" : "确认隔离记录"}
         description={
           dialogResolveAction === "KEEP_EXISTING"
-            ? "保留账本内原有流水不变，并忽略本次拉取的重复或变动副本。"
-            : "将该异常原始记录保持隔离状态，不参与自动对账与入账。"
+            ? "保留原流水，忽略本次查到的不同记录。"
+            : "该记录将继续隔离，不入账，也不参与自动对账。"
         }
         confirmLabel="确认提交"
         pending={resolving}
         reasonLabel="核对说明"
         reasonRequired
-        reasonPlaceholder="填写核实依据，便于后续审计…"
+        reasonPlaceholder="填写核对依据…"
         onConfirm={handleResolve}
       />
 
@@ -1232,11 +1227,11 @@ export function MatchDetailView({
               variant="ghost"
               size="xs"
               className="-mr-2 text-muted-foreground hover:text-foreground"
-              render={<Link to={scopedPath(`/orders/${encodeURIComponent(m.order_id)}`, siteId)} />}
+              render={<DetailLink returnLabel="返回订单" to={scopedPath(`/orders/${encodeURIComponent(m.order_id)}`, siteId)} />}
               nativeButton={false}
             >
               打开
-              <ArrowUpRightIcon data-icon="inline-end" aria-hidden="true" />
+              <ChevronRightIcon data-icon="inline-end" aria-hidden="true" />
             </Button>
           }
         >
@@ -1259,11 +1254,11 @@ export function MatchDetailView({
               variant="ghost"
               size="xs"
               className="-mr-2 text-muted-foreground hover:text-foreground"
-              render={<Link to={ledgerTo} />}
+              render={<DetailLink returnLabel="返回流水" to={ledgerTo} />}
               nativeButton={false}
             >
               打开
-              <ArrowUpRightIcon data-icon="inline-end" aria-hidden="true" />
+              <ChevronRightIcon data-icon="inline-end" aria-hidden="true" />
             </Button>
           }
         >
@@ -1316,7 +1311,7 @@ export function MatchDetailView({
         open={reverseOpen}
         onOpenChange={setReverseOpen}
         title="撤销收款关联"
-        description="撤销后订单将标记为争议状态，流水将恢复未关联，且不能再重发成功通知。"
+        description="订单将转为「有争议」，流水解除关联。原收款通知不能再重试或补发。"
         confirmLabel="确认撤销"
         destructive
         pending={reversing}
@@ -1370,12 +1365,13 @@ export function CandidateDetailView({
           value={
             <span className="inline-flex items-center gap-2">
               <CopyText subtle value={c.order_id} label="订单 ID" truncate />
-              <Link
+              <DetailLink
+                returnLabel="返回订单"
                 to={scopedPath(`/orders/${encodeURIComponent(c.order_id)}`, siteId)}
                 className="text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
               >
                 打开
-              </Link>
+              </DetailLink>
             </span>
           }
         />
@@ -1384,7 +1380,8 @@ export function CandidateDetailView({
           value={
             <span className="inline-flex items-center gap-2">
               <CopyText subtle value={c.ledger_entry_id} label="流水 ID" truncate />
-              <Link
+              <DetailLink
+                returnLabel="返回流水"
                 to={
                   siteId
                     ? scopedPath(
@@ -1396,12 +1393,12 @@ export function CandidateDetailView({
                 className="text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
               >
                 打开
-              </Link>
+              </DetailLink>
             </span>
           }
         />
         <MetaRow label="生成时间" value={preciseDateTime(c.created_at)} tabular />
-        {c.decided_at && <MetaRow label="裁决时间" value={preciseDateTime(c.decided_at)} tabular />}
+        {c.decided_at && <MetaRow label="处理时间" value={preciseDateTime(c.decided_at)} tabular />}
       </div>
 
       {evidenceEntries.length > 0 && (
@@ -1494,7 +1491,7 @@ export function ReconciliationLedgerView({
               <Button
                 variant="outline"
                 size="xs"
-                render={<Link to={`/ledger/${encodeURIComponent(e.ledger_entry_id)}`} />}
+                render={<DetailLink returnLabel="返回流水" to={`/ledger/${encodeURIComponent(e.ledger_entry_id)}`} />}
                 nativeButton={false}
               >
                 完整流水页
@@ -1534,7 +1531,7 @@ export function ReconciliationLedgerView({
           />
         ) : candidates.length === 0 ? (
           <div className="rounded-lg border border-dashed px-4 py-6 text-center text-xs text-muted-foreground">
-            暂无系统生成的候选匹配记录。
+            暂无候选订单。
           </div>
         ) : (
           <div className="divide-y divide-border/70 overflow-hidden rounded-lg border bg-card">
@@ -1557,7 +1554,7 @@ export function ReconciliationLedgerView({
                       variant="ghost"
                       size="xs"
                       render={
-                        <Link to={scopedPath(`/orders/${encodeURIComponent(c.order_id)}`, siteId)} />
+                        <DetailLink returnLabel="返回订单" to={scopedPath(`/orders/${encodeURIComponent(c.order_id)}`, siteId)} />
                       }
                       nativeButton={false}
                     >
@@ -1567,7 +1564,8 @@ export function ReconciliationLedgerView({
                       variant="ghost"
                       size="xs"
                       render={
-                        <Link
+                        <DetailLink
+                          returnLabel="返回候选记录"
                           to={scopedPath(
                             `/reconciliation/candidates/${encodeURIComponent(c.candidate_id)}`,
                             siteId,

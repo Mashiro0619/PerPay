@@ -19,6 +19,7 @@ import {
   type AdminWorkItemTypeFilter,
 } from "@/api/client";
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import { DetailLinks, useDetailSelection, useRelatedDetails } from "@/components/detail-navigation";
 import { DetailSheet } from "@/components/detail-sheet";
 import { ErrorState } from "@/components/error-state";
 import { MultiFacetedFilter } from "@/components/faceted-filter";
@@ -150,7 +151,7 @@ function itemSummary(item: AdminWorkItem): {
     item.attempt_count > 0 ? `${item.attempt_count} 次` : null,
   ].filter(Boolean);
   return {
-    title: `${item.ended ? "已结束" : retrying ? "待重试" : "最终失败"} · ${webhookEventLabel(item.event_type)}`,
+    title: `${item.ended ? "通知已结束" : retrying ? "通知待重试" : "通知失败"} · ${webhookEventLabel(item.event_type)}`,
     tone: item.ended ? "muted" : retrying ? "warning" : "danger",
     diag: diagParts.length > 0 ? diagParts.join(" · ") : undefined,
   };
@@ -173,7 +174,7 @@ function itemScopeCaption(
   if (item.order_summary?.site_name) return item.order_summary.site_name;
   if (item.order_summary?.api_client_id) return siteName(item.order_summary.api_client_id);
   if (item.type === "LEDGER_CONFLICT" || item.type === "FINANCIAL_EXCEPTION") return "全局账本";
-  return "未关联站点";
+  return "未关联网站";
 }
 
 function isEditableElement(target: EventTarget | null): boolean {
@@ -269,7 +270,8 @@ export function WorkItemsPage() {
   const busy = busyKey !== null;
 
   const [splitKey, setSplitKey] = useState<string | null>(null);
-  const [mobileSheetKey, setMobileSheetKey] = useState<string | null>(null);
+  const [mobileSheetKey, setMobileSheetKey] = useDetailSelection();
+  const relatedOpen = useRelatedDetails().length > 0;
   const lastSplitIndexRef = useRef(0);
   const lastMobileIndexRef = useRef(0);
   const prevOwnerRef = useRef(cursorOwner);
@@ -300,7 +302,6 @@ export function WorkItemsPage() {
     paging.reset();
     setSelected(new Set());
     setIgnoreAllOpen(false);
-    setMobileSheetKey(null);
     lastSplitIndexRef.current = 0;
     lastMobileIndexRef.current = 0;
   };
@@ -310,7 +311,6 @@ export function WorkItemsPage() {
       prevOwnerRef.current = cursorOwner;
       setSelected(new Set());
       setIgnoreAllOpen(false);
-      setMobileSheetKey(null);
       lastSplitIndexRef.current = 0;
       lastMobileIndexRef.current = 0;
     }
@@ -322,12 +322,12 @@ export function WorkItemsPage() {
 
   // Promote an open mobile DetailSheet into the desktop split pane when widening viewport.
   useEffect(() => {
-    if (isDesktopSplit && mobileSheetKey) {
+    if (isDesktopSplit && mobileSheetKey && !relatedOpen) {
       setSplitKey(mobileSheetKey);
       setMobileSheetKey(null);
       shouldScrollActiveRef.current = true;
     }
-  }, [isDesktopSplit, mobileSheetKey]);
+  }, [isDesktopSplit, mobileSheetKey, relatedOpen]);
 
   const visibleTypeTabs = useMemo(
     () => (isSiteScoped ? TYPE_TABS.filter((t) => t.value !== "LEDGER_CONFLICT") : TYPE_TABS),
@@ -403,7 +403,7 @@ export function WorkItemsPage() {
 
   // Smart auto-advance: resolving/ignoring item #N selects next item (#N, or last item) instead of jumping to #0.
   useEffect(() => {
-    if (isPlaceholder) return;
+    if (isPlaceholder || query.isPending || relatedOpen) return;
     if (rows.length === 0) {
       setSplitKey(null);
       setMobileSheetKey(null);
@@ -432,7 +432,7 @@ export function WorkItemsPage() {
         lastMobileIndexRef.current = targetIdx;
       }
     }
-  }, [isPlaceholder, rows, splitKey, mobileSheetKey, isDesktopSplit]);
+  }, [isPlaceholder, query.isPending, relatedOpen, rows, splitKey, mobileSheetKey, isDesktopSplit]);
 
   // Reset right inspector scroll & scroll active row into view on keyboard step or auto-advance.
   useEffect(() => {
@@ -476,6 +476,8 @@ export function WorkItemsPage() {
       : -1;
   const mobileIndex = rawMobileIndex >= 0 ? rawMobileIndex : fallbackMobileIndex;
   const mobileItem = mobileIndex >= 0 ? rows[mobileIndex] : null;
+  const detailItem = mobileItem ?? (isDesktopSplit ? splitItem : null);
+  const detailPath = detailItem && !isPlaceholder ? workItemDetailPath(detailItem, siteId) : undefined;
 
   const siteOptions = useMemo(() => {
     const opts = sites.map((s) => ({ value: s.client_id, label: s.configuration.name }));
@@ -530,7 +532,7 @@ export function WorkItemsPage() {
         ...(!siteId ? apiSiteBodyScope(siteFilters) : {}),
         items,
       });
-      toast.add({ title: "已忽略提醒，已自动切换下一条", type: "success" });
+      toast.add({ title: "已忽略并切到下一条", type: "success" });
       getOpKey.reset();
       await refreshOperationalData();
     } catch (err) {
@@ -596,7 +598,7 @@ export function WorkItemsPage() {
         ...(!siteId ? apiSiteBodyScope(siteFilters) : {}),
         ...(q.trim() ? { q: q.trim() } : {}),
       });
-      toast.add({ title: `已忽略 ${res.data.ignored_count} 条匹配提醒`, type: "success" });
+      toast.add({ title: `已忽略 ${res.data.ignored_count} 条提醒`, type: "success" });
       getOpKey.reset();
       setIgnoreAllOpen(false);
       setSelected(new Set());
@@ -732,11 +734,11 @@ export function WorkItemsPage() {
 
   const ignoreAllScopeParts = [
     siteId
-      ? `站点「${siteName(siteId)}」`
+      ? `网站「${siteName(siteId)}」`
       : siteFilters.length === 1
-        ? `站点「${siteName(siteFilters[0])}」`
+        ? `网站「${siteName(siteFilters[0])}」`
         : siteFilters.length > 1
-          ? `站点「${siteName(siteFilters[0])}」等 ${siteFilters.length} 个网站`
+          ? `网站「${siteName(siteFilters[0])}」等 ${siteFilters.length} 个网站`
           : "全部网站",
     `分类「${visibleTypeTabs.find((t) => t.value === effectiveTypeFilter)?.label ?? "全部"}」`,
     ...(q.trim() ? [`关键词「${q.trim()}」`] : []),
@@ -871,13 +873,13 @@ export function WorkItemsPage() {
         />
       </PageToolbar>
 
-      {isPlaceholder && <p role="status" className="text-sm text-muted-foreground">正在筛选，以下为上次结果。</p>}
-      {effectiveTypeFilter === "NOTIFICATION_FAILURE" && (
-        <p className="text-xs text-muted-foreground">
-          {visibility === "ACTIVE"
-            ? "每个通知事件只看最新投递，包含等待重试和最终失败，排除已撤销或已忽略的提醒。"
-            : "仅显示已忽略的通知提醒。已结束的提醒只保留历史，不能恢复。"}
-        </p>
+      {isPlaceholder && <p role="status" className="text-sm text-muted-foreground">正在筛选，暂时显示上次结果。</p>}
+      {rows.length > 0 && !isPlaceholder && (
+        visibility === "IGNORED" ? (
+          <p className="text-xs text-muted-foreground">已结束的提醒无法恢复。</p>
+        ) : effectiveTypeFilter === "NOTIFICATION_FAILURE" && (
+          <p className="text-xs text-muted-foreground">仅显示最近一次投递失败或等待重试的通知。</p>
+        )
       )}
       {query.error && <ErrorState error={query.error} onRetry={() => void query.refetch()} />}
 
@@ -896,20 +898,12 @@ export function WorkItemsPage() {
                       ? "没有匹配的待处理事项"
                       : "没有匹配的已忽略事项"
                     : visibility === "ACTIVE"
-                      ? "暂无未忽略的待处理提醒"
-                      : "没有已忽略的事项"}
+                      ? "暂无待处理提醒"
+                      : "暂无已忽略的提醒"}
               </h2>
-              <p className="max-w-xs text-xs leading-relaxed text-muted-foreground">
-                {hasPrev
-                  ? "该页数据可能已被处理或移除，可返回上一页继续查看。"
-                  : dirty || effectiveTypeFilter !== "ALL"
-                    ? "尝试调整搜索关键词、网站或类型筛选条件。"
-                    : visibility === "ACTIVE"
-                      ? "忽略只会隐藏提醒，原来的问题可能仍未解决。"
-                      : "未结束的提醒可以恢复，已结束的提醒只保留历史。"}
-              </p>
               {visibility === "ACTIVE" && !hasPrev && !dirty && effectiveTypeFilter === "ALL" && (
                 <>
+                  <p className="text-xs text-muted-foreground">已忽略的提醒可能仍需处理。</p>
                   {!siteId && status?.ledger.last_success_at && (
                     <p className="text-xs text-muted-foreground">最近成功同步 {preciseDateTime(status.ledger.last_success_at)}</p>
                   )}
@@ -1002,7 +996,7 @@ export function WorkItemsPage() {
                     )}
                   </div>
 
-                  <div className="max-h-[calc(100dvh-16rem)] min-h-[420px] flex-1 divide-y divide-border/70 overflow-y-auto">
+                  <div className="work-items-scroll max-h-[calc(100dvh-16rem)] min-h-[420px] flex-1 divide-y divide-border/70 overflow-y-auto">
                     {query.isPending
                       ? Array.from({ length: 7 }).map((_, idx) => (
                           <div key={`wsk-${idx}`} className="flex flex-col gap-2 px-3.5 py-3">
@@ -1140,7 +1134,7 @@ export function WorkItemsPage() {
 
                 {/* Right live inspector pane (`@container` enables side-by-side Order ⇄ Ledger cards!) */}
                 <div className="@container flex min-w-0 flex-col bg-card">
-                  {isDesktopSplit && splitItem ? (
+                  {isDesktopSplit && !mobileSheetKey && splitItem ? (
                     <>
                       <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border/70 px-4">
                         <div className="flex min-w-0 items-center gap-2">
@@ -1261,7 +1255,7 @@ export function WorkItemsPage() {
                                   <Button
                                     variant="ghost"
                                     size="icon-xs"
-                                    aria-label="打开完整详情页"
+                                    aria-label="在独立页面打开"
                                     className="text-muted-foreground hover:text-foreground"
                                     render={
                                       <Link
@@ -1276,7 +1270,7 @@ export function WorkItemsPage() {
                                 <ArrowUpRightIcon aria-hidden="true" />
                               </TooltipTrigger>
                               <TooltipContent className="inline-flex items-center gap-1.5">
-                                <span>打开完整详情页</span>
+                                <span>在独立页面打开</span>
                                 <Kbd>O</Kbd>
                               </TooltipContent>
                             </Tooltip>
@@ -1285,14 +1279,16 @@ export function WorkItemsPage() {
                       </div>
                       <div
                         ref={inspectorBodyRef}
-                        className="max-h-[calc(100dvh-16rem)] flex-1 overflow-y-auto p-5"
+                        className="work-items-scroll max-h-[calc(100dvh-16rem)] flex-1 overflow-y-auto p-5"
                       >
                         {isPlaceholder ? (
                           <div className="flex flex-1 items-center justify-center py-12 text-muted-foreground">
                             <Spinner aria-hidden="true" />
                           </div>
                         ) : (
-                          renderDetailContent(splitItem)
+                          <DetailLinks.Provider value={{ root: detailPath, depth: 0 }}>
+                            {renderDetailContent(splitItem)}
+                          </DetailLinks.Provider>
                         )}
                       </div>
                     </>
@@ -1501,24 +1497,24 @@ export function WorkItemsPage() {
         open={ignoreAllOpen && !isPlaceholder}
         onOpenChange={setIgnoreAllOpen}
         title="忽略当前筛选的全部提醒"
-        description={`影响范围：${ignoreAllScopeParts.join(" · ")}${ignoreAllEstimate !== null ? `（共约 ${count(ignoreAllEstimate)} 条）` : `（当前页显示 ${rows.length} 条${hasNext ? "，含后续分页" : ""}）`}。忽略后仅隐藏待处理提醒，不修改底层订单、流水或异常状态，未结束的提醒可在「已忽略」中恢复，已结束的仅保留历史。`}
+        description={`${ignoreAllScopeParts.join(" · ")}${ignoreAllEstimate !== null ? `（共约 ${count(ignoreAllEstimate)} 条）` : `（本页 ${rows.length} 条${hasNext ? "，其他页也会忽略" : ""}）`}。只隐藏提醒，不改变订单、流水或异常状态，也不会停止重试。未结束的提醒可在「已忽略」中恢复。`}
         confirmLabel="确认全部忽略"
         destructive
         pending={busyKey === "batch-all"}
         onConfirm={handleIgnoreAll}
       />
 
-      {/* Mobile / tablet overlay DetailSheet */}
+      {/* Mobile item or a related record opened from the desktop inspector */}
       <DetailSheet
         open={mobileItem !== null && !isPlaceholder}
         onOpenChange={(open) => !open && setMobileSheetKey(null)}
         scrollResetKey={mobileSheetKey}
-        title={mobileItem ? itemSummary(mobileItem).title : "详情"}
+        title={mobileItem ? itemSummary(mobileItem).title : splitItem ? itemSummary(splitItem).title : "待处理"}
         description={mobileItem ? itemRefText(mobileItem) : undefined}
         position={
           mobileIndex >= 0 ? { current: mobileIndex + 1, total: rows.length } : null
         }
-        fullPageTo={mobileItem && !isPlaceholder ? workItemDetailPath(mobileItem, siteId) : undefined}
+        fullPageTo={detailPath}
         fullPageState={{ from: "work-items" }}
         hasPrev={!isPlaceholder && mobileIndex > 0}
         hasNext={!isPlaceholder && mobileIndex >= 0 && mobileIndex < rows.length - 1}

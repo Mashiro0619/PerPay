@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import {
@@ -17,6 +17,7 @@ import {
   type DashboardChartType,
 } from "@/api/client";
 import { CopyText } from "@/components/copy-text";
+import { useDetailSelection } from "@/components/detail-navigation";
 import { DetailSheet } from "@/components/detail-sheet";
 import { ErrorState } from "@/components/error-state";
 import { ProportionalBar, ShareBar } from "@/components/micro-viz";
@@ -161,7 +162,7 @@ export function OverviewPage() {
   const metric = parseMetric(searchParams.get("metric"));
   const tableTab = parseTab(searchParams.get("tab"), siteId);
 
-  const [activeOrderId, setActiveOrderId] = useState<string | null>(null);
+  const [activeOrderId, setActiveOrderId] = useDetailSelection();
   const lastOrderRef = useRef<AdminOrderSummary | null>(null);
 
   const updateParam = (key: string, val: string, defaultVal: string) => {
@@ -176,9 +177,7 @@ export function OverviewPage() {
     );
   };
 
-  // Clear open order drawer ONLY when switching workspace scope (not on tab click).
   useEffect(() => {
-    setActiveOrderId(null);
     lastOrderRef.current = null;
   }, [siteId]);
 

@@ -305,6 +305,46 @@ html:has([data-admin-auth]) {
   }
 }
 
+/* Keep both inbox panes native. The transparent border leaves a wider drag target. */
+@media (hover: hover) and (pointer: fine) and (forced-colors: none) {
+  .work-items-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in oklab, var(--foreground) 24%, transparent) transparent;
+  }
+
+  @supports selector(::-webkit-scrollbar) {
+    .work-items-scroll {
+      scrollbar-width: auto;
+      scrollbar-color: auto;
+    }
+
+    .work-items-scroll::-webkit-scrollbar {
+      width: 12px;
+      background: transparent;
+    }
+
+    .work-items-scroll::-webkit-scrollbar-button {
+      display: none;
+    }
+
+    .work-items-scroll::-webkit-scrollbar-thumb {
+      min-height: 32px;
+      border: 4px solid transparent;
+      border-radius: 999px;
+      background: color-mix(in oklab, var(--foreground) 22%, transparent) padding-box;
+    }
+
+    .work-items-scroll::-webkit-scrollbar-thumb:hover {
+      border-inline-width: 3px;
+      background-color: color-mix(in oklab, var(--foreground) 38%, transparent);
+    }
+
+    .work-items-scroll::-webkit-scrollbar-thumb:active {
+      background-color: color-mix(in oklab, var(--foreground) 52%, transparent);
+    }
+  }
+}
+
 /* Vertical scroll fade for tall popovers (e.g., workspace switcher list) */
 @property --vfade-start {
   syntax: "<length>";
@@ -605,4 +645,73 @@ html:has([data-admin-auth]) {
 }
 .studio-block-row[data-drop-position="after"]::after {
   bottom: -4px;
+}
+
+/* Keep the most recent detail on the left. Keep older records mounted
+   so revealing a previous column preserves its disclosures and scroll position. */
+.detail-stack {
+  --detail-width: min(540px, 100vw);
+}
+
+.detail-stack > [data-detail-pane] {
+  width: var(--detail-width);
+}
+
+.detail-stack > [data-detail-pane]:not([data-active]) {
+  background-color: var(--card);
+}
+
+.detail-stack > [data-detail-pane]:not([data-active]) [inert] {
+  opacity: .85;
+}
+
+/* Preserve the column's geometry and reading position in comparison mode. */
+.detail-stack > [data-detail-pane]:not([data-active]) [inert] :is(
+  [data-slot="button"]:not(.admin-copy-inline),
+  [data-slot="dropdown-menu-trigger"]
+) {
+  visibility: hidden;
+}
+
+.detail-stack-wide > [data-detail-pane]:only-child {
+  width: min(672px, 100vw);
+}
+
+@media (1024px <= width < 1700px) {
+  .detail-stack {
+    --detail-width: min(540px, (100vw - 80px) / 2);
+  }
+}
+
+@media (width < 1024px) {
+  .detail-stack > [data-detail-pane]:nth-last-child(n+2) {
+    display: none;
+  }
+}
+
+@media (width < 1700px) {
+  .detail-stack > [data-detail-pane]:nth-last-child(n+3) {
+    display: none;
+  }
+}
+
+.detail-stack > [data-detail-pane]:nth-last-child(n+4) {
+  display: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .detail-stack > [data-detail-pane]:not(:first-child) {
+    animation: detail-open var(--motion-base) var(--motion-ease-enter) backwards;
+  }
+
+  @keyframes detail-open {
+    from {
+      translate: 100% 0;
+      clip-path: inset(0 100% 0 0);
+    }
+    to {
+      translate: 0 0;
+      clip-path: inset(0);
+    }
+  }
 }

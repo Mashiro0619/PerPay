@@ -140,7 +140,9 @@ export function DataTable<T>({
   renderMobileActions,
   selectedIds,
   onSelectionChange,
+  wideTable = false,
   isRowSelectable,
+  rowSelectionLabel,
   sortBy,
   sortOrder,
   onSortChange,
@@ -148,7 +150,7 @@ export function DataTable<T>({
   footerSummary,
   showSinglePageCount = false,
   emptyTitle = "暂无记录",
-  emptyDescription = "当前筛选条件下没有匹配的数据。",
+  emptyDescription,
   emptyAction,
   tableLabel,
   rowClassName,
@@ -169,7 +171,9 @@ export function DataTable<T>({
   renderMobileActions?: (row: T, index: number) => ReactNode;
   selectedIds?: ReadonlySet<string>;
   onSelectionChange?: (next: Set<string>) => void;
+  wideTable?: boolean;
   isRowSelectable?: (row: T) => boolean;
+  rowSelectionLabel?: (row: T) => string;
   sortBy?: string;
   sortOrder?: "asc" | "desc";
   onSortChange?: (sortKey: string) => void;
@@ -215,6 +219,9 @@ export function DataTable<T>({
       .map(getRowId);
   }, [rows, selectable, isRowSelectable, getRowId]);
 
+  const selectAllLabel = isRowSelectable
+    ? `全选本页可处理的 ${selectableRowIds.length} 条`
+    : `全选当前页（${selectableRowIds.length}）`;
   const allSelected =
     selectable &&
     selectableRowIds.length > 0 &&
@@ -360,9 +367,7 @@ export function DataTable<T>({
                 <InboxIcon aria-hidden="true" />
               </EmptyMedia>
               <EmptyTitle>{pagedEmpty ? "当前页已无记录" : emptyTitle}</EmptyTitle>
-              <EmptyDescription>
-                {pagedEmpty ? "可返回上一页或回到首页查看其余记录。" : emptyDescription}
-              </EmptyDescription>
+              {!pagedEmpty && emptyDescription && <EmptyDescription>{emptyDescription}</EmptyDescription>}
             </EmptyHeader>
             {pagedEmpty && pagination ? (
               <EmptyContent className="flex flex-row items-center justify-center gap-2">
@@ -387,12 +392,12 @@ export function DataTable<T>({
 
   return (
     <div className={cn("flex flex-col gap-3", className)}>
-      {/* Desktop table (>= lg, so 768px portrait tablets get readable cards) */}
+      {/* Wide audit rows need room for the request path even with the sidebar open. */}
       <div
         ref={tableContainerRef}
         className={cn(
           "relative overflow-hidden rounded-lg border bg-card",
-          renderMobileCard && "hidden lg:block",
+          renderMobileCard && (wideTable ? "hidden @min-[56rem]/main:block" : "hidden lg:block"),
         )}
       >
         {isFetching && !loading && (
@@ -411,7 +416,8 @@ export function DataTable<T>({
                     indeterminate={someSelected}
                     disabled={loading || selectableRowIds.length === 0}
                     onCheckedChange={toggleAll}
-                    aria-label="全选当前页"
+                    aria-label={selectAllLabel}
+                    title={selectAllLabel}
                   />
                 </TableHead>
               )}
@@ -563,12 +569,13 @@ export function DataTable<T>({
                             shiftHeldRef.current = e.shiftKey;
                           }}
                         >
-                          <Checkbox
-                            checked={Boolean(isChecked)}
-                            disabled={!rowCanSelect}
-                            onCheckedChange={() => toggleOne(id)}
-                            aria-label="选择此行"
-                          />
+                          {rowCanSelect && (
+                            <Checkbox
+                              checked={Boolean(isChecked)}
+                              onCheckedChange={() => toggleOne(id)}
+                              aria-label={rowSelectionLabel?.(row) ?? "选择此行"}
+                            />
+                          )}
                         </TableCell>
                       )}
                       {visibleColumns.map((col, cIdx) => {
@@ -598,9 +605,8 @@ export function DataTable<T>({
         </Table>
       </div>
 
-      {/* Mobile & portrait-tablet card list (< lg) */}
       {renderMobileCard && (
-        <div className="relative flex flex-col gap-2 lg:hidden">
+        <div className={cn("relative flex flex-col gap-2", wideTable ? "@min-[56rem]/main:hidden" : "lg:hidden")}>
           {isFetching && !loading && (
             <div
               aria-hidden="true"
@@ -614,9 +620,9 @@ export function DataTable<T>({
                   checked={allSelected}
                   indeterminate={someSelected}
                   onCheckedChange={toggleAll}
-                  aria-label="全选当前页"
+                  aria-label={selectAllLabel}
                 />
-                <span className="tabular-nums">全选当前页（{selectableRowIds.length}）</span>
+                <span className="tabular-nums">{selectAllLabel}</span>
               </label>
               {selectedIds && selectedIds.size > 0 && (
                 <span className="font-medium text-foreground tabular-nums">
@@ -660,13 +666,12 @@ export function DataTable<T>({
                     )}
                   >
                     <div className="flex items-stretch">
-                      {selectable && (
+                      {selectable && rowCanSelect && (
                         <div className="flex shrink-0 items-start pt-3.5 pr-2.5 pl-3.5">
                           <Checkbox
                             checked={Boolean(isChecked)}
-                            disabled={!rowCanSelect}
                             onCheckedChange={() => toggleOne(id)}
-                            aria-label="选择此记录"
+                            aria-label={rowSelectionLabel?.(row) ?? "选择此记录"}
                           />
                         </div>
                       )}
@@ -681,7 +686,7 @@ export function DataTable<T>({
                           }}
                           className={cn(
                             "flex h-auto min-w-0 flex-1 flex-col items-stretch justify-start rounded-none border-0 py-3.5 pr-3.5 text-left font-normal whitespace-normal hover:bg-muted/30 active:bg-muted/55 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                            selectable ? "pl-0" : "pl-3.5",
+                            selectable && rowCanSelect ? "pl-0" : "pl-3.5",
                           )}
                         >
                           {renderMobileCard(row, idx)}

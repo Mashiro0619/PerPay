@@ -27,7 +27,14 @@ async function setTheme(page: Page, mode: "light" | "dark") {
   await page.evaluate((m) => {
     (window as Window & { perpayTheme?: { setPreference: (v: "light" | "dark") => void } }).perpayTheme?.setPreference(m);
   }, mode);
-  await page.waitForTimeout(80);
+  await expect(page.locator("html")).toHaveAttribute("data-theme", mode);
+  // A theme change can update the sidebar background before its text finishes transitioning.
+  await page.evaluate(async () => {
+    const colors = document.getAnimations().filter(
+      (animation) => animation instanceof CSSTransition && animation.transitionProperty.includes("color"),
+    );
+    await Promise.allSettled(colors.map((animation) => animation.finished));
+  });
 }
 
 async function waitPageReady(page: Page) {
@@ -117,11 +124,11 @@ test.describe("admin core flows & visual verification", () => {
     await page.locator("table tbody tr").first().click();
     const sheet = page.locator('[data-slot="sheet-content"]');
     await expect(sheet).toBeVisible();
-    await expect(sheet.getByRole("link", { name: "在新页面展开完整详情" })).toBeVisible();
+    await expect(sheet.getByRole("link", { name: "在独立页面打开" })).toBeVisible();
     await page.waitForTimeout(180);
     await capture(page, "04-order-sheet-desktop-light");
 
-    await sheet.getByRole("link", { name: "在新页面展开完整详情" }).click();
+    await sheet.getByRole("link", { name: "在独立页面打开" }).click();
     await waitPageReady(page);
     expect(page.url()).toContain("/admin/orders/");
     await capture(page, "05-order-detail-desktop-light", true);
