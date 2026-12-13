@@ -18,11 +18,13 @@ function setMeta(name: string, content: string) {
 
 afterEach(() => {
   delete document.documentElement.dataset.perpayDemo;
+  document.querySelector('meta[name="perpay-system-name"]')?.remove();
   window.history.replaceState({}, "", "/");
 });
 
 describe("admin auth & first-run setup flows", () => {
-  it("renders login screen with data-admin-auth when unauthenticated", async () => {
+  it("shows the configured system name on the private login surface", async () => {
+    setMeta("perpay-system-name", "小满商店");
     setMeta("perpay-initialized", "true");
     vi.spyOn(api, "getAdministratorSession").mockResolvedValue({
       data: undefined,
@@ -38,7 +40,7 @@ describe("admin auth & first-run setup flows", () => {
     );
 
     expect(await screen.findByRole("heading", { name: "登录控制台" })).toBeInTheDocument();
-    expect(document.querySelector("[data-admin-auth]")).not.toBeNull();
+    expect(screen.getByText("小满商店").closest("[data-admin-auth]")).not.toBeNull();
   });
 
   it("validates empty login password without calling API", async () => {
@@ -61,6 +63,7 @@ describe("admin auth & first-run setup flows", () => {
     await userEvent.click(screen.getByRole("button", { name: "登录" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent("请输入管理员密码");
+    expect(screen.getByLabelText("管理员密码")).toHaveAccessibleDescription("请输入管理员密码。");
     expect(loginSpy).not.toHaveBeenCalled();
   });
 
@@ -232,7 +235,7 @@ describe("admin auth & first-run setup flows", () => {
       </QueryClientProvider>,
     );
 
-    expect(await screen.findByText(/只读演示实例/)).toBeInTheDocument();
+    expect(await screen.findByText(/只读演示，可查看数据，不能修改/)).toBeInTheDocument();
   });
 
   it("routes site-scoped CSV order exports through the site-scoped endpoint", async () => {
