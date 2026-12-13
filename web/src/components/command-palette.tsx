@@ -32,7 +32,7 @@ import {
 } from "@/components/ui/command";
 import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
-import { useWorkspace } from "@/context/workspace";
+import { useSiteOptions, useWorkspace } from "@/context/workspace";
 import { resourceIdPattern, shortId } from "@/lib/format";
 import { MANUAL_SCAN_UNAVAILABLE_LABEL } from "@/lib/labels";
 import { scopedPath, siteBasePath, switchScopePath } from "@/lib/scope";
@@ -43,7 +43,6 @@ export function CommandPalette() {
   const { demoReadOnly } = useAuth();
   const {
     siteId,
-    sites,
     status,
     workItemCount,
     commandOpen,
@@ -68,6 +67,7 @@ export function CommandPalette() {
   };
 
   const trimmed = query.trim();
+  const { options: sites } = useSiteOptions(commandOpen ? trimmed : "");
   const normalizedUuid = trimmed.toLowerCase();
   const isUuid = resourceIdPattern.test(normalizedUuid);
 

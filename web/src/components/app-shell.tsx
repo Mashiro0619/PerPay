@@ -77,7 +77,7 @@ import {
 } from "@/components/ui/sidebar";
 import { useAuth } from "@/context/auth";
 import { useDraftNavigation } from "@/context/drafts";
-import { useWorkspace } from "@/context/workspace";
+import { useSiteOptions, useWorkspace } from "@/context/workspace";
 import { shortId, shortcutLabel } from "@/lib/format";
 import { scopedPath, siteBasePath, stripSiteScope, switchScopePath } from "@/lib/scope";
 import { getSystemHealthBadges } from "@/lib/system-health";
@@ -257,11 +257,14 @@ function WorkspaceBrandSwitcher() {
   const navigate = useNavigate();
   const systemName = useSystemName();
   const { demoReadOnly } = useAuth();
-  const { siteId, activeSite, sites } = useWorkspace();
+  const { siteId, activeSite, sites, sitesLoaded, sitesHasMore } = useWorkspace();
   const { isMobile, state, setOpenMobile } = useSidebar();
   const [open, setOpen] = useState(false);
   const cmdRef = useRef<HTMLDivElement | null>(null);
   const searchable = sites.length > 5;
+  const [search, setSearch] = useState("");
+  const { options, loading, failed } = useSiteOptions(open ? search : "");
+  const siteCount = sitesLoaded ? `${sites.length}${sitesHasMore ? "+" : ""}` : "—";
   const collapsed = state === "collapsed" && !isMobile;
 
   const selectScope = (nextSiteId: string | null) => {
@@ -270,15 +273,15 @@ function WorkspaceBrandSwitcher() {
     void navigate(switchScopePath(location.pathname, nextSiteId));
   };
 
-  const brandLabel = activeSite ? activeSite.configuration.name : systemName;
-  const brandSubtitle = activeSite
-    ? activeSite.configuration.accepting_orders
-      ? "单站点 · 接单中"
-      : "单站点 · 已暂停"
-    : `全部网站 · ${sites.length}`;
+  const brandLabel = activeSite?.configuration.name ?? (siteId ? shortId(siteId) : systemName);
+  const brandSubtitle = !siteId
+    ? `全部网站 · ${siteCount}`
+    : !activeSite
+      ? "单站点"
+      : activeSite.configuration.accepting_orders ? "单站点 · 接单中" : "单站点 · 已暂停";
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={setOpen} onOpenChangeComplete={(next) => { if (!next) setSearch(""); }}>
       <Tooltip disabled={!collapsed || open}>
         <TooltipTrigger
           render={
@@ -325,13 +328,13 @@ function WorkspaceBrandSwitcher() {
           tabIndex={searchable ? undefined : -1}
           className="rounded-none! bg-transparent p-0"
         >
-          {searchable && <CommandInput variant="flush" placeholder="搜索业务网站…" />}
+          {searchable && <CommandInput variant="flush" placeholder="搜索业务网站…" value={search} onValueChange={setSearch} maxLength={128} />}
           <CommandList
             aria-label="工作区列表"
             className="admin-vscroll-fade max-h-[min(21rem,max(6rem,calc(var(--available-height)-7rem)))] pb-1"
           >
             <CommandEmpty className="py-5 text-xs text-muted-foreground">
-              未找到匹配的网站
+              {loading ? "正在搜索…" : failed ? "搜索失败，请重试" : "未找到匹配的网站"}
             </CommandEmpty>
             <CommandGroup className="p-1">
               <CommandItem
@@ -344,7 +347,7 @@ function WorkspaceBrandSwitcher() {
                 </span>
                 <span className="min-w-0 flex-1 truncate font-medium">全部网站</span>
                 <span className="rounded bg-foreground/[0.06] px-1.5 py-0.5 font-mono text-[11px] leading-none text-muted-foreground tabular-nums">
-                  {sites.length}
+                  {siteCount}
                 </span>
                 <span className="flex size-4 shrink-0 items-center justify-center">
                   {siteId === null && (
@@ -353,14 +356,14 @@ function WorkspaceBrandSwitcher() {
                 </span>
               </CommandItem>
             </CommandGroup>
-            {sites.length > 0 && (
+            {options.length > 0 && (
               <>
                 <CommandSeparator className="mx-0 bg-border/70" />
                 <CommandGroup
-                  heading={`业务网站 · ${sites.length}`}
+                  heading="业务网站"
                   className="p-1 **:[[cmdk-group-heading]]:px-2 **:[[cmdk-group-heading]]:pt-1.5 **:[[cmdk-group-heading]]:pb-1 **:[[cmdk-group-heading]]:text-[11px] **:[[cmdk-group-heading]]:font-medium **:[[cmdk-group-heading]]:text-muted-foreground/80"
                 >
-                  {sites.map((site) => {
+                  {options.map((site) => {
                     const active = siteId === site.client_id;
                     return (
                       <CommandItem

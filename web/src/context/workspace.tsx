@@ -149,7 +149,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     });
   }, [sitesQuery.data]);
   const siteMap = useMemo(() => new Map(sites.map((s) => [s.client_id, s])), [sites]);
-  const activeSite = siteId ? (siteMap.get(siteId) ?? null) : null;
+  const listedSite = siteId ? siteMap.get(siteId) : undefined;
+  const currentSiteQuery = useQuery({
+    queryKey: ["site", siteId],
+    enabled: enabled && !!siteId && !listedSite && (sitesHasMore || sitesQuery.isError),
+    queryFn: ({ signal }) => result(api.getSite({ path: { clientId: siteId! }, signal })),
+    staleTime: 30_000,
+  });
+  const activeSite = listedSite ?? currentSiteQuery.data?.data ?? null;
   const accounts = useMemo(
     () => statusQuery.data?.data.alipay_accounts ?? [],
     [statusQuery.data],
@@ -158,9 +165,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const siteName = useCallback(
     (id: string | null | undefined) => {
       if (!id) return "—";
+      if (activeSite?.client_id === id) return activeSite.configuration.name;
       return siteMap.get(id)?.configuration.name ?? shortId(id);
     },
-    [siteMap],
+    [activeSite, siteMap],
   );
 
   const refetchStatusFn = statusQuery.refetch;
@@ -250,4 +258,39 @@ export function useWorkspace(): WorkspaceContextValue {
   const ctx = useContext(WorkspaceContext);
   if (!ctx) throw new Error("useWorkspace must be used inside WorkspaceProvider");
   return ctx;
+}
+
+// Small workspaces use local command filtering. Only search the server for a truncated list.
+export function useSiteOptions(search: string) {
+  const { sites, sitesHasMore, activeSite } = useWorkspace();
+  const term = sitesHasMore ? search.trim() : "";
+  const [q, setQ] = useState("");
+  useEffect(() => {
+    if (!term) {
+      setQ("");
+      return;
+    }
+    const timer = window.setTimeout(() => setQ(term), 200);
+    return () => window.clearTimeout(timer);
+  }, [term]);
+  const remote = useQuery({
+    queryKey: [...sitesKey, "search", q],
+    enabled: !!q && q === term && q.length <= 128,
+    queryFn: ({ signal }) => result(api.listSites({ query: { q, limit: 100 }, signal })),
+    staleTime: 30_000,
+  });
+  const searching = !!term && term.length <= 128;
+  const options = useMemo(() => {
+    const byId = new Map(sites.map((site) => [site.client_id, site]));
+    if (activeSite) byId.set(activeSite.client_id, activeSite);
+    if (searching && q === term) {
+      for (const site of remote.data?.data ?? []) byId.set(site.client_id, site);
+    }
+    return [...byId.values()];
+  }, [activeSite, sites, searching, term, q, remote.data]);
+  return {
+    options,
+    loading: searching && (term !== q || remote.isPending),
+    failed: searching && term === q && remote.isError,
+  };
 }

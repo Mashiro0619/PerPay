@@ -55,7 +55,7 @@ export function MobileBottomNav() {
   const navigate = useNavigate();
   const { logout } = useAuth();
   const { allowNextNavigation } = useDraftNavigation();
-  const { siteId, activeSite, sites, status, workItemCount } = useWorkspace();
+  const { siteId, activeSite, sites, sitesHasMore, status, workItemCount } = useWorkspace();
   const [moreOpen, setMoreOpen] = useState(false);
   const workspaceScrollRef = useScrollFade<HTMLDivElement>();
 
@@ -208,6 +208,12 @@ export function MobileBottomNav() {
                   {siteId === null && <CheckIcon data-icon="inline-start" aria-hidden="true" />}
                   全部网站
                 </Button>
+                {sitesHasMore && (
+                  <Button type="button" size="xs" variant="outline" className="shrink-0"
+                    onClick={() => { setMoreOpen(false); void navigate("/sites"); }}>
+                    查找网站
+                  </Button>
+                )}
                 {sites.map((site) => {
                   const active = siteId === site.client_id;
                   return (
