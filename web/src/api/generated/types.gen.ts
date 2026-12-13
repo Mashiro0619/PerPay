@@ -5617,6 +5617,7 @@ export type ListSiteOverviewData = {
     path?: never;
     query?: {
         q?: string;
+        accepting_orders?: boolean;
         range?: 7 | 30 | 90;
         limit?: number;
         sort_by?: 'client_id' | 'amount' | 'work_items';
@@ -5633,6 +5634,7 @@ export type ListSiteOverviewResponses = {
     200: {
         total_confirmed_amount_cents?: number;
         total_sites?: number;
+        total_accepting_sites?: number;
         data: Array<{
             client_id: string;
             api_client_id?: string;

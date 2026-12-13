@@ -7382,6 +7382,11 @@ paths:
           schema:
             type: string
             maxLength: 128
+        - name: accepting_orders
+          in: query
+          description: 按接单状态筛选网站，先筛选再分页。省略时返回所有状态。
+          schema:
+            type: boolean
         - name: range
           in: query
           schema:
@@ -7425,11 +7430,15 @@ paths:
                   total_confirmed_amount_cents:
                     type: integer
                     minimum: 0
-                    description: 相同 period 内所有未删除网站的区间实收合计，包含暂停接单或关闭通知的网站，不受搜索、游标或分页影响；无实收时为 0，空页同样返回。
+                    description: 相同周期内所有未删除网站的区间实收合计，不受筛选或分页影响。无实收时为 0，空页同样返回。
                   total_sites:
                     type: integer
                     minimum: 0
-                    description: 当前所有未删除网站的总数，不受搜索、游标或分页影响；空页同样返回。
+                    description: 当前所有未删除网站的总数，不受筛选或分页影响。空页同样返回。
+                  total_accepting_sites:
+                    type: integer
+                    minimum: 0
+                    description: 当前所有未删除且接单中的网站总数，不受筛选或分页影响。
                   data:
                     type: array
                     items:
