@@ -286,7 +286,7 @@ export function AccountDetailPage() {
       const decoded = await decodeQrImage(file, controller.signal);
       if (controller.signal.aborted || activeIdRef.current !== targetAccountId) return;
       setCodePayload(decoded);
-      toast.add({ title: "已识别收款码内容，记得保存更改", type: "success" });
+      toast.add({ title: "已识别收款码，请保存更改", type: "success" });
     } catch (err) {
       if (controller.signal.aborted || activeIdRef.current !== targetAccountId) return;
       toast.add({
@@ -700,7 +700,7 @@ export function AccountDetailPage() {
           <Alert variant="destructive">
             <AlertTitle>旧版沙箱账号已停止支持</AlertTitle>
             <AlertDescription>
-              当前版本仅支持支付宝正式环境账号。请新建正式环境收款账号并将业务网站迁移过去，本记录仅供历史查阅。
+              此账号仅供查阅。请添加正式收款账号，并重新绑定网站。
             </AlertDescription>
           </Alert>
         )}
@@ -748,7 +748,6 @@ export function AccountDetailPage() {
         <div className="flex flex-col border-t border-border/75 pt-4">
           <SettingsSectionRow
             title="账号信息"
-            description="配置开放平台应用 ID 及启用状态。"
           >
             <FieldGroup>
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -783,7 +782,7 @@ export function AccountDetailPage() {
                     启用该账号
                   </FieldLabel>
                   <span className="text-xs text-muted-foreground">
-                    停用后不再分配新订单且暂停定时查账
+                    停用后暂停自动查账，不再分配新订单。
                   </span>
                 </div>
                 <Switch
@@ -798,7 +797,7 @@ export function AccountDetailPage() {
 
           <SettingsSectionRow
             title="个人收款码"
-            description="上传支付宝收款码图片自动识别，或直接粘贴 qr.alipay.com 链接。"
+            description="上传收款码图片，或粘贴 qr.alipay.com 链接。"
           >
             <Field data-invalid={Boolean(qrValidationError) || undefined}>
               <FieldLabel htmlFor="ac-qr">收款码链接</FieldLabel>
@@ -874,7 +873,7 @@ export function AccountDetailPage() {
             title="应用密钥与验签"
             description={
               <>
-                私钥加密存储在本地服务端，不回显明文。
+                私钥加密保存在服务器，无法查看原文。
                 <a
                   href={alipayApplicationUrl(appId || account.app_id)}
                   target="_blank"
@@ -1065,17 +1064,17 @@ export function AccountDetailPage() {
 
                 {!account.application_public_key && !demoReadOnly && (
                   <Field>
-                    <FieldLabel htmlFor="ac-priv">或手动导入已有应用私钥（可选）</FieldLabel>
+                    <FieldLabel htmlFor="ac-priv">导入应用私钥（可选）</FieldLabel>
                     <Textarea
                       id="ac-priv"
                       rows={3}
                       value={privateKey}
                       disabled={inputDisabled}
                       onChange={(e) => setPrivateKey(e.target.value)}
-                      placeholder="仅首次配置时支持直接导入私钥；已有密钥请使用上方「更换密钥对」"
+                      placeholder="粘贴已有应用私钥"
                       className="font-mono text-xs"
                     />
-                    <FieldDescription>提交后将加密存储，界面不再回显私钥明文。</FieldDescription>
+                    <FieldDescription>仅首次配置可导入。更换私钥请用「更换密钥对」。</FieldDescription>
                   </Field>
                 )}
               </FieldGroup>
@@ -1112,7 +1111,7 @@ export function AccountDetailPage() {
                   <span className="text-xs text-muted-foreground">
                     {account.deletable
                       ? "删除后无法恢复，本地加密私钥将一并销毁。"
-                      : "请先在已绑定网站解除路由引用并等待未完成业务结束。"}
+                      : "请先在各网站解绑此账号，等待相关业务处理完毕。"}
                   </span>
                 </div>
                 <Button
@@ -1180,7 +1179,7 @@ export function AccountDetailPage() {
             <DialogHeader className="min-w-0 pr-8">
               <DialogTitle className="leading-snug">验证并启用新应用密钥</DialogTitle>
               <DialogDescription>
-                服务端将使用新私钥向支付宝发起验签测试；验证通过后才会切换，失败不影响当前收款。
+                验证通过后才会切换密钥。验证失败时，PerPay 继续使用原密钥。
               </DialogDescription>
             </DialogHeader>
             <Field>
@@ -1246,7 +1245,7 @@ export function AccountDetailPage() {
             if (!open) setRotateKeyTarget(null);
           }}
           title="更换应用密钥对"
-          description="系统将先生成一组待启用新密钥，当前线上收款不会中断。你需要将新应用公钥上传至支付宝开放平台，再点击「验证并启用」完成切换。"
+          description="生成后，请先将新应用公钥上传至支付宝开放平台，再点「验证并启用」。在此之前，PerPay 仍使用原密钥。"
           confirmLabel="生成新密钥"
           pending={keyAction === "rotate"}
           onConfirm={handleStartRotateKey}

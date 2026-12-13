@@ -100,7 +100,7 @@ const OFFSET_CENT_PRESETS = [5, 10, 20, 50] as const;
 
 const MODE_OPTIONS: ReadonlyArray<{ value: SiteCollection["mode"]; label: string }> = [
   { value: "FIXED", label: COLLECTION_MODE_LABEL.FIXED ?? "固定账号" },
-  { value: "RANDOM", label: COLLECTION_MODE_LABEL.RANDOM ?? "随机轮询" },
+  { value: "RANDOM", label: COLLECTION_MODE_LABEL.RANDOM ?? "随机分配" },
   { value: "WEIGHTED", label: COLLECTION_MODE_LABEL.WEIGHTED ?? "按权重分配" },
 ];
 
@@ -181,11 +181,11 @@ export function OrderPolicyCard({
               );
             })}
           </div>
-          <FieldDescription>范围 1–30 分钟（超时自动关闭二维码）。</FieldDescription>
+          <FieldDescription>1–30 分钟。到期后收银台停止展示付款码。</FieldDescription>
         </Field>
 
         <Field>
-          <FieldLabel htmlFor="op-cooldown">金额复用冷却（分钟）</FieldLabel>
+          <FieldLabel htmlFor="op-cooldown">同一金额的复用间隔（分钟）</FieldLabel>
           <IntegerInput
             id="op-cooldown"
             min={1}
@@ -225,12 +225,12 @@ export function OrderPolicyCard({
               );
             })}
           </div>
-          <FieldDescription>范围 1–60 分钟，防止刚过期订单的尾数立即撞车。</FieldDescription>
+          <FieldDescription>1–60 分钟。等待期间，该账号不会把同一应付金额分给新订单。</FieldDescription>
         </Field>
 
         <Field>
           <div className="flex items-center justify-between gap-2">
-            <FieldLabel htmlFor="op-max-offset">最大尾数偏移（分）</FieldLabel>
+            <FieldLabel htmlFor="op-max-offset">最多加价（分）</FieldLabel>
             <Badge variant="secondary" className="h-5 font-mono text-[11px] tabular-nums">
               +{money(value.amount_offset_maximum_cents)}
             </Badge>
@@ -273,12 +273,12 @@ export function OrderPolicyCard({
             })}
           </div>
           <FieldDescription>
-            范围 {allowZero ? "0" : "1"}–99 分（如 5 分 = +¥0.05），用于区分同额并发订单。
+            {allowZero ? "0" : "1"}–99 分。用不同尾数区分同价订单。
           </FieldDescription>
         </Field>
 
         <Field>
-          <FieldLabel htmlFor="op-pending-limit">同时待付上限（可选）</FieldLabel>
+          <FieldLabel htmlFor="op-pending-limit">待付款订单数上限（可选）</FieldLabel>
           <Input
             id="op-pending-limit"
             type="number"
@@ -327,7 +327,6 @@ export function OrderPolicyCard({
               }
             }}
           />
-          <FieldDescription>留空表示不限制并发待支付订单数。</FieldDescription>
         </Field>
       </div>
 
@@ -337,10 +336,10 @@ export function OrderPolicyCard({
       >
         <div className="flex flex-col gap-0.5">
           <FieldLabel htmlFor="op-allow-zero" className="text-[13px] font-medium">
-            优先允许原价支付（0 分偏移）
+            优先按原价收款
           </FieldLabel>
           <span className="text-xs text-muted-foreground">
-            同一金额无并发待付订单时，买家可直接按原始金额付款。
+            原价已被占用或暂不能复用时，才尝试加价。
           </span>
         </div>
         <Switch
@@ -380,12 +379,12 @@ export function NotificationPolicyCard({
   defaultOpen?: boolean;
 }) {
   const timeoutSec = Math.max(1, Math.min(30, Math.round(value.timeout_milliseconds / 1000)));
-  const summaryHint = `超时 ${timeoutSec}s · 最多 ${value.maximum_attempts} 次`;
+  const summaryHint = `超时 ${timeoutSec} 秒 · 最多 ${value.maximum_attempts} 次`;
 
   return (
     <Disclosure
       variant="bordered"
-      label="回调超时与重试策略"
+      label="回调超时与重试"
       hint={summaryHint}
       defaultOpen={defaultOpen}
     >
@@ -407,7 +406,7 @@ export function NotificationPolicyCard({
               })
             }
           />
-          <FieldDescription>范围 1–30 秒。</FieldDescription>
+          <FieldDescription>1–30 秒。</FieldDescription>
         </Field>
 
         <Field>
@@ -422,7 +421,7 @@ export function NotificationPolicyCard({
             className="tabular-nums"
             onCommit={(n) => onChange({ ...value, maximum_attempts: Math.max(1, Math.min(100, n)) })}
           />
-          <FieldDescription>超过次数后转入投递失败（1–100）。</FieldDescription>
+          <FieldDescription>1–100 次，含首次发送。达到上限后停止自动重试。</FieldDescription>
         </Field>
 
         <Field>
@@ -439,7 +438,7 @@ export function NotificationPolicyCard({
               onChange({ ...value, retry_base_seconds: Math.max(1, Math.min(3600, n)) })
             }
           />
-          <FieldDescription>首次重试前的等待时间，之后逐步延长（1–3600 秒）。</FieldDescription>
+          <FieldDescription>1–3600 秒。之后逐步延长。</FieldDescription>
         </Field>
 
         <Field>
@@ -456,13 +455,13 @@ export function NotificationPolicyCard({
               onChange({ ...value, retry_maximum_seconds: Math.max(1, Math.min(86400, n)) })
             }
           />
-          <FieldDescription>须大于等于初始间隔（1–86400 秒）。</FieldDescription>
+          <FieldDescription>1–86400 秒，不能短于初始间隔。</FieldDescription>
         </Field>
       </div>
       {value.retry_maximum_seconds < value.retry_base_seconds && (
         <p className="mt-3 flex items-center gap-1.5 text-xs text-warning-foreground">
           <AlertCircleIcon className="size-3.5 shrink-0" aria-hidden="true" />
-          最大重试间隔当前小于初始间隔，保存前请调整为不小于 {value.retry_base_seconds} 秒。
+          最大重试间隔至少为 {value.retry_base_seconds} 秒。
         </p>
       )}
     </Disclosure>
@@ -566,24 +565,24 @@ export function CollectionRoutingCard({
             ))}
           </ToggleGroup>
         </div>
-        {!canBalance ? (
+        {accounts.length === 0 ? null : !canBalance ? (
           <p className="text-xs text-muted-foreground">
-            添加 2 个及以上收款账号后，可启用随机轮询或按权重分流。
+            再添加一个收款账号即可使用随机或按权重分配。
           </p>
         ) : value.mode !== "FIXED" && value.accounts.length < 2 ? (
           <p className="text-xs text-muted-foreground">
-            当前已选 {value.accounts.length} 个账号，勾选 2 个及以上后将按策略自动分流。
+            已选 {value.accounts.length} 个账号，至少选 2 个才能分流。
           </p>
         ) : null}
       </div>
 
       {accounts.length === 0 ? (
         <p className="rounded-lg border border-dashed bg-muted/20 p-4 text-xs text-muted-foreground">
-          尚未配置支付宝收款账号，请先前往{" "}
+          请先到{" "}
           <Link to="/accounts" className="font-medium text-foreground underline underline-offset-4">
             收款账号
           </Link>{" "}
-          添加并完成密钥配置。
+          添加支付宝账号并配置密钥。
         </p>
       ) : value.mode === "FIXED" ? (
         <RadioGroup

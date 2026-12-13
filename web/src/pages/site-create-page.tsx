@@ -9,7 +9,7 @@ import {
   type SiteCollection,
   type SitePolicy,
 } from "@/api/client";
-import { DetailPageHeader, SettingsSectionRow } from "@/components/detail-layout";
+import { SettingsSectionRow } from "@/components/detail-layout";
 import { Disclosure } from "@/components/disclosure";
 import { ErrorState } from "@/components/error-state";
 import { PageShell } from "@/components/page-header";
@@ -86,7 +86,7 @@ export function SiteCreatePage() {
         !accepting,
     );
   useRegisterDraft(hasUnsavedDraft, {
-    message: "新建业务网站尚未保存，确定要离开此页面吗？",
+    message: "网站尚未保存，确定离开？",
   });
 
   const handleSubmit = async (event: React.FormEvent) => {
@@ -158,9 +158,8 @@ export function SiteCreatePage() {
   if (initError || !policy) {
     return (
       <PageShell width="md">
-        <DetailPageHeader backTo="/sites" backLabel="返回业务网站" title="新建业务网站" />
         <ErrorState
-          error={initError ?? new Error("未能加载默认策略配置。")}
+          error={initError ?? new Error("无法加载默认设置。")}
           onRetry={() => {
             void defaultsQuery.refetch();
             void accountsQuery.refetch();
@@ -172,16 +171,10 @@ export function SiteCreatePage() {
 
   return (
     <PageShell width="md" className="pb-10">
-      <DetailPageHeader
-        backTo="/sites"
-        backLabel="返回业务网站"
-        title="新建业务网站"
-      />
-
-      <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col border-t border-border/75 pt-4">
+      <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col">
         <SettingsSectionRow
           title="基本信息"
-          description="回调与回跳域名仅接受公网 HTTPS 域名（不含路径）。"
+          description="回调和回跳只填公网 HTTPS 域名，不带路径。"
         >
           <FieldGroup>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -207,7 +200,7 @@ export function SiteCreatePage() {
                   placeholder="留空自动生成，如 shop-main"
                   className="font-mono"
                 />
-                <FieldDescription>3–64 位字母、数字、.、_ 或 -。</FieldDescription>
+                <FieldDescription>3–64 位，以英文字母或数字开头，可含点、下划线和连字符。</FieldDescription>
               </Field>
             </div>
 
@@ -237,11 +230,11 @@ export function SiteCreatePage() {
             </div>
 
             <FieldDescription>
-              新网站默认关闭回调通知。创建后先在「接口接入」配置凭据，再到「基本信息」启用通知。
+              回调默认关闭。建站后先在「接口接入」配置密钥，再到「基本信息」开启通知。
             </FieldDescription>
             <Field orientation="horizontal" className="items-center justify-between rounded-lg border px-4 py-3">
               <FieldLabel htmlFor="ns-accepting" className="text-[13.5px] font-medium">
-                创建后立即接收新订单
+                创建后立即接单
               </FieldLabel>
               <Switch
                 id="ns-accepting"
@@ -253,10 +246,7 @@ export function SiteCreatePage() {
           </FieldGroup>
         </SettingsSectionRow>
 
-        <SettingsSectionRow
-          title="收款路由"
-          description="选择接收该网站付款的支付宝账号与分配方式。"
-        >
+        <SettingsSectionRow title="收款账号">
           <CollectionRoutingCard
             value={collection}
             accounts={accounts}
@@ -267,10 +257,10 @@ export function SiteCreatePage() {
 
         <SettingsSectionRow
           title="订单与回调策略"
-          description="默认继承全局配置，按需展开覆盖。"
+          description="新网站沿用系统默认值。"
           className="border-b-0"
         >
-          <Disclosure variant="bordered" label="自定义订单与回调策略">
+          <Disclosure variant="bordered" label="自定义设置">
             <div className="flex flex-col gap-5">
               <OrderPolicyCard
                 value={policy.orders}
