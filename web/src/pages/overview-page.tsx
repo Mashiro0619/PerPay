@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef } from "react";
+import { useAuth } from "@/context/auth";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import {
@@ -7,6 +8,7 @@ import {
   ArrowUpRightIcon,
   BarChart3Icon,
   CheckCircle2Icon,
+  InfoIcon,
   TrendingUpIcon,
 } from "lucide-react";
 import { cn } from "cn";
@@ -20,7 +22,7 @@ import { CopyText } from "@/components/copy-text";
 import { useDetailSelection } from "@/components/detail-navigation";
 import { DetailSheet } from "@/components/detail-sheet";
 import { ErrorState } from "@/components/error-state";
-import { ProportionalBar, ShareBar } from "@/components/micro-viz";
+import { ShareBar } from "@/components/micro-viz";
 import { StatusPill } from "@/components/status-badge";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -42,6 +44,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
@@ -140,9 +143,13 @@ function parseTab(raw: string | null, siteId: string | null): OverviewTab {
 }
 
 const KPI_CARD_BASE =
-  "@container/card gap-2.5 bg-card py-3.5 shadow-xs [--card-spacing:--spacing(3.5)] has-data-[slot=card-footer]:pb-3.5 sm:gap-4 sm:py-5 sm:[--card-spacing:--spacing(5)] sm:has-data-[slot=card-footer]:pb-5";
+  "@container/card gap-1.5 bg-card py-3 shadow-xs [--card-spacing:--spacing(3)] has-data-[slot=card-footer]:pb-3 sm:gap-2.5 sm:py-5 sm:[--card-spacing:--spacing(5)] sm:has-data-[slot=card-footer]:pb-4";
+const KPI_FOOTER =
+  "mt-auto flex-wrap gap-x-3 gap-y-1 border-t-0 bg-transparent py-0 text-xs text-muted-foreground tabular-nums sm:min-h-6";
+const KPI_BREAKDOWN = cn(KPI_FOOTER, "@max-[204px]/card:flex-col @max-[204px]/card:items-start");
 
 export function OverviewPage() {
+  const { session } = useAuth();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const {
@@ -397,9 +404,6 @@ export function OverviewPage() {
         <Card className="gap-4 py-4 shadow-xs sm:py-5">
           <CardHeader className="gap-1">
             <CardTitle className="text-base">3 步完成首次收款配置</CardTitle>
-            <CardDescription>
-              按顺序配置支付宝收款账号与业务网站后，即可发起测试收款并开启自动对账。
-            </CardDescription>
           </CardHeader>
           <CardContent className="grid grid-cols-1 gap-3 @3xl/main:grid-cols-3">
             {[
@@ -409,8 +413,8 @@ export function OverviewPage() {
                 current: !hasReadyAccount,
                 title: "配置支付宝收款账号",
                 desc: hasReadyAccount
-                  ? "已存在可用的支付宝收款账号。"
-                  : "填写 AppID 与密钥，让系统能够自动查询收款账单。",
+                  ? "收款账号已就绪。"
+                  : "添加收款码，配置支付宝应用和密钥。",
                 cta: hasReadyAccount ? "管理账号" : "前往配置账号",
                 to: "/accounts",
               },
@@ -421,8 +425,8 @@ export function OverviewPage() {
                 title: "新建并绑定业务网站",
                 desc:
                   sites.length > 0
-                    ? `已创建 ${sites.length} 个业务网站，请确保其已绑定收款账号。`
-                    : "创建业务网站并获取 API / 易支付接入凭证与独立收银台。",
+                    ? `已有 ${sites.length} 个网站，请核对绑定的收款账号。`
+                    : "选择收款账号，设置网站名称和域名。",
                 cta: sites.length > 0 ? "查看网站" : "新建业务网站",
                 to: sites.length > 0 ? "/sites" : "/sites/new",
               },
@@ -431,7 +435,9 @@ export function OverviewPage() {
                 done: false,
                 current: hasReadyAccount && sites.length > 0,
                 title: "发起一笔测试收款",
-                desc: "用小额实付验证收银台和自动查账。验证回调请从业务网站下单。",
+                desc: session?.temporaryPreview
+                  ? "使用演示订单查看付款流程，不会实际转账。"
+                  : "测试需实际付款。要验证回调，请从业务网站下单。",
                 cta: "发起测试收款",
                 onClick: () => openTestPayment(),
                 disabled: !hasReadyAccount || sites.length === 0,
@@ -506,8 +512,8 @@ export function OverviewPage() {
             {!status.database.ok
               ? "数据库连接异常，请立即前往系统运维排查。"
               : status.ledger.state === "degraded" || status.ledger.state === "stopped"
-                ? "支付宝流水同步当前降级或失败，请检查密钥与网络状态。"
-                : "后台对账或通知服务出现延迟，建议前往系统运维排查。"}
+                ? "支付宝流水同步异常，请检查密钥和网络。"
+                : "对账或通知有延迟，请查看系统运维。"}
           </AlertDescription>
           <AlertAction>
             <Button
@@ -530,11 +536,54 @@ export function OverviewPage() {
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs text-muted-foreground tabular-nums">
-          <span className="hidden sm:inline">{from} 至 {to}</span>
-          <span className="sm:hidden">{shortDateLabel(from)} 至 {shortDateLabel(to)}</span>
-          {" · 北京时间"}
-        </span>
+        <div className="flex items-center gap-1">
+          <span className="text-xs text-muted-foreground tabular-nums">
+            <span className="hidden sm:inline">{from} 至 {to}</span>
+            <span className="sm:hidden">{shortDateLabel(from)} 至 {shortDateLabel(to)}</span>
+            {" · 北京时间"}
+          </span>
+          <Popover>
+            <PopoverTrigger render={<Button variant="ghost" size="sm" aria-label="统计说明" />}>
+              <InfoIcon data-icon="inline-start" aria-hidden="true" />
+              <span className="hidden sm:inline">统计说明</span>
+            </PopoverTrigger>
+            <PopoverContent align="start" className="w-88 p-4">
+              <PopoverTitle>统计说明</PopoverTitle>
+              <dl className="flex flex-col gap-3 text-sm">
+                <div>
+                  <dt className="font-medium">本期订单实收</dt>
+                  <dd className="text-muted-foreground">
+                    只算本期创建且目前已确认的订单，每笔计一次。未扣除线下退款。
+                  </dd>
+                </div>
+                <div>
+                  <dt className="font-medium">确认率</dt>
+                  <dd className="text-muted-foreground">
+                    本期创建的订单中，当前已确认的占比。
+                    {analytics && everRate !== null && analytics.orders.disputed > 0 && (
+                      <>加上后来转为争议的订单，共 {count(analytics.orders.ever_confirmed)} 笔（{everRate}%）。</>
+                    )}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="font-medium">回调送达率</dt>
+                  <dd className="text-muted-foreground">
+                    本期创建的回调中，只统计已送达和已失败的批次。补发成功后，原失败批次仍计入统计。
+                  </dd>
+                </div>
+                <div>
+                  <dt className="font-medium">收款趋势</dt>
+                  <dd className="text-muted-foreground">
+                    按确认时间统计，也包括之前创建的订单。撤销不扣减，重新确认再计一次。
+                    {analytics && (
+                      <>本期确认 {count(analytics.confirmations.count)} 次，共 {money(analytics.confirmations.amount_cents)}。</>
+                    )}
+                  </dd>
+                </div>
+              </dl>
+            </PopoverContent>
+          </Popover>
+        </div>
         <ToggleGroup
           spacing={0}
           multiple={false}
@@ -584,16 +633,16 @@ export function OverviewPage() {
       </div>
       <section
         aria-label="核心收款指标"
-        className="grid grid-cols-2 gap-3 sm:gap-4 @4xl/main:grid-cols-4"
+        className="grid grid-cols-2 gap-2 sm:gap-4 @4xl/main:grid-cols-4"
       >
-        <Card className={cn(KPI_CARD_BASE, "col-span-2 @xl/main:col-span-1")}>
+        <Card className={cn(KPI_CARD_BASE, "col-span-2 sm:@xl/main:col-span-1")}>
           <CardHeader className="gap-1">
             <CardDescription>
               <Link
                 to={periodPath("/orders", { tab: "confirmed" })}
                 className="inline-flex min-h-6 items-center gap-1 hover:text-foreground"
               >
-                当前实收
+                本期订单实收
                 <ArrowUpRightIcon className="size-3 opacity-60" aria-hidden="true" />
               </Link>
             </CardDescription>
@@ -606,27 +655,18 @@ export function OverviewPage() {
                 "—"
               )}
             </CardTitle>
-            <CardAction>
-              {analytics && <Badge variant="outline">{count(analytics.orders.confirmed)} 笔</Badge>}
-            </CardAction>
           </CardHeader>
-          <CardFooter className="mt-auto flex-col items-start gap-1 border-t-0 bg-transparent py-0 text-xs text-muted-foreground">
-            <span>本期创建的已确认订单，未扣线下退款</span>
-            {analytics && (
-              <span className="tabular-nums">
-                本期确认流水 {money(analytics.confirmations.amount_cents)} · {count(analytics.confirmations.count)} 次
-              </span>
-            )}
+          <CardFooter className={KPI_FOOTER}>
+            {analytics ? `已确认 ${count(analytics.orders.confirmed)} 笔` : "—"}
           </CardFooter>
         </Card>
 
-        {/* Card 2: Orders Created (order-creation cohort with transparent ever_confirmed breakdown) */}
         <Card className={KPI_CARD_BASE}>
           <CardHeader className="gap-1">
             <CardDescription>
               <Link
                 to={periodPath("/orders")}
-                className="inline-flex min-h-6 items-center gap-1 whitespace-nowrap text-[11.5px] text-muted-foreground transition-colors hover:text-foreground sm:text-xs"
+                className="inline-flex min-h-6 items-center gap-1 whitespace-nowrap text-xs transition-colors hover:text-foreground sm:text-sm"
                 title="查看本期创建的所有订单"
               >
                 <span>创建订单</span>
@@ -645,63 +685,25 @@ export function OverviewPage() {
                 "—"
               )}
             </CardTitle>
-
           </CardHeader>
-          <CardFooter className="mt-auto flex-col items-stretch gap-2 border-t-0 bg-transparent py-0 text-xs">
-            <div className="flex h-5 items-end pb-1">
-              {analytics && (
-                <ProportionalBar
-                  height={4}
-                  segments={[
-                    {
-                      key: "confirmed",
-                      label: "已确认",
-                      value: analytics.orders.confirmed,
-                      className: "fill-foreground",
-                    },
-                    {
-                      key: "disputed",
-                      label: "有争议",
-                      value: analytics.orders.disputed,
-                      className: "fill-danger-foreground",
-                    },
-                    {
-                      key: "unpaid",
-                      label: "未付款",
-                      value: analytics.orders.unpaid,
-                      className: "fill-muted-foreground/30",
-                    },
-                  ]}
-                />
-              )}
-            </div>
-            <div className="flex flex-col gap-1 text-muted-foreground tabular-nums">
-              {analytics && everRate !== null ? (
-                <>
-                  <span className="flex flex-wrap gap-x-2">
-                    <span>曾确认率 {everRate}%</span>
-                    <span>当前确认率 {currentRate}%</span>
-                  </span>
-                  <span className="flex flex-wrap gap-x-2">
-                    <span>曾确认 {count(analytics.orders.ever_confirmed)} 笔</span>
-                    <Link className="hover:underline" to={periodPath("/orders", { tab: "disputed" })}>
-                      争议 {count(analytics.orders.disputed)} 笔
-                    </Link>
-                  </span>
-                </>
-              ) : analytics ? "本期暂无订单" : "—"}
-            </div>
+          <CardFooter className={KPI_BREAKDOWN}>
+            {analytics && currentRate !== null ? (
+              <>
+                <span>确认率 {currentRate}%</span>
+                <Link className="hover:underline" to={periodPath("/orders", { tab: "disputed" })}>
+                  争议 {count(analytics.orders.disputed)} 笔
+                </Link>
+              </>
+            ) : analytics ? "本期暂无订单" : "—"}
           </CardFooter>
         </Card>
 
-        {/* Card 3: Webhook Delivery Rate (clearly labels window failures vs live pending queue) */}
         <Card className={KPI_CARD_BASE}>
           <CardHeader className="gap-1">
             <CardDescription>
               <Link
                 to={periodPath("/notifications")}
-                className="inline-flex min-h-6 items-center gap-1 whitespace-nowrap text-[11.5px] text-muted-foreground transition-colors hover:text-foreground sm:text-xs"
-                title="统计周期内已终态回调的送达比例（按周期投递批次统计，含后续已补发的旧失败批次）"
+                className="inline-flex min-h-6 items-center gap-1 whitespace-nowrap text-xs transition-colors hover:text-foreground sm:text-sm"
               >
                 <span>回调送达率</span>
                 <ArrowUpRightIcon
@@ -719,55 +721,24 @@ export function OverviewPage() {
                 "—"
               )}
             </CardTitle>
-
           </CardHeader>
-          <CardFooter className="mt-auto flex-col items-stretch gap-2 border-t-0 bg-transparent py-0 text-xs">
-            <div className="flex h-5 items-end pb-1">
-              {analytics && (
-                <ProportionalBar
-                  height={4}
-                  segments={[
-                    {
-                      key: "ack",
-                      label: "已送达",
-                      value: analytics.notifications.acknowledged,
-                      className: "fill-foreground",
-                    },
-                    {
-                      key: "pending",
-                      label: "周期内待发",
-                      value: analytics.notifications.pending,
-                      className: "fill-warning-foreground",
-                    },
-                    {
-                      key: "failed",
-                      label: "周期内失败",
-                      value: analytics.notifications.failed,
-                      className: "fill-danger-foreground",
-                    },
-                  ]}
-                />
-              )}
-            </div>
-            <div className="flex flex-col gap-1 text-muted-foreground tabular-nums">
-              <span>本期创建的终态批次，含补发前的旧批次</span>
-              {analytics && (
-                <div className="flex flex-wrap gap-x-2">
-                  <Link className="hover:underline" to={periodPath("/notifications", { status: "ACKNOWLEDGED" })}>
-                    已送达 {count(analytics.notifications.acknowledged)} 批
-                  </Link>
-                  <Link className="hover:underline" to={periodPath("/notifications", { status: "DEAD_LETTER" })}>
-                    失败 {count(analytics.notifications.failed)} 批
-                  </Link>
-                </div>
-              )}
-            </div>
+          <CardFooter className={KPI_BREAKDOWN}>
+            {analytics ? (
+              <>
+                <Link className="hover:underline" to={periodPath("/notifications", { status: "ACKNOWLEDGED" })}>
+                  已送达 {count(analytics.notifications.acknowledged)} 批
+                </Link>
+                <Link className="hover:underline" to={periodPath("/notifications", { status: "DEAD_LETTER" })}>
+                  本期失败 {count(analytics.notifications.failed)} 批
+                </Link>
+              </>
+            ) : "—"}
           </CardFooter>
         </Card>
 
         {/* Card 4: Live Actionable Work Items (direct drill-down triage links) */}
-        <Card className={cn(KPI_CARD_BASE, "col-span-2 @xl/main:col-span-1")}>
-          <CardHeader className="gap-1">
+        <Card className={cn(KPI_CARD_BASE, "col-span-2 max-sm:flex-row max-sm:flex-wrap max-sm:items-center max-sm:justify-between sm:@xl/main:col-span-1")}>
+          <CardHeader className="gap-1 max-sm:flex max-sm:items-center max-sm:gap-2 max-sm:pr-0 max-sm:shrink-0 max-sm:[container-type:normal] max-sm:whitespace-nowrap">
             <CardDescription>
               <Link
                 to={scopedPath("/work-items", siteId)}
@@ -775,81 +746,54 @@ export function OverviewPage() {
                 title="当前未忽略且仍需人工核对的事项总数"
               >
                 <span>待处理事项</span>
-                <ArrowUpRightIcon className="size-3 opacity-60" aria-hidden="true" />
+                <ArrowUpRightIcon className="hidden size-3 opacity-60 @[320px]/card:inline-block sm:inline-block" aria-hidden="true" />
               </Link>
             </CardDescription>
-            <CardTitle className="text-2xl font-semibold tracking-tight tabular-nums @[240px]/card:text-3xl">
+            <CardTitle className="text-base sm:text-2xl font-semibold tracking-tight tabular-nums sm:@[240px]/card:text-3xl">
               {workItemsLoading ? (
                 <Skeleton className="h-8 w-14" />
               ) : (
                 count(workItemCount)
               )}
             </CardTitle>
-            <CardAction>
-              {!workItemsLoading && workItemCount === 0 && (
+            {!workItemsLoading && workItemCount === 0 && (
+              <CardAction>
                 <StatusPill size="xs" label="暂无提醒" tone="muted" />
-              )}
-            </CardAction>
+              </CardAction>
+            )}
           </CardHeader>
-          <CardFooter className="mt-auto flex-col items-stretch gap-2 border-t-0 bg-transparent py-0 text-xs">
-            <div className="flex h-5 items-end pb-1">
-              {!workItemsLoading && !siteId && workItemsSummary && (
-                <ProportionalBar
-                  height={4}
-                  segments={[
-                    {
-                      key: "exceptions",
-                      label: "账务异常",
-                      value: workItemsSummary.financial_exceptions,
-                      className: "fill-warning-foreground",
-                    },
-                    {
-                      key: "conflicts",
-                      label: "账本冲突",
-                      value: workItemsSummary.ledger_conflicts,
-                      className: "fill-danger-foreground",
-                    },
-                    {
-                      key: "webhooks",
-                      label: "需关注的通知",
-                      value: workItemsSummary.notification_failures,
-                      className: "fill-foreground/65",
-                    },
-                  ]}
-                />
-              )}
-            </div>
-            <div className="flex min-h-6 items-center tabular-nums">
-              {workItemsLoading ? (
-                <span className="text-muted-foreground">加载中…</span>
-              ) : !siteId && workItemsSummary ? (
-                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-muted-foreground">
-                  <Link
-                    to="/work-items?type=FINANCIAL_EXCEPTION"
-                    className="inline-flex min-h-6 items-center gap-1 transition-colors hover:text-foreground hover:underline"
-                  >
-                    <span aria-hidden="true" className="size-1.5 rounded-full bg-warning-foreground" />
-                    异常 {count(workItemsSummary.financial_exceptions)}
-                  </Link>
-                  <Link
-                    to="/work-items?type=LEDGER_CONFLICT"
-                    className="inline-flex min-h-6 items-center gap-1 transition-colors hover:text-foreground hover:underline"
-                  >
-                    <span aria-hidden="true" className="size-1.5 rounded-full bg-danger-foreground" />
-                    冲突 {count(workItemsSummary.ledger_conflicts)}
-                  </Link>
-                  <Link
-                    to="/work-items?type=NOTIFICATION_FAILURE"
-                    className="inline-flex min-h-6 items-center gap-1 transition-colors hover:text-foreground hover:underline"
-                  >
-                    <span aria-hidden="true" className="size-1.5 rounded-full bg-foreground/65" />
-                    需关注的通知 {count(workItemsSummary.notification_failures)}
-                  </Link>
-                </div>
-              ) : (
-                <span className="text-muted-foreground">未忽略的异常、重试和失败通知</span>
-              )}
-            </div>
+          <CardFooter className={cn(KPI_FOOTER, "max-sm:my-auto max-sm:ml-auto max-sm:pl-0")}>
+            {workItemsLoading ? (
+              <span className="text-muted-foreground">加载中…</span>
+            ) : !siteId && workItemsSummary ? (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 max-sm:justify-end max-sm:gap-x-1.5">
+                <Link
+                  to="/work-items?type=FINANCIAL_EXCEPTION"
+                  className="inline-flex min-h-6 items-center gap-1 transition-colors hover:text-foreground hover:underline"
+                >
+                  <span aria-hidden="true" className="size-1.5 rounded-full bg-warning-foreground" />
+                  异常 {count(workItemsSummary.financial_exceptions)}
+                </Link>
+                <Link
+                  to="/work-items?type=LEDGER_CONFLICT"
+                  className="inline-flex min-h-6 items-center gap-1 transition-colors hover:text-foreground hover:underline"
+                >
+                  <span aria-hidden="true" className="size-1.5 rounded-full bg-danger-foreground" />
+                  冲突 {count(workItemsSummary.ledger_conflicts)}
+                </Link>
+                <Link
+                  to="/work-items?type=NOTIFICATION_FAILURE"
+                  className="inline-flex min-h-6 items-center gap-1 transition-colors hover:text-foreground hover:underline"
+                >
+                  <span aria-hidden="true" className="size-1.5 rounded-full bg-foreground/65" />
+                  <span>
+                    <span className="sr-only sm:@[264px]/card:not-sr-only">需关注的</span>通知 {count(workItemsSummary.notification_failures)}
+                  </span>
+                </Link>
+              </div>
+            ) : (
+              <span className="text-muted-foreground">未忽略的异常和通知</span>
+            )}
           </CardFooter>
         </Card>
       </section>
@@ -879,17 +823,9 @@ export function OverviewPage() {
                   </Badge>
                 )}
             </div>
-            <CardDescription className="tabular-nums">
-              <span className="hidden @[540px]/card:inline">
-                近 {range} 天汇总 · {from} 至 {to}
-              </span>
-              <span className="@[540px]/card:hidden">近 {range} 天</span>
-              <span className="block">
-                {metric === "webhooks"
-                  ? "按投递批次创建日期统计，含补发前的旧批次。"
-                  : "按确认时间逐次统计，含跨期、后来撤销和重新确认的收款。"}
-              </span>
-            </CardDescription>
+            {metric === "amount" && (
+              <CardDescription className="text-xs">按收款确认时间</CardDescription>
+            )}
           </div>
           <div className="flex w-full shrink-0 flex-wrap items-center justify-between gap-1.5 sm:gap-2 @[600px]/card:w-auto @[600px]/card:justify-end">
             <Select
@@ -960,13 +896,13 @@ export function OverviewPage() {
         {analyticsQuery.isPending ? (
           <div
             aria-hidden="true"
-            className="flex min-h-[37px] items-center justify-between gap-4 border-y border-border/60 bg-muted/25 px-4 py-2 sm:px-6"
+            className="order-1 flex min-h-[37px] items-center justify-between gap-4 border-y border-border/60 bg-muted/25 px-4 py-2 sm:order-none sm:px-6"
           >
             <Skeleton className="h-4 w-56" />
             <Skeleton className="hidden h-4 w-28 sm:block" />
           </div>
         ) : dailyStats ? (
-          <div className="flex min-h-[37px] flex-wrap items-center justify-between gap-x-4 gap-y-1.5 border-y border-border/60 bg-muted/25 px-4 py-2 text-xs tabular-nums sm:px-6">
+          <div className="order-1 flex min-h-[37px] flex-wrap items-center justify-between gap-x-4 gap-y-1.5 border-y border-border/60 bg-muted/25 px-4 py-2 text-xs tabular-nums sm:order-none sm:px-6">
             {metric === "amount" ? (
               <>
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
@@ -1011,7 +947,7 @@ export function OverviewPage() {
                       </span>
                       {dailyStats.today && (
                         <span className="text-muted-foreground">
-                          今日进行中{" "}
+                          今日{" "}
                           <strong className="font-medium text-foreground">
                             {money(dailyStats.today.confirmed_amount_cents)}
                           </strong>
@@ -1081,7 +1017,7 @@ export function OverviewPage() {
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-muted-foreground">
                   <span>
                     {isCumulative ? "周期累计送达" : "送达"}{" "}
-                    <strong className="font-medium text-foreground">{count(dailyStats.totalAck)}</strong> 笔
+                    <strong className="font-medium text-foreground">{count(dailyStats.totalAck)}</strong> 批
                   </span>
                   <span>
                     {isCumulative ? "累计失败" : "失败"}{" "}
@@ -1093,7 +1029,7 @@ export function OverviewPage() {
                     >
                       {count(dailyStats.totalFailed)}
                     </strong>{" "}
-                    笔
+                    批
                   </span>
                 </div>
                 <div className="flex items-center gap-3 text-muted-foreground">
