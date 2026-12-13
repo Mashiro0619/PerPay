@@ -27,6 +27,11 @@ export interface AdminSession {
   readonly username: string;
   readonly idle_expires_at: string;
   readonly absolute_expires_at: string;
+  readonly temporaryPreview?: boolean;
+}
+
+function isTemporaryPreview(response: Response): boolean {
+  return response.headers?.get("X-PerPay-Demo")?.includes("storage=temporary") === true;
 }
 
 interface AuthContextValue {
@@ -90,6 +95,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           throw new ApiError(res.response, res.error);
         }
         return {
+          temporaryPreview: isTemporaryPreview(res.response),
           username: res.data.data.username,
           idle_expires_at: res.data.data.idle_expires_at,
           absolute_expires_at: res.data.data.absolute_expires_at,
@@ -170,6 +176,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setExpiredNotice(null);
       const data = response.data.data;
       queryClient.setQueryData<AdminSession>(sessionKey, {
+        temporaryPreview: isTemporaryPreview(response.response),
         username: data.username,
         idle_expires_at: data.idle_expires_at,
         absolute_expires_at: data.absolute_expires_at,
