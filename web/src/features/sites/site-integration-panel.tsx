@@ -69,7 +69,7 @@ interface EndpointSpec {
 
 const PROTOCOL_ENDPOINTS: Record<IntegrationProtocol, ReadonlyArray<EndpointSpec>> = {
   native: [
-    { method: "GET", path: "/api/v1/system/status", purpose: "检查接入与通知就绪状态" },
+    { method: "GET", path: "/api/v1/system/status", purpose: "检查接单与通知状态" },
     { method: "POST", path: "/api/v1/orders", purpose: "创建收款订单" },
     { method: "GET", path: "/api/v1/orders/{orderId}", purpose: "按系统订单号查询" },
     {
@@ -82,12 +82,12 @@ const PROTOCOL_ENDPOINTS: Record<IntegrationProtocol, ReadonlyArray<EndpointSpec
   ],
   epay_v1: [
     { method: "GET/POST", path: "/submit.php", purpose: "页面跳转支付" },
-    { method: "POST", path: "/mapi.php", purpose: "服务端接口下单" },
+    { method: "POST", path: "/mapi.php", purpose: "服务端下单" },
     { method: "GET/POST", path: "/api.php", purpose: "订单与商户查询" },
   ],
   epay_v2: [
     { method: "GET/POST", path: "/api/pay/submit", purpose: "页面跳转支付" },
-    { method: "POST", path: "/api/pay/create", purpose: "服务端接口下单" },
+    { method: "POST", path: "/api/pay/create", purpose: "服务端下单" },
     { method: "POST", path: "/api/pay/query", purpose: "查询单笔订单" },
     { method: "POST", path: "/api/merchant/info", purpose: "查询商户信息" },
     { method: "POST", path: "/api/merchant/orders", purpose: "查询订单列表" },
@@ -108,7 +108,7 @@ const EPAY_LABELS = {
   epay_merchant: { secretLabel: "商户私钥", publicKeyLabel: "商户公钥" },
   epay_platform: { secretLabel: "平台私钥", publicKeyLabel: "平台公钥" },
 };
-const PLATFORM_KEY_NOTICE = "业务网站只需要平台公钥。请勿将平台私钥交给商户。";
+const PLATFORM_KEY_NOTICE = "只向商户提供平台公钥，切勿提供平台私钥。";
 
 interface RotationTarget {
   kind: "api_secret" | "webhook_secret" | EpaySecret;
@@ -123,12 +123,12 @@ function rotationDescription({ kind, isInitial }: RotationTarget): string {
   }
   if (kind === "webhook_secret") {
     return isInitial
-      ? "生成后将创建回调通知密钥和 Webhook Key ID，用于对异步通知进行 HMAC-SHA256 签名。"
-      : "轮换后新发出的异步回调将改用新密钥和新的 Key ID 签名。请及时更新业务端的回调密钥和 Key ID。";
+      ? "请将回调密钥和 Webhook Key ID 一起保存到业务后端，用于验签。"
+      : "轮换后，新回调改用新密钥签名。请同步更新业务后端的密钥和 Key ID。";
   }
   return isInitial
-    ? "生成后将创建该网站的签名密钥，请妥善保存到业务后端环境变量中。"
-    : "轮换后旧密钥将立即失效，使用旧密钥签名的请求会被拒绝。请确认可及时更新业务端配置。";
+    ? "请将生成的密钥保存到业务后端。"
+    : "旧密钥将立即失效。请同步更新业务后端，否则请求会被拒绝。";
 }
 
 const PROTOCOL_OPTIONS: ReadonlyArray<{ value: IntegrationProtocol; label: string }> = [
@@ -269,14 +269,14 @@ export function SiteIntegrationPanel({
   const missingNativeKeys = protocol === "native" && (!site.secrets.api_secret || !site.secrets.webhook_secret);
   const needsCallbackSetup = !hasNotifyOrigin || !site.configuration.notifications_enabled;
   const callbackHint = missingNativeKeys
-    ? "使用原生回调需要 API 签名密钥和回调通知密钥，请在下方生成并保存到业务后端。"
+    ? "请生成缺少的密钥，保存到业务后端。"
     : protocol !== "native" && !epay
       ? null
       : !activeProtocolEnabled
-        ? `请在下方启用 ${PROTOCOL_LABEL[protocol]} 并将凭据填入业务网站。`
+        ? `请启用 ${PROTOCOL_LABEL[protocol]} 并配置业务后端。`
         : needsCallbackSetup
-          ? "需要收款通知时，请在「基本信息」填写回调通知域名并启用回调通知。"
-          : "验证回调请从业务网站下单，传入完整的 notify_url，付款后到「回调通知」查看投递结果。";
+          ? "如需回调，请填写通知域名并开启通知。"
+          : "验证回调时，从业务网站下单并传入完整的 notify_url，付款后查看「回调通知」。";
 
   const envSnippet = integrationTemplate(protocol);
 
@@ -335,7 +335,7 @@ export function SiteIntegrationPanel({
       } else {
         toast.add({
           title: `${rotateTarget.label}已${isInitial ? "生成" : "轮换"}`,
-          description: "明文已清除。请重新点击「查看」并更新业务网站配置。",
+          description: "明文已清除，请重新查看并更新业务后端。",
           type: "success",
         });
       }
@@ -355,8 +355,8 @@ export function SiteIntegrationPanel({
           title: isInitial ? "API 签名密钥" : "新的 API 签名密钥",
           secret: res.data.secret,
           notice: isInitial
-            ? "请妥善保存到业务后端环境变量中，用于对 /api/v1/* 请求签名。"
-            : "旧密钥已立即失效，请同步更新业务网站配置。",
+            ? "请保存到业务后端，用于 /api/v1/* 请求签名。"
+            : "旧密钥已失效，请立即更新业务后端。",
         });
       } else if (rotateTarget.kind === "webhook_secret") {
         const previousRevision = rotateTarget.revision;
@@ -375,8 +375,8 @@ export function SiteIntegrationPanel({
             ? "Webhook Key ID（X-PerPay-Webhook-Key-Id）"
             : "新的 Webhook Key ID（X-PerPay-Webhook-Key-Id）",
           notice: isInitial
-            ? "请将此密钥和 Key ID 写入业务后端配置，用于验证异步通知签名。"
-            : "新发出的回调请求将使用此密钥和 Key ID 签名。",
+            ? "请将密钥和 Key ID 一起保存到业务后端。"
+            : "新回调已改用此密钥，请立即更新密钥和 Key ID。",
         });
       } else if (epay) {
         const controller = new AbortController();
@@ -395,8 +395,8 @@ export function SiteIntegrationPanel({
           notice: rotateTarget.kind === "epay_platform"
             ? PLATFORM_KEY_NOTICE
             : isInitial
-              ? "请妥善保存到业务后端配置中。"
-              : "旧密钥已立即失效，请同步更新业务网站配置。",
+              ? "请将密钥保存到业务后端。"
+              : "旧密钥已失效，请立即更新业务后端。",
         });
       }
       setRotateTarget(null);
@@ -493,7 +493,7 @@ export function SiteIntegrationPanel({
       );
       if (signal.aborted) return;
       triggerBlobDownload(blob, `perpay-private-${site.client_id}-${protocol}.env`);
-      toast.add({ title: "私有配置已开始下载，请勿转发", type: "success" });
+      toast.add({ title: "正在下载私有配置，请勿转发", type: "success" });
     } catch (err) {
       if (signal.aborted) return;
       toast.add({
@@ -567,7 +567,7 @@ export function SiteIntegrationPanel({
             ) : (
               <AlertCircleIcon className="size-3.5 text-warning-foreground" aria-hidden="true" />
             )}
-            {site.configuration.accepting_orders ? "接单已开启" : "当前暂停接单"}
+            {site.configuration.accepting_orders ? "接单中" : "已暂停接单"}
           </span>
           <span className="inline-flex items-center gap-1.5 text-foreground">
             {hasAccounts ? (
@@ -598,7 +598,7 @@ export function SiteIntegrationPanel({
             to={`${siteBasePath(site.client_id)}/settings`}
             className="shrink-0 font-medium text-foreground underline underline-offset-4"
           >
-            前往基本信息配置
+            前往基本信息
           </Link>
         )}
         {callbackHint && <p className="basis-full text-muted-foreground">{callbackHint}</p>}
@@ -609,12 +609,7 @@ export function SiteIntegrationPanel({
         <div className="overflow-hidden rounded-lg border bg-card">
           <div className="flex flex-col gap-1 border-b border-border/70 px-4 py-3.5 sm:px-5 sm:py-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-col gap-0.5">
-                <h3 className="text-sm font-semibold text-foreground">原生 HMAC 接口</h3>
-                <p className="text-xs text-muted-foreground">
-                  推荐使用：标准 REST 下单与 HMAC-SHA256 异步回调验签。
-                </p>
-              </div>
+              <h3 className="text-sm font-semibold text-foreground">原生 API（HMAC-SHA256）</h3>
               {!demoReadOnly && (
                 <Button
                   type="button"
@@ -648,7 +643,7 @@ export function SiteIntegrationPanel({
               <div className="flex flex-col gap-0.5">
                 <span className="text-[13.5px] font-medium text-foreground">API 签名密钥</span>
                 <span className="text-xs text-muted-foreground">
-                  {site.secrets.api_secret ? "已生成 · 用于签发下单请求" : "尚未生成"}
+                  {site.secrets.api_secret ? "已生成 · 为 API 请求签名" : "尚未生成"}
                 </span>
               </div>
               {!demoReadOnly && (
@@ -696,7 +691,7 @@ export function SiteIntegrationPanel({
                   回调通知密钥（Webhook）
                 </span>
                 <span className="text-xs text-muted-foreground">
-                  {site.secrets.webhook_secret ? "已生成 · 用于验证异步回调签名" : "尚未生成"}
+                  {site.secrets.webhook_secret ? "已生成 · 验证回调签名" : "尚未生成"}
                 </span>
                 {site.webhook_key_id && (
                   <div className="mt-1 flex min-w-0 max-w-full items-center gap-1.5 text-xs text-muted-foreground">
@@ -759,7 +754,7 @@ export function SiteIntegrationPanel({
                 启用易支付 V1（MD5）
               </FieldLabel>
               <span className="text-xs text-muted-foreground">
-                兼容绝大多数传统彩虹易支付商城插件，直接填写网关、PID 与商户密钥即可。
+                在业务网站填写网关地址、PID 和 V1 商户密钥。
               </span>
             </div>
             <Switch
@@ -829,7 +824,7 @@ export function SiteIntegrationPanel({
                 启用易支付 V2（RSA）
               </FieldLabel>
               <span className="text-xs text-muted-foreground">
-                使用非对称 RSA 密钥对进行双向验签，安全性高于 V1 MD5。
+                在业务网站配置商户私钥和平台公钥。
               </span>
             </div>
             <Switch
@@ -851,13 +846,13 @@ export function SiteIntegrationPanel({
                 {
                   key: "epay_merchant",
                   label: "V2 商户密钥对",
-                  hint: "商户私钥用于业务端发起请求签名",
+                  hint: "用商户私钥为请求签名",
                   ver: epay.merchant_key_version,
                 },
                 {
                   key: "epay_platform",
                   label: "V2 平台密钥对",
-                  hint: "平台公钥用于验证异步回调签名",
+                  hint: "用平台公钥验证回调签名",
                   ver: epay.platform_key_version,
                 },
               ] as const
@@ -973,7 +968,7 @@ export function SiteIntegrationPanel({
               下载脱敏模板
             </Button>
             <span className="text-xs text-muted-foreground">
-              模板不含网站信息和密钥，可分享。填入真实配置后请勿转发。
+              填入真实配置后请勿转发。
             </span>
           </div>
         </div>
@@ -1005,7 +1000,7 @@ export function SiteIntegrationPanel({
               <AlertTitle>请勿转发或提交到代码仓库</AlertTitle>
               <AlertDescription className="break-all">
                 「{site.configuration.name}」的 {PROTOCOL_LABEL[protocol]} 配置含{PRIVATE_CONTENT[protocol]}。
-                请仅保存到业务后端。泄露后立即轮换相关密钥并更新后端配置。
+                仅存入业务后端。若泄露，请立即轮换密钥并更新配置。
               </AlertDescription>
             </Alert>
             {!activeProtocolEnabled && (
@@ -1015,7 +1010,7 @@ export function SiteIntegrationPanel({
                   aria-hidden="true"
                 />
                 <span>
-                  请先在上方启用 {PROTOCOL_LABEL[protocol]}，再下载私有配置。
+                  请先启用 {PROTOCOL_LABEL[protocol]}。
                 </span>
               </p>
             )}
@@ -1025,14 +1020,14 @@ export function SiteIntegrationPanel({
                   className="size-3.5 shrink-0 text-warning-foreground"
                   aria-hidden="true"
                 />
-                <span>导出前请先在</span>
+                <span>请在</span>
                 <Link
                   to={`${siteBasePath(site.client_id)}/settings`}
                   className="font-medium underline underline-offset-4"
                 >
                   基本信息
                 </Link>
-                <span>中填写并保存“回调通知域名”。</span>
+                <span>填写并保存回调通知域名。</span>
               </p>
             )}
             {protocol !== "native" && epayQuery.error && (
@@ -1115,7 +1110,7 @@ export function SiteIntegrationPanel({
           <DialogHeader className="min-w-0 pr-8">
             <DialogTitle className="leading-snug">修改公开 API Client ID</DialogTitle>
             <DialogDescription>
-              仅修改业务请求签名时使用的公开标识，历史订单与后台路由仍使用系统站点 ID（
+              请同步更新业务后端的 Client ID。历史订单仍归属原站点（
               <span className="font-mono">{shortId(site.client_id)}</span>）。
             </DialogDescription>
           </DialogHeader>
@@ -1140,9 +1135,7 @@ export function SiteIntegrationPanel({
                 }}
               />
               <FieldDescription>
-                3–64 位字母、数字、<code className="font-mono text-foreground">.</code>、
-                <code className="font-mono text-foreground">_</code> 或{" "}
-                <code className="font-mono text-foreground">-</code>。
+                3–64 位，以英文字母或数字开头，可含点、下划线和连字符。
               </FieldDescription>
               {renameError && <FieldError>{renameError}</FieldError>}
             </Field>

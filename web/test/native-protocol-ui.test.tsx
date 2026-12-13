@@ -204,7 +204,7 @@ describe("1.2.0 native protocol admin UI", () => {
     await user.click(screen.getByRole("button", { name: "确认生成" }));
     await waitFor(() => expect(initialApiRotateSpy).toHaveBeenCalledOnce());
     expect(await screen.findByText("initial-api-secret-value")).toBeInTheDocument();
-    expect(screen.queryByText(/旧密钥已立即失效/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/旧密钥.*失效/)).not.toBeInTheDocument();
     await user.keyboard("{Escape}");
 
     await user.click(generateButtons[1]!);
@@ -403,6 +403,8 @@ describe("1.2.0 native protocol admin UI", () => {
       </QueryClientProvider>,
     );
 
+    const technical = await screen.findByRole("button", { name: "第 2 次投递详情" });
+    await user.click(technical);
     expect(await screen.findByText(/88888888/)).toBeInTheDocument();
     // Revoked PAYMENT_CONFIRMED in RETRY_WAIT MUST NOT offer "立即重试" or "忽略提醒"
     expect(screen.queryByRole("button", { name: "立即重试" })).not.toBeInTheDocument();
