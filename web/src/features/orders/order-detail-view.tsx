@@ -87,6 +87,7 @@ import {
   webhookEventLabel,
 } from "@/lib/labels";
 import { scopedPath } from "@/lib/scope";
+import { canRedeliverWebhook } from "@/lib/webhook-actions";
 import {
   closeOrder,
   fetchOrderDeliveries,
@@ -443,8 +444,11 @@ export function OrderDetailView({
     }
   };
 
+  const canConfirmRedelivery = !staleDeliveries && redeliverId !== null && deliveries.some(
+    (item) => item.delivery.delivery_id === redeliverId && canRedeliverWebhook(item, item.delivery.status),
+  );
   const handleRedeliver = async (reason: string) => {
-    if (staleDeliveries || !redeliverId) return;
+    if (!canConfirmRedelivery || !redeliverId) return;
     setRedelivering(true);
     try {
       const opId = getOpKey({ kind: "redeliver", redeliverId, reason });
@@ -819,10 +823,7 @@ export function OrderDetailView({
               item.is_latest &&
               !item.redelivery_blocked_reason &&
               d.status === "RETRY_WAIT";
-            const canRedeliver =
-              !staleDeliveries &&
-              !item.redelivery_blocked_reason &&
-              (d.status === "DEAD_LETTER" || d.status === "ACKNOWLEDGED");
+            const canRedeliver = !staleDeliveries && canRedeliverWebhook(item, d.status);
             const lastHttp =
               [...item.attempts].reverse().find((a) => a.outcome !== "STARTED")?.http_status ??
               item.attempts.at(-1)?.http_status ??
@@ -1241,7 +1242,7 @@ export function OrderDetailView({
       />
 
       <ConfirmDialog
-        open={redeliverId !== null && !staleDeliveries}
+        open={canConfirmRedelivery}
         onOpenChange={(open) => !open && setRedeliverId(null)}
         title="补发回调通知"
         description="将向业务网站再次发送这条通知。请先确认商户不会重复发货或充值。"

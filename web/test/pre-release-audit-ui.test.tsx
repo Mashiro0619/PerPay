@@ -361,6 +361,24 @@ describe("pre-release audit UI regressions", () => {
     await screen.findByText("ORD-BBB");
   });
 
+  it("links a superseded failure to the latest delivery without allowing redelivery", async () => {
+    const detail = makeDeliveryDetail("del_A", "ord_A");
+    vi.spyOn(siteApi, "fetchWebhookDelivery").mockResolvedValue({ data: {
+      ...detail, is_latest: false, latest_delivery_id: "del_B",
+      delivery: { ...detail.delivery, status: "DEAD_LETTER" },
+    } });
+    vi.spyOn(siteApi, "fetchWebhookAttempts").mockResolvedValue({ data: [] });
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <NotificationDetailView deliveryId="del_A" mode="sheet" />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText("查看最新投递")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "补发通知" })).not.toBeInTheDocument();
+  });
+
   it("prevents NotificationDetailView from retrying delivery B while displaying placeholder data for delivery A", async () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     let resolveB!: (v: { data: WebhookDeliveryDetail }) => void;

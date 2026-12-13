@@ -47,6 +47,7 @@ import {
   webhookEventLabel,
 } from "@/lib/labels";
 import { scopedPath } from "@/lib/scope";
+import { canRedeliverWebhook } from "@/lib/webhook-actions";
 import {
   fetchWebhookAttempts,
   fetchWebhookDelivery,
@@ -155,10 +156,7 @@ export function NotificationDetailView({
     lastAttempt?.attempt_number === delivery.attempt_count && lastAttempt.error_code === delivery.last_error_code
     ? lastAttempt.http_status
     : null;
-  const canRedeliver =
-    !staleDelivery &&
-    !detail.redelivery_blocked_reason &&
-    (delivery.status === "DEAD_LETTER" || delivery.status === "ACKNOWLEDGED");
+  const canRedeliver = !staleDelivery && canRedeliverWebhook(detail, delivery.status);
   const payloadOrderNo =
     typeof (event.payload as Record<string, unknown> | null)?.merchant_order_no === "string"
       ? String((event.payload as Record<string, unknown>).merchant_order_no)
@@ -202,7 +200,7 @@ export function NotificationDetailView({
   };
 
   const handleRedeliver = async (reason: string) => {
-    if (staleDelivery) return;
+    if (!canRedeliver) return;
     const targetDeliveryId = delivery.delivery_id;
     setRedelivering(true);
     try {
@@ -645,7 +643,7 @@ export function NotificationDetailView({
       )}
 
       <ConfirmDialog
-        open={redeliverOpen && !staleDelivery}
+        open={redeliverOpen && canRedeliver}
         onOpenChange={setRedeliverOpen}
         title="补发回调通知"
         description="将向业务网站再次发送这条通知。请先确认商户不会重复发货或充值。"
