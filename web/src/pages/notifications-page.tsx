@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router";
-import { RefreshCwIcon, SendIcon } from "lucide-react";
+import { CheckIcon, RefreshCwIcon, SendIcon } from "lucide-react";
 import { cn } from "cn";
 import {
   refreshOperationalData,
@@ -11,6 +11,7 @@ import {
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { CopyText } from "@/components/copy-text";
 import { DataTable, type ColumnDef } from "@/components/data-table";
+import { useDetailSelection } from "@/components/detail-navigation";
 import { DetailSheet } from "@/components/detail-sheet";
 import { ErrorState } from "@/components/error-state";
 import { MultiFacetedFilter } from "@/components/faceted-filter";
@@ -89,6 +90,10 @@ function isBatchRedeliverableRow(row: WebhookDeliverySummary): boolean {
   return !row.redelivery_blocked_reason && row.status === "DEAD_LETTER";
 }
 
+function canBatchProcess(row: WebhookDeliverySummary): boolean {
+  return isRetryableRow(row) || isBatchRedeliverableRow(row);
+}
+
 function renderHttpResultCell(row: WebhookDeliverySummary) {
   const http = row.last_http_status;
   const errCode = row.last_error_code;
@@ -111,7 +116,7 @@ function renderHttpResultCell(row: WebhookDeliverySummary) {
           HTTP {http}
         </span>
       )}
-      {errCode && (
+      {errCode && !(http && errCode === "http_status_not_ack") && (
         <span
           title={errCode}
           className={cn(
@@ -134,6 +139,7 @@ export function NotificationsPage() {
 
   const q = searchParams.get("q") ?? "";
   const status = parseNotifyStatus(searchParams.get("status"));
+  const latestOnly = searchParams.get("latest") === "1";
   const rawSiteParam = !siteId ? searchParams.get("site") : null;
   const siteFilters = useMemo(() => parseMultiSiteParam(rawSiteParam), [rawSiteParam]);
   const siteFilterParam = apiSiteQueryParam(siteFilters);
@@ -144,7 +150,7 @@ export function NotificationsPage() {
   const sortBy = parseNotifySort(searchParams.get("sort"));
   const sortOrder: "asc" | "desc" = searchParams.get("dir") === "asc" ? "asc" : "desc";
 
-  const cursorOwner = `${siteId ?? "all"}|${q}|${status}|${siteFilterParam ?? "ALL"}|${createdFrom ?? ""}|${createdTo ?? ""}|${sortBy}|${sortOrder}`;
+  const cursorOwner = `${siteId ?? "all"}|${q}|${status}|${latestOnly}|${siteFilterParam ?? "ALL"}|${createdFrom ?? ""}|${createdTo ?? ""}|${sortBy}|${sortOrder}`;
   const paging = useCursorPagination(cursorOwner);
   const tabScrollRef = useScrollFade<HTMLDivElement>(status);
 
@@ -152,7 +158,7 @@ export function NotificationsPage() {
   const [batchAction, setBatchAction] = useState<"retry" | "resend" | null>(null);
   const batchBusy = batchAction !== null;
   const [batchRedeliverOpen, setBatchRedeliverOpen] = useState(false);
-  const [activeId, setActiveId] = useState<string | null>(null);
+  const [activeId, setActiveId] = useDetailSelection();
   const lastRowRef = useRef<WebhookDeliverySummary | null>(null);
   const settledStatusRef = useRef(status);
 
@@ -179,7 +185,6 @@ export function NotificationsPage() {
   };
 
   useEffect(() => {
-    setActiveId(null);
     setSelected(new Set());
     setBatchRedeliverOpen(false);
   }, [cursorOwner]);
@@ -194,6 +199,7 @@ export function NotificationsPage() {
       siteId ?? "all",
       q,
       status,
+      latestOnly,
       siteFilterParam ?? "ALL",
       createdFrom ?? null,
       createdTo ?? null,
@@ -208,6 +214,7 @@ export function NotificationsPage() {
         {
           ...(q.trim() ? { q: q.trim() } : {}),
           ...(status !== "ALL" ? { status } : {}),
+          ...(latestOnly ? { latest_only: true } : {}),
           ...(!siteId && siteFilterParam ? { api_client_id: siteFilterParam } : {}),
           ...(createdFrom && createdTo
             ? { created_from: createdFrom, created_to: createdTo }
@@ -228,21 +235,12 @@ export function NotificationsPage() {
   }
   const effectiveStatus = query.isPlaceholderData ? settledStatusRef.current : status;
 
-  // Prune selection IDs that left the current page after refetch or detail action.
+  // A refetch can make a previously selected delivery ineligible.
   useEffect(() => {
-    if (selected.size === 0) return;
-    const present = new Set(rows.map((r) => r.delivery_id));
-    let stale = false;
-    for (const id of selected) {
-      if (!present.has(id)) {
-        stale = true;
-        break;
-      }
-    }
-    if (stale) {
-      setSelected(new Set([...selected].filter((id) => present.has(id))));
-    }
-  }, [rows, selected]);
+    if (query.isPlaceholderData || selected.size === 0) return;
+    const eligible = rows.filter((r) => selected.has(r.delivery_id) && canBatchProcess(r));
+    if (eligible.length !== selected.size) setSelected(new Set(eligible.map((r) => r.delivery_id)));
+  }, [rows, selected, query.isPlaceholderData]);
 
   const activeIndex = activeId ? rows.findIndex((r) => r.delivery_id === activeId) : -1;
   const matchedRow = activeIndex >= 0 ? rows[activeIndex]! : null;
@@ -251,7 +249,7 @@ export function NotificationsPage() {
     matchedRow ?? (lastRowRef.current?.delivery_id === activeId ? lastRowRef.current : null);
 
   const selectedRows = useMemo(
-    () => rows.filter((r) => selected.has(r.delivery_id)),
+    () => rows.filter((r) => selected.has(r.delivery_id) && canBatchProcess(r)),
     [rows, selected],
   );
   const retryableIds = useMemo(
@@ -299,7 +297,7 @@ export function NotificationsPage() {
         delivery_ids: sortedIds,
       });
       toast.add({
-        title: `已补发 ${res.data.created_count} 条通知`,
+        title: `已安排补发 ${res.data.created_count} 条通知`,
         description: res.data.skipped_count > 0 ? `跳过 ${res.data.skipped_count} 条` : undefined,
         type: "success",
       });
@@ -479,7 +477,7 @@ export function NotificationsPage() {
   }, [siteId, siteName, effectiveStatus]);
 
   const dirty =
-    q !== "" || (!siteId && siteFilters.length > 0) || Boolean(createdFrom || createdTo);
+    latestOnly || q !== "" || (!siteId && siteFilters.length > 0) || Boolean(createdFrom || createdTo);
   const filtered = dirty || status !== "ALL";
 
   return (
@@ -497,23 +495,20 @@ export function NotificationsPage() {
           ))}
         </TabsList>
       </Tabs>
-      <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground tabular-nums">
-        {globalQueue && !dirty && status === "ALL" && (
-          <span>
-            全部网站最新投递 · 最终失败 {count(globalQueue.dead_letters)}
-            {globalQueue.retry_wait_deliveries != null && ` · 等待重试 ${count(globalQueue.retry_wait_deliveries)}`}
-            {globalQueue.queued_deliveries != null && ` · 待发送 ${count(globalQueue.queued_deliveries)}`}
-            {globalQueue.leased_deliveries != null && ` · 发送中 ${count(globalQueue.leased_deliveries)}`}
-          </span>
-        )}
-        <span>列表按投递批次筛选，含补发前的旧批次。每批可尝试多次。</span>
-      </div>
+      {globalQueue && !dirty && status === "ALL" && (
+        <p className="text-xs text-muted-foreground tabular-nums">
+          全部网站 · 最新批次失败 {count(globalQueue.dead_letters)}
+          {globalQueue.retry_wait_deliveries != null && ` · 等待重试 ${count(globalQueue.retry_wait_deliveries)}`}
+          {globalQueue.queued_deliveries != null && ` · 待发送 ${count(globalQueue.queued_deliveries)}`}
+          {globalQueue.leased_deliveries != null && ` · 发送中 ${count(globalQueue.leased_deliveries)}`}
+        </p>
+      )}
 
       <PageToolbar>
         <ToolbarSearch
           value={q}
           onChange={(v) => patchParams({ q: v || undefined })}
-          placeholder="搜索单号、回调 URL 或错误码…"
+          placeholder="搜索单号、回调地址或错误码…"
           ariaLabel="搜索回调通知"
         />
         {!siteId && (
@@ -531,10 +526,22 @@ export function NotificationsPage() {
           onChange={(f, t) => patchParams({ from: f, to: t })}
           label="创建日期"
         />
+        <Button
+          type="button"
+          variant={latestOnly ? "secondary" : "outline"}
+          size="sm"
+          className="h-9 md:h-8"
+          aria-pressed={latestOnly}
+          onClick={() => patchParams({ latest: latestOnly ? undefined : "1" })}
+        >
+          {latestOnly && <CheckIcon data-icon="inline-start" aria-hidden="true" />}
+          仅看最新批次
+        </Button>
         <ToolbarResetButton
           visible={dirty}
           onReset={() =>
             patchParams({
+              latest: undefined,
               q: undefined,
               site: undefined,
               from: undefined,
@@ -544,7 +551,7 @@ export function NotificationsPage() {
         />
       </PageToolbar>
 
-      {query.isPlaceholderData && <p role="status" className="text-sm text-muted-foreground">正在筛选投递批次，以下为上次结果。</p>}
+      {query.isPlaceholderData && <p role="status" className="text-sm text-muted-foreground">正在筛选，暂时显示上次结果。</p>}
       {query.error && <ErrorState error={query.error} onRetry={() => void query.refetch()} />}
 
       {!(query.error && rows.length === 0) && (
@@ -555,7 +562,7 @@ export function NotificationsPage() {
           columns={columns}
           getRowId={(r) => r.delivery_id}
           loading={query.isPending}
-          selectedIds={!demoReadOnly ? selected : undefined}
+          selectedIds={!demoReadOnly && rows.some(canBatchProcess) ? selected : undefined}
           onSelectionChange={
             !demoReadOnly
               ? (next) => {
@@ -563,7 +570,10 @@ export function NotificationsPage() {
                 }
               : undefined
           }
-          isRowSelectable={() => !query.isPlaceholderData}
+          isRowSelectable={(row) => !query.isPlaceholderData && canBatchProcess(row)}
+          rowSelectionLabel={(row) =>
+            `选择 ${row.order_summary?.merchant_order_no ?? shortId(row.event.order_id)}，${webhookEventLabel(row.event.event_type)}，${preciseDateTime(row.created_at)}`
+          }
           activeRowId={activeId}
           onRowClick={(r) => {
             if (!query.isPlaceholderData) setActiveId(r.delivery_id);
@@ -574,11 +584,7 @@ export function NotificationsPage() {
           sortOrder={sortOrder}
           onSortChange={handleSort}
           emptyTitle={filtered ? "没有匹配的回调通知" : "暂无回调通知"}
-          emptyDescription={
-            filtered
-              ? "当前筛选条件下没有匹配的回调通知。"
-              : "订单状态变化并配置了回调地址后，投递记录会显示在此。"
-          }
+          emptyDescription={filtered ? "" : "请检查网站是否已启用通知，以及下单时是否传入回调地址。"}
           emptyAction={
             filtered ? (
               <Button
@@ -587,6 +593,7 @@ export function NotificationsPage() {
                 size="sm"
                 onClick={() =>
                   patchParams({
+                    latest: undefined,
                     status: undefined,
                     q: undefined,
                     site: undefined,
@@ -627,7 +634,9 @@ export function NotificationsPage() {
               row.target.format !== "NATIVE_JSON_V1"
                 ? (WEBHOOK_FORMAT_LABEL[row.target.format] ?? row.target.format)
                 : null;
-            const errText = row.last_error_code ? webhookErrorLabel(row.last_error_code) : null;
+            const errText = row.last_http_status && row.last_error_code === "http_status_not_ack"
+              ? null
+              : webhookErrorLabel(row.last_error_code);
             return (
               <div className="flex flex-col gap-1.5">
                 <div className="flex items-center justify-between gap-2">
@@ -713,7 +722,7 @@ export function NotificationsPage() {
 
       {!demoReadOnly && (
         <SelectionBar
-          count={query.isPlaceholderData ? 0 : selected.size}
+          count={query.isPlaceholderData ? 0 : selectedRows.length}
           disabled={batchBusy || query.isPlaceholderData}
           onClear={() => setSelected(new Set())}
         >
@@ -724,7 +733,7 @@ export function NotificationsPage() {
             disabled={batchBusy || query.isPlaceholderData || retryableIds.length === 0}
             title={
               retryableIds.length === 0
-                ? "仅未禁用的「等待重试」最新批次支持立即重试（已撤销的确认收款通知不可重试）"
+                ? "请选择最新且等待重试的批次。已撤销的收款通知不能重试。"
                 : undefined
             }
             className="tabular-nums"
@@ -746,15 +755,15 @@ export function NotificationsPage() {
             disabled={batchBusy || query.isPlaceholderData || redeliverableIds.length === 0}
             title={
               redeliverableIds.length === 0
-                ? "批量补发仅支持未禁用的「投递失败」记录（已送达记录请在详情页单条补发）"
+                ? "请选择可补发的失败通知。已送达的通知请在详情中单独补发。"
                 : undefined
             }
             onClick={() => setBatchRedeliverOpen(true)}
           >
             <SendIcon data-icon="inline-start" aria-hidden="true" />
             {redeliverableIds.length > 0 && redeliverableIds.length < selectedRows.length
-              ? `新建补发 (${redeliverableIds.length})`
-              : "新建补发"}
+              ? `补发通知 (${redeliverableIds.length})`
+              : "补发通知"}
           </Button>
         </SelectionBar>
       )}
@@ -762,11 +771,11 @@ export function NotificationsPage() {
       <ConfirmDialog
         open={batchRedeliverOpen && !query.isPlaceholderData}
         onOpenChange={setBatchRedeliverOpen}
-        title={`批量新建补发（${redeliverableIds.length} 条）`}
+        title={`批量补发通知（${redeliverableIds.length} 条）`}
         description={
           redeliverableIds.length === 0
-            ? "所选记录已无符合补发条件的投递失败项，请关闭后重新选择。"
-            : "系统将为每条可补发的投递失败记录创建新的投递批次，已被撤销确认的订单将自动跳过。"
+            ? "所选通知均无法补发，请重新选择。"
+            : "每条失败通知将新建一个批次。已撤销的收款通知会跳过，请确认商户不会重复处理。"
         }
         confirmLabel="确认补发"
         confirmDisabled={redeliverableIds.length === 0}
@@ -801,7 +810,6 @@ export function NotificationsPage() {
             deliveryId={activeId}
             siteId={siteId}
             mode="sheet"
-            onSelectId={setActiveId}
           />
         )}
       </DetailSheet>

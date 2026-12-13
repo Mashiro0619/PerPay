@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useParams, useSearchParams } from "react-router";
 import { DownloadIcon, RefreshCwIcon, SlidersHorizontalIcon, XIcon } from "lucide-react";
@@ -20,6 +20,7 @@ import {
   type ColumnDef,
 } from "@/components/data-table";
 import { MobileBackLink } from "@/components/detail-layout";
+import { useDetailSelection } from "@/components/detail-navigation";
 import { DetailSheet } from "@/components/detail-sheet";
 import { ErrorState } from "@/components/error-state";
 import { FacetedFilter, MultiFacetedFilter } from "@/components/faceted-filter";
@@ -140,15 +141,11 @@ export function AuditPage() {
   const filterKey = JSON.stringify(filters);
   const paging = useCursorPagination(filterKey);
 
-  const [active, setActive] = useState<{ source: AuditSource; event_id: string } | null>(null);
+  const [active, setActive] = useDetailSelection<{ source: AuditSource; event_id: string }>();
   const lastRowRef = useRef<AuditEventItem | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [exportRange, setExportRange] = useState(() => createdDatePreset(30));
   const [exporting, setExporting] = useState(false);
-
-  useEffect(() => {
-    setActive(null);
-  }, [filterKey]);
 
   const currentCursor = paging.cursor;
   const metaQuery = useQuery(auditMetadataQuery());
@@ -605,11 +602,13 @@ export function AuditPage() {
                 </PopoverContent>
               </Popover>
             )}
-            <ColumnToggleButton
-              columns={columns}
-              hiddenIds={hiddenColumns}
-              onToggle={toggleColumn}
-            />
+            <div className="hidden @min-[56rem]/main:contents">
+              <ColumnToggleButton
+                columns={columns}
+                hiddenIds={hiddenColumns}
+                onToggle={toggleColumn}
+              />
+            </div>
             <Button
               type="button"
               variant="outline"
@@ -743,23 +742,16 @@ export function AuditPage() {
                 </Field>
               )}
               <Separator />
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex min-w-0 flex-col gap-0.5">
-                  <label
-                    htmlFor="audit-include-activity"
-                    className="cursor-pointer text-xs font-medium text-foreground"
-                  >
-                    包含接口请求与后台任务
-                  </label>
-                  <p className="text-[11.5px] leading-snug text-muted-foreground">
-                    开启后同时显示只读访问、异常请求与后台任务（保留{" "}
-                    {retention?.activity_days ?? 30} 天）
-                  </p>
-                </div>
+              <div className="flex items-center justify-between gap-3">
+                <label
+                  htmlFor="audit-include-activity"
+                  className="cursor-pointer text-xs font-medium text-foreground"
+                >
+                  包含接口请求与后台任务
+                </label>
                 <Switch
                   id="audit-include-activity"
                   size="sm"
-                  className="mt-0.5"
                   checked={includeActivity}
                   onCheckedChange={toggleIncludeActivity}
                 />
@@ -777,7 +769,7 @@ export function AuditPage() {
               "gap-1.5 bg-background px-2.5 text-xs font-normal",
             )}
           >
-            <span>含接口与后台</span>
+            <span>接口请求与后台任务</span>
             <XIcon className="size-3 text-muted-foreground" aria-hidden="true" />
           </Button>
         )}
@@ -805,6 +797,7 @@ export function AuditPage() {
       {!(listQuery.error && rows.length === 0) && (
         <DataTable
           tableLabel="审计日志列表"
+          wideTable
           rows={rows}
           columns={columns}
           hiddenColumnIds={hiddenColumns}
@@ -812,17 +805,9 @@ export function AuditPage() {
           loading={listQuery.isPending}
           activeRowId={active ? `${active.source}:${active.event_id}` : null}
           onRowClick={(r) => setActive({ source: r.source, event_id: r.event_id })}
-          footerSummary={
-            includeActivity
-              ? `核心审计长期保留；接口请求与后台任务保留最近 ${retention?.activity_days ?? 30} 天`
-              : "核心审计记录长期保留"
-          }
+          footerSummary={includeActivity && `接口请求与后台任务保留 ${retention?.activity_days ?? 30} 天，核心审计长期保留`}
           emptyTitle={hasFilters ? "没有匹配的审计事件" : "暂无审计事件"}
-          emptyDescription={
-            hasFilters
-              ? "当前筛选条件下没有匹配的审计事件。"
-              : "登录安全、配置修改、订单与资金变更等审计记录会统一展示在此。"
-          }
+          emptyDescription=""
           emptyAction={
             hasFilters ? (
               <Button type="button" variant="outline" size="sm" onClick={resetAllFilters}>
@@ -958,7 +943,6 @@ export function AuditPage() {
             source={active.source}
             eventId={active.event_id}
             mode="sheet"
-            onSelectEvent={(next) => setActive(next)}
           />
         )}
       </DetailSheet>
@@ -968,7 +952,7 @@ export function AuditPage() {
           <DialogHeader>
             <DialogTitle>导出审计日志 CSV</DialogTitle>
             <DialogDescription>
-              将继承当前筛选条件。单次最多导出 10,000 条、时间跨度不超过 366 天。
+              按当前筛选条件导出，最多 10,000 条，日期跨度不超过 366 天。
             </DialogDescription>
           </DialogHeader>
           <Field>
@@ -984,12 +968,12 @@ export function AuditPage() {
             />
             {exportTooLong && (
               <FieldDescription className="text-destructive">
-                当前选择了 {exportDays} 天，单次导出最多支持 366 天。
+                已选 {exportDays} 天，请缩短至 366 天以内。
               </FieldDescription>
             )}
             {retention && includeActivity && (
               <FieldDescription>
-                提示：接口请求与后台任务仅保留最近 {retention.activity_days} 天；核心审计记录长期保留。
+                接口请求与后台任务仅保留最近 {retention.activity_days} 天。
               </FieldDescription>
             )}
           </Field>

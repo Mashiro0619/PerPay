@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link, Navigate, useSearchParams } from "react-router";
 import {
@@ -19,6 +19,7 @@ import {
 } from "@/api/client";
 import { CopyText } from "@/components/copy-text";
 import { DataTable, type ColumnDef } from "@/components/data-table";
+import { useDetailSelection } from "@/components/detail-navigation";
 import { DetailSheet } from "@/components/detail-sheet";
 import { ErrorState } from "@/components/error-state";
 import { FacetedFilter } from "@/components/faceted-filter";
@@ -187,7 +188,7 @@ function AmountRangeFilter({
       <PopoverContent align="start" className="w-72 max-w-[calc(100vw-1.5rem)] gap-3 p-3.5">
         <PopoverHeader>
           <PopoverTitle className="text-sm">按金额范围筛选</PopoverTitle>
-          <PopoverDescription className="text-xs">单位为元，最多两位小数，留空不限。</PopoverDescription>
+          <PopoverDescription className="text-xs">单位为元，最多两位小数。留空不限。</PopoverDescription>
         </PopoverHeader>
         <form
           className="flex flex-col gap-3"
@@ -352,7 +353,7 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
   const tabScrollRef = useScrollFade<HTMLDivElement>(tab);
 
   const [scanning, setScanning] = useState(false);
-  const [activeId, setActiveId] = useState<string | null>(null);
+  const [activeId, setActiveId] = useDetailSelection();
   const lastMetaRef = useRef<{ id: string; title: string; description?: string } | null>(null);
 
   const patchParams = (updates: Record<string, string | undefined>) => {
@@ -373,16 +374,11 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
     setSearchParams(next, { replace: true });
   };
 
-  useEffect(() => {
-    setActiveId(null);
-  }, [ownerKey]);
-
   const currentCursor = paging.cursor;
 
   const switchTab = (next: LedgerHubTab) => {
     if (next === tab) return;
     paging.reset();
-    setActiveId(null);
     lastMetaRef.current = null;
     const params = new URLSearchParams(searchParams);
     for (const key of [
@@ -507,7 +503,7 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
               : {},
         }),
       );
-      toast.add({ title: "已提交即时查账请求", type: "success" });
+      toast.add({ title: "已提交查账请求", type: "success" });
       await refreshOperationalData();
     } catch (err) {
       toast.add({
@@ -872,11 +868,11 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
                       </div>
                       <div className="mt-0.5 flex flex-col gap-0.5 border-t border-danger-foreground/20 pt-1 text-[11px] opacity-90 tabular-nums">
                         <span>
-                          账单窗口：{preciseDateTime(ledgerHealth.diagnostics.latest_failure.window_start)} –{" "}
+                          账单时段 {preciseDateTime(ledgerHealth.diagnostics.latest_failure.window_start)} –{" "}
                           {preciseDateTime(ledgerHealth.diagnostics.latest_failure.window_end)}
                         </span>
                         <span>
-                          失败时间：{preciseDateTime(ledgerHealth.diagnostics.latest_failure.occurred_at)}
+                          失败时间 {preciseDateTime(ledgerHealth.diagnostics.latest_failure.occurred_at)}
                         </span>
                       </div>
                     </div>
@@ -1117,9 +1113,7 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
               sortOrder={sortOrder}
               onSortChange={handleSort}
               emptyTitle={dirty ? "没有匹配的流水记录" : "暂无流水记录"}
-              emptyDescription={
-                dirty ? "当前筛选条件下没有匹配的流水记录。" : "同步到新的支付宝账单后会展示在此处。"
-              }
+              emptyDescription={dirty ? "" : "可到「收款账号」检查查账状态。"}
               emptyAction={
                 dirty ? (
                   <Button
@@ -1165,7 +1159,7 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
                         {!row.content_consistent && (
                           <AlertTriangleIcon
                             className="size-3.5 shrink-0 text-danger-foreground"
-                            aria-label="多副本内容存在差异"
+                            aria-label="同一流水的记录不一致"
                           />
                         )}
                         <span
@@ -1239,9 +1233,7 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
               rowClassName="h-auto"
               cellClassName="h-auto py-2.5"
               emptyTitle={dirty ? "没有匹配的收款关联" : "暂无收款关联"}
-              emptyDescription={
-                dirty ? "当前筛选条件下没有匹配的收款关联。" : "自动匹配或人工确认的收款记录将展示在此。"
-              }
+              emptyDescription={dirty ? "" : "订单自动匹配或人工确认后会生成收款关联。"}
               emptyAction={
                 dirty ? (
                   <Button

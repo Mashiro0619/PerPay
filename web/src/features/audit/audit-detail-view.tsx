@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "react-router";
-import { ArrowUpRightIcon } from "lucide-react";
+import { DetailLink } from "@/components/detail-navigation";
+import { ChevronRightIcon } from "lucide-react";
 import { cn } from "cn";
 import { auditEventQuery } from "@/api/audit";
 import { CopyText } from "@/components/copy-text";
@@ -12,7 +12,6 @@ import { JsonDialog } from "@/components/json-dialog";
 import { RawJsonMenu } from "@/components/raw-json-menu";
 import { StatusPill } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { durationLabel, money, preciseDateTime, shortId } from "@/lib/format";
 import {
@@ -88,13 +87,10 @@ export function AuditDetailView({
   source,
   eventId,
   mode = "page",
-  onSelectEvent,
 }: {
   source: AuditSource;
   eventId: string;
   mode?: "page" | "sheet";
-  /** When inside a DetailSheet, switch active event in-place instead of leaving the page. */
-  onSelectEvent?: (next: { source: AuditSource; event_id: string }) => void;
 }) {
   const [jsonOpen, setJsonOpen] = useState(false);
   const query = useQuery(auditEventQuery(source, eventId));
@@ -150,7 +146,7 @@ export function AuditDetailView({
             )}
             {ev.is_aggregate && (
               <Badge variant="secondary" className="h-5 font-mono text-[10.5px] tabular-nums">
-                聚合 ×{ev.event_count}
+                合并 {ev.event_count} 条
               </Badge>
             )}
           </div>
@@ -176,7 +172,7 @@ export function AuditDetailView({
         ) : (
           (aggregateWindow || ev.duration_ms !== null) && (
             <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground tabular-nums">
-              {aggregateWindow && <span>窗口 {aggregateWindow}</span>}
+              {aggregateWindow && <span>{aggregateWindow}</span>}
               {ev.duration_ms !== null && (
                 <span>
                   {ev.is_aggregate ? "累计耗时" : "耗时"} {ev.duration_ms} ms
@@ -287,7 +283,7 @@ export function AuditDetailView({
         </SectionBlock>
       )}
 
-      <SectionBlock title="上下文信息">
+      <SectionBlock title="操作详情">
         <div className="rounded-lg border bg-card px-4 py-3">
           <MetaRow
             label="操作主体"
@@ -309,12 +305,12 @@ export function AuditDetailView({
             <MetaRow
               label="所属网站"
               value={
-                <Link
+                <DetailLink
                   to={`/sites/${encodeURIComponent(ev.site_id)}`}
                   className="text-foreground underline-offset-4 hover:underline"
                 >
                   {ev.site_name ?? shortId(ev.site_id)}
-                </Link>
+                </DetailLink>
               }
             />
           )}
@@ -333,13 +329,13 @@ export function AuditDetailView({
                     </>
                   )}
                   {subjectHref && (
-                    <Link
+                    <DetailLink
                       to={subjectHref}
                       aria-label={`查看${auditSubjectTypeLabel(ev.subject_type)}`}
                       className="inline-flex items-center text-muted-foreground hover:text-foreground"
                     >
-                      <ArrowUpRightIcon className="size-3.5" aria-hidden="true" />
-                    </Link>
+                      <ChevronRightIcon className="size-3.5" aria-hidden="true" />
+                    </DetailLink>
                   )}
                 </span>
               }
@@ -362,7 +358,7 @@ export function AuditDetailView({
           {clientLabel && <MetaRow label="客户端" value={clientLabel} wrap />}
           {ev.is_aggregate && (
             <MetaRow
-              label="触发窗口"
+              label="发生时段"
               value={`${preciseDateTime(ev.first_occurred_at)} 至 ${preciseDateTime(ev.last_occurred_at)}`}
               tabular
               wrap
@@ -404,7 +400,7 @@ export function AuditDetailView({
           }
           description={
             ev.related_activity_available === false
-              ? "部分同请求活动记录可能已超出保留期或因采样缺口未记录。"
+              ? "同一请求的部分记录可能已过期或未被采集。"
               : undefined
           }
         >
@@ -442,29 +438,14 @@ export function AuditDetailView({
                     </span>
                   </>
                 );
-                if (onSelectEvent) {
-                  return (
-                    <Button
-                      key={`${rel.source}-${rel.event_id}`}
-                      type="button"
-                      variant="ghost"
-                      className="flex h-auto w-full items-center justify-between gap-2 rounded-none px-4 py-2.5 text-left font-normal hover:bg-muted/45"
-                      onClick={() =>
-                        onSelectEvent({ source: rel.source, event_id: rel.event_id })
-                      }
-                    >
-                      {rowContent}
-                    </Button>
-                  );
-                }
                 return (
-                  <Link
+                  <DetailLink
                     key={`${rel.source}-${rel.event_id}`}
                     to={`/audit/${rel.source}/${encodeURIComponent(rel.event_id)}`}
                     className="flex items-center justify-between gap-2 px-4 py-2.5 text-left transition-colors hover:bg-muted/45"
                   >
                     {rowContent}
-                  </Link>
+                  </DetailLink>
                 );
               })}
             </div>

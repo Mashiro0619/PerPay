@@ -6,6 +6,7 @@ import { cn } from "cn";
 import type { AdminOrderSummary, CheckoutStatus, PaymentStatus } from "@/api/client";
 import { CopyText } from "@/components/copy-text";
 import { DataTable, type ColumnDef } from "@/components/data-table";
+import { useDetailSelection } from "@/components/detail-navigation";
 import { DetailSheet } from "@/components/detail-sheet";
 import { ErrorState } from "@/components/error-state";
 import { FacetedFilter, MultiFacetedFilter } from "@/components/faceted-filter";
@@ -119,7 +120,7 @@ export function OrdersPage() {
   const paging = useCursorPagination(filterKey);
   const tabScrollRef = useScrollFade<HTMLDivElement>(tab);
 
-  const [activeOrderId, setActiveOrderId] = useState<string | null>(null);
+  const [activeOrderId, setActiveOrderId] = useDetailSelection();
   const lastOrderRef = useRef<AdminOrderSummary | null>(null);
 
   const [exportOpen, setExportOpen] = useState(false);
@@ -150,11 +151,6 @@ export function OrdersPage() {
   };
 
   useEffect(() => {
-    setActiveOrderId(null);
-  }, [filterKey]);
-
-  useEffect(() => {
-    setActiveOrderId(null);
     lastOrderRef.current = null;
     setExportOpen(false);
   }, [siteId]);
@@ -216,27 +212,27 @@ export function OrdersPage() {
         cell: (row) => {
           const siteLabel = !siteId ? (row.site_name ?? siteName(row.api_client_id)) : null;
           return (
-            <div className="flex max-w-[360px] min-w-0 flex-col gap-0.5 xl:max-w-[420px]">
+            <div className="flex max-w-[360px] min-w-0 flex-col gap-0.5 xl:max-w-[420px] @max-[54rem]/main:grid @max-[54rem]/main:grid-cols-[minmax(0,1fr)_fit-content(42%)] @max-[54rem]/main:gap-x-2">
               <span
                 title={row.product_name}
                 className="truncate text-sm font-medium text-foreground"
               >
                 {row.product_name}
               </span>
-              <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+              <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground @max-[54rem]/main:contents">
                 <CopyText
                   subtle
                   value={row.merchant_order_no}
                   label="复制商户单号"
-                  className="max-w-[230px] text-xs text-muted-foreground hover:text-foreground"
+                  className="max-w-[230px] text-xs text-muted-foreground hover:text-foreground @max-[54rem]/main:col-span-2 @max-[54rem]/main:row-start-2 @max-[54rem]/main:justify-start"
                 />
                 {siteLabel && (
                   <>
                     <span
                       aria-hidden="true"
-                      className="inline-block size-0.5 shrink-0 rounded-full bg-muted-foreground/55"
+                      className="inline-block size-0.5 shrink-0 rounded-full bg-muted-foreground/55 @max-[54rem]/main:hidden"
                     />
-                    <span title={siteLabel} className="truncate text-xs">
+                    <span title={siteLabel} className="truncate text-xs @max-[54rem]/main:col-start-2 @max-[54rem]/main:row-start-1 @max-[54rem]/main:self-center">
                       {siteLabel}
                     </span>
                   </>
@@ -268,7 +264,7 @@ export function OrdersPage() {
       {
         id: "notify",
         header: "回调",
-        className: "w-[96px]",
+        className: "w-[96px] @max-[54rem]/main:w-[90px]",
         cell: (row) => {
           const s = row.notification_summary?.status;
           if (!s || s === "NO_EVENT" || s === "NOT_CONFIGURED") {
@@ -283,7 +279,7 @@ export function OrdersPage() {
         header: "金额（按应付）",
         align: "right",
         sortKey: "payable_amount_cents",
-        className: "w-[156px]",
+        className: "w-[156px] @max-[54rem]/main:w-[136px]",
         cell: (row) => <OrderAmount order={row} />,
       },
       {
@@ -291,7 +287,7 @@ export function OrdersPage() {
         header: "创建时间",
         align: "right",
         sortKey: "created_at",
-        className: "w-[120px]",
+        className: "w-[120px] @max-[54rem]/main:w-[110px]",
         cell: (row) => (
           <span
             title={preciseDateTime(row.created_at)}
@@ -489,6 +485,7 @@ export function OrdersPage() {
       {!(query.error && rows.length === 0) && (
         <DataTable
           tableLabel="订单列表"
+          className="@max-[54rem]/main:[&_table]:table-fixed"
           rows={query.isPlaceholderData ? [] : rows}
           columns={columns}
           getRowId={(r) => r.order_id}
@@ -503,11 +500,7 @@ export function OrdersPage() {
           sortOrder={sortOrder}
           onSortChange={handleSort}
           emptyTitle={dirty || tab !== "all" ? "没有符合条件的订单" : "暂无订单"}
-          emptyDescription={
-            dirty || tab !== "all"
-              ? "当前筛选条件下没有匹配的订单。"
-              : "等待业务网站创建订单。"
-          }
+          emptyDescription=""
           emptyAction={
             dirty || tab !== "all" ? (
               <Button
@@ -632,7 +625,7 @@ export function OrdersPage() {
           <DialogHeader>
             <DialogTitle>导出订单 CSV</DialogTitle>
             <DialogDescription>
-              按当前网站、收款账号、状态和关键词筛选，导出所选日期内创建的订单。
+              按当前筛选条件导出，日期以订单创建时间为准。
             </DialogDescription>
           </DialogHeader>
           <Field>
@@ -648,12 +641,12 @@ export function OrdersPage() {
             />
             {exportRangeTooLong && (
               <FieldDescription className="text-destructive">
-                当前选择了 {exportDays} 天，单次导出最多支持 366 天，请缩小日期范围。
+                已选 {exportDays} 天，请缩短至 366 天以内。
               </FieldDescription>
             )}
             {accountFilter !== "ALL" && (
               <FieldDescription>
-                仅导出收款账号「{accounts.find((account) => account.id === accountFilter)?.name ?? accountFilter}」的订单。
+                收款账号「{accounts.find((account) => account.id === accountFilter)?.name ?? accountFilter}」
               </FieldDescription>
             )}
           </Field>

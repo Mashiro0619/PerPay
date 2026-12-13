@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { Link } from "react-router";
+import { DetailLink } from "@/components/detail-navigation";
 import {
   AlertTriangleIcon,
-  ArrowUpRightIcon,
+  ChevronRightIcon,
   EyeIcon,
   EyeOffIcon,
   RefreshCwIcon,
@@ -63,7 +63,6 @@ export function NotificationDetailView({
   backTo,
   backLabel = "返回回调通知",
   hideReminderAction = false,
-  onSelectId,
 }: {
   deliveryId: string;
   siteId?: string | null;
@@ -72,8 +71,6 @@ export function NotificationDetailView({
   backLabel?: string;
   /** Suppress duplicate ignore/restore button when parent triage frame already owns it. */
   hideReminderAction?: boolean;
-  /** Switch active delivery inside DetailSheet without leaving the list page. */
-  onSelectId?: (nextDeliveryId: string) => void;
 }) {
   const { demoReadOnly } = useAuth();
   const { siteName, sites } = useWorkspace();
@@ -152,10 +149,12 @@ export function NotificationDetailView({
     detail.is_latest &&
     !detail.redelivery_blocked_reason &&
     delivery.status === "RETRY_WAIT";
-  const latestAttemptKeyId =
-    !staleDelivery && !attemptsQuery.isPlaceholderData
-      ? (attempts.at(-1)?.key_id ?? null)
-      : null;
+  const lastAttempt = !staleDelivery && !attemptsQuery.isPlaceholderData ? attempts.at(-1) : undefined;
+  const latestAttemptKeyId = lastAttempt?.key_id ?? null;
+  const failedHttp = delivery.last_error_code === "http_status_not_ack" &&
+    lastAttempt?.attempt_number === delivery.attempt_count && lastAttempt.error_code === delivery.last_error_code
+    ? lastAttempt.http_status
+    : null;
   const canRedeliver =
     !staleDelivery &&
     !detail.redelivery_blocked_reason &&
@@ -209,7 +208,7 @@ export function NotificationDetailView({
     try {
       const opId = getOpKey({ deliveryId: targetDeliveryId, reason });
       await redeliverWebhook(siteId, targetDeliveryId, { redelivery_id: opId, reason });
-      toast.add({ title: "已生成新的补发投递", type: "success" });
+      toast.add({ title: "已安排补发", type: "success" });
       setRedeliverOpen(false);
       getOpKey.reset();
       await refreshOperationalData();
@@ -274,7 +273,7 @@ export function NotificationDetailView({
           onClick={() => setRedeliverOpen(true)}
         >
           <SendIcon data-icon="inline-start" aria-hidden="true" />
-          新建补发
+          补发通知
         </Button>
       )}
       {canToggleReminder && (
@@ -297,11 +296,11 @@ export function NotificationDetailView({
       <Button
         variant="outline"
         size="sm"
-        render={<Link to={scopedPath(`/orders/${encodeURIComponent(event.order_id)}`, siteId)} />}
+        render={<DetailLink returnLabel="返回订单" to={scopedPath(`/orders/${encodeURIComponent(event.order_id)}`, siteId)} />}
         nativeButton={false}
       >
         关联订单
-        <ArrowUpRightIcon data-icon="inline-end" aria-hidden="true" />
+        <ChevronRightIcon data-icon="inline-end" aria-hidden="true" />
       </Button>
       <RawJsonMenu onInspectJson={() => setJsonOpen(true)} />
     </div>
@@ -312,42 +311,32 @@ export function NotificationDetailView({
       {detail.redelivery_blocked_reason && (
         <Alert variant="destructive">
           <AlertTriangleIcon aria-hidden="true" />
-          <AlertTitle>禁止补发此通知</AlertTitle>
+          <AlertTitle>收款确认已撤销</AlertTitle>
           <AlertDescription>
-            原付款确认已被撤销，系统已阻止重发成功回调，请先核对订单当前状态。
+            这条通知不能重试或补发，请核对关联订单。
           </AlertDescription>
         </Alert>
       )}
       {!detail.is_latest && detail.latest_delivery_id && (
         <Alert>
           <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-            <span>已有更新的补发投递记录。</span>
-            {onSelectId ? (
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                onClick={() => onSelectId(detail.latest_delivery_id!)}
-              >
-                查看最新投递
-              </Button>
-            ) : (
-              <Button
-                variant="outline"
-                size="xs"
-                render={
-                  <Link
-                    to={scopedPath(
-                      `/notifications/${encodeURIComponent(detail.latest_delivery_id)}`,
-                      siteId,
-                    )}
-                  />
-                }
-                nativeButton={false}
-              >
-                查看最新投递
-              </Button>
-            )}
+            <span>这条通知已安排过补发。</span>
+            <Button
+              variant="outline"
+              size="xs"
+              render={
+                <DetailLink
+                  returnLabel="返回通知"
+                  to={scopedPath(
+                    `/notifications/${encodeURIComponent(detail.latest_delivery_id)}`,
+                    siteId,
+                  )}
+                />
+              }
+              nativeButton={false}
+            >
+              查看最新投递
+            </Button>
           </AlertDescription>
         </Alert>
       )}
@@ -356,8 +345,8 @@ export function NotificationDetailView({
 
   const attemptsSection = (
     <SectionBlock
-      title="投递尝试记录"
-      description={<span className="tabular-nums">共 {delivery.attempt_count} 次尝试</span>}
+      title="投递记录"
+      description={<span className="tabular-nums">共 {delivery.attempt_count} 次</span>}
     >
       {attemptsQuery.isPending ? (
         <Skeleton className="h-20 w-full rounded-xl" />
@@ -365,7 +354,7 @@ export function NotificationDetailView({
         <ErrorState error={attemptsQuery.error} onRetry={() => void attemptsQuery.refetch()} />
       ) : attempts.length === 0 ? (
         <div className="rounded-lg border border-dashed px-4 py-6 text-center text-xs text-muted-foreground">
-          尚未发出首次网络请求。
+          尚未发送。
         </div>
       ) : (
         <div className="divide-y divide-border/70 overflow-hidden rounded-lg border bg-card">
@@ -391,7 +380,7 @@ export function NotificationDetailView({
                         variant="outline"
                         className={cn(
                           "h-5 font-mono text-[11px] tabular-nums",
-                          a.http_status >= 200 && a.http_status < 300
+                          a.outcome === "ACKNOWLEDGED"
                             ? "border-success-foreground/25 text-success-foreground"
                             : "border-danger-foreground/25 text-danger-foreground",
                         )}
@@ -405,37 +394,40 @@ export function NotificationDetailView({
                     {latency !== null ? ` · ${latency} ms` : ""}
                   </span>
                 </div>
+                {a.error_code && !(a.http_status && a.error_code === "http_status_not_ack") && (
+                  <span className="text-xs text-danger-foreground wrap-anywhere">{webhookErrorLabel(a.error_code)}</span>
+                )}
                 {(a.error_code ||
                   a.ack_code ||
                   a.key_id ||
                   a.request_method ||
                   a.connected_address ||
                   a.response_bytes !== null) && (
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                    {a.error_code && (
-                      <span className="text-danger-foreground wrap-anywhere" title={a.error_code}>
-                        错误：{webhookErrorLabel(a.error_code)}
-                      </span>
-                    )}
-                    {a.ack_code && (
-                      <span className="wrap-anywhere">
-                        应答：<span className="font-mono">{a.ack_code}</span>
-                      </span>
-                    )}
-                    {a.key_id && (
-                      <span className="inline-flex items-center gap-1">
-                        <span>Key ID：</span>
-                        <CopyText subtle value={a.key_id} label="签名 Key ID" truncate />
-                      </span>
-                    )}
-                    {a.request_method && <span className="font-mono">{a.request_method}</span>}
-                    {a.connected_address && (
-                      <span className="font-mono wrap-anywhere">{a.connected_address}</span>
-                    )}
-                    {a.response_bytes !== null && (
-                      <span className="tabular-nums">{formatBytes(a.response_bytes)}</span>
-                    )}
-                  </div>
+                  <Disclosure label={`第 ${a.attempt_number} 次投递详情`}>
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                      {a.error_code && a.error_code !== a.ack_code && (
+                        <span className="wrap-anywhere">错误码：<span className="font-mono">{a.error_code}</span></span>
+                      )}
+                      {a.ack_code && (
+                        <span className="wrap-anywhere">
+                          应答：<span className="font-mono">{a.ack_code}</span>
+                        </span>
+                      )}
+                      {a.key_id && (
+                        <span className="inline-flex items-center gap-1">
+                          <span>Key ID：</span>
+                          <CopyText subtle value={a.key_id} label="签名 Key ID" truncate />
+                        </span>
+                      )}
+                      {a.request_method && <span className="font-mono">{a.request_method}</span>}
+                      {a.connected_address && (
+                        <span className="font-mono wrap-anywhere">{a.connected_address}</span>
+                      )}
+                      {a.response_bytes !== null && (
+                        <span className="tabular-nums">{formatBytes(a.response_bytes)}</span>
+                      )}
+                    </div>
+                  </Disclosure>
                 )}
               </div>
             );
@@ -478,11 +470,14 @@ export function NotificationDetailView({
                 label="最近错误"
                 value={
                   <span className="text-danger-foreground" title={delivery.last_error_code}>
-                    {webhookErrorLabel(delivery.last_error_code)}
+                    {failedHttp ? `商户接口返回 HTTP ${failedHttp}` : webhookErrorLabel(delivery.last_error_code)}
                   </span>
                 }
                 wrap
               />
+            )}
+            {(failedHttp === 404 || failedHttp === 410) && (
+              <p className="text-xs text-muted-foreground">请核对回调地址，确认商户接口已恢复。</p>
             )}
             {delivery.reason && <MetaRow label="补发原因" value={delivery.reason} multiline />}
           </div>
@@ -530,27 +525,15 @@ export function NotificationDetailView({
             <MetaRow
               label="前序投递"
               value={
-                onSelectId ? (
-                  <Button
-                    type="button"
-                    variant="link"
-                    size="xs"
-                    className="h-auto p-0 font-mono text-xs underline underline-offset-4"
-                    onClick={() => onSelectId(delivery.predecessor_delivery_id!)}
-                  >
-                    {shortId(delivery.predecessor_delivery_id)}
-                  </Button>
-                ) : (
-                  <Link
-                    to={scopedPath(
-                      `/notifications/${encodeURIComponent(delivery.predecessor_delivery_id)}`,
-                      siteId,
-                    )}
-                    className="font-mono text-xs underline underline-offset-4"
-                  >
-                    {shortId(delivery.predecessor_delivery_id)}
-                  </Link>
-                )
+                <DetailLink
+                  to={scopedPath(
+                    `/notifications/${encodeURIComponent(delivery.predecessor_delivery_id)}`,
+                    siteId,
+                  )}
+                  className="font-mono text-xs underline underline-offset-4"
+                >
+                  {shortId(delivery.predecessor_delivery_id)}
+                </DetailLink>
               }
             />
           )}
@@ -664,8 +647,8 @@ export function NotificationDetailView({
       <ConfirmDialog
         open={redeliverOpen && !staleDelivery}
         onOpenChange={setRedeliverOpen}
-        title="重新补发通知"
-        description="将基于相同回调内容新建一次投递尝试，并记录在审计日志中。"
+        title="补发回调通知"
+        description="将向业务网站再次发送这条通知。请先确认商户不会重复发货或充值。"
         confirmLabel="确认补发"
         pending={redelivering}
         reasonLabel="补发原因"

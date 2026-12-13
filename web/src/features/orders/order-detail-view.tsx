@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { Link } from "react-router";
+import { DetailLink } from "@/components/detail-navigation";
 import {
   AlertTriangleIcon,
-  ArrowUpRightIcon,
+  ChevronRightIcon,
   BanIcon,
   Code2Icon,
   ExternalLinkIcon,
@@ -407,7 +407,7 @@ export function OrderDetailView({
         operation_id: getOpKey({ kind: "refund-mark", orderId: refundTarget.orderId, ...payload }),
         ...payload,
       });
-      toast.add({ title: refundMarked ? "已标记为已退款" : "已取消退款标记", type: "success" });
+      toast.add({ title: refundMarked ? "已登记线下退款" : "已取消退款标记", type: "success" });
       setRefundTarget(null);
       getOpKey.reset();
       await refreshOperationalData();
@@ -468,7 +468,7 @@ export function OrderDetailView({
     order.payment.status === "DISPUTED" || (isTerminalUnpaid && openExceptions.length > 0);
 
   const actionControls = (
-    <div className="flex shrink-0 flex-wrap items-center gap-2">
+    <div className="flex min-w-0 flex-wrap items-center gap-2">
       {canManualSettle && !demoReadOnly && (
         <Button
           variant={highlightManualSettle ? "default" : "secondary"}
@@ -476,7 +476,7 @@ export function OrderDetailView({
           onClick={() => setManualOrder(order)}
         >
           <Link2Icon data-icon="inline-start" aria-hidden="true" />
-          人工确认收款
+          {order.payment.status === "DISPUTED" ? "重新核对收款" : "人工确认收款"}
         </Button>
       )}
       {!isTerminal && (
@@ -579,7 +579,8 @@ export function OrderDetailView({
               size="xs"
               className="-ml-2 text-muted-foreground hover:text-foreground"
               render={
-                <Link
+                <DetailLink
+                  returnLabel="返回匹配"
                   to={scopedPath(
                     `/reconciliation/matches/${encodeURIComponent(match.payment_match_id)}`,
                     siteId,
@@ -594,7 +595,7 @@ export function OrderDetailView({
               variant="ghost"
               size="xs"
               className="text-muted-foreground hover:text-foreground"
-              render={<Link to={ledgerTo} />}
+              render={<DetailLink returnLabel="返回流水" to={ledgerTo} />}
               nativeButton={false}
             >
               流水
@@ -669,12 +670,12 @@ export function OrderDetailView({
     const reversedOnly = activeMatches.length === 0 && reversedMatches.length > 0;
     if (order.refund_mark.marked) {
       return reversedOnly
-        ? "原收款关联已撤销且已登记线下退款。核对完成后可忽略对应异常提醒，完整记录将保留在订单历史中。"
-        : "已登记线下退款。核对完成后可忽略对应异常提醒，完整处理记录将保留在订单历史中。";
+        ? "收款关联已撤销，已登记线下退款。核实后可忽略提醒，记录仍会保留。"
+        : "已登记线下退款。核实后可忽略提醒，记录仍会保留。";
     }
     return reversedOnly
-      ? "原收款关联已撤销，请核对付款人、交易凭证与金额后重新确认收款或登记线下退款。"
-      : "请核对付款人、交易凭证与实收金额，确认归属后重新关联或登记线下退款。";
+      ? "收款关联已撤销。请核对付款人、凭证和金额，再确认收款或登记线下退款。"
+      : "请核对付款人、凭证和实收金额，再确认收款或登记线下退款。";
   })();
 
   const disputeBanner = (order.payment.status === "DISPUTED" || openExceptions.length > 0) && (
@@ -735,7 +736,8 @@ export function OrderDetailView({
                   size="xs"
                   className="h-auto p-0 text-inherit underline"
                   render={
-                    <Link
+                    <DetailLink
+                      returnLabel="返回异常"
                       to={scopedPath(
                         `/reconciliation/exceptions/${encodeURIComponent(ex.exception_id)}`,
                         siteId,
@@ -745,7 +747,7 @@ export function OrderDetailView({
                   nativeButton={false}
                 >
                   去处理
-                  <ArrowUpRightIcon data-icon="inline-end" aria-hidden="true" />
+                  <ChevronRightIcon data-icon="inline-end" aria-hidden="true" />
                 </Button>
               </div>
             </div>
@@ -766,7 +768,7 @@ export function OrderDetailView({
     >
       {activeMatches.length === 0 ? (
         <div className="rounded-lg border border-dashed px-4 py-6 text-center text-xs text-muted-foreground">
-          {reversedMatches.length > 0 ? "当前无有效收款关联（历史关联已撤销）。" : "暂未关联支付宝收款流水。"}
+          {reversedMatches.length > 0 ? "原收款关联已撤销。" : "暂未关联支付宝收款流水。"}
         </div>
       ) : (
         <div
@@ -789,7 +791,7 @@ export function OrderDetailView({
   const notificationsSection = (
     <SectionBlock
       title="回调通知"
-      description={order.notification.notify_url ?? "未配置回调地址"}
+      description={order.notification.notify_url ?? undefined}
     >
       {deliveriesQuery.isPending ? (
         <Skeleton className="h-16 w-full rounded-xl" />
@@ -801,7 +803,7 @@ export function OrderDetailView({
       ) : deliveries.length === 0 ? (
         <div className="rounded-lg border border-dashed px-4 py-6 text-center text-xs text-muted-foreground">
           {notification?.status === "UNMATERIALIZED"
-            ? `${eventLabel}事件已记录，等待生成投递。`
+            ? `${eventLabel}已记录，等待发送。`
             : !order.notification.notify_url ? "未配置回调地址。" : "暂无回调投递记录。"}
         </div>
       ) : (
@@ -861,7 +863,7 @@ export function OrderDetailView({
                     {item.redelivery_blocked_reason === "payment_confirmation_revoked" && (
                       <span
                         className="rounded bg-warning/25 px-1.5 py-0.5 text-[10.5px] text-warning-foreground"
-                        title="原收款确认已撤销，已禁止重试或补发"
+                        title="收款确认已撤销，不能重试或补发"
                       >
                         确认已撤销
                       </span>
@@ -888,7 +890,8 @@ export function OrderDetailView({
                       variant="ghost"
                       size="xs"
                       render={
-                        <Link
+                        <DetailLink
+                          returnLabel="返回通知"
                           to={scopedPath(
                             `/notifications/${encodeURIComponent(d.delivery_id)}`,
                             siteId,
@@ -944,6 +947,9 @@ export function OrderDetailView({
         <div className="rounded-lg border bg-card px-4 py-3.5">
           <ol className="flex flex-col">
             {eventsDesc.map((ev, index) => {
+              const expiredAfterPayment = ev.event_type === "CHECKOUT_EXPIRED" &&
+                order.payment.status === "CONFIRMED" && confirmedEv &&
+                Date.parse(confirmedEv.occurred_at) <= Date.parse(ev.occurred_at);
               const delta = formatElapsedDelta(order.created_at, ev.occurred_at);
               return (
                 <li key={ev.event_id} className="flex items-stretch gap-3">
@@ -952,7 +958,7 @@ export function OrderDetailView({
                       aria-hidden="true"
                       className={cn(
                         "size-2 shrink-0 rounded-full",
-                        index === 0 ? "bg-foreground" : "bg-border",
+                        index === 0 && !expiredAfterPayment ? "bg-foreground" : "bg-border",
                       )}
                     />
                     {index < eventsDesc.length - 1 && (
@@ -967,10 +973,10 @@ export function OrderDetailView({
                   >
                     <span
                       className={cn(
-                        index === 0 ? "font-medium text-foreground" : "text-foreground/80",
+                        expiredAfterPayment ? "text-muted-foreground" : index === 0 ? "font-medium text-foreground" : "text-foreground/80",
                       )}
                     >
-                      {ORDER_EVENT_LABEL[ev.event_type] ?? ev.event_type}
+                      {expiredAfterPayment ? "付款入口到期" : ORDER_EVENT_LABEL[ev.event_type] ?? ev.event_type}
                     </span>
                     <span
                       title={preciseDateTime(ev.occurred_at)}
@@ -1009,7 +1015,7 @@ export function OrderDetailView({
             {hasOffset && (
               <>
                 <MetaRow label="原始金额" value={money(order.requested_amount_cents)} tabular />
-                <MetaRow label="尾数偏移" value={signedMoneyDelta(offsetDelta)} tabular />
+                <MetaRow label="付款尾数" value={signedMoneyDelta(offsetDelta)} tabular />
               </>
             )}
             <MetaRow label="应付金额" value={money(order.payable_amount_cents)} tabular />
@@ -1182,22 +1188,20 @@ export function OrderDetailView({
         </div>
       ) : (
         <div className="flex flex-col gap-5">
-          <div className="flex flex-col gap-3 border-b border-border/75 pb-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-2xl font-semibold tracking-[-0.03em] text-foreground tabular-nums">
-                  {headline}
-                </span>
-                <StatusPill spec={primaryStatus} size="xs" pulse={isLivePending} />
-                {order.refund_mark.marked && (
-                  <Badge variant="outline" className="h-5 text-xs">
-                    已退
-                  </Badge>
-                )}
-                {order.refund.status !== "NONE" && (
-                  <StatusPill spec={REFUND_STATUS_META[order.refund.status]} size="xs" />
-                )}
-              </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/75 pb-4">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-2xl font-semibold tracking-[-0.03em] text-foreground tabular-nums">
+                {headline}
+              </span>
+              <StatusPill spec={primaryStatus} size="xs" pulse={isLivePending} />
+              {order.refund_mark.marked && (
+                <Badge variant="outline" className="h-5 text-xs">
+                  已退
+                </Badge>
+              )}
+              {order.refund.status !== "NONE" && (
+                <StatusPill spec={REFUND_STATUS_META[order.refund.status]} size="xs" />
+              )}
             </div>
             {actionControls}
           </div>
@@ -1213,7 +1217,7 @@ export function OrderDetailView({
         open={closeOpen && !staleOrder}
         onOpenChange={setCloseOpen}
         title="关闭收银台"
-        description={`关闭后买家将无法继续为订单 ${order.merchant_order_no} 付款。如买家已转账，后续查账仍会按异常处理。`}
+        description={`关闭订单 ${order.merchant_order_no} 的收银台后，买家将看不到付款码。若已转账，请到「待处理」核对收款。`}
         confirmLabel="确认关闭"
         destructive
         pending={closing}
@@ -1226,7 +1230,7 @@ export function OrderDetailView({
         open={reverseMatchId !== null && !staleOrder}
         onOpenChange={(open) => !open && setReverseMatchId(null)}
         title="撤销收款关联"
-        description="撤销后该订单的付款确认将被回退为争议状态，对应流水恢复为未关联。请填写清晰的核对原因。"
+        description="订单将转为「有争议」，流水解除关联。原收款通知不能再重试或补发。"
         confirmLabel="确认撤销"
         destructive
         pending={reversing}
@@ -1240,7 +1244,7 @@ export function OrderDetailView({
         open={redeliverId !== null && !staleDeliveries}
         onOpenChange={(open) => !open && setRedeliverId(null)}
         title="补发回调通知"
-        description="将生成一条新的投递任务并向业务网站回调地址重新发送签名请求。"
+        description="将向业务网站再次发送这条通知。请先确认商户不会重复发货或充值。"
         confirmLabel="确认补发"
         pending={redelivering}
         reasonLabel="补发原因"
@@ -1257,7 +1261,7 @@ export function OrderDetailView({
           <DialogHeader className="min-w-0 pr-8">
             <DialogTitle className="leading-snug">人工退款标记</DialogTitle>
             <DialogDescription>
-              {systemName} 不直接操作支付宝退款。请在支付宝手动退款后在此登记状态。
+              {systemName} 只记录退款状态，不会转账。请在支付宝完成退款后再标记。
             </DialogDescription>
           </DialogHeader>
           <form
