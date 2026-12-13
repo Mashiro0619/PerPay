@@ -40,32 +40,36 @@ import { createTestPayment, fetchOrderDetail, orderCheckoutRedirectUrl } from "@
 import { CopyText } from "./copy-text";
 
 const PRESET_AMOUNTS = ["0.01", "0.10", "1.00", "5.00"] as const;
-export const TEST_PAYMENT_DESCRIPTION =
-  "用小额实付验证收银台和自动查账。付款后不会自动退款，测试订单不发送商户回调。";
+export function TestPaymentDescription() {
+  const { session } = useAuth();
+  return session?.temporaryPreview
+    ? "演示订单，二维码不能实际付款，也不会发送商户回调。"
+    : "扫码付款会实际转账，不自动退款。测试订单不发送商户回调。";
+}
 
 function paymentFeedback(order: AdminOrderDetail | AdminTestPaymentOrder, failed: boolean) {
   if (failed) {
-    return { title: "暂时无法获取最新状态", detail: "请刷新状态或查看订单详情。若已付款，请勿重复支付。" };
+    return { title: "暂时无法获取最新状态", detail: "请刷新状态。已付款请勿重复支付。" };
   }
   if (order.payment.status === "CONFIRMED") {
     if (order.payment.basis === "MANUAL") {
-      return { title: "已人工确认收款", detail: "管理员已关联收款流水，这笔订单未验证自动匹配。" };
+      return { title: "已人工确认收款", detail: "本次未验证自动匹配。" };
     }
     if (order.payment.basis === "INFERRED") {
-      return { title: "收款已自动确认", detail: "系统已将支付宝流水自动匹配到这笔订单。" };
+      return { title: "收款已自动确认", detail: "支付宝流水已匹配。" };
     }
     return { title: "收款已确认", detail: "请在订单详情核对确认方式和收款流水。" };
   }
   if (order.payment.status === "DISPUTED") {
-    return { title: "收款确认已撤销", detail: "请进入订单详情核对原关联流水，切勿重复付款。" };
+    return { title: "收款确认已撤销", detail: "请在订单详情核对原流水，切勿重复付款。" };
   }
   if (order.checkout.status !== "OPEN") {
     return {
       title: order.checkout.status === "EXPIRED" ? "收银台已过期" : "收银台已关闭",
-      detail: "如已转账，请刷新状态或进入订单详情核对。",
+      detail: "如已付款，请查看订单详情。",
     };
   }
-  return { title: "等待付款确认", detail: "请按收银台应付金额付款。此处每 5 秒刷新订单状态。" };
+  return { title: "等待付款确认", detail: "请按应付金额付款。每 5 秒刷新状态。" };
 }
 
 export function TestPaymentForm({
@@ -286,14 +290,14 @@ export function TestPaymentForm({
 
         <div className="flex flex-col gap-2 rounded-lg border bg-muted/30 p-4">
           <div className="flex items-baseline justify-between gap-2">
-            <span className="text-xs text-muted-foreground">实际应付</span>
+            <span className="text-xs text-muted-foreground">应付金额</span>
             <span className="text-2xl font-semibold tracking-tight tabular-nums">
               {money(liveOrder.payable_amount_cents)}
             </span>
           </div>
           {liveOrder.payable_amount_cents !== liveOrder.requested_amount_cents && (
             <p className="text-xs text-muted-foreground tabular-nums">
-              测试金额 {money(liveOrder.requested_amount_cents)}，系统已调整尾数以区分订单。
+              测试金额 {money(liveOrder.requested_amount_cents)}，另加尾数以区分订单。
             </p>
           )}
           {receivedCents !== null && (
@@ -348,7 +352,7 @@ export function TestPaymentForm({
     <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-4">
       {demoReadOnly && (
         <Alert>
-          <AlertDescription>当前为只读演示环境，无法发起真实测试收款。</AlertDescription>
+          <AlertDescription>只读演示无法创建测试订单。</AlertDescription>
         </Alert>
       )}
       <FieldGroup>
@@ -376,10 +380,10 @@ export function TestPaymentForm({
             </SelectContent>
           </Select>
           {siteItems.length === 0 && (
-            <FieldDescription>尚未创建业务网站，请先新建网站。</FieldDescription>
+            <FieldDescription>请先创建业务网站。</FieldDescription>
           )}
           {targetSiteMissing && (
-            <FieldError>未能加载目标网站配置，请刷新后重试或手动选择其他网站。</FieldError>
+            <FieldError>无法加载该网站，请刷新或选择其他网站。</FieldError>
           )}
         </Field>
 
@@ -494,7 +498,7 @@ export function TestPaymentDialog() {
       <DialogContent data-private-surface="" className="grid-cols-1 sm:max-w-md">
         <DialogHeader className="min-w-0 pr-8">
           <DialogTitle className="leading-snug">发起测试收款</DialogTitle>
-          <DialogDescription>{TEST_PAYMENT_DESCRIPTION}</DialogDescription>
+          <DialogDescription><TestPaymentDescription /></DialogDescription>
         </DialogHeader>
         <TestPaymentForm
           key={`${sessionKey}-${testPaymentSiteId ?? ""}`}

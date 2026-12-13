@@ -1,13 +1,12 @@
 import { Link, useNavigate } from "react-router";
 import { ArrowLeftIcon, CompassIcon } from "lucide-react";
 import { PageShell } from "@/components/page-header";
-import { TEST_PAYMENT_DESCRIPTION, TestPaymentForm } from "@/components/test-payment-dialog";
+import { TestPaymentDescription, TestPaymentForm } from "@/components/test-payment-dialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Empty,
   EmptyContent,
-  EmptyDescription,
   EmptyHeader,
   EmptyMedia,
 } from "@/components/ui/empty";
@@ -19,7 +18,7 @@ export function TestPaymentPage() {
         <Card className="bg-card shadow-xs">
           <CardHeader className="border-b border-border/75">
             <CardTitle>新建测试订单</CardTitle>
-            <CardDescription>{TEST_PAYMENT_DESCRIPTION}</CardDescription>
+            <CardDescription><TestPaymentDescription /></CardDescription>
           </CardHeader>
           <CardContent>
             <TestPaymentForm />
@@ -41,9 +40,6 @@ export function NotFoundPage() {
               <CompassIcon aria-hidden="true" />
             </EmptyMedia>
             <h1 className="text-lg font-semibold tracking-tight text-foreground">页面不存在</h1>
-            <EmptyDescription>
-              你访问的管理端地址无效或已迁移，可以返回上一页或回到总览继续操作。
-            </EmptyDescription>
           </EmptyHeader>
           <EmptyContent>
             <div className="flex flex-wrap items-center justify-center gap-2">
