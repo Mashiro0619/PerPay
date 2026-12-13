@@ -196,6 +196,8 @@ export function safeCheckoutUrl(value: string): string | null {
 }
 
 export function backupIntervalLabel(seconds: number): string {
+  if (seconds === 86400) return "每天";
+  if (seconds === 3600) return "每小时";
   return "每 " + durationLabel(seconds);
 }
 

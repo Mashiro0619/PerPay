@@ -290,7 +290,7 @@ export function SystemPage() {
 
   const handleDownloadBackup = async (file: ManagedBackupFile) => {
     if (!file.sha256) {
-      toast.add({ title: "该备份缺少校验指纹，暂不可下载", type: "warning" });
+      toast.add({ title: "备份缺少校验信息，无法下载", type: "warning" });
       return;
     }
     setDownloadingBackup(file.name);
@@ -334,7 +334,7 @@ export function SystemPage() {
       setTrackedJob(job);
       setTrackedJobId(job.id);
       setRestoreTarget(null);
-      toast.add({ title: "数据库恢复任务已提交，已暂停其他写操作", type: "info" });
+      toast.add({ title: "已提交恢复任务", type: "info" });
     } catch (err) {
       toast.add({
         title: "提交恢复失败",
@@ -374,7 +374,7 @@ export function SystemPage() {
       } else {
         setTrackedJobId(null);
         toast.add({
-          title: job.status === "SUCCEEDED" ? "删除备份已完成" : "删除备份失败",
+          title: job.status === "SUCCEEDED" ? "备份已删除" : "删除备份失败",
           description: job.status === "FAILED" ? (job.error ?? job.message) : job.message,
           type: job.status === "SUCCEEDED" ? "success" : "error",
         });
@@ -495,7 +495,7 @@ export function SystemPage() {
         ok: ledgerMeta.tone === "success",
         summaryItems: [
           `最近同步 ${formatRelativeAge(status.ledger.last_success_age_milliseconds)}`,
-          `连续失败 ${status.ledger.consecutive_failures} 次`,
+          ...(status.ledger.consecutive_failures > 0 ? [`连续失败 ${status.ledger.consecutive_failures} 次`] : []),
         ],
         link:
           ledgerConflicts > 0
@@ -509,14 +509,14 @@ export function SystemPage() {
       },
       {
         id: "recon",
-        name: "自动对账引擎",
+        name: "自动对账",
         icon: ScaleIcon,
         meta: reconMeta,
         ok: reconMeta.tone === "success",
         summaryItems: [
           `最近运行 ${formatRelativeAge(status.reconciliation.last_success_age_milliseconds)}`,
           `待付订单 ${count(status.reconciliation.unpaid_orders ?? 0)}`,
-          `对账任务 ${count(status.reconciliation.pending_orders)}`,
+          ...(status.reconciliation.pending_orders > 0 ? [`待对账 ${count(status.reconciliation.pending_orders)}`] : []),
         ],
         link:
           financialExceptions > 0
@@ -528,21 +528,14 @@ export function SystemPage() {
       },
       {
         id: "webhook",
-        name: "回调通知队列",
+        name: "回调通知",
         icon: SendIcon,
         meta: webhookMeta,
         ok: webhookMeta.tone === "success",
-        summaryItems:
-          status.webhook.dead_letters > 0
-            ? [
-                `待投递 ${count(status.webhook.pending_deliveries)}`,
-                `连续错误 ${status.webhook.consecutive_failures} 次`,
-              ]
-            : [
-                `待投递 ${count(status.webhook.pending_deliveries)}`,
-                "失败通知 0",
-                `连续错误 ${status.webhook.consecutive_failures} 次`,
-              ],
+        summaryItems: [
+          `待投递 ${count(status.webhook.pending_deliveries)}`,
+          ...(status.webhook.consecutive_failures > 0 ? [`连续失败 ${status.webhook.consecutive_failures} 次`] : []),
+        ],
         link:
           status.webhook.dead_letters > 0
             ? {
@@ -810,9 +803,9 @@ export function SystemPage() {
           <AlertTitle>检测到关键备份告警</AlertTitle>
           <AlertDescription>
             {[
-              status.backup.recovery_required && "当前实例标记为需要执行恢复检查。",
-              status.backup.clock_moved_backwards && "检测到宿主机系统时钟曾向后回拨，请核查 NTP 同步。",
-              status.backup.configuration_mismatch && "备份伴生容器配置与主实例不一致。",
+              status.backup.recovery_required && "请检查数据库恢复结果。",
+              status.backup.clock_moved_backwards && "服务器时间曾回拨，请检查时间同步。",
+              status.backup.configuration_mismatch && "备份服务与主服务的配置不一致。",
             ]
               .filter(Boolean)
               .join(" ")}
@@ -830,9 +823,9 @@ export function SystemPage() {
       {maintenanceUnauthorizedHold && (
         <Alert variant="destructive">
           <AlertTriangleIcon aria-hidden="true" />
-          <AlertTitle>登录会话已失效，恢复结果待核对</AlertTitle>
+          <AlertTitle>登录已失效，恢复结果待核对</AlertTitle>
           <AlertDescription>
-            当前无法读取维护任务状态，请重新登录以继续操作。
+            请重新登录后查看恢复结果，勿重复提交。
           </AlertDescription>
           <AlertAction>
             <Button
@@ -998,8 +991,7 @@ export function SystemPage() {
                 </p>
               ) : official?.status === "disabled" ? (
                 <p className="rounded-lg bg-muted/45 px-3 py-2 text-xs text-muted-foreground">
-                  {OFFICIAL_UPDATE_DISABLED_LABEL[official.reason] ??
-                    `版本检查已禁用：${official.reason}`}
+                  {OFFICIAL_UPDATE_DISABLED_LABEL[official.reason] ?? official.reason}
                 </p>
               ) : official ? (
                 <div className="flex flex-col gap-2.5 rounded-lg border border-border/70 bg-muted/25 p-3">
@@ -1129,7 +1121,7 @@ export function SystemPage() {
               ) : undefined
             }
             emptyTitle="暂无备份文件"
-            emptyDescription="恢复前系统会自动保存安全快照。"
+            emptyDescription="可点击「立即备份」创建第一份备份。"
             renderMobileCard={(f) => (
               <div className="flex flex-col gap-1.5">
                 <div className="flex items-start justify-between gap-2">
@@ -1202,7 +1194,7 @@ export function SystemPage() {
         open={backupConfirmOpen}
         onOpenChange={(o) => !o && !jobBusy && setBackupConfirmOpen(false)}
         title="立即创建数据库备份"
-        description="将立即生成一份当前数据库的完整快照并保存到备份目录。备份期间系统保持正常服务，完成后可在下方列表中下载、恢复或删除。"
+        description="备份期间服务照常运行。完成后可在备份列表下载。"
         confirmLabel="开始备份"
         pending={jobBusy}
         onConfirm={handleStartBackup}

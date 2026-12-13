@@ -123,8 +123,8 @@ export const EXCEPTION_TYPE_LABEL: Record<FinancialException["exception_type"], 
 };
 
 export const CONFLICT_TYPE_LABEL: Record<LedgerConflictType, string> = {
-  RAW_PAGE_VARIANT: "拉取页内容变动",
-  DUPLICATE_EXTERNAL_ID: "重复流水号内容冲突",
+  RAW_PAGE_VARIANT: "账单页内容变化",
+  DUPLICATE_EXTERNAL_ID: "同一流水号的记录不一致",
   MISSING_EXTERNAL_ID: "缺少流水号",
   INVALID_AMOUNT: "流水金额异常",
   INVALID_TIMESTAMP: "时间格式异常",
@@ -134,9 +134,9 @@ export const CONFLICT_TYPE_LABEL: Record<LedgerConflictType, string> = {
 
 const CONFLICT_REASON_TRANSLATIONS: Record<string, string> = {
   "same external ID has a different normalized semantic fingerprint":
-    "同一外部流水号在不同批次中返回的金额、时间或账户等关键字段不一致",
+    "同一流水号的金额、时间或账户等信息不一致",
   "same external ID has a different declared timestamp precision":
-    "同一外部流水号在不同批次中返回的时间精度不一致",
+    "同一流水号的时间精度不一致",
 };
 
 export function conflictReasonLabel(raw: string | null | undefined): string {
@@ -146,24 +146,24 @@ export function conflictReasonLabel(raw: string | null | undefined): string {
 
 export const CONFLICT_TYPE_HINT: Record<LedgerConflictType, string> = {
   RAW_PAGE_VARIANT:
-    "支付宝对同一时间窗口返回的原始账单页内容与此前拉取不一致。此类型不可手动解决，系统会在后续补查扫描确认稳定后自动完成；如暂无需关注，可忽略提醒。",
+    "同一时段的支付宝账单有变化。系统会在补查结果稳定后自动处理，无需手动确认。",
   DUPLICATE_EXTERNAL_ID:
-    "重复拉取到同一外部流水号，但关键字段与既有记录存在差异。",
+    "对照支付宝账单核实差异，避免将同一笔钱重复入账。",
   MISSING_EXTERNAL_ID:
-    "上游账单记录缺少外部流水号，已被隔离，未计入正式账本。",
+    "缺少外部流水号，记录已隔离，未入账。",
   INVALID_AMOUNT:
-    "账单金额无效或与收支方向不符。该记录已隔离，未计入正式账本。",
+    "金额无效或与收支方向不符，记录已隔离，未入账。",
   INVALID_TIMESTAMP:
-    "上游账单入账时间格式无法解析，已被系统隔离，未计入正式账本。",
+    "无法识别入账时间，记录已隔离，未入账。",
   INVALID_DIRECTION:
-    "上游账单收支方向超出预期枚举，已被系统隔离，未计入正式账本。",
+    "无法判断是收入还是支出，记录已隔离，未入账。",
   INVALID_SHAPE:
-    "上游账单记录结构不完整或字段类型异常，已被系统隔离，未计入正式账本。",
+    "账单信息不全或格式有误，记录已隔离，未入账。",
 };
 
 export const CONFLICT_ACTION_LABEL: Record<string, string> = {
-  KEEP_EXISTING: "保留既有记录",
-  ACKNOWLEDGE_ISOLATED: "确认隔离异常",
+  KEEP_EXISTING: "保留原流水",
+  ACKNOWLEDGE_ISOLATED: "确认隔离",
   CONFIRM_VARIANT: "自动确认变动",
 };
 
@@ -216,7 +216,7 @@ export const CANDIDATE_STATUS_LABEL: Record<string, LabelSpec> = {
 };
 
 export const FINANCIAL_OPERATION_LABEL: Record<string, string> = {
-  AUTO_SETTLEMENT: "自动对账核销",
+  AUTO_SETTLEMENT: "自动确认收款",
   MANUAL_SETTLEMENT: "人工确认收款",
   REVERSE_SETTLEMENT: "撤销收款关联",
   SUPERSEDE_CANDIDATE: "替换候选匹配",
@@ -242,7 +242,7 @@ export const WEBHOOK_ERROR_CODE_LABEL: Record<string, string> = {
   response_headers_invalid: "响应头无效",
   response_body_too_large: "响应体过大",
   // Ack assessment errors (src/notifications/model.ts)
-  http_status_not_ack: "非 200 响应状态",
+  http_status_not_ack: "商户接口未返回 HTTP 200",
   ack_content_type_invalid: "应答 Content-Type 无效",
   ack_content_encoding_invalid: "应答编码不受支持",
   ack_json_invalid: "应答 JSON 无法解析",
@@ -262,9 +262,9 @@ export const WEBHOOK_ERROR_CODE_LABEL: Record<string, string> = {
   forbidden_target: "目标地址受限",
   redirect_blocked: "已拦截重定向",
   response_too_large: "响应体过大",
-  lease_recovered: "投递租约超时恢复",
-  attempt_lease_expired: "投递租约超时",
-  lease_expired_outcome_unknown: "投递租约超时，结果未知",
+  lease_recovered: "投递任务超时后已恢复",
+  attempt_lease_expired: "投递任务超时",
+  lease_expired_outcome_unknown: "投递任务超时，结果未知",
   signing_key_unavailable: "签名密钥不可用",
 };
 
@@ -279,8 +279,8 @@ export const EXCEPTION_REASON_LABEL: Record<string, string> = {
   checkout_closed: "收银台关闭后收到付款流水。",
   checkout_expired: "收银台过期后收到付款流水。",
   amount_mismatch: "实收金额与订单应付金额不一致。",
-  duplicate_payment: "该订单已有有效收款关联，再次检测到同额入账流水。",
-  multiple_candidates: "检测到多笔候选订单或流水，无法自动确定归属。",
+  duplicate_payment: "订单已确认收款，又收到一笔同额付款。",
+  multiple_candidates: "多笔订单或流水符合条件，请核对付款凭证。",
 };
 
 export function webhookErrorLabel(code: string | null | undefined): string {
@@ -308,7 +308,7 @@ export const WORK_ITEM_TYPE_LABEL: Record<string, string> = {
   ALL: "全部类型",
   FINANCIAL_EXCEPTION: "账务异常",
   LEDGER_CONFLICT: "账本冲突",
-  NOTIFICATION_FAILURE: "通知失败",
+  NOTIFICATION_FAILURE: "需关注的通知",
 };
 
 export const HEALTH_STATE_META: Record<string, LabelSpec> = {
@@ -334,7 +334,7 @@ export const ACTOR_TYPE_LABEL: Record<string, string> = {
 
 export const COLLECTION_MODE_LABEL: Record<string, string> = {
   FIXED: "固定单账号",
-  RANDOM: "随机轮询",
+  RANDOM: "随机分配",
   WEIGHTED: "按权重分配",
 };
 
@@ -445,8 +445,8 @@ export const AUDIT_ACTION_LABEL: Record<string, string> = {
   "history.archive.deleted": "删除历史归档",
   "history.archive.download_requested": "下载历史归档",
   "http.request": "接口请求",
-  "ledger.conflict_existing_kept": "冲突保留既有记录",
-  "ledger.conflict_isolation_acknowledged": "确认隔离异常冲突",
+  "ledger.conflict_existing_kept": "账本冲突保留原流水",
+  "ledger.conflict_isolation_acknowledged": "确认隔离记录",
   "ledger.conflict_variant_confirmed": "确认接受变动记录",
   "ledger.manual_scan_requested": "手动触发流水查账",
   "ledger.scan": "支付宝流水扫描",
@@ -533,7 +533,7 @@ export const AUDIT_SUBJECT_TYPE_LABEL: Record<string, string> = {
   site: "业务网站",
   alipay_account: "收款账号",
   provider_account: "支付渠道账号",
-  financial_operation: "账务核销操作",
+  financial_operation: "账务操作",
   ledger_entry: "支付宝流水",
   ledger_conflict: "账本冲突",
   payment_match: "收款关联",
@@ -609,7 +609,7 @@ export const AUDIT_FIELD_LABEL: Record<string, string> = {
   code_payload: "收款码链接",
   collection_code_payload: "收款码链接",
   collection_qr_text: "收款码链接",
-  "collection.accounts": "收款账号路由",
+  "collection.accounts": "收款账号",
   accounts: "收款账号列表",
   provider_timeout_milliseconds: "查账请求超时",
   provider_scan_interval_milliseconds: "常规查账间隔",
@@ -628,7 +628,7 @@ export const AUDIT_FIELD_LABEL: Record<string, string> = {
   retry_base_seconds: "初始重试间隔",
   retry_maximum_seconds: "最大重试间隔",
   checkout_key_rotation_days: "令牌密钥轮换周期",
-  checkout_terminal_observation_seconds: "终态收银台可查看时长",
+  checkout_terminal_observation_seconds: "收银台关闭或过期后可查询时长",
   checkout_name: "收银台显示名称",
   checkout_logo_png_base64: "品牌 Logo",
   checkout_desktop_layout: "桌面端布局",

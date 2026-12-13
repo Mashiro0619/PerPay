@@ -41,7 +41,7 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from "@/components/ui/empty";
-import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/toast";
@@ -170,7 +170,7 @@ export function AccountsPage() {
                 </EmptyMedia>
                 <EmptyTitle>尚未添加支付宝收款账号</EmptyTitle>
                 <EmptyDescription>
-                  添加后可在线生成 RSA 应用密钥对、上传收款码图片并开启自动查账。
+                  准备好支付宝收款码和开放平台 AppID。
                 </EmptyDescription>
               </EmptyHeader>
               {!demoReadOnly && (
@@ -440,7 +440,7 @@ export function AccountsPage() {
           <DialogContent data-private-surface="" className="sm:max-w-xs">
             <DialogHeader className="min-w-0 pr-8">
               <DialogTitle className="truncate leading-snug">{zoomQr?.name} · 收款码</DialogTitle>
-              <DialogDescription>核对收款码内容是否与目标支付宝账号一致。</DialogDescription>
+              <DialogDescription>请核对扫码显示的收款人。</DialogDescription>
             </DialogHeader>
             {zoomQr && (
               <div className="flex flex-col items-center gap-3">
@@ -465,7 +465,7 @@ export function AccountsPage() {
             <DialogHeader className="min-w-0 pr-8">
               <DialogTitle className="leading-snug">添加支付宝收款账号</DialogTitle>
               <DialogDescription>
-                创建后直接进入配置页，可一键生成应用密钥对并上传收款码图片。
+                先填写备注名称，下一步配置收款码和密钥。
               </DialogDescription>
             </DialogHeader>
             <form onSubmit={(e) => void handleCreate(e)} className="flex flex-col gap-4">
@@ -496,7 +496,6 @@ export function AccountsPage() {
                     placeholder="202100…"
                     className="font-mono"
                   />
-                  <FieldDescription>也可以稍后在账号详情页填写。</FieldDescription>
                 </Field>
               </FieldGroup>
               <DialogFooter>
