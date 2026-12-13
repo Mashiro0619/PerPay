@@ -13,7 +13,7 @@ const statusHints = {
   alipay_accounts_unavailable: '收款账号暂不可用，请检查最近一次查账结果。',
   reconciliation_not_ready: '对账尚未就绪，请稍后再检查。',
 };
-const labels = { UNPAID: '未确认付款', CONFIRMED: '已确认付款', DISPUTED: '付款存在争议', NONE: '无退款', PARTIAL: '部分退款已登记', FULL: '全额退款已登记', OPEN: '收银台开放', CLOSED: '收银台已关闭', EXPIRED: '收银台已过期', PAYMENT_CONFIRMED: '付款确认', PAYMENT_DISPUTED: '付款争议', REFUND_UPDATED: '退款记录更新', updated: '已更新', same_version: '同版本', ignored_older_version: '已忽略旧版本', ignored_unknown_order: '非本机订单，未处理', ignored_future_event: '已忽略未来事件类型' };
+const labels = { UNPAID: '未确认付款', CONFIRMED: '已确认付款', DISPUTED: '付款存在争议', NONE: '无退款', PARTIAL: '部分退款已登记', FULL: '全额退款已登记', OPEN: '收银台开放', CLOSED: '收银台已关闭', EXPIRED: '收银台已过期', PAYMENT_CONFIRMED: '付款确认', PAYMENT_DISPUTED: '付款争议', REFUND_UPDATED: '退款记录更新', updated: '已更新', same_version: '同版本', ignored_older_version: '已忽略旧版本', ignored_unknown_order: '非本机订单，未处理', ignored_future_event: '已忽略未知通知类型' };
 const money = cents => cents == null ? '未知' : new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' }).format(cents / 100);
 function element(tag, text, className) { const node = document.createElement(tag); node.textContent = text; if (className) node.className = className; return node; }
 function report(text, error = false) { feedback.textContent = text; feedback.classList.toggle('is-error', error); feedback.setAttribute('role', error ? 'alert' : 'status'); }
@@ -39,12 +39,12 @@ function renderOrders(orders, origin) {
   const active = document.activeElement;
   const focus = active?.dataset.order ? { no: active.dataset.order, action: active.dataset.action } : null;
   container.replaceChildren();
-  if (!orders.length) container.append(element('p', '本机还没有订单记录。', 'empty'));
+  if (!orders.length) container.append(element('p', '暂无订单。', 'empty'));
   for (const order of orders) {
     const item = element('article', '', 'order');
     item.append(element('h3', order.product_name), element('p', order.merchant_order_no, 'id'));
     const snapshot = order.snapshot;
-    item.append(element('p', '请求金额 ' + money(order.amount_cents) + (snapshot ? snapshot.payment_protocol ? ' · 实际应付以收银台为准' : ' · 实际应付 ' + money(snapshot.payable_amount_cents) : ' · 尚未取得订单响应')));
+    item.append(element('p', '原价 ' + money(order.amount_cents) + (snapshot ? snapshot.payment_protocol ? ' · 应付以收银台为准' : ' · 应付 ' + money(snapshot.payable_amount_cents) : ' · 尚未收到下单结果')));
     if (snapshot) {
       const epay = Boolean(snapshot.payment_protocol);
       const status = labels[snapshot.payment_status] ?? snapshot.payment_status;
@@ -65,7 +65,7 @@ function renderOrders(orders, origin) {
       }
     }
     if (order.note) item.append(element('p', '备注 ' + order.note, 'muted'));
-    if (!order.notifications) item.append(element('p', '此旧订单没有回调地址，需手动查单；新订单会使用当前回调配置。', 'muted'));
+    if (!order.notifications) item.append(element('p', '此旧订单没有回调地址，需手动查单。', 'muted'));
     if (order.last_error) item.append(element('p', order.last_error, 'error'));
     const actions = element('div', '', 'actions');
     if (snapshot?.checkout_url && snapshot.payment_status === 'UNPAID' && snapshot.checkout_status === 'OPEN' && (!snapshot.expires_at || Date.parse(snapshot.expires_at) > Date.now())) {
@@ -75,7 +75,7 @@ function renderOrders(orders, origin) {
       }
     }
     if (!snapshot) {
-      actions.append(orderAction(order.merchant_order_no, 'retry', '按原参数重试创建'));
+      actions.append(orderAction(order.merchant_order_no, 'retry', '按原参数重试'));
     }
     actions.append(orderAction(order.merchant_order_no, 'refresh', '手动查单'));
     item.append(actions); container.append(item);
@@ -91,18 +91,18 @@ async function refresh() {
   const epay = state.protocol && state.protocol !== 'native';
   document.querySelector('#connection').textContent = (protocolNames[state.protocol] ?? '原生 API') + ' · ' + state.perpay_url +
     (ready ? ' · 身份验证通过' : '');
-  document.querySelector('#note-label').textContent = epay ? '本机备注（可选，不发送给 PerPay）' : '订单备注（可选，发送给 PerPay）';
+  document.querySelector('#note-label').textContent = epay ? '备注（可选，仅本机）' : '订单备注（可选，发送给 PerPay）';
   document.querySelector('#notification-hint').textContent = epay
-    ? '易支付只提供接单开关。回调地址已填，实际送达请用业务订单验证。'
-    : ready?.notifications === false ? '网站通知未就绪，请配置回调域名、通知密钥并启用通知。'
-    : ready?.notifications ? '网站已启用通知。收到付款通知并验签后，订单状态自动更新。'
-    : '收到付款通知并验签后，订单状态自动更新。请用业务订单核对回调。';
-  if (epay) document.querySelector('#lookup-hint').textContent = '每 5 秒刷新本地记录。易支付只通知成功，撤销后须手动查单，已交付的订单请联系站长核对。';
+    ? '回调地址已填，请用业务订单验证通知能否送达。'
+    : ready?.notifications === false ? '请配置回调域名和通知密钥，并开启回调通知。'
+    : ready?.notifications ? '回调已启用。收到付款通知并验签后，订单状态自动更新。'
+    : '收到付款通知并验签后，订单状态自动更新。';
+  if (epay) document.querySelector('#lookup-hint').textContent = '每 5 秒刷新本机记录。易支付仅通知收款成功，撤销后须手动查单。已发货请联系站长核对。';
   const blocked = ready?.accepting === false || ready?.notifications === false;
   const status = document.querySelector('#readiness');
   status.classList.toggle('error', Boolean(blocked));
-  status.textContent = blocked ? ((ready.accepting ? '' : statusHints[ready.code] ?? '网站暂未就绪。') + '调整后请重新检查接口，已有订单仍可查单。')
-    : ready?.accepting === true ? (epay ? '网站接单开关已开启。' : '网站可接单。') : '未取得网站接单状态。';
+  status.textContent = blocked ? ((ready.accepting ? '' : statusHints[ready.code] ?? '网站暂未就绪。') + '修正后请重新检查接口。已有订单仍可查单。')
+    : ready?.accepting === true ? (epay ? '接单开关已开启。' : '网站可接单。') : '未取得网站接单状态。';
   // Unchanged polling must not replace focused controls. No upstream polling is automatic.
   const signature = JSON.stringify(state.orders) + state.orders.map(order => Date.parse(order.snapshot?.expires_at) > Date.now()).join();
   if (signature !== ordersSignature) { renderOrders(state.orders, state.perpay_url); ordersSignature = signature; }
@@ -121,20 +121,20 @@ async function operate(action) {
   try { await action(); } catch (error) { report(error.message, true); }
   finally {
     busy = false; document.querySelector('#new-order').disabled = false;
-    try { await refresh(); } catch { report('本机示例服务暂时不可用，请确认终端仍在运行。', true); }
+    try { await refresh(); } catch { report('无法连接本机示例服务，请检查运行状态。', true); }
   }
 }
 form.addEventListener('submit', event => {
   event.preventDefault(); const data = new FormData(form);
   void operate(async () => {
     await request('/demo/orders', { merchant_order_no: data.get('merchant_order_no'), product_name: data.get('product_name'), amount: data.get('amount'), note: data.get('note'), confirm_real_payment: data.has('confirm_real_payment') });
-    report('订单已创建。打开收银台付款，收到回调后这里会自动更新。');
+    report('订单已创建，请打开收银台付款。');
   });
 });
-document.querySelector('#new-order').addEventListener('click', () => { newNumber(); form.elements.confirm_real_payment.checked = false; report('已更换业务单号。之前的订单仍在本机记录中，重试请使用原订单的按钮。'); });
+document.querySelector('#new-order').addEventListener('click', () => { newNumber(); form.elements.confirm_real_payment.checked = false; report('已更换商户单号。重试请在原订单下操作。'); });
 document.querySelector('#reload').addEventListener('click', () => operate(async () => {
   await request('/demo/status', {});
-  report('已更新网站接单和通知配置。');
+  report('已重新检查接口。');
 }));
-newNumber(); void refresh().catch(() => report('无法连接本机示例服务，请确认终端仍在运行。', true));
+newNumber(); void refresh().catch(() => report('无法连接本机示例服务，请检查运行状态。', true));
 setInterval(() => { if (!document.hidden && !busy) void refresh().catch(() => {}); }, 5000);
