@@ -2151,6 +2151,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
           ? { apiClientIds: query.clientIds }
           : {}),
       status: query.status ?? undefined,
+      latestOnly: query.latestOnly,
       query: query.query,
       cursor: query.cursor,
       limit: query.limit,
@@ -2167,7 +2168,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
         order_summary: identities.get(item.orderId) ?? null,
       })),
       page: {
-        next_cursor: encodeWebhookDeliveryCursor(page.nextCursor, query.status, query.query, query.clientIds),
+        next_cursor: encodeWebhookDeliveryCursor(page.nextCursor, query.status, query.query, query.clientIds, query.latestOnly),
       },
     });
   });
@@ -4285,15 +4286,21 @@ function readWebhookDeliveryPageQuery(context: Context<AppEnvironment>): {
   readonly limit: number;
   readonly query: ListQuery<DeliverySort>;
   readonly status: WebhookDeliveryStatus | null;
+  readonly latestOnly: boolean;
   readonly cursor: WebhookDeliveryCursor | null;
 } {
   const values = adminQuery(context);
   const query = readListQuery(values, DELIVERY_SORT_FIELDS, "created_at", "asc");
   for (const key of values.keys()) {
-    if (key !== "api_client_id" && key !== "limit" && key !== "status" && key !== "cursor" && key !== "q" && key !== "sort_by" && key !== "sort_order" && key !== "created_from" && key !== "created_to") {
+    if (key !== "api_client_id" && key !== "limit" && key !== "status" && key !== "cursor" && key !== "q" && key !== "sort_by" && key !== "sort_order" && key !== "created_from" && key !== "created_to" && key !== "latest_only") {
       throw new HttpApiError(422, "validation_failed", "查询参数校验失败");
     }
   }
+  const latest = values.getAll("latest_only");
+  if (latest.length > 1 || (latest.length && latest[0] !== "true" && latest[0] !== "false")) {
+    throw new HttpApiError(422, "validation_failed", "查询参数校验失败");
+  }
+  const latestOnly = latest[0] === "true";
   const rawClientIds = values.getAll("api_client_id");
   const parsedClientIds = rawClientIds.length === 1 ? parseSiteClientIdFilter(rawClientIds[0]!) : null;
   if (rawClientIds.length > 1 || (rawClientIds.length === 1 && !parsedClientIds)) throw new HttpApiError(422, "validation_failed", "网站筛选无效");
@@ -4329,10 +4336,11 @@ function readWebhookDeliveryPageQuery(context: Context<AppEnvironment>): {
     limit,
     clientIds,
     query,
+    latestOnly,
     status: status ?? null,
     cursor: cursors.length === 0
       ? null
-      : decodeWebhookDeliveryCursor(cursors[0] ?? "", status ?? null, query, clientIds),
+      : decodeWebhookDeliveryCursor(cursors[0] ?? "", status ?? null, query, clientIds, latestOnly),
   };
 }
 
@@ -4404,8 +4412,14 @@ function decodeOrderWebhookDeliveryCursor(
   return { createdAt, deliveryId: match[3]! };
 }
 
-function encodeWebhookDeliveryCursor(cursor: WebhookDeliveryCursor | null, status: WebhookDeliveryStatus | null, query: ListQuery<DeliverySort>, clientIds: readonly string[]): string | null {
-  return encodeListCursor("deliveries", [query, status, canonicalSiteFilterScope(clientIds)], cursor ? cursor.position ?? {value: cursor.createdAt, keys: [cursor.deliveryId]} : null);
+function deliveryCursorScope(query: ListQuery<DeliverySort>, status: WebhookDeliveryStatus | null, clientIds: readonly string[], latestOnly: boolean) {
+  // Keep cursors for the original, unfiltered list valid.
+  const scope = [query, status, canonicalSiteFilterScope(clientIds)];
+  return latestOnly ? [...scope, "latest"] : scope;
+}
+
+function encodeWebhookDeliveryCursor(cursor: WebhookDeliveryCursor | null, status: WebhookDeliveryStatus | null, query: ListQuery<DeliverySort>, clientIds: readonly string[], latestOnly: boolean): string | null {
+  return encodeListCursor("deliveries", deliveryCursorScope(query, status, clientIds, latestOnly), cursor ? cursor.position ?? {value: cursor.createdAt, keys: [cursor.deliveryId]} : null);
 }
 
 function decodeWebhookDeliveryCursor(
@@ -4413,8 +4427,9 @@ function decodeWebhookDeliveryCursor(
   expectedStatus: WebhookDeliveryStatus | null,
   query: ListQuery<DeliverySort>,
   clientIds: readonly string[],
+  latestOnly: boolean,
 ): WebhookDeliveryCursor {
-  const position = decodeListCursor(value, "deliveries", [query, expectedStatus, canonicalSiteFilterScope(clientIds)], "number");
+  const position = decodeListCursor(value, "deliveries", deliveryCursorScope(query, expectedStatus, clientIds, latestOnly), "number");
   if (!position) throw new HttpApiError(422, "validation_failed", "查询参数校验失败");
   if (!ORDER_ID_PATTERN.test(position.keys[0]!) || (position.value === null && query.sortBy !== "next_attempt_at")) throw new ListQueryError("分页游标无效");
   return {createdAt: query.sortBy === "created_at" ? position.value as number : 0, deliveryId: position.keys[0]!, position};

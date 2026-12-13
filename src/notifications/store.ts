@@ -1145,6 +1145,7 @@ export class WebhookStore {
     readonly apiClientId?: string;
     readonly apiClientIds?: readonly string[];
     readonly status?: WebhookDeliveryStatus | undefined;
+    readonly latestOnly?: boolean;
     readonly cursor?: WebhookDeliveryCursor | null | undefined;
     readonly limit: number;
     readonly query?: ListQuery<DeliverySort>;
@@ -1201,6 +1202,14 @@ export class WebhookStore {
       if (input.status) {
         where.push("delivery.status = ?");
         parameters.push(input.status);
+      }
+      if (input.latestOnly) {
+        // A newer generation supersedes the old one even outside the current date/status filters.
+        where.push(`NOT EXISTS (
+          SELECT 1 FROM webhook_deliveries AS newer
+          WHERE newer.outbox_event_id = delivery.outbox_event_id
+            AND newer.target_id = delivery.target_id AND newer.generation > delivery.generation
+        )`);
       }
       if (input.cursor) {
         assertTime(input.cursor.createdAt, "webhook delivery cursor time");
