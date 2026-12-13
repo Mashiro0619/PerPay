@@ -260,6 +260,8 @@ test("release builds, scans, verifies, and publishes fixed and latest images", (
   assert.match(native.run, /for baseline in 1\.1\.0 1\.1\.1/u);
   assert.match(native.run, /--phase=upgrade/u);
   assert.match(native.run, /--phase=storage/u);
+  assert.ok(native.run.replaceAll("\\\n", " ").replace(/\s+/gu, " ")
+    .includes('run-linux-validation.mjs --phase=recovery --candidate-image="$CANDIDATE_IMAGE"'));
   assert.equal(native["continue-on-error"], undefined);
   assert.equal(workflow.jobs.qualify["continue-on-error"], undefined);
   assert.equal(workflow.jobs.publish.if, undefined, "publication requires every dependency to pass");
