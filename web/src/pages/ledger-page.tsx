@@ -1,5 +1,5 @@
 import { useId, useMemo, useRef, useState } from "react";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { Link, Navigate, useSearchParams } from "react-router";
 import {
   AlertTriangleIcon,
@@ -423,7 +423,6 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
       currentCursor ?? null,
     ],
     enabled: tab === "entries" && rawTabParam !== "exceptions" && rawTabParam !== "conflicts",
-    placeholderData: keepPreviousData,
     queryFn: ({ signal }) =>
       result(
         api.listAdministratorLedgerEntries({
@@ -452,7 +451,6 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
   const matchesQuery = useQuery({
     queryKey: ["recon-matches", matchStatus, q, currentCursor ?? null],
     enabled: tab === "matches" && rawTabParam !== "exceptions" && rawTabParam !== "conflicts",
-    placeholderData: keepPreviousData,
     queryFn: ({ signal }) =>
       result(
         api.listPaymentMatches({
@@ -1104,9 +1102,7 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
               getRowId={(r) => r.ledger_entry_id}
               loading={entriesQuery.isPending}
               activeRowId={activeId}
-              onRowClick={(r) => {
-                if (!entriesQuery.isPlaceholderData) setActiveId(r.ledger_entry_id);
-              }}
+              onRowClick={(r) => setActiveId(r.ledger_entry_id)}
               rowClassName="h-auto"
               cellClassName="h-auto py-2.5"
               sortBy={sortBy}
@@ -1227,9 +1223,7 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
               getRowId={(r) => r.payment_match_id}
               loading={matchesQuery.isPending}
               activeRowId={activeId}
-              onRowClick={(r) => {
-                if (!matchesQuery.isPlaceholderData) setActiveId(r.payment_match_id);
-              }}
+              onRowClick={(r) => setActiveId(r.payment_match_id)}
               rowClassName="h-auto"
               cellClassName="h-auto py-2.5"
               emptyTitle={dirty ? "没有匹配的收款关联" : "暂无收款关联"}

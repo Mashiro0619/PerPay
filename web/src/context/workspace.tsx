@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { useLocation } from "react-router";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import {
   api,
   result,
@@ -44,7 +44,8 @@ interface WorkspaceContextValue {
   readonly settings: RuntimeSettings | null;
   readonly settingsError: unknown;
   readonly refetchSettings: () => void;
-  readonly workItemCount: number;
+  readonly workItemCount: number | undefined;
+  readonly refetchWorkItems: () => void;
   readonly workItemsSummary: SystemStatus["work_items"] | null;
   readonly workItemsLoading: boolean;
   readonly commandOpen: boolean;
@@ -127,7 +128,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const workItemsSummaryQuery = useQuery({
     queryKey: workItemsSummaryKey(siteId),
-    placeholderData: keepPreviousData,
     enabled:
       enabled &&
       siteId !== null &&
@@ -183,6 +183,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const closeTestPayment = useCallback(() => setTestPaymentOpen(false), []);
 
+  const workQuery = siteId ? workItemsSummaryQuery : statusQuery;
+  const workItemCount = workQuery.isError ? undefined : siteId
+    ? workItemsSummaryQuery.data?.data.total
+    : statusQuery.data?.data.work_items?.total;
   const value = useMemo<WorkspaceContextValue>(
     () => ({
       siteId,
@@ -198,14 +202,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       settings: settingsQuery.data?.data ?? null,
       settingsError: settingsQuery.isError ? settingsQuery.error : null,
       refetchSettings,
-      workItemCount:
-        !siteId && statusQuery.data?.data.work_items
-          ? statusQuery.data.data.work_items.total
-          : (workItemsSummaryQuery.data?.data.total ?? 0),
+      workItemCount,
+      refetchWorkItems: workQuery.refetch,
       workItemsSummary: !siteId ? (statusQuery.data?.data.work_items ?? null) : null,
-      workItemsLoading: !siteId
-        ? statusQuery.isPending
-        : workItemsSummaryQuery.isPending,
+      workItemsLoading: workQuery.isPending,
       commandOpen,
       setCommandOpen,
       testPaymentOpen,
@@ -231,8 +231,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       settingsQuery.isError,
       settingsQuery.error,
       refetchSettings,
-      workItemsSummaryQuery.data,
-      workItemsSummaryQuery.isPending,
+      workItemCount,
+      workQuery.refetch,
+      workQuery.isPending,
       commandOpen,
       testPaymentOpen,
       openTestPayment,

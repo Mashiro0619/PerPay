@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useRef } from "react";
 import { useAuth } from "@/context/auth";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import {
   AlertTriangleIcon,
@@ -159,6 +159,7 @@ export function OverviewPage() {
     workItemCount,
     workItemsSummary,
     workItemsLoading,
+    refetchWorkItems,
     openTestPayment,
   } = useWorkspace();
 
@@ -208,12 +209,10 @@ export function OverviewPage() {
           signal,
         }),
       ),
-    placeholderData: keepPreviousData,
   });
 
   const recentOrdersQuery = useQuery({
     queryKey: ["overview-recent-orders", siteId ?? "all"],
-    placeholderData: keepPreviousData,
     queryFn: ({ signal }) =>
       fetchOrders(
         siteId,
@@ -748,7 +747,7 @@ export function OverviewPage() {
               {workItemsLoading ? (
                 <Skeleton className="h-8 w-14" />
               ) : (
-                count(workItemCount)
+                workItemCount === undefined ? "—" : count(workItemCount)
               )}
             </CardTitle>
             {!workItemsLoading && workItemCount === 0 && (
@@ -760,6 +759,11 @@ export function OverviewPage() {
           <CardFooter className={cn(KPI_FOOTER, "max-sm:my-auto max-sm:ml-auto max-sm:pl-0")}>
             {workItemsLoading ? (
               <span className="text-muted-foreground">加载中…</span>
+            ) : workItemCount === undefined ? (
+              <div className="flex items-center gap-2">
+                暂时无法获取
+                <Button size="xs" variant="outline" onClick={() => refetchWorkItems()}>重试</Button>
+              </div>
             ) : !siteId && workItemsSummary ? (
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 max-sm:justify-end max-sm:gap-x-1.5">
                 <Link
@@ -1147,7 +1151,6 @@ export function OverviewPage() {
                           data-state={isActive ? "selected" : undefined}
                           onClick={(e) => {
                             if ((e.target as HTMLElement).closest("button, a")) return;
-                            if (recentOrdersQuery.isPlaceholderData) return;
                             setActiveOrderId(row.order_id);
                           }}
                           className="h-12 cursor-pointer"
@@ -1156,10 +1159,8 @@ export function OverviewPage() {
                             <Button
                               type="button"
                               variant="link"
-                              disabled={recentOrdersQuery.isPlaceholderData}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                if (recentOrdersQuery.isPlaceholderData) return;
                                 setActiveOrderId(row.order_id);
                               }}
                               className="h-auto max-w-full justify-start p-0 text-left font-medium text-foreground"
@@ -1209,10 +1210,7 @@ export function OverviewPage() {
                       key={row.order_id}
                       type="button"
                       variant="ghost"
-                      disabled={recentOrdersQuery.isPlaceholderData}
-                      onClick={() => {
-                        if (!recentOrdersQuery.isPlaceholderData) setActiveOrderId(row.order_id);
-                      }}
+                      onClick={() => setActiveOrderId(row.order_id)}
                       className="flex h-auto w-full flex-col items-stretch gap-1.5 rounded-none px-3.5 py-3 text-left font-normal whitespace-normal hover:bg-muted/45"
                     >
                       <div className="flex min-w-0 items-baseline justify-between gap-3">
