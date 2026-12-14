@@ -15,6 +15,7 @@ const creationTimeout = 20_000;
 // Only these documented pre-creation rejections prove a first request did not create an order.
 const rejectedBeforeCreation: Readonly<Record<string, number>> = {
   validation_failed: 422,
+  amount_too_small_for_decrease: 422,
   csrf_invalid: 403,
   origin_not_allowed: 403,
   auth_rate_limited: 429,

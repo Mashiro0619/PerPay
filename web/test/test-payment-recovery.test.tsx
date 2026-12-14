@@ -148,6 +148,7 @@ describe("uncertain test-payment creation recovery", () => {
 
   it.each([
     [422, "validation_failed"],
+    [422, "amount_too_small_for_decrease"],
     [403, "csrf_invalid"],
     [503, "reconciliation_not_ready"],
   ] as const)(
@@ -205,6 +206,30 @@ describe("uncertain test-payment creation recovery", () => {
       expect((await view.requests()[1]!.clone().json()).amount_cents).toBe(234);
     },
   );
+
+  it("lets the operator correct a one-cent discount test without retrying the rejected order", async () => {
+    const reason = "原价仅 1 分，无法继续降价。请提高原价或开启允许原价起。";
+    const view = mount((_r, attempt) =>
+      attempt === 1
+        ? apiError("amount_too_small_for_decrease", reason, 422)
+        : json({ data: { ...created, requested_amount_cents: 2, payable_amount_cents: 1 } }, 201),
+    );
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "测试收款" }));
+    const amount = await screen.findByLabelText("测试金额（元）");
+    await selectTestWebsite();
+    await user.click(screen.getByRole("button", { name: "创建测试订单" }));
+    await screen.findByText(reason);
+    expect(amount).not.toHaveAttribute("readonly");
+    expect(screen.queryByText("创建结果待确认")).not.toBeInTheDocument();
+    fireEvent.change(amount, { target: { value: "0.02" } });
+    await user.click(screen.getByRole("button", { name: "创建测试订单" }));
+    await screen.findByRole("heading", { name: "测试订单已创建" });
+    const [rejected, accepted] = await Promise.all(view.requests().map(request => request.clone().json()));
+    expect(rejected.amount_cents).toBe(1);
+    expect(accepted.amount_cents).toBe(2);
+    expect(accepted.test_payment_id).not.toBe(rejected.test_payment_id);
+  });
 
   it.each([500, 502, 403, 422])(
     "treats an unrecognized HTTP %i outcome as uncertain instead of guessing it did not create",

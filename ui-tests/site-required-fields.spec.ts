@@ -79,7 +79,13 @@ test("website required fields show custom feedback, suppress native bubbles and 
 });
 
 test("a website operator can switch the amount direction and keep it after reload", async ({ page }) => {
-  const fixture = await createSettingsServer(Date.now());
+  const now = Date.now();
+  const healthy = () => ({ enabled: true, state: "healthy" as const, inFlight: false,
+    lastAttemptAt: now, lastSuccessAt: now, lastErrorCode: null, consecutiveFailures: 0 });
+  const fixture = await createSettingsServer(now, { runtime: () => ({
+    ledgerHealth: healthy,
+    reconciliationHealth: () => ({ ...healthy(), pendingOrders: 0, continuationPending: false }),
+  }) });
   try {
     await page.route("**/*", route => new URL(route.request().url()).origin === fixture.origin ? route.continue() : route.abort());
     await page.context().addCookies(fixture.cookies);
@@ -99,5 +105,27 @@ test("a website operator can switch the amount direction and keep it after reloa
     await expect(preview.getByText("¥18.99", { exact: true }).first()).toBeVisible();
     await expect(preview.getByText("−¥0.01", { exact: true })).toBeVisible();
     await expect(preview.getByText("¥19.01", { exact: true })).toHaveCount(0);
+
+    await page.goto(fixture.origin + "/admin/sites/default");
+    await page.getByRole("button", { name: "测试收款", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "测试收款", exact: true });
+    const amount = dialog.getByRole("textbox", { name: "测试金额（元）" });
+    const create = () => {
+      const response = page.waitForResponse(res => res.request().method() === "POST" &&
+        res.url().endsWith("/sites/default/test-payments"));
+      return dialog.getByRole("button", { name: "创建测试订单", exact: true }).click().then(() => response);
+    };
+    await expect(amount).toHaveValue("0.01");
+    const rejected = await create();
+    expect(rejected.status()).toBe(422);
+    expect(await rejected.json()).toMatchObject({ error: { code: "amount_too_small_for_decrease" } });
+    await expect(dialog.getByText(/原价仅 1 分，无法继续降价/)).toBeVisible();
+    await expect(dialog.getByText("创建结果待确认")).toHaveCount(0);
+    await expect(amount).toBeEditable();
+    await amount.fill("0.02");
+    const accepted = await create();
+    expect(accepted.status()).toBe(201);
+    expect(await accepted.json()).toMatchObject({ data: { requested_amount_cents: 2, payable_amount_cents: 1 } });
+    await expect(dialog.getByRole("heading", { name: "测试订单已创建" })).toBeVisible();
   } finally { await fixture.close(); }
 });
