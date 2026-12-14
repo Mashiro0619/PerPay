@@ -280,7 +280,7 @@ function OrderDesk({ order }: { order: AdminOrderDetail }) {
           !clientId && { label: "业务网站", value: <Link global className="underline underline-offset-4" to={"/sites/" + encodeURIComponent(order.api_client_id) + "/summary"}>{order.site_name ?? "业务网站名称暂不可用"}</Link> },
           { label: "收款账号", value: <AlipayAccountIdentity id={order.alipay_account_id} name={order.alipay_account_name} /> },
           { label: "下单金额", kind: "money", value: money(order.requested_amount_cents) },
-          order.payable_amount_cents !== order.requested_amount_cents && { label: "金额微调", kind: "money", value: money(order.payable_amount_cents - order.requested_amount_cents) },
+          order.payable_amount_cents !== order.requested_amount_cents && { label: order.payable_amount_cents > order.requested_amount_cents ? "加价金额" : "降价金额", kind: "money", value: money(order.payable_amount_cents - order.requested_amount_cents) },
           !!confirmed && { label: "确认收款时间", kind: "time", value: <RecordTime value={confirmed.occurred_at} /> },
           !ended && { label: "收银台状态", value: <StatusBadge value={order.checkout.status} label={order.checkout.status === "OPEN" && !unpaid ? "有效期内" : undefined} /> },
           { label: "收银台有效期至", kind: "time", value: <RecordTime value={order.checkout.expires_at} /> },
