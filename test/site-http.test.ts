@@ -327,6 +327,7 @@ it("replays persisted v1.0.0 site creation requests through POST /api/admin/v1/s
       checkout_disputed_detail: null,
       checkout_closed_detail: null,
     };
+    const { amount_offset_direction: _direction, ...orders } = defaults.orders;
     const legacyConfiguration = {
       name: "升级前建站",
       accepting_orders: true,
@@ -334,7 +335,7 @@ it("replays persisted v1.0.0 site creation requests through POST /api/admin/v1/s
       notification_origin: null,
       return_origin: null,
       policy: {
-        orders: defaults.orders,
+        orders,
         display: legacyDisplay,
         notification_delivery: defaults.notification_delivery,
       },

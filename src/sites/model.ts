@@ -246,17 +246,24 @@ export function legacySiteCreationFingerprints(
   current: z.output<typeof createSiteInputSchema>,
 ): readonly string[] {
   const { configuration } = current;
-  const { checkout_show_locale_toggle: localeToggle, ...display } = configuration.policy.display;
-  if (localeToggle) return [];
+  const { amount_offset_direction: direction, ...orders } = configuration.policy.orders;
+  // Pre-v53 requests always adjusted upward. Never discard a requested decrease.
+  if (direction !== "INCREASE") return [];
 
-  // Preserve the v1.1 fingerprint from before the language switch was added.
-  const fingerprints = [fingerprintSiteCreationPayload(current.client_id, {
+  const fingerprint = (display: unknown) => fingerprintSiteCreationPayload(current.client_id, {
     ...configuration,
-    policy: { ...configuration.policy, display },
-  })];
+    policy: { ...configuration.policy, orders, display },
+  });
+  // v52 included the language switch, even when it was explicitly enabled.
+  const fingerprints = [fingerprint(configuration.policy.display)];
+  const { checkout_show_locale_toggle: localeToggle, ...display } = configuration.policy.display;
+  if (localeToggle) return fingerprints;
+
+  // Before the language switch, v1.1 omitted it and v1.0 still bound the QR tools flag.
+  fingerprints.push(fingerprint(display));
   const legacyV1 = legacyV1CreateSiteInputSchema.safeParse(raw);
   if (legacyV1.success) {
-    fingerprints.push(fingerprintSiteCreationPayload(legacyV1.data.client_id, legacyV1.data.configuration));
+    fingerprints.push(fingerprint(legacyV1.data.configuration.policy.display));
   }
   return fingerprints;
 }

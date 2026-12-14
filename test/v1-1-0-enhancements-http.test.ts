@@ -672,11 +672,13 @@ describe("v1.1.0 pre-release enhancements (backend & HTTP)", () => {
       const legacyClientId = "site_pre_locale_toggle";
       const operationId = randomUUID();
       const { checkout_show_locale_toggle: _ignored, ...displayWithoutToggle } = templateSite.configuration.policy.display;
+      const { amount_offset_direction: _direction, ...orders } = templateSite.configuration.policy.orders;
       const legacyConfig = {
         ...templateSite.configuration,
         name: "LegacyReplaySite",
         policy: {
           ...templateSite.configuration.policy,
+          orders,
           display: displayWithoutToggle,
         },
       };
