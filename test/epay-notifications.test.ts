@@ -183,11 +183,15 @@ for (const protocol of ["epay_v1", "epay_v2"] as const) {
         merchant_order_no: randomUUID(), idempotency_key: randomUUID(), amount_cents: 10000,
         product_name: "原生通知需要独立密钥", notify_url: target,
       }), { code: "system_not_configured" });
+      const site = f.sites.get(credentials.siteId)!;
+      const configuration = structuredClone(site.configuration);
+      configuration.policy.orders.amount_offset_direction = protocol === "epay_v2" ? "DECREASE" : "INCREASE";
+      f.sites.update(site.clientId, { revision: site.revision, configuration }, { actorId: "admin" });
       f.orders.forSite(credentials.siteId).create({
         merchant_order_no: randomUUID(), idempotency_key: randomUUID(), amount_cents: 10000, product_name: "占用原价金额",
       });
       const order = createOrder(f, credentials, protocol);
-      assert.notEqual(order.payableAmountCents, order.requestedAmountCents);
+      assert.equal(order.payableAmountCents, order.requestedAmountCents + (protocol === "epay_v2" ? -2 : 2));
       const webhooks = new WebhookStore(f.database);
       const sent: string[] = [];
       const service = processor(f, webhooks, async input => {

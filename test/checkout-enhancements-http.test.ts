@@ -9,7 +9,9 @@ import { deflateSync } from "node:zlib";
 import { AppDatabase } from "../src/database/database.ts";
 import { migrationChecksum, migrations } from "../src/database/migrations.ts";
 import { createApp } from "../src/http/app.ts";
-import { createOrderRequestSchema } from "../src/orders/model.ts";
+import { createOrderRequestSchema, digestIdempotencyKey, fingerprintCreateOrderRequest } from "../src/orders/model.ts";
+import { OrderStore } from "../src/database/order-store.ts";
+import { fingerprintCollectionCodeProfile } from "../src/orders/service.ts";
 import { siteDisplayToPublic } from "../src/shared/checkout-display.ts";
 import { checkoutLogoVersion } from "../src/shared/checkout-logo.ts";
 import { siteDisplaySchema } from "../src/sites/model.ts";
@@ -301,11 +303,13 @@ describe("checkout enhancements HTTP & SSR integration", () => {
     assert.equal(parsed.success, false);
   });
 
-  it("advances schema version to 52 with a pre-migration backup so v1.0.0 cannot blindly open v1.1.0 display JSON", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "perpay-v52-migration-"));
+  it("preserves the pre-migration backup, historical order, and display contract from v52", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "perpay-display-migration-"));
     const databasePath = join(directory, "database.sqlite3");
     const now = 2_000_000_000_000;
     try {
+      const clientId = "site_v52";
+      let orderId: string;
       const legacy = new DatabaseSync(databasePath, { enableForeignKeyConstraints: true, readBigInts: true });
       try {
         legacy.exec(`
@@ -321,7 +325,7 @@ describe("checkout enhancements HTTP & SSR integration", () => {
           "INSERT INTO schema_migrations (version, name, checksum, applied_at) VALUES (?, ?, ?, ?)",
         );
         for (const migration of migrations) {
-          if (migration.version > 51) continue;
+          if (migration.version > 52) continue;
           legacy.exec("BEGIN IMMEDIATE");
           try {
             legacy.exec(migration.sql);
@@ -350,7 +354,24 @@ describe("checkout enhancements HTTP & SSR integration", () => {
             }
           },
         };
-        seedFixedSite(owner as unknown as AppDatabase, "site_v51", now);
+        seedFixedSite(owner as unknown as AppDatabase, clientId, now);
+        legacy.prepare("UPDATE sites SET revision = revision + 1, configuration = json_remove(configuration, '$.policy.orders.amount_offset_direction') WHERE client_id = ?").run(clientId);
+        const store = new OrderStore(owner, () => now);
+        const codePayload = "https://qr.alipay.com/historical-amount";
+        const providerAccountKey = "primary";
+        store.syncCollectionProfile({ codePayload, providerAccountKey,
+          ...fingerprintCollectionCodeProfile(codePayload, providerAccountKey) });
+        const request = createOrderRequestSchema.parse({
+          idempotency_key: "before", merchant_order_no: "before", amount_cents: 1000, product_name: "旧订单",
+        });
+        const order = store.createOrder({ apiClientId: clientId, request,
+          idempotencyKeyDigest: digestIdempotencyKey(clientId, request.idempotency_key),
+          requestFingerprint: fingerprintCreateOrderRequest(request),
+          ttlMilliseconds: 300_000, amountOffsetMaximumCents: 99 });
+        assert.equal(order.kind, "created");
+        if (order.kind !== "created") assert.fail("expected historical order");
+        orderId = order.aggregate.order.orderId;
+        assert.equal(order.aggregate.order.payableAmountCents, 1001);
       } finally {
         legacy.close();
       }
@@ -364,14 +385,19 @@ describe("checkout enhancements HTTP & SSR integration", () => {
             connection.prepare("SELECT max(version) AS version FROM schema_migrations").get(),
           ) as { version: bigint }).version,
         );
-        assert.equal(newestVersion, 52);
+        assert.equal(newestVersion, 53);
+        const historical = new OrderStore(upgraded, () => now).orderById(clientId, orderId);
+        assert.equal(historical?.order.payableAmountCents, 1001);
+        assert.equal(historical?.order.checkoutStatus, "OPEN");
+        const violations = upgraded.read((db) => db.prepare("PRAGMA foreign_key_check").all());
+        assert.deepEqual(violations, []);
         assert.equal(newestVersion, DATABASE_COMPATIBILITY.maximum);
         const schemaMarker = upgraded.read((connection) =>
           connection.prepare("SELECT value FROM system_metadata WHERE key = 'site_display_schema_version'").get(),
         ) as { value: string } | undefined;
         assert.equal(schemaMarker?.value, "2");
         assert.equal(
-          existsSync(`${databasePath}.pre-migration-v51-to-v${DATABASE_COMPATIBILITY.maximum}.sqlite3`),
+          existsSync(`${databasePath}.pre-migration-v52-to-v${DATABASE_COMPATIBILITY.maximum}.sqlite3`),
           true,
         );
       } finally {

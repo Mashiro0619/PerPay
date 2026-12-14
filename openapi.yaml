@@ -1,7 +1,7 @@
 openapi: 3.1.1
 info:
   title: PerPay Native API
-  version: 1.1.1
+  version: 1.2.0-alpha.1
   summary: Self-hosted collection-code payment and reconciliation API
   license:
     name: MIT
@@ -13267,6 +13267,7 @@ components:
         - work_item_not_found
         - work_item_ended
         - amount_slots_exhausted
+        - amount_too_small_for_decrease
         - api_authentication_failed
         - api_client_invalid
         - api_nonce_replayed
@@ -13410,7 +13411,12 @@ components:
             allow_zero_amount_offset:
               type: boolean
               default: false
-              description: 关闭时从 +0.01 起加价以避开个人日常整数收款；开启后允许首笔订单按原价（+0.00）收款，并在并发时依次递增。
+              description: 开启后允许先尝试原价；关闭时按所选方向从 1 分起微调。
+            amount_offset_direction:
+              type: string
+              enum: [INCREASE, DECREASE]
+              default: INCREASE
+              description: 新单应付金额向上或向下微调，不影响已有订单。
             amount_offset_maximum_cents:
               type: integer
               minimum: 0

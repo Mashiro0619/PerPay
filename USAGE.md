@@ -15,7 +15,7 @@
 
 PerPay 在服务端通过支付宝开放平台接口定时拉取账务明细，按 **收款账号 + 完整应付金额 + 付款时间** 自动匹配并确认订单，不依赖手机端监听工具。
 
-- **应付金额分配**：创建订单时在商品原价基础上附加小额加价（例如原价 `10.00` 元分配应付金额 `10.03` 元），付款人须按完整应付金额支付。
+- **应付金额分配**：默认加价，也可在「网站设置 → 订单设置 → 金额微调方向」选择降价（例如原价 `10.00` 元分配应付金额 `10.03` 元），付款人须按完整应付金额支付。
 - **异常处理**：金额不符、逾期付款、重复付款或无法唯一匹配的流水不会自动确认，均进入后台 **待处理 / 对账** 供人工核对。
 - **状态分离**：订单收款状态（`payment.status`）与通知投递状态独立维护；业务端仅应以主动查单结果或验签通过的 `CONFIRMED` 通知作为履约依据。
 
@@ -43,7 +43,7 @@ PerPay 在服务端通过支付宝开放平台接口定时拉取账务明细，�
 2. **配置支付宝账号与密钥**：`POST /api/admin/v1/alipay-accounts` → `POST .../application-key` 生成密钥 → `PUT .../alipay-accounts/:accountId` 保存配置与收款码 → `POST .../check` 测试连接。已上线账号换钥采用三步切换：`POST .../application-key/regenerate` → 上传公钥至支付宝 → `POST .../application-key/activate`（查账验签通过后生效；取消使用 `POST .../discard`）。
 3. **创建网站与凭据**：`GET /api/admin/v1/settings/site-defaults` → `POST /api/admin/v1/sites` → `POST /api/admin/v1/sites/:clientId/secrets/api_secret/actions/rotate`、`POST /api/admin/v1/sites/:clientId/secrets/webhook_secret/actions/rotate`（查看使用 `POST /api/admin/v1/sites/:clientId/secrets/webhook_secret/actions/view`）→ `PUT /api/admin/v1/sites/:clientId` 开启通知并配置 `notification_origin` / `return_origin`。
 
-当前最新数据库结构版本（schema）为 52，升级与回滚规则见 [维护、升级与恢复](docs/maintenance.md#固定版本与回滚)。
+当前最新数据库结构版本（schema）为 53，升级与回滚规则见 [维护、升级与恢复](docs/maintenance.md#固定版本与回滚)。
 
 ---
 
@@ -69,9 +69,10 @@ PerPay 在服务端通过支付宝开放平台接口定时拉取账务明细，�
 
 在 **网站设置 → 订单设置** 中配置 `amount_reuse_cooldown_seconds`（默认 `600` 秒，范围 `60–3600` 秒）：
 
+- **方向与下限**：只影响新单；按所选方向从最小可用差额开始尝试。降价后应付至少 1 分，原价仅 1 分且未允许原价起时拒绝创建。两种方向共用同账号的应付金额池。
 - **作用**：订单结束后，该订单占用的完整应付金额（如 `10.03` 元）在冷却期内不会分配给新订单，以降低迟付错配风险。
 - **计算方式**：主动关闭自关闭时间起算，自然过期自到期时间起算；已付款订单不提前释放；换码或重启不清空；冷却状态按**支付宝收款账号**共享。
-- **并发容量**：冷却时长决定同标价的持续接单上限。例如存在 99 个可用加价槽位、收银台有效期 5 分钟、冷却 10 分钟时，同标价持续峰值约为 `99 ÷ (5 + 10) ≈ 6.6` 单/分钟。槽位耗尽时返回 `503 / amount_slots_exhausted` 及 `Retry-After`。
+- **并发容量**：冷却时长决定同标价的持续接单上限。例如存在 99 个可用微调槽位、收银台有效期 5 分钟、冷却 10 分钟时，同标价持续峰值约为 `99 ÷ (5 + 10) ≈ 6.6` 单/分钟。槽位耗尽时返回 `503 / amount_slots_exhausted` 及 `Retry-After`。
 - **截止时间边界**：截止时间前完成的付款即使稍晚被查账拉取仍可自动确认；过期或关闭后才发生的付款进入异常处理（冷却期不构成付款宽限期）。
 
 ### 管理员登录限流
@@ -153,7 +154,7 @@ Unix 秒时间戳
 - **标识与版本**：`order_id`（PerPay UUID）、`merchant_order_no`、`version`（用于防止旧状态覆盖新状态）。
 - **金额字段**（单位均为整数分，币种 `CNY`）：
   - `requested_amount_cents`：下单原价（业务端商品金额核对依据）
-  - `payable_amount_cents`：含小额加价的应付金额（付款人实际支付金额）
+  - `payable_amount_cents`：微调后的应付金额（付款人实际支付金额）
   - `received_amount_cents`：收款确认后的实收金额（未确认时为 `null`）
 - **收银台（`checkout`）**：`status`（`OPEN` / `EXPIRED` / `CLOSED`）、`checkout_url`、`state_url`、`token`、`expires_at`、`closed_at`。仅 `OPEN` 且 `UNPAID` 时引导付款人进入 `checkout_url`。
 - **付款状态（`payment`）**：`status`（`UNPAID` / `CONFIRMED` / `DISPUTED`）与 `basis`（`NONE` / `INFERRED` 自动推断 / `MANUAL` 人工确认）。

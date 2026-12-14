@@ -49,13 +49,13 @@ test("website required fields show custom feedback, suppress native bubbles and 
 
       await page.goto(fixture.origin + "/admin/sites/default/settings/orders");
       const ttl = page.getByLabel("收银台有效期（秒）", { exact: true });
-      const offset = page.getByLabel("最大加价金额（分）", { exact: true });
+      const offset = page.getByLabel("最大微调金额（分）", { exact: true });
       const originalTtl = await ttl.inputValue(), originalOffset = await offset.inputValue();
       await ttl.fill("");
       await offset.fill("");
       await page.getByRole("button", { name: "保存业务网站", exact: true }).click();
       await expect(ttl).toHaveAccessibleDescription("请输入收银台有效期（秒）。");
-      await expect(offset).toHaveAccessibleDescription(/请输入最大加价金额（分）。/);
+      await expect(offset).toHaveAccessibleDescription(/请输入最大微调金额（分）。/);
       await expect(ttl).toBeFocused();
       expect(writes).toEqual([]);
       await ttl.fill(originalTtl);
@@ -75,5 +75,23 @@ test("website required fields show custom feedback, suppress native bubbles and 
       expect(writes).toEqual([]);
       await attempts.fill(originalAttempts);
     }
+  } finally { await fixture.close(); }
+});
+
+test("a website operator can switch the amount direction and keep it after reload", async ({ page }) => {
+  const fixture = await createSettingsServer(Date.now());
+  try {
+    await page.route("**/*", route => new URL(route.request().url()).origin === fixture.origin ? route.continue() : route.abort());
+    await page.context().addCookies(fixture.cookies);
+    await page.goto(fixture.origin + "/admin/sites/default/settings/orders");
+    const direction = page.getByRole("combobox", { name: "金额微调方向", exact: true });
+    await expect(direction).toHaveText("加价");
+    await direction.click();
+    await page.getByRole("option", { name: "降价", exact: true }).click();
+    const saving = page.waitForResponse(res => res.request().method() === "PUT" && res.url().endsWith("/sites/default"));
+    await page.getByRole("button", { name: "保存业务网站", exact: true }).click();
+    expect((await saving).status()).toBe(200);
+    await page.reload();
+    await expect(direction).toHaveText("降价");
   } finally { await fixture.close(); }
 });

@@ -142,3 +142,32 @@ it("defaults to +0.01 offset and starts from 0.00 only when allow_zero_amount_of
     );
   } finally { f.close(); }
 });
+
+it("allocates decreasing amounts with the same account-wide pool and preserves earlier amounts", async () => {
+  const f = await fixture();
+  try {
+    const up = f.createSite("加价"), down = f.createSite("降价");
+    const od = f.orders.forSite(down.clientId), ou = f.orders.forSite(up.clientId);
+    const old = od.create(request("existing")).order;
+    assert.equal(old.payableAmountCents, 10001);
+    const configuration = structuredClone(down.configuration);
+    configuration.policy.orders.amount_offset_direction = "DECREASE";
+    f.sites.update(down.clientId, { revision: down.revision, configuration }, audit);
+    assert.equal(od.create(request("existing")).order.payableAmountCents, 10001);
+    const upRequest = { ...request("colliding"), amount_cents: 9998 };
+    assert.equal(ou.create(upRequest).order.payableAmountCents, 9999);
+    assert.equal(od.create(request("lower")).order.payableAmountCents, 9998);
+    od.close(od.getByMerchantOrderNumber("lower").orderId);
+    assert.equal(od.create(request("cooldown")).order.payableAmountCents, 9997);
+    assert.equal(od.create({ ...request("two-cents"), amount_cents: 2 }).order.payableAmountCents, 1);
+    assert.throws(() => od.create({ ...request("one-cent"), amount_cents: 1 }), {
+      code: "amount_too_small_for_decrease",
+    });
+    configuration.policy.orders.allow_zero_amount_offset = true;
+    f.sites.update(down.clientId, { revision: down.revision + 1, configuration }, audit);
+    assert.equal(od.create(request("prefer-exact")).order.payableAmountCents, 10000);
+    assert.throws(() => od.create({ ...request("one-cent-occupied"), amount_cents: 1 }), {
+      code: "amount_slots_exhausted",
+    });
+  } finally { f.close(); }
+});

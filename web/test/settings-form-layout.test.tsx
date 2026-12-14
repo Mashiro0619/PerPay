@@ -36,7 +36,7 @@ describe("readable settings form structure", () => {
     expect(view.container.querySelectorAll("label input")).toHaveLength(0);
     for (const label of [
       "收银台有效期（秒）",
-      "最大加价金额（分）",
+      "最大微调金额（分）",
       "同金额冷却时长（秒）",
       "待付款订单上限（笔）",
       "收银台名称",

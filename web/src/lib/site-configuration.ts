@@ -17,8 +17,9 @@ const fields = [
   ["basic", "accepting_orders", "允许新订单"],
   ["collection", "collection", "收款账号与分配方式"],
   ["orders", "policy.orders.order_ttl_seconds", "收银台有效期（秒）"],
-  ["orders", "policy.orders.allow_zero_amount_offset", "允许原价起（从 ¥0.00 开始加价）"],
-  ["orders", "policy.orders.amount_offset_maximum_cents", "最大加价金额（分）"],
+  ["orders", "policy.orders.allow_zero_amount_offset", "允许原价起"],
+  ["orders", "policy.orders.amount_offset_direction", "金额微调方向"],
+  ["orders", "policy.orders.amount_offset_maximum_cents", "最大微调金额（分）"],
   ["orders", "policy.orders.amount_reuse_cooldown_seconds", "同金额冷却时长（秒）"],
   ["orders", "policy.orders.pending_order_limit", "待付款订单上限（笔）"],
   ["integration", "notifications_enabled", "开启通知"],
@@ -87,6 +88,8 @@ const MAX_OFFSET_PATH: FieldPath = "policy.orders.amount_offset_maximum_cents";
 
 function conflictFieldFormatter(path: FieldPath): ((value: FieldValue) => string) | undefined {
   switch (path) {
+    case "policy.orders.amount_offset_direction":
+      return (value) => value === "DECREASE" ? "降价" : "加价";
     case "policy.notification_delivery.timeout_milliseconds":
       return (value) => typeof value === "number" ? siteTimeoutSeconds(value) : siteFieldValue(value);
     case "policy.display.checkout_desktop_layout":

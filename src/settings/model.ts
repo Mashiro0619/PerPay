@@ -53,6 +53,7 @@ export const DEFAULT_BACKUP_INTERVAL_SECONDS = 86_400;
 export const DEFAULT_BACKUP_KEEP_COUNT = 7;
 
 export interface CollectionSettings {
+  readonly amountOffsetDirection?: "INCREASE" | "DECREASE" | undefined;
   readonly codePayload: string;
   readonly orderTtlSeconds: number;
   readonly allowZeroAmountOffset?: boolean;

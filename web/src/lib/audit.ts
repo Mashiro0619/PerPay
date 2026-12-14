@@ -57,7 +57,7 @@ const fieldLabels: Readonly<Record<string, string>> = {
   checkout_not_found_detail: "订单不存在（404）说明",
   dashboard_chart_type: "收款趋势默认图形", dashboard_sections: "总览显示模块", dashboard_work_items_layout: "待处理排列方式",
   "dashboard_sections.summary_cards": "总览模块：核心指标", "dashboard_sections.trend": "总览模块：收款趋势", "dashboard_sections.site_overview": "总览模块：各网站概览", "dashboard_sections.work_items": "总览模块：待处理", "dashboard_sections.recent_orders": "总览模块：最近订单",
-  order_ttl_seconds: "收银台有效期（秒）", allow_zero_amount_offset: "允许原价起（从 ¥0.00 开始加价）", amount_offset_maximum_cents: "最大加价金额（分）", amount_reuse_cooldown_seconds: "同金额冷却时长（秒）", pending_order_limit: "待付款订单上限（笔）",
+  order_ttl_seconds: "收银台有效期（秒）", allow_zero_amount_offset: "允许原价起", amount_offset_direction: "金额微调方向", amount_offset_maximum_cents: "最大微调金额（分）", amount_reuse_cooldown_seconds: "同金额冷却时长（秒）", pending_order_limit: "待付款订单上限（笔）",
   app_id: "App ID", environment: "支付宝环境", code_payload: "收款码", collection_code_payload: "收款码",
   private_key: "应用私钥", provider_private_key: "应用私钥", public_key: "支付宝公钥", provider_public_key: "支付宝公钥", pending_private_key: "待启用应用私钥",
   api_secret: "API 密钥", webhook_secret: "通知签名密钥", cidrs: "管理员 IP 白名单", admin_access_enabled: "管理员 IP 白名单开关",

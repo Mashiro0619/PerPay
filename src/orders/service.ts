@@ -62,6 +62,7 @@ export type OrderErrorCode =
   | "idempotency_conflict"
   | "merchant_order_no_conflict"
   | "amount_slots_exhausted"
+  | "amount_too_small_for_decrease"
   | "checkout_not_found"
   | "order_clock_unavailable"
   | "system_not_configured"
@@ -221,6 +222,7 @@ export class OrderService {
           requestFingerprint: fingerprintCreateOrderRequest(request),
           ttlMilliseconds: settings.collection.orderTtlSeconds * 1000,
           allowZeroAmountOffset: settings.collection.allowZeroAmountOffset === true,
+          amountOffsetDirection: settings.collection.amountOffsetDirection,
           amountOffsetMaximumCents: settings.collection.amountOffsetMaximumCents,
           amountReuseCooldownSeconds: settings.collection.amountReuseCooldownSeconds,
           checkoutKeyRotationMilliseconds: settings.advanced.checkoutKeyRotationDays *
@@ -259,6 +261,8 @@ export class OrderService {
         throw webhookTargetOrderError(result.code);
       case "return_url_rejected":
         throw returnUrlOrderError(result.code);
+      case "amount_too_small_for_decrease":
+        throw new OrderError("amount_too_small_for_decrease", "原价仅 1 分，无法继续降价。请提高原价或开启允许原价起。");
       case "amount_slots_exhausted":
         throw new OrderError(
           "amount_slots_exhausted",
@@ -485,7 +489,7 @@ export class OrderService {
     const policy = site?.configuration.policy;
     let collection: CollectionSettings;
     if (policy) {
-      collection = { codePayload: settings.collection?.codePayload ?? "", orderTtlSeconds: policy.orders.order_ttl_seconds, allowZeroAmountOffset: policy.orders.allow_zero_amount_offset === true, amountOffsetMaximumCents: policy.orders.amount_offset_maximum_cents, amountReuseCooldownSeconds: policy.orders.amount_reuse_cooldown_seconds };
+      collection = { codePayload: settings.collection?.codePayload ?? "", orderTtlSeconds: policy.orders.order_ttl_seconds, allowZeroAmountOffset: policy.orders.allow_zero_amount_offset === true, amountOffsetDirection: policy.orders.amount_offset_direction, amountOffsetMaximumCents: policy.orders.amount_offset_maximum_cents, amountReuseCooldownSeconds: policy.orders.amount_reuse_cooldown_seconds };
     } else if ("webhook" in settings) {
       if (!settings.collection) throw new OrderError("system_not_configured", "收款配置未完成");
       collection = settings.collection;

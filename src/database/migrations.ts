@@ -5084,4 +5084,15 @@ export const migrations: readonly Migration[] = [
       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at;
     `,
   },
+  {
+    version: 53,
+    name: "allow_negative_amount_offset",
+    // The order and slot tables are unchanged since 48; keep the applied migration intact.
+    sql: ZERO_AMOUNT_OFFSET_SCHEMA_SQL
+      .replaceAll("perpay_v48_", "perpay_v53_")
+      .replace("payable_amount_cents BETWEEN 1 AND 9999999999 AND\n    payable_amount_cents >= requested_amount_cents",
+        "payable_amount_cents BETWEEN 1 AND 9999999999")
+      .replace("payable_amount_cents - requested_amount_cents\n    BETWEEN 0 AND allocation_offset_max_cents",
+        "abs(payable_amount_cents - requested_amount_cents) <= allocation_offset_max_cents"),
+  },
 ] as const;

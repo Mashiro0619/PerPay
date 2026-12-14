@@ -38,6 +38,13 @@ describe("checkout payment essentials", () => {
 });
 
 describe("checkout payable amount formatting", () => {
+  it("shows the discounted payable amount and negative breakdown", () => {
+    const data = initial(999);
+    render(<CheckoutApp initial={data} />);
+    expect(document.querySelector("[data-payable-amount]")).toHaveTextContent("¥9.99");
+    expect(screen.getByText("−¥0.01")).toBeInTheDocument();
+  });
+
   it.each([[1001, "10.01"], [1099, "10.99"], [123456789, "1,234,567.89"]])("displays exact payable cents %i as ¥%s cleanly centered", (cents, displayed) => {
     render(<CheckoutApp initial={initial(cents)} />);
     expect(document.querySelector('[data-checkout-amount]')).toHaveTextContent("¥" + displayed);

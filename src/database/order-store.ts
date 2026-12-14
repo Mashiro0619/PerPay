@@ -166,6 +166,7 @@ export interface CreateStoredOrderInput {
   readonly requestFingerprint: string;
   readonly ttlMilliseconds: number;
   readonly allowZeroAmountOffset?: boolean | undefined;
+  readonly amountOffsetDirection?: "INCREASE" | "DECREASE" | undefined;
   readonly amountOffsetMaximumCents: number;
   readonly amountReuseCooldownSeconds?: number | undefined;
   /** Runtime checkout policy captured when this order is created. */
@@ -189,6 +190,7 @@ export type CreateStoredOrderResult =
   | { readonly kind: "existing"; readonly aggregate: StoredOrderAggregate }
   | { readonly kind: "idempotency_conflict"; readonly orderId: string }
   | { readonly kind: "merchant_order_conflict"; readonly orderId: string }
+  | { readonly kind: "amount_too_small_for_decrease" }
   | { readonly kind: "archived_order"; readonly orderId: string; readonly archiveId: string }
   | {
       readonly kind: "webhook_target_rejected";
@@ -511,6 +513,10 @@ export class OrderStore {
         return { kind: "merchant_order_conflict", orderId: merchantOrder.order.orderId };
       }
 
+      const decrease = input.amountOffsetDirection === "DECREASE";
+      if (decrease && input.request.amount_cents === 1 && input.allowZeroAmountOffset !== true) {
+        return { kind: "amount_too_small_for_decrease" };
+      }
       const profiles = input.collectionProfileIds === undefined
         ? [readActiveCollectionProfile(connection)]
         : input.collectionProfileIds.map(id => readCollectionProfileById(connection, id));
@@ -521,7 +527,7 @@ export class OrderStore {
       let retryAfterSeconds = Number.POSITIVE_INFINITY;
       for (const profile of profiles) {
         const allocation = allocateAmountSlot(connection, profile!.alipayAccountId,
-          input.request.amount_cents, input.amountOffsetMaximumCents, now, input.allowZeroAmountOffset === true);
+          input.request.amount_cents, input.amountOffsetMaximumCents, now, input.allowZeroAmountOffset === true, decrease);
         if (allocation.kind === "allocated") { selected = { profile: profile!, allocation }; break; }
         retryAfterSeconds = Math.min(retryAfterSeconds, allocation.retryAfterSeconds);
       }
@@ -1098,13 +1104,14 @@ function allocateAmountSlot(
   maximumOffsetCents: number,
   now: number,
   allowZeroAmountOffset = false,
+  decrease = false,
 ): AmountAllocationResult {
   const accountColumn = hasAccountColumn(connection);
   let earliestAvailableAt: number | undefined;
   const startOffset = allowZeroAmountOffset ? 0 : 1;
   for (let offset = startOffset; offset <= maximumOffsetCents; offset += 1) {
-    const payableAmountCents = requestedAmountCents + offset;
-    if (payableAmountCents > MAX_PAYABLE_AMOUNT_CENTS) break;
+    const payableAmountCents = requestedAmountCents + (decrease ? -offset : offset);
+    if (payableAmountCents < 1 || payableAmountCents > MAX_PAYABLE_AMOUNT_CENTS) break;
 
     const open = connection.prepare(
       `SELECT order_id, expires_at, amount_reuse_cooldown_seconds
@@ -1143,7 +1150,7 @@ function allocateAmountSlot(
       expires_at: bigint | number;
       amount_reuse_cooldown_seconds: bigint | number;
     } | undefined;
-    // Ascending offsets select the smallest available amount, whether new or reused.
+    // Try the smallest absolute adjustment first, whether the amount is new or reused.
     if (!latest) {
       const archived = hasHistoryArchiveSchema(connection) ? connection.prepare(`SELECT generation, available_at FROM archived_amount_slot_anchors
         WHERE alipay_account_id = ? AND payable_amount_cents = ?`).get(alipayAccountId, payableAmountCents) as

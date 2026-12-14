@@ -349,9 +349,10 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
     ? order.payment_instructions.payable_amount_cents -
       order.requested_amount_cents
     : 0;
-  const formattedAdjustment = adjustmentCents > 0 ? checkoutMoney(adjustmentCents) : "";
+  const formattedAdjustment = adjustmentCents === 0 ? "" :
+    (adjustmentCents < 0 ? "−" : "") + checkoutMoney(Math.abs(adjustmentCents));
   const showAdjustmentDetails =
-    canPay && adjustmentCents > 0 && showAmountAdjustment;
+    canPay && adjustmentCents !== 0 && showAmountAdjustment;
   const remaining = order
     ? Math.max(
         0,
@@ -1378,7 +1379,7 @@ export function CheckoutApp({ initial }: { initial: CheckoutInitial }) {
                         <div className="checkout-breakdown-row">
                           <span className="text-muted-foreground">{messages.summary.adjustment}</span>
                           <span className="tabular-nums text-foreground">
-                            +{formattedAdjustment}
+                            {adjustmentCents > 0 ? "+" : ""}{formattedAdjustment}
                           </span>
                         </div>
                         <div className="checkout-breakdown-row pt-0.5 font-semibold md:mt-1 md:border-t md:border-dashed md:border-border/70 md:pt-2 md:text-sm">

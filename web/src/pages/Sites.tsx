@@ -104,7 +104,7 @@ export default function Sites() {
 const siteSections = [
   { value: "basic", label: "基本信息", description: "配置网站名称、接单状态与对外识别的网站 ID。", icon: Globe },
   { value: "collection", label: "收款账号", description: "分配可用于本站收款的支付宝账号与分配策略。", icon: Wallet },
-  { value: "orders", label: "订单设置", description: "控制收银台有效期、金额加价规则与待付款订单上限。", icon: Receipt },
+  { value: "orders", label: "订单设置", description: "控制收银台有效期、金额微调规则与待付款订单上限。", icon: Receipt },
   { value: "integration", label: "接入与通知", description: "管理付款回调、返回域名、重试策略以及原生 API / 易支付接入。", icon: Webhook },
   { value: "display", label: "收银台展示", description: "自定义本站收银台的展示模块与状态文案。", icon: Monitor },
 ] as const;

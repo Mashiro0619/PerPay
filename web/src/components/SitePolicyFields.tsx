@@ -33,6 +33,7 @@ import {
   FieldSet,
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
@@ -213,6 +214,7 @@ export function SitePolicyFields({
 }) {
   const limitId = useId();
   const zeroOffsetId = useId();
+  const offsetDirectionId = useId();
   const timeoutId = useId();
   const displayId = useId();
   const hasCustomCheckoutCopy = Boolean(
@@ -328,11 +330,34 @@ export function SitePolicyFields({
       {(!section || section === "orders") && (
         <FieldSet className="settings-fields" disabled={disabled}>
           <FieldLegend className={section ? "sr-only" : undefined}>订单设置</FieldLegend>
+          <Field data-invalid={!!error("orders.amount_offset_direction")}>
+            <FieldLabel htmlFor={offsetDirectionId}>金额微调方向</FieldLabel>
+            <Select
+              items={[{ value: "INCREASE", label: "加价" }, { value: "DECREASE", label: "降价" }]}
+              value={value.orders.amount_offset_direction ?? "INCREASE"}
+              disabled={disabled}
+              onValueChange={(direction) => {
+                if (direction === "INCREASE" || direction === "DECREASE") {
+                  change((p) => { p.orders.amount_offset_direction = direction; });
+                }
+              }}
+            >
+              <SelectTrigger id={offsetDirectionId} aria-describedby={offsetDirectionId + "-hint"} aria-invalid={!!error("orders.amount_offset_direction")} className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="INCREASE">加价</SelectItem>
+                <SelectItem value="DECREASE">降价</SelectItem>
+              </SelectContent>
+            </Select>
+            <FieldDescription id={offsetDirectionId + "-hint"}>仅对新订单生效。默认加价；降价时应付金额至少为 1 分。</FieldDescription>
+            <FieldError>{error("orders.amount_offset_direction")}</FieldError>
+          </Field>
           <Field orientation="horizontal" className="col-span-full settings-toggle-card" data-disabled={disabled}>
             <FieldContent>
-              <FieldLabel htmlFor={zeroOffsetId}>允许原价起（从 ¥0.00 开始加价）</FieldLabel>
+              <FieldLabel htmlFor={zeroOffsetId}>允许原价起</FieldLabel>
               <FieldDescription id={zeroOffsetId + "-hint"}>
-                关闭时默认从 +¥0.01 起加价，以避开个人日常整数收款撞单；开启后首笔订单按原价收款，同金额并发时再依次 +¥0.01 递增。
+                开启后优先尝试原价；未开启或原价已被占用时，按所选方向从 1 分起微调。
               </FieldDescription>
             </FieldContent>
             <Switch
@@ -363,10 +388,10 @@ export function SitePolicyFields({
             }
           />
           <NumberField
-            label="最大加价金额（分）"
+            label="最大微调金额（分）"
             hint={value.orders.allow_zero_amount_offset
-              ? "已开启原价起：首笔按原价（+0 分）收款，同金额并发时依次递增至此处设定值（0～99 分；设为 0 表示完全不加价，同金额同时仅限 1 笔待付款）。"
-              : "每笔订单默认在原金额上加价 1 分起以区分付款，同金额并发时依次递增，上限为此处设定值（1～99 分）。"}
+              ? "支持 0～99 分；设为 0 时只按原价收款，同一应付金额同时只允许 1 笔待付款。"
+              : "从 1 分开始按所选方向微调，尝试到此处设定的上限（1～99 分）。"}
             error={error("orders.amount_offset_maximum_cents")}
             value={value.orders.amount_offset_maximum_cents}
             min={value.orders.allow_zero_amount_offset ? 0 : 1}

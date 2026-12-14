@@ -3582,6 +3582,7 @@ function orderStatus(code: OrderErrorCode): 404 | 409 | 422 | 503 {
     case "webhook_disabled":
     case "webhook_target_invalid":
     case "webhook_target_not_allowed":
+    case "amount_too_small_for_decrease":
     case "return_url_invalid":
     case "return_url_not_allowed":
       return 422;

@@ -182,12 +182,12 @@ describe("business website management", () => {
   it.each(["/sites/site_test/settings/orders", "/sites/defaults"])("focuses the first missing policy number and exposes both custom errors at %s", async path => {
     const view = mount(path), user = userEvent.setup();
     const first = await screen.findByLabelText("收银台有效期（秒）");
-    const second = screen.getByLabelText("最大加价金额（分）");
+    const second = screen.getByLabelText("最大微调金额（分）");
     fireEvent.change(first, { target: { value: "" } });
     fireEvent.change(second, { target: { value: "" } });
     await user.click(screen.getByRole("button", { name: path.endsWith("defaults") ? "保存默认设置" : "保存业务网站" }));
     expect(await screen.findByText("请输入收银台有效期（秒）。")).toBeVisible();
-    expect(second).toHaveAccessibleDescription(/请输入最大加价金额（分）。/);
+    expect(second).toHaveAccessibleDescription(/请输入最大微调金额（分）。/);
     expect(first).toHaveFocus();
     expect(first).toHaveAttribute("aria-invalid", "true");
     expect(second).toHaveAttribute("aria-invalid", "true");
@@ -719,8 +719,8 @@ describe("website field feedback", () => {
 
   it("toggles allow_zero_amount_offset, allows 0 maximum offset when enabled, and resets 0 to 1 when disabled", async () => {
     const view = mount("/sites/site_test/settings/orders"), user = userEvent.setup();
-    const toggle = await screen.findByRole("switch", { name: "允许原价起（从 ¥0.00 开始加价）" });
-    const maxOffset = screen.getByLabelText("最大加价金额（分）");
+    const toggle = await screen.findByRole("switch", { name: "允许原价起" });
+    const maxOffset = screen.getByLabelText("最大微调金额（分）");
     expect(toggle).not.toBeChecked();
     expect(maxOffset).toHaveAttribute("min", "1");
 

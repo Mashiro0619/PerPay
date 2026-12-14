@@ -40,6 +40,7 @@
 | `400` | `request_body_unreadable` | 请求体传输中断，可有限重试原请求 |
 | `409` | `api_nonce_replayed` | `nonce` 重复使用，重新生成 `nonce` 与签名后重试（若频繁出现需排查并发逻辑） |
 | `409` | `site_revision_conflict` | 下单同时管理员更新了站点配置，直接重试原请求 |
+| `422` | `amount_too_small_for_decrease` | 原价仅 1 分且所选降价方向不允许原价；提高原价，或调整网站设置后再提交 |
 | `503` | `amount_slots_exhausted` / `site_order_limit_exceeded` | 该标价的可用应付金额槽位耗尽，或站点待付款订单数达上限；按 `Retry-After` 等待后重试 |
 | `503` | `alipay_accounts_unavailable` / `system_not_ready` / `reconciliation_not_ready` / `order_clock_unavailable` | 收款账号暂不可用、查账未就绪或时钟异常；按 `Retry-After` 等待并检查后台「运行状态」 |
 | `503` | `site_paused` / `system_not_configured` | 网站已暂停接单或尚未完成基础配置，需管理员在后台处理 |
