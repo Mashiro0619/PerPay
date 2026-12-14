@@ -240,6 +240,10 @@ export function formatCheckoutTemplate(
     result = result.replaceAll("{amount}", variables.amount);
   }
   if (variables.offset !== undefined) {
+    // Old examples prefixed the token with a literal plus for surcharge-only orders.
+    if (/^[-−]/u.test(variables.offset)) {
+      result = result.replace(/[+＋][ \t]*(?=\{offset\})/gu, "");
+    }
     result = result.replaceAll("{offset}", variables.offset);
   }
   return result;

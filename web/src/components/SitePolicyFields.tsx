@@ -148,7 +148,7 @@ const SITE_DISPLAY_COPY_FIELDS: ReadonlyArray<{
   {
     key: "checkout_adjustment_hint",
     label: "金额微调提示文案",
-    placeholder: "选填，例如：为自动核对已微调 +{offset}，请按此金额付款",
+    placeholder: "选填，例如：为自动核对已微调 {offset}，请按此金额付款",
     hint: "选填，支持 {offset} 代表微调金额（如 ¥0.01）；留空不额外展示（订单信息区已展示微调）。",
   },
   {

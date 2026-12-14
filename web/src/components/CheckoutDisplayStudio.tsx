@@ -268,7 +268,7 @@ const STATE_COPY_ITEMS: Readonly<
     {
       key: "checkout_adjustment_hint",
       label: "金额微调提示文案",
-      placeholder: "例如：为自动核对已微调 +{offset}，请按此金额付款",
+      placeholder: "例如：为自动核对已微调 {offset}，请按此金额付款",
       footerHint: "留空不额外展示",
       token: { text: "{offset}", label: "插入微调金额占位符" },
       previewState: "UNPAID",

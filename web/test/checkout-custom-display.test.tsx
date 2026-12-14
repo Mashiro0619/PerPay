@@ -198,6 +198,23 @@ describe("admin-customizable checkout display and copy", () => {
     );
   });
 
+  it("keeps one negative sign in legacy custom templates on a discounted checkout", () => {
+    const order = makeOrder(
+      { payment_instructions: { payable_amount_cents: 1899, currency: "CNY" } },
+      {
+        payment_instructions: "应付 {amount}，差额＋ {offset}。保留 A+B。",
+        adjustment_hint: "已自动微调 +{offset} 用于区分订单",
+      },
+    );
+    const { container } = render(<CheckoutApp initial={makeInitial(order)} />);
+    expect(container.querySelector("[data-checkout-payment-instructions]")).toHaveTextContent(
+      "应付 ¥18.99，差额−¥0.01。保留 A+B。",
+    );
+    expect(container.querySelector("[data-checkout-amount-hint]")).toHaveTextContent(
+      "已自动微调 −¥0.01 用于区分订单",
+    );
+  });
+
   it("uses custom terminal copy when configured and falls back to built-in copy when null", () => {
     const expiredCustom = makeOrder(
       {
