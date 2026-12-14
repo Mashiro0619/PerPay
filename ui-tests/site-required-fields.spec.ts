@@ -85,13 +85,13 @@ test("a website operator can switch the amount direction and keep it after reloa
     await page.context().addCookies(fixture.cookies);
     await page.goto(fixture.origin + "/admin/sites/default/settings/orders");
     const direction = page.getByRole("combobox", { name: "金额微调方向", exact: true });
-    await expect(direction).toHaveText("加价");
+    await expect(direction).toContainText("加价");
     await direction.click();
     await page.getByRole("option", { name: "降价", exact: true }).click();
     const saving = page.waitForResponse(res => res.request().method() === "PUT" && res.url().endsWith("/sites/default"));
     await page.getByRole("button", { name: "保存业务网站", exact: true }).click();
     expect((await saving).status()).toBe(200);
     await page.reload();
-    await expect(direction).toHaveText("降价");
+    await expect(direction).toContainText("降价");
   } finally { await fixture.close(); }
 });

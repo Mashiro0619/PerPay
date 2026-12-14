@@ -4,6 +4,12 @@
 
 这里记录各版本新增的功能、修复的问题，以及需要调整的操作。完整内容和升级步骤见对应版本说明。[版本索引](docs/releases/README.md) · [下载安装包](https://github.com/Mashiro0619/PerPay/releases)
 
+## 1.2.0-alpha.1
+
+- 开发预览（未发布）：网站可为新订单选择加价或降价，默认仍为加价。历史订单、冷却规则和易支付签名回调金额不变。
+
+本版的数据库结构版本（schema）为 53，兼容范围为 24—53。回到稳定版 1.1.1 需恢复迁移前备份。
+
 ## 1.1.1
 
 - 修复收银台在正常补扫（`compensation_continuation`）未完成期间偶发返回 `503 reconciliation_not_ready` 并误报「收银台暂不可用」的问题：放行正常补扫进度，同时继续拦截超时覆盖、常规查账追赶与真实查账失败（感谢 [#11](https://github.com/Mashiro0619/PerPay/pull/11)）。
