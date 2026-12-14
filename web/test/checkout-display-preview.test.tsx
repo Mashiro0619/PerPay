@@ -22,6 +22,30 @@ function makeDisplay(
 }
 
 describe("CheckoutDisplayPreview upgrades", () => {
+  it.each(["desktop", "mobile"] as const)("uses the configured decrease in the %s preview", (viewport) => {
+    const display = makeDisplay({ checkout_adjustment_hint: "为对账已微调 -{offset}" });
+    const props = {
+      display, orderPolicy: { amount_offset_direction: "DECREASE" as const, amount_offset_maximum_cents: 99 },
+      previewState: "UNPAID" as const, onPreviewStateChange: vi.fn(), viewport, onViewportChange: vi.fn(),
+    };
+    const view = render(createElement(CheckoutDisplayPreview, props));
+    expect(screen.getAllByText("¥18.99").length).toBeGreaterThan(0);
+    expect(screen.queryByText("¥19.01")).not.toBeInTheDocument();
+    expect(screen.getByText("−¥0.01", { exact: true })).toBeVisible();
+    expect(screen.getByText("为对账已微调 −¥0.01")).toBeVisible();
+    view.rerender(createElement(CheckoutDisplayPreview, {
+      ...props, display: { ...display, checkout_show_amount_adjustment: false },
+    }));
+    expect(screen.queryByText("−¥0.01", { exact: true })).not.toBeInTheDocument();
+    expect(screen.queryByText("为对账已微调 −¥0.01")).not.toBeInTheDocument();
+    expect(screen.getAllByText("¥18.99").length).toBeGreaterThan(0);
+    view.rerender(createElement(CheckoutDisplayPreview, {
+      ...props, orderPolicy: { amount_offset_direction: "DECREASE", amount_offset_maximum_cents: 0 },
+    }));
+    expect(screen.queryByText("−¥0.01", { exact: true })).not.toBeInTheDocument();
+    expect(screen.getAllByText("¥19.00").length).toBeGreaterThan(0);
+  });
+
   it("toggles independent light/dark preview theme without mutating documentElement", () => {
     const hadDark = document.documentElement.classList.contains("dark");
     const { container } = render(

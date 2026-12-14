@@ -64,8 +64,8 @@ function makeSite(): Site {
   };
 }
 
-function mountStudio() {
-  let saved = makeSite();
+function mountStudio(initial = makeSite()) {
+  let saved = initial;
   const writes: Array<{ revision: number; configuration: Site["configuration"] }> = [];
   vi.stubGlobal(
     "fetch",
@@ -121,6 +121,16 @@ function mountStudio() {
 afterEach(() => {
   queryClient.clear();
   vi.unstubAllGlobals();
+});
+
+it("previews the saved website discount on the full checkout display page", async () => {
+  const site = makeSite();
+  site.configuration.policy.orders.amount_offset_direction = "DECREASE";
+  site.configuration.policy.display.checkout_adjustment_hint = "为对账已微调 -{offset}";
+  mountStudio(site);
+  expect(await screen.findByText("为对账已微调 −¥0.01")).toBeVisible();
+  expect(screen.getAllByText("¥18.99").length).toBeGreaterThan(0);
+  expect(screen.queryByText("¥19.01")).not.toBeInTheDocument();
 });
 
 describe("CheckoutDisplayStudio", () => {

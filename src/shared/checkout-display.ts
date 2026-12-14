@@ -239,12 +239,10 @@ export function formatCheckoutTemplate(
   if (variables.amount !== undefined) {
     result = result.replaceAll("{amount}", variables.amount);
   }
-  if (variables.offset !== undefined) {
-    // Old examples prefixed the token with a literal plus for surcharge-only orders.
-    if (/^[-−]/u.test(variables.offset)) {
-      result = result.replace(/[+＋][ \t]*(?=\{offset\})/gu, "");
-    }
-    result = result.replaceAll("{offset}", variables.offset);
+  const offset = variables.offset;
+  if (offset !== undefined) {
+    // The amount supplies the sign. Older templates may have typed one before the token.
+    result = result.replace(/(?:[+＋−－-][ \t]*)?\{offset\}/gu, () => offset);
   }
   return result;
 }

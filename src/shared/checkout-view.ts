@@ -101,6 +101,9 @@ export function initialCheckoutState(
         : "UNAVAILABLE";
   return initial.checkout ? checkoutState(initial.checkout) : "NOT_FOUND";
 }
+export function checkoutMoneyOffset(cents: number) {
+  return cents === 0 ? "" : (cents < 0 ? "−" : "+") + checkoutMoney(Math.abs(cents));
+}
 export function checkoutMoney(cents: number) {
   if (!Number.isSafeInteger(cents) || cents < 0)
     throw new TypeError("amount cents is invalid");

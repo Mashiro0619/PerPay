@@ -729,6 +729,7 @@ export function SitePolicyFields({
             <TabsContent value="preview" className="pt-3">
               <CheckoutDisplayPreview
                 display={value.display}
+                orderPolicy={value.orders}
                 previewState={previewState}
                 onPreviewStateChange={setPreviewState}
                 viewport={previewViewport}

@@ -36,6 +36,7 @@ import {
   isResolvedCheckoutLocale,
 } from "../../../src/shared/checkout-i18n";
 import { checkoutHelpUrl } from "../../../src/shared/checkout-help";
+import { checkoutMoney, checkoutMoneyOffset } from "../../../src/shared/checkout-view";
 
 export type CheckoutPreviewState =
   | "UNPAID"
@@ -107,9 +108,7 @@ const PREVIEW_QR = (() => {
   return { size: qr.size, path: segments.join("") };
 })();
 
-const SAMPLE_PAYABLE = "¥19.01";
-const SAMPLE_REQUESTED = "¥19.00";
-const SAMPLE_OFFSET = "¥0.01";
+const SAMPLE_REQUESTED_CENTS = 1900;
 const SAMPLE_ORDER_NO = "DEMO_20261124_001";
 
 function PreviewHotspot({
@@ -165,6 +164,7 @@ function PreviewHotspot({
 
 export function CheckoutDisplayPreview({
   display,
+  orderPolicy,
   previewState,
   onPreviewStateChange,
   viewport,
@@ -178,6 +178,7 @@ export function CheckoutDisplayPreview({
   fullscreen = false,
 }: {
   display: SitePolicy["display"];
+  orderPolicy?: Pick<SitePolicy["orders"], "amount_offset_direction" | "amount_offset_maximum_cents">;
   previewState: CheckoutPreviewState;
   onPreviewStateChange: (state: CheckoutPreviewState) => void;
   viewport: CheckoutPreviewViewport;
@@ -227,27 +228,33 @@ export function CheckoutDisplayPreview({
   const isTerminal = !isUnpaid;
   const isMobile = viewport === "mobile";
 
-  const showAdjustmentDetails = isUnpaid && showAmountAdjustment;
+  const offsetCents = orderPolicy?.amount_offset_maximum_cents === 0
+    ? 0
+    : orderPolicy?.amount_offset_direction === "DECREASE" ? -1 : 1;
+  const sampleRequested = checkoutMoney(SAMPLE_REQUESTED_CENTS);
+  const samplePayable = checkoutMoney(SAMPLE_REQUESTED_CENTS + offsetCents);
+  const sampleOffset = checkoutMoneyOffset(offsetCents);
+  const showAdjustmentDetails = isUnpaid && showAmountAdjustment && offsetCents !== 0;
   const customAdjustmentHint =
     showAdjustmentDetails && display.checkout_adjustment_hint?.trim()
       ? formatCheckoutTemplate(display.checkout_adjustment_hint.trim(), {
-          amount: SAMPLE_PAYABLE,
-          offset: SAMPLE_OFFSET,
+          amount: samplePayable,
+          offset: sampleOffset,
         })
       : null;
 
   const customPaymentInstructions = display.checkout_payment_instructions?.trim()
     ? formatCheckoutTemplate(display.checkout_payment_instructions.trim(), {
-        amount: SAMPLE_PAYABLE,
-        offset: SAMPLE_OFFSET,
+        amount: samplePayable,
+        offset: sampleOffset,
       })
     : null;
 
   const defaultPaymentInstructions = isMobile
     ? showAlipayLaunch
-      ? messages.instructions.mobileLaunch(SAMPLE_PAYABLE)
-      : messages.instructions.mobileScan(SAMPLE_PAYABLE)
-    : messages.instructions.desktop(SAMPLE_PAYABLE);
+      ? messages.instructions.mobileLaunch(samplePayable)
+      : messages.instructions.mobileScan(samplePayable)
+    : messages.instructions.desktop(samplePayable);
 
   const paymentInstructionsText =
     customPaymentInstructions ?? defaultPaymentInstructions;
@@ -259,7 +266,7 @@ export function CheckoutDisplayPreview({
       badgeVariant: "success" as const,
       tone: "success" as const,
       amountLabel: messages.amountLabels.paid,
-      amount: SAMPLE_PAYABLE,
+      amount: samplePayable,
       detail: display.checkout_confirmed_detail?.trim() ?? messages.states.CONFIRMED.detail,
       detailTarget: "checkout_confirmed_detail" as const,
       detailLabel: "付款成功说明",
@@ -275,7 +282,7 @@ export function CheckoutDisplayPreview({
       badgeVariant: "secondary" as const,
       tone: "warning" as const,
       amountLabel: messages.amountLabels.order,
-      amount: SAMPLE_REQUESTED,
+      amount: sampleRequested,
       detail: showExpiredDetail
         ? display.checkout_expired_detail?.trim() || messages.states.EXPIRED.detail
         : "",
@@ -290,7 +297,7 @@ export function CheckoutDisplayPreview({
       badgeVariant: "destructive" as const,
       tone: "danger" as const,
       amountLabel: messages.amountLabels.paid,
-      amount: SAMPLE_PAYABLE,
+      amount: samplePayable,
       detail: showDisputedDetail
         ? display.checkout_disputed_detail?.trim() || messages.states.DISPUTED.detail
         : "",
@@ -305,7 +312,7 @@ export function CheckoutDisplayPreview({
       badgeVariant: "secondary" as const,
       tone: "neutral" as const,
       amountLabel: messages.amountLabels.order,
-      amount: SAMPLE_REQUESTED,
+      amount: sampleRequested,
       detail: showClosedDetail
         ? display.checkout_closed_detail?.trim() || messages.states.CLOSED.detail
         : "",
@@ -702,13 +709,13 @@ export function CheckoutDisplayPreview({
                   <span className="flex items-baseline justify-between gap-2">
                     <span className="text-muted-foreground">{messages.summary.originalAmount}</span>
                     <span className="tabular-nums text-foreground">
-                      {SAMPLE_REQUESTED}
+                      {sampleRequested}
                     </span>
                   </span>
                   <span className="flex items-baseline justify-between gap-2">
                     <span className="text-muted-foreground">{messages.summary.adjustment}</span>
                     <span className="tabular-nums text-foreground">
-                      +{SAMPLE_OFFSET}
+                      {sampleOffset}
                     </span>
                   </span>
                   <span
@@ -719,7 +726,7 @@ export function CheckoutDisplayPreview({
                   >
                     <span className="text-foreground">{messages.summary.actualPayable}</span>
                     <span className="tabular-nums text-foreground">
-                      {SAMPLE_PAYABLE}
+                      {samplePayable}
                     </span>
                   </span>
                 </span>
@@ -891,7 +898,7 @@ export function CheckoutDisplayPreview({
               {isUnpaid ? messages.amountLabels.payable : currentTerminal!.amountLabel}
             </span>
             <strong className="text-3xl leading-none font-semibold tracking-tight tabular-nums text-foreground">
-              {isUnpaid ? SAMPLE_PAYABLE : currentTerminal!.amount}
+              {isUnpaid ? samplePayable : currentTerminal!.amount}
             </strong>
           </div>
           {customAdjustmentHint && (

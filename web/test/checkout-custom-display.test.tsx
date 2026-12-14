@@ -198,6 +198,16 @@ describe("admin-customizable checkout display and copy", () => {
     );
   });
 
+  it("uses the order amount rather than an old typed sign if the direction changes", () => {
+    const order = makeOrder({}, {
+      adjustment_hint: "微调 -{offset}",
+      payment_instructions: "应付 {amount}，差额 {offset}。",
+    });
+    const { container } = render(<CheckoutApp initial={makeInitial(order)} />);
+    expect(container.querySelector("[data-checkout-amount-hint]")).toHaveTextContent("微调 +¥0.01");
+    expect(container.querySelector("[data-checkout-payment-instructions]")).toHaveTextContent("应付 ¥19.01，差额 +¥0.01。");
+  });
+
   it("keeps one negative sign in legacy custom templates on a discounted checkout", () => {
     const order = makeOrder(
       { payment_instructions: { payable_amount_cents: 1899, currency: "CNY" } },

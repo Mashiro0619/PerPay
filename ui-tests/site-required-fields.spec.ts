@@ -93,5 +93,11 @@ test("a website operator can switch the amount direction and keep it after reloa
     expect((await saving).status()).toBe(200);
     await page.reload();
     await expect(direction).toContainText("降价");
+
+    await page.goto(fixture.origin + "/admin/sites/default/settings/display");
+    const preview = page.locator("[data-checkout-studio-canvas]");
+    await expect(preview.getByText("¥18.99", { exact: true }).first()).toBeVisible();
+    await expect(preview.getByText("−¥0.01", { exact: true })).toBeVisible();
+    await expect(preview.getByText("¥19.01", { exact: true })).toHaveCount(0);
   } finally { await fixture.close(); }
 });
