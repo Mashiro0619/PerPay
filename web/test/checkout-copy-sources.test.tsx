@@ -49,7 +49,8 @@ describe("checkout presents payment results without internal confirmation explan
   it("keeps disputed payments actionable without describing internal reversal details", () => {
     const html = markup("INFERRED", "DISPUTED");
     expect(html).toContain("付款待商家核实");
-    expect(html).toContain("订单金额");
+    expect(html).toContain("商品原价");
+    expect(html).not.toContain("订单金额");
     expect(html).toContain("¥10.00");
     expect(html).not.toContain("实付金额");
     expect(html).not.toContain("¥10.01");
@@ -65,7 +66,7 @@ describe("checkout presents payment results without internal confirmation explan
     expect(html).not.toContain("款项已");
     expect(html).not.toContain("refund_mark");
   });
-  it("uses 订单金额 rather than 实付金额 when a disputed order has no received amount", () => {
+  it("uses 商品原价 rather than 实付金额 when a disputed order has no received amount", () => {
     const initial: CheckoutInitial = {
       systemName: "PerPay", serverTime: Date.UTC(2026, 9, 21), initialError: null,
       apiUrl: "/api/public/v1/checkouts/synthetic-disputed-unreceived", qrUrl: "/synthetic-qr.svg", qrAvailable: false,
@@ -77,7 +78,8 @@ describe("checkout presents payment results without internal confirmation explan
       },
     };
     const html = renderToString(<CheckoutApp initial={initial} />);
-    expect(html).toContain("订单金额");
+    expect(html).toContain("商品原价");
+    expect(html).not.toContain("订单金额");
     expect(html).not.toContain("实付金额");
     expect(html).toContain("¥10.00");
   });
