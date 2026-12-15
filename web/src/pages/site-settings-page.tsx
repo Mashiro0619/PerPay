@@ -1,9 +1,11 @@
+import { validatePublicHttpsOrigin } from "../../../src/shared/webhook-origin";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams } from "react-router";
 import { Trash2Icon } from "lucide-react";
 import {
   api,
+  ApiError,
   queryClient,
   result,
   type Site,
@@ -52,6 +54,10 @@ function parseNavSection(raw: string | undefined): SettingsNavKey {
   return "general";
 }
 
+function isAccessLostError(error: unknown): boolean {
+  return error instanceof ApiError && (error.status === 401 || error.status === 403);
+}
+
 function normalizeConfiguration(cfg: SiteConfiguration): SiteConfiguration {
   return {
     ...cfg,
@@ -74,7 +80,8 @@ export function SiteSettingsPage() {
   const { allowNextNavigation } = useDraftNavigation();
   const checkoutMode = isCheckoutStudioRoute(rawSection);
   const navKey = parseNavSection(rawSection);
-  const notifyOriginRef = useRef<HTMLInputElement>(null);
+  const [focusField, setFocusField] = useState<"name" | "notification_origin" | "return_origin" | "collection" | "retry" | null>(null);
+  const [retryReveal, setRetryReveal] = useState(0);
   const settingsBase = `${siteBasePath(clientId)}/settings`;
   const allowSameSiteSettings = (nextPath: string) =>
     nextPath === settingsBase || nextPath.startsWith(`${settingsBase}/`);
@@ -91,7 +98,11 @@ export function SiteSettingsPage() {
     queryFn: ({ signal }) => result(api.listAlipayAccounts({ signal })),
   });
 
-  const site = siteQuery.data?.data ?? null;
+  const siteAccessLost = isAccessLostError(siteQuery.error);
+  const rawSite = siteAccessLost ? null : (siteQuery.data?.data ?? null);
+  const site = rawSite && rawSite.client_id === clientId ? rawSite : null;
+  const accountsAccessLost = isAccessLostError(accountsQuery.error);
+  const accounts = accountsAccessLost ? undefined : accountsQuery.data?.data;
   const [draft, setDraft] = useState<SiteConfiguration | null>(null);
   const [draftOwnerId, setDraftOwnerId] = useState<string | null>(null);
   const [baseSnapshot, setBaseSnapshot] = useState<string>("");
@@ -101,12 +112,24 @@ export function SiteSettingsPage() {
   activeIdRef.current = clientId;
   const isDirtyRef = useRef(false);
   const [saving, setSaving] = useState(false);
+  const [fieldErrors, setFieldErrors] = useState<
+    Partial<Record<"name" | "notification_origin" | "return_origin", string>>
+  >({});
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteRevision, setDeleteRevision] = useState<number | null>(null);
   const [deleting, setDeleting] = useState(false);
 
-  // Synchronously seed draft on mount / site switch so warm-cache visits never flash <Skeleton>.
-  if (site && (!draft || draftOwnerId !== site.client_id)) {
+  // Drop stale drafts immediately on site switch or lost access; seed warm cache without flashing <Skeleton>.
+  if (
+    (!site || siteAccessLost) &&
+    draftOwnerId !== null &&
+    (siteAccessLost || draftOwnerId !== clientId)
+  ) {
+    setDraft(null);
+    setDraftOwnerId(null);
+    setBaseSnapshot("");
+    setBaseRevision(null);
+  } else if (site && (!draft || draftOwnerId !== site.client_id)) {
     const normalized = normalizeConfiguration(site.configuration);
     setDraft(structuredClone(normalized));
     setDraftOwnerId(site.client_id);
@@ -136,10 +159,16 @@ export function SiteSettingsPage() {
   useEffect(() => {
     setDeleteOpen(false);
     setDeleteRevision(null);
+    setFieldErrors({});
+    setFocusField(null);
+    setRetryReveal(0);
   }, [clientId]);
 
   useEffect(() => {
-    if (!site) return;
+    if (!site) {
+      lastClientIdRef.current = null;
+      return;
+    }
     const siteChanged = lastClientIdRef.current !== site.client_id;
     lastClientIdRef.current = site.client_id;
     const normalized = normalizeConfiguration(site.configuration);
@@ -161,6 +190,26 @@ export function SiteSettingsPage() {
           : `${siteBasePath(clientId)}/settings/integration`;
     void navigate(target, { replace: true });
   };
+
+  const revealField = (field: NonNullable<typeof focusField>) => {
+    const section = field === "collection" || field === "retry" ? "policy" : "general";
+    if (field === "retry") setRetryReveal((version) => version + 1);
+    setFocusField(field);
+    if (navKey !== section) switchNav(section);
+  };
+
+  useEffect(() => {
+    if (!focusField || saving) return;
+    const id = {
+      name: "ss-name", notification_origin: "ss-notify-origin", return_origin: "ss-return-origin",
+      collection: "ss-collection", retry: "np-max",
+    }[focusField];
+    const target = document.getElementById(id);
+    if (!target) return;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView?.({ block: "center" });
+    setFocusField(null);
+  }, [navKey, focusField, saving, retryReveal]);
 
   const invalidateSiteConsumers = (cid: string) =>
     Promise.all([
@@ -225,29 +274,51 @@ export function SiteSettingsPage() {
   }, [isDirty, draft, site, baseSnapshot, draftOwnerId]);
 
   const missingNotifyOrigin = draft?.notifications_enabled && !draft.notification_origin?.trim();
+  const notifyOriginFormatError = validatePublicHttpsOrigin(draft?.notification_origin);
+  const returnOriginFormatError = validatePublicHttpsOrigin(draft?.return_origin);
+  const nameFieldError = fieldErrors.name ?? null;
+  const notifyOriginError = missingNotifyOrigin
+    ? "开启通知须填写回调通知域名。"
+    : (notifyOriginFormatError ?? fieldErrors.notification_origin ?? null);
+  const returnOriginError = returnOriginFormatError ?? fieldErrors.return_origin ?? null;
+  const clearFieldError = (key: keyof typeof fieldErrors) => {
+    setFieldErrors((prev) => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  };
+
   const handleSave = async () => {
     if (!site || !draft) return;
     const trimmedName = draft.name.trim();
     if (!trimmedName) {
-      toast.add({ title: "请填写网站名称", type: "warning" });
+      setFieldErrors((prev) => ({ ...prev, name: "请填写网站名称。" }));
+      revealField("name");
       return;
     }
     if ((draft.collection?.accounts.length ?? 0) === 0) {
       toast.add({ title: "请至少选择一个收款账号", type: "warning" });
+      revealField("collection");
       return;
     }
-    if (missingNotifyOrigin) {
-      toast.add({ title: "请在「基本信息」填写回调通知域名或关闭通知", type: "warning" });
-      notifyOriginRef.current?.focus();
+    if (missingNotifyOrigin || notifyOriginFormatError) {
+      revealField("notification_origin");
+      return;
+    }
+    if (returnOriginFormatError) {
+      revealField("return_origin");
       return;
     }
     if (
       draft.policy.notification_delivery.retry_maximum_seconds <
       draft.policy.notification_delivery.retry_base_seconds
     ) {
-      toast.add({ title: "最大重试间隔不能小于初始重试间隔", type: "warning" });
+      revealField("retry");
       return;
     }
+    setFieldErrors({});
     const payload: SiteConfiguration = {
       ...draft,
       name: trimmedName,
@@ -267,10 +338,25 @@ export function SiteSettingsPage() {
           body: { revision: baseRevision ?? site.revision, configuration: payload },
         }),
       );
+      setFieldErrors({});
       applyUpdatedSite(res.data);
       toast.add({ title: checkoutMode ? "收银台外观已保存" : "网站设置已保存", type: "success" });
       return true;
     } catch (err) {
+      if (err instanceof ApiError) {
+        const mapped: typeof fieldErrors = {};
+        const nameErr = err.fields["configuration.name"] ?? err.fields.name;
+        const notifyErr =
+          err.fields["configuration.notification_origin"] ?? err.fields.notification_origin;
+        const returnErr = err.fields["configuration.return_origin"] ?? err.fields.return_origin;
+        if (nameErr) mapped.name = nameErr;
+        if (notifyErr) mapped.notification_origin = notifyErr;
+        if (returnErr) mapped.return_origin = returnErr;
+        if (Object.keys(mapped).length > 0) {
+          setFieldErrors(mapped);
+          if (!checkoutMode) revealField(nameErr ? "name" : notifyErr ? "notification_origin" : "return_origin");
+        }
+      }
       toast.add({
         title: "保存失败",
         description: err instanceof Error ? err.message : undefined,
@@ -289,6 +375,7 @@ export function SiteSettingsPage() {
     setDraftOwnerId(site.client_id);
     setBaseSnapshot(JSON.stringify(normalized));
     setBaseRevision(site.revision);
+    setFieldErrors({});
   };
 
   const handleDelete = async () => {
@@ -328,7 +415,7 @@ export function SiteSettingsPage() {
     );
   }
 
-  if (!site || (siteQuery.error && !checkoutMode)) {
+  if (!site) {
     return (
       <PageShell width="md">
         {checkoutMode && (
@@ -390,7 +477,7 @@ export function SiteSettingsPage() {
         }}
         className="max-w-full min-w-0"
       >
-        <TabsList className="admin-scroll-fade flex-nowrap overflow-x-auto">
+        <TabsList className="admin-scroll-fade flex-nowrap overflow-x-auto max-[18rem]:w-full max-[18rem]:flex-wrap">
           {NAV_ITEMS.map((item) => {
             const tabDirty =
               (item.value === "general" && hasGeneralChanges) ||
@@ -399,7 +486,7 @@ export function SiteSettingsPage() {
               <TabsTrigger
                 key={item.value}
                 value={item.value}
-                className="relative shrink-0"
+                className="relative shrink-0 max-[18rem]:grow"
               >
                 {item.label}
                 {tabDirty && (
@@ -417,6 +504,14 @@ export function SiteSettingsPage() {
         </TabsList>
       </Tabs>
 
+      {siteQuery.error && (
+        <ErrorState
+          title="刷新失败"
+          error={siteQuery.error}
+          onRetry={() => void siteQuery.refetch()}
+        />
+      )}
+
       <div className="min-w-0">
           {navKey === "general" && (
             <div className="flex flex-col">
@@ -425,16 +520,22 @@ export function SiteSettingsPage() {
                 description="收银台默认显示网站名称。"
               >
                 <FieldGroup>
-                  <Field>
+                  <Field data-invalid={Boolean(nameFieldError) || undefined}>
                     <FieldLabel htmlFor="ss-name">网站名称</FieldLabel>
                     <Input
                       id="ss-name"
+                      aria-describedby={nameFieldError ? "ss-name-error" : undefined}
                       maxLength={40}
                       value={draft.name}
                       disabled={formDisabled}
+                      aria-invalid={Boolean(nameFieldError) || undefined}
                       className="max-w-md"
-                      onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                      onChange={(e) => {
+                        setDraft({ ...draft, name: e.target.value });
+                        clearFieldError("name");
+                      }}
                     />
+                    {nameFieldError && <FieldError id="ss-name-error">{nameFieldError}</FieldError>}
                   </Field>
                   <div className="divide-y divide-border/70 overflow-hidden rounded-lg border bg-card">
                     <Field
@@ -488,23 +589,24 @@ export function SiteSettingsPage() {
                 description="只填公网 HTTPS 域名，不带路径。下单时再传完整地址。"
               >
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  <Field data-invalid={missingNotifyOrigin || undefined}>
+                  <Field data-invalid={Boolean(notifyOriginError) || undefined}>
                     <FieldLabel htmlFor="ss-notify-origin">回调通知域名</FieldLabel>
                     <Input
                       id="ss-notify-origin"
-                      ref={notifyOriginRef}
-                      aria-invalid={missingNotifyOrigin || undefined}
+                      aria-describedby={notifyOriginError ? "ss-notify-error" : undefined}
+                      aria-invalid={Boolean(notifyOriginError) || undefined}
                       required={draft.notifications_enabled}
                       type="url"
                       value={draft.notification_origin ?? ""}
                       disabled={formDisabled}
                       placeholder="https://shop.example.com"
-                      onChange={(e) =>
+                      onChange={(e) => {
                         setDraft({
                           ...draft,
                           notification_origin: e.target.value || null,
-                        })
-                      }
+                        });
+                        clearFieldError("notification_origin");
+                      }}
                       onBlur={(e) =>
                         setDraft({
                           ...draft,
@@ -512,22 +614,25 @@ export function SiteSettingsPage() {
                         })
                       }
                     />
-                    {missingNotifyOrigin && <FieldError>开启通知须填写回调通知域名。</FieldError>}
+                    {notifyOriginError && <FieldError id="ss-notify-error">{notifyOriginError}</FieldError>}
                   </Field>
-                  <Field>
+                  <Field data-invalid={Boolean(returnOriginError) || undefined}>
                     <FieldLabel htmlFor="ss-return-origin">付款回跳域名</FieldLabel>
                     <Input
                       id="ss-return-origin"
+                      aria-describedby={returnOriginError ? "ss-return-error" : undefined}
+                      aria-invalid={Boolean(returnOriginError) || undefined}
                       type="url"
                       value={draft.return_origin ?? ""}
                       disabled={formDisabled}
                       placeholder="https://shop.example.com"
-                      onChange={(e) =>
+                      onChange={(e) => {
                         setDraft({
                           ...draft,
                           return_origin: e.target.value || null,
-                        })
-                      }
+                        });
+                        clearFieldError("return_origin");
+                      }}
                       onBlur={(e) =>
                         setDraft({
                           ...draft,
@@ -535,6 +640,7 @@ export function SiteSettingsPage() {
                         })
                       }
                     />
+                    {returnOriginError && <FieldError id="ss-return-error">{returnOriginError}</FieldError>}
                   </Field>
                 </div>
               </SettingsSectionRow>
@@ -569,23 +675,34 @@ export function SiteSettingsPage() {
 
           {navKey === "policy" && (
             <div className="flex flex-col">
-              <SettingsSectionRow title="收款账号">
-                {accountsQuery.error ? (
-                  <ErrorState
-                    error={accountsQuery.error}
-                    onRetry={() => void accountsQuery.refetch()}
-                  />
-                ) : accountsQuery.isPending ? (
-                  <Skeleton className="h-28 w-full rounded-lg" />
-                ) : (
-                  <CollectionRoutingCard
-                    value={draft.collection ?? { mode: "FIXED", accounts: [] }}
-                    accounts={accountsQuery.data?.data ?? []}
-                    disabled={formDisabled}
-                    onChange={(collection) => setDraft({ ...draft, collection })}
-                  />
-                )}
-              </SettingsSectionRow>
+              <div id="ss-collection" tabIndex={-1}>
+                <SettingsSectionRow title="收款账号">
+                  {accountsQuery.isPending ? (
+                    <Skeleton className="h-28 w-full rounded-lg" />
+                  ) : !accounts ? (
+                    <ErrorState
+                      error={accountsQuery.error}
+                      onRetry={() => void accountsQuery.refetch()}
+                    />
+                  ) : (
+                    <div className="flex flex-col gap-3">
+                      {accountsQuery.error && (
+                        <ErrorState
+                          title="收款账号刷新失败"
+                          error={accountsQuery.error}
+                          onRetry={() => void accountsQuery.refetch()}
+                        />
+                      )}
+                      <CollectionRoutingCard
+                        value={draft.collection ?? { mode: "FIXED", accounts: [] }}
+                        accounts={accounts}
+                        disabled={formDisabled}
+                        onChange={(collection) => setDraft({ ...draft, collection })}
+                      />
+                    </div>
+                  )}
+                </SettingsSectionRow>
+              </div>
 
               <SettingsSectionRow title="订单与回调策略">
                 <div className="flex flex-col gap-5">
@@ -597,6 +714,8 @@ export function SiteSettingsPage() {
                     }
                   />
                   <NotificationPolicyCard
+                    key={retryReveal}
+                    defaultOpen={retryReveal > 0}
                     value={draft.policy.notification_delivery}
                     disabled={formDisabled}
                     onChange={(notification_delivery) =>

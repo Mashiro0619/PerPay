@@ -418,6 +418,34 @@ describe("pre-release audit UI regressions", () => {
     await screen.findByRole("button", { name: /立即重试/ });
   });
 
+  it("returns to the invalid domain when saving from a different settings tab", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(api, "getSite").mockResolvedValue({
+      data: { data: makeSite("site_1", "站点") }, response: Response.json({}),
+    } as never);
+    vi.spyOn(api, "listAlipayAccounts").mockResolvedValue({
+      data: { data: [] }, response: Response.json({}),
+    } as never);
+    const save = vi.spyOn(api, "updateSite");
+    render(
+      <QueryClientProvider client={appQueryClient}>
+        <MemoryRouter initialEntries={["/sites/site_1/settings"]}>
+          <Routes>
+            <Route path="/sites/:clientId/settings/:section?" element={<SiteSettingsPage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await user.type(await screen.findByLabelText("付款回跳域名"), "https://192.0.2.1");
+    await user.click(screen.getByRole("tab", { name: "收款与策略" }));
+    expect(screen.queryByLabelText("付款回跳域名")).toBeNull();
+    await user.click(screen.getByRole("button", { name: /保存更改/ }));
+    const field = await screen.findByLabelText("付款回跳域名");
+    await waitFor(() => expect(document.activeElement).toBe(field));
+    expect(field.getAttribute("aria-invalid")).toBe("true");
+    expect(save).not.toHaveBeenCalled();
+  });
+
   it("submits captured baseRevision instead of background-refetched revision when saving SiteSettingsPage", async () => {
     const user = userEvent.setup();
     const initialSite = makeSite("site_1", "原始站点", 3, true);
@@ -1186,7 +1214,7 @@ describe("pre-release audit UI regressions", () => {
     );
 
     const [siteARow] = await screen.findAllByText("站点一专属商品");
-    expect(screen.getAllByText("实收 ¥52.76")).toHaveLength(2);
+    expect(screen.getAllByText((_, element) => element?.textContent === "实收 ¥52.76")).toHaveLength(2);
     expect(screen.getAllByText("少收 ¥1.25 · 人工确认")).toHaveLength(2);
     expect(screen.getByText(/本页应付 ¥54.01 · 已确认实收 ¥52.76/)).toBeInTheDocument();
 
