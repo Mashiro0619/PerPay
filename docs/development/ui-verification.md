@@ -88,7 +88,7 @@ npm run test:ui -- --project core
 | --- | --- |
 | [ci.yml](../../.github/workflows/ci.yml) | `npm run check`、依赖审计、分片 Chromium `core` |
 | [release.yml](../../.github/workflows/release.yml) | 版本号、OpenAPI、类型、单测、构建、依赖审计、Chromium `core`、双架构候选镜像的升级恢复与发布 |
-| [container-validation.yml](../../.github/workflows/container-validation.yml) | Linux `amd64`/`arm64` 存储权限、Compose、备份与恢复验证 |
+| [container-validation.yml](../../.github/workflows/container-validation.yml) | 手动运行 Linux `amd64`/`arm64` 镜像扫描、1.1.0 与 1.1.1 升级和存储检查、进程中断恢复、租约恢复及 Compose 备份还原，不发布镜像 |
 | [支付宝 SDK 验证](../../scripts/validation/alipay-sdk/README.md) | SDK 适配器签名、验签、原始响应保存与传输限制（已纳入常规 Node 测试） |
 | [易支付兼容验证](../../scripts/validation/epay/README.md) | 独立环境下用固定版本 PHP/Go SDK 与 New API 实测交互 |
 | [调用端 Demo](../../examples/node-client/README.md) | 原生 / V1 / V2 端到端联调与接收端验签 |
@@ -123,7 +123,11 @@ node scripts/validation/run-linux-validation.mjs \
 - 输出产物：`result.json`（断言结果）、`resources.json`（创建的容器/卷清单）、`private-run.json`（含临时密钥，仅留本地）。
 - `result.json` 的 `images.candidate` 和 `images.baseline` 记录传入的镜像引用 `reference` 和实际运行的镜像配置 ID `id`。用 `仓库@sha256:…` 指定镜像时，脚本核对本地 `RepoDigests`，将指定摘要写入 `manifestDigest`。只传标签或配置 ID 时，该字段为 `null`。发布验收时，逐架构比对候选的 `manifestDigest` 与正式镜像清单中的平台摘要。
 
+**补充验证运行中租约过期**　使用独立演练卷和模拟账号。在服务正常时记录应用容器的重启次数，暂停该容器超过 30 秒后再恢复。确认日志出现 `database_lease_recovered`、重启次数不变、`/healthz` 恢复 200。再核对查账时间、订单和通知记录。手动容器工作流在 Compose 步骤中暂停应用 35 秒，检查恢复日志、启动时间、重启次数和健康探针。`--phase=recovery` 单独验证进程终止后的恢复。
+
 ### 发布顺序与失败处理
+
+发布 GitHub Release 时，用 `## 破坏性变更` 写清哪些用户受影响、哪些行为会改变，用 `## 升级前必读` 写明必须先做的操作。把要点写在正文里，避免只给链接或脚本。没有相关内容就省略该节。后续补丁版仍需保留从旧版本直接升级时适用的提醒。后台只读取所选通道目标 Release 的已发布内容。验收时核对两段提示是否直接可见，以及跨主版本或含破坏性变更时，确认前是否隐藏升级脚本。
 
 1. [发布流程](../../.github/workflows/release.yml)按提交构建两个无版本标签的平台镜像，记录各自摘要并扫描。原生 amd64、arm64 运行器分别拉取对应摘要，在两个基线上执行升级、备份与恢复，并从 1.1.1 演练大库启动。随后在每个平台用同一候选镜像执行 `--phase=recovery`，检查四个强制退出场景。归档只上传各阶段的 `result.json`。
 2. 上述检查通过后生成附件，校验三个服务的目标镜像，在 amd64 上用候选摘要覆盖附件中的镜像并演练 Compose 初始化、备份、恢复与重启。此前任一步失败，均不创建正式版本标签。
