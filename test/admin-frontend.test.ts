@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createHash } from "node:crypto";
+import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { describe, it } from "node:test";
@@ -125,6 +126,31 @@ describe("administrator frontend delivery", () => {
       const theme = await app.request("/admin/theme.js");
       assert.equal(theme.status, 200);
       assert.equal(theme.headers.get("cache-control"), "public, max-age=0, must-revalidate");
+      const css = [...frontend.assets.keys()].find((entry) => entry.endsWith(".css"));
+      assert.ok(css);
+      for (const url of [path, css, "/admin/theme.js"]) {
+        const raw = await app.request(url);
+        const bytes = Buffer.from(await raw.arrayBuffer());
+        const etags = new Set([raw.headers.get("etag")]);
+        for (const [accept, coding] of [["gzip, br", "br"], ["br;q=0, gzip", "gzip"]] as const) {
+          const headers = { "accept-encoding": accept, "if-none-match": raw.headers.get("etag")! };
+          const response = await app.request(url, { headers });
+          assert.equal(response.status, 200);
+          assert.equal(response.headers.get("vary"), "Accept-Encoding");
+          assert.equal(response.headers.get("content-encoding"), coding);
+          assert.equal(response.headers.get("cache-control"), raw.headers.get("cache-control"));
+          const encoded = Buffer.from(await response.arrayBuffer());
+          assert.deepEqual(coding === "br" ? brotliDecompressSync(encoded) : gunzipSync(encoded), bytes);
+          const etag = response.headers.get("etag")!;
+          etags.add(etag);
+          const cached = await app.request(url, { headers: { ...headers, "if-none-match": etag } });
+          assert.equal(cached.status, 304);
+          assert.equal(cached.headers.get("vary"), "Accept-Encoding");
+          assert.equal(cached.headers.get("etag"), etag);
+        }
+        assert.equal(etags.size, 3);
+        assert.equal((await app.request(url, { headers: { "accept-encoding": "*;q=0" } })).status, 406);
+      }
       assert.match(theme.headers.get("content-type") ?? "", /javascript/);
       for (const missing of ["/admin/favicon.svg", "/admin/src/assets/favicon.svg", "/admin/assets/missing.js", "/admin/src/main.tsx", "/admin/assets/%2e%2e%2fpackage.json", "/admin/assets/missing.js.map"]) {
         assert.equal((await app.request(missing)).status, 404);

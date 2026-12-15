@@ -175,7 +175,8 @@ import {
 } from "../checkout-themes/index.ts";
 import { CHECKOUT_ASSET_RULES, isCheckoutAssetKind, isCheckoutAssetVersion } from "../shared/checkout-asset.ts";
 import { CollectionCodeRenderError, CollectionCodeSvgCache } from "./web/collection-code.ts";
-import { WEB_ASSET_PATHS, WEB_ASSET_URLS, selectWebAsset, webAsset } from "./web/assets.ts";
+import { WEB_ASSET_PATHS, WEB_ASSET_URLS, webAsset } from "./web/assets.ts";
+import { webAssetResponse } from "./web/asset-response.ts";
 import { loadAdminFrontend } from "./web/admin.ts";
 import { type HttpErrorCode } from "./error-codes.ts";
 import { systemAnalytics, warmSystemAnalyticsIndexes } from "./system-analytics.ts";
@@ -350,6 +351,9 @@ const disabledLedgerHealth = Object.freeze({
   consecutiveFailures: 0,
 });
 
+// Static build assets are shared across app instances and in-process restores.
+const adminFrontend = loadAdminFrontend();
+
 const disabledReconciliationHealth = Object.freeze({
   enabled: false,
   paymentRevision: null,
@@ -429,7 +433,6 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   const checkoutThemes = dependencies.checkoutThemes ?? new CheckoutThemeStore(dependencies.database);
   const adminSession = requireAdminSession(dependencies.identity, dependencies.config.secureCookies);
   const probeOperations = new HealthProbeCache<OperationalSummaries>();
-  const adminFrontend = loadAdminFrontend();
   const updateChecker = dependencies.updateChecker ?? new OfficialUpdateChecker();
   const backupCatalog = createBackupCatalogProvider(dependencies.config.backupDir, dependencies.database.instanceId());
 
@@ -622,18 +625,8 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     app.get(path, (context) => {
       const asset = webAsset(path);
       if (!asset) throw new HttpApiError(404, "asset_not_found", "静态资源不存在");
-      context.header("vary", "Accept-Encoding");
-      const selected = selectWebAsset(asset, context.req.header("accept-encoding"));
-      if (!selected) return context.body(null, 406);
-      context.header("etag", selected.etag);
-      context.header("cache-control", "public, max-age=31536000, immutable");
-      if (selected.encoding) context.header("content-encoding", selected.encoding);
-      if (context.req.header("if-none-match") === selected.etag) {
-        return context.body(null, 304);
-      }
-      context.header("content-type", asset.contentType);
-      if (typeof selected.body === "string") return context.body(selected.body);
-      return context.body(selected.body);
+      const response = webAssetResponse(context.req.raw, asset, "public, max-age=31536000, immutable");
+      return context.newResponse(response.body, response);
     });
   }
 
@@ -650,13 +643,10 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     const path = context.req.path;
     const asset = adminFrontend.assets.get(path);
     if (asset) {
-      context.header("etag", asset.etag);
-      context.header("cache-control", path.startsWith("/admin/assets/")
+      const response = webAssetResponse(context.req.raw, asset, path.startsWith("/admin/assets/")
         ? "public, max-age=31536000, immutable"
         : "public, max-age=0, must-revalidate");
-      if (context.req.header("if-none-match") === asset.etag) return context.body(null, 304);
-      context.header("content-type", asset.contentType);
-      return context.body(asset.body);
+      return context.newResponse(response.body, response);
     }
     if (path.startsWith("/admin/assets/") || /\.[^/]+$/.test(path)) {
       throw new HttpApiError(404, "asset_not_found", "静态资源不存在");
