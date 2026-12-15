@@ -1,7 +1,7 @@
 import { assertSiteOrder, assertSiteResource, assertSiteLedger, SITE_ADMIN_ROUTES } from "../sites/admin-scope.ts";
 import { AlipayAccountError, alipayAccountIdSchema, createAlipayAccountInputSchema, updateAlipayAccountInputSchema, type AlipayAccountView } from "../alipay-accounts/model.ts";
 import type { AlipayAccountService } from "../alipay-accounts/service.ts";
-import { siteOverview } from "./site-overview.ts";
+import { siteOverview, warmSiteOverviewIndexes } from "./site-overview.ts";
 import { instanceDisplayInputSchema, isProductionProvider } from "../settings/model.ts";
 import { SiteError, type SiteStore } from "../sites/store.ts";
 import { registerEpayRoutes } from "../epay/http.ts";
@@ -35,6 +35,7 @@ import { readManualCandidateQuery } from "./manual-candidates.ts";
 import { manualLedgerBlocked } from "../reconciliation/manual-eligibility.ts";
 import type { ManualRecommendation } from "../reconciliation/manual-candidates.ts";
 import { MATCH_SORT_FIELDS, CONFLICT_SORT_FIELDS, EXCEPTION_SORT_FIELDS, WORK_ITEM_SORT_FIELDS, type MatchSort, type ConflictSort, type ExceptionSort, type WorkItemSort } from "../shared/list-query.ts";
+import { SearchBusyError } from "../database/search.ts";
 import { ListQueryError, readListQuery, ORDER_SORT_FIELDS, DELIVERY_SORT_FIELDS, type ListQuery, type OrderSort, type DeliverySort } from "../shared/list-query.ts";
 import { encodeListCursor, decodeListCursor } from "./list-cursor.ts";
 import { readAdminLedgerPage, readAdminLedgerDetail } from "../ledger/admin-query.ts";
@@ -177,7 +178,7 @@ import { CollectionCodeRenderError, CollectionCodeSvgCache } from "./web/collect
 import { WEB_ASSET_PATHS, WEB_ASSET_URLS, selectWebAsset, webAsset } from "./web/assets.ts";
 import { loadAdminFrontend } from "./web/admin.ts";
 import { type HttpErrorCode } from "./error-codes.ts";
-import { systemAnalytics } from "./system-analytics.ts";
+import { systemAnalytics, warmSystemAnalyticsIndexes } from "./system-analytics.ts";
 import { AdminOperationError } from "../database/admin-operation-store.ts";
 import { adminCloseOrderRequestSchema } from "../database/order-store.ts";
 import { adminRefundMarks, adminRefundMarkHistory, reviewedRefundMarkRequestSchema, setAdminRefundMark } from "../database/admin-refund-mark-store.ts";
@@ -191,6 +192,8 @@ import {
   ADMIN_WORK_ITEM_TYPES,
   ADMIN_WORK_ITEM_VISIBILITIES,
   adminWorkItemPage, adminWorkItemSummary, adminActiveIgnoredWorkItemIds, adminIgnoredWorkItemIds,
+  warmWorkItemsIndex,
+  searchAdminWorkItems,
   ignoreAllAdminWorkItems, ignoreAllWorkItemsSchema,
   ignoreSelectedAdminWorkItems, ignoreSelectedWorkItemsSchema,
   restoreAdminWorkItem, restoreWorkItemSchema,
@@ -1131,17 +1134,18 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     }
   });
 
-  app.get("/api/admin/v1/system/analytics", adminSession, (context) => {
+  app.get("/api/admin/v1/system/analytics", adminSession, async (context) => {
     const values = adminQuery(context);
     const rawRange = values.get("range");
     const clientId = values.get("api_client_id");
     if (values.size > (rawRange === null ? 0 : 1) + (clientId === null ? 0 : 1) || [...values.keys()].some(key => key !== "range" && key !== "api_client_id") || (clientId !== null && !siteClientIdSchema.safeParse(clientId).success) || (rawRange !== null && !/^(?:7|30|90)$/.test(rawRange))) {
       throw new HttpApiError(422, "validation_failed", "查询参数校验失败");
     }
+    await warmSystemAnalyticsIndexes(dependencies.database);
     return context.json({ data: systemAnalytics(dependencies.database, rawRange === null ? 30 : Number(rawRange), dependencies.clock?.() ?? Date.now(), clientId) });
   });
 
-  app.get("/api/admin/v1/work-items/summary", adminSession, (context) => {
+  app.get("/api/admin/v1/work-items/summary", adminSession, async (context) => {
     const values = adminQuery(context);
     const rawClientId = values.get("api_client_id");
     const clientIds = rawClientId === null ? null : parseSiteClientIdFilter(rawClientId);
@@ -1152,13 +1156,17 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     ) {
       throw new HttpApiError(422, "validation_failed", "网站筛选无效");
     }
+    await warmWorkItemsIndex(dependencies.database);
     // Return only the visible total, not a misleading per-site zero for unallocated conflicts.
     return context.json({ data: { total: adminWorkItemSummary(dependencies.database, clientIds).total } });
   });
 
-  app.get("/api/admin/v1/work-items", adminSession, (context) => {
+  app.get("/api/admin/v1/work-items", adminSession, async (context) => {
     const query = readAdminWorkItemPageQuery(context);
-    const page = adminWorkItemPage(dependencies.database, query);
+    if (!query.query.q && query.visibility === "ACTIVE") await warmWorkItemsIndex(dependencies.database);
+    const page = query.query.q
+      ? await searchAdminWorkItems(dependencies.database, query, context.req.raw.signal)
+      : adminWorkItemPage(dependencies.database, query);
     const identities = adminOrderIdentities(
       dependencies.database,
       page.items.flatMap(item => item.orderId ? [item.orderId] : []),
@@ -1365,7 +1373,10 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   });
 
   if (dependencies.sites) {
-    app.get("/api/admin/v1/sites/overview", adminSession, context => context.json(siteOverview(dependencies.database, new URL(context.req.url).searchParams, dependencies.clock?.() ?? Date.now())));
+    app.get("/api/admin/v1/sites/overview", adminSession, async context => {
+      await warmSiteOverviewIndexes(dependencies.database);
+      return context.json(siteOverview(dependencies.database, new URL(context.req.url).searchParams, dependencies.clock?.() ?? Date.now()));
+    });
     const sites = dependencies.sites;
     const siteId = (context: Context<AppEnvironment>) => {
       const parsed = siteClientIdSchema.safeParse(context.req.param("clientId"));
@@ -2137,9 +2148,10 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     },
   );
 
-  app.get("/api/admin/v1/webhooks/deliveries", adminSession, (context) => {
+  app.get("/api/admin/v1/webhooks/deliveries", adminSession, async (context) => {
     const query = readWebhookDeliveryPageQuery(context);
-    const page = requireWebhookStore(dependencies).listDeliveries({
+    const store = requireWebhookStore(dependencies);
+    const input = {
       ...(query.clientIds.length === 1
         ? { apiClientId: query.clientIds[0]! }
         : query.clientIds.length > 1
@@ -2150,7 +2162,10 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       query: query.query,
       cursor: query.cursor,
       limit: query.limit,
-    });
+    };
+    const page = query.query.q
+      ? await store.searchDeliveries(input, context.req.raw.signal)
+      : store.listDeliveries(input);
     const identities = adminOrderIdentities(dependencies.database, page.deliveries.map(item => item.orderId));
     const ignored = adminActiveIgnoredWorkItemIds(
       dependencies.database,
@@ -2586,6 +2601,10 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     }
     if (error instanceof SettingsFieldError) {
       return errorResponse(context, 422, "settings_validation_failed", error.hint, { [error.field]: error.hint });
+    }
+    if (error instanceof SearchBusyError) {
+      context.header("retry-after", "1");
+      return errorResponse(context, 429, "api_rate_limited", "搜索繁忙，请稍后重试");
     }
     if (error instanceof ListQueryError) return errorResponse(context, 422, "validation_failed", error.message);
     if (error instanceof HttpApiError) {
@@ -3418,7 +3437,7 @@ function readUnpaidOrdersCount(database: AppDatabase, databaseOk: boolean, now: 
     return database.read((connection) => {
       const row = connection
         .prepare(
-          "SELECT COUNT(*) AS count FROM payment_orders WHERE payment_status = 'UNPAID' AND checkout_status = 'OPEN' AND expires_at > ?",
+          "SELECT COUNT(*) AS count FROM payment_orders WHERE payment_status = 'UNPAID' AND checkout_status = 'OPEN' AND +expires_at > ?",
         )
         .get(now) as { count: bigint | number } | undefined;
       return row ? Number(row.count) : 0;
@@ -3430,6 +3449,14 @@ function readUnpaidOrdersCount(database: AppDatabase, databaseOk: boolean, now: 
 
 async function systemStatus(dependencies: AppDependencies, administrator = false) {
   const database = dependencies.database.health();
+  if (database.ok) {
+    try {
+      await warmWorkItemsIndex(dependencies.database);
+    } catch {
+      // Operational summaries report database unavailability if the connection closes mid-warmup.
+    }
+  }
+  // Warming yields between slices. Capture all live counts after the last yield.
   const runtime = currentRuntimeStatus(dependencies);
   const ledger = currentLedgerHealth(dependencies);
   const reconciliation = currentReconciliationHealth(dependencies);

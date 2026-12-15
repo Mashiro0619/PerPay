@@ -73,6 +73,28 @@ export function listSearch(columns: readonly string[], q: string) {
     : { where: "", parameters: [] as string[] };
 }
 
+// Match literal keywords in each source once, before joining full notification
+// details. The work queue also searches the event type (its category).
+export function deliverySearch(q: string, includeEventType = false) {
+  if (!q) return { where: "", parameters: [] as string[] };
+  const deliveries = listSearch(["d.delivery_id", "d.outbox_event_id", "d.last_error_code"], q);
+  const events = listSearch(includeEventType ? ["e.aggregate_id", "e.event_type"] : ["e.aggregate_id"], q);
+  const orders = listSearch(["o.merchant_order_no", "o.product_name"], q);
+  return {
+    where: `delivery.rowid IN (
+      SELECT d.rowid FROM webhook_deliveries AS d
+       WHERE ${deliveries.where}
+          OR d.target_id IN (SELECT t.target_id FROM webhook_targets AS t WHERE instr(t.target_url, ?) > 0)
+          OR d.outbox_event_id IN (
+            SELECT e.outbox_event_id FROM outbox_events AS e
+             WHERE ${events.where}
+                OR e.aggregate_id IN (SELECT o.order_id FROM payment_orders AS o WHERE ${orders.where})
+          )
+    )`,
+    parameters: [...deliveries.parameters, q, ...events.parameters, ...orders.parameters],
+  };
+}
+
 export function listCreatedDates(column: string, from?: string, to?: string) {
   const dates = createdDateRange(from, to);
   return dates ? {where: column + " >= ? AND " + column + " < ?", parameters: [dates.start, dates.end]} : {where:"",parameters:[]};

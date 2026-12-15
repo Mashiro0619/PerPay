@@ -138,7 +138,7 @@ describe("website overview period and global amount scale", () => {
     });
   });
 
-  it("uses one schema capability check and five bounded data queries across ranges, searches and pages", (t) => {
+  it("uses one schema capability check and skips page-only data queries for empty results across ranges, searches and pages", (t) => {
     withFixture((database, connection) => {
       const now = Date.parse("2026-01-16T12:00:00+08:00");
       const clientIds = Array.from({ length: 24 }, (_, index) => `site-${String(index).padStart(3, "0")}`);
@@ -173,8 +173,9 @@ describe("website overview period and global amount scale", () => {
         executed.length = 0;
         const result = siteOverview(database, new URLSearchParams(query), now);
         assert.equal(result.data.length, expectedSites);
-        assert.equal(prepared.length, 6);
-        assert.equal(executed.length, 6);
+        const expectedStatements = expectedSites === 0 ? 3 : 6;
+        assert.equal(prepared.length, expectedStatements);
+        assert.equal(executed.length, expectedStatements);
         assert.match(executed[0]!, /sqlite_schema/);
         assert.deepEqual(executed, prepared);
         assert.equal(result.total_confirmed_amount_cents, 1130000);

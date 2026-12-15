@@ -1,7 +1,21 @@
 import type { DatabaseSync } from "node:sqlite";
 
 import type { AppDatabase } from "../database/database.ts";
+import {
+  ensureAnalyticsDailyIndex,
+  warmAnalyticsDailyIndex,
+} from "../database/analytics-daily-index.ts";
+import {
+  confirmedTotalsDayRange,
+  ensureConfirmedTotalsIndex,
+  warmConfirmedTotalsIndex,
+} from "../database/confirmed-totals-index.ts";
 import { siteClientIdSchema } from "../sites/model.ts";
+
+export async function warmSystemAnalyticsIndexes(database: AppDatabase): Promise<void> {
+  await warmConfirmedTotalsIndex(database);
+  await warmAnalyticsDailyIndex(database);
+}
 
 export const ANALYTICS_RANGES = [7, 30, 90] as const;
 export type AnalyticsRange = (typeof ANALYTICS_RANGES)[number];
@@ -95,21 +109,44 @@ function readAnalytics(
   clientId: string | null,
   now: number,
 ): SystemAnalytics {
-  const pending = connection.prepare(`
-    SELECT
-      (SELECT COUNT(*) FROM payment_orders
-        WHERE checkout_status = 'OPEN' AND payment_status = 'UNPAID'
-          AND expires_at > ?
-          AND (? IS NULL OR api_client_id = ?)) AS orders,
-      (SELECT COUNT(*) FROM webhook_deliveries
-        WHERE status IN ('PENDING', 'LEASED', 'RETRY_WAIT')
-          AND (? IS NULL OR target_id IN (SELECT target_id FROM webhook_targets WHERE api_client_id = ?))) AS notifications
-  `).get(now, clientId, clientId, clientId, clientId) as Record<string, number | bigint | null>;
+  const dayRange = confirmedTotalsDayRange(start, end);
+  const useConfirmedIndex = dayRange !== null && ensureConfirmedTotalsIndex(connection);
+  const useAnalyticsDailyIndex = dayRange !== null && ensureAnalyticsDailyIndex(connection);
 
-  // Single range scan per table: derive both period totals and daily series from grouped CTEs.
-  // Every confirmation has an immutable outbox snapshot, including historical orders.
-  const dailyRows = connection.prepare(`
-    WITH order_daily AS (
+  const pending = (clientId === null
+    ? connection.prepare(`
+        SELECT
+          (SELECT COUNT(*) FROM payment_orders
+            WHERE checkout_status = 'OPEN' AND payment_status = 'UNPAID' AND +expires_at > ?) AS orders,
+          ${useAnalyticsDailyIndex
+            ? "(SELECT COALESCE(SUM(notifications_pending), 0) FROM notification_daily_totals)"
+            : "(SELECT COUNT(*) FROM webhook_deliveries WHERE status IN ('PENDING', 'LEASED', 'RETRY_WAIT'))"} AS notifications
+      `).get(now)
+    : connection.prepare(`
+        SELECT
+          (SELECT COUNT(*) FROM payment_orders
+            WHERE checkout_status = 'OPEN' AND payment_status = 'UNPAID'
+              AND api_client_id = ? AND expires_at > ?) AS orders,
+          ${useAnalyticsDailyIndex
+            ? "(SELECT COALESCE(SUM(notifications_pending), 0) FROM notification_daily_totals WHERE api_client_id = ?)"
+            : "(SELECT COUNT(*) FROM webhook_deliveries WHERE status IN ('PENDING', 'LEASED', 'RETRY_WAIT') AND target_id IN (SELECT target_id FROM webhook_targets WHERE api_client_id = ?))"} AS notifications
+      `).get(clientId, now, clientId)) as Record<string, number | bigint | null>;
+
+  const orderDailyCte = useAnalyticsDailyIndex
+    ? `order_daily AS (
+      SELECT strftime('%Y-%m-%d', day_index * 86400, 'unixepoch') AS date,
+             SUM(orders_created) AS orders_created,
+             SUM(orders_unpaid) AS orders_unpaid,
+             SUM(orders_confirmed) AS orders_confirmed,
+             SUM(orders_disputed) AS orders_disputed,
+             SUM(orders_ever_confirmed) AS orders_ever_confirmed,
+             SUM(current_received_amount_cents) AS current_received_amount_cents
+        FROM order_daily_totals
+       WHERE day_index >= ? AND day_index < ?
+         AND (? IS NULL OR api_client_id = ?)
+       GROUP BY day_index
+    )`
+    : `order_daily AS (
       SELECT strftime('%Y-%m-%d', created_at / 1000, 'unixepoch', '+08:00') AS date,
              COUNT(*) AS orders_created,
              SUM(CASE WHEN payment_status = 'UNPAID' THEN 1 ELSE 0 END) AS orders_unpaid,
@@ -121,7 +158,18 @@ function readAnalytics(
        WHERE created_at >= ? AND created_at < ?
          AND (? IS NULL OR api_client_id = ?)
        GROUP BY date
-    ), confirmation_daily AS (
+    )`;
+  const confirmationDailyCte = useConfirmedIndex
+    ? `confirmation_daily AS (
+      SELECT strftime('%Y-%m-%d', day_index * 86400, 'unixepoch') AS date,
+             SUM(confirmed_count) AS confirmations,
+             COALESCE(SUM(confirmed_amount_cents), 0) AS confirmed_amount_cents
+        FROM confirmed_daily_totals
+       WHERE day_index >= ? AND day_index < ?
+         AND (? IS NULL OR api_client_id = ?)
+       GROUP BY day_index
+    )`
+    : `confirmation_daily AS (
       SELECT strftime('%Y-%m-%d', events.created_at / 1000, 'unixepoch', '+08:00') AS date,
              COUNT(*) AS confirmations,
              COALESCE(SUM(json_extract(events.payload_json, '$.received_amount_cents')), 0) AS confirmed_amount_cents
@@ -131,7 +179,19 @@ function readAnalytics(
          AND events.created_at >= ? AND events.created_at < ?
          AND (? IS NULL OR orders.api_client_id = ?)
        GROUP BY date
-    ), notification_daily AS (
+    )`;
+  const notificationDailyCte = useAnalyticsDailyIndex
+    ? `notification_daily AS (
+      SELECT strftime('%Y-%m-%d', day_index * 86400, 'unixepoch') AS date,
+             SUM(notifications_acknowledged) AS notifications_acknowledged,
+             SUM(notifications_failed) AS notifications_failed,
+             SUM(notifications_pending) AS notifications_pending
+        FROM notification_daily_totals
+       WHERE day_index >= ? AND day_index < ?
+         AND (? IS NULL OR api_client_id = ?)
+       GROUP BY day_index
+    )`
+    : `notification_daily AS (
       SELECT strftime('%Y-%m-%d', created_at / 1000, 'unixepoch', '+08:00') AS date,
              SUM(CASE WHEN status = 'ACKNOWLEDGED' THEN 1 ELSE 0 END) AS notifications_acknowledged,
              SUM(CASE WHEN status = 'DEAD_LETTER' THEN 1 ELSE 0 END) AS notifications_failed,
@@ -140,7 +200,18 @@ function readAnalytics(
        WHERE created_at >= ? AND created_at < ?
          AND (? IS NULL OR target_id IN (SELECT target_id FROM webhook_targets WHERE api_client_id = ?))
        GROUP BY date
-    )
+    )`;
+  const orderFrom = useAnalyticsDailyIndex ? dayRange!.startDay : start;
+  const orderTo = useAnalyticsDailyIndex ? dayRange!.endDay : end;
+  const confirmedFrom = useConfirmedIndex ? dayRange!.startDay : start;
+  const confirmedTo = useConfirmedIndex ? dayRange!.endDay : end;
+  const notificationFrom = useAnalyticsDailyIndex ? dayRange!.startDay : start;
+  const notificationTo = useAnalyticsDailyIndex ? dayRange!.endDay : end;
+
+  // Single range scan per table: derive both period totals and daily series from grouped CTEs.
+  // Every confirmation has an immutable outbox snapshot, including historical orders.
+  const dailyRows = connection.prepare(`
+    WITH ${orderDailyCte}, ${confirmationDailyCte}, ${notificationDailyCte}
     SELECT COALESCE(order_daily.date, confirmation_daily.date, notification_daily.date) AS date,
            COALESCE(order_daily.orders_created, 0) AS orders_created,
            COALESCE(order_daily.orders_unpaid, 0) AS orders_unpaid,
@@ -158,7 +229,7 @@ function readAnalytics(
       FULL OUTER JOIN notification_daily
         ON notification_daily.date = COALESCE(order_daily.date, confirmation_daily.date)
      ORDER BY date
-  `).all(start, end, clientId, clientId, start, end, clientId, clientId, start, end, clientId, clientId) as unknown as DailyRow[];
+  `).all(orderFrom, orderTo, clientId, clientId, confirmedFrom, confirmedTo, clientId, clientId, notificationFrom, notificationTo, clientId, clientId) as unknown as DailyRow[];
 
   let ordersCreated = 0;
   let ordersUnpaid = 0;

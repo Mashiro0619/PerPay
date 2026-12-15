@@ -1558,6 +1558,7 @@ paths:
               schema: { $ref: '#/components/schemas/AdminWorkItemPageEnvelope' }
         '401': { $ref: '#/components/responses/AdminUnauthorized' }
         '422': { $ref: '#/components/responses/ValidationFailed' }
+        '429': { $ref: '#/components/responses/RateLimited' }
         '503': { $ref: '#/components/responses/Unavailable' }
   /api/admin/v1/work-items/actions/ignore-all:
     post:
@@ -3120,6 +3121,7 @@ paths:
                 $ref: '#/components/schemas/WebhookDeliveryPageEnvelope'
         '401': { $ref: '#/components/responses/AdminUnauthorized' }
         '422': { $ref: '#/components/responses/ValidationFailed' }
+        '429': { $ref: '#/components/responses/RateLimited' }
         '503': { $ref: '#/components/responses/WebhookUnavailable' }
   /api/admin/v1/webhooks/deliveries/{deliveryId}:
     get:
@@ -5646,6 +5648,8 @@ paths:
                 $ref: "#/components/schemas/ErrorEnvelope"
         "422":
           $ref: "#/components/responses/ValidationFailed"
+        "429":
+          $ref: "#/components/responses/RateLimited"
         "503":
           $ref: "#/components/responses/Unavailable"
   /api/admin/v1/sites/{clientId}/work-items/summary:
@@ -6609,6 +6613,8 @@ paths:
                 $ref: "#/components/schemas/ErrorEnvelope"
         "422":
           $ref: "#/components/responses/ValidationFailed"
+        "429":
+          $ref: "#/components/responses/RateLimited"
         "503":
           $ref: "#/components/responses/WebhookUnavailable"
   /api/admin/v1/sites/{clientId}/webhooks/deliveries/{deliveryId}:
