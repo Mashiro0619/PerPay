@@ -1,0 +1,57 @@
+import { useRef } from "react";
+import { useLocation, useSearchParams } from "react-router";
+import type { ToolbarSearchHandle } from "@/components/page-toolbar";
+
+/**
+ * Shared list URL-param hook:
+ * - Preserves `location.state` (detail drawer selection) on filter/search updates.
+ * - Omits empty values and configured key defaults (never treating free-text `q="ALL"` as a sentinel).
+ * - Coordinates with `ToolbarSearch` so row clicks or resets cancel uncommitted search text cleanly.
+ */
+export function useListSearchParams(defaultValues?: Readonly<Record<string, string>>) {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const location = useLocation();
+  const searchRef = useRef<ToolbarSearchHandle | null>(null);
+
+  const updateParams = (
+    updater: (next: URLSearchParams, prev: URLSearchParams) => void,
+    preserveState = true,
+  ) => {
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        updater(next, prev);
+        return next;
+      },
+      {
+        replace: true,
+        preventScrollReset: true,
+        ...(preserveState ? { state: location.state } : {}),
+      },
+    );
+  };
+
+  const patchParams = (updates: Record<string, string | undefined>) => {
+    updateParams((next) => {
+      for (const [key, val] of Object.entries(updates)) {
+        if (val === undefined || val === "" || defaultValues?.[key] === val) {
+          next.delete(key);
+        } else {
+          next.set(key, val);
+        }
+      }
+    });
+  };
+
+  const cancelPendingSearch = () => {
+    searchRef.current?.cancel();
+  };
+
+  return {
+    searchParams,
+    searchRef,
+    patchParams,
+    updateParams,
+    cancelPendingSearch,
+  };
+}

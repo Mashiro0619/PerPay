@@ -5,6 +5,21 @@ import { Button } from "@/components/ui/button";
 import { toast } from "@/components/ui/toast";
 import { shortId } from "@/lib/format";
 
+/** Show as much of a monospaced identifier as fits without losing its distinguishing suffix. */
+export function CompactId({ value, className }: { value: string; className?: string }) {
+  return (
+    <span title={value} className={cn("min-w-0 max-w-full truncate font-mono", className)}>
+      {value.length <= 12 ? value : (
+        <>
+          <span className="inline-block max-w-[calc(100%-6ch)] truncate align-bottom">
+            {value.slice(0, -6)}
+          </span>{value.slice(-6)}
+        </>
+      )}
+    </span>
+  );
+}
+
 function hasSelectionInside(container: HTMLElement | null): boolean {
   if (!container || typeof window === "undefined") return false;
   const sel = window.getSelection();
@@ -31,7 +46,7 @@ export function CopyText({
 }: {
   value: string | null | undefined;
   display?: string;
-  truncate?: boolean;
+  truncate?: boolean | "middle";
   /** Allow long values (e.g. API endpoint paths on mobile) to wrap cleanly instead of clipping. */
   wrap?: boolean;
   mono?: boolean;
@@ -66,7 +81,8 @@ export function CopyText({
     return <span className="text-muted-foreground">—</span>;
   }
 
-  const shown = display ?? (truncate ? shortId(value) : value);
+  const shown = display ?? (truncate === true ? shortId(value) : value);
+  const text = truncate === "middle" && !wrap ? <CompactId value={shown} /> : shown;
 
   const performCopy = (event: React.MouseEvent, respectInlineSelection: boolean) => {
     // Only defer to drag-selection on pointer clicks targeting this inline text (never keyboard or icon button).
@@ -119,7 +135,7 @@ export function CopyText({
         )}
       >
         <span className={cn("min-w-0", wrap ? "break-all whitespace-normal" : "truncate")}>
-          {shown}
+          {text}
         </span>
       </Button>
     );
@@ -138,7 +154,7 @@ export function CopyText({
         onClick={(e) => e.stopPropagation()}
         className={cn("select-all", wrap ? "break-all whitespace-normal" : "truncate")}
       >
-        {shown}
+        {text}
       </span>
       <Button
         type="button"

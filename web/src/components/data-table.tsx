@@ -61,6 +61,52 @@ export interface CursorPaginationProps {
   readonly countLabel?: string;
 }
 
+export function ErrorPaginationBar({
+  hasPrev,
+  pageNumber,
+  loading = false,
+  onPrev,
+  onFirst,
+}: {
+  hasPrev: boolean;
+  pageNumber: number;
+  loading?: boolean;
+  onPrev: () => void;
+  onFirst?: () => void;
+}) {
+  if (!hasPrev) return null;
+  return (
+    <div className="flex flex-col gap-2.5 px-1 text-xs text-muted-foreground sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+      <span className="tabular-nums">第 {pageNumber} 页</span>
+      <div className="flex items-center gap-2 sm:gap-1.5">
+        {onFirst && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="shrink-0"
+            disabled={loading}
+            onClick={onFirst}
+          >
+            首页
+          </Button>
+        )}
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="flex-1 sm:flex-none"
+          disabled={loading}
+          onClick={onPrev}
+        >
+          <ChevronLeftIcon data-icon="inline-start" aria-hidden="true" />
+          上一页
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export function ColumnToggleButton<T>({
   columns,
   hiddenIds,
@@ -140,7 +186,6 @@ export function DataTable<T>({
   renderMobileActions,
   selectedIds,
   onSelectionChange,
-  wideTable = false,
   isRowSelectable,
   rowSelectionLabel,
   sortBy,
@@ -171,7 +216,6 @@ export function DataTable<T>({
   renderMobileActions?: (row: T, index: number) => ReactNode;
   selectedIds?: ReadonlySet<string>;
   onSelectionChange?: (next: Set<string>) => void;
-  wideTable?: boolean;
   isRowSelectable?: (row: T) => boolean;
   rowSelectionLabel?: (row: T) => string;
   sortBy?: string;
@@ -300,6 +344,7 @@ export function DataTable<T>({
       (hasNav
         ? `第 ${pagination!.pageNumber} 页 · 当前显示 ${rows.length} 条`
         : `当前显示 ${rows.length} 条`);
+    const showFirst = Boolean(pagination?.onFirst && pagination.pageNumber > 2);
     return (
       <div className="flex flex-col gap-2.5 px-1 text-xs text-muted-foreground sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
@@ -308,7 +353,7 @@ export function DataTable<T>({
         </div>
         {hasNav && pagination && (
           <div className="flex items-center gap-2 sm:gap-1.5">
-            {pagination.onFirst && pagination.pageNumber > 2 && (
+            {showFirst && (
               <Button
                 type="button"
                 variant="outline"
@@ -392,12 +437,11 @@ export function DataTable<T>({
 
   return (
     <div className={cn("flex flex-col gap-3", className)}>
-      {/* Wide audit rows need room for the request path even with the sidebar open. */}
       <div
         ref={tableContainerRef}
         className={cn(
           "relative overflow-hidden rounded-lg border bg-card",
-          renderMobileCard && (wideTable ? "hidden @min-[56rem]/main:block" : "hidden lg:block"),
+          renderMobileCard && "hidden lg:block",
         )}
       >
         {isFetching && !loading && (
@@ -606,15 +650,15 @@ export function DataTable<T>({
       </div>
 
       {renderMobileCard && (
-        <div className={cn("relative flex flex-col gap-2", wideTable ? "@min-[56rem]/main:hidden" : "lg:hidden")}>
+        <div className="relative flex flex-col divide-y overflow-hidden rounded-lg border bg-card lg:hidden">
           {isFetching && !loading && (
             <div
               aria-hidden="true"
-              className="admin-progress-line pointer-events-none absolute inset-x-0 -top-1.5 z-10 h-[2px]"
+              className="admin-progress-line pointer-events-none absolute inset-x-0 top-0 z-10 h-[2px]"
             />
           )}
           {!loading && selectable && selectableRowIds.length > 0 && (
-            <div className="flex items-center justify-between gap-2 px-1 py-0.5 text-xs text-muted-foreground">
+            <div className="flex items-center justify-between gap-2 bg-muted/30 px-2.5 py-2 text-xs text-muted-foreground">
               <label className="inline-flex cursor-pointer items-center gap-2 select-none">
                 <Checkbox
                   checked={allSelected}
@@ -635,7 +679,7 @@ export function DataTable<T>({
             ? Array.from({ length: Math.min(skeletonRows, 4) }).map((_, idx) => (
                 <div
                   key={`msk-${idx}`}
-                  className="flex flex-col gap-2 rounded-lg border bg-card p-3.5"
+                  className="flex flex-col gap-2 p-3"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <Skeleton className="h-4 w-36" />
@@ -660,19 +704,20 @@ export function DataTable<T>({
                     key={id}
                     data-state={isActive || isChecked ? "selected" : undefined}
                     className={cn(
-                      "flex flex-col overflow-hidden rounded-lg border bg-card transition-colors",
-                      rowClickable && "hover:border-foreground/20",
-                      (isActive || isChecked) && "border-foreground/25 bg-muted/40",
+                      "relative flex flex-col transition-colors",
+                      (isActive || isChecked) && "bg-muted/50",
                     )}
                   >
                     <div className="flex items-stretch">
-                      {selectable && rowCanSelect && (
-                        <div className="flex shrink-0 items-start pt-3.5 pr-2.5 pl-3.5">
-                          <Checkbox
-                            checked={Boolean(isChecked)}
-                            onCheckedChange={() => toggleOne(id)}
-                            aria-label={rowSelectionLabel?.(row) ?? "选择此记录"}
-                          />
+                      {selectable && (
+                        <div className="flex w-9 shrink-0 items-start justify-center pt-3.5">
+                          {rowCanSelect && (
+                            <Checkbox
+                              checked={Boolean(isChecked)}
+                              onCheckedChange={() => toggleOne(id)}
+                              aria-label={rowSelectionLabel?.(row) ?? "选择此记录"}
+                            />
+                          )}
                         </div>
                       )}
                       {rowClickable ? (
@@ -685,8 +730,8 @@ export function DataTable<T>({
                             onRowClick!(row, idx);
                           }}
                           className={cn(
-                            "flex h-auto min-w-0 flex-1 flex-col items-stretch justify-start rounded-none border-0 py-3.5 pr-3.5 text-left font-normal whitespace-normal hover:bg-muted/30 active:bg-muted/55 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                            selectable && rowCanSelect ? "pl-0" : "pl-3.5",
+                            "flex h-auto min-w-0 flex-1 flex-col items-stretch justify-start rounded-none border-0 py-3 pr-3 text-left font-normal whitespace-normal hover:bg-muted/30 active:bg-muted/55 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                            selectable ? "pl-0" : "pl-3",
                           )}
                         >
                           {renderMobileCard(row, idx)}
@@ -694,19 +739,15 @@ export function DataTable<T>({
                       ) : (
                         <div
                           className={cn(
-                            "min-w-0 flex-1 py-3.5 pr-3.5",
-                            selectable ? "pl-0" : "pl-3.5",
+                            "min-w-0 flex-1 py-3 pr-3",
+                            selectable ? "pl-0" : "pl-3",
                           )}
                         >
                           {renderMobileCard(row, idx)}
                         </div>
                       )}
                     </div>
-                    {mobileActions && (
-                      <div className="flex flex-wrap items-center gap-1.5 border-t border-border/70 px-3.5 py-2">
-                        {mobileActions}
-                      </div>
-                    )}
+                    {mobileActions}
                   </div>
                 );
               })}
