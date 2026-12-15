@@ -1,6 +1,6 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useParams, useSearchParams } from "react-router";
+import { useLocation, useNavigate, useParams } from "react-router";
 import { DownloadIcon, RefreshCwIcon, SlidersHorizontalIcon, XIcon } from "lucide-react";
 import { cn } from "cn";
 import {
@@ -12,10 +12,11 @@ import {
   readAuditFilters,
 } from "@/api/audit";
 import { api, csvResult, queryClient } from "@/api/client";
-import { CopyText } from "@/components/copy-text";
+import { CompactId, CopyText } from "@/components/copy-text";
 import {
   ColumnToggleButton,
   DataTable,
+  ErrorPaginationBar,
   useHiddenColumns,
   type ColumnDef,
 } from "@/components/data-table";
@@ -51,6 +52,7 @@ import { Switch } from "@/components/ui/switch";
 import { toast } from "@/components/ui/toast";
 import { AuditDetailView } from "@/features/audit/audit-detail-view";
 import { useCursorPagination } from "@/hooks/use-cursor-pagination";
+import { useListSearchParams } from "@/hooks/use-list-search-params";
 import { triggerBlobDownload } from "@/lib/download";
 import { compactDateTime, preciseDateTime, shortId } from "@/lib/format";
 import {
@@ -109,10 +111,32 @@ function daysBetweenInclusive(fromIso: string, toIso: string): number {
   return Math.floor(Math.abs(b - a) / 86_400_000) + 1;
 }
 
-function eventTargetHint(row: AuditEventItem): string | null {
-  if (row.site_name) return row.site_name;
-  if (row.source_type !== "HTTP" && row.subject_id) return shortId(row.subject_id);
-  return null;
+const AUDIT_PARAM_DEFAULTS = {
+  category: "ALL",
+  actor_type: "ALL",
+  outcome: "ALL",
+  action: "ALL",
+} as const;
+
+function AuditRequest({ item }: { item: AuditEventItem }) {
+  if (!item.route && !item.http_method && item.http_status == null) return null;
+  return (
+    <span className="flex min-w-0 items-center gap-1.5 font-mono text-xs">
+      {item.http_method && (
+        <span className={cn("shrink-0 rounded border px-1 font-semibold", methodBadgeTone(item.http_method))}>
+          {item.http_method}
+        </span>
+      )}
+      {item.route && (
+        <span title={item.route} dir="rtl" className="min-w-0 truncate text-left text-foreground/85">
+          <bdi dir="ltr">{item.route}</bdi>
+        </span>
+      )}
+      {item.http_status != null && (
+        <span className={cn("shrink-0 tabular-nums", httpStatusTone(item.http_status))}>{item.http_status}</span>
+      )}
+    </span>
+  );
 }
 
 /**
@@ -122,7 +146,19 @@ function eventTargetHint(row: AuditEventItem): string | null {
  * toggled on-demand inside "更多筛选".
  */
 export function AuditPage() {
-  const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const locationRef = useRef(location);
+  locationRef.current = location;
+
+  const {
+    searchParams,
+    searchRef,
+    patchParams: patchSearchParams,
+    updateParams,
+    cancelPendingSearch,
+  } = useListSearchParams(AUDIT_PARAM_DEFAULTS);
+  const rawQ = searchParams.get("q") ?? "";
   const includeActivity = isAuditActivityIncluded(searchParams);
 
   // Normalize half-bound date ranges so `?created_from=YYYY-MM-DD` never hits backend 422.
@@ -152,50 +188,47 @@ export function AuditPage() {
   const listQuery = useQuery(auditEventsQuery(filters, currentCursor));
 
   const setParam = (updates: Record<string, string | undefined>) => {
-    const next = new URLSearchParams(searchParams);
-    for (const [k, v] of Object.entries(updates)) {
-      if (v === undefined || v === "" || v === "ALL") next.delete(k);
-      else next.set(k, v);
-    }
     paging.reset();
-    setSearchParams(next, { replace: true });
+    patchSearchParams(updates);
   };
 
   const toggleIncludeActivity = (enabled: boolean) => {
-    const next = new URLSearchParams(searchParams);
-    next.delete("source");
-    next.delete("view");
-    if (enabled) {
-      next.set("include_activity", "1");
-    } else {
-      next.delete("include_activity");
-      const cat = next.get("category") as AuditCategory | null;
-      if (cat && AUDIT_ACTIVITY_ONLY_CATEGORIES.has(cat)) {
-        next.delete("category");
-        next.delete("action");
+    paging.reset();
+    updateParams((next) => {
+      next.delete("source");
+      next.delete("view");
+      if (enabled) {
+        next.set("include_activity", "1");
       } else {
-        const selectedAction = next.get("action");
-        if (selectedAction) {
-          const allActions = metaQuery.data?.data.actions ?? [];
-          const matchesCore = allActions.some(
-            (item) =>
-              item.action === selectedAction && !AUDIT_ACTIVITY_ONLY_CATEGORIES.has(item.category),
-          );
-          if (!matchesCore) next.delete("action");
+        next.delete("include_activity");
+        const cat = next.get("category") as AuditCategory | null;
+        if (cat && AUDIT_ACTIVITY_ONLY_CATEGORIES.has(cat)) {
+          next.delete("category");
+          next.delete("action");
+        } else {
+          const selectedAction = next.get("action");
+          if (selectedAction) {
+            const allActions = metaQuery.data?.data.actions ?? [];
+            const matchesCore = allActions.some(
+              (item) =>
+                item.action === selectedAction && !AUDIT_ACTIVITY_ONLY_CATEGORIES.has(item.category),
+            );
+            if (!matchesCore) next.delete("action");
+          }
         }
       }
-    }
-    paging.reset();
-    setSearchParams(next, { replace: true });
+    });
   };
 
   const rows: readonly AuditEventItem[] = listQuery.data?.data ?? [];
   const nextCursor = listQuery.data?.page.next_cursor ?? null;
   const retention = metaQuery.data?.data.retention;
+  const isTransitioning = listQuery.isPlaceholderData;
 
-  const activeIndex = active
-    ? rows.findIndex((r) => r.source === active.source && r.event_id === active.event_id)
-    : -1;
+  const activeIndex =
+    !isTransitioning && active
+      ? rows.findIndex((r) => r.source === active.source && r.event_id === active.event_id)
+      : -1;
   const matchedRow = activeIndex >= 0 ? rows[activeIndex]! : null;
   if (matchedRow) lastRowRef.current = matchedRow;
   const activeRow =
@@ -205,6 +238,29 @@ export function AuditPage() {
     lastRowRef.current?.event_id === active.event_id
       ? lastRowRef.current
       : null);
+
+  useEffect(() => {
+    if (!active || listQuery.isPending || isTransitioning || listQuery.isError) return;
+    const inCurrentRows = rows.some(
+      (r) => r.source === active.source && r.event_id === active.event_id,
+    );
+    if (inCurrentRows) return;
+    lastRowRef.current = null;
+    const loc = locationRef.current;
+    const nextState: Record<string, unknown> = {
+      ...((loc.state as Record<string, unknown> | null) ?? {}),
+    };
+    delete nextState.detailSelection;
+    delete nextState.relatedDetails;
+    void navigate(
+      { pathname: loc.pathname, search: loc.search, hash: loc.hash },
+      {
+        preventScrollReset: true,
+        replace: true,
+        state: Object.keys(nextState).length > 0 ? nextState : null,
+      },
+    );
+  }, [active, rows, listQuery.isPending, isTransitioning, listQuery.isError, navigate]);
 
   const categoryOptions = useMemo(() => {
     const allowed = includeActivity
@@ -334,40 +390,26 @@ export function AuditPage() {
         id: "event",
         header: "事件",
         hideable: false,
-        className: "min-w-[156px] max-w-[196px] xl:max-w-[280px] px-2",
+        className: "min-w-[156px] px-2",
         cell: (r) => {
           const label = auditActionLabel(r.action);
-          const hint = eventTargetHint(r);
+          const targetSite = r.site_name;
+          const targetId = !targetSite && r.source_type !== "HTTP" ? r.subject_id : null;
           const tooltip = [
             label,
-            hint,
+            targetSite ?? targetId,
             label !== r.action ? `(${r.action})` : null,
           ]
             .filter(Boolean)
             .join(" ");
           return (
-            <div className="flex max-w-[180px] min-w-0 items-center gap-2 xl:max-w-[264px]">
-              <span
-                aria-hidden="true"
-                className={cn(
-                  "size-1.5 shrink-0 rounded-full",
-                  r.outcome === "SUCCESS" ? "bg-success-foreground" : "bg-danger-foreground",
-                )}
-              />
-              <span className="sr-only">{r.outcome === "SUCCESS" ? "成功：" : "失败："}</span>
-              <span
-                title={tooltip}
-                className={cn(
-                  "min-w-0 truncate text-sm font-medium text-foreground",
-                  label === r.action && "font-mono text-xs",
-                )}
-              >
-                {label}
-                {hint && (
-                  <span className="ml-1.5 text-xs font-normal text-muted-foreground">
-                    · {hint}
-                  </span>
-                )}
+            <div className="flex w-0 min-w-full items-center gap-2">
+              <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5" title={tooltip}>
+                <span className={cn("truncate text-sm font-medium", label === r.action && "font-mono text-xs")}>
+                  {label}
+                </span>
+                {targetSite && <span className="truncate text-xs text-muted-foreground">{targetSite}</span>}
+                {targetId && <CompactId value={targetId} className="text-xs text-muted-foreground" />}
               </span>
               {r.is_aggregate && r.event_count > 1 && (
                 <Badge
@@ -382,7 +424,36 @@ export function AuditPage() {
         },
       },
       {
+        id: "outcome",
+        header: "结果",
+        align: "right",
+        className: "w-[66px] px-2",
+        cell: (r) => (
+          <span
+            className={cn(
+              "text-xs",
+              r.outcome === "SUCCESS"
+                ? "text-success-foreground"
+                : "font-medium text-danger-foreground",
+            )}
+          >
+            {r.outcome === "SUCCESS" ? "成功" : "失败"}
+          </span>
+        ),
+      },
+      {
+        id: "request",
+        header: "请求",
+        className: "w-[38%] px-2",
+        cell: (r) => (
+          <div className="w-0 min-w-full">
+            <AuditRequest item={r} />
+          </div>
+        ),
+      },
+      {
         id: "ip",
+        defaultHidden: true,
         header: "IP",
         className: "w-[104px] px-2",
         cell: (r) =>
@@ -399,14 +470,15 @@ export function AuditPage() {
       },
       {
         id: "client",
+        defaultHidden: true,
         header: "客户端",
-        className: "w-[116px] max-w-[128px] xl:max-w-[152px] px-2",
+        className: "w-[116px] max-w-[128px] @min-[66rem]/main:max-w-[152px] px-2",
         cell: (r) => {
           const client = formatAuditClient(r.user_agent);
           return client ? (
             <span
               title={r.user_agent ?? undefined}
-              className="block max-w-[112px] truncate text-xs text-muted-foreground xl:max-w-[136px]"
+              className="block max-w-[112px] truncate text-xs text-muted-foreground @min-[66rem]/main:max-w-[136px]"
             >
               {client}
             </span>
@@ -414,73 +486,6 @@ export function AuditPage() {
             <span className="text-xs text-muted-foreground">—</span>
           );
         },
-      },
-      {
-        id: "http_method",
-        header: "方法",
-        className: "w-[56px] px-2",
-        cell: (r) =>
-          r.http_method ? (
-            <span
-              className={cn(
-                "inline-block rounded border px-1.5 py-0 font-mono text-[10.5px] leading-4.5 font-semibold",
-                methodBadgeTone(r.http_method),
-              )}
-            >
-              {r.http_method}
-            </span>
-          ) : (
-            <span className="text-xs text-muted-foreground">—</span>
-          ),
-      },
-      {
-        id: "route",
-        header: "路由",
-        className: "min-w-[132px] max-w-[172px] xl:max-w-[276px] px-2",
-        cell: (r) =>
-          r.route ? (
-            <span
-              title={r.route}
-              className="block max-w-[156px] truncate font-mono text-xs text-foreground/85 xl:max-w-[260px]"
-            >
-              {r.route}
-            </span>
-          ) : (
-            <span className="text-xs text-muted-foreground">—</span>
-          ),
-      },
-      {
-        id: "http_status",
-        header: "HTTP",
-        className: "w-[46px] px-2",
-        cell: (r) =>
-          r.http_status !== null ? (
-            <span
-              className={cn("font-mono text-xs tabular-nums", httpStatusTone(r.http_status))}
-            >
-              {r.http_status}
-            </span>
-          ) : (
-            <span className="text-xs text-muted-foreground">—</span>
-          ),
-      },
-      {
-        id: "outcome",
-        header: "结果",
-        align: "right",
-        className: "w-[46px] px-2 pr-3.5",
-        cell: (r) => (
-          <span
-            className={cn(
-              "text-xs",
-              r.outcome === "SUCCESS"
-                ? "text-success-foreground"
-                : "font-medium text-danger-foreground",
-            )}
-          >
-            {r.outcome === "SUCCESS" ? "成功" : "失败"}
-          </span>
-        ),
       },
       {
         id: "category",
@@ -498,11 +503,16 @@ export function AuditPage() {
         header: "网站",
         defaultHidden: true,
         className: "w-[112px] px-2",
-        cell: (r) => (
-          <span className="block max-w-[100px] truncate text-xs text-muted-foreground">
-            {r.site_name ?? (r.site_id ? shortId(r.site_id) : "—")}
-          </span>
-        ),
+        cell: (r) =>
+          r.site_name ? (
+            <span className="block max-w-[100px] truncate text-xs text-muted-foreground">
+              {r.site_name}
+            </span>
+          ) : r.site_id ? (
+            <CompactId value={r.site_id} className="block max-w-[100px] text-xs text-muted-foreground" />
+          ) : (
+            <span className="text-xs text-muted-foreground">—</span>
+          ),
       },
     ],
     [],
@@ -529,8 +539,11 @@ export function AuditPage() {
     (includeActivity ? 1 : 0);
 
   const resetAllFilters = () => {
+    cancelPendingSearch();
     paging.reset();
-    setSearchParams(new URLSearchParams(), { replace: true });
+    updateParams((next) => {
+      for (const key of [...next.keys()]) next.delete(key);
+    });
   };
 
   const activeTitle = activeRow ? auditActionLabel(activeRow.action) : shortId(active?.event_id);
@@ -602,17 +615,13 @@ export function AuditPage() {
                 </PopoverContent>
               </Popover>
             )}
-            <div className="hidden @min-[56rem]/main:contents">
-              <ColumnToggleButton
-                columns={columns}
-                hiddenIds={hiddenColumns}
-                onToggle={toggleColumn}
-              />
-            </div>
+            <ColumnToggleButton columns={columns} hiddenIds={hiddenColumns} onToggle={toggleColumn} />
             <Button
               type="button"
               variant="outline"
               className={TOOLBAR_CONTROL_CLS}
+              aria-label="刷新"
+              title="刷新"
               disabled={listQuery.isFetching}
               onClick={() => {
                 paging.reset();
@@ -627,13 +636,14 @@ export function AuditPage() {
                 aria-hidden="true"
                 className={listQuery.isFetching ? "animate-spin" : undefined}
               />
-              刷新
+              <span className="lg:max-xl:hidden">刷新</span>
             </Button>
             <Button
               type="button"
               variant="outline"
               className={TOOLBAR_CONTROL_CLS}
               onClick={() => {
+                searchRef.current?.flush();
                 if (filters.created_from) {
                   setExportRange({
                     from: filters.created_from,
@@ -652,7 +662,8 @@ export function AuditPage() {
         }
       >
         <ToolbarSearch
-          value={filters.q ?? ""}
+          searchRef={searchRef}
+          value={rawQ}
           onChange={(v) => setParam({ q: v || undefined })}
           placeholder="搜索事件、路由或 IP…"
           ariaLabel="搜索审计日志"
@@ -790,21 +801,39 @@ export function AuditPage() {
         <ToolbarResetButton visible={hasFilters} onReset={resetAllFilters} />
       </PageToolbar>
 
+      {isTransitioning && (
+        <p role="status" className="text-sm text-muted-foreground">
+          正在查找审计日志…
+        </p>
+      )}
       {listQuery.error && (
         <ErrorState error={listQuery.error} onRetry={() => void listQuery.refetch()} />
       )}
 
-      {!(listQuery.error && rows.length === 0) && (
+      {listQuery.error && rows.length === 0 ? (
+        <ErrorPaginationBar
+          hasPrev={paging.hasPrev}
+          pageNumber={paging.pageIndex}
+          loading={listQuery.isFetching}
+          onPrev={paging.goPrev}
+          onFirst={paging.reset}
+        />
+      ) : (
         <DataTable
           tableLabel="审计日志列表"
-          wideTable
           rows={rows}
+          className={cn(isTransitioning && "opacity-60")}
           columns={columns}
           hiddenColumnIds={hiddenColumns}
           getRowId={(r) => `${r.source}:${r.event_id}`}
           loading={listQuery.isPending}
           activeRowId={active ? `${active.source}:${active.event_id}` : null}
-          onRowClick={(r) => setActive({ source: r.source, event_id: r.event_id })}
+          isRowClickable={() => !isTransitioning}
+          onRowClick={(r) => {
+            if (isTransitioning) return;
+            cancelPendingSearch();
+            setActive({ source: r.source, event_id: r.event_id });
+          }}
           footerSummary={includeActivity && `接口请求与后台任务保留 ${retention?.activity_days ?? 30} 天，核心审计长期保留`}
           emptyTitle={hasFilters ? "没有匹配的审计事件" : "暂无审计事件"}
           emptyDescription=""
@@ -817,7 +846,7 @@ export function AuditPage() {
           }
           pagination={{
             hasPrev: paging.hasPrev,
-            hasNext: Boolean(nextCursor),
+            hasNext: !isTransitioning && Boolean(nextCursor),
             pageNumber: paging.pageIndex,
             loading: listQuery.isFetching,
             onPrev: paging.goPrev,
@@ -826,86 +855,42 @@ export function AuditPage() {
           }}
           renderMobileCard={(r) => {
             const label = auditActionLabel(r.action);
-            const hint = eventTargetHint(r);
+            const targetSite = r.site_name;
+            const targetId = !targetSite && r.source_type !== "HTTP" ? r.subject_id : null;
             const client = formatAuditClient(r.user_agent);
             return (
-              <div className="flex flex-col gap-1">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex min-w-0 items-center gap-1.5">
-                    <span
-                      aria-hidden="true"
-                      className={cn(
-                        "size-1.5 shrink-0 rounded-full",
-                        r.outcome === "SUCCESS" ? "bg-success-foreground" : "bg-danger-foreground",
-                      )}
-                    />
-                    <span className="sr-only">{r.outcome === "SUCCESS" ? "成功：" : "失败："}</span>
-                    <span
-                      title={r.action}
-                      className={cn(
-                        "min-w-0 truncate text-sm font-medium text-foreground",
-                        label === r.action && "font-mono text-xs",
-                      )}
-                    >
-                      {label}
-                      {hint && (
-                        <span className="ml-1.5 text-xs font-normal text-muted-foreground">
-                          · {hint}
-                        </span>
-                      )}
-                    </span>
+              <div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
+                <div className="flex items-baseline justify-between gap-2">
+                  <span title={r.action} className={cn(
+                    "min-w-0 truncate text-sm font-medium text-foreground",
+                    label === r.action && "font-mono text-xs",
+                  )}>
+                    {label}
                   </span>
-                  <span className="flex shrink-0 items-center gap-1.5">
-                    {r.is_aggregate && r.event_count > 1 && (
-                      <Badge variant="outline" className="h-4.5 px-1.5 font-mono text-[11px] tabular-nums">
-                        ×{r.event_count}
-                      </Badge>
-                    )}
-                    <span
-                      title={preciseDateTime(r.occurred_at)}
-                      className="text-xs text-muted-foreground tabular-nums"
-                    >
-                      {compactDateTime(r.occurred_at)}
-                    </span>
+                  {r.is_aggregate && r.event_count > 1 && (
+                    <Badge variant="outline" className="mr-auto h-4.5 shrink-0 px-1.5 tabular-nums">
+                      ×{r.event_count}
+                    </Badge>
+                  )}
+                  <span title={preciseDateTime(r.occurred_at)} className="shrink-0 tabular-nums">
+                    {compactDateTime(r.occurred_at)}
                   </span>
                 </div>
-                {r.http_method && r.route && (
-                  <div className="flex min-w-0 items-center gap-1.5 pl-3 font-mono text-xs">
-                    <span
-                      className={cn(
-                        "shrink-0 rounded border px-1 leading-4 font-semibold",
-                        methodBadgeTone(r.http_method),
-                      )}
-                    >
-                      {r.http_method}
-                    </span>
-                    <span className="min-w-0 truncate text-foreground/85">{r.route}</span>
-                    {r.http_status !== null && (
-                      <span
-                        className={cn("shrink-0 tabular-nums", httpStatusTone(r.http_status))}
-                      >
-                        {r.http_status}
-                      </span>
-                    )}
-                  </div>
-                )}
-                <div className="flex items-center justify-between gap-2 pl-3 text-xs text-muted-foreground">
-                  <span className="truncate">
-                    {ACTOR_TYPE_LABEL[r.actor_type] ?? r.actor_type}
-                    {r.source_address ? ` · ${r.source_address}` : ""}
-                    {client ? ` · ${client}` : ""}
-                  </span>
-                  <span
-                    className={cn(
-                      "shrink-0",
-                      r.outcome === "SUCCESS"
-                        ? "text-success-foreground"
-                        : "font-medium text-danger-foreground",
-                    )}
-                  >
+                <div className="flex items-center gap-2">
+                  <span className="shrink-0">{ACTOR_TYPE_LABEL[r.actor_type] ?? r.actor_type}</span>
+                  {targetSite && <span title={targetSite} className="truncate border-l pl-2">{targetSite}</span>}
+                  {targetId && <CompactId value={targetId} />}
+                  <span className={cn(
+                    "ml-auto shrink-0",
+                    r.outcome === "SUCCESS" ? "text-success-foreground" : "font-medium text-danger-foreground",
+                  )}>
                     {r.outcome === "SUCCESS" ? "成功" : "失败"}
                   </span>
                 </div>
+                <AuditRequest item={r} />
+                {(r.source_address || client) && (
+                  <span className="truncate">{[r.source_address, client].filter(Boolean).join(" · ")}</span>
+                )}
               </div>
             );
           }}
@@ -917,21 +902,25 @@ export function AuditPage() {
         onOpenChange={(o) => !o && setActive(null)}
         title={activeTitle}
         description={activeDesc}
-        position={activeIndex >= 0 ? { current: activeIndex + 1, total: rows.length } : null}
+        position={
+          !isTransitioning && activeIndex >= 0
+            ? { current: activeIndex + 1, total: rows.length }
+            : null
+        }
         fullPageTo={
           active ? `/audit/${active.source}/${encodeURIComponent(active.event_id)}` : undefined
         }
         scrollResetKey={active ? `${active.source}:${active.event_id}` : null}
-        hasPrev={activeIndex > 0}
-        hasNext={activeIndex >= 0 && activeIndex < rows.length - 1}
+        hasPrev={!isTransitioning && activeIndex > 0}
+        hasNext={!isTransitioning && activeIndex >= 0 && activeIndex < rows.length - 1}
         onPrev={() => {
-          if (activeIndex > 0) {
+          if (!isTransitioning && activeIndex > 0) {
             const p = rows[activeIndex - 1]!;
             setActive({ source: p.source, event_id: p.event_id });
           }
         }}
         onNext={() => {
-          if (activeIndex >= 0 && activeIndex < rows.length - 1) {
+          if (!isTransitioning && activeIndex >= 0 && activeIndex < rows.length - 1) {
             const n = rows[activeIndex + 1]!;
             setActive({ source: n.source, event_id: n.event_id });
           }
@@ -988,7 +977,7 @@ export function AuditPage() {
             </Button>
             <Button
               type="button"
-              disabled={exporting || exportTooLong}
+              disabled={exporting || exportTooLong || isTransitioning}
               onClick={() => void handleExport()}
             >
               <ButtonBusyContent pending={exporting}>
