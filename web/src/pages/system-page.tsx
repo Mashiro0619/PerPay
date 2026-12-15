@@ -1,16 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { getSystemHealthBadges } from "@/lib/system-health";
 import { Link, useNavigate } from "react-router";
 import {
   AlertTriangleIcon,
-  ArrowUpCircleIcon,
-  CheckCircle2Icon,
   CopyIcon,
   DatabaseBackupIcon,
   DatabaseIcon,
   DownloadIcon,
-  ExternalLinkIcon,
   MoreHorizontalIcon,
   RefreshCwIcon,
   RotateCcwIcon,
@@ -18,10 +15,10 @@ import {
   SendIcon,
   Trash2Icon,
 } from "lucide-react";
+import { cn } from "cn";
 import {
   ApiError,
   api,
-  queryClient,
   result,
   setRestoreSessionHold,
 } from "@/api/client";
@@ -39,23 +36,16 @@ import {
 } from "@/api/maintenance";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { CopyText } from "@/components/copy-text";
+import { Disclosure } from "@/components/disclosure";
 import { DataTable, type ColumnDef } from "@/components/data-table";
 import { SectionBlock } from "@/components/detail-layout";
-import { Disclosure } from "@/components/disclosure";
+import { OfficialRelease } from "@/features/system/official-release";
 import { ErrorState } from "@/components/error-state";
 import { PageShell } from "@/components/page-header";
 import { StatusPill } from "@/components/status-badge";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  CodeBlock,
-  CodeBlockActions,
-  CodeBlockContent,
-  CodeBlockCopyButton,
-  CodeBlockHeader,
-  CodeBlockTitle,
-} from "@/components/ui/code-block";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -71,7 +61,7 @@ import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
 import { statusKey, useWorkspace } from "@/context/workspace";
 import { triggerBlobDownload } from "@/lib/download";
-import { backupIntervalLabel, compactDateTime, count, dateTime, preciseDateTime, shortId } from "@/lib/format";
+import { backupIntervalLabel, count, dateTime, preciseDateTime, shortId } from "@/lib/format";
 import { useOperationKey } from "@/lib/idempotency";
 import {
   BACKUP_ERROR_STAGE_LABEL,
@@ -83,15 +73,6 @@ import {
   OFFICIAL_UPDATE_DISABLED_LABEL,
   SCAN_KIND_LABEL,
 } from "@/lib/labels";
-import { isReleaseVersion } from "../../../src/shared/release-version";
-import upgradeScript from "@/lib/compose-upgrade.sh?raw";
-
-function buildUpgradeCommand(version: string): string {
-  if (!isReleaseVersion(version)) {
-    throw new RangeError("目标版本号格式无效");
-  }
-  return upgradeScript.replace("__PERPAY_VERSION__", version).trim();
-}
 
 function restoreUnavailable(file: ManagedBackupFile): string | null {
   switch (file.restore_status) {
@@ -105,13 +86,13 @@ function restoreUnavailable(file: ManagedBackupFile): string | null {
 
 export function SystemPage() {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const { demoReadOnly, restoreHold, forceSignedOut } = useAuth();
   const { status, statusError, refetchStatus } = useWorkspace();
   const getOpKey = useOperationKey();
 
   const [trackedJobId, setTrackedJobId] = useState<string | null>(restoreHold);
   const [unknownJob, setUnknownJob] = useState<string | null>(null);
-  const [updateFailure, setUpdateFailure] = useState<{channel: string; message: string} | null>(null);
   const [trackedJob, setTrackedJob] = useState<MaintenanceJob | null>(null);
   const prevServerActiveRef = useRef<MaintenanceJob | null>(null);
   const [jobBusy, setJobBusy] = useState(false);
@@ -135,8 +116,9 @@ export function SystemPage() {
     queryFn: ({ signal }) => listManagedBackupFiles(signal),
   });
 
+  const updateKey = ["official-update", updateChannel] as const;
   const officialUpdateQuery = useQuery({
-    queryKey: ["official-update", updateChannel],
+    queryKey: updateKey,
     enabled: !restoreHold,
     staleTime: 5 * 60_000,
     queryFn: ({ signal }) =>
@@ -404,18 +386,15 @@ export function SystemPage() {
         queryClient.refetchQueries({ queryKey: ["backup-files"] }),
       ];
       if (!restoreHold && official?.status !== "disabled") {
-        setUpdateFailure(null);
-        tasks.push(
-          result(api.checkOfficialUpdate({ query: { channel: updateChannel, refresh: true } }))
-            .then((res) => {
-              queryClient.setQueryData(["official-update", updateChannel], res);
-            })
-            .catch((error: unknown) => {
-              setUpdateFailure({ channel: updateChannel, message: error instanceof Error ? error.message : "请检查网络后重试。" });
-            }),
-        );
+        // The result and any error must outlive this page and stay scoped to this channel.
+        tasks.push(queryClient.fetchQuery({
+          queryKey: updateKey,
+          staleTime: 0,
+          retry: false,
+          queryFn: () => result(api.checkOfficialUpdate({ query: { channel: updateChannel, refresh: true } })),
+        }));
       }
-      await Promise.all(tasks);
+      await Promise.allSettled(tasks);
     } finally {
       setRefreshingStatus(false);
     }
@@ -423,14 +402,6 @@ export function SystemPage() {
 
   const official = officialUpdateQuery.data?.data;
 
-  const manualUpgradeCmd = useMemo(() => {
-    if (!official || official.status === "disabled") return null;
-    try {
-      return buildUpgradeCommand(official.latest_version);
-    } catch {
-      return null;
-    }
-  }, [official]);
 
   const serviceRows = useMemo(() => {
     if (!status) return [];
@@ -471,7 +442,7 @@ export function SystemPage() {
       uninitialized: "等待创建管理员，尚未备份",
       unreadable: "无法读取源数据库或实例标识",
       uninitialized_backup: "最新快照创建于初始化前，等待首次有效备份",
-      first_backup_overdue: "首次备份已超时，请检查备份服务",
+      first_backup_overdue: "首次备份超时，请检查备份服务",
     }[source]);
     if (status.backup.recovery_required) backupFlags.push("需要恢复检查");
     if (status.backup.clock_moved_backwards) backupFlags.push("检测到系统时钟回拨");
@@ -521,7 +492,7 @@ export function SystemPage() {
         link:
           financialExceptions > 0
             ? { to: "/work-items?type=FINANCIAL_EXCEPTION", label: `待处理异常 ${count(financialExceptions)}` }
-            : { to: "/orders?tab=unpaid", label: "待付订单" },
+            : { to: "/orders?tab=unpaid", label: "查看订单" },
         error: status.reconciliation.last_error_code
           ? `错误码：${status.reconciliation.last_error_code}`
           : null,
@@ -585,21 +556,25 @@ export function SystemPage() {
   const backupCols = useMemo<ColumnDef<ManagedBackupFile>[]>(
     () => [
       {
+        id: "created_at",
+        header: "备份时间（北京时间）",
+        className: "w-[182px]",
+        cell: (f) => (
+          <span className="text-sm font-medium tabular-nums">{preciseDateTime(f.created_at)}</span>
+        ),
+      },
+      {
         id: "name",
         header: "备份文件",
         cell: (f) => (
-          <div className="flex flex-col gap-1">
-          <span className="inline-flex max-w-[300px] items-center gap-2 font-mono text-xs font-medium">
-            <span className="truncate" title={f.name}>
-              {f.name}
+          <div className="flex w-0 min-w-full flex-col gap-1">
+            <span className="flex min-w-0 items-center gap-2">
+              {f.safety_backup && <Badge variant="secondary" className="h-5 shrink-0 text-xs">安全快照</Badge>}
+              <CopyText subtle value={f.name} label="备份文件名" className="text-xs text-muted-foreground" />
             </span>
-            {f.safety_backup && (
-              <Badge variant="secondary" className="h-5 shrink-0 text-[10.5px]">
-                安全快照
-              </Badge>
+            {restoreUnavailable(f) && (
+              <span className="text-xs whitespace-normal text-warning-foreground">{restoreUnavailable(f)}</span>
             )}
-          </span>
-          {restoreUnavailable(f) && <span className="text-xs text-warning-foreground">{restoreUnavailable(f)}</span>}
           </div>
         ),
       },
@@ -611,17 +586,6 @@ export function SystemPage() {
         cell: (f) => (
           <span className="text-xs text-muted-foreground tabular-nums">
             {formatBytes(f.size_bytes)}
-          </span>
-        ),
-      },
-      {
-        id: "created_at",
-        header: "创建时间",
-        align: "right",
-        className: "w-[152px]",
-        cell: (f) => (
-          <span className="text-xs text-muted-foreground tabular-nums">
-            {dateTime(f.created_at)}
           </span>
         ),
       },
@@ -758,20 +722,24 @@ export function SystemPage() {
               label={
                 !status.database.ok
                   ? "数据库异常"
-                  : healthyCount < serviceRows.length
-                    ? `${healthyCount}/${serviceRows.length} 项服务正常`
-                    : failedAccountsCount > 0
-                      ? `收款账号连接异常 (${failedAccountsCount})`
-                      : openWorkItemsTotal > 0
-                        ? `服务正常 · ${count(openWorkItemsTotal)} 项待处理`
-                        : `${healthyCount}/${serviceRows.length} 项服务正常`
+                  : !status.configured
+                    ? "等待配置收款账号"
+                    : healthyCount < serviceRows.length
+                      ? `${healthyCount}/${serviceRows.length} 项服务正常`
+                      : failedAccountsCount > 0
+                        ? `收款账号连接异常 (${failedAccountsCount})`
+                        : openWorkItemsTotal > 0
+                          ? `服务正常 · ${count(openWorkItemsTotal)} 项待处理`
+                          : `${healthyCount}/${serviceRows.length} 项服务正常`
               }
               tone={
                 !status.database.ok || failedAccountsCount > 0
                   ? "danger"
-                  : healthyCount === serviceRows.length && !hasAttention
-                    ? "success"
-                    : "warning"
+                  : !status.configured
+                    ? "muted"
+                    : healthyCount === serviceRows.length && !hasAttention
+                      ? "success"
+                      : "warning"
               }
               size="xs"
             />
@@ -783,7 +751,7 @@ export function SystemPage() {
             type="button"
             variant="ghost"
             size="xs"
-            disabled={refreshingStatus}
+            disabled={refreshingStatus || officialUpdateQuery.isFetching}
             className="shrink-0 text-muted-foreground hover:text-foreground"
             onClick={() => void handleRefreshAll()}
           >
@@ -905,61 +873,70 @@ export function SystemPage() {
                   return (
                     <div
                       key={svc.id}
-                      className="flex flex-1 items-start justify-between gap-3 px-4 py-3.5 sm:items-center sm:px-5"
+                      className="flex flex-1 flex-col justify-center gap-2 px-4 py-3.5 sm:px-5"
                     >
-                      <div className="flex min-w-0 items-start gap-3">
-                        <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted/70 text-muted-foreground">
-                          <Icon className="size-4" aria-hidden="true" />
-                        </span>
-                        <div className="flex min-w-0 flex-col gap-1">
-                          <span className="text-sm font-medium text-foreground">{svc.name}</span>
-                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-muted-foreground tabular-nums sm:gap-x-1.5">
-                            {svc.summaryItems.map((part, partIdx) => (
-                              <span
-                                key={`${svc.id}-p-${partIdx}`}
-                                className="inline-flex items-center gap-1.5 whitespace-nowrap"
-                              >
-                                {partIdx > 0 && (
-                                  <span aria-hidden="true" className="hidden text-muted-foreground/50 sm:inline">
-                                    ·
-                                  </span>
-                                )}
-                                <span>{part}</span>
-                              </span>
-                            ))}
-                            {svc.link && (
-                              <span className="hidden items-center gap-1.5 sm:inline-flex">
+                      <div className="flex items-start justify-between gap-3 sm:items-center">
+                        <div className="flex min-w-0 items-start gap-3">
+                          <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted/70 text-muted-foreground">
+                            <Icon className="size-4" aria-hidden="true" />
+                          </span>
+                          <div className="flex min-w-0 flex-col gap-1">
+                            <span className="text-sm font-medium text-foreground">{svc.name}</span>
+                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-muted-foreground tabular-nums sm:gap-x-1.5">
+                              {svc.summaryItems.map((part, partIdx) => (
                                 <span
-                                  aria-hidden="true"
-                                  className="size-0.5 shrink-0 rounded-full bg-muted-foreground/60"
-                                />
+                                  key={`${svc.id}-p-${partIdx}`}
+                                  className="inline-flex items-center gap-1.5 whitespace-nowrap"
+                                >
+                                  {partIdx > 0 && (
+                                    <span aria-hidden="true" className="hidden text-muted-foreground/50 sm:inline">
+                                      ·
+                                    </span>
+                                  )}
+                                  <span>{part}</span>
+                                </span>
+                              ))}
+                              {svc.link && (
+                                <span className="hidden items-center gap-1.5 sm:inline-flex">
+                                  <span
+                                    aria-hidden="true"
+                                    className="size-0.5 shrink-0 rounded-full bg-muted-foreground/60"
+                                  />
+                                  <Link
+                                    to={svc.link.to}
+                                    className="whitespace-nowrap text-foreground/80 underline-offset-4 hover:text-foreground hover:underline"
+                                  >
+                                    {svc.link.label}
+                                  </Link>
+                                </span>
+                              )}
+                            </div>
+                            {svc.link && (
+                              <div className="pt-0.5 sm:hidden">
                                 <Link
                                   to={svc.link.to}
-                                  className="whitespace-nowrap text-foreground/80 underline-offset-4 hover:text-foreground hover:underline"
+                                  className="inline-flex items-center gap-0.5 text-xs font-medium text-foreground/85 underline decoration-border underline-offset-4 hover:text-foreground hover:decoration-foreground/50"
                                 >
                                   {svc.link.label}
                                 </Link>
-                              </span>
+                              </div>
                             )}
                           </div>
-                          {svc.link && (
-                            <div className="pt-0.5 sm:hidden">
-                              <Link
-                                to={svc.link.to}
-                                className="inline-flex items-center gap-0.5 text-xs font-medium text-foreground/85 underline decoration-border underline-offset-4 hover:text-foreground hover:decoration-foreground/50"
-                              >
-                                {svc.link.label}
-                              </Link>
-                            </div>
-                          )}
-                          {svc.error && (
-                            <span className="mt-1 rounded-md bg-danger/45 px-2 py-1 text-xs text-danger-foreground wrap-anywhere">
-                              {svc.error}
-                            </span>
-                          )}
                         </div>
+                        <StatusPill spec={svc.meta} size="xs" className="shrink-0" />
                       </div>
-                      <StatusPill spec={svc.meta} size="xs" className="shrink-0" />
+                      {svc.error && (
+                        <p
+                          className={cn(
+                            "rounded-md px-2.5 py-1.5 text-xs wrap-anywhere sm:ml-11",
+                            svc.meta.tone === "warning"
+                              ? "bg-warning/45 text-warning-foreground"
+                              : "bg-danger/45 text-danger-foreground",
+                          )}
+                        >
+                          {svc.error}
+                        </p>
+                      )}
                     </div>
                   );
                 })}
@@ -978,83 +955,24 @@ export function SystemPage() {
                 </span>
               </div>
 
-              {updateFailure?.channel === updateChannel && (
+              {officialUpdateQuery.error && (
                 <p role="alert" className="wrap-anywhere text-xs text-destructive">
-                  刷新版本信息失败。{updateFailure.message}{official && " 下方是上次检查结果。"}
+                  刷新版本信息失败。{officialUpdateQuery.error.message}{official && " 下方是上次检查结果。"}
                 </p>
               )}
               {officialUpdateQuery.isPending ? (
                 <p role="status" className="text-xs text-muted-foreground">正在检查{updateChannel === "stable" ? "正式版" : "预发布版"}…</p>
-              ) : officialUpdateQuery.error ? (
-                <p className="text-xs text-muted-foreground">
-                  暂无法获取官方发布信息。
-                </p>
               ) : official?.status === "disabled" ? (
                 <p className="rounded-lg bg-muted/45 px-3 py-2 text-xs text-muted-foreground">
                   {OFFICIAL_UPDATE_DISABLED_LABEL[official.reason] ?? official.reason}
                 </p>
               ) : official ? (
-                <div className="flex flex-col gap-2.5 rounded-lg border border-border/70 bg-muted/25 p-3">
-                  <div className="flex items-start gap-2.5">
-                    {official.status === "update_available" ? (
-                      <ArrowUpCircleIcon
-                        className="mt-0.5 size-4 shrink-0 text-warning-foreground"
-                        aria-hidden="true"
-                      />
-                    ) : (
-                      <CheckCircle2Icon
-                        className="mt-0.5 size-4 shrink-0 text-success-foreground"
-                        aria-hidden="true"
-                      />
-                    )}
-                    <div className="flex min-w-0 flex-col gap-0.5">
-                      <span className="text-xs font-medium text-foreground wrap-anywhere">
-                        {official.status === "update_available"
-                          ? `发现新版本 ${official.latest_version}`
-                          : official.status === "ahead"
-                            ? `领先于官方版（${official.latest_version}）`
-                            : "已是最新版本"}
-                      </span>
-                      <span className="text-[11px] text-muted-foreground tabular-nums">
-                        {official.published_at
-                          ? `发布于 ${dateTime(official.published_at).slice(0, 10)} · `
-                          : ""}
-                        检查于 {compactDateTime(official.checked_at)}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Button
-                      variant="outline"
-                      size="xs"
-                      render={
-                        <a href={official.release_url} target="_blank" rel="noopener noreferrer" />
-                      }
-                      nativeButton={false}
-                    >
-                      更新说明
-                      <ExternalLinkIcon data-icon="inline-end" aria-hidden="true" />
-                    </Button>
-                  </div>
-                </div>
+                <OfficialRelease
+                  key={updateChannel}
+                  release={official}
+                  canUpgrade={!restoreHold && !refreshingStatus && !officialUpdateQuery.isFetching && !officialUpdateQuery.isError}
+                />
               ) : null}
-
-              {manualUpgradeCmd && official?.status === "update_available" && (
-                <Disclosure label="Docker 升级命令">
-                  <p className="mb-2 text-xs wrap-anywhere text-muted-foreground">
-                    在原部署目录用 Bash 执行。先备份并单独保存主密钥。自定义项目名或文件请先设置 COMPOSE_PROJECT_NAME 和 COMPOSE_FILE。多文件部署请按维护指南手动升级。
-                  </p>
-                  <CodeBlock size="sm">
-                    <CodeBlockHeader>
-                      <CodeBlockTitle>Bash 升级脚本</CodeBlockTitle>
-                      <CodeBlockActions>
-                        <CodeBlockCopyButton value={manualUpgradeCmd} />
-                      </CodeBlockActions>
-                    </CodeBlockHeader>
-                    <CodeBlockContent wrap className="max-h-72">{manualUpgradeCmd}</CodeBlockContent>
-                  </CodeBlock>
-                </Disclosure>
-              )}
 
               <div className="mt-auto flex items-center justify-between gap-2 border-t border-border/60 pt-3 text-xs text-muted-foreground">
                 <span>更新通道</span>
@@ -1123,28 +1041,31 @@ export function SystemPage() {
             emptyTitle="暂无备份文件"
             emptyDescription="可点击「立即备份」创建第一份备份。"
             renderMobileCard={(f) => (
-              <div className="flex flex-col gap-1.5">
-                <div className="flex items-start justify-between gap-2">
-                  <span title={f.name} className="min-w-0 truncate font-mono text-xs font-medium">
-                    {f.name}
-                  </span>
-                  {f.safety_backup && (
-                    <Badge variant="secondary" className="h-5 shrink-0 text-[10.5px]">
-                      安全快照
-                    </Badge>
-                  )}
+              <div className="flex flex-col gap-1.5 text-xs text-muted-foreground tabular-nums">
+                <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+                  <span className="font-medium text-foreground" title="北京时间">{preciseDateTime(f.created_at)}</span>
+                  <span>{formatBytes(f.size_bytes)}</span>
                 </div>
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground tabular-nums">
-                  <span>
-                    {formatBytes(f.size_bytes)} · {dateTime(f.created_at)}
-                  </span>
-                  {f.sha256 && <CopyText subtle value={f.sha256} truncate className="text-xs" />}
-                </div>
-                {restoreUnavailable(f) && <span className="text-xs text-warning-foreground">{restoreUnavailable(f)}</span>}
+                <Disclosure
+                  label="文件信息"
+                  hint={f.safety_backup && <Badge variant="secondary" className="h-5 text-xs">安全快照</Badge>}
+                >
+                  <div className="flex flex-col items-start gap-2">
+                    <span>文件名</span>
+                    <CopyText value={f.name} label="复制备份文件名" wrap />
+                    {f.sha256 && (
+                      <>
+                        <span>SHA-256</span>
+                        <CopyText value={f.sha256} label="复制 SHA-256" wrap />
+                      </>
+                    )}
+                  </div>
+                </Disclosure>
+                {restoreUnavailable(f) && <span className="text-warning-foreground">{restoreUnavailable(f)}</span>}
               </div>
             )}
             renderMobileActions={(f) => (
-              <>
+              <div className="flex flex-wrap items-center gap-1.5 px-3 pb-3">
                 <Button
                   type="button"
                   variant="outline"
@@ -1184,7 +1105,7 @@ export function SystemPage() {
                     </Button>
                   </>
                 )}
-              </>
+              </div>
             )}
           />
         )}
