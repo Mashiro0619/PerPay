@@ -1,5 +1,5 @@
-import { useMemo } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useEffect, useMemo, useState } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import {
   ChevronLeftIcon,
@@ -11,11 +11,10 @@ import {
   PlusIcon,
 } from "lucide-react";
 import { cn } from "cn";
-import { api, result } from "@/api/client";
+import { api, ApiError, result } from "@/api/client";
 import { CopyText } from "@/components/copy-text";
 import { DataTable, type ColumnDef } from "@/components/data-table";
 import { ErrorState } from "@/components/error-state";
-import { ShareBar } from "@/components/micro-viz";
 import { PageShell } from "@/components/page-header";
 import {
   PageToolbar,
@@ -47,8 +46,8 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useAuth } from "@/context/auth";
 import { useCursorPagination } from "@/hooks/use-cursor-pagination";
-import { useScrollFade } from "@/hooks/use-scroll-fade";
-import { count, formatPercent, money, shortId } from "@/lib/format";
+import { useIsMobile } from "@/hooks/use-mobile";
+import { count, formatPercent, money } from "@/lib/format";
 import { siteBasePath } from "@/lib/scope";
 
 type RangeDays = "7" | "30" | "90";
@@ -96,17 +95,21 @@ function parseViewParam(raw: string | null): ViewMode {
   return raw === "list" ? "list" : "grid";
 }
 
+function isAccessLostError(error: unknown): boolean {
+  return error instanceof ApiError && (error.status === 401 || error.status === 403);
+}
+
 export function SitesPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { demoReadOnly } = useAuth();
+  const { demoReadOnly, session } = useAuth();
+  const isMobile = useIsMobile();
   const range = parseRangeParam(searchParams.get("range"));
   const statusTab = parseStatusParam(searchParams.get("status"));
   const sortBy = parseSortParam(searchParams.get("sort"));
   const viewMode = parseViewParam(searchParams.get("view"));
   const q = searchParams.get("q") ?? "";
   const rangeNum = Number(range) as 7 | 30 | 90;
-  const tabScrollRef = useScrollFade<HTMLDivElement>(statusTab);
 
   const updateParams = (updates: Record<string, string | null>) => {
     setSearchParams(
@@ -132,6 +135,7 @@ export function SitesPage() {
 
   const query = useQuery({
     queryKey: ["sites-overview-page", rangeNum, sortBy, statusTab, q, currentCursor ?? null],
+    placeholderData: keepPreviousData,
     queryFn: ({ signal }) =>
       result(
         api.listSiteOverview({
@@ -148,14 +152,60 @@ export function SitesPage() {
       ),
   });
 
-  const rows: readonly SiteOverviewRow[] = query.data?.data ?? [];
-  const totalSites = query.data?.total_sites ?? rows.length;
-  const acceptingCount = query.data?.total_accepting_sites;
-  const totalAmount = query.data?.total_confirmed_amount_cents ??
+  const accessLost = isAccessLostError(query.error);
+  const liveCounts: { total: number; accepting: number | undefined } | null =
+    !accessLost && session && query.data && query.data.total_sites !== undefined
+      ? {
+          total: query.data.total_sites,
+          accepting: query.data.total_accepting_sites,
+        }
+      : null;
+  const [lastTabCounts, setLastTabCounts] = useState<{
+    total: number;
+    accepting: number | undefined;
+  } | null>(() =>
+    !accessLost &&
+    session &&
+    query.data &&
+    !query.isPlaceholderData &&
+    query.data.total_sites !== undefined
+      ? {
+          total: query.data.total_sites,
+          accepting: query.data.total_accepting_sites,
+        }
+      : null,
+  );
+
+  useEffect(() => {
+    if (accessLost || !session) {
+      setLastTabCounts(null);
+      return;
+    }
+    if (liveCounts && !query.isPlaceholderData) {
+      setLastTabCounts((prev) =>
+        prev && prev.total === liveCounts.total && prev.accepting === liveCounts.accepting
+          ? prev
+          : liveCounts,
+      );
+    }
+  }, [accessLost, session, liveCounts?.total, liveCounts?.accepting, query.isPlaceholderData]);
+
+  // Only the global tab counts are independent of the period, filters and cursor.
+  const displayCounts = accessLost || !session ? null : (liveCounts ?? lastTabCounts);
+  const countsStale = Boolean(query.error && !accessLost && displayCounts);
+  const currentPage = accessLost || !session || query.isPlaceholderData ? undefined : query.data;
+  const rows: readonly SiteOverviewRow[] = currentPage?.data ?? [];
+  const totalSites = displayCounts?.total ?? rows.length;
+  const acceptingCount = displayCounts?.accepting;
+  const pausedCount =
+    displayCounts !== null && displayCounts.accepting !== undefined
+      ? Math.max(0, displayCounts.total - displayCounts.accepting)
+      : undefined;
+  const totalAmount = currentPage?.total_confirmed_amount_cents ??
     rows.reduce((sum, row) => sum + row.confirmed_amount_cents, 0);
   const totalConfirmedCount = rows.reduce((sum, row) => sum + row.confirmed_count, 0);
   const totalWorkItems = rows.reduce((sum, row) => sum + row.work_items, 0);
-  const nextCursor = query.data?.page.next_cursor ?? null;
+  const nextCursor = currentPage?.page.next_cursor ?? null;
   const dirty = q !== "" || sortBy !== "amount" || statusTab !== "all";
   const noSites = totalSites === 0 && !q && statusTab === "all";
 
@@ -168,15 +218,16 @@ export function SitesPage() {
       {
         id: "site",
         header: "网站",
+        className: "min-w-[160px]",
         cell: (row) => {
           const cid = row.api_client_id ?? row.client_id;
           return (
-            <div className="flex max-w-[280px] min-w-0 flex-col gap-0.5">
+            <div className="flex w-0 min-w-full flex-col gap-0.5">
               <span className="truncate font-medium text-foreground">{row.name}</span>
               <CopyText
                 subtle
                 value={cid}
-                display={shortId(cid)}
+                truncate="middle"
                 label="站点标识"
                 className="w-fit text-xs text-muted-foreground"
               />
@@ -199,8 +250,7 @@ export function SitesPage() {
       {
         id: "notify",
         header: "回调",
-        className: "hidden w-[84px] lg:table-cell",
-        headerClassName: "hidden lg:table-cell",
+        className: "w-20",
         cell: (row) => (
           <span
             className={cn(
@@ -216,31 +266,23 @@ export function SitesPage() {
         id: "amount",
         header: `近 ${range} 天确认收款`,
         align: "right",
-        className: "w-[200px]",
-        cell: (row) => {
-          const share = formatPercent(row.confirmed_amount_cents, totalAmount);
-          const ratio = totalAmount > 0 ? row.confirmed_amount_cents / totalAmount : 0;
-          return (
-            <div className="flex flex-col items-end gap-1">
-              <div className="flex items-baseline gap-2 tabular-nums">
-                <span className="font-medium text-foreground">
-                  {money(row.confirmed_amount_cents)}
-                </span>
-                {totalSites > 1 && (
-                  <span className="text-[11px] text-muted-foreground">{share}</span>
-                )}
-              </div>
-              {totalSites > 1 && <ShareBar ratio={ratio} height={4} className="w-28" />}
-            </div>
-          );
-        },
+        className: "w-[176px]",
+        cell: (row) => (
+          <div className="flex items-baseline justify-end gap-2 tabular-nums">
+            <span className="font-medium text-foreground">{money(row.confirmed_amount_cents)}</span>
+            {totalSites > 1 && (
+              <span className="w-8 text-xs text-muted-foreground">
+                {formatPercent(row.confirmed_amount_cents, totalAmount)}
+              </span>
+            )}
+          </div>
+        ),
       },
       {
         id: "orders",
         header: "确认 / 待付",
         align: "right",
-        className: "hidden w-[112px] md:table-cell",
-        headerClassName: "hidden md:table-cell",
+        className: "w-[96px]",
         cell: (row) => (
           <span className="text-xs text-muted-foreground tabular-nums">
             {count(row.confirmed_count)} / {count(row.pending_orders)}
@@ -251,7 +293,7 @@ export function SitesPage() {
         id: "work_items",
         header: "待处理",
         align: "right",
-        className: "w-[96px]",
+        className: "w-[76px]",
         cell: (row) =>
           row.work_items > 0 ? (
             <Badge
@@ -307,11 +349,13 @@ export function SitesPage() {
     n > 0 ? (
       <Badge
         variant="outline"
+        title={countsStale ? "刷新失败，暂显示上次计数" : undefined}
         className={cn(
-          "ml-1.5 h-4 min-w-4 rounded-full px-1 text-[11px] font-medium tabular-nums",
+          "h-4 min-w-4 rounded-full px-1 text-[11px] font-medium tabular-nums @min-[20rem]/main:ml-1.5",
           active
             ? "bg-background text-foreground"
             : "border-transparent bg-muted text-muted-foreground",
+          countsStale && "opacity-65",
         )}
       >
         {count(n)}
@@ -324,36 +368,40 @@ export function SitesPage() {
     <PageShell width="xl">
       {/* Status pill tabs paired with range ToggleGroup & create action (no duplicate h1) */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <Tabs
-          value={statusTab}
-          onValueChange={(v) => {
-            if (v === "all" || v === "accepting" || v === "paused") {
-              updateParams({ status: v === "all" ? null : v });
-              resetCursors();
-            }
-          }}
-          className="max-w-full min-w-0"
-        >
-          <TabsList
-            ref={tabScrollRef}
-            className="admin-scroll-fade flex-nowrap overflow-x-auto"
+        <div className="flex max-w-full min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+          <Tabs
+            value={statusTab}
+            onValueChange={(v) => {
+              if (v === "all" || v === "accepting" || v === "paused") {
+                updateParams({ status: v === "all" ? null : v });
+                resetCursors();
+              }
+            }}
+            className="max-w-full min-w-0"
           >
-            <TabsTrigger value="all" className="shrink-0">
-              全部
-              {renderTabCount(totalSites, statusTab === "all")}
-            </TabsTrigger>
-            <TabsTrigger value="accepting" className="shrink-0">
-              接单中
-              {acceptingCount !== undefined && renderTabCount(acceptingCount, statusTab === "accepting")}
-            </TabsTrigger>
-            <TabsTrigger value="paused" className="shrink-0">
-              已暂停
-              {acceptingCount !== undefined && renderTabCount(totalSites - acceptingCount, statusTab === "paused")}
-            </TabsTrigger>
-          </TabsList>
-        </Tabs>
+            <TabsList
+              className="flex-wrap gap-y-0.5 @max-[20rem]/main:*:data-[slot=tabs-trigger]:grow @max-[20rem]/main:*:data-[slot=tabs-trigger]:gap-1 @max-[20rem]/main:*:data-[slot=tabs-trigger]:px-1.5 @max-[20rem]/main:*:data-[slot=tabs-trigger]:text-xs"
+            >
+              <TabsTrigger value="all" className="shrink-0">
+                全部
+                {displayCounts !== null && renderTabCount(displayCounts.total, statusTab === "all")}
+              </TabsTrigger>
+              <TabsTrigger value="accepting" className="shrink-0">
+                接单中
+                {acceptingCount !== undefined && renderTabCount(acceptingCount, statusTab === "accepting")}
+              </TabsTrigger>
+              <TabsTrigger value="paused" className="shrink-0">
+                已暂停
+                {pausedCount !== undefined && renderTabCount(pausedCount, statusTab === "paused")}
+              </TabsTrigger>
+            </TabsList>
+          </Tabs>
+          {countsStale && (
+            <span className="text-xs text-muted-foreground">刷新失败，暂显示上次计数</span>
+          )}
+        </div>
 
-        <div className="flex w-full items-center justify-between gap-2 sm:w-auto sm:justify-end">
+        <div className="flex w-full flex-wrap items-center justify-between gap-2 sm:w-auto sm:justify-end">
           <ToggleGroup
             value={[range]}
             onValueChange={(vals) => {
@@ -367,9 +415,10 @@ export function SitesPage() {
             size="sm"
             spacing={0}
             aria-label="统计周期"
+            className="max-w-full max-[18rem]:w-full"
           >
             {RANGE_OPTIONS.map((opt) => (
-              <ToggleGroupItem key={opt.value} value={opt.value} className="h-9 px-2 text-xs sm:px-2.5 sm:text-sm md:h-8">
+              <ToggleGroupItem key={opt.value} value={opt.value} className="h-8 min-w-0 px-2 max-[18rem]:flex-1 max-[18rem]:px-1! text-xs sm:px-2.5 sm:text-sm">
                 {opt.label}
               </ToggleGroupItem>
             ))}
@@ -394,9 +443,9 @@ export function SitesPage() {
             updateParams({ q: v || null });
             resetCursors();
           }}
-          placeholder="搜索网站名称或站点标识…"
+          placeholder={isMobile ? "搜索网站" : "搜索网站名称或站点标识…"}
           ariaLabel="搜索业务网站"
-          className="min-w-[140px] flex-1 sm:min-w-0 sm:flex-none"
+          className="min-w-[110px] flex-1 sm:min-w-0 sm:flex-none"
         />
         <ToolbarResetButton
           visible={dirty}
@@ -415,6 +464,16 @@ export function SitesPage() {
             items={SORT_ITEMS}
             ariaLabel="排序方式"
           />
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            className="sm:hidden"
+            aria-label={viewMode === "grid" ? "切换为列表视图" : "切换为卡片视图"}
+            onClick={() => updateParams({ view: viewMode === "grid" ? "list" : null })}
+          >
+            {viewMode === "grid" ? <ListIcon aria-hidden="true" /> : <LayoutGridIcon aria-hidden="true" />}
+          </Button>
           <ToggleGroup
             value={[viewMode]}
             onValueChange={(vals) => {
@@ -432,14 +491,14 @@ export function SitesPage() {
             <ToggleGroupItem
               value="grid"
               aria-label="卡片视图"
-              className="h-9 w-9 px-0 md:h-8 md:w-8"
+              className="size-8 px-0"
             >
               <LayoutGridIcon className="size-3.5" aria-hidden="true" />
             </ToggleGroupItem>
             <ToggleGroupItem
               value="list"
               aria-label="列表视图"
-              className="h-9 w-9 px-0 md:h-8 md:w-8"
+              className="size-8 px-0"
             >
               <ListIcon className="size-3.5" aria-hidden="true" />
             </ToggleGroupItem>
@@ -458,14 +517,24 @@ export function SitesPage() {
           <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs">
             <span>{count(totalSites)} 个网站</span>
             <span>已确认 {count(totalConfirmedCount)} 笔</span>
-            {totalWorkItems > 0 && <span>待处理 {count(totalWorkItems)} 项</span>}
+            {totalWorkItems > 0 && (
+              <span title="各业务网站名下的待处理合计，不含未归属站点的全局账本事项">
+                站内待处理 {count(totalWorkItems)} 项
+              </span>
+            )}
           </div>
         </Card>
       )}
 
-      {query.error && <ErrorState error={query.error} onRetry={() => void query.refetch()} />}
+      {query.error && (
+        <ErrorState
+          title={countsStale ? "刷新失败" : "读取失败"}
+          error={query.error}
+          onRetry={() => void query.refetch()}
+        />
+      )}
 
-      {query.isPending ? (
+      {query.isPending || query.isPlaceholderData ? (
         <div className="grid grid-cols-1 gap-4 @2xl/main:grid-cols-2 @5xl/main:grid-cols-3">
           {Array.from({ length: 3 }).map((_, i) => (
             <Skeleton key={`ssk-${i}`} className="h-48 w-full rounded-lg" />
@@ -574,49 +643,57 @@ export function SitesPage() {
                 }
               : undefined
           }
-          footerSummary={
+          footerSummary={!showSiteSummary && (
             <span className="tabular-nums">
               本页合计 {money(rows.reduce((s, r) => s + r.confirmed_amount_cents, 0))}
             </span>
-          }
-          renderMobileCard={(row) => {
-            const baseTo = siteBasePath(row.client_id);
-            return (
-              <div className="flex flex-col gap-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="truncate font-medium text-foreground">{row.name}</span>
-                  <StatusPill
-                    label={row.accepting_orders ? "接单中" : "已暂停"}
-                    tone={row.accepting_orders ? "success" : "muted"}
-                    size="xs"
-                  />
-                </div>
-                <div className="flex items-baseline justify-between gap-2 tabular-nums">
-                  <span className="text-lg font-semibold text-foreground">
-                    {money(row.confirmed_amount_cents)}
-                  </span>
-                  <span className="text-xs text-muted-foreground">
-                    确认 {count(row.confirmed_count)}
-                    {totalSites > 1
-                      ? ` · 占比 ${formatPercent(row.confirmed_amount_cents, totalAmount)}`
-                      : ""}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                  <span>{row.notifications_enabled ? "回调已开启" : "回调未开启"}</span>
-                  {row.work_items > 0 && (
-                    <Link
-                      to={`${baseTo}/work-items`}
-                      onClick={(e) => e.stopPropagation()}
-                      className="font-medium text-warning-foreground underline underline-offset-4"
-                    >
-                      待处理 {count(row.work_items)}
-                    </Link>
-                  )}
-                </div>
+          )}
+          renderMobileCard={(row) => (
+            <div className="flex flex-col gap-1">
+              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                <span className="min-w-0 grow basis-28 truncate font-medium text-foreground">
+                  {row.name}
+                </span>
+                <StatusPill
+                  label={row.accepting_orders ? "接单中" : "已暂停"}
+                  tone={row.accepting_orders ? "success" : "muted"}
+                  size="xs"
+                  className="shrink-0"
+                />
               </div>
-            );
-          }}
+              <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 tabular-nums">
+                <span className="text-base font-semibold text-foreground wrap-anywhere">
+                  {money(row.confirmed_amount_cents)}
+                </span>
+                <span className="text-xs text-muted-foreground">
+                  确认 {count(row.confirmed_count)}
+                  {totalSites > 1
+                    ? ` · 占比 ${formatPercent(row.confirmed_amount_cents, totalAmount)}`
+                    : ""}
+                </span>
+              </div>
+              <div className={cn("flex min-h-5 flex-wrap items-center gap-x-2 text-xs text-muted-foreground", row.work_items > 0 && "pr-24")}>
+                <span>{row.notifications_enabled ? "回调已开启" : "回调未开启"}</span>
+                <span>待付 {count(row.pending_orders)}</span>
+              </div>
+            </div>
+          )}
+          renderMobileActions={(row) =>
+            row.work_items > 0 ? (
+              <Badge
+                variant="outline"
+                title={`查看 ${row.name} 的 ${row.work_items} 条待处理事项`}
+                className="absolute right-3 bottom-2.5 min-h-6 max-w-24 gap-1.5 text-xs tabular-nums transition-colors hover:bg-muted"
+                render={<Link to={`${siteBasePath(row.client_id)}/work-items`} />}
+              >
+                <span
+                  aria-hidden="true"
+                  className="size-1.5 rounded-full bg-warning-foreground"
+                />
+                待处理 {count(row.work_items)}
+              </Badge>
+            ) : null
+          }
         />
       ) : (
         <div className="relative flex flex-col gap-4">
@@ -628,7 +705,7 @@ export function SitesPage() {
           )}
           <div
             className={cn(
-              "grid grid-cols-1 gap-4",
+              "grid grid-cols-1 gap-2 sm:gap-4",
               isSingleCard
                 ? "max-w-3xl"
                 : rows.length === 2
@@ -638,7 +715,7 @@ export function SitesPage() {
           >
             {rows.map((row) => {
               const cid = row.api_client_id ?? row.client_id;
-              const ratio = totalAmount > 0 ? row.confirmed_amount_cents / totalAmount : 0;
+
               const shareLabel = formatPercent(row.confirmed_amount_cents, totalAmount);
               const baseTo = siteBasePath(row.client_id);
 
@@ -660,12 +737,12 @@ export function SitesPage() {
                     {/* Header */}
                     <div
                       className={cn(
-                        "flex items-start justify-between gap-3 px-5 pt-5 pb-3",
+                        "flex flex-wrap items-start justify-between gap-x-2 gap-y-1 px-3 pt-3 pb-2 sm:gap-x-3 sm:px-5 sm:pt-5 sm:pb-3",
                         isSingleCard &&
                           "@2xl/main:w-1/2 @2xl/main:border-r @2xl/main:border-border/70 @2xl/main:pb-5",
                       )}
                     >
-                      <div className="flex min-w-0 flex-col gap-0.5">
+                      <div className="flex min-w-0 grow basis-28 flex-col gap-0.5">
                         <h2
                           title={row.name}
                           className="min-w-0 truncate text-base font-semibold tracking-tight text-foreground"
@@ -680,9 +757,9 @@ export function SitesPage() {
                         <CopyText
                           subtle
                           value={cid}
-                          display={shortId(cid)}
+                          truncate="middle"
                           label="站点标识"
-                          className="min-h-6 w-fit text-xs text-muted-foreground"
+                          className="min-h-5 w-fit max-w-full text-xs text-muted-foreground sm:min-h-6"
                         />
                         {isSingleCard && (
                           <span className="pt-2 text-xs text-muted-foreground">
@@ -735,14 +812,14 @@ export function SitesPage() {
                     {/* Metric block */}
                     <div
                       className={cn(
-                        "flex flex-col gap-3 px-5 pb-5",
+                        "flex flex-col gap-1.5 px-3 pb-3 sm:gap-3 sm:px-5 sm:pb-5",
                         isSingleCard && "@2xl/main:w-1/2 @2xl/main:justify-center @2xl/main:pt-5",
                       )}
                     >
-                      <div className="flex items-end justify-between gap-3">
-                        <div className="flex min-w-0 flex-col gap-0.5">
-                          <span className="text-xs text-muted-foreground">确认收款</span>
-                          <span className="truncate text-2xl leading-tight font-semibold tracking-tight text-foreground tabular-nums">
+                      <div className="@container/metric flex flex-wrap items-end justify-between gap-x-3 gap-y-2">
+                        <div className="flex max-w-full flex-col gap-0.5">
+                          <span className="sr-only text-xs text-muted-foreground sm:not-sr-only">确认收款</span>
+                          <span className="text-xl leading-tight font-semibold sm:text-[min(1.5rem,14cqi)] tracking-tight text-foreground tabular-nums wrap-anywhere">
                             {money(row.confirmed_amount_cents)}
                           </span>
                         </div>
@@ -762,16 +839,9 @@ export function SitesPage() {
                         )}
                       </div>
 
-                      <div className="flex flex-col gap-1.5">
-                        <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground tabular-nums">
-                          <span>
-                            确认 {count(row.confirmed_count)} · 待付 {count(row.pending_orders)}
-                          </span>
-                          {totalSites > 1 && (
-                            <span className="font-medium text-foreground">占比 {shareLabel}</span>
-                          )}
-                        </div>
-                        {totalSites > 1 && <ShareBar ratio={ratio} height={6} />}
+                      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-xs text-muted-foreground tabular-nums">
+                        <span>确认 {count(row.confirmed_count)} · 待付 {count(row.pending_orders)}</span>
+                        {totalSites > 1 && <span className="shrink-0 font-medium text-foreground">占比 {shareLabel}</span>}
                       </div>
                     </div>
                   </div>
