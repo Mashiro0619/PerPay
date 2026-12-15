@@ -12,6 +12,73 @@ async function holdRequest(page: Page, matches: (url: URL) => boolean) {
   return { started: page.waitForRequest(request => matches(new URL(request.url()))), release };
 }
 
+test("a failed release refresh hides stale commands across navigation and channel changes", async ({ page, manifest }) => {
+  let unavailable = false;
+  await page.route("**/system/update?*", route => {
+    if (unavailable) return route.fulfill({ status: 503, json: { error: { code: "update_check_unavailable" } } });
+    return route.fulfill({ json: { data: {
+      status: "update_available", current_version: "1.2.0", latest_version: "2.0.0",
+      release_url: "https://github.com/Mashiro0619/PerPay/releases/tag/v2.0.0",
+      checked_at: "2026-10-02T00:00:00Z", published_at: "2026-10-01T00:00:00Z",
+      breaking_changes: "升级前请核对商户接口",
+    } } });
+  });
+  await login(page, manifest);
+  await page.goto(manifest.origin + "/admin/system");
+  const refresh = page.getByRole("button", { name: "刷新", exact: true }).first();
+  const command = page.getByRole("button", { name: "Docker 升级命令" });
+  const failure = page.getByText(/刷新版本信息失败.*上次检查结果/);
+  await expect(command).toBeVisible();
+  unavailable = true;
+  await refresh.click();
+  await expect(failure).toBeVisible();
+  await expect(command).toHaveCount(0);
+  await page.locator('a[href="/admin/ledger"]:visible').first().click();
+  await page.waitForURL("**/admin/ledger");
+  await page.goBack();
+  await expect(failure).toBeVisible();
+  await expect(command).toHaveCount(0);
+  await page.getByText("预览版", { exact: true }).click();
+  await expect(failure).toHaveCount(0);
+  await page.getByText("稳定版", { exact: true }).click();
+  await expect(failure).toBeVisible();
+  await expect(command).toHaveCount(0);
+  unavailable = false;
+  await refresh.click();
+  await expect(command).toBeVisible();
+  await expect(failure).toHaveCount(0);
+});
+
+test("daily amounts and totals fit narrow screens with enlarged text", async ({ page, manifest }) => {
+  await page.setViewportSize({ width: 320, height: 812 });
+  await page.route("**/system/analytics?*", async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    Object.assign(json.data.daily.at(-1), { confirmed_amount_cents: 9999999999, orders_created: 3000, confirmations: 2160 });
+    await route.fulfill({ response, json });
+  });
+  await login(page, manifest);
+  await page.getByRole("tab", { name: "每日明细" }).click();
+  const table = page.getByRole("region", { name: "每日汇总明细" });
+  await expect(table.locator("tbody tr").first()).toContainText("¥99,999,999.99");
+  await page.evaluate(() => document.fonts.ready);
+  for (const [width, scale] of [[320, 125], [390, 150]] as const) {
+    await page.setViewportSize({ width, height: 812 });
+    await page.evaluate(percent => { document.documentElement.style.fontSize = percent + "%"; }, scale);
+    const fits = await table.evaluate(region => {
+      const bounds = region.getBoundingClientRect();
+      const amounts = region.querySelectorAll("tbody tr:first-child td:nth-child(4), tfoot td:nth-child(4)");
+      return amounts.length === 2 && region.scrollWidth === region.clientWidth && Array.from(amounts).every(cell => {
+        const range = document.createRange();
+        range.selectNodeContents(cell);
+        const text = range.getBoundingClientRect();
+        return text.width > 0 && text.left >= bounds.left && text.right <= bounds.right;
+      });
+    });
+    expect(fits, `amount clipped at ${width}px / ${scale}%`).toBe(true);
+  }
+});
+
 test("switching sites clears previous orders and treats unavailable counts as unknown", async ({ page, manifest }) => {
   await login(page, manifest);
   const response = await page.request.get(manifest.origin + "/api/admin/v1/sites");
@@ -44,6 +111,36 @@ test("switching sites clears previous orders and treats unavailable counts as un
   await metrics.getByRole("button", { name: "重试" }).click();
   await recovered;
   await expect(metrics).not.toContainText("暂时无法获取");
+});
+
+test("the first site status change keeps the tab counts and positions while clearing old cards", async ({ page, manifest }) => {
+  await login(page, manifest);
+  await page.goto(manifest.origin + "/admin/sites");
+  const main = page.locator("main");
+  const tabs = main.getByRole("tab");
+  await expect(main).toContainText("近 30 天全部网站确认收款");
+  await expect(main).toContainText("示例网站 A");
+  await page.evaluate(() => document.fonts.ready);
+  const measure = () => tabs.evaluateAll(items => items.map(tab => ({
+    text: tab.textContent,
+    left: tab.getBoundingClientRect().left,
+    width: tab.getBoundingClientRect().width,
+  })));
+  const initial = await measure();
+  expect(initial).toHaveLength(3);
+  const paused = await holdRequest(page, u =>
+    u.pathname.endsWith("/sites/overview") && u.searchParams.get("accepting_orders") === "false");
+  try {
+    await main.getByRole("tab", { name: /^已暂停/ }).click();
+    await paused.started;
+    await expect(main).not.toContainText("示例网站 A");
+    await expect(main).not.toContainText("全部网站确认收款");
+    expect(await measure()).toEqual(initial);
+  } finally {
+    paused.release();
+  }
+  await expect(main).toContainText("示例网站·已暂停");
+  expect(await measure()).toEqual(initial);
 });
 
 test("changing periods and searches removes stale amounts, cards and ledger rows", async ({ page, manifest }) => {
@@ -100,4 +197,115 @@ test("a site beyond the first page remains searchable and keeps its own workspac
   await expect(switcher).toHaveAttribute("aria-label", /示例网站 B 单站点/u);
   await page.goto(manifest.origin + "/admin/sites/" + target.client_id + "/settings");
   await expect(switcher).toHaveAttribute("aria-label", /示例网站 B 单站点/u);
+});
+
+test("searching orders for uppercase ALL sends q=ALL and preserves the query URL", async ({ page, manifest }) => {
+  await login(page, manifest);
+  await page.goto(manifest.origin + "/admin/orders");
+  const main = page.locator("main");
+  await expect(main.locator("tr[data-row-id]").first()).toBeVisible();
+  const search = page.getByLabel("搜索订单", { exact: true });
+  const queried = page.waitForResponse(
+    res => {
+      const url = new URL(res.url());
+      return url.pathname === "/api/admin/v1/orders" && url.searchParams.get("q") === "ALL";
+    },
+    { timeout: 10_000 },
+  );
+  await search.fill("ALL");
+  expect((await queried).ok()).toBe(true);
+  await expect(page).toHaveURL(manifest.origin + "/admin/orders?q=ALL");
+  await expect(search).toHaveValue("ALL");
+});
+
+test("narrow recent orders align the order number with the amount detail", async ({ page, manifest }) => {
+  await page.setViewportSize({ width: 335, height: 825 });
+  await login(page, manifest);
+  const tab = page.getByRole("tab", { name: "近期订单" });
+  const all = page.getByText("全部订单", { exact: true });
+  const row = page.getByRole("tabpanel").getByRole("button").filter({ hasText: "尾数" }).first();
+  await expect(row).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  const number = row.getByTitle(/^DEMO_ORDER/);
+  const offset = row.getByText(/^尾数 /);
+  await expect(number).toBeVisible();
+  expect(Math.abs((await tab.boundingBox())!.y - (await all.boundingBox())!.y)).toBeLessThan(5);
+  expect(Math.abs((await number.boundingBox())!.y - (await offset.boundingBox())!.y)).toBeLessThan(3);
+  expect((await row.boundingBox())!.height).toBeLessThanOrEqual(90);
+  const orderNo = await number.getAttribute("title");
+  expect(await number.innerText()).toBe(orderNo);
+  await row.click();
+  await expect(page.getByRole("dialog")).toContainText(orderNo!);
+});
+
+test("ledger references fit a narrow desktop and matches keep both identifiers", async ({ page, manifest }) => {
+  await page.setViewportSize({ width: 1100, height: 850 });
+  await login(page, manifest);
+  await page.goto(manifest.origin + "/admin/ledger");
+  const first = page.locator("main tbody tr:visible").first();
+  const reference = first.getByRole("button", { name: /^外部流水号 / });
+  await expect(reference).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  const full = (await reference.getAttribute("aria-label"))!.slice("外部流水号 ".length);
+  expect(await reference.innerText()).toBe(full);
+  expect(await reference.evaluate(el => [...el.querySelectorAll("span")].every(
+    child => child.scrollWidth <= child.clientWidth + 1,
+  ))).toBe(true);
+  await page.getByRole("tab", { name: "收款关联" }).click();
+  for (const width of [1100, 1440]) {
+    await page.setViewportSize({ width, height: 850 });
+    await expect(first.getByRole("button", { name: /^商户单号 / })).toBeVisible();
+    await expect(reference).toBeVisible();
+  }
+});
+
+test("mobile site list preserves the selected range and bound sites expand in place", async ({ page, manifest }) => {
+  await page.setViewportSize({ width: 335, height: 825 });
+  await login(page, manifest);
+  await page.goto(manifest.origin + "/admin/sites?range=7");
+  await page.getByRole("button", { name: "切换为列表视图" }).click();
+  await expect(page).toHaveURL(/view=list/);
+  await page.getByRole("button", { name: "切换为卡片视图" }).click();
+  await expect(page).not.toHaveURL(/view=list/);
+  expect(new URL(page.url()).searchParams.get("range")).toBe("7");
+  await page.goto(manifest.origin + "/admin/accounts");
+  const bindings = page.locator('main a[href$="/settings/collection"]');
+  await expect(bindings).toHaveCount(2);
+  await page.getByRole("button", { name: /^展开其余/ }).click();
+  await expect(bindings).toHaveCount(8);
+  await page.getByRole("button", { name: "收起", exact: true }).click();
+  await expect(bindings).toHaveCount(2);
+  await expect(page).toHaveURL(manifest.origin + "/admin/accounts");
+});
+
+test("switching to the overview sites tab keeps its viewport position on mobile", async ({ page, manifest }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await login(page, manifest);
+  const main = page.locator("main");
+  const panel = main.getByRole("tabpanel");
+  await expect(main.getByLabel("核心收款指标")).toContainText("已确认");
+  await expect(panel).toContainText("DEMO_ORDER");
+  await expect(main.locator('[data-slot="skeleton"]')).toHaveCount(0);
+  await page.evaluate(() => document.fonts.ready);
+
+  const sitesTab = main.getByRole("tab", { name: "业务网站", exact: true });
+  const tabTop = () => sitesTab.evaluate(el => el.getBoundingClientRect().top);
+  await sitesTab.evaluate(el => el.scrollIntoView({ block: "center", behavior: "instant" }));
+  const initialTop = await tabTop();
+  expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+
+  const overview = await holdRequest(page, u => u.pathname.endsWith("/sites/overview"));
+  try {
+    await sitesTab.click();
+    await overview.started;
+    await expect(sitesTab).toHaveAttribute("aria-selected", "true");
+    await expect(panel).not.toContainText("DEMO_ORDER");
+    await expect(panel).not.toContainText("示例网站 A");
+    expect(Math.abs((await tabTop()) - initialTop)).toBeLessThanOrEqual(1);
+  } finally {
+    overview.release();
+  }
+
+  await expect(panel).toContainText("示例网站 A");
+  expect(Math.abs((await tabTop()) - initialTop)).toBeLessThanOrEqual(1);
 });
