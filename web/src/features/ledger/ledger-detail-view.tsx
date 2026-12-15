@@ -198,18 +198,18 @@ export function LedgerDetailView({
       <div className="flex flex-col">
         <MetaRow
           label="外部流水号"
-          value={<CopyText subtle value={entry.external_event_id} label="外部流水号" truncate />}
+          value={<CopyText subtle value={entry.external_event_id} label="外部流水号" wrap />}
         />
         {showProviderOrderNo && (
           <MetaRow
             label="支付宝业务号"
-            value={<CopyText subtle value={facts.provider_order_no} label="支付宝业务号" truncate />}
+            value={<CopyText subtle value={facts.provider_order_no} label="支付宝业务号" wrap />}
           />
         )}
         {showMerchantOrderNo && (
           <MetaRow
             label="商户订单号"
-            value={<CopyText subtle value={facts.merchant_order_no} label="商户订单号" truncate />}
+            value={<CopyText subtle value={facts.merchant_order_no} label="商户订单号" wrap />}
           />
         )}
       </div>
@@ -245,25 +245,36 @@ export function LedgerDetailView({
           {entry.matches.map((m) => (
             <div
               key={m.payment_match_id}
-              className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm"
+              className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-3 text-sm"
             >
-              <div className="flex min-w-0 flex-col gap-0.5">
-                <div className="flex items-center gap-2">
+              <div className="flex min-w-[12rem] flex-1 flex-col gap-1">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                   <StatusPill
                     label={MATCH_STATUS_META[m.status]?.label ?? m.status}
                     tone={MATCH_STATUS_META[m.status]?.tone ?? "muted"}
                     size="xs"
                   />
-                  <span className="truncate font-mono text-xs font-medium text-foreground">
+                  <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">
+                    {MATCH_EVIDENCE_LABEL[m.evidence_type] ?? m.evidence_type}
+                  </span>
+                  <span className="min-w-0 truncate font-mono text-xs font-medium text-foreground">
                     {m.merchant_order_no}
                   </span>
                 </div>
-                <span className="truncate text-xs text-muted-foreground">
-                  {m.site_name ?? m.api_client_id} · {m.product_name} ·{" "}
-                  {MATCH_EVIDENCE_LABEL[m.evidence_type] ?? m.evidence_type}
-                </span>
+                <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+                  <span className="shrink-0 whitespace-nowrap">
+                    {m.site_name ?? m.api_client_id}
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className="inline-block size-0.5 shrink-0 rounded-full bg-muted-foreground/55"
+                  />
+                  <span className="min-w-0 truncate" title={m.product_name}>
+                    {m.product_name}
+                  </span>
+                </div>
               </div>
-              <div className="flex shrink-0 items-center gap-1">
+              <div className="ml-auto flex shrink-0 items-center gap-1">
                 <Button
                   variant="ghost"
                   size="xs"
@@ -297,10 +308,13 @@ export function LedgerDetailView({
     <SectionBlock title="相关账本冲突">
       <div className="divide-y divide-border/70 overflow-hidden rounded-lg border bg-card">
         {entry.conflicts.map((c) => {
-          const cMeta = CONFLICT_STATUS_META[c.status] ?? {
-            label: c.status,
-            tone: "muted" as const,
-          };
+          const isWaitingRescan = c.conflict_type === "RAW_PAGE_VARIANT" && c.status === "OPEN";
+          const cMeta: LabelSpec = isWaitingRescan
+            ? { label: "等待补查", tone: "neutral" }
+            : (CONFLICT_STATUS_META[c.status] ?? {
+                label: c.status,
+                tone: "muted",
+              });
           return (
             <div
               key={c.conflict_id}
@@ -320,7 +334,7 @@ export function LedgerDetailView({
                 }
                 nativeButton={false}
               >
-                {c.status === "OPEN" ? "去核对" : "查看详情"}
+                {c.status === "OPEN" && !isWaitingRescan ? "去核对" : "查看详情"}
               </Button>
             </div>
           );
@@ -337,9 +351,9 @@ export function LedgerDetailView({
         sourcesDisagree ? "内容有差异" : "内容一致"
       }
     >
-      <div className="overflow-hidden rounded-lg border bg-card">
-        <Table containerLabel="流水来源副本">
-          <TableHeader className="bg-muted">
+      <div className="@container/sources overflow-hidden rounded-lg border bg-card">
+        <Table containerLabel="流水来源副本" className="@max-[33rem]/sources:block @max-[33rem]/sources:[&_td]:p-0 @max-[33rem]/sources:[&_td]:whitespace-normal">
+          <TableHeader className="bg-muted @max-[33rem]/sources:sr-only">
             <TableRow className="hover:bg-transparent">
               <TableHead className="pl-4 text-xs">来源应用</TableHead>
               <TableHead className="text-xs">状态</TableHead>
@@ -348,14 +362,14 @@ export function LedgerDetailView({
               <TableHead className="pr-4 text-right text-xs">明细</TableHead>
             </TableRow>
           </TableHeader>
-          <TableBody>
+          <TableBody className="@max-[33rem]/sources:block">
             {entry.sources.map((src) => {
               const spec = ledgerStateSpec(src.state);
               const accountHint =
                 src.environment === "SANDBOX" ? "沙箱" : src.alipay_account_name;
               return (
-                <TableRow key={src.ledger_entry_id} className="h-11">
-                  <TableCell className="pl-4 text-xs">
+                <TableRow key={src.ledger_entry_id} className="h-11 @max-[33rem]/sources:grid @max-[33rem]/sources:h-auto @max-[33rem]/sources:grid-cols-[minmax(0,1fr)_auto] @max-[33rem]/sources:items-center @max-[33rem]/sources:gap-x-2 @max-[33rem]/sources:gap-y-1.5 @max-[33rem]/sources:p-3">
+                  <TableCell className="pl-4 text-xs wrap-anywhere">
                     <div className="flex flex-col">
                       <span className="font-mono text-foreground">{src.app_id}</span>
                       {accountHint && (
@@ -376,13 +390,13 @@ export function LedgerDetailView({
                   </TableCell>
                   <TableCell
                     className={cn(
-                      "text-xs text-muted-foreground tabular-nums",
+                      "text-xs text-muted-foreground tabular-nums @max-[33rem]/sources:col-span-full",
                       timeDiffersAcrossSources && "bg-warning/45 text-foreground",
                     )}
                   >
                     {preciseDateTime(src.occurred_at ?? null)}
                   </TableCell>
-                  <TableCell className="pr-4 text-right">
+                  <TableCell className="pr-4 text-right @max-[33rem]/sources:col-start-2 @max-[33rem]/sources:row-start-1">
                     <Button
                       type="button"
                       variant="ghost"

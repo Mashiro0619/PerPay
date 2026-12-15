@@ -135,7 +135,10 @@ export function ManualSettlementDialog({ open, onOpenChange, siteId = null, sour
   const [submitting, setSubmitting] = useState(false);
   return (
     <Dialog open={open} onOpenChange={(next) => !submitting && onOpenChange(next)}>
-      <DialogContent className="sm:max-w-2xl" showCloseButton={!submitting}>
+      <DialogContent
+        className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden sm:max-w-2xl"
+        showCloseButton={!submitting}
+      >
         <SettlementForm
           key={`${siteId}:${"order" in source ? source.order.order_id : source.ledger.ledger_entry_id}`}
           source={source}
@@ -252,7 +255,7 @@ function SettlementForm({ source, siteId, submitting, setSubmitting, onClose }: 
 
   return (
     <>
-      <DialogHeader className="min-w-0">
+      <DialogHeader className="min-w-0 shrink-0">
         <DialogTitle>{!fixedOrder ? "选择关联订单" : disputed ? "重新核对收款" : "核对收款流水"}</DialogTitle>
         <DialogDescription className="wrap-anywhere">
           {fixedOrder && (
@@ -271,7 +274,7 @@ function SettlementForm({ source, siteId, submitting, setSubmitting, onClose }: 
         </DialogDescription>
       </DialogHeader>
 
-      <FieldGroup className="gap-3">
+      <FieldGroup className="min-h-0 flex-1 gap-3 overflow-y-auto overscroll-contain pr-0.5">
         {relatedId ? (
           <div className="flex items-center justify-between gap-2">
             <span className="text-sm font-medium">本次异常流水</span>
@@ -322,7 +325,7 @@ function SettlementForm({ source, siteId, submitting, setSubmitting, onClose }: 
             aria-busy={waiting}
             className={cn(
               "flex min-w-0 flex-col gap-1 overflow-y-auto overscroll-contain rounded-lg border bg-muted/20 p-1.5",
-              relatedId ? "max-h-48" : "max-h-56 min-h-28",
+              relatedId ? "max-h-44 sm:max-h-48" : "max-h-44 min-h-24 sm:max-h-56 sm:min-h-28",
             )}
           >
             {waiting ? (
@@ -417,7 +420,7 @@ function SettlementForm({ source, siteId, submitting, setSubmitting, onClose }: 
         {submitError && <ErrorState error={new Error(submitError)} title="关联失败" />}
       </FieldGroup>
 
-      <DialogFooter>
+      <DialogFooter className="shrink-0">
         <Button variant="outline" disabled={submitting} onClick={onClose}>取消</Button>
         <Button disabled={!canSubmit} onClick={() => void handleConfirm()}>
           {submitting ? (
