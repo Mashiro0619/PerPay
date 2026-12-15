@@ -25,11 +25,38 @@
 
 先查看 `docker-compose.yml` 顶部的 `x-perpay-image`。仓库模板使用 `ghcr.io/mashiro0619/perpay:latest`，跟随稳定版。GitHub Release 附件固定到当次版本，直接执行 `pull` 仍会拉取同一版本。以实际配置为准。
 
+### 停用旧版一键更新
+
+仅启用过 `docker-compose.updater.yml` 或自行配置过 `updater` 的实例需要这一步。1.2.0 已移除一键更新服务。旧版后台无法展示新版的破坏性变更提示。请先暂停下单，确认没有正在执行的更新，保存原配置、[完整备份和历史归档](#历史重复收款关联的升级检查)及对应的主密钥，再手动切换。
+
+在原部署目录使用原项目名和全部旧配置核对容器。下面以默认项目名和两个配置文件为例。若项目名、服务名或文件不同，请按实际部署调整。确认列出的 `app`、`backup` 和 `updater` 属于目标实例，列表不符时先停止操作。
+
+```bash
+export COMPOSE_PROJECT_NAME=perpay
+old_compose() {
+  docker compose -f docker-compose.yml -f docker-compose.updater.yml "$@"
+}
+old_compose ps -a
+```
+
+只停止并删除旧更新容器。最后一条命令应没有输出。不要删除卷，也不要执行 `down -v`。
+
+```bash
+old_compose stop updater
+old_compose rm -f updater
+docker ps -a --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME" \
+  --filter "label=com.docker.compose.service=updater" --format '{{.Names}}'
+```
+
+从启动命令、`COMPOSE_FILE`、部署面板及计划任务中移除旧 updater 覆盖文件，保留其余配置。若以前已将它合并到主文件，移除 `updater` 服务、应用中的 `PERPAY_UPDATER_URL` 和 `PERPAY_UPDATER_TOKEN_FILE`，以及仅供更新用的 `perpay-updater-secrets` 挂载和 `perpay-updater` 网络配置。保留原数据、备份和主密钥挂载。
+
+按下方步骤核对镜像并重建应用和备份服务。若旧更新器已切换过镜像，先用 `docker compose ps` 和后台核实实际版本、实例 ID 和迁移结果。对齐配置和运行版本，切勿用旧镜像打开已经迁移的库。
+
 ### 标准手动更新
 
-1. 在 **系统运维 → 版本与更新** 记下运行版本，阅读[版本说明](releases/README.md)。从旧版升级前先看[旧库、旧备份与历史归档](#历史重复收款关联的升级检查)。保留原 Compose 文件和当前镜像版本，尤其是使用 `latest` 时。
+1. 在 **系统运维 → 版本与更新** 记下运行版本，阅读[版本说明](releases/README.md)。启用过一键更新的实例先[停用旧更新服务](#停用旧版一键更新)。从旧版升级前先看[旧库、旧备份与历史归档](#历史重复收款关联的升级检查)。保留原 Compose 文件和当前镜像版本，尤其是使用 `latest` 时。
 2. 在维护窗口暂停业务网站下单，等在途订单处理完。用原版本[备份并核对文件](#启用与验证备份)，单独保存原主密钥。记下备份的实例 ID、时间、文件名和摘要。
-3. 在原目录用 Bash 准备候选配置。以下示例假设原文件为 `docker-compose.yml`，使用单一配置文件。自定义项目名请先执行 `export COMPOSE_PROJECT_NAME=实际项目名`。多文件部署须对照原 `-f` 参数逐个保留覆盖文件，检查合并后的配置。先确认 `ps` 显示的是要升级的实例。
+3. 在原目录用 Bash 准备候选配置。以下示例假设原文件为 `docker-compose.yml`，使用单一配置文件。自定义项目名请先执行 `export COMPOSE_PROJECT_NAME=实际项目名`。多文件部署须对照原 `-f` 参数保留仍在用的覆盖文件，检查合并后的配置。先确认 `ps` 显示的是要升级的实例。
 
    ```bash
    docker compose ps
@@ -77,7 +104,9 @@
 
 ### 预发布版本与更新通道
 
-**系统运维 → 版本与更新** 默认显示稳定版，可切到预览版。后端收到检查请求时查询 GitHub Releases，成功结果按通道缓存 5 分钟。切换时会收起上一通道的命令。若手动刷新失败，卡片显示的是上次检查结果，请核对检查时间、版本号和更新说明。通道选择只影响查询结果，服务器仍按 Compose 中的镜像启动。
+**系统运维 → 版本与更新** 默认显示稳定版，可切到预览版。后端查询 GitHub Releases，成功结果按通道缓存 5 分钟。手动刷新失败时仍显示上次检查结果，暂时隐藏升级命令。切换通道不会更改部署的镜像。
+
+发现新版后，后台会直接显示目标版本在 GitHub 发布说明中标注的破坏性变更和升级须知。跨主版本时，即使发布说明没单列破坏性变更，也会提醒你核对兼容性。这两种情况都要先勾选确认，才能查看和复制升级命令。摘要只来自目标版本，跳过多个版本时请一并核对[中间版本的发布说明](https://github.com/Mashiro0619/PerPay/releases)。
 
 页面的 **Docker 升级命令** 适用于按标准模板部署的单文件项目。在原部署目录用 Bash 执行，自定义项目名和路径可先设置 `export COMPOSE_PROJECT_NAME=shop` 和 `export COMPOSE_FILE=shop.yml`。脚本核对正在运行的应用、配置路径、唯一的标准镜像行和三个目标镜像。确认已完成独立备份后输入目标版本号，脚本先拉取，再保存旧配置并停服切换。它不会替你备份数据或回退已迁移的数据库。需要合并新版模板其他变化时，请按[标准手动更新](#标准手动更新)操作。
 
@@ -439,10 +468,25 @@ docker compose --profile maintenance run --rm maintenance health
 | --- | --- |
 | `/healthz` 200，`healthy` | 进程可响应，数据库探测通过 |
 | `/healthz` 200，`maintenance` | 服务处于维护状态，查看维护任务和日志 |
+| `/healthz` 503，`database.result` 为 `database_lease_lost` | 租约过期或已丢失。查看[数据库租约异常](#数据库租约异常)，避免仅凭一次探测失败就强制重启 |
 | `/healthz` 和 `/readyz` 503，`maintenance_failed` | 服务未能恢复，需要人工处理。请勿重复提交恢复 |
 | `/readyz` 503 | 维护中或接单条件未满足。看响应中的错误码，再查初始化、账号配置、查账和自动确认 |
 | `/readyz` 200，`degraded` | 全局接单条件已满足，还有后台任务异常、账务冲突或待处理事项需要排查 |
 | `/readyz` 200，`ready` | 全局接单条件已满足。多账号时查账就绪只要求至少一个账号可用，仍要核对具体网站绑定的账号 |
+
+### 数据库租约异常
+
+PerPay 用 30 秒租约防止多个实例同时写账。运行时每 10 秒续租，业务写入也会在提交前续租。主机卡顿后，健康检查可能短暂返回 503。下一次业务读写或心跳会在数据库写锁内核实文件和持有者，确认仍属本进程、没有维护锁时才续租。
+
+运行 `docker compose logs --tail=100 app`，按事件判断。
+
+| 日志事件 | 处理方式 |
+| --- | --- |
+| `database_lease_recovered` | 已恢复。检查 `/readyz`、各账号最近查账时间及通知积压。若反复出现，排查主机内存、磁盘延迟和长时间阻塞。 |
+| `database_lease_busy` | SQLite 正忙。租约过期后暂停业务访问，依次等待 1、2、4 秒重试。检查是否有长时间占用数据库的写任务。 |
+| `database_lease_lost` | 持有者已变、记录缺失、数据库文件被替换、核验失败或重试耗尽。进程停止接单并以非零状态退出。默认 Compose 由 `restart: unless-stopped` 接手。直接运行 Node.js 时需由进程管理器或管理员重新启动。 |
+
+若连续退出，先检查日志中的 `reason`，确认没有第二个实例共用数据目录、没有维护任务正在执行，再查磁盘空间和文件权限。不要手改 `app_lease` 或删除锁文件。
 
 ### 外部监控
 
