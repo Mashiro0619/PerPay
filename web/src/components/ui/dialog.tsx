@@ -25,11 +25,13 @@ function DialogClose({ ...props }: DialogPrimitive.Close.Props) {
 
 function DialogOverlay({
   className,
+  forceRender = true,
   ...props
 }: DialogPrimitive.Backdrop.Props) {
   return (
     <DialogPrimitive.Backdrop
       data-slot="dialog-overlay"
+      forceRender={forceRender}
       className={cn(
         "fixed inset-0 isolate z-52 overflow-hidden overscroll-contain bg-(--overlay-scrim) transition-opacity duration-(--motion-base) ease-(--motion-ease-enter) supports-backdrop-filter:backdrop-blur-[2px] data-starting-style:opacity-0 data-ending-style:opacity-0 data-ending-style:duration-(--motion-instant) data-ending-style:ease-(--motion-ease-exit)",
         className

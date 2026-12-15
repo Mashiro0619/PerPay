@@ -18,6 +18,7 @@ export function ConfirmDialog({
   onOpenChange,
   title,
   description,
+  summary,
   children,
   confirmLabel = "确认",
   cancelLabel = "取消",
@@ -34,6 +35,7 @@ export function ConfirmDialog({
   onOpenChange: (open: boolean) => void;
   title: string;
   description: string;
+  summary?: ReactNode;
   children?: ReactNode;
   confirmLabel?: string;
   cancelLabel?: string;
@@ -76,6 +78,11 @@ export function ConfirmDialog({
           <AlertDialogTitle>{title}</AlertDialogTitle>
           <AlertDialogDescription>{description}</AlertDialogDescription>
         </AlertDialogHeader>
+        {summary && (
+          <div className="flex max-h-[26dvh] min-w-0 flex-col gap-1 overflow-y-auto rounded-lg bg-muted/60 px-3 py-2 text-sm tabular-nums wrap-anywhere">
+            {summary}
+          </div>
+        )}
         {children}
         {reasonLabel && (
           <Field data-invalid={invalid || undefined}>

@@ -1,4 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type Ref,
+} from "react";
 import { RotateCcwIcon, SearchIcon, XIcon } from "lucide-react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
@@ -17,18 +25,9 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 
-/**
- * Pixel-exact toolbar control height (without radius override — safe for joined `ToggleGroupItem`).
- * Desktop (>= 768px): 32px (`h-8`), Mobile (< 768px): 36px (`h-9`).
- */
-export const TOOLBAR_HEIGHT_CLS = "h-9! md:h-8!";
-
-/**
- * Pixel-exact standalone toolbar control class:
- * Desktop (>= 768px): 32px (`h-8`), Mobile (< 768px): 36px (`h-9`), radius: 10px (`rounded-lg`).
- * `!` variants override Base UI attribute selectors (`data-[size=default]:h-10`) on SelectTrigger.
- */
-export const TOOLBAR_CONTROL_CLS = "h-9! rounded-lg! md:h-8!";
+// Keep filters, search fields and joined buttons aligned at the default input height.
+export const TOOLBAR_HEIGHT_CLS = "h-8!";
+export const TOOLBAR_CONTROL_CLS = "h-8! rounded-lg!";
 
 export function PageToolbar({
   children,
@@ -56,12 +55,27 @@ export function PageToolbar({
   );
 }
 
+export interface ToolbarSearchHandle {
+  /** Commit any uncommitted draft immediately. */
+  flush: () => void;
+  /** Cancel pending debounce and restore draft to the active value. */
+  cancel: () => void;
+}
+
+function clearSearchTimer(ref: { current: number | null }) {
+  if (ref.current !== null) {
+    window.clearTimeout(ref.current);
+    ref.current = null;
+  }
+}
+
 export function ToolbarSearch({
   value,
   onChange,
   placeholder = "搜索…",
   ariaLabel = "搜索",
   enableSlashShortcut = true,
+  searchRef,
   className,
 }: {
   value: string;
@@ -69,21 +83,34 @@ export function ToolbarSearch({
   placeholder?: string;
   ariaLabel?: string;
   enableSlashShortcut?: boolean;
+  searchRef?: Ref<ToolbarSearchHandle>;
   className?: string;
 }) {
   const [draft, setDraft] = useState(value);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const timerRef = useRef<number | null>(null);
   const onChangeRef = useRef(onChange);
-  const lastEmittedRef = useRef<string | null>(null);
   onChangeRef.current = onChange;
 
+  useImperativeHandle(
+    searchRef,
+    () => ({
+      flush() {
+        clearSearchTimer(timerRef);
+        if (draft !== value) {
+          onChangeRef.current(draft);
+        }
+      },
+      cancel() {
+        clearSearchTimer(timerRef);
+        setDraft(value);
+      },
+    }),
+    [draft, value],
+  );
+
   useEffect(() => {
-    if (lastEmittedRef.current === value) {
-      lastEmittedRef.current = null;
-      return;
-    }
-    lastEmittedRef.current = null;
+    clearSearchTimer(timerRef);
     setDraft(value);
   }, [value]);
 
@@ -91,15 +118,9 @@ export function ToolbarSearch({
     if (draft === value) return;
     timerRef.current = window.setTimeout(() => {
       timerRef.current = null;
-      lastEmittedRef.current = draft;
       onChangeRef.current(draft);
     }, 260);
-    return () => {
-      if (timerRef.current !== null) {
-        window.clearTimeout(timerRef.current);
-        timerRef.current = null;
-      }
-    };
+    return () => clearSearchTimer(timerRef);
   }, [draft, value]);
 
   // Press `/` outside inputs/overlays to jump directly into the primary list search box.
@@ -161,21 +182,19 @@ export function ToolbarSearch({
         value={draft}
         onChange={(event) => setDraft(event.target.value)}
         onKeyDown={(event) => {
-          if (event.key === "Enter" && !event.nativeEvent.isComposing && draft !== value) {
-            if (timerRef.current !== null) {
-              window.clearTimeout(timerRef.current);
-              timerRef.current = null;
+          if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+            clearSearchTimer(timerRef);
+            if (draft !== value) {
+              onChangeRef.current(draft);
             }
-            onChangeRef.current(draft);
           } else if (event.key === "Escape" && !event.nativeEvent.isComposing) {
             event.preventDefault();
             if (draft) {
-              if (timerRef.current !== null) {
-                window.clearTimeout(timerRef.current);
-                timerRef.current = null;
-              }
+              clearSearchTimer(timerRef);
               setDraft("");
-              if (value) onChangeRef.current("");
+              if (value !== "") {
+                onChangeRef.current("");
+              }
             } else {
               inputRef.current?.blur();
             }
@@ -190,13 +209,13 @@ export function ToolbarSearch({
           <InputGroupButton
             size="icon-xs"
             aria-label="清空搜索"
+            onMouseDown={(event) => event.preventDefault()}
             onClick={() => {
-              if (timerRef.current !== null) {
-                window.clearTimeout(timerRef.current);
-                timerRef.current = null;
-              }
+              clearSearchTimer(timerRef);
               setDraft("");
-              onChange("");
+              if (value !== "") {
+                onChangeRef.current("");
+              }
               inputRef.current?.focus();
             }}
           >
@@ -218,6 +237,7 @@ export function ToolbarSelect<T extends string>({
   onChange,
   items,
   ariaLabel,
+  align = "start",
   className,
   contentClassName,
 }: {
@@ -225,6 +245,7 @@ export function ToolbarSelect<T extends string>({
   onChange: (value: T) => void;
   items: readonly SelectOption<T>[];
   ariaLabel: string;
+  align?: "start" | "center" | "end";
   className?: string;
   contentClassName?: string;
 }) {
@@ -246,7 +267,7 @@ export function ToolbarSelect<T extends string>({
       >
         <SelectValue />
       </SelectTrigger>
-      <SelectContent align="start" alignItemWithTrigger={false} className={cn("min-w-36", contentClassName)}>
+      <SelectContent align={align} alignItemWithTrigger={false} className={cn("min-w-36", contentClassName)}>
         <SelectGroup>
           {items.map((item) => (
             <SelectItem key={item.value} value={item.value}>

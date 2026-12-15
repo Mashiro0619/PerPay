@@ -176,16 +176,17 @@ html:has([data-admin-auth]) {
   --header-height: calc(var(--spacing) * 12);
 }
 
+html:has(#root) {
+  scroll-padding-top: calc(var(--header-height, 3rem) + 0.75rem);
+  scroll-padding-bottom: calc(
+    1.25rem + var(--admin-mobile-nav-height) + var(--admin-bottom-bar-height) +
+      var(--admin-dirty-bar-offset) + env(safe-area-inset-bottom, 0px)
+  );
+}
+
 @media (width < 48rem) {
   :root:has([data-mobile-bottom-nav]) {
     --admin-mobile-nav-height: 3.5rem;
-  }
-  html:has(#root) {
-    scroll-padding-top: calc(var(--header-height, 3rem) + 0.75rem);
-    scroll-padding-bottom: calc(
-      1.25rem + var(--admin-mobile-nav-height) + var(--admin-bottom-bar-height) +
-        var(--admin-dirty-bar-offset) + env(safe-area-inset-bottom, 0px)
-    );
   }
 }
 

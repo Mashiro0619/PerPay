@@ -51,7 +51,7 @@ export function SegmentedControl<T extends string>({
         "inline-flex items-center rounded-lg bg-muted p-[3px] text-muted-foreground",
         fullWidth && "flex w-full",
         size === "xs" && "h-7",
-        size === "sm" && "h-9 md:h-8",
+        size === "sm" && "h-8",
         size === "md" && "h-9",
         className,
       )}
