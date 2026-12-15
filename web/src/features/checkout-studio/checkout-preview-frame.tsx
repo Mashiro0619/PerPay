@@ -100,6 +100,7 @@ function buildInlineInitial(
  */
 export function CheckoutPreviewFrame({
   display,
+  fallbackBrandName,
   orderState,
   viewport,
   zoomMode = "fit",
@@ -116,6 +117,7 @@ export function CheckoutPreviewFrame({
   onShortcut,
 }: {
   display: SiteCheckoutDisplay;
+  fallbackBrandName?: string;
   orderState: CheckoutStudioPreviewState;
   viewport: StudioViewportMode;
   zoomMode?: StudioZoomMode;
@@ -141,18 +143,26 @@ export function CheckoutPreviewFrame({
   const [fitScale, setFitScale] = useState<number>(72);
 
   const payload = useMemo<CheckoutStudioPreviewPayload>(
-    () => ({
-      display: siteDisplayToPublic(display),
-      orderState,
-      theme,
-      locale,
-      sample,
-      logoPngBase64: display.checkout_logo_png_base64,
-      assetUrls,
-      activeTarget,
-      interactiveHotspots,
-    }),
-    [display, orderState, theme, locale, sample, assetUrls, activeTarget, interactiveHotspots],
+    () => {
+      const publicDisplay = siteDisplayToPublic(display);
+      const resolvedName = publicDisplay.name?.trim()
+        ? publicDisplay.name
+        : fallbackBrandName?.trim() || publicDisplay.name;
+      return {
+        display: resolvedName === publicDisplay.name
+          ? publicDisplay
+          : { ...publicDisplay, name: resolvedName },
+        orderState,
+        theme,
+        locale,
+        sample,
+        logoPngBase64: display.checkout_logo_png_base64,
+        assetUrls,
+        activeTarget,
+        interactiveHotspots,
+      };
+    },
+    [display, fallbackBrandName, orderState, theme, locale, sample, assetUrls, activeTarget, interactiveHotspots],
   );
 
   const payloadRef = useRef(payload);

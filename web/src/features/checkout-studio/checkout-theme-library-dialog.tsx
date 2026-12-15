@@ -1,9 +1,9 @@
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   CheckIcon,
   CopyIcon,
-  PaletteIcon,
+  LayersIcon,
   PlusIcon,
   RefreshCwIcon,
   SaveIcon,
@@ -104,6 +104,9 @@ export function CheckoutThemeLibraryDialog({
   } | null>(null);
   const changedSites = syncPreview?.data.sites.filter((site) => site.changed_fields.length) ?? [];
   const [deleteTarget, setDeleteTarget] = useState<CheckoutThemeSnapshot | null>(null);
+  const lastDeleteTargetRef = useRef<CheckoutThemeSnapshot | null>(null);
+  if (deleteTarget) lastDeleteTargetRef.current = deleteTarget;
+  const visibleDeleteTarget = deleteTarget ?? lastDeleteTargetRef.current;
 
   const boundThemeId = currentDisplay?.checkout_theme_id ?? null;
 
@@ -327,7 +330,7 @@ export function CheckoutThemeLibraryDialog({
         <DialogContent className="flex max-h-[85vh] flex-col sm:max-w-2xl">
           <DialogHeader className="pr-8">
             <DialogTitle className="flex items-center gap-2">
-              <PaletteIcon className="size-4" aria-hidden="true" />
+              <LayersIcon className="size-4" aria-hidden="true" />
               <span>收银台主题库</span>
             </DialogTitle>
             <DialogDescription>
@@ -448,7 +451,7 @@ export function CheckoutThemeLibraryDialog({
               </div>
             ) : themes.length === 0 ? (
               <div className="flex flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed py-10 text-center">
-                <PaletteIcon className="size-5 text-muted-foreground" aria-hidden="true" />
+                <LayersIcon className="size-5 text-muted-foreground" aria-hidden="true" />
                 <p className="text-sm font-medium text-foreground">暂无主题</p>
               </div>
             ) : (
@@ -686,10 +689,10 @@ export function CheckoutThemeLibraryDialog({
       <ConfirmDialog
         open={deleteTarget !== null}
         onOpenChange={(o) => !o && setDeleteTarget(null)}
-        title={`删除主题「${deleteTarget?.name ?? ""}」`}
+        title={`删除主题「${visibleDeleteTarget?.name ?? ""}」`}
         description={
-          deleteTarget && deleteTarget.bound_site_count > 0
-            ? `${deleteTarget.bound_site_count} 个网站将解绑并保留原有样式。引用的主题横幅和背景将永久删除。`
+          visibleDeleteTarget && visibleDeleteTarget.bound_site_count > 0
+            ? `${visibleDeleteTarget.bound_site_count} 个网站将解绑并保留原有样式。引用的主题横幅和背景将永久删除。`
             : "主题及其图片将永久删除。"
         }
         confirmLabel="确认删除"

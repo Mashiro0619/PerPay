@@ -166,10 +166,10 @@ export const CHECKOUT_DESKTOP_LAYOUT_DESCRIPTIONS: Readonly<
   Record<CheckoutDesktopLayout, string>
 > = Object.freeze({
   split: "左右等宽双栏",
-  showcase: "左侧品牌图，右侧收款码",
-  terminal: "细网格背景，终端风格",
-  cashier: "顶部订单信息，居中收款码",
-  banner: "顶部横幅，下方双栏",
+  showcase: "左侧品牌，右侧扫码",
+  terminal: "细网格与等宽字",
+  cashier: "居中扫码，下方订单",
+  banner: "横幅下方分双栏",
   card: "左右双栏卡片",
   compact: "居中单栏",
   receipt: "锯齿边缘，虚线分隔",
@@ -420,7 +420,7 @@ export const CHECKOUT_NOTICE_TONE_LABELS: Readonly<Record<CheckoutNoticeTone, st
     info: "普通提示",
     warning: "重要提醒",
     danger: "防骗警告",
-    success: "优惠/福利",
+    success: "优惠",
   });
 export function isCheckoutNoticeTone(value: unknown): value is CheckoutNoticeTone {
   return typeof value === "string" && (CHECKOUT_NOTICE_TONES as readonly string[]).includes(value);

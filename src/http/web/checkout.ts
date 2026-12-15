@@ -338,9 +338,7 @@ export function renderCheckoutPreviewShell(cspNonce: string): string {
     `<style id="perpay-custom-theme"${nonceAttr}></style>` +
     '</head><body><div id="checkout-root" data-initial="' +
     escapeHtml(JSON.stringify(initial)) +
-    '">' +
-    checkoutFrontend.render(initial) +
-    '</div><script' +
+    '"></div><script' +
     nonceAttr +
     ' type="module" src="' +
     checkoutFrontend.script +

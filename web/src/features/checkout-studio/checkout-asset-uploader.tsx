@@ -180,7 +180,7 @@ export function CheckoutAssetUploader({
             tabIndex={-1}
             aria-label={`上传${rule.label}`}
             accept="image/png,image/jpeg,image/webp"
-            className="sr-only"
+            hidden
             disabled={disabled || busy}
             onChange={(e) => void handleFile(e.target.files?.[0])}
           />
