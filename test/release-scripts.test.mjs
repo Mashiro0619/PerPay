@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -71,6 +71,66 @@ test("Compose contract accepts the default services and profile-gated maintenanc
     "perpay-backups:/backups",
     "perpay-secrets:/run/perpay-secrets:ro",
   ]);
+});
+
+test("release keeps the annotated tag and only retries its original commit from a workflow repair", {
+  skip: process.platform === "win32" && !process.env.PERPAY_TEST_BASH,
+}, () => {
+  const workflow = parse(releaseWorkflowText);
+  const steps = workflow.jobs.verify.steps;
+  assert.equal(steps[0].with.ref, "${{ github.sha }}");
+  assert.equal(steps[0].with["fetch-depth"], 0);
+  assert.equal(workflow.on.workflow_dispatch.inputs.tag_object.required, true);
+  const select = steps.find(step => step.id === "target");
+  assert.equal(select.env.EXPECTED_TAG_OBJECT, "${{ inputs.tag_object }}");
+  assert.equal(steps.find(step => step.id === "release").env.RELEASE_TAG, "${{ steps.target.outputs.tag }}");
+  assert.equal(workflow.jobs.publish.env.RELEASE_TAG, "v${{ needs.verify.outputs.version }}");
+
+  const cwd = mkdtempSync(join(tmpdir(), "perpay-release-tag-"));
+  const env = { ...process.env, GITHUB_OUTPUT: ".git/outputs" };
+  for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"]) delete env[key];
+  const git = (...args) => {
+    const result = spawnSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+      "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", ...args], { cwd, env, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  const run = (event, ref, expected = "") => spawnSync(process.env.PERPAY_TEST_BASH ?? "bash",
+    ["--noprofile", "--norc", "-c", select.run], { cwd, encoding: "utf8", env: {
+      ...env, GITHUB_EVENT_NAME: event, GITHUB_REF: ref, GITHUB_REF_NAME: ref.split("/").at(-1),
+      EXPECTED_TAG_OBJECT: expected,
+    } });
+  try {
+    git("init", "-b", "main");
+    writeFileSync(join(cwd, "package.json"), '{"version":"1.2.0"}\n');
+    git("add", "package.json");
+    git("commit", "-m", "release");
+    git("tag", "-a", "v1.2.0", "-m", "original release");
+    const tag = git("rev-parse", "refs/tags/v1.2.0");
+    const commit = git("rev-parse", "HEAD");
+    assert.notEqual(tag, commit);
+    const push = run("push", "refs/tags/v1.2.0");
+    assert.equal(push.status, 0, push.stderr);
+    assert.equal(git("rev-parse", "refs/tags/v1.2.0"), tag);
+
+    mkdirSync(join(cwd, ".github", "workflows"), { recursive: true });
+    writeFileSync(join(cwd, ".github", "workflows", "release.yml"), releaseWorkflowText);
+    git("add", ".github/workflows/release.yml");
+    git("commit", "-m", "workflow repair");
+    assert.notEqual(run("push", "refs/tags/v1.2.0").status, 0);
+    assert.notEqual(run("workflow_dispatch", "refs/heads/dev", tag).status, 0);
+    assert.notEqual(run("workflow_dispatch", "refs/heads/main", commit).status, 0);
+    const retry = run("workflow_dispatch", "refs/heads/main", tag);
+    assert.equal(retry.status, 0, retry.stderr);
+    assert.equal(git("rev-parse", "HEAD"), commit);
+    assert.deepEqual(readFileSync(join(cwd, ".git", "outputs"), "utf8").trim().split(/\r?\n/),
+      ["tag=v1.2.0", "tag=v1.2.0"]);
+    git("switch", "main");
+    writeFileSync(join(cwd, "app.js"), "changed\n");
+    git("add", "app.js");
+    git("commit", "-m", "application changed");
+    assert.notEqual(run("workflow_dispatch", "refs/heads/main", tag).status, 0);
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
 });
 
 test("Compose keeps every service on the shared image when changing a tag or digest", () => {
@@ -392,8 +452,8 @@ test("release builds, scans, verifies, and publishes fixed and latest images", (
   assert.equal(publishSteps.indexOf(latest) < publishSteps.indexOf(publish), true);
   assert.match(publish?.run ?? "", /gh release create/u);
   assert.match(publish?.run ?? "", /release-assets\/docker-compose\.yml release-assets\/demo\.zip/u);
-  assert.match(publish?.run ?? "", /docs\/releases\/\$\{GITHUB_REF_NAME\}\.md/u);
-  assert.match(publish?.run ?? "", /--title "PerPay \$GITHUB_REF_NAME"/u);
+  assert.match(publish?.run ?? "", /docs\/releases\/\$\{RELEASE_TAG\}\.md/u);
+  assert.match(publish?.run ?? "", /--title "PerPay \$RELEASE_TAG"/u);
   assert.match(publish?.run ?? "", /镜像与附件/u);
   assert.match(publish?.run ?? "", /调用示例校验值/u);
   assert.doesNotMatch(publish?.run ?? "", /First installation:|Verify the attachment|## Container image/u);

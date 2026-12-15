@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag_object:
+        description: "仅从 main 重试当前版本。填写已推送的附注标签对象 SHA，非提交 SHA"
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -28,11 +34,13 @@ jobs:
       database_minimum: ${{ steps.release.outputs.database_minimum }}
       database_maximum: ${{ steps.release.outputs.database_maximum }}
     steps:
-      - name: Check out the release tag
+      - name: Check out the event commit with all tags
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
           fetch-depth: 0
+          # Checking out by tag can replace a signed tag ref with its peeled commit.
+          ref: ${{ github.sha }}
 
       - name: Use the pinned Node.js release
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -40,15 +48,42 @@ jobs:
           node-version: 24.22.1
           cache: npm
 
+      - name: Select the original release commit
+        id: target
+        env:
+          EXPECTED_TAG_OBJECT: ${{ inputs.tag_object }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            test "$GITHUB_REF" = refs/heads/main
+            [[ "$EXPECTED_TAG_OBJECT" =~ ^[0-9a-f]{40}$ ]]
+            tag="v$(node -p 'require("./package.json").version')"
+            test "$(git rev-parse --verify "refs/tags/${tag}^{tag}")" = "$EXPECTED_TAG_OBJECT"
+            commit="$(git rev-parse --verify "${EXPECTED_TAG_OBJECT}^{commit}")"
+            git merge-base --is-ancestor "$commit" HEAD
+            # A workflow repair must never change what goes into the release.
+            git diff --quiet "$commit" HEAD -- . ':(exclude).github/workflows/release.yml' \
+              ':(exclude)test/release-scripts.test.mjs' ':(exclude)docs/development/ui-verification.md'
+            git checkout --detach "$commit"
+          else
+            test "$GITHUB_EVENT_NAME" = push
+            tag="$GITHUB_REF_NAME"
+            test "$GITHUB_REF" = "refs/tags/$tag"
+            test "$(git rev-parse --verify "refs/tags/${tag}^{commit}")" = "$(git rev-parse HEAD)"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
       - name: Verify version and release commit
         id: release
+        env:
+          RELEASE_TAG: ${{ steps.target.outputs.tag }}
         run: |
           set -euo pipefail
           # Shared canonical version validation also rejects unsafe or mismatched tags.
-          npm run check:version -- "$GITHUB_REF_NAME"
+          npm run check:version -- "$RELEASE_TAG"
           node scripts/release-metadata.mjs >> "$GITHUB_OUTPUT"
 
           release_commit="$(git rev-parse HEAD)"
@@ -58,16 +93,16 @@ jobs:
             exit 1
           fi
 
-          remote_commit="$(git ls-remote origin "refs/tags/${GITHUB_REF_NAME}^{}" | awk 'NR == 1 { print $1 }')"
+          remote_commit="$(git ls-remote origin "refs/tags/${RELEASE_TAG}^{}" | awk 'NR == 1 { print $1 }')"
           if [ -z "$remote_commit" ]; then
-            remote_commit="$(git ls-remote origin "refs/tags/${GITHUB_REF_NAME}" | awk 'NR == 1 { print $1 }')"
+            remote_commit="$(git ls-remote origin "refs/tags/${RELEASE_TAG}" | awk 'NR == 1 { print $1 }')"
           fi
           if [ "$remote_commit" != "$release_commit" ]; then
             echo "::error::The remote release tag does not resolve to the checked-out commit"
             exit 1
           fi
-          tag_object="$(git rev-parse "refs/tags/${GITHUB_REF_NAME}")"
-          test "$(git ls-remote --refs origin "refs/tags/${GITHUB_REF_NAME}" | cut -f1)" = "$tag_object"
+          tag_object="$(git rev-parse "refs/tags/${RELEASE_TAG}")"
+          test "$(git ls-remote --refs origin "refs/tags/${RELEASE_TAG}" | cut -f1)" = "$tag_object"
           echo "tag_object=${tag_object}" >> "$GITHUB_OUTPUT"
           echo "commit=${release_commit}" >> "$GITHUB_OUTPUT"
 
@@ -320,6 +355,7 @@ jobs:
       packages: write
     env:
       RELEASE_TAG_OBJECT: ${{ needs.verify.outputs.release_tag_object }}
+      RELEASE_TAG: v${{ needs.verify.outputs.version }}
     steps:
       - name: Check out the verified release commit
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -486,10 +522,10 @@ jobs:
         run: |
           set -euo pipefail
           final_image="${IMAGE_NAME}:${RELEASE_VERSION}"
-          test "$(git ls-remote --refs origin "refs/tags/${GITHUB_REF_NAME}" | cut -f1)" = "$RELEASE_TAG_OBJECT"
-          remote_commit="$(git ls-remote origin "refs/tags/${GITHUB_REF_NAME}^{}" | awk 'NR == 1 { print $1 }')"
+          test "$(git ls-remote --refs origin "refs/tags/${RELEASE_TAG}" | cut -f1)" = "$RELEASE_TAG_OBJECT"
+          remote_commit="$(git ls-remote origin "refs/tags/${RELEASE_TAG}^{}" | awk 'NR == 1 { print $1 }')"
           if [ -z "$remote_commit" ]; then
-            remote_commit="$(git ls-remote origin "refs/tags/${GITHUB_REF_NAME}" | awk 'NR == 1 { print $1 }')"
+            remote_commit="$(git ls-remote origin "refs/tags/${RELEASE_TAG}" | awk 'NR == 1 { print $1 }')"
           fi
           if [ "$remote_commit" != "$RELEASE_COMMIT" ]; then
             echo "::error::The release tag changed before image publication"
@@ -564,7 +600,7 @@ jobs:
           RELEASE_VERSION: ${{ needs.verify.outputs.version }}
         run: |
           set -euo pipefail
-          test "$(git ls-remote --refs origin "refs/tags/${GITHUB_REF_NAME}" | cut -f1)" = "$RELEASE_TAG_OBJECT"
+          test "$(git ls-remote --refs origin "refs/tags/${RELEASE_TAG}" | cut -f1)" = "$RELEASE_TAG_OBJECT"
           test "$RELEASE_PRERELEASE" = false
           latest_image="${IMAGE_NAME}:latest"
           if ! latest_state="$(node scripts/registry-manifest-status.mjs "$IMAGE_NAME" latest)"; then
@@ -656,10 +692,10 @@ jobs:
           RELEASE_VERSION: ${{ needs.verify.outputs.version }}
         run: |
           set -euo pipefail
-          test "$(git ls-remote --refs origin "refs/tags/${GITHUB_REF_NAME}" | cut -f1)" = "$RELEASE_TAG_OBJECT"
-          remote_commit="$(git ls-remote origin "refs/tags/${GITHUB_REF_NAME}^{}" | awk 'NR == 1 { print $1 }')"
+          test "$(git ls-remote --refs origin "refs/tags/${RELEASE_TAG}" | cut -f1)" = "$RELEASE_TAG_OBJECT"
+          remote_commit="$(git ls-remote origin "refs/tags/${RELEASE_TAG}^{}" | awk 'NR == 1 { print $1 }')"
           if [ -z "$remote_commit" ]; then
-            remote_commit="$(git ls-remote origin "refs/tags/${GITHUB_REF_NAME}" | awk 'NR == 1 { print $1 }')"
+            remote_commit="$(git ls-remote origin "refs/tags/${RELEASE_TAG}" | awk 'NR == 1 { print $1 }')"
           fi
           if [ "$remote_commit" != "$RELEASE_COMMIT" ]; then
             echo "::error::The release tag changed before GitHub Release publication"
@@ -682,11 +718,11 @@ jobs:
 
           compose_sha256="$(sha256sum release-assets/docker-compose.yml | cut -d ' ' -f1)"
           demo_sha256="$(sha256sum release-assets/demo.zip | cut -d ' ' -f1)"
-          if [ -f "docs/releases/${GITHUB_REF_NAME}.md" ]; then
-            cat "docs/releases/${GITHUB_REF_NAME}.md" > release-notes.md
+          if [ -f "docs/releases/${RELEASE_TAG}.md" ]; then
+            cat "docs/releases/${RELEASE_TAG}.md" > release-notes.md
             printf '\n' >> release-notes.md
           else
-            printf '# %s\n\n' "$GITHUB_REF_NAME" > release-notes.md
+            printf '# %s\n\n' "$RELEASE_TAG" > release-notes.md
           fi
           cat >> release-notes.md <<EOF
           ## 镜像与附件
@@ -704,13 +740,13 @@ jobs:
 
           首次部署下载附件 \`docker-compose.yml\`，按中文注释填写域名和代理配置，再执行 \`docker compose up -d\`。调用端示例见附件 \`demo.zip\`。
 
-          对应版本教程：[部署与初始化](https://github.com/Mashiro0619/PerPay/blob/${GITHUB_REF_NAME}/README.md#部署) · [支付宝配置](https://github.com/Mashiro0619/PerPay/blob/${GITHUB_REF_NAME}/docs/alipay-setup.md) · [维护与恢复](https://github.com/Mashiro0619/PerPay/blob/${GITHUB_REF_NAME}/docs/maintenance.md)。
+          对应版本教程：[部署与初始化](https://github.com/Mashiro0619/PerPay/blob/${RELEASE_TAG}/README.md#部署) · [支付宝配置](https://github.com/Mashiro0619/PerPay/blob/${RELEASE_TAG}/docs/alipay-setup.md) · [维护与恢复](https://github.com/Mashiro0619/PerPay/blob/${RELEASE_TAG}/docs/maintenance.md)。
 
           Linux 校验附件：\`echo "${compose_sha256}  docker-compose.yml" | sha256sum -c -\`。
 
           EOF
-          gh release create "$GITHUB_REF_NAME" release-assets/docker-compose.yml release-assets/demo.zip \
+          gh release create "$RELEASE_TAG" release-assets/docker-compose.yml release-assets/demo.zip \
             --verify-tag \
-            --title "PerPay $GITHUB_REF_NAME" \
+            --title "PerPay $RELEASE_TAG" \
             --notes-file release-notes.md \
             "${release_flags[@]}"
