@@ -478,14 +478,20 @@ test("container validation is manual and exercises the real deployment lifecycle
     '.[0].Config.Labels["org.opencontainers.image.revision"] == $revision',
   ]) assert.ok(build?.run.includes(required), `missing platform build verification: ${required}`);
   assert.ok(steps.some((step) => step.uses?.includes("aquasecurity/trivy-action@")));
-  assert.equal(workflow.jobs.validate.env.BASELINE_IMAGE, "ghcr.io/mashiro0619/perpay:1.1.0");
-  const storage = steps.find(step => step.name === "Validate historical upgrade with the production temporary storage limits");
-  assert.ok(storage?.run.includes('docker pull --platform "linux/${ARCHITECTURE}" "$BASELINE_IMAGE"'));
-  assert.ok(storage?.run.includes("node scripts/validation/run-linux-validation.mjs --phase=storage"));
-  assert.ok(storage?.run.includes('--baseline-image="$BASELINE_IMAGE" --candidate-image="$IMAGE"'));
-  const storageEvidence = steps.find(step => step.name === "Preserve storage validation evidence");
-  assert.equal(storageEvidence?.if, "always()");
-  assert.equal(storageEvidence?.with.path, ".scratch/container-storage-validation/*/result.json");
+  const validation = steps.find(step => step.run?.includes("for baseline in 1.1.0 1.1.1; do"));
+  for (const required of [
+    'image="ghcr.io/mashiro0619/perpay:${baseline}"',
+    'docker pull --platform "linux/${ARCHITECTURE}" "$image"',
+    "for phase in upgrade storage; do",
+    'node scripts/validation/run-linux-validation.mjs --phase="$phase"',
+    '--baseline-image="$image" --baseline-version="$baseline" --candidate-image="$IMAGE"',
+  ]) assert.ok(validation?.run.includes(required), `missing upgrade validation: ${required}`);
+  assert.ok(steps.some(step => step.run?.includes('run-linux-validation.mjs --phase=recovery --candidate-image="$IMAGE"')));
+  const evidence = steps.find(step => step.name === "Preserve validation reports");
+  assert.equal(evidence?.if, "always()");
+  assert.equal(evidence?.with.path, ".scratch/linux-validation/*/result.json");
+  assert.equal(evidence?.with["include-hidden-files"], true);
+  assert.equal(evidence?.with["if-no-files-found"], "error");
   const smoke = steps.find(
     (step) => step.name === "Exercise Compose, backup, restore, and persistence",
   );
@@ -497,6 +503,11 @@ test("container validation is manual and exercises the real deployment lifecycle
     "compose_with_maintenance config --services | LC_ALL=C sort",
     "compose_with_maintenance config --images",
     "http://127.0.0.1:6190/healthz",
+    'docker pause "$app_container"',
+    "sleep 35",
+    'docker unpause "$app_container"',
+    "database_lease_recovered",
+    "{{.State.StartedAt}} {{.RestartCount}}",
     "node dist/backup/runner.js run-once",
     "node dist/backup/runner.js list-backups",
     "node dist/backup/runner.js probe",
