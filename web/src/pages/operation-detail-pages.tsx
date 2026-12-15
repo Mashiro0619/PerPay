@@ -105,7 +105,7 @@ export function MatchDetailPage() {
         siteId={siteId}
         mode="page"
         backTo={siteId ? scopedPath("/orders", siteId) : "/ledger?tab=matches"}
-        backLabel={siteId ? "返回订单" : "返回收款关联"}
+        backLabel={siteId ? "返回订单" : "返回关联列表"}
       />
     </PageShell>
   );

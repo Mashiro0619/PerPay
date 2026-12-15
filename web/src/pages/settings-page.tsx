@@ -18,6 +18,7 @@ import {
 import { cn } from "cn";
 import {
   api,
+  ApiError,
   queryClient,
   result,
   type AdminLoginSession,
@@ -192,11 +193,11 @@ const POLLING_PRESETS: ReadonlyArray<{
     label: "高频",
     values: {
       active_scan_interval_seconds: 5,
-      scan_interval_seconds: 120,
+      scan_interval_seconds: 30,
       minimum_scan_interval_seconds: 5,
       safety_lag_seconds: 10,
       timeout_milliseconds: 8_000,
-      maximum_success_age_seconds: 300,
+      maximum_success_age_seconds: 90,
     },
   },
   {
@@ -205,11 +206,11 @@ const POLLING_PRESETS: ReadonlyArray<{
     recommended: true,
     values: {
       active_scan_interval_seconds: 8,
-      scan_interval_seconds: 180,
+      scan_interval_seconds: 60,
       minimum_scan_interval_seconds: 8,
-      safety_lag_seconds: 15,
-      timeout_milliseconds: 10_000,
-      maximum_success_age_seconds: 420,
+      safety_lag_seconds: 10,
+      timeout_milliseconds: 8_000,
+      maximum_success_age_seconds: 120,
     },
   },
   {
@@ -217,14 +218,30 @@ const POLLING_PRESETS: ReadonlyArray<{
     label: "低频",
     values: {
       active_scan_interval_seconds: 15,
-      scan_interval_seconds: 300,
+      scan_interval_seconds: 180,
       minimum_scan_interval_seconds: 10,
-      safety_lag_seconds: 30,
-      timeout_milliseconds: 15_000,
-      maximum_success_age_seconds: 660,
+      safety_lag_seconds: 20,
+      timeout_milliseconds: 12_000,
+      maximum_success_age_seconds: 420,
     },
   },
 ];
+
+function matchPollingPreset(
+  value: Omit<CollectionPolicyRequest, "revision"> | null | undefined,
+): string | null {
+  if (!value) return null;
+  const hit = POLLING_PRESETS.find(
+    (p) =>
+      p.values.active_scan_interval_seconds === value.active_scan_interval_seconds &&
+      p.values.scan_interval_seconds === value.scan_interval_seconds &&
+      p.values.minimum_scan_interval_seconds === value.minimum_scan_interval_seconds &&
+      p.values.safety_lag_seconds === value.safety_lag_seconds &&
+      p.values.timeout_milliseconds === value.timeout_milliseconds &&
+      p.values.maximum_success_age_seconds === value.maximum_success_age_seconds,
+  );
+  return hit?.id ?? null;
+}
 
 const BACKUP_PRESETS = [
   { seconds: 21_600, label: "6 小时" },
@@ -743,9 +760,76 @@ function SecurityAndAccessSection({
     }
   };
 
+  const validateIpOrCidr = (raw: string): string | null => {
+    const trimmed = raw.trim();
+    if (!trimmed) return "请输入 IPv4 / IPv6 地址或 CIDR 网段。";
+    const slashIdx = trimmed.indexOf("/");
+    const hasPrefix = slashIdx !== -1;
+    if (hasPrefix && trimmed.indexOf("/", slashIdx + 1) !== -1) {
+      return "格式无效，请填写如 192.168.1.0/24、203.0.113.10 或 2001:db8::/32。";
+    }
+    const addr = hasPrefix ? trimmed.slice(0, slashIdx) : trimmed;
+    const prefixStr = hasPrefix ? trimmed.slice(slashIdx + 1) : null;
+    if (prefixStr !== null && !/^\d{1,3}$/.test(prefixStr)) {
+      return "掩码前缀必须为非负整数（IPv4 0–32，IPv6 0–128）。";
+    }
+    const isValidIpv4 = (ip: string) => {
+      const parts = ip.split(".");
+      if (parts.length !== 4) return false;
+      return parts.every((p) => /^\d{1,3}$/.test(p) && (p.length === 1 || !p.startsWith("0")) && Number(p) <= 255);
+    };
+    const isValidIpv6 = (ip: string) => {
+      if (!ip.includes(":")) return false;
+      const doubleColons = ip.split("::");
+      if (doubleColons.length > 2) return false;
+      const checkParts = (part: string) => {
+        if (!part) return 0;
+        const segments = part.split(":");
+        let count = 0;
+        for (let i = 0; i < segments.length; i += 1) {
+          const seg = segments[i]!;
+          if (i === segments.length - 1 && seg.includes(".")) {
+            if (!isValidIpv4(seg)) return -1;
+            count += 2;
+          } else if (/^[0-9a-fA-F]{1,4}$/.test(seg)) {
+            count += 1;
+          } else {
+            return -1;
+          }
+        }
+        return count;
+      };
+      if (doubleColons.length === 2) {
+        const left = checkParts(doubleColons[0]!);
+        const right = checkParts(doubleColons[1]!);
+        return left >= 0 && right >= 0 && left + right < 8;
+      }
+      return checkParts(ip) === 8;
+    };
+
+    if (isValidIpv4(addr)) {
+      if (prefixStr !== null && Number(prefixStr) > 32) {
+        return "IPv4 掩码前缀须在 0–32 之间。";
+      }
+      return null;
+    }
+    if (isValidIpv6(addr)) {
+      if (prefixStr !== null && Number(prefixStr) > 128) {
+        return "IPv6 掩码前缀须在 0–128 之间。";
+      }
+      return null;
+    }
+    return "请输入有效的 IPv4 / IPv6 地址或 CIDR 网段（如 203.0.113.10 或 192.168.1.0/24）。";
+  };
+
   const addCidr = (value: string) => {
     const trimmed = value.trim();
     if (!trimmed) return;
+    const formatErr = validateIpOrCidr(trimmed);
+    if (formatErr) {
+      setCidrHint(formatErr);
+      return;
+    }
     if (cidrs.includes(trimmed)) {
       setCidrHint(`规则 ${trimmed} 已存在于白名单中。`);
       return;
@@ -757,6 +841,13 @@ function SecurityAndAccessSection({
 
   const handleSaveIp = async () => {
     if (!accessData) return;
+    if (pendingCidr) {
+      const formatErr = validateIpOrCidr(pendingCidr);
+      if (formatErr) {
+        setCidrHint(formatErr);
+        return;
+      }
+    }
     const nextCidrs =
       pendingCidr && !cidrs.includes(pendingCidr) ? [...cidrs, pendingCidr] : cidrs;
     setIpSaving(true);
@@ -786,6 +877,9 @@ function SecurityAndAccessSection({
       setCidrHint(null);
       toast.add({ title: "访问白名单已保存", type: "success" });
     } catch (e) {
+      if (e instanceof ApiError && e.fields.cidrs) {
+        setCidrHint(e.fields.cidrs);
+      }
       toast.add({
         title: "保存失败",
         description: e instanceof Error ? e.message : undefined,
@@ -921,7 +1015,21 @@ function SecurityAndAccessSection({
             sessionsQuery.isPending || sessionsQuery.error ? (
               "活跃设备"
             ) : (
-              <span className="tabular-nums">活跃设备 · {sessions.length}</span>
+              <span className="flex flex-wrap items-center justify-between gap-1.5 tabular-nums">
+                活跃设备 · {sessions.length}
+                {!disabled && sessions.length > 0 && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    className="text-danger-foreground hover:bg-danger/40 hover:text-danger-foreground"
+                    disabled={revokeBusy !== null}
+                    onClick={() => setRevokeAllOpen(true)}
+                  >
+                    全部退出（含当前）
+                  </Button>
+                )}
+              </span>
             )
           }
           description="默认 30 分钟无操作自动退出，最长登录 12 小时。勾选「保持登录」后，最长 30 天，不因空闲退出。"
@@ -932,34 +1040,17 @@ function SecurityAndAccessSection({
             <ErrorState error={sessionsQuery.error} onRetry={() => void sessionsQuery.refetch()} />
           ) : (
             <div className="overflow-hidden rounded-lg border bg-card">
-              {!disabled && sessions.length > 0 && (
-                <div className="flex justify-end border-b border-border/70 bg-muted/35 px-4 py-2">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {otherCount > 0 && (
-                      <>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="xs"
-                          disabled={revokeBusy !== null}
-                          onClick={() => setRevokeOthersOpen(true)}
-                        >
-                          下线其他
-                        </Button>
-                        <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-border" />
-                      </>
-                    )}
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      className="text-danger-foreground hover:bg-danger/40 hover:text-danger-foreground"
-                      disabled={revokeBusy !== null}
-                      onClick={() => setRevokeAllOpen(true)}
-                    >
-                      全部退出（含当前）
-                    </Button>
-                  </div>
+              {!disabled && otherCount > 0 && (
+                <div className="flex justify-end border-b border-border/70 bg-muted/35 px-3 py-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={revokeBusy !== null}
+                    onClick={() => setRevokeOthersOpen(true)}
+                  >
+                    下线其他
+                  </Button>
                 </div>
               )}
               <div className="divide-y divide-border/70">
@@ -976,7 +1067,7 @@ function SecurityAndAccessSection({
                       key={sess.session_id}
                       className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
                     >
-                      <div className="flex min-w-0 items-start gap-3">
+                      <div className="flex min-w-0 max-w-full items-start gap-3">
                         <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
                           <DevIcon className="size-4" aria-hidden="true" />
                         </span>
@@ -989,22 +1080,15 @@ function SecurityAndAccessSection({
                               </Badge>
                             )}
                           </div>
-                          <div className="flex flex-col gap-0.5 text-xs text-muted-foreground tabular-nums sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-2">
-                            <div className="flex flex-wrap items-center gap-x-1.5">
-                              <span className="font-mono">{sess.ip_address ?? "未知 IP"}</span>
-                              <span aria-hidden="true" className="text-muted-foreground/50">
-                                ·
-                              </span>
-                              <span>活跃于 {sessionActivity(sess.last_seen_at)}</span>
+                          <Disclosure
+                            label={`活跃于 ${sessionActivity(sess.last_seen_at)}`}
+                            className="tabular-nums"
+                          >
+                            <div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
+                              <span className="font-mono wrap-anywhere">{sess.ip_address ?? "未知 IP"}</span>
+                              <span>到期时间 {preciseDateTime(sess.expires_at)}</span>
                             </div>
-                            <span
-                              aria-hidden="true"
-                              className="hidden text-muted-foreground/50 sm:inline"
-                            >
-                              ·
-                            </span>
-                            <span>当前到期时间 {preciseDateTime(sess.expires_at)}</span>
-                          </div>
+                          </Disclosure>
                         </div>
                       </div>
                       {!sess.is_current && !disabled && (
@@ -1036,7 +1120,7 @@ function SecurityAndAccessSection({
           description={
             accessData?.current_ip ? (
               <span className="wrap-anywhere">
-                仅限制管理后台，不影响收银台。当前出口 IP：
+                仅限制管理后台，不影响收银台。当前访问 IP：
                 <span className="font-mono">{accessData.current_ip}</span>
               </span>
             ) : (
@@ -1076,6 +1160,7 @@ function SecurityAndAccessSection({
                     <Input
                       value={newCidr}
                       disabled={ipLocked}
+                      aria-invalid={Boolean(cidrHint) || undefined}
                       onChange={(e) => {
                         setNewCidr(e.target.value);
                         if (cidrHint) setCidrHint(null);
@@ -1340,19 +1425,17 @@ function PollingAndDefaultsSection({
     return () => onDirtyChange(false);
   }, [dirty, disabled, onDirtyChange]);
 
-  const matchedPresetId = useMemo(() => {
-    if (!pollDraft) return null;
-    const hit = POLLING_PRESETS.find(
-      (p) =>
-        p.values.active_scan_interval_seconds === pollDraft.active_scan_interval_seconds &&
-        p.values.scan_interval_seconds === pollDraft.scan_interval_seconds &&
-        p.values.minimum_scan_interval_seconds === pollDraft.minimum_scan_interval_seconds &&
-        p.values.safety_lag_seconds === pollDraft.safety_lag_seconds &&
-        p.values.timeout_milliseconds === pollDraft.timeout_milliseconds &&
-        p.values.maximum_success_age_seconds === pollDraft.maximum_success_age_seconds,
-    );
-    return hit?.id ?? null;
-  }, [pollDraft]);
+  const matchedPresetId = useMemo(() => matchPollingPreset(pollDraft), [pollDraft]);
+  const savedPresetId = useMemo(() => {
+    if (!pollBase) return null;
+    try {
+      return matchPollingPreset(JSON.parse(pollBase) as Omit<CollectionPolicyRequest, "revision">);
+    } catch {
+      return null;
+    }
+  }, [pollBase]);
+  const customActive = matchedPresetId === null;
+  const customSavedCurrent = Boolean(pollBase) && savedPresetId === null;
 
   if (pollQuery.isPending || defaultsQuery.isPending) {
     return <Skeleton className="h-64 w-full rounded-xl" />;
@@ -1443,7 +1526,7 @@ function PollingAndDefaultsSection({
       <div className="flex flex-col">
         <SettingsSectionRow
           title="支付宝查账节奏"
-          description="有待付订单时会加快查账。付款确认还需等待支付宝更新账单。"
+          description="有待付订单时会加快查账，调整需保存后生效。付款确认还需等待支付宝更新账单。"
         >
           {pollQuery.error || !pollDraft ? (
             <ErrorState error={pollQuery.error} onRetry={() => void pollQuery.refetch()} />
@@ -1452,6 +1535,7 @@ function PollingAndDefaultsSection({
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                 {POLLING_PRESETS.map((preset) => {
                   const active = matchedPresetId === preset.id;
+                  const isSavedCurrent = savedPresetId === preset.id;
                   return (
                     <Button
                       key={preset.id}
@@ -1473,17 +1557,20 @@ function PollingAndDefaultsSection({
                       )}
                     >
                       <div className="flex w-full items-center justify-between gap-1.5">
-                        <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold">
-                          {preset.label}
+                        <span className="inline-flex min-w-0 items-center gap-1.5 text-[13px] font-semibold">
+                          <span>{preset.label}</span>
                           {preset.recommended && (
-                            <Badge variant="secondary" className="h-4 px-1.5 text-[10px] font-medium">
-                              推荐
-                            </Badge>
+                            <span className="text-[11px] font-normal text-muted-foreground">推荐</span>
                           )}
                         </span>
-                        {active && (
-                          <CheckIcon className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />
-                        )}
+                        {active ? (
+                          <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-foreground">
+                            <CheckIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                            <span>{pollDirty ? "待保存" : "当前"}</span>
+                          </span>
+                        ) : isSavedCurrent ? (
+                          <span className="shrink-0 text-[11px] text-muted-foreground">当前生效</span>
+                        ) : null}
                       </div>
                       <span className="font-mono text-[11px] text-foreground/80 tabular-nums">
                         待付 {preset.values.active_scan_interval_seconds} 秒 · 空闲 {preset.values.scan_interval_seconds} 秒
@@ -1498,8 +1585,28 @@ function PollingAndDefaultsSection({
 
               <Disclosure
                 variant="bordered"
-                label={matchedPresetId ? "自定义查账间隔" : "自定义查账间隔（当前）"}
-                hint={`待付 ${pollDraft.active_scan_interval_seconds} 秒 · 空闲 ${pollDraft.scan_interval_seconds} 秒 · 延迟 ${pollDraft.safety_lag_seconds} 秒`}
+                className={cn(
+                  customActive &&
+                    "border-foreground [&>[data-slot=collapsible-trigger]]:bg-accent [&>[data-slot=collapsible-trigger]]:text-accent-foreground [&>[data-slot=collapsible-trigger]]:hover:bg-accent/90",
+                )}
+                label={
+                  <span className="inline-flex items-center gap-2">
+                    <span>自定义查账间隔</span>
+                    {customActive ? (
+                      <span className="inline-flex items-center gap-1 text-xs font-medium text-foreground">
+                        <CheckIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                        <span>{pollDirty ? "待保存" : "当前"}</span>
+                      </span>
+                    ) : customSavedCurrent ? (
+                      <span className="text-xs font-normal text-muted-foreground">当前生效</span>
+                    ) : null}
+                  </span>
+                }
+                hint={
+                  <span className={cn(customActive && "text-foreground/80")}>
+                    待付 {pollDraft.active_scan_interval_seconds} 秒 · 空闲 {pollDraft.scan_interval_seconds} 秒 · 延迟 {pollDraft.safety_lag_seconds} 秒
+                  </span>
+                }
               >
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   {(
@@ -1572,6 +1679,11 @@ function PollingAndDefaultsSection({
                   </Field>
                 </div>
               </Disclosure>
+              {pollDirty && (
+                <p className="text-xs text-muted-foreground">
+                  已调整查账节奏，点击底部「保存更改」后生效。
+                </p>
+              )}
             </div>
           )}
         </SettingsSectionRow>
