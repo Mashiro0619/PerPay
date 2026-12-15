@@ -507,6 +507,7 @@ test("container validation is manual and exercises the real deployment lifecycle
     "sleep 35",
     'docker unpause "$app_container"',
     "database_lease_recovered",
+    '.Status == "healthy" and .Log[-1].ExitCode == 0 and .Log[-1].End != $previous',
     "{{.State.StartedAt}} {{.RestartCount}}",
     "node dist/backup/runner.js run-once",
     "node dist/backup/runner.js list-backups",

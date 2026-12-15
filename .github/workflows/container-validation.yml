@@ -176,7 +176,25 @@ jobs:
           compose exec -T app node -e \
             "fetch('http://127.0.0.1:6190/healthz').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"
           docker logs "$app_container" 2>&1 | grep 'database_lease_recovered' >/dev/null
+          # Compose gates backup on Docker's last probe, which may still reflect the pause.
+          health() { docker inspect --format '{{json .State.Health}}' "$app_container"; }
+          previous_probe="$(health | jq -r '.Log[-1].End')"
+          deadline=$((SECONDS + 90))
+          while :; do
+            state="$(health)"
+            if jq -e --arg previous "$previous_probe" \
+              '.Status == "healthy" and .Log[-1].ExitCode == 0 and .Log[-1].End != $previous' \
+              <<<"$state" >/dev/null; then
+              break
+            fi
+            if (( SECONDS >= deadline )); then
+              jq '{Status, FailingStreak, probes: [.Log[] | {Start, End, ExitCode}]}' <<<"$state"
+              exit 1
+            fi
+            sleep 2
+          done
           test "$(docker inspect --format '{{.State.StartedAt}} {{.RestartCount}}' "$app_container")" = "$before"
+          echo "Lease recovered without a restart. Docker health probe passed."
 
           instance_before="$(compose exec -T app node --input-type=module -e \
             "import {DatabaseSync} from 'node:sqlite';const db=new DatabaseSync('/data/perpay.sqlite3',{readOnly:true});try{console.log(db.prepare(\"SELECT value FROM system_metadata WHERE key = 'instance_id'\").get().value)}finally{db.close()}" | tr -d '\r')"
