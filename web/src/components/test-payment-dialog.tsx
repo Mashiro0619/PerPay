@@ -116,7 +116,8 @@ export function TestPaymentForm({
   const [nonce, setNonce] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [manualRefreshing, setManualRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [amountError, setAmountError] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [testPayment, setTestPayment] = useState<{ order: AdminTestPaymentOrder; scope: string | null } | null>(null);
   const lastTerminalRef = useRef<string | null>(null);
 
@@ -190,16 +191,17 @@ export function TestPaymentForm({
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
-    setError(null);
+    setAmountError(null);
+    setSubmitError(null);
     if (!selectedSite) {
-      setError("请先选择一个业务网站。");
+      setSubmitError("请先选择一个业务网站。");
       return;
     }
     let cents: number;
     try {
       cents = parseAmount(amountInput, 10_000);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "金额格式无效。");
+      setAmountError(err instanceof Error ? err.message : "金额格式无效。");
       return;
     }
 
@@ -212,7 +214,7 @@ export function TestPaymentForm({
       getOpKey.reset();
       await refreshOperationalData();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "创建测试订单失败。");
+      setSubmitError(err instanceof Error ? err.message : "创建测试订单失败。");
     } finally {
       setSubmitting(false);
       onSubmittingChange?.(false);
@@ -379,15 +381,21 @@ export function TestPaymentForm({
               </SelectGroup>
             </SelectContent>
           </Select>
-          {siteItems.length === 0 && (
-            <FieldDescription>请先创建业务网站。</FieldDescription>
+          {!sitesLoading && siteItems.length === 0 && !demoReadOnly && (
+            <FieldDescription>
+              {accounts.some((account) => account.enabled && account.configured) ? (
+                <Link to="/sites/new" onClick={onDone} className="underline underline-offset-4">新建业务网站</Link>
+              ) : (
+                <Link to="/accounts" onClick={onDone} className="underline underline-offset-4">先配置收款账号</Link>
+              )}
+            </FieldDescription>
           )}
           {targetSiteMissing && (
             <FieldError>无法加载该网站，请刷新或选择其他网站。</FieldError>
           )}
         </Field>
 
-        <Field data-invalid={Boolean(error) || undefined}>
+        <Field data-invalid={Boolean(amountError) || undefined}>
           <FieldLabel htmlFor={amountFieldId} className="tabular-nums">
             测试金额（¥0.01 – ¥100.00）
           </FieldLabel>
@@ -401,9 +409,9 @@ export function TestPaymentForm({
               value={amountInput}
               onChange={(event) => {
                 setAmountInput(event.target.value);
-                if (error) setError(null);
+                if (amountError) setAmountError(null);
               }}
-              aria-invalid={Boolean(error) || undefined}
+              aria-invalid={Boolean(amountError) || undefined}
               placeholder="0.01"
               className="font-mono tabular-nums"
               disabled={submitting || demoReadOnly}
@@ -421,16 +429,24 @@ export function TestPaymentForm({
                 disabled={submitting || demoReadOnly}
                 onClick={() => {
                   setAmountInput(preset);
-                  setError(null);
+                  setAmountError(null);
                 }}
               >
                 ¥{preset}
               </Button>
             ))}
           </div>
-          {error && <FieldError>{error}</FieldError>}
+          {amountError && <FieldError>{amountError}</FieldError>}
         </Field>
       </FieldGroup>
+
+      {submitError && (
+        <Alert variant="destructive">
+          <AlertCircleIcon aria-hidden="true" />
+          <AlertTitle>无法发起测试收款</AlertTitle>
+          <AlertDescription>{submitError}</AlertDescription>
+        </Alert>
+      )}
 
       {inDialog ? (
         <DialogFooter>

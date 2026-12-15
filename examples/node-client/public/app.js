@@ -17,7 +17,16 @@ const labels = { UNPAID: '未确认付款', CONFIRMED: '已确认付款', DISPUT
 const money = cents => cents == null ? '未知' : new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' }).format(cents / 100);
 function element(tag, text, className) { const node = document.createElement(tag); node.textContent = text; if (className) node.className = className; return node; }
 function report(text, error = false) { feedback.textContent = text; feedback.classList.toggle('is-error', error); feedback.setAttribute('role', error ? 'alert' : 'status'); }
-function newNumber() { document.querySelector('#merchant-no').value = 'DEMO-' + crypto.randomUUID().replaceAll('-', ''); }
+const merchantNo = document.querySelector('#merchant-no');
+function validateNumber() {
+  merchantNo.setCustomValidity(/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(merchantNo.value)
+    ? '' : '请以字母或数字开头，只使用字母、数字、点、下划线和连字符。');
+}
+merchantNo.addEventListener('input', validateNumber);
+function newNumber() {
+  merchantNo.value = 'DEMO-' + crypto.randomUUID().replaceAll('-', '');
+  validateNumber();
+}
 async function request(path, payload) {
   const response = await fetch(path, { cache: 'no-store', ...(payload === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json', 'x-demo-csrf': csrf }, body: JSON.stringify(payload) }) });
   const data = await response.json();
@@ -74,10 +83,12 @@ function renderOrders(orders, origin) {
         const link = element('a', '打开收银台'); link.href = url.href; link.target = '_blank'; link.rel = 'noreferrer'; actions.append(link);
       }
     }
+    const lookup = orderAction(order.merchant_order_no, 'refresh', '手动查单');
+    actions.append(lookup);
     if (!snapshot) {
+      lookup.classList.add('primary');
       actions.append(orderAction(order.merchant_order_no, 'retry', '按原参数重试'));
     }
-    actions.append(orderAction(order.merchant_order_no, 'refresh', '手动查单'));
     item.append(actions); container.append(item);
   }
   if (focus) Array.from(container.querySelectorAll('button')).find(button => button.dataset.order === focus.no && button.dataset.action === focus.action)?.focus();
@@ -107,9 +118,12 @@ async function refresh() {
   const signature = JSON.stringify(state.orders) + state.orders.map(order => Date.parse(order.snapshot?.expires_at) > Date.now()).join();
   if (signature !== ordersSignature) { renderOrders(state.orders, state.perpay_url); ordersSignature = signature; }
   if (JSON.stringify(state.events) !== eventsSignature) {
-    const list = document.querySelector('#events'); list.replaceChildren();
+    const list = document.querySelector('#events');
+    const empty = document.querySelector('#events-empty');
+    list.replaceChildren();
     for (const event of state.events) list.append(element('li', (labels[event.event_type] ?? event.event_type) + ' · ' + event.merchant_order_no + ' · 版本 ' + event.order_version + ' · ' + (event.disposition === 'reconfirmed' ? '争议后已重新确认' : labels[event.disposition] ?? event.disposition)));
-    if (!state.events.length) list.append(element('li', '尚未接到通知。', 'muted'));
+    list.hidden = !state.events.length;
+    if (empty) empty.hidden = Boolean(state.events.length);
     eventsSignature = JSON.stringify(state.events);
   }
   create.disabled = busy || Boolean(blocked);

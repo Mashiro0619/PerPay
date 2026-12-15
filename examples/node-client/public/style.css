@@ -19,13 +19,15 @@ a { color: #1d4ed8; text-underline-offset: 3px; }
 .workspace > section { min-width: 0; } .editor { background: #fff; border: 1px solid #e1e4ea; border-radius: 9px; padding: 22px; }
 form { display: flex; flex-direction: column; gap: 12px; margin-top: 20px; }
 label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 600; }
-input:not([type=checkbox]) { width: 100%; min-width: 0; padding: 9px 11px; min-height: 42px; border: 1px solid #b5bcc8; border-radius: 6px; color: #20232b; background: #fff; }
+input:not([type=checkbox]), #merchant-no { width: 100%; min-width: 0; padding: 9px 11px; min-height: 42px; border: 1px solid #b5bcc8; border-radius: 6px; color: #20232b; background: #fff; }
+.number-label { margin-bottom: -6px; }
+#merchant-no { field-sizing: content; resize: vertical; font: 16px/1.4 monospace; word-break: break-all; }
 input::placeholder { color: #626978; opacity: 1; }
 label.check { flex-direction: row; align-items: flex-start; font-weight: 400; margin: 8px 0; } input[type=checkbox] { width: 17px; height: 17px; flex-shrink: 0; accent-color: #2563eb; }
-#orders { margin-top: 18px; } .order { padding: 20px 0; border-bottom: 1px solid #d9dde5; } .order:first-child { border-top: 1px solid #d9dde5; }
+#orders { margin-top: 18px; } .order { padding: 20px 0; border-top: 1px solid #d9dde5; } .order:last-child { padding-bottom: 0; }
 .order h3 { font-size: 15px; margin: 0; overflow-wrap: anywhere; } .order p { font-size: 13px; margin-top: 5px; overflow-wrap: anywhere; }
 .order .id { font-size: 11px; color: #626978; } .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 14px; } .actions button, .actions a { font-size: 12px; }
 .empty { padding: 36px 0; color: #626978; text-align: center; font-size: 14px; }
-.events { margin-top: 36px; border-top: 1px solid #d9dde5; padding-top: 24px; } .events ol { padding-left: 24px; } .events li { margin: 8px 0; font-size: 13px; overflow-wrap: anywhere; }
+.events { margin-top: 36px; border-top: 1px solid #d9dde5; padding-top: 24px; } .events-empty { margin-top: 12px; font-size: 13px; } .events ol { margin: 12px 0 0; padding-left: 24px; } .events li { margin: 8px 0; font-size: 13px; overflow-wrap: anywhere; }
 footer { margin-top: 36px; padding-top: 16px; color: #626978; border-top: 1px solid #d9dde5; font-size: 12px; }
 @media (max-width: 760px) { body { padding: 20px 16px; } .page-heading { align-items: flex-start; flex-direction: column; } .workspace { grid-template-columns: minmax(0, 1fr); gap: 28px; } h1 { font-size: 23px; } input:not([type=checkbox]) { font-size: 16px; } }

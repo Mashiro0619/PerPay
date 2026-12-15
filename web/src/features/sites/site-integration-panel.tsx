@@ -11,7 +11,7 @@ import {
   RefreshCwIcon,
 } from "lucide-react";
 import { cn } from "cn";
-import { api, queryClient, result, type Site } from "@/api/client";
+import { api, ApiError, queryClient, result, type Site } from "@/api/client";
 import {
   exportSiteIntegration,
   getSiteEpay,
@@ -49,6 +49,7 @@ import {
 } from "@/components/ui/dialog";
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
@@ -151,15 +152,10 @@ const PRIVATE_CONTENT = {
 
 // Build the shareable file from placeholders only. It never receives a site or its credentials.
 function integrationTemplate(protocol: IntegrationProtocol): string {
-  const lines = [
-    `PAYMENT_PROTOCOL=${protocol}`,
-    "DEMO_NOTIFY_URL=<YOUR_NOTIFY_URL>",
-    "DEMO_RETURN_URL=",
-    "DEMO_PORT=6196",
-    `DEMO_DATA_DIR=./data/demo-${protocol}`,
-  ];
+  const lines: string[] = [];
   if (protocol === "native") {
     lines.push(
+      "# 业务后端接入配置（必填）",
       "PERPAY_URL=<YOUR_PERPAY_URL>",
       "PERPAY_CLIENT_ID=<YOUR_CLIENT_ID>",
       "PERPAY_API_SECRET=<YOUR_API_SECRET>",
@@ -174,7 +170,11 @@ function integrationTemplate(protocol: IntegrationProtocol): string {
       "# X-PerPay-Signature",
     );
   } else {
-    lines.push("EPAY_URL=<YOUR_EPAY_URL>/", "EPAY_PID=<YOUR_EPAY_PID>");
+    lines.push(
+      "# 易支付商户接入配置（必填）",
+      "EPAY_URL=<YOUR_EPAY_URL>/",
+      "EPAY_PID=<YOUR_EPAY_PID>",
+    );
     if (protocol === "epay_v1") {
       lines.push("EPAY_V1_KEY=<YOUR_EPAY_V1_KEY>");
     } else {
@@ -184,6 +184,15 @@ function integrationTemplate(protocol: IntegrationProtocol): string {
       );
     }
   }
+  lines.push(
+    "",
+    "# 以下为官方 Node.js 联调示例（examples/node-client）专用变量，接入自有后端可忽略",
+    `PAYMENT_PROTOCOL=${protocol}`,
+    "DEMO_NOTIFY_URL=<YOUR_NOTIFY_URL>",
+    "DEMO_RETURN_URL=",
+    "DEMO_PORT=6196",
+    `DEMO_DATA_DIR=./data/demo-${protocol}`,
+  );
   return lines.join("\n") + "\n";
 }
 
@@ -258,11 +267,16 @@ export function SiteIntegrationPanel({
     queryFn: ({ signal }) => getSiteEpay(site.client_id, signal),
   });
 
-  const epay = epayQuery.data;
+  const epayAccessLost =
+    epayQuery.error instanceof ApiError &&
+    (epayQuery.error.status === 401 || epayQuery.error.status === 403);
+  const epay = epayAccessLost ? undefined : epayQuery.data;
   const publicClientId = site.api_client_id ?? site.client_id;
   const gatewayOrigin = epay?.public_origin?.replace(/\/$/, "") || window.location.origin;
   const hasNotifyOrigin = Boolean(site.configuration.notification_origin?.trim());
   const hasAccounts = (site.configuration.collection?.accounts.length ?? 0) > 0;
+  const missingNativeWebhookSecret =
+    protocol === "native" && site.configuration.notifications_enabled && !site.secrets.webhook_secret;
   const activeProtocolEnabled =
     protocol === "native" ||
     (protocol === "epay_v1" ? Boolean(epay?.v1_enabled) : Boolean(epay?.v2_enabled));
@@ -523,6 +537,7 @@ export function SiteIntegrationPanel({
           size="sm"
           spacing={0}
           aria-label="选择接入协议"
+          className="max-w-full max-[22rem]:w-full"
         >
           {PROTOCOL_OPTIONS.map((opt) => {
             const enabled =
@@ -532,7 +547,7 @@ export function SiteIntegrationPanel({
                   ? Boolean(epay?.v1_enabled)
                   : Boolean(epay?.v2_enabled);
             return (
-              <ToggleGroupItem key={opt.value} value={opt.value} className="gap-1.5 px-3">
+              <ToggleGroupItem key={opt.value} value={opt.value} className="gap-1.5 px-3 max-[22rem]:h-auto max-[22rem]:min-h-7 max-[22rem]:min-w-0 max-[22rem]:flex-1 max-[22rem]:gap-1 max-[22rem]:px-1! max-[22rem]:py-1 max-[22rem]:whitespace-normal max-[18rem]:text-[5vw]">
                 <span
                   aria-hidden="true"
                   className={cn(
@@ -560,37 +575,50 @@ export function SiteIntegrationPanel({
 
       {/* Setup readiness strip */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/25 px-4 py-2.5 text-xs">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
-          <span className="inline-flex items-center gap-1.5 text-foreground">
+        <div className="grid w-full grid-cols-2 gap-x-3 gap-y-1.5 max-[18rem]:grid-cols-1 sm:flex sm:w-auto sm:flex-wrap sm:items-center sm:gap-x-4">
+          <span className="inline-flex min-w-0 items-start gap-1.5 text-foreground">
             {site.configuration.accepting_orders ? (
-              <CheckCircle2Icon className="size-3.5 text-success-foreground" aria-hidden="true" />
+              <CheckCircle2Icon className="mt-0.5 size-3.5 shrink-0 text-success-foreground" aria-hidden="true" />
             ) : (
-              <AlertCircleIcon className="size-3.5 text-warning-foreground" aria-hidden="true" />
+              <AlertCircleIcon className="mt-0.5 size-3.5 shrink-0 text-warning-foreground" aria-hidden="true" />
             )}
-            {site.configuration.accepting_orders ? "接单中" : "已暂停接单"}
+            <span>{site.configuration.accepting_orders ? "接单中" : "已暂停接单"}</span>
           </span>
-          <span className="inline-flex items-center gap-1.5 text-foreground">
+          <span className="inline-flex min-w-0 items-start gap-1.5 text-foreground">
             {hasAccounts ? (
-              <CheckCircle2Icon className="size-3.5 text-success-foreground" aria-hidden="true" />
+              <CheckCircle2Icon className="mt-0.5 size-3.5 shrink-0 text-success-foreground" aria-hidden="true" />
             ) : (
-              <AlertCircleIcon className="size-3.5 text-warning-foreground" aria-hidden="true" />
+              <AlertCircleIcon className="mt-0.5 size-3.5 shrink-0 text-warning-foreground" aria-hidden="true" />
             )}
-            {hasAccounts
-              ? `已绑定 ${site.configuration.collection?.accounts.length ?? 0} 个收款账号`
-              : "未绑定收款账号"}
+            <span>
+              {hasAccounts
+                ? `已绑定 ${site.configuration.collection?.accounts.length ?? 0} 个收款账号`
+                : "未绑定收款账号"}
+            </span>
           </span>
-          <span className="inline-flex items-center gap-1.5 text-foreground">
+          <span className="inline-flex min-w-0 items-start gap-1.5 text-foreground">
             {hasNotifyOrigin ? (
-              <CheckCircle2Icon className="size-3.5 text-success-foreground" aria-hidden="true" />
+              <CheckCircle2Icon className="mt-0.5 size-3.5 shrink-0 text-success-foreground" aria-hidden="true" />
             ) : (
-              <AlertCircleIcon className="size-3.5 text-warning-foreground" aria-hidden="true" />
+              <AlertCircleIcon className="mt-0.5 size-3.5 shrink-0 text-warning-foreground" aria-hidden="true" />
             )}
-            {hasNotifyOrigin ? "回调域名已配置" : "未配置回调域名"}
+            <span>{hasNotifyOrigin ? "回调域名已配置" : "未配置回调域名"}</span>
           </span>
-          <span className="inline-flex items-center gap-1.5">
-            {protocol === "native" && site.configuration.notifications_enabled && !site.secrets.webhook_secret
-              ? "已开通知但尚未生成原生回调密钥"
-              : site.configuration.notifications_enabled ? "回调通知已开启" : "回调通知未开启"}
+          <span className="inline-flex min-w-0 items-start gap-1.5 text-foreground">
+            {missingNativeWebhookSecret ? (
+              <AlertCircleIcon className="mt-0.5 size-3.5 shrink-0 text-warning-foreground" aria-hidden="true" />
+            ) : site.configuration.notifications_enabled ? (
+              <CheckCircle2Icon className="mt-0.5 size-3.5 shrink-0 text-success-foreground" aria-hidden="true" />
+            ) : (
+              <AlertCircleIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+            )}
+            <span>
+              {missingNativeWebhookSecret
+                ? "已开通知但尚未生成原生回调密钥"
+                : site.configuration.notifications_enabled
+                  ? "回调通知已开启"
+                  : "回调通知未开启"}
+            </span>
           </span>
         </div>
         {needsCallbackSetup && (
@@ -628,12 +656,24 @@ export function SiteIntegrationPanel({
               )}
             </div>
             <div className="pt-2">
-              <MetaRow label="API Client ID" value={<CopyText subtle value={publicClientId} />} />
+              <MetaRow
+                wrap
+                label="API Client ID"
+                value={<CopyText subtle wrap value={publicClientId} className="text-right! leading-5" />}
+              />
               {site.api_client_id && site.api_client_id !== site.client_id && (
-                <MetaRow label="系统站点 ID" value={<CopyText subtle value={site.client_id} />} />
+                <MetaRow
+                  wrap
+                  label="系统站点 ID"
+                  value={<CopyText subtle wrap value={site.client_id} className="text-right! leading-5" />}
+                />
               )}
               {epay?.public_origin && (
-                <MetaRow label="网关地址" value={<CopyText subtle value={epay.public_origin} />} />
+                <MetaRow
+                  wrap
+                  label="网关地址"
+                  value={<CopyText subtle wrap value={epay.public_origin} className="text-right! leading-5" />}
+                />
               )}
             </div>
           </div>
@@ -686,7 +726,7 @@ export function SiteIntegrationPanel({
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3.5 sm:px-5">
-              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <div className="flex min-w-0 flex-1 basis-48 flex-col gap-0.5">
                 <span className="text-[13.5px] font-medium text-foreground">
                   回调通知密钥（Webhook）
                 </span>
@@ -696,7 +736,7 @@ export function SiteIntegrationPanel({
                 {site.webhook_key_id && (
                   <div className="mt-1 flex min-w-0 max-w-full items-center gap-1.5 text-xs text-muted-foreground">
                     <span className="shrink-0">Key ID：</span>
-                    <CopyText subtle value={site.webhook_key_id} label="Webhook Key ID" truncate />
+                    <CopyText subtle value={site.webhook_key_id} label="Webhook Key ID" truncate wrap />
                   </div>
                 )}
               </div>
@@ -766,9 +806,17 @@ export function SiteIntegrationPanel({
           </div>
           <div className="border-b border-border/70 px-5 py-3">
             {epay.public_origin && (
-              <MetaRow label="网关地址" value={<CopyText subtle value={epay.public_origin} />} />
+              <MetaRow
+                wrap
+                label="网关地址"
+                value={<CopyText subtle wrap value={epay.public_origin} className="text-right! leading-5" />}
+              />
             )}
-            <MetaRow label="商户 PID" value={<CopyText subtle value={epay.pid} />} />
+            <MetaRow
+              wrap
+              label="商户 PID"
+              value={<CopyText subtle wrap value={epay.pid} className="text-right! leading-5" />}
+            />
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5">
             <div className="flex items-center gap-2">
@@ -836,9 +884,17 @@ export function SiteIntegrationPanel({
           </div>
           <div className="border-b border-border/70 px-5 py-3">
             {epay.public_origin && (
-              <MetaRow label="网关地址" value={<CopyText subtle value={epay.public_origin} />} />
+              <MetaRow
+                wrap
+                label="网关地址"
+                value={<CopyText subtle wrap value={epay.public_origin} className="text-right! leading-5" />}
+              />
             )}
-            <MetaRow label="商户 PID" value={<CopyText subtle value={epay.pid} />} />
+            <MetaRow
+              wrap
+              label="商户 PID"
+              value={<CopyText subtle wrap value={epay.pid} className="text-right! leading-5" />}
+            />
           </div>
           <div className="divide-y divide-border/70">
             {(
@@ -1097,8 +1153,13 @@ export function SiteIntegrationPanel({
       <ConfirmDialog
         open={rotateTarget !== null}
         onOpenChange={(open) => !open && setRotateTarget(null)}
-        title={`${rotateTarget?.isInitial ? "生成" : "轮换"}${rotateTarget?.label ?? "密钥"}`}
+        title={(() => {
+          const verb = rotateTarget?.isInitial ? "生成" : "轮换";
+          const label = rotateTarget?.label ?? "密钥";
+          return `${verb}${/^[A-Za-z0-9]/.test(label) ? " " : ""}${label}`;
+        })()}
         description={rotateTarget ? rotationDescription(rotateTarget) : ""}
+        summary={<span>{site.configuration.name} · Client ID {shortId(publicClientId)}</span>}
         confirmLabel={rotateTarget?.isInitial ? "确认生成" : "确认轮换"}
         destructive={!rotateTarget?.isInitial}
         pending={busyKey !== null}
@@ -1110,8 +1171,9 @@ export function SiteIntegrationPanel({
           <DialogHeader className="min-w-0 pr-8">
             <DialogTitle className="leading-snug">修改公开 API Client ID</DialogTitle>
             <DialogDescription>
-              请同步更新业务后端的 Client ID。历史订单仍归属原站点（
-              <span className="font-mono">{shortId(site.client_id)}</span>）。
+              修改后请同步更新业务后端。历史订单仍归属「{site.configuration.name}」。
+              <span className="mt-2 block">当前 Client ID</span>
+              <span className="block font-mono text-xs text-balance break-all">{publicClientId}</span>
             </DialogDescription>
           </DialogHeader>
           <form
@@ -1123,14 +1185,22 @@ export function SiteIntegrationPanel({
           >
             <Field data-invalid={Boolean(renameError) || undefined}>
               <FieldLabel htmlFor="rename-cid">新的公开 Client ID</FieldLabel>
-              <Input
+              <Textarea
                 id="rename-cid"
                 value={nextApiClientId}
-                className="font-mono"
+                rows={2}
+                spellCheck={false}
+                autoCapitalize="none"
+                className="min-h-10 resize-none font-mono break-all"
+                onKeyDown={(e) => {
+                  if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+                  e.preventDefault();
+                  e.currentTarget.form?.requestSubmit();
+                }}
                 disabled={renaming}
                 aria-invalid={Boolean(renameError) || undefined}
                 onChange={(e) => {
-                  setNextApiClientId(e.target.value);
+                  setNextApiClientId(e.target.value.replace(/[\r\n]/g, ""));
                   if (renameError) setRenameError(null);
                 }}
               />

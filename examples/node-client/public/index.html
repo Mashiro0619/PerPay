@@ -18,7 +18,8 @@
       <section class="editor" aria-labelledby="create-heading">
         <h2 id="create-heading">新建订单</h2>
         <form id="order-form">
-          <label>商户单号<input name="merchant_order_no" id="merchant-no" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9._\-]*" autocomplete="off"></label>
+          <label for="merchant-no" class="number-label">商户单号</label>
+          <textarea name="merchant_order_no" id="merchant-no" required maxlength="64" rows="2" autocomplete="off" spellcheck="false" autocapitalize="none"></textarea>
           <p class="hint">重试时请保留原单号和参数。</p>
           <label>商品名称<input name="product_name" required maxlength="200" value="PerPay 接入演示"></label>
           <label>金额（0.01–100 元）<input name="amount" required inputmode="decimal" value="0.01" pattern="(0|[1-9][0-9]{0,2})(\.[0-9]{1,2})?"></label>
@@ -30,7 +31,7 @@
       </section>
       <section aria-labelledby="orders-heading"><div class="section-heading"><h2 id="orders-heading">本机订单记录</h2><span class="muted">最近 30 笔</span></div><p class="hint" id="lookup-hint">每 5 秒刷新本机记录。付款后状态未更新，请手动查单。</p><div id="orders"><p class="empty">暂无订单。</p></div></section>
     </div>
-    <section class="events" aria-labelledby="events-heading"><h2 id="events-heading">已验签通知</h2><p class="hint">回跳和手动查单不计入通知。可在 PerPay 后台「回调通知」核对回执。</p><ol id="events"><li class="muted">尚未接到通知。</li></ol></section>
+    <section class="events" aria-labelledby="events-heading"><h2 id="events-heading">已验签通知</h2><p class="hint">回跳和手动查单不计入通知。可在 PerPay 后台「回调通知」核对回执。</p><p id="events-empty" class="muted events-empty">尚未接到通知。</p><ol id="events" hidden></ol></section>
   </main>
   <footer>仅限本机使用。公网只转发通知和回跳路径，配置见示例目录的 README.md。</footer>
 </body>

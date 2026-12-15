@@ -200,7 +200,7 @@ describe("1.2.0 native protocol admin UI", () => {
     expect(screen.getByText(/已开通知但尚未生成原生回调密钥/)).toBeInTheDocument();
     const generateButtons = screen.getAllByRole("button", { name: "生成" });
     await user.click(generateButtons[0]!);
-    expect(await screen.findByText("生成API 签名密钥")).toBeInTheDocument();
+    expect(await screen.findByText("生成 API 签名密钥")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "确认生成" }));
     await waitFor(() => expect(initialApiRotateSpy).toHaveBeenCalledOnce());
     expect(await screen.findByText("initial-api-secret-value")).toBeInTheDocument();
