@@ -2542,6 +2542,7 @@ export type GetAdministratorSessionData = {
 };
 export type GetAdministratorSessionErrors = {
     401: ErrorEnvelope;
+    503: ErrorEnvelope;
 };
 export type GetAdministratorSessionError = GetAdministratorSessionErrors[keyof GetAdministratorSessionErrors];
 export type GetAdministratorSessionResponses = {

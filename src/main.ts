@@ -7,7 +7,9 @@ import { APP_VERSION } from "./version.ts";
 
 hardenProcessFileCreation();
 const config = loadConfig();
-const application = await createApplicationHost(config, maintenance => startApplication(config, maintenance));
+const leaseLost = Promise.withResolvers<void>();
+const application = await createApplicationHost(config, maintenance =>
+  startApplication(config, maintenance, leaseLost.resolve));
 let shuttingDown = false;
 const server = serve({ fetch: (request, environment) => application.fetch(request, environment as HttpBindings), hostname: config.host, port: config.port }, info => {
   console.log(JSON.stringify({ level: "info", event: "server_started", host: info.address, port: info.port, version: APP_VERSION }));
@@ -26,6 +28,13 @@ server.once("error", error => {
   void shutdown();
 });
 
+// The database has fenced all business access. Let the process supervisor
+// restart a clean instance, including after an in-process restore.
+void leaseLost.promise.then(() => {
+  process.exitCode = 1;
+  void shutdown();
+});
+
 async function shutdown(signal?: NodeJS.Signals): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
@@ -35,6 +44,10 @@ async function shutdown(signal?: NodeJS.Signals): Promise<void> {
     // progress readable until any in-flight maintenance job completes cleanly.
     application.beginShutdown();
     await application.maintenance.settled();
+    if (!signal && process.exitCode === 1) {
+      // Bound draining stalled HTTP connections only after maintenance has finished.
+      setTimeout(() => process.exit(1), 30_000).unref();
+    }
     try {
       await new Promise<void>((resolve, reject) => {
         server.close(error => error ? reject(error) : resolve());

@@ -107,7 +107,18 @@ import { configureTemporaryStorage, openIntegrityDatabase } from "./connection.t
 const SQLITE_TIMEOUT_MS = 5_000;
 const LEASE_TTL_MS = 30_000;
 const LEASE_HEARTBEAT_MS = 10_000;
+const LEASE_BUSY_RETRY_MS = [1_000, 2_000, 4_000] as const;
 const LEASE_KEY = 1;
+
+class LeaseOwnershipChanged extends Error {}
+
+/** The caller must not access business data until ownership is confirmed. */
+export class DatabaseLeaseUnavailable extends Error {}
+
+interface DatabaseOpenOptions {
+  readonly masterKey?: Uint8Array;
+  readonly onLeaseLost?: (() => void) | undefined;
+}
 
 export interface DatabaseHealth {
   readonly ok: boolean;
@@ -162,25 +173,32 @@ export class AppDatabase {
   readonly #databasePath: string;
   readonly #leaseToken: string;
   readonly #leaseHeartbeat: NodeJS.Timeout;
+  readonly #onLeaseLost: (() => void) | undefined;
+  readonly #file: { dev: bigint; ino: bigint };
+  #leaseRetry: NodeJS.Timeout | undefined;
+  #leaseRetries = 0;
   readonly #wallClockAnchorMs: number;
   readonly #monotonicAnchorMs: number;
   readonly #probeSchema = new HealthProbeCache<boolean>();
   #closed = false;
   #leaseLost = false;
-  #leaseConfirmedUntil = Date.now() + LEASE_TTL_MS;
+  #leaseConfirmedUntil: number;
 
-  private constructor(connection: DatabaseSync, databasePath: string, leaseToken: string) {
+  private constructor(connection: DatabaseSync, databasePath: string, leaseToken: string, options: DatabaseOpenOptions) {
     this.#connection = connection;
     this.#databasePath = databasePath;
     this.#leaseToken = leaseToken;
+    this.#onLeaseLost = options.onLeaseLost;
+    this.#file = statSync(databasePath, { bigint: true });
+    this.#leaseConfirmedUntil = this.#ownedExpiry();
     this.#wallClockAnchorMs = Date.now();
     this.#monotonicAnchorMs = performance.now();
-    this.#leaseHeartbeat = setInterval(() => this.#renewLease(), LEASE_HEARTBEAT_MS);
+    this.#leaseHeartbeat = setInterval(() => this.#heartbeat(), LEASE_HEARTBEAT_MS);
     this.#leaseHeartbeat.unref();
   }
 
   /** Opens the database, taking its lease and applying verified migrations. */
-  static async open(databasePath: string, _options: { readonly masterKey?: Uint8Array } = {}): Promise<AppDatabase> {
+  static async open(databasePath: string, options: DatabaseOpenOptions = {}): Promise<AppDatabase> {
     hardenProcessFileCreation();
     const resolvedPath = resolve(databasePath);
     ensurePrivateDirectory(dirname(resolvedPath));
@@ -233,7 +251,7 @@ export class AppDatabase {
       startupLeaseHeartbeat.assertHealthy();
       await startupLeaseHeartbeat.stop(true);
       startupLeaseHeartbeat = null;
-      return new AppDatabase(connection, resolvedPath, leaseToken);
+      return new AppDatabase(connection, resolvedPath, leaseToken, options);
     } catch (error) {
       if (startupLeaseHeartbeat !== null) {
         try {
@@ -352,9 +370,9 @@ export class AppDatabase {
       // A synchronous callback can still hold the write lock long enough for
       // the persisted lease to approach expiry. Renew while that lock is held
       // so no completed transaction is published with an expired lease.
-      renewLease(this.#connection, this.#leaseToken);
+      const expiresAt = renewLease(this.#connection, this.#leaseToken);
       this.#connection.exec("COMMIT");
-      this.#leaseConfirmedUntil = Date.now() + LEASE_TTL_MS;
+      this.#leaseConfirmedUntil = expiresAt;
       return result;
     } catch (error) {
       if (this.#connection.isTransaction) this.#connection.exec("ROLLBACK");
@@ -367,10 +385,10 @@ export class AppDatabase {
 
   /** Expensive integrity checks are explicit, rather than part of /readyz. */
   integrityCheck(): DatabaseIntegrity {
-    if (this.#closed) {
+    if (this.#closed || this.#leaseLost) {
       return {
         ok: false,
-        quickCheck: "database_closed",
+        quickCheck: this.#leaseLost ? "database_lease_lost" : "database_closed",
         foreignKeyViolations: -1,
         domainViolations: -1,
         schema: "error",
@@ -380,6 +398,7 @@ export class AppDatabase {
   }
 
   instanceId(): string {
+    this.assertAvailable();
     const row = this.#connection
       .prepare("SELECT value FROM system_metadata WHERE key = 'instance_id'")
       .get() as { value: string } | undefined;
@@ -395,9 +414,7 @@ export class AppDatabase {
   }
 
   async backupDetailed(targetPath: string): Promise<DatabaseBackup> {
-    if (this.#closed || this.#leaseLost) {
-      throw new Error("database is not available for backup");
-    }
+    this.assertAvailable();
     return createVerifiedDatabaseBackup(this.#connection, this.#databasePath, targetPath);
   }
 
@@ -407,58 +424,127 @@ export class AppDatabase {
     }
     this.#closed = true;
     clearInterval(this.#leaseHeartbeat);
+    clearTimeout(this.#leaseRetry);
     try {
-      releaseLease(this.#connection, this.#leaseToken);
+      if (!this.#leaseLost) releaseLease(this.#connection, this.#leaseToken);
     } finally {
       this.#connection.close();
     }
   }
 
-  #renewLease(): void {
-    if (this.#closed || this.#leaseLost) {
-      return;
-    }
+  #heartbeat(): void {
+    if (this.#closed || this.#leaseLost || this.#leaseRetry) return;
     try {
-      const nextExpiry = Date.now() + LEASE_TTL_MS;
-      const result = this.#connection
-        .prepare("UPDATE app_lease SET expires_at = ? WHERE lease_key = ? AND owner_token = ?")
-        .run(nextExpiry, LEASE_KEY, this.#leaseToken);
-      if (Number(result.changes) !== 1) {
-        this.#leaseLost = true;
-      } else {
-        this.#leaseConfirmedUntil = nextExpiry;
-      }
-    } catch (error) {
-      if (!isTransientSqliteBusyError(error) || Date.now() >= this.#leaseConfirmedUntil) {
-        this.#leaseLost = true;
-      }
+      this.assertAvailable(true);
+    } catch {
+      // Admission already recorded failures. A maintenance lock just pauses renewal.
     }
   }
 
-  private assertAvailable(): void {
-    if (this.#closed || this.#leaseLost) {
-      throw new Error(this.#leaseLost ? "database lease lost" : "database is closed");
+  #ownedExpiry(): number {
+    const lease = this.#connection
+      .prepare("SELECT owner_token, expires_at FROM app_lease WHERE lease_key = ?")
+      .get(LEASE_KEY) as LeaseRow | undefined;
+    if (!lease || lease.owner_token !== this.#leaseToken) {
+      throw new LeaseOwnershipChanged(lease ? "owner_changed" : "lease_missing");
     }
-    assertDatabaseMaintenanceIdle(this.#databasePath);
+    return Number(lease.expires_at);
+  }
+
+  #logLease(event: string, reason: string, retryMs?: number): void {
+    const now = Date.now();
+    console.error(JSON.stringify({
+      level: this.#leaseLost ? "error" : event === "database_lease_recovered" ? "info" : "warn",
+      event, reason, last_renewed_at_ms: this.#leaseConfirmedUntil - LEASE_TTL_MS,
+      expires_at_ms: this.#leaseConfirmedUntil, overdue_ms: Math.max(0, now - this.#leaseConfirmedUntil),
+      retry_ms: retryMs,
+    }));
+  }
+
+  #loseLease(reason: string): void {
+    if (this.#leaseLost) return;
+    this.#leaseLost = true;
+    clearInterval(this.#leaseHeartbeat);
+    clearTimeout(this.#leaseRetry);
+    this.#logLease("database_lease_lost", reason);
+    this.#onLeaseLost?.();
+  }
+
+  #leaseBusy(): void {
+    if (Date.now() < this.#leaseConfirmedUntil) {
+      this.#logLease("database_lease_busy", "sqlite_busy");
+      return;
+    }
+    const delay = LEASE_BUSY_RETRY_MS[this.#leaseRetries++];
+    if (delay === undefined) {
+      this.#loseLease("sqlite_busy_timeout");
+      return;
+    }
+    // While expired, only this timer retries. Incoming requests cannot exhaust
+    // the budget or repeatedly hold the event loop waiting on the same writer.
+    this.#logLease("database_lease_busy", "expired", delay);
+    this.#leaseRetry = setTimeout(() => {
+      this.#leaseRetry = undefined;
+      this.#heartbeat();
+    }, delay);
+    this.#leaseRetry.unref();
+  }
+
+  // Never use the startup acquisition path here: another instance may have
+  // taken over and subsequently stopped, leaving no row or an expired foreign row.
+  #extendOwnedLease(): number | null {
+    const db = this.#connection;
+    const ownTransaction = !db.isTransaction;
     try {
-      const lease = this.#connection
-        .prepare("SELECT owner_token, expires_at FROM app_lease WHERE lease_key = ?")
-        .get(LEASE_KEY) as LeaseRow | undefined;
-      if (
-        lease === undefined ||
-        lease.owner_token !== this.#leaseToken ||
-        Number(lease.expires_at) <= Date.now()
-      ) {
-        this.#leaseLost = true;
-        throw new Error("database lease lost");
+      if (ownTransaction) {
+        // A heartbeat must not block checkout for the normal five-second
+        // SQLite write timeout. Only the lease acquisition is non-blocking.
+        db.exec("PRAGMA busy_timeout = 0");
+        try { db.exec("BEGIN IMMEDIATE"); }
+        finally { db.exec(`PRAGMA busy_timeout = ${SQLITE_TIMEOUT_MS}`); }
       }
-      this.#leaseConfirmedUntil = Number(lease.expires_at);
+      if (hasDatabaseMaintenanceLock(this.#databasePath)) return null;
+      const file = statSync(this.#databasePath, { bigint: true });
+      if (file.dev !== this.#file.dev || file.ino !== this.#file.ino) {
+        throw new LeaseOwnershipChanged("database_replaced");
+      }
+      const expiresAt = renewLease(db, this.#leaseToken);
+      if (ownTransaction) db.exec("COMMIT");
+      return expiresAt;
+    } finally {
+      if (ownTransaction && db.isTransaction) db.exec("ROLLBACK");
+    }
+  }
+
+  private assertAvailable(heartbeat = false): void {
+    if (this.#leaseLost) throw new DatabaseLeaseUnavailable("database lease lost");
+    if (this.#closed) throw new Error("database is closed");
+    if (this.#leaseRetry) throw new DatabaseLeaseUnavailable("database lease renewal pending");
+    let renewed: number | null;
+    try {
+      if (hasDatabaseMaintenanceLock(this.#databasePath)) {
+        throw new DatabaseLeaseUnavailable("database maintenance is in progress");
+      }
+      const expiresAt = this.#ownedExpiry();
+      if (!this.#connection.isTransaction) this.#leaseConfirmedUntil = expiresAt;
+      if (!heartbeat && expiresAt > Date.now()) return;
+      renewed = this.#extendOwnedLease();
     } catch (error) {
-      if (error instanceof Error && error.message === "database lease lost") throw error;
-      if (!isTransientSqliteBusyError(error) || Date.now() >= this.#leaseConfirmedUntil) {
-        this.#leaseLost = true;
+      if (error instanceof DatabaseLeaseUnavailable) throw error;
+      if (error instanceof LeaseOwnershipChanged) {
+        this.#loseLease(error.message);
+        throw new DatabaseLeaseUnavailable("database lease lost", { cause: error });
       }
-      throw new Error("database lease could not be verified", { cause: error });
+      if (isTransientSqliteBusyError(error)) this.#leaseBusy();
+      else this.#loseLease("verification_failed");
+      throw new DatabaseLeaseUnavailable("database lease could not be verified", { cause: error });
+    }
+    if (renewed === null) throw new DatabaseLeaseUnavailable("database maintenance is in progress");
+    if (renewed <= Date.now()) throw new DatabaseLeaseUnavailable("database lease expired during renewal");
+    if (!this.#connection.isTransaction) {
+      if (this.#leaseConfirmedUntil <= Date.now()) this.#logLease("database_lease_recovered", "same_owner");
+      this.#leaseConfirmedUntil = renewed;
+      this.#leaseRetries = 0;
     }
   }
 }
@@ -467,7 +553,8 @@ function isTransientSqliteBusyError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
   const errcode = (error as { errcode?: unknown }).errcode;
   const message = error.message.toLowerCase();
-  return errcode === 5 || errcode === 6 || message.includes("database is locked") || message.includes("database is busy");
+  const primary = typeof errcode === "number" ? errcode & 0xff : undefined;
+  return primary === 5 || primary === 6 || message.includes("database is locked") || message.includes("database is busy");
 }
 
 function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
@@ -566,13 +653,15 @@ function releaseLease(connection: DatabaseSync, token: string): void {
   }
 }
 
-function renewLease(connection: DatabaseSync, token: string): void {
+function renewLease(connection: DatabaseSync, token: string): number {
+  const expiresAt = Date.now() + LEASE_TTL_MS;
   const result = connection
     .prepare("UPDATE app_lease SET expires_at = ? WHERE lease_key = ? AND owner_token = ?")
-    .run(Date.now() + LEASE_TTL_MS, LEASE_KEY, token);
+    .run(expiresAt, LEASE_KEY, token);
   if (Number(result.changes) !== 1) {
-    throw new Error("database lease ownership changed before commit");
+    throw new LeaseOwnershipChanged("owner_changed");
   }
+  return expiresAt;
 }
 
 interface ExpectedMigrationEntry {

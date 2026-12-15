@@ -17,6 +17,8 @@ info:
     `Site.client_id`. Signed business requests use the current public `Site.api_client_id`
     in their client ID header. The authenticated website status returns that public value
     as `client_id` and the stable management identity as `site_id`.
+    Database-backed requests can return HTTP 503 with `system_not_ready` and
+    `Retry-After` while the instance cannot verify its database lease.
 servers:
   - url: /
 tags:
@@ -1057,6 +1059,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/AdminSessionEnvelope'
         '401': { $ref: '#/components/responses/AdminUnauthorized' }
+        '503': { $ref: '#/components/responses/Unavailable' }
   /api/admin/v1/sessions:
     get:
       tags: [Admin Session]
