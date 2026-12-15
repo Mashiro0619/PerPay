@@ -263,7 +263,7 @@ test.describe("admin core flows & visual verification", () => {
     expect(errors).toEqual([]);
   });
 
-  test("toolbar controls keep exact 32px desktop and 36px mobile heights across list views", async ({
+  test("toolbar controls keep the same 32px height on desktop and mobile across list views", async ({
     page,
     manifest,
   }) => {
@@ -272,7 +272,7 @@ test.describe("admin core flows & visual verification", () => {
 
     for (const [label, width, expectedHeight] of [
       ["desktop", 1440, 32],
-      ["mobile", 390, 36],
+      ["mobile", 390, 32],
     ] as const) {
       await page.setViewportSize({ width, height: 900 });
       for (const path of listPaths) {
@@ -422,6 +422,18 @@ test.describe("admin core flows & visual verification", () => {
     await expect(workItems).toBeVisible();
     expect((await workItems.boundingBox())!.height).toBeLessThanOrEqual(26);
 
+    const range = page.getByRole("combobox", { name: /统计时间范围/ });
+    const metric = page.locator('[aria-description="切换统计指标"]');
+    await expect(range).toHaveCSS("height", "28px");
+    await expect(metric).toHaveCSS("height", "28px");
+    await expect(page.locator('[aria-label="切换图表样式"] button').first()).toHaveCSS("height", "28px");
+    await range.click();
+    const periods = page.getByRole("option");
+    await expect(periods).toHaveCount(3);
+    for (const option of await periods.all()) await expect(option).toHaveCSS("height", "28px");
+    await page.keyboard.press("Escape");
+    await expect(periods).toHaveCount(0);
+
     // 1. Overview: trend chart title is horizontal (never vertically crushed) and zero doc overflow
     const overviewCheck = await page.evaluate(() => {
       const heading = [...document.querySelectorAll('[data-slot="card-title"]')].find((el) =>
@@ -533,8 +545,15 @@ test("defaults and site checkout editors fill the viewport and return to their s
     await preview.getByRole("button", { name: "适应窗口" }).click();
     await page.keyboard.press("Escape");
     await expect(preview).toBeHidden();
+    await studio.getByRole("tab", { name: "素材" }).click();
+    await expect(studio.locator('input[type="file"]').first()).toBeAttached();
+    await expectWorkspace();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
     await page.setViewportSize({ width: 360, height: 800 });
     await expectWorkspace();
+    await studio.getByRole("tab", { name: "素材" }).click();
+    await expect(studio.locator('input[type="file"]').first()).toBeAttached();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
     await studio.getByRole("button", { name: "返回", exact: true }).click();
     await expect(studio).toBeHidden();
     await expect(page).toHaveURL(sourceUrl);
