@@ -13,7 +13,12 @@ import { cn } from "cn";
 import { refreshOperationalData, type WebhookAttempt } from "@/api/client";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { CopyText } from "@/components/copy-text";
-import { MetaRow, MobileBackLink, SectionBlock } from "@/components/detail-layout";
+import {
+  MetaRow,
+  MobileBackLink,
+  safeUrlOrigin,
+  SectionBlock,
+} from "@/components/detail-layout";
 import { Disclosure } from "@/components/disclosure";
 import { ErrorState } from "@/components/error-state";
 import { JsonDialog } from "@/components/json-dialog";
@@ -179,6 +184,12 @@ export function NotificationDetailView({
     (delivery.status === "DEAD_LETTER" || delivery.status === "RETRY_WAIT" || reminderIgnored);
   const formatLabel = WEBHOOK_FORMAT_LABEL[target.format] ?? target.format;
   const resolvedSite = target.site_name ?? siteName(target.api_client_id);
+  const isAcknowledged = delivery.status === "ACKNOWLEDGED";
+  const isDeadLetter = delivery.status === "DEAD_LETTER";
+  const nextAttemptLabel =
+    delivery.status === "RETRY_WAIT" && delivery.attempt_count > 0
+      ? "下次重试"
+      : "计划发送";
 
   const handleRetry = async () => {
     if (staleDelivery) return;
@@ -206,9 +217,9 @@ export function NotificationDetailView({
     try {
       const opId = getOpKey({ deliveryId: targetDeliveryId, reason });
       await redeliverWebhook(siteId, targetDeliveryId, { redelivery_id: opId, reason });
-      toast.add({ title: "已安排补发", type: "success" });
       setRedeliverOpen(false);
       getOpKey.reset();
+      toast.add({ title: "已安排补发", type: "success" });
       await refreshOperationalData();
     } catch (err) {
       toast.add({
@@ -252,6 +263,29 @@ export function NotificationDetailView({
 
   const payloadText = JSON.stringify(event.payload, null, 2);
 
+  const orderLinkButton = (
+    <Button
+      variant={isAcknowledged ? "default" : "outline"}
+      size="sm"
+      render={<DetailLink returnLabel="返回订单" to={scopedPath(`/orders/${encodeURIComponent(event.order_id)}`, siteId)} />}
+      nativeButton={false}
+    >
+      关联订单
+      <ChevronRightIcon data-icon="inline-end" aria-hidden="true" />
+    </Button>
+  );
+
+  const redeliverButton = canRedeliver && !demoReadOnly && (
+    <Button
+      variant={canRetry || isAcknowledged ? "outline" : "default"}
+      size="sm"
+      onClick={() => setRedeliverOpen(true)}
+    >
+      <SendIcon data-icon="inline-start" aria-hidden="true" />
+      补发通知
+    </Button>
+  );
+
   const actionControls = (
     <div className="flex shrink-0 flex-wrap items-center gap-2">
       {canRetry && !demoReadOnly && (
@@ -264,42 +298,34 @@ export function NotificationDetailView({
           立即重试
         </Button>
       )}
-      {canRedeliver && !demoReadOnly && (
-        <Button
-          variant={canRetry ? "outline" : "default"}
-          size="sm"
-          onClick={() => setRedeliverOpen(true)}
-        >
-          <SendIcon data-icon="inline-start" aria-hidden="true" />
-          补发通知
-        </Button>
-      )}
-      {canToggleReminder && (
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={toggling}
-          onClick={() => void toggleReminder()}
-        >
-          {toggling ? (
-            <Spinner data-icon="inline-start" aria-hidden="true" />
-          ) : reminderIgnored ? (
-            <EyeIcon data-icon="inline-start" aria-hidden="true" />
-          ) : (
-            <EyeOffIcon data-icon="inline-start" aria-hidden="true" />
+      {isAcknowledged ? (
+        <>
+          {orderLinkButton}
+          {redeliverButton}
+        </>
+      ) : (
+        <>
+          {redeliverButton}
+          {canToggleReminder && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={toggling}
+              onClick={() => void toggleReminder()}
+            >
+              {toggling ? (
+                <Spinner data-icon="inline-start" aria-hidden="true" />
+              ) : reminderIgnored ? (
+                <EyeIcon data-icon="inline-start" aria-hidden="true" />
+              ) : (
+                <EyeOffIcon data-icon="inline-start" aria-hidden="true" />
+              )}
+              {reminderIgnored ? "恢复提醒" : "忽略提醒"}
+            </Button>
           )}
-          {reminderIgnored ? "恢复提醒" : "忽略提醒"}
-        </Button>
+          {orderLinkButton}
+        </>
       )}
-      <Button
-        variant="outline"
-        size="sm"
-        render={<DetailLink returnLabel="返回订单" to={scopedPath(`/orders/${encodeURIComponent(event.order_id)}`, siteId)} />}
-        nativeButton={false}
-      >
-        关联订单
-        <ChevronRightIcon data-icon="inline-end" aria-hidden="true" />
-      </Button>
       <RawJsonMenu onInspectJson={() => setJsonOpen(true)} />
     </div>
   );
@@ -344,7 +370,11 @@ export function NotificationDetailView({
   const attemptsSection = (
     <SectionBlock
       title="投递记录"
-      description={<span className="tabular-nums">共 {delivery.attempt_count} 次</span>}
+      description={
+        <span className="tabular-nums">
+          共 {delivery.attempt_count} 次{isDeadLetter ? " · 已停止重试" : ""}
+        </span>
+      }
     >
       {attemptsQuery.isPending ? (
         <Skeleton className="h-20 w-full rounded-xl" />
@@ -356,7 +386,7 @@ export function NotificationDetailView({
         </div>
       ) : (
         <div className="divide-y divide-border/70 overflow-hidden rounded-lg border bg-card">
-          {attempts.map((a) => {
+          {[...attempts].sort((a, b) => b.attempt_number - a.attempt_number).map((a) => {
             const oMeta = WEBHOOK_OUTCOME_META[a.outcome] ?? {
               label: a.outcome,
               tone: "muted" as const,
@@ -452,7 +482,7 @@ export function NotificationDetailView({
   );
 
   const hasTopFacts = Boolean(
-    delivery.requested_by_type === "ADMIN" || delivery.last_error_code || delivery.reason,
+    isDeadLetter || delivery.requested_by_type === "ADMIN" || delivery.last_error_code || delivery.reason,
   );
 
   const metaCard = (
@@ -460,14 +490,31 @@ export function NotificationDetailView({
       {hasTopFacts && (
         <>
           <div className="flex flex-col">
+            {isDeadLetter && (
+              <MetaRow
+                label="最终状态"
+                value={<span className="font-medium text-danger-foreground">已停止重试</span>}
+              />
+            )}
             {delivery.requested_by_type === "ADMIN" && (
               <MetaRow label="触发来源" value="管理员补发" />
             )}
             {delivery.last_error_code && (
               <MetaRow
-                label="最近错误"
+                label={
+                  delivery.status === "LEASED" || delivery.status === "PENDING"
+                    ? "上次失败原因"
+                    : "最近错误"
+                }
                 value={
-                  <span className="text-danger-foreground" title={delivery.last_error_code}>
+                  <span
+                    className={
+                      delivery.status === "LEASED" || delivery.status === "PENDING"
+                        ? "text-muted-foreground"
+                        : "text-danger-foreground"
+                    }
+                    title={delivery.last_error_code}
+                  >
                     {failedHttp ? `商户接口返回 HTTP ${failedHttp}` : webhookErrorLabel(delivery.last_error_code)}
                   </span>
                 }
@@ -484,8 +531,8 @@ export function NotificationDetailView({
       )}
       <div className="flex flex-col">
         <MetaRow label="创建时间" value={preciseDateTime(delivery.created_at)} tabular />
-        {delivery.next_attempt_at && (
-          <MetaRow label="下次重试" value={preciseDateTime(delivery.next_attempt_at)} tabular />
+        {delivery.next_attempt_at && !isAcknowledged && !isDeadLetter && (
+          <MetaRow label={nextAttemptLabel} value={preciseDateTime(delivery.next_attempt_at)} tabular />
         )}
         {delivery.acknowledged_at && (
           <MetaRow label="送达时间" value={preciseDateTime(delivery.acknowledged_at)} tabular />
@@ -585,6 +632,7 @@ export function NotificationDetailView({
                     spec={statusMeta}
                     pulse={delivery.status === "PENDING" || delivery.status === "LEASED"}
                   />
+                  {isDeadLetter && <Badge variant="outline">已停止重试</Badge>}
                   {!detail.is_latest && <Badge variant="secondary">历史批次</Badge>}
                   {reminderIgnored && <Badge variant="secondary">已忽略提醒</Badge>}
                 </div>
@@ -616,6 +664,11 @@ export function NotificationDetailView({
                 size="xs"
                 pulse={delivery.status === "PENDING" || delivery.status === "LEASED"}
               />
+              {isDeadLetter && (
+                <Badge variant="outline" className="h-5 text-xs">
+                  已停止重试
+                </Badge>
+              )}
               <span className="text-xs text-muted-foreground">
                 {formatLabel} · {resolvedSite}
               </span>
@@ -647,6 +700,18 @@ export function NotificationDetailView({
         onOpenChange={setRedeliverOpen}
         title="补发回调通知"
         description="将向业务网站再次发送这条通知。请先确认商户不会重复发货或充值。"
+        summary={
+          <>
+            <span>{resolvedSite} · {webhookEventLabel(event.event_type)}</span>
+            <span className="font-mono text-xs">{payloadOrderNo ?? event.order_id}</span>
+            <span className="text-xs text-muted-foreground">
+              目标域名{" "}
+              <span className="font-mono text-foreground">
+                {target.allowed_origin?.trim() || safeUrlOrigin(target.target_url) || "—"}
+              </span>
+            </span>
+          </>
+        }
         confirmLabel="确认补发"
         pending={redelivering}
         reasonLabel="补发原因"

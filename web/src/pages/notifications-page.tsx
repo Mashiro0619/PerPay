@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { useSearchParams } from "react-router";
 import { CheckIcon, RefreshCwIcon, SendIcon } from "lucide-react";
 import { cn } from "cn";
 import {
@@ -9,8 +8,12 @@ import {
   type WebhookDeliverySummary,
 } from "@/api/client";
 import { ConfirmDialog } from "@/components/confirm-dialog";
-import { CopyText } from "@/components/copy-text";
-import { DataTable, type ColumnDef } from "@/components/data-table";
+import { CompactId, CopyText } from "@/components/copy-text";
+import {
+  DataTable,
+  ErrorPaginationBar,
+  type ColumnDef,
+} from "@/components/data-table";
 import { useDetailSelection } from "@/components/detail-navigation";
 import { DetailSheet } from "@/components/detail-sheet";
 import { ErrorState } from "@/components/error-state";
@@ -23,7 +26,7 @@ import {
 } from "@/components/page-toolbar";
 import { ToolbarDateRange } from "@/components/toolbar-date-range";
 import { SelectionBar } from "@/components/selection-bar";
-import { StatusPill } from "@/components/status-badge";
+import { StatusDot, StatusPill } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -32,6 +35,7 @@ import { useAuth } from "@/context/auth";
 import { useWorkspace } from "@/context/workspace";
 import { NotificationDetailView } from "@/features/notifications/notification-detail-view";
 import { useCursorPagination } from "@/hooks/use-cursor-pagination";
+import { useListSearchParams } from "@/hooks/use-list-search-params";
 import { useScrollFade } from "@/hooks/use-scroll-fade";
 import { compactDateTime, count, preciseDateTime, shortId } from "@/lib/format";
 import { useOperationKey } from "@/lib/idempotency";
@@ -132,8 +136,19 @@ function renderHttpResultCell(row: WebhookDeliverySummary) {
   );
 }
 
+const NOTIFY_PARAM_DEFAULTS = {
+  status: "ALL",
+  sort: "created_at",
+  dir: "desc",
+} as const;
+
 export function NotificationsPage() {
-  const [searchParams, setSearchParams] = useSearchParams();
+  const {
+    searchParams,
+    searchRef,
+    patchParams: patchSearchParams,
+    cancelPendingSearch,
+  } = useListSearchParams(NOTIFY_PARAM_DEFAULTS);
   const { demoReadOnly } = useAuth();
   const { siteId, sites, status: sysStatus, siteName } = useWorkspace();
   const getOpKey = useOperationKey();
@@ -167,20 +182,7 @@ export function NotificationsPage() {
   const globalQueue = !siteId && sysStatus?.webhook;
 
   const patchParams = (updates: Record<string, string | undefined>) => {
-    const next = new URLSearchParams(searchParams);
-    for (const [key, val] of Object.entries(updates)) {
-      if (
-        !val ||
-        val === "ALL" ||
-        (key === "sort" && val === "created_at") ||
-        (key === "dir" && val === "desc")
-      ) {
-        next.delete(key);
-      } else {
-        next.set(key, val);
-      }
-    }
-    setSearchParams(next, { replace: true });
+    patchSearchParams(updates);
     paging.reset();
     setSelected(new Set());
   };
@@ -257,10 +259,11 @@ export function NotificationsPage() {
     () => selectedRows.filter(isRetryableRow).map((r) => r.delivery_id),
     [selectedRows],
   );
-  const redeliverableIds = useMemo(
-    () => selectedRows.filter(isBatchRedeliverableRow).map((r) => r.delivery_id),
+  const redeliverableRows = useMemo(
+    () => selectedRows.filter(isBatchRedeliverableRow),
     [selectedRows],
   );
+  const redeliverableIds = redeliverableRows.map((row) => row.delivery_id);
 
   const handleBatchRetry = async () => {
     if (query.isPlaceholderData || retryableIds.length === 0) return;
@@ -337,7 +340,7 @@ export function NotificationsPage() {
         id: "order",
         header: "单号与事件",
         cell: (row) => {
-          const orderNo = row.order_summary?.merchant_order_no ?? shortId(row.event.order_id);
+          const orderNo = row.order_summary?.merchant_order_no ?? row.event.order_id;
           const showNonDefaultFormat = row.target.format !== "NATIVE_JSON_V1";
           const formatLabel = showNonDefaultFormat
             ? (WEBHOOK_FORMAT_LABEL[row.target.format] ?? row.target.format)
@@ -346,36 +349,36 @@ export function NotificationsPage() {
             ? (row.order_summary?.site_name ?? siteName(row.order_summary?.api_client_id))
             : null;
           return (
-            <div className="flex max-w-[360px] min-w-0 flex-col gap-0.5">
-              <div className="flex min-w-0 items-center gap-1.5">
+            <div className="flex w-0 min-w-full flex-col gap-0.5">
+              <div className="flex min-w-0 items-center">
                 <CopyText
                   subtle
-                  value={row.order_summary?.merchant_order_no ?? row.event.order_id}
-                  display={orderNo}
+                  value={orderNo}
+                  truncate="middle"
                   label="复制商户单号"
                   className="w-fit max-w-full font-medium text-foreground"
                 />
-                {!row.is_latest && (
-                  <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-[10.5px] text-muted-foreground">
-                    旧批次
+              </div>
+              <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
+                <span className="truncate">{webhookEventLabel(row.event.event_type)}</span>
+                {row.requested_by_type === "ADMIN" && (
+                  <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-[10.5px] leading-none text-muted-foreground">
+                    补发
                   </span>
                 )}
-                {row.requested_by_type === "ADMIN" && (
-                  <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-[10.5px] text-muted-foreground">
-                    补发
+                {!row.is_latest && (
+                  <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-[10.5px] leading-none text-muted-foreground">
+                    旧批次
                   </span>
                 )}
                 {row.redelivery_blocked_reason === "payment_confirmation_revoked" && (
                   <span
-                    className="shrink-0 rounded bg-warning/25 px-1.5 py-0.5 text-[10.5px] text-warning-foreground"
+                    className="shrink-0 rounded bg-warning/25 px-1.5 py-0.5 text-[10.5px] leading-none text-warning-foreground"
                     title="原收款确认已撤销，已禁止重试或补发"
                   >
-                    确认已撤销
+                    收款确认已撤销
                   </span>
                 )}
-              </div>
-              <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-                <span className="truncate">{webhookEventLabel(row.event.event_type)}</span>
                 {formatLabel && (
                   <>
                     <span
@@ -386,13 +389,7 @@ export function NotificationsPage() {
                   </>
                 )}
                 {siteLabel && (
-                  <>
-                    <span
-                      aria-hidden="true"
-                      className="inline-block size-0.5 shrink-0 rounded-full bg-muted-foreground/55"
-                    />
-                    <span className="truncate">{siteLabel}</span>
-                  </>
+                  <span title={siteLabel} className="max-w-full truncate border-l pl-1.5">{siteLabel}</span>
                 )}
               </span>
             </div>
@@ -421,7 +418,16 @@ export function NotificationsPage() {
         id: "result",
         header: "响应 / 错误",
         className: "w-[196px]",
-        cell: (row) => renderHttpResultCell(row),
+        cell: (row) => (
+          <>
+            {renderHttpResultCell(row)}
+            {effectiveStatus === "ALL" && row.status === "RETRY_WAIT" && row.next_attempt_at && (
+              <span title={preciseDateTime(row.next_attempt_at)} className="text-xs text-muted-foreground tabular-nums">
+                下次重试 {compactDateTime(row.next_attempt_at)}
+              </span>
+            )}
+          </>
+        ),
       },
       {
         id: "attempts",
@@ -493,16 +499,24 @@ export function NotificationsPage() {
         </TabsList>
       </Tabs>
       {globalQueue && !dirty && status === "ALL" && (
-        <p className="text-xs text-muted-foreground tabular-nums">
-          全部网站 · 最新批次失败 {count(globalQueue.dead_letters)}
-          {globalQueue.retry_wait_deliveries != null && ` · 等待重试 ${count(globalQueue.retry_wait_deliveries)}`}
-          {globalQueue.queued_deliveries != null && ` · 待发送 ${count(globalQueue.queued_deliveries)}`}
-          {globalQueue.leased_deliveries != null && ` · 发送中 ${count(globalQueue.leased_deliveries)}`}
+        <p className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground tabular-nums">
+          <span><span className="hidden sm:inline">全部网站 · </span>最新批次失败 {count(globalQueue.dead_letters)}</span>
+          {globalQueue.retry_wait_deliveries != null && <span>等待重试 {count(globalQueue.retry_wait_deliveries)}</span>}
+          {globalQueue.queued_deliveries != null && <span>待发送 {count(globalQueue.queued_deliveries)}</span>}
+          {globalQueue.leased_deliveries != null && <span>发送中 {count(globalQueue.leased_deliveries)}</span>}
+        </p>
+      )}
+      {status === "DEAD_LETTER" && !query.isPlaceholderData && !query.error && rows.some((row) => !row.is_latest) && (
+        <p className="flex flex-wrap gap-x-3 text-xs text-muted-foreground tabular-nums">
+          <span>本页失败 {count(rows.length)} 条</span>
+          {!demoReadOnly && <span>可批量补发 {count(rows.filter(isBatchRedeliverableRow).length)} 条</span>}
+          <span>旧批次 {count(rows.filter((row) => !row.is_latest).length)} 条</span>
         </p>
       )}
 
       <PageToolbar>
         <ToolbarSearch
+          searchRef={searchRef}
           value={q}
           onChange={(v) => patchParams({ q: v || undefined })}
           placeholder="搜索单号、回调地址或错误码…"
@@ -527,7 +541,7 @@ export function NotificationsPage() {
           type="button"
           variant={latestOnly ? "secondary" : "outline"}
           size="sm"
-          className="h-9 md:h-8"
+          className="h-8"
           aria-pressed={latestOnly}
           onClick={() => patchParams({ latest: latestOnly ? undefined : "1" })}
         >
@@ -536,22 +550,39 @@ export function NotificationsPage() {
         </Button>
         <ToolbarResetButton
           visible={dirty}
-          onReset={() =>
+          onReset={() => {
+            cancelPendingSearch();
             patchParams({
               latest: undefined,
               q: undefined,
               site: undefined,
               from: undefined,
               to: undefined,
-            })
-          }
+            });
+          }}
         />
       </PageToolbar>
 
       {query.isPlaceholderData && <p role="status" className="text-sm text-muted-foreground">正在筛选，暂时显示上次结果。</p>}
-      {query.error && <ErrorState error={query.error} onRetry={() => void query.refetch()} />}
+      {query.error && (
+        <ErrorState error={query.error} onRetry={() => void query.refetch()} />
+      )}
 
-      {!(query.error && rows.length === 0) && (
+      {query.error && rows.length === 0 ? (
+        <ErrorPaginationBar
+          hasPrev={paging.hasPrev}
+          pageNumber={paging.pageIndex}
+          loading={query.isFetching}
+          onPrev={() => {
+            setSelected(new Set());
+            paging.goPrev();
+          }}
+          onFirst={() => {
+            setSelected(new Set());
+            paging.reset();
+          }}
+        />
+      ) : (
         <DataTable
           tableLabel="回调通知列表"
           rows={rows}
@@ -572,8 +603,11 @@ export function NotificationsPage() {
             `选择 ${row.order_summary?.merchant_order_no ?? shortId(row.event.order_id)}，${webhookEventLabel(row.event.event_type)}，${preciseDateTime(row.created_at)}`
           }
           activeRowId={activeId}
+          isRowClickable={() => !query.isPlaceholderData}
           onRowClick={(r) => {
-            if (!query.isPlaceholderData) setActiveId(r.delivery_id);
+            if (query.isPlaceholderData) return;
+            cancelPendingSearch();
+            setActiveId(r.delivery_id);
           }}
           rowClassName="h-auto"
           cellClassName="h-auto py-2.5"
@@ -588,7 +622,8 @@ export function NotificationsPage() {
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() =>
+                onClick={() => {
+                  cancelPendingSearch();
                   patchParams({
                     latest: undefined,
                     status: undefined,
@@ -596,8 +631,8 @@ export function NotificationsPage() {
                     site: undefined,
                     from: undefined,
                     to: undefined,
-                  })
-                }
+                  });
+                }}
               >
                 重置筛选
               </Button>
@@ -605,7 +640,7 @@ export function NotificationsPage() {
           }
           pagination={{
             hasPrev: paging.hasPrev,
-            hasNext: Boolean(nextCursor),
+            hasNext: !query.isPlaceholderData && Boolean(nextCursor),
             pageNumber: paging.pageIndex,
             loading: query.isFetching,
             onPrev: () => {
@@ -631,85 +666,52 @@ export function NotificationsPage() {
               row.target.format !== "NATIVE_JSON_V1"
                 ? (WEBHOOK_FORMAT_LABEL[row.target.format] ?? row.target.format)
                 : null;
-            const errText = row.last_http_status && row.last_error_code === "http_status_not_ack"
-              ? null
-              : webhookErrorLabel(row.last_error_code);
+            const http = row.last_http_status;
+            const error = row.last_error_code && !(http && row.last_error_code === "http_status_not_ack")
+              ? webhookErrorLabel(row.last_error_code)
+              : null;
+            const site = !siteId && (row.order_summary?.site_name ?? siteName(row.order_summary?.api_client_id));
             return (
-              <div className="flex flex-col gap-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <span className="truncate font-mono text-sm font-medium">
-                      {row.order_summary?.merchant_order_no ?? shortId(row.event.order_id)}
-                    </span>
-                    {!row.is_latest && (
-                      <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-[10px] text-muted-foreground">
-                        旧批次
-                      </span>
-                    )}
-                    {row.redelivery_blocked_reason === "payment_confirmation_revoked" && (
-                      <span
-                        className="shrink-0 rounded bg-warning/25 px-1.5 py-0.5 text-[10px] text-warning-foreground"
-                        title="原收款确认已撤销，已禁止重试或补发"
-                      >
-                        确认已撤销
-                      </span>
-                    )}
-                  </div>
-                  <StatusPill
-                    spec={m}
-                    size="xs"
+              <div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground tabular-nums">
+                <div className="flex min-w-0 items-center justify-between gap-2">
+                  <CompactId
+                    value={row.order_summary?.merchant_order_no ?? row.event.order_id}
+                    className="font-medium text-foreground"
+                  />
+                  <StatusDot
+                    {...m}
+                    className="shrink-0 text-xs"
                     pulse={row.status === "PENDING" || row.status === "LEASED"}
                   />
                 </div>
-                <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                  <span className="truncate tabular-nums">
-                    {webhookEventLabel(row.event.event_type)}
-                    {formatLabel ? ` · ${formatLabel}` : ""} · {row.attempt_count} 次
-                  </span>
-                  {!siteId && (
-                    <span className="max-w-[110px] shrink-0 truncate">
-                      {row.order_summary?.site_name ?? siteName(row.order_summary?.api_client_id)}
+                <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+                  <span className="font-medium text-foreground">{webhookEventLabel(row.event.event_type)}</span>
+                  {row.requested_by_type === "ADMIN" && <span>补发</span>}
+                  {!row.is_latest && <span className="rounded bg-muted px-1">旧批次</span>}
+                  {row.redelivery_blocked_reason === "payment_confirmation_revoked" && (
+                    <span className="text-warning-foreground">收款确认已撤销</span>
+                  )}
+                  {formatLabel && <span>{formatLabel}</span>}
+                  {site && <span title={site} className="min-w-0 truncate border-l pl-1.5">{site}</span>}
+                </div>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span>尝试 {row.attempt_count} 次</span>
+                  {http != null && (
+                    <span className={cn("font-mono", http >= 400 ? "text-danger-foreground" : error && "text-warning-foreground")}>
+                      HTTP {http}
                     </span>
                   )}
-                </div>
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="flex min-w-0 items-center gap-1.5 truncate">
-                    {row.last_http_status !== null && row.last_http_status !== undefined && (
-                      <span
-                        className={cn(
-                          "shrink-0 font-mono tabular-nums",
-                          row.last_http_status >= 400
-                            ? "text-danger-foreground"
-                            : errText
-                              ? "text-warning-foreground"
-                              : "text-muted-foreground",
-                        )}
-                      >
-                        HTTP {row.last_http_status}
-                      </span>
-                    )}
-                    {errText && (
-                      <span
-                        className={cn(
-                          "truncate",
-                          row.status === "RETRY_WAIT"
-                            ? "text-warning-foreground"
-                            : "text-danger-foreground",
-                        )}
-                      >
-                        {errText}
-                      </span>
-                    )}
-                  </span>
-                  <span
-                    title={preciseDateTime(row.created_at)}
-                    className="ml-auto shrink-0 text-muted-foreground tabular-nums"
-                  >
+                  <span title={preciseDateTime(row.created_at)} className="ml-auto">
                     {compactDateTime(row.created_at)}
                   </span>
                 </div>
+                {error && (
+                  <span className={cn("wrap-anywhere", row.status === "RETRY_WAIT" ? "text-warning-foreground" : "text-danger-foreground")}>
+                    {error}
+                  </span>
+                )}
                 {row.status === "RETRY_WAIT" && row.next_attempt_at && (
-                  <span className="text-xs text-muted-foreground">下次重试 {preciseDateTime(row.next_attempt_at)}</span>
+                  <span title={preciseDateTime(row.next_attempt_at)}>下次重试 {preciseDateTime(row.next_attempt_at)}</span>
                 )}
               </div>
             );
@@ -774,6 +776,17 @@ export function NotificationsPage() {
             ? "所选通知均无法补发，请重新选择。"
             : "每条失败通知将新建一个批次。已撤销的收款通知会跳过，请确认商户不会重复处理。"
         }
+        summary={batchRedeliverOpen && redeliverableRows.length > 0 && (
+          <ul className="divide-y">
+            {redeliverableRows.map((row) => (
+              <li key={row.delivery_id} className="py-1.5 first:pt-0 last:pb-0">
+                {row.order_summary?.site_name ?? siteName(row.order_summary?.api_client_id)}
+                {" · "}{webhookEventLabel(row.event.event_type)}
+                <div className="font-mono text-xs">{row.order_summary?.merchant_order_no ?? row.event.order_id}</div>
+              </li>
+            ))}
+          </ul>
+        )}
         confirmLabel="确认补发"
         confirmDisabled={redeliverableIds.length === 0}
         pending={batchAction === "resend"}
@@ -785,17 +798,26 @@ export function NotificationsPage() {
       <DetailSheet
         open={activeId !== null}
         onOpenChange={(open) => !open && setActiveId(null)}
-        title={activeRow?.order_summary?.merchant_order_no ?? shortId(activeId)}
-        description={activeRow ? webhookEventLabel(activeRow.event.event_type) : undefined}
-        position={activeIndex >= 0 ? { current: activeIndex + 1, total: rows.length } : null}
+        title={activeRow ? webhookEventLabel(activeRow.event.event_type) : "通知详情"}
+        description={activeRow?.order_summary?.merchant_order_no ?? shortId(activeId)}
+        position={
+          !query.isPlaceholderData && activeIndex >= 0
+            ? { current: activeIndex + 1, total: rows.length }
+            : null
+        }
         fullPageTo={
           activeId ? scopedPath(`/notifications/${encodeURIComponent(activeId)}`, siteId) : undefined
         }
         scrollResetKey={activeId}
-        hasPrev={activeIndex > 0}
-        hasNext={activeIndex >= 0 && activeIndex < rows.length - 1}
-        onPrev={() => activeIndex > 0 && setActiveId(rows[activeIndex - 1]!.delivery_id)}
+        hasPrev={!query.isPlaceholderData && activeIndex > 0}
+        hasNext={!query.isPlaceholderData && activeIndex >= 0 && activeIndex < rows.length - 1}
+        onPrev={() =>
+          !query.isPlaceholderData &&
+          activeIndex > 0 &&
+          setActiveId(rows[activeIndex - 1]!.delivery_id)
+        }
         onNext={() =>
+          !query.isPlaceholderData &&
           activeIndex >= 0 &&
           activeIndex < rows.length - 1 &&
           setActiveId(rows[activeIndex + 1]!.delivery_id)

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { Link, useNavigate, useSearchParams } from "react-router";
+import { Link, useNavigate } from "react-router";
 import {
   ArrowUpRightIcon,
   ChevronDownIcon,
@@ -11,6 +11,7 @@ import {
   EyeOffIcon,
   InboxIcon,
   MoreHorizontalIcon,
+  SlidersHorizontalIcon,
 } from "lucide-react";
 import { cn } from "cn";
 import {
@@ -19,6 +20,7 @@ import {
   type AdminWorkItemTypeFilter,
 } from "@/api/client";
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import { ErrorPaginationBar } from "@/components/data-table";
 import { DetailLinks, useDetailSelection, useRelatedDetails } from "@/components/detail-navigation";
 import { DetailSheet } from "@/components/detail-sheet";
 import { ErrorState } from "@/components/error-state";
@@ -32,6 +34,7 @@ import {
   ToolbarSelect,
 } from "@/components/page-toolbar";
 import { SelectionBar } from "@/components/selection-bar";
+import { CompactId } from "@/components/copy-text";
 import { StatusPill } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -43,7 +46,9 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Kbd } from "@/components/ui/kbd";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -58,8 +63,10 @@ import {
   ExceptionDetailView,
 } from "@/features/reconciliation/reconciliation-views";
 import { useCursorPagination } from "@/hooks/use-cursor-pagination";
+import { useListSearchParams } from "@/hooks/use-list-search-params";
 import { useScrollFade } from "@/hooks/use-scroll-fade";
-import { compactDateTime, count, money, preciseDateTime, shortId } from "@/lib/format";
+import { compactDateTime, count, money, preciseDateTime } from "@/lib/format";
+import { settleBatch } from "@/lib/admin-batch";
 import { useOperationKey } from "@/lib/idempotency";
 import {
   CONFLICT_TYPE_LABEL,
@@ -146,9 +153,9 @@ function itemSummary(item: AdminWorkItem): {
   }
   const retrying = item.status === "RETRY_WAIT";
   const diagParts = [
-    retrying && !item.ended && item.next_attempt_at ? `下次重试 ${compactDateTime(item.next_attempt_at)}` : null,
     item.last_error_code ? webhookErrorLabel(item.last_error_code) : null,
     item.attempt_count > 0 ? `${item.attempt_count} 次` : null,
+    retrying && !item.ended && item.next_attempt_at ? `下次重试 ${compactDateTime(item.next_attempt_at)}` : null,
   ].filter(Boolean);
   return {
     title: `${item.ended ? "通知已结束" : retrying ? "通知待重试" : "通知失败"} · ${webhookEventLabel(item.event_type)}`,
@@ -160,9 +167,9 @@ function itemSummary(item: AdminWorkItem): {
 function itemRefText(item: AdminWorkItem): string {
   if (item.order_summary?.merchant_order_no) return item.order_summary.merchant_order_no;
   if (item.type === "LEDGER_CONFLICT" && item.external_event_id) {
-    return shortId(item.external_event_id);
+    return item.external_event_id;
   }
-  return shortId(item.resource_id);
+  return item.resource_id;
 }
 
 function itemScopeCaption(
@@ -241,12 +248,24 @@ function useDesktopSplit(): boolean {
   return matches;
 }
 
+const WORK_ITEM_PARAM_DEFAULTS = {
+  type: "ALL",
+  visibility: "ACTIVE",
+  sort: "priority",
+} as const;
+
 export function WorkItemsPage() {
   const navigate = useNavigate();
-  const [searchParams, setSearchParams] = useSearchParams();
+  const {
+    searchParams,
+    searchRef,
+    patchParams: patchSearchParams,
+    cancelPendingSearch,
+  } = useListSearchParams(WORK_ITEM_PARAM_DEFAULTS);
   const { demoReadOnly } = useAuth();
   const { siteId, sites, siteName, workItemsSummary, status } = useWorkspace();
   const getOpKey = useOperationKey();
+  const restoreKeys = useRef(new Map<string, { ignoredAt: string | null; id: string }>());
 
   const visibility = parseVisibility(searchParams.get("visibility"));
   const typeFilter = parseTypeFilter(searchParams.get("type"));
@@ -285,20 +304,7 @@ export function WorkItemsPage() {
   const currentCursor = paging.cursor;
 
   const patchParams = (updates: Record<string, string | undefined>) => {
-    const next = new URLSearchParams(searchParams);
-    for (const [k, v] of Object.entries(updates)) {
-      if (
-        !v ||
-        v === "ALL" ||
-        (k === "visibility" && v === "ACTIVE") ||
-        (k === "sort" && v === "priority")
-      ) {
-        next.delete(k);
-      } else {
-        next.set(k, v);
-      }
-    }
-    setSearchParams(next, { replace: true });
+    patchSearchParams(updates);
     paging.reset();
     setSelected(new Set());
     setIgnoreAllOpen(false);
@@ -491,22 +497,28 @@ export function WorkItemsPage() {
     return opts;
   }, [sites, siteFilters, siteName]);
 
-  const canSelect = !demoReadOnly && visibility === "ACTIVE";
-  const selectedRows = useMemo(
-    () => rows.filter((r) => selected.has(itemKey(r))),
-    [rows, selected],
+  const isSelectableRow = (row: AdminWorkItem) =>
+    visibility === "ACTIVE" || !row.ended;
+  const selectableRows = useMemo(
+    () => (demoReadOnly ? [] : rows.filter((r) => visibility === "ACTIVE" || !r.ended)),
+    [demoReadOnly, rows, visibility],
   );
-  const allSelected = canSelect && rows.length > 0 && selectedRows.length === rows.length;
+  const canSelect = !demoReadOnly && selectableRows.length > 0;
+  const selectedRows = useMemo(
+    () => selectableRows.filter((r) => selected.has(itemKey(r))),
+    [selectableRows, selected],
+  );
+  const allSelected = canSelect && selectableRows.length > 0 && selectedRows.length === selectableRows.length;
   const someSelected = canSelect && selectedRows.length > 0 && !allSelected;
 
   const toggleAll = () => {
-    if (!canSelect || isPlaceholder) return;
+    if (busy || !canSelect || isPlaceholder) return;
     if (allSelected) setSelected(new Set());
-    else setSelected(new Set(rows.map(itemKey)));
+    else setSelected(new Set(selectableRows.map(itemKey)));
   };
 
   const toggleOne = (key: string) => {
-    if (!canSelect || isPlaceholder) return;
+    if (busy || !canSelect || isPlaceholder) return;
     setSelected((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
@@ -614,6 +626,56 @@ export function WorkItemsPage() {
     }
   };
 
+  const handleRestoreSelected = async () => {
+    if (demoReadOnly || busy || isPlaceholder) return;
+    const targets = selectedRows.filter((r) => !r.ended);
+    if (targets.length === 0) return;
+
+    setBusyKey("batch-restore");
+    try {
+      const settled = await settleBatch(targets, async (item) => {
+        const key = itemKey(item);
+        const previous = restoreKeys.current.get(key);
+        const opId = previous && previous.ignoredAt === item.ignored_at ? previous.id : crypto.randomUUID();
+        restoreKeys.current.set(key, { ignoredAt: item.ignored_at, id: opId });
+        const { data } = await restoreWorkItem(siteId, item.type, item.resource_id, opId);
+        restoreKeys.current.delete(key);
+        return data.restored;
+      });
+      if (!settled) return;
+      const completed = new Set<string>();
+      let restored = 0;
+      for (const [index, entry] of settled.entries()) {
+        if (entry.status !== "fulfilled") continue;
+        completed.add(itemKey(targets[index]!));
+        if (entry.value) restored++;
+      }
+      const failed = targets.length - completed.size;
+      const unchanged = completed.size - restored;
+      const firstError = settled.find((entry) => entry.status === "rejected");
+      const summary = [
+        restored && `已恢复 ${restored} 条提醒`,
+        unchanged && `${unchanged} 条已在待处理中`,
+        failed && `${failed} 条恢复失败`,
+      ].filter(Boolean).join("，");
+      toast.add({
+        title: summary,
+        description: firstError?.reason instanceof Error ? firstError.reason.message : undefined,
+        type: failed ? (completed.size ? "warning" : "error") : restored ? "success" : "info",
+      });
+      setSelected((prev) => new Set([...prev].filter((key) => !completed.has(key))));
+      await refreshOperationalData();
+    } catch (err) {
+      toast.add({
+        title: "批量恢复失败",
+        description: err instanceof Error ? err.message : undefined,
+        type: "error",
+      });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const handleRestore = async (item: AdminWorkItem) => {
     if (demoReadOnly || busy || isPlaceholder) return;
     setBusyKey(itemKey(item));
@@ -624,8 +686,9 @@ export function WorkItemsPage() {
         type: item.type,
         id: item.resource_id,
       });
-      await restoreWorkItem(siteId, item.type, item.resource_id, opId);
-      toast.add({ title: "已恢复提醒", type: "success" });
+      const { data } = await restoreWorkItem(siteId, item.type, item.resource_id, opId);
+      restoreKeys.current.delete(itemKey(item));
+      toast.add(data.restored ? { title: "已恢复提醒", type: "success" } : { title: "提醒已在待处理中", type: "info" });
       getOpKey.reset();
       await refreshOperationalData();
     } catch (err) {
@@ -669,7 +732,7 @@ export function WorkItemsPage() {
           lastSplitIndexRef.current = prev;
           setSplitKey(itemKey(rows[prev]!));
         }
-      } else if (key === "x" && canSelect && splitItem) {
+      } else if (key === "x" && canSelect && splitItem && isSelectableRow(splitItem)) {
         event.preventDefault();
         actionsRef.current.toggleOne(itemKey(splitItem));
       } else if (key === "i" && !demoReadOnly && splitItem && !splitItem.ended) {
@@ -749,6 +812,8 @@ export function WorkItemsPage() {
       : null;
 
   const dirty = (!siteId && siteFilters.length > 0) || q !== "";
+  const showSiteFilter = !siteId && (siteOptions.length > 1 || siteFilters.length > 0);
+  const mobileMenuCount = (!siteId ? siteFilters.length : 0) + (sortBy !== "priority" ? 1 : 0);
   const hasPrev = paging.hasPrev;
   const hasNext = Boolean(nextCursor);
 
@@ -763,12 +828,24 @@ export function WorkItemsPage() {
         >
           <TabsList
             ref={tabScrollRef}
-            className="admin-scroll-fade flex-nowrap overflow-x-auto max-sm:grid max-sm:w-full max-sm:grid-cols-2 **:data-[slot=badge]:h-5 **:data-[slot=badge]:min-w-5 **:data-[slot=badge]:rounded-full **:data-[slot=badge]:px-1.5"
+            className={cn(
+              "admin-scroll-fade sm:flex-nowrap sm:overflow-x-auto **:data-[slot=badge]:h-5 **:data-[slot=badge]:min-w-5 **:data-[slot=badge]:rounded-full **:data-[slot=badge]:px-1.5",
+              visibleTypeTabs.length === 3
+                ? "max-sm:flex max-sm:w-full max-sm:flex-wrap"
+                : "max-sm:grid max-sm:w-full max-sm:grid-cols-2",
+            )}
           >
             {visibleTypeTabs.map((t) => {
               const badgeCount = tabCountFor(t.value);
               return (
-                <TabsTrigger key={t.value} value={t.value} className="shrink-0 px-1 text-xs sm:px-3 sm:text-sm">
+                <TabsTrigger
+                  key={t.value}
+                  value={t.value}
+                  className={cn(
+                    "shrink-0 px-2 text-xs sm:px-3 sm:text-sm",
+                    visibleTypeTabs.length === 3 && "max-sm:flex-auto",
+                  )}
+                >
                   <span>{t.label}</span>
                   {badgeCount !== null && badgeCount > 0 && (
                     <Badge
@@ -797,10 +874,10 @@ export function WorkItemsPage() {
             spacing={0}
             aria-label="切换待处理与已忽略"
           >
-            <ToggleGroupItem value="ACTIVE" className="h-9 px-3 md:h-8">
+            <ToggleGroupItem value="ACTIVE" className="h-8 px-3">
               待处理
             </ToggleGroupItem>
-            <ToggleGroupItem value="IGNORED" className="h-9 px-3 md:h-8">
+            <ToggleGroupItem value="IGNORED" className="h-8 px-3">
               已忽略
             </ToggleGroupItem>
           </ToggleGroup>
@@ -813,7 +890,7 @@ export function WorkItemsPage() {
                     variant="outline"
                     size="icon-sm"
                     className={TOOLBAR_CONTROL_CLS}
-                    disabled={busy || !canSelect || isPlaceholder || rows.length === 0}
+                    disabled={busy || visibility !== "ACTIVE" || isPlaceholder || rows.length === 0}
                     aria-label="待处理批量操作"
                   />
                 }
@@ -824,7 +901,10 @@ export function WorkItemsPage() {
                 <DropdownMenuGroup>
                   <DropdownMenuItem
                     variant="destructive"
-                    onClick={() => setIgnoreAllOpen(true)}
+                    onClick={() => {
+                      searchRef.current?.flush();
+                      setIgnoreAllOpen(true);
+                    }}
                   >
                     <EyeOffIcon aria-hidden="true" />
                     忽略当前筛选的全部提醒
@@ -837,40 +917,117 @@ export function WorkItemsPage() {
       </div>
 
       <PageToolbar>
-        <ToolbarSearch
-          value={q}
-          onChange={(v) => patchParams({ q: v || undefined })}
-          placeholder="搜索单号、流水或错误…"
-          ariaLabel="搜索待处理事项"
-        />
-        {!siteId && (
-          <MultiFacetedFilter
-            label="网站"
-            values={siteFilters}
-            options={siteOptions}
-            hideIfSingle
-            onChange={(vals) =>
-              patchParams({
-                site: serializeMultiSiteParam(vals),
-                type:
-                  vals.length > 0 && typeFilter === "LEDGER_CONFLICT"
-                    ? "ALL"
-                    : effectiveTypeFilter,
-              })
-            }
+        <div className="flex w-full min-w-0 items-center gap-2 sm:contents">
+          <ToolbarSearch
+            searchRef={searchRef}
+            value={q}
+            onChange={(v) => patchParams({ q: v || undefined })}
+            placeholder="搜索单号、流水或错误…"
+            ariaLabel="搜索待处理事项"
+            className="min-w-0 flex-1 sm:flex-none"
           />
+          <Popover>
+            <PopoverTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="outline"
+                  size={mobileMenuCount > 0 ? "default" : "icon-sm"}
+                  aria-label={showSiteFilter ? "筛选与排序" : "排序方式"}
+                  className={cn(
+                    TOOLBAR_CONTROL_CLS,
+                    "shrink-0 bg-background sm:hidden",
+                    mobileMenuCount > 0
+                      ? "gap-1.5 border-foreground/40 bg-accent/50 px-2.5 text-xs font-normal"
+                      : "w-9",
+                  )}
+                />
+              }
+            >
+              <SlidersHorizontalIcon className="size-4 text-muted-foreground" aria-hidden="true" />
+              {mobileMenuCount > 0 && (
+                <Badge
+                  variant="secondary"
+                  className="h-4.5 min-w-4.5 rounded-sm px-1 font-mono text-[11px] tabular-nums"
+                >
+                  {mobileMenuCount}
+                </Badge>
+              )}
+            </PopoverTrigger>
+            <PopoverContent align="end" className="w-72 p-3.5">
+              <FieldGroup className="gap-3">
+                {showSiteFilter && (
+                  <Field>
+                    <FieldLabel className="text-xs">网站</FieldLabel>
+                    <MultiFacetedFilter
+                      variant="field"
+                      label="网站"
+                      placeholder="全部网站"
+                      ariaLabel="按网站筛选"
+                      values={siteFilters}
+                      options={siteOptions}
+                      onChange={(vals) =>
+                        patchParams({
+                          site: serializeMultiSiteParam(vals),
+                          type:
+                            vals.length > 0 && typeFilter === "LEDGER_CONFLICT"
+                              ? "ALL"
+                              : effectiveTypeFilter,
+                        })
+                      }
+                    />
+                  </Field>
+                )}
+                <Field>
+                  <FieldLabel className="text-xs">排序方式</FieldLabel>
+                  <ToolbarSelect
+                    value={sortBy}
+                    onChange={(v) => patchParams({ sort: v })}
+                    items={sortOptions}
+                    ariaLabel="排序方式"
+                    className="w-full"
+                  />
+                </Field>
+              </FieldGroup>
+            </PopoverContent>
+          </Popover>
+        </div>
+        {!siteId && (
+          <div className="hidden sm:contents">
+            <MultiFacetedFilter
+              label="网站"
+              values={siteFilters}
+              options={siteOptions}
+              hideIfSingle
+              onChange={(vals) =>
+                patchParams({
+                  site: serializeMultiSiteParam(vals),
+                  type:
+                    vals.length > 0 && typeFilter === "LEDGER_CONFLICT"
+                      ? "ALL"
+                      : effectiveTypeFilter,
+                })
+              }
+            />
+          </div>
         )}
         <ToolbarResetButton
           visible={dirty}
-          onReset={() => patchParams({ site: undefined, q: undefined })}
+          onReset={() => {
+            cancelPendingSearch();
+            patchParams({ site: undefined, q: undefined });
+          }}
         />
-        <ToolbarSelect
-          value={sortBy}
-          onChange={(v) => patchParams({ sort: v })}
-          items={sortOptions}
-          ariaLabel="排序方式"
-          className="ml-auto"
-        />
+        <div className="hidden sm:contents">
+          <ToolbarSelect
+            value={sortBy}
+            onChange={(v) => patchParams({ sort: v })}
+            items={sortOptions}
+            ariaLabel="排序方式"
+            align="end"
+            className="ml-auto"
+          />
+        </div>
       </PageToolbar>
 
       {isPlaceholder && <p role="status" className="text-sm text-muted-foreground">正在筛选，暂时显示上次结果。</p>}
@@ -881,9 +1038,27 @@ export function WorkItemsPage() {
           <p className="text-xs text-muted-foreground">仅显示最近一次投递失败或等待重试的通知。</p>
         )
       )}
-      {query.error && <ErrorState error={query.error} onRetry={() => void query.refetch()} />}
+      {query.error && (
+        <ErrorState error={query.error} onRetry={() => void query.refetch()} />
+      )}
 
-      {(!query.error || rows.length > 0) && (
+      {query.error && rows.length === 0 ? (
+        <ErrorPaginationBar
+          hasPrev={paging.hasPrev}
+          pageNumber={paging.pageIndex}
+          loading={query.isFetching}
+          onPrev={() => {
+            setSelected(new Set());
+            setSplitKey(null);
+            paging.goPrev();
+          }}
+          onFirst={() => {
+            setSelected(new Set());
+            setSplitKey(null);
+            paging.reset();
+          }}
+        />
+      ) : (
         <>
           {!query.isPending && rows.length === 0 ? (
             <div className="flex min-h-[320px] flex-col items-center justify-center gap-2 rounded-lg border bg-card px-6 py-16 text-center">
@@ -951,9 +1126,10 @@ export function WorkItemsPage() {
                   variant="outline"
                   size="sm"
                   className="mt-2"
-                  onClick={() =>
-                    patchParams({ type: undefined, site: undefined, q: undefined })
-                  }
+                  onClick={() => {
+                    cancelPendingSearch();
+                    patchParams({ type: undefined, site: undefined, q: undefined });
+                  }}
                 >
                   重置筛选
                 </Button>
@@ -981,7 +1157,7 @@ export function WorkItemsPage() {
                         <Checkbox
                           checked={allSelected}
                           indeterminate={someSelected}
-                          disabled={query.isPending || isPlaceholder || rows.length === 0}
+                          disabled={busy || query.isPending || isPlaceholder || rows.length === 0}
                           onCheckedChange={toggleAll}
                           aria-label="全选当前页"
                         />
@@ -1007,7 +1183,8 @@ export function WorkItemsPage() {
                       : rows.map((row, idx) => {
                           const key = itemKey(row);
                           const active = splitKey === key;
-                          const checked = canSelect && selected.has(key);
+                          const rowSelectable = canSelect && isSelectableRow(row);
+                          const checked = rowSelectable && selected.has(key);
                           const summary = itemSummary(row);
                           const refText = itemRefText(row);
                           const scopeLabel = itemScopeCaption(row, siteId, siteName);
@@ -1030,8 +1207,8 @@ export function WorkItemsPage() {
                                 <div className="flex shrink-0 items-start pt-2.5 pr-2 pl-3">
                                   <Checkbox
                                     checked={checked}
-                                    disabled={isPlaceholder}
-                                    onCheckedChange={() => toggleOne(key)}
+                                    disabled={busy || isPlaceholder || !rowSelectable}
+                                    onCheckedChange={() => rowSelectable && toggleOne(key)}
                                     aria-label={`选择 ${summary.title} ${refText}`}
                                   />
                                 </div>
@@ -1046,6 +1223,8 @@ export function WorkItemsPage() {
                                 disabled={isPlaceholder}
                                 aria-current={active ? "true" : undefined}
                                 onClick={() => {
+                                  if (isPlaceholder) return;
+                                  cancelPendingSearch();
                                   lastSplitIndexRef.current = idx;
                                   setSplitKey(key);
                                 }}
@@ -1076,9 +1255,7 @@ export function WorkItemsPage() {
                                   ) : null}
                                 </span>
                                 <span className="flex items-center justify-between gap-2 pl-3 text-xs text-muted-foreground tabular-nums">
-                                  <span className="truncate font-mono text-[11.5px]">
-                                    {refText}
-                                  </span>
+                                  <CompactId value={refText} className="text-[11.5px]" />
                                   <span title={preciseDateTime(ts)} className="shrink-0 text-[11px]">
                                     {compactDateTime(ts)}
                                   </span>
@@ -1143,9 +1320,7 @@ export function WorkItemsPage() {
                             tone={itemSummary(splitItem).tone}
                             size="xs"
                           />
-                          <span className="truncate font-mono text-xs text-muted-foreground">
-                            {itemRefText(splitItem)}
-                          </span>
+                          <CompactId value={itemRefText(splitItem)} className="text-xs text-muted-foreground" />
                         </div>
                         <div className="flex shrink-0 items-center gap-1">
                           {splitIndex >= 0 && (
@@ -1301,18 +1476,18 @@ export function WorkItemsPage() {
               </div>
 
               {/* Mobile & narrower tablet card stack (< @4xl/main) */}
-              <div className="flex flex-col gap-2 @4xl/main:hidden">
+              <div className="flex flex-col divide-y overflow-hidden rounded-lg border bg-card @4xl/main:hidden">
                 {!query.isPending && canSelect && rows.length > 0 && (
-                  <div className="flex items-center justify-between gap-2 px-1 py-0.5 text-xs text-muted-foreground">
+                  <div className="flex items-center justify-between gap-2 bg-muted/30 px-2.5 py-2 text-xs text-muted-foreground">
                     <label className="inline-flex cursor-pointer items-center gap-2 select-none">
                       <Checkbox
                         checked={allSelected}
                         indeterminate={someSelected}
-                        disabled={isPlaceholder}
+                        disabled={busy || isPlaceholder}
                         onCheckedChange={toggleAll}
                         aria-label="全选当前页"
                       />
-                      <span className="tabular-nums">全选当前页（{rows.length}）</span>
+                      <span className="tabular-nums">全选当前页（{selectableRows.length}）</span>
                     </label>
                     {selectedRows.length > 0 && (
                       <span className="font-medium text-foreground tabular-nums">
@@ -1326,7 +1501,7 @@ export function WorkItemsPage() {
                   ? Array.from({ length: 4 }).map((_, idx) => (
                       <div
                         key={`mwsk-${idx}`}
-                        className="flex flex-col gap-2 rounded-lg border bg-card p-3.5"
+                        className="flex flex-col gap-2 p-3"
                       >
                         <Skeleton className="h-4 w-36" />
                         <Skeleton className="h-3.5 w-48" />
@@ -1334,7 +1509,8 @@ export function WorkItemsPage() {
                     ))
                   : rows.map((row, idx) => {
                       const key = itemKey(row);
-                      const checked = canSelect && selected.has(key);
+                      const rowSelectable = canSelect && isSelectableRow(row);
+                      const checked = rowSelectable && selected.has(key);
                       const s = itemSummary(row);
                       const refText = itemRefText(row);
                       const scopeLabel = itemScopeCaption(row, siteId, siteName);
@@ -1346,18 +1522,18 @@ export function WorkItemsPage() {
                         <div
                           key={key}
                           className={cn(
-                            "flex flex-col overflow-hidden rounded-lg border bg-card transition-colors",
-                            checked && "border-foreground/30 bg-muted/35",
+                            "flex flex-col transition-colors",
+                            checked && "bg-muted/50",
                             isPlaceholder && "opacity-60",
                           )}
                         >
                           <div className="flex items-stretch">
                             {canSelect && (
-                              <div className="flex shrink-0 items-start pt-3.5 pr-2.5 pl-3.5">
+                              <div className="flex w-9 shrink-0 items-start justify-center pt-3.5">
                                 <Checkbox
                                   checked={checked}
-                                  disabled={isPlaceholder}
-                                  onCheckedChange={() => toggleOne(key)}
+                                  disabled={busy || isPlaceholder || !rowSelectable}
+                                  onCheckedChange={() => rowSelectable && toggleOne(key)}
                                   aria-label={`选择 ${s.title} ${refText}`}
                                 />
                               </div>
@@ -1367,48 +1543,43 @@ export function WorkItemsPage() {
                               variant="ghost"
                               disabled={isPlaceholder}
                               onClick={() => {
+                                if (isPlaceholder) return;
+                                cancelPendingSearch();
                                 lastMobileIndexRef.current = idx;
                                 setMobileSheetKey(key);
                               }}
                               className={cn(
-                                "flex h-auto min-w-0 flex-1 flex-col items-stretch justify-start gap-1.5 rounded-none border-0 py-3 pr-3.5 text-left font-normal whitespace-normal hover:bg-muted/35 active:bg-muted/50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                                canSelect ? "pl-0" : "pl-3.5",
+                                "grid h-auto min-w-0 flex-1 grid-cols-1 items-center gap-x-2 gap-y-1 rounded-none border-0 py-3 pr-3 text-left text-xs font-normal whitespace-normal text-muted-foreground tabular-nums hover:bg-muted/35 active:bg-muted/50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring @min-[36rem]/main:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)_auto] @min-[36rem]/main:gap-x-5",
+                                canSelect ? "pl-0" : "pl-3",
                               )}
                             >
-                              <span className="flex items-center justify-between gap-2">
-                                <StatusPill
-                                  label={s.title}
-                                  tone={s.tone}
-                                  size="xs"
-                                  className="min-w-0 shrink [&>span:last-child]:truncate"
-                                />
-                                {amountCents !== null && (
-                                  <span className="shrink-0 text-sm font-semibold text-foreground tabular-nums">
-                                    应付 {money(amountCents)}
-                                  </span>
-                                )}
-                              </span>
-                              <span className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                                <span className="truncate font-mono">{refText}</span>
-                                {scopeLabel && (
-                                  <span className="max-w-[116px] shrink-0 truncate">
-                                    {scopeLabel}
-                                  </span>
-                                )}
-                              </span>
-                              <span className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                                <span className="truncate">{s.diag ?? ""}</span>
-                                <span className="ml-auto shrink-0 tabular-nums">
-                                  {visibility === "IGNORED"
-                                    ? `忽略于 ${compactDateTime(ts)}`
-                                    : compactDateTime(ts)}
+                              <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 @min-[36rem]/main:contents">
+                                <span className="col-start-1 row-start-1 flex min-w-0 grow basis-[7rem] items-center gap-1.5 text-sm font-medium text-foreground">
+                                  <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", TONE_DOT_CLS[s.tone])} />
+                                  <span className="wrap-anywhere">{s.title}</span>
                                 </span>
-                                {row.ended && (
-                                  <Badge variant="outline" className="text-xs">
-                                    已结束
-                                  </Badge>
+                                {amountCents !== null && (
+                                  <span className="col-start-3 row-start-1 ml-auto max-w-full text-right">
+                                    应付 <span className="text-sm font-semibold whitespace-nowrap text-foreground">{money(amountCents)}</span>
+                                  </span>
                                 )}
                               </span>
+                              <span className="col-span-full row-start-2 flex min-w-0 items-center justify-between gap-2 @min-[36rem]/main:contents">
+                                <CompactId value={refText} className="col-start-1 row-start-2" />
+                                <span
+                                  title={preciseDateTime(ts)}
+                                  className="col-start-3 row-start-2 shrink-0 text-right text-[11px] @min-[36rem]/main:text-xs"
+                                >
+                                  {visibility === "IGNORED" && "忽略于 "}{compactDateTime(ts)}
+                                </span>
+                              </span>
+                              {(scopeLabel || s.diag || row.ended) && (
+                                <span className="col-span-full flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 @min-[36rem]/main:col-span-1 @min-[36rem]/main:col-start-2 @min-[36rem]/main:row-span-2 @min-[36rem]/main:row-start-1 @min-[36rem]/main:flex-col @min-[36rem]/main:items-start">
+                                  {scopeLabel && <span title={scopeLabel} className="max-w-full truncate">{scopeLabel}</span>}
+                                  {s.diag && <span className="wrap-anywhere">{s.diag}</span>}
+                                  {row.ended && <Badge variant="outline" className="text-xs">已结束</Badge>}
+                                </span>
+                              )}
                             </Button>
                           </div>
                           {canRestoreRow && (
@@ -1478,19 +1649,35 @@ export function WorkItemsPage() {
         onClear={() => setSelected(new Set())}
         disabled={busy || isPlaceholder}
       >
-        <Button
-          type="button"
-          size="sm"
-          disabled={busy || isPlaceholder || selectedRows.length === 0}
-          onClick={() => void handleIgnoreSelected()}
-        >
-          {busy ? (
-            <Spinner data-icon="inline-start" aria-hidden="true" />
-          ) : (
-            <EyeOffIcon data-icon="inline-start" aria-hidden="true" />
-          )}
-          忽略已选
-        </Button>
+        {visibility === "ACTIVE" ? (
+          <Button
+            type="button"
+            size="sm"
+            disabled={busy || isPlaceholder || selectedRows.length === 0}
+            onClick={() => void handleIgnoreSelected()}
+          >
+            {busy ? (
+              <Spinner data-icon="inline-start" aria-hidden="true" />
+            ) : (
+              <EyeOffIcon data-icon="inline-start" aria-hidden="true" />
+            )}
+            忽略已选
+          </Button>
+        ) : (
+          <Button
+            type="button"
+            size="sm"
+            disabled={busy || isPlaceholder || selectedRows.length === 0}
+            onClick={() => void handleRestoreSelected()}
+          >
+            {busy ? (
+              <Spinner data-icon="inline-start" aria-hidden="true" />
+            ) : (
+              <EyeIcon data-icon="inline-start" aria-hidden="true" />
+            )}
+            恢复已选
+          </Button>
+        )}
       </SelectionBar>
 
       <ConfirmDialog
@@ -1509,8 +1696,8 @@ export function WorkItemsPage() {
         open={mobileItem !== null && !isPlaceholder}
         onOpenChange={(open) => !open && setMobileSheetKey(null)}
         scrollResetKey={mobileSheetKey}
-        title={mobileItem ? itemSummary(mobileItem).title : splitItem ? itemSummary(splitItem).title : "待处理"}
-        description={mobileItem ? itemRefText(mobileItem) : undefined}
+        title={mobileItem?.type === "LEDGER_CONFLICT" ? "账本冲突" : mobileItem ? itemSummary(mobileItem).title : splitItem ? itemSummary(splitItem).title : "待处理"}
+        description={mobileItem && mobileItem.type !== "LEDGER_CONFLICT" ? itemRefText(mobileItem) : undefined}
         position={
           mobileIndex >= 0 ? { current: mobileIndex + 1, total: rows.length } : null
         }
