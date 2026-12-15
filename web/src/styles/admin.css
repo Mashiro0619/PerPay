@@ -8,6 +8,41 @@ html:has([data-admin-auth]) {
   scrollbar-gutter: auto;
 }
 
+/* Use the same date / amount and counts layout for daily rows and the total.
+   The table wrapper can still scroll if unusually long numbers need more room. */
+@container daily (width < 18rem) {
+  .overview-daily,
+  .overview-daily > :is(thead, tbody, tfoot) {
+    display: block;
+    min-width: max-content;
+  }
+  .overview-daily tr {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    align-items: baseline;
+    height: auto;
+    padding-block: .375rem;
+    row-gap: .125rem;
+  }
+  .overview-daily :is(th, td) {
+    height: auto;
+    padding-block: 0;
+  }
+  .overview-daily th {
+    position: static;
+    box-shadow: none;
+  }
+  .overview-daily th:is(:nth-child(2), :nth-child(3)) {
+    display: none;
+  }
+  .overview-daily td:nth-child(2) {
+    text-align: left;
+  }
+  .overview-daily td:nth-child(4) {
+    grid-area: 1 / 2;
+  }
+}
+
 [data-admin-auth] {
   background: radial-gradient(ellipse at center, var(--background) 25%, color-mix(in oklab, var(--muted) 60%, var(--background)));
 }

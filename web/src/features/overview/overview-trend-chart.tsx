@@ -212,6 +212,19 @@ function OverviewTrendChart({
   todayIso: string;
 }) {
   const yAxisWidth = metric === "amount" ? (isCumulative ? 64 : 60) : isCumulative ? 44 : 38;
+  const allZero = chartData.every((point) => {
+    if (metric === "amount") {
+      return isCumulative ? point.cumAmountYuan === 0 : point.amountYuan === 0;
+    }
+    if (metric === "orders") {
+      return isCumulative
+        ? point.cumOrdersCreated === 0 && point.cumConfirmations === 0
+        : point.orders_created === 0 && point.confirmations === 0;
+    }
+    return isCumulative
+      ? point.cumAck === 0 && point.cumFailed === 0
+      : point.notifications_acknowledged === 0 && point.notifications_failed === 0;
+  });
   const commonXAxis = (
     <XAxis dataKey="day" tickLine={false} axisLine={false} tickMargin={8} minTickGap={30} />
   );
@@ -220,6 +233,8 @@ function OverviewTrendChart({
       tickLine={false}
       axisLine={false}
       width={yAxisWidth}
+      domain={allZero ? [0, 1] : undefined}
+      ticks={allZero ? [0] : undefined}
       tickFormatter={(v: number) =>
         metric === "amount" ? formatAxisYuan(v) : integerFormatter.format(v)
       }

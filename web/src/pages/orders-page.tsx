@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { useSearchParams } from "react-router";
 import { DownloadIcon } from "lucide-react";
 import { cn } from "cn";
 import type { AdminOrderSummary, CheckoutStatus, PaymentStatus } from "@/api/client";
 import { CopyText } from "@/components/copy-text";
-import { DataTable, type ColumnDef } from "@/components/data-table";
+import {
+  DataTable,
+  ErrorPaginationBar,
+  type ColumnDef,
+} from "@/components/data-table";
 import { useDetailSelection } from "@/components/detail-navigation";
 import { DetailSheet } from "@/components/detail-sheet";
 import { ErrorState } from "@/components/error-state";
@@ -34,9 +37,11 @@ import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "@/components/ui/toast";
 import { useWorkspace } from "@/context/workspace";
+import { MobileOrderSummary } from "@/features/orders/mobile-order-summary";
 import { OrderAmount, orderAmount } from "@/features/orders/order-amount";
 import { OrderDetailView } from "@/features/orders/order-detail-view";
 import { useCursorPagination } from "@/hooks/use-cursor-pagination";
+import { useListSearchParams } from "@/hooks/use-list-search-params";
 import { useScrollFade } from "@/hooks/use-scroll-fade";
 import { triggerBlobDownload } from "@/lib/download";
 import {
@@ -73,7 +78,7 @@ const ORDER_TABS: ReadonlyArray<{
   { value: "closed", label: "已关闭", payment: "UNPAID", checkout: "CLOSED" },
 ];
 
-function parseOrderTab(raw: string | null): OrderTab {
+function parseOrderTab(raw: string | null, statusAlias?: string | null): OrderTab {
   if (
     raw === "unpaid" ||
     raw === "confirmed" ||
@@ -82,6 +87,14 @@ function parseOrderTab(raw: string | null): OrderTab {
     raw === "closed"
   ) {
     return raw;
+  }
+  if (!raw && statusAlias) {
+    const normalized = statusAlias.trim().toUpperCase();
+    if (normalized === "OPEN" || normalized === "UNPAID") return "unpaid";
+    if (normalized === "CONFIRMED") return "confirmed";
+    if (normalized === "DISPUTED") return "disputed";
+    if (normalized === "EXPIRED") return "expired";
+    if (normalized === "CLOSED") return "closed";
   }
   return "all";
 }
@@ -99,11 +112,23 @@ function daysBetweenInclusive(fromIso: string, toIso: string): number {
   return Math.floor(Math.abs(b - a) / 86_400_000) + 1;
 }
 
+const ORDER_PARAM_DEFAULTS = {
+  tab: "all",
+  account: "ALL",
+  sort: "created_at",
+  dir: "desc",
+} as const;
+
 export function OrdersPage() {
-  const [searchParams, setSearchParams] = useSearchParams();
+  const {
+    searchParams,
+    searchRef,
+    patchParams: patchSearchParams,
+    cancelPendingSearch,
+  } = useListSearchParams(ORDER_PARAM_DEFAULTS);
   const { siteId, sites, accounts, status: sysStatus, siteName } = useWorkspace();
 
-  const tab = parseOrderTab(searchParams.get("tab"));
+  const tab = parseOrderTab(searchParams.get("tab"), searchParams.get("status"));
   const q = searchParams.get("q") ?? "";
   const rawSiteParam = !siteId ? searchParams.get("site") : null;
   const siteFilters = useMemo(() => parseMultiSiteParam(rawSiteParam), [rawSiteParam]);
@@ -132,22 +157,18 @@ export function OrdersPage() {
   const globalPendingOrders = !siteId ? (sysStatus?.reconciliation.unpaid_orders ?? 0) : 0;
 
   const patchParams = (updates: Record<string, string | undefined>) => {
-    const next = new URLSearchParams(searchParams);
-    for (const [key, val] of Object.entries(updates)) {
-      if (
-        !val ||
-        val === "ALL" ||
-        (key === "tab" && val === "all") ||
-        (key === "sort" && val === "created_at") ||
-        (key === "dir" && val === "desc")
-      ) {
-        next.delete(key);
-      } else {
-        next.set(key, val);
-      }
-    }
-    setSearchParams(next, { replace: true });
+    patchSearchParams(updates);
     paging.reset();
+  };
+
+  const openExportDialog = () => {
+    searchRef.current?.flush();
+    if (createdFrom) {
+      setExportRange({ from: createdFrom, to: createdTo ?? createdFrom });
+    } else {
+      setExportRange(createdDatePreset(30));
+    }
+    setExportOpen(true);
   };
 
   useEffect(() => {
@@ -212,19 +233,19 @@ export function OrdersPage() {
         cell: (row) => {
           const siteLabel = !siteId ? (row.site_name ?? siteName(row.api_client_id)) : null;
           return (
-            <div className="flex max-w-[360px] min-w-0 flex-col gap-0.5 xl:max-w-[420px] @max-[54rem]/main:grid @max-[54rem]/main:grid-cols-[minmax(0,1fr)_fit-content(42%)] @max-[54rem]/main:gap-x-2">
+            <div className="flex w-0 min-w-full flex-col gap-0.5">
               <span
                 title={row.product_name}
                 className="truncate text-sm font-medium text-foreground"
               >
                 {row.product_name}
               </span>
-              <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground @max-[54rem]/main:contents">
+              <span className="flex min-w-0 items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground @max-[54rem]/main:flex-col @max-[54rem]/main:items-start">
                 <CopyText
                   subtle
                   value={row.merchant_order_no}
                   label="复制商户单号"
-                  className="max-w-[230px] text-xs text-muted-foreground hover:text-foreground @max-[54rem]/main:col-span-2 @max-[54rem]/main:row-start-2 @max-[54rem]/main:justify-start"
+                  className="max-w-full text-xs text-muted-foreground hover:text-foreground"
                 />
                 {siteLabel && (
                   <>
@@ -232,7 +253,7 @@ export function OrdersPage() {
                       aria-hidden="true"
                       className="inline-block size-0.5 shrink-0 rounded-full bg-muted-foreground/55 @max-[54rem]/main:hidden"
                     />
-                    <span title={siteLabel} className="truncate text-xs @max-[54rem]/main:col-start-2 @max-[54rem]/main:row-start-1 @max-[54rem]/main:self-center">
+                    <span title={siteLabel} className="truncate text-xs max-w-full">
                       {siteLabel}
                     </span>
                   </>
@@ -379,7 +400,7 @@ export function OrdersPage() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Tabs
           value={tab}
-          onValueChange={(next) => patchParams({ tab: parseOrderTab(String(next)) })}
+          onValueChange={(next) => patchParams({ tab: parseOrderTab(String(next)), status: undefined })}
           className="max-w-full min-w-0 max-sm:w-full"
         >
           <TabsList ref={tabScrollRef} className="admin-scroll-fade flex-nowrap overflow-x-auto max-sm:grid max-sm:w-full max-sm:grid-cols-3">
@@ -403,14 +424,7 @@ export function OrdersPage() {
           variant="outline"
           disabled={query.isPlaceholderData}
           className={`${TOOLBAR_CONTROL_CLS} ml-auto hidden shrink-0 sm:inline-flex`}
-          onClick={() => {
-            if (createdFrom) {
-              setExportRange({ from: createdFrom, to: createdTo ?? createdFrom });
-            } else {
-              setExportRange(createdDatePreset(30));
-            }
-            setExportOpen(true);
-          }}
+          onClick={openExportDialog}
         >
           <DownloadIcon data-icon="inline-start" aria-hidden="true" />
           导出 CSV
@@ -418,12 +432,27 @@ export function OrdersPage() {
       </div>
 
       <PageToolbar>
-        <ToolbarSearch
-          value={q}
-          onChange={(v) => patchParams({ q: v || undefined })}
-          placeholder="搜索商品名、商户单号…"
-          ariaLabel="搜索订单"
-        />
+        <div className="flex w-full min-w-0 items-center gap-2 sm:contents">
+          <ToolbarSearch
+            searchRef={searchRef}
+            value={q}
+            onChange={(v) => patchParams({ q: v || undefined })}
+            placeholder="搜索商品名、商户单号…"
+            ariaLabel="搜索订单"
+            className="min-w-0 flex-1 sm:flex-none"
+          />
+          <Button
+            type="button"
+            variant="outline"
+            size="icon-sm"
+            className={cn(TOOLBAR_CONTROL_CLS, "w-9 shrink-0 sm:hidden")}
+            aria-label="导出 CSV"
+            disabled={query.isPlaceholderData}
+            onClick={openExportDialog}
+          >
+            <DownloadIcon aria-hidden="true" />
+          </Button>
+        </div>
         {!siteId && (
           <MultiFacetedFilter
             label="网站"
@@ -449,40 +478,33 @@ export function OrdersPage() {
         />
         <ToolbarResetButton
           visible={dirty}
-          onReset={() =>
+          onReset={() => {
+            cancelPendingSearch();
             patchParams({
               q: undefined,
               site: undefined,
               account: undefined,
               from: undefined,
               to: undefined,
-            })
-          }
-        />
-        <Button
-          type="button"
-          variant="outline"
-          size="icon-sm"
-          className={cn(TOOLBAR_CONTROL_CLS, "ml-auto w-9 shrink-0 sm:hidden")}
-          aria-label="导出 CSV"
-          disabled={query.isPlaceholderData}
-          onClick={() => {
-            if (createdFrom) {
-              setExportRange({ from: createdFrom, to: createdTo ?? createdFrom });
-            } else {
-              setExportRange(createdDatePreset(30));
-            }
-            setExportOpen(true);
+            });
           }}
-        >
-          <DownloadIcon aria-hidden="true" />
-        </Button>
+        />
       </PageToolbar>
 
       {query.isPlaceholderData && <p role="status" className="text-sm text-muted-foreground">正在筛选订单…</p>}
-      {query.error && <ErrorState error={query.error} onRetry={() => void query.refetch()} />}
+      {query.error && (
+        <ErrorState error={query.error} onRetry={() => void query.refetch()} />
+      )}
 
-      {!(query.error && rows.length === 0) && (
+      {query.error && rows.length === 0 ? (
+        <ErrorPaginationBar
+          hasPrev={paging.hasPrev}
+          pageNumber={paging.pageIndex}
+          loading={query.isFetching}
+          onPrev={paging.goPrev}
+          onFirst={paging.reset}
+        />
+      ) : (
         <DataTable
           tableLabel="订单列表"
           className="@max-[54rem]/main:[&_table]:table-fixed"
@@ -491,32 +513,41 @@ export function OrdersPage() {
           getRowId={(r) => r.order_id}
           loading={query.isPending || query.isPlaceholderData}
           activeRowId={activeOrderId}
+          isRowClickable={() => !query.isPlaceholderData}
           onRowClick={(row) => {
-            if (!query.isPlaceholderData) setActiveOrderId(row.order_id);
+            if (query.isPlaceholderData) return;
+            cancelPendingSearch();
+            setActiveOrderId(row.order_id);
           }}
           rowClassName="h-auto"
           cellClassName="h-auto py-2.5"
           sortBy={sortBy}
           sortOrder={sortOrder}
           onSortChange={handleSort}
-          emptyTitle={dirty || tab !== "all" ? "没有符合条件的订单" : "暂无订单"}
+          emptyTitle={
+            dirty
+              ? "没有符合条件的订单"
+              : tab !== "all"
+                ? `暂无${activeTabSpec.label}订单`
+                : "暂无订单"
+          }
           emptyDescription=""
           emptyAction={
-            dirty || tab !== "all" ? (
+            dirty ? (
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() =>
+                onClick={() => {
+                  cancelPendingSearch();
                   patchParams({
-                    tab: undefined,
                     q: undefined,
                     site: undefined,
                     account: undefined,
                     from: undefined,
                     to: undefined,
-                  })
-                }
+                  });
+                }}
               >
                 重置筛选
               </Button>
@@ -528,7 +559,7 @@ export function OrdersPage() {
               : undefined
           }
           pagination={{
-            hasPrev: !query.isPlaceholderData && paging.hasPrev,
+            hasPrev: paging.hasPrev,
             hasNext: !query.isPlaceholderData && Boolean(nextCursor),
             pageNumber: paging.pageIndex,
             loading: query.isFetching,
@@ -536,59 +567,13 @@ export function OrdersPage() {
             onNext: () => paging.goNext(nextCursor),
             onFirst: paging.reset,
           }}
-          renderMobileCard={(row) => {
-            const st = orderPrimaryStatus(row.payment.status, row.checkout.status);
-            const pulse = row.payment.status === "UNPAID" && row.checkout.status === "OPEN";
-            const notifyStatus = row.notification_summary?.status;
-            const notifyMeta =
-              notifyStatus && notifyStatus !== "NO_EVENT" && notifyStatus !== "NOT_CONFIGURED"
-                ? (ORDER_NOTIFICATION_META[notifyStatus] ?? {
-                    label: notifyStatus,
-                    tone: "muted" as const,
-                  })
-                : null;
-            return (
-              <div className="flex flex-col gap-1.5">
-                <div className="flex items-start justify-between gap-2">
-                  <span className="truncate text-sm font-medium text-foreground">
-                    {row.product_name}
-                  </span>
-                  <OrderAmount order={row} />
-                </div>
-                <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                  <span className="truncate font-mono">{row.merchant_order_no}</span>
-                  {!siteId && (
-                    <span className="max-w-[116px] shrink-0 truncate">
-                      {row.site_name ?? siteName(row.api_client_id)}
-                    </span>
-                  )}
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-xs">
-                  <span className="inline-flex flex-wrap items-center gap-1.5">
-                    <StatusPill spec={st} size="xs" pulse={pulse} />
-                    {row.refund_mark.marked && (
-                      <Badge variant="outline" className="h-5 px-1.5 text-xs">
-                        已退
-                      </Badge>
-                    )}
-                    {notifyMeta && (
-                      <StatusDot
-                        label={notifyMeta.label}
-                        tone={notifyMeta.tone}
-                        className="ml-0.5 text-xs text-muted-foreground"
-                      />
-                    )}
-                  </span>
-                  <span
-                    title={preciseDateTime(row.created_at)}
-                    className="text-xs text-muted-foreground tabular-nums"
-                  >
-                    {compactDateTime(row.created_at)}
-                  </span>
-                </div>
-              </div>
-            );
-          }}
+          renderMobileCard={(row) => (
+            <MobileOrderSummary
+              order={row}
+              site={siteId ? undefined : row.site_name ?? siteName(row.api_client_id)}
+              showNotification
+            />
+          )}
         />
       )}
 
@@ -598,7 +583,9 @@ export function OrdersPage() {
         title={activeOrder?.product_name ?? shortId(activeOrderId)}
         description={activeOrder?.merchant_order_no}
         position={
-          activeIndex >= 0 ? { current: activeIndex + 1, total: rows.length } : null
+          !query.isPlaceholderData && activeIndex >= 0
+            ? { current: activeIndex + 1, total: rows.length }
+            : null
         }
         fullPageTo={
           activeOrderId
@@ -606,10 +593,15 @@ export function OrdersPage() {
             : undefined
         }
         scrollResetKey={activeOrderId}
-        hasPrev={activeIndex > 0}
-        hasNext={activeIndex >= 0 && activeIndex < rows.length - 1}
-        onPrev={() => activeIndex > 0 && setActiveOrderId(rows[activeIndex - 1]!.order_id)}
+        hasPrev={!query.isPlaceholderData && activeIndex > 0}
+        hasNext={!query.isPlaceholderData && activeIndex >= 0 && activeIndex < rows.length - 1}
+        onPrev={() =>
+          !query.isPlaceholderData &&
+          activeIndex > 0 &&
+          setActiveOrderId(rows[activeIndex - 1]!.order_id)
+        }
         onNext={() =>
+          !query.isPlaceholderData &&
           activeIndex >= 0 &&
           activeIndex < rows.length - 1 &&
           setActiveOrderId(rows[activeIndex + 1]!.order_id)

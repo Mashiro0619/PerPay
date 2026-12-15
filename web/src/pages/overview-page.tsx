@@ -14,6 +14,7 @@ import {
 import { cn } from "cn";
 import {
   api,
+  ApiError,
   result,
   type AdminOrderSummary,
   type DashboardChartType,
@@ -59,6 +60,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useWorkspace } from "@/context/workspace";
+import { MobileOrderSummary } from "@/features/orders/mobile-order-summary";
 import { OrderAmount } from "@/features/orders/order-amount";
 import { OrderDetailView } from "@/features/orders/order-detail-view";
 import type {
@@ -139,6 +141,10 @@ function parseTab(raw: string | null, siteId: string | null): OverviewTab {
   return "orders";
 }
 
+function isAccessLostError(error: unknown): boolean {
+  return error instanceof ApiError && (error.status === 401 || error.status === 403);
+}
+
 const KPI_CARD_BASE =
   "@container/card gap-1.5 bg-card py-3 shadow-xs [--card-spacing:--spacing(3)] has-data-[slot=card-footer]:pb-3 sm:gap-2.5 sm:py-5 sm:[--card-spacing:--spacing(5)] sm:has-data-[slot=card-footer]:pb-4";
 const KPI_FOOTER =
@@ -168,7 +174,7 @@ export function OverviewPage() {
   const tableTab = parseTab(searchParams.get("tab"), siteId);
 
   const [activeOrderId, setActiveOrderId] = useDetailSelection();
-  const lastOrderRef = useRef<AdminOrderSummary | null>(null);
+  const lastOrderRef = useRef<{ siteId: string | null; order: AdminOrderSummary } | null>(null);
 
   const updateParam = (key: string, val: string, defaultVal: string) => {
     setSearchParams(
@@ -221,7 +227,11 @@ export function OverviewPage() {
       ),
   });
 
-  const analytics = analyticsQuery.data?.data;
+  const analyticsAccessLost = isAccessLostError(analyticsQuery.error);
+  const ordersAccessLost = isAccessLostError(recentOrdersQuery.error);
+  const siteOverviewAccessLost = isAccessLostError(siteOverviewQuery.error);
+
+  const analytics = analyticsAccessLost ? undefined : analyticsQuery.data?.data;
   const chartData = useMemo<DailyPoint[]>(() => {
     let cumAmountCents = 0;
     let cumOrdersCreated = 0;
@@ -313,10 +323,15 @@ export function OverviewPage() {
     ? formatPercent(notifications.acknowledged, finished)
     : null;
 
-  const recentOrders = recentOrdersQuery.data?.data ?? [];
-  const siteRanking = siteOverviewQuery.data?.data ?? [];
-  const totalSiteAmount = siteOverviewQuery.data?.total_confirmed_amount_cents ?? 0;
-  const totalSitesCount = siteOverviewQuery.data?.total_sites ?? siteRanking.length;
+  const recentOrders = ordersAccessLost ? [] : (recentOrdersQuery.data?.data ?? []);
+  const siteRanking = siteOverviewAccessLost ? [] : (siteOverviewQuery.data?.data ?? []);
+  const totalSiteAmount = siteOverviewAccessLost
+    ? 0
+    : (siteOverviewQuery.data?.total_confirmed_amount_cents ?? 0);
+  const totalSitesCount = siteOverviewAccessLost
+    ? 0
+    : (siteOverviewQuery.data?.total_sites ?? siteRanking.length);
+  const siteSkeletonCount = sites.length > 0 ? Math.min(sites.length, 10) : 8;
 
   const dailyTotals = useMemo(() => {
     let ordersCreated = 0;
@@ -353,8 +368,9 @@ export function OverviewPage() {
     ? recentOrders.findIndex((o) => o.order_id === activeOrderId)
     : -1;
   const matchedOrder = activeOrderIndex >= 0 ? recentOrders[activeOrderIndex]! : null;
-  if (matchedOrder) lastOrderRef.current = matchedOrder;
-  const activeOrder = matchedOrder ?? (lastOrderRef.current?.order_id === activeOrderId ? lastOrderRef.current : null);
+  if (matchedOrder) lastOrderRef.current = { siteId, order: matchedOrder };
+  const cachedOrder = lastOrderRef.current?.siteId === siteId ? lastOrderRef.current.order : null;
+  const activeOrder = matchedOrder ?? (cachedOrder?.order_id === activeOrderId ? cachedOrder : null);
 
   const metricHeadline = isCumulative
     ? metric === "amount"
@@ -541,7 +557,7 @@ export function OverviewPage() {
               <InfoIcon data-icon="inline-start" aria-hidden="true" />
               <span className="hidden sm:inline">统计说明</span>
             </PopoverTrigger>
-            <PopoverContent align="start" className="w-88 p-4">
+            <PopoverContent align="start" className="max-h-[75dvh] w-88 overflow-y-auto p-4">
               <PopoverTitle>统计说明</PopoverTitle>
               <dl className="flex flex-col gap-3 text-sm">
                 <div>
@@ -550,6 +566,14 @@ export function OverviewPage() {
                     只算本期创建且目前已确认的订单，每笔计一次。未扣除线下退款。
                   </dd>
                 </div>
+                {!siteId && (
+                  <div>
+                    <dt className="font-medium">网站收款排行</dt>
+                    <dd className="text-muted-foreground">
+                      按收款确认时间统计。跨期订单可能与按下单时间统计的「本期订单实收」归属不同。
+                    </dd>
+                  </div>
+                )}
                 <div>
                   <dt className="font-medium">确认率</dt>
                   <dd className="text-muted-foreground">
@@ -610,7 +634,7 @@ export function OverviewPage() {
           <SelectTrigger
             size="sm"
             aria-label={`统计时间范围 近 ${range} 天`}
-            className="flex w-auto min-w-[92px] px-2 sm:min-w-[100px] sm:px-2.5 md:h-8 sm:hidden"
+            className="w-auto min-w-[92px] px-2 sm:hidden"
           >
             <SelectValue placeholder="近 30 天" />
           </SelectTrigger>
@@ -627,9 +651,9 @@ export function OverviewPage() {
       </div>
       <section
         aria-label="核心收款指标"
-        className="grid grid-cols-2 gap-2 sm:gap-4 @4xl/main:grid-cols-4"
+        className="grid grid-cols-1 @min-[17rem]/main:grid-cols-2 gap-2 sm:gap-4 @4xl/main:grid-cols-4"
       >
-        <Card className={cn(KPI_CARD_BASE, "col-span-2 sm:@xl/main:col-span-1")}>
+        <Card className={cn(KPI_CARD_BASE, "col-span-full sm:@xl/main:col-span-1")}>
           <CardHeader className="gap-1">
             <CardDescription>
               <Link
@@ -640,7 +664,7 @@ export function OverviewPage() {
                 <ArrowUpRightIcon className="size-3 opacity-60" aria-hidden="true" />
               </Link>
             </CardDescription>
-            <CardTitle className="text-2xl font-semibold tracking-tight tabular-nums @[240px]/card:text-3xl">
+            <CardTitle className="min-w-0 text-[min(1.875rem,14cqi)] font-semibold tracking-tight tabular-nums wrap-anywhere">
               {analyticsQuery.isPending ? (
                 <Skeleton className="h-8 w-32" />
               ) : analytics ? (
@@ -731,7 +755,7 @@ export function OverviewPage() {
         </Card>
 
         {/* Card 4: Live Actionable Work Items (direct drill-down triage links) */}
-        <Card className={cn(KPI_CARD_BASE, "col-span-2 max-sm:flex-row max-sm:flex-wrap max-sm:items-center max-sm:justify-between sm:@xl/main:col-span-1")}>
+        <Card className={cn(KPI_CARD_BASE, "col-span-full max-sm:flex-row max-sm:flex-wrap max-sm:items-center max-sm:justify-between sm:@xl/main:col-span-1")}>
           <CardHeader className="gap-1 max-sm:flex max-sm:items-center max-sm:gap-2 max-sm:pr-0 max-sm:shrink-0 max-sm:[container-type:normal] max-sm:whitespace-nowrap">
             <CardDescription>
               <Link
@@ -840,7 +864,7 @@ export function OverviewPage() {
                 size="sm"
                 aria-label={METRIC_ITEMS.find((item) => item.value === metric)?.label}
                 aria-description="切换统计指标"
-                className="w-auto min-w-[92px] px-2 sm:w-[104px] sm:px-2.5 md:h-8"
+                className="w-auto min-w-[92px] px-2 sm:w-[104px] sm:px-2.5"
               >
                 <SelectValue placeholder="收款金额" />
               </SelectTrigger>
@@ -1067,20 +1091,24 @@ export function OverviewPage() {
         {/* Band 3: Interactive Detail Explorer */}
       <Tabs
         value={tableTab}
-        onValueChange={(value) => updateParam("tab", value as OverviewTab, "orders")}
+        onValueChange={(value) => {
+          if (value === "orders" || value === "daily" || (value === "sites" && !siteId)) {
+            updateParam("tab", value, "orders");
+          }
+        }}
         className="w-full flex-col justify-start gap-3 sm:gap-4"
       >
         <div className="flex min-h-8 flex-wrap items-center justify-between gap-2">
-          <TabsList aria-label="选择总览明细视图" className="max-w-full flex-nowrap justify-start">
-            <TabsTrigger value="orders" className="shrink-0 px-2.5 text-xs sm:px-3 sm:text-sm">
+          <TabsList aria-label="选择总览明细视图" className="max-w-full flex-nowrap justify-start max-[18rem]:w-full">
+            <TabsTrigger value="orders" className="shrink-0 px-1.5 text-xs min-[24rem]:px-2.5 max-[18rem]:min-w-0 max-[18rem]:flex-1 max-[18rem]:px-0 max-[18rem]:text-[5vw] sm:px-3 sm:text-sm">
               近期订单
             </TabsTrigger>
             {!siteId && (
-              <TabsTrigger value="sites" className="shrink-0 px-2.5 text-xs sm:px-3 sm:text-sm">
+              <TabsTrigger value="sites" className="shrink-0 px-1.5 text-xs min-[24rem]:px-2.5 max-[18rem]:min-w-0 max-[18rem]:flex-1 max-[18rem]:px-0 max-[18rem]:text-[5vw] sm:px-3 sm:text-sm">
                 业务网站
               </TabsTrigger>
             )}
-            <TabsTrigger value="daily" className="shrink-0 px-2.5 text-xs sm:px-3 sm:text-sm">
+            <TabsTrigger value="daily" className="shrink-0 px-1.5 text-xs min-[24rem]:px-2.5 max-[18rem]:min-w-0 max-[18rem]:flex-1 max-[18rem]:px-0 max-[18rem]:text-[5vw] sm:px-3 sm:text-sm">
               每日明细
             </TabsTrigger>
           </TabsList>
@@ -1111,13 +1139,28 @@ export function OverviewPage() {
               onRetry={() => void recentOrdersQuery.refetch()}
             />
           ) : recentOrdersQuery.isPending ? (
-            <div className="divide-y rounded-lg border bg-card">
-              {Array.from({ length: 6 }).map((_, i) => (
-                <div key={`osk-${i}`} className="flex items-center justify-between gap-4 px-4 py-3.5">
-                  <Skeleton className="h-4 w-48" />
-                  <Skeleton className="h-4 w-24" />
-                </div>
-              ))}
+            <div className="min-h-[540px]">
+              <div className="divide-y overflow-hidden rounded-lg border bg-card">
+                {Array.from({ length: 10 }).map((_, i) => (
+                  <div
+                    key={`osk-${i}`}
+                    className="flex flex-col gap-1 px-3 py-3 @min-[56rem]/main:h-12 @min-[56rem]/main:flex-row @min-[56rem]/main:items-center @min-[56rem]/main:justify-between @min-[56rem]/main:gap-4 @min-[56rem]/main:px-4 @min-[56rem]/main:py-0"
+                  >
+                    <div className="flex items-center justify-between gap-3 @min-[56rem]/main:flex-1">
+                      <Skeleton className="h-5 w-40 sm:w-48 @min-[56rem]/main:h-4" />
+                      <Skeleton className="h-5 w-20 @min-[56rem]/main:h-4 @min-[56rem]/main:w-24" />
+                    </div>
+                    <div className="flex items-center justify-between gap-3 @min-[56rem]/main:hidden">
+                      <Skeleton className="h-4 w-36" />
+                      <Skeleton className="h-4 w-16" />
+                    </div>
+                    <div className="flex items-center justify-between gap-3 @min-[56rem]/main:hidden">
+                      <Skeleton className="h-4 w-24" />
+                      <Skeleton className="h-4 w-14" />
+                    </div>
+                  </div>
+                ))}
+              </div>
             </div>
           ) : recentOrders.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-1 rounded-lg border bg-card px-4 py-14 text-center">
@@ -1126,7 +1169,7 @@ export function OverviewPage() {
             </div>
           ) : (
             <>
-              <div className="hidden overflow-hidden rounded-lg border bg-card lg:block">
+              <div className="hidden overflow-hidden rounded-lg border bg-card @min-[56rem]/main:block">
                 <Table containerLabel="近期订单">
                   <TableHeader className="bg-muted">
                     <TableRow className="hover:bg-transparent">
@@ -1200,40 +1243,23 @@ export function OverviewPage() {
                 </Table>
               </div>
 
-              <div className="divide-y overflow-hidden rounded-lg border bg-card lg:hidden">
-                {recentOrders.map((row) => {
-                  const st = orderPrimaryStatus(row.payment.status, row.checkout.status);
-                  const isLivePending =
-                    row.payment.status === "UNPAID" && row.checkout.status === "OPEN";
-                  return (
+              <ul className="divide-y overflow-hidden rounded-lg border bg-card @min-[56rem]/main:hidden">
+                {recentOrders.map((row) => (
+                  <li key={row.order_id}>
                     <Button
-                      key={row.order_id}
                       type="button"
                       variant="ghost"
                       onClick={() => setActiveOrderId(row.order_id)}
-                      className="flex h-auto w-full flex-col items-stretch gap-1.5 rounded-none px-3.5 py-3 text-left font-normal whitespace-normal hover:bg-muted/45"
+                      className="flex h-auto w-full flex-col items-stretch rounded-none border-0 px-3 py-3 text-left whitespace-normal hover:bg-muted/45 focus-visible:ring-2 focus-visible:ring-inset"
                     >
-                      <div className="flex min-w-0 items-baseline justify-between gap-3">
-                        <span className="truncate text-sm font-medium text-foreground">
-                          {row.product_name}
-                        </span>
-                        <OrderAmount order={row} />
-                      </div>
-                      <div className="flex min-w-0 items-center justify-between gap-2">
-                        <span className="min-w-0 truncate font-mono text-xs text-muted-foreground tabular-nums">
-                          {row.merchant_order_no}
-                        </span>
-                        <div className="flex shrink-0 items-center gap-2">
-                          <span className="text-[11px] text-muted-foreground tabular-nums">
-                            {compactDateTime(row.created_at)}
-                          </span>
-                          <StatusPill spec={st} size="xs" pulse={isLivePending} />
-                        </div>
-                      </div>
+                      <MobileOrderSummary
+                        order={row}
+                        site={siteId ? undefined : row.site_name ?? siteName(row.api_client_id)}
+                      />
                     </Button>
-                  );
-                })}
-              </div>
+                  </li>
+                ))}
+              </ul>
             </>
           )}
         </TabsContent>
@@ -1247,13 +1273,24 @@ export function OverviewPage() {
                 onRetry={() => void siteOverviewQuery.refetch()}
               />
             ) : siteOverviewQuery.isPending ? (
-              <div className="divide-y rounded-lg border bg-card">
-                {Array.from({ length: 4 }).map((_, i) => (
-                  <div key={`ssk-${i}`} className="flex items-center justify-between gap-4 px-4 py-3.5">
-                    <Skeleton className="h-4 w-40" />
-                    <Skeleton className="h-4 w-24" />
-                  </div>
-                ))}
+              <div className="min-h-[540px]">
+                <div className="divide-y overflow-hidden rounded-lg border bg-card">
+                  {Array.from({ length: siteSkeletonCount }).map((_, i) => (
+                    <div
+                      key={`ssk-${i}`}
+                      className="flex flex-col gap-2 px-4 py-3 lg:flex-row lg:items-center lg:justify-between lg:gap-4 lg:py-3.5"
+                    >
+                      <div className="flex items-center justify-between gap-3 lg:flex-1">
+                        <Skeleton className="h-5 w-36 sm:w-44 lg:h-4" />
+                        <Skeleton className="h-5 w-20 lg:h-4 lg:w-24" />
+                      </div>
+                      <div className="flex items-center gap-3 lg:hidden">
+                        <Skeleton className="h-1.5 flex-1 rounded-full" />
+                        <Skeleton className="h-4 w-20 shrink-0" />
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
             ) : siteRanking.length === 0 ? (
               <div className="flex flex-col items-center justify-center gap-1 rounded-lg border bg-card px-4 py-14 text-center">
@@ -1349,7 +1386,7 @@ export function OverviewPage() {
 
                 <div className="divide-y overflow-hidden rounded-lg border bg-card lg:hidden">
                   {siteRanking.map((item) => {
-                    const { label: shareLabel, ratio } = formatSharePct(
+                    const { label: shareLabel } = formatSharePct(
                       item.confirmed_amount_cents,
                       totalSiteAmount,
                     );
@@ -1367,11 +1404,12 @@ export function OverviewPage() {
                             {money(item.confirmed_amount_cents)}
                           </span>
                         </div>
-                        <div className="flex items-center gap-3">
-                          <ShareBar ratio={ratio} height={6} className="flex-1" />
-                          <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-                            {shareLabel} · {count(item.confirmed_count)} 笔
-                          </span>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground tabular-nums">
+                          <span>{count(item.confirmed_count)} 笔 · 占比 {shareLabel}</span>
+                          {!item.accepting_orders && <span>已暂停</span>}
+                          {item.work_items > 0 && (
+                            <span className="ml-auto text-warning-foreground">待处理 {count(item.work_items)}</span>
+                          )}
                         </div>
                       </Link>
                     );
@@ -1396,20 +1434,40 @@ export function OverviewPage() {
         {/* Tab 3: Daily Breakdown (full natural page flow, zero inner vertical scroll trap) */}
         <TabsContent value="daily" className="relative flex flex-col gap-3 lg:min-h-[540px]">
           {analyticsQuery.isPending ? (
-            <Skeleton className="h-[240px] w-full rounded-lg" />
+            <div className="min-h-[540px]">
+              <div className="divide-y overflow-hidden rounded-lg border bg-card">
+                <div className="flex items-center justify-between gap-4 bg-muted px-4 py-2.5">
+                  <Skeleton className="h-4 w-12" />
+                  <Skeleton className="h-4 w-28 sm:w-44" />
+                </div>
+                {Array.from({ length: Math.min(rangeNum, 12) }).map((_, i) => (
+                  <div key={`dsk-${i}`} className="flex h-11 items-center justify-between gap-4 px-4">
+                    <Skeleton className="h-3.5 w-16 sm:w-24" />
+                    <div className="flex items-center gap-4 sm:gap-8">
+                      <Skeleton className="h-3.5 w-8" />
+                      <Skeleton className="h-3.5 w-16" />
+                      <Skeleton className="hidden h-3.5 w-14 sm:block" />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
           ) : dailyDesc.length === 0 ? (
             <div className="rounded-lg border bg-card py-14 text-center text-sm text-muted-foreground">
               选定周期内暂无每日数据。
             </div>
           ) : (
-            <div className="overflow-hidden rounded-lg border bg-card">
-              <Table containerLabel="每日汇总明细">
-                <TableHeader className="bg-muted">
+            <div className="@container/daily rounded-lg border bg-card">
+              <Table
+                containerClassName="rounded-lg @min-[36rem]/daily:overflow-visible"
+                className="overview-daily max-sm:text-xs max-sm:[&_td]:px-1.5 max-sm:[&_th]:px-1.5"
+                containerLabel="每日汇总明细"
+              >
+                <TableHeader className="bg-muted [&_th]:sticky [&_th]:top-(--header-height) [&_th]:z-10 [&_th]:bg-muted [&_th]:shadow-[inset_0_-1px_0_var(--border)]">
                   <TableRow className="hover:bg-transparent">
                     <TableHead className="pl-4">日期</TableHead>
                     <TableHead className="text-right">创建</TableHead>
                     <TableHead className="text-right">确认次数</TableHead>
-                    <TableHead className="hidden w-36 lg:table-cell">金额分布</TableHead>
                     <TableHead className="text-right">确认金额</TableHead>
                     <TableHead className="hidden pr-4 text-right sm:table-cell">
                       通知（送达 / 失败）
@@ -1427,28 +1485,30 @@ export function OverviewPage() {
                       <TableRow key={d.date} className={cn("h-11", isToday && "bg-muted/30")}>
                         <TableCell className="pl-4 font-mono text-xs text-muted-foreground tabular-nums">
                           <span className="inline-flex items-center gap-1.5">
-                            <span className={isToday ? "font-medium text-foreground" : undefined}>
+                            <span className={cn("hidden sm:inline", isToday && "font-medium text-foreground")}>
                               {d.date}
                             </span>
+                            <time className="sm:hidden" dateTime={d.date}>{isToday ? "今日" : d.date.slice(5)}</time>
                             {isToday && (
-                              <span className="rounded bg-muted px-1 py-0.5 font-sans text-[10px] text-foreground">
+                              <span className="hidden rounded bg-muted sm:inline px-1 py-0.5 font-sans text-[10px] text-foreground">
                                 今日
                               </span>
                             )}
                           </span>
                         </TableCell>
                         <TableCell className="text-right tabular-nums">
-                          {count(d.orders_created)}
+                          <span className="hidden @max-[18rem]/daily:inline">创建 </span>{count(d.orders_created)}
                         </TableCell>
                         <TableCell className="text-right tabular-nums">
-                          {count(d.confirmations)}
-                        </TableCell>
-
-                        <TableCell className="hidden lg:table-cell">
-                          <ShareBar ratio={peakRatio} height={4} />
+                          <span className="hidden @max-[18rem]/daily:inline">确认 </span>{count(d.confirmations)}
                         </TableCell>
                         <TableCell className="text-right font-medium tabular-nums">
-                          {money(d.confirmed_amount_cents)}
+                          <div className="flex flex-col items-end gap-1">
+                            <span>{money(d.confirmed_amount_cents)}</span>
+                            <span className="hidden w-24 lg:block">
+                              <ShareBar ratio={peakRatio} height={4} />
+                            </span>
+                          </div>
                         </TableCell>
                         <TableCell className="hidden pr-4 text-right text-xs tabular-nums sm:table-cell">
                           <span className="text-muted-foreground">
@@ -1472,16 +1532,14 @@ export function OverviewPage() {
                 <TableFooter>
                   <TableRow className="h-11 hover:bg-transparent">
                     <TableCell className="pl-4 text-xs font-medium text-foreground">
-                      近 {range} 天合计
+                      <span className="hidden sm:inline">近 {range} 天</span>合计
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
-                      {count(dailyTotals.ordersCreated)}
+                      <span className="hidden @max-[18rem]/daily:inline">创建 </span>{count(dailyTotals.ordersCreated)}
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
-                      {count(dailyTotals.confirmations)}
+                      <span className="hidden @max-[18rem]/daily:inline">确认 </span>{count(dailyTotals.confirmations)}
                     </TableCell>
-
-                    <TableCell className="hidden lg:table-cell" />
                     <TableCell className="text-right font-semibold tabular-nums">
                       {money(dailyTotals.confirmedAmountCents)}
                     </TableCell>
@@ -1535,7 +1593,12 @@ export function OverviewPage() {
         }}
       >
         {activeOrderId && (
-          <OrderDetailView key={activeOrderId} orderId={activeOrderId} siteId={siteId} mode="sheet" />
+          <OrderDetailView
+            key={`${siteId ?? "all"}:${activeOrderId}`}
+            orderId={activeOrderId}
+            siteId={siteId}
+            mode="sheet"
+          />
         )}
       </DetailSheet>
     </div>
