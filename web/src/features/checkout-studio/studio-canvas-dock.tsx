@@ -1,6 +1,7 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   ArrowDownIcon,
+  ChevronUpIcon,
   ArrowUpIcon,
   GripVerticalIcon,
   SlidersHorizontalIcon,
@@ -33,6 +34,7 @@ import {
   type CheckoutSummaryBlock,
   type SiteCheckoutDisplay,
 } from "../../../../src/shared/checkout-display";
+import { cn } from "cn";
 import type { CheckoutStudioTarget } from "../../checkout/studio-preview-protocol";
 
 const DOCK_TARGET_TITLES: Readonly<Record<CheckoutStudioTarget, string>> = {
@@ -80,32 +82,144 @@ function moveInList<T>(list: readonly T[], index: number, delta: -1 | 1): T[] {
 }
 
 type Point = { x: number; y: number };
+type DockDefaultSide = "top" | "bottom";
+
+const BOTTOM_DEFAULT_TARGETS = new Set<CheckoutStudioTarget>([
+  "instructions",
+  "actions",
+  "order_meta",
+  "breakdown",
+  "highlights",
+  "trust_badges",
+  "faq",
+  "footer",
+]);
+
+function overlapLength(aTop: number, aBottom: number, bTop: number, bBottom: number): number {
+  return Math.max(0, Math.min(aBottom, bBottom) - Math.max(aTop, bTop));
+}
+
+function measureTargetRectInStage(
+  stage: HTMLElement,
+  target: CheckoutStudioTarget,
+): { readonly top: number; readonly bottom: number } | null {
+  const selector = `[data-studio-target="${target}"]`;
+  const stageRect = stage.getBoundingClientRect();
+  if (stageRect.height <= 0) return null;
+
+  const pickVisible = (root: ParentNode): HTMLElement | null => {
+    const nodes = root.querySelectorAll<HTMLElement>(selector);
+    for (const node of nodes) {
+      const rect = node.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) return node;
+    }
+    return null;
+  };
+
+  const iframe = stage.querySelector<HTMLIFrameElement>("[data-checkout-preview-iframe]");
+  if (iframe) {
+    try {
+      const doc = iframe.contentDocument;
+      const el = doc ? pickVisible(doc) : null;
+      if (el) {
+        const elRect = el.getBoundingClientRect();
+        const iframeRect = iframe.getBoundingClientRect();
+        const scaleY = iframe.offsetHeight > 0 ? iframeRect.height / iframe.offsetHeight : 1;
+        return {
+          top: iframeRect.top - stageRect.top + elRect.top * scaleY,
+          bottom: iframeRect.top - stageRect.top + elRect.bottom * scaleY,
+        };
+      }
+    } catch {
+      // Ignore cross-origin or detached iframe access and fall back below.
+    }
+  }
+
+  const inlineEl = pickVisible(stage);
+  if (inlineEl) {
+    const elRect = inlineEl.getBoundingClientRect();
+    return {
+      top: elRect.top - stageRect.top,
+      bottom: elRect.bottom - stageRect.top,
+    };
+  }
+
+  return null;
+}
+
+function resolveDefaultDockSide(
+  stage: HTMLElement,
+  dock: HTMLElement,
+  target: CheckoutStudioTarget | null,
+): DockDefaultSide {
+  if (!target) return "bottom";
+  const stageHeight = stage.clientHeight;
+  const dockHeight = dock.offsetHeight;
+  if (stageHeight <= 0) {
+    return BOTTOM_DEFAULT_TARGETS.has(target) ? "top" : "bottom";
+  }
+
+  const rect = measureTargetRectInStage(stage, target);
+  if (!rect) {
+    return BOTTOM_DEFAULT_TARGETS.has(target) ? "top" : "bottom";
+  }
+
+  const spaceY = Math.max(0, stageHeight - dockHeight);
+  const topDockTop = Math.max(8, Math.min(spaceY - 8, 12));
+  const bottomDockTop = Math.max(8, Math.min(spaceY - 8, spaceY - 12));
+  const topOverlap = overlapLength(rect.top, rect.bottom, topDockTop, topDockTop + dockHeight);
+  const bottomOverlap = overlapLength(
+    rect.top,
+    rect.bottom,
+    bottomDockTop,
+    bottomDockTop + dockHeight,
+  );
+
+  if (bottomOverlap > 0 && topOverlap < bottomOverlap) {
+    return "top";
+  }
+  const targetCenterY = (rect.top + rect.bottom) / 2;
+  if (rect.top >= stageHeight * 0.55 && topOverlap === 0) {
+    return "top";
+  }
+  if (targetCenterY >= stageHeight * 0.65 && topOverlap < bottomOverlap + 1) {
+    return "top";
+  }
+  return "bottom";
+}
 
 // Keep the preferred location when a wider selection or a smaller stage briefly
-// forces the dock away from it. The default stays centered at the bottom.
+// forces the dock away from it. Otherwise place opposite bottom targets so the
+// floating bar avoids covering the selected component.
 function useDockPosition(target: CheckoutStudioTarget | null) {
   const dockRef = useRef<HTMLDivElement>(null);
   const preferred = useRef<Point | null>(null);
+  const defaultSide = useRef<DockDefaultSide>("bottom");
   const position = useRef<Point>({ x: 0, y: 0 });
   const drag = useRef<{ id: number; dx: number; dy: number } | null>(null);
 
-  function place(point: Point | null) {
+  function place(point: Point | null, side: DockDefaultSide = defaultSide.current) {
     const dock = dockRef.current;
     const stage = dock?.parentElement;
     if (!dock || !stage || !stage.clientWidth || !stage.clientHeight) return;
     const spaceX = stage.clientWidth - dock.offsetWidth;
     const spaceY = stage.clientHeight - dock.offsetHeight;
+    const defaultY = side === "top" ? 12 : spaceY - 12;
     const x = Math.round(Math.max(8, Math.min(spaceX - 8, point?.x ?? spaceX / 2)));
-    const y = Math.round(Math.max(8, Math.min(spaceY - 8, point?.y ?? spaceY - 12)));
+    const y = Math.round(Math.max(8, Math.min(spaceY - 8, point?.y ?? defaultY)));
     position.current = { x, y };
     dock.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+    dock.dataset.dockSide = point ? "custom" : side;
   }
 
   useLayoutEffect(() => {
     const dock = dockRef.current;
     const stage = dock?.parentElement;
     if (!dock || !stage) return;
-    const sync = () => place(preferred.current);
+    if (!preferred.current) {
+      defaultSide.current = resolveDefaultDockSide(stage, dock, target);
+    }
+    const sync = () => place(preferred.current, defaultSide.current);
     sync();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(sync);
@@ -115,7 +229,14 @@ function useDockPosition(target: CheckoutStudioTarget | null) {
   }, [target]);
 
   const move = (point: Point | null) => {
-    place(point);
+    if (!point) {
+      const dock = dockRef.current;
+      const stage = dock?.parentElement;
+      if (dock && stage) {
+        defaultSide.current = resolveDefaultDockSide(stage, dock, target);
+      }
+    }
+    place(point, defaultSide.current);
     preferred.current = point ? position.current : null;
   };
 
@@ -223,6 +344,7 @@ export function StudioCanvasDock({
   const { dockRef, handleProps } = useDockPosition(target);
   const inlineInputRef = useRef<HTMLInputElement>(null);
   const lastFocusTriggerRef = useRef(0);
+  const [qrExpanded, setQrExpanded] = useState(false);
 
   useEffect(() => {
     if (autoFocusTrigger > lastFocusTriggerRef.current && target) {
@@ -234,6 +356,9 @@ export function StudioCanvasDock({
       return () => window.clearTimeout(timer);
     }
   }, [autoFocusTrigger, target]);
+  useEffect(() => {
+    if (target !== "qr") setQrExpanded(false);
+  }, [target]);
 
   if (!target) return null;
 
@@ -334,7 +459,10 @@ export function StudioCanvasDock({
         )}
       </div>
 
-      <div className="col-span-full row-start-2 mt-1 flex min-h-0 min-w-0 flex-wrap items-center justify-center gap-1.5 overflow-auto overscroll-contain border-t pt-1.5 empty:hidden @[52rem]/canvas:col-span-1 @[52rem]/canvas:col-start-2 @[52rem]/canvas:row-start-1 @[52rem]/canvas:mt-0 @[52rem]/canvas:border-none @[52rem]/canvas:pt-0">
+      <div className={cn(
+        "col-span-full row-start-2 mt-1 flex min-h-0 min-w-0 flex-wrap items-center justify-center gap-1.5 overflow-auto overscroll-contain border-t pt-1.5 empty:hidden @[52rem]/canvas:col-span-1 @[52rem]/canvas:col-start-2 @[52rem]/canvas:row-start-1 @[52rem]/canvas:mt-0 @[52rem]/canvas:border-none @[52rem]/canvas:pt-0",
+        target === "qr" && !qrExpanded && "[@media(max-height:640px)_and_(max-width:767px)]:hidden",
+      )}>
         {target === "brand" && (
           <>
             <Input
@@ -525,6 +653,19 @@ export function StudioCanvasDock({
       </div>
 
       <div className="col-start-2 row-start-1 flex items-center gap-0.5 @[52rem]/canvas:col-start-3">
+        {target === "qr" && (
+          <Button
+            type="button"
+            size="icon-sm"
+            variant="ghost"
+            aria-label={qrExpanded ? "收起二维码选项" : "展开二维码选项"}
+            aria-expanded={qrExpanded}
+            onClick={() => setQrExpanded((expanded) => !expanded)}
+            className="hidden [@media(max-height:640px)_and_(max-width:767px)]:inline-flex"
+          >
+            <ChevronUpIcon className={qrExpanded ? "rotate-180" : undefined} aria-hidden="true" />
+          </Button>
+        )}
         <Button
           type="button"
           variant="ghost"

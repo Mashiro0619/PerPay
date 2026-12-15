@@ -8,6 +8,7 @@ import {
   Code2Icon,
   ExpandIcon,
   ImageIcon,
+  LayersIcon,
   LayoutGridIcon,
   MonitorIcon,
   MoonIcon,
@@ -887,7 +888,7 @@ export function CheckoutStudio({
 
               {display.checkout_theme_id ? (
                 <div className="hidden items-center gap-1 rounded-md border border-border bg-muted/35 px-2 py-1 text-[11px] 2xl:flex">
-                  <PaletteIcon className="size-3 text-muted-foreground" aria-hidden="true" />
+                  <LayersIcon className="size-3 text-muted-foreground" aria-hidden="true" />
                   <span className="max-w-[5rem] truncate font-medium text-foreground">
                     {boundTheme?.name ?? display.checkout_theme_id}
                   </span>
@@ -1081,7 +1082,7 @@ export function CheckoutStudio({
               title="主题库"
               onClick={() => setThemeLibraryOpen(true)}
             >
-              <PaletteIcon className="size-3.5 shrink-0" aria-hidden="true" />
+              <LayersIcon className="size-3.5 shrink-0" aria-hidden="true" />
               <span className="hidden sm:inline">主题库</span>
             </Button>
             <CheckoutTemplateMenu
@@ -1344,7 +1345,7 @@ export function CheckoutStudio({
                                   <span>{CHECKOUT_DESKTOP_LAYOUT_LABELS[layout]}</span>
                                   {active && <CheckIcon className="size-3" aria-hidden="true" />}
                                 </span>
-                                <span className="line-clamp-1 text-[10px] text-muted-foreground">
+                                <span className="text-[11px] leading-snug text-muted-foreground">
                                   {CHECKOUT_DESKTOP_LAYOUT_DESCRIPTIONS[layout]}
                                 </span>
                               </div>
@@ -2199,7 +2200,7 @@ export function CheckoutStudio({
                             accept="image/png,image/jpeg,image/webp"
                             tabIndex={-1}
                             aria-label="上传商户 Logo 图片文件"
-                            className="sr-only"
+                            hidden
                             disabled={disabled || logoBusy}
                             onChange={(e) => void handleLogoUpload(e.target.files?.[0])}
                           />
@@ -2448,7 +2449,7 @@ export function CheckoutStudio({
                                 : "border-border bg-card text-muted-foreground hover:bg-muted/40",
                             )}
                           >
-                            {CHECKOUT_NOTICE_TONE_LABELS[tone].slice(0, 4)}
+                            {CHECKOUT_NOTICE_TONE_LABELS[tone]}
                           </Button>
                         ))}
                       </div>
@@ -3203,6 +3204,7 @@ export function CheckoutStudio({
             <div className="min-h-0 flex-1 overflow-hidden">
               <CheckoutPreviewFrame
                 display={display}
+                fallbackBrandName={siteId ? title : undefined}
                 orderState={previewState}
                 viewport={viewport}
                 zoomMode={zoomMode}
@@ -3255,8 +3257,8 @@ export function CheckoutStudio({
       {/* Fit first, then allow pixel-for-pixel inspection without leaving the preview. */}
       <Dialog open={fullscreenOpen} onOpenChange={setFullscreenOpen}>
         <DialogContent className="flex h-dvh max-h-dvh w-full max-w-none flex-col gap-0 overflow-hidden rounded-none p-0 sm:max-w-none">
-          <DialogHeader className="flex shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-b border-border py-2.5 pr-12 pl-3 sm:pl-4">
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <DialogHeader className="flex shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-b border-border py-2.5 pr-3 pl-3 sm:pr-12 sm:pl-4">
+            <div className="flex min-w-0 flex-wrap items-center gap-2 max-sm:pr-9">
               <DialogTitle className="text-sm font-semibold">收银台预览</DialogTitle>
               <Button
                 type="button"
@@ -3266,9 +3268,23 @@ export function CheckoutStudio({
               >
                 {fullscreenZoom === "fit" ? "原尺寸 1:1" : "适应窗口"}
               </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="icon-xs"
+              aria-label="切换全屏预览明暗"
+              aria-pressed={previewTheme === "dark"}
+              onClick={() => setPreviewTheme(previewTheme === "light" ? "dark" : "light")}
+            >
+              {previewTheme === "dark" ? (
+                <SunIcon className="size-3.5" aria-hidden="true" />
+              ) : (
+                <MoonIcon className="size-3.5" aria-hidden="true" />
+              )}
+            </Button>
             </div>
             <div className="flex min-w-0 max-w-full items-center gap-2">
-              <div className="admin-scroll-fade inline-flex max-w-full overflow-x-auto rounded-md border border-border bg-muted/40 p-0.5">
+              <div className="admin-scroll-fade inline-flex max-w-full flex-wrap rounded-md border border-border bg-muted/40 p-0.5">
                 {PREVIEW_STATES.map((item) => (
                   <Button
                     key={item.value}
@@ -3278,7 +3294,7 @@ export function CheckoutStudio({
                     aria-pressed={previewState === item.value}
                     onClick={() => switchPreviewState(item.value)}
                     className={cn(
-                      "h-6 shrink-0 rounded px-2 text-xs",
+                      "h-6 shrink-0 rounded px-1.5 sm:px-2 text-xs",
                       previewState === item.value
                         ? "bg-background font-medium text-foreground shadow-xs"
                         : "text-muted-foreground",
@@ -3288,25 +3304,12 @@ export function CheckoutStudio({
                   </Button>
                 ))}
               </div>
-              <Button
-                type="button"
-                variant="outline"
-                size="icon-xs"
-                aria-label="切换全屏预览明暗"
-                aria-pressed={previewTheme === "dark"}
-                onClick={() => setPreviewTheme(previewTheme === "light" ? "dark" : "light")}
-              >
-                {previewTheme === "dark" ? (
-                  <SunIcon className="size-3.5" aria-hidden="true" />
-                ) : (
-                  <MoonIcon className="size-3.5" aria-hidden="true" />
-                )}
-              </Button>
             </div>
           </DialogHeader>
           <div className="min-h-0 flex-1 overflow-hidden">
             <CheckoutPreviewFrame
               display={display}
+              fallbackBrandName={siteId ? title : undefined}
               orderState={previewState}
               viewport={viewport}
               zoomMode={fullscreenZoom}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { buildCheckoutCustomThemeCss } from "../../../src/shared/checkout-theme-color";
 import { renderQrCodeSvg } from "../../../src/shared/qr-svg";
 import type { CheckoutInitial, CheckoutViewOrder } from "../../../src/shared/checkout-view";
@@ -61,9 +61,14 @@ function buildPreviewOrder(payload: CheckoutStudioPreviewPayload, now: number): 
   };
 }
 
-export function CheckoutPreviewHost({ initial }: { readonly initial: CheckoutInitial }) {
-  const baseTime = useRef(initial.serverTime || Date.now());
-  const [payload, setPayload] = useState<CheckoutStudioPreviewPayload>(() => ({
+function isEmbeddedPreview(): boolean {
+  return typeof window !== "undefined" && window.parent !== window;
+}
+
+function createDefaultPreviewPayload(
+  initial: CheckoutInitial,
+): CheckoutStudioPreviewPayload {
+  return {
     display: initial.checkout?.display ?? {
       name: initial.systemName ?? "PerPay",
       help_url: null,
@@ -81,7 +86,14 @@ export function CheckoutPreviewHost({ initial }: { readonly initial: CheckoutIni
     },
     activeTarget: null,
     interactiveHotspots: true,
-  }));
+  };
+}
+
+export function CheckoutPreviewHost({ initial }: { readonly initial: CheckoutInitial }) {
+  const baseTime = useRef(initial.serverTime || Date.now());
+  const [payload, setPayload] = useState<CheckoutStudioPreviewPayload | null>(() =>
+    isEmbeddedPreview() ? null : createDefaultPreviewPayload(initial),
+  );
 
   useEffect(() => {
     const onMessage = (event: MessageEvent<unknown>) => {
@@ -99,39 +111,50 @@ export function CheckoutPreviewHost({ initial }: { readonly initial: CheckoutIni
     };
   }, []);
 
+  const hasPayload = payload !== null;
+  const theme = payload?.theme ?? null;
+  const brandColor = payload?.display.brand_color ?? null;
+  const brandSecondaryColor = payload?.display.brand_secondary_color ?? null;
+  const bgColorLight = payload?.display.bg_color_light ?? null;
+  const bgColorDark = payload?.display.bg_color_dark ?? null;
+  const bgBlur = payload?.display.bg_blur ?? null;
+  const bgOverlay = payload?.display.bg_overlay ?? null;
+  const customCss = payload?.display.custom_css ?? null;
+
   // Sync light/dark theme class, color-scheme meta (for CSS light-dark() evaluation),
   // and CSP-nonce custom CSS variables in real time.
-  useEffect(() => {
-    const isDark = payload.theme === "dark";
+  useLayoutEffect(() => {
+    if (!theme) return;
+    const isDark = theme === "dark";
     document.documentElement.classList.toggle("dark", isDark);
-    document.documentElement.dataset.theme = payload.theme;
+    document.documentElement.dataset.theme = theme;
     document
       .querySelector('meta[name="color-scheme"]')
-      ?.setAttribute("content", payload.theme);
+      ?.setAttribute("content", theme);
     document
       .querySelector('meta[name="theme-color"]')
       ?.setAttribute("content", isDark ? "#0a0a0a" : "#ffffff");
     const styleEl = document.getElementById("perpay-custom-theme");
     if (styleEl) {
       styleEl.textContent = buildCheckoutCustomThemeCss({
-        brandColor: payload.display.brand_color ?? null,
-        brandSecondaryColor: payload.display.brand_secondary_color ?? null,
-        bgColorLight: payload.display.bg_color_light ?? null,
-        bgColorDark: payload.display.bg_color_dark ?? null,
-        bgBlur: payload.display.bg_blur ?? null,
-        bgOverlay: payload.display.bg_overlay ?? null,
-        customCss: payload.display.custom_css ?? null,
+        brandColor,
+        brandSecondaryColor,
+        bgColorLight,
+        bgColorDark,
+        bgBlur,
+        bgOverlay,
+        customCss,
       });
     }
   }, [
-    payload.theme,
-    payload.display.brand_color,
-    payload.display.brand_secondary_color,
-    payload.display.bg_color_light,
-    payload.display.bg_color_dark,
-    payload.display.bg_blur,
-    payload.display.bg_overlay,
-    payload.display.custom_css,
+    theme,
+    brandColor,
+    brandSecondaryColor,
+    bgColorLight,
+    bgColorDark,
+    bgBlur,
+    bgOverlay,
+    customCss,
   ]);
 
   // Manage Blob URLs cleanly with deferred replacement revocation to avoid racing in-flight <img> decodes during 60fps drags.
@@ -160,21 +183,24 @@ export function CheckoutPreviewHost({ initial }: { readonly initial: CheckoutIni
     revokeTimersRef.current.add(timer);
   };
 
+  const logoPngBase64 = payload?.logoPngBase64 ?? null;
   const [logoBlobUrl, setLogoBlobUrl] = useState<string | null>(null);
-  useEffect(() => {
-    const next = base64ToPngBlobUrl(payload.logoPngBase64);
+  useLayoutEffect(() => {
+    if (!hasPayload) return;
+    const next = base64ToPngBlobUrl(logoPngBase64);
     if (next) activeBlobUrlsRef.current.add(next);
     setLogoBlobUrl(next);
     return () => {
       scheduleRevoke(next);
     };
-  }, [payload.logoPngBase64]);
+  }, [hasPayload, logoPngBase64]);
 
-  const qrDotStyle = payload.display.qr_dot_style ?? "square";
-  const qrCenterBadge = payload.display.qr_center_badge ?? "none";
-  const qrFgColor = payload.display.qr_fg_color ?? null;
+  const qrDotStyle = payload?.display.qr_dot_style ?? "square";
+  const qrCenterBadge = payload?.display.qr_center_badge ?? "none";
+  const qrFgColor = payload?.display.qr_fg_color ?? null;
   const [qrBlobUrl, setQrBlobUrl] = useState<string>("");
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (!hasPayload) return;
     const svg = renderQrCodeSvg(PREVIEW_QR_PAYLOAD, {
       dotStyle: qrDotStyle,
       centerBadge: qrCenterBadge,
@@ -186,9 +212,10 @@ export function CheckoutPreviewHost({ initial }: { readonly initial: CheckoutIni
     return () => {
       scheduleRevoke(next);
     };
-  }, [qrDotStyle, qrCenterBadge, qrFgColor]);
+  }, [hasPayload, qrDotStyle, qrCenterBadge, qrFgColor]);
 
-  const liveInitial = useMemo<CheckoutInitial>(() => {
+  const liveInitial = useMemo<CheckoutInitial | null>(() => {
+    if (!payload) return null;
     const now = baseTime.current;
     return {
       ...initial,
@@ -213,8 +240,8 @@ export function CheckoutPreviewHost({ initial }: { readonly initial: CheckoutIni
     };
   }, [initial, payload, qrBlobUrl, logoBlobUrl]);
 
-  const interactiveRef = useRef(payload.interactiveHotspots ?? true);
-  interactiveRef.current = payload.interactiveHotspots ?? true;
+  const interactiveRef = useRef(payload?.interactiveHotspots ?? true);
+  interactiveRef.current = payload?.interactiveHotspots ?? true;
 
   // Document-level capture listeners guarantee click/double-click hotspot selection works
   // reliably across nested buttons, disabled preview controls, and scaled iframes.
@@ -296,6 +323,10 @@ export function CheckoutPreviewHost({ initial }: { readonly initial: CheckoutIni
       window.location.origin,
     );
   };
+
+  if (!payload || !liveInitial || (payload.orderState === "UNPAID" && !qrBlobUrl)) {
+    return null;
+  }
 
   return (
     <CheckoutApp
