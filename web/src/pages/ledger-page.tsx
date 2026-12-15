@@ -1,6 +1,6 @@
 import { useId, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Link, Navigate, useSearchParams } from "react-router";
+import { Link, Navigate } from "react-router";
 import {
   AlertTriangleIcon,
   ArrowUpRightIcon,
@@ -17,8 +17,12 @@ import {
   type AdminLedgerSummary,
   type PaymentMatchDetail,
 } from "@/api/client";
-import { CopyText } from "@/components/copy-text";
-import { DataTable, type ColumnDef } from "@/components/data-table";
+import { CompactId, CopyText } from "@/components/copy-text";
+import {
+  DataTable,
+  ErrorPaginationBar,
+  type ColumnDef,
+} from "@/components/data-table";
 import { useDetailSelection } from "@/components/detail-navigation";
 import { DetailSheet } from "@/components/detail-sheet";
 import { ErrorState } from "@/components/error-state";
@@ -32,7 +36,7 @@ import {
   ToolbarSelect,
 } from "@/components/page-toolbar";
 import { ToolbarDateRange } from "@/components/toolbar-date-range";
-import { StatusPill } from "@/components/status-badge";
+import { StatusDot, StatusPill } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button, ButtonBusyContent } from "@/components/ui/button";
 import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
@@ -47,11 +51,13 @@ import {
 } from "@/components/ui/popover";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "@/components/ui/toast";
+import { scanAccounts } from "@/lib/admin-batch";
 import { useAuth } from "@/context/auth";
 import { useWorkspace } from "@/context/workspace";
 import { LedgerDetailView } from "@/features/ledger/ledger-detail-view";
 import { MatchDetailView } from "@/features/reconciliation/reconciliation-views";
 import { useCursorPagination } from "@/hooks/use-cursor-pagination";
+import { useListSearchParams } from "@/hooks/use-list-search-params";
 import { useScrollFade } from "@/hooks/use-scroll-fade";
 import { compactDateTime, money, preciseDateTime, shortId } from "@/lib/format";
 import {
@@ -289,12 +295,45 @@ function ledgerStateSpec(st: string) {
   );
 }
 
+const LEDGER_PARAM_DEFAULTS = {
+  direction: "ALL",
+  state: "ALL",
+  assoc: "ALL",
+  rev: "ALL",
+  account: "ALL",
+  mstatus: "ALL",
+  sort: "occurred_at",
+  order: "desc",
+} as const;
+
+const SHORT_SCAN_UNAVAILABLE: Readonly<
+  Record<string, { label: string; tone: "muted" | "warning" | "danger" }>
+> = {
+  in_progress: { label: "查账进行中", tone: "muted" },
+  transitioning: { label: "查账启动中", tone: "muted" },
+  demo_read_only: { label: "演示模式不可查账", tone: "muted" },
+  not_configured: { label: "未配置收款账号", tone: "warning" },
+  account_disabled: { label: "账号已停用", tone: "warning" },
+  maintenance: { label: "维护中暂停查账", tone: "warning" },
+  stopped: { label: "查账服务已停止", tone: "danger" },
+  stopping: { label: "系统停止中", tone: "warning" },
+  storage_unavailable: { label: "存储不可用", tone: "danger" },
+  database_unavailable: { label: "数据库不可用", tone: "danger" },
+  unavailable: { label: "后台暂不可查账", tone: "warning" },
+};
+
 /**
  * Pure ledger & payment-match query console (`支付宝流水` + `收款关联`).
  * Exceptions & conflicts live exclusively in `/work-items` to keep inbox vs ledger boundaries clear.
  */
 export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubTab }) {
-  const [searchParams, setSearchParams] = useSearchParams();
+  const {
+    searchParams,
+    searchRef,
+    patchParams: patchSearchParams,
+    updateParams,
+    cancelPendingSearch,
+  } = useListSearchParams(LEDGER_PARAM_DEFAULTS);
   const { demoReadOnly } = useAuth();
   const { accounts, status, siteName } = useWorkspace();
 
@@ -357,52 +396,40 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
   const lastMetaRef = useRef<{ id: string; title: string; description?: string } | null>(null);
 
   const patchParams = (updates: Record<string, string | undefined>) => {
-    const next = new URLSearchParams(searchParams);
-    for (const [k, v] of Object.entries(updates)) {
-      if (
-        !v ||
-        v === "ALL" ||
-        (k === "sort" && v === "occurred_at") ||
-        (k === "order" && v === "desc")
-      ) {
-        next.delete(k);
-      } else {
-        next.set(k, v);
-      }
-    }
     paging.reset();
-    setSearchParams(next, { replace: true });
+    patchSearchParams(updates);
   };
 
   const currentCursor = paging.cursor;
 
   const switchTab = (next: LedgerHubTab) => {
     if (next === tab) return;
+    cancelPendingSearch();
     paging.reset();
     lastMetaRef.current = null;
-    const params = new URLSearchParams(searchParams);
-    for (const key of [
-      "q",
-      "direction",
-      "dir",
-      "state",
-      "assoc",
-      "account",
-      "rev",
-      "reversals",
-      "min",
-      "max",
-      "from",
-      "to",
-      "sort",
-      "order",
-      "mstatus",
-    ]) {
-      params.delete(key);
-    }
-    if (next === defaultTab) params.delete("tab");
-    else params.set("tab", next);
-    setSearchParams(params, { replace: true });
+    updateParams((params) => {
+      for (const key of [
+        "q",
+        "direction",
+        "dir",
+        "state",
+        "assoc",
+        "account",
+        "rev",
+        "reversals",
+        "min",
+        "max",
+        "from",
+        "to",
+        "sort",
+        "order",
+        "mstatus",
+      ]) {
+        params.delete(key);
+      }
+      if (next === defaultTab) params.delete("tab");
+      else params.set("tab", next);
+    }, false);
   };
 
   const entriesQuery = useQuery({
@@ -470,17 +497,79 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
   const openExceptions = status?.work_items?.financial_exceptions ?? 0;
   const openConflicts = status?.work_items?.ledger_conflicts ?? 0;
   const ledgerHealth = status?.ledger;
-  const manualScan = ledgerHealth?.manual_scan;
+  const globalManualScan = ledgerHealth?.manual_scan;
+  const globalHardReason =
+    globalManualScan &&
+    !globalManualScan.available &&
+    (globalManualScan.unavailable_reason === "demo_read_only" ||
+      globalManualScan.unavailable_reason === "database_unavailable")
+      ? globalManualScan.unavailable_reason
+      : null;
+  const selectedAccount =
+    tab === "entries" && accountFilter !== "ALL"
+      ? accounts.find((a) => a.id === accountFilter)
+      : undefined;
+  const scannableAccounts = useMemo(
+    () =>
+      globalHardReason
+        ? []
+        : accounts.filter((a) => a.enabled && a.configured && a.manual_scan?.available),
+    [accounts, globalHardReason],
+  );
+  const multiAccountScan =
+    !selectedAccount &&
+    !globalHardReason &&
+    globalManualScan?.unavailable_reason === "not_configured" &&
+    scannableAccounts.length > 0;
+  const configuredActiveCount = useMemo(
+    () => accounts.filter((a) => a.environment === "PRODUCTION" && a.enabled && a.configured).length,
+    [accounts],
+  );
+  const manualScan = globalHardReason
+    ? globalManualScan
+    : selectedAccount?.manual_scan ?? globalManualScan;
   const scanRunning =
     scanning ||
     manualScan?.request?.state === "WAITING" ||
-    manualScan?.request?.state === "RUNNING";
-  const scanDisabled = scanRunning || (manualScan ? !manualScan.available : false);
+    manualScan?.request?.state === "RUNNING" ||
+    (multiAccountScan &&
+      scannableAccounts.some(
+        (a) =>
+          a.manual_scan?.request?.state === "WAITING" ||
+          a.manual_scan?.request?.state === "RUNNING",
+      ));
+  const scanDisabled =
+    scanRunning || (!multiAccountScan && (manualScan ? !manualScan.available : false));
   const scanUnavailableTip =
-    manualScan && !manualScan.available && manualScan.unavailable_reason
-      ? (MANUAL_SCAN_UNAVAILABLE_LABEL[manualScan.unavailable_reason] ??
-        manualScan.unavailable_reason)
+    !multiAccountScan && manualScan && !manualScan.available
+      ? manualScan.unavailable_reason === "not_configured" && configuredActiveCount > 1
+        ? "所有收款账号当前暂不可手动查账"
+        : manualScan.unavailable_reason
+          ? (MANUAL_SCAN_UNAVAILABLE_LABEL[manualScan.unavailable_reason] ??
+            manualScan.unavailable_reason)
+          : "刚完成同步，请稍候再试"
       : undefined;
+  const syncAgeText = ledgerHealth
+    ? ledgerHealth.last_success_age_milliseconds !== null
+      ? `同步于 ${formatRelativeAge(ledgerHealth.last_success_age_milliseconds)}`
+      : "尚未同步"
+    : null;
+  const scanStateHint = (() => {
+    if (demoReadOnly || !ledgerHealth) return null;
+    if (scanRunning) return { label: "正在查账", tone: "muted" as const };
+    if (multiAccountScan || !manualScan || manualScan.available) return null;
+    const reason = manualScan.unavailable_reason;
+    if (reason === "not_configured" && configuredActiveCount > 1) {
+      return { label: "后台暂不可查账", tone: "warning" as const };
+    }
+    if (reason && SHORT_SCAN_UNAVAILABLE[reason]) {
+      return SHORT_SCAN_UNAVAILABLE[reason]!;
+    }
+    if (reason) {
+      return { label: "后台暂不可查账", tone: "warning" as const };
+    }
+    return { label: "稍候可查", tone: "muted" as const };
+  })();
   const isSandboxEnv = entriesQuery.data?.environment === "SANDBOX";
   const healthDegraded = Boolean(
     ledgerHealth && (ledgerHealth.state === "degraded" || ledgerHealth.state === "stopped"),
@@ -493,16 +582,20 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
     if (scanDisabled) return;
     setScanning(true);
     try {
-      await result(
-        api.requestLedgerScan({
-          body:
-            tab === "entries" && accountFilter !== "ALL"
-              ? { alipay_account_id: accountFilter }
-              : {},
-        }),
-      );
-      toast.add({ title: "已提交查账请求", type: "success" });
-      await refreshOperationalData();
+      if (multiAccountScan) {
+        await scanAccounts(scannableAccounts);
+      } else {
+        await result(
+          api.requestLedgerScan({
+            body:
+              tab === "entries" && accountFilter !== "ALL"
+                ? { alipay_account_id: accountFilter }
+                : {},
+          }),
+        );
+        toast.add({ title: "已提交查账请求", type: "success" });
+        await refreshOperationalData();
+      }
     } catch (err) {
       toast.add({
         title: "查账提交失败",
@@ -534,10 +627,10 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
         id: "summary",
         header: "对方 / 外部流水号",
         cell: (row) => {
-          const primary = row.other_account ?? row.memo ?? shortId(row.external_event_id);
-          const hasLabel = Boolean(row.other_account || row.memo);
+          const primary = row.other_account ?? row.memo ?? "未提供对方信息";
+          const account = row.alipay_account_name ?? row.alipay_account_id;
           return (
-            <div className="flex max-w-[300px] min-w-0 flex-col gap-0.5">
+            <div className="flex w-0 min-w-full flex-col gap-0.5">
               <span className="inline-flex min-w-0 items-center gap-1.5">
                 {!row.content_consistent && (
                   <AlertTriangleIcon
@@ -547,34 +640,23 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
                 )}
                 <span
                   title={primary}
-                  className={cn(
-                    "truncate text-sm font-medium text-foreground",
-                    !hasLabel && "font-mono",
-                  )}
+                  className="truncate text-sm font-medium text-foreground"
                 >
                   {primary}
                 </span>
-              </span>
-              <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-                <CopyText
-                  subtle
-                  truncate
-                  value={row.external_event_id}
-                  label="外部流水号"
-                  className="max-w-[180px] text-xs text-muted-foreground"
-                />
-                {(row.alipay_account_name ?? row.alipay_account_id) && (
-                  <>
-                    <span
-                      aria-hidden="true"
-                      className="inline-block size-0.5 shrink-0 rounded-full bg-muted-foreground/55"
-                    />
-                    <span className="truncate">
-                      {row.alipay_account_name ?? row.alipay_account_id}
-                    </span>
-                  </>
+                {account && (
+                  <span title={account} className="max-w-[48%] shrink-0 truncate text-xs text-muted-foreground">
+                    {account}
+                  </span>
                 )}
               </span>
+              <CopyText
+                subtle
+                truncate="middle"
+                value={row.external_event_id}
+                label="外部流水号"
+                className="w-fit max-w-full text-xs text-muted-foreground"
+              />
             </div>
           );
         },
@@ -582,7 +664,7 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
       {
         id: "state",
         header: "状态",
-        className: "w-[122px]",
+        className: "w-[100px]",
         cell: (row) => {
           const st = row.states[0] ?? "UNALLOCATED";
           const extra = row.states.length > 1 ? row.states.length - 1 : 0;
@@ -611,12 +693,13 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
             <CopyText
               subtle
               value={row.active_match.merchant_order_no}
+              truncate="middle"
               label="商户单号"
               className="max-w-[184px] text-xs text-foreground"
             />
           ) : row.reversed_match_count > 0 ? (
             <Badge variant="outline" className="text-xs">
-              曾撤销
+              关联曾撤销
             </Badge>
           ) : (
             <span className="text-xs text-muted-foreground">—</span>
@@ -675,19 +758,34 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
         cell: (r) => {
           const name = r.order.site_name ?? siteName(r.order.api_client_id);
           return (
-            <div className="flex max-w-[320px] min-w-0 flex-col gap-0.5">
+            <div className="flex w-0 min-w-full flex-col gap-0.5">
               <CopyText
                 subtle
                 value={r.order.merchant_order_no}
+                truncate="middle"
                 label="商户单号"
                 className="w-fit max-w-full font-medium text-foreground"
               />
               <span className="truncate text-xs text-muted-foreground">
                 {name} · {r.order.product_name}
               </span>
+              <span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground @min-[56rem]/main:hidden">
+                流水
+                <CopyText subtle truncate="middle" value={r.ledger_entry.external_event_id} label="外部流水号" />
+              </span>
             </div>
           );
         },
+      },
+      {
+        id: "external_event_id",
+        header: "外部流水号",
+        className: "hidden w-[24%] @min-[56rem]/main:table-cell",
+        cell: (r) => (
+          <div className="w-0 min-w-full">
+            <CopyText subtle truncate="middle" value={r.ledger_entry.external_event_id} label="外部流水号" />
+          </div>
+        ),
       },
       {
         id: "status",
@@ -878,9 +976,9 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
                 </div>
               </PopoverContent>
             </Popover>
-          ) : ledgerHealth ? (
+          ) : syncAgeText ? (
             <span className="hidden text-xs text-muted-foreground tabular-nums sm:inline">
-              同步于 {formatRelativeAge(ledgerHealth.last_success_age_milliseconds)}
+              {syncAgeText}
             </span>
           ) : null}
           {!demoReadOnly && (
@@ -901,6 +999,30 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
         </div>
       </div>
 
+      {syncAgeText && (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground tabular-nums sm:hidden">
+          <span>{syncAgeText}</span>
+          {scanStateHint && (
+            <>
+              <span aria-hidden="true" className="text-muted-foreground/60">
+                ·
+              </span>
+              <span
+                className={cn(
+                  scanStateHint.tone === "danger"
+                    ? "text-danger-foreground"
+                    : scanStateHint.tone === "warning"
+                      ? "text-warning-foreground"
+                      : "text-muted-foreground",
+                )}
+              >
+                {scanStateHint.label}
+              </span>
+            </>
+          )}
+        </div>
+      )}
+
       {actionableCount > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/80 bg-muted/30 px-3.5 py-2 text-xs">
           <span className="text-muted-foreground tabular-nums">
@@ -909,7 +1031,7 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
             )}
             {openExceptions > 0 && openConflicts > 0 && "、"}
             {openConflicts > 0 && (
-              <span className="font-medium text-foreground">{openConflicts} 项同步冲突</span>
+              <span className="font-medium text-foreground">{openConflicts} 项账本冲突</span>
             )}
             {" "}待核对
           </span>
@@ -942,6 +1064,7 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
 
       <PageToolbar>
         <ToolbarSearch
+          searchRef={searchRef}
           value={q}
           onChange={(v) => patchParams({ q: v || undefined })}
           placeholder={
@@ -1069,6 +1192,7 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
         <ToolbarResetButton
           visible={dirty}
           onReset={() => {
+            cancelPendingSearch();
             if (tab === "entries") {
               patchParams({
                 q: undefined,
@@ -1094,7 +1218,15 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
           {entriesQuery.error && (
             <ErrorState error={entriesQuery.error} onRetry={() => void entriesQuery.refetch()} />
           )}
-          {!(entriesQuery.error && entryRows.length === 0) && (
+          {entriesQuery.error && entryRows.length === 0 ? (
+            <ErrorPaginationBar
+              hasPrev={paging.hasPrev}
+              pageNumber={paging.pageIndex}
+              loading={entriesQuery.isFetching}
+              onPrev={paging.goPrev}
+              onFirst={paging.reset}
+            />
+          ) : (
             <DataTable
               tableLabel="支付宝流水列表"
               rows={entryRows}
@@ -1102,7 +1234,10 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
               getRowId={(r) => r.ledger_entry_id}
               loading={entriesQuery.isPending}
               activeRowId={activeId}
-              onRowClick={(r) => setActiveId(r.ledger_entry_id)}
+              onRowClick={(r) => {
+                cancelPendingSearch();
+                setActiveId(r.ledger_entry_id);
+              }}
               rowClassName="h-auto"
               cellClassName="h-auto py-2.5"
               sortBy={sortBy}
@@ -1116,7 +1251,8 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
                     type="button"
                     variant="outline"
                     size="sm"
-                    onClick={() =>
+                    onClick={() => {
+                      cancelPendingSearch();
                       patchParams({
                         q: undefined,
                         direction: undefined,
@@ -1128,8 +1264,8 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
                         account: undefined,
                         from: undefined,
                         to: undefined,
-                      })
-                    }
+                      });
+                    }}
                   >
                     重置筛选
                   </Button>
@@ -1147,59 +1283,42 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
               renderMobileCard={(row) => {
                 const st = row.states[0] ?? "UNALLOCATED";
                 const m = ledgerStateSpec(st);
-                const hasLabel = Boolean(row.other_account || row.memo);
+                const account = row.alipay_account_name ?? row.alipay_account_id;
                 return (
-                  <div className="flex flex-col gap-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-1.5">
+                  <div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground tabular-nums">
+                    <div className="flex items-baseline justify-between gap-2 text-sm font-medium text-foreground">
+                      <span className="flex min-w-0 items-center gap-1.5">
                         {!row.content_consistent && (
-                          <AlertTriangleIcon
-                            className="size-3.5 shrink-0 text-danger-foreground"
-                            aria-label="同一流水的记录不一致"
-                          />
+                          <AlertTriangleIcon className="size-3.5 shrink-0 text-danger-foreground" aria-label="同一流水的记录不一致" />
                         )}
-                        <span
-                          className={cn(
-                            "truncate text-sm font-medium",
-                            !hasLabel && "font-mono",
-                          )}
-                        >
-                          {row.other_account ?? row.memo ?? shortId(row.external_event_id)}
-                        </span>
+                        <span className="truncate">{row.other_account ?? row.memo ?? "未提供对方信息"}</span>
+                      </span>
+                      <span className={cn("shrink-0 font-semibold", row.amount_cents === null && "text-danger-foreground")}>
+                        {row.amount_cents === null ? "不一致" : `${row.direction === "DEBIT" ? "-" : ""}${money(row.amount_cents)}`}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <span className="shrink-0">流水</span>
+                      <CompactId value={row.external_event_id} />
+                    </div>
+                    {row.active_match && (
+                      <div className="flex items-center gap-1">
+                        <span className="shrink-0">订单</span>
+                        <CompactId value={row.active_match.merchant_order_no} />
                       </div>
-                      <span
-                        className={cn(
-                          "shrink-0 text-sm font-semibold tabular-nums",
-                          row.amount_cents === null && "text-danger-foreground",
-                        )}
-                      >
-                        {row.amount_cents === null
-                          ? "不一致"
-                          : `${row.direction === "DEBIT" ? "-" : ""}${money(row.amount_cents)}`}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                      <span className="truncate font-mono">
-                        {row.active_match?.merchant_order_no ?? shortId(row.external_event_id)}
-                      </span>
-                      {row.active_match === null && row.reversed_match_count > 0 ? (
-                        <Badge variant="outline" className="shrink-0 text-[10px]">
-                          曾撤销
-                        </Badge>
-                      ) : row.alipay_account_name ? (
-                        <span className="max-w-[116px] shrink-0 truncate">
-                          {row.alipay_account_name}
-                        </span>
-                      ) : null}
-                    </div>
-                    <div className="flex items-center justify-between gap-2 pt-0.5 text-xs text-muted-foreground">
-                      <StatusPill
+                    )}
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <StatusDot
                         label={`${row.direction ? `${LEDGER_DIRECTION_LABEL[row.direction]} · ` : ""}${m.label}`}
                         tone={m.tone}
-                        size="xs"
+                        className="text-xs"
                       />
-                      <span title={preciseDateTime(row.occurred_at)} className="tabular-nums">
-                        {compactDateTime(row.occurred_at)}
+                      {!row.active_match && row.reversed_match_count > 0 && <span>关联曾撤销</span>}
+                      <span className="flex flex-auto items-center gap-2">
+                        {account && <span title={account} className="w-12 grow truncate">{account}</span>}
+                        <span title={preciseDateTime(row.occurred_at)} className="ml-auto shrink-0">
+                          {compactDateTime(row.occurred_at)}
+                        </span>
                       </span>
                     </div>
                   </div>
@@ -1215,7 +1334,15 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
           {matchesQuery.error && (
             <ErrorState error={matchesQuery.error} onRetry={() => void matchesQuery.refetch()} />
           )}
-          {!(matchesQuery.error && matchRows.length === 0) && (
+          {matchesQuery.error && matchRows.length === 0 ? (
+            <ErrorPaginationBar
+              hasPrev={paging.hasPrev}
+              pageNumber={paging.pageIndex}
+              loading={matchesQuery.isFetching}
+              onPrev={paging.goPrev}
+              onFirst={paging.reset}
+            />
+          ) : (
             <DataTable
               tableLabel="收款关联列表"
               rows={matchRows}
@@ -1223,7 +1350,10 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
               getRowId={(r) => r.payment_match_id}
               loading={matchesQuery.isPending}
               activeRowId={activeId}
-              onRowClick={(r) => setActiveId(r.payment_match_id)}
+              onRowClick={(r) => {
+                cancelPendingSearch();
+                setActiveId(r.payment_match_id);
+              }}
               rowClassName="h-auto"
               cellClassName="h-auto py-2.5"
               emptyTitle={dirty ? "没有匹配的收款关联" : "暂无收款关联"}
@@ -1234,7 +1364,10 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
                     type="button"
                     variant="outline"
                     size="sm"
-                    onClick={() => patchParams({ q: undefined, mstatus: undefined })}
+                    onClick={() => {
+                      cancelPendingSearch();
+                      patchParams({ q: undefined, mstatus: undefined });
+                    }}
                   >
                     重置筛选
                   </Button>
@@ -1250,28 +1383,23 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
                 onFirst: paging.reset,
               }}
               renderMobileCard={(r) => (
-                <div className="flex flex-col gap-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate font-mono text-sm font-medium">
-                      {r.order.merchant_order_no}
-                    </span>
-                    <span className="shrink-0 text-sm font-semibold tabular-nums">
-                      {money(r.ledger_entry.amount_cents)}
-                    </span>
+                <div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground tabular-nums">
+                  <div className="flex items-baseline justify-between gap-2 text-foreground">
+                    <CompactId value={r.order.merchant_order_no} className="font-medium" />
+                    <span className="shrink-0 text-sm font-semibold">{money(r.ledger_entry.amount_cents)}</span>
                   </div>
-                  <div className="truncate text-xs text-muted-foreground">
-                    {r.order.product_name} · {r.order.site_name ?? siteName(r.order.api_client_id)}
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span className="max-w-[45%] shrink-0 truncate">{r.order.site_name ?? siteName(r.order.api_client_id)}</span>
+                    <span className="truncate border-l pl-1.5">{r.order.product_name}</span>
                   </div>
-                  <div className="flex items-center justify-between gap-2 pt-0.5 text-xs text-muted-foreground">
-                    <span className="inline-flex items-center gap-1.5">
-                      <StatusPill
-                        label={MATCH_STATUS_META[r.status]?.label ?? r.status}
-                        tone={MATCH_STATUS_META[r.status]?.tone ?? "muted"}
-                        size="xs"
-                      />
-                      <span>{MATCH_EVIDENCE_LABEL[r.evidence_type] ?? r.evidence_type}</span>
-                    </span>
-                    <span title={preciseDateTime(r.created_at)} className="shrink-0 tabular-nums">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <StatusDot
+                      label={MATCH_STATUS_META[r.status]?.label ?? r.status}
+                      tone={MATCH_STATUS_META[r.status]?.tone ?? "muted"}
+                      className="text-xs"
+                    />
+                    <span>{MATCH_EVIDENCE_LABEL[r.evidence_type] ?? r.evidence_type}</span>
+                    <span title={preciseDateTime(r.created_at)} className="ml-auto shrink-0">
                       {compactDateTime(r.created_at)}
                     </span>
                   </div>
@@ -1285,13 +1413,13 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
       {(() => {
         const computedTitle =
           tab === "entries" && activeEntry
-            ? (activeEntry.other_account ?? activeEntry.memo ?? shortId(activeEntry.external_event_id))
+            ? (activeEntry.other_account ?? activeEntry.memo ?? "流水详情")
             : tab === "matches" && activeMatch
               ? activeMatch.order.merchant_order_no
               : null;
         const computedDesc =
           tab === "entries" && activeEntry
-            ? shortId(activeEntry.external_event_id)
+            ? activeEntry.external_event_id
             : tab === "matches" && activeMatch
               ? `${money(activeMatch.ledger_entry.amount_cents)} · ${MATCH_EVIDENCE_LABEL[activeMatch.evidence_type] ?? activeMatch.evidence_type}`
               : undefined;
