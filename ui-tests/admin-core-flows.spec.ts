@@ -138,6 +138,10 @@ test.describe("admin core flows & visual verification", () => {
     await capture(page, "04-order-sheet-desktop-light");
 
     await sheet.getByRole("link", { name: "在独立页面打开" }).click();
+    // The URL can change before the lazy detail page replaces the drawer.
+    // Ctrl+K is intentionally blocked while the modal is still mounted.
+    await expect(sheet).toHaveCount(0);
+    await expect(page.locator("main").getByText("收款凭证", { exact: true })).toBeVisible();
     await waitPageReady(page);
     expect(page.url()).toContain("/admin/orders/");
     await capture(page, "05-order-detail-desktop-light", true);
@@ -147,6 +151,7 @@ test.describe("admin core flows & visual verification", () => {
     await expect(page.locator('[data-slot="command-input"]')).toBeVisible();
     await page.keyboard.type("审计");
     await page.keyboard.press("Enter");
+    await expect(page.getByLabel("搜索审计日志", { exact: true })).toBeVisible();
     await waitPageReady(page);
     expect(page.url()).toContain("/admin/audit");
     await capture(page, "06-audit-desktop-light");
