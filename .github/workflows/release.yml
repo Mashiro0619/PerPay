@@ -63,7 +63,8 @@ jobs:
             git merge-base --is-ancestor "$commit" HEAD
             # A workflow repair must never change what goes into the release.
             git diff --quiet "$commit" HEAD -- . ':(exclude).github/workflows/release.yml' \
-              ':(exclude)test/release-scripts.test.mjs' ':(exclude)docs/development/ui-verification.md'
+              ':(exclude)test/release-scripts.test.mjs' ':(exclude)ui-tests/admin-core-flows.spec.ts' \
+              ':(exclude)docs/development/ui-verification.md'
             git checkout --detach "$commit"
           else
             test "$GITHUB_EVENT_NAME" = push

@@ -148,8 +148,12 @@ test.describe("admin core flows & visual verification", () => {
 
     // Command palette (Ctrl+K)
     await page.keyboard.press("Control+k");
-    await expect(page.locator('[data-slot="command-input"]')).toBeVisible();
+    const commandInput = page.locator('[data-slot="command-input"]');
+    await expect(commandInput).toBeVisible();
+    await expect(commandInput).toBeFocused();
     await page.keyboard.type("审计");
+    await expect(commandInput).toHaveValue("审计");
+    await expect(page.getByRole("option", { name: "审计日志", exact: true, selected: true })).toBeVisible();
     await page.keyboard.press("Enter");
     await expect(page.getByLabel("搜索审计日志", { exact: true })).toBeVisible();
     await waitPageReady(page);
