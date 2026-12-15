@@ -2805,6 +2805,7 @@ export type ListAdministratorWorkItemsData = {
 export type ListAdministratorWorkItemsErrors = {
     401: ErrorEnvelope;
     422: ErrorEnvelope;
+    429: ErrorEnvelope;
     503: ErrorEnvelope;
 };
 export type ListAdministratorWorkItemsError = ListAdministratorWorkItemsErrors[keyof ListAdministratorWorkItemsErrors];
@@ -3778,6 +3779,7 @@ export type ListWebhookDeliveriesData = {
 export type ListWebhookDeliveriesErrors = {
     401: ErrorEnvelope;
     422: ErrorEnvelope;
+    429: ErrorEnvelope;
     503: ErrorEnvelope;
 };
 export type ListWebhookDeliveriesError = ListWebhookDeliveriesErrors[keyof ListWebhookDeliveriesErrors];
@@ -4865,6 +4867,7 @@ export type SiteListAdministratorWorkItemsErrors = {
     404: ErrorEnvelope;
     409: ErrorEnvelope;
     422: ErrorEnvelope;
+    429: ErrorEnvelope;
     503: ErrorEnvelope;
 };
 export type SiteListAdministratorWorkItemsError = SiteListAdministratorWorkItemsErrors[keyof SiteListAdministratorWorkItemsErrors];
@@ -5240,6 +5243,7 @@ export type SiteListWebhookDeliveriesErrors = {
     404: ErrorEnvelope;
     409: ErrorEnvelope;
     422: ErrorEnvelope;
+    429: ErrorEnvelope;
     503: ErrorEnvelope;
 };
 export type SiteListWebhookDeliveriesError = SiteListWebhookDeliveriesErrors[keyof SiteListWebhookDeliveriesErrors];

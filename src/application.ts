@@ -104,6 +104,8 @@ export async function startApplication(
 
     await identity.initialize();
     settings.initialize();
+    // Build the connection-local counters before accepting requests or starting dispatch.
+    webhooks.detailedCounts({ activePendingOnly: true });
     await controller.start(settingsStore.instanceSnapshot());
     recorder.prune();
     recorder.start();

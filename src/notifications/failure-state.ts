@@ -23,8 +23,13 @@ const HAS_SUCCESSOR = `EXISTS (
    WHERE successor.predecessor_delivery_id = delivery.delivery_id
 )`;
 
-const FAILED_NOTIFICATION_STATUS = `(delivery.status IN ('RETRY_WAIT', 'DEAD_LETTER')
-  OR (delivery.status = 'LEASED' AND delivery.attempt_count >= 1 AND delivery.last_error_code IS NOT NULL))`;
+const FAILED_NOTIFICATION_STATUS = `(delivery.status IN ('RETRY_WAIT', 'DEAD_LETTER', 'LEASED')
+  AND (delivery.status != 'LEASED' OR (delivery.attempt_count >= 1 AND delivery.last_error_code IS NOT NULL)))`;
+
+export function actionableNotificationFailureCoreSql(): string {
+  return `(${FAILED_NOTIFICATION_STATUS}
+  AND NOT ${REVOKED_PAYMENT_CONFIRMATION} AND NOT ${HAS_SUCCESSOR})`;
+}
 
 export function actionableNotificationFailureSql(includeInactiveOrigin = false): string {
   return `(${FAILED_NOTIFICATION_STATUS}

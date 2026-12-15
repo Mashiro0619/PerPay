@@ -10,7 +10,7 @@ import {
   siteClientIdSchema,
 } from "../sites/model.ts";
 import { normalizeListQuery, DELIVERY_SORT_FIELDS, type DeliverySort, type ListQuery, type ListPosition } from "../shared/list-query.ts";
-import { listKeyset, listSearch, listCreatedDates } from "../database/list-query.ts";
+import { deliverySearch, listKeyset, listCreatedDates } from "../database/list-query.ts";
 import { randomUUID } from "node:crypto";
 import { isIP } from "node:net";
 import type { DatabaseSync } from "node:sqlite";
@@ -18,6 +18,8 @@ import type { DatabaseSync } from "node:sqlite";
 import type { AppDatabase } from "../database/database.ts";
 import { appendAuditEvent } from "../database/identity-store.ts";
 import { indexPendingWebhooks, LIVE_NOTIFICATION_TARGET } from "./live-target.ts";
+import { searchRows } from "../database/search.ts";
+import { activeDeliveryCounts } from "./queue-counts.ts";
 import {
   MAX_WEBHOOK_BATCH_ITEMS,
   MAX_WEBHOOK_RESPONSE_BYTES,
@@ -160,6 +162,16 @@ export interface ReplayWebhookBatchInput {
   readonly remoteAddressHash?: string | undefined;
 }
 
+interface DeliveryPageInput {
+  readonly apiClientId?: string;
+  readonly apiClientIds?: readonly string[];
+  readonly status?: WebhookDeliveryStatus | undefined;
+  readonly latestOnly?: boolean;
+  readonly cursor?: WebhookDeliveryCursor | null | undefined;
+  readonly limit: number;
+  readonly query?: ListQuery<DeliverySort>;
+}
+
 export interface WebhookDeliveryPage {
   readonly deliveries: readonly WebhookDeliverySummary[];
   readonly nextCursor: WebhookDeliveryCursor | null;
@@ -259,20 +271,12 @@ export class WebhookStore {
   } {
     return this.#database.read((connection) => {
       const activePending = options.activePendingOnly === true && hasSitesTable(connection);
-      // Paused websites and inactive origins keep historical queues out of active counts.
-      const pendingScope = activePending ? `AND EXISTS (
-        SELECT 1 FROM webhook_targets AS target JOIN sites AS site ON site.client_id = target.api_client_id
-         WHERE target.target_id = delivery.target_id AND ${LIVE_NOTIFICATION_TARGET}
-           AND site.deleted_at IS NULL AND json_extract(site.configuration, '$.notifications_enabled') = 1
-           AND json_extract(site.configuration, '$.notification_origin') = target.allowed_origin
-      )` : "";
-      const row = connection
-        .prepare(
-          `SELECT
-             COALESCE(SUM(delivery.status IN ('PENDING', 'LEASED', 'RETRY_WAIT') ${pendingScope}), 0) AS pending,
-             COALESCE(SUM(delivery.status = 'PENDING' ${pendingScope}), 0) AS queued,
-             COALESCE(SUM(delivery.status = 'LEASED' ${pendingScope}), 0) AS leased,
-             COALESCE(SUM(delivery.status = 'RETRY_WAIT' ${pendingScope}), 0) AS retry_wait,
+      const row = (activePending
+        ? activeDeliveryCounts(connection)
+        : connection.prepare(`SELECT
+             COALESCE(SUM(delivery.status = 'PENDING'), 0) AS queued,
+             COALESCE(SUM(delivery.status = 'LEASED'), 0) AS leased,
+             COALESCE(SUM(delivery.status = 'RETRY_WAIT'), 0) AS retry_wait,
              COALESCE(SUM(
                delivery.status = 'DEAD_LETTER' AND NOT EXISTS (
                  SELECT 1 FROM webhook_deliveries AS successor
@@ -280,21 +284,21 @@ export class WebhookStore {
                )
              ), 0) AS dead
              FROM webhook_deliveries AS delivery
-            WHERE delivery.status IN ('PENDING', 'LEASED', 'RETRY_WAIT', 'DEAD_LETTER')`,
-        )
-        .get() as {
-          pending: bigint | number;
-          queued: bigint | number;
-          leased: bigint | number;
-          retry_wait: bigint | number;
-          dead: bigint | number;
-        };
+            WHERE delivery.status IN ('PENDING', 'LEASED', 'RETRY_WAIT', 'DEAD_LETTER')`).get()) as {
+        queued: bigint | number;
+        leased: bigint | number;
+        retry_wait: bigint | number;
+        dead: bigint | number;
+      };
+      const queued = toSafeInteger(row.queued, "webhook queued count");
+      const leased = toSafeInteger(row.leased, "webhook leased count");
+      const retryWait = toSafeInteger(row.retry_wait, "webhook retry wait count");
       return {
-        pending: toSafeInteger(row.pending, "webhook pending count"),
+        pending: queued + leased + retryWait,
         dead: toSafeInteger(row.dead, "webhook dead letter count"),
-        queued: toSafeInteger(row.queued, "webhook queued count"),
-        leased: toSafeInteger(row.leased, "webhook leased count"),
-        retryWait: toSafeInteger(row.retry_wait, "webhook retry wait count"),
+        queued,
+        leased,
+        retryWait,
       };
     });
   }
@@ -1141,15 +1145,17 @@ export class WebhookStore {
     });
   }
 
-  listDeliveries(input: {
-    readonly apiClientId?: string;
-    readonly apiClientIds?: readonly string[];
-    readonly status?: WebhookDeliveryStatus | undefined;
-    readonly latestOnly?: boolean;
-    readonly cursor?: WebhookDeliveryCursor | null | undefined;
-    readonly limit: number;
-    readonly query?: ListQuery<DeliverySort>;
-  }): WebhookDeliveryPage {
+  listDeliveries(input: DeliveryPageInput): WebhookDeliveryPage {
+    return this.#deliveryPage(input);
+  }
+
+  async searchDeliveries(input: DeliveryPageInput, signal: AbortSignal): Promise<WebhookDeliveryPage> {
+    return this.#deliveryPage(input, signal);
+  }
+
+  #deliveryPage(input: DeliveryPageInput): WebhookDeliveryPage;
+  #deliveryPage(input: DeliveryPageInput, signal: AbortSignal): Promise<WebhookDeliveryPage>;
+  #deliveryPage(input: DeliveryPageInput, signal?: AbortSignal): WebhookDeliveryPage | Promise<WebhookDeliveryPage> {
     const clientIds = normalizeSiteClientIds(input.apiClientId, input.apiClientIds);
     assertPositiveInteger(input.limit, "webhook delivery page limit");
     if (input.limit > 200) throw new RangeError("webhook delivery page limit is too large");
@@ -1169,18 +1175,7 @@ export class WebhookStore {
       const position = input.cursor?.position ?? (input.cursor ? {value: input.cursor.createdAt, keys: [input.cursor.deliveryId]} : null);
       const seek = listKeyset(expression, ["delivery.delivery_id"], query.sortOrder, position, query.sortBy === "next_attempt_at");
       const httpStatusMatch = /^(?:http\s*)?([1-5]\d{2})$/i.exec(query.q.trim());
-      const textSearch = listSearch(
-        [
-          "delivery.delivery_id",
-          "delivery.outbox_event_id",
-          "outbox.aggregate_id",
-          "orders.merchant_order_no",
-          "orders.product_name",
-          "target.target_url",
-          "delivery.last_error_code",
-        ],
-        query.q,
-      );
+      const textSearch = deliverySearch(query.q);
       const httpStatusPredicate =
         "(SELECT attempt.http_status FROM webhook_attempts AS attempt WHERE attempt.delivery_id = delivery.delivery_id AND attempt.outcome != 'STARTED' ORDER BY attempt.attempt_number DESC LIMIT 1) = ?";
       const search = httpStatusMatch
@@ -1215,9 +1210,7 @@ export class WebhookStore {
         assertTime(input.cursor.createdAt, "webhook delivery cursor time");
         assertUuid(input.cursor.deliveryId, "webhook delivery cursor ID");
       }
-      const rows = connection
-        .prepare(
-          `SELECT delivery.*, outbox.event_type, outbox.aggregate_id,
+      const sql = `SELECT delivery.*, outbox.event_type, outbox.aggregate_id,
                   target.target_format, target.target_url, target.url_fingerprint,
                   (SELECT attempt.http_status FROM webhook_attempts AS attempt
                     WHERE attempt.delivery_id = delivery.delivery_id
@@ -1234,31 +1227,35 @@ export class WebhookStore {
              JOIN webhook_targets AS target
                ON target.target_id = delivery.target_id
             ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
-            ORDER BY ${seek.orderBy} LIMIT ?`,
-        )
-        .all(...parameters, input.limit + 1) as unknown as DeliverySummaryRow[];
-      const hasMore = rows.length > input.limit;
-      const pageRows = hasMore ? rows.slice(0, input.limit) : rows;
-      const last = pageRows.at(-1);
-      return {
-        deliveries: pageRows.map((row) => ({
-          isLatest: row.latest_delivery_id === row.delivery_id,
-          redeliveryBlockedReason: row.redelivery_blocked_reason,
-          lastHttpStatus: row.last_http_status === null
-            ? null
-            : toSafeInteger(row.last_http_status, "webhook HTTP status"),
-          delivery: mapDelivery(row),
-          eventType: row.event_type,
-          orderId: row.aggregate_id,
-          targetFormat: row.target_format,
-          targetUrl: row.target_url,
-          targetUrlFingerprint: row.url_fingerprint,
-        })),
-        nextCursor: hasMore && last
-          ? { createdAt: toSafeInteger(last.created_at, "webhook cursor time"), deliveryId: last.delivery_id,
-              position: {value: query.sortBy === "next_attempt_at" && !["PENDING", "RETRY_WAIT"].includes(last.status) ? null : toSafeInteger(last[query.sortBy], "webhook sort value"), keys: [last.delivery_id]} }
-          : null,
+            ORDER BY ${seek.orderBy} LIMIT ?`;
+      parameters.push(input.limit + 1);
+      const toPage = (rows: DeliverySummaryRow[]): WebhookDeliveryPage => {
+        const hasMore = rows.length > input.limit;
+        const pageRows = hasMore ? rows.slice(0, input.limit) : rows;
+        const last = pageRows.at(-1);
+        return {
+          deliveries: pageRows.map((row) => ({
+            isLatest: row.latest_delivery_id === row.delivery_id,
+            redeliveryBlockedReason: row.redelivery_blocked_reason,
+            lastHttpStatus: row.last_http_status === null
+              ? null
+              : toSafeInteger(row.last_http_status, "webhook HTTP status"),
+            delivery: mapDelivery(row),
+            eventType: row.event_type,
+            orderId: row.aggregate_id,
+            targetFormat: row.target_format,
+            targetUrl: row.target_url,
+            targetUrlFingerprint: row.url_fingerprint,
+          })),
+          nextCursor: hasMore && last
+            ? { createdAt: toSafeInteger(last.created_at, "webhook cursor time"), deliveryId: last.delivery_id,
+                position: {value: query.sortBy === "next_attempt_at" && !["PENDING", "RETRY_WAIT"].includes(last.status) ? null : toSafeInteger(last[query.sortBy], "webhook sort value"), keys: [last.delivery_id]} }
+            : null,
+        };
       };
+      return signal
+        ? searchRows<DeliverySummaryRow>(connection, sql, parameters, signal).then(toPage)
+        : toPage(connection.prepare(sql).all(...parameters) as unknown as DeliverySummaryRow[]);
     });
   }
 }
