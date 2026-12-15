@@ -880,7 +880,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     }
     const body = await readJson(context, dependencies.config.setupTokenEnabled ? tokenProtectedSetupSchema : setupSchema, MAX_JSON_BODY_BYTES);
     if (dependencies.config.setupTokenEnabled && !setupToken?.matches(body.setup_token ?? "")) {
-      throw new HttpApiError(403, "setup_token_invalid", "初始化令牌无效或已失效，请从服务器最新启动日志重新获取。");
+      throw new HttpApiError(403, "setup_token_invalid", "初始化口令无效或已失效，请从服务器最新启动日志重新获取。");
     }
     await dependencies.identity.setupAdmin(
       body.password,

@@ -24,7 +24,6 @@ import {
   FieldGroup,
   FieldLabel,
 } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
 import {
   InputGroup,
   InputGroupAddon,
@@ -103,6 +102,7 @@ export function AuthPage() {
   const [setupToken, setSetupToken] = useState("");
   const [rememberMe, setRememberMe] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [showSetupToken, setShowSetupToken] = useState(false);
   const [capsLock, setCapsLock] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -110,6 +110,11 @@ export function AuthPage() {
   const [errorField, setErrorField] = useState<"token" | "password" | "confirm" | "all" | null>(
     null,
   );
+  const [setupErrors, setSetupErrors] = useState<{
+    token?: string;
+    password?: string;
+    confirm?: string;
+  }>({});
   const [justInitialized, setJustInitialized] = useState(false);
   const [alreadyInitialized, setAlreadyInitialized] = useState(false);
 
@@ -154,23 +159,29 @@ export function AuthPage() {
     event.preventDefault();
     setError(null);
     setErrorField(null);
+    setSetupErrors({});
     clearExpiredNotice();
 
     if (isSetup) {
+      const nextSetupErrors: { token?: string; password?: string; confirm?: string } = {};
+      if (setupTokenRequired && !setupToken.trim()) {
+        nextSetupErrors.token = "请输入部署环境提供的一次性初始化口令。";
+      }
       const pwErr = validatePassword(password);
       if (pwErr) {
-        setError(pwErr);
-        setErrorField("password");
-        return;
+        nextSetupErrors.password = pwErr;
+      } else if (password !== confirmPassword) {
+        nextSetupErrors.confirm = "两次输入的密码不一致。";
       }
-      if (password !== confirmPassword) {
-        setError("两次输入的密码不一致。");
-        setErrorField("confirm");
-        return;
-      }
-      if (setupTokenRequired && !setupToken.trim()) {
-        setError("请输入部署环境提供的一次性初始化口令。");
-        setErrorField("token");
+      if (nextSetupErrors.token || nextSetupErrors.password || nextSetupErrors.confirm) {
+        setSetupErrors(nextSetupErrors);
+        if (nextSetupErrors.token && !nextSetupErrors.password && !nextSetupErrors.confirm) {
+          setErrorField("token");
+        } else if (nextSetupErrors.password && !nextSetupErrors.token && !nextSetupErrors.confirm) {
+          setErrorField("password");
+        } else if (nextSetupErrors.confirm && !nextSetupErrors.token) {
+          setErrorField("confirm");
+        }
         return;
       }
       setSubmitting(true);
@@ -190,15 +201,18 @@ export function AuthPage() {
           void navigate("/login", { replace: true });
         }
       } catch (err) {
-        setError(formatAuthError(err, "初始化失败，请重试。"));
+        const msg = formatAuthError(err, "初始化失败，请重试。");
+        setError(msg);
         if (err instanceof ApiError) {
           if (err.code === "setup_token_invalid" || err.code === "setup_token_required") {
             setErrorField("token");
+            setSetupErrors({ token: msg });
           } else if (err.code === "identity_already_initialized") {
             setAlreadyInitialized(true);
             setErrorField(null);
           } else if (err.code === "invalid_password" || err.code === "weak_password") {
             setErrorField("password");
+            setSetupErrors({ password: msg });
           } else {
             setErrorField("all");
           }
@@ -266,11 +280,12 @@ export function AuthPage() {
         <form onSubmit={(e) => void handleSubmit(e)} noValidate>
           <FieldGroup className="gap-4">
             {isSetup && setupTokenRequired && (
-              <Field data-invalid={errorField === "token" || errorField === "all" || undefined}>
+              <Field data-invalid={Boolean(setupErrors.token) || errorField === "token" || errorField === "all" || undefined}>
                 <FieldLabel htmlFor="auth-setup-token">初始化口令</FieldLabel>
                 <InputGroup className="h-10 md:h-10">
                   <InputGroupInput
                     id="auth-setup-token"
+                    aria-describedby={setupErrors.token ? "auth-token-error" : undefined}
                     type={showSetupToken ? "text" : "password"}
                     autoComplete="off"
                     autoFocus
@@ -280,13 +295,16 @@ export function AuthPage() {
                     onBlur={clearCaps}
                     onChange={(e) => {
                       setSetupToken(e.target.value);
+                      if (setupErrors.token) {
+                        setSetupErrors((prev) => ({ ...prev, token: undefined }));
+                      }
                       if (error) {
                         setError(null);
                         setErrorField(null);
                         setAlreadyInitialized(false);
                       }
                     }}
-                    aria-invalid={errorField === "token" || errorField === "all" || undefined}
+                    aria-invalid={Boolean(setupErrors.token) || errorField === "token" || errorField === "all" || undefined}
                     placeholder="从服务端启动日志获取"
                     disabled={submitting}
                     className="h-full px-3 md:h-full"
@@ -307,10 +325,13 @@ export function AuthPage() {
                     </InputGroupButton>
                   </InputGroupAddon>
                 </InputGroup>
+                {setupErrors.token && (
+                  <FieldError id="auth-token-error" className="admin-fade-enter">{setupErrors.token}</FieldError>
+                )}
               </Field>
             )}
 
-            <Field data-invalid={errorField === "password" || errorField === "all" || undefined}>
+            <Field data-invalid={Boolean(setupErrors.password) || errorField === "password" || errorField === "all" || undefined}>
               <div className="flex items-center justify-between gap-2">
                 <FieldLabel htmlFor="auth-password">
                   {isSetup ? "设置密码" : "管理员密码"}
@@ -334,7 +355,7 @@ export function AuthPage() {
               <InputGroup className="h-10 md:h-10">
                 <InputGroupInput
                   id="auth-password"
-                  aria-describedby={errorField === "password" ? "auth-password-error" : undefined}
+                  aria-describedby={setupErrors.password || errorField === "password" ? "auth-password-error" : undefined}
                   type={showPassword ? "text" : "password"}
                   autoComplete={isSetup ? "new-password" : "current-password"}
                   autoFocus={!(isSetup && setupTokenRequired)}
@@ -344,18 +365,17 @@ export function AuthPage() {
                   onBlur={clearCaps}
                   onChange={(e) => {
                     setPassword(e.target.value);
+                    if (setupErrors.password || setupErrors.confirm) {
+                      setSetupErrors((prev) => ({ ...prev, password: undefined, confirm: undefined }));
+                    }
                     if (error) {
                       setError(null);
                       setErrorField(null);
                       setAlreadyInitialized(false);
                     }
                   }}
-                  aria-invalid={errorField === "password" || errorField === "all" || undefined}
-                  placeholder={
-                    isSetup
-                      ? `至少 ${MIN_ADMIN_PASSWORD_CHARACTERS} 个字符`
-                      : "输入密码"
-                  }
+                  aria-invalid={Boolean(setupErrors.password) || errorField === "password" || errorField === "all" || undefined}
+                  placeholder={isSetup ? "输入新密码" : "输入密码"}
                   disabled={submitting}
                   className="h-full px-3 md:h-full"
                 />
@@ -375,54 +395,67 @@ export function AuthPage() {
                   </InputGroupButton>
                 </InputGroupAddon>
               </InputGroup>
-              {error && errorField === "password" && (
-                <FieldError id="auth-password-error" className="admin-fade-enter">{error}</FieldError>
+              {(setupErrors.password || (error && errorField === "password")) && (
+                <FieldError id="auth-password-error" className="admin-fade-enter">
+                  {setupErrors.password ?? error}
+                </FieldError>
               )}
               {isSetup && (
-                <FieldDescription>
-                  建议使用 12 位以上随机密码并妥善保存。
+                <FieldDescription className={pwLengthOk ? "text-success-foreground" : undefined}>
+                  至少 {MIN_ADMIN_PASSWORD_CHARACTERS} 个字符，建议使用 12 位以上随机密码。
                 </FieldDescription>
               )}
             </Field>
 
             {isSetup && (
-              <Field data-invalid={errorField === "confirm" || errorField === "all" || undefined}>
+              <Field data-invalid={Boolean(setupErrors.confirm) || errorField === "confirm" || errorField === "all" || undefined}>
                 <FieldLabel htmlFor="auth-confirm-password">确认密码</FieldLabel>
-                <Input
-                  id="auth-confirm-password"
-                  type={showPassword ? "text" : "password"}
-                  autoComplete="new-password"
-                  value={confirmPassword}
-                  onKeyDown={trackCaps}
-                  onKeyUp={trackCaps}
-                  onBlur={clearCaps}
-                  onChange={(e) => {
-                    setConfirmPassword(e.target.value);
-                    if (error) {
-                      setError(null);
-                      setErrorField(null);
-                      setAlreadyInitialized(false);
-                    }
-                  }}
-                  aria-invalid={errorField === "confirm" || errorField === "all" || undefined}
-                  placeholder="再次输入密码"
-                  disabled={submitting}
-                  className="h-10 px-3 md:h-10"
-                />
+                <InputGroup className="h-10 md:h-10">
+                  <InputGroupInput
+                    id="auth-confirm-password"
+                    aria-describedby={setupErrors.confirm ? "auth-confirm-error" : undefined}
+                    type={showConfirmPassword ? "text" : "password"}
+                    autoComplete="new-password"
+                    value={confirmPassword}
+                    onKeyDown={trackCaps}
+                    onKeyUp={trackCaps}
+                    onBlur={clearCaps}
+                    onChange={(e) => {
+                      setConfirmPassword(e.target.value);
+                      if (setupErrors.confirm) {
+                        setSetupErrors((prev) => ({ ...prev, confirm: undefined }));
+                      }
+                      if (error) {
+                        setError(null);
+                        setErrorField(null);
+                        setAlreadyInitialized(false);
+                      }
+                    }}
+                    aria-invalid={Boolean(setupErrors.confirm) || errorField === "confirm" || errorField === "all" || undefined}
+                    placeholder="再次输入密码"
+                    disabled={submitting}
+                    className="h-full px-3 md:h-full"
+                  />
+                  <InputGroupAddon align="inline-end">
+                    <InputGroupButton
+                      size="icon-sm"
+                      aria-label={showConfirmPassword ? "隐藏确认密码" : "显示确认密码"}
+                      aria-pressed={showConfirmPassword}
+                      disabled={submitting}
+                      onClick={() => setShowConfirmPassword((v) => !v)}
+                    >
+                      {showConfirmPassword ? (
+                        <EyeOffIcon aria-hidden="true" />
+                      ) : (
+                        <EyeIcon aria-hidden="true" />
+                      )}
+                    </InputGroupButton>
+                  </InputGroupAddon>
+                </InputGroup>
+                {setupErrors.confirm && (
+                  <FieldError id="auth-confirm-error" className="admin-fade-enter">{setupErrors.confirm}</FieldError>
+                )}
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-xs">
-                  <span
-                    className={cn(
-                      "inline-flex items-center gap-1 transition-colors duration-(--motion-fast)",
-                      pwLengthOk ? "text-success-foreground" : "text-muted-foreground",
-                    )}
-                  >
-                    {pwLengthOk ? (
-                      <CheckIcon className="size-3" aria-hidden="true" />
-                    ) : (
-                      <CircleDashedIcon className="size-3" aria-hidden="true" />
-                    )}
-                    至少 {MIN_ADMIN_PASSWORD_CHARACTERS} 位字符
-                  </span>
                   <span
                     className={cn(
                       "inline-flex items-center gap-1 transition-colors duration-(--motion-fast)",
@@ -464,7 +497,7 @@ export function AuthPage() {
               </Button>
             </Field>
 
-            {error && errorField !== "password" && (
+            {error && errorField !== "password" && errorField !== "token" && errorField !== "confirm" && (
               <div className="flex flex-col items-start gap-2">
                 <FieldError role="alert" className="admin-fade-enter">{error}</FieldError>
                 {alreadyInitialized && isSetup && (
