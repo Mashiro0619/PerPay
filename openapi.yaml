@@ -1366,6 +1366,8 @@ paths:
       summary: 按所选通道检查官方更新，不执行更新
       description: >-
         仅查询 GitHub Mashiro0619/PerPay 的公开 Release，不发送实例配置、订单或密钥。
+        发现更新时，按选中 Release 的正文提供有长度限制的纯文本变更摘要、破坏性变更与升级说明。
+        未列出破坏性变更不代表保证兼容。跨主版本升级仍应核对发布要求。
         channel 省略时默认 prerelease，包含正式版及预发布版，与已安装版本无关。
         stable 仅检查稳定版；prerelease 按 SemVer 优先级选择正式版及预发布版中的最高版本。
         预发布列表分页读取有界，超出上限或读取失败时返回不可用，不把不完整结果当作最新版本。
@@ -9889,6 +9891,18 @@ components:
       additionalProperties: false
       required: [status, current_version, latest_version, release_url, published_at, checked_at]
       properties:
+        breaking_changes:
+          type: string
+          maxLength: 2000
+          description: 所选 GitHub Release 明确标注的破坏性变更，不根据版本号猜测
+        upgrade_notes:
+          type: string
+          maxLength: 2000
+          description: 所选 GitHub Release 的升级或迁移说明
+        release_notes:
+          type: string
+          maxLength: 4000
+          description: 所选 GitHub Release 的其余变更摘要，不含可执行脚本
         status:
           type: string
           enum: [update_available, up_to_date, ahead]

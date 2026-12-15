@@ -36,7 +36,7 @@ describe("official update checks", () => {
       assert.equal(options?.credentials, "omit");
       assert.ok(options?.signal instanceof AbortSignal);
       assert.deepEqual(options?.headers, { accept: "application/vnd.github+json", "user-agent": "PerPay-update-check", "x-github-api-version": "2022-11-28" });
-      return Response.json(release(nextVersion, { body: "untrusted release HTML must not be returned", assets: [{ browser_download_url: "https://evil.invalid" }] }));
+      return Response.json(release(nextVersion, { body: "<script>untrusted release HTML must not be returned</script>", assets: [{ browser_download_url: "https://evil.invalid" }] }));
     } });
     assert.equal(calls, 0);
     const result = await checker.check("stable");
@@ -45,6 +45,41 @@ describe("official update checks", () => {
       published_at: "2026-09-09T12:00:00.000Z", checked_at: new Date(now).toISOString() });
     assert.equal(calls, 1);
     assert.equal(Object.isFrozen(result), true);
+  });
+
+  it("uses only the chosen GitHub release, including same-major breaking changes and migration steps", async () => {
+    const stable = release("1.3.0", { body: [
+      "# PerPay 1.3.0", "新的统计视图。", "## ⚠️ 破坏性变更", "- 原有字段已移除。",
+      "## 升级前必读", "先修改[接入配置](https://untrusted.invalid/)。",
+      "```sh", "echo untrusted", "```", "## 镜像与附件", "irrelevant checksum",
+    ].join("\r\n") });
+    const preview = release("1.4.0-rc.1", { prerelease: true, body: "## Breaking Changes\nPreview only\n## Changes\nNew charts" });
+    const checker = new OfficialUpdateChecker({ currentVersion: "1.2.0", fetch: async url =>
+      Response.json(String(url).endsWith("/latest") ? stable : [preview, release("9.0.0", { draft: true })]) });
+    const selected = await checker.check("stable");
+    assert.equal(selected.breaking_changes, "• 原有字段已移除。");
+    assert.equal(selected.upgrade_notes, "先修改接入配置。");
+    assert.equal(selected.release_notes, "新的统计视图。");
+    const rc = await checker.check("prerelease");
+    assert.equal(rc.latest_version, "1.4.0-rc.1");
+    assert.equal(rc.breaking_changes, "Preview only");
+    assert.equal(rc.upgrade_notes, undefined);
+    assert.equal(await checker.check("stable"), selected);
+  });
+
+  it("does not invent migration requirements and keeps late warnings even if the summary is truncated", async () => {
+    const checked = (body: string | null) => new OfficialUpdateChecker({
+      currentVersion: "1.2.0", fetch: async () => Response.json(release("2.0.0", { body })),
+    }).check("stable");
+    assert.equal((await checked(null)).breaking_changes, undefined);
+    assert.equal((await checked("## 破坏性变更\n无\n## 其他\n已修复")).breaking_changes, undefined);
+    const marked = await checked("## 破坏性更新（旧配置）\n去掉旧字段。\n## 其他\n- **升级须知**：先备份。");
+    assert.equal(marked.breaking_changes, "（旧配置）\n去掉旧字段。");
+    assert.equal(marked.upgrade_notes, "先备份。");
+    assert.equal((await checked("<!-- ## Breaking changes -->\n\n```\n## 破坏性变更\n```")).breaking_changes, undefined);
+    const late = await checked("说明".repeat(2300) + "\n- **破坏性更新**：请重新生成配置");
+    assert.equal(late.breaking_changes, "请重新生成配置");
+    assert.equal(late.release_notes?.length, 4000);
   });
 
   it("distinguishes the current stable release from a newer local build", async () => {

@@ -660,6 +660,9 @@ export type OfficialUpdateDisabled = {
     reason: string;
 };
 export type OfficialUpdate = {
+    breaking_changes?: string;
+    upgrade_notes?: string;
+    release_notes?: string;
     status: 'update_available' | 'up_to_date' | 'ahead';
     current_version: string;
     latest_version: string;

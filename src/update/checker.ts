@@ -1,4 +1,5 @@
 import { APP_VERSION } from "../version.ts";
+import { releaseNotes, type ReleaseNotes } from "./release-notes.ts";
 import { compareReleaseVersions, parseReleaseVersion } from "../shared/release-version.ts";
 export { compareReleaseVersions } from "../shared/release-version.ts";
 
@@ -14,7 +15,7 @@ const MAX_RELEASE_PAGES = 5;
 
 export type OfficialUpdateChannel = "stable" | "prerelease";
 
-export interface OfficialUpdate {
+export interface OfficialUpdate extends ReleaseNotes {
   readonly status: "update_available" | "up_to_date" | "ahead";
   readonly current_version: string;
   readonly latest_version: string;
@@ -36,6 +37,8 @@ interface PublishedRelease {
   readonly version: string;
   readonly url: string;
   readonly publishedAt: string;
+  readonly body: unknown;
+  readonly name: unknown;
 }
 
 type UpdateFailureReason = "unavailable" | "rate_limited" | "timeout" | "network" | "invalid_response";
@@ -72,7 +75,7 @@ function publishedRelease(raw: unknown, includePrereleases: boolean): PublishedR
       (!includePrereleases && release.prerelease)) return null;
   const url = RELEASE_PAGE + version;
   if (release.html_url !== url) return null;
-  return { version, url, publishedAt: new Date(release.published_at).toISOString() };
+  return { version, url, publishedAt: new Date(release.published_at).toISOString(), body: release.body, name: release.name };
 }
 
 /** Only public release metadata is fetched; never send instance data or credentials. */
@@ -226,6 +229,7 @@ export class OfficialUpdateChecker {
         current_version: this.#currentVersion,
         latest_version: release.version,
         release_url: release.url,
+        ...(comparison < 0 ? releaseNotes(release.body, release.name) : {}),
         published_at: release.publishedAt,
         checked_at: new Date(checkedAt).toISOString(),
       });
