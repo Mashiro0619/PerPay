@@ -427,6 +427,18 @@
   box-shadow: none;
   padding: 0;
 }
+.checkout-topbar > .checkout-brand {
+  flex: 1 1 8.5rem;
+}
+.checkout-brand-name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  line-height: 1.25;
+}
 
 .checkout-brand-mark {
   display: inline-flex;
@@ -447,7 +459,7 @@
 .checkout-brand-mark[data-logo-shape="wide"] {
   width: auto;
   min-width: 2rem;
-  max-width: 6.5rem;
+  max-width: min(6.5rem, 45%);
   padding-inline: 0.25rem;
 }
 .checkout-brand-mark[data-logo-shape="wide"] > img {
@@ -1016,9 +1028,21 @@
 
 .checkout-breakdown-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
-  gap: 0.75rem;
+  gap: 0.125rem 0.75rem;
+}
+.checkout-breakdown-label {
+  flex: 1 1 6.5em;
+  min-width: min(100%, 6.5em);
+  max-width: 100%;
+}
+.checkout-breakdown-value {
+  flex: 0 0 auto;
+  margin-inline-start: auto;
+  max-width: 100%;
+  white-space: nowrap;
 }
 
 /* 4-tone custom merchant announcement block. */
@@ -1247,7 +1271,7 @@
     top: 4.25rem;
   }
   [data-checkout-page][data-split-active="true"]:has(.checkout-notice-banner) [data-checkout-layout] {
-    grid-template-rows: minmax(7.25rem, 1fr) auto auto minmax(4rem, 1fr);
+    --checkout-split-top: 7.25rem;
   }
 }
 @media (min-width: 1024px) {
@@ -1259,7 +1283,7 @@
   }
 }
 
-[data-checkout-amount],
+.checkout-amount-block [data-checkout-amount],
 .checkout-qr-information { container-type: inline-size; }
 
 [data-payable-amount][data-checkout-money-digits],
@@ -1446,7 +1470,14 @@ button[data-payable-amount][data-checkout-money-digits] {
     box-shadow: none;
     --tw-ring-shadow: 0 0 transparent;
     grid-template-columns: minmax(0, 1fr) 1px minmax(0, 1fr);
-    grid-template-rows: minmax(4.75rem, 1fr) auto auto minmax(4rem, 1fr);
+    grid-template-rows: minmax(var(--checkout-split-top, 4.75rem), 1fr) auto auto minmax(4rem, 1fr);
+  }
+  /* Leave room for the top bar, but don't reserve an empty footer on short screens. */
+  @media (max-height: 640px) {
+    [data-checkout-page][data-split-active="true"]:not(:has([data-checkout-help]))
+      [data-checkout-layout]:has([data-qr-image]) {
+      grid-template-rows: minmax(4rem, auto) auto auto minmax(0.875rem, auto);
+    }
   }
   [data-checkout-page][data-split-active="true"] [data-checkout-layout] > [data-slot="separator"] {
     grid-column: 2;
@@ -1512,6 +1543,9 @@ button[data-payable-amount][data-checkout-money-digits] {
     margin-left: auto;
   }
 
+  [data-checkout-page][data-split-active="true"]:has([data-checkout-help]) [data-checkout-layout] {
+    grid-template-rows: minmax(var(--checkout-split-top, 4.75rem), 1fr) auto auto minmax(5.75rem, 1fr);
+  }
   [data-checkout-page][data-split-active="true"] [data-checkout-help] {
     position: absolute;
     right: 1.5rem;
@@ -1642,6 +1676,15 @@ button[data-payable-amount][data-checkout-money-digits] {
     }
   }
 
+  [data-checkout-layout][data-two-column="true"] .checkout-receipt-amount-row .checkout-breakdown-label {
+    flex: none;
+    min-width: 0;
+  }
+  [data-checkout-layout][data-two-column="true"] .checkout-receipt-amount-row .checkout-breakdown-value {
+    margin-inline-start: 0;
+    text-align: left;
+  }
+
   /* Keep short order summaries together even when the QR column is taller. */
   :is([data-desktop-layout="card"], [data-desktop-layout="banner"], [data-desktop-layout="terminal"])[data-has-two-columns] [data-checkout-summary] {
     justify-content: center;
@@ -1768,14 +1811,22 @@ button[data-payable-amount][data-checkout-money-digits] {
 /* Terminal Chrome & Technical Indices */
 .checkout-terminal-chrome {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem;
+  gap: 0.5rem 0.75rem;
   padding: 0.625rem 1rem;
   border-bottom: 1px solid color-mix(in oklab, var(--foreground) 14%, transparent);
   background-color: color-mix(in oklab, var(--foreground) 4%, var(--card));
   font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 0.75rem;
+}
+.checkout-terminal-brand {
+  flex: 1 1 8.5rem;
+  min-width: 0;
+}
+.checkout-terminal-meta {
+  margin-inline-start: auto;
 }
 .checkout-terminal-dot {
   display: inline-block;
@@ -1824,12 +1875,20 @@ button[data-payable-amount][data-checkout-money-digits] {
 /* Cashier Top Order Ribbon */
 .checkout-cashier-ribbon {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem;
+  gap: 0.5rem 0.75rem;
   padding: 0.875rem 1.375rem;
   border-bottom: 1px solid color-mix(in oklab, var(--border) 75%, transparent);
   background-color: transparent;
+}
+.checkout-cashier-brand {
+  flex: 1 1 8.5rem;
+  min-width: 0;
+}
+.checkout-cashier-status {
+  margin-inline-start: auto;
 }
 .checkout-cashier-mark {
   background-color: color-mix(in oklab, var(--muted) 90%, var(--foreground) 4%);
@@ -2193,6 +2252,9 @@ button[data-payable-amount][data-checkout-money-digits] {
   [data-checkout-page][data-showcase-active="true"][data-split-reverse="true"] [data-checkout-layout] > [data-checkout-actions] {
     grid-column: 1;
   }
+  [data-checkout-page][data-showcase-active="true"]:has([data-checkout-help]) [data-checkout-layout] {
+    grid-template-rows: minmax(4rem, 1fr) auto auto minmax(5.75rem, 1fr);
+  }
   [data-checkout-page][data-showcase-active="true"] [data-checkout-help] {
     position: absolute;
     right: 1.75rem;
@@ -2398,6 +2460,11 @@ button[data-payable-amount][data-checkout-money-digits] {
   [data-checkout-page][data-desktop-layout="cashier"] [data-checkout-summary] .checkout-receipt-value {
     text-align: left;
     justify-content: flex-start;
+    margin-inline-start: 0;
+  }
+  [data-checkout-page][data-desktop-layout="cashier"] [data-checkout-summary] .checkout-receipt-amount-row .checkout-breakdown-label {
+    flex: none;
+    min-width: 0;
   }
   [data-checkout-page][data-desktop-layout="cashier"] [data-checkout-summary] [data-merchant-order-no] {
     white-space: normal;
@@ -2436,7 +2503,7 @@ button[data-payable-amount][data-checkout-money-digits] {
     font-weight: 700;
     letter-spacing: -0.03em;
   }
-  [data-checkout-page][data-checkout-accent][data-amount-emphasis="hero"] [data-payable-amount] {
+  [data-checkout-page][data-checkout-accent][data-amount-emphasis="hero"] .checkout-amount-block [data-payable-amount] {
     color: var(--checkout-accent-text, var(--foreground));
   }
   [data-checkout-page][data-qr-size="sm"] [data-qr-image] {
@@ -2749,6 +2816,16 @@ button[data-payable-amount][data-checkout-money-digits] {
 }
 
 @media (width < 768px) {
+  [data-checkout-page] > header {
+    padding-inline: min(1rem, 16px);
+  }
+  [data-checkout-root] {
+    padding-inline: min(1.25rem, 20px);
+  }
+  .checkout-banner-content,
+  .checkout-banner[data-banner-align="center"] .checkout-banner-content {
+    padding-inline: min(1.5rem, 24px);
+  }
   [data-desktop-layout="card"][data-surface-style="tinted"]:not([data-has-bg-image]) {
     background-image: radial-gradient(ellipse at top, color-mix(in oklab, var(--primary) 8%, transparent), transparent 54%);
   }
@@ -2840,7 +2917,7 @@ button[data-payable-amount][data-checkout-money-digits] {
 }
 
 @media (max-width: 359px) {
-  [data-checkout-root] { padding-inline: 1rem; }
+  [data-checkout-root] { padding-inline: min(1rem, 16px); }
 }
 
 @media (width < 768px) {
@@ -2871,14 +2948,7 @@ button[data-payable-amount][data-checkout-money-digits] {
     --card: rgba(255, 255, 255, 0.12);
     --checkout-accent-text: #ffffff;
   }
-  [data-checkout-page][data-desktop-layout="showcase"] .checkout-showcase-amount-hero {
-    display: none;
-  }
   [data-checkout-page][data-desktop-layout="showcase"] .checkout-showcase-hero {
-    padding-bottom: 0.75rem;
-    gap: 0.5rem;
-  }
-  [data-checkout-page][data-desktop-layout="showcase"] .checkout-showcase-hero:not(:has(.checkout-showcase-brand)) {
     display: none;
   }
   [data-checkout-page][data-desktop-layout="showcase"] [data-checkout-actions] > div:last-child:has(> .sr-only) {
@@ -2901,15 +2971,22 @@ button[data-payable-amount][data-checkout-money-digits] {
   [data-checkout-page][data-desktop-layout="showcase"] [data-checkout-summary] .checkout-receipt-value {
     text-align: left;
     justify-content: flex-start;
+    margin-inline-start: 0;
+  }
+  [data-checkout-page][data-desktop-layout="showcase"] [data-checkout-summary] .checkout-receipt-amount-row .checkout-breakdown-label {
+    flex: none;
+    min-width: 0;
   }
   [data-checkout-page][data-desktop-layout="terminal"] .checkout-terminal-chrome {
     border-radius: var(--checkout-radius-control);
     border: 1px solid color-mix(in oklab, var(--foreground) 14%, transparent);
+    padding: min(0.625rem, 10px) min(1rem, 16px);
     margin-bottom: 0.5rem;
   }
   [data-checkout-page][data-desktop-layout="cashier"] .checkout-cashier-ribbon {
     border-radius: var(--checkout-radius-control);
     border: 1px solid color-mix(in oklab, var(--border) 85%, transparent);
+    padding: min(0.875rem, 14px) min(1.375rem, 22px);
     margin-bottom: 0.5rem;
   }
   [data-checkout-page][data-desktop-layout="receipt"] .checkout-receipt-stamp {

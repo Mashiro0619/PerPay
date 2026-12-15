@@ -80,6 +80,47 @@ test("checkout keeps one query before order information on phones and scales the
   await expect(mobileQrTrigger).toBeFocused();
 });
 
+test("short split checkouts keep payment actions reachable by page scrolling", async ({ page, manifest }) => {
+  for (const [width, height] of [[768, 360], [844, 390], [1024, 460], [1280, 520]] as const) {
+    await page.setViewportSize({ width, height });
+    await page.goto(manifest.origin + manifest.checkouts.open!);
+    const query = page.getByRole("button", { name: "我已付款，查询状态", exact: true });
+    await expect(query).toBeVisible();
+    // Programmatic focus can scroll a clipped panel that a buyer cannot scroll.
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await expect(query).toBeInViewport({ ratio: 0.99 });
+    await expect(page.locator("[data-qr-image]")).toBeInViewport({ ratio: 0.99 });
+  }
+});
+
+test("the mobile receipt fits both sides of the old 32-character boundary", async ({ page, manifest }) => {
+  const path = manifest.checkouts.open!;
+  await page.setViewportSize({ width: 320, height: 568 });
+  let number = "";
+  await page.route("**" + path.replace("/checkout/", "/api/public/v1/checkouts/"), async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.data.merchant_order_no = number;
+    await route.fulfill({ response, json: body });
+  });
+  for (const length of [28, 32, 33, 64]) {
+    number = "W".repeat(length);
+    await page.goto(manifest.origin + path);
+    await page.clock.runFor(1_600);
+    const copy = page.locator("[data-merchant-order-no]");
+    await expect(copy).toHaveText(number);
+    expect(await copy.evaluate((button) => {
+      const row = button.closest(".checkout-receipt-row")!;
+      const label = row.querySelector("dt")!.getBoundingClientRect();
+      const text = document.createRange();
+      text.selectNodeContents(button);
+      const box = text.getBoundingClientRect();
+      return (box.top >= label.bottom || box.left >= label.right) &&
+        box.right <= row.getBoundingClientRect().right + 1;
+    }), `receipt with ${length} characters`).toBe(true);
+  }
+});
+
 test("checkout keeps one full-width Alipay action and the default checkout button height", async ({ page, manifest }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(manifest.origin + manifest.checkouts.open!);

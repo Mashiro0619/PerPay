@@ -81,7 +81,13 @@ export default function CheckoutQrDialog({
         <DialogHeader className="checkout-qr-header">
           <DialogTitle>{qrMessages.dialogTitle}</DialogTitle>
           <DialogClose
-            render={<Button variant="ghost" size="icon-sm" aria-label={qrMessages.dialogCloseAria} />}
+            render={
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label={qrMessages.dialogCloseAria}
+              />
+            }
           >
             <X aria-hidden="true" />
           </DialogClose>

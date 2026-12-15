@@ -553,18 +553,27 @@ export function CheckoutApp({
   }, [isPreview, state.visual, order, showMerchantOrderNo, copy.heading, systemName, messages]);
 
   const paidAmount = state.visual === "CONFIRMED" ? order?.payment.received_amount_cents : null;
+  const isDemotedAmountState = Boolean(
+    order &&
+      !openPayment &&
+      !awaitingStartup &&
+      (state.visual === "DISPUTED" ||
+        state.visual === "EXPIRED" ||
+        state.visual === "CLOSED"),
+  );
   const cents =
-    order?.payment_instructions?.payable_amount_cents ??
+    (!isDemotedAmountState ? order?.payment_instructions?.payable_amount_cents : null) ??
     paidAmount ??
     order?.requested_amount_cents ??
     0;
   const formattedAmount = checkoutMoney(cents);
   const amountIntegerDigits = Math.floor(cents / 100).toString().length;
-  const amountLabel = order?.payment_instructions
-    ? messages.amountLabels.payable
-    : paidAmount != null
-      ? messages.amountLabels.paid
-      : messages.amountLabels.order;
+  const amountLabel =
+    !isDemotedAmountState && order?.payment_instructions
+      ? messages.amountLabels.payable
+      : paidAmount != null
+        ? messages.amountLabels.paid
+        : messages.amountLabels.order;
   const adjustmentCents = order?.payment_instructions
     ? order.payment_instructions.payable_amount_cents -
       order.requested_amount_cents
@@ -871,7 +880,8 @@ export function CheckoutApp({
 
   const hasOrderProduct = Boolean(order && showProductName && order.product_name);
   const hasOrderNumber = Boolean(order && showMerchantOrderNo && order.merchant_order_no);
-  const hasOrderMeta = hasOrderProduct || hasOrderNumber;
+  const showSummaryOriginalAmount = isDemotedAmountState;
+  const hasOrderMeta = hasOrderProduct || hasOrderNumber || showSummaryOriginalAmount;
   const hasRefundAlert = Boolean(order && order.refund.status !== "NONE");
   const customNotice = order ? display.notice : null;
   const hasHighlights = Boolean(order && display.highlights.length > 0);
@@ -1195,10 +1205,11 @@ export function CheckoutApp({
         isReceiptLayout),
   );
   const showTopbarBrand = showBrand && !embedsBrandInCard;
+  const topbarStatus = !order && state.visual !== "RATE_LIMITED" ? statusBadge : null;
   const hasHeader =
-    showTopbarBrand || (!order && Boolean(statusBadge)) || showLocaleToggle || showThemeToggle;
+    showTopbarBrand || Boolean(topbarStatus) || showLocaleToggle || showThemeToggle;
 
-  const brandBlock = showTopbarBrand ? (
+  const brandBlock = showTopbarBrand || (isShowcaseDesktop && showBrand) ? (
     <span className="checkout-brand" {...studioTargetProps("brand")}>
       <span
         className="checkout-brand-mark"
@@ -1207,7 +1218,7 @@ export function CheckoutApp({
       >
         {logoUrl && !logoFailed ? (
           <img
-            ref={brandLogoImage}
+            ref={showTopbarBrand ? brandLogoImage : undefined}
             src={logoUrl}
             alt=""
             width={32}
@@ -1223,14 +1234,14 @@ export function CheckoutApp({
       </span>
       <span className="flex min-w-0 flex-col">
         <span
-          className="truncate text-sm font-semibold tracking-tight text-foreground md:text-base"
+          className="checkout-brand-name text-sm font-semibold tracking-tight text-foreground md:text-base"
           title={systemName}
         >
           {systemName}
         </span>
         {display.subtitle && (
           <span
-            className="checkout-brand-subtitle truncate text-[11px] leading-tight text-muted-foreground"
+            className="checkout-brand-subtitle truncate text-[0.6875rem] leading-tight text-muted-foreground"
             data-checkout-subtitle
           >
             {display.subtitle}
@@ -1283,7 +1294,7 @@ export function CheckoutApp({
                 )}
               </span>
               <div className="min-w-0">
-                <p className="checkout-banner-title truncate">{systemName}</p>
+                <p className="checkout-banner-title checkout-brand-name" title={systemName}>{systemName}</p>
                 {display.subtitle && (
                   <p className="checkout-banner-subtitle truncate" data-checkout-subtitle>
                     {display.subtitle}
@@ -1292,7 +1303,7 @@ export function CheckoutApp({
               </div>
             </div>
           )}
-          {display.banner_align === "left" && !showBrand && order && (
+          {display.banner_align === "left" && !showBrand && order && !isDemotedAmountState && (
             <div className="checkout-banner-meta">
               <span className="checkout-banner-pill tabular-nums">{formattedAmount}</span>
               {canPay && showCountdown && (
@@ -1308,7 +1319,7 @@ export function CheckoutApp({
   const terminalChromeElement =
     isTerminalLayout && order ? (
       <div className="checkout-terminal-chrome" {...studioTargetProps("brand")}>
-        <div className="flex min-w-0 items-center gap-2.5">
+        <div className={cn("flex min-w-0 items-center gap-2.5", showBrand && "checkout-terminal-brand")}>
           <span className="checkout-terminal-dot" data-tone={stateTone} aria-hidden="true" />
           {showBrand && (
             <span className="flex min-w-0 items-center gap-2">
@@ -1330,11 +1341,11 @@ export function CheckoutApp({
                   />
                 </span>
               )}
-              <span className="truncate font-semibold text-foreground">{systemName}</span>
+              <span className="checkout-brand-name font-semibold text-foreground" title={systemName}>{systemName}</span>
             </span>
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-2.5 tabular-nums text-[11px] text-muted-foreground">
+        <div className="checkout-terminal-meta flex shrink-0 items-center gap-2.5 tabular-nums text-[0.6875rem] text-muted-foreground">
           {showMerchantOrderNo && order.merchant_order_no && (
             <span className="hidden max-w-[11rem] truncate md:inline">
               #{order.merchant_order_no}
@@ -1363,7 +1374,7 @@ export function CheckoutApp({
         className="checkout-cashier-ribbon"
         {...studioTargetProps("brand")}
       >
-        <div className="flex min-w-0 items-center gap-2.5">
+        <div className="checkout-cashier-brand flex min-w-0 items-center gap-2.5">
           <span
             className="checkout-brand-mark checkout-cashier-mark"
             data-logo-shape={display.logo_shape}
@@ -1385,18 +1396,18 @@ export function CheckoutApp({
             )}
           </span>
           <div className="min-w-0">
-            <p className="truncate text-sm font-semibold leading-tight text-foreground">
+            <p className="checkout-brand-name text-sm font-semibold text-foreground" title={systemName}>
               {systemName}
             </p>
             {display.subtitle && (
-              <p className="truncate text-[11px] text-muted-foreground" data-checkout-subtitle>
+              <p className="truncate text-[0.6875rem] text-muted-foreground" data-checkout-subtitle>
                 {display.subtitle}
               </p>
             )}
           </div>
         </div>
         {canPay && statusBadge ? (
-          <div className="flex shrink-0 items-center" data-checkout-status>
+          <div className="checkout-cashier-status flex shrink-0 items-center" data-checkout-status>
             {statusBadge}
           </div>
         ) : null}
@@ -1406,7 +1417,7 @@ export function CheckoutApp({
   const receiptStampElement =
     isReceiptLayout && order && showBrand ? (
       <div className="checkout-receipt-stamp" {...studioTargetProps("brand")}>
-        <div className="flex items-center justify-center gap-2">
+        <div className="flex min-w-0 max-w-full items-center justify-center gap-2">
           <span
             className="checkout-brand-mark size-7"
             data-logo-shape={display.logo_shape}
@@ -1427,12 +1438,12 @@ export function CheckoutApp({
               <WalletCards className="size-3.5" />
             )}
           </span>
-          <span className="text-sm font-bold tracking-wide text-foreground">
+          <span className="checkout-brand-name text-sm font-bold tracking-wide text-foreground" title={systemName}>
             {systemName}
           </span>
         </div>
         {display.subtitle && (
-          <p className="text-[11px] text-muted-foreground" data-checkout-subtitle>
+          <p className="text-[0.6875rem] text-muted-foreground" data-checkout-subtitle>
             {display.subtitle}
           </p>
         )}
@@ -1561,6 +1572,7 @@ export function CheckoutApp({
             </CardTitle>
           </div>
         </div>
+        {state.visual === "RATE_LIMITED" && <div data-checkout-status>{statusBadge}</div>}
         {statusDetail && (
           <CardDescription className="max-w-xs text-balance text-sm leading-relaxed text-muted-foreground" data-checkout-status-detail>
             {statusDetail}
@@ -1571,7 +1583,7 @@ export function CheckoutApp({
   }
 
   function renderAmountBlock(): ReactNode {
-    if (!order) return null;
+    if (!order || isDemotedAmountState) return null;
     return (
       <div className="checkout-amount-block" {...studioTargetProps("amount")}>
         {openPayment && hasOrderMeta && (
@@ -1588,7 +1600,7 @@ export function CheckoutApp({
           className="flex w-full min-w-0 flex-wrap items-baseline justify-center gap-x-1 gap-y-1 text-center"
           data-checkout-amount
         >
-          <span className={state.visual === "DISPUTED" ? "text-xs text-muted-foreground" : "sr-only"} data-amount-label>
+          <span className="sr-only" data-amount-label>
             {amountLabel}
           </span>
           {canPay ? (
@@ -1801,7 +1813,7 @@ export function CheckoutApp({
     if (!showOpenInstructions) return null;
     return (
       <p
-        className="mx-auto max-w-[24rem] text-center text-[13px] leading-relaxed text-balance text-muted-foreground"
+        className="mx-auto max-w-full text-center text-[0.8125rem] leading-relaxed text-balance text-muted-foreground md:max-w-[24rem]"
         data-checkout-payment-instructions
         {...studioTargetProps("instructions")}
       >
@@ -1833,6 +1845,12 @@ export function CheckoutApp({
     );
   }
 
+  const showHeroAmount = Boolean(order && !isDemotedAmountState);
+  const showConfirmedGuide = Boolean(state.visual === "CONFIRMED" && display.confirmed_guide);
+  const hasPaymentContent = Boolean(
+    showHeroAmount || showConfirmedGuide || showQrBlock,
+  );
+
   const orderedPaymentBlocks = ((): ReactNode => {
     const isDefaultOrder =
       display.payment_blocks[0] === "header" &&
@@ -1845,7 +1863,7 @@ export function CheckoutApp({
       return (
         <>
           {renderPayHeader()}
-          {order && (
+          {order && hasPaymentContent && (
             <CardContent
               className={cn(
                 "flex min-w-0 flex-col gap-5 md:gap-4",
@@ -1870,7 +1888,11 @@ export function CheckoutApp({
     for (const block of display.payment_blocks as readonly CheckoutPaymentBlock[]) {
       if (block === "header") {
         nodes.push(<Fragment key="header">{renderPayHeader()}</Fragment>);
-      } else if (block === "amount" && order) {
+      } else if (
+        block === "amount" &&
+        order &&
+        (showHeroAmount || showConfirmedGuide)
+      ) {
         nodes.push(
           <div
             key="amount"
@@ -1962,7 +1984,7 @@ export function CheckoutApp({
           {hasOrderProduct && (
             <div
               className={cn(
-                "checkout-receipt-row flex items-baseline justify-between gap-3",
+                "checkout-receipt-row flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1",
                 useTwoColumns && "md:flex-col md:items-stretch md:gap-1",
               )}
             >
@@ -1971,8 +1993,8 @@ export function CheckoutApp({
               </dt>
               <dd
                 className={cn(
-                  "min-w-0 text-right font-medium text-foreground wrap-anywhere",
-                  useTwoColumns && "md:text-left md:text-[1.25rem] md:font-semibold md:leading-snug md:tracking-[-0.02em]",
+                  "min-w-0 max-w-full text-left font-medium text-foreground wrap-anywhere",
+                  useTwoColumns && "md:text-[1.25rem] md:font-semibold md:leading-snug md:tracking-[-0.02em]",
                 )}
                 data-product-name
               >
@@ -1980,73 +2002,64 @@ export function CheckoutApp({
               </dd>
             </div>
           )}
-          {hasOrderNumber &&
-            (() => {
-              const isLongOrderNo = order.merchant_order_no.length > 32;
-              return (
-                <div
-                  className={cn(
-                    "checkout-receipt-row flex gap-1",
-                    isLongOrderNo
-                      ? "flex-col items-stretch"
-                      : "items-baseline justify-between gap-3",
-                    useTwoColumns && "md:flex-col md:items-stretch md:gap-1",
-                  )}
+          {hasOrderNumber && (
+            <div
+              className={cn(
+                "checkout-receipt-row flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1",
+                useTwoColumns && "md:flex-col md:items-stretch",
+              )}
+            >
+              <dt className="shrink-0 text-xs text-muted-foreground">
+                {messages.summary.merchantOrderNo}
+              </dt>
+              <dd className={cn("checkout-receipt-value flex min-w-0 max-w-full", useTwoColumns && "md:justify-start")}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  className="group checkout-copy-trigger inline-flex items-start gap-1 h-auto min-h-0 min-w-0 max-w-full border-0 bg-transparent! p-0 text-left text-[length:inherit] leading-[inherit] font-medium break-all whitespace-normal tabular-nums hover:bg-transparent!"
+                  data-merchant-order-no
+                  aria-label={messages.copyOrderNoAria(order.merchant_order_no)}
+                  title={messages.copyOrderNoTitle}
+                  onClick={() =>
+                    void handleCopyValue(
+                      order.merchant_order_no,
+                      messages.copyOrderNoSuccess,
+                      "orderNo",
+                    )
+                  }
                 >
-                  <dt className="shrink-0 text-xs text-muted-foreground">
-                    {messages.summary.merchantOrderNo}
-                  </dt>
-                  <dd
-                    className={cn(
-                      "checkout-receipt-value flex min-w-0",
-                      isLongOrderNo ? "justify-start" : "justify-end",
-                      useTwoColumns && "md:justify-start",
-                    )}
-                  >
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      className={cn(
-                        "group checkout-copy-trigger h-auto min-h-0 min-w-0 max-w-full border-0 bg-transparent! p-0 leading-[inherit] font-medium text-foreground tabular-nums hover:bg-transparent!",
-                        isLongOrderNo
-                          ? "block break-all whitespace-normal font-mono text-xs text-left"
-                          : "inline-flex items-center gap-1 whitespace-nowrap text-[length:inherit] text-right",
-                        useTwoColumns && "md:text-left",
-                      )}
-                      data-merchant-order-no
-                      aria-label={messages.copyOrderNoAria(order.merchant_order_no)}
-                      title={messages.copyOrderNoTitle}
-                      onClick={() =>
-                        void handleCopyValue(
-                          order.merchant_order_no,
-                          messages.copyOrderNoSuccess,
-                          "orderNo",
-                        )
-                      }
-                    >
-                      {order.merchant_order_no}
-                      {copiedField === "orderNo" ? (
-                        <Check
-                          className={cn(
-                            "size-3 shrink-0 text-emerald-600 dark:text-emerald-400",
-                            isLongOrderNo && "ml-1 inline-block align-[-0.125em]",
-                          )}
-                          aria-hidden="true"
-                        />
-                      ) : (
-                        <Copy
-                          className={cn(
-                            "size-3 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground",
-                            isLongOrderNo && "ml-1 inline-block align-[-0.125em]",
-                          )}
-                          aria-hidden="true"
-                        />
-                      )}
-                    </Button>
-                  </dd>
-                </div>
-              );
-            })()}
+                  <span className="min-w-0 font-mono text-balance">{order.merchant_order_no}</span>
+                  {copiedField === "orderNo" ? (
+                    <Check className="mt-[0.2em] size-3 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                  ) : (
+                    <Copy className="mt-[0.2em] size-3 text-muted-foreground transition-colors group-hover:text-foreground" aria-hidden="true" />
+                  )}
+                </Button>
+              </dd>
+            </div>
+          )}
+          {showSummaryOriginalAmount && (
+            <div
+              className={cn(
+                "checkout-receipt-row checkout-receipt-amount-row flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5",
+                useTwoColumns && "md:flex-col md:items-stretch md:gap-1",
+              )}
+              data-checkout-amount
+            >
+              <dt
+                className="checkout-breakdown-label text-xs text-muted-foreground"
+                data-amount-label
+              >
+                {amountLabel}
+              </dt>
+              <dd
+                className="checkout-receipt-value checkout-breakdown-value font-medium tabular-nums text-foreground"
+                data-payable-amount
+              >
+                {formattedAmount}
+              </dd>
+            </div>
+          )}
         </dl>
       );
     }
@@ -2061,20 +2074,20 @@ export function CheckoutApp({
           {...studioTargetProps("breakdown")}
         >
           <div className="checkout-breakdown-row">
-            <span className="text-muted-foreground">{messages.summary.originalAmount}</span>
-            <span className="tabular-nums text-foreground">
+            <span className="checkout-breakdown-label text-muted-foreground">{messages.summary.originalAmount}</span>
+            <span className="checkout-breakdown-value tabular-nums text-foreground">
               {checkoutMoney(order.requested_amount_cents)}
             </span>
           </div>
           <div className="checkout-breakdown-row">
-            <span className="text-muted-foreground">{messages.summary.adjustment}</span>
-            <span className="checkout-breakdown-adjustment tabular-nums font-medium">
+            <span className="checkout-breakdown-label text-muted-foreground">{messages.summary.adjustment}</span>
+            <span className="checkout-breakdown-value checkout-breakdown-adjustment tabular-nums font-medium">
               +{formattedAdjustment}
             </span>
           </div>
           <div className="checkout-breakdown-row pt-0.5 font-semibold md:mt-1 md:border-t md:border-border/80 md:pt-2.5 md:text-[0.9375rem]">
-            <span className="text-foreground">{messages.summary.actualPayable}</span>
-            <span className="tabular-nums text-foreground">{formattedAmount}</span>
+            <span className="checkout-breakdown-label text-foreground">{messages.summary.actualPayable}</span>
+            <span className="checkout-breakdown-value tabular-nums text-foreground">{formattedAmount}</span>
           </div>
         </div>
       );
@@ -2161,7 +2174,7 @@ export function CheckoutApp({
 
   return (
     <div
-      className="checkout-page checkout-stage grid h-svh min-h-min grid-cols-[minmax(0,1fr)] grid-rows-[1fr_auto_1fr]"
+      className="checkout-page checkout-stage grid min-h-svh grid-cols-[minmax(0,1fr)] grid-rows-[1fr_auto_1fr]"
       data-checkout-page
       data-payment-paused={paymentPaused || undefined}
       data-desktop-layout={desktopLayout}
@@ -2196,13 +2209,13 @@ export function CheckoutApp({
         </div>
       )}
       {hasHeader && (
-        <header className="checkout-topbar flex min-w-0 w-full items-center justify-between gap-3 self-start px-4 pt-3 pb-1 md:gap-4 md:px-6 md:pt-5 md:pb-2 lg:px-8 lg:pt-6">
-          {brandBlock}
-          {((!order && statusBadge) || showLocaleToggle || showThemeToggle) && (
-            <div className={cn("flex shrink-0 items-center gap-2", !showTopbarBrand && "ml-auto")}>
-              {!order && statusBadge && (
+        <header className="checkout-topbar flex min-w-0 w-full flex-wrap items-center justify-between gap-x-3 gap-y-2 self-start px-4 pt-3 pb-1 md:gap-x-4 md:px-6 md:pt-5 md:pb-2 lg:px-8 lg:pt-6">
+          {showTopbarBrand && brandBlock}
+          {(topbarStatus || showLocaleToggle || showThemeToggle) && (
+            <div className="ml-auto flex shrink-0 items-center gap-2">
+              {topbarStatus && (
                 <div className="flex shrink-0 items-center" data-checkout-status>
-                  {statusBadge}
+                  {topbarStatus}
                 </div>
               )}
               {showLocaleToggle && (
@@ -2260,7 +2273,7 @@ export function CheckoutApp({
         </div>
         <Card
           className={cn(
-            "checkout-card relative rounded-none bg-transparent ring-0 md:overflow-hidden md:rounded-2xl md:bg-card md:ring-1 md:ring-foreground/10",
+            "checkout-card relative shrink-0 rounded-none bg-transparent ring-0 md:overflow-hidden md:rounded-2xl md:bg-card md:ring-1 md:ring-foreground/10",
             order
               ? cn(
                   "gap-3 py-0 [--card-spacing:0px] md:gap-3.5 md:py-(--card-spacing) md:[--card-spacing:--spacing(6)]",
@@ -2303,8 +2316,11 @@ export function CheckoutApp({
             )}
             data-checkout-payment
           >
+            {isShowcaseDesktop && brandBlock && (
+              <div className="flex min-w-0 justify-center md:hidden">{brandBlock}</div>
+            )}
             {isTerminalLayout && order && useTwoColumns && (
-              <span className="checkout-terminal-index">02 // {messages.summary.paymentHeading}</span>
+              <span className="checkout-terminal-index"><span className="hidden md:inline">02 </span>// {messages.summary.paymentHeading}</span>
             )}
             {orderedPaymentBlocks}
           </div>
@@ -2386,7 +2402,7 @@ export function CheckoutApp({
                           )}
                         </span>
                         <div className="min-w-0">
-                          <p className="checkout-showcase-name truncate">{systemName}</p>
+                          <p className="checkout-showcase-name checkout-brand-name" title={systemName}>{systemName}</p>
                           {display.subtitle && (
                             <p className="checkout-showcase-subtitle truncate" data-checkout-subtitle>
                               {display.subtitle}
@@ -2395,7 +2411,7 @@ export function CheckoutApp({
                         </div>
                       </div>
                     )}
-                    {!canPay && (
+                    {!canPay && !isDemotedAmountState && (
                       <div className="checkout-showcase-amount-hero">
                         <span className="checkout-showcase-amount-label">{amountLabel}</span>
                         <span className="checkout-showcase-amount-value tabular-nums">
@@ -2407,7 +2423,7 @@ export function CheckoutApp({
                 )}
                 {showBannerArea && isSplitDesktop && bannerElement}
                 {isTerminalLayout && (
-                  <span className="checkout-terminal-index">01 // {messages.summary.heading}</span>
+                  <span className="checkout-terminal-index"><span className="hidden md:inline">01 </span>// {messages.summary.heading}</span>
                 )}
                 {useTwoColumns && !isShowcaseLayout && !isTerminalLayout && (
                   <CardHeader className="hidden min-w-0 flex-wrap items-center justify-between gap-2 md:flex md:px-0">

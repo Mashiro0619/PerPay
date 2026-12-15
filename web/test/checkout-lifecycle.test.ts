@@ -410,10 +410,11 @@ describe("checkout compact QR and page shell", () => {
     const page = container.querySelector("[data-checkout-page]");
     expect(page).toHaveClass(
       "grid",
-      "h-svh",
-      "min-h-min",
+      "min-h-svh",
       "grid-rows-[1fr_auto_1fr]",
     );
+    expect(page).not.toHaveClass("h-svh");
+    expect(container.querySelector("[data-checkout-layout]")).toHaveClass("shrink-0");
     expect(screen.getByRole("banner")).toHaveClass("self-start");
     expect(screen.getByRole("main")).not.toHaveClass("flex-1");
     expect(container.querySelector("[data-checkout-layout]")).not.toHaveClass(

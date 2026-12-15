@@ -336,7 +336,7 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
     amountLabels: {
       payable: "应付金额",
       paid: "实付金额",
-      order: "订单金额",
+      order: "商品原价",
     },
     copyAmountAria: (formatted) => `应付金额 ${formatted}，点击复制`,
     copyAmountTitle: "点击复制应付金额",
@@ -517,7 +517,7 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
     amountLabels: {
       payable: "應付金額",
       paid: "實付金額",
-      order: "訂單金額",
+      order: "商品原價",
     },
     copyAmountAria: (formatted) => `應付金額 ${formatted}，點擊複製`,
     copyAmountTitle: "點擊複製應付金額",
@@ -698,7 +698,7 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
     amountLabels: {
       payable: "Amount due",
       paid: "Amount paid",
-      order: "Order amount",
+      order: "Original price",
     },
     copyAmountAria: (formatted) => `Amount due ${formatted}, click to copy`,
     copyAmountTitle: "Click to copy payable amount",
