@@ -218,24 +218,29 @@ test("searching orders for uppercase ALL sends q=ALL and preserves the query URL
   await expect(search).toHaveValue("ALL");
 });
 
-test("narrow recent orders align the order number with the amount detail", async ({ page, manifest }) => {
+test("narrow recent orders keep the full order number and show the offset only in details", async ({ page, manifest }) => {
   await page.setViewportSize({ width: 335, height: 825 });
   await login(page, manifest);
   const tab = page.getByRole("tab", { name: "近期订单" });
   const all = page.getByText("全部订单", { exact: true });
-  const row = page.getByRole("tabpanel").getByRole("button").filter({ hasText: "尾数" }).first();
+  const row = page.getByRole("tabpanel").getByRole("button").filter({ has: page.getByTitle(/^DEMO_ORDER/) }).first();
   await expect(row).toBeVisible();
+  await expect(page.locator('main [data-slot="skeleton"]')).toHaveCount(0);
   await page.evaluate(() => document.fonts.ready);
   const number = row.getByTitle(/^DEMO_ORDER/);
-  const offset = row.getByText(/^尾数 /);
+  await expect(row).toContainText(/(?:应付|实收) ¥[\d,.]+/);
+  await expect(row).not.toContainText("尾数");
   await expect(number).toBeVisible();
-  expect(Math.abs((await tab.boundingBox())!.y - (await all.boundingBox())!.y)).toBeLessThan(5);
-  expect(Math.abs((await number.boundingBox())!.y - (await offset.boundingBox())!.y)).toBeLessThan(3);
+  const topDelta = await tab.evaluate((el, link) =>
+    Math.abs(el.getBoundingClientRect().top - link.getBoundingClientRect().top), await all.elementHandle());
+  expect(topDelta).toBeLessThan(5);
+  expect(await number.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   expect((await row.boundingBox())!.height).toBeLessThanOrEqual(90);
   const orderNo = await number.getAttribute("title");
   expect(await number.innerText()).toBe(orderNo);
   await row.click();
   await expect(page.getByRole("dialog")).toContainText(orderNo!);
+  await expect(page.getByRole("dialog")).toContainText("付款尾数");
 });
 
 test("ledger references fit a narrow desktop and matches keep both identifiers", async ({ page, manifest }) => {

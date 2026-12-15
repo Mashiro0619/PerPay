@@ -18,25 +18,27 @@ export function orderAmount(order: Pick<AdminOrderSummary, "payment" | "payable_
 
 export function orderAmountLines(order: AdminOrderSummary) {
   const { label, amount, headline, variance } = orderAmount(order);
-  const offset = order.payable_amount_cents - order.requested_amount_cents;
   return {
     label,
     amount,
     headline,
-    detail: variance
-      ? `应付 ${money(order.payable_amount_cents)}`
-      : offset !== 0 ? `尾数 ${signedMoneyDelta(offset)}` : null,
-    detailTitle: !variance && offset !== 0 ? `原价 ${money(order.requested_amount_cents)}` : undefined,
+    payable: variance ? `应付 ${money(order.payable_amount_cents)}` : null,
     adjustment: variance ? `${variance} · ${PAYMENT_BASIS_LABEL[order.payment.basis]}` : null,
   };
 }
 
 export function OrderAmount({ order }: { order: AdminOrderSummary }) {
-  const { headline, detail, detailTitle, adjustment } = orderAmountLines(order);
+  const { headline, payable, adjustment } = orderAmountLines(order);
+  const offset = order.payable_amount_cents - order.requested_amount_cents;
   return (
     <span className="flex shrink-0 flex-col items-end text-right tabular-nums">
       <span className="text-sm font-medium text-foreground">{headline}</span>
-      {detail && <span className="text-xs text-muted-foreground" title={detailTitle}>{detail}</span>}
+      {payable && <span className="text-xs text-muted-foreground">{payable}</span>}
+      {!payable && offset !== 0 && (
+        <span className="text-xs text-muted-foreground" title={`原价 ${money(order.requested_amount_cents)}`}>
+          尾数 {signedMoneyDelta(offset)}
+        </span>
+      )}
       {adjustment && <span className="text-xs text-warning-foreground">{adjustment}</span>}
     </span>
   );
