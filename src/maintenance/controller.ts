@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { AuthenticatedSession } from "../identity/service.ts";
+import { webAssetResponse } from "../http/web/asset-response.ts";
 import type { AdminFrontend } from "../http/web/admin.ts";
 import type { AppDatabase } from "../database/database.ts";
 import { MaintenanceError, type MaintenanceJob, type MaintenanceRequest, type MaintenanceResult, type MaintenanceState } from "./model.ts";
@@ -129,7 +130,7 @@ export class MaintenanceController {
       } });
       if (frontend) {
         const asset = frontend.assets.get(path);
-        if (asset) return new Response(asset.body, { headers: { "content-type": asset.contentType, "etag": asset.etag } });
+        if (asset) return webAssetResponse(request, asset, "no-store");
         if (path === "/admin" || path.startsWith("/admin/")) {
           return new Response(frontend.render(true, undefined, false, cspNonce), {
             headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },

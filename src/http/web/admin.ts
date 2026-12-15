@@ -2,7 +2,7 @@ import { DEFAULT_SYSTEM_NAME, SYSTEM_NAME_MARKER, escapeSystemName } from "../..
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 
-import type { WebAsset } from "./assets.ts";
+import { prepareWebAsset, type WebAsset } from "./asset-response.ts";
 
 export interface AdminFrontend {
   readonly render: (initialized: boolean, systemName?: string, setupTokenEnabled?: boolean, cspNonce?: string) => string;
@@ -47,11 +47,11 @@ export function loadAdminFrontend(root = new URL("../../../web-dist/admin/", imp
       : null;
     if (contentType === null || !/^(?:assets\/)?[A-Za-z0-9._-]+$/.test(file)) continue;
     const bytes = readFileSync(new URL(file, root));
-    assets.set(`/admin/${file}`, Object.freeze({
+    assets.set(`/admin/${file}`, Object.freeze(prepareWebAsset(file, {
       body: Uint8Array.from(bytes),
       contentType,
       etag: `"${createHash("sha256").update(bytes).digest("base64url")}"`,
-    }));
+    })));
   }
   return {
     render: (initialized, systemName = DEFAULT_SYSTEM_NAME, setupTokenEnabled = false, cspNonce) => preparedTemplate
