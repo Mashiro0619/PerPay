@@ -50,7 +50,7 @@ import { z } from "zod";
 import type { BackupHealth } from "../backup/runner.ts";
 import { BackupDownloadError, createBackupCatalogProvider, openBackupDownload } from "../backup/catalog.ts";
 import type { AppConfig } from "../config.ts";
-import type { AppDatabase } from "../database/database.ts";
+import { DatabaseLeaseUnavailable, type AppDatabase } from "../database/database.ts";
 import { IdentityError, IdentityService, MIN_ADMIN_PASSWORD_CHARACTERS, type AuthenticatedSession } from "../identity/service.ts";
 import { SetupToken } from "../identity/setup-token.ts";
 import {
@@ -581,21 +581,22 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
 
   app.get("/readyz", (context) => {
     const database = dependencies.database.probeHealth();
+    if (!database.ok) {
+      probeOperations.clear();
+      return context.json({ status: "not_ready", code: "system_not_ready" }, 503);
+    }
     const runtime = currentRuntimeStatus(dependencies);
     const ledger = currentLedgerHealth(dependencies);
     const reconciliation = currentReconciliationHealth(dependencies);
     const webhook = dependencies.webhookHealth?.() ?? disabledWebhookHealth;
     const collection = collectionFreshness(dependencies, ledger);
     const confirmation = confirmationFreshness(dependencies, reconciliation);
-    if (!database.ok) probeOperations.clear();
-    const operations = database.ok
-      ? probeOperations.read(JSON.stringify([
-          runtime.activeProviderAccountKey, runtime.paymentRevision, runtime.transitioning,
-          dependencies.settings?.status().revision ?? null,
-        ]), () => operationalSummaries(dependencies, true, false))
-      : operationalSummaries(dependencies, false, false);
+    const operations = probeOperations.read(JSON.stringify([
+      runtime.activeProviderAccountKey, runtime.paymentRevision, runtime.transitioning,
+      dependencies.settings?.status().revision ?? null,
+    ]), () => operationalSummaries(dependencies, true, false));
     const configured = dependencies.identity.isInitialized() && runtime.configured;
-    const ready = database.ok && configured && !runtime.transitioning &&
+    const ready = configured && !runtime.transitioning &&
       collection.ready && confirmation.ready;
     const degraded = ready && (
       isBackgroundHealthDegraded(ledger, collection.ready) ||
@@ -608,13 +609,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     return context.json(
       {
         status: ready ? (degraded ? "degraded" : "ready") : "not_ready",
-        code: ready
-          ? null
-          : !database.ok
-            ? "system_not_ready"
-            : !configured
-              ? "system_not_configured"
-              : "reconciliation_not_ready",
+        code: ready ? null : !configured ? "system_not_configured" : "reconciliation_not_ready",
       },
       ready ? 200 : 503,
     );
@@ -2549,6 +2544,10 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   );
 
   app.onError((error, context) => {
+    if (error instanceof DatabaseLeaseUnavailable) {
+      context.header("retry-after", "5");
+      return errorResponse(context, 503, "system_not_ready", "收款系统暂未就绪，请稍后重试");
+    }
     if (error instanceof BackupDownloadError) return errorResponse(context, error.status, error.code, error.message);
     if (error instanceof MaintenanceError) return errorResponse(context, error.status, error.code, error.message);
     if (error instanceof EpayError) {

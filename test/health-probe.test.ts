@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
+import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import { AppDatabase } from "../src/database/database.ts";
 import { acquireDatabaseMaintenanceLock } from "../src/database/maintenance-lock.ts";
@@ -12,6 +13,7 @@ import { createApp } from "../src/http/app.ts";
 import { LedgerStore } from "../src/ledger/store.ts";
 import { ReconciliationStore } from "../src/reconciliation/store.ts";
 import { createConfiguredHttpServices } from "./http-fixture.ts";
+import { withHttpFixture } from "./reconciliation-http-fixture.ts";
 
 describe("public health probe caching", () => {
   it("expires at one second, invalidates keys, and never serves stale success after a failed refresh", (t) => {
@@ -83,6 +85,32 @@ describe("public health probe caching", () => {
         assert.equal(database.probeHealth().result, condition === "lease" ? "database_lease_lost" : condition === "clock" ? "order_clock_ahead" : "database_closed");
       } finally { database.close(); rmSync(directory, { recursive: true, force: true }); }
     }
+  });
+
+  it("keeps probes read-only and reports a retryable 503 during lease contention", async t => {
+    await withHttpFixture(async ({ app, database }) => {
+      const other = new DatabaseSync(database.read(db => db.location()!));
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      try {
+        other.exec("UPDATE app_lease SET expires_at = 0");
+        const ready = await app.request("/readyz");
+        assert.equal(ready.status, 503);
+        assert.deepEqual(await ready.json(), { status: "not_ready", code: "system_not_ready" });
+        assert.equal(other.prepare("SELECT expires_at FROM app_lease").get()!.expires_at, 0);
+        other.exec("BEGIN IMMEDIATE");
+        const session = await app.request("/api/admin/v1/session");
+        assert.equal(session.status, 503);
+        assert.equal(session.headers.get("retry-after"), "5");
+        assert.equal((await session.json() as { error: { code: string } }).error.code, "system_not_ready");
+        assert.equal((await app.request("/healthz")).status, 503);
+        other.exec("ROLLBACK");
+        t.mock.timers.tick(1_000);
+        assert.equal((await app.request("/healthz")).status, 200);
+      } finally {
+        other.close();
+        t.mock.timers.reset();
+      }
+    });
   });
 
   it("shares probe schema work and bounds ready aggregates without caching runtime transitions", async (t) => {

@@ -31,9 +31,10 @@ export interface RunningApplication {
 export async function startApplication(
   config: AppConfig,
   maintenance?: MaintenanceController,
+  onLeaseLost?: () => void,
 ): Promise<RunningApplication> {
   const startedAt = new Date();
-  const database = await AppDatabase.open(config.databasePath, { masterKey: config.masterKey });
+  const database = await AppDatabase.open(config.databasePath, { masterKey: config.masterKey, onLeaseLost });
   let activity: ActivityRecorder | undefined;
   let runtime: RuntimeController | undefined;
   let backupHealth: ReturnType<typeof createAsyncBackupHealthProvider> | undefined;
