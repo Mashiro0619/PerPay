@@ -193,7 +193,7 @@ export function StepProgressBar({
             />
             <span
               className={cn(
-                "max-w-full text-xs text-balance",
+                "max-w-full flex-1 text-xs text-balance",
                 s.state === "done" && "font-medium text-foreground",
                 s.state === "active" && "font-medium text-warning-foreground",
                 s.state === "error" && "font-medium text-danger-foreground",
@@ -299,4 +299,19 @@ export function MetaRow({
       </span>
     </div>
   );
+}
+
+/** Extract scheme+host origin from an HTTP(S) URL without exposing path or query parameters. */
+export function safeUrlOrigin(url?: string | null): string | null {
+  const value = url?.trim();
+  if (!value) return null;
+  try {
+    const parsed = new URL(value);
+    if ((parsed.protocol === "http:" || parsed.protocol === "https:") && parsed.host) {
+      return `${parsed.protocol}//${parsed.host}`;
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }

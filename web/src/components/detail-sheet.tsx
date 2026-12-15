@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router";
-import { ArrowUpRightIcon, ChevronDownIcon, ChevronUpIcon, CornerUpLeftIcon, XIcon } from "lucide-react";
+import { ArrowUpRightIcon, ChevronDownIcon, ChevronLeftIcon, ChevronUpIcon, CornerUpLeftIcon, XIcon } from "lucide-react";
 import { cn } from "cn";
 import { DetailLinks, resolveDetail, useRelatedDetails } from "@/components/detail-navigation";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -19,6 +19,7 @@ const RelatedDetailView = lazy(() => import("@/components/related-detail-view"))
 interface Pane {
   title: string;
   description?: string;
+  parentTitle?: string;
   fullPageTo?: string;
   fullPageState?: unknown;
   headerBadge?: ReactNode;
@@ -59,11 +60,13 @@ export function DetailSheet({
   for (const to of trail) {
     const record = resolveDetail(to);
     if (!record) break;
+    const parentTitle = panes.at(-1)?.title;
     panes.push({
       key: `${panes.length}:${to}`,
       title: record.title,
       fullPageTo: to,
-      description: `来自${panes.at(-1)?.title ?? root.title}`,
+      description: `来自${parentTitle ?? root.title}`,
+      parentTitle,
       children: (
         <Suspense fallback={<Skeleton className="h-32 w-full" />}>
           <RelatedDetailView detail={record} />
@@ -156,6 +159,7 @@ export function DetailSheet({
             <DetailPane
               view={view}
               onReturn={index < stack.length - 1 ? () => void navigate(index + 1 - stack.length) : undefined}
+              onBack={index === stack.length - 1 && index > 0 ? () => void navigate(-1) : undefined}
               titleId={titleId}
               descriptionId={descriptionId}
             />
@@ -166,13 +170,15 @@ export function DetailSheet({
   );
 }
 
-function DetailPane({ view, onReturn, titleId, descriptionId }: {
+function DetailPane({ view, onReturn, onBack, titleId, descriptionId }: {
   view: Pane;
   onReturn?: () => void;
+  onBack?: () => void;
   titleId: string;
   descriptionId: string;
 }) {
   const active = !onReturn;
+  const showMobileBack = Boolean(active && onBack && view.parentTitle);
   const { onPrev, onNext, hasPrev, hasNext } = view;
   const bodyRef = useRef<HTMLDivElement>(null);
   const prevBtnRef = useRef<HTMLButtonElement>(null);
@@ -220,15 +226,36 @@ function DetailPane({ view, onReturn, titleId, descriptionId }: {
       aria-label={view.title}
       className="flex h-full min-w-0 flex-col border-l bg-popover text-popover-foreground"
     >
-      <SheetHeader className="flex shrink-0 flex-row items-start justify-between gap-3 border-b bg-popover px-4 py-3.5 sm:px-5">
-        <div className="flex min-w-0 flex-1 flex-col gap-1">
+      <SheetHeader className="flex shrink-0 flex-row items-start justify-between gap-3 max-sm:grid max-sm:grid-cols-[minmax(0,1fr)_auto] max-sm:items-center max-sm:gap-y-1 border-b bg-popover px-4 py-3.5 sm:px-5">
+        <div className="flex min-w-0 flex-1 flex-col gap-1 max-sm:contents">
           <div className="flex min-w-0 items-center gap-2">
-            <h2 id={active ? titleId : undefined} className="truncate text-base font-semibold tracking-tight">
+            <h2 id={active ? titleId : undefined} className="truncate text-base max-sm:line-clamp-2 max-sm:whitespace-normal max-sm:wrap-anywhere font-semibold tracking-tight">
               {view.title}
             </h2>
             {view.headerBadge}
           </div>
-          <p id={active ? descriptionId : undefined} className={view.description ? "truncate text-xs text-muted-foreground" : "sr-only"}>
+          {showMobileBack && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              className="-ml-1.5 max-w-full justify-start self-start text-muted-foreground hover:text-foreground max-sm:col-span-full max-sm:row-start-2 max-sm:justify-self-start lg:hidden"
+              onClick={onBack}
+            >
+              <ChevronLeftIcon data-icon="inline-start" aria-hidden="true" />
+              <span className="min-w-0 truncate">返回{view.parentTitle}</span>
+            </Button>
+          )}
+          <p
+            id={active ? descriptionId : undefined}
+            className={
+              view.description
+                ? showMobileBack
+                  ? "max-lg:sr-only lg:truncate lg:text-xs lg:text-muted-foreground"
+                  : "truncate text-xs text-muted-foreground max-sm:col-span-full max-sm:row-start-2 max-sm:whitespace-normal max-sm:wrap-anywhere"
+                : "sr-only"
+            }
+          >
             {view.description ?? view.title}
           </p>
         </div>

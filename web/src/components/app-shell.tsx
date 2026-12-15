@@ -226,7 +226,7 @@ function buildBreadcrumbs(
   if (pathname.startsWith("/reconciliation/conflicts/")) {
     return [
       { label: "待处理", to: "/work-items?type=LEDGER_CONFLICT" },
-      { label: "同步冲突" },
+      { label: "账本冲突" },
     ];
   }
   if (pathname.startsWith("/reconciliation/matches/")) {
@@ -252,6 +252,31 @@ function buildBreadcrumbs(
   return [{ label: "页面未找到" }];
 }
 
+const ALL_SITES_COMMAND_VALUE = "all";
+
+function siteMonogram(name: string, fallbackId?: string): string {
+  const trimmed = name.trim();
+  if (!trimmed) {
+    const idChar = (fallbackId ?? "").replace(/^site[_-]?/i, "").trim().charAt(0);
+    return idChar ? idChar.toUpperCase() : "S";
+  }
+  const sepParts = trimmed.split(/[·•｜|]/u).map((part) => part.trim()).filter(Boolean);
+  if (sepParts.length > 1) {
+    const tailChars = [...sepParts[sepParts.length - 1]!];
+    return (tailChars[0] ?? "S").toUpperCase();
+  }
+  const cjkCodeSuffix = /^[\u4e00-\u9fff]+[\s_-]+([A-Za-z0-9]{1,2})$/u.exec(trimmed);
+  if (cjkCodeSuffix) {
+    return cjkCodeSuffix[1]!.toUpperCase();
+  }
+  const words = trimmed.split(/[\s_-]+/u).filter(Boolean);
+  if (words.length >= 2 && /^[A-Za-z0-9]/u.test(words[0]!) && /^[A-Za-z0-9]/u.test(words[1]!)) {
+    return `${words[0]![0]!}${words[1]![0]!}`.toUpperCase();
+  }
+  const chars = [...trimmed];
+  return (chars[0] ?? "S").toUpperCase();
+}
+
 function WorkspaceBrandSwitcher() {
   const location = useLocation();
   const navigate = useNavigate();
@@ -261,11 +286,29 @@ function WorkspaceBrandSwitcher() {
   const { isMobile, state, setOpenMobile } = useSidebar();
   const [open, setOpen] = useState(false);
   const cmdRef = useRef<HTMLDivElement | null>(null);
-  const searchable = sites.length > 5;
+  const searchable = sites.length > 5 || sitesHasMore;
   const [search, setSearch] = useState("");
+  const [highlighted, setHighlighted] = useState<string>(siteId ?? ALL_SITES_COMMAND_VALUE);
   const { options, loading, failed } = useSiteOptions(open ? search : "");
   const siteCount = sitesLoaded ? `${sites.length}${sitesHasMore ? "+" : ""}` : "—";
   const collapsed = state === "collapsed" && !isMobile;
+
+  const trimmedSearch = search.trim();
+  const acceptingSites = useMemo(
+    () => options.filter((site) => site.configuration.accepting_orders),
+    [options],
+  );
+  const pausedSites = useMemo(
+    () => options.filter((site) => !site.configuration.accepting_orders),
+    [options],
+  );
+
+  const handleOpenChange = (next: boolean) => {
+    setOpen(next);
+    if (next) {
+      setHighlighted(siteId ?? ALL_SITES_COMMAND_VALUE);
+    }
+  };
 
   const selectScope = (nextSiteId: string | null) => {
     setOpen(false);
@@ -273,23 +316,90 @@ function WorkspaceBrandSwitcher() {
     void navigate(switchScopePath(location.pathname, nextSiteId));
   };
 
+  const activePublicId = activeSite
+    ? shortId(activeSite.api_client_id ?? activeSite.client_id)
+    : siteId
+      ? shortId(siteId)
+      : null;
   const brandLabel = activeSite?.configuration.name ?? (siteId ? shortId(siteId) : systemName);
-  const brandSubtitle = !siteId
+  const accessibleSubtitle = !siteId
     ? `全部网站 · ${siteCount}`
     : !activeSite
       ? "单站点"
       : activeSite.configuration.accepting_orders ? "单站点 · 接单中" : "单站点 · 已暂停";
+  const visualSubtitle = !siteId
+    ? `全部网站 · ${siteCount}`
+    : !activeSite
+      ? "单站点"
+      : activePublicId ?? "单站点";
+  const activeSitePaused = Boolean(siteId && activeSite && !activeSite.configuration.accepting_orders);
+
+  const renderSiteItem = (site: (typeof options)[number]) => {
+    const active = siteId === site.client_id;
+    const accepting = site.configuration.accepting_orders;
+    const publicId = site.api_client_id ?? site.client_id;
+    const monogram = siteMonogram(site.configuration.name, publicId);
+    return (
+      <CommandItem
+        key={site.client_id}
+        value={site.client_id}
+        keywords={[site.configuration.name, publicId, site.client_id]}
+        onSelect={() => selectScope(site.client_id)}
+        className="gap-2.5 rounded-lg px-2 py-1.5 text-left max-md:px-2"
+      >
+        <span
+          aria-hidden="true"
+          className={cn(
+            "relative flex size-6 shrink-0 items-center justify-center rounded-md border bg-foreground/[0.06] text-xs font-medium",
+            active ? "border-foreground/20" : "border-transparent",
+            accepting ? "text-foreground" : "text-muted-foreground",
+          )}
+        >
+          {monogram}
+          <span
+            className={cn(
+              "absolute -right-0.5 -bottom-0.5 size-2 rounded-full ring-2 ring-popover",
+              accepting ? "bg-success-foreground" : "bg-muted-foreground/50",
+            )}
+          />
+        </span>
+        <span className="min-w-0 flex-1 leading-tight">
+          <span
+            className={cn(
+              "block truncate text-[13px]",
+              active && "font-medium",
+              !accepting && !active && "text-muted-foreground",
+            )}
+          >
+            {site.configuration.name}
+          </span>
+          <span className="block truncate font-mono text-[11px] text-muted-foreground/80">
+            {shortId(publicId)}
+          </span>
+        </span>
+        <span className="flex size-4 shrink-0 items-center justify-center">
+          {active && (
+            <CheckIcon className="size-3.5 text-foreground" aria-hidden="true" />
+          )}
+        </span>
+      </CommandItem>
+    );
+  };
 
   return (
-    <Popover open={open} onOpenChange={setOpen} onOpenChangeComplete={(next) => { if (!next) setSearch(""); }}>
+    <Popover
+      open={open}
+      onOpenChange={handleOpenChange}
+      onOpenChangeComplete={(next) => { if (!next) setSearch(""); }}
+    >
       <Tooltip disabled={!collapsed || open}>
-        <TooltipTrigger
+        <PopoverTrigger
           render={
-            <PopoverTrigger
+            <TooltipTrigger
               render={
                 <SidebarMenuButton
                   size="lg"
-                  aria-label={`${brandLabel} ${brandSubtitle}`}
+                  aria-label={`${brandLabel} ${accessibleSubtitle}`}
                   aria-description="切换工作区"
                   className="data-popup-open:bg-sidebar-accent data-popup-open:text-sidebar-accent-foreground"
                 />
@@ -297,18 +407,47 @@ function WorkspaceBrandSwitcher() {
             />
           }
         >
-          <div className="flex aspect-square size-8 shrink-0 items-center justify-center rounded-lg bg-sidebar-primary text-sidebar-primary-foreground shadow-xs">
-            <WalletCardsIcon className="size-4" aria-hidden="true" />
-          </div>
-          <div className="grid flex-1 text-left text-sm leading-tight">
+          {siteId ? (
+            <div
+              aria-hidden="true"
+              className="relative flex aspect-square size-8 shrink-0 items-center justify-center rounded-lg border border-sidebar-border bg-sidebar-accent/70 text-xs font-semibold text-sidebar-foreground"
+            >
+              {siteMonogram(brandLabel, activeSite?.api_client_id ?? siteId)}
+              <span
+                className={cn(
+                  "absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-sidebar",
+                  !activeSite || activeSite.configuration.accepting_orders
+                    ? "bg-success-foreground"
+                    : "bg-muted-foreground/50",
+                )}
+              />
+            </div>
+          ) : (
+            <div className="flex aspect-square size-8 shrink-0 items-center justify-center rounded-lg bg-sidebar-primary text-sidebar-primary-foreground shadow-xs">
+              <WalletCardsIcon className="size-4" aria-hidden="true" />
+            </div>
+          )}
+          <div className="grid min-w-0 flex-1 text-left text-sm leading-tight">
             <span className="truncate font-semibold">{brandLabel}</span>
-            <span className="truncate text-xs text-sidebar-foreground/65">{brandSubtitle}</span>
+            <span className="flex min-w-0 items-center gap-1 text-xs text-sidebar-foreground/65">
+              <span
+                className={cn(
+                  "min-w-0 truncate",
+                  siteId && activeSite && "font-mono text-[11.5px]",
+                )}
+              >
+                {visualSubtitle}
+              </span>
+              {activeSitePaused && (
+                <span className="shrink-0 text-[11px] text-sidebar-foreground/55">· 已暂停</span>
+              )}
+            </span>
           </div>
           <ChevronsUpDownIcon
             className="ml-auto size-4 text-sidebar-foreground/55"
             aria-hidden="true"
           />
-        </TooltipTrigger>
+        </PopoverTrigger>
         <TooltipContent side="right" align="center" sideOffset={8}>
           {brandLabel} · 切换工作区
         </TooltipContent>
@@ -320,34 +459,56 @@ function WorkspaceBrandSwitcher() {
         initialFocus={searchable ? undefined : cmdRef}
         className={cn(
           "gap-0 overflow-hidden rounded-xl p-0",
-          collapsed ? "w-64" : "w-(--anchor-width) min-w-56",
+          collapsed ? "w-68" : "w-(--anchor-width) min-w-64",
         )}
       >
         <Command
           ref={cmdRef}
+          label="切换工作区"
           tabIndex={searchable ? undefined : -1}
+          value={highlighted}
+          onValueChange={setHighlighted}
           className="rounded-none! bg-transparent p-0"
         >
-          {searchable && <CommandInput variant="flush" placeholder="搜索业务网站…" value={search} onValueChange={setSearch} maxLength={128} />}
+          {searchable && (
+            <CommandInput
+              variant="flush"
+              placeholder="搜索业务网站…"
+              value={search}
+              onValueChange={setSearch}
+              loading={loading}
+              onClear={() => setSearch("")}
+              maxLength={128}
+            />
+          )}
           <CommandList
             aria-label="工作区列表"
-            className="admin-vscroll-fade max-h-[min(21rem,max(6rem,calc(var(--available-height)-7rem)))] pb-1"
+            className="admin-vscroll-fade max-h-[min(23rem,max(6rem,calc(var(--available-height)-7rem)))]"
           >
-            <CommandEmpty className="py-5 text-xs text-muted-foreground">
+            <CommandEmpty className="py-6 text-xs text-muted-foreground">
               {loading ? "正在搜索…" : failed ? "搜索失败，请重试" : "未找到匹配的网站"}
             </CommandEmpty>
             <CommandGroup className="p-1">
               <CommandItem
-                value="全部网站 global all"
+                value={ALL_SITES_COMMAND_VALUE}
+                keywords={["全部网站", "global", "all"]}
                 onSelect={() => selectScope(null)}
-                className="gap-2 rounded-lg px-2 py-1.5 text-[13px] max-md:px-2"
+                className="gap-2.5 rounded-lg px-2 py-1.5 text-left max-md:px-2"
               >
-                <span className="flex size-5 shrink-0 items-center justify-center rounded-md bg-foreground/[0.06] text-muted-foreground">
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "flex size-6 shrink-0 items-center justify-center rounded-md border bg-foreground/[0.06] text-foreground",
+                    siteId === null ? "border-foreground/20" : "border-transparent text-muted-foreground",
+                  )}
+                >
                   <GlobeIcon className="size-3.5" aria-hidden="true" />
                 </span>
-                <span className="min-w-0 flex-1 truncate font-medium">全部网站</span>
-                <span className="rounded bg-foreground/[0.06] px-1.5 py-0.5 font-mono text-[11px] leading-none text-muted-foreground tabular-nums">
-                  {siteCount}
+                <span className="min-w-0 flex-1 leading-tight">
+                  <span className="block truncate text-[13px] font-medium">全部网站</span>
+                  <span className="block truncate text-[11px] text-muted-foreground/80">
+                    汇总 {siteCount} 个站点
+                  </span>
                 </span>
                 <span className="flex size-4 shrink-0 items-center justify-center">
                   {siteId === null && (
@@ -356,74 +517,93 @@ function WorkspaceBrandSwitcher() {
                 </span>
               </CommandItem>
             </CommandGroup>
-            {options.length > 0 && (
+            {acceptingSites.length > 0 && (
               <>
                 <CommandSeparator className="mx-0 bg-border/70" />
                 <CommandGroup
-                  heading="业务网站"
+                  heading={
+                    <span className="flex items-center justify-between">
+                      <span>接单中</span>
+                      {!trimmedSearch && (
+                        <span className="font-mono tabular-nums">
+                          {acceptingSites.length}
+                          {sitesHasMore ? "+" : ""}
+                        </span>
+                      )}
+                    </span>
+                  }
                   className="p-1 **:[[cmdk-group-heading]]:px-2 **:[[cmdk-group-heading]]:pt-1.5 **:[[cmdk-group-heading]]:pb-1 **:[[cmdk-group-heading]]:text-[11px] **:[[cmdk-group-heading]]:font-medium **:[[cmdk-group-heading]]:text-muted-foreground/80"
                 >
-                  {options.map((site) => {
-                    const active = siteId === site.client_id;
-                    return (
-                      <CommandItem
-                        key={site.client_id}
-                        value={`${site.configuration.name} ${site.client_id} ${site.api_client_id ?? ""}`}
-                        onSelect={() => selectScope(site.client_id)}
-                        className="gap-2 rounded-lg px-2 py-1.5 text-[13px] max-md:px-2"
-                      >
-                        <span className="flex size-5 shrink-0 items-center justify-center">
-                          <span
-                            aria-hidden="true"
-                            className={cn(
-                              "size-2 rounded-full",
-                              site.configuration.accepting_orders
-                                ? "bg-success-foreground ring-2 ring-success-foreground/20"
-                                : "bg-muted-foreground/40",
-                            )}
-                          />
-                        </span>
-                        <span className={cn("min-w-0 flex-1 truncate", active && "font-medium")}>
-                          {site.configuration.name}
-                        </span>
-                        {!site.configuration.accepting_orders && (
-                          <span className="shrink-0 rounded bg-foreground/[0.06] px-1.5 py-0.5 text-[10.5px] leading-none text-muted-foreground">
-                            已暂停
-                          </span>
-                        )}
-                        <span className="flex size-4 shrink-0 items-center justify-center">
-                          {active && (
-                            <CheckIcon className="size-3.5 text-foreground" aria-hidden="true" />
-                          )}
-                        </span>
-                      </CommandItem>
-                    );
-                  })}
+                  {acceptingSites.map(renderSiteItem)}
                 </CommandGroup>
               </>
             )}
+            {pausedSites.length > 0 && (
+              <>
+                <CommandSeparator className="mx-0 bg-border/70" />
+                <CommandGroup
+                  heading={
+                    <span className="flex items-center justify-between">
+                      <span>已暂停</span>
+                      {!trimmedSearch && (
+                        <span className="font-mono tabular-nums">{pausedSites.length}</span>
+                      )}
+                    </span>
+                  }
+                  className="p-1 **:[[cmdk-group-heading]]:px-2 **:[[cmdk-group-heading]]:pt-1.5 **:[[cmdk-group-heading]]:pb-1 **:[[cmdk-group-heading]]:text-[11px] **:[[cmdk-group-heading]]:font-medium **:[[cmdk-group-heading]]:text-muted-foreground/80"
+                >
+                  {pausedSites.map(renderSiteItem)}
+                </CommandGroup>
+              </>
+            )}
+            {sitesHasMore && !trimmedSearch && (
+              <p className="px-3 py-1.5 text-[11px] text-muted-foreground/80">
+                仅显示首批网站，输入名称或 ID 检索全部
+              </p>
+            )}
           </CommandList>
         </Command>
-        {!demoReadOnly && (
-          <div className="border-t border-border/70 bg-muted/20 p-1">
+        <Separator className="bg-border/70" />
+        <div
+          className={cn(
+            "bg-muted/20 p-1",
+            demoReadOnly ? "flex" : "grid grid-cols-2 gap-1",
+          )}
+        >
+          {!demoReadOnly && (
             <Button
               type="button"
               variant="ghost"
               size="sm"
-              className="h-8 w-full justify-start gap-2 rounded-lg px-2 text-[13px] font-normal text-muted-foreground hover:text-foreground"
+              className="h-8 justify-center gap-1.5 rounded-lg px-2 text-xs font-medium text-foreground"
               onClick={() => {
                 setOpen(false);
                 setOpenMobile(false);
                 void navigate("/sites/new");
               }}
             >
-              <span className="flex size-5 shrink-0 items-center justify-center rounded-md border border-dashed border-border text-muted-foreground">
-                <PlusIcon className="size-3" aria-hidden="true" />
-              </span>
-              <span>新建业务网站</span>
+              <PlusIcon data-icon="inline-start" aria-hidden="true" />
+              <span>新建网站</span>
             </Button>
-          </div>
-        )}
+          )}
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className={cn(
+              "h-8 justify-center gap-1.5 rounded-lg px-2 text-xs font-normal text-muted-foreground hover:text-foreground",
+              demoReadOnly && "w-full",
+            )}
+            onClick={() => {
+              setOpen(false);
+              setOpenMobile(false);
+              void navigate("/sites");
+            }}
+          >
+            <SlidersHorizontalIcon data-icon="inline-start" aria-hidden="true" />
+            <span>{demoReadOnly ? "管理全部网站" : "管理全部"}</span>
+          </Button>
+        </div>
       </PopoverContent>
     </Popover>
   );
@@ -793,7 +973,7 @@ function SiteHeader({
       data-slot="site-header"
       className="sticky top-0 z-30 flex h-(--header-height) shrink-0 items-center gap-2 border-b bg-background/95 backdrop-blur-sm md:rounded-t-xl"
     >
-      <div className="flex w-full min-w-0 items-center gap-1 px-4 lg:gap-2 lg:px-6">
+      <div className="flex w-full min-w-0 items-center gap-1 px-4 max-[18rem]:gap-0 max-[18rem]:px-1.5 lg:gap-2 lg:px-6">
         <Tooltip>
           <TooltipTrigger
             data-slot="sidebar-trigger"
@@ -806,7 +986,7 @@ function SiteHeader({
         </Tooltip>
         <Separator
           orientation="vertical"
-          className="mx-2 h-4 data-vertical:self-auto"
+          className="mx-2 max-[18rem]:hidden h-4 data-vertical:self-auto"
         />
 
         {singleGlobalTitle ? (
@@ -831,7 +1011,7 @@ function SiteHeader({
                   type="button"
                   size="xs"
                   variant="link"
-                  className="relative h-4 max-w-full self-start gap-1 px-0 text-muted-foreground after:absolute after:inset-x-0 after:-inset-y-1 sm:hidden"
+                  className="relative h-4 max-w-full self-start gap-1 px-0 max-[18rem]:text-[min(0.75rem,5vw)] text-muted-foreground after:absolute after:inset-x-0 after:-inset-y-1 sm:hidden"
                   onClick={() => setOpenMobile(true)}
                   aria-label={`切换网站，当前为${activeSite?.configuration.name ?? shortId(siteId)}`}
                 >
@@ -850,12 +1030,12 @@ function SiteHeader({
                             promoteHeading ? (
                               <h1
                                 aria-current="page"
-                                className="max-w-full truncate text-base font-medium text-foreground sm:max-w-[280px]"
+                                className="max-w-full truncate text-base font-medium text-foreground max-[18rem]:text-[min(1rem,6vw)] sm:max-w-[280px]"
                               >
                                 {crumb.label}
                               </h1>
                             ) : (
-                              <BreadcrumbPage className="max-w-full truncate text-sm font-medium sm:max-w-[280px]">
+                              <BreadcrumbPage className="max-w-full truncate text-sm font-medium max-[18rem]:text-[min(1rem,6vw)] sm:max-w-[280px]">
                                 {crumb.label}
                               </BreadcrumbPage>
                             )
@@ -886,7 +1066,7 @@ function SiteHeader({
           </div>
         )}
 
-        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+        <div className="ml-auto flex shrink-0 items-center gap-1.5 max-[18rem]:gap-0">
           {demoReadOnly && (
             <Badge variant="secondary" className="shrink-0 text-xs">
               <span className="sm:hidden">演示</span>
@@ -954,7 +1134,11 @@ export function AppShell({ children }: { children: ReactNode }) {
             {/* Keep the settings tree mounted when entering the editor with a draft. */}
             <AdminContent
               unframed={studio}
-              className={studio ? undefined : "pt-4 pb-[calc(5.5rem+var(--admin-mobile-nav-height)+env(safe-area-inset-bottom))] md:pt-6 md:pb-24"}
+              className={
+                studio
+                  ? undefined
+                  : "pt-4 pb-[calc(5.5rem+var(--admin-mobile-nav-height)+var(--admin-dirty-bar-offset)+var(--admin-bottom-bar-height)+env(safe-area-inset-bottom))] md:pt-6 md:pb-[calc(6rem+var(--admin-dirty-bar-offset)+var(--admin-bottom-bar-height))]"
+              }
             >
               {children}
             </AdminContent>
