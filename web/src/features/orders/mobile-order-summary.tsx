@@ -15,7 +15,7 @@ export function MobileOrderSummary({
   site?: string;
   showNotification?: boolean;
 }) {
-  const { label, amount, detail, detailTitle, adjustment } = orderAmountLines(order);
+  const { label, amount, payable, adjustment } = orderAmountLines(order);
   const status = orderPrimaryStatus(order.payment.status, order.checkout.status);
   const notification = showNotification && order.notification_summary?.status;
   const notify = notification && notification !== "NO_EVENT" && notification !== "NOT_CONFIGURED"
@@ -33,7 +33,7 @@ export function MobileOrderSummary({
       </span>
       <span className="flex items-center justify-between gap-2">
         <CompactId value={orderNo} />
-        {detail && <span className="shrink-0 whitespace-nowrap" title={detailTitle}>{detail}</span>}
+        {payable && <span className="shrink-0 whitespace-nowrap">{payable}</span>}
       </span>
       {adjustment && <span className="text-right text-warning-foreground">{adjustment}</span>}
       <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
