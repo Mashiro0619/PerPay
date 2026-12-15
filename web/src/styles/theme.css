@@ -178,11 +178,18 @@
   --sidebar-ring: var(--ring);
   --overlay-scrim: var(--overlay-scrim-light);
 
-  &:has(> head > meta[name="color-scheme"][content="dark"]) {
+  &:where(:has(> head > meta[name="color-scheme"][content="dark"])) {
     color-scheme: dark;
   }
-  &:has(> head > meta[name="color-scheme"][content="light"]) {
+  &:where(:has(> head > meta[name="color-scheme"][content="light"])) {
     color-scheme: light;
+  }
+  &[data-theme="light"]:not(.dark) {
+    color-scheme: light;
+  }
+  &.dark,
+  &[data-theme="dark"] {
+    color-scheme: dark;
   }
 
   /* Motion. Defined on the root so portalled dialogs, toasts and the checkout

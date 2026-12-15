@@ -117,9 +117,9 @@ export function ToolbarDateRange({
         </PopoverTrigger>
         <PopoverContent
           align={twoMonths ? "start" : "center"}
-          className="w-auto max-w-[calc(100vw-1.5rem)] p-3"
+          className="w-auto max-w-[calc(100vw-1.5rem)] overflow-hidden p-0"
         >
-          <div className="flex flex-col gap-3">
+          <div className="flex min-h-0 flex-col gap-3 overflow-y-auto overscroll-contain p-3">
             <div className="flex flex-wrap gap-1.5">
               {DATE_RANGE_PRESETS.map((preset) => (
                 <Button
@@ -148,39 +148,43 @@ export function ToolbarDateRange({
               numberOfMonths={twoMonths ? 2 : 1}
               className="mx-auto"
             />
-            <div className="flex items-center justify-between gap-2 border-t border-border/75 pt-2.5">
-              <span className="text-xs text-muted-foreground">北京时间（UTC+8）</span>
-              <div className="flex items-center gap-1.5">
-                {allowClear && hasValue && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    onClick={() => {
-                      setDraft(undefined);
-                      onChange(undefined, undefined);
-                      setOpen(false);
-                    }}
-                  >
-                    清除
-                  </Button>
-                )}
+          </div>
+          <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border/75 px-3 py-2.5">
+            <span className="text-xs text-muted-foreground">
+              {draft?.from
+                ? [localDateToIso(draft.from), localDateToIso(draft.to)].filter(Boolean).join(" 至 ")
+                : "北京时间（UTC+8）"}
+            </span>
+            <div className="flex items-center gap-1.5">
+              {allowClear && hasValue && (
                 <Button
                   type="button"
+                  variant="ghost"
                   size="xs"
-                  disabled={!draft?.from}
                   onClick={() => {
-                    const f = localDateToIso(draft?.from);
-                    const t = localDateToIso(draft?.to ?? draft?.from);
-                    if (f && t) {
-                      onChange(f <= t ? f : t, f <= t ? t : f);
-                      setOpen(false);
-                    }
+                    setDraft(undefined);
+                    onChange(undefined, undefined);
+                    setOpen(false);
                   }}
                 >
-                  应用
+                  清除
                 </Button>
-              </div>
+              )}
+              <Button
+                type="button"
+                size="xs"
+                disabled={!draft?.from}
+                onClick={() => {
+                  const f = localDateToIso(draft?.from);
+                  const t = localDateToIso(draft?.to ?? draft?.from);
+                  if (f && t) {
+                    onChange(f <= t ? f : t, f <= t ? t : f);
+                    setOpen(false);
+                  }
+                }}
+              >
+                应用
+              </Button>
             </div>
           </div>
         </PopoverContent>
