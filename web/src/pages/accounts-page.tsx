@@ -12,10 +12,12 @@ import {
 import { cn } from "cn";
 import {
   api,
+  ApiError,
   queryClient,
   result,
   type AlipayAccount,
 } from "@/api/client";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { CopyText } from "@/components/copy-text";
 import { ErrorState } from "@/components/error-state";
 import { PageShell } from "@/components/page-header";
@@ -41,7 +43,7 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from "@/components/ui/empty";
-import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/toast";
@@ -49,7 +51,7 @@ import { useAuth } from "@/context/auth";
 import { accountsKey, statusKey } from "@/context/workspace";
 import { compactDateTime, preciseDateTime } from "@/lib/format";
 import { useOperationKey } from "@/lib/idempotency";
-import { ALIPAY_ENV_LABEL, HEALTH_STATE_META } from "@/lib/labels";
+import { accountCollectionStatus, ALIPAY_ENV_LABEL, HEALTH_STATE_META } from "@/lib/labels";
 import { siteBasePath } from "@/lib/scope";
 
 export function accountReadinessItems(acc: AlipayAccount) {
@@ -71,6 +73,43 @@ export function accountReadinessItems(acc: AlipayAccount) {
   ] as const;
 }
 
+function BoundSites({ sites, single }: { sites: AlipayAccount["sites"]; single: boolean }) {
+  const [expanded, setExpanded] = useState(false);
+  const mobile = useIsMobile();
+  const limit = mobile ? 2 : single ? 8 : 4;
+  return (
+    <div className="flex min-w-0 flex-col gap-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs text-muted-foreground tabular-nums">已绑定网站 · {sites.length}</span>
+        {sites.length > limit && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            aria-expanded={expanded}
+            onClick={() => setExpanded(!expanded)}
+          >
+            {expanded ? "收起" : `展开其余 ${sites.length - limit} 个`}
+          </Button>
+        )}
+      </div>
+      <div className="flex flex-wrap gap-1.5">
+        {(expanded ? sites : sites.slice(0, limit)).map((site) => (
+          <Badge
+            key={site.client_id}
+            variant="secondary"
+            title={`管理 ${site.name} 收款路由`}
+            className="h-5 max-w-full text-xs font-normal hover:bg-secondary/80"
+            render={<Link to={`${siteBasePath(site.client_id)}/settings/collection`} />}
+          >
+            <span className="truncate">{site.name}</span>
+          </Badge>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function AccountsPage() {
   const navigate = useNavigate();
   const { demoReadOnly } = useAuth();
@@ -80,6 +119,7 @@ export function AccountsPage() {
   const [name, setName] = useState("");
   const [appId, setAppId] = useState("");
   const [createError, setCreateError] = useState<string | null>(null);
+  const [appIdError, setAppIdError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [zoomQr, setZoomQr] = useState<{ name: string; payload: string } | null>(null);
 
@@ -90,15 +130,31 @@ export function AccountsPage() {
 
   const accounts: readonly AlipayAccount[] = query.data?.data ?? [];
 
+  const validateAppIdInput = (raw: string): string | null => {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    if (!/^[A-Za-z0-9._-]{1,64}$/.test(trimmed)) {
+      return "AppID 只能包含字母、数字、点、下划线和连字符（1–64 位）。";
+    }
+    return null;
+  };
+
   const handleCreate = async (event: React.FormEvent) => {
     event.preventDefault();
     const trimmed = name.trim();
+    const nextAppIdError = validateAppIdInput(appId);
+    setAppIdError(nextAppIdError);
     if (!trimmed) {
       setCreateError("请输入账号备注名称。");
       return;
     }
+    if (nextAppIdError) {
+      setCreateError(null);
+      return;
+    }
     setCreating(true);
     setCreateError(null);
+    setAppIdError(null);
     try {
       const payload = {
         name: trimmed,
@@ -118,15 +174,24 @@ export function AccountsPage() {
       setCreateOpen(false);
       setName("");
       setAppId("");
+      setAppIdError(null);
       void navigate(`/accounts/${encodeURIComponent(res.data.id)}`);
     } catch (err) {
-      setCreateError(err instanceof Error ? err.message : "添加失败。");
+      if (err instanceof ApiError && err.fields.app_id) {
+        setAppIdError(err.fields.app_id);
+      } else {
+        setCreateError(err instanceof Error ? err.message : "添加失败。");
+      }
     } finally {
       setCreating(false);
     }
   };
 
   const isSingle = accounts.length === 1;
+  const production = accounts.filter((account) => account.environment === "PRODUCTION");
+  const states = production.map(accountCollectionStatus);
+  const readyCount = states.filter((state) => state.tone === "success").length;
+  const failedCount = states.filter((state) => state.tone === "danger").length;
 
   return (
     <PageShell width="xl">
@@ -135,7 +200,8 @@ export function AccountsPage() {
           <p className="text-sm text-muted-foreground tabular-nums">
             {query.isPending
               ? "正在加载收款账号…"
-              : `共 ${accounts.length} 个收款账号 · ${accounts.filter((a) => a.enabled && a.configured).length} 个已就绪`}
+              : `共 ${accounts.length} 个收款账号 · ${readyCount} 个已就绪` +
+                (failedCount ? ` · ${failedCount} 个异常` : "")}
           </p>
           {!demoReadOnly && (
             <Button
@@ -145,6 +211,7 @@ export function AccountsPage() {
                 setName("");
                 setAppId("");
                 setCreateError(null);
+                setAppIdError(null);
                 setCreateOpen(true);
               }}
             >
@@ -181,6 +248,7 @@ export function AccountsPage() {
                       setName("");
                       setAppId("");
                       setCreateError(null);
+                      setAppIdError(null);
                       setCreateOpen(true);
                     }}
                   >
@@ -203,25 +271,8 @@ export function AccountsPage() {
             )}
           >
             {accounts.map((acc) => {
-              const checkFailed = Boolean(acc.last_check && !acc.last_check.ok);
-              const isLegacySandbox = acc.environment === "SANDBOX";
-              const readyMeta = isLegacySandbox
-                ? { label: "旧沙箱账号", tone: "danger" as const }
-                : !acc.enabled
-                  ? { label: "已停用", tone: "muted" as const }
-                  : !acc.configured
-                    ? { label: "待完善", tone: "warning" as const }
-                    : checkFailed
-                      ? { label: "连接异常", tone: "danger" as const }
-                      : { label: "已就绪", tone: "success" as const };
-              const hMeta = acc.health
-                ? checkFailed
-                  ? { label: "连接异常", tone: "danger" as const }
-                  : (HEALTH_STATE_META[acc.health.state] ?? {
-                      label: acc.health.state,
-                      tone: "muted" as const,
-                    })
-                : null;
+              const readyMeta = accountCollectionStatus(acc);
+              const hMeta = acc.health && HEALTH_STATE_META[acc.health.state];
               const detailTo = `/accounts/${encodeURIComponent(acc.id)}`;
               const readiness = accountReadinessItems(acc);
               const doneCount = readiness.filter((r) => r.done).length;
@@ -260,7 +311,7 @@ export function AccountsPage() {
                             }
                             className={cn(
                               "h-auto shrink-0 rounded-lg border bg-white p-1.5 hover:bg-white hover:ring-2 hover:ring-ring/40",
-                              isSingle ? "size-20" : "size-14",
+                              isSingle ? "size-14 sm:size-20" : "size-14",
                             )}
                           >
                             <QrCode
@@ -275,7 +326,7 @@ export function AccountsPage() {
                           <div
                             className={cn(
                               "flex shrink-0 items-center justify-center rounded-lg border border-dashed border-border bg-muted/40 text-muted-foreground",
-                              isSingle ? "size-20" : "size-14",
+                              isSingle ? "size-14 sm:size-20" : "size-14",
                             )}
                           >
                             <CreditCardIcon className="size-5" aria-hidden="true" />
@@ -283,12 +334,12 @@ export function AccountsPage() {
                         )}
                         <div className="flex min-w-0 flex-1 flex-col gap-1">
                           <div className="flex min-w-0 flex-wrap items-center gap-2">
-                            <h2 className="min-w-0 truncate text-base font-semibold tracking-tight text-foreground">
+                            <h2 className="min-w-0 text-base font-semibold tracking-tight text-foreground">
                               <Link
                                 to={detailTo}
-                                className="inline-flex min-h-6 max-w-full items-center truncate rounded-sm outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                                className="inline-flex min-h-6 max-w-full items-center rounded-sm outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
                               >
-                                <span className="truncate">{acc.name}</span>
+                                <span className="line-clamp-2 wrap-anywhere">{acc.name}</span>
                               </Link>
                             </h2>
                             {acc.environment === "SANDBOX" && (
@@ -308,6 +359,7 @@ export function AccountsPage() {
                                 subtle
                                 value={acc.app_id}
                                 label="AppID"
+                        wrap
                                 className="min-h-6 text-xs text-muted-foreground"
                               />
                             ) : (
@@ -315,6 +367,7 @@ export function AccountsPage() {
                             )}
                           </div>
                           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 text-xs text-muted-foreground tabular-nums">
+                      <StatusPill spec={readyMeta} size="xs" className="sm:hidden" />
                             {hMeta && (
                               <StatusDot
                                 label={`查账${hMeta.label}`}
@@ -346,7 +399,7 @@ export function AccountsPage() {
                         </div>
                       </div>
                       <div className="flex shrink-0 items-center gap-1.5">
-                        <StatusPill spec={readyMeta} size="xs" className="shrink-0" />
+                        <StatusPill spec={readyMeta} size="xs" className="hidden shrink-0 sm:inline-flex" />
                         <ChevronRightIcon
                           aria-hidden="true"
                           className="size-4 text-muted-foreground/60 transition-transform duration-(--motion-fast) group-hover/acc:translate-x-0.5 group-hover/acc:text-foreground"
@@ -397,36 +450,7 @@ export function AccountsPage() {
                           </div>
                         )}
 
-                        {acc.sites.length > 0 && (
-                          <div className="flex flex-col gap-1.5">
-                            <span className="text-[11px] text-muted-foreground tabular-nums">
-                              已绑定网站 · {acc.sites.length}
-                            </span>
-                            <div className="flex flex-wrap gap-1.5">
-                              {acc.sites.slice(0, isSingle ? 8 : 4).map((s) => (
-                                <Badge
-                                  key={s.client_id}
-                                  variant="secondary"
-                                  title={`管理 ${s.name} 收款路由`}
-                                  className="h-5 max-w-full truncate text-[11px] font-normal hover:bg-secondary/80"
-                                  render={
-                                    <Link to={`${siteBasePath(s.client_id)}/settings/collection`} />
-                                  }
-                                >
-                                  {s.name}
-                                </Badge>
-                              ))}
-                              {acc.sites.length > (isSingle ? 8 : 4) && (
-                                <Badge
-                                  variant="secondary"
-                                  className="h-5 text-[11px] font-normal tabular-nums"
-                                >
-                                  +{acc.sites.length - (isSingle ? 8 : 4)}
-                                </Badge>
-                              )}
-                            </div>
-                          </div>
-                        )}
+                        {acc.sites.length > 0 && <BoundSites sites={acc.sites} single={isSingle} />}
                       </div>
                     )}
                   </div>
@@ -486,16 +510,28 @@ export function AccountsPage() {
                   />
                   {createError && <FieldError>{createError}</FieldError>}
                 </Field>
-                <Field>
+                <Field data-invalid={Boolean(appIdError) || undefined}>
                   <FieldLabel htmlFor="na-appid">开放平台 AppID（可选）</FieldLabel>
                   <Input
                     id="na-appid"
                     value={appId}
                     disabled={creating}
-                    onChange={(e) => setAppId(e.target.value)}
+                    aria-invalid={Boolean(appIdError) || undefined}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setAppId(next);
+                      setAppIdError(validateAppIdInput(next));
+                    }}
                     placeholder="202100…"
                     className="font-mono"
                   />
+                  {appIdError ? (
+                    <FieldError>{appIdError}</FieldError>
+                  ) : appId.trim() && !/^\d{14,20}$/.test(appId.trim()) ? (
+                    <FieldDescription className="text-warning-foreground">
+                      支付宝开放平台正式 AppID 通常为 16 位数字（如 202100…），请核对后再连接测试。
+                    </FieldDescription>
+                  ) : null}
                 </Field>
               </FieldGroup>
               <DialogFooter>

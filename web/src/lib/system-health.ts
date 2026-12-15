@@ -9,7 +9,7 @@ export interface SystemHealthBadgeState {
 
 /** Single source of truth for desktop sidebar and mobile bottom-nav system health indicators. */
 export function getSystemHealthBadges(status: SystemStatus | null | undefined): SystemHealthBadgeState {
-  if (!status || !status.configured) {
+  if (!status) {
     return {
       waitingFirstBackup: false,
       impaired: false,
@@ -17,9 +17,6 @@ export function getSystemHealthBadges(status: SystemStatus | null | undefined): 
       badgeLabel: null,
     };
   }
-  const failedAccountsCount = (status.alipay_accounts ?? []).filter(
-    (a) => a.enabled && a.configured && a.last_check && !a.last_check.ok,
-  ).length;
   const waitingFirstBackup = Boolean(
     status.backup.status === "unhealthy" &&
       (!status.backup.source_status || status.backup.source_status === "ready") &&
@@ -31,6 +28,17 @@ export function getSystemHealthBadges(status: SystemStatus | null | undefined): 
       !status.backup.clock_moved_backwards &&
       !status.backup.configuration_mismatch,
   );
+  if (!status.configured) {
+    return {
+      waitingFirstBackup,
+      impaired: false,
+      failedAccountsCount: 0,
+      badgeLabel: null,
+    };
+  }
+  const failedAccountsCount = (status.alipay_accounts ?? []).filter(
+    (a) => a.enabled && a.configured && a.last_check && !a.last_check.ok,
+  ).length;
   const impaired = Boolean(
     !status.database.ok ||
       status.status === "not_ready" ||
