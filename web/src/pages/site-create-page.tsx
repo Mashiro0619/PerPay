@@ -1,9 +1,11 @@
+import { validatePublicHttpsOrigin } from "../../../src/shared/webhook-origin";
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router";
 import { PlusIcon } from "lucide-react";
 import {
   api,
+  ApiError,
   queryClient,
   result,
   type SiteCollection,
@@ -14,7 +16,7 @@ import { Disclosure } from "@/components/disclosure";
 import { ErrorState } from "@/components/error-state";
 import { PageShell } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
-import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
@@ -31,6 +33,27 @@ import {
 } from "@/features/sites/site-policy-fields";
 import { useOperationKey } from "@/lib/idempotency";
 import { siteBasePath } from "@/lib/scope";
+
+const SITE_CLIENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$/;
+
+function isAccessLostError(error: unknown): boolean {
+  return error instanceof ApiError && (error.status === 401 || error.status === 403);
+}
+
+function validateClientId(raw: string): string | null {
+  const value = raw.trim();
+  if (!value) return null;
+  if (value.length < 3 || value.length > 64) {
+    return "站点标识长度须为 3–64 位。";
+  }
+  if (!/^[A-Za-z0-9]/.test(value)) {
+    return "须以英文字母或数字开头。";
+  }
+  if (!SITE_CLIENT_ID_RE.test(value)) {
+    return "只能包含英文字母、数字、点、下划线和连字符。";
+  }
+  return null;
+}
 
 export function SiteCreatePage() {
   const navigate = useNavigate();
@@ -58,24 +81,45 @@ export function SiteCreatePage() {
   );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [touched, setTouched] = useState({
+    name: false,
+    clientId: false,
+    notificationOrigin: false,
+    returnOrigin: false,
+  });
   const initializedAccountsRef = useRef(false);
+  const nameRef = useRef<HTMLInputElement>(null);
+  const clientIdRef = useRef<HTMLInputElement>(null);
+  const notifyOriginRef = useRef<HTMLInputElement>(null);
+  const returnOriginRef = useRef<HTMLInputElement>(null);
+
+  const accessLost =
+    isAccessLostError(defaultsQuery.error) || isAccessLostError(accountsQuery.error);
 
   // Synchronously seed default policy when query resolves so we never flash <ErrorState> for 1 frame.
-  if (defaultsQuery.data?.data.policy && !policy) {
+  if (!accessLost && defaultsQuery.data?.data.policy && !policy) {
     setPolicy(structuredClone(defaultsQuery.data.data.policy));
   }
 
   useEffect(() => {
-    if (initializedAccountsRef.current) return;
+    if (initializedAccountsRef.current || accessLost) return;
     const list = accountsQuery.data?.data ?? [];
     if (list.length > 0) {
       initializedAccountsRef.current = true;
       const preferred = list.find((a) => a.enabled && a.configured) ?? list[0]!;
       setCollection({ mode: "FIXED", accounts: [{ account_id: preferred.id, weight: 1 }] });
     }
-  }, [accountsQuery.data]);
+  }, [accountsQuery.data, accessLost]);
 
-  const accounts = accountsQuery.data?.data ?? [];
+  const accounts = accessLost ? [] : (accountsQuery.data?.data ?? []);
+  const nameError = touched.name && !name.trim() ? "请填写网站名称。" : null;
+  const clientIdError = touched.clientId ? validateClientId(clientId) : null;
+  const notifyOriginError = touched.notificationOrigin
+    ? validatePublicHttpsOrigin(notificationOrigin)
+    : null;
+  const returnOriginError = touched.returnOrigin
+    ? validatePublicHttpsOrigin(returnOrigin)
+    : null;
   const hasUnsavedDraft =
     !submitting &&
     Boolean(
@@ -85,7 +129,7 @@ export function SiteCreatePage() {
         returnOrigin.trim() ||
         !accepting,
     );
-  useRegisterDraft(hasUnsavedDraft, {
+  useRegisterDraft(!accessLost && hasUnsavedDraft, {
     message: "网站尚未保存，确定离开？",
   });
 
@@ -95,8 +139,25 @@ export function SiteCreatePage() {
     setError(null);
 
     const trimmedName = name.trim();
-    if (!trimmedName) {
-      setError("请填写网站名称。");
+    const nextClientIdError = validateClientId(clientId);
+    const nextNotifyOriginError = validatePublicHttpsOrigin(notificationOrigin);
+    const nextReturnOriginError = validatePublicHttpsOrigin(returnOrigin);
+    if (!trimmedName || nextClientIdError || nextNotifyOriginError || nextReturnOriginError) {
+      setTouched({
+        name: true,
+        clientId: true,
+        notificationOrigin: true,
+        returnOrigin: true,
+      });
+      if (!trimmedName) {
+        nameRef.current?.focus();
+      } else if (nextClientIdError) {
+        clientIdRef.current?.focus();
+      } else if (nextNotifyOriginError) {
+        notifyOriginRef.current?.focus();
+      } else {
+        returnOriginRef.current?.focus();
+      }
       return;
     }
     if (collection.accounts.length === 0) {
@@ -155,7 +216,7 @@ export function SiteCreatePage() {
   }
 
   const initError = defaultsQuery.error ?? accountsQuery.error;
-  if (initError || !policy) {
+  if (accessLost || !policy || !accountsQuery.data) {
     return (
       <PageShell width="md">
         <ErrorState
@@ -171,61 +232,99 @@ export function SiteCreatePage() {
 
   return (
     <PageShell width="md" className="pb-10">
-      <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col">
+      {initError && (
+        <ErrorState
+          title="刷新失败"
+          error={initError}
+          onRetry={() => {
+            void defaultsQuery.refetch();
+            void accountsQuery.refetch();
+          }}
+        />
+      )}
+      <form onSubmit={(e) => void handleSubmit(e)} noValidate className="flex flex-col">
         <SettingsSectionRow
           title="基本信息"
           description="回调和回跳只填公网 HTTPS 域名，不带路径。"
         >
           <FieldGroup>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <Field>
+              <Field data-invalid={Boolean(nameError) || undefined}>
                 <FieldLabel htmlFor="ns-name">网站名称 *</FieldLabel>
                 <Input
                   id="ns-name"
+                  ref={nameRef}
                   maxLength={40}
                   value={name}
                   disabled={demoReadOnly || submitting}
+                  aria-invalid={Boolean(nameError) || undefined}
+                  aria-describedby={nameError ? "ns-name-error" : undefined}
                   onChange={(e) => setName(e.target.value)}
+                  onBlur={() => {
+                    if (name.length > 0) setTouched((prev) => ({ ...prev, name: true }));
+                  }}
                   placeholder="例如：官网商店"
                   autoFocus
                 />
+                {nameError && <FieldError id="ns-name-error">{nameError}</FieldError>}
               </Field>
-              <Field>
+              <Field data-invalid={Boolean(clientIdError) || undefined}>
                 <FieldLabel htmlFor="ns-cid">站点标识（可选）</FieldLabel>
                 <Input
                   id="ns-cid"
+                  ref={clientIdRef}
                   value={clientId}
                   disabled={demoReadOnly || submitting}
+                  aria-invalid={Boolean(clientIdError) || undefined}
+                  aria-describedby={clientIdError ? "ns-cid-desc ns-cid-error" : "ns-cid-desc"}
                   onChange={(e) => setClientId(e.target.value)}
+                  onBlur={() => setTouched((prev) => ({ ...prev, clientId: true }))}
                   placeholder="留空自动生成，如 shop-main"
                   className="font-mono"
                 />
-                <FieldDescription>3–64 位，以英文字母或数字开头，可含点、下划线和连字符。</FieldDescription>
+                <FieldDescription id="ns-cid-desc">
+                  3–64 位，以英文字母或数字开头，可含点、下划线和连字符。
+                </FieldDescription>
+                {clientIdError && <FieldError id="ns-cid-error">{clientIdError}</FieldError>}
               </Field>
             </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <Field>
+              <Field data-invalid={Boolean(notifyOriginError) || undefined}>
                 <FieldLabel htmlFor="ns-notify-origin">回调通知域名（可选）</FieldLabel>
                 <Input
                   id="ns-notify-origin"
+                  ref={notifyOriginRef}
                   type="url"
                   value={notificationOrigin}
                   disabled={demoReadOnly || submitting}
+                  aria-invalid={Boolean(notifyOriginError) || undefined}
+                  aria-describedby={notifyOriginError ? "ns-notify-origin-error" : undefined}
                   onChange={(e) => setNotificationOrigin(e.target.value)}
+                  onBlur={() => setTouched((prev) => ({ ...prev, notificationOrigin: true }))}
                   placeholder="https://shop.example.com"
                 />
+                {notifyOriginError && (
+                  <FieldError id="ns-notify-origin-error">{notifyOriginError}</FieldError>
+                )}
               </Field>
-              <Field>
+              <Field data-invalid={Boolean(returnOriginError) || undefined}>
                 <FieldLabel htmlFor="ns-return-origin">付款回跳域名（可选）</FieldLabel>
                 <Input
                   id="ns-return-origin"
+                  ref={returnOriginRef}
                   type="url"
                   value={returnOrigin}
                   disabled={demoReadOnly || submitting}
+                  aria-invalid={Boolean(returnOriginError) || undefined}
+                  aria-describedby={returnOriginError ? "ns-return-origin-error" : undefined}
                   onChange={(e) => setReturnOrigin(e.target.value)}
+                  onBlur={() => setTouched((prev) => ({ ...prev, returnOrigin: true }))}
                   placeholder="https://shop.example.com"
                 />
+                {returnOriginError && (
+                  <FieldError id="ns-return-origin-error">{returnOriginError}</FieldError>
+                )}
               </Field>
             </div>
 

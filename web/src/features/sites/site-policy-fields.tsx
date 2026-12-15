@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { AlertCircleIcon } from "lucide-react";
 import { cn } from "cn";
+import { accountCollectionStatus } from "@/lib/labels";
 import type { AlipayAccount, SiteCollection, SitePolicy } from "@/api/client";
 import { Disclosure } from "@/components/disclosure";
 import { StatusDot } from "@/components/status-badge";
@@ -616,11 +617,7 @@ export function CollectionRoutingCard({
                   </span>
                 </div>
               </div>
-              <StatusDot
-                label={!acc.enabled ? "已停用" : acc.configured ? "已就绪" : "待完善"}
-                tone={!acc.enabled ? "muted" : acc.configured ? "success" : "warning"}
-                className="text-xs"
-              />
+              <StatusDot {...accountCollectionStatus(acc)} className="text-xs" />
             </div>
           ))}
         </RadioGroup>
@@ -657,11 +654,7 @@ export function CollectionRoutingCard({
                   </div>
                 </div>
                 <div className="flex items-center gap-3">
-                  <StatusDot
-                    label={!acc.enabled ? "已停用" : acc.configured ? "已就绪" : "待完善"}
-                    tone={!acc.enabled ? "muted" : acc.configured ? "success" : "warning"}
-                    className="text-xs"
-                  />
+                  <StatusDot {...accountCollectionStatus(acc)} className="text-xs" />
                   {value.mode === "WEIGHTED" && checked && (
                     <div className="flex items-center gap-1.5">
                       <span className="text-xs text-muted-foreground">权重</span>

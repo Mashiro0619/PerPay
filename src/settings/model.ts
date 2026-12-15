@@ -14,7 +14,7 @@ import {
 
 import { z } from "zod";
 
-import { isValidWebhookDnsHostname } from "../infrastructure/network/public-address.ts";
+import { isWebhookOrigin } from "../shared/webhook-origin.ts";
 import { collectionCodeError } from "../shared/collection-code.ts";
 import {
   MIN_AMOUNT_REUSE_COOLDOWN_SECONDS,
@@ -375,16 +375,7 @@ export function parseWebhookOrigin(value: string): string {
   } catch {
     throw new RangeError("notification origin must be an absolute URL");
   }
-  if (
-    url.protocol !== "https:" ||
-    url.username !== "" ||
-    url.password !== "" ||
-    url.pathname !== "/" ||
-    url.search !== "" ||
-    url.hash !== "" ||
-    !isValidWebhookDnsHostname(url.hostname) ||
-    url.port !== ""
-  ) {
+  if (!isWebhookOrigin(url)) {
     throw new RangeError("notification origin must be a public HTTPS origin without a port");
   }
   return url.origin;
