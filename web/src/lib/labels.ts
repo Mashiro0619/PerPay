@@ -2,6 +2,7 @@ import type {
   AdminLedgerEntryState,
   AdminOrderEvent,
   AdminOrderNotificationSummary,
+  AlipayAccount,
   CheckoutStatus,
   FinancialException,
   LedgerConflictType,
@@ -15,6 +16,20 @@ export type StatusTone = "success" | "warning" | "danger" | "muted" | "neutral";
 export interface LabelSpec {
   readonly label: string;
   readonly tone: StatusTone;
+}
+
+export function accountCollectionStatus(account: AlipayAccount): LabelSpec {
+  if (account.environment === "SANDBOX") return { label: "旧沙箱账号", tone: "danger" };
+  if (!account.enabled) return { label: "已停用", tone: "muted" };
+  if (!account.configured) return { label: "待完善", tone: "warning" };
+  // A previous manual connection test cannot establish current scan coverage.
+  const health = account.health;
+  if (health?.collection_ready) return { label: "已就绪", tone: "success" };
+  if (health?.last_error_code || health?.state === "stopped" || health?.last_success_at) {
+    return { label: "暂不可收款", tone: "danger" };
+  }
+  if (account.last_check && !account.last_check.ok) return { label: "连接异常", tone: "danger" };
+  return { label: "等待查账", tone: "warning" };
 }
 
 export const PAYMENT_STATUS_META: Record<PaymentStatus, LabelSpec> = {
@@ -430,6 +445,12 @@ export const AUDIT_ACTION_LABEL: Record<string, string> = {
   "backup.retention": "清理过期备份",
   "backup.run_once": "执行即时备份",
   "backup.scheduler": "备份调度器运行",
+  "checkout_asset.deleted": "删除收银台图片",
+  "checkout_asset.updated": "上传收银台图片",
+  "checkout_theme.created": "新建收银台主题",
+  "checkout_theme.deleted": "删除收银台主题",
+  "checkout_theme.synced": "同步收银台主题到站点",
+  "checkout_theme.updated": "更新收银台主题",
   "epay.configuration_exported": "导出易支付对接配置",
   "epay.configuration_updated": "更新易支付配置",
   "epay.secret_rotated": "轮换易支付密钥",
@@ -493,6 +514,8 @@ export const AUDIT_ACTION_LABEL: Record<string, string> = {
   "settings.secret_revealed": "查看系统密钥",
   "settings.webhook_secret_rotated": "轮换回调签名密钥",
   "site.client_id_changed": "修改站点 Client ID",
+  "site.checkout_theme_synced": "同步收银台主题",
+  "site.checkout_theme_unbound": "解绑收银台主题",
   "site.created": "新建业务网站",
   "site.deleted": "删除业务网站",
   "site.secret_rotated": "轮换站点密钥",
@@ -547,6 +570,7 @@ export const AUDIT_SUBJECT_TYPE_LABEL: Record<string, string> = {
   runtime_configuration: "运行时配置",
   history_archive: "历史归档",
   backup: "数据库备份",
+  checkout_theme: "收银台主题",
   maintenance: "维护任务",
   maintenance_lock: "维护锁",
   restore_quarantine_collection: "恢复隔离区",
@@ -683,6 +707,19 @@ export const AUDIT_FIELD_LABEL: Record<string, string> = {
   delivery_id: "投递记录 ID",
   archive_id: "归档 ID",
   backup_name: "备份文件名",
+  backup_sha256: "备份校验值 (SHA-256)",
+  backup_size_bytes: "备份大小",
+  safety_backup_name: "安全快照文件",
+  sha256: "SHA-256 校验值",
+  theme_id: "主题 ID",
+  theme_name: "主题名称",
+  checkout_theme_id: "关联主题 ID",
+  checkout_theme_name: "关联主题",
+  asset_kind: "素材类型",
+  asset_version: "素材版本",
+  synced_site_count: "同步站点数",
+  target_site_ids: "目标站点",
+  operation_id: "操作幂等 ID",
   target_version: "目标版本",
   channel: "更新通道",
   amount_cents: "金额",

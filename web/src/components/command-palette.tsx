@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import {
   ActivityIcon,
@@ -31,6 +31,7 @@ import {
   CommandShortcut,
 } from "@/components/ui/command";
 import { toast } from "@/components/ui/toast";
+import { scanAccounts } from "@/lib/admin-batch";
 import { useAuth } from "@/context/auth";
 import { useSiteOptions, useWorkspace } from "@/context/workspace";
 import { resourceIdPattern, shortId } from "@/lib/format";
@@ -44,6 +45,7 @@ export function CommandPalette() {
   const {
     siteId,
     status,
+    accounts,
     workItemCount,
     commandOpen,
     setCommandOpen,
@@ -52,10 +54,36 @@ export function CommandPalette() {
   const [query, setQuery] = useState("");
   const scanningRef = useRef(false);
   const manualScan = status?.ledger.manual_scan;
-  const canManualScan = manualScan ? manualScan.available : true;
-  const manualScanReason = manualScan?.unavailable_reason
-    ? (MANUAL_SCAN_UNAVAILABLE_LABEL[manualScan.unavailable_reason] ?? manualScan.unavailable_reason)
-    : undefined;
+  const globalHardReason =
+    manualScan &&
+    !manualScan.available &&
+    (manualScan.unavailable_reason === "demo_read_only" ||
+      manualScan.unavailable_reason === "database_unavailable")
+      ? manualScan.unavailable_reason
+      : null;
+  const scannableAccounts = useMemo(
+    () =>
+      globalHardReason
+        ? []
+        : accounts.filter((a) => a.enabled && a.configured && a.manual_scan?.available),
+    [accounts, globalHardReason],
+  );
+  const multiAccountScan =
+    !globalHardReason &&
+    manualScan?.unavailable_reason === "not_configured" &&
+    scannableAccounts.length > 0;
+  const configuredActiveAccounts = useMemo(
+    () => accounts.filter((a) => a.environment === "PRODUCTION" && a.enabled && a.configured),
+    [accounts],
+  );
+  const canManualScan = multiAccountScan || (manualScan ? manualScan.available : true);
+  const manualScanReason = canManualScan
+    ? undefined
+    : manualScan?.unavailable_reason === "not_configured" && configuredActiveAccounts.length > 1
+      ? "所有收款账号当前暂不可手动查账"
+      : manualScan?.unavailable_reason
+        ? (MANUAL_SCAN_UNAVAILABLE_LABEL[manualScan.unavailable_reason] ?? manualScan.unavailable_reason)
+        : undefined;
 
   const close = () => {
     setCommandOpen(false);
@@ -76,9 +104,13 @@ export function CommandPalette() {
     scanningRef.current = true;
     close();
     try {
-      await result(api.requestLedgerScan({ body: {} }));
-      toast.add({ title: "已提交即时查账请求", type: "success" });
-      await refreshOperationalData();
+      if (multiAccountScan) {
+        await scanAccounts(scannableAccounts);
+      } else {
+        await result(api.requestLedgerScan({ body: {} }));
+        toast.add({ title: "已提交即时查账请求", type: "success" });
+        await refreshOperationalData();
+      }
     } catch (err) {
       toast.add({
         title: "提交查账失败",
@@ -101,7 +133,7 @@ export function CommandPalette() {
       description="搜索页面、业务网站、订单编号或快捷操作"
       showCloseButton
     >
-      <Command>
+      <Command label="快速跳转与操作">
         <CommandInput
           value={query}
           onValueChange={setQuery}
