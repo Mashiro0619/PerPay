@@ -75,6 +75,7 @@ import {
 } from "@/lib/format";
 import { useOperationKey } from "@/lib/idempotency";
 import {
+  CHECKOUT_STATUS_META,
   EXCEPTION_TYPE_LABEL,
   MATCH_EVIDENCE_LABEL,
   MATCH_STATUS_META,
@@ -265,8 +266,10 @@ export function OrderDetailView({
     deliveriesQuery.isPlaceholderData ||
     deliveries.some((item) => item.event.order_id !== orderId);
   const primaryStatus = orderPrimaryStatus(order.payment.status, order.checkout.status);
-  // A paid or disputed order shows the payment result even before the checkout timer ends.
-  const checkoutLabel = order.payment.status === "CONFIRMED" ? "已收款" : primaryStatus.label;
+  const paymentLabel = order.payment.status === "CONFIRMED" ? "已收款" : primaryStatus.label;
+  const checkoutLabel = order.checkout.status === "OPEN" && order.payment.status !== "UNPAID"
+    ? "已停止收款"
+    : CHECKOUT_STATUS_META[order.checkout.status].label;
   const isLivePending = order.payment.status === "UNPAID" && order.checkout.status === "OPEN";
   const isTerminalUnpaid = order.payment.status === "UNPAID" && !isLivePending;
   const isTerminal = order.payment.status === "CONFIRMED" || isTerminalUnpaid;
@@ -344,7 +347,7 @@ export function OrderDetailView({
       state: "done" as const,
     },
     {
-      label: checkoutLabel,
+      label: paymentLabel,
       meta: paymentEvent
         ? compactTimelineTime(paymentEvent.occurred_at, order.created_at)
         : endedEv
