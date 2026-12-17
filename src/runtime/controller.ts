@@ -1,5 +1,5 @@
 import type { EpayStore } from "../epay/store.ts";
-import { SiteWebhookProcessor, type SiteRetryWebhookInput } from "../notifications/site-processor.ts";
+import { SiteWebhookProcessor, type SiteRetryWebhookInput, type WebhookDiagnosticInput } from "../notifications/site-processor.ts";
 import type { AlipayAccountSnapshot } from "../alipay-accounts/model.ts";
 import type { SiteStore } from "../sites/store.ts";
 import { CheckoutVerifier } from "./checkout-verification.ts";
@@ -117,12 +117,11 @@ const disabledReconciliationHealth: RevisionedReconciliationHealth = Object.free
   continuationPending: false,
 });
 
-const MAX_IN_FLIGHT_MANUAL_WEBHOOK_RETRIES = 4;
 const MAX_QUEUED_MANUAL_WEBHOOK_RETRIES = 200;
 
 interface PreparedManualWebhookRetry {
   readonly delivery: WebhookDelivery;
-  readonly siteId: string | null;
+  readonly siteId: string;
   readonly execute: () => Promise<unknown>;
 }
 
@@ -157,9 +156,10 @@ export class RuntimeController {
   #webhookService: SiteWebhookProcessor | null = null;
   #webhookRetryAbort: AbortController | null = null;
   readonly #webhookRetries = new Set<Promise<unknown>>();
+  readonly #webhookTests = new Set<Promise<unknown>>();
   readonly #inFlightWebhookRetryIds = new Set<string>();
   readonly #queuedWebhookRetryIds = new Set<string>();
-  readonly #webhookRetryQueue: SiteRetryWebhookInput[] = [];
+  readonly #webhookRetryQueue: Array<SiteRetryWebhookInput & { siteId: string }> = [];
   #snapshot: InstanceRuntimeSettingsSnapshot | null = null;
   #reconciliationRevision: number | null = null;
   #pausedReconciliationHealth: RevisionedReconciliationHealth | null = null;
@@ -413,12 +413,27 @@ export class RuntimeController {
     await this.#webhookScheduler?.trigger(reason);
   }
 
+  async testSiteWebhook(input: WebhookDiagnosticInput) {
+    if (this.#stopped || this.#transitioning || !this.#webhookService || !this.#webhookRetryAbort) {
+      throw new WebhookStoreError("webhook_unavailable", "通知投递服务未运行");
+    }
+    const test = this.#webhookService.testWebhook({
+      ...input, signal: AbortSignal.any([input.signal, this.#webhookRetryAbort.signal]),
+    });
+    this.#webhookTests.add(test);
+    try {
+      return await test;
+    } finally {
+      this.#webhookTests.delete(test);
+    }
+  }
+
   retryWebhookDelivery(input: SiteRetryWebhookInput): WebhookDelivery {
     if (this.#stopped || this.#transitioning || !this.#webhookService || !this.#webhookRetryAbort) {
       throw new WebhookStoreError("webhook_unavailable", "通知投递服务未运行");
     }
-    if (this.#webhookRetries.size >= MAX_IN_FLIGHT_MANUAL_WEBHOOK_RETRIES) {
-      throw new WebhookStoreError("webhook_unavailable", "当前并发重试通知过多，请稍后重试");
+    if (this.#inFlightWebhookRetryIds.has(input.deliveryId) || this.#queuedWebhookRetryIds.has(input.deliveryId)) {
+      throw new WebhookStoreError("webhook_delivery_state_conflict", "该通知已在重试队列中");
     }
     return this.#startManualWebhookRetry(input);
   }
@@ -429,7 +444,9 @@ export class RuntimeController {
     }
     const { deliveryIds, ...context } = input;
     const preparedRetries: PreparedManualWebhookRetry[] = [];
-    const queuedRetries: SiteRetryWebhookInput[] = [];
+    const queuedRetries: Array<SiteRetryWebhookInput & { siteId: string }> = [];
+    const reserved = new Set<string>();
+    const service = this.#webhookService;
 
     const result = this.#webhooks.acceptBatchRetry({ ...context, now: safeNow(this.#clock()) }, claim => {
       const items: WebhookBatchRetryItemResult[] = [];
@@ -446,26 +463,23 @@ export class RuntimeController {
           continue;
         }
 
-        const startImmediately =
-          this.#webhookRetries.size + preparedRetries.length < MAX_IN_FLIGHT_MANUAL_WEBHOOK_RETRIES;
-        if (!startImmediately && this.#webhookRetryQueue.length + queuedRetries.length >= MAX_QUEUED_MANUAL_WEBHOOK_RETRIES) {
-          items.push({
-            deliveryId,
-            outcome: "skipped",
-            delivery: null,
-            code: "webhook_unavailable",
-            message: "批量重试队列已满，请稍后再试",
-          });
-          continue;
-        }
-
         const itemInput: SiteRetryWebhookInput = { ...context, deliveryId, recordAudit: false };
         try {
+          const inspected = service.inspectRetryEligibility(itemInput);
+          const siteId = inspected.siteId;
+          const startImmediately = service.canDispatch(siteId, reserved);
+          if (!startImmediately && this.#webhookRetryQueue.length + queuedRetries.length >= MAX_QUEUED_MANUAL_WEBHOOK_RETRIES) {
+            throw new WebhookStoreError("webhook_unavailable", "批量重试队列已满，请稍后再试");
+          }
           const prepared = startImmediately ? this.#prepareManualWebhookRetry(itemInput, claim) : null;
-          const { delivery, siteId } = prepared ?? this.#inspectManualWebhookRetry(itemInput);
-          if (prepared) preparedRetries.push(prepared);
-          else queuedRetries.push(itemInput);
-          if (siteId) siteIds.add(siteId);
+          if (prepared) {
+            reserved.add(siteId);
+            preparedRetries.push(prepared);
+          } else {
+            queuedRetries.push({ ...itemInput, siteId });
+          }
+          siteIds.add(siteId);
+          const delivery = prepared?.delivery ?? inspected.delivery;
           items.push({
             deliveryId,
             outcome: startImmediately ? "started" : "queued",
@@ -505,12 +519,7 @@ export class RuntimeController {
 
   #startManualWebhookRetry(input: SiteRetryWebhookInput): WebhookDelivery {
     const prepared = this.#prepareManualWebhookRetry(input);
-    if (this.#queuedWebhookRetryIds.delete(input.deliveryId)) {
-      const queuedIndex = this.#webhookRetryQueue.findIndex(
-        (candidate) => candidate.deliveryId === input.deliveryId,
-      );
-      if (queuedIndex >= 0) this.#webhookRetryQueue.splice(queuedIndex, 1);
-    }
+
     this.#launchManualWebhookRetry(prepared);
     return prepared.delivery;
   }
@@ -530,8 +539,7 @@ export class RuntimeController {
   #launchManualWebhookRetry(retry: PreparedManualWebhookRetry): void {
     const deliveryId = retry.delivery.deliveryId;
     this.#inFlightWebhookRetryIds.add(deliveryId);
-    const task = Promise.resolve()
-      .then(retry.execute)
+    const task = retry.execute()
       .catch((error: unknown) => {
         this.#logError("webhook_manual_retry_failed", error, { delivery_id: deliveryId });
       })
@@ -543,15 +551,6 @@ export class RuntimeController {
     this.#webhookRetries.add(task);
   }
 
-  #inspectManualWebhookRetry(input: SiteRetryWebhookInput): {
-    readonly delivery: WebhookDelivery;
-    readonly siteId: string | null;
-  } {
-    if (this.#stopped || this.#transitioning || !this.#webhookService || !this.#webhookRetryAbort) {
-      throw new WebhookStoreError("webhook_unavailable", "通知投递服务未运行");
-    }
-    return this.#webhookService.inspectRetryEligibility(input);
-  }
 
   #drainManualWebhookRetryQueue(): void {
     while (
@@ -559,10 +558,13 @@ export class RuntimeController {
       !this.#transitioning &&
       this.#webhookService !== null &&
       this.#webhookRetryAbort !== null &&
-      this.#webhookRetries.size < MAX_IN_FLIGHT_MANUAL_WEBHOOK_RETRIES &&
       this.#webhookRetryQueue.length > 0
     ) {
-      const next = this.#webhookRetryQueue.shift()!;
+      const service = this.#webhookService;
+      const index = this.#webhookRetryQueue.findIndex(item => service.canDispatch(item.siteId));
+      if (index < 0) break;
+      const [next] = this.#webhookRetryQueue.splice(index, 1);
+      if (!next) break;
       this.#queuedWebhookRetryIds.delete(next.deliveryId);
       if (this.#inFlightWebhookRetryIds.has(next.deliveryId)) continue;
       try {
@@ -791,7 +793,7 @@ export class RuntimeController {
   async #stopWebhookScheduler(): Promise<void> {
     const webhook = this.#webhookScheduler;
     const abort = this.#webhookRetryAbort;
-    const retries = [...this.#webhookRetries];
+    const retries = [...this.#webhookRetries, ...this.#webhookTests];
     this.#webhookScheduler = null;
     this.#webhookService = null;
     this.#webhookRetryAbort = null;
@@ -956,6 +958,7 @@ export class RuntimeController {
     readonly service: SiteWebhookProcessor;
   } {
     const service = new SiteWebhookProcessor({
+      onAvailable: () => this.#drainManualWebhookRetryQueue(),
       sites: this.#sites,
       webhooks: this.#webhooks,
       epay: this.#epay,

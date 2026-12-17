@@ -122,7 +122,8 @@ import {
   type WebhookSchedulerHealth,
   type WebhookStore,
 } from "../notifications/index.ts";
-import type { SiteRetryWebhookInput } from "../notifications/site-processor.ts";
+import type { SiteRetryWebhookInput, WebhookDiagnosticInput, WebhookDiagnostic } from "../notifications/site-processor.ts";
+import { WebhookTargetError } from "../notifications/model.ts";
 import type { SiteBatchRetryWebhookInput } from "../runtime/controller.ts";
 import { eventListQuery, NativeCursorError, nativeEvent, nativeEvents, nativeOrder, nativeOrderId, nativeOrders, orderListQuery } from "../orders/native.ts";
 import {
@@ -335,6 +336,7 @@ export interface AppDependencies {
   readonly webhookStore?: WebhookStore | undefined;
   readonly webhookHealth?: (() => WebhookSchedulerHealth) | undefined;
   readonly onWebhookAvailable?: (() => void | Promise<void>) | undefined;
+  readonly testSiteWebhook?: ((input: WebhookDiagnosticInput) => Promise<WebhookDiagnostic>) | undefined;
   readonly retryWebhookDelivery?: ((input: SiteRetryWebhookInput) => WebhookDelivery) | undefined;
   readonly retryWebhookDeliveriesBatch?: ((input: SiteBatchRetryWebhookInput) => WebhookBatchRetryResult) | undefined;
   readonly checkoutVerification?: ((orderId: string) => CheckoutVerification | undefined) | undefined;
@@ -609,7 +611,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     const degraded = ready && (
       isBackgroundHealthDegraded(ledger, collection.ready) ||
       isBackgroundHealthDegraded(reconciliation) ||
-      isBackgroundHealthDegraded(webhook) ||
+      (webhook.lastErrorCode !== "webhook_delivery_failed" && isBackgroundHealthDegraded(webhook)) ||
       operations.unavailable ||
       (operations.conflicts?.open ?? 0) > 0 ||
       (operations.exceptions?.open ?? 0) > 0
@@ -1420,6 +1422,19 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     app.put("/api/admin/v1/settings/site-defaults", adminSession, financialWrite, async context => {
       const body = await readJson(context, updateSiteDefaultsInputSchema, MAX_SITE_JSON_BODY_BYTES);
       return context.json({ data: sites.saveDefaults(body, siteWrite(context)) });
+    });
+    app.post("/api/admin/v1/sites/:clientId/webhooks/actions/test", adminSession, financialWrite, async context => {
+      const clientId = siteId(context);
+      const body = await readJson(context, z.object({
+        revision: z.number().int().nonnegative(), notify_url: z.string().min(1).max(4096),
+      }).strict(), MAX_JSON_BODY_BYTES);
+      const audit = siteWrite(context);
+      if (!dependencies.testSiteWebhook) throw new WebhookStoreError("webhook_unavailable", "通知测试服务未运行");
+      const result = await dependencies.testSiteWebhook({
+        siteId: clientId, revision: body.revision, notifyUrl: body.notify_url, signal: context.req.raw.signal,
+      });
+      sites.recordWebhookTest(clientId, result, audit, dependencies.clock?.() ?? Date.now());
+      return context.json({ data: result });
     });
     for (const purpose of ["api_secret", "webhook_secret"] as const) {
       app.post(`/api/admin/v1/sites/:clientId/secrets/${purpose}/actions/rotate`, adminSession, financialWrite, async context => {
@@ -2577,6 +2592,9 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       const [status, code] = codeMap[error.code];
       return errorResponse(context, status, code, error.message);
     }
+    if (error instanceof WebhookTargetError) {
+      return errorResponse(context, 422, error.code, "请填写本站允许的 HTTPS 通知地址。");
+    }
     if (error instanceof SiteError) {
       if (error.retryAfterSeconds !== undefined) context.header("retry-after", String(error.retryAfterSeconds));
       const status = error.code === "site_not_found" ? 404 : error.code === "site_paused" || error.code === "site_order_limit_exceeded" ? 503 : error.code === "site_collection_required" || error.code === "site_collection_invalid" ? 422 : 409;
@@ -3495,7 +3513,7 @@ async function systemStatus(dependencies: AppDependencies, administrator = false
   const degraded = ready && (
     isBackgroundHealthDegraded(ledger, collection.ready) ||
     isBackgroundHealthDegraded(reconciliation) ||
-    isBackgroundHealthDegraded(webhook) ||
+    (webhook.lastErrorCode !== "webhook_delivery_failed" && isBackgroundHealthDegraded(webhook)) ||
     (backup.enabled && !backup.ok) ||
     operations.unavailable ||
     (operations.conflicts?.open ?? 0) > 0 ||

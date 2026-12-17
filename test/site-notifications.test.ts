@@ -9,7 +9,9 @@ import { WebhookScheduler } from "../src/notifications/scheduler.ts";
 import { SiteWebhookProcessor } from "../src/notifications/site-processor.ts";
 import { adminWorkItemSummary, ignoreAllAdminWorkItems, restoreAdminWorkItem } from "../src/http/admin-work-items.ts";
 import { WebhookTransportError } from "../src/notifications/transport.ts";
-import { webhookSignature } from "../src/notifications/model.ts";
+import { createApp } from "../src/http/app.ts";
+import { HTTP_TEST_ADMIN_PASSWORD } from "./http-fixture.ts";
+import { verifyWebhookSignature, webhookSignature } from "../src/notifications/model.ts";
 import { createOrderRequestSchema } from "../src/orders/model.ts";
 import { countSiteDomainViolations } from "../src/sites/integrity.ts";
 import { createSitePaymentFixture } from "./site-payment-fixture.ts";
@@ -457,4 +459,170 @@ describe("website notification processing", () => {
     } finally { f.close(); }
   });
 
+});
+
+function syntheticAck(value = '{"ack":true}') {
+  const body = Buffer.from(value);
+  return { status: 200, contentType: "application/json", contentEncoding: null, body,
+    responseFingerprint: createHash("sha256").update(body).digest("hex"),
+    resolvedAddressesFingerprint: "a".repeat(64), connectedAddress: "8.8.8.8" };
+}
+
+describe("webhook diagnostics and parallel dispatch", () => {
+  it("tests a paused site with the current key only and records no business events", async () => {
+    const f = await createSitePaymentFixture();
+    try {
+      const site = configure(f, "Probe");
+      const paused = f.sites.update(site.clientId, { revision: site.revision,
+        configuration: { ...site.configuration, accepting_orders: false } }, audit, f.now());
+      const rotation = f.sites.rotateSecret(site.clientId, "webhook_secret", paused.revision, audit, f.now());
+      const seen: string[] = [];
+      let mode: "ok" | "ack" | "tls_verification_failed" | "dns_failed" = "ok";
+      const processor = new SiteWebhookProcessor({ sites: f.sites, webhooks: new WebhookStore(f.database), clock: f.now,
+        transport: () => ({ async post(input) {
+          input.beforeSend?.();
+          const h = input.headers;
+          const event = JSON.parse(input.body.toString());
+          assert.equal(event.event_type, "WEBHOOK_TEST");
+          assert.deepEqual(Object.keys(event).sort(), ["event_id", "event_type", "occurred_at_ms", "schema", "site_id"]);
+          const signed = {
+            siteId: site.clientId, timestamp: Number(h["x-perpay-webhook-timestamp"]),
+            deliveryId: h["x-perpay-webhook-delivery-id"]!, eventId: event.event_id, attemptNumber: 1,
+            body: input.body, signature: h["x-perpay-webhook-signature"]!,
+          };
+          assert.equal(verifyWebhookSignature({ ...signed, secrets: [rotation.secret] }, Math.floor(f.now() / 1000)), true);
+          assert.equal(verifyWebhookSignature({ ...signed, secrets: [site.secret] }, Math.floor(f.now() / 1000)), false);
+          seen.push(event.event_id);
+          if (mode === "tls_verification_failed" || mode === "dns_failed") {
+            throw new WebhookTransportError({ code: mode, message: "simulated failure", retryable: true });
+          }
+          return syntheticAck(mode === "ok" ? '{"ack":true}' : '{"ack":true,"ack":true}');
+        } }),
+      });
+      const app = createApp({ ...f, startedAt: new Date(), testSiteWebhook: input => processor.testWebhook(input) });
+      const session = await f.identity.login(HTTP_TEST_ADMIN_PASSWORD);
+      const headers = { origin: f.config.publicOrigin, "content-type": "application/json", "x-csrf-token": session.csrfToken,
+        cookie: `perpay_session=${session.sessionToken}; perpay_csrf=${session.csrfToken}` };
+      const request = (url = "https://probe.example.com/notify?private=hidden", revision = rotation.site.revision) =>
+        app.request(`/api/admin/v1/sites/${site.clientId}/webhooks/actions/test`, {
+          method: "POST", headers, body: JSON.stringify({ revision, notify_url: url }),
+        });
+      assert.equal((await request(undefined, paused.revision)).status, 409);
+      for (const url of ["http://probe.example.com/", "https://probe.example.com/#x", "https://another.example.com/"]) {
+        assert.equal((await request(url)).status, 422);
+      }
+      assert.equal(seen.length, 0);
+      for (const [scenario, dns, tls, status, error] of [
+        ["ok", "ok", "ok", 200, null], ["ack", "ok", "ok", 200, "ack_json_invalid"],
+        ["dns_failed", "failed", "unknown", null, "dns_failed"],
+        ["tls_verification_failed", "ok", "failed", null, "tls_verification_failed"],
+      ] as const) {
+        mode = scenario;
+        const response = await request();
+        assert.equal(response.status, 200);
+        const { data } = await response.json() as { data: Record<string, unknown> };
+        assert.equal(data.event_id, seen.at(-1));
+        assert.equal(data.acknowledged, !error);
+        assert.equal(data.http_status, status);
+        assert.equal(data.dns, dns);
+        assert.equal(data.tls, tls);
+        assert.equal(data.error_code, error);
+        assert.doesNotMatch(JSON.stringify(data), /hidden|pp_wh_/);
+      }
+      assert.equal(new Set(seen).size, 4);
+      f.database.read(db => {
+        for (const table of ["payment_orders", "outbox_events", "native_event_log", "webhook_deliveries", "webhook_attempts"]) {
+          assert.equal(db.prepare("SELECT count(*) AS n FROM " + table).get()!.n, 0n);
+        }
+        const rows = db.prepare("SELECT details_json FROM audit_events WHERE action='site.webhook_tested'").all();
+        assert.equal(rows.length, 4);
+        assert.doesNotMatch(JSON.stringify(rows), /hidden|pp_wh_/);
+      });
+    } finally { f.close(); }
+  });
+
+  it("keeps eight global slots, only one per site, and refills while a slow destination is blocked", async () => {
+    const f = await createSitePaymentFixture();
+    const slow = Promise.withResolvers<void>();
+    const all = Promise.withResolvers<void>();
+    const normalDone = Promise.withResolvers<void>();
+    let dispatchedLate = false;
+    let scheduler: WebhookScheduler | undefined;
+    try {
+      const sites = Array.from({ length: 10 }, (_, i) => configure(f, "slot" + i));
+      for (const site of sites) createEvent(f, site.clientId, site.configuration.notification_origin + "/notify");
+      const late = configure(f, "Later");
+      const webhooks = new WebhookStore(f.database);
+      const busy = new Set<string>();
+      let firstId = "", peak = 0, delivered = 0;
+      const processor = new SiteWebhookProcessor({ sites: f.sites, webhooks, clock: f.now,
+        transport: siteId => ({ async post() {
+          firstId ||= siteId;
+          assert.equal(busy.has(siteId), false);
+          busy.add(siteId);
+          peak = Math.max(peak, busy.size);
+          await all.promise;
+          if (siteId === firstId) await slow.promise;
+          if (siteId === late.clientId) dispatchedLate = true;
+          if (++delivered === 9) normalDone.resolve();
+          busy.delete(siteId);
+          return syntheticAck();
+        } }),
+      });
+      // Exhaust the first trigger's entire budget while one site is still in flight.
+      scheduler = new WebhookScheduler({ service: processor, store: webhooks, clock: f.now,
+        maximumDeliveriesPerRun: sites.length });
+      const run = scheduler.trigger();
+      assert.equal(peak, 8);
+      const diagnostic = (id: string) => processor.testWebhook({ siteId: id, revision: f.sites.get(id)!.revision,
+        notifyUrl: f.sites.get(id)!.configuration.notification_origin + "/test", signal: AbortSignal.timeout(2000) });
+      await assert.rejects(diagnostic(late.clientId), { code: "webhook_unavailable" });
+      all.resolve();
+      await normalDone.promise;
+      assert.equal(busy.size, 1);
+      await assert.rejects(diagnostic(firstId), { code: "webhook_unavailable" });
+      await new Promise(resolve => setImmediate(resolve));
+      await new Promise(resolve => setImmediate(resolve));
+      assert.ok(scheduler.health().lastSuccessAt);
+      createEvent(f, firstId, f.sites.get(firstId)!.configuration.notification_origin + "/notify");
+      createEvent(f, late.clientId, late.configuration.notification_origin + "/notify");
+      assert.equal(scheduler.trigger("new_event"), run);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(dispatchedLate, true);
+      assert.equal(delivered, 10);
+      slow.resolve();
+      assert.equal((await run).acknowledged, 12);
+      assert.equal(peak, 8);
+      assert.equal(webhooks.counts().pending, 0);
+      assert.equal(f.database.integrityCheck().ok, true);
+    } finally {
+      all.resolve();
+      slow.resolve();
+      await scheduler?.stop();
+      f.close();
+    }
+  });
+
+  it("cancels a dual signature if its previous key is revoked during DNS resolution", async () => {
+    const f = await createSitePaymentFixture();
+    try {
+      const site = configure(f, "Revoked");
+      const rotated = f.sites.rotateSecret(site.clientId, "webhook_secret", site.revision, audit, f.now());
+      createEvent(f, site.clientId, "https://revoked.example.com/notify");
+      const webhooks = new WebhookStore(f.database);
+      const signatures: number[] = [];
+      const processor = new SiteWebhookProcessor({ sites: f.sites, webhooks, clock: f.now,
+        transport: () => ({ async post(input) {
+          signatures.push(input.headers["x-perpay-webhook-signature"]!.split(",").length);
+          if (signatures.length === 1) f.sites.revokePrevious(site.clientId, "webhook_secret", rotated.site.revision, audit, f.now());
+          input.beforeSend?.();
+          return syntheticAck();
+        } }),
+      });
+      assert.equal((await processor.processOne()).errorCode, "transport_cancelled_before_send");
+      assert.equal((await processor.processOne()).outcome, "ACKNOWLEDGED");
+      assert.deepEqual(signatures, [2, 1]);
+      assert.equal(f.database.integrityCheck().ok, true);
+    } finally { f.close(); }
+  });
 });

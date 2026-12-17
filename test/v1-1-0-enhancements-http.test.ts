@@ -580,7 +580,7 @@ describe("v1.1.0 pre-release enhancements (backend & HTTP)", () => {
       assert.equal(redeliverAuditDetails.created_count, 2);
       assert.equal(redeliverAuditDetails.skipped_count, 3);
 
-      // 2. RuntimeController.retryWebhookDeliveriesBatch: starts 4 immediately, queues 2, skips ineligible & duplicates
+      // 2. RuntimeController.retryWebhookDeliveriesBatch: respects the site already processing an automatic delivery, skips ineligible & duplicates
       controller = new RuntimeController({
         database: f.database,
         orders: f.orders,
@@ -597,8 +597,8 @@ describe("v1.1.0 pre-release enhancements (backend & HTTP)", () => {
         actorId: "admin",
         requestId: "req-batch-retry-1",
       });
-      assert.equal(batchRetryResult.startedCount, 4);
-      assert.equal(batchRetryResult.queuedCount, 2);
+      assert.ok(batchRetryResult.startedCount <= 1);
+      assert.equal(batchRetryResult.queuedCount, 6 - batchRetryResult.startedCount);
       assert.equal(batchRetryResult.acceptedCount, 6);
       assert.equal(batchRetryResult.skippedCount, 2);
 
@@ -621,7 +621,7 @@ describe("v1.1.0 pre-release enhancements (backend & HTTP)", () => {
       const retryAuditDetails = JSON.parse(retryAudits[0]!.details_json) as Record<string, unknown>;
       assert.equal(retryAuditDetails.delivery_count, 8);
       assert.equal(retryAuditDetails.accepted_count, 6);
-      assert.equal(retryAuditDetails.queued_count, 2);
+      assert.equal(retryAuditDetails.queued_count, batchRetryResult.queuedCount);
       assert.equal(retryAuditDetails.skipped_count, 2);
 
       assert.equal(f.database.integrityCheck().ok, true);
@@ -821,8 +821,8 @@ describe("v1.1.0 pre-release enhancements (backend & HTTP)", () => {
         actorId: "admin",
         requestId: "req-transition-drain",
       });
-      assert.equal(batch.startedCount, 4);
-      assert.equal(batch.queuedCount, 1);
+      assert.equal(batch.startedCount, 1);
+      assert.equal(batch.queuedCount, 4);
 
       await controller.beginPaymentTransition();
       await controller.apply(f.settings.instanceSnapshot());
