@@ -658,8 +658,8 @@ export function DataTable<T>({
             />
           )}
           {!loading && selectable && selectableRowIds.length > 0 && (
-            <div className="flex items-center justify-between gap-2 bg-muted/30 px-2.5 py-2 text-xs text-muted-foreground">
-              <label className="inline-flex cursor-pointer items-center gap-2 select-none">
+            <div className="flex items-center justify-between gap-2 bg-muted/30 px-2.5 text-xs text-muted-foreground">
+              <label className="inline-flex cursor-pointer items-center gap-2 py-2 select-none">
                 <Checkbox
                   checked={allSelected}
                   indeterminate={someSelected}
