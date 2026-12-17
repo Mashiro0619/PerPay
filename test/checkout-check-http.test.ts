@@ -44,8 +44,13 @@ it("keeps GET passive, guards manual POST and scopes progress to a valid checkou
       lastErrorCode: null,
       consecutiveFailures: 0,
     };
+    const runtimeStatus = t.mock.fn(() => ({
+      configured: true, transitioning: false, paymentRevision: 1, activeProviderAccountKey: null,
+      scanIntervalMilliseconds: 10_000, maximumSuccessAgeMilliseconds: 60_000,
+    }));
     const dependencies = {
       ...services,
+      runtimeStatus,
       startedAt: new Date(),
       clock: () => now,
       ledgerHealth: () => health,
@@ -77,6 +82,7 @@ it("keeps GET passive, guards manual POST and scopes progress to a valid checkou
     const detail = t.mock.method(services.orders, "adminGet");
     const first = await app.request(url);
     assert.equal(first.status, 200);
+    assert.equal(runtimeStatus.mock.callCount(), 1);
     assert.equal((await first.text()).includes(order.orderId), false);
     assert.equal(lookup.mock.callCount(), 1);
     assert.equal(detail.mock.callCount(), 0);

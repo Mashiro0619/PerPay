@@ -66,6 +66,48 @@ describe("public health probe caching", () => {
     } finally { database.close(); rmSync(directory, { recursive: true, force: true }); }
   });
 
+  it("reuses only the unchanged catalog for financial checks and rechecks migration records every time", async t => {
+    const dir = mkdtempSync(join(tmpdir(), "perpay-strict-catalog-"));
+    const path = join(dir, "db.sqlite3");
+    const database = await AppDatabase.open(path);
+    const other = new DatabaseSync(path);
+    try {
+      const connection = database.read(db => db);
+      let catalogs = 0;
+      const prepare = connection.prepare.bind(connection);
+      t.mock.method(connection, "prepare", (sql: string) => {
+        if (sql.includes("SELECT type, name, tbl_name AS table_name, sql")) catalogs++;
+        return prepare(sql);
+      });
+      for (let n = 0; n < 8; n++) assert.equal(database.health().ok, true);
+      assert.equal(catalogs, 1);
+      const checksum = connection.prepare("SELECT checksum FROM schema_migrations ORDER BY version DESC LIMIT 1").get()!.checksum;
+      connection.exec("UPDATE schema_migrations SET checksum = lower(hex(randomblob(32))) WHERE version = (SELECT max(version) FROM schema_migrations)");
+      assert.equal(database.health().result, "database_schema_invalid");
+      connection.prepare("UPDATE schema_migrations SET checksum=? WHERE version = (SELECT max(version) FROM schema_migrations)").run(String(checksum));
+      assert.equal(database.health().ok, true);
+      // Commits by another connection invalidate the proof even without DDL.
+      const previous = catalogs;
+      other.prepare("UPDATE system_metadata SET updated_at = ? WHERE key = 'native_cursor_generation'").run(new Date().toISOString());
+      assert.equal(database.health().ok, true);
+      assert.equal(catalogs, previous + 1);
+      other.exec("CREATE TABLE outside_change(n INTEGER)");
+      assert.equal(database.health().result, "database_schema_invalid");
+      other.exec("DROP TABLE outside_change");
+      assert.equal(database.health().ok, true);
+      connection.exec("BEGIN; CREATE TABLE transient_change(n INTEGER)");
+      assert.equal(database.health().result, "database_schema_invalid");
+      connection.exec("ROLLBACK");
+      assert.equal(database.health().ok, true);
+      connection.exec("CREATE TABLE local_change(n INTEGER)");
+      assert.equal(database.health().result, "database_schema_invalid");
+    } finally {
+      other.close();
+      database.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("does not cache maintenance, lease, clock or closed-database admission", async () => {
     for (const condition of ["lease", "clock", "closed"] as const) {
       const directory = mkdtempSync(join(tmpdir(), "perpay-probe-live-"));

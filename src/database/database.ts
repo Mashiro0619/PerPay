@@ -179,6 +179,7 @@ export class AppDatabase {
   readonly #wallClockAnchorMs: number;
   readonly #monotonicAnchorMs: number;
   readonly #probeSchema = new HealthProbeCache<boolean>();
+  readonly #verifiedCatalog = { stamp: "" };
   #closed = false;
   #leaseLost = false;
   #leaseConfirmedUntil: number;
@@ -309,7 +310,7 @@ export class AppDatabase {
       }
       const schemaValid = probe
         ? this.#probeSchema.read("schema", () => validateSchema(this.#connection))
-        : validateSchema(this.#connection);
+        : validateSchema(this.#connection, { catalog: this.#verifiedCatalog });
       if (!probe) this.#probeSchema.replace("schema", schemaValid);
       if (!schemaValid) {
         return { ok: false, result: "database_schema_invalid" };
@@ -2481,7 +2482,10 @@ function readViolationCount(connection: DatabaseSync, sql: string, label: string
   return violations;
 }
 
-function validateSchema(connection: DatabaseSync, options: { propagateExecutionErrors?: boolean } = {}): boolean {
+function validateSchema(
+  connection: DatabaseSync,
+  options: { propagateExecutionErrors?: boolean; catalog?: { stamp: string } } = {},
+): boolean {
   if (!tableExists(connection, "schema_migrations") || !tableExists(connection, "system_metadata") || !tableExists(connection, "app_lease")) return false;
   try {
     const migrationColumns = connection.prepare("PRAGMA table_info(schema_migrations)").all() as Array<{ name: string }>;
@@ -2495,7 +2499,21 @@ function validateSchema(connection: DatabaseSync, options: { propagateExecutionE
     for (const row of applied) {
       if (row.checksum !== null && row.checksum !== expectedChecksum(row)) return false;
     }
-    return migrationSchemaCatalog(connection) === expectedCatalog(version);
+    // Reuse only the expensive comparison of sqlite_schema on this connection.
+    // Local DDL changes schema_version. Commits by other writers change data_version.
+    // Never retain uncommitted DDL: rollback can reuse its schema version.
+    const catalog = connection.isTransaction ? undefined : options.catalog;
+    let stamp = "";
+    if (catalog) {
+      const schema = connection.prepare("PRAGMA main.schema_version").get()?.schema_version;
+      const data = connection.prepare("PRAGMA main.data_version").get()?.data_version;
+      if (schema != null && data != null) stamp = `${version}/${schema}/${data}`;
+      if (stamp && stamp === catalog.stamp) return true;
+      catalog.stamp = "";
+    }
+    const matches = migrationSchemaCatalog(connection) === expectedCatalog(version);
+    if (matches && catalog) catalog.stamp = stamp;
+    return matches;
   } catch (error) {
     if (options.propagateExecutionErrors && error instanceof Error && "code" in error && error.code === "ERR_SQLITE_ERROR") throw error;
     return false;
