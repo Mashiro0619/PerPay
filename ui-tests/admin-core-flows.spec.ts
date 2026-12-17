@@ -495,6 +495,15 @@ test.describe("admin core flows & visual verification", () => {
     expect(studioEditor.tabCount).toBe(6);
     expect(studioEditor.outOfView).toBe(0);
 
+    await page.getByRole("tab", { name: "风格", exact: true }).click();
+    const color = page.getByRole("textbox", { name: "自定义品牌主色十六进制色值" });
+    await expect(color).toHaveCSS("font-size", "16px");
+    await expect(color).toHaveCSS("height", "28px");
+    await page.getByRole("tab", { name: "内容", exact: true }).click();
+    const notice = page.getByRole("textbox", { name: "顶部公告提醒文案" });
+    await expect(notice).toHaveCSS("font-size", "16px");
+    await expect(notice).toHaveCSS("height", "64px");
+
     await page.getByRole("button", { name: "预览", exact: true }).first().click();
     await page.getByRole("button", { name: "桌面预览" }).click();
     await page.waitForTimeout(200);

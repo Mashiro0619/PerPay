@@ -1048,7 +1048,7 @@ export function CheckoutStudio({
                 variant="outline"
                 size="xs"
                 className="h-7 px-1.5 font-mono text-[10.5px] sm:px-2 sm:text-[11px]"
-                aria-label="切换预览缩放模式"
+                aria-description="切换预览缩放模式"
                 title={zoomMode === "fit" ? "按原尺寸预览" : "适应窗口"}
                 onClick={() => setZoomMode((m) => (m === "fit" ? "100" : "fit"))}
               >
@@ -1209,7 +1209,7 @@ export function CheckoutStudio({
                     <div className="flex flex-col gap-1.5" role="group" aria-label="收银台模板">
                       <div className="flex items-center justify-between px-0.5 pb-0.5">
                         <span className="text-[11px] font-medium text-muted-foreground">精选预设</span>
-                        <span className="font-mono text-[10.5px] text-muted-foreground/75">
+                        <span className="font-mono text-[10.5px] text-muted-foreground">
                           {CHECKOUT_STYLE_PRESETS.length} 套
                         </span>
                       </div>
@@ -2575,7 +2575,7 @@ export function CheckoutStudio({
                             value={display.checkout_payment_instructions ?? ""}
                             disabled={disabled || !display.checkout_show_payment_instructions}
                             maxLength={CHECKOUT_TEXT_MAX_LENGTH}
-                            placeholder="补充在系统指引下方，可使用 {amount} 插入应付金额"
+                            placeholder="用 {amount} 显示应付金额"
                             className="text-xs"
                             onChange={(e) =>
                               patch({ checkout_payment_instructions: e.target.value || null })
@@ -3123,9 +3123,9 @@ export function CheckoutStudio({
                         value={cssDraft}
                         disabled={disabled}
                         maxLength={CHECKOUT_CUSTOM_CSS_MAX_LENGTH}
-                        placeholder={`.checkout-card {\n  box-shadow: 0 28px 64px -20px var(--checkout-accent-border);\n}`}
+                        placeholder={`.checkout-card {\n  border-radius: 12px;\n}`}
                         className={cn(
-                          "font-mono text-[11.5px] leading-relaxed",
+                          "font-mono leading-normal md:leading-relaxed",
                           !cssValidation.ok && "border-destructive focus-visible:ring-destructive/30",
                         )}
                         onChange={(e) => {
