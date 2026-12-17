@@ -341,7 +341,7 @@ export function NotificationsPage() {
         header: "单号与事件",
         cell: (row) => {
           const orderNo = row.order_summary?.merchant_order_no ?? row.event.order_id;
-          const showNonDefaultFormat = row.target.format !== "NATIVE_JSON_V1";
+          const showNonDefaultFormat = row.target.format !== "NATIVE_JSON_V2";
           const formatLabel = showNonDefaultFormat
             ? (WEBHOOK_FORMAT_LABEL[row.target.format] ?? row.target.format)
             : null;
@@ -663,7 +663,7 @@ export function NotificationsPage() {
               tone: "muted" as const,
             };
             const formatLabel =
-              row.target.format !== "NATIVE_JSON_V1"
+              row.target.format !== "NATIVE_JSON_V2"
                 ? (WEBHOOK_FORMAT_LABEL[row.target.format] ?? row.target.format)
                 : null;
             const http = row.last_http_status;

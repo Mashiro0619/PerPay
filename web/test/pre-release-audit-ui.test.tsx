@@ -183,7 +183,7 @@ function makeDeliveryDetail(id: string, orderId: string): WebhookDeliveryDetail 
       target_id: `tgt_${id}`,
       api_client_id: "site_1",
       site_name: "站点一",
-      format: "NATIVE_JSON_V1",
+      format: "NATIVE_JSON_V2",
       target_url: "https://shop.example.com/webhooks/perpay",
     },
     is_latest: true,
@@ -500,7 +500,7 @@ describe("pre-release audit UI regressions", () => {
       last_http_status: 500,
       last_error_code: "http_5xx",
       event: { order_id: "ord_1", event_type: "PAYMENT_CONFIRMED" },
-      target: { format: "NATIVE_JSON_V1", target_url: "https://s1.example.com/webhooks/perpay" },
+      target: { format: "NATIVE_JSON_V2", target_url: "https://s1.example.com/webhooks/perpay" },
       order_summary: { merchant_order_no: "S1-ORD-1", api_client_id: "site_1", site_name: "站点一" },
     };
     let resolveSite2!: (v: unknown) => void;
@@ -691,7 +691,7 @@ describe("pre-release audit UI regressions", () => {
         event_type: "PAYMENT_CONFIRMED",
         created_at: "2026-09-06T00:00:00.000Z",
       },
-      target: { format: "NATIVE_JSON_V1", target_url: "https://shop.example.com/webhooks/perpay" },
+      target: { format: "NATIVE_JSON_V2", target_url: "https://shop.example.com/webhooks/perpay" },
       attempts: [],
       is_latest: true,
       redelivery_blocked_reason: null,

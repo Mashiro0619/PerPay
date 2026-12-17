@@ -20,6 +20,7 @@ export const settings: RuntimeSettings = {
 };
 
 export const order: AdminOrderDetail = {
+  order_origin: "NATIVE",
   order_id: orderId, api_client_id: "default", merchant_order_no: "test-merchant-order", requested_amount_cents: 100,
   payable_amount_cents: 101, received_amount_cents: null, currency: "CNY", product_name: "测试商品", note: null,
   checkout: { status: "OPEN", expires_at: "2026-09-06T01:00:00.000Z", closed_at: null },

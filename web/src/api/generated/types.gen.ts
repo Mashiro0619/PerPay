@@ -2,7 +2,142 @@
 export type ClientOptions = {
     baseUrl: `${string}://${string}` | (string & {});
 };
-export type Webhooks = ReceivePaymentOrderWebhookWebhookRequest;
+export type Webhooks = ReceiveWebhookWebhookRequest;
+export type NativeResourceId = string;
+export type NativeSiteId = string;
+export type NativeMerchantOrderNumber = string;
+export type NativeSignatureTime = string;
+export type NativeTimeMs = number;
+export type NativeRequestedAmount = number;
+export type NativeAmount = number;
+export type NativeMerchantUrl = string;
+export type NativeMetadata = {
+    [key: string]: string;
+};
+export type NativeCreateOrder = {
+    merchant_order_no: NativeMerchantOrderNumber;
+    idempotency_key: string;
+    amount_cents: NativeRequestedAmount;
+    product_name: string;
+    note?: string | null;
+    notify_url?: NativeMerchantUrl;
+    return_url?: NativeMerchantUrl;
+    channel?: 'alipay';
+    expires_in_seconds?: number;
+    metadata?: NativeMetadata;
+};
+export type NativeSystemStatus = {
+    site_id: NativeSiteId;
+    client_id: NativeSiteId;
+    status: string;
+    code?: string | null;
+    accepting_orders: boolean;
+    notifications_enabled: boolean;
+    order_ttl_seconds: number;
+    channels: Array<string>;
+};
+export type NativeCheckout = unknown & {
+    status: string;
+    expires_at_ms: NativeTimeMs;
+    closed_at_ms: NativeTimeMs | null;
+    checkout_url: string | null;
+};
+export type NativeOrderFacts = unknown & {
+    site_id: NativeSiteId;
+    order_id: NativeResourceId;
+    merchant_order_no: NativeMerchantOrderNumber;
+    currency: 'CNY';
+    requested_amount_cents: NativeRequestedAmount;
+    payable_amount_cents: NativeAmount;
+    received_amount_cents: NativeAmount | null;
+    payment_status: string;
+    order_version: number;
+};
+export type NativeOrderSummary = NativeOrderFacts & {
+    created_at_ms: NativeTimeMs;
+};
+export type NativePaymentSnapshot = NativeOrderFacts & {
+    product_name: string;
+    note: string | null;
+    payment_channel: string;
+    payment_basis: string;
+    refund_status: string;
+    confirmed_by_operation_id: NativeResourceId | null;
+    paid_at_ms: NativeTimeMs | null;
+    paid_at_precision_ms: 1 | 10 | 100 | 1000 | null;
+    alipay_order_no: string | null;
+    metadata: NativeMetadata;
+} & unknown;
+export type NativeOrder = NativePaymentSnapshot & {
+    created_at_ms: NativeTimeMs;
+    updated_at_ms: NativeTimeMs;
+    checkout: NativeCheckout;
+};
+export type NativeEventHeader = {
+    schema: 'perpay:event:v2';
+    site_id: NativeSiteId;
+    event_id: NativeResourceId;
+    occurred_at_ms: NativeTimeMs;
+};
+export type NativePaymentEvent = NativeEventHeader & NativePaymentSnapshot & {
+    financial_operation_id: NativeResourceId;
+};
+export type NativeConfirmation = NativePaymentEvent & {
+    event_type: 'PAYMENT_CONFIRMED';
+    payment_status?: 'CONFIRMED';
+    confirmed_by_operation_id?: NativeResourceId;
+    received_amount_cents?: NativeAmount;
+};
+export type NativeDispute = NativePaymentEvent & {
+    event_type: 'PAYMENT_DISPUTED';
+    payment_status?: 'DISPUTED';
+    confirmed_by_operation_id?: null;
+    reverses_operation_id: NativeResourceId;
+    reason: string;
+};
+export type NativeTestNotification = NativeEventHeader & {
+    event_type: 'WEBHOOK_TEST';
+};
+export type NativeEvent = NativeConfirmation | NativeDispute;
+export type NativeWebhookBody = NativeEvent | NativeTestNotification;
+export type NativeAcknowledgement = {
+    ack: true;
+};
+export type NativeSystemStatusResult = {
+    data: NativeSystemStatus;
+};
+export type NativeOrderResult = {
+    data: NativeOrder;
+};
+export type NativeEventResult = {
+    data: NativeEvent;
+};
+export type NativeCursor = string;
+export type NativeOrdersPage = {
+    data: Array<NativeOrderSummary>;
+    page: {
+        has_more: boolean;
+        next_cursor: NativeCursor | null;
+    };
+};
+export type NativeEventsPage = {
+    data: Array<NativeEvent>;
+    page: {
+        has_more: boolean;
+        next_cursor: NativeCursor;
+    };
+};
+export type NativeFailure = {
+    request_id: string;
+    error: {
+        code: string;
+        retryable: boolean;
+        hint: string;
+        fields?: {
+            [key: string]: string;
+        };
+    };
+};
 export type AuditJsonValue = string | number | boolean | null | Array<AuditJsonValue> | {
     [key: string]: AuditJsonValue;
 };
@@ -670,6 +805,23 @@ export type OfficialUpdate = {
     published_at: string;
     checked_at: string;
 };
+export type AdminTokenScope = 'read' | 'operate' | 'secrets';
+export type CreateAdminTokenRequest = {
+    name: string;
+    scopes: Array<AdminTokenScope>;
+    expires_at: string;
+};
+export type AdminToken = {
+    token_id: ResourceId;
+    name: string;
+    prefix: string;
+    scopes: Array<AdminTokenScope>;
+    created_by: string;
+    created_at: string;
+    expires_at: string;
+    revoked_at: string | null;
+    last_used_at: string | null;
+};
 export type AdminSessionEnvelope = {
     data: {
         username: string;
@@ -901,6 +1053,7 @@ export type AdminOrderSummary = {
     provider_account_key?: string | null;
 };
 export type AdminOrderDetail = {
+    order_origin: 'NATIVE' | 'EPAY' | 'ADMIN_TEST' | 'UNATTRIBUTED';
     site_name?: string | null;
     order_id: ResourceId;
     api_client_id: string;
@@ -948,15 +1101,6 @@ export type AdminOrderReconciliation = {
 export type MerchantOrderNumber = string;
 export type NotifyUrl = string;
 export type ReturnUrl = string;
-export type CreateOrderRequest = {
-    idempotency_key: string;
-    merchant_order_no: MerchantOrderNumber;
-    amount_cents: number;
-    product_name: string;
-    note?: string | null;
-    notify_url?: NotifyUrl;
-    return_url?: ReturnUrl;
-};
 export type AdminTestPaymentRequest = {
     api_client_id: string;
     test_payment_id: string;
@@ -969,10 +1113,6 @@ export type AdminTestPaymentOrder = OrderFields & {
     alipay_account_id: string | null;
     alipay_account_name: string | null;
 };
-export type OrderEnvelope = {
-    data: Order;
-};
-export type Order = OrderFields;
 export type OrderFields = {
     order_id: string;
     merchant_order_no: MerchantOrderNumber;
@@ -1548,15 +1688,6 @@ export type WebhookPayload = {
     occurred_at: number;
     [key: string]: unknown;
 };
-export type WebhookAcknowledgement = {
-    schema: 'perpay:webhook-ack:v1';
-    ack: true;
-    event_id: ResourceId;
-    delivery_id: ResourceId;
-};
-export type WebhookEventEnvelope = {
-    data: WebhookEvent;
-};
 export type WebhookEvent = {
     event_id: ResourceId;
     event_type: string;
@@ -1598,7 +1729,7 @@ export type WebhookDeliverySummary = WebhookDeliveryFields & {
         order_id: ResourceId;
     };
     target: {
-        format: 'NATIVE_JSON_V1' | 'EPAY_V1' | 'EPAY_V2';
+        format: 'NATIVE_JSON_V2' | 'EPAY_V1' | 'EPAY_V2';
         target_url: NotifyUrl;
         url_fingerprint: Sha256Fingerprint;
     };
@@ -1614,7 +1745,7 @@ export type WebhookTarget = {
     order_id: ResourceId;
     api_client_id: string;
     site_name?: string | null;
-    format: 'NATIVE_JSON_V1' | 'EPAY_V1' | 'EPAY_V2';
+    format: 'NATIVE_JSON_V2' | 'EPAY_V1' | 'EPAY_V2';
     target_url: NotifyUrl;
     allowed_origin: string;
     url_fingerprint: Sha256Fingerprint;
@@ -1642,7 +1773,7 @@ export type OrderWebhookDeliveryDetail = {
     target: WebhookTarget;
     attempts: Array<WebhookAttempt>;
 };
-export type WebhookRedeliveryBlockedReason = 'payment_confirmation_revoked' | null;
+export type WebhookRedeliveryBlockedReason = 'payment_confirmation_revoked' | 'historical_refund' | null;
 export type OrderWebhookDeliveryPageEnvelope = {
     data: Array<OrderWebhookDeliveryDetail>;
     page: {
@@ -1651,6 +1782,8 @@ export type OrderWebhookDeliveryPageEnvelope = {
 };
 export type WebhookAttempt = {
     protocol?: 'native' | 'epay_v1' | 'epay_v2';
+    native_version?: 1 | 2;
+    previous_key_id?: string | null;
     request_method?: 'GET' | 'POST';
     request_url?: string | null;
     request_fingerprint?: Sha256Fingerprint | null;
@@ -1734,7 +1867,7 @@ export type WebhookBatchRedeliverEnvelope = {
     };
 };
 export type Sha256Fingerprint = string;
-export type ErrorCode = 'epay_revision_conflict' | 'epay_secret_missing' | 'epay_not_configured' | 'audit_event_not_found' | 'audit_query_unavailable' | 'alipay_account_not_found' | 'alipay_accounts_unavailable' | 'alipay_account_revision_conflict' | 'alipay_account_creation_conflict' | 'alipay_account_in_use' | 'alipay_account_app_conflict' | 'alipay_account_not_configured' | 'site_collection_required' | 'site_collection_invalid' | 'admin_ip_not_allowed' | 'admin_operation_conflict' | 'refund_mark_version_conflict' | 'refund_mark_not_allowed' | 'work_item_not_found' | 'work_item_ended' | 'amount_slots_exhausted' | 'api_authentication_failed' | 'api_client_invalid' | 'api_nonce_replayed' | 'api_rate_limited' | 'asset_not_found' | 'auth_rate_limited' | 'backup_list_unavailable' | 'backup_not_found' | 'backup_changed' | 'backup_unavailable' | 'maintenance_job_not_found' | 'maintenance_operation_conflict' | 'maintenance_in_progress' | 'maintenance_unavailable' | 'service_stopping' | 'candidate_not_found' | 'candidate_set_changed' | 'checkout_code_generation_failed' | 'checkout_code_not_found' | 'checkout_logo_not_found' | 'checkout_not_found' | 'checkout_theme_not_found' | 'checkout_theme_revision_conflict' | 'checkout_theme_limit_exceeded' | 'checkout_asset_not_found' | 'checkout_asset_invalid' | 'checkout_asset_version_conflict' | 'checkout_asset_owner_not_found' | 'csrf_invalid' | 'duplicate_json_key' | 'event_not_found' | 'financial_clock_unavailable' | 'financial_exception_not_found' | 'forwarded_header_invalid' | 'idempotency_conflict' | 'identity_already_initialized' | 'identity_not_initialized' | 'setup_token_invalid' | 'internal_error' | 'invalid_content_length' | 'invalid_credentials' | 'invalid_json' | 'ledger_conflict_action_not_allowed' | 'ledger_conflict_not_found' | 'ledger_conflict_operation_conflict' | 'ledger_conflict_state_conflict' | 'ledger_entry_not_found' | 'ledger_unavailable' | 'ledger_scan_unavailable' | 'match_not_found' | 'match_state_conflict' | 'merchant_order_no_conflict' | 'operation_conflict' | 'order_clock_unavailable' | 'order_not_found' | 'order_already_closed' | 'order_already_expired' | 'order_close_not_allowed' | 'order_archived' | 'origin_not_allowed' | 'password_unchanged' | 'current_password_incorrect' | 'password_work_busy' | 'provider_application_key_missing' | 'provider_application_key_rotation_not_supported' | 'provider_application_key_change_pending' | 'provider_application_key_change_conflict' | 'provider_application_key_verification_failed' | 'provider_switch_blocked' | 'public_checkout_rate_limited' | 'reconciliation_not_ready' | 'reconciliation_unavailable' | 'request_body_too_large' | 'request_body_unreadable' | 'return_url_invalid' | 'return_url_not_allowed' | 'route_not_found' | 'session_invalid' | 'settings_not_configured' | 'settings_revision_conflict' | 'settings_unavailable' | 'settings_validation_failed' | 'system_not_configured' | 'system_not_ready' | 'unsupported_media_type' | 'update_check_unavailable' | 'validation_failed' | 'webhook_delivery_not_found' | 'webhook_delivery_state_conflict' | 'webhook_payment_confirmation_revoked' | 'webhook_disabled' | 'webhook_operation_conflict' | 'webhook_signing_key_rollback' | 'webhook_signing_key_unavailable' | 'webhook_target_inactive' | 'webhook_target_invalid' | 'webhook_target_not_allowed' | 'webhook_unavailable' | 'site_not_found' | 'site_scope_conflict' | 'site_revision_conflict' | 'site_operation_conflict' | 'site_client_id_conflict' | 'site_has_history' | 'site_paused' | 'site_order_limit_exceeded' | 'site_secret_missing' | 'demo_read_only';
+export type ErrorCode = 'epay_revision_conflict' | 'epay_secret_missing' | 'epay_not_configured' | 'audit_event_not_found' | 'audit_query_unavailable' | 'alipay_account_not_found' | 'alipay_accounts_unavailable' | 'alipay_account_revision_conflict' | 'alipay_account_creation_conflict' | 'alipay_account_in_use' | 'alipay_account_app_conflict' | 'alipay_account_not_configured' | 'site_collection_required' | 'site_collection_invalid' | 'admin_ip_not_allowed' | 'admin_token_invalid' | 'admin_token_forbidden' | 'admin_token_not_found' | 'admin_operation_conflict' | 'refund_mark_version_conflict' | 'refund_mark_not_allowed' | 'work_item_not_found' | 'work_item_ended' | 'amount_slots_exhausted' | 'no_eligible_amount' | 'cursor_invalid' | 'cursor_expired' | 'webhook_diagnostic_busy' | 'api_authentication_failed' | 'api_client_invalid' | 'api_nonce_replayed' | 'api_rate_limited' | 'asset_not_found' | 'auth_rate_limited' | 'backup_list_unavailable' | 'backup_not_found' | 'backup_changed' | 'backup_unavailable' | 'maintenance_job_not_found' | 'maintenance_operation_conflict' | 'maintenance_in_progress' | 'maintenance_unavailable' | 'service_stopping' | 'candidate_not_found' | 'candidate_set_changed' | 'checkout_code_generation_failed' | 'checkout_code_not_found' | 'checkout_logo_not_found' | 'checkout_not_found' | 'checkout_theme_not_found' | 'checkout_theme_revision_conflict' | 'checkout_theme_limit_exceeded' | 'checkout_asset_not_found' | 'checkout_asset_invalid' | 'checkout_asset_version_conflict' | 'checkout_asset_owner_not_found' | 'csrf_invalid' | 'duplicate_json_key' | 'event_not_found' | 'financial_clock_unavailable' | 'financial_exception_not_found' | 'forwarded_header_invalid' | 'idempotency_conflict' | 'identity_already_initialized' | 'identity_not_initialized' | 'setup_token_invalid' | 'internal_error' | 'invalid_content_length' | 'invalid_credentials' | 'invalid_json' | 'ledger_conflict_action_not_allowed' | 'ledger_conflict_not_found' | 'ledger_conflict_operation_conflict' | 'ledger_conflict_state_conflict' | 'ledger_entry_not_found' | 'ledger_unavailable' | 'ledger_scan_unavailable' | 'match_not_found' | 'match_state_conflict' | 'merchant_order_no_conflict' | 'operation_conflict' | 'order_clock_unavailable' | 'order_not_found' | 'order_already_closed' | 'order_already_expired' | 'order_close_not_allowed' | 'order_archived' | 'origin_not_allowed' | 'password_unchanged' | 'current_password_incorrect' | 'password_work_busy' | 'provider_application_key_missing' | 'provider_application_key_rotation_not_supported' | 'provider_application_key_change_pending' | 'provider_application_key_change_conflict' | 'provider_application_key_verification_failed' | 'provider_switch_blocked' | 'public_checkout_rate_limited' | 'reconciliation_not_ready' | 'reconciliation_unavailable' | 'request_body_too_large' | 'request_body_unreadable' | 'return_url_invalid' | 'return_url_not_allowed' | 'route_not_found' | 'session_invalid' | 'settings_not_configured' | 'settings_revision_conflict' | 'settings_unavailable' | 'settings_validation_failed' | 'system_not_configured' | 'system_not_ready' | 'unsupported_media_type' | 'update_check_unavailable' | 'validation_failed' | 'webhook_delivery_not_found' | 'webhook_delivery_state_conflict' | 'webhook_payment_confirmation_revoked' | 'webhook_disabled' | 'webhook_operation_conflict' | 'webhook_signing_key_rollback' | 'webhook_signing_key_unavailable' | 'webhook_target_inactive' | 'webhook_target_invalid' | 'webhook_target_not_allowed' | 'webhook_unavailable' | 'site_not_found' | 'site_scope_conflict' | 'site_revision_conflict' | 'site_operation_conflict' | 'site_client_id_conflict' | 'site_has_history' | 'site_paused' | 'site_order_limit_exceeded' | 'site_secret_missing' | 'demo_read_only';
 export type ErrorEnvelope = {
     error: {
         code: ErrorCode;
@@ -1748,6 +1881,7 @@ export type ErrorEnvelope = {
 export type SitePolicy = {
     orders: {
         order_ttl_seconds: number;
+        amount_offset_mode?: 'INCREASE' | 'DECREASE' | 'BIDIRECTIONAL';
         allow_zero_amount_offset?: boolean;
         amount_offset_maximum_cents: number;
         amount_reuse_cooldown_seconds: number;
@@ -1912,6 +2046,9 @@ export type Site = {
         api_secret: boolean;
         webhook_secret: boolean;
     };
+    api_key_id?: string | null;
+    api_previous_expires_at?: string | null;
+    webhook_previous_expires_at?: string | null;
     webhook_key_id?: string | null;
     created_at: string;
     updated_at: string;
@@ -1932,6 +2069,26 @@ export type SiteDefaultsEnvelope = {
         policy: SitePolicy;
     };
 };
+export type SiteKeyRotationRequest = {
+    revision: number;
+    grace_seconds?: number;
+};
+export type WebhookDiagnosticRequest = {
+    revision: number;
+    notify_url: NativeMerchantUrl;
+};
+export type WebhookDiagnosticEnvelope = {
+    data: {
+        simulated?: boolean;
+        event_id: NativeResourceId;
+        acknowledged: boolean;
+        http_status: number | null;
+        elapsed_ms: number;
+        dns: 'ok' | 'failed' | 'unknown';
+        tls: 'ok' | 'failed' | 'unknown';
+        error_code: string | null;
+    };
+};
 export type SiteSecretEnvelope = {
     data: {
         secret: string;
@@ -1950,16 +2107,6 @@ export type CollectionPolicyEnvelope = {
 };
 export type EmptyObjectRequest = {
     [key: string]: never;
-};
-export type SiteSystemStatusEnvelope = {
-    data: {
-        status: 'ready' | 'not_ready';
-        code: ErrorCode | null;
-        client_id: string;
-        site_id?: string;
-        accepting_orders: boolean;
-        notifications_enabled: boolean;
-    };
 };
 export type CheckoutFaqItem = {
     q: string;
@@ -2085,29 +2232,101 @@ export type UpdateCheckoutThemeRequest = {
     description?: string | null;
     theme_config: CheckoutThemeConfig;
 };
+export type NativeApiClientId = NativeSiteId;
+export type NativeApiKeyId = NativeResourceId;
+export type NativeApiTimestamp = NativeSignatureTime;
+export type NativeApiNonce = string;
+export type NativeOrderId = NativeResourceId;
+export type NativeMerchantOrderNo = NativeMerchantOrderNumber;
+export type NativeEventId = NativeResourceId;
+export type NativeLimit = number;
+export type NativeCursor2 = NativeCursor;
 export type LatestDeliveryOnly = boolean;
 export type CreatedFrom = string;
 export type CreatedTo = string;
 export type RequestId = string;
 export type OrderId = ResourceId;
 export type ExpectedCheckoutAssetVersion = string;
+export type AdminOriginOrBearer = string;
 export type AdminOrigin = string;
 export type CandidateId = ResourceId;
 export type LedgerEntryId = ResourceId;
 export type PaymentMatchId = ResourceId;
 export type ExceptionId = ResourceId;
 export type ConflictId = ResourceId;
-export type WebhookEventId = ResourceId;
 export type WebhookDeliveryId = ResourceId;
-export type WebhookProtocolVersionHeader = '1';
-export type WebhookKeyIdHeader = ResourceId;
-export type WebhookTimestampHeader = string;
-export type WebhookDeliveryIdHeader = ResourceId;
-export type WebhookEventIdHeader = ResourceId;
-export type WebhookAttemptHeader = string;
 export type FinancialDecision = FinancialDecisionRequest;
 export type LinkedFinancialDecision = LinkedFinancialDecisionRequest;
 export type ManualSettlement = ManualSettlementRequest;
+export type ListAdminTokensData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/admin/v1/tokens';
+};
+export type ListAdminTokensErrors = {
+    401: ErrorEnvelope;
+    403: ErrorEnvelope;
+};
+export type ListAdminTokensError = ListAdminTokensErrors[keyof ListAdminTokensErrors];
+export type ListAdminTokensResponses = {
+    200: {
+        data: Array<AdminToken>;
+    };
+};
+export type ListAdminTokensResponse = ListAdminTokensResponses[keyof ListAdminTokensResponses];
+export type CreateAdminTokenData = {
+    body: CreateAdminTokenRequest;
+    headers?: {
+        Origin?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/admin/v1/tokens';
+};
+export type CreateAdminTokenErrors = {
+    400: ErrorEnvelope;
+    401: ErrorEnvelope;
+    403: ErrorEnvelope;
+    413: ErrorEnvelope;
+    415: ErrorEnvelope;
+    422: ErrorEnvelope;
+};
+export type CreateAdminTokenError = CreateAdminTokenErrors[keyof CreateAdminTokenErrors];
+export type CreateAdminTokenResponses = {
+    201: {
+        data: {
+            token: string;
+            record: AdminToken;
+        };
+    };
+};
+export type CreateAdminTokenResponse = CreateAdminTokenResponses[keyof CreateAdminTokenResponses];
+export type RevokeAdminTokenData = {
+    body: EmptyObjectRequest;
+    headers?: {
+        Origin?: string;
+    };
+    path: {
+        tokenId: ResourceId;
+    };
+    query?: never;
+    url: '/api/admin/v1/tokens/{tokenId}/actions/revoke';
+};
+export type RevokeAdminTokenErrors = {
+    400: ErrorEnvelope;
+    401: ErrorEnvelope;
+    403: ErrorEnvelope;
+    404: ErrorEnvelope;
+    413: ErrorEnvelope;
+    415: ErrorEnvelope;
+    422: ErrorEnvelope;
+};
+export type RevokeAdminTokenError = RevokeAdminTokenErrors[keyof RevokeAdminTokenErrors];
+export type RevokeAdminTokenResponses = {
+    204: void;
+};
+export type RevokeAdminTokenResponse = RevokeAdminTokenResponses[keyof RevokeAdminTokenResponses];
 export type ListAuditEventsData = {
     body?: never;
     headers?: {
@@ -2228,6 +2447,7 @@ export type ListAlipayAccountsErrors = {
     413: ErrorEnvelope;
     415: ErrorEnvelope;
     422: ErrorEnvelope;
+    429: ErrorEnvelope;
     503: ErrorEnvelope;
 };
 export type ListAlipayAccountsError = ListAlipayAccountsErrors[keyof ListAlipayAccountsErrors];
@@ -2580,6 +2800,7 @@ export type GetAdministratorSystemStatusData = {
 };
 export type GetAdministratorSystemStatusErrors = {
     401: ErrorEnvelope;
+    429: ErrorEnvelope;
 };
 export type GetAdministratorSystemStatusError = GetAdministratorSystemStatusErrors[keyof GetAdministratorSystemStatusErrors];
 export type GetAdministratorSystemStatusResponses = {
@@ -2777,6 +2998,7 @@ export type GetAdministratorWorkItemSummaryData = {
 export type GetAdministratorWorkItemSummaryErrors = {
     401: ErrorEnvelope;
     422: ErrorEnvelope;
+    429: ErrorEnvelope;
 };
 export type GetAdministratorWorkItemSummaryError = GetAdministratorWorkItemSummaryErrors[keyof GetAdministratorWorkItemSummaryErrors];
 export type GetAdministratorWorkItemSummaryResponses = {
@@ -3287,6 +3509,7 @@ export type ListAdministratorOrdersData = {
 export type ListAdministratorOrdersErrors = {
     401: ErrorEnvelope;
     422: ErrorEnvelope;
+    429: ErrorEnvelope;
     503: ErrorEnvelope;
 };
 export type ListAdministratorOrdersError = ListAdministratorOrdersErrors[keyof ListAdministratorOrdersErrors];
@@ -3308,6 +3531,7 @@ export type GetAdministratorOrderData = {
 export type GetAdministratorOrderErrors = {
     401: ErrorEnvelope;
     404: ErrorEnvelope;
+    429: ErrorEnvelope;
     503: ErrorEnvelope;
 };
 export type GetAdministratorOrderError = GetAdministratorOrderErrors[keyof GetAdministratorOrderErrors];
@@ -3804,6 +4028,7 @@ export type GetWebhookDeliveryData = {
 export type GetWebhookDeliveryErrors = {
     401: ErrorEnvelope;
     404: ErrorEnvelope;
+    429: ErrorEnvelope;
     503: ErrorEnvelope;
 };
 export type GetWebhookDeliveryError = GetWebhookDeliveryErrors[keyof GetWebhookDeliveryErrors];
@@ -3825,6 +4050,7 @@ export type ListWebhookDeliveryAttemptsData = {
 export type ListWebhookDeliveryAttemptsErrors = {
     401: ErrorEnvelope;
     404: ErrorEnvelope;
+    429: ErrorEnvelope;
     503: ErrorEnvelope;
 };
 export type ListWebhookDeliveryAttemptsError = ListWebhookDeliveryAttemptsErrors[keyof ListWebhookDeliveryAttemptsErrors];
@@ -3882,6 +4108,7 @@ export type RetryWebhookDeliveryErrors = {
     413: ErrorEnvelope;
     415: ErrorEnvelope;
     422: ErrorEnvelope;
+    429: ErrorEnvelope;
     503: ErrorEnvelope;
 };
 export type RetryWebhookDeliveryError = RetryWebhookDeliveryErrors[keyof RetryWebhookDeliveryErrors];
@@ -3960,6 +4187,7 @@ export type ListSitesErrors = {
     413: ErrorEnvelope;
     415: ErrorEnvelope;
     422: ErrorEnvelope;
+    429: ErrorEnvelope;
     503: ErrorEnvelope;
 };
 export type ListSitesError = ListSitesErrors[keyof ListSitesErrors];
@@ -3986,6 +4214,7 @@ export type CreateSiteErrors = {
     413: ErrorEnvelope;
     415: ErrorEnvelope;
     422: ErrorEnvelope;
+    429: ErrorEnvelope;
     503: ErrorEnvelope;
 };
 export type CreateSiteError = CreateSiteErrors[keyof CreateSiteErrors];
@@ -4041,6 +4270,7 @@ export type GetSiteErrors = {
     413: ErrorEnvelope;
     415: ErrorEnvelope;
     422: ErrorEnvelope;
+    429: ErrorEnvelope;
     503: ErrorEnvelope;
 };
 export type GetSiteError = GetSiteErrors[keyof GetSiteErrors];
@@ -4069,6 +4299,7 @@ export type UpdateSiteErrors = {
     413: ErrorEnvelope;
     415: ErrorEnvelope;
     422: ErrorEnvelope;
+    429: ErrorEnvelope;
     503: ErrorEnvelope;
 };
 export type UpdateSiteError = UpdateSiteErrors[keyof UpdateSiteErrors];
@@ -4380,6 +4611,7 @@ export type GetSiteDefaultsErrors = {
     413: ErrorEnvelope;
     415: ErrorEnvelope;
     422: ErrorEnvelope;
+    429: ErrorEnvelope;
     503: ErrorEnvelope;
 };
 export type GetSiteDefaultsError = GetSiteDefaultsErrors[keyof GetSiteDefaultsErrors];
@@ -4428,6 +4660,7 @@ export type GetSiteEpayErrors = {
     400: ErrorEnvelope;
     401: ErrorEnvelope;
     404: ErrorEnvelope;
+    429: ErrorEnvelope;
     503: ErrorEnvelope;
 };
 export type GetSiteEpayError = GetSiteEpayErrors[keyof GetSiteEpayErrors];
@@ -4456,6 +4689,7 @@ export type UpdateSiteEpayErrors = {
     413: ErrorEnvelope;
     415: ErrorEnvelope;
     422: ErrorEnvelope;
+    429: ErrorEnvelope;
     503: ErrorEnvelope;
 };
 export type UpdateSiteEpayError = UpdateSiteEpayErrors[keyof UpdateSiteEpayErrors];
@@ -4484,6 +4718,7 @@ export type ViewSiteEpayV1SecretErrors = {
     413: ErrorEnvelope;
     415: ErrorEnvelope;
     422: ErrorEnvelope;
+    429: ErrorEnvelope;
     503: ErrorEnvelope;
 };
 export type ViewSiteEpayV1SecretError = ViewSiteEpayV1SecretErrors[keyof ViewSiteEpayV1SecretErrors];
@@ -4512,6 +4747,7 @@ export type RotateSiteEpayV1SecretErrors = {
     413: ErrorEnvelope;
     415: ErrorEnvelope;
     422: ErrorEnvelope;
+    429: ErrorEnvelope;
     503: ErrorEnvelope;
 };
 export type RotateSiteEpayV1SecretError = RotateSiteEpayV1SecretErrors[keyof RotateSiteEpayV1SecretErrors];
@@ -4540,6 +4776,7 @@ export type ViewSiteEpayMerchantSecretErrors = {
     413: ErrorEnvelope;
     415: ErrorEnvelope;
     422: ErrorEnvelope;
+    429: ErrorEnvelope;
     503: ErrorEnvelope;
 };
 export type ViewSiteEpayMerchantSecretError = ViewSiteEpayMerchantSecretErrors[keyof ViewSiteEpayMerchantSecretErrors];
@@ -4568,6 +4805,7 @@ export type RotateSiteEpayMerchantSecretErrors = {
     413: ErrorEnvelope;
     415: ErrorEnvelope;
     422: ErrorEnvelope;
+    429: ErrorEnvelope;
     503: ErrorEnvelope;
 };
 export type RotateSiteEpayMerchantSecretError = RotateSiteEpayMerchantSecretErrors[keyof RotateSiteEpayMerchantSecretErrors];
@@ -4596,6 +4834,7 @@ export type ViewSiteEpayPlatformSecretErrors = {
     413: ErrorEnvelope;
     415: ErrorEnvelope;
     422: ErrorEnvelope;
+    429: ErrorEnvelope;
     503: ErrorEnvelope;
 };
 export type ViewSiteEpayPlatformSecretError = ViewSiteEpayPlatformSecretErrors[keyof ViewSiteEpayPlatformSecretErrors];
@@ -4624,6 +4863,7 @@ export type RotateSiteEpayPlatformSecretErrors = {
     413: ErrorEnvelope;
     415: ErrorEnvelope;
     422: ErrorEnvelope;
+    429: ErrorEnvelope;
     503: ErrorEnvelope;
 };
 export type RotateSiteEpayPlatformSecretError = RotateSiteEpayPlatformSecretErrors[keyof RotateSiteEpayPlatformSecretErrors];
@@ -4652,6 +4892,7 @@ export type ExportSiteIntegrationErrors = {
     413: ErrorEnvelope;
     415: ErrorEnvelope;
     422: ErrorEnvelope;
+    429: ErrorEnvelope;
     503: ErrorEnvelope;
 };
 export type ExportSiteIntegrationError = ExportSiteIntegrationErrors[keyof ExportSiteIntegrationErrors];
@@ -4660,7 +4901,7 @@ export type ExportSiteIntegrationResponses = {
 };
 export type ExportSiteIntegrationResponse = ExportSiteIntegrationResponses[keyof ExportSiteIntegrationResponses];
 export type RotateSiteApiSecretData = {
-    body: SettingsRevisionRequest;
+    body: SiteKeyRotationRequest;
     headers?: {
         'X-Request-Id'?: string;
         Origin?: string;
@@ -4680,6 +4921,7 @@ export type RotateSiteApiSecretErrors = {
     413: ErrorEnvelope;
     415: ErrorEnvelope;
     422: ErrorEnvelope;
+    429: ErrorEnvelope;
     503: ErrorEnvelope;
 };
 export type RotateSiteApiSecretError = RotateSiteApiSecretErrors[keyof RotateSiteApiSecretErrors];
@@ -4687,6 +4929,64 @@ export type RotateSiteApiSecretResponses = {
     200: SiteSecretRotationEnvelope;
 };
 export type RotateSiteApiSecretResponse = RotateSiteApiSecretResponses[keyof RotateSiteApiSecretResponses];
+export type TestSiteWebhookData = {
+    body: WebhookDiagnosticRequest;
+    headers?: {
+        'X-Request-Id'?: string;
+        Origin?: string;
+    };
+    path: {
+        clientId: string;
+    };
+    query?: never;
+    url: '/api/admin/v1/sites/{clientId}/webhooks/actions/test';
+};
+export type TestSiteWebhookErrors = {
+    400: ErrorEnvelope;
+    401: ErrorEnvelope;
+    403: ErrorEnvelope;
+    404: ErrorEnvelope;
+    409: ErrorEnvelope;
+    413: ErrorEnvelope;
+    415: ErrorEnvelope;
+    422: ErrorEnvelope;
+    429: ErrorEnvelope;
+    503: ErrorEnvelope;
+};
+export type TestSiteWebhookError = TestSiteWebhookErrors[keyof TestSiteWebhookErrors];
+export type TestSiteWebhookResponses = {
+    200: WebhookDiagnosticEnvelope;
+};
+export type TestSiteWebhookResponse = TestSiteWebhookResponses[keyof TestSiteWebhookResponses];
+export type RevokePreviousSiteApiSecretData = {
+    body: SettingsRevisionRequest;
+    headers?: {
+        'X-Request-Id'?: string;
+        Origin?: string;
+    };
+    path: {
+        clientId: string;
+    };
+    query?: never;
+    url: '/api/admin/v1/sites/{clientId}/secrets/api_secret/actions/revoke-previous';
+};
+export type RevokePreviousSiteApiSecretErrors = {
+    400: ErrorEnvelope;
+    401: ErrorEnvelope;
+    403: ErrorEnvelope;
+    404: ErrorEnvelope;
+    409: ErrorEnvelope;
+    413: ErrorEnvelope;
+    415: ErrorEnvelope;
+    422: ErrorEnvelope;
+    429: ErrorEnvelope;
+    503: ErrorEnvelope;
+};
+export type RevokePreviousSiteApiSecretError = RevokePreviousSiteApiSecretErrors[keyof RevokePreviousSiteApiSecretErrors];
+export type RevokePreviousSiteApiSecretResponses = {
+    200: SiteEnvelope;
+};
+export type RevokePreviousSiteApiSecretResponse = RevokePreviousSiteApiSecretResponses[keyof RevokePreviousSiteApiSecretResponses];
 export type ViewSiteApiSecretData = {
     body: EmptyObjectRequest;
     headers?: {
@@ -4708,6 +5008,7 @@ export type ViewSiteApiSecretErrors = {
     413: ErrorEnvelope;
     415: ErrorEnvelope;
     422: ErrorEnvelope;
+    429: ErrorEnvelope;
     503: ErrorEnvelope;
 };
 export type ViewSiteApiSecretError = ViewSiteApiSecretErrors[keyof ViewSiteApiSecretErrors];
@@ -4716,7 +5017,7 @@ export type ViewSiteApiSecretResponses = {
 };
 export type ViewSiteApiSecretResponse = ViewSiteApiSecretResponses[keyof ViewSiteApiSecretResponses];
 export type RotateSiteWebhookSecretData = {
-    body: SettingsRevisionRequest;
+    body: SiteKeyRotationRequest;
     headers?: {
         'X-Request-Id'?: string;
         Origin?: string;
@@ -4736,6 +5037,7 @@ export type RotateSiteWebhookSecretErrors = {
     413: ErrorEnvelope;
     415: ErrorEnvelope;
     422: ErrorEnvelope;
+    429: ErrorEnvelope;
     503: ErrorEnvelope;
 };
 export type RotateSiteWebhookSecretError = RotateSiteWebhookSecretErrors[keyof RotateSiteWebhookSecretErrors];
@@ -4743,6 +5045,35 @@ export type RotateSiteWebhookSecretResponses = {
     200: SiteSecretRotationEnvelope;
 };
 export type RotateSiteWebhookSecretResponse = RotateSiteWebhookSecretResponses[keyof RotateSiteWebhookSecretResponses];
+export type RevokePreviousSiteWebhookSecretData = {
+    body: SettingsRevisionRequest;
+    headers?: {
+        'X-Request-Id'?: string;
+        Origin?: string;
+    };
+    path: {
+        clientId: string;
+    };
+    query?: never;
+    url: '/api/admin/v1/sites/{clientId}/secrets/webhook_secret/actions/revoke-previous';
+};
+export type RevokePreviousSiteWebhookSecretErrors = {
+    400: ErrorEnvelope;
+    401: ErrorEnvelope;
+    403: ErrorEnvelope;
+    404: ErrorEnvelope;
+    409: ErrorEnvelope;
+    413: ErrorEnvelope;
+    415: ErrorEnvelope;
+    422: ErrorEnvelope;
+    429: ErrorEnvelope;
+    503: ErrorEnvelope;
+};
+export type RevokePreviousSiteWebhookSecretError = RevokePreviousSiteWebhookSecretErrors[keyof RevokePreviousSiteWebhookSecretErrors];
+export type RevokePreviousSiteWebhookSecretResponses = {
+    200: SiteEnvelope;
+};
+export type RevokePreviousSiteWebhookSecretResponse = RevokePreviousSiteWebhookSecretResponses[keyof RevokePreviousSiteWebhookSecretResponses];
 export type ViewSiteWebhookSecretData = {
     body: EmptyObjectRequest;
     headers?: {
@@ -4764,6 +5095,7 @@ export type ViewSiteWebhookSecretErrors = {
     413: ErrorEnvelope;
     415: ErrorEnvelope;
     422: ErrorEnvelope;
+    429: ErrorEnvelope;
     503: ErrorEnvelope;
 };
 export type ViewSiteWebhookSecretError = ViewSiteWebhookSecretErrors[keyof ViewSiteWebhookSecretErrors];
@@ -4894,6 +5226,7 @@ export type SiteGetAdministratorWorkItemSummaryErrors = {
     404: ErrorEnvelope;
     409: ErrorEnvelope;
     422: ErrorEnvelope;
+    429: ErrorEnvelope;
 };
 export type SiteGetAdministratorWorkItemSummaryError = SiteGetAdministratorWorkItemSummaryErrors[keyof SiteGetAdministratorWorkItemSummaryErrors];
 export type SiteGetAdministratorWorkItemSummaryResponses = {
@@ -5022,6 +5355,7 @@ export type SiteListAdministratorOrdersErrors = {
     404: ErrorEnvelope;
     409: ErrorEnvelope;
     422: ErrorEnvelope;
+    429: ErrorEnvelope;
     503: ErrorEnvelope;
 };
 export type SiteListAdministratorOrdersError = SiteListAdministratorOrdersErrors[keyof SiteListAdministratorOrdersErrors];
@@ -5111,6 +5445,7 @@ export type SiteGetAdministratorOrderErrors = {
     401: ErrorEnvelope;
     404: ErrorEnvelope;
     409: ErrorEnvelope;
+    429: ErrorEnvelope;
     503: ErrorEnvelope;
 };
 export type SiteGetAdministratorOrderError = SiteGetAdministratorOrderErrors[keyof SiteGetAdministratorOrderErrors];
@@ -5270,6 +5605,7 @@ export type SiteGetWebhookDeliveryErrors = {
     401: ErrorEnvelope;
     404: ErrorEnvelope;
     409: ErrorEnvelope;
+    429: ErrorEnvelope;
     503: ErrorEnvelope;
 };
 export type SiteGetWebhookDeliveryError = SiteGetWebhookDeliveryErrors[keyof SiteGetWebhookDeliveryErrors];
@@ -5352,6 +5688,7 @@ export type SiteRetryWebhookDeliveryErrors = {
     413: ErrorEnvelope;
     415: ErrorEnvelope;
     422: ErrorEnvelope;
+    429: ErrorEnvelope;
     503: ErrorEnvelope;
 };
 export type SiteRetryWebhookDeliveryError = SiteRetryWebhookDeliveryErrors[keyof SiteRetryWebhookDeliveryErrors];
@@ -5636,6 +5973,7 @@ export type ListSiteOverviewData = {
 export type ListSiteOverviewErrors = {
     401: ErrorEnvelope;
     422: ErrorEnvelope;
+    429: ErrorEnvelope;
 };
 export type ListSiteOverviewError = ListSiteOverviewErrors[keyof ListSiteOverviewErrors];
 export type ListSiteOverviewResponses = {
@@ -5660,10 +5998,10 @@ export type ListSiteOverviewResponses = {
     };
 };
 export type ListSiteOverviewResponse = ListSiteOverviewResponses[keyof ListSiteOverviewResponses];
-export type ReceivePaymentOrderWebhookWebhookPayload = WebhookPayload;
-export type ReceivePaymentOrderWebhookWebhookRequest = {
-    body: ReceivePaymentOrderWebhookWebhookPayload;
-    key: 'paymentOrderStateChanged';
+export type ReceiveWebhookWebhookPayload = NativeWebhookBody;
+export type ReceiveWebhookWebhookRequest = {
+    body: ReceiveWebhookWebhookPayload;
+    key: 'perpayPayment';
     path?: never;
     query?: never;
 };

@@ -1,0 +1,305 @@
+{
+  "warning": "公开测试数据，密钥和时钟固定。每个样例独立验签，不能用于真实请求。",
+  "site": {
+    "site_id": "site_demo",
+    "client_id": "shop_demo",
+    "key_id": "0e1c5b30-c44e-49fe-87af-000000000101",
+    "api": "pp_api_AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+    "wh": "pp_wh_AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+    "previous": "pp_wh_AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM"
+  },
+  "vectors": [
+    {
+      "label": "status",
+      "kind": "api",
+      "method": "GET",
+      "target": "/api/v2/system/status",
+      "headers": {
+        "x-perpay-client-id": "shop_demo",
+        "x-perpay-key-id": "0e1c5b30-c44e-49fe-87af-000000000101",
+        "x-perpay-timestamp": "1794394330",
+        "x-perpay-nonce": "0e1c5b30-c44e-49fe-87af-000000000500",
+        "x-perpay-signature": "v2=cf150c5b64201a87791225bb46f135565c8ed7963f3713c2fa69a7971ddc0652"
+      },
+      "body": "",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "material": "perpay:api:v2\nshop_demo\n0e1c5b30-c44e-49fe-87af-000000000101\n1794394330\n0e1c5b30-c44e-49fe-87af-000000000500\nGET\n/api/v2/system/status\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "label": "create",
+      "kind": "api",
+      "method": "POST",
+      "target": "/api/v2/orders",
+      "headers": {
+        "x-perpay-client-id": "shop_demo",
+        "x-perpay-key-id": "0e1c5b30-c44e-49fe-87af-000000000101",
+        "x-perpay-timestamp": "1794394330",
+        "x-perpay-nonce": "0e1c5b30-c44e-49fe-87af-000000000501",
+        "content-type": "application/json",
+        "x-perpay-signature": "v2=ed2071b39b7d1bf5b17753ab76a6cbd287e3ec9ce58061653bead21c036e0000"
+      },
+      "body": "{\"merchant_order_no\":\"SHOP.801-001\",\"idempotency_key\":\"pay.SHOP.801-001\",\"amount_cents\":8000,\"product_name\":\"月度订阅 ☕ / A&B\",\"notify_url\":\"https://shop.example.test/hooks/perpay\",\"return_url\":\"https://shop.example.test/orders/801\",\"metadata\":{\"plan\":\"monthly\",\"region\":\"华东\",\"coupon\":\"A+B / 30%\"}}",
+      "sha256": "4ab7ea694f1f3b3e4f66bcace6176be9b87e362b52d508da5d85bc31844edce4",
+      "material": "perpay:api:v2\nshop_demo\n0e1c5b30-c44e-49fe-87af-000000000101\n1794394330\n0e1c5b30-c44e-49fe-87af-000000000501\nPOST\n/api/v2/orders\n4ab7ea694f1f3b3e4f66bcace6176be9b87e362b52d508da5d85bc31844edce4"
+    },
+    {
+      "label": "orderById",
+      "kind": "api",
+      "method": "GET",
+      "target": "/api/v2/orders/0e1c5b30-c44e-49fe-87af-000000000001",
+      "headers": {
+        "x-perpay-client-id": "shop_demo",
+        "x-perpay-key-id": "0e1c5b30-c44e-49fe-87af-000000000101",
+        "x-perpay-timestamp": "1794394330",
+        "x-perpay-nonce": "0e1c5b30-c44e-49fe-87af-000000000502",
+        "x-perpay-signature": "v2=7a347a21fb68e7d6b548649e06dfe48d8200812c15a52d438e87494b55760ef1"
+      },
+      "body": "",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "material": "perpay:api:v2\nshop_demo\n0e1c5b30-c44e-49fe-87af-000000000101\n1794394330\n0e1c5b30-c44e-49fe-87af-000000000502\nGET\n/api/v2/orders/0e1c5b30-c44e-49fe-87af-000000000001\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "label": "orderByNo",
+      "kind": "api",
+      "method": "GET",
+      "target": "/api/v2/orders/by-merchant-no/SHOP.801-001",
+      "headers": {
+        "x-perpay-client-id": "shop_demo",
+        "x-perpay-key-id": "0e1c5b30-c44e-49fe-87af-000000000101",
+        "x-perpay-timestamp": "1794394330",
+        "x-perpay-nonce": "0e1c5b30-c44e-49fe-87af-000000000503",
+        "x-perpay-signature": "v2=e8460b7b68579db2f80cd1cb1992bfb4d711539aa7e736bd23870f81f9af661d"
+      },
+      "body": "",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "material": "perpay:api:v2\nshop_demo\n0e1c5b30-c44e-49fe-87af-000000000101\n1794394330\n0e1c5b30-c44e-49fe-87af-000000000503\nGET\n/api/v2/orders/by-merchant-no/SHOP.801-001\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "label": "listOrders",
+      "kind": "api",
+      "method": "GET",
+      "target": "/api/v2/orders?limit=2&payment_status=CONFIRMED",
+      "headers": {
+        "x-perpay-client-id": "shop_demo",
+        "x-perpay-key-id": "0e1c5b30-c44e-49fe-87af-000000000101",
+        "x-perpay-timestamp": "1794394330",
+        "x-perpay-nonce": "0e1c5b30-c44e-49fe-87af-000000000504",
+        "x-perpay-signature": "v2=a96f90c1e8c3c356b2c5eda13f4bd3898b239f15482b425d9e4481d7b1082142"
+      },
+      "body": "",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "material": "perpay:api:v2\nshop_demo\n0e1c5b30-c44e-49fe-87af-000000000101\n1794394330\n0e1c5b30-c44e-49fe-87af-000000000504\nGET\n/api/v2/orders?limit=2&payment_status=CONFIRMED\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "label": "eventById",
+      "kind": "api",
+      "method": "GET",
+      "target": "/api/v2/events/0e1c5b30-c44e-49fe-87af-000000000301",
+      "headers": {
+        "x-perpay-client-id": "shop_demo",
+        "x-perpay-key-id": "0e1c5b30-c44e-49fe-87af-000000000101",
+        "x-perpay-timestamp": "1794394330",
+        "x-perpay-nonce": "0e1c5b30-c44e-49fe-87af-000000000505",
+        "x-perpay-signature": "v2=5f3625001c31d80dbe1cc143feda500e432b4fc1a227d57588d0bff6f6f1c4bc"
+      },
+      "body": "",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "material": "perpay:api:v2\nshop_demo\n0e1c5b30-c44e-49fe-87af-000000000101\n1794394330\n0e1c5b30-c44e-49fe-87af-000000000505\nGET\n/api/v2/events/0e1c5b30-c44e-49fe-87af-000000000301\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "label": "listEvents",
+      "kind": "api",
+      "method": "GET",
+      "target": "/api/v2/events?order_id=0e1c5b30-c44e-49fe-87af-000000000001&limit=10",
+      "headers": {
+        "x-perpay-client-id": "shop_demo",
+        "x-perpay-key-id": "0e1c5b30-c44e-49fe-87af-000000000101",
+        "x-perpay-timestamp": "1794394330",
+        "x-perpay-nonce": "0e1c5b30-c44e-49fe-87af-000000000506",
+        "x-perpay-signature": "v2=8894d2bffe2f1a7ad6c6e222a0cc48e0fd32716f7c5a909d058412b8f5d62a0b"
+      },
+      "body": "",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "material": "perpay:api:v2\nshop_demo\n0e1c5b30-c44e-49fe-87af-000000000101\n1794394330\n0e1c5b30-c44e-49fe-87af-000000000506\nGET\n/api/v2/events?order_id=0e1c5b30-c44e-49fe-87af-000000000001&limit=10\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "label": "closeById",
+      "kind": "api",
+      "method": "POST",
+      "target": "/api/v2/orders/0e1c5b30-c44e-49fe-87af-000000000002/actions/close",
+      "headers": {
+        "x-perpay-client-id": "shop_demo",
+        "x-perpay-key-id": "0e1c5b30-c44e-49fe-87af-000000000101",
+        "x-perpay-timestamp": "1794394330",
+        "x-perpay-nonce": "0e1c5b30-c44e-49fe-87af-000000000507",
+        "x-perpay-signature": "v2=9e36ac049119a39162d4959c2ac3664e85e14a02ae07ee0d2d840be645ac98cc"
+      },
+      "body": "",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "material": "perpay:api:v2\nshop_demo\n0e1c5b30-c44e-49fe-87af-000000000101\n1794394330\n0e1c5b30-c44e-49fe-87af-000000000507\nPOST\n/api/v2/orders/0e1c5b30-c44e-49fe-87af-000000000002/actions/close\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "label": "closeByNo",
+      "kind": "api",
+      "method": "POST",
+      "target": "/api/v2/orders/by-merchant-no/SHOP.801-002/actions/close",
+      "headers": {
+        "x-perpay-client-id": "shop_demo",
+        "x-perpay-key-id": "0e1c5b30-c44e-49fe-87af-000000000101",
+        "x-perpay-timestamp": "1794394330",
+        "x-perpay-nonce": "0e1c5b30-c44e-49fe-87af-000000000508",
+        "x-perpay-signature": "v2=b897dca604a6b610beec3ddd40d8dc69e9b80b356eab8e9903cfed424220c4b3"
+      },
+      "body": "",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "material": "perpay:api:v2\nshop_demo\n0e1c5b30-c44e-49fe-87af-000000000101\n1794394330\n0e1c5b30-c44e-49fe-87af-000000000508\nPOST\n/api/v2/orders/by-merchant-no/SHOP.801-002/actions/close\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "label": "encodedQuery",
+      "kind": "api",
+      "method": "GET",
+      "target": "/api/v2/orders?payment_status=%43ONFIRMED&limit=2",
+      "headers": {
+        "x-perpay-client-id": "shop_demo",
+        "x-perpay-key-id": "0e1c5b30-c44e-49fe-87af-000000000101",
+        "x-perpay-timestamp": "1794394330",
+        "x-perpay-nonce": "0e1c5b30-c44e-49fe-87af-000000000509",
+        "x-perpay-signature": "v2=51b4fa6e8f44f76bdc81e050b01cdab325a2cd9201d85535faaef5f9730af7f3"
+      },
+      "body": "",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "material": "perpay:api:v2\nshop_demo\n0e1c5b30-c44e-49fe-87af-000000000101\n1794394330\n0e1c5b30-c44e-49fe-87af-000000000509\nGET\n/api/v2/orders?payment_status=%43ONFIRMED&limit=2\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "label": "sameJson",
+      "kind": "api",
+      "method": "POST",
+      "target": "/api/v2/orders",
+      "headers": {
+        "x-perpay-client-id": "shop_demo",
+        "x-perpay-key-id": "0e1c5b30-c44e-49fe-87af-000000000101",
+        "x-perpay-timestamp": "1794394330",
+        "x-perpay-nonce": "0e1c5b30-c44e-49fe-87af-000000000510",
+        "content-type": "application/json",
+        "x-perpay-signature": "v2=c2324c748a15da4b304fdb3282da69f1a3fe166e9366031fa03d649fb53d33ad"
+      },
+      "body": "{\n  \"merchant_order_no\": \"SHOP.801-001\",\n  \"idempotency_key\": \"pay.SHOP.801-001\",\n  \"amount_cents\": 8000,\n  \"product_name\": \"月度订阅 ☕ / A&B\",\n  \"notify_url\": \"https://shop.example.test/hooks/perpay\",\n  \"return_url\": \"https://shop.example.test/orders/801\",\n  \"metadata\": {\n    \"coupon\": \"A+B / 30%\",\n    \"region\": \"华东\",\n    \"plan\": \"monthly\"\n  }\n}",
+      "sha256": "30a34cab116ebc5cdfe8745fb94b383267af56184446d800de3b296f7f858d03",
+      "material": "perpay:api:v2\nshop_demo\n0e1c5b30-c44e-49fe-87af-000000000101\n1794394330\n0e1c5b30-c44e-49fe-87af-000000000510\nPOST\n/api/v2/orders\n30a34cab116ebc5cdfe8745fb94b383267af56184446d800de3b296f7f858d03"
+    },
+    {
+      "label": "paid",
+      "kind": "webhook",
+      "method": "POST",
+      "target": "/hooks/perpay",
+      "headers": {
+        "content-type": "application/json",
+        "user-agent": "PerPay-Webhook/2.0",
+        "x-perpay-webhook-site-id": "site_demo",
+        "x-perpay-webhook-timestamp": "1794394330",
+        "x-perpay-webhook-delivery-id": "0e1c5b30-c44e-49fe-87af-000000000601",
+        "x-perpay-webhook-event-id": "0e1c5b30-c44e-49fe-87af-000000000301",
+        "x-perpay-webhook-attempt": "1",
+        "x-perpay-webhook-signature": "v2=df08e43981b18dd643bc7e11d6432a820d3d1cd9213b66c0b134ef26ca68ed97"
+      },
+      "body": "{\"schema\":\"perpay:event:v2\",\"event_id\":\"0e1c5b30-c44e-49fe-87af-000000000301\",\"event_type\":\"PAYMENT_CONFIRMED\",\"financial_operation_id\":\"0e1c5b30-c44e-49fe-87af-000000000201\",\"occurred_at_ms\":1794394305000,\"site_id\":\"site_demo\",\"order_id\":\"0e1c5b30-c44e-49fe-87af-000000000001\",\"merchant_order_no\":\"SHOP.801-001\",\"product_name\":\"月度订阅 ☕ / A&B\",\"note\":null,\"currency\":\"CNY\",\"payment_channel\":\"alipay\",\"requested_amount_cents\":8000,\"payable_amount_cents\":7999,\"received_amount_cents\":7999,\"metadata\":{\"plan\":\"monthly\",\"region\":\"华东\",\"coupon\":\"A+B / 30%\"},\"payment_status\":\"CONFIRMED\",\"payment_basis\":\"INFERRED\",\"refund_status\":\"NONE\",\"order_version\":2,\"confirmed_by_operation_id\":\"0e1c5b30-c44e-49fe-87af-000000000201\",\"paid_at_ms\":1794394301000,\"paid_at_precision_ms\":1000,\"alipay_order_no\":\"DEMO-BILL-1\"}",
+      "sha256": "6405ff154cd5ac8dbf402d86cf1045e957e6b9100c7c3130869bfe01dfa876b3",
+      "material": "perpay:webhook:v2\nsite_demo\n1794394330\n0e1c5b30-c44e-49fe-87af-000000000601\n0e1c5b30-c44e-49fe-87af-000000000301\n1\n6405ff154cd5ac8dbf402d86cf1045e957e6b9100c7c3130869bfe01dfa876b3"
+    },
+    {
+      "label": "retry",
+      "kind": "webhook",
+      "method": "POST",
+      "target": "/hooks/perpay",
+      "headers": {
+        "content-type": "application/json",
+        "user-agent": "PerPay-Webhook/2.0",
+        "x-perpay-webhook-site-id": "site_demo",
+        "x-perpay-webhook-timestamp": "1794394345",
+        "x-perpay-webhook-delivery-id": "0e1c5b30-c44e-49fe-87af-000000000601",
+        "x-perpay-webhook-event-id": "0e1c5b30-c44e-49fe-87af-000000000301",
+        "x-perpay-webhook-attempt": "2",
+        "x-perpay-webhook-signature": "v2=93e9415e2f4bf9147485f6b94a6340940533e0c96d74a2cc4f86e7f98df60cb5"
+      },
+      "body": "{\"schema\":\"perpay:event:v2\",\"event_id\":\"0e1c5b30-c44e-49fe-87af-000000000301\",\"event_type\":\"PAYMENT_CONFIRMED\",\"financial_operation_id\":\"0e1c5b30-c44e-49fe-87af-000000000201\",\"occurred_at_ms\":1794394305000,\"site_id\":\"site_demo\",\"order_id\":\"0e1c5b30-c44e-49fe-87af-000000000001\",\"merchant_order_no\":\"SHOP.801-001\",\"product_name\":\"月度订阅 ☕ / A&B\",\"note\":null,\"currency\":\"CNY\",\"payment_channel\":\"alipay\",\"requested_amount_cents\":8000,\"payable_amount_cents\":7999,\"received_amount_cents\":7999,\"metadata\":{\"plan\":\"monthly\",\"region\":\"华东\",\"coupon\":\"A+B / 30%\"},\"payment_status\":\"CONFIRMED\",\"payment_basis\":\"INFERRED\",\"refund_status\":\"NONE\",\"order_version\":2,\"confirmed_by_operation_id\":\"0e1c5b30-c44e-49fe-87af-000000000201\",\"paid_at_ms\":1794394301000,\"paid_at_precision_ms\":1000,\"alipay_order_no\":\"DEMO-BILL-1\"}",
+      "sha256": "6405ff154cd5ac8dbf402d86cf1045e957e6b9100c7c3130869bfe01dfa876b3",
+      "material": "perpay:webhook:v2\nsite_demo\n1794394345\n0e1c5b30-c44e-49fe-87af-000000000601\n0e1c5b30-c44e-49fe-87af-000000000301\n2\n6405ff154cd5ac8dbf402d86cf1045e957e6b9100c7c3130869bfe01dfa876b3"
+    },
+    {
+      "label": "manual",
+      "kind": "webhook",
+      "method": "POST",
+      "target": "/hooks/perpay",
+      "headers": {
+        "content-type": "application/json",
+        "user-agent": "PerPay-Webhook/2.0",
+        "x-perpay-webhook-site-id": "site_demo",
+        "x-perpay-webhook-timestamp": "1794394350",
+        "x-perpay-webhook-delivery-id": "0e1c5b30-c44e-49fe-87af-000000000602",
+        "x-perpay-webhook-event-id": "0e1c5b30-c44e-49fe-87af-000000000301",
+        "x-perpay-webhook-attempt": "1",
+        "x-perpay-webhook-signature": "v2=9645b133fcc191b205f5d2a11a66cda8021c4c030d7b74b63522c89aee460892,v2=980ed8c153ecbf24526de41f6ad2c6d5d40779d04abf68649835aa71355c8fac"
+      },
+      "body": "{\"schema\":\"perpay:event:v2\",\"event_id\":\"0e1c5b30-c44e-49fe-87af-000000000301\",\"event_type\":\"PAYMENT_CONFIRMED\",\"financial_operation_id\":\"0e1c5b30-c44e-49fe-87af-000000000201\",\"occurred_at_ms\":1794394305000,\"site_id\":\"site_demo\",\"order_id\":\"0e1c5b30-c44e-49fe-87af-000000000001\",\"merchant_order_no\":\"SHOP.801-001\",\"product_name\":\"月度订阅 ☕ / A&B\",\"note\":null,\"currency\":\"CNY\",\"payment_channel\":\"alipay\",\"requested_amount_cents\":8000,\"payable_amount_cents\":7999,\"received_amount_cents\":7999,\"metadata\":{\"plan\":\"monthly\",\"region\":\"华东\",\"coupon\":\"A+B / 30%\"},\"payment_status\":\"CONFIRMED\",\"payment_basis\":\"INFERRED\",\"refund_status\":\"NONE\",\"order_version\":2,\"confirmed_by_operation_id\":\"0e1c5b30-c44e-49fe-87af-000000000201\",\"paid_at_ms\":1794394301000,\"paid_at_precision_ms\":1000,\"alipay_order_no\":\"DEMO-BILL-1\"}",
+      "sha256": "6405ff154cd5ac8dbf402d86cf1045e957e6b9100c7c3130869bfe01dfa876b3",
+      "material": "perpay:webhook:v2\nsite_demo\n1794394350\n0e1c5b30-c44e-49fe-87af-000000000602\n0e1c5b30-c44e-49fe-87af-000000000301\n1\n6405ff154cd5ac8dbf402d86cf1045e957e6b9100c7c3130869bfe01dfa876b3"
+    },
+    {
+      "label": "disputed",
+      "kind": "webhook",
+      "method": "POST",
+      "target": "/hooks/perpay",
+      "headers": {
+        "content-type": "application/json",
+        "user-agent": "PerPay-Webhook/2.0",
+        "x-perpay-webhook-site-id": "site_demo",
+        "x-perpay-webhook-timestamp": "1794394355",
+        "x-perpay-webhook-delivery-id": "0e1c5b30-c44e-49fe-87af-000000000603",
+        "x-perpay-webhook-event-id": "0e1c5b30-c44e-49fe-87af-000000000302",
+        "x-perpay-webhook-attempt": "1",
+        "x-perpay-webhook-signature": "v2=9111d25b1d9d7b1e711e971df2a02c1a5988f085d35d455544b50fa774bb63e4,v2=7f77296a0eab96f121db724ed126df38b0f49a438e4728e2e6a7a5627da8d30a"
+      },
+      "body": "{\"schema\":\"perpay:event:v2\",\"event_id\":\"0e1c5b30-c44e-49fe-87af-000000000302\",\"event_type\":\"PAYMENT_DISPUTED\",\"financial_operation_id\":\"0e1c5b30-c44e-49fe-87af-000000000252\",\"occurred_at_ms\":1794394310000,\"site_id\":\"site_demo\",\"order_id\":\"0e1c5b30-c44e-49fe-87af-000000000001\",\"merchant_order_no\":\"SHOP.801-001\",\"product_name\":\"月度订阅 ☕ / A&B\",\"note\":null,\"currency\":\"CNY\",\"payment_channel\":\"alipay\",\"requested_amount_cents\":8000,\"payable_amount_cents\":7999,\"received_amount_cents\":7999,\"metadata\":{\"plan\":\"monthly\",\"region\":\"华东\",\"coupon\":\"A+B / 30%\"},\"payment_status\":\"DISPUTED\",\"payment_basis\":\"INFERRED\",\"refund_status\":\"NONE\",\"order_version\":3,\"confirmed_by_operation_id\":null,\"paid_at_ms\":1794394301000,\"paid_at_precision_ms\":1000,\"alipay_order_no\":\"DEMO-BILL-1\",\"reverses_operation_id\":\"0e1c5b30-c44e-49fe-87af-000000000201\",\"reason\":\"MATCH_REVERSED\"}",
+      "sha256": "104cba7e128eac8de5f41ff0d2d9431a799b4e129256bc3468dcaa7e3c1c0bc7",
+      "material": "perpay:webhook:v2\nsite_demo\n1794394355\n0e1c5b30-c44e-49fe-87af-000000000603\n0e1c5b30-c44e-49fe-87af-000000000302\n1\n104cba7e128eac8de5f41ff0d2d9431a799b4e129256bc3468dcaa7e3c1c0bc7"
+    },
+    {
+      "label": "reconfirmed",
+      "kind": "webhook",
+      "method": "POST",
+      "target": "/hooks/perpay",
+      "headers": {
+        "content-type": "application/json",
+        "user-agent": "PerPay-Webhook/2.0",
+        "x-perpay-webhook-site-id": "site_demo",
+        "x-perpay-webhook-timestamp": "1794394360",
+        "x-perpay-webhook-delivery-id": "0e1c5b30-c44e-49fe-87af-000000000604",
+        "x-perpay-webhook-event-id": "0e1c5b30-c44e-49fe-87af-000000000303",
+        "x-perpay-webhook-attempt": "1",
+        "x-perpay-webhook-signature": "v2=fc029812769a4d82ccf2617a7ffac3644a2e7722c274c91c6246167256b968c2"
+      },
+      "body": "{\"schema\":\"perpay:event:v2\",\"event_id\":\"0e1c5b30-c44e-49fe-87af-000000000303\",\"event_type\":\"PAYMENT_CONFIRMED\",\"financial_operation_id\":\"0e1c5b30-c44e-49fe-87af-000000000202\",\"occurred_at_ms\":1794394315000,\"site_id\":\"site_demo\",\"order_id\":\"0e1c5b30-c44e-49fe-87af-000000000001\",\"merchant_order_no\":\"SHOP.801-001\",\"product_name\":\"月度订阅 ☕ / A&B\",\"note\":null,\"currency\":\"CNY\",\"payment_channel\":\"alipay\",\"requested_amount_cents\":8000,\"payable_amount_cents\":7999,\"received_amount_cents\":7999,\"metadata\":{\"plan\":\"monthly\",\"region\":\"华东\",\"coupon\":\"A+B / 30%\"},\"payment_status\":\"CONFIRMED\",\"payment_basis\":\"MANUAL\",\"refund_status\":\"NONE\",\"order_version\":4,\"confirmed_by_operation_id\":\"0e1c5b30-c44e-49fe-87af-000000000202\",\"paid_at_ms\":1794394302000,\"paid_at_precision_ms\":1000,\"alipay_order_no\":\"DEMO-BILL-2\"}",
+      "sha256": "3bfeb2aab29e74e26663834dca687a6e502064632ba96cf1496e2682e2641272",
+      "material": "perpay:webhook:v2\nsite_demo\n1794394360\n0e1c5b30-c44e-49fe-87af-000000000604\n0e1c5b30-c44e-49fe-87af-000000000303\n1\n3bfeb2aab29e74e26663834dca687a6e502064632ba96cf1496e2682e2641272"
+    },
+    {
+      "label": "test",
+      "kind": "webhook",
+      "method": "POST",
+      "target": "/hooks/perpay",
+      "headers": {
+        "content-type": "application/json",
+        "user-agent": "PerPay-Webhook/2.0",
+        "x-perpay-webhook-site-id": "site_demo",
+        "x-perpay-webhook-timestamp": "1794394330",
+        "x-perpay-webhook-delivery-id": "0e1c5b30-c44e-49fe-87af-000000000605",
+        "x-perpay-webhook-event-id": "0e1c5b30-c44e-49fe-87af-000000000399",
+        "x-perpay-webhook-attempt": "1",
+        "x-perpay-webhook-signature": "v2=afb171616ae82df880cae565fe3877d0d5b5651f4e74408c7c483bad76cd7954"
+      },
+      "body": "{\"schema\":\"perpay:event:v2\",\"event_type\":\"WEBHOOK_TEST\",\"site_id\":\"site_demo\",\"event_id\":\"0e1c5b30-c44e-49fe-87af-000000000399\",\"occurred_at_ms\":1794394300000}",
+      "sha256": "40756b2c2fdd248011271c8798ff1a017811475e68e6a571007b009be89bb73a",
+      "material": "perpay:webhook:v2\nsite_demo\n1794394330\n0e1c5b30-c44e-49fe-87af-000000000605\n0e1c5b30-c44e-49fe-87af-000000000399\n1\n40756b2c2fdd248011271c8798ff1a017811475e68e6a571007b009be89bb73a"
+    }
+  ]
+}
