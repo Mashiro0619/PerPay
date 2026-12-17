@@ -22,7 +22,7 @@
           <textarea name="merchant_order_no" id="merchant-no" required maxlength="64" rows="2" autocomplete="off" spellcheck="false" autocapitalize="none"></textarea>
           <p class="hint">重试时请保留原单号和参数。</p>
           <label>商品名称<input name="product_name" required maxlength="200" value="PerPay 接入演示"></label>
-          <label>金额（0.01–100 元）<input name="amount" required inputmode="decimal" value="0.01" pattern="(0|[1-9][0-9]{0,2})(\.[0-9]{1,2})?"></label>
+          <label>原价（0.01–100 元）<input name="amount" required inputmode="decimal" value="0.02" pattern="(0|[1-9][0-9]{0,2})(\.[0-9]{1,2})?"></label>
           <label><span id="note-label">备注（可选）</span><input name="note" maxlength="500" placeholder="请勿填写敏感信息"></label>
           <label class="check"><input name="confirm_real_payment" type="checkbox" required><span>我了解这会创建真实收款订单。</span></label>
           <button id="create" type="submit" class="primary" disabled>创建订单</button>

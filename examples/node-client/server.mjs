@@ -107,6 +107,7 @@ export async function openDemoStore(config, client) {
 
 function describeFailure(error) {
   const parts = [error.message];
+  if (error.errorCode === 'no_eligible_amount') parts.push('仅减价时原价至少为 0.02 元。修改原价后请更换商户单号。');
   if (error.upstreamStatus && !error.errorCode) parts.push('HTTP ' + error.upstreamStatus);
   if (error.retryAfter) parts.push(/^\d+$/.test(error.retryAfter) ? '请在 ' + error.retryAfter + ' 秒后重试' : 'Retry-After ' + error.retryAfter);
   if (error.requestId) parts.push('请求编号 ' + error.requestId);

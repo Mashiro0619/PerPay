@@ -13,7 +13,10 @@ a { color: #1d4ed8; text-underline-offset: 3px; }
 .page-heading p { font-size: 13px; overflow-wrap: anywhere; } .hint { font-size: 12px; }
 .notice { background: #fcf5e7; color: #724506; padding: 16px 20px; border-radius: 8px; margin-bottom: 12px; }
 .notice p { margin-top: 5px; font-size: 13px; }
-#notification-hint, #readiness { font-size: 13px; } #feedback { min-height: 30px; margin: 8px 0 14px; font-size: 13px; overflow-wrap: anywhere; } #feedback.is-error, .error { color: #a92933; }
+#notification-hint, #readiness { font-size: 13px; } #readiness { margin-bottom: 16px; }
+#feedback { margin: 8px 0; font-size: 13px; overflow-wrap: anywhere; scroll-margin-block: 16px; }
+#feedback:empty { display: none; } form #feedback { margin: 0; }
+#feedback.is-error, .error { color: #a92933; }
 #create:disabled { cursor: not-allowed; }
 .workspace { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 32px; align-items: start; }
 .workspace > section { min-width: 0; } .editor { background: #fff; border: 1px solid #e1e4ea; border-radius: 9px; padding: 22px; }
@@ -25,6 +28,8 @@ input:not([type=checkbox]), #merchant-no { width: 100%; min-width: 0; padding: 9
 input::placeholder { color: #626978; opacity: 1; }
 label.check { flex-direction: row; align-items: flex-start; font-weight: 400; margin: 8px 0; } input[type=checkbox] { width: 17px; height: 17px; flex-shrink: 0; accent-color: #2563eb; }
 #orders { margin-top: 18px; } .order { padding: 20px 0; border-top: 1px solid #d9dde5; } .order:last-child { padding-bottom: 0; }
+.order { scroll-margin-block: 18px; }
+.order:focus { outline: 2px solid #2563eb; outline-offset: 6px; border-radius: 4px; }
 .order h3 { font-size: 15px; margin: 0; overflow-wrap: anywhere; } .order p { font-size: 13px; margin-top: 5px; overflow-wrap: anywhere; }
 .order .id { font-size: 11px; color: #626978; } .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 14px; } .actions button, .actions a { font-size: 12px; }
 .empty { padding: 36px 0; color: #626978; text-align: center; font-size: 14px; }
