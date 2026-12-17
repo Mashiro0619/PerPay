@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { api, result, type Site, type WebhookDiagnosticEnvelope } from "@/api/client";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { CopyText } from "@/components/copy-text";
@@ -93,7 +93,16 @@ export function WebhookTest({ site, url, onChange }: {
   const [busy, setBusy] = useState(false);
   const [data, setData] = useState<WebhookDiagnosticEnvelope["data"] | null>(null);
   const [message, setMessage] = useState("");
-  useEffect(() => () => active.current?.abort(), []);
+  // The private configuration form edits the same URL as this test.
+  useLayoutEffect(() => {
+    setBusy(false);
+    setData(null);
+    setMessage("");
+    return () => {
+      active.current?.abort();
+      active.current = null;
+    };
+  }, [url]);
   const send = async () => {
     if (active.current || !url.trim()) return;
     const controller = new AbortController();
@@ -110,8 +119,10 @@ export function WebhookTest({ site, url, onChange }: {
     } catch (err) {
       if (!controller.signal.aborted) setMessage(err instanceof Error ? err.message : "测试失败，请稍后重试。");
     } finally {
-      active.current = null;
-      if (!controller.signal.aborted) setBusy(false);
+      if (active.current === controller) {
+        active.current = null;
+        setBusy(false);
+      }
     }
   };
   return (
@@ -121,7 +132,7 @@ export function WebhookTest({ site, url, onChange }: {
           <FieldLabel htmlFor={id}>通知地址</FieldLabel>
           <div className="flex min-w-0 flex-col gap-2 sm:flex-row">
             <Input id={id} type="url" required autoComplete="off" value={url} disabled={busy}
-              onChange={e => { onChange(e.target.value); setData(null); setMessage(""); }}
+              onChange={e => onChange(e.target.value)}
               placeholder={site.configuration.notification_origin + "/webhooks/perpay"} />
             <Button type="submit" disabled={!url.trim() || busy}>
               <ButtonBusyContent pending={busy} pendingLabel="发送中">发送测试通知</ButtonBusyContent>
