@@ -975,7 +975,7 @@ export class RuntimeController {
       onResult: (result, health) => {
         if (result.reason === "scheduled" && result.processed === 0) return;
         console.log(JSON.stringify({
-          level: health.state === "degraded" ? "warn" : "info",
+          level: result.failed > 0 || health.state === "degraded" ? "warn" : "info",
           event: "webhook_delivery_finished",
           reason: result.reason,
           processed: result.processed,

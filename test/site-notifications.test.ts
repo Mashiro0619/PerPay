@@ -629,12 +629,13 @@ describe("webhook diagnostics and parallel dispatch", () => {
       assert.ok(scheduler.health().lastSuccessAt);
       createEvent(f, firstId, f.sites.get(firstId)!.configuration.notification_origin + "/notify");
       createEvent(f, late.clientId, late.configuration.notification_origin + "/notify");
-      assert.equal(scheduler.trigger("new_event"), run);
-      await new Promise(resolve => setImmediate(resolve));
+      const lateRun = await scheduler.trigger("new_event");
+      assert.equal(lateRun.acknowledged, 1);
       assert.equal(dispatchedLate, true);
       assert.equal(delivered, 10);
       slow.resolve();
-      assert.equal((await run).acknowledged, 12);
+      assert.equal((await run).acknowledged, 10);
+      assert.equal((await scheduler.trigger()).acknowledged, 1);
       assert.equal(peak, 8);
       assert.equal(webhooks.counts().pending, 0);
       assert.equal(f.database.integrityCheck().ok, true);

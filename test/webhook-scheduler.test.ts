@@ -11,6 +11,41 @@ import {
 import type { WebhookProcessResult } from "../src/notifications/service.ts";
 
 describe("WebhookScheduler", () => {
+  it("reports failures before a slow site finishes and bounds every overlapping batch", async () => {
+    const slow = deferred<WebhookProcessResult>();
+    let calls = 0;
+    const reports: number[] = [];
+    const scheduler = createScheduler({
+      processor: {
+        concurrency: 2,
+        async processOne() { return ++calls === 1 ? slow.promise : failedDelivery(); },
+      },
+      maximumDeliveriesPerRun: 2,
+      counts: { pending: 50, dead: 0 },
+      onResult: result => reports.push(result.failed),
+    });
+    const first = scheduler.trigger("slow");
+    try {
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(scheduler.health().lastErrorCode, "webhook_delivery_failed");
+      assert.equal(scheduler.health().consecutiveFailures, 1);
+      for (let i = 0; i < 3; i++) {
+        const batch = scheduler.trigger("scheduled");
+        assert.notEqual(batch, first);
+        assert.equal((await batch).processed, 2);
+      }
+      assert.deepEqual(reports, [2, 2, 2]);
+      assert.equal(scheduler.health().consecutiveFailures, 7);
+      assert.equal(scheduler.health().inFlight, true);
+    } finally {
+      slow.resolve(failedDelivery());
+      await scheduler.stop();
+    }
+    assert.equal((await first).failed, 2);
+    assert.equal(scheduler.health().inFlight, false);
+    assert.deepEqual(reports, [2, 2, 2, 2]);
+  });
+
   it("coalesces concurrent triggers and reports the in-flight run", async () => {
     const entered = deferred<void>();
     const release = deferred<WebhookProcessResult>();
