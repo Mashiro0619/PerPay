@@ -332,7 +332,12 @@ export function NotificationDetailView({
 
   const alerts = (
     <>
-      {detail.redelivery_blocked_reason && (
+      {detail.redelivery_blocked_reason === "historical_refund" && (
+        <Alert>
+          <AlertDescription>历史退款通知仅供核账，不能重试或补发。</AlertDescription>
+        </Alert>
+      )}
+      {detail.redelivery_blocked_reason === "payment_confirmation_revoked" && (
         <Alert variant="destructive">
           <AlertTriangleIcon aria-hidden="true" />
           <AlertTitle>收款确认已撤销</AlertTitle>
@@ -441,10 +446,17 @@ export function NotificationDetailView({
                           应答：<span className="font-mono">{a.ack_code}</span>
                         </span>
                       )}
+                      {a.native_version && <span>原生 v{a.native_version}{a.previous_key_id ? " · 双签" : ""}</span>}
                       {a.key_id && (
                         <span className="inline-flex items-center gap-1">
-                          <span>Key ID：</span>
+                          <span>签名密钥</span>
                           <CopyText subtle value={a.key_id} label="签名 Key ID" truncate />
+                        </span>
+                      )}
+                      {a.previous_key_id && (
+                        <span className="inline-flex items-center gap-1">
+                          <span>上一把密钥</span>
+                          <CopyText subtle value={a.previous_key_id} label="上一把签名密钥编号" truncate />
                         </span>
                       )}
                       {a.request_method && <span className="font-mono">{a.request_method}</span>}

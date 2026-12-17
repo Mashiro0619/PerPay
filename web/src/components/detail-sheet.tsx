@@ -229,7 +229,7 @@ function DetailPane({ view, onReturn, onBack, titleId, descriptionId }: {
       <SheetHeader className="flex shrink-0 flex-row items-start justify-between gap-3 max-sm:grid max-sm:grid-cols-[minmax(0,1fr)_auto] max-sm:items-center max-sm:gap-y-1 border-b bg-popover px-4 py-3.5 sm:px-5">
         <div className="flex min-w-0 flex-1 flex-col gap-1 max-sm:contents">
           <div className="flex min-w-0 items-center gap-2">
-            <h2 id={active ? titleId : undefined} className="truncate text-base max-sm:line-clamp-2 max-sm:whitespace-normal max-sm:wrap-anywhere font-semibold tracking-tight">
+            <h2 id={active ? titleId : undefined} className="truncate text-base max-sm:line-clamp-2 max-sm:whitespace-normal max-sm:wrap-anywhere max-sm:text-balance font-semibold tracking-tight">
               {view.title}
             </h2>
             {view.headerBadge}
@@ -252,7 +252,7 @@ function DetailPane({ view, onReturn, onBack, titleId, descriptionId }: {
               view.description
                 ? showMobileBack
                   ? "max-lg:sr-only lg:truncate lg:text-xs lg:text-muted-foreground"
-                  : "truncate text-xs text-muted-foreground max-sm:col-span-full max-sm:row-start-2 max-sm:whitespace-normal max-sm:wrap-anywhere"
+                  : "min-w-0 break-all text-xs text-balance text-muted-foreground max-sm:col-span-full max-sm:row-start-2 sm:line-clamp-2"
                 : "sr-only"
             }
           >

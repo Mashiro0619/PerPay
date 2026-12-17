@@ -294,6 +294,29 @@ describe("pre-release audit UI regressions", () => {
     }
   });
 
+  it("keeps an unattributed historical payment identifiable without showing an open checkout", async () => {
+    const order: AdminOrderDetail = {
+      ...makeOrderDetail(baseOrder.order_id, "legacy-" + "7".repeat(57)),
+      order_origin: "UNATTRIBUTED",
+      payment: { status: "CONFIRMED", basis: "INFERRED", received_amount_cents: 100 },
+    };
+    vi.spyOn(siteApi, "fetchOrderDetail").mockResolvedValue({ data: order });
+    vi.spyOn(siteApi, "fetchOrderDeliveries").mockResolvedValue({ data: [], page: { next_cursor: null } });
+    render(
+      <QueryClientProvider client={appQueryClient}>
+        <MemoryRouter>
+          <OrderDetailView orderId={order.order_id} mode="sheet" />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText("历史订单，仅后台可查")).toBeVisible();
+    expect(screen.getByText(order.merchant_order_no)).toBeVisible();
+    await userEvent.setup().click(screen.getByText("更多时间与编号"));
+    expect((await screen.findByText("收银台状态")).parentElement).toHaveTextContent("已收款");
+    expect(screen.getByText(order.order_id)).toBeVisible();
+    expect(screen.getAllByText("订单来源")).toHaveLength(1);
+  });
+
   it("shows the dispute timestamp and its pending notification before a delivery exists", async () => {
     const order: AdminOrderDetail = {
       ...makeOrderDetail("ord_disputed", "ORD-DISPUTED"),
@@ -315,8 +338,11 @@ describe("pre-release audit UI regressions", () => {
       </QueryClientProvider>,
     );
     const progress = await screen.findByRole("list", { name: "订单生命周期进度" });
-    expect(progress).toHaveTextContent(/有争议.*08:00:25.*争议通知待生成/);
+    expect(progress).toHaveTextContent(/有争议.*08:00:25.*争议通知无投递记录/);
     expect(progress).not.toHaveTextContent("08:00:12");
+    await userEvent.setup().click(screen.getByText("更多时间与编号"));
+    expect((await screen.findByText("收银台状态")).parentElement).toHaveTextContent("有争议");
+    expect(screen.getByText("原生 API")).toBeVisible();
   });
 
   it("prevents OrderDetailView from closing order B while displaying placeholder data for order A", async () => {
