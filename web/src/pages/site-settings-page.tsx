@@ -452,6 +452,7 @@ export function SiteSettingsPage() {
         siteId={site.client_id}
         title={site.configuration.name}
         backTo={settingsBase}
+        orderPolicy={draft.policy.orders}
         value={display}
         dirty={JSON.stringify(display) !== JSON.stringify(base.policy.display)}
         otherDirty={hasNonDisplayChanges}

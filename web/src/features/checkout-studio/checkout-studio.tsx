@@ -30,7 +30,9 @@ import {
   UploadIcon,
   XIcon,
 } from "lucide-react";
-import { api, queryClient, result } from "@/api/client";
+import { api, queryClient, result, type SitePolicy } from "@/api/client";
+import { money } from "@/lib/format";
+import { amountCandidates } from "../../../../src/shared/amount-allocation";
 import { useSystemTheme } from "@/theme";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Disclosure } from "@/components/disclosure";
@@ -268,6 +270,7 @@ function ColorSwatchDot({ hex }: { hex: string }) {
 
 export interface CheckoutStudioProps {
   siteId?: string;
+  orderPolicy?: SitePolicy["orders"];
   assetOwner?: { readonly ownerType: CheckoutAssetOwnerType; readonly ownerId: string };
   value: Partial<SiteCheckoutDisplay> &
     Pick<
@@ -287,6 +290,7 @@ export interface CheckoutStudioProps {
 
 export function CheckoutStudio({
   siteId,
+  orderPolicy,
   assetOwner,
   value,
   disabled = false,
@@ -648,12 +652,16 @@ export function CheckoutStudio({
 
   const logoBlobUrl = useCheckoutLogoBlobUrl(display.checkout_logo_png_base64);
 
-  const sampleOrder = useMemo(
-    () =>
-      CHECKOUT_STUDIO_SAMPLE_ORDERS.find((item) => item.id === sampleId) ??
-      CHECKOUT_STUDIO_SAMPLE_ORDERS[0]!,
-    [sampleId],
-  );
+  const sampleOrders = useMemo(() => {
+    if (!orderPolicy) return CHECKOUT_STUDIO_SAMPLE_ORDERS;
+    const standard = CHECKOUT_STUDIO_SAMPLE_ORDERS[0]!;
+    const requested = standard.requestedAmountCents;
+    const [payable = requested] = amountCandidates(requested, orderPolicy.amount_offset_mode ?? "INCREASE",
+      orderPolicy.amount_offset_maximum_cents, Boolean(orderPolicy.allow_zero_amount_offset));
+    return [{ ...standard, label: `按网站设置 (${money(payable)})`, payableAmountCents: payable },
+      ...CHECKOUT_STUDIO_SAMPLE_ORDERS.slice(1)];
+  }, [orderPolicy]);
+  const sampleOrder = sampleOrders.find(item => item.id === sampleId) ?? sampleOrders[0]!;
 
   const customBrandContrast = useMemo(() => {
     if (!display.checkout_brand_color) return null;
@@ -2493,7 +2501,7 @@ export function CheckoutStudio({
                         ))}
                         <div className="flex flex-col gap-1.5 border-t border-border/60 pt-2">
                           <Field orientation="horizontal">
-                            <FieldLabel htmlFor={`${idPrefix}-show-adj`}>显示自定义尾数说明</FieldLabel>
+                            <FieldLabel htmlFor={`${idPrefix}-show-adj`}>显示自定义调价说明</FieldLabel>
                             <Switch
                               id={`${idPrefix}-show-adj`}
                               checked={display.checkout_show_amount_adjustment}
@@ -2502,7 +2510,7 @@ export function CheckoutStudio({
                             />
                           </Field>
                           <Field data-disabled={!display.checkout_show_amount_adjustment || disabled || undefined}>
-                            <FieldLabel htmlFor={`${idPrefix}-adj`}>尾数微调说明</FieldLabel>
+                            <FieldLabel htmlFor={`${idPrefix}-adj`}>调价说明</FieldLabel>
                             <Input
                               id={`${idPrefix}-adj`}
                               value={display.checkout_adjustment_hint ?? ""}
@@ -2736,7 +2744,7 @@ export function CheckoutStudio({
                                   ...display.checkout_faq,
                                   {
                                     q: "为什么付款金额多了几分钱？",
-                                    a: "尾数用于识别订单，请按页面显示的应付金额付款。",
+                                    a: "应付金额用于识别订单，请按页面显示的金额付款。",
                                   },
                                 ],
                               })
@@ -3166,7 +3174,7 @@ export function CheckoutStudio({
                       <h3 className="text-xs font-semibold text-foreground">预览订单</h3>
                       <Select
                         value={sampleId}
-                        items={CHECKOUT_STUDIO_SAMPLE_ORDERS.map((s) => ({
+                        items={sampleOrders.map((s) => ({
                           value: s.id,
                           label: s.label,
                         }))}
@@ -3179,7 +3187,7 @@ export function CheckoutStudio({
                         </SelectTrigger>
                         <SelectContent>
                           <SelectGroup>
-                            {CHECKOUT_STUDIO_SAMPLE_ORDERS.map((s) => (
+                            {sampleOrders.map((s) => (
                               <SelectItem key={s.id} value={s.id}>
                                 {s.label}
                               </SelectItem>

@@ -1508,6 +1508,7 @@ function PollingAndDefaultsSection({
       <StudioWorkspace
         title="新网站默认外观"
         backTo="/settings/site-defaults"
+        orderPolicy={policyDraft.orders}
         value={policyDraft.display}
         dirty={JSON.stringify(policyDraft.display) !== JSON.stringify(base.display)}
         otherDirty={pollDirty || JSON.stringify({ ...policyDraft, display: base.display }) !== policyBase}

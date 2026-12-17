@@ -16,7 +16,7 @@ import { useDraftNavigation } from "@/context/drafts";
 import { CheckoutStudio, type CheckoutStudioProps } from "./checkout-studio";
 
 interface StudioWorkspaceProps extends Pick<CheckoutStudioProps,
-  "siteId" | "value" | "onChange" | "disabled" | "saving"
+  "siteId" | "orderPolicy" | "value" | "onChange" | "disabled" | "saving"
 > {
   title: string;
   backTo: string;
