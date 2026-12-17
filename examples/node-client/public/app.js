@@ -118,6 +118,7 @@ async function refresh(revealOrder) {
   const ready = state.readiness;
   const epay = state.protocol && state.protocol !== 'native';
   document.querySelector('#sync').hidden = Boolean(epay);
+  document.querySelector('#sync').textContent = state.recovering ? '恢复同步' : '补拉事件';
   document.querySelector('#connection').textContent = (protocolNames[state.protocol] ?? '原生 API') + ' · ' + state.perpay_url +
     (ready ? ' · 身份验证通过' : '');
   document.querySelector('#note-label').textContent = epay ? '备注（可选，仅本机）' : '订单备注（可选，发送给 PerPay）';
@@ -184,7 +185,8 @@ document.querySelector('#reload').addEventListener('click', () => operate(docume
 }));
 document.querySelector('#sync').addEventListener('click', event => operate(event.currentTarget, async () => {
   const result = await request('/demo/events', {});
-  report(`本次核对 ${result.count} 条事件。` + (result.more ? '还有记录，请继续补拉。' : '已核对到本轮末尾。'));
+  report(`本次核对 ${result.count} 条事件。` + (result.review ? `有 ${result.review} 笔收款需要人工核对，已暂停履约。`
+    : result.more ? '请继续同步，直到核对完成。' : '已核对到本轮末尾。'), Boolean(result.review));
 }));
 newNumber(); void refresh().catch(() => report('无法连接本机示例服务，请检查运行状态。', true));
 setInterval(() => { if (!document.hidden && !busy) void refresh().catch(() => {}); }, 5000);

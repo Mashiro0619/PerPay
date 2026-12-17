@@ -255,7 +255,8 @@ export function createDemoServer({ config, client = createDemoClient(config), st
         response.writeHead(200, { 'content-type': type }); response.end(bytes); return;
       }
       if (request.method === 'GET' && request.url === '/demo/state') {
-        json(response, 200, { csrf, perpay_url: config.url, protocol: config.protocol ?? 'native', readiness: store.readiness, notifications: Boolean(config.notifyUrl), orders: store.list(), events: store.events() }); return;
+        json(response, 200, { csrf, perpay_url: config.url, protocol: config.protocol ?? 'native', readiness: store.readiness,
+          recovering: !epay && Boolean(store.recovery()), notifications: Boolean(config.notifyUrl), orders: store.list(), events: store.events() }); return;
       }
       if (request.method === 'POST' && request.url === '/demo/status') {
         const readiness = await checkConnection(config, client);
@@ -265,9 +266,15 @@ export function createDemoServer({ config, client = createDemoClient(config), st
       }
       if (!epay && request.method === 'POST' && request.url === '/demo/events') {
         const cursor = store.cursor();
-        const page = await client.listEvents({ cursor });
-        store.receivePage(page, cursor);
-        json(response, 200, { count: page.data.length, more: page.page.has_more });
+        try {
+          const anchor = store.recovery() === 'start' ? (await client.listEvents({ start: 'now' })).page.next_cursor : null;
+          const page = await client.listEvents({ cursor });
+          json(response, 200, store.receivePage(page, cursor, anchor));
+        } catch (error) {
+          if (!cursor || error.upstreamStatus !== 410 || error.errorCode !== 'cursor_expired') throw error;
+          store.expireCursor(cursor);
+          throw new DemoError(410, '同步进度已失效。请点「恢复同步」核对历史收款，已完成的任务会保留。');
+        }
         return;
       }
       if (request.method === 'POST' && request.url === '/demo/orders') {
