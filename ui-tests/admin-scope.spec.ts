@@ -190,13 +190,14 @@ test("a site beyond the first page remains searchable and keeps its own workspac
     route => route.fulfill({ json: { data: firstPage, page: { next_cursor: firstPage.at(-1)!.client_id } } }));
   await page.goto(manifest.origin + "/admin/sites");
   const switcher = page.locator('[aria-description="切换工作区"]').first();
-  await expect(switcher).toHaveAttribute("aria-label", /全部网站 · \d+\+/u);
+  await expect(switcher).toHaveAccessibleName(/全部网站 · \d+\+/u);
   await switcher.click();
   await page.getByPlaceholder("搜索业务网站…").fill(target.configuration.name);
   await page.getByRole("option").filter({ hasText: target.configuration.name }).click();
-  await expect(switcher).toHaveAttribute("aria-label", /示例网站 B 单站点/u);
+  const scopedName = /^示例网站 B \S+ · 单站点 · (?:接单中|已暂停)$/u;
+  await expect(switcher).toHaveAccessibleName(scopedName);
   await page.goto(manifest.origin + "/admin/sites/" + target.client_id + "/settings");
-  await expect(switcher).toHaveAttribute("aria-label", /示例网站 B 单站点/u);
+  await expect(switcher).toHaveAccessibleName(scopedName);
 });
 
 test("searching orders for uppercase ALL sends q=ALL and preserves the query URL", async ({ page, manifest }) => {

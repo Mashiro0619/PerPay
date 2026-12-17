@@ -322,11 +322,6 @@ function WorkspaceBrandSwitcher() {
       ? shortId(siteId)
       : null;
   const brandLabel = activeSite?.configuration.name ?? (siteId ? shortId(siteId) : systemName);
-  const accessibleSubtitle = !siteId
-    ? `全部网站 · ${siteCount}`
-    : !activeSite
-      ? "单站点"
-      : activeSite.configuration.accepting_orders ? "单站点 · 接单中" : "单站点 · 已暂停";
   const visualSubtitle = !siteId
     ? `全部网站 · ${siteCount}`
     : !activeSite
@@ -399,7 +394,6 @@ function WorkspaceBrandSwitcher() {
               render={
                 <SidebarMenuButton
                   size="lg"
-                  aria-label={`${brandLabel} ${accessibleSubtitle}`}
                   aria-description="切换工作区"
                   className="data-popup-open:bg-sidebar-accent data-popup-open:text-sidebar-accent-foreground"
                 />
@@ -438,6 +432,9 @@ function WorkspaceBrandSwitcher() {
               >
                 {visualSubtitle}
               </span>
+              {siteId && activeSite && (
+                <span className="sr-only">· 单站点{activeSitePaused ? "" : " · 接单中"}</span>
+              )}
               {activeSitePaused && (
                 <span className="shrink-0 text-[11px] text-sidebar-foreground/55">· 已暂停</span>
               )}
