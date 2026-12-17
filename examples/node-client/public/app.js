@@ -100,6 +100,7 @@ async function refresh() {
   csrf = state.csrf;
   const ready = state.readiness;
   const epay = state.protocol && state.protocol !== 'native';
+  document.querySelector('#sync').hidden = Boolean(epay);
   document.querySelector('#connection').textContent = (protocolNames[state.protocol] ?? '原生 API') + ' · ' + state.perpay_url +
     (ready ? ' · 身份验证通过' : '');
   document.querySelector('#note-label').textContent = epay ? '备注（可选，仅本机）' : '订单备注（可选，发送给 PerPay）';
@@ -149,6 +150,10 @@ document.querySelector('#new-order').addEventListener('click', () => { newNumber
 document.querySelector('#reload').addEventListener('click', () => operate(async () => {
   await request('/demo/status', {});
   report('已重新检查接口。');
+}));
+document.querySelector('#sync').addEventListener('click', () => operate(async () => {
+  const result = await request('/demo/events', {});
+  report(`本次核对 ${result.count} 条事件。` + (result.more ? '还有记录，请继续补拉。' : '已核对到本轮末尾。'));
 }));
 newNumber(); void refresh().catch(() => report('无法连接本机示例服务，请检查运行状态。', true));
 setInterval(() => { if (!document.hidden && !busy) void refresh().catch(() => {}); }, 5000);

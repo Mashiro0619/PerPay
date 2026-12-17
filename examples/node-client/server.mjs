@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DemoError, MERCHANT_NO, UUID, PerPayClient, decodeKey, orderSnapshot, perpayOrigin, validateClientId, verifyWebhook } from './perpay.mjs';
+import { DemoError, MERCHANT_NO, PerPayClient, checkKey, validateKeyId, validateSiteId, orderSnapshot, perpayOrigin, validateClientId, verifyWebhook } from './perpay.mjs';
 import { DemoStore } from './store.mjs';
 import { EpayClient, readEpayConfig, verifyEpayNotification } from './epay.mjs';
 
@@ -26,27 +26,14 @@ export function readConfig(env = process.env) {
   }
   const url = perpayOrigin(env.PERPAY_URL ?? 'http://localhost:6190');
   const clientId = validateClientId(env.PERPAY_CLIENT_ID);
-  const secret = env.PERPAY_API_SECRET ?? '';
-  decodeKey(secret, 'PERPAY_API_SECRET');
+  const siteId = validateSiteId(env.PERPAY_SITE_ID);
+  const keyId = validateKeyId(env.PERPAY_API_KEY_ID);
+  const secret = checkKey(env.PERPAY_API_SECRET, 'PERPAY_API_SECRET');
   const notifyUrl = env.DEMO_NOTIFY_URL;
-  if (!notifyUrl || (!env.PERPAY_WEBHOOK_SECRET && !env.PERPAY_WEBHOOK_KEYS)) throw new Error('Demo 默认使用回调通知，请在 .env 填写 DEMO_NOTIFY_URL 和 PERPAY_WEBHOOK_SECRET（或 PERPAY_WEBHOOK_KEYS），并在 PerPay 启用业务通知。');
-  if (env.PERPAY_WEBHOOK_SECRET && env.PERPAY_WEBHOOK_KEYS) throw new Error('PERPAY_WEBHOOK_SECRET 与 PERPAY_WEBHOOK_KEYS 必须二选一。');
-  let webhookSecret, webhookKeys;
-  if (env.PERPAY_WEBHOOK_KEYS) {
-    let values;
-    try { values = JSON.parse(env.PERPAY_WEBHOOK_KEYS); } catch { throw new Error('PERPAY_WEBHOOK_KEYS 必须是 key-id 到签名密钥的 JSON 对象。'); }
-    if (!values || typeof values !== 'object' || Array.isArray(values)) throw new Error('PERPAY_WEBHOOK_KEYS 必须是 key-id 到签名密钥的 JSON 对象。');
-    const entries = Object.entries(values);
-    if (entries.length < 1 || entries.length > 2) throw new Error('PERPAY_WEBHOOK_KEYS 必须配置一把或两把通知密钥。');
-    webhookKeys = new Map(entries.map(([id, value]) => {
-      if (!UUID.test(id)) throw new Error('PERPAY_WEBHOOK_KEYS 的 key-id 必须是 PerPay 通知密钥的 UUID。');
-      return [id, decodeKey(value, 'PERPAY_WEBHOOK_KEYS')];
-    }));
-  } else {
-    webhookSecret = decodeKey(env.PERPAY_WEBHOOK_SECRET, 'PERPAY_WEBHOOK_SECRET');
-  }
   demoEndpoint(notifyUrl, '/webhooks/perpay', 'DEMO_NOTIFY_URL', true);
-  return { protocol, port, url, clientId, secret, notifyUrl, returnUrl, webhookSecret, webhookKeys, database: join(resolve(directory, env.DEMO_DATA_DIR ?? 'data'), 'demo.sqlite3') };
+  const webhookSecret = checkKey(env.PERPAY_WEBHOOK_SECRET, 'PERPAY_WEBHOOK_SECRET');
+  return { protocol, port, url, clientId, siteId, keyId, secret, notifyUrl, returnUrl, webhookSecret,
+    database: join(resolve(directory, env.DEMO_DATA_DIR ?? 'data'), 'demo.sqlite3') };
 }
 function demoEndpoint(value, path, label, required) {
   if (!value && !required) return undefined;
@@ -105,9 +92,9 @@ export function orderPayload(input, config) {
 }
 async function checkConnection(config, client) {
   if (config.protocol && config.protocol !== 'native') return client.status();
-  const status = await client.request('GET', '/api/v1/system/status');
-  if (status.client_id !== config.clientId) throw new DemoError(502, 'PerPay 返回的网站身份与接入配置不一致。');
-  const siteId = validateClientId(status.site_id ?? status.client_id);
+  const status = await client.status();
+  if (status.client_id !== config.clientId || status.site_id !== config.siteId) throw new DemoError(502, 'PerPay 返回的网站身份与接入配置不一致。');
+  const siteId = status.site_id;
   return { siteId, accepting: status.status === 'ready' ? status.accepting_orders !== false : status.status === 'not_ready' ? false : null,
     notifications: status.notifications_enabled ?? null, code: status.code ?? null };
 }
@@ -129,7 +116,7 @@ function describeFailure(error) {
   return parts.join(' · ').slice(0, 500);
 }
 
-export function createDemoServer({ config, client = createDemoClient(config), store = new DemoStore(config.database, config.url, config.clientId, config.protocol) }) {
+export function createDemoServer({ config, client = createDemoClient(config), store = new DemoStore(config.database, config.url, config.siteId ?? config.clientId, config.protocol) }) {
   const csrf = randomBytes(32).toString('base64url');
   const epay = config.protocol && config.protocol !== 'native';
   const pending = new Map();
@@ -163,7 +150,7 @@ export function createDemoServer({ config, client = createDemoClient(config), st
           : null;
         if (context.superseded) return { merchant_order_no: no, disposition: 'ignored_older_version' };
         const apply = async (result, initial) => {
-          const snapshot = epay ? result : orderSnapshot(result, config.url);
+          const snapshot = epay ? result : orderSnapshot(result, config.url, config.siteId);
           if (snapshot.merchant_order_no !== no) throw new DemoError(502, 'PerPay 返回了另一笔业务订单。');
           if (context.superseded) return 'ignored_older_version';
           const url = savedUrl ?? snapshot.checkout_url;
@@ -246,14 +233,14 @@ export function createDemoServer({ config, client = createDemoClient(config), st
         response.end('已返回业务网站。请在本机 Demo 页面查看已验签通知或手动查单。'); return;
       }
       if (!epay && notificationEndpoint && request.method === 'POST') {
-        const keys = config.webhookKeys ?? config.webhookSecret;
+        const keys = config.webhookSecret;
         if (!keys) throw new DemoError(404, '通知接收未启用。');
         const bytes = await bodyBytes(request, 256 * 1024);
         const headers = new Headers();
         for (const [key, value] of Object.entries(request.headers)) if (value !== undefined) headers.set(key, Array.isArray(value) ? value.join(',') : value);
-        const verified = verifyWebhook(headers, bytes, keys);
-        store.receive(verified);
-        json(response, 200, { schema: 'perpay:webhook-ack:v1', ack: true, event_id: verified.event.event_id, delivery_id: verified.deliveryId });
+        const verified = verifyWebhook(headers, bytes, keys, config.siteId);
+        if (!verified.test) store.receive(verified);
+        json(response, 200, { ack: true });
         return;
       }
       const port = request.socket.localPort;
@@ -274,6 +261,13 @@ export function createDemoServer({ config, client = createDemoClient(config), st
         if (store.readiness && store.readiness.siteId !== readiness.siteId) throw new DemoError(409, '网站身份变更，请重启示例并检查数据目录。');
         store.readiness = readiness;
         json(response, 200, { readiness }); return;
+      }
+      if (!epay && request.method === 'POST' && request.url === '/demo/events') {
+        const cursor = store.cursor();
+        const page = await client.listEvents({ cursor });
+        store.receivePage(page, cursor);
+        json(response, 200, { count: page.data.length, more: page.page.has_more });
+        return;
       }
       if (request.method === 'POST' && request.url === '/demo/orders') {
         const payload = orderPayload(parseJson(await bodyBytes(request)), config);

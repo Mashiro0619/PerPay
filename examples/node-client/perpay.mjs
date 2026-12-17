@@ -8,6 +8,7 @@ export class DemoError extends Error {
     super(message);
     this.status = status;
     this.upstreamStatus = details?.upstreamStatus ?? null;
+    this.retryable = details?.retryable === true;
     this.errorCode = details?.errorCode ?? null;
     this.retryAfter = details?.retryAfter ?? null;
     this.requestId = details?.requestId ?? null;
@@ -18,11 +19,18 @@ export function validateClientId(value) {
   if (typeof value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$/.test(value)) throw new Error('请填写 PERPAY_CLIENT_ID，使用业务网站页面显示的客户端 ID。');
   return value;
 }
-export function decodeKey(value, name) {
-  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(value)) throw new Error('请在 .env 中填写 ' + name + '，使用 PerPay 生成的 32 字节 base64url 密钥。');
-  const bytes = Buffer.from(value, 'base64url');
-  if (bytes.length !== 32 || bytes.toString('base64url') !== value) throw new Error(name + ' 格式不正确。');
-  return bytes;
+export function checkKey(value, name) {
+  const pattern = name === 'PERPAY_API_SECRET' ? /^pp_api_[A-Za-z0-9_-]{43}$/ : /^pp_wh_[A-Za-z0-9_-]{43}$/;
+  if (typeof value !== 'string' || !pattern.test(value)) throw new Error('请在 .env 中填写含完整前缀的 ' + name + '。');
+  return value;
+}
+export function validateSiteId(value) {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$/.test(value)) throw new Error('请填写固定的网站标识 PERPAY_SITE_ID。');
+  return value;
+}
+export function validateKeyId(value) {
+  if (!UUID.test(value)) throw new Error('请填写与当前 API 密钥配对的 PERPAY_API_KEY_ID。');
+  return value;
 }
 export function perpayOrigin(value) {
   let url;
@@ -33,24 +41,22 @@ export function perpayOrigin(value) {
   }
   return url.origin;
 }
-export function signRequest(secret, clientId, method, target, body, now = Date.now(), nonce = randomBytes(32).toString('base64url')) {
-  clientId = validateClientId(clientId);
-  // Only fixed ASCII paths without queries are used here. Arbitrary paths/queries
-  // require PerPay canonicalization; do not copy this shortcut into a generic SDK.
-  if (
-    target !== '/api/v1/system/status' &&
-    !/^\/api\/v1\/(?:orders(?:\/[A-Za-z0-9._-]+(?:\/actions\/close)?|\/by-merchant-no\/[A-Za-z0-9._-]+)?|events\/[A-Za-z0-9._-]+)$/.test(target)
-  ) {
-    throw new Error('Unsupported demo request target');
-  }
+export function signRequest({ secret, clientId, keyId }, method, target, body, now = Date.now(), nonce = randomBytes(24).toString('base64url')) {
+  validateClientId(clientId);
+  validateKeyId(keyId);
+  checkKey(secret, 'PERPAY_API_SECRET');
+  if (!['POST', 'GET'].includes(method) || !/^\/api\/v2\/[!-~]+$/.test(target) || /[#\\]|%(?![a-fA-F0-9]{2})/.test(target) ||
+      !/^[A-Za-z0-9._-]{16,64}$/.test(nonce)) throw new Error('请求方法、路径或随机数无效。');
+  const url = new URL(target, 'https://example.invalid');
+  if (url.pathname + url.search !== target) throw new Error('请先固定编码后的请求路径和查询串。');
   const timestamp = String(Math.floor(now / 1000));
   const digest = createHash('sha256').update(body).digest('hex');
-  const material = ['PERPAY-HMAC-SHA256', 'v1', method, target, timestamp, nonce, clientId, digest].join('\n');
+  const material = ['perpay:api:v2', clientId, keyId, timestamp, nonce, method, target, digest].join('\n');
   return {
     ...(body.byteLength > 0 ? { 'content-type': 'application/json' } : {}),
-    'x-perpay-client-id': clientId, 'x-perpay-timestamp': timestamp,
-    'x-perpay-nonce': nonce, 'x-perpay-signature-version': 'v1',
-    'x-perpay-signature': createHmac('sha256', secret).update(material, 'utf8').digest('hex'),
+    'x-perpay-client-id': clientId, 'x-perpay-key-id': keyId,
+    'x-perpay-timestamp': timestamp, 'x-perpay-nonce': nonce,
+    'x-perpay-signature': 'v2=' + createHmac('sha256', secret).update(material).digest('hex'),
   };
 }
 export async function responseBytes(response, maximum = 256 * 1024) {
@@ -64,17 +70,20 @@ export async function responseBytes(response, maximum = 256 * 1024) {
   return Buffer.concat(chunks);
 }
 export class PerPayClient {
-  constructor({ url, secret, clientId, fetchImpl = fetch, timeout = 10000 }) {
+  constructor({ url, secret, clientId, keyId, siteId, fetchImpl = fetch, timeout = 10000 }) {
     this.clientId = validateClientId(clientId);
-    this.origin = perpayOrigin(url); this.secret = decodeKey(secret, 'PERPAY_API_SECRET');
+    this.siteId = validateSiteId(siteId);
+    this.keyId = validateKeyId(keyId);
+    this.origin = perpayOrigin(url);
+    this.secret = checkKey(secret, 'PERPAY_API_SECRET');
     this.fetch = fetchImpl; this.timeout = timeout;
   }
   async request(method, target, data) {
     const body = data === undefined ? Buffer.alloc(0) : Buffer.from(JSON.stringify(data), 'utf8');
     try {
       const response = await this.fetch(this.origin + target, {
-        method, headers: signRequest(this.secret, this.clientId, method, target, body),
-        ...(method === 'GET' ? {} : { body }), redirect: 'error', signal: AbortSignal.timeout(this.timeout),
+        method, headers: signRequest(this, method, target, body),
+        ...(body.length ? { body } : {}), redirect: 'error', signal: AbortSignal.timeout(this.timeout),
       });
       if (!/^application\/json(?:;|$)/i.test(response.headers.get('content-type') ?? '')) {
         throw new DemoError(502, 'PerPay 未返回 JSON，请检查地址和反向代理。', {
@@ -86,108 +95,133 @@ export class PerPayClient {
       const payload = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(await responseBytes(response)));
       if (!response.ok) {
         const code = typeof payload?.error?.code === 'string' ? payload.error.code.slice(0, 100) : 'request_failed';
-        const message = typeof payload?.error?.message === 'string' ? payload.error.message.slice(0, 240) : '请求失败';
+        const message = typeof payload?.error?.hint === 'string' ? payload.error.hint.slice(0, 240) : '请求失败';
         throw new DemoError(502, 'PerPay ' + response.status + ' [' + code + ']：' + message, {
           upstreamStatus: response.status,
           errorCode: code,
+          retryable: payload?.error?.retryable,
           retryAfter: response.headers.get('retry-after'),
-          requestId: response.headers.get('x-request-id') ?? payload?.error?.request_id ?? null,
+          requestId: response.headers.get('x-request-id') ?? payload?.request_id ?? null,
           fields: payload?.error?.fields,
         });
       }
       if (!payload?.data || typeof payload.data !== 'object') throw new DemoError(502, 'PerPay 返回的数据格式不正确。');
+      const items = Array.isArray(payload.data) ? payload.data : [payload.data];
+      if (items.some(item => item?.site_id !== this.siteId)) throw new DemoError(502, 'PerPay 返回了其他网站的数据。');
+      if (Array.isArray(payload.data)) {
+        if (typeof payload.page?.has_more !== 'boolean' ||
+            ((payload.page.has_more || target.startsWith('/api/v2/events')) && !payload.page.next_cursor)) {
+          throw new DemoError(502, 'PerPay 返回的分页信息无效。');
+        }
+        return { data: payload.data, page: payload.page };
+      }
       return payload.data;
     } catch (error) {
       if (error instanceof DemoError) throw error;
       throw new DemoError(502, '无法读取 PerPay 响应。请求可能已处理，请保留原业务单号并重试，不要新建一笔。');
     }
   }
-  createOrder(payload) { return this.request('POST', '/api/v1/orders', payload); }
-  getOrder(id) {
-    if (!UUID.test(id)) throw new DemoError(400, '订单 ID 不正确。');
-    return this.request('GET', '/api/v1/orders/' + id);
-  }
-  getByMerchantNo(no) {
-    if (!MERCHANT_NO.test(no)) throw new DemoError(400, '业务单号不正确。');
-    return this.request('GET', '/api/v1/orders/by-merchant-no/' + no);
-  }
-  closeOrder(id) {
-    if (!UUID.test(id)) throw new DemoError(400, '订单 ID 不正确。');
-    return this.request('POST', '/api/v1/orders/' + id + '/actions/close');
-  }
+  status() { return this.request('GET', '/api/v2/system/status'); }
+  createOrder(payload) { return this.request('POST', '/api/v2/orders', payload); }
+  getOrder(id) { return this.request('GET', orderPath(id)); }
+  getByMerchantNo(no) { return this.request('GET', orderPath(no, true)); }
+  closeOrder(id) { return this.request('POST', orderPath(id) + '/actions/close'); }
+  closeByMerchantNo(no) { return this.request('POST', orderPath(no, true) + '/actions/close'); }
   getEvent(id) {
     if (!UUID.test(id)) throw new DemoError(400, '事件 ID 不正确。');
-    return this.request('GET', '/api/v1/events/' + id);
+    return this.request('GET', '/api/v2/events/' + id);
   }
+  listOrders(query) { return this.request('GET', listPath('orders', query)); }
+  listEvents(query) { return this.request('GET', listPath('events', query)); }
+}
+function orderPath(value, byNumber = false) {
+  if (typeof value !== 'string' || !(byNumber ? MERCHANT_NO : UUID).test(value)) throw new DemoError(400, '订单标识无效。');
+  return '/api/v2/orders/' + (byNumber ? 'by-merchant-no/' : '') + value;
+}
+function listPath(resource, query = {}) {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) if (value != null) params.set(key, String(value));
+  return '/api/v2/' + resource + (params.size ? '?' + params : '');
 }
 export function validateSnapshot(snapshot) {
   const epay = ['epay_v1', 'epay_v2'].includes(snapshot?.payment_protocol);
-  if (!snapshot || !(epay ? /^[1-9]\d{0,63}$/.test(snapshot.order_id) : UUID.test(snapshot.order_id)) || !MERCHANT_NO.test(snapshot.merchant_order_no) ||
+  if (!snapshot || typeof snapshot.order_id !== 'string' || typeof snapshot.merchant_order_no !== 'string' ||
+    !(epay ? /^[1-9]\d{0,63}$/.test(snapshot.order_id) : UUID.test(snapshot.order_id)) || !MERCHANT_NO.test(snapshot.merchant_order_no) ||
     snapshot.currency !== 'CNY' || !Number.isSafeInteger(snapshot.version) || snapshot.version < 1 ||
-    !Number.isSafeInteger(snapshot.requested_amount_cents) || snapshot.requested_amount_cents < 1 ||
-    (!(epay && snapshot.payable_amount_cents === null) && (!Number.isSafeInteger(snapshot.payable_amount_cents) || snapshot.payable_amount_cents < snapshot.requested_amount_cents)) ||
-    (snapshot.received_amount_cents !== null && (!Number.isSafeInteger(snapshot.received_amount_cents) || snapshot.received_amount_cents < 0)) ||
-    (!epay && snapshot.payment_status === 'CONFIRMED' && (!Number.isSafeInteger(snapshot.received_amount_cents) || snapshot.received_amount_cents < 1)) ||
+    !Number.isSafeInteger(snapshot.requested_amount_cents) || snapshot.requested_amount_cents < 1 || snapshot.requested_amount_cents > 9_999_999_999 ||
+    (!(epay && snapshot.payable_amount_cents === null) && (!Number.isSafeInteger(snapshot.payable_amount_cents) || snapshot.payable_amount_cents < 1 || snapshot.payable_amount_cents > 9_999_999_999 || Math.abs(snapshot.payable_amount_cents - snapshot.requested_amount_cents) > 99)) ||
+    (snapshot.received_amount_cents !== null && (!Number.isSafeInteger(snapshot.received_amount_cents) ||
+      snapshot.received_amount_cents < 0 || snapshot.received_amount_cents > 9_999_999_999)) ||
+    (!epay && (snapshot.payment_status === 'UNPAID' ? snapshot.received_amount_cents !== null : !(snapshot.received_amount_cents > 0))) ||
+    (!epay && (snapshot.payment_status === 'CONFIRMED' ? !UUID.test(snapshot.confirmed_by_operation_id) : snapshot.confirmed_by_operation_id !== null)) ||
     !['UNPAID', 'CONFIRMED', 'DISPUTED'].includes(snapshot.payment_status) || !['NONE', 'PARTIAL', 'FULL'].includes(snapshot.refund_status)) {
     throw new DemoError(422, '订单数据缺少有效的 ID、金额、状态或版本。');
   }
   return snapshot;
 }
-export function orderSnapshot(order, origin) {
+function snapshotOf(order, siteId) {
+  if (order.site_id !== validateSiteId(siteId) || order.payment_channel !== 'alipay') throw new DemoError(422, '网站或支付渠道不匹配。');
+  return validateSnapshot({
+    site_id: siteId, order_id: order.order_id, merchant_order_no: order.merchant_order_no, currency: order.currency,
+    requested_amount_cents: order.requested_amount_cents, payable_amount_cents: order.payable_amount_cents,
+    received_amount_cents: order.received_amount_cents, payment_status: order.payment_status,
+    confirmed_by_operation_id: order.confirmed_by_operation_id, refund_status: order.refund_status, version: order.order_version,
+  });
+}
+export function orderSnapshot(order, origin, siteId) {
+  const snapshot = snapshotOf(order, siteId);
+  const checkout = order.checkout;
+  const payable = snapshot.payment_status === 'UNPAID' && checkout?.status === 'OPEN';
   let checkoutUrl = null;
-  if (order.checkout?.checkout_url) {
-    const url = new URL(order.checkout.checkout_url);
-    if (url.origin !== origin || url.username || url.password || url.search || url.hash || !/^\/checkout\/pct1_[A-Za-z0-9_-]{43}$/.test(url.pathname)) {
-      throw new DemoError(502, '收银台地址不是配置的 PerPay 来源，请核对 PERPAY_URL。');
+  if (payable) {
+    const url = URL.parse(checkout.checkout_url);
+    if (!url || url.origin !== origin || url.username || url.password || url.search || url.hash || !/^\/checkout\/pct1_[A-Za-z0-9_-]{43}$/.test(url.pathname)) {
+      throw new DemoError(502, '收银台地址与配置不符，请核对 PERPAY_URL。');
     }
     checkoutUrl = url.href;
   }
-  return validateSnapshot({
-    order_id: order.order_id, merchant_order_no: order.merchant_order_no, currency: order.currency,
-    requested_amount_cents: order.requested_amount_cents, payable_amount_cents: order.payable_amount_cents,
-    received_amount_cents: order.received_amount_cents, payment_status: order.payment?.status,
-    refund_status: order.refund?.status, version: order.version,
-    checkout_url: checkoutUrl, checkout_status: order.checkout?.status ?? null, expires_at: order.checkout?.expires_at ?? null,
-  });
+  return { ...snapshot, checkout_url: checkoutUrl, checkout_status: checkout?.status ?? null,
+    expires_at: Number.isSafeInteger(checkout?.expires_at_ms) ? new Date(checkout.expires_at_ms).toISOString() : null };
 }
-export function verifyWebhook(headers, bytes, secret, now = Date.now()) {
-  const version = headers.get('x-perpay-webhook-version');
-  const keyId = headers.get('x-perpay-webhook-key-id');
-  const timestamp = headers.get('x-perpay-webhook-timestamp');
-  const deliveryId = headers.get('x-perpay-webhook-delivery-id');
-  const eventId = headers.get('x-perpay-webhook-event-id');
-  const attempt = headers.get('x-perpay-webhook-attempt');
-  const signature = headers.get('x-perpay-webhook-signature');
-  if (version !== '1' || !UUID.test(keyId ?? '') || !UUID.test(deliveryId ?? '') || !UUID.test(eventId ?? '') ||
-    !/^[1-9][0-9]*$/.test(timestamp ?? '') || !Number.isSafeInteger(Number(timestamp)) ||
-    !/^[1-9][0-9]{0,8}$/.test(attempt ?? '') || !/^v1=[0-9a-f]{64}$/.test(signature ?? '')) {
-    throw new DemoError(401, '通知头部无效。注意时间戳单位是毫秒。');
+export function eventReceipt(event, siteId) {
+  if (event?.schema !== 'perpay:event:v2' || event.site_id !== validateSiteId(siteId) || !UUID.test(event.event_id) ||
+      !Number.isSafeInteger(event.occurred_at_ms) || typeof event.event_type !== 'string' || !event.event_type) {
+    throw new DemoError(422, '通知格式、网站或事件编号不正确。');
   }
-  if (Math.abs(now - Number(timestamp)) > 300000) throw new DemoError(503, '通知投递时间偏差超过五分钟，请校准服务器时间后重试。');
-  const signingSecret = secret instanceof Map ? secret.get(keyId) : secret;
-  if (signingSecret === undefined) throw new DemoError(503, '通知签名密钥尚未配置，请同步对应 key-id 的密钥后重试。');
+  if (event.event_type === 'WEBHOOK_TEST') {
+    if (Object.keys(event).some(key => !['schema', 'event_id', 'event_type', 'site_id', 'occurred_at_ms'].includes(key))) {
+      throw new DemoError(422, '测试通知不能包含订单。');
+    }
+    return { event, test: true };
+  }
+  if (!['PAYMENT_CONFIRMED', 'PAYMENT_DISPUTED'].includes(event.event_type) ||
+      (typeof event.payment_status === 'string' && event.payment_status &&
+       !['UNPAID', 'CONFIRMED', 'DISPUTED'].includes(event.payment_status))) {
+    return { event, snapshot: null, ignoredFutureEvent: true };
+  }
+  const snapshot = snapshotOf(event, siteId);
+  const confirmed = event.event_type === 'PAYMENT_CONFIRMED';
+  if (!UUID.test(event.financial_operation_id) ||
+      (confirmed ? snapshot.payment_status !== 'CONFIRMED' || event.confirmed_by_operation_id !== event.financial_operation_id ||
+        'reverses_operation_id' in event : snapshot.payment_status !== 'DISPUTED' || !UUID.test(event.reverses_operation_id) ||
+        event.financial_operation_id === event.reverses_operation_id)) throw new DemoError(422, '事件类型、收款状态或确认编号不一致。');
+  return { event, snapshot, ignoredFutureEvent: false };
+}
+export function verifyWebhook(headers, bytes, secret, siteId, now = Date.now()) {
+  const get = name => headers.get('x-perpay-webhook-' + name);
+  const timestamp = get('timestamp'), attempt = get('attempt'), signature = get('signature');
+  const deliveryId = get('delivery-id'), eventId = get('event-id');
+  if (get('site-id') !== validateSiteId(siteId) || !UUID.test(deliveryId) || !UUID.test(eventId) ||
+      !/^[1-9][0-9]{0,11}$/.test(timestamp) || !/^[1-9][0-9]{0,8}$/.test(attempt) ||
+      !/^v2=[0-9a-f]{64}(, *v2=[0-9a-f]{64})?$/.test(signature)) throw new DemoError(401, '通知头部无效。');
   const digest = createHash('sha256').update(bytes).digest('hex');
-  const material = ['perpay:webhook:v1', keyId, timestamp, deliveryId, eventId, attempt, digest].join('\n');
-  const expected = 'v1=' + createHmac('sha256', signingSecret).update(material, 'utf8').digest('hex');
-  if (!timingSafeEqual(Buffer.from(expected, 'ascii'), Buffer.from(signature, 'ascii'))) throw new DemoError(401, '通知签名不正确。');
+  const material = ['perpay:webhook:v2', siteId, timestamp, deliveryId, eventId, attempt, digest].join('\n');
+  const expected = Buffer.from('v2=' + createHmac('sha256', checkKey(secret, 'PERPAY_WEBHOOK_SECRET')).update(material).digest('hex'));
+  if (!signature.split(/, */).some(value => timingSafeEqual(expected, Buffer.from(value)))) throw new DemoError(401, '通知签名不正确。');
+  if (Math.abs(Math.floor(now / 1000) - Number(timestamp)) > 300) throw new DemoError(503, '通知时间偏差超过五分钟，请校准服务器时间后重试。');
   let event;
   try { event = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }
   catch { throw new DemoError(400, '通知不是有效的 UTF-8 JSON。'); }
-  if (event?.schema !== 'perpay:outbox-event:v2' || event.event_id !== eventId ||
-    typeof event.event_type !== 'string' || event.event_type.length === 0) {
-    throw new DemoError(422, '通知 schema、事件类型或正文事件 ID 不正确。');
-  }
-  if (!['PAYMENT_CONFIRMED', 'PAYMENT_DISPUTED', 'REFUND_UPDATED'].includes(event.event_type)) {
-    return { event, snapshot: null, ignoredFutureEvent: true, digest, deliveryId, keyId };
-  }
-  const snapshot = validateSnapshot({
-    order_id: event.order_id, merchant_order_no: event.merchant_order_no, currency: event.currency,
-    requested_amount_cents: event.requested_amount_cents, payable_amount_cents: event.payable_amount_cents,
-    received_amount_cents: event.received_amount_cents, payment_status: event.payment_status,
-    refund_status: event.refund_status, version: event.order_version,
-  });
-  if ((event.event_type === 'PAYMENT_CONFIRMED' && snapshot.payment_status !== 'CONFIRMED') ||
-    (event.event_type === 'PAYMENT_DISPUTED' && snapshot.payment_status !== 'DISPUTED') ||
-    (event.event_type === 'REFUND_UPDATED' && snapshot.refund_status === 'NONE')) throw new DemoError(422, '通知类型与订单状态不一致。');
-  return { event, snapshot, ignoredFutureEvent: false, digest, deliveryId, keyId };
+  if (event?.event_id !== eventId) throw new DemoError(422, '正文事件编号与请求头不匹配。');
+  return { ...eventReceipt(event, siteId), digest, deliveryId };
 }
