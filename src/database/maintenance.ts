@@ -863,7 +863,7 @@ export function restoreMigrationBackup(
       throw new Error("restored database staging schema changed while copying");
     }
     assertBackupMasterKey(staging, options.masterKey, false);
-    revokeRestoredAdminSessions(staging, now, { allowRecoverableAdminAccess: true });
+    resetRestoredAccess(staging, now, { allowRecoverableAdminAccess: true });
     assertSelfContainedSqlite(staging, "restored database staging file");
     syncFile(staging);
 
@@ -1094,7 +1094,7 @@ export function restoreOperationalBackup(
     if (stagedSchemaVersion !== backupSchemaVersion) {
       throw new Error("restored database staging schema changed while copying");
     }
-    revokeRestoredAdminSessions(staging, now, { allowRecoverableAdminAccess: true });
+    resetRestoredAccess(staging, now, { allowRecoverableAdminAccess: true });
     assertSelfContainedSqlite(staging, "restored database staging file");
     syncFile(staging);
 
@@ -1722,12 +1722,13 @@ function assertNoUnpublishedRestoreEvidence(directory: string): void {
   }
 }
 
-/**
- * Invalidates active admin sessions captured in a backup before publication so
- * CLI/offline restores can never revive sessions logged out after the backup.
- * Avoids mutating staging bytes when the backup contains no active sessions.
- */
-function hasUnrevokedAdminSessions(path: string): boolean {
+// A restored backup can reuse sequence numbers for different payments. Rebuild
+// the sync generation when a site has issued credentials, including an empty feed.
+// Keep the transformation deterministic for interrupted publication verification.
+function hasNativeCursorScope(db: DatabaseSync): boolean {
+  return tableExists(db, "native_event_log") && Boolean(db.prepare("SELECT 1 FROM api_client_keys LIMIT 1").get());
+}
+function needsRestoreReset(path: string, sessionsOnly = false): boolean {
   const probe = new DatabaseSync(path, {
     readOnly: true,
     timeout: SQLITE_TIMEOUT_MILLISECONDS,
@@ -1735,6 +1736,9 @@ function hasUnrevokedAdminSessions(path: string): boolean {
     defensive: true,
   });
   try {
+    if (!sessionsOnly && hasNativeCursorScope(probe)) return true;
+    if (tableExists(probe, "admin_api_tokens") &&
+        probe.prepare("SELECT 1 FROM admin_api_tokens WHERE revoked_at IS NULL LIMIT 1").get()) return true;
     if (!tableExists(probe, "admin_sessions")) return false;
     const row = probe
       .prepare("SELECT 1 AS present FROM admin_sessions WHERE revoked_at IS NULL LIMIT 1")
@@ -1745,12 +1749,12 @@ function hasUnrevokedAdminSessions(path: string): boolean {
   }
 }
 
-function revokeRestoredAdminSessions(
+function resetRestoredAccess(
   stagingPath: string,
   now: number,
   options: { readonly allowRecoverableAdminAccess?: boolean | undefined } = {},
 ): boolean {
-  if (!hasUnrevokedAdminSessions(stagingPath)) return false;
+  if (!needsRestoreReset(stagingPath)) return false;
 
   const writable = new DatabaseSync(stagingPath, {
     enableForeignKeyConstraints: true,
@@ -1769,6 +1773,16 @@ function revokeRestoredAdminSessions(
     }
     writable.exec("BEGIN IMMEDIATE");
     try {
+      if (hasNativeCursorScope(writable)) {
+        const previous = writable.prepare("SELECT value FROM system_metadata WHERE key='native_cursor_generation'").get();
+        if (typeof previous?.value !== "string") throw new Error("invalid native cursor generation");
+        const generation = createHash("sha256").update(`restore\n${previous.value}\n${now}`).digest("hex").slice(0, 32);
+        writable.prepare("UPDATE system_metadata SET value=?,updated_at=? WHERE key='native_cursor_generation'")
+          .run(generation, new Date(now).toISOString());
+      }
+      if (tableExists(writable, "admin_api_tokens")) {
+        writable.prepare("UPDATE admin_api_tokens SET revoked_at=max(created_at,?) WHERE revoked_at IS NULL").run(now);
+      }
       const revoked = writable
         .prepare(
           `UPDATE admin_sessions
@@ -1805,7 +1819,7 @@ function expectedPublishedRestoreHash(
   sourceHash: string,
   restoreTimestamp: number,
 ): string {
-  if (!hasUnrevokedAdminSessions(source)) return sourceHash;
+  if (!needsRestoreReset(source)) return sourceHash;
   if (!Number.isSafeInteger(restoreTimestamp) || restoreTimestamp < 0) {
     throw new Error("maintenance lock timestamp is invalid for interrupted restore verification");
   }
@@ -1817,7 +1831,7 @@ function expectedPublishedRestoreHash(
     hardenExistingPrivateDirectory(verificationDirectory);
     copyFileSync(source, expectedCopy, fsConstants.COPYFILE_EXCL);
     hardenExistingPrivateFile(expectedCopy);
-    revokeRestoredAdminSessions(expectedCopy, restoreTimestamp, {
+    resetRestoredAccess(expectedCopy, restoreTimestamp, {
       allowRecoverableAdminAccess: true,
     });
     assertSelfContainedSqlite(expectedCopy, "interrupted restore verification copy");
@@ -1877,7 +1891,7 @@ function finalizeInterruptedFreshRestorePublication(
   if (sha256File(target) !== expectedTargetHash) {
     throw new Error("interrupted restored database bytes differ from the selected backup");
   }
-  if (hasUnrevokedAdminSessions(target)) {
+  if (needsRestoreReset(target, true)) {
     throw new Error("interrupted restored database still contains unrevoked administrator sessions");
   }
   const sourceSchemaVersion = inspectDatabase(source, now, true, "operational backup", {
