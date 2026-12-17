@@ -326,15 +326,12 @@ jobs:
         run: |
           set -euo pipefail
           docker pull "$CANDIDATE_IMAGE"
-          for baseline in 1.1.0 1.1.1; do
-            docker pull "${IMAGE_NAME}:${baseline}"
-            node scripts/validation/run-linux-validation.mjs --phase=upgrade \
-              --baseline-image="${IMAGE_NAME}:${baseline}" --baseline-version="$baseline" \
+          docker pull "${IMAGE_NAME}:1.2.0"
+          for phase in upgrade storage; do
+            node scripts/validation/run-linux-validation.mjs --phase="$phase" \
+              --baseline-image="${IMAGE_NAME}:1.2.0" --baseline-version=1.2.0 \
               --candidate-image="$CANDIDATE_IMAGE"
           done
-          node scripts/validation/run-linux-validation.mjs --phase=storage \
-            --baseline-image="${IMAGE_NAME}:1.1.1" --baseline-version=1.1.1 \
-            --candidate-image="$CANDIDATE_IMAGE"
           node scripts/validation/run-linux-validation.mjs --phase=recovery \
             --candidate-image="$CANDIDATE_IMAGE"
       - name: Preserve validation summaries

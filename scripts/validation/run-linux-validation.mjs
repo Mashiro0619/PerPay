@@ -18,11 +18,8 @@ const options = Object.fromEntries(process.argv.slice(2).map(argument => {
   assert.ok(match, "Use --name=value options"); return [match[1], match[2]];
 }));
 for (const key of Object.keys(options)) assert.ok(["baseline-image", "baseline-version", "candidate-image", "output", "phase", "scenarios"].includes(key), "Unknown option");
-const baselineRevisions = {
-  "1.1.0": "0580b8642ea2cb872269b90acfdbb925550e4d78",
-  "1.1.1": "5b36f1aaae0a30fe264a3932fcb0333b93970682",
-};
-const baselineVersion = options["baseline-version"] ?? "1.1.0";
+const baselineRevisions = { "1.2.0": "6f950cb4ead902bc314a148d184bb68e920c6ca3" };
+const baselineVersion = options["baseline-version"] ?? "1.2.0";
 assert.ok(Object.hasOwn(baselineRevisions, baselineVersion), "Unsupported baseline version");
 const phase = options.phase ?? "all";
 assert.ok(["all", "upgrade", "recovery", "storage"].includes(phase), "Unknown phase");
@@ -195,9 +192,9 @@ async function application(imageId, volumes, label, checkpoint) {
 async function upgrade() {
   const volumes = await group("upgrade");
   const baseline = report.images.baseline.id, candidate = report.images.candidate.id;
-  await fixture(baseline, volumes, "v1-1-seed", "seed");
-  await fixture(baseline, volumes, "v1-1-baseline", "verify", "--schema=52", "--checkpoint=base", "--label=v1-1-baseline");
-  const before = await backup(baseline, volumes, "backup-schema52");
+  await fixture(baseline, volumes, "v1-2-seed", "seed");
+  await fixture(baseline, volumes, "v1-2-baseline", "verify", "--schema=54", "--checkpoint=base", "--label=v1-2-baseline");
+  const before = await backup(baseline, volumes, "backup-schema54");
   // Validate unchanged rows before starting workers that may legitimately advance them.
   await fixture(candidate, volumes, `upgrade-schema${candidateSchema}`, "verify", `--schema=${candidateSchema}`, "--checkpoint=base", "--label=upgraded");
   await fixture(candidate, volumes, `new-schema${candidateSchema}-business`, "advance");
@@ -210,13 +207,13 @@ async function upgrade() {
   await restore(candidate, recovered, `restore-schema${candidateSchema}`, current);
   await fixture(candidate, recovered, `verify-restored${candidateSchema}`, "verify", `--schema=${candidateSchema}`, `--label=restored${candidateSchema}`, "--checkpoint=upgraded");
   await application(candidate, recovered, `restored${candidateSchema}`, "upgraded");
-  await restore(candidate, volumes, "restore-schema52", before);
-  await fixture(baseline, volumes, "verify-restored52", "verify", "--schema=52", "--checkpoint=base", "--label=restored52");
-  await application(baseline, volumes, "restored52", "base");
+  await restore(candidate, volumes, "restore-schema54", before);
+  await fixture(baseline, volumes, "verify-restored54", "verify", "--schema=54", "--checkpoint=base", "--label=restored54");
+  await application(baseline, volumes, "restored54", "base");
 }
 async function storage() {
   const volumes = await group("storage");
-  await fixture(report.images.baseline.id, volumes, "v1-1-storage-seed", "seed", "--storage-history");
+  await fixture(report.images.baseline.id, volumes, "v1-2-storage-seed", "seed", "--storage-history");
   await fixture(report.images.candidate.id, volumes, `storage-upgrade${candidateSchema}`, "verify", `--schema=${candidateSchema}`, "--checkpoint=base");
   const saved = await backup(report.images.candidate.id, volumes, `storage-backup${candidateSchema}`);
   await restore(report.images.candidate.id, volumes, `storage-restore${candidateSchema}`, saved);

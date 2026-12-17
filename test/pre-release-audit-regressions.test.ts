@@ -1302,13 +1302,13 @@ describe("pre-release audit regressions", () => {
     }
   });
 
-  it("pins the v1.1.0 commit SHA (not annotated tag SHA) in Linux validation and exports DEMO_PORT=6196", () => {
+  it("pins the v1.2.0 release commit for Linux validation and exports DEMO_PORT=6196", () => {
     const validationScript = readFileSync(
       resolve("scripts/validation/run-linux-validation.mjs"),
       "utf8",
     );
-    assert.ok(validationScript.includes("0580b8642ea2cb872269b90acfdbb925550e4d78"));
-    assert.equal(validationScript.includes("b755a2650f456502d2d7ce4a9a6b88b838b9087a"), false);
+    assert.ok(validationScript.includes('"1.2.0": "6f950cb4ead902bc314a148d184bb68e920c6ca3"'));
+    assert.equal(validationScript.includes("191f2139f41c8692fb360214a7a84c843f06ea3f"), false);
 
     const epayHttp = readFileSync(resolve("src/epay/http.ts"), "utf8");
     assert.ok(epayHttp.includes('DEMO_PORT: "6196"'));
