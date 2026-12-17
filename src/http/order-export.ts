@@ -12,6 +12,7 @@ import {
   listSearch,
 } from "../database/list-query.ts";
 import { createdDateRange } from "../shared/created-dates.ts";
+import { ORDER_ORIGIN_LABEL, type OrderOrigin } from "../shared/order-origin.ts";
 import {
   normalizeListQuery,
   ORDER_SORT_FIELDS,
@@ -45,12 +46,14 @@ export function csvCell(value: string): string {
     : value;
   return '"' + safe.replaceAll('"', '""') + '"';
 }
-function amount(value: unknown): string {
-  if (value === null) return "";
-  const cents = BigInt(value as bigint | number);
-  return (
-    (cents / 100n).toString() + "." + (cents % 100n).toString().padStart(2, "0")
-  );
+function cents(value: unknown): bigint | "" {
+  return value === null ? "" : BigInt(value as bigint | number);
+}
+function orderCell(value: string | bigint): string {
+  if (typeof value === "string") return csvCell(value);
+  // Format only integer amounts here. Untrusted strings keep formula protection.
+  const absolute = value < 0n ? -value : value;
+  return `"${value < 0n ? "-" : ""}${absolute / 100n}.${String(absolute % 100n).padStart(2, "0")}"`;
 }
 function timestamp(value: unknown): string {
   return value === null
@@ -133,6 +136,9 @@ export function exportOrders(
       .prepare(
         `SELECT orders.api_client_id, ${includeWebsite ? "(SELECT json_extract(configuration, '$.name') FROM sites WHERE client_id = orders.api_client_id)" : "NULL"} AS site_name, orders.merchant_order_no, orders.order_id, orders.product_name,
       orders.requested_amount_cents, orders.payable_amount_cents, orders.received_amount_cents,
+      orders.order_origin,
+      orders.payable_amount_cents - orders.requested_amount_cents AS adjustment_cents,
+      orders.received_amount_cents - orders.payable_amount_cents AS difference_cents,
       orders.currency, orders.payment_status, ${checkout} AS checkout_status, orders.created_at,
       ${includeAccount ? "orders.alipay_account_id, (SELECT name FROM alipay_accounts WHERE account_id = orders.alipay_account_id)" : "NULL AS alipay_account_id, NULL"} AS alipay_account_name,
       (SELECT MAX(e.occurred_at) FROM order_events e WHERE e.order_id = orders.order_id AND e.event_type = 'PAYMENT_CONFIRMED') AS confirmed_at
@@ -156,6 +162,9 @@ export function exportOrders(
     "PerPay 确认时间",
     ...(includeWebsite ? ["业务网站 ID", "业务网站名称"] : []),
     ...(includeAccount ? ["收款账号 ID", "收款账号名称"] : []),
+    "订单来源",
+    "调价金额（元）",
+    "实收差额（元）",
   ];
   const payment: Record<string, string> = {
     UNPAID: "未付款",
@@ -175,9 +184,9 @@ export function exportOrders(
         String(row.merchant_order_no),
         String(row.order_id),
         String(row.product_name),
-        amount(row.requested_amount_cents),
-        amount(row.payable_amount_cents),
-        amount(row.received_amount_cents),
+        cents(row.requested_amount_cents),
+        cents(row.payable_amount_cents),
+        cents(row.received_amount_cents),
         String(row.currency),
         payment[String(row.payment_status)]!,
         lifecycle[String(row.checkout_status)]!,
@@ -185,9 +194,12 @@ export function exportOrders(
         timestamp(row.confirmed_at),
         ...(includeWebsite ? [String(row.api_client_id), String(row.site_name ?? "")] : []),
         ...(includeAccount ? [String(row.alipay_account_id ?? ""), String(row.alipay_account_name ?? "")] : []),
+        ORDER_ORIGIN_LABEL[row.order_origin as OrderOrigin],
+        cents(row.adjustment_cents),
+        cents(row.difference_cents),
       ]),
     ]
-      .map((row) => row.map(csvCell).join(","))
+      .map((row) => row.map(orderCell).join(","))
       .join("\r\n") +
     "\r\n"
   );

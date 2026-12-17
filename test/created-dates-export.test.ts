@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { describe, it } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import {
@@ -207,6 +208,35 @@ describe("creation dates and order CSV", () => {
       );
     });
   });
+  it("distinguishes a site decrease from a difference in manual receipts and keeps unpaid differences blank", async () => {
+    await withHttpFixture(async f => {
+      const { sites, orders } = f.services;
+      const site = sites.get("default")!;
+      const configuration = structuredClone(site.configuration);
+      configuration.policy.orders = { ...configuration.policy.orders, amount_offset_mode: "DECREASE",
+        allow_zero_amount_offset: false, amount_offset_maximum_cents: 10 };
+      sites.update(site.clientId, { revision: site.revision, configuration }, { actorId: "admin" });
+      const order = f.createOrder("csv-manual", 8000);
+      assert.equal(order.payableAmountCents, 7999);
+      const entry = f.recordCredit("csv-actual", 7998, 1);
+      f.reconciliation.settleManually({ orderId: order.orderId, ledgerEntryId: entry.ledgerEntryId,
+        actorId: "admin", financialOperationId: randomUUID(), now: f.baseTime + 65_000 });
+      const testOrder = orders.create({ amount_cents: 300, merchant_order_no: "csv-test",
+        idempotency_key: "csv-test", product_name: "测试订单" }, undefined, "ADMIN_TEST").order;
+      const { cookie } = await login(f.app);
+      const detail = await f.app.request("/api/admin/v1/orders/" + testOrder.orderId, { headers: { cookie } });
+      assert.equal((await detail.json() as { data: { order_origin: string } }).data.order_origin, "ADMIN_TEST");
+      const date = beijingDate(f.baseTime);
+      const csv = exportOrders(f.database, { created_from: date, created_to: beijingDate(f.baseTime + 65_000) }, f.baseTime + 70_000);
+      const lines = csv.split("\r\n");
+      assert.ok(lines[0]!.endsWith('"订单来源","调价金额（元）","实收差额（元）"'));
+      const paid = lines.find(line => line.includes(order.orderId))!;
+      assert.ok(paid.includes('"80.00","79.99","79.98"'));
+      assert.ok(paid.endsWith('"原生 API","-0.01","-0.01"'));
+      assert.ok(lines.find(line => line.includes(testOrder.orderId))!.endsWith('"后台测试","-0.01",""'));
+    });
+  });
+
   it("rechecks the administrator after the request body finishes", async () => {
     await withHttpFixture(async (f) => {
       const auth = await login(f.app);
@@ -253,7 +283,7 @@ describe("creation dates and order CSV", () => {
     const db = new DatabaseSync(":memory:");
     try {
       db.exec(
-        "CREATE TABLE payment_orders(api_client_id TEXT NOT NULL DEFAULT 'default', order_id TEXT PRIMARY KEY,merchant_order_no TEXT,product_name TEXT,requested_amount_cents INTEGER,payable_amount_cents INTEGER,received_amount_cents INTEGER,currency TEXT,payment_status TEXT,checkout_status TEXT,created_at INTEGER,expires_at INTEGER); CREATE TABLE order_events(order_id TEXT,event_type TEXT,occurred_at INTEGER)",
+        "CREATE TABLE payment_orders(api_client_id TEXT NOT NULL DEFAULT 'default', order_origin TEXT DEFAULT 'NATIVE', order_id TEXT PRIMARY KEY,merchant_order_no TEXT,product_name TEXT,requested_amount_cents INTEGER,payable_amount_cents INTEGER,received_amount_cents INTEGER,currency TEXT,payment_status TEXT,checkout_status TEXT,created_at INTEGER,expires_at INTEGER); CREATE TABLE order_events(order_id TEXT,event_type TEXT,occurred_at INTEGER)",
       );
       const day = Date.parse("2026-09-30T16:00:00Z");
       const insert = db.prepare(

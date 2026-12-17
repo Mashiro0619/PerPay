@@ -17,7 +17,7 @@ it("exports one snapshot while another connection commits state changes", async 
   let worker: Worker | undefined;
   try {
     db.exec(
-      "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; CREATE TABLE payment_orders(api_client_id TEXT NOT NULL DEFAULT 'default', order_id TEXT PRIMARY KEY, merchant_order_no TEXT, product_name TEXT, requested_amount_cents INTEGER, payable_amount_cents INTEGER, received_amount_cents INTEGER, currency TEXT, payment_status TEXT, checkout_status TEXT, created_at INTEGER, expires_at INTEGER); CREATE TABLE order_events(order_id TEXT,event_type TEXT,occurred_at INTEGER);",
+      "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; CREATE TABLE payment_orders(api_client_id TEXT NOT NULL DEFAULT 'default', order_origin TEXT NOT NULL DEFAULT 'NATIVE', order_id TEXT PRIMARY KEY, merchant_order_no TEXT, product_name TEXT, requested_amount_cents INTEGER, payable_amount_cents INTEGER, received_amount_cents INTEGER, currency TEXT, payment_status TEXT, checkout_status TEXT, created_at INTEGER, expires_at INTEGER); CREATE TABLE order_events(order_id TEXT,event_type TEXT,occurred_at INTEGER);",
     );
     const now = Date.parse("2026-10-01T00:00:00Z");
     const insert = db.prepare(
@@ -55,6 +55,7 @@ it("exports one snapshot while another connection commits state changes", async 
       const confirmed = (csv.match(/收款已确认/g) ?? []).length;
       const disputed = (csv.match(/收款有争议/g) ?? []).length;
       assert.equal(confirmed + disputed, 1000);
+      assert.equal((csv.match(/"原生 API","0\.00","0\.00"/g) ?? []).length, 1000);
       assert.ok(
         confirmed === 1000 || disputed === 1000,
         "mixed commits must never appear in one export",
