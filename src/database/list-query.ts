@@ -31,31 +31,17 @@ export function listKeyset(
     (!nullable && value === null)
   )
     throw new ListQueryError("分页游标无效");
-  const tie = keys.length === 1 ? keys[0]! : "(" + keys.join(", ") + ")";
-  const slots =
-    keys.length === 1 ? "?" : "(" + keys.map(() => "?").join(", ") + ")";
-  const tail = tie + " " + compare + " " + slots;
-  if (value === null)
-    return {
-      orderBy,
-      where: "(" + expression + " IS NULL AND " + tail + ")",
-      parameters: [...position.keys],
-    };
+  // A tuple comparison lets SQLite seek to the complete cursor, even when
+  // many rows share one timestamp. NULLs remain last in either direction.
+  const tuple = (columns: readonly string[]) =>
+    columns.length === 1 ? columns[0]! : "(" + columns.join(", ") + ")";
+  const columns = value === null ? keys : [expression, ...keys];
+  const seek = tuple(columns) + " " + compare + " " + tuple(columns.map(() => "?"));
   return {
     orderBy,
-    where:
-      "(" +
-      expression +
-      " " +
-      compare +
-      " ? OR (" +
-      expression +
-      " = ? AND " +
-      tail +
-      ")" +
-      (nullable ? " OR " + expression + " IS NULL" : "") +
-      ")",
-    parameters: [value, value, ...position.keys],
+    where: value === null ? `(${expression} IS NULL AND ${seek})`
+      : nullable ? `(${seek} OR ${expression} IS NULL)` : seek,
+    parameters: value === null ? [...position.keys] : [value, ...position.keys],
   };
 }
 /** instr uses literal text; percent, underscore and quotes never become LIKE patterns. */
