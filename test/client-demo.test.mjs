@@ -37,7 +37,7 @@ const origin = 'http://127.0.0.1:6190';
 const config = { siteId: 'default', clientId: 'default', keyId: apiKeyId(fingerprintApiSecret(seed)), url: origin, secret: 'pp_api_' + seed, database: ':memory:', notifyUrl: 'https://shop.example.com/webhooks/perpay' };
 const input = { merchant_order_no: 'DEMO-integration-001', amount: '0.29', product_name: '中文商品 🍵', note: '逐字节签名', confirm_real_payment: true };
 
-async function fixture(t, publicUrl = origin) {
+async function fixture(t, publicUrl = origin, apiSecret = seed) {
   const directory = mkdtempSync(join(tmpdir(), 'perpay-client-demo-'));
   let services;
   t.after(() => {
@@ -45,7 +45,7 @@ async function fixture(t, publicUrl = origin) {
     if (dirname(resolve(directory)) !== resolve(tmpdir()) || !basename(directory).startsWith('perpay-client-demo-')) throw new Error('unsafe cleanup');
     rmSync(directory, { recursive: true, force: true });
   });
-  services = await createConfiguredHttpServices({ directory, apiSecret: seed, collectionCodePayload: 'https://qr.alipay.com/demo-isolated-fixture', publicUrl });
+  services = await createConfiguredHttpServices({ directory, apiSecret, collectionCodePayload: 'https://qr.alipay.com/demo-isolated-fixture', publicUrl });
   configureTestSiteNotifications(services.sites, 'default', { enabled: true, allowed_origin: 'https://shop.example.com' });
   const demoConfig = { ...config, webhookSecret: services.sites.notificationSecret('default') };
   const health = () => ({ enabled: true, state: 'healthy', inFlight: false, lastAttemptAt: Date.now(), lastSuccessAt: Date.now(), lastErrorCode: null, consecutiveFailures: 0 });
@@ -442,6 +442,24 @@ describe('Native v2 reading and synchronization', () => {
     assert.equal(check.foreignKeyViolations, 0);
     assert.ok(check.domainViolations > 0);
     assert.equal(check.ok, false);
+  });
+
+  it('invalidates cursors even when the restored backup predates the first API key', async t => {
+    const f = await fixture(t, origin, null);
+    const { masterKey, databasePath } = f.config;
+    assert.equal(f.database.read(db => db.prepare('SELECT 1 FROM api_client_keys LIMIT 1').get()), undefined);
+    const backup = await createOperationalBackup({ dataDirectory: dirname(databasePath) });
+    f.sites.rotateSecret('default', 'api_secret', f.sites.get('default').revision, audit);
+    const cursor = f.database.read(db => nativeEvents(db, 'default', masterKey, { start: 'now', limit: 10 })).page.next_cursor;
+    const dataDirectory = join(f.directory, 'recovered');
+    mkdirSync(dataDirectory);
+    restoreOperationalBackup({ dataDirectory, backupDirectory: dirname(databasePath),
+      backupName: backup.name, expectedSha256: backup.sha256, confirmReplaceCurrentDatabase: true, masterKey });
+    const restored = await AppDatabase.open(join(dataDirectory, 'perpay.sqlite3'), { masterKey });
+    try {
+      assert.throws(() => restored.read(db => nativeEvents(db, 'default', masterKey, { cursor, limit: 10 })),
+        error => error.expired === true);
+    } finally { restored.close(); }
   });
 
   it('invalidates old merchant cursors and admin tokens after a CLI restore without browser sessions', async t => {
