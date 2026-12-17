@@ -174,6 +174,30 @@ describe('standalone PerPay caller demo', () => {
       assert.equal(store.get(no).snapshot.payment_status, 'DISPUTED'); assert.equal(store.events().length, 3);
     } finally { store.close(); }
   });
+  it('records the first signed receipt after a pull without releasing or duplicating work', async t => {
+    const { base, store } = await serverFixture(t);
+    store.prepare(payload());
+    const signed = webhook();
+    store.receivePage({ data: [signed.event], page: { has_more: true, next_cursor: 'next' } }, null);
+    const send = () => fetch(base + '/webhooks/perpay', { method: 'POST', headers: signed.headers, body: signed.bytes });
+    assert.equal(store.get(no).snapshot.notification_received_at, undefined);
+    store.apply({ ...snapshot(3, 'CONFIRMED'), checkout_status: 'EXPIRED' }, 'api');
+    assert.equal((await send()).status, 200);
+    const at = store.get(no).snapshot.notification_received_at;
+    assert.ok(at);
+    assert.equal(store.get(no).snapshot.source, 'webhook');
+    assert.equal(store.get(no).snapshot.checkout_status, 'EXPIRED');
+    assert.equal(store.get(no).snapshot.version, 3);
+    assert.equal((await send()).status, 200);
+    assert.equal(store.get(no).snapshot.notification_received_at, at);
+    assert.equal(store.events().length, 1);
+    assert.equal(store.db.prepare('SELECT state FROM fulfillment_jobs').get().state, 'SYNCING');
+    store.receivePage({ data: [webhook({ version: 4, status: 'DISPUTED' }).event],
+      page: { has_more: false, next_cursor: 'end' } }, 'next');
+    assert.equal((await send()).status, 200);
+    assert.equal(store.get(no).snapshot.notification_received_at, undefined);
+    assert.equal(store.get(no).snapshot.payment_status, 'DISPUTED');
+  });
   it('does not release an entitlement between a confirmation page and a later dispute page', () => {
     const store = new DemoStore(':memory:', origin, config.siteId);
     try {
