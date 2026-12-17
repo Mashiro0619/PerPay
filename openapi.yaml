@@ -1,7 +1,7 @@
 openapi: 3.1.1
 info:
-  title: PerPay Native API
-  version: 1.2.0
+  title: PerPay API
+  version: 2.0.0-alpha.1
   summary: Self-hosted collection-code payment and reconciliation API
   license:
     name: MIT
@@ -17,6 +17,9 @@ info:
     `Site.client_id`. Signed business requests use the current public `Site.api_client_id`
     in their client ID header. The authenticated website status returns that public value
     as `client_id` and the stable management identity as `site_id`.
+    Native v2 uses signed origin-form request targets and integer amounts in cents. Business times use
+    Unix milliseconds. Signature timestamps use Unix seconds. All responses are no-store and carry X-Request-Id.
+    GET and close requests require a zero-byte body. Reject duplicate headers, query names and JSON keys.
     Database-backed requests can return HTTP 503 with `system_not_ready` and
     `Retry-After` while the instance cannot verify its database lease.
 servers:
@@ -48,7 +51,147 @@ tags:
     description: Public application probes and authenticated instance status.
   - name: Maintenance
     description: 管理员直接创建备份、恢复备份和删除备份，查询执行进度与结果。
+  - name: Integration
+    description: 接入文档与管理员 MCP 工具。
 paths:
+  /llms.txt:
+    get:
+      tags: [Integration]
+      operationId: integrationIndex
+      summary: 不含站点数据的接入索引
+      security: []
+      responses:
+        '200':
+          description: 接入文档索引
+          content: { text/plain: { schema: { type: string } } }
+  /llms-full.txt:
+    get:
+      tags: [Integration]
+      operationId: integrationGuide
+      summary: 不含凭据的接入说明和后端验收清单
+      security: []
+      responses:
+        '200':
+          description: 公开接入说明
+          content: { text/plain: { schema: { type: string } } }
+  /mcp:
+    post:
+      tags: [Integration]
+      operationId: invokeManagementMcp
+      summary: 以管理令牌调用 MCP 工具
+      description: Streamable HTTP，单次 JSON-RPC 2.0 请求或通知。权限由令牌决定，不接受后台会话。
+      security:
+        - AdminBearer: []
+      parameters:
+        - name: MCP-Protocol-Version
+          in: header
+          schema: { type: string }
+        - name: Mcp-Method
+          in: header
+          schema: { type: string }
+        - name: Mcp-Name
+          in: header
+          schema: { type: string }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object } } }
+      responses:
+        '200':
+          description: 单条 JSON-RPC 响应
+          content: { application/json: { schema: { type: object } } }
+        '202': { description: 已接受通知 }
+        '400': { description: JSON-RPC 或协议头无效 }
+        '401': { $ref: '#/components/responses/AdminUnauthorized' }
+        '403': { $ref: '#/components/responses/AdminForbidden' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '429': { $ref: '#/components/responses/AdminRateLimited' }
+  /api/admin/v1/tokens:
+    get:
+      tags: [Admin Session]
+      operationId: listAdminTokens
+      summary: 查看管理令牌，不返回令牌或哈希
+      security:
+        - AdminSessionCookie: []
+      responses:
+        '200':
+          description: 当前管理员的令牌记录，按创建时间倒序
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { type: array, items: { $ref: '#/components/schemas/AdminToken' } }
+        '401': { $ref: '#/components/responses/AdminUnauthorized' }
+        '403': { $ref: '#/components/responses/AdminForbidden' }
+    post:
+      tags: [Admin Session]
+      operationId: createAdminToken
+      summary: 创建有期限的管理令牌，明文只返回一次
+      security:
+        - AdminSessionCookie: []
+          AdminCsrfCookie: []
+          AdminCsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/AdminOrigin'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateAdminTokenRequest' }
+      responses:
+        '201':
+          description: 请立即保存令牌。后续只能查看前缀。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [token, record]
+                    properties:
+                      token: { type: string, pattern: '^pp_adm_[A-Za-z0-9_-]{43}$' }
+                      record: { $ref: '#/components/schemas/AdminToken' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/AdminUnauthorized' }
+        '403': { $ref: '#/components/responses/FinancialWriteForbidden' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '422': { $ref: '#/components/responses/SettingsValidationFailed' }
+  /api/admin/v1/tokens/{tokenId}/actions/revoke:
+    post:
+      tags: [Admin Session]
+      operationId: revokeAdminToken
+      summary: 立即吊销管理令牌
+      security:
+        - AdminSessionCookie: []
+          AdminCsrfCookie: []
+          AdminCsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/AdminOrigin'
+        - name: tokenId
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/ResourceId' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EmptyObjectRequest' }
+      responses:
+        '204': { description: 已吊销 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/AdminUnauthorized' }
+        '403': { $ref: '#/components/responses/FinancialWriteForbidden' }
+        '404':
+          description: 管理令牌不存在
+          content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '422': { $ref: '#/components/responses/SettingsValidationFailed' }
   /api/admin/v1/audit-events:
     get:
       tags:
@@ -177,7 +320,7 @@ paths:
             type: "string"
             maxLength: 2048
       responses:
-        200:
+        "200":
           description: "Audit records and the next snapshot-bound cursor."
           headers:
             Cache-Control:
@@ -186,17 +329,17 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/AuditEventPage"
-        401:
+        "401":
           $ref: "#/components/responses/AdminUnauthorized"
-        403:
+        "403":
           $ref: "#/components/responses/FinancialWriteForbidden"
-        422:
+        "422":
           description: "Invalid or duplicate filters, unsupported parameters or a cursor belonging to a different query."
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
-        503:
+        "503":
           description: "Audit history is unavailable; no historical metadata is guessed."
           content:
             application/json:
@@ -216,7 +359,7 @@ paths:
         -
           $ref: "#/components/parameters/RequestId"
       responses:
-        200:
+        "200":
           description: "Historical filter choices and current capture health."
           headers:
             Cache-Control:
@@ -225,17 +368,17 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/AuditMetadataEnvelope"
-        401:
+        "401":
           $ref: "#/components/responses/AdminUnauthorized"
-        403:
+        "403":
           $ref: "#/components/responses/FinancialWriteForbidden"
-        422:
+        "422":
           description: "Invalid or duplicate filters, unsupported parameters or a cursor belonging to a different query."
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
-        503:
+        "503":
           description: "Audit history is unavailable; no historical metadata is guessed."
           content:
             application/json:
@@ -271,7 +414,7 @@ paths:
             type: "string"
             maxLength: 128
       responses:
-        200:
+        "200":
           description: "Safe detail for the requested audit record."
           headers:
             Cache-Control:
@@ -280,23 +423,23 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/AuditEventEnvelope"
-        401:
+        "401":
           $ref: "#/components/responses/AdminUnauthorized"
-        403:
+        "403":
           $ref: "#/components/responses/FinancialWriteForbidden"
-        404:
+        "404":
           description: "The record does not exist or activity history has expired."
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
-        422:
+        "422":
           description: "Invalid or duplicate filters, unsupported parameters or a cursor belonging to a different query."
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
-        503:
+        "503":
           description: "Audit history is unavailable; no historical metadata is guessed."
           content:
             application/json:
@@ -327,7 +470,7 @@ paths:
             schema:
               $ref: "#/components/schemas/AuditExportInput"
       responses:
-        200:
+        "200":
           description: "Complete safe CSV; the recorded audit event confirms generation, not successful download by the client."
           headers:
             Cache-Control:
@@ -339,23 +482,23 @@ paths:
             text/csv:
               schema:
                 type: "string"
-        400:
+        "400":
           $ref: "#/components/responses/BadRequest"
-        401:
+        "401":
           $ref: "#/components/responses/AdminUnauthorized"
-        403:
+        "403":
           $ref: "#/components/responses/FinancialWriteForbidden"
-        413:
+        "413":
           $ref: "#/components/responses/TooLarge"
-        415:
+        "415":
           $ref: "#/components/responses/UnsupportedMediaType"
-        422:
+        "422":
           description: "Invalid or duplicate filters, unsupported parameters or a cursor belonging to a different query."
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
-        503:
+        "503":
           description: "Audit history is unavailable; no historical metadata is guessed."
           content:
             application/json:
@@ -367,11 +510,14 @@ paths:
         - Admin Settings
       operationId: listAlipayAccounts
       summary: 列出支付宝收款账号
+      x-perpay-token-scope: read
       security:
+        - AdminBearer: []
         - AdminSessionCookie: []
       parameters:
         - $ref: "#/components/parameters/RequestId"
       responses:
+        '429': { $ref: '#/components/responses/AdminRateLimited' }
         "200":
           description: 列出支付宝收款账号
           headers:
@@ -1087,11 +1233,14 @@ paths:
       tags: [System]
       operationId: getAdministratorSystemStatus
       summary: Read instance health and unresolved operational counts
+      x-perpay-token-scope: read
       security:
+        - AdminBearer: []
         - AdminSessionCookie: []
       parameters:
         - $ref: '#/components/parameters/RequestId'
       responses:
+        '429': { $ref: '#/components/responses/AdminRateLimited' }
         '200':
           description: >-
             System status, including backup health, ledger conflicts, and financial exceptions
@@ -1459,7 +1608,9 @@ paths:
         Counts the complete ACTIVE reminder view before pagination, without date or keyword
         filtering. Site scope includes only explicitly owned order reminders; shared conflicts
         and unallocated exceptions remain global. Read failures return an error, never a zero count.
+      x-perpay-token-scope: read
       security:
+        - AdminBearer: []
         - AdminSessionCookie: []
       parameters:
         - $ref: '#/components/parameters/RequestId'
@@ -1469,6 +1620,7 @@ paths:
           description: "Omit for global totals; otherwise pass one or more comma-separated site client IDs (max 100) matching the reminder list scope."
           schema: { type: string, minLength: 1, maxLength: 6500 }
       responses:
+        '429': { $ref: '#/components/responses/AdminRateLimited' }
         '200':
           description: Current actionable reminder totals
           content:
@@ -2176,6 +2328,8 @@ paths:
         CSV uses a UTF-8 BOM, CRLF, quoted cells and spreadsheet formula protection. Fixed fields are merchant
         number, internal ID, product, original/payable/received amounts (two decimals, null received is blank),
         currency, current payment and checkout status, creation time, latest PAYMENT_CONFIRMED time (Beijing).
+        After the site and account columns, export order origin, payable minus original, and received minus
+        payable in CNY. The last field is blank until a payment has been recorded.
         Disputed orders retain historical confirmation times; these are not provider transaction timestamps.
         No notes, notification payloads, keys or checkout capability links are included.
       x-perpay-requires-same-origin: true
@@ -2231,7 +2385,9 @@ paths:
         New cursors bind the normalized keyword, sort and both status filters; old cursors are accepted
         only with their original default query. Lists remain live, not database snapshots. Checkout tokens,
         token digests, idempotency digests, request fingerprints, and secrets are never returned.
+      x-perpay-token-scope: read
       security:
+        - AdminBearer: []
         - AdminSessionCookie: []
       parameters:
         - name: alipay_account_id
@@ -2286,6 +2442,7 @@ paths:
             maxLength: 2048
             pattern: '^[A-Za-z0-9_-]+$'
       responses:
+        '429': { $ref: '#/components/responses/AdminRateLimited' }
         '200':
           description: Filtered administrator order page
           content:
@@ -2300,12 +2457,15 @@ paths:
       operationId: getAdministratorOrder
       summary: Read one order by its internal identifier
       description: Returns sanitized order facts, its notification target, and immutable event history.
+      x-perpay-token-scope: read
       security:
+        - AdminBearer: []
         - AdminSessionCookie: []
       parameters:
         - $ref: '#/components/parameters/RequestId'
         - $ref: '#/components/parameters/OrderId'
       responses:
+        '429': { $ref: '#/components/responses/AdminRateLimited' }
         '200':
           description: Sanitized order detail and immutable event history
           content:
@@ -3067,7 +3227,9 @@ paths:
         next_attempt_at is null outside PENDING/RETRY_WAIT, matching the returned projection.
         New cursors bind keyword, sort and status; old cursors work only with the original default query.
         This is a live list, not a database snapshot.
+      x-perpay-token-scope: read
       security:
+        - AdminBearer: []
         - AdminSessionCookie: []
       parameters:
         - name: api_client_id
@@ -3130,12 +3292,15 @@ paths:
       tags: [Notifications]
       operationId: getWebhookDelivery
       summary: Read one notification delivery
+      x-perpay-token-scope: read
       security:
+        - AdminBearer: []
         - AdminSessionCookie: []
       parameters:
         - $ref: '#/components/parameters/RequestId'
         - $ref: '#/components/parameters/WebhookDeliveryId'
       responses:
+        '429': { $ref: '#/components/responses/AdminRateLimited' }
         '200':
           description: Delivery, immutable event, and target details
           content:
@@ -3153,12 +3318,15 @@ paths:
       description: |
         Returns at most 100 attempts in attempt-number order. The internal delivery lease token
         is deliberately excluded from every HTTP projection.
+      x-perpay-token-scope: read
       security:
+        - AdminBearer: []
         - AdminSessionCookie: []
       parameters:
         - $ref: '#/components/parameters/RequestId'
         - $ref: '#/components/parameters/WebhookDeliveryId'
       responses:
+        '429': { $ref: '#/components/responses/AdminRateLimited' }
         '200':
           description: Delivery attempts and diagnostic evidence
           content:
@@ -3239,13 +3407,15 @@ paths:
         delivery. Non-latest deliveries, non-`RETRY_WAIT` deliveries, disabled notifications,
         inactive target origins, and revoked payment confirmations return HTTP 409.
       x-perpay-requires-same-origin: true
+      x-perpay-token-scope: operate
       security:
+        - AdminBearer: []
         - AdminSessionCookie: []
           AdminCsrfCookie: []
           AdminCsrfHeader: []
       parameters:
         - $ref: '#/components/parameters/RequestId'
-        - $ref: '#/components/parameters/AdminOrigin'
+        - $ref: '#/components/parameters/AdminOriginOrBearer'
         - $ref: '#/components/parameters/WebhookDeliveryId'
       requestBody:
         required: true
@@ -3254,6 +3424,7 @@ paths:
             schema:
               $ref: '#/components/schemas/WebhookRetryRequest'
       responses:
+        '429': { $ref: '#/components/responses/AdminRateLimited' }
         '202':
           description: The waiting delivery was leased for an immediate retry attempt
           content:
@@ -3349,191 +3520,337 @@ paths:
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
         '422': { $ref: '#/components/responses/ValidationFailed' }
         '503': { $ref: '#/components/responses/WebhookUnavailable' }
-  /api/v1/orders:
+  /api/v2/system/status:
+    parameters:
+      - $ref: '#/components/parameters/NativeApiClientId'
+      - $ref: '#/components/parameters/NativeApiKeyId'
+      - $ref: '#/components/parameters/NativeApiTimestamp'
+      - $ref: '#/components/parameters/NativeApiNonce'
+    get:
+      tags: [Orders]
+      security: [{ nativeHmac: [] }]
+      operationId: getSystemStatus
+      summary: 检查本站接入状态
+      description: 就绪只说明本站接单条件。通知是否真正接收要在商户端核对。
+      responses:
+        '200':
+          description: 本站状态，包括尚未就绪的原因。
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NativeSystemStatusResult' }
+              example:
+                data:
+                  site_id: "site_demo"
+                  client_id: "shop_demo"
+                  status: "ready"
+                  accepting_orders: true
+                  notifications_enabled: true
+                  order_ttl_seconds: 300
+                  channels: ["alipay"]
+                  code: null
+        '400': { $ref: '#/components/responses/NativeBadRequest' }
+        '401': { $ref: '#/components/responses/NativeUnauthorized' }
+        '409': { $ref: '#/components/responses/NativeConflict' }
+        '413': { $ref: '#/components/responses/NativeTooLarge' }
+        '429': { $ref: '#/components/responses/NativeRateLimited' }
+        '503': { $ref: '#/components/responses/NativeUnavailable' }
+        'default': { $ref: '#/components/responses/NativeUnexpected' }
+
+  /api/v2/orders:
+    parameters:
+      - $ref: '#/components/parameters/NativeApiClientId'
+      - $ref: '#/components/parameters/NativeApiKeyId'
+      - $ref: '#/components/parameters/NativeApiTimestamp'
+      - $ref: '#/components/parameters/NativeApiNonce'
     post:
       tags: [Orders]
+      security: [{ nativeHmac: [] }]
       operationId: createOrder
-      summary: Create or replay an idempotent order
+      summary: 创建或找回订单
       description: |
-        The idempotency key is part of the signed JSON body. An exact replay returns
-        the original order with HTTP 200. Reusing the key for different request data
-        returns HTTP 409. `notify_url` and `return_url`, when present, are immutable and participate in
-        idempotency matching. New orders require notification delivery to be enabled and
-        the URL to be under the currently configured allowed HTTPS origin. A historical
-        exact replay still returns the original order after notifications are disabled or
-        the allowed origin changes; the current configuration is not used to rewrite it. No new
-        order is accepted unless collection and automatic reconciliation both have a sufficiently
-        recent successful run.
-      security:
-        - ApiClientId: []
-          ApiTimestamp: []
-          ApiNonce: []
-          ApiSignatureVersion: []
-          ApiSignature: []
-      parameters:
-        - $ref: '#/components/parameters/RequestId'
+        同站同单号、同幂等键和相同业务内容重试，返回原单当前状态。不会重新分配金额或延长有效期。
+        同键异参或同号异键返回 409。结果未知时先按原单号查单。
       requestBody:
         required: true
         content:
           application/json:
-            schema:
-              $ref: '#/components/schemas/CreateOrderRequest'
+            schema: { $ref: '#/components/schemas/NativeCreateOrder' }
+            example:
+              merchant_order_no: "SHOP.801-001"
+              idempotency_key: "pay.SHOP.801-001"
+              amount_cents: 8000
+              product_name: "月度订阅 ☕ / A&B"
+              notify_url: "https://shop.example.test/hooks/perpay"
+              return_url: "https://shop.example.test/orders/801"
+              metadata:
+                plan: "monthly"
+                region: "华东"
+                coupon: "A+B / 30%"
       responses:
         '201':
-          description: Order created
-          headers:
-            Location:
-              schema: { type: string }
+          description: 新订单。仅开放且未付款时返回有效的收银台入口。
           content:
             application/json:
-              schema:
-                $ref: '#/components/schemas/OrderEnvelope'
-        '200':
-          description: Exact idempotent replay
-          headers:
-            Location:
-              schema: { type: string }
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OrderEnvelope'
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '409': { $ref: '#/components/responses/Conflict' }
-        '413': { $ref: '#/components/responses/TooLarge' }
-        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
-        '422': { $ref: '#/components/responses/OrderValidationFailed' }
-        '429': { $ref: '#/components/responses/RateLimited' }
-        '503': { $ref: '#/components/responses/Unavailable' }
-  /api/v1/orders/by-merchant-no/{merchantOrderNo}:
+              schema: { $ref: '#/components/schemas/NativeOrderResult' }
+              example:
+                data:
+                  site_id: "site_demo"
+                  order_id: "0e1c5b30-c44e-49fe-87af-000000000001"
+                  merchant_order_no: "SHOP.801-001"
+                  product_name: "月度订阅 ☕ / A&B"
+                  note: null
+                  currency: "CNY"
+                  payment_channel: "alipay"
+                  requested_amount_cents: 8000
+                  payable_amount_cents: 7999
+                  received_amount_cents: null
+                  metadata:
+                    plan: "monthly"
+                    region: "华东"
+                    coupon: "A+B / 30%"
+                  payment_status: "UNPAID"
+                  payment_basis: "NONE"
+                  refund_status: "NONE"
+                  order_version: 1
+                  confirmed_by_operation_id: null
+                  paid_at_ms: null
+                  paid_at_precision_ms: null
+                  alipay_order_no: null
+                  created_at_ms: 1794394299000
+                  updated_at_ms: 1794394299000
+                  checkout:
+                    status: "OPEN"
+                    expires_at_ms: 1794394599000
+                    closed_at_ms: null
+                    checkout_url: "https://pay.example.test/checkout/pct1_BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ"
+        '200': { $ref: '#/components/responses/NativeCurrentOrder' }
+        '400': { $ref: '#/components/responses/NativeBadRequest' }
+        '401': { $ref: '#/components/responses/NativeUnauthorized' }
+        '409': { $ref: '#/components/responses/NativeConflict' }
+        '413': { $ref: '#/components/responses/NativeTooLarge' }
+        '415': { $ref: '#/components/responses/NativeUnsupportedMedia' }
+        '422': { $ref: '#/components/responses/NativeInvalidField' }
+        '429': { $ref: '#/components/responses/NativeRateLimited' }
+        '503': { $ref: '#/components/responses/NativeUnavailable' }
+        'default': { $ref: '#/components/responses/NativeUnexpected' }
     get:
       tags: [Orders]
-      operationId: getOrderByMerchantNumber
-      summary: Get an order by merchant order number
-      security:
-        - ApiClientId: []
-          ApiTimestamp: []
-          ApiNonce: []
-          ApiSignatureVersion: []
-          ApiSignature: []
+      security: [{ nativeHmac: [] }]
+      operationId: listOrders
+      summary: 查找订单
+      description: 按创建时间和订单 ID 降序。时间区间左闭右开。摘要不带收银台入口，履约前按单查详情。
       parameters:
-        - $ref: '#/components/parameters/RequestId'
-        - name: merchantOrderNo
-          in: path
-          required: true
-          schema:
-            $ref: '#/components/schemas/MerchantOrderNumber'
+        - $ref: '#/components/parameters/NativeLimit'
+        - $ref: '#/components/parameters/NativeCursor'
+        - name: payment_status
+          in: query
+          schema: { type: string, enum: [UNPAID, CONFIRMED, DISPUTED] }
+        - name: created_from_ms
+          in: query
+          schema: { $ref: '#/components/schemas/NativeTimeMs' }
+        - name: created_before_ms
+          in: query
+          schema: { $ref: '#/components/schemas/NativeTimeMs' }
       responses:
         '200':
-          description: Order projection
+          description: 末页的 next_cursor 为 null。
           content:
             application/json:
-              schema:
-                $ref: '#/components/schemas/OrderEnvelope'
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '404': { $ref: '#/components/responses/NotFound' }
-        '409': { $ref: '#/components/responses/Conflict' }
-        '413': { $ref: '#/components/responses/TooLarge' }
-        '429': { $ref: '#/components/responses/RateLimited' }
-        '503': { $ref: '#/components/responses/Unavailable' }
-  /api/v1/orders/{orderId}:
+              schema: { $ref: '#/components/schemas/NativeOrdersPage' }
+              example:
+                data:
+                  - site_id: site_demo
+                    order_id: 0e1c5b30-c44e-49fe-87af-000000000001
+                    merchant_order_no: SHOP.801-001
+                    currency: CNY
+                    requested_amount_cents: 8000
+                    payable_amount_cents: 7999
+                    received_amount_cents: 7999
+                    payment_status: CONFIRMED
+                    order_version: 4
+                    created_at_ms: 1794394299000
+                page: { has_more: false, next_cursor: null }
+        '400': { $ref: '#/components/responses/NativeBadRequest' }
+        '401': { $ref: '#/components/responses/NativeUnauthorized' }
+        '409': { $ref: '#/components/responses/NativeConflict' }
+        '410': { $ref: '#/components/responses/NativeCursorExpired' }
+        '413': { $ref: '#/components/responses/NativeTooLarge' }
+        '422': { $ref: '#/components/responses/NativeInvalidField' }
+        '429': { $ref: '#/components/responses/NativeRateLimited' }
+        '503': { $ref: '#/components/responses/NativeUnavailable' }
+        'default': { $ref: '#/components/responses/NativeUnexpected' }
+
+  /api/v2/orders/{orderId}:
+    parameters:
+      - $ref: '#/components/parameters/NativeApiClientId'
+      - $ref: '#/components/parameters/NativeApiKeyId'
+      - $ref: '#/components/parameters/NativeApiTimestamp'
+      - $ref: '#/components/parameters/NativeApiNonce'
+      - $ref: '#/components/parameters/NativeOrderId'
     get:
       tags: [Orders]
-      operationId: getOrder
-      summary: Get an order by internal order ID
-      security:
-        - ApiClientId: []
-          ApiTimestamp: []
-          ApiNonce: []
-          ApiSignatureVersion: []
-          ApiSignature: []
-      parameters:
-        - $ref: '#/components/parameters/RequestId'
-        - $ref: '#/components/parameters/OrderId'
+      security: [{ nativeHmac: [] }]
+      operationId: getOrderById
+      summary: 按订单 ID 查单
+      description: 返回本站订单的当前状态。按 order_version 与回调和补拉的快照比较。
       responses:
-        '200':
-          description: Order projection
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OrderEnvelope'
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '404': { $ref: '#/components/responses/NotFound' }
-        '409': { $ref: '#/components/responses/Conflict' }
-        '413': { $ref: '#/components/responses/TooLarge' }
-        '429': { $ref: '#/components/responses/RateLimited' }
-        '503': { $ref: '#/components/responses/Unavailable' }
-  /api/v1/orders/{orderId}/actions/close:
+        '200': { $ref: '#/components/responses/NativeCurrentOrder' }
+        '400': { $ref: '#/components/responses/NativeBadRequest' }
+        '401': { $ref: '#/components/responses/NativeUnauthorized' }
+        '404': { $ref: '#/components/responses/NativeNotFound' }
+        '409': { $ref: '#/components/responses/NativeConflict' }
+        '413': { $ref: '#/components/responses/NativeTooLarge' }
+        '422': { $ref: '#/components/responses/NativeInvalidField' }
+        '429': { $ref: '#/components/responses/NativeRateLimited' }
+        '503': { $ref: '#/components/responses/NativeUnavailable' }
+        'default': { $ref: '#/components/responses/NativeUnexpected' }
+  /api/v2/orders/{orderId}/actions/close:
+    parameters:
+      - $ref: '#/components/parameters/NativeApiClientId'
+      - $ref: '#/components/parameters/NativeApiKeyId'
+      - $ref: '#/components/parameters/NativeApiTimestamp'
+      - $ref: '#/components/parameters/NativeApiNonce'
+      - $ref: '#/components/parameters/NativeOrderId'
     post:
       tags: [Orders]
-      operationId: closeOrder
-      summary: Close an open checkout
-      description: "Accepts an empty request body or an empty JSON object `{}` (with `Content-Type: application/json`). Repeated calls return the current state (with expired checkouts refreshed to EXPIRED)."
-      security:
-        - ApiClientId: []
-          ApiTimestamp: []
-          ApiNonce: []
-          ApiSignatureVersion: []
-          ApiSignature: []
-      parameters:
-        - $ref: '#/components/parameters/RequestId'
-        - $ref: '#/components/parameters/OrderId'
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/EmptyObjectRequest'
+      security: [{ nativeHmac: [] }]
+      operationId: closeOrderById
+      summary: 按订单 ID 关单
+      description: 零字节正文。已确认或有争议优先返回 409。未付款且已关闭或已过期则返回现状。
       responses:
-        '200':
-          description: Current order projection
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OrderEnvelope'
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '404': { $ref: '#/components/responses/NotFound' }
-        '409': { $ref: '#/components/responses/Conflict' }
-        '413': { $ref: '#/components/responses/TooLarge' }
-        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
-        '422': { $ref: '#/components/responses/ValidationFailed' }
-        '429': { $ref: '#/components/responses/RateLimited' }
-        '503': { $ref: '#/components/responses/Unavailable' }
-  /api/v1/events/{eventId}:
+        '200': { $ref: '#/components/responses/NativeClosedOrder' }
+        '400': { $ref: '#/components/responses/NativeBadRequest' }
+        '401': { $ref: '#/components/responses/NativeUnauthorized' }
+        '404': { $ref: '#/components/responses/NativeNotFound' }
+        '409': { $ref: '#/components/responses/NativeCloseConflict' }
+        '413': { $ref: '#/components/responses/NativeTooLarge' }
+        '422': { $ref: '#/components/responses/NativeInvalidField' }
+        '429': { $ref: '#/components/responses/NativeRateLimited' }
+        '503': { $ref: '#/components/responses/NativeUnavailable' }
+        'default': { $ref: '#/components/responses/NativeUnexpected' }
+
+  /api/v2/orders/by-merchant-no/{merchantOrderNo}:
+    parameters:
+      - $ref: '#/components/parameters/NativeApiClientId'
+      - $ref: '#/components/parameters/NativeApiKeyId'
+      - $ref: '#/components/parameters/NativeApiTimestamp'
+      - $ref: '#/components/parameters/NativeApiNonce'
+      - $ref: '#/components/parameters/NativeMerchantOrderNo'
     get:
-      tags: [Notifications]
-      operationId: getWebhookEvent
-      summary: Read an immutable notification event
-      description: |
-        The event must belong to an order owned by the signed API client. A malformed, unknown,
-        or differently owned identifier returns the same HTTP 404 response. The full canonical
-        request target and the SHA-256 digest of an empty body participate in request HMAC.
-      security:
-        - ApiClientId: []
-          ApiTimestamp: []
-          ApiNonce: []
-          ApiSignatureVersion: []
-          ApiSignature: []
-      parameters:
-        - $ref: '#/components/parameters/RequestId'
-        - $ref: '#/components/parameters/WebhookEventId'
+      tags: [Orders]
+      security: [{ nativeHmac: [] }]
+      operationId: getOrderByMerchantNo
+      summary: 按商户单号查单
+      description: 返回本站订单的当前状态。按 order_version 与回调和补拉的快照比较。
+      responses:
+        '200': { $ref: '#/components/responses/NativeCurrentOrder' }
+        '400': { $ref: '#/components/responses/NativeBadRequest' }
+        '401': { $ref: '#/components/responses/NativeUnauthorized' }
+        '404': { $ref: '#/components/responses/NativeNotFound' }
+        '409': { $ref: '#/components/responses/NativeConflict' }
+        '413': { $ref: '#/components/responses/NativeTooLarge' }
+        '422': { $ref: '#/components/responses/NativeInvalidField' }
+        '429': { $ref: '#/components/responses/NativeRateLimited' }
+        '503': { $ref: '#/components/responses/NativeUnavailable' }
+        'default': { $ref: '#/components/responses/NativeUnexpected' }
+  /api/v2/orders/by-merchant-no/{merchantOrderNo}/actions/close:
+    parameters:
+      - $ref: '#/components/parameters/NativeApiClientId'
+      - $ref: '#/components/parameters/NativeApiKeyId'
+      - $ref: '#/components/parameters/NativeApiTimestamp'
+      - $ref: '#/components/parameters/NativeApiNonce'
+      - $ref: '#/components/parameters/NativeMerchantOrderNo'
+    post:
+      tags: [Orders]
+      security: [{ nativeHmac: [] }]
+      operationId: closeOrderByMerchantNo
+      summary: 按商户单号关单
+      description: 零字节正文。已确认或有争议优先返回 409。未付款且已关闭或已过期则返回现状。
+      responses:
+        '200': { $ref: '#/components/responses/NativeClosedOrder' }
+        '400': { $ref: '#/components/responses/NativeBadRequest' }
+        '401': { $ref: '#/components/responses/NativeUnauthorized' }
+        '404': { $ref: '#/components/responses/NativeNotFound' }
+        '409': { $ref: '#/components/responses/NativeCloseConflict' }
+        '413': { $ref: '#/components/responses/NativeTooLarge' }
+        '422': { $ref: '#/components/responses/NativeInvalidField' }
+        '429': { $ref: '#/components/responses/NativeRateLimited' }
+        '503': { $ref: '#/components/responses/NativeUnavailable' }
+        'default': { $ref: '#/components/responses/NativeUnexpected' }
+
+  /api/v2/events/{eventId}:
+    parameters:
+      - $ref: '#/components/parameters/NativeApiClientId'
+      - $ref: '#/components/parameters/NativeApiKeyId'
+      - $ref: '#/components/parameters/NativeApiTimestamp'
+      - $ref: '#/components/parameters/NativeApiNonce'
+      - $ref: '#/components/parameters/NativeEventId'
+    get:
+      tags: [Orders]
+      security: [{ nativeHmac: [] }]
+      operationId: getEvent
+      summary: 查询事件快照
+      description: 查询当时的事实，不触发投递。当前能否履约以最新订单为准。
       responses:
         '200':
-          description: Immutable event, parsed payload, and fingerprint of the persisted payload bytes
+          description: 与回调使用同一份业务事件。
           content:
             application/json:
-              schema:
-                $ref: '#/components/schemas/WebhookEventEnvelope'
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '404': { $ref: '#/components/responses/WebhookEventNotFound' }
-        '409': { $ref: '#/components/responses/Conflict' }
-        '413': { $ref: '#/components/responses/TooLarge' }
-        '429': { $ref: '#/components/responses/RateLimited' }
-        '503': { $ref: '#/components/responses/WebhookUnavailable' }
+              schema: { $ref: '#/components/schemas/NativeEventResult' }
+        '400': { $ref: '#/components/responses/NativeBadRequest' }
+        '401': { $ref: '#/components/responses/NativeUnauthorized' }
+        '404': { $ref: '#/components/responses/NativeNotFound' }
+        '409': { $ref: '#/components/responses/NativeConflict' }
+        '413': { $ref: '#/components/responses/NativeTooLarge' }
+        '422': { $ref: '#/components/responses/NativeInvalidField' }
+        '429': { $ref: '#/components/responses/NativeRateLimited' }
+        '503': { $ref: '#/components/responses/NativeUnavailable' }
+        'default': { $ref: '#/components/responses/NativeUnexpected' }
+
+  /api/v2/events:
+    parameters:
+      - $ref: '#/components/parameters/NativeApiClientId'
+      - $ref: '#/components/parameters/NativeApiKeyId'
+      - $ref: '#/components/parameters/NativeApiTimestamp'
+      - $ref: '#/components/parameters/NativeApiNonce'
+    get:
+      tags: [Orders]
+      security: [{ nativeHmac: [] }]
+      operationId: listEvents
+      summary: 补拉确认和撤销事件
+      description: |
+        无参数时从可见历史起点按写入顺序读取。只含本站原生业务事件，无回调地址的订单也包括在内。
+        每批使用固定的写入上界。最后一页和空页也返回下一轮游标。整页持久保存后才能推进游标。
+        撤销后仍可读到原确认，不能据此重发权益。关单、退款登记和诊断不产生收款事件。
+      parameters:
+        - $ref: '#/components/parameters/NativeLimit'
+        - $ref: '#/components/parameters/NativeCursor'
+        - name: order_id
+          in: query
+          schema: { $ref: '#/components/schemas/NativeResourceId' }
+        - name: start
+          in: query
+          description: 仅首次使用，不能同时提供 cursor。返回空页和当前起点。
+          schema: { type: string, enum: [now] }
+      responses:
+        '200':
+          description: has_more 为 true 时立即续读，否则保存游标用于下一轮。
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NativeEventsPage' }
+              example:
+                data: []
+                page: { has_more: false, next_cursor: example_cursor_only }
+        '400': { $ref: '#/components/responses/NativeBadRequest' }
+        '401': { $ref: '#/components/responses/NativeUnauthorized' }
+        '409': { $ref: '#/components/responses/NativeConflict' }
+        '410': { $ref: '#/components/responses/NativeCursorExpired' }
+        '413': { $ref: '#/components/responses/NativeTooLarge' }
+        '422': { $ref: '#/components/responses/NativeInvalidField' }
+        '429': { $ref: '#/components/responses/NativeRateLimited' }
+        '503': { $ref: '#/components/responses/NativeUnavailable' }
+        'default': { $ref: '#/components/responses/NativeUnexpected' }
+
   /api/public/v1/checkouts/{token}/check:
     post:
       tags: [Checkout]
@@ -3789,47 +4106,15 @@ paths:
           description: Report accepted and discarded
         '429':
           description: Reporting rate limit exceeded
-  /api/v1/system/status:
-    get:
-      tags:
-        - System
-      operationId: getSystemStatus
-      summary: Read authenticated site readiness status
-      security:
-        - ApiClientId: []
-          ApiTimestamp: []
-          ApiNonce: []
-          ApiSignatureVersion: []
-          ApiSignature: []
-      parameters:
-        - $ref: "#/components/parameters/RequestId"
-      responses:
-        "200":
-          description: Site-scoped order admission and native webhook readiness status
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/SiteSystemStatusEnvelope"
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "409":
-          $ref: "#/components/responses/Conflict"
-        "413":
-          $ref: "#/components/responses/TooLarge"
-        "429":
-          $ref: "#/components/responses/RateLimited"
-        "503":
-          $ref: "#/components/responses/Unavailable"
-
   /api/admin/v1/sites:
     get:
       tags:
         - Admin Settings
       operationId: listSites
       summary: "List business sites"
+      x-perpay-token-scope: read
       security:
+        - AdminBearer: []
         - AdminSessionCookie: []
       parameters:
         - $ref: "#/components/parameters/RequestId"
@@ -3851,6 +4136,7 @@ paths:
             type: string
             maxLength: 128
       responses:
+        '429': { $ref: '#/components/responses/AdminRateLimited' }
         "200":
           description: "List business sites"
           headers:
@@ -3888,14 +4174,17 @@ paths:
       operationId: createSite
       summary: "Create a business site"
       description: "Optionally choose the initial public client_id at creation. Omission generates an ID. IDs are case-sensitive. The response client_id is the stable management identity, while api_client_id is the current public ID used for request signing. Existing or deleted identities and historical aliases cannot be reused. A collision returns 409 site_client_id_conflict with error.fields.client_id. Retrying a creation operation requires the same ID selection and configuration."
+      x-perpay-token-scope: operate
       security:
+        - AdminBearer: []
         - AdminSessionCookie: []
           AdminCsrfCookie: []
           AdminCsrfHeader: []
       parameters:
         - $ref: "#/components/parameters/RequestId"
-        - $ref: "#/components/parameters/AdminOrigin"
+        - $ref: "#/components/parameters/AdminOriginOrBearer"
       responses:
+        '429': { $ref: '#/components/responses/AdminRateLimited' }
         "201":
           description: "Create a business site"
           headers:
@@ -3927,7 +4216,9 @@ paths:
         - Admin Settings
       operationId: getSite
       summary: "Read a business site"
+      x-perpay-token-scope: read
       security:
+        - AdminBearer: []
         - AdminSessionCookie: []
       parameters:
         - $ref: "#/components/parameters/RequestId"
@@ -3939,6 +4230,7 @@ paths:
             pattern: ^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$
             description: Stable management identity returned as Site.client_id, retained when the public API client ID changes.
       responses:
+        '429': { $ref: '#/components/responses/AdminRateLimited' }
         "200":
           description: "Read a business site"
           headers:
@@ -3975,18 +4267,21 @@ paths:
         - Admin Settings
       operationId: updateSite
       summary: "Update a business site"
-      security: &a20
+      x-perpay-token-scope: operate
+      security:
+        - AdminBearer: []
         - AdminSessionCookie: []
           AdminCsrfCookie: []
           AdminCsrfHeader: []
       parameters:
         - $ref: "#/components/parameters/RequestId"
-        - $ref: "#/components/parameters/AdminOrigin"
+        - $ref: "#/components/parameters/AdminOriginOrBearer"
         - name: clientId
           in: path
           required: true
           schema: *a10
       responses:
+        '429': { $ref: '#/components/responses/AdminRateLimited' }
         "200":
           description: "Update a business site"
           headers:
@@ -4017,7 +4312,10 @@ paths:
         - Admin Settings
       operationId: deleteSite
       summary: "Delete an empty business site"
-      security: *a20
+      security:
+        - AdminSessionCookie: []
+          AdminCsrfCookie: []
+          AdminCsrfHeader: []
       parameters:
         - $ref: "#/components/parameters/RequestId"
         - $ref: "#/components/parameters/AdminOrigin"
@@ -4590,11 +4888,14 @@ paths:
         - Admin Settings
       operationId: getSiteDefaults
       summary: "Read site creation defaults"
+      x-perpay-token-scope: read
       security:
+        - AdminBearer: []
         - AdminSessionCookie: []
       parameters:
         - $ref: "#/components/parameters/RequestId"
       responses:
+        '429': { $ref: '#/components/responses/AdminRateLimited' }
         "200":
           description: "Read site creation defaults"
           headers:
@@ -4670,7 +4971,9 @@ paths:
         - Admin Settings
       operationId: getSiteEpay
       summary: Read website EasyPay configuration
+      x-perpay-token-scope: read
       security:
+        - AdminBearer: []
         - AdminSessionCookie: []
       parameters:
         - $ref: "#/components/parameters/RequestId"
@@ -4681,6 +4984,7 @@ paths:
             type: string
             pattern: ^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$
       responses:
+        '429': { $ref: '#/components/responses/AdminRateLimited' }
         "200":
           description: Read website EasyPay configuration
           headers:
@@ -4707,13 +5011,15 @@ paths:
         - Admin Settings
       operationId: updateSiteEpay
       summary: Update website EasyPay configuration
+      x-perpay-token-scope: operate
       security:
+        - AdminBearer: []
         - AdminSessionCookie: []
           AdminCsrfCookie: []
           AdminCsrfHeader: []
       parameters:
         - $ref: "#/components/parameters/RequestId"
-        - $ref: "#/components/parameters/AdminOrigin"
+        - $ref: "#/components/parameters/AdminOriginOrBearer"
         - name: clientId
           in: path
           required: true
@@ -4728,6 +5034,7 @@ paths:
             schema:
               $ref: "#/components/schemas/UpdateSiteEpayRequest"
       responses:
+        '429': { $ref: '#/components/responses/AdminRateLimited' }
         "200":
           description: Update website EasyPay configuration
           headers:
@@ -4765,13 +5072,15 @@ paths:
         - Admin Settings
       operationId: viewSiteEpayV1Secret
       summary: Reveal an EasyPay credential
+      x-perpay-token-scope: secrets
       security:
+        - AdminBearer: []
         - AdminSessionCookie: []
           AdminCsrfCookie: []
           AdminCsrfHeader: []
       parameters:
         - $ref: "#/components/parameters/RequestId"
-        - $ref: "#/components/parameters/AdminOrigin"
+        - $ref: "#/components/parameters/AdminOriginOrBearer"
         - name: clientId
           in: path
           required: true
@@ -4786,6 +5095,7 @@ paths:
             schema:
               $ref: "#/components/schemas/EmptyObjectRequest"
       responses:
+        '429': { $ref: '#/components/responses/AdminRateLimited' }
         "200":
           description: Reveal an EasyPay credential
           headers:
@@ -4823,13 +5133,15 @@ paths:
         - Admin Settings
       operationId: rotateSiteEpayV1Secret
       summary: Generate or rotate an EasyPay credential
+      x-perpay-token-scope: secrets
       security:
+        - AdminBearer: []
         - AdminSessionCookie: []
           AdminCsrfCookie: []
           AdminCsrfHeader: []
       parameters:
         - $ref: "#/components/parameters/RequestId"
-        - $ref: "#/components/parameters/AdminOrigin"
+        - $ref: "#/components/parameters/AdminOriginOrBearer"
         - name: clientId
           in: path
           required: true
@@ -4844,6 +5156,7 @@ paths:
             schema:
               $ref: "#/components/schemas/SettingsRevisionRequest"
       responses:
+        '429': { $ref: '#/components/responses/AdminRateLimited' }
         "200":
           description: Generate or rotate an EasyPay credential
           headers:
@@ -4881,13 +5194,15 @@ paths:
         - Admin Settings
       operationId: viewSiteEpayMerchantSecret
       summary: Reveal an EasyPay credential
+      x-perpay-token-scope: secrets
       security:
+        - AdminBearer: []
         - AdminSessionCookie: []
           AdminCsrfCookie: []
           AdminCsrfHeader: []
       parameters:
         - $ref: "#/components/parameters/RequestId"
-        - $ref: "#/components/parameters/AdminOrigin"
+        - $ref: "#/components/parameters/AdminOriginOrBearer"
         - name: clientId
           in: path
           required: true
@@ -4902,6 +5217,7 @@ paths:
             schema:
               $ref: "#/components/schemas/EmptyObjectRequest"
       responses:
+        '429': { $ref: '#/components/responses/AdminRateLimited' }
         "200":
           description: Reveal an EasyPay credential
           headers:
@@ -4939,13 +5255,15 @@ paths:
         - Admin Settings
       operationId: rotateSiteEpayMerchantSecret
       summary: Generate or rotate an EasyPay credential
+      x-perpay-token-scope: secrets
       security:
+        - AdminBearer: []
         - AdminSessionCookie: []
           AdminCsrfCookie: []
           AdminCsrfHeader: []
       parameters:
         - $ref: "#/components/parameters/RequestId"
-        - $ref: "#/components/parameters/AdminOrigin"
+        - $ref: "#/components/parameters/AdminOriginOrBearer"
         - name: clientId
           in: path
           required: true
@@ -4960,6 +5278,7 @@ paths:
             schema:
               $ref: "#/components/schemas/SettingsRevisionRequest"
       responses:
+        '429': { $ref: '#/components/responses/AdminRateLimited' }
         "200":
           description: Generate or rotate an EasyPay credential
           headers:
@@ -4997,13 +5316,15 @@ paths:
         - Admin Settings
       operationId: viewSiteEpayPlatformSecret
       summary: Reveal an EasyPay credential
+      x-perpay-token-scope: secrets
       security:
+        - AdminBearer: []
         - AdminSessionCookie: []
           AdminCsrfCookie: []
           AdminCsrfHeader: []
       parameters:
         - $ref: "#/components/parameters/RequestId"
-        - $ref: "#/components/parameters/AdminOrigin"
+        - $ref: "#/components/parameters/AdminOriginOrBearer"
         - name: clientId
           in: path
           required: true
@@ -5018,6 +5339,7 @@ paths:
             schema:
               $ref: "#/components/schemas/EmptyObjectRequest"
       responses:
+        '429': { $ref: '#/components/responses/AdminRateLimited' }
         "200":
           description: Reveal an EasyPay credential
           headers:
@@ -5055,13 +5377,15 @@ paths:
         - Admin Settings
       operationId: rotateSiteEpayPlatformSecret
       summary: Generate or rotate an EasyPay credential
+      x-perpay-token-scope: secrets
       security:
+        - AdminBearer: []
         - AdminSessionCookie: []
           AdminCsrfCookie: []
           AdminCsrfHeader: []
       parameters:
         - $ref: "#/components/parameters/RequestId"
-        - $ref: "#/components/parameters/AdminOrigin"
+        - $ref: "#/components/parameters/AdminOriginOrBearer"
         - name: clientId
           in: path
           required: true
@@ -5076,6 +5400,7 @@ paths:
             schema:
               $ref: "#/components/schemas/SettingsRevisionRequest"
       responses:
+        '429': { $ref: '#/components/responses/AdminRateLimited' }
         "200":
           description: Generate or rotate an EasyPay credential
           headers:
@@ -5113,13 +5438,15 @@ paths:
         - Admin Settings
       operationId: exportSiteIntegration
       summary: Download complete website integration configuration
+      x-perpay-token-scope: secrets
       security:
+        - AdminBearer: []
         - AdminSessionCookie: []
           AdminCsrfCookie: []
           AdminCsrfHeader: []
       parameters:
         - $ref: "#/components/parameters/RequestId"
-        - $ref: "#/components/parameters/AdminOrigin"
+        - $ref: "#/components/parameters/AdminOriginOrBearer"
         - name: clientId
           in: path
           required: true
@@ -5134,6 +5461,7 @@ paths:
             schema:
               $ref: "#/components/schemas/IntegrationExportRequest"
       responses:
+        '429': { $ref: '#/components/responses/AdminRateLimited' }
         "200":
           description: A complete UTF-8 .env file for the selected Demo protocol, including current credentials (and `PERPAY_WEBHOOK_KEY_ID` when exporting `native`).
           headers:
@@ -5175,13 +5503,15 @@ paths:
         - Admin Settings
       operationId: rotateSiteApiSecret
       summary: "Generate or rotate a site key"
+      x-perpay-token-scope: secrets
       security:
+        - AdminBearer: []
         - AdminSessionCookie: []
           AdminCsrfCookie: []
           AdminCsrfHeader: []
       parameters:
         - $ref: "#/components/parameters/RequestId"
-        - $ref: "#/components/parameters/AdminOrigin"
+        - $ref: "#/components/parameters/AdminOriginOrBearer"
         - name: clientId
           in: path
           required: true
@@ -5189,6 +5519,7 @@ paths:
             type: string
             pattern: ^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$
       responses:
+        '429': { $ref: '#/components/responses/AdminRateLimited' }
         "200":
           description: "Generate or rotate a site key"
           headers:
@@ -5226,20 +5557,22 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/SettingsRevisionRequest"
-  /api/admin/v1/sites/{clientId}/secrets/api_secret/actions/view:
+              $ref: "#/components/schemas/SiteKeyRotationRequest"
+  /api/admin/v1/sites/{clientId}/webhooks/actions/test:
     post:
       tags:
         - Admin Settings
-      operationId: viewSiteApiSecret
-      summary: "Reveal a site key"
+      operationId: testSiteWebhook
+      summary: "Send an isolated WEBHOOK_TEST using the active signing key"
+      x-perpay-token-scope: operate
       security:
+        - AdminBearer: []
         - AdminSessionCookie: []
           AdminCsrfCookie: []
           AdminCsrfHeader: []
       parameters:
         - $ref: "#/components/parameters/RequestId"
-        - $ref: "#/components/parameters/AdminOrigin"
+        - $ref: "#/components/parameters/AdminOriginOrBearer"
         - name: clientId
           in: path
           required: true
@@ -5247,6 +5580,129 @@ paths:
             type: string
             pattern: ^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$
       responses:
+        '429': { $ref: '#/components/responses/AdminRateLimited' }
+        "200":
+          description: "Send an isolated WEBHOOK_TEST using the active signing key"
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebhookDiagnosticEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/AdminUnauthorized"
+        "403":
+          $ref: "#/components/responses/FinancialWriteForbidden"
+        "404":
+          description: "Site or API secret not found in this site."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          $ref: "#/components/responses/SettingsConflict"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          $ref: "#/components/responses/SettingsValidationFailed"
+        "503":
+          $ref: "#/components/responses/SettingsUnavailable"
+      x-perpay-requires-same-origin: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WebhookDiagnosticRequest"
+  /api/admin/v1/sites/{clientId}/secrets/api_secret/actions/revoke-previous:
+    post:
+      tags:
+        - Admin Settings
+      operationId: revokePreviousSiteApiSecret
+      summary: "Revoke previous site key immediately"
+      x-perpay-token-scope: secrets
+      security:
+        - AdminBearer: []
+        - AdminSessionCookie: []
+          AdminCsrfCookie: []
+          AdminCsrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/AdminOriginOrBearer"
+        - name: clientId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$
+      responses:
+        '429': { $ref: '#/components/responses/AdminRateLimited' }
+        "200":
+          description: "Revoke previous site key immediately"
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SiteEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/AdminUnauthorized"
+        "403":
+          $ref: "#/components/responses/FinancialWriteForbidden"
+        "404":
+          description: "Site or API secret not found in this site."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          $ref: "#/components/responses/SettingsConflict"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          $ref: "#/components/responses/SettingsValidationFailed"
+        "503":
+          $ref: "#/components/responses/SettingsUnavailable"
+      x-perpay-requires-same-origin: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SettingsRevisionRequest"
+  /api/admin/v1/sites/{clientId}/secrets/api_secret/actions/view:
+    post:
+      tags:
+        - Admin Settings
+      operationId: viewSiteApiSecret
+      summary: "Reveal a site key"
+      x-perpay-token-scope: secrets
+      security:
+        - AdminBearer: []
+        - AdminSessionCookie: []
+          AdminCsrfCookie: []
+          AdminCsrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/AdminOriginOrBearer"
+        - name: clientId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$
+      responses:
+        '429': { $ref: '#/components/responses/AdminRateLimited' }
         "200":
           description: "Reveal a site key"
           headers:
@@ -5291,13 +5747,15 @@ paths:
         - Admin Settings
       operationId: rotateSiteWebhookSecret
       summary: "Generate or rotate a site key"
+      x-perpay-token-scope: secrets
       security:
+        - AdminBearer: []
         - AdminSessionCookie: []
           AdminCsrfCookie: []
           AdminCsrfHeader: []
       parameters:
         - $ref: "#/components/parameters/RequestId"
-        - $ref: "#/components/parameters/AdminOrigin"
+        - $ref: "#/components/parameters/AdminOriginOrBearer"
         - name: clientId
           in: path
           required: true
@@ -5305,6 +5763,7 @@ paths:
             type: string
             pattern: ^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$
       responses:
+        '429': { $ref: '#/components/responses/AdminRateLimited' }
         "200":
           description: "Generate or rotate a site key"
           headers:
@@ -5342,20 +5801,22 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/SettingsRevisionRequest"
-  /api/admin/v1/sites/{clientId}/secrets/webhook_secret/actions/view:
+              $ref: "#/components/schemas/SiteKeyRotationRequest"
+  /api/admin/v1/sites/{clientId}/secrets/webhook_secret/actions/revoke-previous:
     post:
       tags:
         - Admin Settings
-      operationId: viewSiteWebhookSecret
-      summary: "Reveal a site key"
+      operationId: revokePreviousSiteWebhookSecret
+      summary: "Revoke previous site key immediately"
+      x-perpay-token-scope: secrets
       security:
+        - AdminBearer: []
         - AdminSessionCookie: []
           AdminCsrfCookie: []
           AdminCsrfHeader: []
       parameters:
         - $ref: "#/components/parameters/RequestId"
-        - $ref: "#/components/parameters/AdminOrigin"
+        - $ref: "#/components/parameters/AdminOriginOrBearer"
         - name: clientId
           in: path
           required: true
@@ -5363,6 +5824,68 @@ paths:
             type: string
             pattern: ^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$
       responses:
+        '429': { $ref: '#/components/responses/AdminRateLimited' }
+        "200":
+          description: "Revoke previous site key immediately"
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SiteEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/AdminUnauthorized"
+        "403":
+          $ref: "#/components/responses/FinancialWriteForbidden"
+        "404":
+          description: "Site or notification signing secret not found in this site."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          $ref: "#/components/responses/SettingsConflict"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          $ref: "#/components/responses/SettingsValidationFailed"
+        "503":
+          $ref: "#/components/responses/SettingsUnavailable"
+      x-perpay-requires-same-origin: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SettingsRevisionRequest"
+  /api/admin/v1/sites/{clientId}/secrets/webhook_secret/actions/view:
+    post:
+      tags:
+        - Admin Settings
+      operationId: viewSiteWebhookSecret
+      summary: "Reveal a site key"
+      x-perpay-token-scope: secrets
+      security:
+        - AdminBearer: []
+        - AdminSessionCookie: []
+          AdminCsrfCookie: []
+          AdminCsrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/AdminOriginOrBearer"
+        - name: clientId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$
+      responses:
+        '429': { $ref: '#/components/responses/AdminRateLimited' }
         "200":
           description: "Reveal a site key"
           headers:
@@ -5661,7 +6184,9 @@ paths:
       operationId: siteGetAdministratorWorkItemSummary
       summary: "本站：Count current actionable reminders, optionally scoped by site"
       description: "Counts the complete ACTIVE reminder view before pagination, without date or keyword filtering. Site scope includes only explicitly owned order reminders; shared conflicts and unallocated exceptions remain global. Read failures return an error, never a zero count."
+      x-perpay-token-scope: read
       security:
+        - AdminBearer: []
         - AdminSessionCookie: []
       parameters:
         - name: clientId
@@ -5671,6 +6196,7 @@ paths:
             type: string
         - $ref: "#/components/parameters/RequestId"
       responses:
+        '429': { $ref: '#/components/responses/AdminRateLimited' }
         "200":
           description: Current actionable reminder totals
           content:
@@ -5936,7 +6462,9 @@ paths:
         only with their original default query. Lists remain live, not database
         snapshots. Checkout tokens, token digests, idempotency digests, request
         fingerprints, and secrets are never returned.
+      x-perpay-token-scope: read
       security:
+        - AdminBearer: []
         - AdminSessionCookie: []
       parameters:
         - name: alipay_account_id
@@ -6008,6 +6536,7 @@ paths:
             maxLength: 2048
             pattern: ^[A-Za-z0-9_-]+$
       responses:
+        '429': { $ref: '#/components/responses/AdminRateLimited' }
         "200":
           description: Filtered administrator order page
           content:
@@ -6049,6 +6578,8 @@ paths:
         merchant number, internal ID, product, original/payable/received amounts
         (two decimals, null received is blank), currency, current payment and
         checkout status, creation time, latest PAYMENT_CONFIRMED time (Beijing).
+        After the site and account columns, export order origin, payable minus original, and received minus
+        payable in CNY. The last field is blank until a payment has been recorded.
         Disputed orders retain historical confirmation times; these are not
         provider transaction timestamps. No notes, notification payloads, keys or
         checkout capability links are included.
@@ -6236,7 +6767,9 @@ paths:
       summary: 本站：Read one order by its internal identifier
       description: Returns sanitized order facts, its notification target, and
         immutable event history.
+      x-perpay-token-scope: read
       security:
+        - AdminBearer: []
         - AdminSessionCookie: []
       parameters:
         - name: clientId
@@ -6247,6 +6780,7 @@ paths:
         - $ref: "#/components/parameters/RequestId"
         - $ref: "#/components/parameters/OrderId"
       responses:
+        '429': { $ref: '#/components/responses/AdminRateLimited' }
         "200":
           description: Sanitized order detail and immutable event history
           content:
@@ -6530,7 +7064,9 @@ paths:
         null outside PENDING/RETRY_WAIT, matching the returned projection. New
         cursors bind keyword, sort and status; old cursors work only with the
         original default query. This is a live list, not a database snapshot.
+      x-perpay-token-scope: read
       security:
+        - AdminBearer: []
         - AdminSessionCookie: []
       parameters:
         - name: clientId
@@ -6625,7 +7161,9 @@ paths:
         - Notifications
       operationId: siteGetWebhookDelivery
       summary: 本站：Read one notification delivery
+      x-perpay-token-scope: read
       security:
+        - AdminBearer: []
         - AdminSessionCookie: []
       parameters:
         - name: clientId
@@ -6636,6 +7174,7 @@ paths:
         - $ref: "#/components/parameters/RequestId"
         - $ref: "#/components/parameters/WebhookDeliveryId"
       responses:
+        '429': { $ref: '#/components/responses/AdminRateLimited' }
         "200":
           description: Delivery, immutable event, and target details
           content:
@@ -6799,7 +7338,9 @@ paths:
         delivery. Non-latest deliveries, non-`RETRY_WAIT` deliveries, disabled notifications,
         inactive target origins, and revoked payment confirmations return HTTP 409.
       x-perpay-requires-same-origin: true
+      x-perpay-token-scope: operate
       security:
+        - AdminBearer: []
         - AdminSessionCookie: []
           AdminCsrfCookie: []
           AdminCsrfHeader: []
@@ -6810,7 +7351,7 @@ paths:
           schema:
             type: string
         - $ref: "#/components/parameters/RequestId"
-        - $ref: "#/components/parameters/AdminOrigin"
+        - $ref: "#/components/parameters/AdminOriginOrBearer"
         - $ref: "#/components/parameters/WebhookDeliveryId"
       requestBody:
         required: true
@@ -6819,6 +7360,7 @@ paths:
             schema:
               $ref: "#/components/schemas/WebhookRetryRequest"
       responses:
+        '429': { $ref: '#/components/responses/AdminRateLimited' }
         "202":
           description: The waiting delivery was leased for an immediate retry attempt
           content:
@@ -7385,7 +7927,9 @@ paths:
       summary: 分页批量读取各网站概览
       tags:
         - Admin Orders
+      x-perpay-token-scope: read
       security:
+        - AdminBearer: []
         - AdminSessionCookie: []
       parameters:
         - name: q
@@ -7428,6 +7972,7 @@ paths:
           schema:
             type: string
       responses:
+        '429': { $ref: '#/components/responses/AdminRateLimited' }
         "200":
           description: "区间确认指标、全站实收标尺与当前待付款和待处理数量；按网站批量聚合"
           content:
@@ -7510,97 +8055,159 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
 webhooks:
-  paymentOrderStateChanged:
+  perpayPayment:
     post:
-      tags: [Notifications]
-      operationId: receivePaymentOrderWebhook
-      summary: Receive a signed payment-order event
+      operationId: receiveWebhook
+      summary: 商户接收通知
       description: |
-        PerPay sends the exact persisted event payload as the request body. The signature value is
-        `v1=` followed by lowercase hexadecimal HMAC-SHA256 using the **base64url-decoded raw bytes**
-        of the site's `webhook_secret` over these LF-separated UTF-8 fields:
-        `perpay:webhook:v1`, key ID, Unix epoch timestamp in milliseconds, delivery ID, event ID,
-        attempt number, and the lowercase SHA-256 digest of the body. Recipients should select the
-        secret by key ID, decode it from unpadded base64url into 32 raw bytes, verify the signature
-        over the raw body before parsing JSON, and make event handling idempotent because an unknown
-        outcome may be retried.
-
-        A delivery is acknowledged by HTTP 200, an absent/identity or supported compressed
-        Content-Encoding (`gzip`, `deflate`, `br`, `zstd` bounded to 16 KiB decompressed),
-        `application/json` (optionally with `charset=utf-8` or `charset="utf-8"`), and the exact
-        strict ACK object below. Redirects are not followed and any additional ACK field is rejected.
-
-        Network and TLS certificate errors, HTTP 201-204, all 3xx, 401, 403, 404, 408,
-        409, 419, 422, 425, 429 and 5xx (including >16 KiB error pages) are retried using the
-        configured backoff and attempt limit (respecting clamped `Retry-After` on 429/503/3xx).
-        Invalid HTTP 200 ACKs and unsupported/corrupt Content-Encoding are also retried.
-        Certificate verification remains strict on every retry. HTTP 410 means the recipient
-        explicitly refuses delivery and is not retried. Origin or address policy violations,
-        including `target_address_forbidden` and `webhook_target_invalid`, and revoked payment
-        confirmations (`payment_confirmation_revoked`) remain permanent failures. Exhausted retries
-        enter dead letter; retry does not guarantee delivery.
+        业务事件 POST 到订单的 notify_url，测试通知发往后台指定并校验过的本站地址。User-Agent 为 PerPay-Webhook/2.0。
+        先用本站通知密钥验证原始字节，再核对站点、事件号和订单。持久接收后签收。
+        WEBHOOK_TEST 单独用于诊断，不得发货、入账或推进同步游标。
       security:
-        - WebhookSignature: []
+        - webhookHmac: []
       parameters:
-        - $ref: '#/components/parameters/WebhookProtocolVersionHeader'
-        - $ref: '#/components/parameters/WebhookKeyIdHeader'
-        - $ref: '#/components/parameters/WebhookTimestampHeader'
-        - $ref: '#/components/parameters/WebhookDeliveryIdHeader'
-        - $ref: '#/components/parameters/WebhookEventIdHeader'
-        - $ref: '#/components/parameters/WebhookAttemptHeader'
+        - name: X-PerPay-Webhook-Site-Id
+          in: header
+          required: true
+          schema: { $ref: '#/components/schemas/NativeSiteId' }
+        - name: X-PerPay-Webhook-Timestamp
+          in: header
+          required: true
+          schema: { $ref: '#/components/schemas/NativeSignatureTime' }
+        - name: X-PerPay-Webhook-Delivery-Id
+          in: header
+          required: true
+          schema: { $ref: '#/components/schemas/NativeResourceId' }
+        - name: X-PerPay-Webhook-Event-Id
+          in: header
+          required: true
+          schema: { $ref: '#/components/schemas/NativeResourceId' }
+        - name: X-PerPay-Webhook-Attempt
+          in: header
+          required: true
+          schema: { type: string, pattern: '^[1-9][0-9]{0,8}$' }
       requestBody:
         required: true
         content:
           application/json:
-            schema:
-              $ref: '#/components/schemas/WebhookPayload'
+            schema: { $ref: '#/components/schemas/NativeWebhookBody' }
+            examples:
+              confirmed:
+                value:
+                  schema: "perpay:event:v2"
+                  event_id: "0e1c5b30-c44e-49fe-87af-000000000301"
+                  event_type: "PAYMENT_CONFIRMED"
+                  financial_operation_id: "0e1c5b30-c44e-49fe-87af-000000000201"
+                  occurred_at_ms: 1794394305000
+                  site_id: "site_demo"
+                  order_id: "0e1c5b30-c44e-49fe-87af-000000000001"
+                  merchant_order_no: "SHOP.801-001"
+                  product_name: "月度订阅 ☕ / A&B"
+                  note: null
+                  currency: "CNY"
+                  payment_channel: "alipay"
+                  requested_amount_cents: 8000
+                  payable_amount_cents: 7999
+                  received_amount_cents: 7999
+                  metadata:
+                    plan: "monthly"
+                    region: "华东"
+                    coupon: "A+B / 30%"
+                  payment_status: "CONFIRMED"
+                  payment_basis: "INFERRED"
+                  refund_status: "NONE"
+                  order_version: 2
+                  confirmed_by_operation_id: "0e1c5b30-c44e-49fe-87af-000000000201"
+                  paid_at_ms: 1794394301000
+                  paid_at_precision_ms: 1000
+                  alipay_order_no: "DEMO-BILL-1"
+              disputed:
+                value:
+                  schema: "perpay:event:v2"
+                  event_id: "0e1c5b30-c44e-49fe-87af-000000000302"
+                  event_type: "PAYMENT_DISPUTED"
+                  financial_operation_id: "0e1c5b30-c44e-49fe-87af-000000000252"
+                  occurred_at_ms: 1794394310000
+                  site_id: "site_demo"
+                  order_id: "0e1c5b30-c44e-49fe-87af-000000000001"
+                  merchant_order_no: "SHOP.801-001"
+                  product_name: "月度订阅 ☕ / A&B"
+                  note: null
+                  currency: "CNY"
+                  payment_channel: "alipay"
+                  requested_amount_cents: 8000
+                  payable_amount_cents: 7999
+                  received_amount_cents: 7999
+                  metadata:
+                    plan: "monthly"
+                    region: "华东"
+                    coupon: "A+B / 30%"
+                  payment_status: "DISPUTED"
+                  payment_basis: "INFERRED"
+                  refund_status: "NONE"
+                  order_version: 3
+                  confirmed_by_operation_id: null
+                  paid_at_ms: 1794394301000
+                  paid_at_precision_ms: 1000
+                  alipay_order_no: "DEMO-BILL-1"
+                  reverses_operation_id: "0e1c5b30-c44e-49fe-87af-000000000201"
+                  reason: "MATCH_REVERSED"
+              diagnostic:
+                value:
+                  schema: "perpay:event:v2"
+                  event_type: "WEBHOOK_TEST"
+                  site_id: "site_demo"
+                  event_id: "0e1c5b30-c44e-49fe-87af-000000000399"
+                  occurred_at_ms: 1794394300000
       responses:
         '200':
-          description: Strict acknowledgement for this exact event and delivery
+          description: 只接受 JSON 对象中唯一的布尔字段 ack 为真。允许空白与 UTF-8 charset。
           content:
             application/json:
-              schema:
-                $ref: '#/components/schemas/WebhookAcknowledgement'
+              schema: { $ref: '#/components/schemas/NativeAcknowledgement' }
+              example: { ack: true }
+        default:
+          description: 未签收。由 PerPay 按投递策略处理。
+
 components:
   securitySchemes:
-    ApiClientId:
-      type: apiKey
-      in: header
-      name: X-PerPay-Client-Id
-    ApiTimestamp:
-      type: apiKey
-      in: header
-      name: X-PerPay-Timestamp
-      description: Canonical Unix time in whole seconds, within five minutes of the server.
-    ApiNonce:
-      type: apiKey
-      in: header
-      name: X-PerPay-Nonce
-      description: A fresh unpadded base64url encoding of exactly 32 random bytes.
-    ApiSignatureVersion:
-      type: apiKey
-      in: header
-      name: X-PerPay-Signature-Version
-      description: Must be v1.
-    ApiSignature:
+    nativeHmac:
       type: apiKey
       in: header
       name: X-PerPay-Signature
+      x-pattern: '^v2=[0-9a-f]{64}$'
       description: |
-        Lowercase hexadecimal HMAC-SHA256 using the **base64url-decoded raw bytes** (32 bytes)
-        of the site's `api_secret` over these LF-separated UTF-8 fields:
-        `PERPAY-HMAC-SHA256`, `v1`, uppercase method, canonical origin-form target,
-        timestamp, nonce, client ID, and lowercase SHA-256 body digest. Query names are
-        unique and sorted in the canonical target. The secret is never sent with a request.
-    WebhookSignature:
+        用含 pp_api_ 前缀的完整 UTF-8 密钥计算 HMAC-SHA256，输出 v2= 加小写十六进制。
+        按顺序用 LF 连接以下各行，末尾不换行。target 为含原始查询串的 origin-form。
+        perpay:api:v2
+        client_id
+        key_id
+        timestamp
+        nonce
+        METHOD
+        target
+        lowercase_hex_sha256_of_body
+    webhookHmac:
       type: apiKey
       in: header
       name: X-PerPay-Webhook-Signature
+      x-pattern: '^v2=[0-9a-f]{64}(, *v2=[0-9a-f]{64})?$'
       description: |
-        `v1=` plus lowercase hexadecimal HMAC-SHA256 using the **base64url-decoded raw bytes**
-        (32 bytes) of the site's `webhook_secret` over the outbound webhook canonical
-        fields documented on the OpenAPI webhook operation. This uses the dedicated webhook
-        secret, never the API client secret or administrator password.
+        用含 pp_wh_ 前缀的完整 UTF-8 密钥计算 HMAC-SHA256。换钥期间同一头可包含两个逗号分隔的签名。
+        按顺序用 LF 连接以下各行，末尾不换行。时间戳取本次投递时间。
+        perpay:webhook:v2
+        site_id
+        timestamp
+        delivery_id
+        event_id
+        attempt
+        lowercase_hex_sha256_of_body
+
+    AdminBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: pp_adm_
+      description: 通过 Authorization 提交管理令牌。仅限明确标注的接口。无需 Cookie 或 CSRF，禁止跨站调用。订单和投递记录中的通知地址只显示来源，签名请求地址不返回。
     AdminSessionCookie:
       type: apiKey
       in: cookie
@@ -7632,6 +8239,55 @@ components:
         type: string
         const: no-store
   parameters:
+    NativeApiClientId:
+      name: X-PerPay-Client-Id
+      in: header
+      required: true
+      description: 本站当前对外接入标识。
+      schema: { $ref: '#/components/schemas/NativeSiteId' }
+    NativeApiKeyId:
+      name: X-PerPay-Key-Id
+      in: header
+      required: true
+      description: API 密钥公开编号。
+      schema: { $ref: '#/components/schemas/NativeResourceId' }
+    NativeApiTimestamp:
+      name: X-PerPay-Timestamp
+      in: header
+      required: true
+      schema: { $ref: '#/components/schemas/NativeSignatureTime' }
+    NativeApiNonce:
+      name: X-PerPay-Nonce
+      in: header
+      required: true
+      description: 每次请求生成新的随机数，同站换钥不清空防重放记录。
+      schema: { type: string, pattern: '^[A-Za-z0-9._-]{16,64}$' }
+    NativeOrderId:
+      name: orderId
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/NativeResourceId' }
+    NativeMerchantOrderNo:
+      name: merchantOrderNo
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/NativeMerchantOrderNumber' }
+    NativeEventId:
+      name: eventId
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/NativeResourceId' }
+    NativeLimit:
+      name: limit
+      in: query
+      description: 返回条数上限。整页正文不超过 256 KiB，可能提前结束。
+      schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+    NativeCursor:
+      name: cursor
+      in: query
+      description: 使用服务端给出的不透明游标，重传原筛选条件，不传 start。无效返回 400，同步起点失效返回 410。
+      schema: { $ref: '#/components/schemas/NativeCursor' }
+
     LatestDeliveryOnly:
       name: latest_only
       in: query
@@ -7669,6 +8325,11 @@ components:
       required: true
       description: Use the own version from the asset list, or none when this owner has no override. A stale write leaves the asset unchanged.
       schema: { type: string, pattern: '^(none|[0-9a-f]{12})$' }
+    AdminOriginOrBearer:
+      name: Origin
+      in: header
+      description: 浏览器会话写入必填，管理令牌调用可以省略。提供时必须与实例来源相同。
+      schema: { type: string, format: uri }
     AdminOrigin:
       name: Origin
       in: header
@@ -7709,59 +8370,12 @@ components:
       required: true
       schema:
         $ref: '#/components/schemas/ResourceId'
-    WebhookEventId:
-      name: eventId
-      in: path
-      required: true
-      schema:
-        $ref: '#/components/schemas/ResourceId'
     WebhookDeliveryId:
       name: deliveryId
       in: path
       required: true
       schema:
         $ref: '#/components/schemas/ResourceId'
-    WebhookProtocolVersionHeader:
-      name: X-PerPay-Webhook-Version
-      in: header
-      required: true
-      schema:
-        type: string
-        const: '1'
-    WebhookKeyIdHeader:
-      name: X-PerPay-Webhook-Key-Id
-      in: header
-      required: true
-      description: Identifies the configured secret version used for this attempt.
-      schema:
-        $ref: '#/components/schemas/ResourceId'
-    WebhookTimestampHeader:
-      name: X-PerPay-Webhook-Timestamp
-      in: header
-      required: true
-      description: Unix epoch milliseconds captured when the persisted attempt starts.
-      schema:
-        type: string
-        pattern: '^(0|[1-9][0-9]*)$'
-    WebhookDeliveryIdHeader:
-      name: X-PerPay-Webhook-Delivery-Id
-      in: header
-      required: true
-      schema:
-        $ref: '#/components/schemas/ResourceId'
-    WebhookEventIdHeader:
-      name: X-PerPay-Webhook-Event-Id
-      in: header
-      required: true
-      schema:
-        $ref: '#/components/schemas/ResourceId'
-    WebhookAttemptHeader:
-      name: X-PerPay-Webhook-Attempt
-      in: header
-      required: true
-      schema:
-        type: string
-        pattern: '^[1-9][0-9]*$'
   requestBodies:
     FinancialDecision:
       required: true
@@ -7782,6 +8396,357 @@ components:
           schema:
             $ref: '#/components/schemas/ManualSettlementRequest'
   schemas:
+    NativeResourceId:
+      type: string
+      format: uuid
+      pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+    NativeSiteId:
+      type: string
+      pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$'
+    NativeMerchantOrderNumber:
+      type: string
+      pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+    NativeSignatureTime:
+      type: string
+      pattern: '^[1-9][0-9]{0,11}$'
+      description: 十进制 Unix 秒，允许前后偏差 300 秒，含边界。
+    NativeTimeMs:
+      type: integer
+      minimum: 0
+      maximum: 9007199254740991
+      description: UTC Unix 毫秒。
+    NativeRequestedAmount:
+      type: integer
+      minimum: 1
+      maximum: 9999999998
+      description: 商户原价，整数分。与站点调价无关。
+    NativeAmount:
+      type: integer
+      minimum: 1
+      maximum: 9999999999
+    NativeMerchantUrl:
+      type: string
+      format: uri
+      pattern: '^https://'
+      maxLength: 4096
+      x-perpay-max-utf8-bytes: 4096
+      description: HTTPS 绝对地址，必须匹配本站相应用途的来源。拒绝凭据、片段和控制字符。
+    NativeMetadata:
+      type: object
+      maxProperties: 20
+      propertyNames: { pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$' }
+      additionalProperties: { type: string, maxLength: 256 }
+      x-perpay-max-utf8-bytes: 4096
+      description: 按解析后的紧凑 JSON 计算 UTF-8 字节。不要包含密钥或敏感数据。
+    NativeCreateOrder:
+      type: object
+      additionalProperties: false
+      x-perpay-max-utf8-bytes: 65536
+      required: [merchant_order_no, idempotency_key, amount_cents, product_name]
+      properties:
+        merchant_order_no: { $ref: '#/components/schemas/NativeMerchantOrderNumber' }
+        idempotency_key:
+          type: string
+          minLength: 1
+          maxLength: 256
+          x-perpay-max-utf8-bytes: 256
+          description: 同站内唯一，原单重试保持不变。禁止首尾空白和控制字符。
+        amount_cents: { $ref: '#/components/schemas/NativeRequestedAmount' }
+        product_name: { type: string, minLength: 1, maxLength: 200 }
+        note: { type: [string, 'null'], maxLength: 500 }
+        notify_url:
+          $ref: '#/components/schemas/NativeMerchantUrl'
+          description: 异步通知地址。省略时不推送，仍可补拉事件。
+        return_url:
+          $ref: '#/components/schemas/NativeMerchantUrl'
+          description: 买家返回地址。浏览器返回不能证明收款。
+        channel: { type: string, enum: [alipay], default: alipay }
+        expires_in_seconds:
+          type: integer
+          minimum: 60
+          maximum: 1800
+          description: 还要满足网站限制。省略时使用首次创建时的站点默认值。
+        metadata: { $ref: '#/components/schemas/NativeMetadata' }
+
+    NativeSystemStatus:
+      type: object
+      required: [site_id, client_id, status, accepting_orders, notifications_enabled, order_ttl_seconds, channels]
+      properties:
+        site_id: { $ref: '#/components/schemas/NativeSiteId' }
+        client_id: { $ref: '#/components/schemas/NativeSiteId' }
+        status: { type: string, minLength: 1, examples: [ready, not_ready] }
+        code: { type: [string, 'null'], description: 尚未就绪时的原因码。 }
+        accepting_orders: { type: boolean }
+        notifications_enabled: { type: boolean }
+        order_ttl_seconds: { type: integer, minimum: 60, maximum: 1800 }
+        channels: { type: array, items: { type: string } }
+
+    NativeCheckout:
+      type: object
+      required: [status, expires_at_ms, closed_at_ms, checkout_url]
+      properties:
+        status: { type: string, minLength: 1, examples: [OPEN, EXPIRED, CLOSED], description: 收银台状态独立于付款状态，OPEN 不能单独作为付款依据。 }
+        expires_at_ms: { $ref: '#/components/schemas/NativeTimeMs' }
+        closed_at_ms:
+          anyOf:
+            - $ref: '#/components/schemas/NativeTimeMs'
+            - { type: 'null' }
+        checkout_url:
+          type: [string, 'null']
+          format: uri
+          pattern: '^(?:https://|http://(?:localhost|127(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}|\[::1\])(?::[0-9]{1,5})?/)'
+          description: 仅 OPEN 且 UNPAID 可返回付款链接，其他状态为 null。生产环境使用 HTTPS，只有本机回环地址可用 HTTP。
+      allOf:
+        - if: { properties: { status: { const: OPEN } } }
+          then: { properties: { closed_at_ms: { type: 'null' } } }
+        - if: { properties: { status: { enum: [CLOSED, EXPIRED] } } }
+          then: { properties: { closed_at_ms: { $ref: '#/components/schemas/NativeTimeMs' } } }
+    NativeOrderFacts:
+      type: object
+      required: [site_id, order_id, merchant_order_no, currency, requested_amount_cents,
+        payable_amount_cents, received_amount_cents, payment_status, order_version]
+      properties:
+        site_id: { $ref: '#/components/schemas/NativeSiteId' }
+        order_id: { $ref: '#/components/schemas/NativeResourceId' }
+        merchant_order_no: { $ref: '#/components/schemas/NativeMerchantOrderNumber' }
+        currency: { type: string, const: CNY }
+        requested_amount_cents: { $ref: '#/components/schemas/NativeRequestedAmount' }
+        payable_amount_cents:
+          $ref: '#/components/schemas/NativeAmount'
+          description: 收银台应付金额。可高于、等于或低于原价。
+        received_amount_cents:
+          description: 首次确认前为 null。撤销后保留被撤销的实收金额，不能据此履约。
+          anyOf:
+            - $ref: '#/components/schemas/NativeAmount'
+            - { type: 'null' }
+        payment_status:
+          type: string
+          minLength: 1
+          examples: [UNPAID, CONFIRMED, DISPUTED]
+          description: 未知状态不得自动履约。
+        order_version: { type: integer, minimum: 1, maximum: 9007199254740991 }
+      allOf:
+        - if: { properties: { payment_status: { const: UNPAID } } }
+          then: { properties: { received_amount_cents: { type: 'null' } } }
+        - if: { properties: { payment_status: { enum: [CONFIRMED, DISPUTED] } } }
+          then: { properties: { received_amount_cents: { $ref: '#/components/schemas/NativeAmount' } } }
+    NativeOrderSummary:
+      not: { required: [checkout] }
+      allOf:
+        - $ref: '#/components/schemas/NativeOrderFacts'
+        - type: object
+          required: [created_at_ms]
+          properties:
+            created_at_ms: { $ref: '#/components/schemas/NativeTimeMs' }
+    NativePaymentSnapshot:
+      allOf:
+        - $ref: '#/components/schemas/NativeOrderFacts'
+        - type: object
+          required: [product_name, note, payment_channel, payment_basis, refund_status,
+            confirmed_by_operation_id, paid_at_ms, paid_at_precision_ms, alipay_order_no, metadata]
+          properties:
+            product_name: { type: string, minLength: 1, maxLength: 200 }
+            note: { type: [string, 'null'], maxLength: 500 }
+            payment_channel: { type: string, minLength: 1, examples: [alipay] }
+            payment_basis: { type: string, minLength: 1, examples: [NONE, INFERRED, MANUAL] }
+            refund_status: { type: string, minLength: 1, examples: [NONE, PARTIAL, FULL] }
+            confirmed_by_operation_id:
+              description: 快照中仍有效的确认操作编号。未确认或已撤销时为空。
+              anyOf:
+                - $ref: '#/components/schemas/NativeResourceId'
+                - { type: 'null' }
+            paid_at_ms:
+              description: 流水实际入账时间。没有依据时为空。
+              anyOf:
+                - $ref: '#/components/schemas/NativeTimeMs'
+                - { type: 'null' }
+            paid_at_precision_ms: { type: [integer, 'null'], enum: [1, 10, 100, 1000, null] }
+            alipay_order_no: { type: [string, 'null'], minLength: 1, maxLength: 128 }
+            metadata: { $ref: '#/components/schemas/NativeMetadata' }
+        - if: { properties: { payment_status: { const: UNPAID } } }
+          then:
+            properties:
+              payment_basis: { const: NONE }
+              refund_status: { const: NONE }
+              paid_at_ms: { type: 'null' }
+              alipay_order_no: { type: 'null' }
+        - if: { properties: { payment_status: { enum: [CONFIRMED, DISPUTED] } } }
+          then: { properties: { payment_basis: { not: { const: NONE } } } }
+        - if: { properties: { payment_status: { const: CONFIRMED } } }
+          then: { properties: { confirmed_by_operation_id: { $ref: '#/components/schemas/NativeResourceId' } } }
+        - if: { properties: { payment_status: { enum: [UNPAID, DISPUTED] } } }
+          then: { properties: { confirmed_by_operation_id: { type: 'null' } } }
+        - if: { properties: { paid_at_ms: { type: 'null' } } }
+          then: { properties: { paid_at_precision_ms: { type: 'null' } } }
+          else: { properties: { paid_at_precision_ms: { type: integer } } }
+    NativeOrder:
+      allOf:
+        - $ref: '#/components/schemas/NativePaymentSnapshot'
+        - type: object
+          required: [created_at_ms, updated_at_ms, checkout]
+          properties:
+            created_at_ms: { $ref: '#/components/schemas/NativeTimeMs' }
+            updated_at_ms: { $ref: '#/components/schemas/NativeTimeMs' }
+            checkout: { $ref: '#/components/schemas/NativeCheckout' }
+      if:
+        properties:
+          payment_status: { const: UNPAID }
+          checkout: { properties: { status: { const: OPEN } } }
+      else:
+        properties:
+          checkout: { properties: { checkout_url: { type: 'null' } } }
+
+    NativeEventHeader:
+      type: object
+      required: [schema, site_id, event_id, occurred_at_ms]
+      properties:
+        schema: { type: string, const: 'perpay:event:v2' }
+        site_id: { $ref: '#/components/schemas/NativeSiteId' }
+        event_id: { $ref: '#/components/schemas/NativeResourceId' }
+        occurred_at_ms:
+          $ref: '#/components/schemas/NativeTimeMs'
+          description: 记录这次业务事件的时间，与付款和本次发送时间分开。
+    NativePaymentEvent:
+      allOf:
+        - $ref: '#/components/schemas/NativeEventHeader'
+        - $ref: '#/components/schemas/NativePaymentSnapshot'
+        - type: object
+          required: [financial_operation_id]
+          properties:
+            financial_operation_id: { $ref: '#/components/schemas/NativeResourceId' }
+    NativeConfirmation:
+      not: { required: [reverses_operation_id] }
+      allOf:
+        - $ref: '#/components/schemas/NativePaymentEvent'
+        - type: object
+          required: [event_type]
+          properties:
+            event_type: { type: string, const: PAYMENT_CONFIRMED }
+            payment_status: { type: string, const: CONFIRMED }
+            confirmed_by_operation_id:
+              $ref: '#/components/schemas/NativeResourceId'
+              description: 必须与本次 financial_operation_id 一致。
+            received_amount_cents: { $ref: '#/components/schemas/NativeAmount' }
+    NativeDispute:
+      allOf:
+        - $ref: '#/components/schemas/NativePaymentEvent'
+        - type: object
+          required: [event_type, reverses_operation_id, reason]
+          properties:
+            event_type: { type: string, const: PAYMENT_DISPUTED }
+            payment_status: { type: string, const: DISPUTED }
+            confirmed_by_operation_id: { type: 'null' }
+            reverses_operation_id:
+              $ref: '#/components/schemas/NativeResourceId'
+              description: 被撤销的确认操作编号。
+            reason: { type: string, minLength: 1, maxLength: 80, description: 对外原因码，不含内部备注。 }
+    NativeTestNotification:
+      description: 仅含事件头和 WEBHOOK_TEST 类型，不携带业务订单或收款事实。
+      unevaluatedProperties: false
+      allOf:
+        - $ref: '#/components/schemas/NativeEventHeader'
+        - type: object
+          required: [event_type]
+          properties:
+            event_type: { type: string, const: WEBHOOK_TEST }
+    NativeEvent:
+      description: 本版业务事件。未识别的类型需安全留存，不推断为成功。
+      oneOf:
+        - $ref: '#/components/schemas/NativeConfirmation'
+        - $ref: '#/components/schemas/NativeDispute'
+    NativeWebhookBody:
+      x-perpay-max-utf8-bytes: 131072
+      oneOf:
+        - $ref: '#/components/schemas/NativeEvent'
+        - $ref: '#/components/schemas/NativeTestNotification'
+    NativeAcknowledgement:
+      type: object
+      additionalProperties: false
+      required: [ack]
+      properties:
+        ack: { type: boolean, const: true }
+
+    NativeSystemStatusResult:
+      type: object
+      required: [data]
+      properties:
+        data: { $ref: '#/components/schemas/NativeSystemStatus' }
+    NativeOrderResult:
+      type: object
+      required: [data]
+      properties:
+        data: { $ref: '#/components/schemas/NativeOrder' }
+    NativeEventResult:
+      type: object
+      required: [data]
+      properties:
+        data: { $ref: '#/components/schemas/NativeEvent' }
+    NativeCursor:
+      type: string
+      pattern: '^[A-Za-z0-9_-]+$'
+      minLength: 1
+      maxLength: 512
+    NativeOrdersPage:
+      type: object
+      x-perpay-max-utf8-bytes: 262144
+      required: [data, page]
+      properties:
+        data:
+          type: array
+          maxItems: 100
+          items: { $ref: '#/components/schemas/NativeOrderSummary' }
+        page:
+          type: object
+          required: [has_more, next_cursor]
+          properties:
+            has_more: { type: boolean }
+            next_cursor:
+              anyOf:
+                - $ref: '#/components/schemas/NativeCursor'
+                - { type: 'null' }
+      if: { properties: { page: { properties: { has_more: { const: true } } } } }
+      then:
+        properties:
+          data: { minItems: 1 }
+          page: { properties: { next_cursor: { $ref: '#/components/schemas/NativeCursor' } } }
+      else:
+        properties:
+          page: { properties: { next_cursor: { type: 'null' } } }
+    NativeEventsPage:
+      type: object
+      x-perpay-max-utf8-bytes: 262144
+      required: [data, page]
+      properties:
+        data:
+          type: array
+          maxItems: 100
+          items: { $ref: '#/components/schemas/NativeEvent' }
+        page:
+          type: object
+          required: [has_more, next_cursor]
+          properties:
+            has_more: { type: boolean }
+            next_cursor: { $ref: '#/components/schemas/NativeCursor' }
+      if: { properties: { page: { properties: { has_more: { const: true } } } } }
+      then: { properties: { data: { minItems: 1 } } }
+    NativeFailure:
+      type: object
+      required: [error, request_id]
+      properties:
+        request_id: { type: string, minLength: 1 }
+        error:
+          type: object
+          required: [code, retryable, hint]
+          properties:
+            code: { type: string, minLength: 1 }
+            retryable: { type: boolean, description: 允许稍后重试同一业务请求。写操作结果未知时先查单。 }
+            hint: { type: string, minLength: 1, description: 给人阅读，不用于代码分支。 }
+            fields:
+              type: object
+              description: 参数校验失败时按字段给出的提示，最多返回 20 项。
+              maxProperties: 20
+              additionalProperties: { type: string }
+
     AuditJsonValue:
       oneOf:
         -
@@ -9915,6 +10880,36 @@ components:
           type: string
           format: date-time
           description: 服务端实际读取官方版本的时间，缓存命中不会改变此时间
+    AdminTokenScope:
+      type: string
+      enum: [read, operate, secrets]
+      description: 只读排障、网站配置与通知操作、站点密钥。三项独立授权。
+    CreateAdminTokenRequest:
+      type: object
+      additionalProperties: false
+      required: [name, scopes, expires_at]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 64 }
+        scopes:
+          type: array
+          uniqueItems: true
+          minItems: 1
+          maxItems: 3
+          items: { $ref: '#/components/schemas/AdminTokenScope' }
+        expires_at: { type: string, format: date-time, description: 必须晚于当前时间 }
+    AdminToken:
+      type: object
+      required: [token_id, name, prefix, scopes, created_by, created_at, expires_at, revoked_at, last_used_at]
+      properties:
+        token_id: { $ref: '#/components/schemas/ResourceId' }
+        name: { type: string }
+        prefix: { type: string, pattern: '^pp_adm_[A-Za-z0-9_-]{8}$' }
+        scopes: { type: array, items: { $ref: '#/components/schemas/AdminTokenScope' } }
+        created_by: { type: string }
+        created_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+        revoked_at: { type: [string, 'null'], format: date-time }
+        last_used_at: { type: [string, 'null'], format: date-time }
     AdminSessionEnvelope:
       type: object
       additionalProperties: false
@@ -10016,9 +11011,9 @@ components:
         - enabled
         - cidrs
       properties:
-        enabled: &a1
+        enabled: &adminAccessEnabled
           type: boolean
-        cidrs: &a2
+        cidrs: &adminAccessCidrs
           type: array
           maxItems: 100
           items:
@@ -10034,11 +11029,11 @@ components:
         - enabled
         - cidrs
       properties:
-        revision: &a3
+        revision: &adminAccessRevision
           type: integer
           minimum: 0
-        enabled: *a1
-        cidrs: *a2
+        enabled: *adminAccessEnabled
+        cidrs: *adminAccessCidrs
     AdminAccessView:
       type: object
       additionalProperties: false
@@ -10048,9 +11043,9 @@ components:
         - cidrs
         - current_ip
       properties:
-        revision: *a3
-        enabled: *a1
-        cidrs: *a2
+        revision: *adminAccessRevision
+        enabled: *adminAccessEnabled
+        cidrs: *adminAccessCidrs
         current_ip:
           type:
             - string
@@ -10506,6 +11501,7 @@ components:
       additionalProperties: false
       required:
         - order_id
+        - order_origin
         - api_client_id
         - merchant_order_no
         - requested_amount_cents
@@ -10528,6 +11524,10 @@ components:
         - updated_at
         - version
       properties:
+        order_origin:
+          type: string
+          enum: [NATIVE, EPAY, ADMIN_TEST, UNATTRIBUTED]
+          description: 原生下单、易支付、后台测试或无法区分来源的历史记录。只有 NATIVE 对原生商户开放。
         site_name:
           type:
             - string
@@ -10685,34 +11685,6 @@ components:
         does not prove payment. The URL must be under the HTTPS merchant origin configured
         in notification settings. Credentials, fragments, control characters, and encoded
         control bytes are rejected.
-    CreateOrderRequest:
-      type: object
-      additionalProperties: false
-      required: [idempotency_key, merchant_order_no, amount_cents, product_name]
-      properties:
-        idempotency_key:
-          type: string
-          minLength: 1
-          maxLength: 256
-          x-perpay-max-utf8-bytes: 256
-          description: At most 256 UTF-8 bytes; leading/trailing whitespace and controls are rejected.
-        merchant_order_no:
-          $ref: '#/components/schemas/MerchantOrderNumber'
-        amount_cents:
-          type: integer
-          minimum: 1
-          maximum: 9999999998
-        product_name:
-          type: string
-          minLength: 1
-          maxLength: 200
-        note:
-          type: [string, 'null']
-          maxLength: 500
-        notify_url:
-          $ref: '#/components/schemas/NotifyUrl'
-        return_url:
-          $ref: '#/components/schemas/ReturnUrl'
     AdminTestPaymentRequest:
       type: object
       additionalProperties: false
@@ -10750,18 +11722,6 @@ components:
               type: [string, 'null']
             alipay_account_name:
               type: [string, 'null']
-      unevaluatedProperties: false
-    OrderEnvelope:
-      type: object
-      additionalProperties: false
-      required: [data]
-      properties:
-        data:
-          $ref: '#/components/schemas/Order'
-    Order:
-      type: object
-      allOf:
-        - $ref: '#/components/schemas/OrderFields'
       unevaluatedProperties: false
     OrderFields:
       type: object
@@ -10841,7 +11801,7 @@ components:
       required: [notify_url]
       properties:
         notify_url:
-          description: Null when the order did not opt into reliable notification delivery.
+          description: Null when the order did not opt into reliable notification delivery. Bearer callers receive the HTTPS origin only.
           oneOf:
             - $ref: '#/components/schemas/NotifyUrl'
             - type: 'null'
@@ -12144,23 +13104,6 @@ components:
       description: |
         Exact persisted JSON used as the outbound request body. Consumers must use `schema`
         for version dispatch and tolerate additive fields and future event types.
-    WebhookAcknowledgement:
-      type: object
-      additionalProperties: false
-      x-perpay-max-utf8-bytes: 16384
-      required: [schema, ack, event_id, delivery_id]
-      properties:
-        schema: { const: 'perpay:webhook-ack:v1' }
-        ack: { const: true }
-        event_id: { $ref: '#/components/schemas/ResourceId' }
-        delivery_id: { $ref: '#/components/schemas/ResourceId' }
-    WebhookEventEnvelope:
-      type: object
-      additionalProperties: false
-      required: [data]
-      properties:
-        data:
-          $ref: '#/components/schemas/WebhookEvent'
     WebhookEvent:
       type: object
       additionalProperties: false
@@ -12288,7 +13231,7 @@ components:
               additionalProperties: false
               required: [format, target_url, url_fingerprint]
               properties:
-                format: { type: string, enum: [NATIVE_JSON_V1, EPAY_V1, EPAY_V2] }
+                format: { type: string, enum: [NATIVE_JSON_V2, EPAY_V1, EPAY_V2] }
                 target_url: { $ref: '#/components/schemas/NotifyUrl' }
                 url_fingerprint: { $ref: '#/components/schemas/Sha256Fingerprint' }
       unevaluatedProperties: false
@@ -12331,7 +13274,7 @@ components:
           maxLength: 64
           pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$'
         site_name: { type: [string, 'null'], description: "Current owning site name; administrator responses only." }
-        format: { type: string, enum: [NATIVE_JSON_V1, EPAY_V1, EPAY_V2] }
+        format: { type: string, enum: [NATIVE_JSON_V2, EPAY_V1, EPAY_V2] }
         target_url: { $ref: '#/components/schemas/NotifyUrl' }
         allowed_origin:
           type: string
@@ -12392,8 +13335,8 @@ components:
           items: { $ref: '#/components/schemas/WebhookAttempt' }
     WebhookRedeliveryBlockedReason:
       type: [string, 'null']
-      enum: [payment_confirmation_revoked, null]
-      description: 原付款确认（含原生 `PAYMENT_CONFIRMED` 与易支付）已撤销时禁止重试或重发成功通知；`PAYMENT_DISPUTED` 不受此限；null 表示仍需按最新投递状态及网站通知配置判断是否可操作。
+      enum: [payment_confirmation_revoked, historical_refund, null]
+      description: 付款确认被撤销后禁止重发原成功通知。旧退款事件只供核账。null 表示还须按投递状态和网站配置判断。
     OrderWebhookDeliveryPageEnvelope:
       type: object
       additionalProperties: false
@@ -12441,6 +13384,14 @@ components:
             - epay_v1
             - epay_v2
           description: Delivery wire protocol. Omitted for historical native responses.
+        native_version:
+          type: integer
+          enum: [1, 2]
+          description: 该次原生投递实际使用的通知版本。1 只出现于升级前的历史尝试。
+        previous_key_id:
+          type: [string, 'null']
+          format: uuid
+          description: 原生 v2 双签时使用的上一把通知密钥编号。未附加旧钥签名时为 null。
         request_method:
           type: string
           enum:
@@ -12450,7 +13401,7 @@ components:
           type:
             - string
             - "null"
-          description: Persisted final notification URL including signed EasyPay parameters.
+          description: Persisted final notification URL including signed EasyPay parameters. Always null for management token requests.
         request_fingerprint:
           oneOf:
             - $ref: "#/components/schemas/Sha256Fingerprint"
@@ -12662,12 +13613,19 @@ components:
         - site_collection_required
         - site_collection_invalid
         - admin_ip_not_allowed
+        - admin_token_invalid
+        - admin_token_forbidden
+        - admin_token_not_found
         - admin_operation_conflict
         - refund_mark_version_conflict
         - refund_mark_not_allowed
         - work_item_not_found
         - work_item_ended
         - amount_slots_exhausted
+        - no_eligible_amount
+        - cursor_invalid
+        - cursor_expired
+        - webhook_diagnostic_busy
         - api_authentication_failed
         - api_client_invalid
         - api_nonce_replayed
@@ -12804,15 +13762,20 @@ components:
               type: integer
               minimum: 60
               maximum: 1800
+            amount_offset_mode:
+              type: string
+              enum: [INCREASE, DECREASE, BIDIRECTIONAL]
+              default: INCREASE
+              description: 加价、减价或双向。双向按 +1、−1、+2、−2 分依次寻找空位，同一距离先加。设置只影响新订单。
             allow_zero_amount_offset:
               type: boolean
               default: false
-              description: 关闭时从 +0.01 起加价以避开个人日常整数收款；开启后允许首笔订单按原价（+0.00）收款，并在并发时依次递增。
+              description: 开启时先尝试原价。原价不可用时再按调价方式分配。
             amount_offset_maximum_cents:
               type: integer
               minimum: 0
               maximum: 99
-              description: 未开启 allow_zero_amount_offset 时至少为 1；开启后允许设为 0（仅原价单槽位）。
+              description: 每个方向的调价上限，单位为分。仅开启原价优先时允许设为 0，表示只收原价。
             amount_reuse_cooldown_seconds:
               type: integer
               minimum: 60
@@ -13500,16 +14463,26 @@ components:
             webhook_secret:
               type: boolean
           required: [api_secret, webhook_secret]
+        api_key_id:
+          type: [string, 'null']
+          format: uuid
+          description: API 请求签名使用的公开编号。
+        api_previous_expires_at:
+          type: [string, 'null']
+          format: date-time
+        webhook_previous_expires_at:
+          type: [string, 'null']
+          format: date-time
         webhook_key_id:
           type:
             - string
             - "null"
           format: uuid
-          description: Active outbound webhook signing key ID (`X-PerPay-Webhook-Key-Id`), or null before a webhook secret is generated.
-        created_at: &a1
+          description: Active outbound webhook signing key ID for administration and audit.
+        created_at: &siteTimestamp
           type: string
           format: date-time
-        updated_at: *a1
+        updated_at: *siteTimestamp
         deleted_at:
           type:
             - string
@@ -13571,6 +14544,36 @@ components:
             - policy
       required:
         - data
+    SiteKeyRotationRequest:
+      type: object
+      additionalProperties: false
+      required: [revision]
+      properties:
+        revision: { type: integer, minimum: 0 }
+        grace_seconds: { type: integer, minimum: 0, maximum: 2592000, default: 86400, description: 旧密钥保留秒数。0 表示立即失效。 }
+    WebhookDiagnosticRequest:
+      type: object
+      additionalProperties: false
+      required: [revision, notify_url]
+      properties:
+        revision: { type: integer, minimum: 0 }
+        notify_url: { $ref: '#/components/schemas/NativeMerchantUrl' }
+    WebhookDiagnosticEnvelope:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: object
+          required: [event_id, acknowledged, http_status, elapsed_ms, dns, tls, error_code]
+          properties:
+            simulated: { type: boolean, description: 仅隔离演示服务返回 true，未访问商户接收端。 }
+            event_id: { $ref: '#/components/schemas/NativeResourceId' }
+            acknowledged: { type: boolean }
+            http_status: { type: [integer, 'null'] }
+            elapsed_ms: { type: integer, minimum: 0 }
+            dns: { type: string, enum: [ok, failed, unknown] }
+            tls: { type: string, enum: [ok, failed, unknown] }
+            error_code: { type: [string, 'null'] }
     SiteSecretEnvelope:
       type: object
       additionalProperties: false
@@ -13586,7 +14589,7 @@ components:
                 - string
                 - "null"
               format: uuid
-              description: Active webhook signing key ID returned when viewing `webhook_secret`.
+              description: Active key ID for this purpose.
           required:
             - secret
       required:
@@ -13608,7 +14611,7 @@ components:
                 - string
                 - "null"
               format: uuid
-              description: New active webhook signing key ID returned when rotating `webhook_secret`.
+              description: Active key ID for this purpose.
           required:
             - site
             - secret
@@ -13627,42 +14630,6 @@ components:
       additionalProperties: false
       properties: {}
       required: []
-    SiteSystemStatusEnvelope:
-      type: object
-      additionalProperties: false
-      required:
-        - data
-      properties:
-        data:
-          type: object
-          additionalProperties: false
-          required:
-            - status
-            - code
-            - client_id
-            - accepting_orders
-            - notifications_enabled
-          properties:
-            status:
-              type: string
-              enum:
-                - ready
-                - not_ready
-            code:
-              anyOf:
-                - $ref: "#/components/schemas/ErrorCode"
-                - type: "null"
-            client_id:
-              type: string
-              description: Current public ID used to authenticate this website's business API requests.
-            site_id:
-              type: string
-              description: Stable website identity for binding client-side business history across public ID changes. Always emitted by current servers; optional for older response compatibility.
-            accepting_orders:
-              type: boolean
-            notifications_enabled:
-              type: boolean
-              description: Effective native webhook readiness (`notifications_enabled` enabled, `notification_origin` configured, and `webhook_secret` generated).
     CheckoutFaqItem:
       type: object
       additionalProperties: false
@@ -13918,6 +14885,160 @@ components:
         theme_config:
           $ref: "#/components/schemas/CheckoutThemeConfig"
   responses:
+    NativeCurrentOrder:
+      description: 当前订单快照，包括对已付款订单的创建重试。
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/NativeOrderResult' }
+          example:
+            data:
+              site_id: "site_demo"
+              order_id: "0e1c5b30-c44e-49fe-87af-000000000001"
+              merchant_order_no: "SHOP.801-001"
+              product_name: "月度订阅 ☕ / A&B"
+              note: null
+              currency: "CNY"
+              payment_channel: "alipay"
+              requested_amount_cents: 8000
+              payable_amount_cents: 7999
+              received_amount_cents: 7999
+              metadata:
+                plan: "monthly"
+                region: "华东"
+                coupon: "A+B / 30%"
+              payment_status: "CONFIRMED"
+              payment_basis: "INFERRED"
+              refund_status: "NONE"
+              order_version: 2
+              confirmed_by_operation_id: "0e1c5b30-c44e-49fe-87af-000000000201"
+              paid_at_ms: 1794394301000
+              paid_at_precision_ms: 1000
+              alipay_order_no: "DEMO-BILL-1"
+              created_at_ms: 1794394299000
+              updated_at_ms: 1794394305000
+              checkout:
+                status: "OPEN"
+                expires_at_ms: 1794394599000
+                closed_at_ms: null
+                checkout_url: null
+    NativeClosedOrder:
+      description: 本次关单成功，或仍未付款且已关闭或已过期。示例使用独立的第二笔订单。
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/NativeOrderResult'
+              - properties:
+                  data:
+                    properties:
+                      payment_status: { const: UNPAID }
+                      checkout: { properties: { status: { enum: [CLOSED, EXPIRED] } } }
+          example:
+            data:
+              site_id: "site_demo"
+              order_id: "0e1c5b30-c44e-49fe-87af-000000000002"
+              merchant_order_no: "SHOP.801-002"
+              product_name: "月度订阅 ☕ / A&B"
+              note: null
+              currency: "CNY"
+              payment_channel: "alipay"
+              requested_amount_cents: 8000
+              payable_amount_cents: 7998
+              received_amount_cents: null
+              metadata:
+                plan: "monthly"
+                region: "华东"
+                coupon: "A+B / 30%"
+              payment_status: "UNPAID"
+              payment_basis: "NONE"
+              refund_status: "NONE"
+              order_version: 2
+              confirmed_by_operation_id: null
+              paid_at_ms: null
+              paid_at_precision_ms: null
+              alipay_order_no: null
+              created_at_ms: 1794394300000
+              updated_at_ms: 1794394310000
+              checkout:
+                status: "CLOSED"
+                expires_at_ms: 1794394600000
+                closed_at_ms: 1794394310000
+                checkout_url: null
+    NativeCloseConflict:
+      description: 订单已收款或有争议，或者请求随机数已用。按错误码区分。
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/NativeFailure' }
+          example:
+            error:
+              code: "order_close_not_allowed"
+              retryable: false
+              hint: "订单已收款或有争议，请查单。"
+            request_id: "0e1c5b30-c44e-49fe-87af-000000000901"
+    NativeBadRequest:
+      description: 请求格式不合法或游标无效。
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/NativeFailure' }
+    NativeUnauthorized:
+      description: 统一返回 api_authentication_failed，不区分凭据错误原因。
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/NativeFailure' }
+    NativeNotFound:
+      description: 资源不存在或无权查看。
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/NativeFailure' }
+    NativeConflict:
+      description: 重复使用随机数为 api_nonce_replayed。创建时同键异参为 idempotency_conflict，同号异键为 merchant_order_no_conflict。
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/NativeFailure' }
+    NativeCursorExpired:
+      description: 同步起点已失效，需重新核对。
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/NativeFailure' }
+    NativeTooLarge:
+      description: 正文超过限制，或在要求空正文的接口发送了内容。
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/NativeFailure' }
+    NativeUnsupportedMedia:
+      description: 请求类型或正文编码不受支持。
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/NativeFailure' }
+    NativeInvalidField:
+      description: 请求字段不合法，或配置范围内不存在合法的应付金额（no_eligible_amount）。修正输入或配置后再试。
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/NativeFailure' }
+    NativeRateLimited:
+      description: api_rate_limited 表示请求过多，按建议时间退避。
+      headers:
+        Retry-After:
+          description: 建议等待的秒数。
+          schema: { type: integer, minimum: 1 }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/NativeFailure' }
+    NativeUnavailable:
+      description: amount_slots_exhausted 表示合法金额暂时占满。site_paused 或 system_not_configured 需要站长处理。按 retryable 决定能否自动重试。
+      headers:
+        Retry-After:
+          description: 建议等待的秒数。
+          schema: { type: integer, minimum: 1 }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/NativeFailure' }
+    NativeUnexpected:
+      description: 其他服务错误。写操作结果未知时先按原商户单号查单。
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/NativeFailure' }
+
     CheckoutAssetConflict:
       description: The asset changed after it was loaded. Reload before choosing a new change.
       content:
@@ -13938,11 +15059,6 @@ components:
       description: >-
         Malformed or ambiguous request, including an invalid `X-Forwarded-For` chain supplied
         by a configured trusted proxy (`forwarded_header_invalid`).
-      content:
-        application/json:
-          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
-    Unauthorized:
-      description: API authentication failed
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorEnvelope' }
@@ -14074,15 +15190,6 @@ components:
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorEnvelope' }
-    OrderValidationFailed:
-      description: >-
-        Order fields violate the contract, notification delivery is disabled, or `notify_url`/
-        `return_url` is invalid or outside the configured allowed origin (`validation_failed`,
-        `webhook_disabled`, `webhook_target_invalid`, `webhook_target_not_allowed`,
-        `return_url_invalid`, or `return_url_not_allowed`).
-      content:
-        application/json:
-          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
     RateLimited:
       description: Request rate limit budget is exhausted (`public_checkout_rate_limited` or `api_rate_limited`).
       headers:
@@ -14138,13 +15245,6 @@ components:
       description: >-
         Reconciliation is unavailable or the persistent financial clock is unsafe
         (`reconciliation_unavailable` or `financial_clock_unavailable`).
-      content:
-        application/json:
-          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
-    WebhookEventNotFound:
-      description: >-
-        The event identifier is malformed, unknown, or belongs to another API client
-        (`event_not_found`). These cases are intentionally indistinguishable.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorEnvelope' }

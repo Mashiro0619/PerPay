@@ -70,7 +70,7 @@ export const ORDER_NOTIFICATION_META: Record<
 > = {
   NOT_CONFIGURED: { label: "未配置", tone: "muted" },
   NO_EVENT: { label: "无需通知", tone: "muted" },
-  UNMATERIALIZED: { label: "待生成", tone: "muted" },
+  UNMATERIALIZED: { label: "无投递记录", tone: "muted" },
   PENDING: { label: "待发送", tone: "muted" },
   LEASED: { label: "发送中", tone: "neutral" },
   RETRY_WAIT: { label: "等待重试", tone: "warning" },
@@ -95,7 +95,7 @@ export const WEBHOOK_OUTCOME_META: Record<WebhookAttemptOutcome, LabelSpec> = {
 };
 
 export const WEBHOOK_FORMAT_LABEL: Record<string, string> = {
-  NATIVE_JSON_V1: "原生 JSON",
+  NATIVE_JSON_V2: "原生 JSON",
   EPAY_V1: "易支付 V1",
   EPAY_V2: "易支付 V2",
   native: "原生 JSON",

@@ -6,7 +6,20 @@ import { fileURLToPath } from "node:url";
 import { createClient } from "@hey-api/openapi-ts";
 import YAML from "yaml";
 
-const specification = YAML.parse(await readFile(new URL("../openapi.yaml", import.meta.url), "utf8"));
+const document = YAML.parseDocument(await readFile(new URL("../openapi.yaml", import.meta.url), "utf8"));
+if (document.errors.length) throw document.errors[0];
+// Some client generators use PyYAML, which rejects repeated anchors and
+// preserves unquoted status codes as numbers instead of JSON object keys.
+const anchors = new Set();
+YAML.visit(document, (_, node) => {
+  if (YAML.isPair(node) && typeof node.key?.value !== "string") {
+    throw new Error(`OpenAPI 的字段名需要使用字符串，请给 ${node.key} 加引号。`);
+  }
+  if (!node?.anchor) return;
+  if (anchors.has(node.anchor)) throw new Error(`OpenAPI 中的 YAML 锚点重复：&${node.anchor}`);
+  anchors.add(node.anchor);
+});
+const specification = document.toJS();
 specification.components.parameters.AdminOrigin.required = false;
 specification.paths = Object.fromEntries(Object.entries(specification.paths).filter(([path]) => path.startsWith("/api/admin/")));
 const output = fileURLToPath(new URL("../web/src/api/generated/", import.meta.url));
