@@ -10,7 +10,7 @@
 <body>
   <header class="page-heading"><div><h1>PerPay 商户接入示例</h1><p id="connection">正在连接本机示例服务…</p></div><button id="reload" type="button">重新检查接口</button></header>
   <main>
-    <div class="notice"><strong>扫码付款会实际转账</strong><p>请核对收款方，按收银台显示的金额付款（可能含尾数）。示例不发货、不充值、不退款。</p></div>
+    <div class="notice"><strong>扫码付款会实际转账</strong><p>请核对收款方，按收银台显示的应付金额付款。示例不发货、不充值、不退款。</p></div>
     <p id="notification-hint" class="muted"></p>
     <p id="readiness" role="status"></p>
     <p id="feedback" role="status" aria-live="polite"></p>
@@ -31,7 +31,12 @@
       </section>
       <section aria-labelledby="orders-heading"><div class="section-heading"><h2 id="orders-heading">本机订单记录</h2><span class="muted">最近 30 笔</span></div><p class="hint" id="lookup-hint">每 5 秒刷新本机记录。付款后状态未更新，请手动查单。</p><div id="orders"><p class="empty">暂无订单。</p></div></section>
     </div>
-    <section class="events" aria-labelledby="events-heading"><h2 id="events-heading">已验签通知</h2><p class="hint">回跳和手动查单不计入通知。可在 PerPay 后台「回调通知」核对回执。</p><p id="events-empty" class="muted events-empty">尚未接到通知。</p><ol id="events" hidden></ol></section>
+    <section class="events" aria-labelledby="events-heading">
+      <h2 id="events-heading">收款事件</h2>
+      <button type="button" id="sync" hidden>补拉事件</button>
+      <p id="events-empty" class="muted events-empty">暂无记录。</p>
+      <ol id="events" hidden></ol>
+    </section>
   </main>
   <footer>仅限本机使用。公网只转发通知和回跳路径，配置见示例目录的 README.md。</footer>
 </body>

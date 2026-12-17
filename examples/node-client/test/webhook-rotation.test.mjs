@@ -1,101 +1,64 @@
 // SPDX-License-Identifier: MIT
-// Synthetic signing keys and payloads, never live credentials or transactions.
 import assert from 'node:assert/strict';
-import { createHash, createHmac } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { describe, it } from 'node:test';
 import { DemoError, verifyWebhook } from '../perpay.mjs';
 
+const oldKey = 'pp_wh_' + Buffer.alloc(32, 1).toString('base64url');
+const newKey = 'pp_wh_' + Buffer.alloc(32, 2).toString('base64url');
 const now = 2_000_000_000_000;
-const oldKeyId = '11111111-1111-4111-8111-111111111111';
-const newKeyId = '22222222-2222-4222-8222-222222222222';
-const unknownKeyId = '33333333-3333-4333-8333-333333333333';
-const oldSecret = Buffer.alloc(32, 0x61);
-const newSecret = Buffer.alloc(32, 0x62);
-const keys = new Map([[oldKeyId, oldSecret], [newKeyId, newSecret]]);
-
-function signed({ keyId = oldKeyId, secret = oldSecret, timestamp = now } = {}) {
-  const event = {
-    schema: 'perpay:outbox-event:v2',
-    event_id: '44444444-4444-4444-8444-444444444444',
-    event_type: 'PAYMENT_CONFIRMED',
-    order_id: '55555555-5555-4555-8555-555555555555',
-    merchant_order_no: 'DEMO-rotation-test',
-    currency: 'CNY', requested_amount_cents: 100, payable_amount_cents: 101,
-    received_amount_cents: 101, payment_status: 'CONFIRMED', refund_status: 'NONE',
-    order_version: 2,
-  };
-  const deliveryId = '66666666-6666-4666-8666-666666666666';
+const site = 'shop-test';
+function signed({ keys = [oldKey], timestamp = now / 1000, extra = {} } = {}) {
+  const eventId = randomUUID(), deliveryId = randomUUID();
+  const event = { schema: 'perpay:event:v2', event_type: 'WEBHOOK_TEST', event_id: eventId, site_id: site, occurred_at_ms: now, ...extra };
   const bytes = Buffer.from(JSON.stringify(event));
-  const digest = createHash('sha256').update(bytes).digest('hex');
-  const material = ['perpay:webhook:v1', keyId, timestamp, deliveryId, event.event_id, 1, digest].join('\n');
-  const signature = 'v1=' + createHmac('sha256', secret).update(material).digest('hex');
-  const headers = new Headers({
-    'x-perpay-webhook-version': '1', 'x-perpay-webhook-key-id': keyId,
-    'x-perpay-webhook-timestamp': String(timestamp), 'x-perpay-webhook-delivery-id': deliveryId,
-    'x-perpay-webhook-event-id': event.event_id, 'x-perpay-webhook-attempt': '1',
-    'x-perpay-webhook-signature': signature,
-  });
+  const hash = createHash('sha256').update(bytes).digest('hex');
+  const material = ['perpay:webhook:v2', site, timestamp, deliveryId, eventId, 1, hash].join('\n');
+  const signature = keys.map(key => 'v2=' + createHmac('sha256', key).update(material).digest('hex')).join(', ');
+  const headers = new Headers({ 'x-perpay-webhook-site-id': site, 'x-perpay-webhook-timestamp': String(timestamp),
+    'x-perpay-webhook-delivery-id': deliveryId, 'x-perpay-webhook-event-id': eventId,
+    'x-perpay-webhook-attempt': '1', 'x-perpay-webhook-signature': signature });
   return { headers, bytes, event };
 }
-
 const statusIs = status => error => error instanceof DemoError && error.status === status;
-
-describe('caller webhook key selection and recoverable clock errors', () => {
-  it('verifies both configured keys by the signed key ID', () => {
-    for (const [keyId, secret] of keys) {
-      const request = signed({ keyId, secret });
-      const verified = verifyWebhook(request.headers, request.bytes, keys, now);
-      assert.equal(verified.keyId, keyId);
-      assert.deepEqual(verified.event, request.event);
+const verify = (input, key = oldKey) => verifyWebhook(input.headers, input.bytes, key, site, now);
+describe('Webhook v2 rotation', () => {
+  it('accepts either active signature during grace and stops accepting the old one afterwards', () => {
+    for (const keys of [[newKey, oldKey], [oldKey, newKey]]) {
+      const request = signed({ keys });
+      for (const key of keys) {
+        const receipt = verify(request, key);
+        assert.equal(receipt.test, true);
+        assert.deepEqual(receipt.event, request.event);
+      }
     }
+    assert.throws(() => verify(signed(), newKey), statusIs(401));
+    assert.throws(() => verify(signed({ keys: [newKey] })), statusIs(401));
   });
-
-  it('returns 503 for an unknown key ID even when another configured key signed it', () => {
-    const request = signed({ keyId: unknownKeyId });
-    assert.throws(() => verifyWebhook(request.headers, request.bytes, keys, now), statusIs(503));
-  });
-
-  it('rejects a known key ID signed by the other configured key', () => {
-    const request = signed({ keyId: oldKeyId, secret: newSecret });
-    assert.throws(() => verifyWebhook(request.headers, request.bytes, keys, now), statusIs(401));
-  });
-
-  it('rejects tampered raw bytes before parsing their otherwise valid JSON', () => {
+  it('rejects altered raw bytes and contradictory diagnostic events', () => {
     const request = signed();
-    const changedBytes = Buffer.concat([request.bytes, Buffer.from(' ')]);
-    assert.throws(() => verifyWebhook(request.headers, changedBytes, keys, now), statusIs(401));
-  });
-
-  for (const offset of [-300001, 300001]) {
-    it(`returns 503 for a well-formed timestamp ${offset} ms from the local clock`, () => {
-      const request = signed({ timestamp: now + offset });
-      assert.throws(() => verifyWebhook(request.headers, request.bytes, oldSecret, now), statusIs(503));
-    });
-  }
-
-  it('accepts the exact five-minute clock boundary', () => {
-    for (const offset of [-300000, 300000]) {
-      const request = signed({ timestamp: now + offset });
-      assert.equal(verifyWebhook(request.headers, request.bytes, oldSecret, now).keyId, oldKeyId);
+    assert.throws(() => verify({ ...request, bytes: Buffer.concat([request.bytes, Buffer.from(' ')]) }), statusIs(401));
+    for (const extra of [{ order_id: randomUUID() }, { site_id: 'other' }, { payment_status: 'CONFIRMED' }]) {
+      assert.throws(() => verify(signed({ extra })), statusIs(422));
     }
   });
-
-  it('keeps malformed protocol headers as 401 failures', () => {
+  it('accepts the five-minute boundary in seconds and rejects either side beyond it', () => {
+    for (const sign of [-1, 1]) {
+      assert.equal(verify(signed({ timestamp: now / 1000 + sign * 300 })).test, true);
+      assert.throws(() => verify(signed({ timestamp: now / 1000 + sign * 301 })), statusIs(503));
+    }
+  });
+  it('rejects malformed and ambiguous headers', () => {
     for (const [name, value] of [
-      ['version', '2'], ['key-id', 'invalid-id'], ['timestamp', '0'],
-      ['timestamp', '02000000000000'], ['timestamp', '9007199254740992'],
-      ['delivery-id', 'invalid-id'], ['event-id', 'invalid-id'],
-      ['attempt', '0'], ['signature', 'v1=invalid'],
+      ['site-id', 'another'], ['timestamp', '0'], ['timestamp', '02000000000'], ['timestamp', String(now)],
+      ['delivery-id', 'invalid-id'], ['event-id', 'invalid-id'], ['attempt', '0'],
+      ['signature', 'v2=broken'], ['signature', 'v1=' + '1'.repeat(64)],
     ]) {
       const request = signed();
       request.headers.set('x-perpay-webhook-' + name, value);
-      assert.throws(() => verifyWebhook(request.headers, request.bytes, oldSecret, now), statusIs(401), name);
+      assert.throws(() => verify(request), statusIs(401), name);
     }
-  });
-
-  it('preserves the existing single decoded Buffer key mode', () => {
-    const request = signed();
-    assert.deepEqual(verifyWebhook(request.headers, request.bytes, oldSecret, now).event, request.event);
-    assert.throws(() => verifyWebhook(request.headers, request.bytes, newSecret, now), statusIs(401));
+    const many = signed({ keys: [newKey, oldKey, oldKey] });
+    assert.throws(() => verify(many), statusIs(401));
   });
 });

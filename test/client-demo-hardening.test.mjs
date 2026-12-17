@@ -12,16 +12,16 @@ import { createDemoServer } from "../examples/node-client/server.mjs";
 import { DemoStore } from "../examples/node-client/store.mjs";
 import { webhookSignature } from "../src/notifications/model.ts";
 
-describe("1.2.0 examples/node-client hardening", () => {
+describe("Native v2 examples/node-client hardening", () => {
   it("supports closeOrder/getEvent end-to-end, surfaces upstream DemoError metadata including non-JSON proxy errors, and validates native CONFIRMED", async () => {
-    const key = randomBytes(32);
+    const key = { clientId: "default", siteId: "default", keyId: randomUUID(), secret: "pp_api_" + randomBytes(32).toString("base64url") };
     const orderId = randomUUID();
     const eventId = randomUUID();
-    const closeHeaders = signRequest(key, "default", "POST", `/api/v1/orders/${orderId}/actions/close`, Buffer.alloc(0));
+    const closeHeaders = signRequest(key, "POST", `/api/v2/orders/${orderId}/actions/close`, Buffer.alloc(0));
     assert.equal("content-type" in closeHeaders, false);
-    const eventHeaders = signRequest(key, "default", "GET", `/api/v1/events/${eventId}`, Buffer.alloc(0));
+    const eventHeaders = signRequest(key, "GET", `/api/v2/events/${eventId}`, Buffer.alloc(0));
     assert.equal("content-type" in eventHeaders, false);
-    const postHeaders = signRequest(key, "default", "POST", "/api/v1/orders", Buffer.from("{}", "utf8"));
+    const postHeaders = signRequest(key, "POST", "/api/v2/orders", Buffer.from("{}", "utf8"));
     assert.equal(postHeaders["content-type"], "application/json");
 
     assert.throws(
@@ -43,17 +43,16 @@ describe("1.2.0 examples/node-client hardening", () => {
     const calls = [];
     const client = new PerPayClient({
       url: "http://127.0.0.1:6190",
-      secret: key.toString("base64url"),
-      clientId: "default",
+      ...key,
       fetchImpl: async (url, init) => {
         calls.push({ url, method: init.method, headers: init.headers, body: init.body });
         if (url.endsWith("/actions/close")) {
-          return Response.json({ data: { order_id: orderId, checkout: { status: "CLOSED" } } });
+          return Response.json({ data: { site_id: "default", order_id: orderId, checkout: { status: "CLOSED" } } });
         }
-        if (url.includes("/api/v1/events/")) {
-          return Response.json({ data: { event_id: eventId, event_type: "PAYMENT_CONFIRMED" } });
+        if (url.includes("/api/v2/events/")) {
+          return Response.json({ data: { site_id: "default", event_id: eventId, event_type: "PAYMENT_CONFIRMED" } });
         }
-        if (url.endsWith("/api/v1/orders")) {
+        if (url.endsWith("/api/v2/orders")) {
           return new Response("<html>429 Too Many Requests</html>", {
             status: 429,
             headers: {
@@ -64,7 +63,7 @@ describe("1.2.0 examples/node-client hardening", () => {
           });
         }
         return Response.json(
-          { error: { code: "api_rate_limited", message: "限流", request_id: "req-429" } },
+          { error: { code: "api_rate_limited", hint: "限流", retryable: true }, request_id: "req-429" },
           { status: 429, headers: { "retry-after": "3", "x-request-id": "req-429" } },
         );
       },
@@ -74,7 +73,7 @@ describe("1.2.0 examples/node-client hardening", () => {
     assert.equal(closed.order_id, orderId);
     assert.equal(calls[0].method, "POST");
     assert.equal("content-type" in calls[0].headers, false);
-    assert.equal(calls[0].body.byteLength, 0);
+    assert.equal(calls[0].body, undefined);
 
     const fetchedEvent = await client.getEvent(eventId);
     assert.equal(fetchedEvent.event_id, eventId);
@@ -104,19 +103,18 @@ describe("1.2.0 examples/node-client hardening", () => {
       (error) =>
         error instanceof DemoError &&
         error.upstreamStatus === 429 &&
-        error.errorCode === "api_rate_limited" &&
+        error.errorCode === "api_rate_limited" && error.retryable === true &&
         error.retryAfter === "3" &&
         error.requestId === "req-429",
     );
   });
 
-  it("handles unknown orders with HTTP 503 and unknown future events with HTTP 200 ACK over live createDemoServer", async () => {
-    const key = randomBytes(32);
-    const keyId = randomUUID();
+  it("persists unknown orders and event types for review without fulfillment before acknowledging", async () => {
+    const key = "pp_wh_" + randomBytes(32).toString("base64url");
     const store = new DemoStore(":memory:", "http://127.0.0.1:6190", "default");
     const { server } = createDemoServer({
       config: {
-        protocol: "native",
+        protocol: "native", siteId: "default",
         url: "http://127.0.0.1:6190",
         notifyUrl: "https://shop.example.test/webhooks/perpay",
         webhookSecret: key,
@@ -127,13 +125,12 @@ describe("1.2.0 examples/node-client hardening", () => {
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
     const { port } = server.address();
     try {
-      const ts = Date.now();
+      const ts = Math.floor(Date.now() / 1000);
       const sendCallback = async (bodyObj) => {
         const deliveryId = randomUUID();
-        const body = Buffer.from(JSON.stringify(bodyObj), "utf8");
+        const body = Buffer.from(JSON.stringify({ site_id: "default", occurred_at_ms: Date.now(), ...bodyObj }), "utf8");
         const sig = webhookSignature({
-          secret: key.toString("base64url"),
-          keyId,
+          secret: key, siteId: "default",
           timestamp: ts,
           deliveryId,
           eventId: bodyObj.event_id,
@@ -144,8 +141,7 @@ describe("1.2.0 examples/node-client hardening", () => {
           method: "POST",
           headers: {
             "content-type": "application/json",
-            "x-perpay-webhook-version": "1",
-            "x-perpay-webhook-key-id": keyId,
+            "x-perpay-webhook-site-id": "default",
             "x-perpay-webhook-timestamp": String(ts),
             "x-perpay-webhook-delivery-id": deliveryId,
             "x-perpay-webhook-event-id": bodyObj.event_id,
@@ -157,13 +153,13 @@ describe("1.2.0 examples/node-client hardening", () => {
         return { res, deliveryId, json: await res.json() };
       };
 
-      // 1. Unknown local order -> HTTP 503 (never silently ACKs or persists received_events)
+      const operationId = randomUUID();
       const unknownEventId = randomUUID();
       const unknownResult = await sendCallback({
-        schema: "perpay:outbox-event:v2",
+        schema: "perpay:event:v2",
         event_id: unknownEventId,
-        event_type: "PAYMENT_CONFIRMED",
-        order_id: randomUUID(),
+        event_type: "PAYMENT_CONFIRMED", payment_channel: "alipay",
+        financial_operation_id: operationId, confirmed_by_operation_id: operationId, order_id: randomUUID(),
         merchant_order_no: "UNKNOWN-ORDER-99",
         currency: "CNY",
         requested_amount_cents: 100,
@@ -173,13 +169,14 @@ describe("1.2.0 examples/node-client hardening", () => {
         refund_status: "NONE",
         order_version: 2,
       });
-      assert.equal(unknownResult.res.status, 503);
-      assert.equal(store.events().length, 0);
+      assert.equal(unknownResult.res.status, 200);
+      assert.equal(store.events().length, 1);
+      assert.equal(store.events()[0].disposition, "ignored_unknown_order");
 
-      // 2. Future unknown event_type -> HTTP 200 with canonical 4-field ACK
+      // A future event must not be interpreted as a confirmation.
       const futureEventId = randomUUID();
       const futureResult = await sendCallback({
-        schema: "perpay:outbox-event:v2",
+        schema: "perpay:event:v2",
         event_id: futureEventId,
         event_type: "FUTURE_EVENT_V99",
         order_id: randomUUID(),
@@ -187,14 +184,10 @@ describe("1.2.0 examples/node-client hardening", () => {
         order_version: 3,
       });
       assert.equal(futureResult.res.status, 200);
-      assert.deepEqual(futureResult.json, {
-        schema: "perpay:webhook-ack:v1",
-        ack: true,
-        event_id: futureEventId,
-        delivery_id: futureResult.deliveryId,
-      });
-      assert.equal(store.events().length, 1);
-      assert.equal(store.events()[0].disposition, "ignored_future_event");
+      assert.deepEqual(futureResult.json, { ack: true });
+      assert.equal(store.events().length, 2);
+      assert.equal(store.events().find(e => e.event_id === futureEventId).disposition, "ignored_future_event");
+      assert.equal(store.db.prepare("SELECT count(*) AS n FROM fulfillment_jobs").get().n, 0);
     } finally {
       await new Promise((resolve) => server.close(resolve));
       store.close();
