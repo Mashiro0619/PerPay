@@ -48,7 +48,8 @@ map $uri $perpay_route {
     ~^/checkout/                    checkout;
     ~^/api/public/v1/checkouts/     checkout_api;
     ~^/api/admin/                   admin_api;
-    ~^/api/v1/                      merchant_api;
+    ~^/api/v2/                      merchant_api;
+    ~^/mcp$                         management_mcp;
     ~^/(submit|mapi|api)\.php$      epay;
 }
 log_format perpay '$time_iso8601 $request_id $request_method $perpay_route $status $request_time';
