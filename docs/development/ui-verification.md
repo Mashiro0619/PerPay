@@ -49,7 +49,7 @@ npm run demo:preview -- --interactive
 3. 按[预览框](../../web/src/features/checkout-studio/checkout-preview-frame.tsx)检查桌面、平板和手机。当前手机内页为 390 × 844，设备边框和画布缩放另计。分别从手机、平板进入全屏，记录实际视口是否保持。另开真实买家路由，在窄屏核对长标题、应付差额、码图、倒计时和按钮。
 4. 修改版式，选择客服码，在图片预览中取消，再放弃草稿。检查没有写入请求，刷新原订单确认图片未变。随后明确发布，刷新原订单并打开客服码核对。移除时也需确认。
 5. 两个窗口先后打开同一图片的发布或移除确认框。第一处换图后，第二处仍用旧版本提交，应返回 `409`，买家页继续显示新图。
-6. 另存主题并勾选复制横幅和背景。乙站套用后检查自己的客服码、公告、兑换和回跳。更新主题后先打开同步清单，再从另一窗口修改乙站。旧清单提交应返回 `409`，两站都不变。重新预览并确认后对照两站外观与业务配置。把实际结果记到[后台与工坊清单](handoff-and-roadmap.md#第三批后台与工坊)。
+6. 另存主题并勾选复制横幅和背景。乙站套用后检查自己的客服码、公告、兑换和回跳。更新主题后先打开同步清单，再从另一窗口修改乙站。旧清单提交应返回 `409`，两站都不变。重新预览并确认后对照两站外观与业务配置。把实际结果记到[当前版本交接文档](handoff-and-roadmap.md)。
 
 ## README 截图
 
@@ -88,7 +88,7 @@ npm run test:ui -- --project core
 | --- | --- |
 | [ci.yml](../../.github/workflows/ci.yml) | `npm run check`、依赖审计、分片 Chromium `core` |
 | [release.yml](../../.github/workflows/release.yml) | 版本号、OpenAPI、类型、单测、构建、依赖审计、Chromium `core`、双架构候选镜像的升级恢复与发布 |
-| [container-validation.yml](../../.github/workflows/container-validation.yml) | 手动运行 Linux `amd64`/`arm64` 镜像扫描、1.1.0 与 1.1.1 升级和存储检查、进程中断恢复、租约恢复及 Compose 备份还原，不发布镜像 |
+| [container-validation.yml](../../.github/workflows/container-validation.yml) | 手动运行 Linux `amd64`/`arm64` 镜像扫描、1.2.0 升级和存储检查、进程中断恢复、租约恢复及 Compose 备份还原，不发布镜像 |
 | [支付宝 SDK 验证](../../scripts/validation/alipay-sdk/README.md) | SDK 适配器签名、验签、原始响应保存与传输限制（已纳入常规 Node 测试） |
 | [易支付兼容验证](../../scripts/validation/epay/README.md) | 独立环境下用固定版本 PHP/Go SDK 与 New API 实测交互 |
 | [调用端 Demo](../../examples/node-client/README.md) | 原生 / V1 / V2 端到端联调与接收端验签 |
@@ -98,12 +98,12 @@ npm run test:ui -- --project core
 
 [run-linux-validation.mjs](../../scripts/validation/run-linux-validation.mjs) 针对预构建的本地 Linux 镜像执行升级、备份恢复与故障注入测试。宿主机需具备支持版本的 Node.js 与同架构 Docker，镜像须携带版本与 40 位 Commit SHA 的 OCI 标签。
 
-- **升级基线**默认为 `1.1.0`。核对 `1.1.1` 时同时传入 `--baseline-version=1.1.1` 和对应的 `--baseline-image`。两者均为结构版本 52，脚本核验各自的提交号，目标取自 [DATABASE_COMPATIBILITY.maximum](../../src/version.ts)。
+- **升级基线**为 `1.2.0`（v54）。脚本核验镜像对应的提交号 `6f950cb4`，目标取自 [DATABASE_COMPATIBILITY.maximum](../../src/version.ts)。
 
 ```sh
 node scripts/validation/run-linux-validation.mjs \
   --phase=all \
-  --baseline-image=ghcr.io/mashiro0619/perpay:1.1.0 \
+  --baseline-image=ghcr.io/mashiro0619/perpay:1.2.0 \
   --candidate-image=perpay-validation:candidate \
   --output=./.scratch/linux-validation
 ```
@@ -111,7 +111,7 @@ node scripts/validation/run-linux-validation.mjs \
 | 参数 | 覆盖内容 |
 | --- | --- |
 | `--phase=all` | 依次运行升级、崩溃恢复与存储专项 |
-| `--phase=upgrade` | 升级选定基线，校验站点和审计记录，新增业务并备份，在独立卷恢复新快照，再核对升级前的原版备份 |
+| `--phase=upgrade` | 升级 1.2.0，校验网站、换钥、订单来源和审计记录，验证旧事件按 v2 手动补发，新增业务并备份，在独立卷恢复新快照，再核对升级前的原版备份 |
 | `--phase=recovery` | `SIGKILL` 故障注入恢复验证（可省略 `--baseline-image`） |
 | `--phase=storage` | 容器存储权限专项（与容器 CI 对齐） |
 | `--scenarios=...` | 逗号分隔指定恢复场景（可选值见脚本内 `scenarios` 定义） |
@@ -133,7 +133,7 @@ node scripts/validation/run-linux-validation.mjs \
 
 发布 GitHub Release 时，用 `## 破坏性变更` 写清哪些用户受影响、哪些行为会改变，用 `## 升级前必读` 写明必须先做的操作。把要点写在正文里，避免只给链接或脚本。没有相关内容就省略该节。后续补丁版仍需保留从旧版本直接升级时适用的提醒。后台只读取所选通道目标 Release 的已发布内容。验收时核对两段提示是否直接可见，以及跨主版本或含破坏性变更时，确认前是否隐藏升级脚本。
 
-1. [发布流程](../../.github/workflows/release.yml)按提交构建两个无版本标签的平台镜像，记录各自摘要并扫描。原生 amd64、arm64 运行器分别拉取对应摘要，在两个基线上执行升级、备份与恢复，并从 1.1.1 演练大库启动。随后在每个平台用同一候选镜像执行 `--phase=recovery`，检查四个强制退出场景。归档只上传各阶段的 `result.json`。
+1. [发布流程](../../.github/workflows/release.yml)按提交构建两个无版本标签的平台镜像，记录各自摘要并扫描。原生 amd64、arm64 运行器分别拉取对应摘要，从 1.2.0 执行升级、大库启动、备份与恢复。随后在每个平台用同一候选镜像执行 `--phase=recovery`，检查四个强制退出场景。归档只上传各阶段的 `result.json`。
 2. 上述检查通过后生成附件，校验三个服务的目标镜像，在 amd64 上用候选摘要覆盖附件中的镜像并演练 Compose 初始化、备份、恢复与重启。此前任一步失败，均不创建正式版本标签。
 3. 重新核对 Git 标签对象与提交，按原平台摘要创建固定版本镜像，逐架构核对清单和公开摘要。稳定版从已验收的完整索引更新 `latest`，预发布跳过此步。最后发布 GitHub Release 和附件。
 4. 三个公开步骤无法同时完成。中断时先核对固定标签、`latest` 和 Release 各自的状态。固定标签已存在时，重跑只接受两个平台摘要均与新构建一致的镜像。若 `latest` 已更新且缺少 Release，重跑会核对相同版本的索引摘要后跳过重复推广。若仅推广失败，先排查网络和权限，[恢复流程](../../.github/workflows/release-recovery.yml)只处理满足其前置条件的损坏索引。摘要不符时停止，不覆盖固定版本。

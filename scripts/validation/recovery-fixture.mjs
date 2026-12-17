@@ -180,7 +180,7 @@ async function prepare(args) {
   const database = await modules.AppDatabase.open(config.databasePath, { masterKey: config.masterKey });
   const state = { runId: args.runId, scenario, applicationVersion: modules.APP_VERSION, preparedAt: Date.now() };
   try {
-    const seeded = await seedBusinessData({ modules, database, config, prefix: "linux-recovery" });
+    const seeded = await seedBusinessData({ modules, database, config, prefix: "linux-recovery", pendingWebhook: true });
     state.accountId = seeded.accountId; state.siteId = seeded.siteId;
     if (scenario.startsWith("payment-")) {
       const order = seeded.services.orders.forSite(seeded.siteId).create(modules.createOrderRequestSchema.parse({
@@ -230,17 +230,21 @@ function receiver(args, sites, webhooks) {
     assert.equal(detail.event.eventId, args.state.eventId); assert.equal(detail.delivery.deliveryId, args.state.deliveryId);
     assert.equal(detail.target.targetUrl, input.targetUrl);
     const signature = args.modules.webhookSignature({ secret: sites.notificationSecret(detail.target.apiClientId),
-      keyId: h["x-perpay-webhook-key-id"], timestamp: Number(h["x-perpay-webhook-timestamp"]),
+      siteId: detail.target.apiClientId, timestamp: Number(h["x-perpay-webhook-timestamp"]),
       deliveryId: detail.delivery.deliveryId, eventId: detail.event.eventId,
       attemptNumber: Number(h["x-perpay-webhook-attempt"]), body: input.body });
     assert.ok(h["x-perpay-webhook-signature"] === signature, "Synthetic receiver rejected request signature");
+    const event = JSON.parse(input.body.toString("utf8"));
+    assert.equal(h["x-perpay-webhook-site-id"], event.site_id);
+    assert.equal(event.site_id, detail.target.apiClientId);
+    assert.equal(event.event_id, args.state.eventId);
+    assert.equal(event.schema, "perpay:event:v2");
     const observations = fs.existsSync(path) ? json(path) : [];
     observations.push({ deliveryId: detail.delivery.deliveryId, eventId: detail.event.eventId,
       attemptNumber: Number(h["x-perpay-webhook-attempt"]), signatureVerified: true,
       businessEffectApplied: !observations.some(item => item.eventId === detail.event.eventId) });
     privateJson(path, observations);
-    const body = Buffer.from(JSON.stringify({ schema: "perpay:webhook-ack:v1", ack: true,
-      event_id: detail.event.eventId, delivery_id: detail.delivery.deliveryId }));
+    const body = Buffer.from(JSON.stringify({ ack: true }));
     return { status: 200, contentType: "application/json", contentEncoding: null, body,
       responseFingerprint: createHash("sha256").update(body).digest("hex"),
       resolvedAddressesFingerprint: "a".repeat(64), connectedAddress: "192.0.2.10" };

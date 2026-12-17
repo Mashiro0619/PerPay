@@ -1,23 +1,22 @@
 // SPDX-License-Identifier: MIT
 /**
- * Run inside isolated v1.1.x/candidate images with --network none and /app/dist.
+ * Run inside isolated v1.2.0/candidate images with --network none and /app/dist.
  * Required: PERPAY_UPGRADE_ISOLATED=1, PERPAY_UPGRADE_RUN_ID, synthetic original
  * PERPAY_MASTER_KEY, and ordinary /data, /backups, /run/perpay-secrets volumes.
  * /validation-state/isolation.json must match kind, run_id, data_dir and backup_dir.
  *
- * seed [--storage-history]              Actual schema 52 services and optional large history.
+ * seed [--storage-history]              Actual schema 54 services and optional large history.
  * verify --schema=<image maximum> --checkpoint=base|upgraded [--label=lowercase-label]
  * advance                               Candidate services; separate checkpoint.
  * http-verify --checkpoint=base|upgraded  Running main, loopback :6190 only.
  * summary                               Secret-free base snapshot.
  *
  * Run strict verify before starting normal workers: retries and ingest runs may
- * legitimately change their rows afterwards. HTTP checks original credentials,
- * capabilities and replay identity; an open checkout may be unavailable because
- * the external provider is deliberately unreachable. Private fixture files stay
+ * legitimately change their rows afterwards. HTTP checks historical access and fresh v2
+ * credentials on a loopback-only deployment. Private fixture files stay
  * on the isolated state volume; stdout and snapshots contain no secret material.
  */
-import { createHash, generateKeyPairSync, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, generateKeyPairSync, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -135,7 +134,7 @@ export function recordLedgerIncome(ledger, { providerAccountKey, amountCents, oc
 }
 
 /** All business facts below are written through the running image's own services. */
-export async function seedBusinessData({ modules: m, database, config, prefix = "linux-upgrade", clock = Date.now }) {
+export async function seedBusinessData({ modules: m, database, config, prefix = "linux-upgrade", clock = Date.now, pendingWebhook = false }) {
   requireCondition(/^[a-z0-9-]{1,32}$/.test(prefix), "invalid_seed_prefix");
   const identity = new m.IdentityService(database, clock);
   await identity.initialize();
@@ -173,10 +172,13 @@ export async function seedBusinessData({ modules: m, database, config, prefix = 
   const requests = {
     paid: m.createOrderRequestSchema.parse({ idempotency_key: prefix + "-paid", merchant_order_no: prefix + "-paid", amount_cents: 1234,
       product_name: "升级前已确认订单", notify_url: "https://linux-validation.example.com/notify" }),
-    open: m.createOrderRequestSchema.parse({ idempotency_key: prefix + "-open", merchant_order_no: prefix + "-open", amount_cents: 5678,
-      product_name: "升级前待付款订单" }),
+    closed: m.createOrderRequestSchema.parse({ idempotency_key: prefix + "-closed", merchant_order_no: prefix + "-closed", amount_cents: 5678,
+      product_name: "升级前已关闭订单" }),
   };
-  const paid = orders.create(requests.paid).order, open = orders.create(requests.open).order;
+  const legacy = m.DATABASE_COMPATIBILITY.maximum === 54;
+  const paid = orders.create(requests.paid).order;
+  const closed = legacy ? orders.create(requests.closed).order : orders.create(requests.closed, undefined, "ADMIN_TEST").order;
+  requireCondition(orders.close(closed.orderId).checkout.status === "CLOSED", "seed_close_failed");
   const ledger = new m.LedgerStore(database), reconciliation = new m.ReconciliationStore(database), webhooks = new m.WebhookStore(database);
   const occurredAt = Math.ceil(Math.max(clock(), paid.createdAt + 1_000) / 1_000) * 1_000;
   const observedAt = occurredAt + 1_000;
@@ -184,15 +186,31 @@ export async function seedBusinessData({ modules: m, database, config, prefix = 
     occurredAt, observedAt, externalEventId: prefix + "-income" });
   const settled = reconciliation.reconcileEntry(entry.ledgerEntryId, observedAt + 3);
   requireCondition(settled.kind === "auto_settled" && settled.orderId === paid.orderId, "seed_real_reconciliation_failed");
-  requireCondition(webhooks.materialize(100, observedAt + 4, site.clientId) === 1, "seed_notification_not_materialized");
+  if (legacy) requireCondition(webhooks.materialize(100, observedAt + 4, site.clientId) === 1, "seed_notification_not_materialized");
   const delivery = webhooks.listDeliveriesForOrder({ orderId: paid.orderId, limit: 20 }).deliveries[0];
   requireCondition(delivery?.delivery.status === "PENDING" && delivery.attempts.length === 0, "seed_notification_not_pending");
+  if (!pendingWebhook) {
+    const claim = webhooks.claimNext({ now: observedAt + 5, clientId: site.clientId, siteRevision: site.revision,
+      maximumAttempts: 3, leaseMilliseconds: 30_000 });
+    requireCondition(claim?.delivery.deliveryId === delivery.delivery.deliveryId, "seed_delivery_missing");
+    const receipt = Buffer.from(JSON.stringify(legacy
+      ? { schema: "perpay:webhook-ack:v1", ack: true, event_id: claim.event.eventId, delivery_id: claim.delivery.deliveryId }
+      : { ack: true }));
+    const complete = webhooks.completeAttempt({
+      deliveryId: claim.delivery.deliveryId, attemptId: claim.attempt.attemptId, leaseToken: claim.attempt.leaseToken,
+      outcome: "ACKNOWLEDGED", now: observedAt + 6, maximumAttempts: 3, retryBaseMilliseconds: 1000,
+      retryMaximumMilliseconds: 60_000, httpStatus: 200, responseBytes: receipt.length,
+      responseFingerprint: createHash("sha256").update(receipt).digest("hex"), ackCode: "acknowledged",
+      resolvedAddressesFingerprint: "a".repeat(64), connectedAddress: "8.8.8.8", errorCode: null,
+    });
+    requireCondition(complete.status === "ACKNOWLEDGED", "seed_notification_not_acknowledged");
+  }
   const fixture = { format: 1, version: m.APP_VERSION, instanceId: database.instanceId(), accountId: account.id,
     siteId: site.clientId, providerAccountKey: account.provider_account_key, adminPassword,
-    apiSecret: apiRotation.secret, webhookSecret: notificationRotation.secret,
+    apiKeyId: apiRotation.keyId, apiSecret: apiRotation.secret, webhookSecret: notificationRotation.secret,
     applicationKeyFingerprint: account.application_key_fingerprint,
     orders: { paid: { orderId: paid.orderId, checkoutToken: paid.checkoutToken, request: requests.paid },
-      open: { orderId: open.orderId, checkoutToken: open.checkoutToken, request: requests.open } },
+      closed: { orderId: closed.orderId, checkoutToken: closed.checkoutToken, request: requests.closed } },
     ledgerEntryId: entry.ledgerEntryId, paymentMatchId: settled.paymentMatchId, candidateId: settled.candidateId,
     ingestRunId, deliveryId: delivery.delivery.deliveryId, eventId: delivery.event.eventId,
   };
@@ -211,7 +229,10 @@ export function captureSnapshot(database, fixture, imageVersion) {
       const primary = columns.filter(column => Number(column.pk) > 0).sort((left, right) => Number(left.pk) - Number(right.pk)).map(column => String(column.name));
       requireCondition(primary.length > 0, "snapshot_primary_key_missing:" + table);
       const names = columns.map(column => String(column.name));
-      const rows = db.prepare(`SELECT * FROM ${quote(table)}`).all().map(row => ({ key: primary.map(name => row[name]), digest: digest(row) }));
+      const rows = db.prepare(`SELECT * FROM ${quote(table)}`).all().map(row => ({
+        key: primary.map(name => row[name]), digest: digest(row),
+        ...(schemaVersion === 54 && exchangeColumns[table] ? { exchangeDigest: stableExchangeDigest(table, row) } : {}),
+      }));
       rows.sort((left, right) => JSON.stringify(canonical(left.key)).localeCompare(JSON.stringify(canonical(right.key))));
       tables[table] = { columns: names, primary, rows: canonical(rows) };
     }
@@ -253,41 +274,33 @@ function isInitializedEpayDefault(db, row, baseline, originalDigest) {
     details?.revision === 1 && details.v1_enabled === true && details.v2_enabled === true && details.defaults_initialized === true;
 }
 
-const V53_DROPPED_COLUMNS = {
-  provider_raw_pages: new Set(["headers_json", "raw_body", "raw_body_reference"]),
-  provider_raw_events: new Set(["raw_payload", "raw_payload_reference"]),
+// Only the credential exchange and native target format can change existing columns.
+const exchangeColumns = {
+  sites: ["revision", "updated_at"],
+  api_client_keys: ["retired_at"],
+  webhook_signing_keys: ["retired_at"],
+  api_client_config: ["secret_fingerprint", "key_version", "updated_at"],
+  site_secrets: ["secret_version", "nonce", "authentication_tag", "ciphertext", "secret_fingerprint", "updated_at"],
+  webhook_targets: ["target_format"],
 };
-
-/** Accept only the v53 migration removing the retired checkout_show_qr_tools display key. */
-function isV53CleanedSiteRow(row, originalDigest) {
-  if (!row || typeof row.configuration !== "string") return false;
-  let parsed;
-  try {
-    parsed = JSON.parse(row.configuration);
-  } catch {
-    return false;
+function stableExchangeDigest(table, row) {
+  return digest(Object.fromEntries(Object.entries(row).filter(([key]) => !exchangeColumns[table].includes(key))));
+}
+function validExchange(table, current, saved) {
+  if (!current || !exchangeColumns[table] || saved.exchangeDigest !== stableExchangeDigest(table, current)) return false;
+  if (table === "webhook_targets") return current.target_format === "NATIVE_JSON_V2";
+  if (table === "api_client_keys" || table === "webhook_signing_keys") {
+    return current.retired_at != null && digest({ ...current, retired_at: null }) === saved.digest;
   }
-  const display = parsed?.policy?.display;
-  if (!display || typeof display !== "object" || Array.isArray(display) || "checkout_show_qr_tools" in display) {
-    return false;
-  }
-  const entries = Object.entries(display);
-  for (const value of [true, false]) {
-    for (let index = 0; index <= entries.length; index++) {
-      const restoredDisplay = Object.fromEntries([
-        ...entries.slice(0, index),
-        ["checkout_show_qr_tools", value],
-        ...entries.slice(index),
-      ]);
-      const restored = { ...parsed, policy: { ...parsed.policy, display: restoredDisplay } };
-      if (digest({ ...row, configuration: JSON.stringify(restored) }) === originalDigest) {
-        return true;
-      }
-    }
-  }
-  return false;
+  if (table === "api_client_config") return Number(current.key_version) === 2;
+  if (table === "site_secrets") return Number(current.secret_version) === 2;
+  return table === "sites" && Number(current.revision) === 5;
 }
 
+function currentKeys(sites, siteId) {
+  return { apiKeyId: sites.get(siteId).apiKeyId, apiSecret: sites.credential(siteId).secret,
+    webhookSecret: sites.notificationSecret(siteId) };
+}
 export async function verifyBusinessData({ modules: m, database, config, fixture, baseline, expectedSchema }) {
   requireCondition(baseline.audit.length > 0 && baseline.tables.payment_orders.rows.length >= 2 &&
     baseline.tables.ledger_entries.rows.length > 0 && baseline.tables.financial_operations.rows.length > 0 &&
@@ -296,7 +309,9 @@ export async function verifyBusinessData({ modules: m, database, config, fixture
   const settingsStore = new m.RuntimeSettingsStore(database, config.masterKey); settingsStore.initialize();
   requireCondition(database.integrityCheck().ok, "database_integrity_failed");
   let initializedEpaySites = 0;
-  const crossedV53 = baseline.schemaVersion < 53 && expectedSchema >= 53;
+  requireCondition(baseline.schemaVersion === expectedSchema || (baseline.schemaVersion === 54 && expectedSchema === 55),
+    "unsupported_upgrade_path");
+  const exchanging = baseline.schemaVersion === 54 && expectedSchema === 55;
   const preservedRows = database.read(db => {
     if (baseline.observationHistory !== undefined) {
       requireCondition(digest(captureObservationHistory(db, baseline.observationHistory.count)) === digest(baseline.observationHistory), "historical_observations_changed");
@@ -306,24 +321,15 @@ export async function verifyBusinessData({ modules: m, database, config, fixture
     for (const [table, saved] of Object.entries(baseline.tables)) {
       requireCondition(TABLES.includes(table) || EPAY_TABLES.includes(table), "unknown_snapshot_table");
       const currentColumns = new Set(db.prepare(`PRAGMA table_info(${quote(table)})`).all().map(column => String(column.name)));
-      const allowedDropped = crossedV53 ? V53_DROPPED_COLUMNS[table] : undefined;
-      const selectableColumns = saved.columns.filter(column => currentColumns.has(column));
-      for (const column of saved.columns) {
-        if (!currentColumns.has(column)) {
-          requireCondition(Boolean(allowedDropped?.has(column)), "preserved_column_missing:" + table);
-        }
-      }
-      const hadDroppedColumns = selectableColumns.length < saved.columns.length;
+      const selectableColumns = saved.columns;
+      requireCondition(selectableColumns.every(column => currentColumns.has(column)), "preserved_column_missing:" + table);
       const actual = new Map(db.prepare(`SELECT ${selectableColumns.map(quote).join(",")} FROM ${quote(table)}`).all()
         .map(row => [JSON.stringify(canonical(saved.primary.map(name => row[name]))), row]));
       for (const row of saved.rows) {
         const current = actual.get(JSON.stringify(row.key));
-        if (hadDroppedColumns) {
-          requireCondition(current !== undefined, "preserved_row_missing:" + table);
+        if (current && digest(current) === row.digest) {
           checked++;
-        } else if (current && digest(current) === row.digest) {
-          checked++;
-        } else if (crossedV53 && table === "sites" && isV53CleanedSiteRow(current, row.digest)) {
+        } else if (exchanging && validExchange(table, current, row)) {
           checked++;
         } else {
           requireCondition(table === "epay_sites" && isInitializedEpayDefault(db, current, baseline, row.digest), "preserved_row_changed:" + table);
@@ -342,20 +348,17 @@ export async function verifyBusinessData({ modules: m, database, config, fixture
     if (typeof m.inspectAuditContexts === "function") {
       requireCondition(m.inspectAuditContexts(db) === 0, "audit_context_integrity_failed");
     }
-    if (expectedSchema >= 41) {
-      requireCondition(!db.prepare("SELECT 1 FROM sites LEFT JOIN epay_sites ON epay_sites.site_id = sites.client_id WHERE epay_sites.pid IS NULL LIMIT 1").get(), "epay_site_identity_missing");
-      if (baseline.schemaVersion < 41) {
-        for (const row of db.prepare("SELECT epay_sites.* FROM epay_sites JOIN sites ON sites.client_id = epay_sites.site_id WHERE sites.deleted_at IS NULL").all()) {
-          requireCondition(isInitializedEpayDefault(db, row, baseline), "epay_defaults_not_initialized");
-          initializedEpaySites++;
-        }
-      }
-    }
-    if (expectedSchema >= 42 && baseline.schemaVersion < 42) {
-      for (const saved of baseline.tables.webhook_attempts.rows) {
-        const row = db.prepare("SELECT protocol, epay_key_id, request_method, request_url, request_fingerprint FROM webhook_attempts WHERE attempt_id = ?").get(saved.key[0]);
-        requireCondition(row?.protocol === "native" && row.epay_key_id === null && row.request_method === "POST" && row.request_url === null && row.request_fingerprint === null,
-          "historical_notification_protocol_changed");
+    requireCondition(!db.prepare("SELECT 1 FROM sites LEFT JOIN epay_sites ON epay_sites.site_id = sites.client_id WHERE epay_sites.pid IS NULL LIMIT 1").get(), "epay_site_identity_missing");
+    if (expectedSchema >= 55) {
+      const origin = kind => db.prepare("SELECT order_origin FROM payment_orders WHERE order_id=?").get(fixture.orders[kind].orderId)?.order_origin;
+      requireCondition(origin("paid") === "NATIVE" && origin("closed") === (fixture.version === "1.2.0" ? "UNATTRIBUTED" : "ADMIN_TEST"),
+        "incorrect_merchant_order_visibility");
+      requireCondition(db.prepare("SELECT 1 FROM native_event_log WHERE client_id=? AND event_id=? AND order_id=?")
+        .get(fixture.siteId, fixture.eventId, fixture.orders.paid.orderId), "missing_original_event");
+      if (exchanging) {
+        requireCondition(!db.prepare("SELECT 1 FROM site_secret_grace").get(), "old_credential_not_revoked");
+        requireCondition(Number(db.prepare("SELECT count(*) AS n FROM audit_events WHERE action='site.native_key_upgraded' AND subject_id=?")
+          .get(fixture.siteId).n) === 2, "unexpected_native_key_exchange_count");
       }
     }
     return checked;
@@ -364,8 +367,16 @@ export async function verifyBusinessData({ modules: m, database, config, fixture
   const sites = settingsStore.siteStore(), accounts = settingsStore.accountStore(); accounts.verifySecrets();
   const account = accounts.snapshot(fixture.accountId);
   requireCondition(account.applicationKey?.fingerprint === fixture.applicationKeyFingerprint, "application_key_identity_changed");
-  requireCondition(sameSecret(sites.credential(fixture.siteId)?.secret, fixture.apiSecret), "original_api_credential_unusable");
-  requireCondition(sameSecret(sites.notificationSecret(fixture.siteId), fixture.webhookSecret), "original_notification_credential_unusable");
+  const keys = currentKeys(sites, fixture.siteId);
+  if (exchanging) {
+    requireCondition(keys.apiSecret.startsWith("pp_api_") && !sameSecret(keys.apiSecret.slice(7), fixture.apiSecret), "api_key_not_replaced");
+    requireCondition(keys.webhookSecret.startsWith("pp_wh_") && !sameSecret(keys.webhookSecret.slice(6), fixture.webhookSecret), "notification_key_not_replaced");
+    settingsStore.initialize();
+    requireCondition(digest(currentKeys(sites, fixture.siteId)) === digest(keys), "credentials_replaced_twice");
+  } else {
+    requireCondition(sameSecret(keys.apiSecret, fixture.apiSecret), "original_api_credential_unusable");
+    requireCondition(sameSecret(keys.webhookSecret, fixture.webhookSecret), "original_notification_credential_unusable");
+  }
   const passwordHash = database.read(db => String(db.prepare("SELECT password_hash FROM admin_identity WHERE singleton_key=1").get().password_hash));
   requireCondition(await m.verifyPassword(fixture.adminPassword, passwordHash), "original_admin_password_unusable");
   const orders = new m.OrderService(database, () => settings.instanceSnapshot(), undefined, sites, fixture.siteId, { accounts: () => accounts.snapshots() });
@@ -373,19 +384,61 @@ export async function verifyBusinessData({ modules: m, database, config, fixture
   const payment = database.read(db => db.prepare("SELECT payment_status,payment_basis FROM payment_orders WHERE order_id=?").get(fixture.orders.paid.orderId));
   requireCondition(payment.payment_status === "CONFIRMED" && payment.payment_basis === "INFERRED", "confirmed_payment_changed");
   const delivery = new m.WebhookStore(database).delivery(fixture.deliveryId);
-  requireCondition(delivery?.delivery.status === "PENDING" && delivery.attempts.length === 0 && delivery.event.eventId === fixture.eventId, "pending_notification_changed");
+  requireCondition(delivery?.delivery.status === "ACKNOWLEDGED" && delivery.attempts.length === 1 && delivery.event.eventId === fixture.eventId, "historical_notification_changed");
   return { ok: true, imageVersion: m.APP_VERSION, schemaVersion: expectedSchema, instanceId: baseline.instanceId,
     preservedRows, initializedEpaySites, historicalAuditEvents: baseline.audit.length, historicalAuditHead: baseline.audit.at(-1)?.eventId ?? null,
-    originalAdminPasswordVerified: true, originalCredentialsVerified: true, originalCheckoutTokensVerified: true,
-    paidOrderId: fixture.orders.paid.orderId, openOrderId: fixture.orders.open.orderId, pendingDeliveryId: fixture.deliveryId,
+    originalAdminPasswordVerified: true, originalCredentialsVerified: !exchanging, replacedCredentialsVerified: exchanging, originalCheckoutTokensVerified: true,
+    paidOrderId: fixture.orders.paid.orderId, closedOrderId: fixture.orders.closed.orderId, acknowledgedDeliveryId: fixture.deliveryId,
     networkUsed: false, verifiedAt: new Date().toISOString() };
 }
 
+// Run only on the isolated upgrade fixture, after checking that migration itself
+// did not enqueue a second delivery. No network access or merchant side effect.
+async function verifyHistoricalReplay(m, database, sites, fixture) {
+  const webhooks = new m.WebhookStore(database);
+  const original = webhooks.delivery(fixture.deliveryId);
+  requireCondition(original?.attempts[0]?.nativeVersion === 1 && original.isLatest, "original_attempt_not_preserved");
+  const now = Math.max(Date.now(), original.delivery.updatedAt);
+  const { delivery } = webhooks.replay({
+    deliveryId: fixture.deliveryId, redeliveryId: randomUUID(), actorId: "admin",
+    expectedClientId: fixture.siteId, activeAllowedOrigin: original.target.allowedOrigin,
+    reason: "隔离升级演练", now,
+  });
+  requireCondition(delivery.deliveryId !== fixture.deliveryId && delivery.generation === 2 &&
+    delivery.eventId === fixture.eventId, "replay_identity_changed");
+  const processor = new m.SiteWebhookProcessor({ sites, webhooks, clock: () => now,
+    transport: () => ({ async post(input) {
+      input.beforeSend?.();
+      const h = input.headers;
+      const event = JSON.parse(input.body.toString("utf8"));
+      const material = ["perpay:webhook:v2", fixture.siteId, h["x-perpay-webhook-timestamp"],
+        delivery.deliveryId, fixture.eventId, "1", createHash("sha256").update(input.body).digest("hex")].join("\n");
+      const expected = "v2=" + createHmac("sha256", sites.notificationSecret(fixture.siteId)).update(material).digest("hex");
+      requireCondition(h["x-perpay-webhook-signature"] === expected && h["x-perpay-webhook-site-id"] === fixture.siteId &&
+        h["x-perpay-webhook-delivery-id"] === delivery.deliveryId && h["x-perpay-webhook-event-id"] === fixture.eventId &&
+        h["x-perpay-webhook-attempt"] === "1" && event.schema === "perpay:event:v2" &&
+        event.event_id === fixture.eventId && event.order_id === fixture.orders.paid.orderId &&
+        event.payment_status === "CONFIRMED", "invalid_historical_replay");
+      const body = Buffer.from('{"ack":true}');
+      return { status: 200, contentType: "application/json", contentEncoding: null, body,
+        responseFingerprint: createHash("sha256").update(body).digest("hex"),
+        resolvedAddressesFingerprint: "a".repeat(64), connectedAddress: "192.0.2.1" };
+    } }),
+  });
+  const result = await processor.processOne();
+  const replay = webhooks.delivery(delivery.deliveryId);
+  requireCondition(result.outcome === "ACKNOWLEDGED" && replay.attempts[0].nativeVersion === 2 &&
+    replay.attempts[0].previousKeyId === null &&
+    replay.attempts[0].requestBodyFingerprint !== original.attempts[0].requestBodyFingerprint,
+    "historical_replay_not_delivered_v2");
+}
+
 export async function advanceBusinessData({ modules: m, database, config, fixture }) {
-  requireCondition(m.DATABASE_COMPATIBILITY.maximum >= 40, "advance_requires_candidate_schema");
+  requireCondition(m.DATABASE_COMPATIBILITY.maximum === 55, "advance_requires_candidate_schema");
   const settingsStore = new m.RuntimeSettingsStore(database, config.masterKey); settingsStore.initialize();
   const settings = new m.RuntimeSettingsService({ store: settingsStore, verifyProviderApplicationKey: async () => { throw new Error("no_external_verification"); } });
   const sites = settingsStore.siteStore(), accounts = settingsStore.accountStore();
+  if (fixture.version === "1.2.0") await verifyHistoricalReplay(m, database, sites, fixture);
   const orders = new m.OrderService(database, () => settings.instanceSnapshot(), undefined, sites, fixture.siteId,
     { accounts: () => accounts.snapshots(), available: id => id === fixture.accountId && accounts.view(id).configured });
   const request = m.createOrderRequestSchema.parse({ idempotency_key: "linux-upgrade-after-migration", merchant_order_no: "linux-upgrade-after-migration",
@@ -397,8 +450,8 @@ export async function advanceBusinessData({ modules: m, database, config, fixtur
     amountCents: created.order.payableAmountCents, occurredAt, observedAt, externalEventId: "linux-upgrade-new-income" });
   const result = new m.ReconciliationStore(database).reconcileEntry(entry.ledgerEntryId, observedAt + 3);
   requireCondition(result.kind === "auto_settled" && result.orderId === created.order.orderId, "advance_reconciliation_failed");
-  new m.WebhookStore(database).materialize(100, observedAt + 4, fixture.siteId);
-  return { ...fixture, orders: { ...fixture.orders, upgraded: { orderId: created.order.orderId, checkoutToken: created.order.checkoutToken, request } },
+  requireCondition(new m.WebhookStore(database).listDeliveriesForOrder({ orderId: created.order.orderId, limit: 1 }).deliveries.length === 1, "missing_new_delivery");
+  return { ...fixture, ...currentKeys(sites, fixture.siteId), orders: { ...fixture.orders, upgraded: { orderId: created.order.orderId, checkoutToken: created.order.checkoutToken, request } },
     upgradedLedgerEntryId: entry.ledgerEntryId, upgradedPaymentMatchId: result.paymentMatchId };
 }
 
@@ -415,26 +468,64 @@ export async function verifyHttpIdentity({ modules: m, config, fixture, request 
   requireCondition(account.status === 200, "original_account_http_read_failed");
   const accountValue = (await account.json()).data;
   requireCondition(accountValue.id === fixture.accountId && accountValue.application_key_fingerprint === fixture.applicationKeyFingerprint, "http_account_identity_changed");
+  const native = m.DATABASE_COMPATIBILITY.maximum >= 55;
+  let credentials;
+  if (native) {
+    const csrf = cookie.split("; ").find(value => value.startsWith("perpay_csrf="))?.slice("perpay_csrf=".length);
+    const viewed = await send("/api/admin/v1/sites/" + fixture.siteId + "/secrets/api_secret/actions/view", {
+      method: "POST", headers: { cookie, origin: config.publicOrigin, "content-type": "application/json", "x-csrf-token": csrf }, body: "{}",
+    });
+    requireCondition(viewed.ok, "current_api_exchange_failed");
+    const { data } = await viewed.json();
+    credentials = { secret: data.secret, keyId: data.key_id, clientId: fixture.siteId };
+    if (fixture.apiKeyId) requireCondition(credentials.keyId === fixture.apiKeyId &&
+      sameSecret(fixture.apiSecret, credentials.secret), "http_current_credential_mismatch");
+  }
+  const signedCall = (path, payload) => {
+    const body = payload ? Buffer.from(JSON.stringify(payload)) : Buffer.alloc(0);
+    const method = payload ? "POST" : "GET";
+    const signed = m.signApiRequest({ ...credentials, method, target: path, body,
+      timestamp: String(Math.floor(Date.now() / 1000)), nonce: m.createApiRequestNonce() });
+    return send(path, { method, headers: {
+      ...(payload ? { "content-type": "application/json" } : {}), "x-perpay-client-id": signed.clientId,
+      "x-perpay-key-id": signed.keyId, "x-perpay-timestamp": signed.timestamp,
+      "x-perpay-nonce": signed.nonce, "x-perpay-signature": signed.signature }, ...(payload ? { body } : {}) });
+  };
   const checked = [];
   for (const [kind, order] of Object.entries(fixture.orders)) {
     const redirect = await request(base + "/api/admin/v1/orders/" + order.orderId + "/checkout", { headers: { cookie }, redirect: "manual", signal: AbortSignal.timeout(15_000) });
     requireCondition(redirect.status === 302 && sameSecret(redirect.headers.get("location"), "/checkout/" + encodeURIComponent(order.checkoutToken)), "original_checkout_redirect_changed");
     const checkout = await send("/api/public/v1/checkouts/" + encodeURIComponent(order.checkoutToken));
     const checkoutValue = await checkout.json();
-    if (kind === "open" && checkout.status === 503) {
-      requireCondition(checkoutValue.error?.code === "reconciliation_not_ready", "open_checkout_unexpected_rejection");
-    } else {
-      requireCondition(checkout.status === 200 && checkoutValue.data?.merchant_order_no === order.request.merchant_order_no, "original_checkout_token_not_consumed");
-      if (kind !== "open") requireCondition(checkoutValue.data.payment.status === "CONFIRMED", "http_confirmed_payment_changed");
+    requireCondition(checkout.status === 200 && checkoutValue.data?.merchant_order_no === order.request.merchant_order_no, "original_checkout_token_not_consumed");
+    if (kind !== "closed") requireCondition(checkoutValue.data.payment.status === "CONFIRMED", "http_confirmed_payment_changed");
+    else requireCondition(checkoutValue.data.checkout.status === "CLOSED" && !checkoutValue.data.payment_instructions, "closed_checkout_reopened");
+    let lookupStatus = null, idempotentReplayStatus = null;
+    if (native) {
+      const lookup = await signedCall("/api/v2/orders/" + order.orderId);
+      lookupStatus = lookup.status;
+      if (kind === "closed") {
+        requireCondition(lookup.status === 404, "ambiguous_order_visible_to_merchant");
+      } else {
+        const current = (await lookup.json()).data;
+        requireCondition(lookup.status === 200 && current.order_id === order.orderId &&
+          current.payment_status === "CONFIRMED" && current.received_amount_cents === current.payable_amount_cents,
+          "http_native_payment_not_found");
+        if (kind === "upgraded" || fixture.version !== "1.2.0") {
+          const replay = await signedCall("/api/v2/orders", order.request);
+          requireCondition(replay.status === 200 && (await replay.json()).data?.order_id === order.orderId, "v2_request_not_replayed");
+          idempotentReplayStatus = replay.status;
+        }
+      }
     }
-    const body = Buffer.from(JSON.stringify(order.request));
-    const signed = m.signApiRequest({ secret: Buffer.from(fixture.apiSecret, "base64url"), method: "POST", target: "/api/v1/orders", body,
-      clientId: fixture.siteId, timestamp: String(Math.floor(Date.now() / 1000)), nonce: m.createApiRequestNonce() });
-    const replay = await send("/api/v1/orders", { method: "POST", headers: { "content-type": "application/json",
-      "x-perpay-signature-version": signed.version, "x-perpay-client-id": signed.clientId, "x-perpay-timestamp": signed.timestamp,
-      "x-perpay-nonce": signed.nonce, "x-perpay-signature": signed.signature }, body });
-    requireCondition(replay.status === 200 && (await replay.json()).data?.order_id === order.orderId, "original_idempotent_http_request_not_replayed");
-    checked.push({ kind, orderId: order.orderId, checkoutHttpStatus: checkout.status, originalCapabilityMatched: true, idempotentReplayStatus: replay.status });
+    checked.push({ kind, orderId: order.orderId, checkoutHttpStatus: checkout.status, originalCapabilityMatched: true,
+      lookupStatus, idempotentReplayStatus });
+  }
+  if (native) {
+    const event = await signedCall("/api/v2/events/" + fixture.eventId);
+    const value = (await event.json()).data;
+    requireCondition(event.ok && value?.schema === "perpay:event:v2" && value.event_id === fixture.eventId &&
+      value.order_id === fixture.orders.paid.orderId, "original_event_not_accessible");
   }
   return { ok: true, mode: "http-verify", imageVersion: m.APP_VERSION, administratorLoginVerified: true, originalAccountIdentityVerified: true,
     orders: checked, networkScope: "container-loopback-only", externalAlipayUnavailableByDesign: true };
@@ -480,12 +571,12 @@ export async function runUpgradeFixture(arguments_ = process.argv.slice(2), envi
     requireCondition((flags.length === 2 || flags.length === 3 && labelFlag) && schemaFlag && checkpointFlag, "verify_requires_schema_and_checkpoint");
     requireCondition(m.DATABASE_COMPATIBILITY.maximum === expectedSchema, "verification_image_schema_mismatch");
   }
-  if (mode === "advance") requireCondition(flags.length === 0 && m.DATABASE_COMPATIBILITY.maximum >= 40, "advance_requires_candidate_schema");
+  if (mode === "advance") requireCondition(flags.length === 0 && m.DATABASE_COMPATIBILITY.maximum === 55, "advance_requires_candidate_schema");
   if (mode === "http-verify") requireCondition(flags.length === 1 && checkpointFlag, "http_verify_requires_checkpoint");
   const config = m.loadConfig(environment);
   requireCondition(config.databasePath === "/data/perpay.sqlite3", "unexpected_database_path");
   if (mode === "seed") {
-    requireCondition((flags.length === 0 || flags.length === 1 && flags[0] === "--storage-history") && ["1.1.0", "1.1.1"].includes(m.APP_VERSION) && m.DATABASE_COMPATIBILITY.maximum === 52, "seed_requires_actual_v1_1_image");
+    requireCondition((flags.length === 0 || flags.length === 1 && flags[0] === "--storage-history") && m.APP_VERSION === "1.2.0" && m.DATABASE_COMPATIBILITY.maximum === 54, "seed_requires_actual_v1_2_image");
     requireCondition(!existsSync(config.databasePath) && !existsSync(privatePath) && !existsSync(snapshotPath), "refusing_existing_fixture_data");
   } else {
     requireCondition(existsSync(config.databasePath), "verification_requires_existing_database");
@@ -501,13 +592,13 @@ export async function runUpgradeFixture(arguments_ = process.argv.slice(2), envi
       const seeded = await seedBusinessData({ modules: m, database, config });
       if (flags.includes("--storage-history")) growObservationHistory({ modules: m, database, providerAccountKey: seeded.providerAccountKey });
       const snapshot = captureSnapshot(database, seeded.fixture, m.APP_VERSION);
-      requireCondition(snapshot.schemaVersion === 52, "seed_schema_is_not_52");
+      requireCondition(snapshot.schemaVersion === 54, "seed_schema_is_not_54");
       writeFileSync(privatePath, JSON.stringify({ runId: isolation.runId, ...seeded.fixture }) + "\n", { mode: 0o600, flag: "wx" });
       writeFileSync(snapshotPath, JSON.stringify({ runId: isolation.runId, ...snapshot }) + "\n", { mode: 0o600, flag: "wx" });
       return { ok: true, mode, runId: isolation.runId, imageVersion: m.APP_VERSION, schemaVersion: snapshot.schemaVersion,
         instanceId: snapshot.instanceId, accountId: snapshot.accountId, siteId: snapshot.siteId,
         orders: snapshot.orders, historicalAuditEvents: snapshot.audit.length, historicalAuditHead: snapshot.audit.at(-1)?.eventId ?? null,
-        notificationStatus: "PENDING", observationHistory: snapshot.observationHistory,
+        notificationStatus: "ACKNOWLEDGED", observationHistory: snapshot.observationHistory,
         databaseBytes: statSync(config.databasePath).size, maxRssKiB: process.resourceUsage().maxRSS, networkUsed: false };
     }
     if (mode === "advance") {
