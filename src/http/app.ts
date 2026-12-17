@@ -189,6 +189,10 @@ import { adminRefundMarks, adminRefundMarkHistory, reviewedRefundMarkRequestSche
 import type { ActivityRecorder } from "../audit/activity.ts";
 import { auditSiteContext, currentAuditContext } from "../audit/context.ts";
 import { appendAuditEvent } from "../database/identity-store.ts";
+import { AdminTokens, adminScopeFor, createAdminTokenSchema, type AdminPrincipal } from "../identity/admin-tokens.ts";
+import { adminTools } from "../mcp/admin.ts";
+import { decodeRpc, dispatchRpc, MAX_RPC_BYTES, parseFailure } from "../mcp/protocol.ts";
+import { integrationGuide, integrationIndex } from "../mcp/integration-guide.ts";
 import { auditExportSchema } from "../audit/query.ts";
 import { mountAuditRoutes } from "./audit-routes.ts";
 import { httpActivityMiddleware } from "./activity-middleware.ts";
@@ -240,6 +244,7 @@ export type AppEnvironment = {
     adminSiteId: string | undefined;
     requestId: string;
     adminSession: AuthenticatedSession;
+    adminToken: (AdminPrincipal & { active: () => boolean }) | undefined;
     apiRawBody: Buffer;
     apiClientId: string;
     cspNonce: string;
@@ -436,6 +441,10 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   const collectionCodeCache = new CollectionCodeSvgCache();
   const checkoutThemes = dependencies.checkoutThemes ?? new CheckoutThemeStore(dependencies.database);
   const adminSession = requireAdminSession(dependencies.identity, dependencies.config.secureCookies);
+  const adminTokens = new AdminTokens(dependencies.database, dependencies.clock);
+  const tokenBudget = new PublicCheckoutRateLimiter({
+    sourceBurst: 60, sourceRequestsPerSecond: 10, globalBurst: 300, globalRequestsPerSecond: 80,
+  });
   const probeOperations = new HealthProbeCache<OperationalSummaries>();
   const updateChecker = dependencies.updateChecker ?? new OfficialUpdateChecker();
   const backupCatalog = createBackupCatalogProvider(dependencies.config.backupDir, dependencies.database.instanceId());
@@ -508,7 +517,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
 
   app.use("*", async (context, next) => {
     const path = context.req.path;
-    const isAdmin = path === "/admin" || path.startsWith("/admin/") ||
+    const isAdmin = path === "/mcp" || path === "/admin" || path.startsWith("/admin/") ||
       path === "/api/admin" || path.startsWith("/api/admin/");
     if (isAdmin) {
       const access = dependencies.settings
@@ -517,7 +526,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       if (access.enabled && !createAdminAccessPolicy(access.cidrs).isTrusted(
         remoteAddress(context, dependencies.config.trustedProxy),
       )) {
-        if (path.startsWith("/api/")) {
+        if (path.startsWith("/api/") || path === "/mcp") {
           throw new HttpApiError(403, "admin_ip_not_allowed", "当前 IP 不允许访问管理员面板");
         }
         const auditScope = currentAuditContext();
@@ -556,6 +565,33 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     await next();
   };
   app.use("/api/admin/v1/*", enforceFetchMetadata);
+  app.use("/mcp", enforceFetchMetadata);
+  const bearerAuth: MiddlewareHandler<AppEnvironment> = async (context, next) => {
+    const mcp = context.req.path === "/mcp";
+    const authorization = context.req.header("authorization");
+    if (!mcp && authorization === undefined) return next();
+    if (dependencies.demoMode) throw new HttpApiError(403, "demo_read_only", "演示环境不支持管理令牌。");
+    if (context.req.header("origin") !== undefined) requireSameOrigin(context, dependencies.config.publicOrigin);
+    const ip = remoteAddress(context, dependencies.config.trustedProxy);
+    if (!tokenBudget.take(ip)) throw new HttpApiError(429, "api_rate_limited", "管理请求过于频繁，请稍后重试。", 1);
+    const principal = adminTokens.authenticate(authorization ?? "", dependencies.identity.sourceHash(ip));
+    if (!principal) {
+      context.header("www-authenticate", 'Bearer realm="PerPay"');
+      throw new HttpApiError(401, "admin_token_invalid", "管理令牌无效或已过期。");
+    }
+    const auditScope = currentAuditContext();
+    if (auditScope) { auditScope.actorType = "ADMIN"; auditScope.actorId = principal.actorId; }
+    if (!mcp) {
+      const required = adminScopeFor(context.req.method, context.req.path);
+      if (!required || !principal.scopes.includes(required)) {
+        throw new HttpApiError(403, "admin_token_forbidden", "管理令牌无权执行此操作。");
+      }
+    }
+    context.set("adminToken", { ...principal, active: () => adminTokens.active(principal.tokenId) });
+    return next();
+  };
+  app.use("/api/admin/v1/*", bearerAuth);
+  app.use("/mcp", bearerAuth);
   app.use("/api/public/v1/checkouts/*", enforceFetchMetadata);
   if (dependencies.demoMode) {
     const enforceDemoReadOnly: MiddlewareHandler<AppEnvironment> = async (context, next) => {
@@ -578,6 +614,37 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       app.use(pattern, enforceDemoReadOnly);
     }
   }
+
+  app.get("/llms.txt", context => context.text(integrationIndex));
+  app.get("/llms-full.txt", context => context.text(integrationGuide));
+  app.get("/mcp", context => {
+    context.header("allow", "POST");
+    return context.body(null, 405);
+  });
+  app.post("/mcp", async context => {
+    requireJsonContentType(context);
+    const bytes = await readBodyLimited(context, MAX_RPC_BYTES);
+    const actor = context.get("adminToken");
+    if (!actor?.active()) throw new HttpApiError(401, "admin_token_invalid", "管理令牌无效或已过期。");
+    const message = decodeRpc(bytes);
+    const tools = adminTools(actor.scopes, (path, init) => {
+      const headers = new Headers({
+        authorization: context.req.header("authorization")!,
+        "content-type": "application/json",
+        "x-request-id": context.get("requestId"),
+      });
+      const forwarded = context.req.header("x-forwarded-for");
+      if (forwarded) headers.set("x-forwarded-for", forwarded);
+      return Promise.resolve(app.fetch(new Request(dependencies.config.publicOrigin + path, {
+        ...init, headers, redirect: "error",
+      }), context.env));
+    });
+    const rpc = message
+      ? await dispatchRpc(message, tools, context.req.raw.signal, context.req.raw.headers)
+      : parseFailure(message === undefined);
+    if (!rpc.message) return context.body(null, 202);
+    return context.json(rpc.message, rpc.status as 200 | 400 | 404);
+  });
 
   app.get("/healthz", (context) => {
     const database = dependencies.database.probeHealth();
@@ -1331,7 +1398,11 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
 
   app.get("/api/admin/v1/orders/:orderId", adminSession, (context) => {
     const order = dependencies.orders.adminGet(requireOrderId(context.req.param("orderId")));
-    return context.json({ data: { ...serializeAdminOrderDetail(order, dependencies.database, dependencies.reconciliation), refund_mark: adminRefundMarks(dependencies.database, [order.orderId]).get(order.orderId)!, refund_mark_history: adminRefundMarkHistory(dependencies.database, order.orderId) } });
+    return context.json({ data: {
+      ...serializeAdminOrderDetail(order, dependencies.database, dependencies.reconciliation, Boolean(context.get("adminToken"))),
+      refund_mark: adminRefundMarks(dependencies.database, [order.orderId]).get(order.orderId)!,
+      refund_mark_history: adminRefundMarkHistory(dependencies.database, order.orderId),
+    } });
   });
 
   const financialWrite = requireFinancialWrite(
@@ -1339,6 +1410,25 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     dependencies.config.publicOrigin,
     dependencies.config.secureCookies,
   );
+
+  app.get("/api/admin/v1/tokens", adminSession, context => {
+    if (dependencies.demoMode) throw new HttpApiError(403, "demo_read_only", "演示环境不支持管理令牌。");
+    return context.json({ data: adminTokens.list() });
+  });
+  app.post("/api/admin/v1/tokens", adminSession, financialWrite, async context => {
+    const body = await readJson(context, createAdminTokenSchema, 2048);
+    const issued = adminTokens.create(body, settingsAuditContext(context, dependencies));
+    if (!issued) throw new HttpApiError(422, "validation_failed", "过期时间必须晚于当前时间。");
+    return context.json({ data: issued }, 201);
+  });
+  app.post("/api/admin/v1/tokens/:tokenId/actions/revoke", adminSession, financialWrite, async context => {
+    const id = requireResourceId(context.req.param("tokenId"), "admin_token_not_found", "管理令牌不存在。");
+    await readJson(context, z.object({}).strict(), 1024);
+    if (!adminTokens.revoke(id, settingsAuditContext(context, dependencies))) {
+      throw new HttpApiError(404, "admin_token_not_found", "管理令牌不存在。");
+    }
+    return context.body(null, 204);
+  });
 
   registerEpayRoutes(app, dependencies, {
     adminSession, financialWrite, readJson,
@@ -1354,7 +1444,6 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     },
     audit: context => {
       if (dependencies.demoMode) throw new HttpApiError(403, "demo_read_only", "当前操作不可用。");
-      requireCurrentSession(context, dependencies.identity);
       return settingsAuditContext(context, dependencies);
     },
     requireReady: () => requirePaymentDatabaseReady(dependencies),
@@ -1379,7 +1468,6 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     };
     const siteWrite = (context: Context<AppEnvironment>) => {
       if (dependencies.demoMode) throw new HttpApiError(403, "demo_read_only", "当前操作不可用。");
-      requireCurrentSession(context, dependencies.identity);
       return settingsAuditContext(context, dependencies);
     };
     app.get("/api/admin/v1/sites", adminSession, context => {
@@ -2180,7 +2268,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     );
     return context.json({
       data: page.deliveries.map(item => ({
-        ...serializeWebhookDeliverySummary(item, ignored.has(item.delivery.deliveryId)),
+        ...serializeWebhookDeliverySummary(item, ignored.has(item.delivery.deliveryId), Boolean(context.get("adminToken"))),
         order_summary: identities.get(item.orderId) ?? null,
       })),
       page: {
@@ -2202,7 +2290,8 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       if (!detail) {
         throw new HttpApiError(404, "webhook_delivery_not_found", "通知投递不存在");
       }
-      return context.json({ data: detail.attempts.map(serializeWebhookAttempt) });
+      return context.json({ data: detail.attempts.map(attempt =>
+        serializeWebhookAttempt(attempt, Boolean(context.get("adminToken")))) });
     },
   );
 
@@ -2221,7 +2310,8 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       }
       const siteName = adminOrderIdentities(dependencies.database, [detail.event.orderId]).get(detail.event.orderId)?.site_name ?? null;
       const ignored = adminActiveIgnoredWorkItemIds(dependencies.database, "NOTIFICATION_FAILURE", [detail.delivery.deliveryId]);
-      return context.json({ data: serializeWebhookDeliveryDetail(detail, siteName, ignored.has(detail.delivery.deliveryId)) });
+      return context.json({ data: serializeWebhookDeliveryDetail(detail, siteName,
+        ignored.has(detail.delivery.deliveryId), Boolean(context.get("adminToken"))) });
     },
   );
 
@@ -2279,15 +2369,9 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
         "通知投递不存在",
       );
       await readJson(context, webhookRetryRequestSchema, MAX_JSON_BODY_BYTES);
-      const session = requireCurrentSession(context, dependencies.identity);
       const retryInput: SiteRetryWebhookInput = {
-        expectedClientId: context.get("adminSiteId"),
+        ...settingsAuditContext(context, dependencies),
         deliveryId,
-        actorId: session.session.username,
-        requestId: context.get("requestId"),
-        remoteAddressHash: dependencies.identity.sourceHash(
-          remoteAddress(context, dependencies.config.trustedProxy),
-        ),
       };
       if (!dependencies.retryWebhookDelivery) {
         throw new HttpApiError(503, "webhook_unavailable", "通知投递服务未运行");
@@ -2686,6 +2770,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
 
 function requireAdminSession(identity: IdentityService, secureCookies: boolean): MiddlewareHandler<AppEnvironment> {
   return async (context, next) => {
+    if (context.get("adminToken")) return next();
     const token = getCookie(context, sessionCookieName(secureCookies));
     // The console marks reads made without recent input, such as status polling.
     // They are served but do not postpone the idle expiry. Omitting the header
@@ -2706,8 +2791,10 @@ function requireFinancialWrite(
   secureCookies: boolean,
 ): MiddlewareHandler<AppEnvironment> {
   return async (context, next) => {
-    requireSameOrigin(context, publicOrigin);
-    requireCsrf(context, identity, secureCookies);
+    if (!context.get("adminToken")) {
+      requireSameOrigin(context, publicOrigin);
+      requireCsrf(context, identity, secureCookies);
+    }
     requireJsonContentType(context);
     await next();
   };
@@ -2758,9 +2845,10 @@ function settingsAuditContext(
   context: Context<AppEnvironment>,
   dependencies: AppDependencies,
 ) {
-  const session = requireCurrentSession(context, dependencies.identity);
+  const token = context.get("adminToken");
+  if (token && !token.active()) throw new HttpApiError(401, "admin_token_invalid", "管理令牌无效或已过期。");
   return {
-    actorId: session.session.username,
+    actorId: token?.actorId ?? requireCurrentSession(context, dependencies.identity).session.username,
     expectedClientId: context.get("adminSiteId"),
     requestId: context.get("requestId"),
     remoteAddressHash: dependencies.identity.sourceHash(
@@ -4567,7 +4655,8 @@ function serializeAdminWorkItem(item: AdminWorkItem) {
   }
 }
 
-function serializeAdminOrderDetail(order: AdminOrderDetailProjection, database: AppDatabase, reconciliation?: ReconciliationStore) {
+function serializeAdminOrderDetail(order: AdminOrderDetailProjection, database: AppDatabase,
+  reconciliation?: ReconciliationStore, delegated = false) {
   const identity = adminOrderIdentities(database, [order.orderId]).get(order.orderId)!;
   const financialContext = reconciliation
     ? {
@@ -4580,7 +4669,8 @@ function serializeAdminOrderDetail(order: AdminOrderDetailProjection, database: 
     order_origin: order.origin,
     site_name: identity.site_name,
     note: order.note,
-    notification: { notify_url: order.notification.notifyUrl },
+    notification: { notify_url: delegated && order.notification.notifyUrl
+      ? new URL(order.notification.notifyUrl).origin : order.notification.notifyUrl },
     latest_notification: latestOrderNotification(database, order.orderId),
     events: order.events.map((event) => ({
       event_id: event.eventId,
@@ -4643,7 +4733,7 @@ function serializeWebhookEvent(event: WebhookEvent) {
   };
 }
 
-function serializeWebhookDeliverySummary(summary: WebhookDeliverySummary, reminderIgnored: boolean) {
+function serializeWebhookDeliverySummary(summary: WebhookDeliverySummary, reminderIgnored: boolean, delegated: boolean) {
   return {
     ...serializeWebhookDelivery(summary.delivery),
     reminder_ignored: reminderIgnored,
@@ -4656,7 +4746,7 @@ function serializeWebhookDeliverySummary(summary: WebhookDeliverySummary, remind
     },
     target: {
       format: summary.targetFormat,
-      target_url: summary.targetUrl,
+      target_url: delegated ? new URL(summary.targetUrl).origin : summary.targetUrl,
       url_fingerprint: summary.targetUrlFingerprint,
     },
   };
@@ -4666,6 +4756,7 @@ function serializeWebhookDeliveryDetail(
   detail: WebhookDeliveryDetail,
   siteName: string | null,
   reminderIgnored: boolean,
+  delegated = false,
 ) {
   return {
     reminder_ignored: reminderIgnored,
@@ -4680,7 +4771,7 @@ function serializeWebhookDeliveryDetail(
       api_client_id: detail.target.apiClientId,
       site_name: siteName,
       format: detail.target.format,
-      target_url: detail.target.targetUrl,
+      target_url: delegated ? detail.target.allowedOrigin : detail.target.targetUrl,
       allowed_origin: detail.target.allowedOrigin,
       url_fingerprint: detail.target.urlFingerprint,
       created_at: new Date(detail.target.createdAt).toISOString(),
@@ -4695,7 +4786,7 @@ function serializeWebhookDeliveryDetailWithAttempts(
 ) {
   return {
     ...serializeWebhookDeliveryDetail(detail, siteName, reminderIgnored),
-    attempts: detail.attempts.map(serializeWebhookAttempt),
+    attempts: detail.attempts.map(attempt => serializeWebhookAttempt(attempt)),
   };
 }
 
@@ -4755,10 +4846,12 @@ function serializeWebhookBatchRedeliverResult(result: WebhookBatchRedeliverResul
   };
 }
 
-function serializeWebhookAttempt(attempt: WebhookAttempt) {
+function serializeWebhookAttempt(attempt: WebhookAttempt, delegated = false) {
   return {
     ...(attempt.protocol ? { protocol: attempt.protocol, request_method: attempt.requestMethod,
-      request_url: attempt.requestUrl, request_fingerprint: attempt.requestFingerprint } : {}),
+      request_url: delegated ? null : attempt.requestUrl, request_fingerprint: attempt.requestFingerprint } : {}),
+    ...(attempt.nativeVersion ? { native_version: attempt.nativeVersion,
+      ...(attempt.nativeVersion === 2 ? { previous_key_id: attempt.previousKeyId ?? null } : {}) } : {}),
     attempt_id: attempt.attemptId,
     delivery_id: attempt.deliveryId,
     attempt_number: attempt.attemptNumber,
