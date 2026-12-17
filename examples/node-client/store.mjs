@@ -126,7 +126,8 @@ export class DemoStore {
       // An earlier payment may already have been fulfilled outside this store.
       // A later lookup may refresh its evidence, but must not create a new task.
       const hold = snapshot.payment_status === 'DISPUTED' || snapshot.refund_status !== 'NONE';
-      const state = hold ? 'HELD' : source === 'sync' ? 'SYNCING' : 'PENDING';
+      const syncing = source === 'sync' || this.recovery();
+      const state = hold ? 'HELD' : syncing ? 'SYNCING' : 'PENDING';
       if (!previous || previous.payment_status === 'UNPAID') {
         this.db.prepare('INSERT INTO fulfillment_jobs VALUES (?, ?, ?) ON CONFLICT DO NOTHING')
           .run(snapshot.merchant_order_no, state, Date.now());
@@ -135,8 +136,9 @@ export class DemoStore {
         // page of this pull. A newer dispute can still put the task on hold.
         this.db.prepare(`UPDATE fulfillment_jobs SET state=?, updated_at=?
           WHERE merchant_order_no=? AND state NOT IN ('DONE', ?)
-            AND NOT (state='SYNCING' AND ?='PENDING')`)
-          .run(state, Date.now(), snapshot.merchant_order_no, state, state);
+            AND NOT (state='SYNCING' AND ?='PENDING')
+            AND NOT (state='VERIFYING' AND ?)`)
+          .run(state, Date.now(), snapshot.merchant_order_no, state, state, Number(source !== 'sync' && !hold));
       }
     }
     if (source === 'return') next.return_received_at = Date.now();
@@ -151,21 +153,52 @@ export class DemoStore {
   cursor() {
     return this.db.prepare("SELECT value FROM meta WHERE name='events_cursor'").get()?.value ?? null;
   }
-  receivePage({ data, page }, expectedCursor) {
+  recovery() {
+    return this.db.prepare("SELECT value FROM meta WHERE name='events_recovery'").get()?.value ?? null;
+  }
+  expireCursor(cursor) {
+    this.transaction(() => {
+      if (!cursor || this.cursor() !== cursor) return;
+      this.db.prepare("INSERT OR REPLACE INTO meta VALUES ('events_previous_cursor', ?)").run(cursor);
+      this.db.exec("DELETE FROM meta WHERE name='events_cursor'; INSERT OR REPLACE INTO meta VALUES ('events_recovery','start')");
+      // An empty restored feed cannot vouch for a previously confirmed payment.
+      this.db.prepare("UPDATE fulfillment_jobs SET state='VERIFYING', updated_at=? WHERE state IN ('SYNCING','PENDING')").run(Date.now());
+    });
+  }
+  receivePage({ data, page }, expectedCursor, anchor = null) {
     if (this.protocol !== 'native' || !Array.isArray(data) || !page?.next_cursor || typeof page.has_more !== 'boolean') {
       throw new DemoError(502, '补拉结果不完整。');
     }
-    this.transaction(() => {
+    return this.transaction(() => {
       if (this.cursor() !== expectedCursor) throw new DemoError(409, '另一轮补拉已完成，请重试。');
+      const recovery = this.recovery();
+      if (recovery === 'start' && !anchor) throw new DemoError(502, '缺少恢复同步的起点。');
       for (const event of data) {
         const receipt = eventReceipt(event, this.siteId);
         if (receipt.test) throw new DemoError(502, '补拉结果含测试通知。');
         const digest = createHash('sha256').update(JSON.stringify(event)).digest('hex');
         this.receiveInsideTransaction({ ...receipt, digest }, 'sync');
       }
-      // The next page of this same snapshot may reverse a confirmation.
-      if (!page.has_more) this.db.prepare("UPDATE fulfillment_jobs SET state='PENDING',updated_at=? WHERE state='SYNCING'").run(Date.now());
-      this.db.prepare("INSERT OR REPLACE INTO meta VALUES ('events_cursor', ?)").run(page.next_cursor);
+      // Reconcile the restored history first, then catch up from the separately
+      // saved starting point. Never release work between the two snapshots.
+      let next = page.next_cursor;
+      let review = 0;
+      if (recovery && recovery !== 'catchup') {
+        const start = recovery === 'start' ? anchor : recovery;
+        if (!page.has_more) next = start;
+        this.db.prepare("UPDATE meta SET value=? WHERE name='events_recovery'").run(page.has_more ? start : 'catchup');
+      } else if (!page.has_more) {
+        if (recovery) {
+          this.db.exec("DELETE FROM meta WHERE name='events_recovery'");
+          const warning = '恢复后未找到原收款确认，请人工核对。';
+          review = this.db.prepare(`UPDATE orders SET last_error=? WHERE merchant_order_no IN
+            (SELECT merchant_order_no FROM fulfillment_jobs WHERE state='VERIFYING')`).run(warning).changes;
+          this.db.prepare("UPDATE fulfillment_jobs SET state='HELD',updated_at=? WHERE state='VERIFYING'").run(Date.now());
+        }
+        this.db.prepare("UPDATE fulfillment_jobs SET state='PENDING',updated_at=? WHERE state='SYNCING'").run(Date.now());
+      }
+      this.db.prepare("INSERT OR REPLACE INTO meta VALUES ('events_cursor', ?)").run(next);
+      return { count: data.length, more: page.has_more || Boolean(this.recovery()), review };
     });
   }
   recordPaymentEvidence(snapshot, source) {
@@ -176,6 +209,10 @@ export class DemoStore {
       const now = Date.now();
       this.db.prepare('UPDATE orders SET snapshot_json=?, updated_at=? WHERE merchant_order_no=?')
         .run(JSON.stringify({ ...current, source, notification_received_at: now }), now, no);
+    }
+    if (source === 'sync' && current.payment_status === 'CONFIRMED' && current.refund_status === 'NONE') {
+      this.db.prepare("UPDATE fulfillment_jobs SET state='SYNCING',updated_at=? WHERE merchant_order_no=? AND state='VERIFYING'")
+        .run(Date.now(), no);
     }
   }
   receiveInsideTransaction({ event, snapshot, digest, ignoredFutureEvent }, source) {

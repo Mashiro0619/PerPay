@@ -198,6 +198,44 @@ describe('standalone PerPay caller demo', () => {
     assert.equal(store.get(no).snapshot.notification_received_at, undefined);
     assert.equal(store.get(no).snapshot.payment_status, 'DISPUTED');
   });
+  it('recovers from a lost cursor without releasing missing, reversed or completed payments', async t => {
+    const first = webhook().event;
+    const missing = webhook({ extra: { merchant_order_no: 'missing', order_id: randomUUID() } }).event;
+    const done = webhook({ extra: { merchant_order_no: 'done', order_id: randomUUID() } }).event;
+    const active = webhook({ extra: { merchant_order_no: 'active', order_id: randomUUID() } }).event;
+    const dispute = webhook({ version: 3, status: 'DISPUTED' }).event;
+    const page = (data, next_cursor, has_more = false) => ({ data, page: { next_cursor, has_more } });
+    const requests = [];
+    const pages = [page([], 'anchor'), page([first], 'p2', true), page([done, active], 'end'), page([dispute], 'caught-up')];
+    const { store, base, headers } = await serverFixture(t, { client: { async listEvents(query) {
+      requests.push(query);
+      if (query.cursor === 'expired') throw new DemoError(502, 'expired', { upstreamStatus: 410, errorCode: 'cursor_expired' });
+      return pages.shift();
+    } } });
+    for (const event of [first, missing, done, active]) store.prepare({ ...payload(), merchant_order_no: event.merchant_order_no });
+    store.receivePage(page([first, missing, done, active], 'expired', true), null);
+    store.db.prepare("UPDATE fulfillment_jobs SET state='DONE' WHERE merchant_order_no='done'").run();
+    const state = id => store.db.prepare('SELECT state FROM fulfillment_jobs WHERE merchant_order_no=?').get(id).state;
+    const pull = () => fetch(base + '/demo/events', { method: 'POST', headers, body: '{}' });
+    assert.equal((await pull()).status, 410);
+    assert.equal(store.db.prepare("SELECT value FROM meta WHERE name='events_previous_cursor'").get().value, 'expired');
+    assert.equal((await (await fetch(base + '/demo/state')).json()).recovering, true);
+    assert.equal((await (await pull()).json()).more, true);
+    assert.equal(state(no), 'SYNCING');
+    assert.equal((await (await pull()).json()).more, true);
+    assert.equal(store.cursor(), 'anchor');
+    assert.equal(state('active'), 'SYNCING');
+    assert.equal(state('done'), 'DONE');
+    assert.deepEqual(await (await pull()).json(), { count: 1, more: false, review: 1 });
+    assert.deepEqual(requests, [{ cursor: 'expired' }, { start: 'now' }, { cursor: null }, { cursor: 'p2' }, { cursor: 'anchor' }]);
+    assert.equal(store.cursor(), 'caught-up');
+    assert.equal(store.recovery(), null);
+    assert.equal(state(no), 'HELD');
+    assert.equal(state('missing'), 'HELD');
+    assert.equal(state('done'), 'DONE');
+    assert.equal(state('active'), 'PENDING');
+    assert.equal(store.events().length, 5);
+  });
   it('does not release an entitlement between a confirmation page and a later dispute page', () => {
     const store = new DemoStore(':memory:', origin, config.siteId);
     try {
