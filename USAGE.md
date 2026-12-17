@@ -19,7 +19,7 @@
 
 | 想知道什么 | 查看哪里 | 含义 |
 | --- | --- | --- |
-| 订单是否已收款 | 订单详情或服务端查单的 `payment.status` | `CONFIRMED` 表示自动匹配或管理员确认了收款 |
+| 订单是否已收款 | 订单详情或原生查单的 `payment_status` | `CONFIRMED` 表示自动匹配或管理员确认了收款 |
 | 商户是否回复了通知 | 回调通知 | 「已送达」表示收到了合规回执，实际发货或充值结果要到业务网站核对 |
 | 是否登记了退款 | 订单详情里的「人工退款登记」 | 管理员在外部退款后登记。PerPay 不转账，也不因此改变收款状态 |
 
@@ -61,7 +61,7 @@
 4. **配置原生凭据**　首次生成用 `POST /api/admin/v1/sites/:clientId/secrets/api_secret/actions/rotate` 和 `POST /api/admin/v1/sites/:clientId/secrets/webhook_secret/actions/rotate`。再次调用将更换密钥。查看已有通知密钥用 `POST /api/admin/v1/sites/:clientId/secrets/webhook_secret/actions/view`。
 5. **启用回调**　用 `PUT /api/admin/v1/sites/:clientId` 保存 `notification_origin`、`notifications_enabled` 和可选的 `return_origin`。使用最新的 `revision`，路径中的 `:clientId` 取[稳定网站编号](docs/multi-site.md#创建与接入)。
 
-当前最新数据库结构版本（schema）为 54，升级与回滚规则见 [维护、升级与恢复](docs/maintenance.md#固定版本与回滚)。
+当前最新数据库结构版本（schema）为 55，仅支持从 1.2.0 的 v54 直接升级。升级与回滚规则见 [维护、升级与恢复](docs/maintenance.md#固定版本与回滚)。
 
 ---
 
@@ -90,7 +90,8 @@
 在 **接入与设置 → 收款与策略** 中配置 `amount_reuse_cooldown_seconds`（默认 `600` 秒，范围 `60–3600` 秒）。
 
 - **作用**：订单结束后，该订单占用的完整应付金额（如 `10.03` 元）在冷却期内不会分配给新订单，以降低迟付错配风险。
-- **原价支付**　默认从加 1 分起，按金额从低到高选择可用金额。开启「优先按原价收款」后会先尝试原价。若同时将最大加价设为 0，同一账号的同一价格只有一个可用金额。
+- **调价方式**　每站可选加价、减价或双向，默认加价。以 80 元为例，减价依次试 79.99、79.98 元，双向依次试 80.01、79.99、80.02、79.98 元。每笔从头找空位，可以连续向同一方向调整。开启「优先按原价收款」后先试 80 元。上限设为 0 时只收原价。
+- **金额边界**　各方向最多调整 99 分，应付最低 1 分。规则下没有合法金额时返回 `422 no_eligible_amount`，例如 1 分订单禁用原价且只允许减价。改设置只影响新订单。
 - **计算方式**：主动关闭自关闭时间起算，自然过期自到期时间起算；已付款订单不提前释放；换码或重启不清空；冷却状态按**支付宝收款账号**共享。
 - **并发容量**：冷却时长决定同标价的持续接单上限。例如存在 99 个可用加价槽位、收银台有效期 5 分钟、冷却 10 分钟时，同标价持续峰值约为 `99 ÷ (5 + 10) ≈ 6.6` 单/分钟。槽位耗尽时返回 `503 / amount_slots_exhausted` 及 `Retry-After`。
 - **截止时间**　系统按流水中的付款时间判断。截止前付的款，即使稍后才查到，仍有机会自动确认。冷却期只控制金额何时可以再用，不延长原订单的付款时间。
@@ -106,173 +107,82 @@
 
 ## 2. 请求签名
 
-所有原生业务接口 `/api/v1/*` 使用 **HMAC-SHA256** 签名认证：将网站 API 密钥从 base64url 解码为 32 字节，对以下 8 行 UTF-8 文本（LF 分隔，末尾无换行）计算 HMAC-SHA256，输出 64 位小写十六进制：
+本页对应 2.0.0 的原生 v2。使用 1.2.0 请查阅[该版接口说明](https://github.com/Mashiro0619/PerPay/blob/v1.2.0/USAGE.md)。易支付继续使用[独立凭据与协议](docs/epay-integration.md)。
+
+先准备本站固定编号 `site_id`、当前接入标识 `client_id`、API 密钥编号 `key_id` 和相应的 `pp_api_` 密钥。请求和通知的密钥不可混用。商户后端使用 HTTPS，请勿把密钥发给浏览器。
+
+对以下 8 行的 UTF-8 字节计算 HMAC-SHA256。用单个 LF 连接，末尾不加换行。密钥直接取含前缀的完整字符串的 UTF-8 字节。结果写入 `X-PerPay-Signature`，格式为 `v2=` 加 64 位小写十六进制。
 
 ```text
-PERPAY-HMAC-SHA256
-v1
+perpay:api:v2
+X-PerPay-Client-Id 的值
+X-PerPay-Key-Id 的值
+X-PerPay-Timestamp 的值
+X-PerPay-Nonce 的值
 大写 HTTP 方法
-规范化 origin-form 路径与查询串
-Unix 秒时间戳
-32 字节随机 base64url nonce
-当前网站的客户端 ID
-原始请求体的小写 SHA-256
+原始路径及查询串
+原始正文的 SHA-256 小写十六进制
 ```
 
-请求头要求：
-
-| 请求头 | 值 |
-| --- | --- |
-| `X-PerPay-Client-Id` | 当前网站客户端 ID（更换后同步更新） |
-| `X-PerPay-Timestamp` | Unix **秒**时间戳（允许 ±300 秒偏差） |
-| `X-PerPay-Nonce` | 每次全新生成的 32 字节无填充 base64url（43 字符） |
-| `X-PerPay-Signature-Version` | `v1` |
-| `X-PerPay-Signature` | 64 位小写十六进制 HMAC |
-
-`GET` 必须发送零字节空正文（其 SHA-256 固定为 `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`）；关闭订单 `POST` 推荐发送零字节空正文，也兼容带 `Content-Type: application/json` 的 `{}`（签名始终基于实际发送的原始请求体字节）。每次重试均须更换新 `nonce` 并重新签名，重复 `nonce` 返回 `409 / api_nonce_replayed`。
-
-### 请求目标规范化规则
-
-1. 仅包含路径与查询串（不含协议、主机名与 `#fragment`），以单个 `/` 开头，长度上限 8192 字节；非 ASCII 字符须为 NFC 规范化的 UTF-8 百分号编码。
-2. 路径中不得包含空段、`.`、`..` 或百分号编码的 `/`；除根路径外不得以 `/` 结尾。
-3. 百分号编码须先按 UTF-8 解码校验（拒绝非法编码、控制字符与非 NFC），再按路径/查询字符集重编码；十六进制使用大写，非保留字符 `A-Z a-z 0-9 - . _ ~` 须还原为原字符。
-4. 查询参数每项为 `name=value`（名称非空、不重复、最多 128 项），按编码后的名称字典序升序排列并以 `&` 连接；空格编码为 `%20`，字面量 `+` 编码为 `%2B`；无查询参数时省略 `?`。
-5. 多语言实现请对照 [签名测试向量](docs/signature-vectors.md) 核验；Node.js 可参考 [perpay.mjs](examples/node-client/perpay.mjs)。
-
----
+- 时间戳用 Unix **秒**，允许前后偏差 300 秒。随机数用 16–64 位 ASCII 字母、数字、点、下划线或短横线，推荐 UUIDv4。每次重试用新随机数和新签名。
+- 按发送字节签名。路径从 `/api/v2` 开始，保留查询串的参数顺序和百分号编码，不含域名或片段。GET 和关单必须使用零字节正文。
+- [固定向量](docs/signature-vectors.md)可用于逐字节核对。[Node.js 示例](examples/node-client/perpay.mjs)提供签名、查单、关单、补拉和通知验签。
 
 ## 3. 创建订单
 
-`POST /api/v1/orders`（JSON，上限 16 KiB）。首次创建返回 `201`，相同参数重复提交返回 `200` 与原订单；包含未定义字段时拒绝请求。
+`POST /api/v2/orders`，请求用 `application/json`，UTF-8 正文最多 64 KiB。先在业务库保存商户单号、幂等键、原价与请求内容，再下单。
 
 ```json
 {
-  "idempotency_key": "shop-SHOP-1001",
-  "merchant_order_no": "SHOP-1001",
-  "amount_cents": 1000,
-  "product_name": "商品名称",
-  "note": "可选的商户备注",
+  "merchant_order_no": "SHOP.801-001",
+  "idempotency_key": "pay.SHOP.801-001",
+  "amount_cents": 8000,
+  "product_name": "月度订阅",
   "notify_url": "https://shop.example.com/webhooks/perpay",
-  "return_url": "https://shop.example.com/orders/result"
+  "return_url": "https://shop.example.com/orders/801",
+  "metadata": { "plan": "monthly" }
 }
 ```
 
-### 请求字段
+前四项必填。金额用整数分，币种为 CNY。通知和回跳地址分别匹配本站登记的 HTTPS 来源。可省略 `notify_url`，改由服务器主动查单和补拉。`expires_in_seconds` 可指定 60–1800 秒，省略时取网站默认值。全部限制见[创建参数](docs/development/native-v2/README.md#创建参数)。
 
-| 字段 | 必填 | 约束 |
-| --- | --- | --- |
-| `idempotency_key` | 是 | 1–256 UTF-8 字节，无首尾空白与控制字符；同单重试保持不变 |
-| `merchant_order_no` | 是 | 1–64 位 ASCII（字母/数字开头，可含 `._-`），单站内唯一 |
-| `amount_cents` | 是 | `1–9,999,999,998` 整数分（`1000` = `10.00` 元） |
-| `product_name` | 是 | 去除首尾空白后 1–200 字符，不含控制字符 |
-| `note` | 否 | 最多 500 字符，空白或 `null` 存为 `null` |
-| `notify_url` | 否 | ≤4096 字节完整 HTTPS 地址，须开启本站通知且匹配 `notification_origin` |
-| `return_url` | 否 | ≤4096 字节完整 HTTPS 地址，须匹配 `return_origin` |
-
-### 响应字段与状态
-
-响应主体位于 `data`：
-
-- **标识与版本**：`order_id`（PerPay UUID）、`merchant_order_no`、`version`（用于防止旧状态覆盖新状态）。
-- **金额字段**（单位均为整数分，币种 `CNY`）：
-  - `requested_amount_cents`：下单原价（业务端商品金额核对依据）
-  - `payable_amount_cents`：收银台要求付款人支付的金额，可能含加价
-  - `received_amount_cents`：实际关联的流水金额，首次确认前为 `null`。管理员可[人工确认差额收款](#支付宝流水与人工对账)，实收可能与应付不同
-- **收银台（`checkout`）**：`status`（`OPEN` / `EXPIRED` / `CLOSED`）、`checkout_url`、`state_url`、`token`、`expires_at`、`closed_at`。仅 `OPEN` 且 `UNPAID` 时引导付款人进入 `checkout_url`。
-- **付款状态（`payment`）**：`status`（`UNPAID` / `CONFIRMED` / `DISPUTED`）与 `basis`（`NONE` / `INFERRED` 自动推断 / `MANUAL` 人工确认）。
-
-<a id="幂等与结果未知时恢复"></a>
-
-> **超时与幂等恢复**：下单超时或结果不确定时，先按原 `merchant_order_no` 查单；确认未创建再以原单号、原 `idempotency_key` 与原载荷重新签名提交。若旧收银台已结束且未付款，重新发起支付应使用新的商户单号与 `idempotency_key`。详见 [业务错误码与重试](docs/integration-errors.md)。
-
----
+- 新建返回 `201`。同一网站、同一单号和幂等键、同一业务内容重试返回 `200` 与原单当前状态。超时先按商户单号查证，勿另换单号重试。
+- 从 `data` 读取订单。只有 `payment_status=UNPAID`、`checkout.status=OPEN` 且有 `checkout.checkout_url` 时才能引导买家付款。
+- 例如 80 元商品减 1 分，应付 79.99 元。`requested_amount_cents` 为 8000，`payable_amount_cents` 为 7999。`received_amount_cents` 是实际认领的流水金额，可因[人工确认差额](#支付宝流水与人工对账)与应付不同。
 
 ## 4. 查询订单
 
-以下接口使用相同的 HMAC 认证，按网站隔离。GET 使用零字节空正文，跨站查单返回 `404`。
+下表省略 `/api/v2`。所有请求都须签名。商户只能访问本站原生订单。后台测试单、易支付订单和来源无法确认的历史订单不在其中。
 
-| 接口 | 用途 |
+| 用途 | 方法与路径 |
 | --- | --- |
-| `GET /api/v1/orders/{order_id}` | 按 PerPay 内部订单 ID 查询订单 |
-| `GET /api/v1/orders/by-merchant-no/{merchant_order_no}` | 按商户订单号查询订单（用于下单超时恢复） |
-| `POST /api/v1/orders/{order_id}/actions/close` | 关闭开放中的收银台（支持空正文或 `{}`；不影响迟到流水处理） |
-| `GET /api/v1/events/{event_id}` | 查询历史通知事件发生时的订单快照 |
-| `GET /api/v1/system/status` | 查询本站接单与原生通知有效就绪状态（`status: ready/not_ready`、`notifications_enabled` 需已开启通知且配置 `notification_origin` 与 `webhook_secret`、`site_id`、`client_id`） |
+| 核对身份、接单和通知配置 | `GET /system/status` |
+| 按 PerPay 订单 ID 或商户单号查单 | `GET /orders/{orderId}`、`GET /orders/by-merchant-no/{merchantOrderNo}` |
+| 按创建时间查订单摘要 | `GET /orders` |
+| 关闭未付款的收银台 | `POST /orders/{orderId}/actions/close`、`POST /orders/by-merchant-no/{merchantOrderNo}/actions/close` |
+| 查事件快照或增量同步 | `GET /events/{eventId}`、`GET /events` |
 
----
+查单看最新状态，事件保留发生时的事实。`CONFIRMED` 表示收款已确认，`DISPUTED` 表示该次确认已撤销，须暂停未执行的履约并核对已发货记录。关单只关闭付款入口，仍须核对截止前的实际到账。收银台或浏览器回跳都不能证明收款。
+
+**首次补拉**　用 `GET /api/v2/events?start=now` 取得并保存当前起点，查完本地未结单后用 `?cursor=...` 追赶新事件。无参数请求从可见历史开始。每页数据和 `page.next_cursor` 同事务保存，`has_more` 为真时继续翻页。即使页为空也要保存事件游标。详见[补拉事件](docs/development/native-v2/README.md#补拉事件)和[出错时的处理](docs/integration-errors.md)。
 
 ## 5. 回调通知
 
-PerPay 向订单的 `notify_url` 发送带签名的 `POST` JSON 请求。回调可能出现重复、延迟或乱序，接收端须实现验签、幂等去重与版本校验。
+PerPay 向订单的 `notify_url` 发送 POST JSON。使用独立的 `pp_wh_` 通知密钥。原始正文最多 128 KiB，验签前不能改写。以下头部均以 `X-PerPay-Webhook-` 开头。
 
-### 签名头与验签
+1. 检查 `Site-Id`、`Timestamp`（Unix 秒，±300 秒）、`Delivery-Id`、`Event-Id` 和 `Attempt`。拒绝重复头。
+2. 依次连接 `perpay:webhook:v2`、上述五个头的值和正文 SHA-256 小写十六进制。按[请求签名](#2-请求签名)相同的换行与密钥编码规则计算 HMAC，以恒定时间比较 `Signature` 中的 `v2=...`。换钥期间同一个头中可有两份逗号分隔的签名，本站有效密钥匹配任一份即可。
+3. 验签后核对正文的 `schema=perpay:event:v2`、站点和事件号。`WEBHOOK_TEST` 只测试接收，不产生订单。业务事件还要核对订单 ID、商户单号、币种、原价、状态、版本和确认编号。
+4. 按实例、站点和 `event_id` 去重。`PAYMENT_CONFIRMED` 创建唯一履约任务，`PAYMENT_DISPUTED` 暂停未执行的任务。查单、回调和补拉共用 `order_version`，旧版本不能覆盖新状态。重新确认不重复发货。未知事件或找不到本地订单时，先持久保存，留待核对。
+5. **事务提交后**回复 HTTP `200`、`Content-Type: application/json` 和 `{"ack":true}`。已可靠处理的重复消息也要签收。不得附带其他字段。签收表示商户已保存消息，发货可以异步完成。
 
-请求头：`X-PerPay-Webhook-Version`（`1`）、`X-PerPay-Webhook-Key-Id`、`X-PerPay-Webhook-Timestamp`（Unix **毫秒**）、`X-PerPay-Webhook-Delivery-Id`、`X-PerPay-Webhook-Event-Id`、`X-PerPay-Webhook-Attempt`、`X-PerPay-Webhook-Signature`（`v1=<64位小写hex>`）。
-
-将通知密钥从 base64url 解码，对以下 7 行文本（LF 连接，末尾无换行）计算 HMAC-SHA256，并与签名做恒定时间比对（必须使用未经改动的原始请求体计算 SHA-256）：
-
-```text
-perpay:webhook:v1
-key-id
-Unix 毫秒时间戳
-delivery-id
-event-id
-attempt
-原始通知正文的小写 SHA-256
-```
-
-### 事件载荷示例（`perpay:outbox-event:v2`）
-
-当前事件类型为 `PAYMENT_CONFIRMED` 与 `PAYMENT_DISPUTED`（历史 `REFUND_UPDATED` 继续兼容，新的退款标记不发送通知；解析时应忽略未知扩展字段）：
-
-```json
-{
-  "schema": "perpay:outbox-event:v2",
-  "event_id": "11111111-1111-4111-8111-111111111111",
-  "event_type": "PAYMENT_CONFIRMED",
-  "financial_operation_id": "55555555-5555-4555-8555-555555555555",
-  "order_id": "22222222-2222-4222-8222-222222222222",
-  "merchant_order_no": "SHOP-1001",
-  "product_name": "商品名称",
-  "note": null,
-  "requested_amount_cents": 1000,
-  "payable_amount_cents": 1003,
-  "received_amount_cents": 1003,
-  "currency": "CNY",
-  "payment_status": "CONFIRMED",
-  "payment_basis": "INFERRED",
-  "refund_status": "NONE",
-  "event_details": {
-    "payment_match_id": "44444444-4444-4444-8444-444444444444",
-    "evidence_type": "AMOUNT_INFERRED"
-  },
-  "order_version": 2,
-  "occurred_at": 1794394320000
-}
-```
-
-`occurred_at` 为 PerPay 记录该事件的 Unix 毫秒时间戳，并非支付宝交易时间。
-
-<a id="持久化与-ack"></a>
-
-### 持久化与 ACK 回执
-
-在同一数据库事务内完成「订单核对 → `event_id` 去重 → `order_version` 单调更新 → 对 `CONFIRMED` 创建唯一履约任务」，事务提交后返回 **HTTP `200`**、`Content-Type: application/json` 及 4 字段 JSON 回执：
-
-```json
-{
-  "schema": "perpay:webhook-ack:v1",
-  "ack": true,
-  "event_id": "11111111-1111-4111-8111-111111111111",
-  "delivery_id": "33333333-3333-4333-8333-333333333333"
-}
-```
+换钥默认保留旧钥 24 小时，可调整或提前吊销。后台测试通知只使用当前密钥。详见[通知验签与履约](docs/development/native-v2/README.md#通知验签与履约)。
 
 ### 重试策略与后台重发
 
 | 接收端响应 | PerPay 处理 |
 | --- | --- |
-| 原生 `200` + 4 字段 ACK，或易支付 `2xx` + `success` | 标记为「已送达」。支持 `gzip`/`deflate`/`br`/`zstd` 有界解压（≤16 KiB） |
+| 原生 `200` + `{"ack":true}`，或易支付 `2xx` + `success` | 标记为「已送达」。支持 `gzip`/`deflate`/`br`/`zstd` 有界解压（≤16 KiB） |
 | 原生 `200` 但 ACK 无效、原生 `201–204`、易支付 `2xx` 但回执无效 | 按网站策略退避重试。核对响应格式和压缩设置 |
 | 网络或 TLS 连接故障、`3xx`、`5xx`、`401/403/404/408/409/419/422/425/429` | 按网站策略退避重试。`429`/`503`/`3xx` 支持 `Retry-After`，不跟随重定向 |
 | 其他 `4xx`、原生 `205–299`、目标地址违规、原收款确认已撤销 | 停止自动重试并记录失败 |
@@ -317,6 +227,7 @@ attempt
 - **主题切换**　后台顶栏可切换浅色、深色或跟随系统。收银台工坊可控制是否向买家显示主题切换按钮。
 - **密码与会话**　在 **系统设置 → 安全与访问** 修改管理员密码，保存后全部会话失效。也可以在「活跃设备」里选择「全部退出（含当前）」。
 - **订单 CSV 导出**　全站和单站都沿用列表中的收款账号、网站、关键词和状态筛选。核对导出日期后下载，每次最多 10,000 条，跨度最多 366 天。文件采用 UTF-8 BOM 编码，不含密钥、订单备注或收银台令牌。
+- **核对调价和差额**　表尾依次为订单来源、调价金额、实收差额。调价按应付减原价计算，实收差额按实收减应付计算。原价 80.00 元、应付 79.99 元、认款 79.98 元时，两列分别为 −0.01 和 −0.01。未收款的差额留空。争议单保留历史实收，统计已确认收入时请按付款状态筛选。
 - **按下单时间核对**　在总览点击「本期订单实收」，可查看所选期间创建且目前仍已确认的订单。导出后合计实收金额列即可核对。此数未扣除另行登记的线下退款。
 - **按收款时间核对**　「收款金额趋势」按每次收款确认的时间统计。昨晚下单、今天确认的款项，趋势图计入今天，「本期订单实收」归到昨天。后来转入争议的订单在趋势图中保留历史确认记录，「本期订单实收」会排除这笔订单。
 

@@ -20,7 +20,7 @@
 | 查账间隔、查账延迟与有效时限 | 全局统一 | 全实例共用策略，各支付宝账号独立调度 |
 | 管理员密码、IP 白名单、备份与系统名称 | 全局统一 | 在「全部网站 → 系统设置」中管理 |
 | 网站接入凭据（客户端 ID、API/通知密钥、易支付 PID/密钥） | 单站独立 | 轮换单站密钥不影响其他网站 |
-| 接单开关、账号分配、加价与冷却 | 单站独立 | 选中网站后，在「接入与设置」的「基本信息」和「收款与策略」中管理 |
+| 接单开关、账号分配、调价与冷却 | 单站独立 | 在「接入与设置」中管理。共用收款账号的网站需避开彼此占用或冷却中的应付金额 |
 | 收银台外观、展示名称与帮助链接 | 单站独立 | 选中网站后进入「收银台」，可从共享主题库载入外观 |
 | 通知开关、通知/返回来源域名与重试策略 | 单站独立 | 各站独立回调与重试 |
 
@@ -88,8 +88,8 @@
 | 修改通知来源域名 | 新订单校验新域名 | 旧订单重试与重发前同样按新域名校验，不匹配则失败 |
 | 修改返回来源域名 | 新订单校验新域名 | 旧订单保留创建时保存的返回地址 |
 | 修改收银台名称、商品名显隐或帮助链接 | 生效 | 旧收银台展示外观同步更新，金额与收款码不变 |
-| 轮换 API 密钥 | 须使用新密钥 | 旧密钥立即失效 |
-| 轮换通知密钥 | 新通知与重试使用新密钥 | 在途请求可能仍使用旧密钥，业务端建议短暂兼容新旧密钥 |
+| 轮换 API 密钥 | 同时更新密钥编号与 API 密钥 | 宽限期内仍可用旧编号和旧钥，默认 24 小时，可缩短或提前吊销 |
+| 轮换通知密钥 | 测试通知只用当前密钥 | 宽限期内业务通知和重试同时附新旧签名。切换后先测试，再吊销旧钥 |
 | 删除网站 | — | 仅从未产生订单、事件与通知的空网站允许删除 |
 
 > **说明**：通知队列按网站轮询调度；若某一网站的回调接口频繁超时，可能拖慢其他网站的通知排队速度，建议及时修复或暂时关闭该站通知。
@@ -107,7 +107,7 @@
 | `GET / POST /api/admin/v1/sites` | 查询列表或创建网站（创建须携带 `operation_id`、`configuration` 与可选 `client_id`） |
 | `GET / PUT / DELETE /api/admin/v1/sites/:clientId` | 读取、更新或删除网站（`:clientId` 始终传入稳定网站编号） |
 | `POST /api/admin/v1/sites/:clientId/actions/change-client-id` | 更换公开客户端 ID |
-| `POST /api/admin/v1/sites/:clientId/secrets/{api_secret,webhook_secret}/actions/{rotate,view}` | 轮换或查看原生密钥 |
+| `POST /api/admin/v1/sites/:clientId/secrets/{api_secret,webhook_secret}/actions/{rotate,view,revoke-previous}` | 轮换、查看原生密钥或吊销上一把密钥 |
 | `GET / PUT /api/admin/v1/settings/site-defaults` | 读取或保存新建网站的默认策略模板 |
 | `GET / POST / PUT / DELETE /api/admin/v1/alipay-accounts[/:accountId]` | 支付宝账号管理；`/:accountId/check` 执行连通性测试 |
 | `GET /api/admin/v1/sites/overview` | 分页查询各网站统计概览 |
