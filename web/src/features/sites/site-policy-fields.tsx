@@ -14,6 +14,7 @@ import { Input } from "@/components/ui/input";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { amountCandidates } from "../../../../src/shared/amount-allocation";
 import { money, shortId } from "@/lib/format";
 import { COLLECTION_MODE_LABEL } from "@/lib/labels";
 
@@ -97,6 +98,12 @@ export function IntegerInput({
 
 const TTL_MINUTE_PRESETS = [5, 15, 30] as const;
 const COOLDOWN_MINUTE_PRESETS = [5, 15, 30] as const;
+const AMOUNT_OFFSET_MODE_OPTIONS = [
+  { value: "INCREASE", label: "加价" },
+  { value: "DECREASE", label: "减价" },
+  { value: "BIDIRECTIONAL", label: "双向" },
+] as const;
+
 const OFFSET_CENT_PRESETS = [5, 10, 20, 50] as const;
 
 const MODE_OPTIONS: ReadonlyArray<{ value: SiteCollection["mode"]; label: string }> = [
@@ -119,6 +126,14 @@ export function OrderPolicyCard({
   disabled?: boolean;
 }) {
   const allowZero = Boolean(value.allow_zero_amount_offset);
+  const mode = value.amount_offset_mode ?? "INCREASE";
+  const minOffset = allowZero ? 0 : 1;
+  const onlyOriginalPrice = allowZero && value.amount_offset_maximum_cents === 0;
+  const offsetBadgeText = onlyOriginalPrice
+    ? "仅原价"
+    : (mode === "DECREASE" ? "−" : mode === "BIDIRECTIONAL" ? "±" : "+") +
+      money(value.amount_offset_maximum_cents);
+  const exampleCandidates = amountCandidates(8000, mode, value.amount_offset_maximum_cents, allowZero).slice(0, 4);
   const ttlMinutes = Math.max(1, Math.min(30, Math.round(value.order_ttl_seconds / 60)));
   const cooldownMinutes = Math.max(
     1,
@@ -230,55 +245,6 @@ export function OrderPolicyCard({
         </Field>
 
         <Field>
-          <div className="flex items-center justify-between gap-2">
-            <FieldLabel htmlFor="op-max-offset">最多加价（分）</FieldLabel>
-            <Badge variant="secondary" className="h-5 font-mono text-[11px] tabular-nums">
-              +{money(value.amount_offset_maximum_cents)}
-            </Badge>
-          </div>
-          <IntegerInput
-            id="op-max-offset"
-            min={allowZero ? 0 : 1}
-            max={99}
-            value={value.amount_offset_maximum_cents}
-            fallback={value.amount_offset_maximum_cents}
-            disabled={disabled}
-            className="tabular-nums"
-            onCommit={(n) =>
-              onChange({
-                ...value,
-                amount_offset_maximum_cents: Math.max(allowZero ? 0 : 1, Math.min(99, n)),
-              })
-            }
-          />
-          <div className="flex flex-wrap gap-1.5 pt-1">
-            {OFFSET_CENT_PRESETS.map((cents) => {
-              const active = value.amount_offset_maximum_cents === cents;
-              return (
-                <Button
-                  key={cents}
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  aria-pressed={active}
-                  disabled={disabled}
-                  className={cn(
-                    "tabular-nums",
-                    active && "border-foreground bg-accent font-medium text-accent-foreground",
-                  )}
-                  onClick={() => onChange({ ...value, amount_offset_maximum_cents: cents })}
-                >
-                  {cents} 分
-                </Button>
-              );
-            })}
-          </div>
-          <FieldDescription>
-            {allowZero ? "0" : "1"}–99 分。用不同尾数区分同价订单。
-          </FieldDescription>
-        </Field>
-
-        <Field>
           <FieldLabel htmlFor="op-pending-limit">待付款订单数上限（可选）</FieldLabel>
           <Input
             id="op-pending-limit"
@@ -331,35 +297,127 @@ export function OrderPolicyCard({
         </Field>
       </div>
 
-      <Field
-        orientation="horizontal"
-        className="items-center justify-between gap-4 rounded-lg border bg-muted/25 px-4 py-3"
-      >
-        <div className="flex flex-col gap-0.5">
-          <FieldLabel htmlFor="op-allow-zero" className="text-[13px] font-medium">
-            优先按原价收款
-          </FieldLabel>
-          <span className="text-xs text-muted-foreground">
-            原价已被占用或暂不能复用时，才尝试加价。
+      <div className="flex flex-col gap-4 border-t pt-5">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <Field>
+            <FieldLabel id="op-offset-mode-label">调价方式</FieldLabel>
+            <ToggleGroup
+              variant="outline"
+              spacing={0}
+              value={[mode]}
+              disabled={disabled}
+              aria-labelledby="op-offset-mode-label"
+              className="w-full"
+              onValueChange={(next) => {
+                const picked = next[0];
+                if (
+                  picked === "INCREASE" ||
+                  picked === "DECREASE" ||
+                  picked === "BIDIRECTIONAL"
+                ) {
+                  onChange({ ...value, amount_offset_mode: picked });
+                }
+              }}
+            >
+              {AMOUNT_OFFSET_MODE_OPTIONS.map((opt) => (
+                <ToggleGroupItem key={opt.value} value={opt.value} className="min-w-0 flex-1">
+                  {opt.label}
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
+            {mode === "BIDIRECTIONAL" && !onlyOriginalPrice && (
+              <FieldDescription>优先选离原价最近的金额，相差一样时先加价。</FieldDescription>
+            )}
+          </Field>
+
+          <Field>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <FieldLabel htmlFor="op-max-offset">调价上限（分）</FieldLabel>
+              <Badge variant="secondary" className="font-mono tabular-nums">
+                {offsetBadgeText}
+              </Badge>
+            </div>
+            <IntegerInput
+              id="op-max-offset"
+              min={minOffset}
+              max={99}
+              value={value.amount_offset_maximum_cents}
+              fallback={Math.max(minOffset, Math.min(99, value.amount_offset_maximum_cents))}
+              disabled={disabled}
+              className="tabular-nums"
+              onCommit={(n) =>
+                onChange({
+                  ...value,
+                  amount_offset_maximum_cents: Math.max(minOffset, Math.min(99, n)),
+                })
+              }
+            />
+            <div className="flex flex-wrap gap-1.5 pt-1">
+              {OFFSET_CENT_PRESETS.map((cents) => {
+                const active = value.amount_offset_maximum_cents === cents;
+                return (
+                  <Button
+                    key={cents}
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    aria-pressed={active}
+                    disabled={disabled}
+                    className={cn(
+                      "tabular-nums",
+                      active && "border-foreground bg-accent font-medium text-accent-foreground",
+                    )}
+                    onClick={() => onChange({ ...value, amount_offset_maximum_cents: cents })}
+                  >
+                    {cents} 分
+                  </Button>
+                );
+              })}
+            </div>
+            {allowZero && !onlyOriginalPrice && <FieldDescription>设为 0 时只按原价收款。</FieldDescription>}
+          </Field>
+        </div>
+
+        <Field
+          orientation="horizontal"
+          className="items-center justify-between gap-4 border-t pt-3.5"
+        >
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <FieldLabel htmlFor="op-allow-zero">优先按原价收款</FieldLabel>
+            <FieldDescription>
+              {!allowZero
+                ? "每笔新订单都调价。"
+                : onlyOriginalPrice
+                  ? "只收原价，金额被占用或冷却时需等待。"
+                  : "原价被占用或仍在冷却时才调价。"}
+            </FieldDescription>
+          </div>
+          <Switch
+            id="op-allow-zero"
+            checked={allowZero}
+            disabled={disabled}
+            className="shrink-0"
+            onCheckedChange={(checked) => {
+              const nextAllow = Boolean(checked);
+              onChange({
+                ...value,
+                allow_zero_amount_offset: nextAllow,
+                amount_offset_maximum_cents:
+                  !nextAllow && value.amount_offset_maximum_cents < 1
+                    ? 1
+                    : value.amount_offset_maximum_cents,
+              });
+            }}
+          />
+        </Field>
+
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-muted/50 px-3 py-2.5 text-xs" aria-live="polite">
+          <span className="text-muted-foreground">原价 ¥80.00 时的应付示例</span>
+          <span className="tabular-nums">
+            {exampleCandidates.map((amount) => money(amount)).join("、")}
           </span>
         </div>
-        <Switch
-          id="op-allow-zero"
-          checked={allowZero}
-          disabled={disabled}
-          onCheckedChange={(checked) => {
-            const nextAllow = Boolean(checked);
-            onChange({
-              ...value,
-              allow_zero_amount_offset: nextAllow,
-              amount_offset_maximum_cents:
-                !nextAllow && value.amount_offset_maximum_cents < 1
-                  ? 1
-                  : value.amount_offset_maximum_cents,
-            });
-          }}
-        />
-      </Field>
+      </div>
     </FieldGroup>
   );
 }

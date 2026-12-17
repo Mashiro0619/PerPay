@@ -954,6 +954,8 @@ export function formatCheckoutTemplate(
     result = result.replaceAll("{amount}", variables.amount);
   }
   if (variables.offset !== undefined) {
+    // Existing templates often include a literal plus before the placeholder.
+    if (variables.offset.startsWith("-")) result = result.replace(/\+\s*\{offset\}/gu, "{offset}");
     result = result.replaceAll("{offset}", variables.offset);
   }
   return result;

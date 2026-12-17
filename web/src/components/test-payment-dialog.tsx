@@ -33,13 +33,13 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { useAuth } from "@/context/auth";
 import { useWorkspace } from "@/context/workspace";
-import { money, parseAmount, preciseDateTime } from "@/lib/format";
+import { money, parseAmount, preciseDateTime, signedMoneyDelta } from "@/lib/format";
 import { useOperationKey } from "@/lib/idempotency";
 import { scopedPath } from "@/lib/scope";
 import { createTestPayment, fetchOrderDetail, orderCheckoutRedirectUrl } from "@/lib/site-api";
 import { CopyText } from "./copy-text";
 
-const PRESET_AMOUNTS = ["0.01", "0.10", "1.00", "5.00"] as const;
+const PRESET_AMOUNTS = ["0.10", "1.00", "5.00"] as const;
 export function TestPaymentDescription() {
   const { session } = useAuth();
   return session?.temporaryPreview
@@ -112,7 +112,11 @@ export function TestPaymentForm({
   const [selectedSite, setSelectedSite] = useState<string>(
     () => requestedSiteId ?? sites[0]?.client_id ?? "",
   );
-  const [amountInput, setAmountInput] = useState("0.01");
+  const policy = availableSites.find(site => site.client_id === selectedSite)?.configuration.policy.orders;
+  const decreaseOnly = policy?.amount_offset_mode === "DECREASE" && !policy.allow_zero_amount_offset;
+  const minimum = decreaseOnly ? "0.02" : "0.01";
+  const [enteredAmount, setAmountInput] = useState<string | null>(null);
+  const amountInput = enteredAmount ?? minimum;
   const [nonce, setNonce] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [manualRefreshing, setManualRefreshing] = useState(false);
@@ -200,6 +204,10 @@ export function TestPaymentForm({
     let cents: number;
     try {
       cents = parseAmount(amountInput, 10_000);
+      if (decreaseOnly && cents < 2) {
+        setAmountError("当前网站只减价，测试金额至少为 ¥0.02。");
+        return;
+      }
     } catch (err) {
       setAmountError(err instanceof Error ? err.message : "金额格式无效。");
       return;
@@ -299,7 +307,7 @@ export function TestPaymentForm({
           </div>
           {liveOrder.payable_amount_cents !== liveOrder.requested_amount_cents && (
             <p className="text-xs text-muted-foreground tabular-nums">
-              测试金额 {money(liveOrder.requested_amount_cents)}，另加尾数以区分订单。
+              原价 {money(liveOrder.requested_amount_cents)} · 调价 {signedMoneyDelta(liveOrder.payable_amount_cents - liveOrder.requested_amount_cents)}
             </p>
           )}
           {receivedCents !== null && (
@@ -364,7 +372,11 @@ export function TestPaymentForm({
             items={siteItems}
             value={selectedSite}
             onValueChange={(v) => {
-              if (typeof v === "string") setSelectedSite(v);
+              if (typeof v === "string") {
+                setSelectedSite(v);
+                setAmountError(null);
+                setSubmitError(null);
+              }
             }}
             disabled={siteItems.length === 0 || submitting || demoReadOnly}
           >
@@ -397,7 +409,7 @@ export function TestPaymentForm({
 
         <Field data-invalid={Boolean(amountError) || undefined}>
           <FieldLabel htmlFor={amountFieldId} className="tabular-nums">
-            测试金额（¥0.01 – ¥100.00）
+            测试金额（¥{minimum} – ¥100.00）
           </FieldLabel>
           <InputGroup>
             <InputGroupAddon align="inline-start">
@@ -412,13 +424,13 @@ export function TestPaymentForm({
                 if (amountError) setAmountError(null);
               }}
               aria-invalid={Boolean(amountError) || undefined}
-              placeholder="0.01"
+              placeholder={minimum}
               className="font-mono tabular-nums"
               disabled={submitting || demoReadOnly}
             />
           </InputGroup>
           <div className="flex flex-wrap gap-1.5 pt-1">
-            {PRESET_AMOUNTS.map((preset) => (
+            {[minimum, ...PRESET_AMOUNTS].map((preset) => (
               <Button
                 key={preset}
                 type="button"

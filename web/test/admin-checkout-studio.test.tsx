@@ -3,7 +3,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api, queryClient } from "../src/api/client";
+import { api, queryClient, type SitePolicy } from "../src/api/client";
 import { DirtyBar } from "../src/components/dirty-bar";
 import { CheckoutStudio } from "../src/features/checkout-studio/checkout-studio";
 import { normalizeSiteDisplay } from "../src/features/checkout-studio/normalize-display";
@@ -24,9 +24,11 @@ vi.mock("../src/context/workspace", () => ({
 
 function StudioHarness({
   initial,
+  orderPolicy,
   onSave,
 }: {
   initial?: Partial<SiteCheckoutDisplay>;
+  orderPolicy?: SitePolicy["orders"];
   onSave?: () => void;
 }) {
   const [display, setDisplay] = useState<SiteCheckoutDisplay>(() =>
@@ -41,6 +43,7 @@ function StudioHarness({
     <QueryClientProvider client={queryClient}>
       <CheckoutStudio
         value={display}
+        orderPolicy={orderPolicy}
         onChange={setDisplay}
         dirty={true}
         onSave={onSave}
@@ -63,6 +66,18 @@ describe("CheckoutStudio 1:1 workbench", () => {
     vi.restoreAllMocks();
   });
 
+  it("previews the first available price under the site's current adjustment policy", () => {
+    const orderPolicy = { order_ttl_seconds: 300, amount_offset_maximum_cents: 3,
+      amount_reuse_cooldown_seconds: 600, pending_order_limit: null, amount_offset_mode: "DECREASE" as const };
+    const { container, rerender } = render(<StudioHarness orderPolicy={orderPolicy} />);
+    const guidance = () => container.querySelector("[data-preview-viewport] [data-checkout-payment-instructions]");
+    expect(guidance()).toHaveTextContent("¥98.99");
+    rerender(<StudioHarness orderPolicy={{ ...orderPolicy, amount_offset_mode: "BIDIRECTIONAL" }} />);
+    expect(guidance()).toHaveTextContent("¥99.01");
+    rerender(<StudioHarness orderPolicy={{ ...orderPolicy, allow_zero_amount_offset: true }} />);
+    expect(guidance()).toHaveTextContent("¥99.00");
+  });
+
   it("preserves hidden legacy copy through other edits without hiding the required payment guidance", async () => {
     const user = userEvent.setup();
     const { container } = render(<StudioHarness initial={{
@@ -80,7 +95,7 @@ describe("CheckoutStudio 1:1 workbench", () => {
     expect(preview.querySelector("[data-checkout-amount-hint]")).toBeNull();
     expect(preview.querySelector("[data-countdown]")).not.toBeNull();
     expect(preview).not.toHaveTextContent("旧版");
-    expect(screen.getByLabelText("尾数微调说明")).toHaveValue("旧版尾数说明");
+    expect(screen.getByLabelText("调价说明")).toHaveValue("旧版尾数说明");
     expect(screen.getByLabelText("扫码指引")).toHaveValue("旧版付款指引");
     expect(screen.getByLabelText("扫码指引")).toBeDisabled();
     fireEvent.click(preview.querySelector('[data-studio-target="instructions"]')!);
@@ -88,7 +103,7 @@ describe("CheckoutStudio 1:1 workbench", () => {
     await user.click(screen.getByRole("switch", { name: "显示自定义扫码指引" }));
     expect(preview).toHaveTextContent("旧版付款指引");
     expect(preview).not.toHaveTextContent("旧版尾数说明");
-    await user.click(screen.getByRole("switch", { name: "显示自定义尾数说明" }));
+    await user.click(screen.getByRole("switch", { name: "显示自定义调价说明" }));
     expect(preview).toHaveTextContent("旧版尾数说明");
   });
 
@@ -181,7 +196,7 @@ describe("CheckoutStudio 1:1 workbench", () => {
     await user.paste("请严格转账 {amount}");
     expect(frame).toHaveTextContent("请严格转账 ¥99.01");
 
-    const adjustmentHint = screen.getByLabelText("尾数微调说明");
+    const adjustmentHint = screen.getByLabelText("调价说明");
     await user.click(adjustmentHint);
     await user.paste("自动加价 +{offset}");
     expect(frame).toHaveTextContent("自动加价 +¥0.01");

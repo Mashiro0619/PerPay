@@ -47,6 +47,15 @@ export const CHECKOUT_STUDIO_SAMPLE_ORDERS: readonly CheckoutStudioSampleOrder[]
       hasReturnUrl: true,
     },
     {
+      id: "decrease",
+      label: "减价订单 (¥79.99)",
+      productName: "月度订阅",
+      merchantOrderNo: "ORD-20260418-8042",
+      requestedAmountCents: 8000,
+      payableAmountCents: 7999,
+      hasReturnUrl: true,
+    },
+    {
       id: "large",
       label: "大额订单 (¥12,800.03)",
       productName: "企业团队授权 · 50 席位年度版",
@@ -57,7 +66,7 @@ export const CHECKOUT_STUDIO_SAMPLE_ORDERS: readonly CheckoutStudioSampleOrder[]
     },
     {
       id: "long_title",
-      label: "长标题无微调 (¥19.90)",
+      label: "长标题原价单 (¥19.90)",
       productName: "AI API 算力充值包 · 100 万 Tokens 永不过期（支持高并发与多模型调用）",
       merchantOrderNo: "MCH20260418093142000018293471203948",
       requestedAmountCents: 1990,

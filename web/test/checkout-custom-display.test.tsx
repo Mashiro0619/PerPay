@@ -148,12 +148,23 @@ describe("admin-customizable checkout display and copy", () => {
   it("keeps amount breakdown without the redundant inline badge and places anti-error instructions inside the payment column", () => {
     const { container } = render(<CheckoutApp initial={makeInitial(makeOrder())} />);
     expect(container.querySelector("[data-checkout-amount-hint]")).toBeNull();
-    expect(container.querySelector("[data-checkout-breakdown]")).toHaveTextContent("订单识别尾数");
+    expect(container.querySelector("[data-checkout-breakdown]")).toHaveTextContent("金额调整");
     const payment = container.querySelector("[data-checkout-payment]")!;
     expect(payment).toContainElement(
       container.querySelector("[data-checkout-payment-instructions]"),
     );
     expect(container.querySelector("[data-checkout-qr-actions]")).toBeNull();
+  });
+
+  it("shows a reduced payable price, signed breakdown and correct custom placeholders", () => {
+    const order = makeOrder({
+      requested_amount_cents: 8000,
+      payment_instructions: { ...makeOrder().payment_instructions!, payable_amount_cents: 7999 },
+    }, { adjustment_hint: "调价 +{offset}，请付 {amount}" });
+    const { container } = render(<CheckoutApp initial={makeInitial(order)} />);
+    expect(container.querySelector("[data-checkout-amount]")).toHaveTextContent("¥79.99");
+    expect(container.querySelector("[data-checkout-breakdown]")).toHaveTextContent("金额调整-¥0.01");
+    expect(container.querySelector("[data-checkout-amount-hint]")).toHaveTextContent("调价 -¥0.01，请付 ¥79.99");
   });
 
   it("supports split, card, and compact desktop checkout layouts", () => {
