@@ -12,7 +12,8 @@ import {
 } from "../src/api/client";
 import * as epayApi from "../src/api/integration";
 import { NotificationDetailView } from "../src/features/notifications/notification-detail-view";
-import { SiteIntegrationPanel } from "../src/features/sites/site-integration-panel";
+import { SiteIntegrationPanel, integrationBrief } from "../src/features/sites/site-integration-panel";
+import { AdminTokensSection } from "../src/features/settings/admin-tokens";
 import { apiErrorMessage } from "../src/lib/api-errors";
 import * as downloads from "../src/lib/download";
 import { webhookErrorLabel } from "../src/lib/labels";
@@ -77,6 +78,7 @@ function makeSite(overrides?: Partial<Site>): Site {
       },
     },
     secrets: { api_secret: true, webhook_secret: true },
+    api_key_id: "aaaaaaaa-1111-4111-8111-222222222222",
     webhook_key_id: "77777777-7777-4777-8777-777777777777",
     created_at: "2026-09-01T00:00:00.000Z",
     updated_at: "2026-09-01T00:00:00.000Z",
@@ -85,7 +87,7 @@ function makeSite(overrides?: Partial<Site>): Site {
   } as unknown as Site;
 }
 
-describe("1.2.0 native protocol admin UI", () => {
+describe("Native v2 admin UI", () => {
   beforeEach(() => {
     appQueryClient.clear();
     mockWorkspaceSites = [];
@@ -106,7 +108,66 @@ describe("1.2.0 native protocol admin UI", () => {
     vi.restoreAllMocks();
   });
 
-  it("displays webhook_key_id, gateway origin, native endpoints, view/rotate modals, initial generation copy, and decoupled native export", async () => {
+  it("copies only placeholders for the selected protocol and keeps signature credentials separate", () => {
+    const guide = integrationBrief("native");
+    for (const name of ["SITE_ID", "CLIENT_ID", "API_KEY_ID", "API_SECRET", "WEBHOOK_SECRET"]) {
+      expect(guide).toContain(`PERPAY_${name}=<YOUR_${name}>`);
+    }
+    expect(guide).toContain('{"ack":true}');
+    expect(guide).not.toMatch(/pp_(?:wh|adm|api)_|PERPAY_ADMIN_TOKEN|EPAY_V1_KEY/);
+    expect(integrationBrief("epay_v1")).not.toMatch(/PERPAY_API_SECRET|MERCHANT_PRIVATE_KEY/);
+    expect(integrationBrief("epay_v2")).not.toMatch(/PERPAY_WEBHOOK_SECRET|EPAY_V1_KEY/);
+  });
+
+  it("issues read-only access by default, clears the one-time value on hide, and revokes by ID", async () => {
+    const user = userEvent.setup();
+    const token = "pp_adm_" + "a".repeat(43);
+    const record = {
+      name: "网站巡检", token_id: "f751e98d-34c9-4bde-afd6-2610fc301014", prefix: token.slice(0, 15),
+      scopes: ["read"], expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+      last_used_at: null, revoked_at: null,
+    };
+    const response = (data: unknown) => ({ data: { data }, response: Response.json({}) }) as never;
+    const list = vi.spyOn(api, "listAdminTokens").mockResolvedValueOnce(response([]))
+      .mockResolvedValue(response([record]));
+    const create = vi.spyOn(api, "createAdminToken").mockResolvedValue(response({ token, record }));
+    const revoke = vi.spyOn(api, "revokeAdminToken").mockResolvedValue(response({}));
+    render(<QueryClientProvider client={appQueryClient}><AdminTokensSection /></QueryClientProvider>);
+    await user.type(screen.getByLabelText("令牌名称"), record.name);
+    await user.click(screen.getByRole("button", { name: "创建令牌" }));
+    expect(await screen.findByText(token)).toBeInTheDocument();
+    expect(create).toHaveBeenCalledWith({ body: expect.objectContaining({ name: record.name, scopes: ["read"] }) });
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    hidden.mockRestore();
+    await waitFor(() => expect(screen.queryByText(token)).not.toBeInTheDocument());
+    expect(JSON.stringify(appQueryClient.getQueriesData({}))).not.toContain(token);
+    await user.click(await screen.findByRole("button", { name: "吊销 " + record.name }));
+    list.mockResolvedValue(response([{ ...record, revoked_at: new Date().toISOString() }]));
+    await user.click(screen.getByRole("button", { name: "确认吊销" }));
+    expect(revoke).toHaveBeenCalledWith({ path: { tokenId: record.token_id }, body: {} });
+    expect(await screen.findByText("已吊销")).toBeInTheDocument();
+  });
+
+  it("discards an issuance response arriving after the administrator has left the page", async () => {
+    const user = userEvent.setup();
+    const deferred = Promise.withResolvers<never>();
+    const secret = "pp_adm_" + "b".repeat(43);
+    vi.spyOn(api, "listAdminTokens").mockResolvedValue({ data: { data: [] }, response: Response.json({}) } as never);
+    vi.spyOn(api, "createAdminToken").mockReturnValue(deferred.promise);
+    render(<QueryClientProvider client={appQueryClient}><AdminTokensSection /></QueryClientProvider>);
+    await user.type(screen.getByLabelText("令牌名称"), "部署");
+    await user.click(screen.getByRole("button", { name: "创建令牌" }));
+    act(() => { window.dispatchEvent(new Event("pagehide")); });
+    await act(async () => {
+      deferred.resolve({ data: { data: { token: secret } }, response: Response.json({}) } as never);
+      await deferred.promise;
+    });
+    expect(screen.queryByText(secret)).not.toBeInTheDocument();
+    expect(JSON.stringify(appQueryClient.getQueriesData({}))).not.toContain(secret);
+  });
+
+  it("displays the API key ID, gateway origin, native endpoints, view/rotate modals, initial generation copy, and decoupled native export", async () => {
     const user = userEvent.setup();
     vi.spyOn(api, "viewSiteWebhookSecret").mockResolvedValue({
       data: {
@@ -141,32 +202,34 @@ describe("1.2.0 native protocol admin UI", () => {
       </QueryClientProvider>,
     );
 
-    expect(screen.getByTitle(/77777777-7777-4777-8777-777777777777/)).toBeInTheDocument();
+    expect(screen.getByText("aaaaaaaa-1111-4111-8111-222222222222")).toBeInTheDocument();
+    expect(screen.queryByText(/77777777/)).not.toBeInTheDocument();
     expect(await screen.findByText("https://pay.example.com")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /接口速查与配置模板/ }));
-    expect(screen.getByText("/api/v1/system/status")).toBeInTheDocument();
-    expect(screen.getByText("/api/v1/events/{eventId}")).toBeInTheDocument();
-    expect(screen.getByText(/PERPAY_WEBHOOK_KEY_ID=<YOUR_WEBHOOK_KEY_ID>/)).toBeInTheDocument();
+    expect(screen.getByText("/api/v2/system/status")).toBeInTheDocument();
+    expect(screen.getByText("/api/v2/events/{eventId}")).toBeInTheDocument();
+    expect(screen.getByText(/PERPAY_API_KEY_ID=<YOUR_API_KEY_ID>/)).toBeInTheDocument();
 
-    // Open webhook_secret view modal -> shows secret and Webhook Key ID
+    // Webhook verification no longer requires an external key ID.
     const viewButtons = screen.getAllByRole("button", { name: "查看" });
     await user.click(viewButtons[1]!);
     expect(await screen.findByText("synthetic-webhook-secret-value")).toBeInTheDocument();
-    expect(screen.getByText(/Webhook Key ID（X-PerPay-Webhook-Key-Id）/)).toBeInTheDocument();
+    expect(screen.queryByText(/Webhook Key ID/)).not.toBeInTheDocument();
     const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
     act(() => { document.dispatchEvent(new Event("visibilitychange")); });
     hidden.mockReturnValue(false);
     act(() => { document.dispatchEvent(new Event("visibilitychange")); });
     expect(screen.queryByText("synthetic-webhook-secret-value")).not.toBeInTheDocument();
 
-    // Rotate existing webhook_secret -> destructive rotate copy + new key_id in SecretDialog
+    // Rotation defaults to a 24-hour grace period.
     const rotateButtons = screen.getAllByRole("button", { name: "轮换" });
     await user.click(rotateButtons[1]!);
     expect(await screen.findByText("轮换回调通知密钥")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "确认轮换" }));
     await waitFor(() => expect(rotateSpy).toHaveBeenCalledOnce());
     expect(await screen.findByText("rotated-webhook-secret-value")).toBeInTheDocument();
-    expect(screen.getByText(/99999999-9999-4999-8999-999999999999/)).toBeInTheDocument();
+    expect(screen.queryByText(/99999999-9999-4999-8999-999999999999/)).not.toBeInTheDocument();
+    expect(rotateSpy.mock.calls[0]?.[0].body.grace_seconds).toBe(86400);
     await user.keyboard("{Escape}");
 
     // Re-render without api_secret or webhook_secret -> shows warning AND non-destructive "生成" dialog/result copy
@@ -210,6 +273,34 @@ describe("1.2.0 native protocol admin UI", () => {
     await user.click(generateButtons[1]!);
     expect(await screen.findByText("生成回调通知密钥")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "确认生成" })).toBeInTheDocument();
+  });
+
+  it("tests only the entered address, clears stale results and revokes a previous key by revision", async () => {
+    const user = userEvent.setup();
+    const updated = vi.fn();
+    const site = makeSite({ webhook_previous_expires_at: new Date(Date.now() + 3600_000).toISOString() });
+    const send = vi.spyOn(api, "testSiteWebhook").mockResolvedValue({
+      data: { data: { event_id: "aaaaaaaa-2222-4222-8222-333333333333", acknowledged: false, dns: "ok",
+        tls: "ok", http_status: 200, error_code: "ack_shape_invalid", elapsed_ms: 30 } }, response: Response.json({}),
+    } as never);
+    const revoke = vi.spyOn(api, "revokePreviousSiteWebhookSecret").mockResolvedValue({ data: { data: makeSite() }, response: Response.json({}) } as never);
+    render(<QueryClientProvider client={appQueryClient}>
+      <MemoryRouter><SiteIntegrationPanel site={site} onSiteUpdated={updated} /></MemoryRouter>
+    </QueryClientProvider>);
+    await user.click(screen.getByRole("button", { name: /测试通知/ }));
+    const url = screen.getByRole("textbox", { name: "通知地址" });
+    await user.clear(url);
+    await user.type(url, "https://shop.example.com/custom");
+    await user.click(screen.getByRole("button", { name: "发送测试通知" }));
+    expect(await screen.findByText("应答格式不符合约定")).toBeInTheDocument();
+    expect(send.mock.calls[0]?.[0].body).toEqual({ revision: site.revision, notify_url: "https://shop.example.com/custom" });
+    await user.type(url, "2");
+    expect(screen.queryByText("应答格式不符合约定")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "提前停用" }));
+    expect(revoke).not.toHaveBeenCalled();
+    await user.click(await screen.findByRole("button", { name: "立即停用" }));
+    await waitFor(() => expect(updated).toHaveBeenCalledOnce());
+    expect(revoke.mock.calls[0]?.[0].body).toEqual({ revision: site.revision });
   });
 
   it("discards a late secret even when the request completes after returning to the page", async () => {
@@ -282,7 +373,7 @@ describe("1.2.0 native protocol admin UI", () => {
       </QueryClientProvider>,
     );
 
-    await user.click(screen.getByRole("button", { name: /原生 HMAC API 私有配置（含密钥）/ }));
+    await user.click(screen.getByRole("button", { name: /原生 API v2 私有配置（含密钥）/ }));
     expect(screen.queryByText(/epay unavailable/)).not.toBeInTheDocument();
     const downloadButton = screen.getByRole("button", { name: "下载含密钥的私有配置" });
     expect(downloadButton).not.toBeDisabled();
