@@ -22,7 +22,7 @@ import {
 } from "./model.ts";
 
 type DatabaseOwner = Pick<AppDatabase, "read" | "write" | "instanceId">;
-const SITE_POLICY_AUDIT_FIELDS = ["orders.order_ttl_seconds", "orders.allow_zero_amount_offset", "orders.amount_offset_maximum_cents", "orders.amount_reuse_cooldown_seconds", "orders.pending_order_limit",
+const SITE_POLICY_AUDIT_FIELDS = ["orders.order_ttl_seconds", "orders.amount_offset_mode", "orders.allow_zero_amount_offset", "orders.amount_offset_maximum_cents", "orders.amount_reuse_cooldown_seconds", "orders.pending_order_limit",
   "display.checkout_theme_id", "display.checkout_theme_mode", "display.checkout_desktop_layout", "display.checkout_split_reverse",
   "display.checkout_brand_accent", "display.checkout_brand_color", "display.checkout_brand_secondary_color", "display.checkout_bg_color_light", "display.checkout_bg_color_dark",
   "display.checkout_surface_style", "display.checkout_card_style", "display.checkout_card_width", "display.checkout_density", "display.checkout_corner_style", "display.checkout_font_style", "display.checkout_amount_emphasis",
