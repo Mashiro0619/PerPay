@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { ORDER_ORIGIN_LABEL } from "../../../../src/shared/order-origin";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
 import { DetailLink } from "@/components/detail-navigation";
@@ -74,7 +75,6 @@ import {
 } from "@/lib/format";
 import { useOperationKey } from "@/lib/idempotency";
 import {
-  CHECKOUT_STATUS_META,
   EXCEPTION_TYPE_LABEL,
   MATCH_EVIDENCE_LABEL,
   MATCH_STATUS_META,
@@ -120,6 +120,24 @@ function formatElapsedDelta(baseIso: string, targetIso: string): string | null {
   if (hrs < 24) return remMins > 0 ? `+${hrs}h ${remMins}m` : `+${hrs}h`;
   const days = Math.floor(hrs / 24);
   return `+${days}d`;
+}
+
+function OrderNumberRow({ label, value }: { label: string; value: string }) {
+  return (
+    <MetaRow
+      label={label}
+      wrap
+      value={
+        <CopyText
+          subtle
+          wrap
+          label={label}
+          value={value}
+          className="text-right! leading-5 [&>span]:text-balance"
+        />
+      }
+    />
+  );
 }
 
 export function OrderDetailView({
@@ -247,6 +265,8 @@ export function OrderDetailView({
     deliveriesQuery.isPlaceholderData ||
     deliveries.some((item) => item.event.order_id !== orderId);
   const primaryStatus = orderPrimaryStatus(order.payment.status, order.checkout.status);
+  // A paid or disputed order shows the payment result even before the checkout timer ends.
+  const checkoutLabel = order.payment.status === "CONFIRMED" ? "已收款" : primaryStatus.label;
   const isLivePending = order.payment.status === "UNPAID" && order.checkout.status === "OPEN";
   const isTerminalUnpaid = order.payment.status === "UNPAID" && !isLivePending;
   const isTerminal = order.payment.status === "CONFIRMED" || isTerminalUnpaid;
@@ -324,14 +344,7 @@ export function OrderDetailView({
       state: "done" as const,
     },
     {
-      label:
-        order.payment.status === "CONFIRMED"
-          ? "已收款"
-          : order.payment.status === "DISPUTED"
-            ? "有争议"
-            : isLivePending
-              ? "待付款"
-              : CHECKOUT_STATUS_META[order.checkout.status].label,
+      label: checkoutLabel,
       meta: paymentEvent
         ? compactTimelineTime(paymentEvent.occurred_at, order.created_at)
         : endedEv
@@ -857,7 +870,7 @@ export function OrderDetailView({
       ) : deliveries.length === 0 ? (
         <div className="rounded-lg border border-dashed px-4 py-6 text-center text-xs text-muted-foreground">
           {notification?.status === "UNMATERIALIZED"
-            ? `${eventLabel}已记录，等待发送。`
+            ? `${eventLabel}已记录，未生成投递批次。`
             : !order.notification.notify_url ? "未配置回调地址。" : "暂无回调投递记录。"}
         </div>
       ) : (
@@ -1082,7 +1095,7 @@ export function OrderDetailView({
             {hasOffset && (
               <>
                 <MetaRow label="原始金额" value={money(order.requested_amount_cents)} tabular />
-                <MetaRow label="付款尾数" value={signedMoneyDelta(offsetDelta)} tabular />
+                <MetaRow label="调价金额" value={signedMoneyDelta(offsetDelta)} tabular />
               </>
             )}
             <MetaRow label="应付金额" value={money(order.payable_amount_cents)} tabular />
@@ -1102,10 +1115,7 @@ export function OrderDetailView({
       <div className="flex flex-col">
         {mode === "sheet" && (
           <>
-            <MetaRow
-              label="商户单号"
-              value={<CopyText subtle value={order.merchant_order_no} label="商户单号" />}
-            />
+            <OrderNumberRow label="商户单号" value={order.merchant_order_no} />
             <MetaRow label="所属网站" value={resolvedSiteName} />
           </>
         )}
@@ -1114,6 +1124,9 @@ export function OrderDetailView({
           value={order.alipay_account_name ?? order.alipay_account_id ?? "—"}
         />
         <MetaRow label={primaryTimestamp.label} value={primaryTimestamp.value} tabular />
+        {order.order_origin === "UNATTRIBUTED" && (
+          <MetaRow label="订单来源" value="历史订单，仅后台可查" />
+        )}
         {order.note && (() => {
           const isLongNote = order.note.length > 120 || order.note.split("\n").length > 3;
           return (
@@ -1175,10 +1188,10 @@ export function OrderDetailView({
 
       <Disclosure label="更多时间与编号">
         <div className="flex flex-col">
-          <MetaRow
-            label="收银台状态"
-            value={CHECKOUT_STATUS_META[order.checkout.status].label}
-          />
+          {order.order_origin !== "UNATTRIBUTED" && (
+            <MetaRow label="订单来源" value={ORDER_ORIGIN_LABEL[order.order_origin]} />
+          )}
+          <MetaRow label="收银台状态" value={checkoutLabel} />
           <MetaRow label="创建时间" value={preciseDateTime(order.created_at)} tabular />
           {primaryTimestamp.field !== "expires_at" && (
             <MetaRow label="计划到期时间" value={preciseDateTime(order.checkout.expires_at)} tabular />
@@ -1186,10 +1199,7 @@ export function OrderDetailView({
           {order.checkout.closed_at && primaryTimestamp.field !== "closed_at" && (
             <MetaRow label={checkoutEndLabel} value={preciseDateTime(order.checkout.closed_at)} tabular />
           )}
-          <MetaRow
-            label="系统订单号"
-            value={<CopyText subtle value={order.order_id} label="系统订单号" truncate />}
-          />
+          <OrderNumberRow label="系统订单号" value={order.order_id} />
         </div>
       </Disclosure>
     </div>
@@ -1234,7 +1244,7 @@ export function OrderDetailView({
                     aria-hidden="true"
                     className="hidden size-0.5 shrink-0 rounded-full bg-muted-foreground/55 sm:inline-block"
                   />
-                  <CopyText subtle value={order.merchant_order_no} label="商户单号" />
+                  <CopyText subtle wrap value={order.merchant_order_no} label="商户单号" className="[&>span]:text-balance" />
                 </div>
               </div>
               {actionControls}

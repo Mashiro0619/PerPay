@@ -36,7 +36,7 @@ export function OrderAmount({ order }: { order: AdminOrderSummary }) {
       {payable && <span className="text-xs text-muted-foreground">{payable}</span>}
       {!payable && offset !== 0 && (
         <span className="text-xs text-muted-foreground" title={`原价 ${money(order.requested_amount_cents)}`}>
-          尾数 {signedMoneyDelta(offset)}
+          调价 {signedMoneyDelta(offset)}
         </span>
       )}
       {adjustment && <span className="text-xs text-warning-foreground">{adjustment}</span>}

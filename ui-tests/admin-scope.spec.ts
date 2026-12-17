@@ -230,7 +230,7 @@ test("narrow recent orders keep the full order number and show the offset only i
   await page.evaluate(() => document.fonts.ready);
   const number = row.getByTitle(/^DEMO_ORDER/);
   await expect(row).toContainText(/(?:应付|实收) ¥[\d,.]+/);
-  await expect(row).not.toContainText("尾数");
+  await expect(row).not.toContainText(/尾数|调价/);
   await expect(number).toBeVisible();
   const topDelta = await tab.evaluate((el, link) =>
     Math.abs(el.getBoundingClientRect().top - link.getBoundingClientRect().top), await all.elementHandle());
@@ -241,7 +241,8 @@ test("narrow recent orders keep the full order number and show the offset only i
   expect(await number.innerText()).toBe(orderNo);
   await row.click();
   await expect(page.getByRole("dialog")).toContainText(orderNo!);
-  await expect(page.getByRole("dialog")).toContainText("付款尾数");
+  await expect(page.getByRole("dialog")).toContainText("调价金额");
+  await expect(page.getByRole("dialog")).toContainText("+¥0.01");
 });
 
 test("ledger references fit a narrow desktop and matches keep both identifiers", async ({ page, manifest }) => {
