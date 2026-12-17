@@ -117,6 +117,9 @@ const messages: Record<string, string> = {
   webhook_signing_key_rollback: "不允许回滚到旧版回调签名密钥。",
   // Auth / Demo / Security
   admin_ip_not_allowed: "当前来源 IP 不在管理员访问白名单内。",
+  admin_token_invalid: "管理令牌已失效，请在安全设置中检查有效期。",
+  admin_token_forbidden: "管理令牌无权执行此操作。",
+  admin_token_not_found: "找不到这枚管理令牌。",
   demo_read_only: "只读演示，不能修改数据。",
   setup_token_invalid: "初始化口令不正确，请核对服务端启动日志中的口令。",
   forwarded_header_invalid: "反向代理转发头校验失败，请检查代理配置。",

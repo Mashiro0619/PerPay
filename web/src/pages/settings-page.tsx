@@ -28,6 +28,7 @@ import {
 } from "@/api/client";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { SettingsSectionRow } from "@/components/detail-layout";
+import { AdminTokensSection } from "@/features/settings/admin-tokens";
 import { DirtyBar } from "@/components/dirty-bar";
 import { Disclosure } from "@/components/disclosure";
 import { ErrorState } from "@/components/error-state";
@@ -1115,16 +1116,18 @@ function SecurityAndAccessSection({
           )}
         </SettingsSectionRow>
 
+        {!disabled && <AdminTokensSection />}
+
         <SettingsSectionRow
           title="IP 访问白名单"
           description={
             accessData?.current_ip ? (
               <span className="wrap-anywhere">
-                仅限制管理后台，不影响收银台。当前访问 IP：
+                限制后台、管理令牌和 MCP。当前访问 IP：
                 <span className="font-mono">{accessData.current_ip}</span>
               </span>
             ) : (
-              "仅限制管理后台，支持 IPv4 / IPv6 单地址或 CIDR 网段。"
+              "限制后台、管理令牌和 MCP，支持 IPv4 / IPv6 单地址或 CIDR 网段。"
             )
           }
         >
