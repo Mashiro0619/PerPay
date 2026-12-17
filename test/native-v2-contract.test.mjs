@@ -4,6 +4,7 @@ import { createHash, createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { parse } from "yaml";
+import { serializeWebhookBodyV2 } from "../src/orders/native.ts";
 
 const directory = new URL("../docs/development/native-v2/", import.meta.url);
 const read = (name) => readFileSync(new URL(name, directory), "utf8");
@@ -12,6 +13,27 @@ const { site, vectors } = JSON.parse(read("signature-vectors.json"));
 const hook = spec.webhooks.perpayPayment.post;
 const json = (content) => content["application/json"];
 const vector = (label) => vectors.find((item) => item.label === label);
+
+test("reconstructs the original webhook v2 bytes for historical attempt digests", () => {
+  // The public signing vectors allow arbitrary JSON order. These digests pin
+  // the actual server's serialization of the same facts at 1aa1da78.
+  const digests = {
+    paid: "af89c6c1d1e606e979f690d1db6be57f49eec4264585ca7c6f3cd8c30e61fa4d",
+    disputed: "92bd266e2e8399f7b9eaccbc50fb7a58847793628b6d2ca9d01929e00f2f8108",
+    reconfirmed: "ec6a6f28e80c13c7877b07fd0bdc3a074d4bc666fd2f32615fd1ee713ba5fd64",
+  };
+  for (const [label, digest] of Object.entries(digests)) {
+    const event = JSON.parse(vector(label).body);
+    const row = {
+      event_id: event.event_id, event_type: event.event_type, order_id: event.order_id, client_id: event.site_id,
+      created_at: event.occurred_at_ms, aggregate_version: event.order_version, financial_operation_id: event.financial_operation_id,
+      reverses_operation_id: event.reverses_operation_id ?? null, occurred_at: event.paid_at_ms,
+      occurred_at_precision_ms: event.paid_at_precision_ms, alipay_order_no: event.alipay_order_no,
+      metadata_json: JSON.stringify(event.metadata), payload_json: JSON.stringify(event),
+    };
+    assert.equal(createHash("sha256").update(serializeWebhookBodyV2(row)).digest("hex"), digest, label);
+  }
+});
 
 function resolve(value) {
   if (!value.$ref) return value;
