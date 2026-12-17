@@ -16,7 +16,18 @@ const statusHints = {
 const labels = { UNPAID: '未确认付款', CONFIRMED: '已确认付款', DISPUTED: '付款存在争议', NONE: '无退款', PARTIAL: '部分退款已登记', FULL: '全额退款已登记', OPEN: '收银台开放', CLOSED: '收银台已关闭', EXPIRED: '收银台已过期', PAYMENT_CONFIRMED: '付款确认', PAYMENT_DISPUTED: '付款争议', REFUND_UPDATED: '退款记录更新', updated: '已更新', same_version: '同版本', ignored_older_version: '已忽略旧版本', ignored_unknown_order: '非本机订单，未处理', ignored_future_event: '已忽略未知通知类型' };
 const money = cents => cents == null ? '未知' : new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' }).format(cents / 100);
 function element(tag, text, className) { const node = document.createElement(tag); node.textContent = text; if (className) node.className = className; return node; }
-function report(text, error = false) { feedback.textContent = text; feedback.classList.toggle('is-error', error); feedback.setAttribute('role', error ? 'alert' : 'status'); }
+let feedbackOrder = null;
+function placeFeedback(anchor, order = null) {
+  feedbackOrder = order;
+  feedback.textContent = '';
+  anchor.after(feedback);
+}
+function report(text, error = false) {
+  feedback.classList.toggle('is-error', error);
+  feedback.setAttribute('role', error ? 'alert' : 'status');
+  feedback.textContent = text;
+  feedback.scrollIntoView({ block: 'nearest' });
+}
 const merchantNo = document.querySelector('#merchant-no');
 function validateNumber() {
   merchantNo.setCustomValidity(/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(merchantNo.value)
@@ -35,12 +46,12 @@ async function request(path, payload) {
 }
 function orderAction(no, action, text) {
   const button = element('button', text); button.type = 'button'; button.dataset.order = no; button.dataset.action = action;
-  button.addEventListener('click', () => operate(async () => {
+  button.addEventListener('click', () => operate(button.parentElement, async () => {
     const result = await request('/demo/orders/' + encodeURIComponent(no) + '/' + action, {});
     if (result.checkout_warning) report(result.checkout_warning, true);
     else if (result.disposition === 'ignored_older_version') report('查询期间订单已更新，已保留新状态。');
     else report(action === 'retry' ? '已用原单号和原参数重试。' : '已向 PerPay 查询当前状态。');
-  }));
+  }, no));
   return button;
 }
 function renderOrders(orders, origin) {
@@ -51,6 +62,8 @@ function renderOrders(orders, origin) {
   if (!orders.length) container.append(element('p', '暂无订单。', 'empty'));
   for (const order of orders) {
     const item = element('article', '', 'order');
+    item.id = 'order-' + order.merchant_order_no;
+    item.tabIndex = -1;
     item.append(element('h3', order.product_name), element('p', order.merchant_order_no, 'id'));
     const snapshot = order.snapshot;
     item.append(element('p', '原价 ' + money(order.amount_cents) + (snapshot ? snapshot.payment_protocol ? ' · 应付以收银台为准' : ' · 应付 ' + money(snapshot.payable_amount_cents) : ' · 尚未收到下单结果')));
@@ -60,7 +73,8 @@ function renderOrders(orders, origin) {
       const amount = !epay && snapshot.received_amount_cents != null ? ' · 实收 ' + money(snapshot.received_amount_cents) : '';
       const refund = snapshot.refund_status && snapshot.refund_status !== 'NONE' ? ' · ' + labels[snapshot.refund_status] : '';
       item.append(element('p', status + amount + refund + (epay ? ' · 本地版本 ' : ' · 版本 ') + snapshot.version));
-      const source = snapshot.source === 'return' ? '浏览器回跳后查单'
+      const source = snapshot.source === 'sync' ? '补拉收款事件'
+        : snapshot.source === 'return' ? '浏览器回跳后查单'
         : snapshot.source === 'webhook' ? (epay && !snapshot.notification_received_at ? '旧版记录，未区分回跳与通知' : '已验签通知')
         : 'PerPay 服务端响应';
       item.append(element('p', '来源：' + source, 'muted'));
@@ -89,11 +103,14 @@ function renderOrders(orders, origin) {
       lookup.classList.add('primary');
       actions.append(orderAction(order.merchant_order_no, 'retry', '按原参数重试'));
     }
-    item.append(actions); container.append(item);
+    item.append(actions);
+    if (feedbackOrder === order.merchant_order_no) item.append(feedback);
+    container.append(item);
   }
   if (focus) Array.from(container.querySelectorAll('button')).find(button => button.dataset.order === focus.no && button.dataset.action === focus.action)?.focus();
+  else if (active?.classList.contains('order')) document.getElementById(active.id)?.focus({ preventScroll: true });
 }
-async function refresh() {
+async function refresh(revealOrder) {
   const id = ++refreshId;
   const state = await request('/demo/state');
   if (id !== refreshId) return;
@@ -128,30 +145,44 @@ async function refresh() {
     eventsSignature = JSON.stringify(state.events);
   }
   create.disabled = busy || Boolean(blocked);
+  if (revealOrder) {
+    const order = document.getElementById('order-' + revealOrder);
+    if (order) {
+      order.focus({ preventScroll: true });
+      order.scrollIntoView({ block: 'nearest' });
+    } else report('这笔订单不在最近 30 笔记录中，请用商户单号在 PerPay 后台查看。');
+  }
 }
-async function operate(action) {
+async function operate(anchor, action, order = null) {
   if (busy) return;
+  placeFeedback(anchor, order);
   busy = true; create.disabled = true;
   document.querySelector('#new-order').disabled = true;
-  try { await action(); } catch (error) { report(error.message, true); }
+  let result;
+  try { result = await action(); } catch (error) { report(error.message, true); }
   finally {
     busy = false; document.querySelector('#new-order').disabled = false;
-    try { await refresh(); } catch { report('无法连接本机示例服务，请检查运行状态。', true); }
+    try { await refresh(result?.merchant_order_no); } catch { report('无法连接本机示例服务，请检查运行状态。', true); }
   }
 }
 form.addEventListener('submit', event => {
   event.preventDefault(); const data = new FormData(form);
-  void operate(async () => {
-    await request('/demo/orders', { merchant_order_no: data.get('merchant_order_no'), product_name: data.get('product_name'), amount: data.get('amount'), note: data.get('note'), confirm_real_payment: data.has('confirm_real_payment') });
-    report('订单已创建，请打开收银台付款。');
-  });
+  void operate(create, () => request('/demo/orders', {
+    merchant_order_no: data.get('merchant_order_no'), product_name: data.get('product_name'),
+    amount: data.get('amount'), note: data.get('note'), confirm_real_payment: data.has('confirm_real_payment'),
+  }));
 });
-document.querySelector('#new-order').addEventListener('click', () => { newNumber(); form.elements.confirm_real_payment.checked = false; report('已更换商户单号。重试请在原订单下操作。'); });
-document.querySelector('#reload').addEventListener('click', () => operate(async () => {
+document.querySelector('#new-order').addEventListener('click', event => {
+  newNumber();
+  form.elements.confirm_real_payment.checked = false;
+  placeFeedback(event.currentTarget);
+  report('已更换商户单号。重试请在原订单下操作。');
+});
+document.querySelector('#reload').addEventListener('click', () => operate(document.querySelector('#readiness'), async () => {
   await request('/demo/status', {});
   report('已重新检查接口。');
 }));
-document.querySelector('#sync').addEventListener('click', () => operate(async () => {
+document.querySelector('#sync').addEventListener('click', event => operate(event.currentTarget, async () => {
   const result = await request('/demo/events', {});
   report(`本次核对 ${result.count} 条事件。` + (result.more ? '还有记录，请继续补拉。' : '已核对到本轮末尾。'));
 }));
