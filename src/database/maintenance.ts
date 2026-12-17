@@ -1722,11 +1722,10 @@ function assertNoUnpublishedRestoreEvidence(directory: string): void {
   }
 }
 
-// A restored backup can reuse sequence numbers for different payments. Rebuild
-// the sync generation when a site has issued credentials, including an empty feed.
+// Even a backup taken before the first API key can reuse later event positions.
 // Keep the transformation deterministic for interrupted publication verification.
 function hasNativeCursorScope(db: DatabaseSync): boolean {
-  return tableExists(db, "native_event_log") && Boolean(db.prepare("SELECT 1 FROM api_client_keys LIMIT 1").get());
+  return tableExists(db, "native_event_log");
 }
 function needsRestoreReset(path: string, sessionsOnly = false): boolean {
   const probe = new DatabaseSync(path, {

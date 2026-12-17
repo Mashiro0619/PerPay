@@ -1632,12 +1632,16 @@ describe("database migration backup maintenance", () => {
       ".perpay.sqlite3.restore-00000000-0000-4000-8000-000000000001.tmp",
     );
     copyFileSync(join(sourceDirectory, backup.name), backupPath);
-    copyFileSync(backupPath, stagingPath);
-    linkSync(stagingPath, databasePath);
+    // Publication links the staged copy after access and cursor invalidation.
+    const now = Date.now();
+    restoreOperationalBackup({ dataDirectory: targetDirectory, backupDirectory, backupName: backup.name,
+      expectedSha256: backup.sha256, confirmReplaceCurrentDatabase: true, masterKey: TEST_MASTER_KEY, now });
+    assert.notEqual(sha256FileSync(databasePath), backup.sha256);
+    linkSync(databasePath, stagingPath);
     const lock = acquireDatabaseMaintenanceLock(
       databasePath,
       `restore-backup:${backup.name}`,
-      Date.now(),
+      now,
     );
 
     assert.equal(lstatSync(databasePath).nlink, 2);
