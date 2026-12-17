@@ -12,7 +12,7 @@ import {
   type AppDatabase,
 } from "../src/database/database.ts";
 import { LEGACY_MIGRATIONS_V1_TO_V52 } from "../src/database/legacy-manifest.ts";
-import { UPGRADE_MIGRATIONS } from "../src/database/migrations.ts";
+import { BASELINE_V54_MIGRATION, UPGRADE_MIGRATIONS, migrationChecksum } from "../src/database/migrations.ts";
 
 // Newer audit inserts cannot populate the legacy event hash. Seed only the
 // administrator identity needed by snapshots made before the v53 upgrade.
@@ -109,21 +109,37 @@ const V51_SEED_SQL = `
 `;
 
 export interface CreateV1DatabaseOptions {
-  readonly schemaVersion?: 51 | 52;
+  readonly schemaVersion?: 51 | 52 | 53 | 54;
   readonly journalMode?: "WAL" | "DELETE";
   readonly lastStartedVersion?: string | null;
   readonly withCheckoutKey?: boolean;
 }
 
-/**
- * Creates a genuine PerPay v1.0.0 (schema v51) or v1.1.0 (schema v52) SQLite
- * database whose catalog matches the immutable release tags byte-for-byte.
- */
+/** Reproduce the released 1.2.0 upgrades before handing the database to 2.0. */
+export function advanceV1Fixture(connection: DatabaseSync, target: 52 | 53 | 54 = 54): void {
+  const version = Number(connection.prepare("SELECT max(version) AS version FROM schema_migrations").get()!.version);
+  connection.exec("PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE");
+  try {
+    for (const step of UPGRADE_MIGRATIONS.filter((m) => m.version > version && m.version <= target)) {
+      connection.exec(step.sql);
+      connection.prepare("INSERT INTO schema_migrations (version, name, checksum, applied_at) VALUES (?, ?, ?, ?)").run(
+        step.version, step.name, migrationChecksum(step), new Date().toISOString(),
+      );
+    }
+    if (connection.prepare("PRAGMA foreign_key_check").get()) throw new Error("legacy fixture has broken references");
+    connection.exec("COMMIT");
+  } finally {
+    if (connection.isTransaction) connection.exec("ROLLBACK");
+    connection.exec("PRAGMA foreign_keys = ON");
+  }
+}
+
+/** Use the exact published schema. v54 fixtures start from the single-row 1.2.0 baseline. */
 export function createV1Database(path: string, options: CreateV1DatabaseOptions = {}) {
   const schemaVersion = options.schemaVersion ?? 52;
   const journalMode = options.journalMode ?? "WAL";
   const lastStartedVersion = options.lastStartedVersion === undefined
-    ? (schemaVersion === 51 ? "1.0.0" : "1.1.0")
+    ? (schemaVersion === 51 ? "1.0.0" : schemaVersion === 52 ? "1.1.0" : "1.2.0")
     : options.lastStartedVersion;
   const withCheckoutKey = options.withCheckoutKey ?? true;
 
@@ -132,21 +148,23 @@ export function createV1Database(path: string, options: CreateV1DatabaseOptions 
   connection.exec(`PRAGMA journal_mode = ${journalMode};`);
   connection.exec(APP_LEASE_DDL);
   connection.exec(SCHEMA_MIGRATIONS_DDL);
-  const ddl = loadV51Ddl();
-  connection.exec(ddl.tablesAndIndexes);
-  connection.exec(V51_SEED_SQL);
-  connection.exec(ddl.triggers);
-  if (schemaVersion === 52) {
-    const v52 = UPGRADE_MIGRATIONS.find((migration) => migration.version === 52)!;
-    connection.exec(v52.sql);
-  }
   const nowIso = new Date().toISOString();
   const insertMigration = connection.prepare(
     "INSERT INTO schema_migrations (version, name, checksum, applied_at) VALUES (?, ?, ?, ?)",
   );
-  for (const entry of LEGACY_MIGRATIONS_V1_TO_V52) {
-    if (entry.version > schemaVersion) break;
-    insertMigration.run(entry.version, entry.name, entry.checksum, nowIso);
+  if (schemaVersion === 54) {
+    connection.exec(BASELINE_V54_MIGRATION.sql);
+    insertMigration.run(54, BASELINE_V54_MIGRATION.name, migrationChecksum(BASELINE_V54_MIGRATION), nowIso);
+  } else {
+    const ddl = loadV51Ddl();
+    connection.exec(ddl.tablesAndIndexes);
+    connection.exec(V51_SEED_SQL);
+    connection.exec(ddl.triggers);
+    for (const entry of LEGACY_MIGRATIONS_V1_TO_V52) {
+      if (entry.version > 51) break;
+      insertMigration.run(entry.version, entry.name, entry.checksum, nowIso);
+    }
+    if (schemaVersion !== 51) advanceV1Fixture(connection, schemaVersion);
   }
   if (lastStartedVersion !== null) {
     connection
