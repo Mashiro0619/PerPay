@@ -1516,46 +1516,39 @@ describe("pre-release audit regressions", () => {
       backupDirectory: backupDir,
       now: createdAt,
     });
-    const backupPath = join(backupDir, backup.name);
+    function inspectAccess(path: string) {
+      const connection = new DatabaseSync(path, { readOnly: true });
+      try {
+        const activeSession = connection.prepare("SELECT 1 FROM admin_sessions WHERE revoked_at IS NULL").get();
+        const generation = connection.prepare("SELECT value FROM system_metadata WHERE key='native_cursor_generation'").get()?.value;
+        assert.equal(typeof generation, "string");
+        return { hasActiveSession: Boolean(activeSession), generation };
+      } finally {
+        connection.close();
+      }
+    }
+    const original = inspectAccess(join(backupDir, backup.name));
+    assert.equal(original.hasActiveSession, true);
 
-    // Simulate a fresh restore interrupted right between linkSync(staging, target) and rmSync(staging),
-    // where staging had revokeRestoredAdminSessions applied using lock.createdAt (= restoreNow).
+    // Use the actual restored bytes, including session and cursor invalidation.
     const freshDataDir = tempDir("perpay-reg-finalize-fresh-");
     const freshTarget = join(freshDataDir, "perpay.sqlite3");
     const restoreNow = createdAt + 10_000;
+    restoreOperationalBackup({
+      dataDirectory: freshDataDir,
+      backupDirectory: backupDir,
+      backupName: backup.name,
+      expectedSha256: backup.sha256,
+      confirmReplaceCurrentDatabase: true,
+      masterKey: keyMaster,
+      now: restoreNow,
+    });
+
+    // Recreate the two links present after publication but before staging cleanup.
     const lock = acquireDatabaseMaintenanceLock(freshTarget, `restore-backup:${backup.name}`, restoreNow);
     const stagingPath = join(freshDataDir, `.perpay.sqlite3.restore-${randomUUID()}.tmp`);
-    copyFileSync(backupPath, stagingPath);
-    const stageConn = new DatabaseSync(stagingPath);
-    try {
-      stageConn.exec("PRAGMA synchronous = FULL;");
-      stageConn.exec("PRAGMA trusted_schema = OFF;");
-      stageConn.exec("PRAGMA journal_mode = DELETE;");
-      stageConn.exec("BEGIN IMMEDIATE");
-      stageConn
-        .prepare(
-          `UPDATE admin_sessions
-              SET revoked_at = CASE WHEN created_at > ? THEN created_at ELSE ? END,
-                  revoke_reason = 'backup_restore'
-            WHERE revoked_at IS NULL`,
-        )
-        .run(restoreNow, restoreNow);
-      stageConn
-        .prepare(
-          `UPDATE admin_identity
-              SET session_generation = session_generation + 1,
-                  updated_at = CASE WHEN updated_at > ? THEN updated_at ELSE ? END
-            WHERE singleton_key = 1`,
-        )
-        .run(restoreNow, restoreNow);
-      stageConn.exec("COMMIT");
-    } finally {
-      stageConn.close();
-    }
-    linkSync(stagingPath, freshTarget);
-
-    // Finalizing the interrupted fresh restore MUST succeed and leave 0 unrevoked sessions!
-    clearStaleMaintenanceLock({
+    linkSync(freshTarget, stagingPath);
+    const finalize = () => clearStaleMaintenanceLock({
       dataDirectory: freshDataDir,
       backupDirectory: backupDir,
       lockToken: lock.token,
@@ -1563,17 +1556,20 @@ describe("pre-release audit regressions", () => {
       finalizeInterruptedFreshRestore: true,
       now: restoreNow + 1_000,
     });
+
+    const published = readFileSync(freshTarget);
+    const altered = Buffer.from(published);
+    altered[altered.length - 1] = altered[altered.length - 1]! ^ 1;
+    writeFileSync(stagingPath, altered);
+    assert.throws(finalize, /interrupted restored database bytes differ from the selected backup/);
+    assert.equal(existsSync(stagingPath), true);
+    writeFileSync(stagingPath, published);
+    finalize();
     assert.equal(existsSync(stagingPath), false);
     assert.equal(existsSync(freshTarget), true);
-    const verify = new DatabaseSync(freshTarget, { readOnly: true });
-    try {
-      const active = verify
-        .prepare("SELECT COUNT(*) AS c FROM admin_sessions WHERE revoked_at IS NULL")
-        .get() as { c: number | bigint };
-      assert.equal(Number(active.c), 0);
-    } finally {
-      verify.close();
-    }
+    const restored = inspectAccess(freshTarget);
+    assert.equal(restored.hasActiveSession, false);
+    assert.notEqual(restored.generation, original.generation);
 
     // Also verify CLI 4-arg --force-unreadable-lock --confirm-no-maintenance-process --allow-missing-database works!
     const brokenDir = tempDir("perpay-reg-force-missing-");
