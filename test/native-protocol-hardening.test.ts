@@ -37,7 +37,7 @@ import {
   NodeWebhookTransport,
   WebhookTransportError,
 } from "../src/notifications/transport.ts";
-import { signApiRequest } from "../src/security/api-signature.ts";
+import { signFixtureRequest } from "./native-requests.ts";
 import { createConfiguredHttpServices, HTTP_TEST_ADMIN_PASSWORD } from "./http-fixture.ts";
 import { createSitePaymentFixture } from "./site-payment-fixture.ts";
 
@@ -85,8 +85,8 @@ function makeSignedHeaders(
   body: Buffer,
   nowMs = Date.now(),
 ): Record<string, string> {
-  const signed = signApiRequest({
-    secret: Buffer.from(secret, "base64url"),
+  const signed = signFixtureRequest({
+    secret: secret,
     method,
     target,
     body,
@@ -95,7 +95,7 @@ function makeSignedHeaders(
     nonce: randomBytes(32).toString("base64url"),
   });
   return {
-    "x-perpay-signature-version": signed.version,
+    "x-perpay-key-id": signed.keyId,
     "x-perpay-client-id": signed.clientId,
     "x-perpay-timestamp": signed.timestamp,
     "x-perpay-nonce": signed.nonce,
@@ -151,14 +151,14 @@ describe("1.2.0 native protocol hardening", () => {
       () =>
         webhookSignature({
           secret: "",
-          keyId: randomUUID(),
+          siteId: "test-site",
           timestamp: 1_700_000_000_000,
           deliveryId: randomUUID(),
           eventId: randomUUID(),
           attemptNumber: 1,
           body: Buffer.from("{}", "utf8"),
         }),
-      /webhook signing secret is invalid/,
+      /invalid webhook secret/,
     );
   });
 
@@ -166,12 +166,7 @@ describe("1.2.0 native protocol hardening", () => {
     const eventId = randomUUID();
     const deliveryId = randomUUID();
     const validAck = Buffer.from(
-      JSON.stringify({
-        schema: "perpay:webhook-ack:v1",
-        ack: true,
-        event_id: eventId,
-        delivery_id: deliveryId,
-      }),
+      JSON.stringify({ ack: true }),
       "utf8",
     );
 
@@ -683,12 +678,7 @@ describe("1.2.0 native protocol hardening", () => {
             };
             sentPayloads.push({ eventType: parsed.event_type });
             const ack = Buffer.from(
-              JSON.stringify({
-                schema: "perpay:webhook-ack:v1",
-                ack: true,
-                event_id: parsed.event_id,
-                delivery_id: input.headers["x-perpay-webhook-delivery-id"],
-              }),
+              JSON.stringify({ ack: true }),
               "utf8",
             );
             return {
@@ -882,7 +872,7 @@ describe("1.2.0 native protocol hardening", () => {
     }
   });
 
-  it("hardens /api/v1/* against clientId enumeration, returns 422 error.fields, accepts {} on close, distinguishes 401 rotation vs 409 replay, and exposes webhook_key_id", async () => {
+  it("validates Native v2 fields, accepts only empty close bodies and separates public API key IDs from internal webhook IDs", async () => {
     const directory = mkdtempSync(join(tmpdir(), "perpay-native-hardening-"));
     const apiSecret = randomBytes(32).toString("base64url");
     const services = await createConfiguredHttpServices({
@@ -917,10 +907,10 @@ describe("1.2.0 native protocol hardening", () => {
             controller.close();
           },
         });
-        const res = await app.request("/api/v1/orders", {
+        const res = await app.request("/api/v2/orders", {
           method: "POST",
           headers: {
-            ...makeSignedHeaders(apiSecret, candidateClientId, "POST", "/api/v1/orders", huge),
+            ...makeSignedHeaders(apiSecret, candidateClientId, "POST", "/api/v2/orders", huge),
             "content-type": "application/json",
           },
           body: stream,
@@ -929,16 +919,16 @@ describe("1.2.0 native protocol hardening", () => {
         assert.equal(res.status, 413, `expected 413 for ${candidateClientId}`);
       }
 
-      // 2. /api/v1/* skips browser CSP header
-      const statusRes = await app.request("/api/v1/system/status", {
-        headers: makeSignedHeaders(apiSecret, "default", "GET", "/api/v1/system/status", Buffer.alloc(0)),
+      // 2. /api/v2/* skips browser CSP header
+      const statusRes = await app.request("/api/v2/system/status", {
+        headers: makeSignedHeaders(apiSecret, "default", "GET", "/api/v2/system/status", Buffer.alloc(0)),
       });
       assert.equal(statusRes.status, 200);
       assert.equal(statusRes.headers.get("content-security-policy"), null);
       const statusBody = (await statusRes.json()) as { data: { notifications_enabled: boolean } };
       assert.equal(statusBody.data.notifications_enabled, false);
 
-      // 3. POST /api/v1/orders 422 returns error.fields
+      // 3. POST /api/v2/orders 422 returns error.fields
       const badOrderBody = Buffer.from(
         JSON.stringify({
           idempotency_key: "bad-order-1",
@@ -948,10 +938,10 @@ describe("1.2.0 native protocol hardening", () => {
         }),
         "utf8",
       );
-      const badOrderRes = await app.request("/api/v1/orders", {
+      const badOrderRes = await app.request("/api/v2/orders", {
         method: "POST",
         headers: {
-          ...makeSignedHeaders(apiSecret, "default", "POST", "/api/v1/orders", badOrderBody),
+          ...makeSignedHeaders(apiSecret, "default", "POST", "/api/v2/orders", badOrderBody),
           "content-type": "application/json",
         },
         body: badOrderBody,
@@ -963,7 +953,7 @@ describe("1.2.0 native protocol hardening", () => {
       assert.equal(badOrderJson.error.code, "validation_failed");
       assert.ok(badOrderJson.error.fields && Object.keys(badOrderJson.error.fields).length >= 1);
 
-      // 4. Create order + close with {} JSON body
+      // A close request must not include a JSON body, even an empty object.
       const goodOrderBody = Buffer.from(
         JSON.stringify({
           idempotency_key: "close-brace-1",
@@ -973,17 +963,17 @@ describe("1.2.0 native protocol hardening", () => {
         }),
         "utf8",
       );
-      const createdRes = await app.request("/api/v1/orders", {
+      const createdRes = await app.request("/api/v2/orders", {
         method: "POST",
         headers: {
-          ...makeSignedHeaders(apiSecret, "default", "POST", "/api/v1/orders", goodOrderBody),
+          ...makeSignedHeaders(apiSecret, "default", "POST", "/api/v2/orders", goodOrderBody),
           "content-type": "application/json",
         },
         body: goodOrderBody,
       });
       assert.equal(createdRes.status, 201);
       const created = (await createdRes.json()) as { data: { order_id: string } };
-      const closeTarget = `/api/v1/orders/${created.data.order_id}/actions/close`;
+      const closeTarget = `/api/v2/orders/${created.data.order_id}/actions/close`;
       const closeBody = Buffer.from("{}", "utf8");
       const closeRes = await app.request(closeTarget, {
         method: "POST",
@@ -993,16 +983,14 @@ describe("1.2.0 native protocol hardening", () => {
         },
         body: closeBody,
       });
-      assert.equal(closeRes.status, 200);
-      const closed = (await closeRes.json()) as { data: { checkout: { status: string } } };
-      assert.equal(closed.data.checkout.status, "CLOSED");
-      // Also accepts empty body with no Content-Type (idempotent on closed order)
+      assert.equal(closeRes.status, 413);
       const closeEmptyRes = await app.request(closeTarget, {
         method: "POST",
         headers: makeSignedHeaders(apiSecret, "default", "POST", closeTarget, Buffer.alloc(0)),
       });
       assert.equal(closeEmptyRes.status, 200);
-      // Rejects non-empty body without application/json (415) and rejects non-empty object fields (422)
+      const closed = (await closeEmptyRes.json()) as { data: { checkout: { status: string } } };
+      assert.equal(closed.data.checkout.status, "CLOSED");
       const closeBadTypeRes = await app.request(closeTarget, {
         method: "POST",
         headers: {
@@ -1011,7 +999,7 @@ describe("1.2.0 native protocol hardening", () => {
         },
         body: closeBody,
       });
-      assert.equal(closeBadTypeRes.status, 415);
+      assert.equal(closeBadTypeRes.status, 413);
       const closeExtraFieldBody = Buffer.from(JSON.stringify({ unexpected: true }), "utf8");
       const closeExtraFieldRes = await app.request(closeTarget, {
         method: "POST",
@@ -1021,12 +1009,15 @@ describe("1.2.0 native protocol hardening", () => {
         },
         body: closeExtraFieldBody,
       });
-      assert.equal(closeExtraFieldRes.status, 422);
+      assert.equal(closeExtraFieldRes.status, 413);
 
       // 5. Invalid signature records detailed error_code scoped to siteId
       const wrongSecret = randomBytes(32).toString("base64url");
-      const badSigRes = await app.request("/api/v1/system/status", {
-        headers: makeSignedHeaders(wrongSecret, "default", "GET", "/api/v1/system/status", Buffer.alloc(0)),
+      const badSigRes = await app.request("/api/v2/system/status", {
+        headers: {
+          ...makeSignedHeaders(wrongSecret, "default", "GET", "/api/v2/system/status", Buffer.alloc(0)),
+          "x-perpay-key-id": services.sites.get("default")!.apiKeyId!,
+        },
       });
       assert.equal(badSigRes.status, 401);
       const auditRow = services.database.read((db) =>
@@ -1058,7 +1049,7 @@ describe("1.2.0 native protocol hardening", () => {
         "credential_mismatch",
       );
 
-      // 7. Site webhook_key_id exposed on rotate, get, and native integration/export (even with stale epay_revision)
+      // Administrative history can still identify which webhook key signed an attempt.
       const defaultSite = services.sites.get("default")!;
       const rotatedWebhook = services.sites.rotateSecret(
         "default",
@@ -1085,7 +1076,7 @@ describe("1.2.0 native protocol hardening", () => {
       assert.equal(exported.site.webhookKeyId, rotatedWebhook.keyId);
       assert.equal(exported.webhookSecret, rotatedWebhook.secret);
 
-      // 8. Admin HTTP endpoints expose webhook_key_id and key_id on site, rotate, view, and native export
+      // The merchant receives a stable site ID and the API key ID, but no webhook key ID.
       const adminSession = await services.identity.login(HTTP_TEST_ADMIN_PASSWORD);
       const adminHeaders = {
         cookie: `perpay_session=${adminSession.sessionToken}; perpay_csrf=${adminSession.csrfToken}`,
@@ -1147,10 +1138,9 @@ describe("1.2.0 native protocol hardening", () => {
       });
       assert.equal(exportHttpRes.status, 200);
       const exportEnvText = await exportHttpRes.text();
-      assert.ok(
-        exportEnvText.includes(`PERPAY_WEBHOOK_KEY_ID=${JSON.stringify(rotateWebhookHttpJson.data.key_id)}`),
-        exportEnvText,
-      );
+      assert.ok(exportEnvText.includes('PERPAY_SITE_ID="default"'));
+      assert.ok(exportEnvText.includes(`PERPAY_API_KEY_ID=${JSON.stringify(updatedDefault.apiKeyId)}`));
+      assert.equal(exportEnvText.includes("PERPAY_WEBHOOK_KEY_ID="), false);
     } finally {
       services.database.close();
       rmSync(directory, { recursive: true, force: true });
@@ -1196,24 +1186,24 @@ describe("1.2.0 native protocol hardening", () => {
     };
     try {
       // 1. Fresh app records TIMESTAMP_OUT_OF_RANGE audit event scoped to the real site
-      const staleSigned = signApiRequest({
-        secret: Buffer.from(apiSecret, "base64url"),
+      const staleSigned = signFixtureRequest({
+        secret: apiSecret,
         clientId: "default",
         method: "GET",
-        target: "/api/v1/system/status",
+        target: "/api/v2/system/status",
         body: Buffer.alloc(0),
         timestamp: String(Math.floor(Date.now() / 1000) - 600),
         nonce: randomBytes(32).toString("base64url"),
       });
       const skewRes = await app.request(
-        "/api/v1/system/status",
+        "/api/v2/system/status",
         {
           headers: {
             "x-forwarded-for": "198.51.100.99",
             "x-perpay-client-id": staleSigned.clientId,
             "x-perpay-timestamp": staleSigned.timestamp,
             "x-perpay-nonce": staleSigned.nonce,
-            "x-perpay-signature-version": staleSigned.version,
+            "x-perpay-key-id": staleSigned.keyId,
             "x-perpay-signature": staleSigned.signature,
           },
         },
@@ -1242,7 +1232,7 @@ describe("1.2.0 native protocol hardening", () => {
         let got429 = false;
         for (let attempt = 0; attempt < 130; attempt += 1) {
           const res = await app.request(
-            "/api/v1/system/status",
+            "/api/v2/system/status",
             { headers: { "x-forwarded-for": attackerIp } },
             proxyPeer,
           );
@@ -1259,10 +1249,10 @@ describe("1.2.0 native protocol hardening", () => {
 
       // Legitimate 6th IP is completely unaffected
       const legitRes = await app.request(
-        "/api/v1/system/status",
+        "/api/v2/system/status",
         {
           headers: {
-            ...makeSignedHeaders(apiSecret, "default", "GET", "/api/v1/system/status", Buffer.alloc(0)),
+            ...makeSignedHeaders(apiSecret, "default", "GET", "/api/v2/system/status", Buffer.alloc(0)),
             "x-forwarded-for": "198.51.100.200",
           },
         },
@@ -1274,10 +1264,10 @@ describe("1.2.0 native protocol hardening", () => {
       let hitClient429 = false;
       for (let i = 0; i < 140; i += 1) {
         const res = await app.request(
-          "/api/v1/system/status",
+          "/api/v2/system/status",
           {
             headers: {
-              ...makeSignedHeaders(apiSecret, "default", "GET", "/api/v1/system/status", Buffer.alloc(0)),
+              ...makeSignedHeaders(apiSecret, "default", "GET", "/api/v2/system/status", Buffer.alloc(0)),
               "x-forwarded-for": `203.0.113.${(i % 200) + 1}`,
             },
           },

@@ -96,15 +96,11 @@ describe("website notification processing", () => {
     const processor = new SiteWebhookProcessor({
       sites: f.sites, webhooks, clock: f.now,
       transport: () => ({
-        async post(input) {
+        async post() {
           if (failDelivery) {
             throw new WebhookTransportError({ code: "target_address_forbidden", message: "controlled terminal failure", retryable: false });
           }
-          const body = Buffer.from(JSON.stringify({
-            schema: "perpay:webhook-ack:v1", ack: true,
-            event_id: input.headers["x-perpay-webhook-event-id"],
-            delivery_id: input.headers["x-perpay-webhook-delivery-id"],
-          }));
+          const body = Buffer.from(JSON.stringify({ ack: true }));
           return {
             status: 200, contentType: "application/json", contentEncoding: null, body,
             responseFingerprint: createHash("sha256").update(body).digest("hex"),
@@ -169,9 +165,7 @@ describe("website notification processing", () => {
             const deliveryId = input.headers["x-perpay-webhook-delivery-id"]!;
             const eventId = input.headers["x-perpay-webhook-event-id"]!;
             sent.push({ deliveryId, eventId, attempt: Number(input.headers["x-perpay-webhook-attempt"]) });
-            const body = Buffer.from(sent.length === 1 ? "receiver credentials unavailable" : JSON.stringify({
-              schema: "perpay:webhook-ack:v1", ack: true, event_id: eventId, delivery_id: deliveryId,
-            }));
+            const body = Buffer.from(sent.length === 1 ? "receiver credentials unavailable" : JSON.stringify({ ack: true }));
             return {
               status: sent.length === 1 ? 401 : 200,
               contentType: "application/json", contentEncoding: null, body,
@@ -254,7 +248,7 @@ describe("website notification processing", () => {
         async post(input) {
           requests.push(clientId);
           assert.equal(new URL(input.targetUrl).origin, origin);
-          assert.equal(input.headers["x-perpay-webhook-signature"], webhookSignature({ secret: secrets.get(clientId)!, keyId: input.headers["x-perpay-webhook-key-id"]!, timestamp: Number(input.headers["x-perpay-webhook-timestamp"]), deliveryId: input.headers["x-perpay-webhook-delivery-id"]!, eventId: input.headers["x-perpay-webhook-event-id"]!, attemptNumber: Number(input.headers["x-perpay-webhook-attempt"]), body: input.body }));
+          assert.equal(input.headers["x-perpay-webhook-signature"], webhookSignature({ secret: secrets.get(clientId)!, siteId: input.headers["x-perpay-webhook-site-id"]!, timestamp: Number(input.headers["x-perpay-webhook-timestamp"]), deliveryId: input.headers["x-perpay-webhook-delivery-id"]!, eventId: input.headers["x-perpay-webhook-event-id"]!, attemptNumber: Number(input.headers["x-perpay-webhook-attempt"]), body: input.body }));
           return networkFailure();
         },
       }) });
@@ -312,7 +306,7 @@ describe("website notification processing", () => {
       const webhooks = new WebhookStore(f.database);
       const processor = new SiteWebhookProcessor({ sites: f.sites, webhooks, clock: f.now, transport: () => ({
         async post(input) {
-          sent.push(input.headers["x-perpay-webhook-key-id"]!);
+          sent.push(input.headers["x-perpay-webhook-signature"]!);
           if (!rotated) {
             f.sites.rotateSecret(a.clientId, "webhook_secret", a.revision, audit, f.now());
             rotated = true;
@@ -323,7 +317,7 @@ describe("website notification processing", () => {
       await processor.processOne();
       f.setNow(f.now() + 10000);
       await processor.processOne();
-      assert.equal(sent.length, 2); assert.notEqual(sent[0], sent[1]);
+      assert.equal(sent.length, 2); assert.equal(sent[0]!.split(",").length, 1); assert.equal(sent[1]!.split(",").length, 2);
       const attempts = f.database.read(c => c.prepare("SELECT key_version FROM webhook_attempts ORDER BY attempt_number").all());
       assert.deepEqual(attempts.map(row => row.key_version), [1n, 2n]);
       assert.equal(f.database.read(countSiteDomainViolations), 0);

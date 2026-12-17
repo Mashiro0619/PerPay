@@ -6,6 +6,11 @@ import {
 } from "../settings/crypto.ts";
 import { siteClientIdSchema } from "./model.ts";
 
+/** Private storage retains the encrypted random seed. Only the complete prefixed value is a wire key. */
+export function merchantSecret(purpose: SiteSecretPurpose, material: string): string {
+  return (purpose === "api_secret" ? "pp_api_" : "pp_wh_") + material;
+}
+
 function secretName(clientId: string, purpose: SiteSecretPurpose): SiteCipherSecretName {
   siteClientIdSchema.parse(clientId);
   if (purpose !== "api_secret" && purpose !== "webhook_secret") {

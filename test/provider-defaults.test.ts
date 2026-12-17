@@ -6,10 +6,10 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 
 import { AppDatabase } from "../src/database/database.ts";
-import { BASELINE_V54_MIGRATION, migrationChecksum } from "../src/database/migrations.ts";
+import { BASELINE_V55_MIGRATION, migrationChecksum } from "../src/database/migrations.ts";
 import { RuntimeSettingsService, RuntimeSettingsStore } from "../src/settings/index.ts";
 import { PROVIDER_TIMING_DEFAULTS } from "../src/settings/provider-defaults.ts";
-import { createV1Database } from "./v1-schema-fixture.ts";
+import { advanceV1Fixture, createV1Database } from "./v1-schema-fixture.ts";
 
 async function withDatabasePath(run: (databasePath: string) => Promise<void>): Promise<void> {
   const directory = mkdtempSync(join(tmpdir(), "perpay-provider-defaults-"));
@@ -31,17 +31,17 @@ function baselineDatabase(databasePath: string, started = false): void {
     connection.exec(
       "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, checksum TEXT, applied_at TEXT NOT NULL) STRICT",
     );
-    connection.exec(BASELINE_V54_MIGRATION.sql);
+    connection.exec(BASELINE_V55_MIGRATION.sql);
     connection.prepare(
       "INSERT INTO schema_migrations VALUES (?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
     ).run(
-      BASELINE_V54_MIGRATION.version,
-      BASELINE_V54_MIGRATION.name,
-      migrationChecksum(BASELINE_V54_MIGRATION),
+      BASELINE_V55_MIGRATION.version,
+      BASELINE_V55_MIGRATION.name,
+      migrationChecksum(BASELINE_V55_MIGRATION),
     );
     if (started) {
       connection.exec(
-        "INSERT INTO system_metadata VALUES ('last_started_version', '1.2.0', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+        "INSERT INTO system_metadata VALUES ('last_started_version', '2.0.0-alpha.1', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
       );
     }
   } finally {
@@ -111,6 +111,7 @@ describe("provider timing defaults", () => {
   it("preserves a previously started v1.1.0 installation's old defaults and migration checksums", async () => {
     await withDatabasePath(async (databasePath) => {
       const legacy = createV1Database(databasePath, { schemaVersion: 52, lastStartedVersion: "1.1.0" });
+      advanceV1Fixture(legacy.connection);
       legacy.owner.close();
       const database = await AppDatabase.open(databasePath);
       try {
@@ -120,8 +121,8 @@ describe("provider timing defaults", () => {
         const applied = database.read((connection) => connection.prepare(
           "SELECT version FROM schema_migrations ORDER BY version",
         ).all());
-        assert.equal(applied.length, 54);
-        assert.equal(Number(applied.at(-1)!.version), 54);
+        assert.equal(applied.length, 55);
+        assert.equal(Number(applied.at(-1)!.version), 55);
         assert.equal(database.integrityCheck().ok, true);
       } finally {
         database.close();

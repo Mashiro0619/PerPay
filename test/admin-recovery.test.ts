@@ -190,14 +190,14 @@ describe("offline administrator recovery", () => {
   it("refuses pre-latest databases cleanly before attempting offline recovery audit writes", async (context) => {
     const directory = temp(context);
     const dbPath = join(directory, "perpay.sqlite3");
-    const legacy = createV1Database(dbPath, { schemaVersion: 52 });
+    const legacy = createV1Database(dbPath, { schemaVersion: 54 });
     legacy.owner.close();
     await assert.rejects(
       recoverAdministratorPassword({ dataDirectory: directory, password: "new-password-123", confirmed: true }),
       (error: unknown) => {
         assert.ok(error instanceof AdminRecoveryError);
-        assert.match(error.message, /v52/);
         assert.match(error.message, /v54/);
+        assert.match(error.message, /v55/);
         return true;
       },
     );

@@ -8,7 +8,7 @@ import { describe, it } from "node:test";
 import { AppDatabase } from "../src/database/database.ts";
 import { acquireDatabaseMaintenanceLock } from "../src/database/maintenance-lock.ts";
 import { HealthProbeCache } from "../src/infrastructure/health-probe-cache.ts";
-import { signApiRequest } from "../src/security/api-signature.ts";
+import { signFixtureRequest } from "./native-requests.ts";
 import { createApp } from "../src/http/app.ts";
 import { LedgerStore } from "../src/ledger/store.ts";
 import { ReconciliationStore } from "../src/reconciliation/store.ts";
@@ -152,12 +152,12 @@ describe("public health probe caching", () => {
       // Financial admission must not trust the public probe's fresh schema snapshot.
       assert.equal((await app.request("/healthz")).status, 200);
       services.database.read(c => c.exec("CREATE TABLE probe_extra(value TEXT)"));
-      const target = "/api/v1/orders";
+      const target = "/api/v2/orders";
       const body = Buffer.from(JSON.stringify({ idempotency_key: "probe-strict", merchant_order_no: "probe-strict", amount_cents: 100 }));
-      const signed = signApiRequest({ secret: Buffer.alloc(32, 7), method: "POST", target, body,
+      const signed = signFixtureRequest({ secret: Buffer.alloc(32, 7), method: "POST", target, body,
         clientId: "default", timestamp: String(Math.floor(Date.now() / 1000)), nonce: Buffer.alloc(32, 9).toString("base64url") });
       const result = await app.request(target, { method: "POST", body, headers: {
-        "content-type": "application/json", "x-perpay-signature-version": signed.version,
+        "content-type": "application/json", "x-perpay-key-id": signed.keyId,
         "x-perpay-client-id": signed.clientId, "x-perpay-timestamp": signed.timestamp,
         "x-perpay-nonce": signed.nonce, "x-perpay-signature": signed.signature,
       } });

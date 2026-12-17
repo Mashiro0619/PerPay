@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { BASELINE_V53_SQL } from "./baseline-v53.ts";
+import { BASELINE_V55_SQL, V55_SQL } from "./baseline-v55.ts";
 import {
   BASELINE_V54_SQL,
   V54_CHECKOUT_THEMES_AND_ASSETS_SQL,
@@ -25,14 +26,20 @@ export const BASELINE_V53_MIGRATION: Migration = Object.freeze({
   sql: BASELINE_V53_SQL,
 });
 
-/** Single-step baseline executed only when initializing a brand-new database. */
+/** Historical single-step v54 databases have a different first row from upgraded ones. */
 export const BASELINE_V54_MIGRATION: Migration = Object.freeze({
   version: 54,
   name: "v54_baseline",
   sql: BASELINE_V54_SQL,
 });
 
-/** Incremental migrations retained for upgrading PerPay v1.0.0 (v51) and v1.1.0 (v52). */
+export const BASELINE_V55_MIGRATION: Migration = Object.freeze({
+  version: 55,
+  name: "v55_baseline",
+  sql: BASELINE_V55_SQL,
+});
+
+/** The older steps remain immutable for checksum verification of previously upgraded databases. */
 export const UPGRADE_MIGRATIONS: readonly Migration[] = Object.freeze([
   {
     version: 52,
@@ -1118,6 +1125,11 @@ export const UPGRADE_MIGRATIONS: readonly Migration[] = Object.freeze([
     version: 54,
     name: "checkout_themes_and_assets",
     sql: V54_CHECKOUT_THEMES_AND_ASSETS_SQL,
+  },
+  {
+    version: 55,
+    name: "native_v2_and_amount_allocation",
+    sql: V55_SQL,
   },
 ]);
 

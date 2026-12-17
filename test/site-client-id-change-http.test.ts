@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { it } from "node:test";
 import { createApp } from "../src/http/app.ts";
 import { createOrderRequestSchema } from "../src/orders/model.ts";
-import { signApiRequest } from "../src/security/api-signature.ts";
+import { signFixtureRequest } from "./native-requests.ts";
 import { createSitePaymentFixture } from "./site-payment-fixture.ts";
 import { HTTP_TEST_ADMIN_PASSWORD } from "./http-fixture.ts";
 
@@ -28,9 +28,9 @@ async function fixture() {
 }
 
 function signedHeaders(clientId: string, secret: string, method: string, target: string, body = "", nonce = randomBytes(32).toString("base64url")) {
-  const signed = signApiRequest({ clientId, secret: Buffer.from(secret, "base64url"), method, target,
+  const signed = signFixtureRequest({ clientId, secret: secret, method, target,
     body: Buffer.from(body), nonce, timestamp: String(Math.floor(Date.now() / 1000)) });
-  return { "content-type": "application/json", "x-perpay-signature-version": signed.version,
+  return { "content-type": "application/json", "x-perpay-key-id": signed.keyId,
     "x-perpay-client-id": signed.clientId, "x-perpay-timestamp": signed.timestamp,
     "x-perpay-nonce": signed.nonce, "x-perpay-signature": signed.signature };
 }
@@ -43,7 +43,7 @@ async function data(response: Response): Promise<Record<string, any>> {
 it("changes the public API ID while retaining management paths, credentials and historical order replay", async () => {
   const f = await fixture();
   try {
-    const target = "/api/v1/orders/" + f.order.orderId;
+    const target = "/api/v2/orders/" + f.order.orderId;
     const usedNonce = randomBytes(32).toString("base64url");
     assert.equal((await f.app.request(target, { headers: signedHeaders(f.site.clientId, f.secret, "GET", target, "", usedNonce) })).status, 200);
     const rename = { operation_id: randomUUID(), revision: f.site.revision, client_id: "Shop.Renamed" };
@@ -56,13 +56,13 @@ it("changes the public API ID while retaining management paths, credentials and 
     assert.equal((await data(await f.app.request(target, { headers: signedHeaders(rename.client_id, f.secret, "GET", target) }))).order_id, f.order.orderId);
 
     const body = JSON.stringify(f.command);
-    const replay = await data(await f.app.request("/api/v1/orders", { method: "POST", body,
-      headers: signedHeaders(rename.client_id, f.secret, "POST", "/api/v1/orders", body) }));
+    const replay = await data(await f.app.request("/api/v2/orders", { method: "POST", body,
+      headers: signedHeaders(rename.client_id, f.secret, "POST", "/api/v2/orders", body) }));
     assert.equal(replay.order_id, f.order.orderId);
-    assert.equal(replay.checkout.token, f.order.checkoutToken);
-    const merchantPath = "/api/v1/orders/by-merchant-no/" + f.command.merchant_order_no;
+    assert.equal(new URL(replay.checkout.checkout_url).pathname, `/checkout/${f.order.checkoutToken}`);
+    const merchantPath = "/api/v2/orders/by-merchant-no/" + f.command.merchant_order_no;
     assert.equal((await data(await f.app.request(merchantPath, { headers: signedHeaders(rename.client_id, f.secret, "GET", merchantPath) }))).order_id, f.order.orderId);
-    const statusPath = "/api/v1/system/status";
+    const statusPath = "/api/v2/system/status";
     const status = await data(await f.app.request(statusPath, { headers: signedHeaders(rename.client_id, f.secret, "GET", statusPath) }));
     assert.equal(status.client_id, rename.client_id);
     assert.equal(status.site_id, f.site.clientId);
@@ -112,8 +112,8 @@ it("rejects an old public ID renamed while its signed request body is still arri
     const stream = new ReadableStream<Uint8Array>({ start(controller) { bodyController = controller; } });
     const body = JSON.stringify(f.command);
     const nonce = randomBytes(32).toString("base64url");
-    const headers = signedHeaders(f.site.clientId, f.secret, "POST", "/api/v1/orders", body, nonce);
-    const pending = f.app.request(new Request(f.config.publicOrigin + "/api/v1/orders", {
+    const headers = signedHeaders(f.site.clientId, f.secret, "POST", "/api/v2/orders", body, nonce);
+    const pending = f.app.request(new Request(f.config.publicOrigin + "/api/v2/orders", {
       method: "POST", headers, body: stream, duplex: "half",
     }));
     const renamed = f.sites.changeClientId(f.site.clientId, {
@@ -141,17 +141,17 @@ it("rejects an old public ID renamed while its signed request body is still arri
       }
       return credential;
     });
-    const raceRes = await f.app.request("/api/v1/orders", {
+    const raceRes = await f.app.request("/api/v2/orders", {
       method: "POST",
       body,
-      headers: signedHeaders(renamed.apiClientId, f.secret, "POST", "/api/v1/orders", body, nonce2),
+      headers: signedHeaders(renamed.apiClientId, f.secret, "POST", "/api/v2/orders", body, nonce2),
     });
     assert.equal(raceRes.status, 401);
     assert.equal((await raceRes.json() as { error: { code: string } }).error.code, "api_authentication_failed");
     assert.equal(f.database.read(db => db.prepare("SELECT count(*) AS total FROM api_nonces WHERE client_id=? AND nonce=?").get(f.site.clientId, nonce2)!.total), 0n);
 
-    const retry = await data(await f.app.request("/api/v1/orders", { method: "POST", body,
-      headers: signedHeaders(renamedAgain.apiClientId, f.secret, "POST", "/api/v1/orders", body, nonce2) }));
+    const retry = await data(await f.app.request("/api/v2/orders", { method: "POST", body,
+      headers: signedHeaders(renamedAgain.apiClientId, f.secret, "POST", "/api/v2/orders", body, nonce2) }));
     assert.equal(retry.order_id, f.order.orderId);
     assert.equal(f.database.integrityCheck().ok, true);
   } finally { f.close(); }

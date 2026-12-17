@@ -1088,7 +1088,7 @@ function seedFixture(connection: DatabaseSync): void {
   ).run("outbox-fallback", IDS.orderFallback, "PAYMENT_DISPUTED");
 
   connection.prepare(
-    "INSERT INTO webhook_targets(target_id, target_format, target_url) VALUES (?, 'NATIVE_JSON_V1', ?)",
+    "INSERT INTO webhook_targets(target_id, target_format, target_url) VALUES (?, 'NATIVE_JSON_V2', ?)",
   ).run("fixture-native", "https://shop.example.com/notify");
 
   const insertDelivery = connection.prepare(`

@@ -18,6 +18,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { AppDatabase } from "../database/database.ts";
 import { appendAuditEvent } from "../database/identity-store.ts";
 import { LIVE_NOTIFICATION_TARGET } from "./live-target.ts";
+import { nativeEvent } from "../orders/native.ts";
 import { searchRows } from "../database/search.ts";
 import { activeDeliveryCounts } from "./queue-counts.ts";
 import { prepareDispatchIndex } from "./dispatch-index.ts";
@@ -26,6 +27,7 @@ import {
   MAX_WEBHOOK_RESPONSE_BYTES,
   deriveBatchRedeliveryId,
   webhookDeliveryRequestFingerprint,
+  webhookBodyFingerprint,
   webhookRetryDelayMilliseconds,
   isValidWebhookReason,
   type WebhookAttempt,
@@ -337,7 +339,7 @@ export class WebhookStore {
         nativeKey !== null &&
         (input.secretFingerprint === undefined || nativeKey.secretFingerprint === input.secretFingerprint)
       ) {
-        claimableFormats.push("NATIVE_JSON_V1");
+        claimableFormats.push("NATIVE_JSON_V2");
       }
       if (input.epayCredentials?.v1KeyId && input.epayCredentials.v1Key && input.epayCredentials.v1Fingerprint) {
         claimableFormats.push("EPAY_V1");
@@ -389,7 +391,7 @@ export class WebhookStore {
         .get(...(input.clientId === undefined ? [] : [input.clientId, activeAllowedOrigin]),
           input.now, ...claimableFormats, input.maximumAttempts, input.now) as ClaimRow | undefined;
       if (!row) return null;
-      const compatible = row.target_format !== "NATIVE_JSON_V1";
+      const compatible = row.target_format !== "NATIVE_JSON_V2";
       const epay = compatible && input.epayCredentials
         ? prepareEpayAttempt(connection, { orderId: row.order_id, targetUrl: row.target_url, credentials: input.epayCredentials, now: input.now })
         : null;
@@ -409,32 +411,6 @@ export class WebhookStore {
         )
         .run(attemptNumber, leaseToken, leaseExpiresAt, input.now, row.delivery_id);
       assertChangedOnce(claimed.changes, "webhook delivery lease");
-      const attemptId = randomUUID();
-      const epaySchema = hasEpayAttemptSchema(connection);
-      const attemptInsert = connection
-        .prepare(
-          `INSERT INTO webhook_attempts(
-             attempt_id, delivery_id, attempt_number, lease_token, key_version,
-             request_timestamp, request_body_fingerprint, outcome,
-             resolved_addresses_fingerprint, connected_address, http_status,
-             response_bytes, response_fingerprint, ack_code, error_code,
-             started_at, finished_at${epaySchema ? ", protocol, epay_key_id, request_method, request_url, request_fingerprint" : ""}
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, 'STARTED', NULL, NULL, NULL,
-                     NULL, NULL, NULL, NULL, ?, NULL${epaySchema ? ", ?, ?, ?, ?, ?" : ""})`,
-        )
-        .run(
-          attemptId,
-          row.delivery_id,
-          attemptNumber,
-          leaseToken,
-          epay ? null : key.keyVersion,
-          input.now,
-          epay ? EMPTY_WEBHOOK_BODY_FINGERPRINT : row.payload_fingerprint,
-          input.now,
-          ...(epaySchema ? [epay?.protocol ?? "native", epay ? key.keyId : null, epay ? "GET" : "POST",
-            epay?.requestUrl ?? null, epay?.requestFingerprint ?? null] : []),
-        );
-      assertChangedOnce(attemptInsert.changes, "webhook attempt start");
       const delivery = mapDelivery({
         ...row,
         status: "LEASED",
@@ -443,30 +419,7 @@ export class WebhookStore {
         lease_expires_at: leaseExpiresAt,
         updated_at: input.now,
       });
-      const event = mapEvent(row);
-      const target = mapTarget(row);
-      const attempt: WebhookAttempt = {
-        attemptId,
-        deliveryId: row.delivery_id,
-        attemptNumber,
-        leaseToken,
-        keyVersion: key.keyVersion,
-        keyId: key.keyId,
-        requestTimestamp: input.now,
-        requestBodyFingerprint: epay ? EMPTY_WEBHOOK_BODY_FINGERPRINT : row.payload_fingerprint,
-        ...(epay ? { protocol: epay.protocol, requestMethod: "GET" as const, requestUrl: epay.requestUrl, requestFingerprint: epay.requestFingerprint } : {}),
-        outcome: "STARTED",
-        resolvedAddressesFingerprint: null,
-        connectedAddress: null,
-        httpStatus: null,
-        responseBytes: null,
-        responseFingerprint: null,
-        ackCode: null,
-        errorCode: null,
-        startedAt: input.now,
-        finishedAt: null,
-      };
-      return { delivery, event, target, attempt, key, ...(epay?.preparationError ? { preparationError: epay.preparationError } : {}) };
+      return beginAttempt(connection, row, delivery, key, epay, leaseToken, input.now);
     });
   }
 
@@ -868,32 +821,7 @@ export class WebhookStore {
       )
       .get(attemptNumber, leaseToken, leaseExpiresAt, retryTime, row.delivery_id) as DeliveryRow | undefined;
     if (!claimed) throw new Error("webhook manual retry lease could not be acquired");
-    const attemptId = randomUUID();
-    const epaySchema = hasEpayAttemptSchema(connection);
-    const attemptInsert = connection
-      .prepare(
-        `INSERT INTO webhook_attempts(
-           attempt_id, delivery_id, attempt_number, lease_token, key_version,
-           request_timestamp, request_body_fingerprint, outcome,
-           resolved_addresses_fingerprint, connected_address, http_status,
-           response_bytes, response_fingerprint, ack_code, error_code,
-           started_at, finished_at${epaySchema ? ", protocol, epay_key_id, request_method, request_url, request_fingerprint" : ""}
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, 'STARTED', NULL, NULL, NULL,
-                   NULL, NULL, NULL, NULL, ?, NULL${epaySchema ? ", ?, ?, ?, ?, ?" : ""})`,
-      )
-      .run(
-        attemptId,
-        row.delivery_id,
-        attemptNumber,
-        leaseToken,
-        epay ? null : key.keyVersion,
-        retryTime,
-        epay ? EMPTY_WEBHOOK_BODY_FINGERPRINT : row.payload_fingerprint,
-        retryTime,
-        ...(epaySchema ? [epay?.protocol ?? "native", epay ? key.keyId : null, epay ? "GET" : "POST",
-          epay?.requestUrl ?? null, epay?.requestFingerprint ?? null] : []),
-      );
-    assertChangedOnce(attemptInsert.changes, "webhook manual retry attempt start");
+    const result = beginAttempt(connection, row, mapDelivery(claimed), key, epay, leaseToken, retryTime);
     if (input.recordAudit !== false) {
       appendAuditEvent(connection, {
         occurredAt: retryTime,
@@ -915,31 +843,7 @@ export class WebhookStore {
         },
       });
     }
-    const delivery = mapDelivery(claimed);
-    const event = mapEvent(row);
-    const target = mapTarget(row);
-    const attempt: WebhookAttempt = {
-      attemptId,
-      deliveryId: row.delivery_id,
-      attemptNumber,
-      leaseToken,
-      keyVersion: key.keyVersion,
-      keyId: key.keyId,
-      requestTimestamp: retryTime,
-      requestBodyFingerprint: epay ? EMPTY_WEBHOOK_BODY_FINGERPRINT : row.payload_fingerprint,
-      ...(epay ? { protocol: epay.protocol, requestMethod: "GET" as const, requestUrl: epay.requestUrl, requestFingerprint: epay.requestFingerprint } : {}),
-      outcome: "STARTED",
-      resolvedAddressesFingerprint: null,
-      connectedAddress: null,
-      httpStatus: null,
-      responseBytes: null,
-      responseFingerprint: null,
-      ackCode: null,
-      errorCode: null,
-      startedAt: retryTime,
-      finishedAt: null,
-    };
-    return { delivery, event, target, attempt, key, ...(epay?.preparationError ? { preparationError: epay.preparationError } : {}) };
+    return result;
   }
 
   eventForApiClient(apiClientId: string, eventId: string): WebhookEvent | null {
@@ -1279,6 +1183,8 @@ type DetailRow = DeliveryRow & EventRow & {
 
 interface AttemptRow {
   readonly protocol: "native" | "epay_v1" | "epay_v2";
+  readonly native_version: number | bigint | null;
+  readonly previous_key_id: string | null;
   readonly request_method: "GET" | "POST";
   readonly request_url: string | null;
   readonly request_fingerprint: string | null;
@@ -1492,6 +1398,46 @@ function mapEvent(row: EventRow): WebhookEvent {
   };
 }
 
+/** Automatic and manual sends commit the same wire evidence under the lease. */
+function beginAttempt(
+  db: DatabaseSync, row: ClaimRow, delivery: WebhookDelivery, key: WebhookSigningKey,
+  epay: ReturnType<typeof prepareEpayAttempt>, leaseToken: string, now: number,
+): ClaimedWebhookAttempt {
+  const attemptId = randomUUID();
+  const event = mapEvent(row);
+  const target = mapTarget(row);
+  let wireEvent = event, previousId: string | null = null;
+  if (!epay) {
+    const snapshot = nativeEvent(db, target.apiClientId, event.eventId);
+    if (!snapshot) throw new Error("missing native merchant event");
+    const payloadJson = JSON.stringify(snapshot);
+    wireEvent = { ...event, payloadJson, payloadFingerprint: webhookBodyFingerprint(Buffer.from(payloadJson)) };
+    const previous = db.prepare(`SELECT key_id FROM site_secret_grace
+      WHERE client_id=? AND secret_name='webhook_secret' AND expires_at > ?`).get(target.apiClientId, now);
+    if (previous) previousId = String(previous.key_id);
+  }
+  const requestBodyFingerprint = epay ? EMPTY_WEBHOOK_BODY_FINGERPRINT : wireEvent.payloadFingerprint;
+  const result = db.prepare(`INSERT INTO webhook_attempts(
+      attempt_id, delivery_id, attempt_number, lease_token, key_version,
+      request_timestamp, request_body_fingerprint, outcome, started_at, protocol, epay_key_id,
+      request_method, request_url, request_fingerprint, native_version, previous_key_id
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'STARTED', ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    attemptId, delivery.deliveryId, delivery.attemptCount, leaseToken, epay ? null : key.keyVersion,
+    now, requestBodyFingerprint, now, epay?.protocol ?? "native", epay ? key.keyId : null,
+    epay ? "GET" : "POST", epay?.requestUrl ?? null, epay?.requestFingerprint ?? null, epay ? null : 2, previousId,
+  );
+  assertChangedOnce(result.changes, "webhook attempt start");
+  const attempt: WebhookAttempt = {
+    attemptId, deliveryId: delivery.deliveryId, attemptNumber: delivery.attemptCount, leaseToken,
+    keyVersion: key.keyVersion, keyId: key.keyId, ...(!epay ? { nativeVersion: 2 as const, previousKeyId: previousId } : {}),
+    requestTimestamp: now, requestBodyFingerprint,
+    ...(epay ? { protocol: epay.protocol, requestMethod: "GET" as const, requestUrl: epay.requestUrl, requestFingerprint: epay.requestFingerprint } : {}),
+    outcome: "STARTED", resolvedAddressesFingerprint: null, connectedAddress: null, httpStatus: null,
+    responseBytes: null, responseFingerprint: null, ackCode: null, errorCode: null, startedAt: now, finishedAt: null,
+  };
+  return { delivery, event: wireEvent, target, attempt, key, ...(epay?.preparationError ? { preparationError: epay.preparationError } : {}) };
+}
+
 function mapTarget(row: {
   readonly target_id: string;
   readonly order_id: string;
@@ -1518,7 +1464,9 @@ function mapAttempt(row: AttemptRow): WebhookAttempt {
   if (row.key_id === null) throw new Error("webhook attempt signing key is missing");
   return {
     ...(row.protocol !== "native" ? { protocol: row.protocol, requestMethod: row.request_method,
-      requestUrl: row.request_url, requestFingerprint: row.request_fingerprint } : {}),
+      requestUrl: row.request_url, requestFingerprint: row.request_fingerprint } :
+      { nativeVersion: Number(row.native_version) === 2 ? 2 as const : 1 as const,
+        previousKeyId: row.previous_key_id }),
     attemptId: row.attempt_id,
     deliveryId: row.delivery_id,
     attemptNumber: toSafeInteger(row.attempt_number, "webhook attempt number"),
@@ -1731,11 +1679,11 @@ function hasEpayAttemptSchema(connection: DatabaseSync): boolean {
 function attemptEvidenceColumns(connection: DatabaseSync): string {
   if (!hasEpayAttemptSchema(connection)) {
     return "key_version, (SELECT key_id FROM webhook_signing_keys WHERE key_version = attempt.key_version) AS key_id, " +
-      "'native' AS protocol, 'POST' AS request_method, NULL AS request_url, NULL AS request_fingerprint";
+      "'native' AS protocol, 'POST' AS request_method, NULL AS request_url, NULL AS request_fingerprint, NULL AS native_version, NULL AS previous_key_id";
   }
   return "COALESCE(key_version, (SELECT key_version FROM epay_credentials WHERE credential_id = attempt.epay_key_id)) AS key_version, " +
     "COALESCE((SELECT key_id FROM webhook_signing_keys WHERE key_version = attempt.key_version), attempt.epay_key_id) AS key_id, " +
-    "protocol, request_method, request_url, request_fingerprint";
+    "protocol, request_method, request_url, request_fingerprint, native_version, previous_key_id";
 }
 
 function replayOnConnection(
@@ -1996,7 +1944,7 @@ function validateRetryCandidate(
   if (effectivePreviousAttempts >= effectiveMaximumAttempts) {
     throw new WebhookStoreError("webhook_delivery_state_conflict", "该通知已达到最大重试次数，请刷新后重新发送");
   }
-  const compatible = row.target_format !== "NATIVE_JSON_V1";
+  const compatible = row.target_format !== "NATIVE_JSON_V2";
   const retryTime = Math.max(input.now, toSafeInteger(row.updated_at, "webhook delivery update time"));
   const epay = compatible && input.epayCredentials
     ? prepareEpayAttempt(connection, { orderId: row.order_id, targetUrl: row.target_url, credentials: input.epayCredentials, now: retryTime })

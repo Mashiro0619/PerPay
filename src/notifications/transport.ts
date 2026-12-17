@@ -26,7 +26,7 @@ const MAX_DNS_RECORDS = 256;
 const MAX_DIAL_ADDRESSES = 16;
 const MAX_CONCURRENT_DNS_RESOLUTIONS = 4;
 const MAX_SHARED_PRODUCTION_DNS_RESOLUTIONS = 8;
-const ALLOWED_USER_AGENT = "perpay-webhook/1";
+const ALLOWED_USER_AGENT = "PerPay-Webhook/2.0";
 const FORBIDDEN_EXTENSION_HEADERS = new Set([
   "accept",
   "accept-encoding",

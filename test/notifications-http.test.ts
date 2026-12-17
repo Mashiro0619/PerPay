@@ -20,7 +20,7 @@ import {
 import type { OrderProjection } from "../src/orders/model.ts";
 import { OrderService } from "../src/orders/service.ts";
 import { ReconciliationStore } from "../src/reconciliation/store.ts";
-import { signApiRequest } from "../src/security/api-signature.ts";
+import { signFixtureRequest } from "./native-requests.ts";
 import type { RuntimeSettingsService, RuntimeSettingsStore } from "../src/settings/index.ts";
 import { createConfiguredHttpServices, HTTP_TEST_ADMIN_PASSWORD } from "./http-fixture.ts";
 
@@ -33,14 +33,15 @@ const ROTATED_ORIGIN = "https://callbacks.mashiro.dev";
 const API_CLIENT_ID = "default";
 const ISOLATED_CLIENT_ID = "isolated-client";
 describe("notification HTTP contract", () => {
-  it("projects notify_url and returns only events owned by the signed API client", async () => {
+  it("omits private callback configuration and returns only events owned by the signed API client", async () => {
     await withNotificationFixture(async (fixture) => {
       const firstOrder = fixture.orders[0];
       assert.ok(firstOrder);
-      assert.equal(firstOrder.httpProjection.notification.notify_url, firstOrder.notifyUrl);
+      assert.equal("notification" in firstOrder.httpProjection, false);
+      assert.equal(JSON.stringify(firstOrder.httpProjection).includes(firstOrder.notifyUrl), false);
 
       const event = firstOrder.event;
-      const eventTarget = `/api/v1/events/${event.eventId}`;
+      const eventTarget = `/api/v2/events/${event.eventId}`;
       const response = await fixture.app.request(eventTarget, {
         headers: apiHeaders("GET", eventTarget, Buffer.alloc(0)),
       });
@@ -50,25 +51,24 @@ describe("notification HTTP contract", () => {
         event_type: string;
         order_id: string;
         order_version: number;
-        payload: { event_id: string; order_id: string; schema: string };
-        payload_fingerprint: string;
-        created_at: string;
+        schema: string;
+        occurred_at_ms: number;
       }>(response);
       assert.equal(eventData.event_id, event.eventId);
       assert.equal(eventData.event_type, "PAYMENT_CONFIRMED");
       assert.equal(eventData.order_id, firstOrder.order.orderId);
-      assert.equal(eventData.payload.event_id, event.eventId);
-      assert.equal(eventData.payload.order_id, firstOrder.order.orderId);
-      assert.equal(eventData.payload.schema, "perpay:outbox-event:v2");
-      assert.equal(eventData.payload_fingerprint, event.payloadFingerprint);
-      assert.equal(eventData.created_at, new Date(event.createdAt).toISOString());
+      assert.equal(eventData.schema, "perpay:event:v2");
+      assert.equal(eventData.occurred_at_ms, event.createdAt);
+      assert.equal("payload" in eventData, false);
+      assert.equal("payload_fingerprint" in eventData, false);
+      assert.equal(JSON.stringify(eventData).includes(firstOrder.notifyUrl), false);
 
       assert.equal(
         fixture.webhooks.eventForApiClient(ISOLATED_CLIENT_ID, fixture.isolatedEvent.eventId)?.eventId,
         fixture.isolatedEvent.eventId,
       );
       for (const hiddenEventId of [fixture.isolatedEvent.eventId, randomUUID()]) {
-        const target = `/api/v1/events/${hiddenEventId}`;
+        const target = `/api/v2/events/${hiddenEventId}`;
         const hidden = await fixture.app.request(target, {
           headers: apiHeaders("GET", target, Buffer.alloc(0)),
         });
@@ -76,7 +76,7 @@ describe("notification HTTP contract", () => {
         assert.equal(await responseErrorCode(hidden), "event_not_found");
       }
 
-      const malformedTarget = "/api/v1/events/not-a-canonical-event";
+      const malformedTarget = "/api/v2/events/not-a-canonical-event";
       const malformed = await fixture.app.request(malformedTarget, {
         headers: apiHeaders("GET", malformedTarget, Buffer.alloc(0)),
       });
@@ -87,7 +87,7 @@ describe("notification HTTP contract", () => {
 
   it("rejects a target that exceeds the limit after URL normalization", async () => {
     await withNotificationFixture(async (fixture) => {
-      const target = "/api/v1/orders";
+      const target = "/api/v2/orders";
       const body = Buffer.from(JSON.stringify({
         idempotency_key: "notifications-http-normalized-url-limit",
         merchant_order_no: "notifications-http-normalized-url-limit",
@@ -637,7 +637,7 @@ async function createHttpOrder(
   readonly order_id: string;
   readonly notification: { readonly notify_url: string | null };
 }> {
-  const target = "/api/v1/orders";
+  const target = "/api/v2/orders";
   const body = Buffer.from(JSON.stringify({
     idempotency_key: `notifications-http-idempotency-${suffix}`,
     merchant_order_no: `notifications-http-order-${suffix}`,
@@ -765,8 +765,8 @@ function apiHeaders(
   target: string,
   body: Uint8Array,
 ): Record<string, string> {
-  const signed = signApiRequest({
-    secret: Buffer.from(API_SECRET, "base64url"),
+  const signed = signFixtureRequest({
+    secret: API_SECRET,
     method,
     target,
     body,
@@ -775,7 +775,7 @@ function apiHeaders(
     nonce: randomBytes(32).toString("base64url"),
   });
   return {
-    "x-perpay-signature-version": signed.version,
+    "x-perpay-key-id": signed.keyId,
     "x-perpay-client-id": signed.clientId,
     "x-perpay-timestamp": signed.timestamp,
     "x-perpay-nonce": signed.nonce,

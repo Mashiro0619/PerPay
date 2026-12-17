@@ -9,7 +9,7 @@ import { ensureRuntimeMasterKeyGuard } from "../settings/master-key-guard.ts";
 import { fingerprintSecret, isCanonicalSecret } from "../settings/model.ts";
 import { fingerprintApiSecret } from "../identity/service.ts";
 import type { SettingsAuditContext } from "../settings/store.ts";
-import { SiteSecretCipher } from "../sites/crypto.ts";
+import { SiteSecretCipher, merchantSecret } from "../sites/crypto.ts";
 import { siteClientIdSchema, type SiteSnapshot } from "../sites/model.ts";
 import { readSite, SiteError } from "../sites/store.ts";
 import {
@@ -328,7 +328,7 @@ export class EpayStore {
             WHERE key.client_id = ? AND key.secret_fingerprint = ? AND key.retired_at IS NULL AND config.enabled = 1`).get(siteId, fingerprint)
         : connection.prepare("SELECT key_version FROM webhook_signing_keys WHERE client_id = ? AND secret_fingerprint = ? AND retired_at IS NULL").get(siteId, fingerprint);
       if (!active) throw new Error("website export secret does not match the active signing key");
-      return secret;
+      return merchantSecret(purpose, secret);
     } finally { plaintext.fill(0); }
   }
 }

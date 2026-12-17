@@ -1,4 +1,5 @@
-import { fingerprintSecret } from "../settings/model.ts";
+import { webhookSigningKeyFingerprint } from "./model.ts";
+
 import type { SiteSnapshot } from "../sites/model.ts";
 import type { SiteStore } from "../sites/store.ts";
 import type { WebhookDelivery } from "./model.ts";
@@ -91,7 +92,7 @@ export class SiteWebhookProcessor {
     const epayCredentials = site ? this.#epay?.credentialsForSite(clientId) : undefined;
     const policy = site?.configuration.policy.notification_delivery;
     const secretFingerprint = secret
-      ? fingerprintSecret(secret, "webhook-signing-key")
+      ? webhookSigningKeyFingerprint(secret)
       : "";
     const leaseMilliseconds = webhookLeaseMilliseconds(policy?.timeout_milliseconds ?? 10_000);
     const claimInput: ClaimDeliveryForRetryInput = {
@@ -141,7 +142,7 @@ export class SiteWebhookProcessor {
     const epayCredentials = site ? this.#epay?.credentialsForSite(clientId) : undefined;
     const policy = site?.configuration.policy.notification_delivery;
     const secretFingerprint = secret
-      ? fingerprintSecret(secret, "webhook-signing-key")
+      ? webhookSigningKeyFingerprint(secret)
       : "";
     const delivery = this.#webhooks.inspectRetryEligibility({
       ...input,
@@ -166,7 +167,7 @@ export class SiteWebhookProcessor {
   ): WebhookDeliveryService {
     const clientId = site.clientId;
     const policy = site.configuration.policy.notification_delivery;
-    const secretFingerprint = secret ? fingerprintSecret(secret, "webhook-signing-key") : "";
+    const secretFingerprint = secret ? webhookSigningKeyFingerprint(secret) : "";
     return new WebhookDeliveryService({
       activity: this.#activity,
       siteId: clientId,
@@ -178,7 +179,9 @@ export class SiteWebhookProcessor {
         canDeliver: eventId => this.#webhooks.isPaymentConfirmationActive(eventId),
       },
       config: {
+        stillCurrent: () => this.#sites.isCurrentRevision(clientId, site.revision),
         secret: secret ?? "",
+        previous: secret ? this.#sites.previousNotificationSecret(clientId, this.#clock()) : null,
         timeoutMilliseconds: policy.timeout_milliseconds,
         maximumAttempts: policy.maximum_attempts,
         retryBaseMilliseconds: policy.retry_base_seconds * 1000,

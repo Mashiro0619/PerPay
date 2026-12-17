@@ -84,7 +84,7 @@ import {
   type PublicCheckoutProjection,
 } from "../orders/model.ts";
 import { digestCheckoutToken, isCanonicalCheckoutToken } from "../orders/checkout-token.ts";
-import { OrderError, type CreateOrderResult, type OrderErrorCode, type OrderService } from "../orders/service.ts";
+import { OrderError, type OrderErrorCode, type OrderService } from "../orders/service.ts";
 import {
   financialDecisionRequestSchema,
   manualSettlementRequestSchema,
@@ -124,9 +124,11 @@ import {
 } from "../notifications/index.ts";
 import type { SiteRetryWebhookInput } from "../notifications/site-processor.ts";
 import type { SiteBatchRetryWebhookInput } from "../runtime/controller.ts";
+import { eventListQuery, NativeCursorError, nativeEvent, nativeEvents, nativeOrder, nativeOrderId, nativeOrders, orderListQuery } from "../orders/native.ts";
 import {
   ApiSignatureError,
-  validateApiClientId,
+  validateApiHeaderFormat,
+  validateApiRequestTarget,
   verifyApiRequestSignature,
   type ApiRequestAuthentication,
 } from "../security/api-signature.ts";
@@ -445,7 +447,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     context.header("x-frame-options", "DENY");
     context.header("referrer-policy", "no-referrer");
     context.header("cache-control", "no-store");
-    const isMachineApi = context.req.path.startsWith("/api/v1/");
+    const isMachineApi = context.req.path.startsWith("/api/v2/");
     if (!isMachineApi) {
       const cspNonce = randomBytes(18).toString("base64");
       context.set("cspNonce", cspNonce);
@@ -531,7 +533,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   });
 
   // Pre-auth Fetch Metadata resource isolation for browser-targeted admin & public checkout APIs.
-  // Cross-site merchant/Epay endpoints (/submit.php, /mapi.php, /api.php, /api/pay/*, /api/v1/*)
+  // Cross-site merchant/Epay endpoints (/submit.php, /mapi.php, /api.php, /api/pay/*, /api/v2/*)
   // are intentionally excluded. Placed after httpActivityMiddleware and admin IP allowlist so
   // rejections are audited and blocked IPs still receive admin_ip_not_allowed first.
   const enforceFetchMetadata: MiddlewareHandler<AppEnvironment> = async (context, next) => {
@@ -570,7 +572,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       }
       await next();
     };
-    for (const pattern of ["/api/admin/v1/*", "/api/v1/*", "/api/pay/*", "/api/merchant/*", "/submit.php", "/mapi.php", "/api.php"]) {
+    for (const pattern of ["/api/admin/v1/*", "/api/v2/*", "/api/pay/*", "/api/merchant/*", "/submit.php", "/mapi.php", "/api.php"]) {
       app.use(pattern, enforceDemoReadOnly);
     }
   }
@@ -1422,15 +1424,23 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     for (const purpose of ["api_secret", "webhook_secret"] as const) {
       app.post(`/api/admin/v1/sites/:clientId/secrets/${purpose}/actions/rotate`, adminSession, financialWrite, async context => {
         const clientId = siteId(context);
-        const body = await readJson(context, z.object({ revision: z.number().int().nonnegative() }).strict(), 1024);
-        const result = sites.rotateSecret(clientId, purpose, body.revision, siteWrite(context));
+        const body = await readJson(context, z.object({
+          revision: z.int().nonnegative(), grace_seconds: z.int().min(0).max(2_592_000).default(86_400),
+        }).strict(), 1024);
+        const result = sites.rotateSecret(clientId, purpose, body.revision, siteWrite(context), dependencies.clock?.() ?? Date.now(), body.grace_seconds);
         return context.json({
           data: {
             site: serializeSite(result.site),
             secret: result.secret,
-            ...(purpose === "webhook_secret" ? { key_id: result.site.webhookKeyId } : {}),
+            key_id: result.keyId,
           },
         });
+      });
+      app.post(`/api/admin/v1/sites/:clientId/secrets/${purpose}/actions/revoke-previous`, adminSession, financialWrite, async context => {
+        const clientId = siteId(context);
+        const body = await readJson(context, z.object({ revision: z.int().nonnegative() }).strict(), 1024);
+        const site = sites.revokePrevious(clientId, purpose, body.revision, siteWrite(context), dependencies.clock?.() ?? Date.now());
+        return context.json({ data: serializeSite(site) });
       });
       app.post(`/api/admin/v1/sites/:clientId/secrets/${purpose}/actions/view`, adminSession, financialWrite, async context => {
         const clientId = siteId(context);
@@ -1439,7 +1449,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
         return context.json({
           data: {
             secret,
-            ...(purpose === "webhook_secret" ? { key_id: sites.get(clientId)?.webhookKeyId ?? null } : {}),
+            key_id: purpose === "webhook_secret" ? sites.get(clientId)?.webhookKeyId : sites.get(clientId)?.apiKeyId,
           },
         });
       });
@@ -1784,22 +1794,13 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       requireCurrentSession(context, dependencies.identity);
       if (dependencies.sites && !body.api_client_id) throw new HttpApiError(422, "validation_failed", "请选择测试收款所属的业务网站");
       const testOrders = dependencies.sites ? dependencies.orders.forSite(body.api_client_id!) : dependencies.orders;
-      const createTestOrder = (productName: string) => testOrders.create({
+      const result = testOrders.create({
         idempotency_key: `admin-test-payment:${body.test_payment_id}`,
         merchant_order_no: `test-${body.test_payment_id}`,
         amount_cents: body.amount_cents,
-        product_name: productName,
+        product_name: "测试订单",
         note: null,
-      }, () => requirePaymentBackgroundReady(dependencies));
-      let result: CreateOrderResult;
-      try {
-        result = createTestOrder("测试订单");
-      } catch (error) {
-        if (!(error instanceof OrderError) || error.code !== "idempotency_conflict") throw error;
-        // The prior server label is part of persisted request fingerprints. Keep its
-        // exact replays valid without relaxing checks on any other request field.
-        result = createTestOrder("配置测试支付（真实收款）");
-      }
+      }, () => requirePaymentBackgroundReady(dependencies), "ADMIN_TEST");
       try {
         dependencies.onOrderAvailable?.(result.order.orderId);
       } catch (error) {
@@ -2363,70 +2364,68 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       options,
     );
 
-  app.post("/api/v1/orders", signedApi(MAX_JSON_BODY_BYTES, { requireDatabaseReady: true }), (context) => {
+  const nativeResult = (siteId: string, order: OrderProjection) =>
+    dependencies.database.read(db => nativeOrder(db, siteId, order, dependencies.config.publicOrigin));
+
+  app.post("/api/v2/orders", signedApi(64 * 1024, { requireDatabaseReady: true }), (context) => {
     requireJsonContentType(context);
     const request = parseJsonBytes(context.get("apiRawBody"), createOrderRequestSchema);
-    const result = scopedOrders(dependencies, context).create(
-      request,
-      () => requirePaymentBackgroundReady(dependencies),
-    );
-    try {
-      dependencies.onOrderAvailable?.(result.order.orderId);
-    } catch (error) {
-      console.error(JSON.stringify({
-        level: "error",
-        event: "order_reconciliation_trigger_failed",
-        request_id: context.get("requestId"),
-        error_type: error instanceof Error ? error.name : "unknown_error",
-      }));
+    const result = scopedOrders(dependencies, context).create(request, () => requirePaymentBackgroundReady(dependencies));
+    if (result.created) {
+      try {
+        dependencies.onOrderAvailable?.(result.order.orderId);
+      } catch (error) {
+        console.error(JSON.stringify({ level: "error", event: "order_reconciliation_trigger_failed",
+          request_id: context.get("requestId"), error_type: error instanceof Error ? error.name : "unknown_error" }));
+      }
+      context.header("location", `/api/v2/orders/${encodeURIComponent(result.order.orderId)}`);
     }
-    const data = serializeOrder(result.order, dependencies.config.publicOrigin);
-    context.header("location", `/api/v1/orders/${encodeURIComponent(result.order.orderId)}`);
+    const data = nativeResult(context.get("apiClientId"), result.order);
     return context.json({ data }, result.created ? 201 : 200);
   });
 
-  app.get(
-    "/api/v1/orders/by-merchant-no/:merchantOrderNo",
-    signedApi(0),
-    (context) => {
+  app.get("/api/v2/orders", signedApi(0), (context) => {
+    const query = orderListQuery.safeParse(Object.fromEntries(new URL(context.req.url).searchParams));
+    if (!query.success) throw new HttpApiError(422, "validation_failed", "请检查订单筛选条件");
+    return context.json(dependencies.database.read(db => nativeOrders(
+      db, context.get("apiClientId"), dependencies.config.masterKey, query.data,
+    )));
+  });
+
+  for (const byNumber of [true, false]) {
+    const path = byNumber ? "/api/v2/orders/by-merchant-no/:merchantOrderNo" : "/api/v2/orders/:orderId";
+    const identify = (context: Context<AppEnvironment>) => {
+      if (!byNumber) return requireOrderId(context.req.param("orderId")!);
       const parsed = merchantOrderNumberSchema.safeParse(context.req.param("merchantOrderNo"));
       if (!parsed.success) throw orderNotFoundHttpError();
-      const order = scopedOrders(dependencies, context).getByMerchantOrderNumber(
-        parsed.data,
-      );
-      return context.json({ data: serializeOrder(order, dependencies.config.publicOrigin) });
-    },
-  );
+      return parsed.data;
+    };
+    app.get(path, signedApi(0), (context) => {
+      const siteId = context.get("apiClientId");
+      const identifier = identify(context);
+      const orderId = dependencies.database.read(db => nativeOrderId(db, siteId, identifier, byNumber));
+      if (!orderId) throw orderNotFoundHttpError();
+      return context.json({ data: nativeResult(siteId, scopedOrders(dependencies, context).get(orderId)) });
+    });
+    app.post(path + "/actions/close", signedApi(0), (context) => {
+      const order = scopedOrders(dependencies, context).closeNative(identify(context), byNumber);
+      return context.json({ data: nativeResult(context.get("apiClientId"), order) });
+    });
+  }
 
-  app.get("/api/v1/orders/:orderId", signedApi(0), (context) => {
-    const orderId = requireOrderId(context.req.param("orderId"));
-    const order = scopedOrders(dependencies, context).get(orderId);
-    return context.json({ data: serializeOrder(order, dependencies.config.publicOrigin) });
+  app.get("/api/v2/events", signedApi(0), (context) => {
+    const query = eventListQuery.safeParse(Object.fromEntries(new URL(context.req.url).searchParams));
+    if (!query.success) throw new HttpApiError(422, "validation_failed", "请检查事件筛选条件和游标");
+    return context.json(dependencies.database.read(db => nativeEvents(
+      db, context.get("apiClientId"), dependencies.config.masterKey, query.data,
+    )));
   });
 
-  app.post("/api/v1/orders/:orderId/actions/close", signedApi(1024), (context) => {
-    const rawBody = context.get("apiRawBody");
-    if (rawBody.byteLength > 0) {
-      requireJsonContentType(context);
-      parseJsonBytes(rawBody, emptyObjectSchema);
-    }
-    const orderId = requireOrderId(context.req.param("orderId"));
-    const order = scopedOrders(dependencies, context).close(orderId);
-    return context.json({ data: serializeOrder(order, dependencies.config.publicOrigin) });
-  });
-
-  app.get("/api/v1/events/:eventId", signedApi(0), (context) => {
-    const eventId = requireResourceId(
-      context.req.param("eventId"),
-      "event_not_found",
-      "通知事件不存在",
-    );
-    const event = requireWebhookStore(dependencies).eventForApiClient(
-      context.get("apiClientId"),
-      eventId,
-    );
-    if (!event) throw new HttpApiError(404, "event_not_found", "通知事件不存在");
-    return context.json({ data: serializeWebhookEvent(event) });
+  app.get("/api/v2/events/:eventId", signedApi(0), (context) => {
+    const id = requireResourceId(context.req.param("eventId"), "event_not_found", "通知事件不存在");
+    const data = dependencies.database.read(db => nativeEvent(db, context.get("apiClientId"), id));
+    if (!data) throw new HttpApiError(404, "event_not_found", "通知事件不存在");
+    return context.json({ data });
   });
 
   app.post("/api/public/v1/checkouts/:token/check", async (context) => {
@@ -2468,7 +2467,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     return context.json({ data: { ...serializePublicCheckout(checkout), ...(verification ? {verification} : {}) } });
   });
 
-  app.get("/api/v1/system/status", signedApi(0), async (context) => {
+  app.get("/api/v2/system/status", signedApi(0), (context) => {
     if (dependencies.sites) {
       const clientId = context.get("apiClientId");
       const site = dependencies.sites.get(clientId);
@@ -2494,6 +2493,8 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       }
       return context.json({
         data: {
+          channels: ["alipay"],
+          order_ttl_seconds: site.configuration.policy.orders.order_ttl_seconds,
           status: code === null ? "ready" : "not_ready",
           code,
           client_id: site.apiClientId,
@@ -2507,7 +2508,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
         },
       });
     }
-    return context.json({ data: await systemStatus(dependencies) });
+    throw new HttpApiError(503, "system_not_configured", "收款系统尚未完成配置");
   });
 
   if (dependencies.sites) {
@@ -2549,6 +2550,8 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   );
 
   app.onError((error, context) => {
+    if (error instanceof NativeCursorError) return errorResponse(context, error.expired ? 410 : 400,
+      error.expired ? "cursor_expired" : "cursor_invalid", error.message);
     if (error instanceof DatabaseLeaseUnavailable) {
       context.header("retry-after", "5");
       return errorResponse(context, 503, "system_not_ready", "收款系统暂未就绪，请稍后重试");
@@ -2834,21 +2837,22 @@ function requireApiClient(
       throw new HttpApiError(429, "api_rate_limited", "API 请求过于频繁，请稍后重试", 1);
     }
     const authentication = readApiAuthentication(context);
-    const declaredLength = parseContentLength(context.req.header("content-length"));
-    if (declaredLength !== undefined && declaredLength > maximumBodyBytes) {
-      throw new HttpApiError(413, "request_body_too_large", "请求体超过允许大小");
+    const target = originalRequestTarget(context);
+    try {
+      validateApiHeaderFormat(authentication);
+      validateApiRequestTarget(target);
+    } catch {
+      throw new HttpApiError(401, "api_authentication_failed", "API 认证失败");
+    }
+    if (context.req.header("content-encoding") && context.req.header("content-encoding") !== "identity") {
+      throw new HttpApiError(415, "unsupported_media_type", "不支持压缩的请求正文");
     }
     const body = await readBodyLimited(context, maximumBodyBytes);
     const nowMs = dependencies.apiClock?.() ?? Date.now();
     const verifiedAt = new Date(nowMs);
-    try {
-      validateApiClientId(authentication.clientId);
-    } catch {
-      throw new HttpApiError(401, "api_authentication_failed", "API 认证失败");
-    }
     let credential: ReturnType<SiteStore["credential"]>;
     try {
-      credential = dependencies.sites.credential(authentication.clientId);
+      credential = dependencies.sites.credential(authentication.clientId, authentication.keyId, nowMs);
     } catch (error) {
       if (!dependencies.database.probeHealth().ok) {
         throw new HttpApiError(503, "system_not_ready", "收款系统当前未就绪", 5);
@@ -2865,9 +2869,9 @@ function requireApiClient(
     let verified;
     try {
       verified = verifyApiRequestSignature({
-        secret: Buffer.from(credential.secret, "base64url"),
+        secret: credential.secret,
         method: context.req.method,
-        target: originalRequestTarget(context),
+        target,
         body,
         authentication,
         now: verifiedAt,
@@ -2929,6 +2933,12 @@ function requireApiClient(
       throw new HttpApiError(409, "api_nonce_replayed", "请求 nonce 已被使用");
     }
     context.set("apiClientId", client.clientId);
+    const query = new URL(context.req.url).searchParams;
+    const names = [...query.keys()];
+    if (names.length && ((context.req.method !== "GET" || !["/api/v2/orders", "/api/v2/events"].includes(context.req.path))
+        || new Set(names).size !== names.length)) {
+      throw new HttpApiError(400, "validation_failed", "请检查查询参数，不能重复提交同一字段。");
+    }
     const auditScope = currentAuditContext();
     if (auditScope) {
       auditScope.actorType = "API_CLIENT"; auditScope.actorId = client.clientId;
@@ -3196,15 +3206,15 @@ function csrfCookieName(secure: boolean): string {
 }
 
 function readApiAuthentication(context: Context<AppEnvironment>): ApiRequestAuthentication {
-  const version = context.req.header("x-perpay-signature-version");
   const clientId = context.req.header("x-perpay-client-id");
+  const keyId = context.req.header("x-perpay-key-id");
   const timestamp = context.req.header("x-perpay-timestamp");
   const nonce = context.req.header("x-perpay-nonce");
   const signature = context.req.header("x-perpay-signature");
-  if (!version || !clientId || !timestamp || !nonce || !signature) {
+  if (!keyId || !clientId || !timestamp || !nonce || !signature || context.req.header("x-perpay-signature-version") !== undefined) {
     throw new HttpApiError(401, "api_authentication_failed", "API 认证失败");
   }
-  return { version, clientId, timestamp, nonce, signature };
+  return { keyId, clientId, timestamp, nonce, signature };
 }
 
 function clientUserAgent(context: Context<AppEnvironment>): string | undefined {
@@ -3811,6 +3821,7 @@ function orderStatus(code: OrderErrorCode): 404 | 409 | 422 | 503 {
     case "idempotency_conflict":
     case "merchant_order_no_conflict":
     case "order_archived":
+    case "order_close_not_allowed":
       return 409;
     case "amount_slots_exhausted":
     case "alipay_accounts_unavailable":
@@ -3820,6 +3831,7 @@ function orderStatus(code: OrderErrorCode): 404 | 409 | 422 | 503 {
     case "webhook_disabled":
     case "webhook_target_invalid":
     case "webhook_target_not_allowed":
+    case "no_eligible_amount":
     case "return_url_invalid":
     case "return_url_not_allowed":
       return 422;
@@ -4547,6 +4559,7 @@ function serializeAdminOrderDetail(order: AdminOrderDetailProjection, database: 
     : { matches: [], exceptions: [] };
   return {
     ...serializeAdminOrderSummary(order),
+    order_origin: order.origin,
     site_name: identity.site_name,
     note: order.note,
     notification: { notify_url: order.notification.notifyUrl },
@@ -5160,13 +5173,21 @@ function serializeFinancialExceptionSummary(summary: FinancialExceptionSummary |
 
 function errorResponse(
   context: Context<AppEnvironment>,
-  status: 400 | 401 | 403 | 404 | 409 | 413 | 415 | 422 | 429 | 500 | 503,
+  status: 400 | 401 | 403 | 404 | 409 | 410 | 413 | 415 | 422 | 429 | 500 | 503,
   code: HttpErrorCode,
   message: string,
   fields?: Readonly<Record<string, string>>,
 ): Response {
   const auditScope = currentAuditContext();
   if (auditScope) auditScope.errorCode = code;
+  if (context.req.path.startsWith("/api/v2/")) {
+    const retryable = status === 429 || status === 500 || (status === 503 &&
+      !["site_paused", "system_not_configured", "webhook_disabled"].includes(code));
+    return context.json({
+      error: { code, retryable, hint: message, ...(fields ? { fields } : {}) },
+      request_id: context.get("requestId"),
+    }, status);
+  }
   return context.json(
     {
       error: {
@@ -5224,6 +5245,9 @@ function serializeSite(site: SiteSnapshot) {
     revision: site.revision,
     configuration: site.configuration,
     secrets: site.secrets,
+    api_key_id: site.apiKeyId,
+    api_previous_expires_at: nullableIsoTime(site.apiPreviousExpiresAt),
+    webhook_previous_expires_at: nullableIsoTime(site.webhookPreviousExpiresAt),
     webhook_key_id: site.webhookKeyId,
     created_at: new Date(site.createdAt).toISOString(),
     updated_at: new Date(site.updatedAt).toISOString(),

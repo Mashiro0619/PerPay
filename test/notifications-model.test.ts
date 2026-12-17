@@ -18,7 +18,7 @@ describe("webhook protocol model", () => {
       "https://hooks.example.test/payments/receive?tenant=a%26b&mode=1",
       "https://hooks.example.test",
     );
-    assert.equal(target.format, "NATIVE_JSON_V1");
+    assert.equal(target.format, "NATIVE_JSON_V2");
     assert.equal(
       target.url,
       "https://hooks.example.test/payments/receive?tenant=a%26b&mode=1",
@@ -64,9 +64,9 @@ describe("webhook protocol model", () => {
 
   it("signs exact bytes and every delivery coordinate", () => {
     const input = {
-      secret: Buffer.alloc(32, 17).toString("base64url"),
-      keyId: "c45fbe13-bb39-4d31-a8b4-708bfe8fd9c3",
-      timestamp: 2_000_000_000_123,
+      secret: "pp_wh_" + Buffer.alloc(32, 17).toString("base64url"),
+      siteId: "test-site",
+      timestamp: 2_000_000_000,
       deliveryId: "c9b3f2e7-5e8e-4ebd-b8e3-bf45c613eacb",
       eventId: "8c5fa229-bd49-482d-a40e-52f475fefcc0",
       attemptNumber: 3,
@@ -75,7 +75,7 @@ describe("webhook protocol model", () => {
     const signature = webhookSignature(input);
     assert.equal(
       signature,
-      "v1=cb7b71c26ba48608b813fb3f473caf66e2adde1a04e7cfc6157deb2c826562e6",
+      "v2=73b1c7a91f8c97263e02e48eccb81c0dcdd4ad86eebfdb297cd4b99af9f8ffde",
     );
     assert.equal(
       webhookBodyFingerprint(input.body),
@@ -91,12 +91,7 @@ describe("webhook protocol model", () => {
   it("accepts only the strict, matching JSON acknowledgement", () => {
     const eventId = randomUUID();
     const deliveryId = randomUUID();
-    const validBody = Buffer.from(JSON.stringify({
-      schema: "perpay:webhook-ack:v1",
-      ack: true,
-      event_id: eventId,
-      delivery_id: deliveryId,
-    }));
+    const validBody = Buffer.from(JSON.stringify({ ack: true }));
     assert.deepEqual(
       assessWebhookAck({
         status: 200,
@@ -133,11 +128,11 @@ describe("webhook protocol model", () => {
         input: {
           status: 200,
           contentType: "application/json",
-          body: Buffer.from(JSON.stringify({ ack: true })),
+          body: Buffer.from(JSON.stringify({ ack: "true" })),
         },
       },
       {
-        expected: "ack_event_mismatch",
+        expected: "ack_shape_invalid",
         input: {
           status: 200,
           contentType: "application/json",

@@ -542,6 +542,9 @@ export interface SiteSnapshot {
   readonly configuration: SiteConfiguration;
   readonly secrets: { readonly api_secret: boolean; readonly webhook_secret: boolean };
   readonly webhookKeyId: string | null;
+  readonly apiKeyId: string | null;
+  readonly apiPreviousExpiresAt: number | null;
+  readonly webhookPreviousExpiresAt: number | null;
   readonly createdAt: number;
   readonly updatedAt: number;
   readonly deletedAt: number | null;

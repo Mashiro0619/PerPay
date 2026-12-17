@@ -970,7 +970,7 @@ describe("local backup state and scheduling", () => {
       const config = configuration();
       const path = join(config.dataDirectory, "perpay.sqlite3");
       const backupPath = join(config.backupDirectory, backupName);
-      const legacy = createV1Database(path, { schemaVersion: 51 });
+      const legacy = createV1Database(path, { schemaVersion: 54 });
       let backup: LocalBackup;
       try {
         new RuntimeSettingsStore(legacy.owner, RESTORE_MASTER_KEY).initialize();
@@ -980,7 +980,7 @@ describe("local backup state and scheduling", () => {
       } finally {
         legacy.owner.close();
       }
-      assert.equal(backup.schemaVersion, 51);
+      assert.equal(backup.schemaVersion, 54);
       assert.ok(backup.schemaVersion >= DATABASE_COMPATIBILITY.minimum);
       assert.ok(backup.schemaVersion < DATABASE_COMPATIBILITY.maximum);
 

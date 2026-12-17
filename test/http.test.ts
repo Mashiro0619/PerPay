@@ -9,7 +9,7 @@ import { describe, it } from "node:test";
 
 import { createApp } from "../src/http/app.ts";
 import { WEB_ASSET_URLS } from "../src/http/web/assets.ts";
-import { signApiRequest } from "../src/security/api-signature.ts";
+import { signFixtureRequest } from "./native-requests.ts";
 import {
   createConfiguredHttpServices,
   HTTP_TEST_ADMIN_PASSWORD,
@@ -1036,30 +1036,30 @@ describe("identity HTTP contract", () => {
     try {
       const body = Buffer.alloc(0);
       const timestamp = String(Math.floor(Date.now() / 1000));
-      const signed = signApiRequest({
-        secret: Buffer.from(apiSecret, "base64url"),
+      const signed = signFixtureRequest({
+        secret: apiSecret,
         method: "GET",
-        target: "/api/v1/system/status",
+        target: "/api/v2/system/status",
         body,
         clientId: "default",
         timestamp,
         nonce: Buffer.alloc(32, 7).toString("base64url"),
       });
       const headers = {
-        "x-perpay-signature-version": signed.version,
+        "x-perpay-key-id": signed.keyId,
         "x-perpay-client-id": signed.clientId,
         "x-perpay-timestamp": signed.timestamp,
         "x-perpay-nonce": signed.nonce,
         "x-perpay-signature": signed.signature,
       };
-      const first = await app.request("/api/v1/system/status", { headers });
+      const first = await app.request("/api/v2/system/status", { headers });
       assert.equal(first.status, 200);
       const parsedFirst = await first.json();
-      assert.deepEqual(parsedFirst, { data: { status: "ready", code: null, client_id: "default", site_id: "default", accepting_orders: true, notifications_enabled: false } });
+      assert.deepEqual(parsedFirst, { data: { status: "ready", code: null, client_id: "default", site_id: "default", accepting_orders: true, notifications_enabled: false, channels: ["alipay"], order_ttl_seconds: 300 } });
       const firstBody = JSON.stringify(parsedFirst);
       assert.equal(firstBody.includes(apiSecret), false);
 
-      const replay = await app.request("/api/v1/system/status", { headers });
+      const replay = await app.request("/api/v2/system/status", { headers });
       assert.equal(replay.status, 409);
       assert.equal((await replay.json() as { error: { code: string } }).error.code, "api_nonce_replayed");
     } finally {
@@ -1083,7 +1083,7 @@ describe("order HTTP contract", () => {
       amount_cents: 1_000,
       product_name: "first-scan-gate",
     }));
-    const target = "/api/v1/orders";
+    const target = "/api/v2/orders";
     let collectionNow = 1_700_000_001_000;
     let collectionState: "degraded" | "healthy" = "healthy";
     let collectionLastSuccessAt = collectionNow;
@@ -1174,9 +1174,9 @@ describe("order HTTP contract", () => {
       });
       assert.equal(created.status, 201);
       const createdBody = (await created.json()) as {
-        data: { checkout: { checkout_url: string; state_url: string } };
+        data: { checkout: { checkout_url: string } };
       };
-      const publicTarget = new URL(createdBody.data.checkout.state_url).pathname;
+      const publicTarget = "/api/public/v1/checkouts/" + new URL(createdBody.data.checkout.checkout_url).pathname.split("/").at(-1);
       const blockedCheckout = await pending.request(publicTarget);
       assert.equal(blockedCheckout.status, 503);
       assert.equal(
@@ -1464,7 +1464,7 @@ describe("order HTTP contract", () => {
       onOrderAvailable: (orderId) => reconciliationTriggers.push(orderId),
     });
     try {
-      const target = "/api/v1/orders";
+      const target = "/api/v2/orders";
       const requestBody = Buffer.from(
         JSON.stringify({
           idempotency_key: "http-order-attempt-1",
@@ -1492,7 +1492,7 @@ describe("order HTTP contract", () => {
            note: string | null;
           requested_amount_cents: number;
           payable_amount_cents: number;
-          checkout: { token: string; state_url: string; checkout_url: string; status: string };
+          checkout: { checkout_url: string; status: string };
         };
       };
       assert.match(createdBody.data.order_id, /^[0-9a-f-]{36}$/);
@@ -1501,12 +1501,15 @@ describe("order HTTP contract", () => {
       assert.equal(createdBody.data.note, "内部订单备注");
       assert.equal(createdBody.data.requested_amount_cents, 1_000);
       assert.equal(createdBody.data.payable_amount_cents, 1_001);
-      assert.match(createdBody.data.checkout.token, /^pct1_[A-Za-z0-9_-]{43}$/);
+      const token = new URL(createdBody.data.checkout.checkout_url).pathname.split("/").at(-1)!;
+      assert.match(token, /^pct1_[A-Za-z0-9_-]{43}$/);
+      assert.equal("token" in createdBody.data.checkout, false);
+      assert.equal("state_url" in createdBody.data.checkout, false);
       assert.equal(createdBody.data.checkout.status, "OPEN");
       assert.deepEqual(reconciliationTriggers, [createdBody.data.order_id]);
       assert.equal(
         created.headers.get("location"),
-        `/api/v1/orders/${createdBody.data.order_id}`,
+        `/api/v2/orders/${createdBody.data.order_id}`,
       );
 
       const replay = await app.request(target, {
@@ -1520,33 +1523,30 @@ describe("order HTTP contract", () => {
       assert.equal(replay.status, 200);
       const replayBody = (await replay.json()) as typeof createdBody;
       assert.equal(replayBody.data.order_id, createdBody.data.order_id);
-      assert.equal(replayBody.data.checkout.token, createdBody.data.checkout.token);
-      assert.deepEqual(reconciliationTriggers, [
-        createdBody.data.order_id,
-        createdBody.data.order_id,
-      ]);
+      assert.equal(replayBody.data.checkout.checkout_url, createdBody.data.checkout.checkout_url);
+      assert.deepEqual(reconciliationTriggers, [createdBody.data.order_id]);
 
-      const byIdTarget = `/api/v1/orders/${createdBody.data.order_id}`;
+      const byIdTarget = `/api/v2/orders/${createdBody.data.order_id}`;
       const byId = await app.request(byIdTarget, {
         headers: apiHeaders("GET", byIdTarget, Buffer.alloc(0), 22),
       });
       assert.equal(byId.status, 200);
       assert.equal(
-        ((await byId.json()) as typeof createdBody).data.checkout.token,
-        createdBody.data.checkout.token,
+        ((await byId.json()) as typeof createdBody).data.checkout.checkout_url,
+        createdBody.data.checkout.checkout_url,
       );
 
-      const merchantTarget = "/api/v1/orders/by-merchant-no/http-order-1";
+      const merchantTarget = "/api/v2/orders/by-merchant-no/http-order-1";
       const byMerchant = await app.request(merchantTarget, {
         headers: apiHeaders("GET", merchantTarget, Buffer.alloc(0), 23),
       });
       assert.equal(byMerchant.status, 200);
 
-      const publicTarget = new URL(createdBody.data.checkout.state_url).pathname;
+      const publicTarget = "/api/public/v1/checkouts/" + token;
       const publicResponse = await app.request(publicTarget);
       assert.equal(publicResponse.status, 200);
       const publicText = await publicResponse.text();
-      assert.equal(publicText.includes(createdBody.data.checkout.token), false);
+      assert.equal(publicText.includes(token), false);
       assert.equal(publicText.includes(createdBody.data.order_id), false);
       assert.equal(publicText.includes(apiSecret), false);
       const publicBody = JSON.parse(publicText) as {
@@ -1570,7 +1570,7 @@ describe("order HTTP contract", () => {
 
       assert.equal(
         new URL(createdBody.data.checkout.checkout_url).pathname,
-        `/checkout/${createdBody.data.checkout.token}`,
+        `/checkout/${token}`,
       );
       const checkoutPage = await app.request(
         new URL(createdBody.data.checkout.checkout_url).pathname,
@@ -1607,17 +1607,17 @@ describe("order HTTP contract", () => {
       )?.[1];
       assert.ok(secondNonce && secondNonce !== checkoutNonce, "checkout CSP nonce must rotate per request");
       const crossSiteCheckoutApi = await app.request(
-        `/api/public/v1/checkouts/${createdBody.data.checkout.token}`,
+        `/api/public/v1/checkouts/${token}`,
         { headers: { "sec-fetch-site": "same-site", "sec-fetch-mode": "cors", "sec-fetch-dest": "empty" } },
       );
       assert.equal(crossSiteCheckoutApi.status, 403);
       const iframeCheckoutReturn = await app.request(
-        `/api/public/v1/checkouts/${createdBody.data.checkout.token}/return`,
+        `/api/public/v1/checkouts/${token}/return`,
         { headers: { "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "iframe" } },
       );
       assert.equal(iframeCheckoutReturn.status, 403);
 
-      const qrTarget = `/api/public/v1/checkouts/${createdBody.data.checkout.token}/qr.svg`;
+      const qrTarget = `/api/public/v1/checkouts/${token}/qr.svg`;
       const qrResponse = await app.request(qrTarget);
       assert.equal(qrResponse.status, 200);
       assert.match(qrResponse.headers.get("content-type") ?? "", /^image\/svg\+xml/);
@@ -1660,7 +1660,7 @@ describe("order HTTP contract", () => {
       });
       assert.equal(unsupported.status, 406);
 
-      const closeTarget = `/api/v1/orders/${createdBody.data.order_id}/actions/close`;
+      const closeTarget = `/api/v2/orders/${createdBody.data.order_id}/actions/close`;
       const closed = await app.request(closeTarget, {
         method: "POST",
         headers: apiHeaders("POST", closeTarget, Buffer.alloc(0), 24),
@@ -1708,7 +1708,6 @@ describe("order HTTP contract", () => {
       );
       assert.deepEqual(reconciliationTriggers, [
         createdBody.data.order_id,
-        createdBody.data.order_id,
         replacementBodyResponse.data.order_id,
       ]);
       const terminalAfterReuse = (await (await app.request(publicTarget)).json()) as {
@@ -1738,7 +1737,7 @@ describe("order HTTP contract", () => {
       ...readyPaymentRuntime(Date.now()),
     });
     try {
-      const target = "/api/v1/orders";
+      const target = "/api/v2/orders";
       const original = Buffer.from(
         JSON.stringify({
           idempotency_key: "http-conflict-key",
@@ -1840,8 +1839,8 @@ function apiHeaders(
   body: Uint8Array,
   nonceByte: number,
 ): Record<string, string> {
-  const signed = signApiRequest({
-    secret: Buffer.from(apiSecret, "base64url"),
+  const signed = signFixtureRequest({
+    secret: apiSecret,
     method,
     target,
     body,
@@ -1850,7 +1849,7 @@ function apiHeaders(
     nonce: Buffer.alloc(32, nonceByte).toString("base64url"),
   });
   return {
-    "x-perpay-signature-version": signed.version,
+    "x-perpay-key-id": signed.keyId,
     "x-perpay-client-id": signed.clientId,
     "x-perpay-timestamp": signed.timestamp,
     "x-perpay-nonce": signed.nonce,

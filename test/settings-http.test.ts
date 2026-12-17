@@ -41,7 +41,7 @@ describe("advanced settings HTTP contract", () => {
       const response = await app.request("/api/admin/v1/system/status", { headers });
       assert.equal(response.status, 200);
       assert.equal((await response.json() as { data: { configured: boolean } }).data.configured, true);
-      const business = await app.request("/api/v1/orders", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+      const business = await app.request("/api/v2/orders", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
       assert.equal(business.status, 401);
       assert.equal((await business.json() as { error: { code: string } }).error.code, "api_authentication_failed");
       assert.equal((await app.request("/api/admin/v1/settings")).status, 401);
@@ -75,7 +75,7 @@ describe("advanced settings HTTP contract", () => {
       assert.equal(revealed.status, 200);
       assert.equal(revealed.headers.get("cache-control"), "no-store");
       assert.deepEqual(await revealed.json(), {
-        data: { secret: apiSecret },
+        data: { secret: "pp_api_" + apiSecret, key_id: settings.siteStore()!.get("default")!.apiKeyId },
       });
 
       const initialRev = settings.instanceView().revision;

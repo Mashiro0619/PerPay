@@ -140,6 +140,7 @@ export class RuntimeSettingsStore {
   initialize(): void {
     this.#write((connection) => ensureRuntimeMasterKeyGuard(connection, this.#cipher));
     this.accountStore()?.verifySecrets();
+    this.#write((connection) => this.#sites.finishNativeUpgrade(connection));
     if (this.#epay.available()) {
       this.#write((connection) => this.#epay.initializeDefaults(connection));
     }

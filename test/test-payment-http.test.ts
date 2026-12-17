@@ -110,7 +110,7 @@ describe("administrator test payment HTTP contract", () => {
       services.sites.rotateSecret("default", "api_secret", services.sites.get("default")!.revision, { actorId: "admin" });
       assert.equal(services.sites.credential("default")?.keyVersion, 1);
       assert.equal(orderCount(services.database), 1);
-      const unsignedBusinessRequest = await app.request("/api/v1/orders", {
+      const unsignedBusinessRequest = await app.request("/api/v2/orders", {
         method: "POST", headers: { "content-type": "application/json" }, body: "{}",
       });
       assert.equal(unsignedBusinessRequest.status, 401);
@@ -123,7 +123,7 @@ describe("administrator test payment HTTP contract", () => {
   });
 
   for (const scope of ["global", "site"] as const) {
-    it(`preserves test-payment replay across product-label changes on the ${scope} route`, async () => {
+    it(`isolates administrator test payments from identical merchant orders on the ${scope} route`, async () => {
       const directory = mkdtempSync(join(tmpdir(), "perpay-test-payment-label-"));
       const services = await createConfiguredHttpServices({
         directory, apiSecret: null, collectionCodePayload: COLLECTION_CODE, publicUrl: ORIGIN,
@@ -142,11 +142,11 @@ describe("administrator test payment HTTP contract", () => {
           }),
         });
 
-        // Recreate the immutable request used by the previous administrator endpoint.
+        // An ordinary merchant can use the same numbers and product name as a test payment.
         const legacyRequest = {
           idempotency_key: `admin-test-payment:${TEST_PAYMENT_ID}`,
           merchant_order_no: `test-${TEST_PAYMENT_ID}`,
-          amount_cents: 100, product_name: LEGACY_TEST_PRODUCT_NAME, note: null,
+          amount_cents: 100, product_name: "测试订单", note: null,
         };
         const legacyOrder = services.orders.forSite("default").create(legacyRequest).order;
         const legacySnapshot = () => services.database.read((db) => db.prepare(
@@ -155,11 +155,8 @@ describe("administrator test payment HTTP contract", () => {
         const beforeReplay = legacySnapshot();
         for (const app of [ready, unready]) {
           const replay = await post(TEST_PAYMENT_ID, 100, app);
-          assert.equal(replay.status, 200);
-          const body = await replay.json() as { data: TestPaymentResponse };
-          assert.equal(body.data.order_id, legacyOrder.orderId);
-          assert.equal(body.data.product_name, LEGACY_TEST_PRODUCT_NAME);
-          assert.equal(body.data.checkout.checkout_url, `${ORIGIN}/checkout/${encodeURIComponent(legacyOrder.checkoutToken)}`);
+          assert.equal(replay.status, 409);
+          assert.equal(await errorCode(replay), "idempotency_conflict");
         }
         assert.deepEqual(legacySnapshot(), beforeReplay);
         assert.equal(orderCount(services.database), 1);
@@ -167,9 +164,10 @@ describe("administrator test payment HTTP contract", () => {
         const changedLegacyAmount = await post(TEST_PAYMENT_ID, 101);
         assert.equal(changedLegacyAmount.status, 409);
         assert.equal(await errorCode(changedLegacyAmount), "idempotency_conflict");
-        // The compatibility rule belongs to the administrator endpoint, not general order creation.
+        // Merchant replays remain scoped to their own source.
+        assert.equal(services.orders.forSite("default").create(legacyRequest).order.orderId, legacyOrder.orderId);
         assert.throws(() => services.orders.forSite("default").create({
-          ...legacyRequest, product_name: "测试订单",
+          ...legacyRequest, product_name: LEGACY_TEST_PRODUCT_NAME,
         }), (error: unknown) => error instanceof OrderError && error.code === "idempotency_conflict");
 
         const newId = randomUUID();
@@ -179,6 +177,9 @@ describe("administrator test payment HTTP contract", () => {
         assert.equal(createdBody.data.product_name, "测试订单");
         const currentReplay = await post(newId);
         assert.equal(currentReplay.status, 200);
+        assert.throws(() => services.orders.forSite("default").create({
+          ...legacyRequest, idempotency_key: `admin-test-payment:${newId}`, merchant_order_no: `test-${newId}`,
+        }), { code: "idempotency_conflict" });
         assert.equal(((await currentReplay.json()) as { data: TestPaymentResponse }).data.order_id, createdBody.data.order_id);
         const changedCurrentAmount = await post(newId, 101);
         assert.equal(changedCurrentAmount.status, 409);

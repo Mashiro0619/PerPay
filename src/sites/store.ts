@@ -10,7 +10,8 @@ import { fingerprintApiSecret } from "../identity/service.ts";
 import { fingerprintSecret, isCanonicalSecret } from "../settings/model.ts";
 import type { SiteSecretPurpose } from "../settings/crypto.ts";
 import type { SettingsAuditContext } from "../settings/store.ts";
-import { SiteSecretCipher } from "./crypto.ts";
+import { SiteSecretCipher, merchantSecret } from "./crypto.ts";
+import { apiKeyId } from "../security/api-signature.ts";
 import { checkoutLogoVersion } from "../shared/checkout-logo.ts";
 import {
   changeSiteClientIdInputSchema, fingerprintSiteClientIdChange,
@@ -65,11 +66,19 @@ interface SiteRow {
   client_id: string; api_client_id: string; revision: number | bigint; configuration: string;
   has_api_secret: number | bigint; has_webhook_secret: number | bigint;
   webhook_key_id?: string | null;
+  api_fingerprint?: string | null;
+  api_previous_expiry?: number | bigint | null;
+  webhook_previous_expiry?: number | bigint | null;
   created_at: number | bigint; updated_at: number | bigint; deleted_at: number | bigint | null;
 }
 interface SecretRow {
   secret_version: number | bigint; cipher_version: number | bigint; nonce: Uint8Array;
   ciphertext: Uint8Array; authentication_tag: Uint8Array; secret_fingerprint: string;
+}
+interface PreviousSecret extends SecretRow {
+  key_id: string;
+  key_version: number | bigint;
+  expires_at: number | bigint;
 }
 export type SiteErrorCode = "site_not_found" | "site_revision_conflict" | "site_operation_conflict" | "site_client_id_conflict" | "site_has_history" | "site_paused" | "site_order_limit_exceeded" | "site_secret_missing" | "site_collection_required" | "site_collection_invalid";
 export class SiteError extends Error {
@@ -260,30 +269,81 @@ export class SiteStore {
     });
   }
 
-  rotateSecret(clientId: string, purpose: SiteSecretPurpose, revision: number, audit: SettingsAuditContext, now = Date.now()): { site: SiteSnapshot; secret: string; keyId?: string | null } {
+  /** Run only after validating the master key. A failed exchange leaves every old seed and the marker intact. */
+  finishNativeUpgrade(connection: DatabaseSync, now = Date.now()): void {
+    if (!connection.prepare("SELECT 1 FROM system_metadata WHERE key='native_key_upgrade_pending'").get()) return;
+    const rows = connection.prepare(`SELECT s.* FROM site_secrets s JOIN sites site ON site.client_id = s.client_id
+      WHERE site.deleted_at IS NULL ORDER BY s.client_id, s.secret_name`).all() as unknown as
+      Array<SecretRow & {client_id: string; secret_name: SiteSecretPurpose}>;
+    for (const row of rows) {
+      this.#decrypt(row.client_id, row.secret_name, row);
+      const current = requiredSite(connection, row.client_id);
+      this.#replaceSecret(connection, current, row.secret_name, now, 0);
+      appendAuditEvent(connection, { actorType: "SYSTEM", action: "site.native_key_upgraded", outcome: "SUCCESS",
+        subjectType: "website", subjectId: row.client_id, occurredAt: Math.max(current.updatedAt, now),
+        details: { purpose: row.secret_name, version: integer(row.secret_version) + 1 } });
+    }
+    connection.exec("DELETE FROM system_metadata WHERE key='native_key_upgrade_pending'");
+  }
+
+  rotateSecret(clientId: string, purpose: SiteSecretPurpose, revision: number, audit: SettingsAuditContext, now = Date.now(), graceSeconds = 86_400) {
     siteClientIdSchema.parse(clientId);
+    if (!Number.isInteger(graceSeconds) || graceSeconds < 0 || graceSeconds > 2_592_000) throw new RangeError("invalid grace period");
     if (purpose !== "api_secret" && purpose !== "webhook_secret") throw new RangeError("invalid website secret purpose");
     return this.#database.write(connection => {
       const current = requiredSite(connection, clientId);
       checkRevision(current.revision, revision);
-      const previous = readSecret(connection, clientId, purpose);
-      const version = previous ? integer(previous.secret_version) + 1 : 1;
-      const secret = randomBytes(32).toString("base64url");
-      const fingerprint = secretFingerprint(purpose, secret);
-      const encrypted = this.#cipher.encrypt(clientId, purpose, version, secret);
-      const writtenAt = Math.max(now, current.updatedAt);
-      connection.prepare(
-        "INSERT INTO site_secrets(client_id, secret_name, secret_version, cipher_version, nonce, ciphertext, authentication_tag, secret_fingerprint, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(client_id, secret_name) DO UPDATE SET secret_version = excluded.secret_version, cipher_version = excluded.cipher_version, nonce = excluded.nonce, ciphertext = excluded.ciphertext, authentication_tag = excluded.authentication_tag, secret_fingerprint = excluded.secret_fingerprint, updated_at = excluded.updated_at",
-      ).run(clientId, purpose, version, encrypted.cipherVersion, encrypted.nonce, encrypted.ciphertext, encrypted.authenticationTag, fingerprint, writtenAt);
-      let keyId: string | undefined;
-      if (purpose === "api_secret") new IdentityTransaction(connection).syncApiClient(clientId, fingerprint, writtenAt);
-      else keyId = syncSiteSigningKey(connection, clientId, fingerprint, writtenAt);
-      changed(connection.prepare("UPDATE sites SET revision = revision + 1, updated_at = ? WHERE client_id = ? AND revision = ? AND deleted_at IS NULL").run(writtenAt, clientId, revision).changes);
-      auditSite(connection, audit, "site.secret_rotated", clientId, writtenAt, { purpose, revision: revision + 1, version });
-      const updated = requiredSite(connection, clientId);
-      return purpose === "webhook_secret"
-        ? { site: updated, secret, keyId: keyId ?? updated.webhookKeyId }
-        : { site: updated, secret };
+      const result = this.#replaceSecret(connection, current, purpose, now, graceSeconds);
+      auditSite(connection, audit, "site.secret_rotated", clientId, result.site.updatedAt,
+        { purpose, revision: revision + 1, version: result.version, grace_seconds: graceSeconds });
+      return { site: result.site, secret: result.secret, keyId: result.keyId };
+    });
+  }
+
+  #replaceSecret(connection: DatabaseSync, current: SiteSnapshot, purpose: SiteSecretPurpose, now: number, graceSeconds: number) {
+    const { clientId, revision } = current;
+    const previous = readSecret(connection, clientId, purpose);
+    const version = previous ? integer(previous.secret_version) + 1 : 1;
+    const secret = randomBytes(32).toString("base64url");
+    const fingerprint = secretFingerprint(purpose, secret);
+    const encrypted = this.#cipher.encrypt(clientId, purpose, version, secret);
+    const writtenAt = Math.max(now, current.updatedAt);
+    connection.prepare("DELETE FROM site_secret_grace WHERE client_id=? AND secret_name=?").run(clientId, purpose);
+    if (previous && graceSeconds > 0) {
+      const prior = purpose === "api_secret"
+        ? new IdentityTransaction(connection).activeApiClient(clientId)
+        : connection.prepare("SELECT key_version AS keyVersion FROM webhook_signing_keys WHERE client_id=? AND retired_at IS NULL")
+          .get(clientId) as { keyVersion: number | bigint } | undefined;
+      const priorId = purpose === "api_secret" ? current.apiKeyId : current.webhookKeyId;
+      if (!prior || !priorId) throw new Error("missing active site key");
+      connection.prepare(`INSERT INTO site_secret_grace(
+        client_id, secret_name, secret_version, key_version, key_id, cipher_version, nonce, ciphertext,
+        authentication_tag, secret_fingerprint, expires_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(clientId, purpose, previous.secret_version,
+        prior.keyVersion, priorId, previous.cipher_version, previous.nonce, previous.ciphertext,
+        previous.authentication_tag, previous.secret_fingerprint, writtenAt + graceSeconds * 1000);
+    }
+    connection.prepare(
+      "INSERT INTO site_secrets(client_id, secret_name, secret_version, cipher_version, nonce, ciphertext, authentication_tag, secret_fingerprint, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(client_id, secret_name) DO UPDATE SET secret_version = excluded.secret_version, cipher_version = excluded.cipher_version, nonce = excluded.nonce, ciphertext = excluded.ciphertext, authentication_tag = excluded.authentication_tag, secret_fingerprint = excluded.secret_fingerprint, updated_at = excluded.updated_at",
+    ).run(clientId, purpose, version, encrypted.cipherVersion, encrypted.nonce, encrypted.ciphertext, encrypted.authenticationTag, fingerprint, writtenAt);
+    if (purpose === "api_secret") new IdentityTransaction(connection).syncApiClient(clientId, fingerprint, writtenAt);
+    else syncSiteSigningKey(connection, clientId, fingerprint, writtenAt);
+    changed(connection.prepare("UPDATE sites SET revision = revision + 1, updated_at = ? WHERE client_id = ? AND revision = ? AND deleted_at IS NULL").run(writtenAt, clientId, revision).changes);
+    const updated = requiredSite(connection, clientId);
+    return { site: updated, secret: merchantSecret(purpose, secret), version,
+      keyId: purpose === "webhook_secret" ? updated.webhookKeyId : updated.apiKeyId };
+  }
+
+  revokePrevious(clientId: string, purpose: SiteSecretPurpose, revision: number, audit: SettingsAuditContext, now = Date.now()) {
+    return this.#database.write(connection => {
+      const current = requiredSite(connection, clientId);
+      checkRevision(current.revision, revision);
+      const result = connection.prepare("DELETE FROM site_secret_grace WHERE client_id=? AND secret_name=?").run(clientId, purpose);
+      if (!result.changes) return current;
+      const at = Math.max(now, current.updatedAt);
+      changed(connection.prepare("UPDATE sites SET revision=revision+1,updated_at=? WHERE client_id=? AND revision=?").run(at, clientId, revision).changes);
+      auditSite(connection, audit, "site.secret_previous_revoked", clientId, at, { purpose, revision: revision + 1 });
+      return requiredSite(connection, clientId);
     });
   }
 
@@ -299,7 +359,7 @@ export class SiteStore {
     });
   }
 
-  credential(apiClientId: string): { clientId: string; apiClientId: string; keyVersion: number; secretFingerprint: string; secret: string } | null {
+  credential(apiClientId: string, keyId?: string, now = Date.now()) {
     if (!siteClientIdSchema.safeParse(apiClientId).success) return null;
     return this.#database.read(connection => {
       const mapping = hasApiClientIds(connection)
@@ -310,6 +370,12 @@ export class SiteStore {
       if (!readSite(connection, clientId)) return null;
       const active = new IdentityTransaction(connection).activeApiClient(clientId);
       if (!active?.enabled) return null;
+      if (keyId && apiKeyId(active.secretFingerprint) !== keyId) {
+        const previous = readPrevious(connection, clientId, "api_secret", now);
+        if (!previous || previous.key_id !== keyId || apiKeyId(previous.secret_fingerprint) !== keyId) return null;
+        return { clientId, apiClientId, keyVersion: integer(previous.key_version), secretFingerprint: previous.secret_fingerprint,
+          secret: this.#decrypt(clientId, "api_secret", previous) };
+      }
       const row = readSecret(connection, clientId, "api_secret");
       if (!row || row.secret_fingerprint !== active.secretFingerprint) throw new Error("website API credential is inconsistent");
       return { clientId, apiClientId, keyVersion: active.keyVersion, secretFingerprint: active.secretFingerprint, secret: this.#decrypt(clientId, "api_secret", row) };
@@ -336,11 +402,35 @@ export class SiteStore {
     });
   }
 
+  isCurrentRevision(clientId: string, revision: number): boolean {
+    return this.#database.read(db => Boolean(db.prepare(
+      "SELECT 1 FROM sites WHERE client_id=? AND revision=? AND deleted_at IS NULL",
+    ).get(clientId, revision)));
+  }
+
+  recordWebhookTest(clientId: string, result: { event_id: string; acknowledged: boolean; http_status: number | null;
+    error_code: string | null; elapsed_ms: number }, audit: SettingsAuditContext, now: number) {
+    this.#database.write(db => appendAuditEvent(db, {
+      actorType: "ADMIN", actorId: audit.actorId, action: "site.webhook_tested", occurredAt: now,
+      subjectType: "website", subjectId: clientId, outcome: result.acknowledged ? "SUCCESS" : "FAILURE",
+      requestId: audit.requestId, remoteAddressHash: audit.remoteAddressHash, context: auditSiteContext(db, clientId),
+      details: { event_id: result.event_id, acknowledged: result.acknowledged, http_status: result.http_status,
+        error_code: result.error_code, elapsed_ms: result.elapsed_ms },
+    }));
+  }
+
   notificationSecret(clientId: string): string | null {
     return this.#database.read(connection => {
       if (!readSite(connection, clientId)) return null;
       const row = readSecret(connection, clientId, "webhook_secret");
       return row ? this.#decrypt(clientId, "webhook_secret", row) : null;
+    });
+  }
+
+  previousNotificationSecret(clientId: string, now: number) {
+    return this.#database.read(connection => {
+      const row = readPrevious(connection, clientId, "webhook_secret", now);
+      return row ? { keyId: row.key_id, secret: this.#decrypt(clientId, "webhook_secret", row), expiresAt: integer(row.expires_at) } : null;
     });
   }
 
@@ -351,7 +441,7 @@ export class SiteStore {
     try {
       const value = plaintext.toString("utf8");
       if (!isCanonicalSecret(value) || secretFingerprint(purpose, value) !== row.secret_fingerprint) throw new Error("website secret fingerprint is invalid");
-      return value;
+      return merchantSecret(purpose, value);
     } finally { plaintext.fill(0); }
   }
 }
@@ -426,6 +516,9 @@ function mapSite(row: SiteRow, connection?: DatabaseSync): SiteSnapshot {
     configuration: parseCachedSiteConfiguration(connection, row.client_id, revision, row.configuration),
     secrets: { api_secret: Boolean(row.has_api_secret), webhook_secret: Boolean(row.has_webhook_secret) },
     webhookKeyId: typeof row.webhook_key_id === "string" ? row.webhook_key_id : null,
+    apiKeyId: row.api_fingerprint ? apiKeyId(row.api_fingerprint) : null,
+    apiPreviousExpiresAt: row.api_previous_expiry == null ? null : integer(row.api_previous_expiry),
+    webhookPreviousExpiresAt: row.webhook_previous_expiry == null ? null : integer(row.webhook_previous_expiry),
     createdAt: integer(row.created_at),
     updatedAt: integer(row.updated_at),
     deletedAt: row.deleted_at === null ? null : integer(row.deleted_at),
@@ -443,13 +536,22 @@ function hasScopedWebhookKeys(connection: DatabaseSync): boolean {
   if (present) scopedWebhookKeysCache.set(connection, true);
   return present;
 }
+const graceDatabases = new WeakSet<DatabaseSync>();
 function siteSelect(connection: DatabaseSync): string {
+  if (!graceDatabases.has(connection) && connection.prepare(
+    "SELECT 1 FROM sqlite_schema WHERE name='site_secret_grace' AND type='table'",
+  ).get()) graceDatabases.add(connection);
+  const grace = graceDatabases.has(connection)
+    ? `(SELECT expires_at FROM site_secret_grace WHERE client_id=site.client_id AND secret_name='api_secret') AS api_previous_expiry,
+       (SELECT expires_at FROM site_secret_grace WHERE client_id=site.client_id AND secret_name='webhook_secret') AS webhook_previous_expiry,`
+    : "";
   const keyIdColumn = hasScopedWebhookKeys(connection)
     ? "(SELECT key_id FROM webhook_signing_keys WHERE client_id = site.client_id AND retired_at IS NULL LIMIT 1) AS webhook_key_id"
     : "NULL AS webhook_key_id";
   const secrets = `EXISTS(SELECT 1 FROM site_secrets WHERE client_id = site.client_id AND secret_name = 'api_secret') AS has_api_secret,
     EXISTS(SELECT 1 FROM site_secrets WHERE client_id = site.client_id AND secret_name = 'webhook_secret') AS has_webhook_secret,
-    ${keyIdColumn}`;
+    (SELECT secret_fingerprint FROM site_secrets WHERE client_id = site.client_id AND secret_name = 'api_secret') AS api_fingerprint,
+    ${grace} ${keyIdColumn}`;
   if (!hasApiClientIds(connection)) return `SELECT site.*, site.client_id AS api_client_id, ${secrets} FROM sites AS site`;
   return `SELECT site.*, public.api_client_id, ${secrets} FROM sites AS site
     LEFT JOIN site_api_client_ids AS public ON public.client_id = site.client_id AND public.is_current = 1`;
@@ -485,6 +587,10 @@ function readDefaults(connection: DatabaseSync): { revision: number; policy: Sit
 }
 function readSecret(connection: DatabaseSync, clientId: string, purpose: SiteSecretPurpose): SecretRow | undefined {
   return connection.prepare("SELECT * FROM site_secrets WHERE client_id = ? AND secret_name = ?").get(clientId, purpose) as unknown as SecretRow | undefined;
+}
+function readPrevious(connection: DatabaseSync, clientId: string, purpose: SiteSecretPurpose, now: number) {
+  return connection.prepare("SELECT * FROM site_secret_grace WHERE client_id=? AND secret_name=? AND expires_at > ?")
+    .get(clientId, purpose, now) as unknown as PreviousSecret | undefined;
 }
 function integer(value: number | bigint): number {
   const result = Number(value);

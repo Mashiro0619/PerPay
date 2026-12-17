@@ -3,6 +3,7 @@ import {
   normalizeSiteClientIds,
 } from "../sites/model.ts";
 import { assertSiteOrder } from "../sites/admin-scope.ts";
+import { amountCandidates, MAX_OFFSET_CENTS, type AmountOffsetMode } from "../shared/amount-allocation.ts";
 import { findArchivedOrderForRequest } from "./archived-keys.ts";
 import { insertEpayOrder, readEpayOrder } from "../epay/store.ts";
 import type { EpayOrderCreation } from "../epay/order.ts";
@@ -21,7 +22,6 @@ import {
   MIN_AMOUNT_REUSE_COOLDOWN_SECONDS,
   MAX_AMOUNT_REUSE_COOLDOWN_SECONDS,
   IDEMPOTENCY_KEY_DIGEST_VERSION,
-  MAX_REQUESTED_AMOUNT_CENTS,
   MAX_ORDER_CLOCK_AHEAD_MILLISECONDS,
   digestIdempotencyKey,
   fingerprintOrderNote,
@@ -55,7 +55,6 @@ import { auditContextAvailable, auditSiteContext, currentAuditContext } from "..
 
 export { OrderClockError } from "./order-clock.ts";
 
-const MAX_PAYABLE_AMOUNT_CENTS = MAX_REQUESTED_AMOUNT_CENTS + 1;
 const EXPIRY_SWEEP_LIMIT = 256;
 const DEFAULT_CHECKOUT_KEY_ROTATION_MILLISECONDS = 90 * 24 * 60 * 60 * 1_000;
 const DEFAULT_CHECKOUT_TERMINAL_OBSERVATION_MILLISECONDS = 24 * 60 * 60 * 1_000;
@@ -161,6 +160,7 @@ export interface SyncCollectionProfileResult {
 
 export interface CreateStoredOrderInput {
   readonly epay?: EpayOrderCreation;
+  readonly adminTest?: boolean;
   readonly apiClientId: string;
   readonly collectionProfileIds?: readonly string[];
   readonly siteRevision?: number;
@@ -169,6 +169,7 @@ export interface CreateStoredOrderInput {
   readonly requestFingerprint: string;
   readonly ttlMilliseconds: number;
   readonly allowZeroAmountOffset?: boolean | undefined;
+  readonly amountOffsetMode?: AmountOffsetMode;
   readonly amountOffsetMaximumCents: number;
   readonly amountReuseCooldownSeconds?: number | undefined;
   /** Runtime checkout policy captured when this order is created. */
@@ -201,6 +202,7 @@ export type CreateStoredOrderResult =
       readonly kind: "return_url_rejected";
       readonly code: "return_url_invalid" | "return_url_not_allowed";
     }
+  | { readonly kind: "no_eligible_amount" }
   | {
       readonly kind: "amount_slots_exhausted";
       readonly retryAfterSeconds: number;
@@ -392,7 +394,7 @@ export class OrderStore {
     if (
       !Number.isSafeInteger(input.amountOffsetMaximumCents) ||
       input.amountOffsetMaximumCents < minOffsetMaximum ||
-      input.amountOffsetMaximumCents > 99
+      input.amountOffsetMaximumCents > MAX_OFFSET_CENTS
     ) {
       throw new RangeError("amount offset maximum is invalid");
     }
@@ -419,6 +421,8 @@ export class OrderStore {
       const now = this.#logicalNow(connection);
       expireDueOrders(connection, now, EXPIRY_SWEEP_LIMIT);
       const accountColumn = hasAccountColumn(connection);
+      const origin = input.epay ? "EPAY" : input.adminTest ? "ADMIN_TEST" : "NATIVE";
+      const fingerprintVersion = input.epay ? 1 : CREATE_ORDER_REQUEST_FINGERPRINT_VERSION;
 
       let idempotent = readAggregateByIdempotencyDigest(
         connection,
@@ -439,10 +443,10 @@ export class OrderStore {
           if (!idempotent) throw new Error("expired idempotent order cannot be read");
         }
         if (
+          idempotent.order.origin !== origin ||
           !sameEpayRequest(connection, idempotent.order.orderId, input.epay) ||
           idempotent.order.requestFingerprint !== input.requestFingerprint ||
-          idempotent.order.requestFingerprintVersion !==
-            CREATE_ORDER_REQUEST_FINGERPRINT_VERSION ||
+          idempotent.order.requestFingerprintVersion !== fingerprintVersion ||
           idempotent.order.noteFingerprint !== fingerprintOrderNote(input.request.note ?? null) ||
           !sameReturnUrlRequest(
             idempotent.order.returnUrl,
@@ -483,10 +487,10 @@ export class OrderStore {
           if (!migratedReplay) throw new Error("expired migrated order replay cannot be read");
         }
         if (
+          migratedReplay.order.origin !== origin ||
           !sameEpayRequest(connection, migratedReplay.order.orderId, input.epay) ||
           migratedReplay.order.requestFingerprint !== input.requestFingerprint ||
-          migratedReplay.order.requestFingerprintVersion !==
-            CREATE_ORDER_REQUEST_FINGERPRINT_VERSION ||
+          migratedReplay.order.requestFingerprintVersion !== fingerprintVersion ||
           migratedReplay.order.noteFingerprint !== fingerprintOrderNote(input.request.note ?? null) ||
           !sameReturnUrlRequest(
             migratedReplay.order.returnUrl,
@@ -566,11 +570,14 @@ export class OrderStore {
       if (profiles.length === 0 || profiles.some(profile => !profile)) {
         throw new Error("collection profile is not initialized");
       }
+      const mode = input.amountOffsetMode ?? "INCREASE";
+      const amounts = amountCandidates(input.request.amount_cents, mode, input.amountOffsetMaximumCents,
+        input.allowZeroAmountOffset === true);
+      if (!amounts.length) return { kind: "no_eligible_amount" };
       let selected: { profile: CollectionProfile; allocation: Extract<AmountAllocationResult, { kind: "allocated" }> } | undefined;
       let retryAfterSeconds = Number.POSITIVE_INFINITY;
       for (const profile of profiles) {
-        const allocation = allocateAmountSlot(connection, profile!.alipayAccountId,
-          input.request.amount_cents, input.amountOffsetMaximumCents, now, input.allowZeroAmountOffset === true);
+        const allocation = allocateAmountSlot(connection, profile!.alipayAccountId, amounts, now);
         if (allocation.kind === "allocated") { selected = { profile: profile!, allocation }; break; }
         retryAfterSeconds = Math.min(retryAfterSeconds, allocation.retryAfterSeconds);
       }
@@ -608,10 +615,10 @@ export class OrderStore {
              return_url, return_url_fingerprint, return_url_fingerprint_version,
              collection_profile_id, checkout_status, payment_status,
              refund_status, payment_basis, eligible_from, created_at, expires_at,
-             closed_at, updated_at, version
+             closed_at, updated_at, version, order_origin, allocation_mode, allocation_prefer_original, metadata_json
            ) VALUES (
              ?, ?, ${accountColumn ? "?," : ""} ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'CNY',
-             ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', 'UNPAID', 'NONE', 'NONE', ?, ?, ?, NULL, ?, 1
+             ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', 'UNPAID', 'NONE', 'NONE', ?, ?, ?, NULL, ?, 1, ?, ?, ?, ?
            )`,
         )
         .run(
@@ -622,7 +629,7 @@ export class OrderStore {
           input.idempotencyKeyDigest,
           IDEMPOTENCY_KEY_DIGEST_VERSION,
           input.requestFingerprint,
-          CREATE_ORDER_REQUEST_FINGERPRINT_VERSION,
+          fingerprintVersion,
           input.webhookTarget?.requestFingerprint ?? null,
           input.request.amount_cents,
           allocation.payableAmountCents,
@@ -640,6 +647,10 @@ export class OrderStore {
           now,
           expiresAt,
           now,
+          origin,
+          mode,
+          input.allowZeroAmountOffset ? 1 : 0,
+          JSON.stringify(input.request.metadata ?? {}),
         );
       assertChangedOnce(orderInsert.changes, "payment order insert");
 
@@ -977,11 +988,15 @@ export class OrderStore {
     });
   }
 
-  closeOrder(apiClientId: string, orderId: string): StoredOrderAggregate | undefined {
+  closeOrder(apiClientId: string, identifier: string, byMerchantNo = false, nativeOnly = false): StoredOrderAggregate | undefined {
     return this.#database.write((connection) => {
       const now = this.#logicalNow(connection);
-      let aggregate = readAggregateById(connection, apiClientId, orderId);
-      if (!aggregate) return undefined;
+      let aggregate = byMerchantNo
+        ? readAggregateByMerchantOrderNumber(connection, apiClientId, identifier)
+        : readAggregateById(connection, apiClientId, identifier);
+      if (!aggregate || (nativeOnly && aggregate.order.origin !== "NATIVE")) return undefined;
+      if (nativeOnly && aggregate.order.paymentStatus !== "UNPAID") return withCheckoutToken(connection, aggregate);
+      const orderId = aggregate.order.orderId;
 
       if (aggregate.order.checkoutStatus === "OPEN" && aggregate.order.expiresAt <= now) {
         expireOrder(connection, aggregate.order.orderId, now);
@@ -1234,23 +1249,25 @@ type AmountAllocationResult =
 function allocateAmountSlot(
   connection: DatabaseSync,
   alipayAccountId: string,
-  requestedAmountCents: number,
-  maximumOffsetCents: number,
+  amounts: readonly number[],
   now: number,
-  allowZeroAmountOffset = false,
 ): AmountAllocationResult {
-  const accountColumn = hasAccountColumn(connection);
   let earliestAvailableAt: number | undefined;
-  const startOffset = allowZeroAmountOffset ? 0 : 1;
-  for (let offset = startOffset; offset <= maximumOffsetCents; offset += 1) {
-    const payableAmountCents = requestedAmountCents + offset;
-    if (payableAmountCents > MAX_PAYABLE_AMOUNT_CENTS) break;
-
-    const open = connection.prepare(
+  const findOpen = connection.prepare(
       `SELECT order_id, expires_at, amount_reuse_cooldown_seconds
          FROM payment_orders
-        WHERE ${accountColumn ? "alipay_account_id = ? AND" : ""} payable_amount_cents = ? AND checkout_status = 'OPEN'`,
-    ).get(...(accountColumn ? [alipayAccountId] : []), payableAmountCents) as {
+        WHERE alipay_account_id = ? AND payable_amount_cents = ? AND checkout_status = 'OPEN'`,
+  );
+  const findLatest = connection.prepare(
+    `SELECT slot.generation, slot.released_at, orders.checkout_status,
+            orders.closed_at, orders.expires_at, orders.amount_reuse_cooldown_seconds
+       FROM amount_slots AS slot
+       JOIN payment_orders AS orders ON orders.order_id = slot.order_id
+      WHERE slot.alipay_account_id = ? AND slot.payable_amount_cents = ?
+      ORDER BY slot.generation DESC LIMIT 1`,
+  );
+  for (const payableAmountCents of amounts) {
+    const open = findOpen.get(alipayAccountId, payableAmountCents) as {
       order_id: string;
       expires_at: bigint | number;
       amount_reuse_cooldown_seconds: bigint | number;
@@ -1267,15 +1284,7 @@ function allocateAmountSlot(
       }
     }
 
-    const latest = connection.prepare(
-      `SELECT slot.generation, slot.released_at, orders.checkout_status,
-              orders.closed_at, orders.expires_at, orders.amount_reuse_cooldown_seconds
-         FROM amount_slots AS slot
-         JOIN payment_orders AS orders ON orders.order_id = slot.order_id
-        WHERE ${accountColumn ? "slot.alipay_account_id = ? AND" : ""} slot.payable_amount_cents = ?
-        ORDER BY slot.generation DESC
-        LIMIT 1`,
-    ).get(...(accountColumn ? [alipayAccountId] : []), payableAmountCents) as {
+    const latest = findLatest.get(alipayAccountId, payableAmountCents) as {
       generation: bigint | number;
       released_at: bigint | number | null;
       checkout_status: CheckoutStatus;
@@ -1283,7 +1292,6 @@ function allocateAmountSlot(
       expires_at: bigint | number;
       amount_reuse_cooldown_seconds: bigint | number;
     } | undefined;
-    // Ascending offsets select the smallest available amount, whether new or reused.
     if (!latest) {
       return { kind: "allocated", payableAmountCents, generation: 1 };
     }
@@ -1478,6 +1486,7 @@ type AggregateRow = {
   requested_amount_cents: bigint | number;
   payable_amount_cents: bigint | number;
   allocation_offset_max_cents: bigint | number;
+  order_origin: PaymentOrder["origin"];
   amount_reuse_cooldown_seconds: bigint | number;
   received_amount_cents: bigint | number | null;
   currency: "CNY";
@@ -1534,6 +1543,7 @@ const AGGREGATE_SELECT = `
     orders.requested_amount_cents,
     orders.payable_amount_cents,
     orders.allocation_offset_max_cents,
+    orders.order_origin,
     orders.amount_reuse_cooldown_seconds,
     orders.received_amount_cents,
     orders.currency,
@@ -1809,7 +1819,7 @@ function mapAggregate(row: AggregateRow): Omit<StoredOrderAggregate, "checkoutTo
     row.request_fingerprint_version,
     "request fingerprint version",
   );
-  if (fingerprintVersion !== CREATE_ORDER_REQUEST_FINGERPRINT_VERSION) {
+  if (fingerprintVersion !== 1 && fingerprintVersion !== CREATE_ORDER_REQUEST_FINGERPRINT_VERSION) {
     throw new Error(`unsupported request fingerprint version ${fingerprintVersion}`);
   }
   const noteFingerprintVersion = toSafeInteger(
@@ -1841,9 +1851,10 @@ function mapAggregate(row: AggregateRow): Omit<StoredOrderAggregate, "checkoutTo
     idempotencyKeyDigest: row.idempotency_key_digest,
     idempotencyKeyDigestVersion: IDEMPOTENCY_KEY_DIGEST_VERSION,
     requestFingerprint: row.request_fingerprint,
-    requestFingerprintVersion: CREATE_ORDER_REQUEST_FINGERPRINT_VERSION,
+    requestFingerprintVersion: fingerprintVersion,
     requestedAmountCents: toSafeInteger(row.requested_amount_cents, "requested amount"),
     payableAmountCents: toSafeInteger(row.payable_amount_cents, "payable amount"),
+    origin: row.order_origin,
     allocationOffsetMaximumCents: toSafeInteger(
       row.allocation_offset_max_cents,
       "allocation offset maximum",
@@ -2001,7 +2012,7 @@ function sameWebhookTarget(
 }
 
 function expectedWebhookTargetFormat(epay: EpayOrderCreation | undefined): WebhookTargetFormat {
-  if (!epay) return "NATIVE_JSON_V1";
+  if (!epay) return "NATIVE_JSON_V2";
   return epay.protocol === "epay_v1" ? "EPAY_V1" : "EPAY_V2";
 }
 

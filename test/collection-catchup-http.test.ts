@@ -18,7 +18,7 @@ import { WebhookStore } from "../src/notifications/store.ts";
 import { OrderService } from "../src/orders/service.ts";
 import { ReconciliationStore } from "../src/reconciliation/store.ts";
 import { RuntimeController } from "../src/runtime/controller.ts";
-import { signApiRequest } from "../src/security/api-signature.ts";
+import { signFixtureRequest } from "./native-requests.ts";
 import { RuntimeSettingsService, RuntimeSettingsStore } from "../src/settings/index.ts";
 import { createConfiguredHttpServices, HTTP_TEST_ADMIN_PASSWORD } from "./http-fixture.ts";
 
@@ -112,17 +112,17 @@ it("keeps readiness and both payment entry points closed until a restarted scann
       body: JSON.stringify({ amount_cents: 1, api_client_id: "default", test_payment_id: randomUUID() }),
     });
     const createApiPayment = () => {
-      const path = "/api/v1/orders";
+      const path = "/api/v2/orders";
       const body = Buffer.from(JSON.stringify({
         amount_cents: 1_000, product_name: "Catch-up test", merchant_order_no: randomUUID(), idempotency_key: randomUUID(),
       }));
-      const signed = signApiRequest({
-        clientId: "default", secret: Buffer.from(apiSecret, "base64url"), method: "POST", target: path, body,
+      const signed = signFixtureRequest({
+        clientId: "default", secret: apiSecret, method: "POST", target: path, body,
         timestamp: String(Math.floor(now / 1_000)), nonce: randomBytes(32).toString("base64url"),
       });
       return app.request(path, { method: "POST", body, headers: {
         "content-type": "application/json", "x-perpay-client-id": signed.clientId,
-        "x-perpay-signature-version": signed.version, "x-perpay-timestamp": signed.timestamp,
+        "x-perpay-key-id": signed.keyId, "x-perpay-timestamp": signed.timestamp,
         "x-perpay-nonce": signed.nonce, "x-perpay-signature": signed.signature,
       } });
     };
