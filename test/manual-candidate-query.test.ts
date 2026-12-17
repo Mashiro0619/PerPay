@@ -137,7 +137,10 @@ function withProjection(operation: (db: DatabaseSync) => void): void {
         external_event_id TEXT, alipay_order_no TEXT, merchant_order_no TEXT, other_account TEXT, trans_memo TEXT);
       CREATE TABLE collection_profile_provider_accounts (profile_id TEXT, provider_account_key TEXT);
       INSERT INTO collection_profile_provider_accounts VALUES ('profile', 'provider');
-      CREATE TABLE payment_matches (ledger_entry_id TEXT, order_id TEXT, status TEXT);
+      CREATE TABLE payment_matches (ledger_entry_id TEXT, order_id TEXT, status TEXT,
+        match_role TEXT NOT NULL DEFAULT 'PRIMARY_SETTLEMENT');
+      CREATE UNIQUE INDEX payment_matches_one_active_primary_order ON payment_matches(order_id)
+        WHERE match_role = 'PRIMARY_SETTLEMENT' AND status = 'SETTLED';
       CREATE TABLE admin_refund_marks (order_id TEXT, version INTEGER);
       CREATE TABLE admin_refund_mark_events (order_id TEXT, version INTEGER, marked INTEGER);
       CREATE TABLE match_candidates (ledger_entry_id TEXT, order_id TEXT);
