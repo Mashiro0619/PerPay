@@ -58,7 +58,8 @@ import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
 import { sitesKey, useWorkspace } from "@/context/workspace";
 import { triggerBlobDownload } from "@/lib/download";
-import { shortId } from "@/lib/format";
+import { GraceChoice, PreviousKey, WebhookTest } from "./native-integration-tools";
+import { dateTime, shortId } from "@/lib/format";
 import { useOperationKey } from "@/lib/idempotency";
 import { siteBasePath } from "@/lib/scope";
 
@@ -70,16 +71,19 @@ interface EndpointSpec {
 
 const PROTOCOL_ENDPOINTS: Record<IntegrationProtocol, ReadonlyArray<EndpointSpec>> = {
   native: [
-    { method: "GET", path: "/api/v1/system/status", purpose: "检查接单与通知状态" },
-    { method: "POST", path: "/api/v1/orders", purpose: "创建收款订单" },
-    { method: "GET", path: "/api/v1/orders/{orderId}", purpose: "按系统订单号查询" },
+    { method: "GET", path: "/api/v2/system/status", purpose: "检查接单与通知状态" },
+    { method: "POST", path: "/api/v2/orders", purpose: "创建收款订单" },
+    { method: "GET", path: "/api/v2/orders/{orderId}", purpose: "按系统订单号查询" },
     {
       method: "GET",
-      path: "/api/v1/orders/by-merchant-no/{merchantOrderNo}",
+      path: "/api/v2/orders/by-merchant-no/{merchantOrderNo}",
       purpose: "按商户单号查询",
     },
-    { method: "POST", path: "/api/v1/orders/{orderId}/actions/close", purpose: "关闭待付收银台" },
-    { method: "GET", path: "/api/v1/events/{eventId}", purpose: "查询通知事件详情" },
+    { method: "POST", path: "/api/v2/orders/{orderId}/actions/close", purpose: "关闭待付收银台" },
+    { method: "POST", path: "/api/v2/orders/by-merchant-no/{merchantOrderNo}/actions/close", purpose: "按商户单号关单" },
+    { method: "GET", path: "/api/v2/orders", purpose: "筛选订单" },
+    { method: "GET", path: "/api/v2/events", purpose: "补拉收款事件" },
+    { method: "GET", path: "/api/v2/events/{eventId}", purpose: "查询通知事件详情" },
   ],
   epay_v1: [
     { method: "GET/POST", path: "/submit.php", purpose: "页面跳转支付" },
@@ -123,9 +127,12 @@ function rotationDescription({ kind, isInitial }: RotationTarget): string {
     return isInitial ? PLATFORM_KEY_NOTICE : `轮换后请立即更新业务网站的验签公钥。${PLATFORM_KEY_NOTICE}`;
   }
   if (kind === "webhook_secret") {
-    return isInitial
-      ? "请将回调密钥和 Webhook Key ID 一起保存到业务后端，用于验签。"
-      : "轮换后，新回调改用新密钥签名。请同步更新业务后端的密钥和 Key ID。";
+    return isInitial ? "请将回调密钥保存到业务后端，用于验证通知。"
+      : "保留旧密钥期间，通知同时附上新旧签名。请在到期前更新接收端。";
+  }
+  if (kind === "api_secret") {
+    return isInitial ? "请将 API 密钥和密钥编号一起保存到业务后端。"
+      : "密钥和编号将一起更换。请在旧密钥到期前更新业务后端。";
   }
   return isInitial
     ? "请将生成的密钥保存到业务后端。"
@@ -139,7 +146,7 @@ const PROTOCOL_OPTIONS: ReadonlyArray<{ value: IntegrationProtocol; label: strin
 ];
 
 const PROTOCOL_LABEL: Record<IntegrationProtocol, string> = {
-  native: "原生 HMAC API",
+  native: "原生 API v2",
   epay_v1: "易支付 V1（MD5）",
   epay_v2: "易支付 V2（RSA）",
 };
@@ -157,13 +164,14 @@ function integrationTemplate(protocol: IntegrationProtocol): string {
     lines.push(
       "# 业务后端接入配置（必填）",
       "PERPAY_URL=<YOUR_PERPAY_URL>",
+      "PERPAY_SITE_ID=<YOUR_SITE_ID>",
       "PERPAY_CLIENT_ID=<YOUR_CLIENT_ID>",
+      "PERPAY_API_KEY_ID=<YOUR_API_KEY_ID>",
       "PERPAY_API_SECRET=<YOUR_API_SECRET>",
       "PERPAY_WEBHOOK_SECRET=<YOUR_WEBHOOK_SECRET>",
-      "PERPAY_WEBHOOK_KEY_ID=<YOUR_WEBHOOK_KEY_ID>",
       "",
       "# 签名请求头",
-      "# X-PerPay-Signature-Version",
+      "# X-PerPay-Key-Id",
       "# X-PerPay-Client-Id",
       "# X-PerPay-Timestamp",
       "# X-PerPay-Nonce",
@@ -194,6 +202,36 @@ function integrationTemplate(protocol: IntegrationProtocol): string {
     `DEMO_DATA_DIR=./data/demo-${protocol}`,
   );
   return lines.join("\n") + "\n";
+}
+
+function NativeIdentifier({ label, value }: { label: string; value: string }) {
+  return (
+    <MetaRow
+      wrap
+      label={label}
+      className="max-sm:flex-col max-sm:gap-0.5 max-sm:items-stretch max-sm:[&>span:last-child]:text-left"
+      labelClassName="max-sm:text-xs"
+      value={<CopyText subtle wrap label={label} value={value}
+        className="leading-5 sm:text-right! [&>span]:break-normal [&>span]:wrap-anywhere [&>span]:text-balance" />}
+    />
+  );
+}
+
+export function integrationBrief(protocol: IntegrationProtocol): string {
+  return [
+    `为我的业务后端接入 PerPay ${PROTOCOL_LABEL[protocol]}。先阅读本项目的订单模型和履约流程。`,
+    "用下方占位符生成 .env.example。实际值由站长在后端填写，不要索取、输出或提交真实密钥。",
+    protocol === "native"
+      ? "以部署地址下的 /llms-full.txt 和版本对应的 openapi.yaml 为准。请求按最终路径、原始查询串和正文签名。通知先验原始字节、时间和网站身份，再比较事件号与订单归属。"
+      : "按随版本提供的 docs/epay-integration.md 接入。验签并核对商户、单号、渠道和原价，异步处理成功后回复 success。撤销后需主动查单核对。",
+    "商品原价和应付金额可能不同。买家按应付付款，商户按原价核单。浏览器回跳不触发发货。",
+    protocol === "native"
+      ? "保持商户单号和幂等键稳定。按事件号去重，按订单版本合并查单、通知与补拉。保存事件和履约任务后回复 HTTP 200、application/json 和 {\"ack\":true}。WEBHOOK_TEST 不创建订单。"
+      : "同一业务单号重试要沿用原参数。money 保持商品原价。注意浏览器回跳与异步通知会分别到达。",
+    "用模拟数据验证加价、减价、超时重试、重复通知、撤销再确认和一次履约。禁止直接发起真实支付。",
+    "",
+    integrationTemplate(protocol),
+  ].join("\n");
 }
 
 /**
@@ -243,7 +281,12 @@ export function SiteIntegrationPanel({
     return () => window.clearTimeout(timeout);
   }, [secretModal]);
 
-  const [rotateTarget, setRotateTarget] = useState<RotationTarget | null>(null);
+  const [rotateTarget, openRotation] = useState<RotationTarget | null>(null);
+  const [graceSeconds, setGraceSeconds] = useState(86_400);
+  const setRotateTarget = (next: RotationTarget | null) => {
+    if (next) setGraceSeconds(86_400);
+    openRotation(next);
+  };
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
   const [renameOpen, setRenameOpen] = useState(false);
@@ -290,7 +333,7 @@ export function SiteIntegrationPanel({
         ? `请启用 ${PROTOCOL_LABEL[protocol]} 并配置业务后端。`
         : needsCallbackSetup
           ? "如需回调，请填写通知域名并开启通知。"
-          : "验证回调时，从业务网站下单并传入完整的 notify_url，付款后查看「回调通知」。";
+          : protocol === "native" ? null : "从业务网站下一笔订单，付款后在「回调通知」核对结果。";
 
   const envSnippet = integrationTemplate(protocol);
 
@@ -319,11 +362,8 @@ export function SiteIntegrationPanel({
       setSecretModal({
         title,
         secret: res.data.secret,
-        ...(kind === "webhook_secret" && (res.data.key_id ?? site.webhook_key_id)
-          ? {
-              publicKey: res.data.key_id ?? site.webhook_key_id,
-              publicKeyLabel: "Webhook Key ID（X-PerPay-Webhook-Key-Id）",
-            }
+        ...(kind === "api_secret" && (res.data.key_id ?? site.api_key_id)
+          ? { publicKey: res.data.key_id ?? site.api_key_id, publicKeyLabel: "API 密钥编号（X-PerPay-Key-Id）" }
           : {}),
       });
     } catch (err) {
@@ -356,41 +396,22 @@ export function SiteIntegrationPanel({
     };
     setBusyKey(rotateTarget.kind);
     try {
-      if (rotateTarget.kind === "api_secret") {
+      if (rotateTarget.kind === "api_secret" || rotateTarget.kind === "webhook_secret") {
+        const apiKey = rotateTarget.kind === "api_secret";
         const previousRevision = rotateTarget.revision;
-        const res = await result(
-          api.rotateSiteApiSecret({
-            path: { clientId: site.client_id },
-            body: { revision: previousRevision },
-          }),
-        );
+        const request = {
+          path: { clientId: site.client_id },
+          body: { revision: previousRevision, ...(!isInitial && { grace_seconds: graceSeconds }) },
+        };
+        const res = await result(apiKey ? api.rotateSiteApiSecret(request) : api.rotateSiteWebhookSecret(request));
         onSiteUpdated(res.data.site, previousRevision);
+        const until = apiKey ? res.data.site.api_previous_expires_at : res.data.site.webhook_previous_expires_at;
         showRotated({
-          title: isInitial ? "API 签名密钥" : "新的 API 签名密钥",
+          title: (isInitial ? "" : "新的") + rotateTarget.label,
           secret: res.data.secret,
-          notice: isInitial
-            ? "请保存到业务后端，用于 /api/v1/* 请求签名。"
-            : "旧密钥已失效，请立即更新业务后端。",
-        });
-      } else if (rotateTarget.kind === "webhook_secret") {
-        const previousRevision = rotateTarget.revision;
-        const res = await result(
-          api.rotateSiteWebhookSecret({
-            path: { clientId: site.client_id },
-            body: { revision: previousRevision },
-          }),
-        );
-        onSiteUpdated(res.data.site, previousRevision);
-        showRotated({
-          title: isInitial ? "回调通知密钥" : "新的回调通知密钥",
-          secret: res.data.secret,
-          publicKey: res.data.key_id ?? res.data.site.webhook_key_id,
-          publicKeyLabel: isInitial
-            ? "Webhook Key ID（X-PerPay-Webhook-Key-Id）"
-            : "新的 Webhook Key ID（X-PerPay-Webhook-Key-Id）",
-          notice: isInitial
-            ? "请将密钥和 Key ID 一起保存到业务后端。"
-            : "新回调已改用此密钥，请立即更新密钥和 Key ID。",
+          ...(apiKey ? { publicKey: res.data.key_id ?? res.data.site.api_key_id, publicKeyLabel: "API 密钥编号（X-PerPay-Key-Id）" } : {}),
+          notice: isInitial ? (apiKey ? "密钥和编号请一起保存到业务后端。" : "请保存到通知接收端。")
+            : until ? `旧密钥有效至 ${dateTime(until)}，请在此之前更新业务后端。` : "旧密钥已失效，请立即更新业务后端。",
         });
       } else if (epay) {
         const controller = new AbortController();
@@ -592,7 +613,7 @@ export function SiteIntegrationPanel({
             )}
             <span>
               {hasAccounts
-                ? `已绑定 ${site.configuration.collection?.accounts.length ?? 0} 个收款账号`
+                ? `${site.configuration.collection?.accounts.length ?? 0} 个收款账号`
                 : "未绑定收款账号"}
             </span>
           </span>
@@ -637,7 +658,9 @@ export function SiteIntegrationPanel({
         <div className="overflow-hidden rounded-lg border bg-card">
           <div className="flex flex-col gap-1 border-b border-border/70 px-4 py-3.5 sm:px-5 sm:py-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold text-foreground">原生 API（HMAC-SHA256）</h3>
+              <h3 className="text-sm font-semibold text-foreground">
+                原生 API v2<span className="hidden sm:inline">（HMAC-SHA256）</span>
+              </h3>
               {!demoReadOnly && (
                 <Button
                   type="button"
@@ -656,130 +679,55 @@ export function SiteIntegrationPanel({
               )}
             </div>
             <div className="pt-2">
-              <MetaRow
-                wrap
-                label="API Client ID"
-                value={<CopyText subtle wrap value={publicClientId} className="text-right! leading-5" />}
-              />
-              {site.api_client_id && site.api_client_id !== site.client_id && (
-                <MetaRow
-                  wrap
-                  label="系统站点 ID"
-                  value={<CopyText subtle wrap value={site.client_id} className="text-right! leading-5" />}
-                />
+              <NativeIdentifier label={publicClientId === site.client_id ? "网站 ID / Client ID" : "Client ID"}
+                value={publicClientId} />
+              {publicClientId !== site.client_id && (
+                <NativeIdentifier label="网站 ID" value={site.client_id} />
               )}
-              {epay?.public_origin && (
-                <MetaRow
-                  wrap
-                  label="网关地址"
-                  value={<CopyText subtle wrap value={epay.public_origin} className="text-right! leading-5" />}
-                />
+              {site.secrets.api_secret && site.api_key_id && (
+                <NativeIdentifier label="API 密钥编号" value={site.api_key_id} />
               )}
+              {epay?.public_origin && <NativeIdentifier label="网关地址" value={epay.public_origin} />}
             </div>
           </div>
 
           <div className="divide-y divide-border/70">
-            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3.5 sm:px-5">
-              <div className="flex flex-col gap-0.5">
-                <span className="text-[13.5px] font-medium text-foreground">API 签名密钥</span>
-                <span className="text-xs text-muted-foreground">
-                  {site.secrets.api_secret ? "已生成 · 为 API 请求签名" : "尚未生成"}
-                </span>
-              </div>
-              {!demoReadOnly && (
-                <div className="flex items-center gap-1.5">
-                  {site.secrets.api_secret && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="xs"
-                      disabled={busyKey !== null}
-                      onClick={() => void handleViewSecret("api_secret", "API 签名密钥")}
-                    >
-                      {busyKey === "api_secret" ? (
-                        <Spinner data-icon="inline-start" aria-hidden="true" />
-                      ) : (
-                        <EyeIcon data-icon="inline-start" aria-hidden="true" />
-                      )}
-                      查看
-                    </Button>
-                  )}
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    disabled={busyKey !== null}
-                    onClick={() =>
-                      setRotateTarget({
-                        kind: "api_secret",
-                        label: "API 签名密钥",
-                        revision: site.revision,
-                        isInitial: !site.secrets.api_secret,
-                      })
-                    }
-                  >
-                    <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
-                    {site.secrets.api_secret ? "轮换" : "生成"}
-                  </Button>
-                </div>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3.5 sm:px-5">
-              <div className="flex min-w-0 flex-1 basis-48 flex-col gap-0.5">
-                <span className="text-[13.5px] font-medium text-foreground">
-                  回调通知密钥（Webhook）
-                </span>
-                <span className="text-xs text-muted-foreground">
-                  {site.secrets.webhook_secret ? "已生成 · 验证回调签名" : "尚未生成"}
-                </span>
-                {site.webhook_key_id && (
-                  <div className="mt-1 flex min-w-0 max-w-full items-center gap-1.5 text-xs text-muted-foreground">
-                    <span className="shrink-0">Key ID：</span>
-                    <CopyText subtle value={site.webhook_key_id} label="Webhook Key ID" truncate wrap />
+            {(["api_secret", "webhook_secret"] as const).map(kind => {
+              const apiKey = kind === "api_secret";
+              const label = apiKey ? "API 签名密钥" : "回调通知密钥";
+              const generated = site.secrets[kind];
+              return (
+                <div key={kind} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3.5 sm:px-5">
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <span className="text-sm font-medium">{label}</span>
+                    <span className="text-xs text-muted-foreground">
+                      {!generated ? "尚未生成" : apiKey ? "已生成" : "已生成 · 验证回调签名"}
+                    </span>
+                    {generated && !demoReadOnly && (
+                      <PreviousKey key={site.client_id + kind} site={site} purpose={kind}
+                        disabled={busyKey !== null} onUpdated={onSiteUpdated} />
+                    )}
                   </div>
-                )}
-              </div>
-              {!demoReadOnly && (
-                <div className="flex items-center gap-1.5">
-                  {site.secrets.webhook_secret && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="xs"
-                      disabled={busyKey !== null}
-                      onClick={() =>
-                        void handleViewSecret("webhook_secret", "回调通知密钥")
-                      }
-                    >
-                      {busyKey === "webhook_secret" ? (
-                        <Spinner data-icon="inline-start" aria-hidden="true" />
-                      ) : (
-                        <EyeIcon data-icon="inline-start" aria-hidden="true" />
+                  {!demoReadOnly && (
+                    <div className="flex items-center gap-1.5">
+                      {generated && (
+                        <Button type="button" variant="outline" size="xs" disabled={busyKey !== null}
+                          onClick={() => void handleViewSecret(kind, label)}>
+                          {busyKey === kind ? <Spinner data-icon="inline-start" aria-hidden="true" />
+                            : <EyeIcon data-icon="inline-start" aria-hidden="true" />}
+                          查看
+                        </Button>
                       )}
-                      查看
-                    </Button>
+                      <Button type="button" variant="ghost" size="xs" disabled={busyKey !== null}
+                        onClick={() => setRotateTarget({ kind, label, revision: site.revision, isInitial: !generated })}>
+                        <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
+                        {generated ? "轮换" : "生成"}
+                      </Button>
+                    </div>
                   )}
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    disabled={busyKey !== null}
-                    onClick={() =>
-                      setRotateTarget({
-                        kind: "webhook_secret",
-                        label: "回调通知密钥",
-                        revision: site.revision,
-                        isInitial: !site.secrets.webhook_secret,
-                      })
-                    }
-                  >
-                    <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
-                    {site.secrets.webhook_secret ? "轮换" : "生成"}
-                  </Button>
                 </div>
-              )}
-            </div>
+              );
+            })}
           </div>
         </div>
       ) : epayQuery.isPending ? (
@@ -969,6 +917,10 @@ export function SiteIntegrationPanel({
         </div>
       )}
 
+      {protocol === "native" && !needsCallbackSetup && !missingNativeWebhookSecret && !demoReadOnly && (
+        <WebhookTest key={site.client_id + ":" + site.revision} site={site} url={notifyUrl} onChange={setNotifyUrl} />
+      )}
+
       {/* Quick endpoint reference & placeholder snippet */}
       <Disclosure
         variant="bordered"
@@ -979,7 +931,7 @@ export function SiteIntegrationPanel({
           <div className="divide-y divide-border/70 overflow-hidden rounded-lg border bg-card">
             {PROTOCOL_ENDPOINTS[protocol].map((ep) => (
               <div
-                key={ep.path}
+                key={ep.method + ep.path}
                 className="flex flex-col gap-1.5 px-3.5 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between sm:gap-2"
               >
                 <div className="flex items-center justify-between gap-2 sm:contents">
@@ -1023,9 +975,10 @@ export function SiteIntegrationPanel({
               <DownloadIcon data-icon="inline-start" aria-hidden="true" />
               下载脱敏模板
             </Button>
-            <span className="text-xs text-muted-foreground">
-              填入真实配置后请勿转发。
-            </span>
+            <div className="flex items-center gap-1 text-xs text-muted-foreground">
+              AI 接入包
+              <CodeBlockCopyButton value={integrationBrief(protocol)} label="复制 AI 接入包" copiedLabel="已复制 AI 接入包" />
+            </div>
           </div>
         </div>
       </Disclosure>
@@ -1164,7 +1117,13 @@ export function SiteIntegrationPanel({
         destructive={!rotateTarget?.isInitial}
         pending={busyKey !== null}
         onConfirm={handleConfirmRotate}
-      />
+      >
+        {rotateTarget && !rotateTarget.isInitial &&
+          (rotateTarget.kind === "api_secret" || rotateTarget.kind === "webhook_secret") && (
+          <GraceChoice value={graceSeconds} onChange={setGraceSeconds}
+            replacing={Date.parse((rotateTarget.kind === "api_secret" ? site.api_previous_expires_at : site.webhook_previous_expires_at) ?? "") > Date.now()} />
+        )}
+      </ConfirmDialog>
 
       <Dialog open={renameOpen} onOpenChange={(o) => !renaming && setRenameOpen(o)}>
         <DialogContent className="sm:max-w-md">
