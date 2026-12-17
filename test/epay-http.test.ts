@@ -6,6 +6,9 @@ import { parseEnv } from "node:util";
 import { createApp } from "../src/http/app.ts";
 import { LedgerStore } from "../src/ledger/store.ts";
 import { ReconciliationStore } from "../src/reconciliation/store.ts";
+import { SiteWebhookProcessor } from "../src/notifications/site-processor.ts";
+import { WebhookStore } from "../src/notifications/store.ts";
+import { AdminTokens } from "../src/identity/admin-tokens.ts";
 import { signEpayV1, signEpayV2, verifyEpayV1, verifyEpayV2, type EpayProtocol } from "../src/epay/protocol.ts";
 import type { EpayCredentials } from "../src/epay/model.ts";
 import type { OrderProjection } from "../src/orders/model.ts";
@@ -102,6 +105,70 @@ test("epay administration protects credentials and enforces configuration versio
     const rotate = () => f.app.request(path + "/secrets/epay_v1/actions/rotate", { method: "POST", headers: f.headers, body: rotateBody });
     assert.equal((await rotate()).status, 200);
     assert.equal((await rotate()).status, 409);
+  } finally { f.close(); }
+});
+
+test("both EasyPay versions keep the original price in lookup and notification after a shared-account decrease", async () => {
+  const f = await fixture();
+  try {
+    const { site, credentials } = f.first;
+    const configuration = structuredClone(site.configuration);
+    configuration.policy.orders = { ...configuration.policy.orders, amount_offset_mode: "DECREASE",
+      amount_offset_maximum_cents: 5, allow_zero_amount_offset: false };
+    f.sites.update(site.clientId, { revision: site.revision, configuration }, audit);
+    const webhooks = new WebhookStore(f.database);
+    const portal = createApp({ ...f, webhookStore: webhooks, startedAt: new Date(), clock: f.now });
+    const delegated = new AdminTokens(f.database, f.now).create({ name: "核对", scopes: ["read"],
+      expires_at: f.now() + 60_000 }, audit)!;
+    const sent: string[] = [];
+    const processor = new SiteWebhookProcessor({ sites: f.sites, epay: f.epay, webhooks, clock: f.now,
+      transport: () => ({
+        async post() { throw new Error("expected an EasyPay GET"); },
+        async get(input) {
+          input.beforeSend?.();
+          sent.push(input.targetUrl);
+          const body = Buffer.from("success");
+          return { body, status: 200, contentType: "text/plain", contentEncoding: null,
+            responseFingerprint: createHash("sha256").update(body).digest("hex"),
+            resolvedAddressesFingerprint: "f".repeat(64), connectedAddress: "192.0.2.1" };
+        },
+      }),
+    });
+    for (const protocol of ["epay_v1", "epay_v2"] as const) {
+      const number = "discount-" + protocol;
+      const created = await f.create(protocol, number, credentials, { money: "80.00" });
+      assert.equal((await created.json() as { code: number }).code, protocol === "epay_v1" ? 1 : 0);
+      const meta = f.epay.findOrder(site.clientId, { outTradeNo: number })!;
+      const order = f.orders.forSite(site.clientId).get(meta.orderId);
+      assert.equal(order.requestedAmountCents, 8000);
+      assert.equal(order.payableAmountCents, protocol === "epay_v1" ? 7999 : 7998);
+      assert.equal(f.orders.adminGet(order.orderId).origin, "EPAY");
+      f.settle(order);
+      const query = protocol === "epay_v1"
+        ? await f.send("/api.php", { act: "order", pid: credentials.pid, key: credentials.v1Key!, trade_no: meta.tradeNo })
+        : await f.send("/api/pay/query", f.parameters(credentials, protocol, { trade_no: meta.tradeNo }));
+      const paid = await query.json() as Record<string, unknown>;
+      assert.equal(paid.status, 1);
+      assert.equal(paid.money, "80.00");
+      const result = await processor.processOne();
+      assert.equal(result.outcome, "ACKNOWLEDGED");
+      const signed = Object.fromEntries(new URL(sent.at(-1)!).searchParams);
+      assert.equal(signed.money, "80.00");
+      assert.equal(signed.out_trade_no, number);
+      assert.ok(protocol === "epay_v1" ? verifyEpayV1(signed, credentials.v1Key!)
+        : verifyEpayV2(signed, credentials.platformPublicKey!));
+      const url = "/api/admin/v1/webhooks/deliveries/" + result.deliveryId + "/attempts";
+      const attempts = async (headers: Record<string, string>) => {
+        const response = await portal.request(url, { headers });
+        assert.equal(response.status, 200);
+        return (await response.json() as { data: { request_url: string | null }[] }).data;
+      };
+      assert.equal((await attempts(f.headers))[0]!.request_url, sent.at(-1));
+      assert.equal((await attempts({ authorization: "Bearer " + delegated.token }))[0]!.request_url, null);
+    }
+    assert.equal(sent.length, 2);
+    assert.equal(f.database.read(db => db.prepare("SELECT count(*) n FROM native_event_log").get()!.n), 0n);
+    assert.equal(f.database.integrityCheck().ok, true);
   } finally { f.close(); }
 });
 
