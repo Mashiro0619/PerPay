@@ -583,7 +583,7 @@ describe("1.2.0 native protocol hardening", () => {
       };
 
       const settled = settleOrder("NATIVE-REVOKED-01", 1200, `${originA}/cb`);
-      assert.equal(webhooks.materialize(16, f.now(), enabled.clientId), 1);
+
 
       // 1. Pre-send SIGTERM cancellation does NOT burn the maximum_attempts = 1 budget
       const cancelledProcessor = new SiteWebhookProcessor({
@@ -667,7 +667,7 @@ describe("1.2.0 native protocol hardening", () => {
         reason: "mistaken settlement",
         now: f.now(),
       });
-      assert.equal(webhooks.materialize(16, f.now(), bumped.clientId), 1);
+
 
       const sentPayloads: Array<{ eventType: string }> = [];
       const liveProcessor = new SiteWebhookProcessor({
@@ -737,7 +737,7 @@ describe("1.2.0 native protocol hardening", () => {
 
       // 4. Changing notification_origin excludes old-origin pending & RETRY_WAIT deliveries without dead-lettering or leaving ghost work items
       const order2 = settleOrder("NATIVE-ORIGIN-02", 1500, `${originA}/cb`);
-      assert.equal(webhooks.materialize(16, f.now(), bumped.clientId, originA), 1);
+
       // Fail attempt #1 on order2 so it enters RETRY_WAIT and appears in active work items first
       const claimedOrder2 = webhooks.claimNext({
         clientId: bumped.clientId,

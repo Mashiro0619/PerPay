@@ -101,16 +101,19 @@ function financialSnapshot(database: AppDatabase) {
 // Persist old queue/lease records directly; the current store correctly refuses
 // to create or claim sandbox deliveries. All schema triggers stay enabled.
 function oldDelivery(context: HistoryContext, target: StoredOrderAggregate, status: "PENDING" | "RETRY_WAIT" | "LEASED" | "DEAD_LETTER", predecessor?: { deliveryId: string; requestKey: string }) {
-  const deliveryId = randomUUID();
   const facts = context.database.read(connection => connection.prepare("SELECT outbox_event_id, payload_fingerprint FROM outbox_events WHERE aggregate_id=?").get(target.order.orderId)!);
   const eventId = String(facts.outbox_event_id);
   const generation = predecessor ? 2 : 1;
+  const persisted = context.database.read(connection => connection.prepare(
+    "SELECT delivery_id FROM webhook_deliveries WHERE outbox_event_id=? AND generation=?",
+  ).get(eventId, generation));
+  const deliveryId = persisted ? String(persisted.delivery_id) : randomUUID();
   const requestKey = predecessor?.requestKey ?? eventId;
   const fingerprint = webhookDeliveryRequestFingerprint({ eventId, targetId: target.webhookTarget!.targetId, generation,
     predecessorDeliveryId: predecessor?.deliveryId ?? null, requestedByType: predecessor ? "ADMIN" : "SYSTEM", requestedByActorId: predecessor ? "admin" : null, reason: predecessor ? "Retry historical notification" : null });
   const leaseToken = randomUUID(), attemptId = randomUUID();
   context.database.write(connection => {
-    connection.prepare(`INSERT INTO webhook_deliveries(delivery_id,outbox_event_id,target_id,generation,predecessor_delivery_id,request_key,request_fingerprint,request_fingerprint_version,requested_by_type,requested_by_actor_id,reason,status,attempt_count,next_attempt_at,lease_token,lease_expires_at,acknowledged_at,dead_lettered_at,last_error_code,created_at,updated_at)
+    if (!persisted) connection.prepare(`INSERT INTO webhook_deliveries(delivery_id,outbox_event_id,target_id,generation,predecessor_delivery_id,request_key,request_fingerprint,request_fingerprint_version,requested_by_type,requested_by_actor_id,reason,status,attempt_count,next_attempt_at,lease_token,lease_expires_at,acknowledged_at,dead_lettered_at,last_error_code,created_at,updated_at)
       VALUES (?,?,?,?,?,?,?,1,?,?,?,'PENDING',0,?,NULL,NULL,NULL,NULL,NULL,?,?)`).run(deliveryId,eventId,target.webhookTarget!.targetId,generation,predecessor?.deliveryId??null,requestKey,fingerprint,predecessor?"ADMIN":"SYSTEM",predecessor?"admin":null,predecessor?"Retry historical notification":null,DELIVER,DELIVER,DELIVER);
     if (status === "PENDING") return;
     connection.prepare("UPDATE webhook_deliveries SET status='LEASED',attempt_count=1,lease_token=?,lease_expires_at=?,updated_at=? WHERE delivery_id=?").run(leaseToken, DELIVER + 1_000, DELIVER, deliveryId);
@@ -169,11 +172,11 @@ describe("historical sandbox processing is frozen", () => {
       });
       const before = deliveries.map(id => context.notifications.delivery(id));
       assert.equal(context.notifications.recoverExpired(DELIVER + 60_000), 0);
-      assert.equal(context.notifications.materialize(1, DELIVER + 2_000, CLIENT), 1);
+
       const live = claim(context, 1);
       assert.equal(live?.target.orderId, current.order.orderId);
       assert.equal(claim(context, 1), null);
-      assert.equal(context.notifications.materialize(1, DELIVER + 2_000, CLIENT), 0);
+
       assert.deepEqual(deliveries.map(id => context.notifications.delivery(id)), before);
     });
   });
@@ -213,7 +216,7 @@ describe("historical sandbox processing is frozen", () => {
       settle(context, current, "formal-site-credit");
       assert.equal(context.sites.nextNotificationSite(null, DELIVER + 60_000), clientId);
       assert.equal(context.sites.nextNotificationSite(clientId, DELIVER + 60_000), clientId);
-      assert.equal(context.notifications.materialize(1, DELIVER + 2_000, clientId), 1);
+
       assert.equal(context.sites.nextNotificationSite(null, DELIVER + 60_000), clientId);
     });
   });

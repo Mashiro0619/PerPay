@@ -372,7 +372,7 @@ it('isolates notification attempts, redelivery and reminder restoration includin
         const order = f.orders.forSite(a.clientId).create(createOrderRequestSchema.parse({ merchant_order_no: 'notify', idempotency_key: 'notify', amount_cents: 10000, product_name: 'notify', notify_url: 'https://site.example.com/notify' })).order;
         const entry = f.credit(order.payableAmountCents);
         f.reconciliation.settleManually({ financialOperationId: randomUUID(), orderId: order.orderId, ledgerEntryId: entry.ledgerEntryId, actorId: 'admin' });
-        f.webhookStore.materialize(10, Date.now(), a.clientId);
+
         const deliveries = f.webhookStore.listDeliveries({ apiClientId: a.clientId, limit: 10 });
         const id = deliveries.deliveries[0]!.delivery.deliveryId;
         for (const suffix of ['', '/attempts']) {
@@ -451,7 +451,7 @@ it('covers every registered site route with real foreign resources and scoped po
             assert.equal(f.reconciliation.exception(late.exceptionId)?.orderId, ended.orderId);
             const manual = order('manual', 2000), manualEntry = credit(manual.payableAmountCents);
             f.orders.adminGet(manual.orderId);
-            f.webhookStore.materialize(10, f.now(), clientId);
+
             const claim = f.webhookStore.claimNext({ clientId, siteRevision: f.sites.get(clientId)!.revision,
                 now: f.now(), leaseMilliseconds: 30000, maximumAttempts: 1 });
             assert.ok(claim);
@@ -573,7 +573,7 @@ it('covers every registered site route with real foreign resources and scoped po
                     })).order;
                     const retryEntry = credit(retryOrder.payableAmountCents);
                     assert.equal(f.reconciliation.reconcileEntry(retryEntry.ledgerEntryId, f.now()).kind, 'auto_settled');
-                    f.webhookStore.materialize(10, f.now(), b.clientId);
+
                     const claim = f.webhookStore.claimNext({
                         clientId: b.clientId, siteRevision: f.sites.get(b.clientId)!.revision,
                         now: f.now(), leaseMilliseconds: 30000, maximumAttempts: 5,
@@ -697,7 +697,7 @@ it('covers every registered site route with real foreign resources and scoped po
                 })).order;
                 const retryEntry = credit(retryOrder.payableAmountCents);
                 assert.equal(f.reconciliation.reconcileEntry(retryEntry.ledgerEntryId, f.now()).kind, 'auto_settled');
-                f.webhookStore.materialize(10, f.now(), a.clientId);
+
                 const claim = f.webhookStore.claimNext({
                     clientId: a.clientId, siteRevision: f.sites.get(a.clientId)!.revision,
                     now: f.now(), leaseMilliseconds: 30000, maximumAttempts: 5,

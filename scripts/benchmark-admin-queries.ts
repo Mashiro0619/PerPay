@@ -32,7 +32,7 @@ await withHttpFixture(async (f) => {
     2000,
     "https://bench.example.test/notify/template",
   );
-  f.webhooks.materialize(20, Date.now());
+
   const reminderBenchmark = process.argv[3] === "work-items";
   if (reminderBenchmark) {
     const claim = f.webhooks.claimNext({

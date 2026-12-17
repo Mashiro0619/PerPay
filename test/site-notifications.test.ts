@@ -51,7 +51,7 @@ function networkFailure(): never {
 }
 
 describe("website notification processing", () => {
-  it("keeps unmaterialized events after rollback and discovers later arrivals after the queue empties", async () => {
+  it("enqueues deliveries atomically with confirmation and discovers later arrivals after rollback", async () => {
     const f = await createSitePaymentFixture();
     try {
       const site = configure(f, "Pending");
@@ -65,7 +65,7 @@ describe("website notification processing", () => {
           operation(db);
           assert.equal(Number(db.prepare("PRAGMA trusted_schema").get()!.trusted_schema), 0);
           assert.equal(Number(frontier()), 1);
-          assert.throws(nextSite, /outside a transaction/);
+          assert.equal(Number(db.prepare("SELECT count(*) n FROM webhook_deliveries").get()!.n), 1);
           throw new Error("rollback confirmation");
         }),
       });
@@ -78,13 +78,13 @@ describe("website notification processing", () => {
       assert.equal(nextSite(), site.clientId);
       f.database.write(db => db.exec(`CREATE TEMP TRIGGER fail_queue_insert
         AFTER INSERT ON webhook_deliveries BEGIN SELECT RAISE(ABORT, 'test rollback'); END`));
-      assert.throws(() => webhooks.materialize(1, f.now()), /test rollback/);
+      const count = () => f.database.read(db => Number(db.prepare("SELECT COUNT(*) n FROM outbox_events").get()!.n));
+      assert.throws(() => createEvent(f, site.clientId, "https://pending.example.com/notify"), /test rollback/);
+      assert.equal(count(), 1, "failed queue insert rolls back the money event too");
+      assert.equal(webhooks.counts().pending, 1);
       f.database.write(db => db.exec("DROP TRIGGER fail_queue_insert"));
-      assert.equal(webhooks.materialize(1, f.now()), 1);
-      assert.equal(webhooks.materialize(1, f.now()), 0);
+      f.setNow(f.now() + 3_000);
       createEvent(f, site.clientId, "https://pending.example.com/notify");
-      assert.equal(webhooks.materialize(1, f.now()), 1);
-      assert.equal(webhooks.materialize(1, f.now()), 0);
       assert.equal(webhooks.counts().pending, 2);
     } finally { f.close(); }
   });
@@ -221,7 +221,7 @@ describe("website notification processing", () => {
     try {
       const a = configure(f, "A"), b = configure(f, "B");
       createEvent(f, a.clientId, "https://a.example.com/notify");
-      const webhooks = new WebhookStore(f.database); webhooks.materialize(10, f.now(), a.clientId);
+      const webhooks = new WebhookStore(f.database);
       const claim = webhooks.claimNext({ clientId: a.clientId, siteRevision: a.revision, now: f.now(), maximumAttempts: 3, leaseMilliseconds: 30000 });
       assert.ok(claim);
       const otherKey = f.database.read(db => Number(db.prepare("SELECT key_version FROM webhook_signing_keys WHERE client_id = ? AND retired_at IS NULL").get(b.clientId)?.key_version));
@@ -298,7 +298,7 @@ describe("website notification processing", () => {
     const f = await createSitePaymentFixture();
     try {
       const a = configure(f, "A"); createEvent(f, a.clientId, "https://a.example.com/notify");
-      const webhooks = new WebhookStore(f.database); webhooks.materialize(10, f.now(), a.clientId);
+      const webhooks = new WebhookStore(f.database);
       assert.equal(webhooks.claimNext({ clientId: a.clientId, siteRevision: a.revision - 1, now: f.now(), leaseMilliseconds: 30000, maximumAttempts: 12 }), null);
       assert.equal(webhooks.claimNext({ clientId: a.clientId, siteRevision: a.revision, secretFingerprint: "0".repeat(64), now: f.now(), leaseMilliseconds: 30000, maximumAttempts: 12 }), null);
       assert.equal(f.database.read(c => c.prepare("SELECT count(*) AS total FROM webhook_attempts").get()?.total), 0n);
@@ -336,7 +336,7 @@ describe("website notification processing", () => {
       createEvent(f, a.clientId, "https://a.example.com/notify");
       createEvent(f, b.clientId, "https://b.example.com/notify");
       const webhooks = new WebhookStore(f.database);
-      webhooks.materialize(10, f.now(), a.clientId); webhooks.materialize(10, f.now(), b.clientId);
+
       const claimed = webhooks.claimNext({ clientId: b.clientId, siteRevision: b.revision, now: f.now(), leaseMilliseconds: 30000, maximumAttempts: 10 });
       assert.ok(claimed);
       webhooks.completeAttempt({ deliveryId: claimed.delivery.deliveryId, attemptId: claimed.attempt.attemptId, leaseToken: claimed.attempt.leaseToken, outcome: "RETRYABLE_FAILURE", now: f.now(), maximumAttempts: 10, retryBaseMilliseconds: 1000, retryMaximumMilliseconds: 1000, errorCode: "transport_network" });
@@ -352,7 +352,7 @@ describe("website notification processing", () => {
       const a = configure(f, "A"), b = configure(f, "B");
       createEvent(f, a.clientId, "https://a.example.com/notify");
       const webhooks = new WebhookStore(f.database);
-      webhooks.materialize(10, f.now(), a.clientId);
+
       const claimed = webhooks.claimNext({ clientId: a.clientId, siteRevision: a.revision, now: f.now(), leaseMilliseconds: 30000, maximumAttempts: 1 });
       assert.ok(claimed);
       webhooks.completeAttempt({ deliveryId: claimed.delivery.deliveryId, attemptId: claimed.attempt.attemptId, leaseToken: claimed.attempt.leaseToken, outcome: "PERMANENT_FAILURE", now: f.now(), maximumAttempts: 1, retryBaseMilliseconds: 1000, retryMaximumMilliseconds: 1000, errorCode: "transport_network" });

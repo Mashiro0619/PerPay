@@ -62,7 +62,7 @@ it("projects overview summaries through authenticated global and website HTTP ro
       reconciliation.settleManually({ financialOperationId: randomUUID(), orderId: order.orderId,
         ledgerEntryId: entry.ledgerEntryId, actorId: "admin", now: fixture.now() + 2_001 });
       fixture.setNow(fixture.now() + 2_002);
-      assert.equal(webhooks.materialize(10, fixture.now(), clientId), 1);
+
       const attempt = webhooks.claimNext({ clientId, siteRevision: site.revision,
         now: fixture.now(), leaseMilliseconds: 30_000, maximumAttempts: 3 });
       assert.ok(attempt);

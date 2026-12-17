@@ -46,7 +46,6 @@ export interface WebhookDeliveryServiceOptions {
 
 export interface WebhookDeliveryStore {
   canDeliver?(eventId: string): boolean;
-  materialize(limit: number, now: number): number;
   claimNext(input: {
     readonly now: number;
     readonly leaseMilliseconds: number;
@@ -94,15 +93,11 @@ export class WebhookDeliveryService {
         errorCode: null,
       };
     }
-    const claim = () => this.#store.claimNext({
+    const claimed = this.#store.claimNext({
       now: safeNow(this.#clock()),
       leaseMilliseconds: this.#leaseMilliseconds,
       maximumAttempts: this.#config.maximumAttempts,
     });
-    let claimed = claim();
-    if (!claimed && !signal?.aborted && this.#store.materialize(64, safeNow(this.#clock())) > 0) {
-      if (!signal?.aborted) claimed = claim();
-    }
     if (!claimed) {
       return {
         processed: false,

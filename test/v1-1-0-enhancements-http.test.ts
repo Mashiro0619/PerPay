@@ -468,7 +468,7 @@ describe("v1.1.0 pre-release enhancements (backend & HTTP)", () => {
           f.snapshot.activeProviderAccountKey!,
         );
         assert.equal(reconciliation.reconcileEntry(entry.ledgerEntryId, f.now() + 30).kind, "auto_settled");
-        webhookStore.materialize(50, f.now() + 40, site.clientId);
+
         const claim = webhookStore.claimNext({
           clientId: site.clientId,
           siteRevision: f.sites.get(site.clientId)!.revision,
@@ -749,7 +749,7 @@ describe("v1.1.0 pre-release enhancements (backend & HTTP)", () => {
           f.snapshot.activeProviderAccountKey!,
         );
         assert.equal(reconciliation.reconcileEntry(entry.ledgerEntryId, f.now() + 30).kind, "auto_settled");
-        webhookStore.materialize(50, f.now() + 40, site.clientId);
+
         const claim = webhookStore.claimNext({
           clientId: site.clientId,
           siteRevision: f.sites.get(site.clientId)!.revision,

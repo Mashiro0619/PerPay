@@ -41,7 +41,7 @@ it("reviews a disputed payment, preserves reversal history and emits one new con
     assert.equal(order.payment.basis, "MANUAL");
     assert.equal(f.reconciliation.paymentMatch(settled.result.paymentMatchId)?.status, "REVERSED");
     assert.equal(openExceptions(f).length, 0);
-    f.webhooks.materialize(20, f.baseTime + 1_000);
+
     f.database.read(db => {
       const events = db.prepare("SELECT event_type, aggregate_version FROM outbox_events ORDER BY aggregate_version").all();
       assert.deepEqual(events.map(event => event.event_type), ["PAYMENT_CONFIRMED", "PAYMENT_DISPUTED", "PAYMENT_CONFIRMED"]);

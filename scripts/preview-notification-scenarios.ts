@@ -131,7 +131,7 @@ export function seedNotificationScenarios(context: NotificationScenarioContext):
   }
 
   function materialize(key: string, order: OrderProjection): WebhookDelivery {
-    assert.equal(webhooks.materialize(100, context.getNow(), clientId), 1, "Only the next scenario should be awaiting materialization");
+
     const detail = webhooks.listDeliveriesForOrder({ orderId: order.orderId, limit: 10 }).deliveries[0];
     assert.ok(detail);
     scenarioDeliveries[key] = detail.delivery.deliveryId;
@@ -246,13 +246,12 @@ export function seedNotificationScenarios(context: NotificationScenarioContext):
   paidOrder("disabled", "生活记账模板", "购买年度记账模板，付款后由客服发送下载方式。", false);
 
   // Build every order before the caller creates its latest complete example.
-  // Preserve this queue order for finalize; no later materialization is allowed
-  // for this site, so the final unmaterialized example keeps its empty history.
+  // Keep this order so the last delivery remains pending with no attempts.
   const retrying = begin("retrying", "设计资源年度会员", "年度素材会员升级，包含图标和幻灯片模板。");
   const dnsRetry = begin("dnsRetry", "播客剪辑音效包", "播客后期剪辑使用，包含商用音效授权。");
   const leased = begin("leased", "剪辑工具个人授权", "剪辑工具个人授权，绑定当前账号。");
   begin("pending", "团队知识库季度订阅", "团队知识库续费三个月，保留原有空间。");
-  paidOrder("unmaterialized", "设计工具专业版年度订阅", "设计工具年度续费，使用当前专业版账号。");
+  paidOrder("justQueued", "设计工具专业版年度订阅", "设计工具年度续费，使用当前专业版账号。");
   assert.ok(context.getNow() <= context.capturedAt - 20 * MINUTE, "Notification history must leave time for the remaining fixtures");
 
   function finalize() {

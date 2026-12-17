@@ -308,7 +308,7 @@ describe("administrator global list queries", () => {
             "https://query.example.test/endpoint_" + i + "?literal=%25",
           ).order,
       );
-      f.webhooks.materialize(20, Date.now());
+
       for (let i = 0; i < 2; i++) {
         const claim = f.webhooks.claimNext({ clientId: "default", siteRevision: f.services.sites.get("default")!.revision,
           now: Date.now(),
