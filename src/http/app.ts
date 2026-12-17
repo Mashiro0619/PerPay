@@ -663,11 +663,11 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       return context.json({ status: "not_ready", code: "system_not_ready" }, 503);
     }
     const runtime = currentRuntimeStatus(dependencies);
-    const ledger = currentLedgerHealth(dependencies);
-    const reconciliation = currentReconciliationHealth(dependencies);
+    const ledger = currentLedgerHealth(dependencies, runtime);
+    const reconciliation = currentReconciliationHealth(dependencies, runtime);
     const webhook = dependencies.webhookHealth?.() ?? disabledWebhookHealth;
-    const collection = collectionFreshness(dependencies, ledger);
-    const confirmation = confirmationFreshness(dependencies, reconciliation);
+    const collection = collectionFreshness(dependencies, runtime, ledger);
+    const confirmation = confirmationFreshness(dependencies, runtime, reconciliation);
     const operations = probeOperations.read(JSON.stringify([
       runtime.activeProviderAccountKey, runtime.paymentRevision, runtime.transitioning,
       dependencies.settings?.status().revision ?? null,
@@ -3384,13 +3384,14 @@ function captureCheckoutAuditContext(dependencies: AppDependencies, token: strin
 
 function currentLedgerHealth(
   dependencies: AppDependencies,
+  runtime: PaymentRuntimeStatus,
 ): RevisionedLedgerHealth {
   if (dependencies.ledgerHealth) {
     const health = dependencies.ledgerHealth();
     return {
       ...health,
       paymentRevision:
-        health.paymentRevision ?? currentRuntimeStatus(dependencies).paymentRevision,
+        health.paymentRevision ?? runtime.paymentRevision,
     };
   }
   return disabledLedgerHealth;
@@ -3398,13 +3399,14 @@ function currentLedgerHealth(
 
 function currentReconciliationHealth(
   dependencies: AppDependencies,
+  runtime: PaymentRuntimeStatus,
 ): RevisionedReconciliationHealth {
   if (dependencies.reconciliationHealth) {
     const health = dependencies.reconciliationHealth();
     return {
       ...health,
       paymentRevision:
-        health.paymentRevision ?? currentRuntimeStatus(dependencies).paymentRevision,
+        health.paymentRevision ?? runtime.paymentRevision,
     };
   }
   return disabledReconciliationHealth;
@@ -3564,12 +3566,12 @@ async function systemStatus(dependencies: AppDependencies, administrator = false
   }
   // Warming yields between slices. Capture all live counts after the last yield.
   const runtime = currentRuntimeStatus(dependencies);
-  const ledger = currentLedgerHealth(dependencies);
-  const reconciliation = currentReconciliationHealth(dependencies);
+  const ledger = currentLedgerHealth(dependencies, runtime);
+  const reconciliation = currentReconciliationHealth(dependencies, runtime);
   const webhook = dependencies.webhookHealth?.() ?? disabledWebhookHealth;
   const accountHealthById = dependencies.accountHealthMap?.();
-  const collection = collectionFreshness(dependencies, ledger, accountHealthById);
-  const confirmation = confirmationFreshness(dependencies, reconciliation);
+  const collection = collectionFreshness(dependencies, runtime, ledger, accountHealthById);
+  const confirmation = confirmationFreshness(dependencies, runtime, reconciliation);
   const operations = operationalSummaries(dependencies, database.ok);
   const unpaidOrders = readUnpaidOrdersCount(
     dependencies.database,
@@ -3732,10 +3734,10 @@ interface CollectionFreshness {
 
 function collectionFreshness(
   dependencies: AppDependencies,
+  runtime: PaymentRuntimeStatus,
   health: RevisionedLedgerHealth,
   accountHealthById?: ReadonlyMap<string, { state: string; lastSuccessAt: number | null; lastErrorCode: string | null; collectionReady: boolean }>,
 ): CollectionFreshness {
-  const runtime = currentRuntimeStatus(dependencies);
   const maximumSuccessAgeMilliseconds = runtime.maximumSuccessAgeMilliseconds;
   if (dependencies.accountHealth && dependencies.alipayAccounts) {
     const resolvedMap = accountHealthById ?? dependencies.accountHealthMap?.();
@@ -3793,9 +3795,9 @@ interface ConfirmationFreshness {
 
 function confirmationFreshness(
   dependencies: AppDependencies,
+  runtime: PaymentRuntimeStatus,
   health: RevisionedReconciliationHealth,
 ): ConfirmationFreshness {
-  const runtime = currentRuntimeStatus(dependencies);
   const maximumSuccessAgeMilliseconds = runtime.maximumSuccessAgeMilliseconds;
   if (
     (!dependencies.accountHealth && !runtime.configured) ||
@@ -3831,11 +3833,12 @@ function confirmationFreshness(
 
 function requirePaymentEntryReady(dependencies: AppDependencies, alipayAccountId?: string): void {
   requirePaymentDatabaseReady(dependencies);
-  requirePaymentBackgroundReady(dependencies);
+  const runtime = currentRuntimeStatus(dependencies);
+  requirePaymentBackgroundReady(dependencies, runtime);
   if (alipayAccountId && dependencies.accountHealth) {
     const health = dependencies.accountHealth(alipayAccountId);
     const age = health.lastSuccessAt === null ? Infinity : (dependencies.clock?.() ?? Date.now()) - health.lastSuccessAt;
-    const maximum = currentRuntimeStatus(dependencies).maximumSuccessAgeMilliseconds ?? 0;
+    const maximum = runtime.maximumSuccessAgeMilliseconds ?? 0;
     const hasBlockingError = health.lastErrorCode !== null && health.lastErrorCode !== "compensation_continuation";
     if (["unconfigured", "transitioning", "stopped"].includes(health.state) || hasBlockingError || age < 0 || age > maximum) {
       throw new HttpApiError(503, "reconciliation_not_ready", "这笔订单的收款账号暂时无法查账，请稍后重试。", 5);
@@ -3854,8 +3857,7 @@ function requirePaymentDatabaseReady(dependencies: AppDependencies): void {
   }
 }
 
-function requirePaymentBackgroundReady(dependencies: AppDependencies): void {
-  const runtime = currentRuntimeStatus(dependencies);
+function requirePaymentBackgroundReady(dependencies: AppDependencies, runtime = currentRuntimeStatus(dependencies)): void {
   if (!dependencies.identity.isInitialized() || (!dependencies.accountHealth && !runtime.configured)) {
     throw new HttpApiError(
       503,
@@ -3868,7 +3870,7 @@ function requirePaymentBackgroundReady(dependencies: AppDependencies): void {
     1,
     Math.ceil((runtime.scanIntervalMilliseconds ?? 5_000) / 1_000),
   );
-  if (!dependencies.accountHealth && !collectionFreshness(dependencies, currentLedgerHealth(dependencies)).ready) {
+  if (!dependencies.accountHealth && !collectionFreshness(dependencies, runtime, currentLedgerHealth(dependencies, runtime)).ready) {
     throw new HttpApiError(
       503,
       "reconciliation_not_ready",
@@ -3876,8 +3878,8 @@ function requirePaymentBackgroundReady(dependencies: AppDependencies): void {
       retryAfterSeconds,
     );
   }
-  const reconciliation = currentReconciliationHealth(dependencies);
-  if (confirmationFreshness(dependencies, reconciliation).ready) return;
+  const reconciliation = currentReconciliationHealth(dependencies, runtime);
+  if (confirmationFreshness(dependencies, runtime, reconciliation).ready) return;
   throw new HttpApiError(
     503,
     "reconciliation_not_ready",
