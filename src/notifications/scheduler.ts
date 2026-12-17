@@ -79,7 +79,8 @@ export class WebhookScheduler {
   readonly #onResult: WebhookSchedulerOptions["onResult"];
   readonly #onUnexpectedError: WebhookSchedulerOptions["onUnexpectedError"];
   #timer: NodeJS.Timeout | null = null;
-  #current: Promise<WebhookRunResult> | null = null;
+  readonly #runs = new Set<Promise<WebhookRunResult>>();
+  #workers = 0;
   #started = false;
   #stopped = false;
   #state: WebhookSchedulerState = "idle";
@@ -87,8 +88,7 @@ export class WebhookScheduler {
   #lastSuccessAt: number | null = null;
   #lastErrorCode: string | null = null;
   #consecutiveFailures = 0;
-  #abortController: AbortController | null = null;
-  #refill: (() => void) | null = null;
+  readonly #abortController = new AbortController();
 
   constructor(options: WebhookSchedulerOptions) {
     this.#activity = options.activity;
@@ -124,20 +124,15 @@ export class WebhookScheduler {
       return Promise.reject(new RangeError("webhook reason is invalid"));
     }
     if (this.#stopped) return Promise.reject(new Error("webhook scheduler is stopped"));
-    if (this.#current) {
-      // A new merchant may have work while a previous site's connection is still open.
-      this.#refill?.();
-      return this.#current;
-    }
-    const previousErrorCode = this.#lastErrorCode;
-    const previousConsecutiveFailures = this.#consecutiveFailures;
+    // Free slots can serve other sites without extending a slow batch's lifetime.
+    const available = (this.#service.concurrency ?? 1) - this.#workers;
+    const current = this.#runs.values().next().value;
+    if (available <= 0 && current) return current;
     this.#lastAttemptAt = safeNow(this.#clock());
-    this.#state = "running";
-    this.#abortController = new AbortController();
-    const runSignal = this.#abortController.signal;
+    if (this.#lastErrorCode === null) this.#state = "running";
     let lastCounts: WebhookStoreCounts | null = null;
     const runWithCounts = async () => {
-      const outcome = await this.#run(reason, runSignal);
+      const outcome = await this.#run(reason, this.#abortController.signal, available);
       lastCounts = outcome.counts;
       return outcome.result;
     };
@@ -150,22 +145,13 @@ export class WebhookScheduler {
     const operation = execution
       .then((result) => {
         const counts = lastCounts ?? this.#storeCounts();
-        if (result.failed > 0) {
-          this.#state = "degraded";
-          this.#lastErrorCode = "webhook_delivery_failed";
-          this.#consecutiveFailures = previousConsecutiveFailures + 1;
-        } else if (
-          result.processed === 0 &&
-          counts.pending > 0 &&
-          previousErrorCode !== null
-        ) {
-          this.#state = "degraded";
-          this.#lastErrorCode = previousErrorCode;
-          this.#consecutiveFailures = previousConsecutiveFailures;
-        } else {
-          this.#state = "healthy";
+        // A concurrent empty poll cannot clear another batch's failure.
+        if (this.#runs.size === 1 && result.processed === 0 && counts.pending === 0) {
           this.#lastErrorCode = null;
           this.#consecutiveFailures = 0;
+        }
+        if (this.#lastErrorCode === null && this.#runs.size === 1) {
+          this.#state = "healthy";
         }
         notify(this.#onResult, result, this.#healthFromCounts(counts));
         return result;
@@ -178,27 +164,19 @@ export class WebhookScheduler {
         throw error;
       })
       .finally(() => {
-        this.#current = null;
-        this.#abortController = null;
+        this.#runs.delete(operation);
+        if (!this.#runs.size && this.#state === "running") this.#state = "healthy";
       });
-    this.#current = operation;
+    this.#runs.add(operation);
     return operation;
   }
 
   async stop(): Promise<void> {
-    if (this.#stopped) {
-      await this.#current;
-      return;
-    }
     this.#stopped = true;
     if (this.#timer) clearInterval(this.#timer);
     this.#timer = null;
-    this.#abortController?.abort();
-    try {
-      await this.#current;
-    } catch {
-      // The terminal health state and attempt evidence retain the failure.
-    }
+    this.#abortController.abort();
+    await Promise.allSettled(this.#runs);
     this.#state = "stopped";
   }
 
@@ -210,7 +188,7 @@ export class WebhookScheduler {
     return Object.freeze({
       enabled: true,
       state: this.#state,
-      inFlight: this.#current !== null,
+      inFlight: this.#runs.size > 0,
       lastAttemptAt: this.#lastAttemptAt,
       lastSuccessAt: this.#lastSuccessAt,
       lastErrorCode: this.#lastErrorCode,
@@ -235,15 +213,13 @@ export class WebhookScheduler {
       : this.#store.counts({ activePendingOnly: true });
   }
 
-  async #run(reason: string, signal: AbortSignal): Promise<{
+  async #run(reason: string, signal: AbortSignal, available: number): Promise<{
     readonly result: WebhookRunResult;
     readonly counts: WebhookStoreCounts;
   }> {
     let processed = 0;
     let acknowledged = 0;
     let failed = 0;
-    const concurrency = this.#service.concurrency ?? 1;
-    const workers = new Set<Promise<void>>();
     let remaining = this.#maximumDeliveriesPerRun;
     let failure: { error: unknown } | undefined;
     const worker = async () => {
@@ -258,29 +234,29 @@ export class WebhookScheduler {
         if (result.outcome === "ACKNOWLEDGED") {
           acknowledged += 1;
           this.#lastSuccessAt = safeNow(this.#clock());
-        } else failed += 1;
+          this.#lastErrorCode = null;
+          this.#consecutiveFailures = 0;
+          this.#state = "running";
+        } else {
+          failed += 1;
+          this.#state = "degraded";
+          this.#lastErrorCode = "webhook_delivery_failed";
+          this.#consecutiveFailures += 1;
+        }
         if (remaining > 0 && !signal.aborted) await yieldToEventLoop();
       }
     };
-    this.#refill = () => {
-      // A later trigger has its own bounded batch, even if a slow site still
-      // occupies a previous slot. Never accumulate unused budgets across ticks.
-      if (workers.size < concurrency) {
-        remaining = Math.max(remaining, this.#maximumDeliveriesPerRun - workers.size);
+    await Promise.all(Array.from({ length: Math.min(available, remaining) }, async () => {
+      this.#workers++;
+      try {
+        await worker();
+      } catch (error) {
+        failure ??= { error };
+      } finally {
+        this.#workers--;
       }
-      while (workers.size < concurrency && remaining > 0 && !signal.aborted && !failure) {
-        const task = worker().catch(error => { failure ??= { error }; }).finally(() => workers.delete(task));
-        workers.add(task);
-      }
-    };
-    try {
-      this.#refill();
-      // Also wait for workers added by a trigger during this run.
-      while (workers.size) await Promise.all(workers);
-      if (failure) throw failure.error;
-    } finally {
-      this.#refill = null;
-    }
+    }));
+    if (failure) throw failure.error;
     const counts = this.#storeCounts();
     return {
       counts,
