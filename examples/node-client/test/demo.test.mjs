@@ -182,6 +182,9 @@ describe('standalone PerPay caller demo', () => {
       const first = webhook();
       store.receivePage({ data: [first.event], page: { has_more: true, next_cursor: 'page-2' } }, null);
       assert.equal(state(), 'SYNCING');
+      // A query started before the reversal can still return the same confirmation.
+      assert.equal(store.apply(snapshot(2, 'CONFIRMED'), 'api'), 'same_version');
+      assert.equal(state(), 'SYNCING');
       const dispute = webhook({ version: 3, status: 'DISPUTED' }).event;
       assert.throws(() => store.receivePage({
         data: [dispute, { ...dispute, event_id: 'broken' }], page: { has_more: false, next_cursor: 'end' },

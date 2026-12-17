@@ -120,8 +120,12 @@ export class DemoStore {
         this.db.prepare('INSERT INTO fulfillment_jobs VALUES (?, ?, ?) ON CONFLICT DO NOTHING')
           .run(snapshot.merchant_order_no, state, Date.now());
       } else {
-        this.db.prepare("UPDATE fulfillment_jobs SET state=?,updated_at=? WHERE merchant_order_no=? AND state!='DONE' AND state!=?")
-          .run(state, Date.now(), snapshot.merchant_order_no, state);
+        // A delayed lookup must not release a confirmation before the last
+        // page of this pull. A newer dispute can still put the task on hold.
+        this.db.prepare(`UPDATE fulfillment_jobs SET state=?, updated_at=?
+          WHERE merchant_order_no=? AND state NOT IN ('DONE', ?)
+            AND NOT (state='SYNCING' AND ?='PENDING')`)
+          .run(state, Date.now(), snapshot.merchant_order_no, state, state);
       }
     }
     if (source === 'return') next.return_received_at = Date.now();
