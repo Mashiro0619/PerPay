@@ -16,6 +16,7 @@
 ## 2. 业务系统接入
 
 - 已有易支付插件的系统，直接参阅 [易支付 V1/V2 接入指南](epay-integration.md)。
+- 脚本与 AI 工具参阅[管理令牌、商户凭据和 MCP](agent-integration.md)。
 - 自研业务后端，可先阅读 [原生 API 快速接入](integration-quickstart.md) 并结合 [Node.js 示例](../examples/node-client/README.md) 联调。
 
 | 文档 | 内容范围 |
@@ -23,7 +24,7 @@
 | [易支付 V1/V2 接入指南](epay-integration.md) | 插件参数配置、接口路径、签名编码规则与回调处理 |
 | [原生 API 快速接入](integration-quickstart.md) | 请求签名、下单、收银台跳转、回调验签与幂等履约 |
 | [Node.js 调用端示例](../examples/node-client/README.md) | 零依赖可运行示例，支持原生、易支付 V1 与 V2 模式 |
-| [使用与接口参考](../USAGE.md) | 工作原理、查账与冷却机制、原生 API 完整字段与后台操作 |
+| [使用与接口参考](../USAGE.md) | 工作原理、查账与冷却机制、原生 API 使用与后台操作 |
 | [业务错误码与重试](integration-errors.md) | HTTP 错误码分类、重试规范与故障恢复 |
 | [签名计算测试向量](signature-vectors.md) | 多语言客户端实现签名与验签时的校验样例 |
 | [OpenAPI 规范](../openapi.yaml) | 完整的管理 API 与原生业务 API Schema 定义 |
@@ -42,8 +43,9 @@
 | 文档 | 内容范围 |
 | --- | --- |
 | [开发导航](development/README.md) | 本地启动、模块源码索引、数据流、改动验证矩阵与契约约束 |
-| [1.2.0 开发清单](development/handoff-and-roadmap.md#120-开发清单) | 按账务、商户、后台与工坊、性能与恢复四批推进，完成后按[发布验收](development/handoff-and-roadmap.md#发布验收)核对 |
-| [2.0.0 路线图](development/handoff-and-roadmap.md#200-已定方案) | 原生协议切换、通知调度和 Agent 权限，另列[待决定的问题](development/handoff-and-roadmap.md#待决定的问题)和[候选功能](development/handoff-and-roadmap.md#候选功能) |
+| [2.0.0 开发计划](development/handoff-and-roadmap.md) | [实施顺序与验收](development/handoff-and-roadmap.md#实施顺序)、[停机切换](development/handoff-and-roadmap.md#200-商户切换)、[调价规则](development/handoff-and-roadmap.md#加价与减价)和[升级边界](development/handoff-and-roadmap.md#升级边界) |
+| [Native v2 与 Webhook v2 联调](development/native-v2/README.md) | 含[接口定义](../openapi.yaml)、[签名样例](development/native-v2/signature-vectors.json)与商户验收场景 |
+| [1.2.0 开发与验收记录](development/v1.2.0-acceptance.md) | 四批开发记录、[正式发布结果和升级演练基线](development/v1.2.0-acceptance.md#120-正式发布结果) |
 | [前端开发](../web/README.md) | 目录结构、Vite 联调、浏览器基线、组件维护与后台交互不变量 |
 | [开发验证](development/ui-verification.md) | 本地预览参数、手工核对清单、README 截图规范、Playwright 与 Linux 容器回归 |
 | [支付宝 SDK 与易支付接入设计](development/integration-epay-plan.md) | SDK 适配层、易支付协议实现、数据库事务与导出设计 |
