@@ -1,10 +1,12 @@
+import { MAX_PAYABLE_AMOUNT_CENTS } from "../shared/amount-allocation.ts";
+import type { OrderOrigin } from "../shared/order-origin.ts";
 import type { ListPosition } from "../shared/list-query.ts";
 import type { PublicCheckoutDisplay } from "../shared/checkout-display.ts";
 import { createHash } from "node:crypto";
 
 import { z } from "zod";
 
-export const MAX_REQUESTED_AMOUNT_CENTS = 9_999_999_998;
+export const MAX_REQUESTED_AMOUNT_CENTS = MAX_PAYABLE_AMOUNT_CENTS - 1;
 export const MAX_IDEMPOTENCY_KEY_BYTES = 256;
 export const MAX_ORDER_PRODUCT_NAME_CHARACTERS = 200;
 export const MAX_ORDER_PRODUCT_NAME_BYTES = MAX_ORDER_PRODUCT_NAME_CHARACTERS * 4;
@@ -14,7 +16,7 @@ export const MAX_NOTIFY_URL_BYTES = 4096;
 export const MAX_RETURN_URL_BYTES = 4096;
 export const IDEMPOTENCY_KEY_DIGEST_VERSION = 1;
 export const IDEMPOTENCY_KEY_DIGEST_ALGORITHM = "sha256";
-export const CREATE_ORDER_REQUEST_FINGERPRINT_VERSION = 1;
+export const CREATE_ORDER_REQUEST_FINGERPRINT_VERSION = 2;
 export const ORDER_RETURN_URL_FINGERPRINT_VERSION = 1;
 export const MAX_ORDER_CLOCK_AHEAD_MILLISECONDS = 5 * 60 * 1000;
 export const DEFAULT_AMOUNT_REUSE_COOLDOWN_SECONDS = 600;
@@ -142,6 +144,12 @@ export const merchantOrderNumberSchema = z
     },
   );
 
+export const merchantMetadataSchema = z.record(
+  z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/),
+  z.string().refine(value => hasOnlyUnicodeScalarValues(value) && unicodeCharacterCount(value) <= 256),
+).refine(value => Object.keys(value).length <= 20 && Buffer.byteLength(JSON.stringify(value)) <= 4096,
+  "附加信息最多 20 项，合计不超过 4096 字节。");
+
 export const createOrderRequestSchema = z
   .object({
     idempotency_key: idempotencyKeySchema,
@@ -151,6 +159,9 @@ export const createOrderRequestSchema = z
     note: orderNoteSchema.nullable().optional(),
     notify_url: notifyUrlSchema.optional(),
     return_url: returnUrlSchema.optional(),
+    channel: z.literal("alipay").optional(),
+    expires_in_seconds: z.number().int().min(60).max(1800).optional(),
+    metadata: merchantMetadataSchema.optional(),
   })
   .strict();
 
@@ -180,10 +191,11 @@ export interface PaymentOrder {
   readonly idempotencyKeyDigest: string;
   readonly idempotencyKeyDigestVersion: typeof IDEMPOTENCY_KEY_DIGEST_VERSION;
   readonly requestFingerprint: string;
-  readonly requestFingerprintVersion: typeof CREATE_ORDER_REQUEST_FINGERPRINT_VERSION;
+  readonly requestFingerprintVersion: 1 | typeof CREATE_ORDER_REQUEST_FINGERPRINT_VERSION;
   readonly requestedAmountCents: number;
   readonly payableAmountCents: number;
   readonly allocationOffsetMaximumCents: number;
+  readonly origin: OrderOrigin;
   readonly amountReuseCooldownSeconds: number;
   readonly receivedAmountCents: number | null;
   readonly currency: Currency;
@@ -311,6 +323,7 @@ export interface AdminOrderEventProjection {
 }
 
 export interface AdminOrderDetailProjection extends AdminOrderSummaryProjection {
+  readonly origin: OrderOrigin;
   readonly note: string | null;
   readonly notification: {
     readonly notifyUrl: string | null;
@@ -342,17 +355,22 @@ export interface PublicCheckoutProjection {
  * Notification target evidence has its own versioned fingerprint and is
  * checked alongside this value by the same idempotent creation transaction.
  */
-export function fingerprintCreateOrderRequest(request: CreateOrderRequest): string {
-  // Keep the v1 canonical slot named `description` so historical request
-  // fingerprints remain meaningful after the public field is renamed.
+export function fingerprintCreateOrderRequest(request: CreateOrderRequest, version: 1 | 2 = CREATE_ORDER_REQUEST_FINGERPRINT_VERSION): string {
+  // EasyPay keeps its original request identity. Native v2 distinguishes omitted TTL
+  // from explicit values independently of the site's current default.
   const description = ["present", request.product_name] as const;
   const canonicalRequest = [
     "perpay:create-order-request",
-    CREATE_ORDER_REQUEST_FINGERPRINT_VERSION,
+    version,
     ["idempotency_key", request.idempotency_key],
     ["merchant_order_no", request.merchant_order_no],
     ["amount_cents", request.amount_cents],
     ["description", description],
+    ...(version === 2 ? [
+      ["channel", request.channel ?? "alipay"],
+      ["expires_in_seconds", request.expires_in_seconds ?? null],
+      ["metadata", Object.keys(request.metadata ?? {}).sort().map(key => [key, request.metadata![key]])],
+    ] : []),
   ] as const;
 
   return createHash("sha256").update(JSON.stringify(canonicalRequest), "utf8").digest("hex");

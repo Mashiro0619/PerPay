@@ -2,7 +2,7 @@ import {
   assessWebhookAck,
   decodeWebhookResponseBody,
   parseRetryAfterMilliseconds,
-  webhookSignature,
+  webhookHeaders,
   type WebhookDelivery,
 } from "./model.ts";
 import {
@@ -19,6 +19,8 @@ import { isEpaySuccessAck } from "../epay/protocol.ts";
 
 export interface WebhookDeliveryConfig {
   readonly secret: string;
+  readonly previous?: { keyId: string; secret: string; expiresAt: number } | null;
+  readonly stillCurrent?: () => boolean;
   readonly timeoutMilliseconds: number;
   readonly maximumAttempts: number;
   readonly retryBaseMilliseconds: number;
@@ -229,20 +231,23 @@ export class WebhookDeliveryService {
     if (claimed.preparationError) {
       throw new WebhookTransportError({ code: claimed.preparationError, message: "历史通知地址不符合当前易支付参数要求，停止投递", retryable: false, beforeSend: true });
     }
-    const beforeSend =
-      claimed.event.eventType === "PAYMENT_CONFIRMED" && this.#store.canDeliver
-        ? () => {
-            if (!this.#store.canDeliver!(claimed.event.eventId)) {
-              throw new WebhookTransportError({
-                code: "payment_confirmation_revoked",
-                message: "原付款确认已撤销，停止投递成功通知",
-                retryable: false,
-                beforeSend: true,
-              });
-            }
-          }
-        : undefined;
-    beforeSend?.();
+    const native = !claimed.attempt.protocol || claimed.attempt.protocol === "native";
+    const previous = native && claimed.attempt.previousKeyId ? this.#config.previous : null;
+    const beforeSend = () => {
+      if (claimed.event.eventType === "PAYMENT_CONFIRMED" && this.#store.canDeliver &&
+          !this.#store.canDeliver(claimed.event.eventId)) {
+        throw new WebhookTransportError({ code: "payment_confirmation_revoked",
+          message: "原付款确认已撤销，停止投递成功通知", retryable: false, beforeSend: true });
+      }
+      // DNS can outlast a rotation or a grace period. Reclaim with fresh credentials
+      // instead of sending signatures different from the recorded attempt.
+      if (this.#config.stillCurrent?.() === false || (native && claimed.attempt.previousKeyId &&
+          (!previous || previous.keyId !== claimed.attempt.previousKeyId || previous.expiresAt <= this.#clock()))) {
+        throw new WebhookTransportError({ code: "transport_cancelled",
+          message: "通知配置或签名密钥已变化，将重新投递", retryable: true, beforeSend: true });
+      }
+    };
+    beforeSend();
     if (claimed.attempt.protocol && claimed.attempt.protocol !== "native") {
       if (!this.#transport.get || !claimed.attempt.requestUrl) {
         throw new WebhookTransportError({ code: "webhook_target_invalid", message: "易支付通知传输未配置", retryable: false, beforeSend: true });
@@ -251,26 +256,14 @@ export class WebhookDeliveryService {
         timeoutMilliseconds: this.#config.timeoutMilliseconds, signal, beforeSend });
     }
     const body = Buffer.from(claimed.event.payloadJson, "utf8");
-    const timestamp = claimed.attempt.requestTimestamp;
-    const signature = webhookSignature({
-      secret: this.#config.secret,
-      keyId: claimed.key.keyId,
-      timestamp,
+    const headers = webhookHeaders({
+      siteId: claimed.target.apiClientId,
+      timestamp: Math.floor(claimed.attempt.requestTimestamp / 1000),
       deliveryId: claimed.delivery.deliveryId,
       eventId: claimed.event.eventId,
       attemptNumber: claimed.attempt.attemptNumber,
       body,
-    });
-    const headers = {
-      "x-perpay-webhook-version": "1",
-      "x-perpay-webhook-key-id": claimed.key.keyId,
-      "x-perpay-webhook-timestamp": String(timestamp),
-      "x-perpay-webhook-delivery-id": claimed.delivery.deliveryId,
-      "x-perpay-webhook-event-id": claimed.event.eventId,
-      "x-perpay-webhook-attempt": String(claimed.attempt.attemptNumber),
-      "x-perpay-webhook-signature": signature,
-    } as const;
-
+    }, this.#config.secret, previous?.secret);
 
     return this.#transport.post({ targetUrl: claimed.target.targetUrl, body, headers,
       timeoutMilliseconds: this.#config.timeoutMilliseconds, signal, beforeSend });

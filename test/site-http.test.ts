@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { describe, it } from "node:test";
 import { createApp } from "../src/http/app.ts";
-import { signApiRequest } from "../src/security/api-signature.ts";
+import { signFixtureRequest } from "./native-requests.ts";
 import { createOrderRequestSchema } from "../src/orders/model.ts";
 import { HTTP_TEST_ADMIN_PASSWORD } from "./http-fixture.ts";
 import { createSitePaymentFixture } from "./site-payment-fixture.ts";
@@ -16,8 +16,8 @@ async function fixture() {
   return { ...f, app, session, headers };
 }
 function apiHeaders(clientId: string, secret: string, target: string) {
-  const signed = signApiRequest({ clientId, secret: Buffer.from(secret, "base64url"), method: "GET", target, body: Buffer.alloc(0), timestamp: String(Math.floor(Date.now() / 1000)), nonce: randomBytes(32).toString("base64url") });
-  return { "x-perpay-signature-version": signed.version, "x-perpay-client-id": signed.clientId, "x-perpay-timestamp": signed.timestamp, "x-perpay-nonce": signed.nonce, "x-perpay-signature": signed.signature };
+  const signed = signFixtureRequest({ clientId, secret: secret, method: "GET", target, body: Buffer.alloc(0), timestamp: String(Math.floor(Date.now() / 1000)), nonce: randomBytes(32).toString("base64url") });
+  return { "x-perpay-key-id": signed.keyId, "x-perpay-client-id": signed.clientId, "x-perpay-timestamp": signed.timestamp, "x-perpay-nonce": signed.nonce, "x-perpay-signature": signed.signature };
 }
 describe("business website HTTP boundaries", () => {
   it("creates and replays a custom case-sensitive ID through the normal administrator and signed API routes", async () => {
@@ -50,7 +50,7 @@ describe("business website HTTP boundaries", () => {
       const order = f.orders.forSite(input.client_id).create(createOrderRequestSchema.parse({
         merchant_order_no: "custom-identity", idempotency_key: "custom-identity", amount_cents: 100, product_name: "自定义网站订单",
       })).order;
-      const target = "/api/v1/orders/" + order.orderId;
+      const target = "/api/v2/orders/" + order.orderId;
       const read = await f.app.request(target, { headers: apiHeaders(input.client_id, key.secret, target) });
       assert.equal(read.status, 200);
       assert.equal((await read.json() as { data: { order_id: string } }).data.order_id, order.orderId);
@@ -163,12 +163,12 @@ describe("business website HTTP boundaries", () => {
       const request = createOrderRequestSchema.parse({ merchant_order_no: "same", idempotency_key: "same", amount_cents: 10000, product_name: "HTTP" });
       const oa = f.orders.forSite(a.clientId).create(request).order;
       const ob = f.orders.forSite(b.clientId).create(request).order;
-      const aPath = "/api/v1/orders/" + oa.orderId, bPath = "/api/v1/orders/" + ob.orderId;
+      const aPath = "/api/v2/orders/" + oa.orderId, bPath = "/api/v2/orders/" + ob.orderId;
       assert.equal((await f.app.request(aPath, { headers: apiHeaders(a.clientId, ka.secret, aPath) })).status, 200);
       assert.equal((await f.app.request(bPath, { headers: apiHeaders(a.clientId, ka.secret, bPath) })).status, 404);
       assert.equal((await f.app.request(bPath, { headers: apiHeaders(b.clientId, ka.secret, bPath) })).status, 401);
       assert.equal((await f.app.request(bPath, { headers: apiHeaders(b.clientId, kb.secret, bPath) })).status, 200);
-      const target = "/api/v1/orders/by-merchant-no/same";
+      const target = "/api/v2/orders/by-merchant-no/same";
       const result = await f.app.request(target, { headers: apiHeaders(b.clientId, kb.secret, target) });
       assert.equal((await result.json() as { data: { order_id: string } }).data.order_id, ob.orderId);
       const adminTarget = "/api/admin/v1/orders/by-merchant-no/same";
@@ -183,11 +183,11 @@ describe("business website HTTP boundaries", () => {
     const f = await fixture();
     try {
       const a = f.createSite("A"); const key = f.sites.rotateSecret(a.clientId, "api_secret", 0, { actorId: "admin" });
-      const target = "/api/v1/system/status";
+      const target = "/api/v2/system/status";
       const response = await f.app.request(target, { headers: apiHeaders(a.clientId, key.secret, target) });
       assert.equal(response.status, 200);
       const body = await response.json() as { data: Record<string, unknown> };
-      assert.deepEqual(Object.keys(body.data).sort(), ["accepting_orders", "client_id", "code", "notifications_enabled", "site_id", "status"]);
+      assert.deepEqual(Object.keys(body.data).sort(), ["accepting_orders", "channels", "client_id", "code", "notifications_enabled", "order_ttl_seconds", "site_id", "status"]);
       assert.equal(body.data.client_id, a.clientId);
       assert.equal(body.data.site_id, a.clientId);
     } finally { f.close(); }
@@ -202,7 +202,7 @@ describe("business website HTTP boundaries", () => {
       const demo = createApp({ ...f, startedAt: new Date(), demoMode: true });
       assert.equal((await demo.request(path, { method: "DELETE", headers: f.headers, body: JSON.stringify({ revision: 1 }) })).status, 403);
       assert.equal((await f.app.request(path, { method: "DELETE", headers: f.headers, body: JSON.stringify({ revision: 1 }) })).status, 204);
-      const target = "/api/v1/system/status";
+      const target = "/api/v2/system/status";
       assert.equal((await f.app.request(target, { headers: apiHeaders(a.clientId, key.secret, target) })).status, 401);
     } finally { f.close(); }
   });

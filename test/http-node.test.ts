@@ -9,7 +9,7 @@ import { describe, it } from "node:test";
 import { serve, type ServerType } from "@hono/node-server";
 
 import { createApp } from "../src/http/app.ts";
-import { signApiRequest } from "../src/security/api-signature.ts";
+import { signFixtureRequest } from "./native-requests.ts";
 import {
   createConfiguredHttpServices,
 } from "./http-fixture.ts";
@@ -54,23 +54,23 @@ describe("Node HTTP adapter boundaries", () => {
     try {
       const timestamp = String(Math.floor(Date.now() / 1000));
       const acceptedHeaders = signedHeaders(
-        "/api/v1/system/status",
+        "/api/v2/system/status",
         timestamp,
         Buffer.alloc(32, 1).toString("base64url"),
       );
       const accepted = await request(test.address, {
-        path: "/api/v1/system/status",
+        path: "/api/v2/system/status",
         headers: acceptedHeaders,
       });
       assert.equal(accepted.status, 200);
 
       const normalizedHeaders = signedHeaders(
-        "/api/v1/system/status",
+        "/api/v2/system/status",
         timestamp,
         Buffer.alloc(32, 2).toString("base64url"),
       );
       const dotSegment = await request(test.address, {
-        path: "/api/v1/ignored/../system/status",
+        path: "/api/v2/ignored/../system/status",
         headers: normalizedHeaders,
       });
       assert.equal(dotSegment.status, 401);
@@ -197,8 +197,8 @@ describe("Node HTTP adapter boundaries", () => {
 });
 
 function signedHeaders(target: string, timestamp: string, nonce: string): Record<string, string> {
-  const signed = signApiRequest({
-    secret: Buffer.from(apiSecret, "base64url"),
+  const signed = signFixtureRequest({
+    secret: apiSecret,
     method: "GET",
     target,
     body: Buffer.alloc(0),
@@ -207,7 +207,7 @@ function signedHeaders(target: string, timestamp: string, nonce: string): Record
     nonce,
   });
   return {
-    "x-perpay-signature-version": signed.version,
+    "x-perpay-key-id": signed.keyId,
     "x-perpay-client-id": signed.clientId,
     "x-perpay-timestamp": signed.timestamp,
     "x-perpay-nonce": signed.nonce,

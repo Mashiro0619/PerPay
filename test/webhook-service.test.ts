@@ -34,7 +34,7 @@ const PAYLOAD_JSON = JSON.stringify({
   event_type: "payment.succeeded",
   order_id: ORDER_ID,
 });
-const WEBHOOK_SECRET = Buffer.alloc(32, 0x5a).toString("base64url");
+const WEBHOOK_SECRET = "pp_wh_" + Buffer.alloc(32, 0x5a).toString("base64url");
 
 const config: WebhookDeliveryConfig = Object.freeze({
   secret: WEBHOOK_SECRET,
@@ -106,9 +106,8 @@ describe("WebhookDeliveryService", () => {
     assert.equal(sent.timeoutMilliseconds, 5_000);
     assert.equal(sent.signal, abortController.signal);
     assert.deepEqual(sent.headers, {
-      "x-perpay-webhook-version": "1",
-      "x-perpay-webhook-key-id": KEY_ID,
-      "x-perpay-webhook-timestamp": String(REQUEST_TIMESTAMP),
+      "x-perpay-webhook-site-id": "default",
+      "x-perpay-webhook-timestamp": String(REQUEST_TIMESTAMP / 1000),
       "x-perpay-webhook-delivery-id": DELIVERY_ID,
       "x-perpay-webhook-event-id": EVENT_ID,
       "x-perpay-webhook-attempt": "1",
@@ -162,13 +161,13 @@ describe("WebhookDeliveryService", () => {
         name: "event mismatch",
         response: response({ body: ackBody({ event_id: OTHER_EVENT_ID }) }),
         outcome: "RETRYABLE_FAILURE",
-        code: "ack_event_mismatch",
+        code: "ack_shape_invalid",
       },
       {
         name: "delivery mismatch",
         response: response({ body: ackBody({ delivery_id: OTHER_DELIVERY_ID }) }),
         outcome: "RETRYABLE_FAILURE",
-        code: "ack_delivery_mismatch",
+        code: "ack_shape_invalid",
       },
       {
         name: "corrupt or unsupported content encoding",
@@ -422,7 +421,7 @@ function claimedAttempt(): ClaimedWebhookAttempt {
       targetId: TARGET_ID,
       orderId: ORDER_ID,
       apiClientId: "default",
-      format: "NATIVE_JSON_V1",
+      format: "NATIVE_JSON_V2",
       targetUrl: "https://hooks.example.test/receive?tenant=personal",
       allowedOrigin: "https://hooks.example.test",
       urlFingerprint: "f".repeat(64),
@@ -477,10 +476,7 @@ function ackBody(
   overrides: Readonly<Record<string, unknown>> = {},
 ): Buffer {
   return Buffer.from(JSON.stringify({
-    schema: "perpay:webhook-ack:v1",
     ack: true,
-    event_id: EVENT_ID,
-    delivery_id: DELIVERY_ID,
     ...overrides,
   }), "utf8");
 }
@@ -488,15 +484,15 @@ function ackBody(
 function expectedSignature(body: Buffer): string {
   const bodyFingerprint = createHash("sha256").update(body).digest("hex");
   const canonical = [
-    "perpay:webhook:v1",
-    KEY_ID,
-    String(REQUEST_TIMESTAMP),
+    "perpay:webhook:v2",
+    "default",
+    String(REQUEST_TIMESTAMP / 1000),
     DELIVERY_ID,
     EVENT_ID,
     "1",
     bodyFingerprint,
   ].join("\n");
-  return `v1=${createHmac("sha256", Buffer.from(WEBHOOK_SECRET, "base64url"))
+  return `v2=${createHmac("sha256", WEBHOOK_SECRET)
     .update(canonical, "utf8")
     .digest("hex")}`;
 }

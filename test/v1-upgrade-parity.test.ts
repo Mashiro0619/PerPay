@@ -17,7 +17,7 @@ import {
   V51_SCHEMA_CATALOG_SHA256,
   V52_SCHEMA_CATALOG_SHA256,
 } from "../src/database/legacy-manifest.ts";
-import { BASELINE_V54_MIGRATION } from "../src/database/migrations.ts";
+import { BASELINE_V55_MIGRATION } from "../src/database/migrations.ts";
 import {
   conflictFingerprint,
   normalizeProviderIdentity,
@@ -29,10 +29,13 @@ import {
 } from "../src/ledger/model.ts";
 import { OrderStore } from "../src/database/order-store.ts";
 import { fingerprintCollectionCodeProfile } from "../src/orders/collection-profile.ts";
+import { deriveCheckoutToken, digestCheckoutToken } from "../src/orders/checkout-token.ts";
 import {
   createOrderRequestSchema,
   digestIdempotencyKey,
   fingerprintCreateOrderRequest,
+  fingerprintOrderNote,
+  orderEventDetailsFingerprint,
 } from "../src/orders/model.ts";
 import { ReconciliationStore } from "../src/reconciliation/store.ts";
 import { RuntimeSettingsStore } from "../src/settings/store.ts";
@@ -40,6 +43,7 @@ import { SiteStore } from "../src/sites/store.ts";
 import { DATABASE_COMPATIBILITY } from "../src/version.ts";
 import {
   APP_LEASE_DDL,
+  advanceV1Fixture,
   createUnsupportedPreV1Database,
   createV1Database,
 } from "./v1-schema-fixture.ts";
@@ -235,18 +239,34 @@ function seedPopulatedV1Database(databasePath: string, schemaVersion: 51 | 52) {
       amount_cents: 1_000,
       product_name: "升级校验商品",
     });
-    const createdOrder = orders.createOrder({
-      apiClientId: site.clientId,
-      collectionProfileIds: [synced.profile.profileId],
-      request: orderReq,
-      idempotencyKeyDigest: digestIdempotencyKey(site.clientId, orderReq.idempotency_key),
-      requestFingerprint: fingerprintCreateOrderRequest(orderReq),
-      ttlMilliseconds: 300_000,
-      amountOffsetMaximumCents: 99,
-    });
-    assert.equal(createdOrder.kind, "created");
-    if (createdOrder.kind !== "created") throw new Error("order creation failed");
-    const order = createdOrder.aggregate.order;
+    // Seed the released order shape without asking the v55 store to write into a retired schema.
+    const order = { orderId: randomUUID(), payableAmountCents: orderReq.amount_cents + 1 };
+    const checkoutId = randomUUID(), createdAt = now + 10;
+    const checkoutKey = connection.prepare("SELECT key_material FROM checkout_token_keys WHERE key_version=1").get()!;
+    connection.prepare(`INSERT INTO payment_orders (
+      order_id, api_client_id, alipay_account_id, merchant_order_no, idempotency_key_digest,
+      idempotency_key_digest_version, request_fingerprint, request_fingerprint_version,
+      requested_amount_cents, payable_amount_cents, allocation_offset_max_cents, currency,
+      product_name, note_fingerprint, note_fingerprint_version, collection_profile_id,
+      checkout_status, payment_status, refund_status, payment_basis, eligible_from, created_at, expires_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, 1, ?, 1, ?, ?, 99, 'CNY', ?, ?, 1, ?, 'OPEN', 'UNPAID', 'NONE', 'NONE', ?, ?, ?, ?)`)
+      .run(order.orderId, site.clientId, account.id, orderReq.merchant_order_no,
+        digestIdempotencyKey(site.clientId, orderReq.idempotency_key), fingerprintCreateOrderRequest(orderReq, 1),
+        orderReq.amount_cents, order.payableAmountCents, orderReq.product_name, fingerprintOrderNote(null),
+        synced.profile.profileId, createdAt, createdAt, createdAt + 300_000, createdAt);
+    connection.prepare(`INSERT INTO checkout_sessions
+      (checkout_id,order_id,token_digest,token_key_version,terminal_observation_milliseconds)
+      VALUES (?, ?, ?, 1, 86400000)`)
+      .run(checkoutId, order.orderId, digestCheckoutToken(deriveCheckoutToken(checkoutKey.key_material as Uint8Array, checkoutId)));
+    connection.prepare(`INSERT INTO amount_slots
+      (slot_id,order_id,alipay_account_id,collection_profile_id,payable_amount_cents,generation,occupied_from)
+      VALUES (?, ?, ?, ?, ?, 1, ?)`).run(randomUUID(), order.orderId, account.id, synced.profile.profileId,
+      order.payableAmountCents, createdAt);
+    const details = JSON.stringify({ amount_offset_cents: 1, slot_generation: 1 });
+    connection.prepare(`INSERT INTO order_events
+      (event_id,order_id,sequence,event_type,occurred_at,details_json,details_fingerprint)
+      VALUES (?, ?, 1, 'CREATED', ?, ?, ?)`)
+      .run(randomUUID(), order.orderId, createdAt, details, orderEventDetailsFingerprint(details));
 
     // 5. Populate v1 ledger rows WITH raw HTTP bodies, compressed ledger_evidence_payloads,
     //    AND pruned observation_sequence gap (seq = 5, deleted_observations = 4)
@@ -521,11 +541,13 @@ describe("PerPay v1.0.0 / v1.1.0 upgrade parity and pre-v1.0.0 rejection", () =>
   for (const startVersion of [51, 52] as const) {
     const releaseLabel = startVersion === 51 ? "v1.0.0" : "v1.1.0";
 
-    it(`verifies read-only ${releaseLabel} (v${startVersion}) backup and upgrades in place to byte-identical v54 baseline`, async () => {
+    it(`verifies read-only ${releaseLabel} (v${startVersion}) backup through v54 and upgrades to byte-identical v55 baseline`, async () => {
       const directory = mkdtempSync(join(tmpdir(), `perpay-upgrade-v${startVersion}-`));
       const databasePath = join(directory, "perpay.sqlite3");
       try {
         const seeded = seedPopulatedV1Database(databasePath, startVersion);
+        const bridge = new DatabaseSync(databasePath);
+        try { advanceV1Fixture(bridge); } finally { bridge.close(); }
         const rawBeforeBytes = readFileSync(databasePath);
 
         // 1. Read-only backup inspection must pass without touching a single byte.
@@ -546,18 +568,18 @@ describe("PerPay v1.0.0 / v1.1.0 upgrade parity and pre-v1.0.0 rejection", () =>
         // 2. In-place upgrade via AppDatabase.open()
         const upgraded = await AppDatabase.open(databasePath, { masterKey: MASTER_KEY });
         try {
-          const backupPath = `${databasePath}.pre-migration-v${startVersion}-to-v${DATABASE_COMPATIBILITY.maximum}.sqlite3`;
+          const backupPath = `${databasePath}.pre-migration-v54-to-v${DATABASE_COMPATIBILITY.maximum}.sqlite3`;
           assert.equal(existsSync(backupPath), true);
           assert.equal(upgraded.integrityCheck().ok, true);
 
-          // 3. Verify 100% byte-identical sqlite_schema catalog vs fresh BASELINE_V54_SQL
+          // 3. Verify 100% byte-identical sqlite_schema catalog vs fresh BASELINE_V55_SQL
           const fresh = new DatabaseSync(":memory:", {
             enableForeignKeyConstraints: true,
             readBigInts: true,
           });
           try {
             fresh.exec(APP_LEASE_DDL);
-            fresh.exec(BASELINE_V54_MIGRATION.sql);
+            fresh.exec(BASELINE_V55_MIGRATION.sql);
             assert.equal(upgraded.read(schemaCatalog), schemaCatalog(fresh));
           } finally {
             fresh.close();
@@ -567,7 +589,7 @@ describe("PerPay v1.0.0 / v1.1.0 upgrade parity and pre-v1.0.0 rejection", () =>
           upgraded.read((db) => {
             assert.equal(
               Number((db.prepare("SELECT COUNT(*) AS c FROM schema_migrations").get() as { c: bigint }).c),
-              54,
+              55,
             );
             assert.equal(
               (db.prepare("SELECT value FROM system_metadata WHERE key = 'legacy_history_archived'").get() as { value: string } | undefined)?.value,
@@ -630,12 +652,16 @@ describe("PerPay v1.0.0 / v1.1.0 upgrade parity and pre-v1.0.0 rejection", () =>
     });
   }
 
-  for (const legacyVersion of [38, 50] as const) {
-    it(`rejects direct upgrade from pre-v1.0.0 schema v${legacyVersion} without modifying the database`, async () => {
+  for (const legacyVersion of [38, 50, 51, 52, 53] as const) {
+    it(`rejects direct upgrade from schema v${legacyVersion} without modifying the database`, async () => {
       const directory = mkdtempSync(join(tmpdir(), `perpay-reject-v${legacyVersion}-`));
       const databasePath = join(directory, "perpay.sqlite3");
       try {
-        createUnsupportedPreV1Database(databasePath, legacyVersion, "DELETE");
+        if (legacyVersion === 38 || legacyVersion === 50) {
+          createUnsupportedPreV1Database(databasePath, legacyVersion, "DELETE");
+        } else {
+          createV1Database(databasePath, { schemaVersion: legacyVersion, journalMode: "DELETE" }).owner.close();
+        }
         const beforeIntegrity = new DatabaseSync(databasePath, { readOnly: true, readBigInts: true });
         try {
           assert.equal(inspectDatabaseIntegrity(beforeIntegrity).ok, false);
@@ -644,7 +670,7 @@ describe("PerPay v1.0.0 / v1.1.0 upgrade parity and pre-v1.0.0 rejection", () =>
         }
         await assert.rejects(
           () => AppDatabase.open(databasePath, { masterKey: MASTER_KEY }),
-          new RegExp(`不支持从早期版本数据库 \\(v${legacyVersion}\\) 直接升级，请先升级至 PerPay v1\\.1\\.0 后再升级当前版本。`, "u"),
+          new RegExp(`不支持从早期版本数据库 \\(v${legacyVersion}\\) 直接升级，请先升级至 PerPay v1\\.2\\.0 后再升级当前版本。`, "u"),
         );
         const after = new DatabaseSync(databasePath, { readOnly: true, readBigInts: true });
         try {

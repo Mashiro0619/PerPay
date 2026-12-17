@@ -18,7 +18,7 @@ export const LIVE_NOTIFICATION_TARGET = `NOT EXISTS (
 /** Called inside the settlement transaction. Delivery itself runs after commit. */
 export function enqueueFirstDelivery(db: DatabaseSync, orderId: string, eventId: string, confirmed: boolean, now: number): void {
   const target = db.prepare(`SELECT target_id, created_at FROM webhook_targets AS target
-    WHERE target.order_id = ? AND (? OR target.target_format = 'NATIVE_JSON_V1')
+    WHERE target.order_id = ? AND (? OR target.target_format = 'NATIVE_JSON_V2')
       AND ${LIVE_NOTIFICATION_TARGET}`).get(orderId, confirmed ? 1 : 0) as { target_id: string; created_at: number | bigint } | undefined;
   if (!target) return;
   const createdAt = Math.max(now, Number(target.created_at));

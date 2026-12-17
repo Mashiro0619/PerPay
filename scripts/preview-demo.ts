@@ -38,6 +38,7 @@ import { seedCurrentLedgerSourceCopies, seedHistoricalLedgerSource } from "./pre
 import { previewDescription, previewLedgerNumber, previewOrderNumber, previewPayer, previewProductName, previewTradeNumber } from "./preview-identities.ts";
 
 export const DEMO_QR_TEXT = "PerPay documentation demo - NOT A PAYMENT CODE";
+const NATIVE_ACK = JSON.stringify({ ack: true });
 const DAY = 86_400_000;
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -207,9 +208,7 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
       const claim = webhooks.claimNext({ clientId, siteRevision: sites.get(clientId)!.revision, now, leaseMilliseconds: 30_000, maximumAttempts });
       if (!claim) return false;
       if (expectedOrderId !== undefined) assert.equal(claim.event.orderId, expectedOrderId, "Demo notification must belong to the intended order");
-      const body = Buffer.from(JSON.stringify(outcome === "ACKNOWLEDGED" ? {
-        schema: "perpay:webhook-ack:v1", ack: true, event_id: claim.event.eventId, delivery_id: claim.delivery.deliveryId,
-      } : { error: "synthetic_receiver_failure" }));
+      const body = Buffer.from(outcome === "ACKNOWLEDGED" ? NATIVE_ACK : JSON.stringify({ error: "synthetic_receiver_failure" }));
       const httpStatus = outcome === "ACKNOWLEDGED" ? 200 : outcome === "PERMANENT_FAILURE" ? 410 : 503;
       const ack = assessWebhookAck({ status: httpStatus, contentType: "application/json", contentEncoding: null,
         body, eventId: claim.event.eventId, deliveryId: claim.delivery.deliveryId });
@@ -422,7 +421,7 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
     for (const [offset, count, durationMs] of [[10_000, 17, 320], [35_000, 1, 40]] as const) {
       activity.record({ action: "http.request", sourceType: "HTTP", actorType: "API_CLIENT", actorId: demoSites[0]!.clientId,
         siteId: demoSites[0]!.clientId, siteName: demoSites[0]!.configuration.name, sourceAddress: "203.0.113.12", userAgent: "PerPayDemo/1.0",
-        httpMethod: "GET", route: "/api/v1/orders/:orderId", httpStatus: 200, aggregate: true, count, durationMs, occurredAt: sampleMinute + offset });
+        httpMethod: "GET", route: "/api/v2/orders/:orderId", httpStatus: 200, aggregate: true, count, durationMs, occurredAt: sampleMinute + offset });
     }
     activity.record({ action: "http.request", sourceType: "HTTP", actorType: "ANONYMOUS", outcome: "FAILURE",
       sourceAddress: "198.51.100.28", userAgent: "PerPayDemo/1.0 curl/8.12.0", httpMethod: "GET", route: "/api/public/v1/checkouts/:token",
@@ -517,12 +516,7 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
           });
           const site = currentSites.get(claimed.target.apiClientId);
           const policy = site?.configuration.policy.notification_delivery;
-          const ackBody = Buffer.from(
-            claimed.attempt.protocol && claimed.attempt.protocol !== "native"
-              ? "success"
-              : JSON.stringify({ ack: "acknowledged", event_id: claimed.event.eventId, delivery_id: claimed.delivery.deliveryId }),
-            "utf8",
-          );
+          const ackBody = Buffer.from(claimed.attempt.protocol && claimed.attempt.protocol !== "native" ? "success" : NATIVE_ACK);
           const timer = setTimeout(() => {
             pendingRetryTimers.delete(timer);
             try {

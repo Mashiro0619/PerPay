@@ -234,20 +234,20 @@ describe("database recovery boundaries", () => {
   it("replaces one stable pre-migration backup instead of accumulating on restart failure", async () => {
     await withDirectory("perpay-migration-retry-", async (directory) => {
       const databasePath = join(directory, "database.sqlite3");
-      createV1Database(databasePath, { schemaVersion: 51 }).owner.close();
-      const migration = UPGRADE_MIGRATIONS.find((item) => item.version === 53) as { sql: string };
+      createV1Database(databasePath, { schemaVersion: 54 }).owner.close();
+      const migration = UPGRADE_MIGRATIONS.find((item) => item.version === 55) as { sql: string };
       const originalSql = migration.sql;
       migration.sql = `${originalSql}\nTHIS IS NOT VALID SQL;`;
       try {
-        await assert.rejects(() => AppDatabase.open(databasePath), /database migration 53/);
-        await assert.rejects(() => AppDatabase.open(databasePath), /database migration 53/);
+        await assert.rejects(() => AppDatabase.open(databasePath), /database migration 55/);
+        await assert.rejects(() => AppDatabase.open(databasePath), /database migration 55/);
       } finally {
         migration.sql = originalSql;
       }
 
       assert.deepEqual(
         readdirSync(directory).filter((name) => name.includes("pre-migration")),
-        [`database.sqlite3.pre-migration-v51-to-v${DATABASE_COMPATIBILITY.maximum}.sqlite3`],
+        [`database.sqlite3.pre-migration-v54-to-v${DATABASE_COMPATIBILITY.maximum}.sqlite3`],
       );
     });
   });
@@ -256,7 +256,7 @@ describe("database recovery boundaries", () => {
     for (const failingDirectorySync of [1, 2]) {
       await withDirectory(`perpay-migration-fsync-${failingDirectorySync}-`, async (directory) => {
         const databasePath = join(directory, "database.sqlite3");
-        createV1Database(databasePath, { schemaVersion: 51 }).owner.close();
+        createV1Database(databasePath, { schemaVersion: 54 }).owner.close();
 
         const originalFsyncSync = fs.fsyncSync;
         let directorySyncs = 0;
@@ -288,7 +288,7 @@ describe("database recovery boundaries", () => {
             Number((unchanged.prepare(
               "SELECT MAX(version) AS version FROM schema_migrations",
             ).get() as { version: bigint }).version),
-            51,
+            54,
           );
           assert.equal(
             Number((unchanged.prepare(
@@ -305,7 +305,7 @@ describe("database recovery boundaries", () => {
           backupNames,
           failingDirectorySync === 1
             ? []
-            : [`database.sqlite3.pre-migration-v51-to-v${DATABASE_COMPATIBILITY.maximum}.sqlite3`],
+            : [`database.sqlite3.pre-migration-v54-to-v${DATABASE_COMPATIBILITY.maximum}.sqlite3`],
         );
       });
     }

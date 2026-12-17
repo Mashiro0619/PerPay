@@ -11,7 +11,7 @@ import { LedgerIngestService } from "../src/ledger/service.ts";
 import { readLedgerFailureDiagnostic, type LedgerDiagnostics } from "../src/ledger/diagnostics.ts";
 import type { AccountLogDetail, AccountLogPage, AccountLogPageRequest } from "../src/infrastructure/alipay/types.ts";
 import { createApp } from "../src/http/app.ts";
-import { signApiRequest } from "../src/security/api-signature.ts";
+import { signFixtureRequest } from "./native-requests.ts";
 import { createConfiguredHttpServices, HTTP_TEST_ADMIN_PASSWORD } from "./http-fixture.ts";
 
 const NOW = Date.parse("2026-08-14T12:00:00+08:00");
@@ -122,9 +122,9 @@ describe("persisted ingestion diagnostics", () => {
       inFlight = false; state = "stopped"; assert.equal((await diagnostics()).next_retry_at, null);
       state = "degraded"; transitioning = true; assert.equal((await diagnostics()).next_retry_at, null);
       transitioning = false; planned = null; assert.equal((await diagnostics()).next_retry_at, null);
-      const target = "/api/v1/system/status";
-      const signed = signApiRequest({ secret, method: "GET", target, body: Buffer.alloc(0), clientId: "default", timestamp: String(Math.floor(Date.now() / 1000)), nonce: Buffer.alloc(32, 11).toString("base64url") });
-      const merchant = await app.request(target, { headers: { "x-perpay-signature-version": signed.version, "x-perpay-client-id": signed.clientId, "x-perpay-timestamp": signed.timestamp, "x-perpay-nonce": signed.nonce, "x-perpay-signature": signed.signature } });
+      const target = "/api/v2/system/status";
+      const signed = signFixtureRequest({ secret, method: "GET", target, body: Buffer.alloc(0), clientId: "default", timestamp: String(Math.floor(Date.now() / 1000)), nonce: Buffer.alloc(32, 11).toString("base64url") });
+      const merchant = await app.request(target, { headers: { "x-perpay-key-id": signed.keyId, "x-perpay-client-id": signed.clientId, "x-perpay-timestamp": signed.timestamp, "x-perpay-nonce": signed.nonce, "x-perpay-signature": signed.signature } });
       assert.equal(merchant.status, 200); assert.doesNotMatch(await merchant.text(), /diagnostics|event_outside_window|ingest_segment_id/);
       assert.doesNotMatch(await (await app.request("/healthz")).text(), /diagnostics|ingest_segment_id/);
       const connection = services.database.read(c => c); const prepare = connection.prepare.bind(connection);

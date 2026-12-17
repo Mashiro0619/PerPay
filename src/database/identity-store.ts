@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { API_NONCE_PATTERN } from "../security/api-signature.ts";
 import type { DatabaseSync } from "node:sqlite";
 
 import type { AppDatabase } from "./database.ts";
@@ -678,12 +679,8 @@ export class IdentityTransaction extends IdentityReadTransaction {
       requestTimestamp < 1 ||
       !Number.isSafeInteger(now) ||
       now < 0 ||
-      !/^[A-Za-z0-9_-]{43}$/.test(nonce)
+      !API_NONCE_PATTERN.test(nonce)
     ) {
-      return "credential_mismatch";
-    }
-    const decodedNonce = Buffer.from(nonce, "base64url");
-    if (decodedNonce.byteLength !== 32 || decodedNonce.toString("base64url") !== nonce) {
       return "credential_mismatch";
     }
     const nowSeconds = Math.floor(now / 1000);
@@ -696,7 +693,12 @@ export class IdentityTransaction extends IdentityReadTransaction {
       client.keyVersion !== expectedKeyVersion ||
       client.secretFingerprint !== expectedSecretFingerprint
     ) {
-      return "credential_mismatch";
+      // A request read under the previous key may finish during rotation. Re-check
+      // key identity and expiry while holding the same write lock as nonce insertion.
+      if (!this.connection.prepare(
+        `SELECT 1 FROM site_secret_grace WHERE client_id=? AND secret_name='api_secret'
+          AND key_version=? AND secret_fingerprint=? AND expires_at > ?`,
+      ).get(clientId, expectedKeyVersion, expectedSecretFingerprint, now)) return "credential_mismatch";
     }
     this.connection
       .prepare(
@@ -711,11 +713,11 @@ export class IdentityTransaction extends IdentityReadTransaction {
         `INSERT INTO api_nonces(
            client_id, key_version, nonce, request_timestamp_seconds, expires_at, created_at
          ) VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(client_id, key_version, nonce) DO NOTHING`,
+         ON CONFLICT(client_id, nonce) DO NOTHING`,
       )
       .run(
         clientId,
-        client.keyVersion,
+        expectedKeyVersion,
         nonce,
         requestTimestamp,
         (requestTimestamp * 1000) + API_SIGNATURE_SKEW_MS + 1000,

@@ -218,7 +218,7 @@ describe("create order request model", () => {
 
 describe("create order request fingerprint", () => {
   it("is versioned, stable, and independent of object insertion order", () => {
-    assert.equal(CREATE_ORDER_REQUEST_FINGERPRINT_VERSION, 1);
+    assert.equal(CREATE_ORDER_REQUEST_FINGERPRINT_VERSION, 2);
 
     const first = createOrderRequestSchema.parse({
       idempotency_key: "create-2026-08-subscription",
@@ -235,8 +235,9 @@ describe("create order request fingerprint", () => {
 
     const fingerprint = fingerprintCreateOrderRequest(first);
     assert.equal(fingerprint, fingerprintCreateOrderRequest(reordered));
+    assert.equal(fingerprint, "5dddb78320732eeedcbf1cda61053b6378e4ba2e6a9502eb31a38cb5ef059b90");
     assert.equal(
-      fingerprint,
+      fingerprintCreateOrderRequest(first, 1),
       "997eefe929654f217a6a7b410d4ccc12591d82ffd3d76c5f251f271d66669efc",
     );
   });

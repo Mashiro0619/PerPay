@@ -10,6 +10,7 @@ import {
 import {
   BASELINE_V53_MIGRATION,
   BASELINE_V54_MIGRATION,
+  BASELINE_V55_MIGRATION,
   UPGRADE_MIGRATIONS,
   migrationChecksum,
   migrations,
@@ -55,7 +56,7 @@ describe("published migration catalog", () => {
     }
     assert.deepEqual(
       UPGRADE_MIGRATIONS.map((migration) => migration.version),
-      [52, 53, 54],
+      [52, 53, 54, 55],
     );
     assert.equal(
       migrationChecksum(UPGRADE_MIGRATIONS[0]!),
@@ -65,13 +66,15 @@ describe("published migration catalog", () => {
       migrationChecksum(UPGRADE_MIGRATIONS[1]!),
       "8b01f4dc0ac1197cf98a286a11c5d7d184732afd9582240436a0edaad028d83c",
     );
-    assert.match(migrationChecksum(UPGRADE_MIGRATIONS[2]!), /^[0-9a-f]{64}$/);
+    assert.equal(migrationChecksum(UPGRADE_MIGRATIONS[2]!), "285e16e89a205ca11f932d7789d98858ca5ac57cc7303731e1709ed7920854ec");
+    assert.equal(migrationChecksum(BASELINE_V54_MIGRATION), "6d377f768ef9ed85ad371d1bc5599589d030ee8f7666ec0956c7cfaa2fd63759");
+    assert.equal(migrationChecksum(BASELINE_V53_MIGRATION), "085ebf857ea715a1d8cfeaf83e00aaec5fd9a40c857d0aea23d6762c06d1fd1e");
   });
 
-  it("keeps database compatibility pinned to v1.0.0+ (51..54)", () => {
-    assert.deepEqual(DATABASE_COMPATIBILITY, { minimum: 51, maximum: 54 });
+  it("only accepts 1.2.0 and the current schema (54..55)", () => {
+    assert.deepEqual(DATABASE_COMPATIBILITY, { minimum: 54, maximum: 55 });
     assert.equal(DATABASE_COMPATIBILITY.maximum, migrations.at(-1)?.version);
-    assert.equal(BASELINE_V54_MIGRATION.version, DATABASE_COMPATIBILITY.maximum);
+    assert.equal(BASELINE_V55_MIGRATION.version, DATABASE_COMPATIBILITY.maximum);
     assert.equal(BASELINE_V54_MIGRATION.name, "v54_baseline");
   });
 
@@ -91,7 +94,7 @@ describe("published migration catalog", () => {
             startVersion === 51 ? V51_SCHEMA_CATALOG_SHA256 : V52_SCHEMA_CATALOG_SHA256,
           );
           legacy.connection.exec("PRAGMA foreign_keys = OFF;");
-          for (const migration of UPGRADE_MIGRATIONS.filter((item) => item.version > startVersion)) {
+          for (const migration of UPGRADE_MIGRATIONS.filter((item) => item.version > startVersion && item.version <= 54)) {
             legacy.connection.exec(migration.sql);
           }
           assert.deepEqual(legacy.connection.prepare("PRAGMA foreign_key_check").all(), []);
@@ -107,7 +110,7 @@ describe("published migration catalog", () => {
         v53Baseline.exec(APP_LEASE_DDL);
         v53Baseline.exec(BASELINE_V53_MIGRATION.sql);
         v53Baseline.exec("PRAGMA foreign_keys = OFF;");
-        for (const migration of UPGRADE_MIGRATIONS.filter((item) => item.version > 53)) {
+        for (const migration of UPGRADE_MIGRATIONS.filter((item) => item.version === 54)) {
           v53Baseline.exec(migration.sql);
         }
         assert.deepEqual(v53Baseline.prepare("PRAGMA foreign_key_check").all(), []);

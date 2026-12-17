@@ -1,6 +1,8 @@
 import { HealthProbeCache } from "../infrastructure/health-probe-cache.ts";
+import { nativeEvent } from "../orders/native.ts";
+import { webhookBodyFingerprint } from "../notifications/model.ts";
 import { readAdminAccess, readRecoverableAdminAccess } from "../settings/admin-access.ts";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import {
   closeSync,
   existsSync,
@@ -24,14 +26,11 @@ import { DatabaseSync, backup as sqliteBackup } from "node:sqlite";
 import {
   BASELINE_V53_MIGRATION,
   BASELINE_V54_MIGRATION,
+  BASELINE_V55_MIGRATION,
   UPGRADE_MIGRATIONS,
   migrationChecksum,
 } from "./migrations.ts";
-import {
-  LEGACY_MIGRATIONS_V1_TO_V52,
-  V51_SCHEMA_CATALOG_SHA256,
-  V52_SCHEMA_CATALOG_SHA256,
-} from "./legacy-manifest.ts";
+import { LEGACY_MIGRATIONS_V1_TO_V52 } from "./legacy-manifest.ts";
 import { currentAuditContext, inspectAuditContexts } from "../audit/context.ts";
 import { countAdminOperationViolations } from "./admin-operation-integrity.ts";
 import { settledPaymentIdentitySql } from "../reconciliation/payment-identity.ts";
@@ -670,8 +669,8 @@ interface ExpectedMigrationEntry {
   readonly checksum: string;
 }
 
-const BASELINE_V53_CHECKSUM = migrationChecksum(BASELINE_V53_MIGRATION);
-const BASELINE_V54_CHECKSUM = migrationChecksum(BASELINE_V54_MIGRATION);
+const BASELINES = [BASELINE_V53_MIGRATION, BASELINE_V54_MIGRATION, BASELINE_V55_MIGRATION];
+const BASELINE_CHECKSUMS = new Map(BASELINES.map((entry) => [entry.name, migrationChecksum(entry)]));
 const EXPECTED_CHAIN_BY_VERSION = new Map<number, ExpectedMigrationEntry>([
   ...LEGACY_MIGRATIONS_V1_TO_V52.map((entry) => [entry.version, entry] as const),
   ...UPGRADE_MIGRATIONS.map((migration) => [
@@ -680,34 +679,13 @@ const EXPECTED_CHAIN_BY_VERSION = new Map<number, ExpectedMigrationEntry>([
   ] as const),
 ]);
 
-function isBaselineV54Rows(rows: readonly AppliedMigration[]): boolean {
-  return rows.length === 1 &&
-    rows[0]!.version === BASELINE_V54_MIGRATION.version &&
-    rows[0]!.name === BASELINE_V54_MIGRATION.name;
-}
-
-function isBaselineV53PrefixRows(rows: readonly AppliedMigration[]): boolean {
-  if (
-    rows.length === 0 ||
-    rows[0]!.version !== BASELINE_V53_MIGRATION.version ||
-    rows[0]!.name !== BASELINE_V53_MIGRATION.name
-  ) {
-    return false;
-  }
-  for (let i = 1; i < rows.length; i += 1) {
-    const row = rows[i]!;
-    const expectedVersion = BASELINE_V53_MIGRATION.version + i;
-    const expected = EXPECTED_CHAIN_BY_VERSION.get(expectedVersion);
-    if (!expected || row.version !== expectedVersion || row.name !== expected.name) {
-      return false;
-    }
-  }
-  return true;
+function expectedChecksum(row: AppliedMigration): string | undefined {
+  return BASELINE_CHECKSUMS.get(row.name) ?? EXPECTED_CHAIN_BY_VERSION.get(row.version)?.checksum;
 }
 
 function unsupportedLegacyUpgradeError(version: number): Error {
   return new Error(
-    `不支持从早期版本数据库 (v${version}) 直接升级，请先升级至 PerPay v1.1.0 后再升级当前版本。`,
+    `不支持从早期版本数据库 (v${version}) 直接升级，请先升级至 PerPay v1.2.0 后再升级当前版本。`,
   );
 }
 
@@ -735,7 +713,7 @@ async function migrate(
     throw unsupportedLegacyUpgradeError(newestAppliedBeforeMigration);
   }
 
-  // Brand-new empty database: apply consolidated v54 baseline in a single transaction.
+  // Brand-new empty database: apply consolidated v55 baseline in a single transaction.
   if (!existed && before.length === 0) {
     connection.exec(`
       CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -751,11 +729,11 @@ async function migrate(
     connection.exec("BEGIN IMMEDIATE");
     try {
       try {
-        connection.exec(BASELINE_V54_MIGRATION.sql);
-        insert.run(BASELINE_V54_MIGRATION.version, BASELINE_V54_MIGRATION.name, BASELINE_V54_CHECKSUM);
+        connection.exec(BASELINE_V55_MIGRATION.sql);
+        insert.run(BASELINE_V55_MIGRATION.version, BASELINE_V55_MIGRATION.name, BASELINE_CHECKSUMS.get(BASELINE_V55_MIGRATION.name)!);
       } catch (error) {
         throw new Error(
-          `database migration ${BASELINE_V54_MIGRATION.version} (${BASELINE_V54_MIGRATION.name}) failed`,
+          `database migration ${BASELINE_V55_MIGRATION.version} (${BASELINE_V55_MIGRATION.name}) failed`,
           { cause: error },
         );
       }
@@ -772,27 +750,10 @@ async function migrate(
   const hasChecksum = columns.some((column) => column.name === "checksum");
   const rows = readAppliedMigrations(connection, hasChecksum);
   validateAppliedMigrationNames(rows);
-  if (isBaselineV54Rows(rows)) {
-    const row = rows[0]!;
-    if (row.checksum && row.checksum !== BASELINE_V54_CHECKSUM) {
-      throw new Error(`migration checksum mismatch for ${row.version} (${row.name})`);
-    }
-    if (!row.checksum && hasChecksum) {
-      connection.prepare("UPDATE schema_migrations SET checksum = ? WHERE version = ?").run(
-        BASELINE_V54_CHECKSUM,
-        row.version,
-      );
-    }
-    return;
-  }
-
   for (const row of rows) {
-    const expected =
-      row.version === BASELINE_V53_MIGRATION.version && row.name === BASELINE_V53_MIGRATION.name
-        ? { version: BASELINE_V53_MIGRATION.version, name: BASELINE_V53_MIGRATION.name, checksum: BASELINE_V53_CHECKSUM }
-        : EXPECTED_CHAIN_BY_VERSION.get(row.version);
+    const expected = expectedChecksum(row);
     if (!expected) throw new Error(`database contains unknown migration ${row.version} ${row.name}`);
-    if (row.checksum && row.checksum !== expected.checksum) {
+    if (row.checksum && row.checksum !== expected) {
       throw new Error(`migration checksum mismatch for ${row.version} (${row.name})`);
     }
   }
@@ -809,13 +770,8 @@ async function migrate(
   if (!hasChecksum) connection.exec("ALTER TABLE schema_migrations ADD COLUMN checksum TEXT");
   for (const row of rows) {
     if (!row.checksum) {
-      const expected =
-        row.version === BASELINE_V53_MIGRATION.version && row.name === BASELINE_V53_MIGRATION.name
-          ? { checksum: BASELINE_V53_CHECKSUM }
-          : EXPECTED_CHAIN_BY_VERSION.get(row.version)!;
       connection.prepare("UPDATE schema_migrations SET checksum = ? WHERE version = ?").run(
-        expected.checksum,
-        row.version,
+        expectedChecksum(row)!, row.version,
       );
     }
   }
@@ -823,10 +779,8 @@ async function migrate(
     const insert = connection.prepare(
       "INSERT INTO schema_migrations(version, name, checksum, applied_at) VALUES (?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
     );
-    // Table rebuilds in v53 drop parent tables referenced by foreign keys; follow
-    // SQLite's documented rebuild pattern (foreign_keys = OFF outside txn +
-    // PRAGMA foreign_key_check before COMMIT).
-    const needsTableRebuild = pendingMigrations.some((migration) => migration.version === 53);
+    // Rebuild parent tables inside one transaction and check every FK before committing.
+    const needsTableRebuild = pendingMigrations.some((migration) => migration.version === 55);
     if (needsTableRebuild) connection.exec("PRAGMA foreign_keys = OFF;");
     try {
       // Commit all pending migrations atomically in a single transaction so a mid-upgrade
@@ -931,14 +885,12 @@ function readAppliedMigrations(connection: DatabaseSync, includeChecksum: boolea
 }
 
 function validateAppliedMigrationNames(rows: readonly AppliedMigration[]): void {
-  if (rows.length === 0 || isBaselineV54Rows(rows) || isBaselineV53PrefixRows(rows)) return;
-  const versions = new Set<number>();
-  const names = new Set<string>();
+  const first = rows[0];
+  const baseline = BASELINES.find((item) => item.version === first?.version && item.name === first.name);
   for (const [index, row] of rows.entries()) {
-    if (!Number.isSafeInteger(row.version) || row.version < 1 || versions.has(row.version) || names.has(row.name)) throw new Error("invalid schema migration metadata");
-    if (row.version !== index + 1) throw new Error("schema migrations must form a contiguous prefix");
-    versions.add(row.version); names.add(row.name);
-    const expected = EXPECTED_CHAIN_BY_VERSION.get(row.version);
+    if (!Number.isSafeInteger(row.version) || row.version < 1) throw new Error("invalid schema migration metadata");
+    if (row.version !== (baseline?.version ?? 1) + index) throw new Error("schema migrations must form a contiguous prefix");
+    const expected = index === 0 && baseline ? baseline : EXPECTED_CHAIN_BY_VERSION.get(row.version);
     if (!expected || expected.name !== row.name) throw new Error(`database contains unknown or renamed migration ${row.version} ${row.name}`);
   }
 }
@@ -2240,6 +2192,7 @@ function countReconciliationDomainViolations(connection: DatabaseSync): number {
     "order event financial operation",
   );
 
+  const hasNativeFeed = tableExists(connection, "native_event_log");
   const exceptionAndOutboxViolations = readViolationCount(
     connection,
     `SELECT COUNT(*) AS violations
@@ -2298,9 +2251,13 @@ function countReconciliationDomainViolations(connection: DatabaseSync): number {
            FROM outbox_events AS outbox
            LEFT JOIN payment_orders AS orders
              ON orders.order_id = outbox.aggregate_id
+           ${hasNativeFeed ? "LEFT JOIN native_event_log AS feed ON feed.event_id = outbox.outbox_event_id" : ""}
            LEFT JOIN financial_operations AS operation
              ON operation.financial_operation_id = outbox.financial_operation_id
           WHERE orders.order_id IS NULL
+             ${hasNativeFeed ? `OR (feed.event_id IS NOT NULL) !=
+                  (orders.order_origin = 'NATIVE' AND outbox.event_type IN ('PAYMENT_CONFIRMED', 'PAYMENT_DISPUTED'))
+             OR feed.order_id != orders.order_id OR feed.client_id != orders.api_client_id` : ""}
              OR operation.financial_operation_id IS NULL
              OR operation.order_id != outbox.aggregate_id
              OR json_extract(outbox.payload_json, '$.event_id') != outbox.outbox_event_id
@@ -2475,6 +2432,7 @@ function countWebhookDomainViolations(connection: DatabaseSync): number {
          )`,
     "webhook delivery",
   );
+  const nativeV2 = tableExists(connection, "native_event_log");
   const attemptViolations = readViolationCount(
     connection,
     `SELECT COUNT(*) AS violations
@@ -2491,7 +2449,16 @@ function countWebhookDomainViolations(connection: DatabaseSync): number {
          OR (attempt.protocol = 'native' AND signing_key.key_version IS NULL)
          OR (attempt.protocol != 'native' AND epay_key.credential_id IS NULL)
          OR outbox.outbox_event_id IS NULL
-         OR attempt.request_body_fingerprint != CASE WHEN attempt.protocol = 'native' THEN outbox.payload_fingerprint ELSE '${EMPTY_WEBHOOK_BODY_FINGERPRINT}' END
+         OR (${nativeV2 ? "attempt.native_version IS NULL AND" : ""}
+           attempt.request_body_fingerprint != CASE WHEN attempt.protocol = 'native' THEN outbox.payload_fingerprint ELSE '${EMPTY_WEBHOOK_BODY_FINGERPRINT}' END)
+         ${nativeV2 ? `OR (attempt.native_version = 2 AND attempt.protocol != 'native')
+         OR (attempt.previous_key_id IS NOT NULL AND (
+           attempt.native_version IS NOT 2 OR NOT EXISTS (
+             SELECT 1 FROM webhook_signing_keys AS previous
+             WHERE previous.key_id = attempt.previous_key_id AND previous.client_id = signing_key.client_id
+               AND previous.site_key_version + 1 = signing_key.site_key_version AND previous.retired_at IS NOT NULL
+           )
+         ))` : ""}
          OR attempt.attempt_number > delivery.attempt_count
          OR (
            attempt.outcome = 'STARTED' AND (
@@ -2520,49 +2487,15 @@ function validateSchema(connection: DatabaseSync, options: { propagateExecutionE
     const migrationColumns = connection.prepare("PRAGMA table_info(schema_migrations)").all() as Array<{ name: string }>;
     const hasChecksum = migrationColumns.some((column) => column.name === "checksum");
     const applied = readAppliedMigrations(connection, hasChecksum);
-    if (isBaselineV54Rows(applied)) {
-      const row = applied[0]!;
-      if (row.checksum !== null && row.checksum !== BASELINE_V54_CHECKSUM) return false;
-      return migrationSchemaCatalog(connection) === expectedBaselineV54Catalog();
-    }
-    if (isBaselineV53PrefixRows(applied)) {
-      for (const row of applied) {
-        const expectedChecksum =
-          row.version === BASELINE_V53_MIGRATION.version && row.name === BASELINE_V53_MIGRATION.name
-            ? BASELINE_V53_CHECKSUM
-            : EXPECTED_CHAIN_BY_VERSION.get(row.version)?.checksum;
-        if (!expectedChecksum || (row.checksum !== null && row.checksum !== expectedChecksum)) {
-          return false;
-        }
-      }
-      const newest = applied.at(-1)!.version;
-      const actualCatalog = migrationSchemaCatalog(connection);
-      if (newest === 53) return actualCatalog === expectedBaselineV53Catalog();
-      if (newest === 54) return actualCatalog === expectedBaselineV54Catalog();
-      return false;
-    }
-    if (
-      applied.length < DATABASE_COMPATIBILITY.minimum ||
-      applied.length > DATABASE_COMPATIBILITY.maximum
-    ) {
-      return false;
-    }
     validateAppliedMigrationNames(applied);
+    const version = applied.at(-1)?.version;
+    if (version === undefined || version < DATABASE_COMPATIBILITY.minimum || version > DATABASE_COMPATIBILITY.maximum) {
+      return false;
+    }
     for (const row of applied) {
-      const expected = EXPECTED_CHAIN_BY_VERSION.get(row.version);
-      if (!expected || (row.checksum !== null && row.checksum !== expected.checksum)) return false;
+      if (row.checksum !== null && row.checksum !== expectedChecksum(row)) return false;
     }
-    const actualCatalog = migrationSchemaCatalog(connection);
-    if (applied.length === DATABASE_COMPATIBILITY.maximum) {
-      return actualCatalog === expectedBaselineV54Catalog();
-    }
-    if (applied.length === 53) {
-      return actualCatalog === expectedBaselineV53Catalog();
-    }
-    const actualHash = createHash("sha256").update(actualCatalog, "utf8").digest("hex");
-    if (applied.length === 51) return actualHash === V51_SCHEMA_CATALOG_SHA256;
-    if (applied.length === 52) return actualHash === V52_SCHEMA_CATALOG_SHA256;
-    return false;
+    return migrationSchemaCatalog(connection) === expectedCatalog(version);
   } catch (error) {
     if (options.propagateExecutionErrors && error instanceof Error && "code" in error && error.code === "ERR_SQLITE_ERROR") throw error;
     return false;
@@ -2576,11 +2509,13 @@ interface SchemaCatalogRow {
   readonly sql: string;
 }
 
-let cachedBaselineV53Catalog: string | undefined;
-let cachedBaselineV54Catalog: string | undefined;
+const schemaCatalogs = new Map<number, string>();
 
-function expectedBaselineV53Catalog(): string {
-  if (cachedBaselineV53Catalog !== undefined) return cachedBaselineV53Catalog;
+function expectedCatalog(version: number): string {
+  const cached = schemaCatalogs.get(version);
+  if (cached) return cached;
+  const baseline = BASELINES.find((entry) => entry.version === version);
+  if (!baseline) throw new Error(`missing schema baseline v${version}`);
   const expected = new DatabaseSync(":memory:", {
     enableForeignKeyConstraints: true,
     readBigInts: true,
@@ -2588,26 +2523,10 @@ function expectedBaselineV53Catalog(): string {
   });
   try {
     ensureLeaseTable(expected);
-    expected.exec(BASELINE_V53_MIGRATION.sql);
-    cachedBaselineV53Catalog = migrationSchemaCatalog(expected);
-    return cachedBaselineV53Catalog;
-  } finally {
-    expected.close();
-  }
-}
-
-function expectedBaselineV54Catalog(): string {
-  if (cachedBaselineV54Catalog !== undefined) return cachedBaselineV54Catalog;
-  const expected = new DatabaseSync(":memory:", {
-    enableForeignKeyConstraints: true,
-    readBigInts: true,
-    defensive: true,
-  });
-  try {
-    ensureLeaseTable(expected);
-    expected.exec(BASELINE_V54_MIGRATION.sql);
-    cachedBaselineV54Catalog = migrationSchemaCatalog(expected);
-    return cachedBaselineV54Catalog;
+    expected.exec(baseline.sql);
+    const catalog = migrationSchemaCatalog(expected);
+    schemaCatalogs.set(version, catalog);
+    return catalog;
   } finally {
     expected.close();
   }
@@ -3538,6 +3457,15 @@ function countWebhookCryptographicDomainViolations(connection: DatabaseSync): nu
     return 0;
   }
   let violations = 0;
+  if (tableExists(connection, "native_event_log")) {
+    const posted = connection.prepare(`SELECT DISTINCT t.api_client_id, d.outbox_event_id, a.request_body_fingerprint
+      FROM webhook_attempts a JOIN webhook_deliveries d ON d.delivery_id = a.delivery_id
+      JOIN webhook_targets t ON t.target_id = d.target_id WHERE a.native_version = 2`).iterate();
+    for (const attempt of posted) {
+      const event = nativeEvent(connection, String(attempt.api_client_id), String(attempt.outbox_event_id));
+      if (!event || webhookBodyFingerprint(Buffer.from(JSON.stringify(event))) !== attempt.request_body_fingerprint) violations++;
+    }
+  }
   const attempts = connection.prepare(`SELECT attempt.request_url, attempt.request_fingerprint, attempt.epay_key_id,
     attempt.protocol, credential.purpose, credential.site_id, target.api_client_id, target.target_format
     FROM webhook_attempts AS attempt
@@ -3568,9 +3496,11 @@ function countWebhookCryptographicDomainViolations(connection: DatabaseSync): nu
       request_fingerprint_version: bigint | number;
     }>) {
     try {
-      const expected = prepareWebhookTarget(row.target_url, row.allowed_origin, row.target_format as WebhookTargetFormat);
+      // Read-only integrity checks also run on v54 pre-migration backups.
+      const format = row.target_format === "NATIVE_JSON_V1" ? "NATIVE_JSON_V2" : row.target_format as WebhookTargetFormat;
+      const expected = prepareWebhookTarget(row.target_url, row.allowed_origin, format);
       if (
-        row.target_format !== expected.format ||
+        format !== expected.format ||
         row.url_fingerprint !== expected.urlFingerprint ||
         row.request_fingerprint !== expected.requestFingerprint ||
         Number(row.request_fingerprint_version) !== expected.requestFingerprintVersion

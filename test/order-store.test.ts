@@ -568,7 +568,7 @@ describe("OrderStore", () => {
           webhookTargetRejection: {
             url: targetUrl,
             code: "webhook_disabled",
-            format: "NATIVE_JSON_V1",
+            format: "NATIVE_JSON_V2",
           },
         }).kind,
         "idempotency_conflict",

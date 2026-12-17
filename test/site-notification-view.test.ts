@@ -4,7 +4,7 @@ import { it } from "node:test";
 import { login, withHttpFixture } from "./reconciliation-http-fixture.ts";
 import { configureTestSiteNotifications } from "./site-notification-fixture.ts";
 import { createOrderRequestSchema } from "../src/orders/model.ts";
-import { signApiRequest } from "../src/security/api-signature.ts";
+import { signFixtureRequest } from "./native-requests.ts";
 
 it("identifies each notification's website in admin lists, details and embedded order history without rewriting evidence", async () => {
   await withHttpFixture(async f => {
@@ -44,10 +44,10 @@ it("identifies each notification's website in admin lists, details and embedded 
       }
       const eventId = f.webhooks.delivery(item.delivery_id)!.event.eventId;
       for (const client of clients) {
-        const target = "/api/v1/events/" + eventId;
-        const signed = signApiRequest({ clientId: client.clientId, secret: Buffer.from(client.secret, "base64url"), method: "GET", target,
+        const target = "/api/v2/events/" + eventId;
+        const signed = signFixtureRequest({ clientId: client.clientId, secret: client.secret, method: "GET", target,
           body: Buffer.alloc(0), timestamp: String(Math.floor(Date.now() / 1000)), nonce: randomBytes(32).toString("base64url") });
-        const response = await f.app.request(target, { headers: { "x-perpay-client-id": signed.clientId, "x-perpay-signature-version": signed.version,
+        const response = await f.app.request(target, { headers: { "x-perpay-client-id": signed.clientId, "x-perpay-key-id": signed.keyId,
           "x-perpay-timestamp": signed.timestamp, "x-perpay-nonce": signed.nonce, "x-perpay-signature": signed.signature } });
         assert.equal(response.status, client.clientId === expected.clientId ? 200 : 404);
         assert.equal((await response.text()).includes("site_name"), false, "admin website projection must not enter business events");

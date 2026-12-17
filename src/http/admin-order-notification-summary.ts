@@ -29,7 +29,7 @@ export function latestOrderNotification(database: AppDatabase, orderId: string) 
               COALESCE(delivery.acknowledged_at, delivery.dead_lettered_at) AS completed_at
          FROM webhook_targets AS target
          JOIN outbox_events AS event ON event.aggregate_id = target.order_id
-          AND (target.target_format = 'NATIVE_JSON_V1' OR event.event_type = 'PAYMENT_CONFIRMED')
+          AND (target.target_format = 'NATIVE_JSON_V2' OR event.event_type = 'PAYMENT_CONFIRMED')
          LEFT JOIN webhook_deliveries AS delivery ON delivery.outbox_event_id = event.outbox_event_id
           AND delivery.target_id = target.target_id
         WHERE target.order_id = ?
@@ -76,7 +76,7 @@ export function adminOrderNotificationSummaries(
          LEFT JOIN outbox_events AS outbox
            ON outbox.aggregate_id = orders.order_id
           AND target.target_id IS NOT NULL
-          AND (target.target_format = 'NATIVE_JSON_V1' OR outbox.event_type = 'PAYMENT_CONFIRMED')
+          AND (target.target_format = 'NATIVE_JSON_V2' OR outbox.event_type = 'PAYMENT_CONFIRMED')
          LEFT JOIN webhook_deliveries AS delivery
            ON delivery.outbox_event_id = outbox.outbox_event_id
           AND delivery.target_id = target.target_id

@@ -64,6 +64,8 @@ export type OrderErrorCode =
   | "merchant_order_no_conflict"
   | "order_archived"
   | "amount_slots_exhausted"
+  | "no_eligible_amount"
+  | "order_close_not_allowed"
   | "checkout_not_found"
   | "order_clock_unavailable"
   | "system_not_configured"
@@ -202,8 +204,9 @@ export class OrderService {
   create(
     request: CreateOrderRequest,
     beforeCreate?: (() => void) | undefined,
-    epay?: EpayOrderCreation,
+    source?: EpayOrderCreation | "ADMIN_TEST",
   ): CreateOrderResult {
+    const epay = source === "ADMIN_TEST" ? undefined : source;
     const site = this.#site();
     const settings = this.#configuredSettings(site);
     const clientId = site?.clientId ?? API_CLIENT_ID;
@@ -212,7 +215,7 @@ export class OrderService {
       this.#accounts.accounts(), this.#accounts.available ?? (() => true), this.#accounts.random) : null;
     const collectionProfileIds = candidates?.map(account => this.syncAccountCollectionProfile(account).profile.profileId);
     if (candidates === null) this.syncCollectionProfile(settings.collection, settings.providerAccountKey);
-    const format = epay ? epay.protocol === "epay_v1" ? "EPAY_V1" : "EPAY_V2" : "NATIVE_JSON_V1";
+    const format = epay ? epay.protocol === "epay_v1" ? "EPAY_V1" : "EPAY_V2" : "NATIVE_JSON_V2";
     const webhookTarget = this.#prepareWebhookTarget(request, webhook, format);
     const returnUrl = this.#prepareReturnUrl(request, site ? site.configuration.return_origin : webhook.allowedOrigin);
     const result = this.#runStoreOperation(() =>
@@ -223,9 +226,10 @@ export class OrderService {
           ...(site ? { siteRevision: site.revision } : {}),
           request,
           ...(epay ? { epay } : {}),
+          adminTest: source === "ADMIN_TEST",
           idempotencyKeyDigest: digestIdempotencyKey(clientId, request.idempotency_key),
-          requestFingerprint: fingerprintCreateOrderRequest(request),
-          ttlMilliseconds: settings.collection.orderTtlSeconds * 1000,
+          requestFingerprint: fingerprintCreateOrderRequest(request, epay ? 1 : 2),
+          ttlMilliseconds: (request.expires_in_seconds ?? settings.collection.orderTtlSeconds) * 1000,
           allowZeroAmountOffset: settings.collection.allowZeroAmountOffset === true,
           amountOffsetMaximumCents: settings.collection.amountOffsetMaximumCents,
           amountReuseCooldownSeconds: settings.collection.amountReuseCooldownSeconds,
@@ -268,6 +272,8 @@ export class OrderService {
         throw webhookTargetOrderError(result.code);
       case "return_url_rejected":
         throw returnUrlOrderError(result.code);
+      case "no_eligible_amount":
+        throw new OrderError("no_eligible_amount", "按本站调价规则无法生成有效的应付金额，请检查原价和调价方式。");
       case "amount_slots_exhausted":
         throw new OrderError(
           "amount_slots_exhausted",
@@ -334,6 +340,17 @@ export class OrderService {
       this.#store.closeOrder(this.#owner(), orderId)
     );
     if (!aggregate) throw orderNotFound();
+    return this.#projectOrder(aggregate);
+  }
+
+  closeNative(identifier: string, byMerchantNo: boolean): OrderProjection {
+    const aggregate = this.#runStoreOperation(() =>
+      this.#store.closeOrder(this.#owner(), identifier, byMerchantNo, true)
+    );
+    if (!aggregate) throw orderNotFound();
+    if (aggregate.order.paymentStatus !== "UNPAID") {
+      throw new OrderError("order_close_not_allowed", "订单已收款或有争议，请查单。");
+    }
     return this.#projectOrder(aggregate);
   }
 
@@ -493,6 +510,7 @@ export class OrderService {
   #projectAdminOrderDetail(aggregate: StoredAdminOrderDetail): AdminOrderDetailProjection {
     return {
       ...this.#projectAdminOrder(aggregate),
+      origin: aggregate.order.origin,
       note: aggregate.order.note,
       notification: { notifyUrl: aggregate.webhookTarget?.targetUrl ?? null },
       events: aggregate.events,
@@ -568,7 +586,7 @@ export class OrderService {
         rejection: { url: request.notify_url, code: "webhook_disabled", format },
       };
     }
-    if (webhook.allowedOrigin === null || (format === "NATIVE_JSON_V1" && webhook.secret === null)) {
+    if (webhook.allowedOrigin === null || (format === "NATIVE_JSON_V2" && webhook.secret === null)) {
       throw new OrderError(
         "system_not_configured",
         "通知功能尚未完成配置",

@@ -1,11 +1,11 @@
 import { randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { BASELINE_V54_SQL } from "../src/database/baseline-v54.ts";
+import { BASELINE_V55_SQL } from "../src/database/baseline-v55.ts";
 import { SiteStore } from "../src/sites/store.ts";
 
 export function createSiteFixture() {
   const connection = new DatabaseSync(":memory:", { enableForeignKeyConstraints: true, readBigInts: true });
-  connection.exec(BASELINE_V54_SQL);
+  connection.exec(BASELINE_V55_SQL);
   connection.exec(`
     INSERT INTO alipay_accounts (
       account_id, revision, name, enabled, code_payload, environment, app_id,

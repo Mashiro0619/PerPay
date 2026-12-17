@@ -293,14 +293,14 @@ describe("checkout enhancements HTTP & SSR integration", () => {
     assert.equal(parsed.success, false);
   });
 
-  it("advances schema version to 52 with a pre-migration backup so v1.0.0 cannot blindly open v1.1.0 display JSON", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "perpay-v52-migration-"));
+  it("preserves the display schema and keeps a v54 backup before upgrading", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "perpay-v54-migration-"));
     const databasePath = join(directory, "database.sqlite3");
     const now = 2_000_000_000_000;
     try {
-      const legacy = createV1Database(databasePath, { schemaVersion: 51 });
+      const legacy = createV1Database(databasePath, { schemaVersion: 54 });
       try {
-        seedFixedSite(legacy.owner, "site_v51", now);
+        seedFixedSite(legacy.owner, "site_v54", now);
       } finally {
         legacy.owner.close();
       }
@@ -315,13 +315,13 @@ describe("checkout enhancements HTTP & SSR integration", () => {
           ) as { version: bigint }).version,
         );
         assert.equal(newestVersion, DATABASE_COMPATIBILITY.maximum);
-        assert.ok(newestVersion >= 52);
+        assert.ok(newestVersion >= 55);
         const schemaMarker = upgraded.read((connection) =>
           connection.prepare("SELECT value FROM system_metadata WHERE key = 'site_display_schema_version'").get(),
         ) as { value: string } | undefined;
         assert.equal(schemaMarker?.value, "2");
         assert.equal(
-          existsSync(`${databasePath}.pre-migration-v51-to-v${DATABASE_COMPATIBILITY.maximum}.sqlite3`),
+          existsSync(`${databasePath}.pre-migration-v54-to-v${DATABASE_COMPATIBILITY.maximum}.sqlite3`),
           true,
         );
       } finally {

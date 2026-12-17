@@ -253,7 +253,7 @@ describe("webhook outbound transport", () => {
     assert.equal(headers["content-type"], "application/json");
     assert.equal(headers["accept-encoding"], "identity");
     assert.equal(headers.connection, "close");
-    assert.equal(headers["x-perpay-webhook-version"], "1");
+    assert.equal(headers["x-perpay-webhook-site-id"], "default");
     assert.deepEqual(await invokeAllLookup(harness.options?.lookup), publicAddresses);
 
     const response = new FakeIncomingResponse({
@@ -655,7 +655,7 @@ function postInput() {
   return {
     targetUrl: "https://hooks.example.test/receive?tenant=a%26b&mode=1",
     body: Buffer.from('{"event":"test"}'),
-    headers: { "x-perpay-webhook-version": "1" },
+    headers: { "x-perpay-webhook-site-id": "default" },
     timeoutMilliseconds: 1_000,
   } as const;
 }

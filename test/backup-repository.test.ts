@@ -37,7 +37,6 @@ import { DATABASE_COMPATIBILITY } from "../src/version.ts";
 import { IdentityService } from "../src/identity/service.ts";
 import { RuntimeSettingsStore } from "../src/settings/store.ts";
 import {
-  createUnsupportedPreV1Database,
   createV1Database,
   seedV1Admin,
 } from "./v1-schema-fixture.ts";
@@ -491,7 +490,7 @@ describe("local SQLite backup repository", () => {
     const path = join(config.dataDirectory, "perpay.sqlite3");
     const backupName = "perpay.sqlite3.backup-2026-08-17T09-00-00.000Z-12345678-1234-4123-8123-123456789abc.sqlite3";
     const backupPath = join(config.backupDirectory, backupName);
-    const legacy = createV1Database(path, { schemaVersion: 51 });
+    const legacy = createV1Database(path, { schemaVersion: 54 });
     let backup: LocalBackup;
     try {
       new RuntimeSettingsStore(legacy.owner, RESTORE_MASTER_KEY).initialize();
@@ -501,7 +500,7 @@ describe("local SQLite backup repository", () => {
     } finally {
       legacy.owner.close();
     }
-    assert.equal(backup.schemaVersion, 51);
+    assert.equal(backup.schemaVersion, 54);
     assert.ok(backup.schemaVersion >= DATABASE_COMPATIBILITY.minimum);
     assert.ok(backup.schemaVersion < DATABASE_COMPATIBILITY.maximum);
 
@@ -543,7 +542,7 @@ describe("local SQLite backup repository", () => {
     const backupName = "perpay.sqlite3.backup-2026-08-17T09-00-00.000Z-12345678-1234-4123-8123-123456789abc.sqlite3";
     const backupPath = join(config.backupDirectory, backupName);
     const schemaVersion = DATABASE_COMPATIBILITY.minimum - 1;
-    createUnsupportedPreV1Database(backupPath, schemaVersion, "DELETE");
+    createV1Database(backupPath, { schemaVersion: 53, journalMode: "DELETE" }).owner.close();
     const sourceBytes = readFileSync(backupPath);
     const digest = createHash("sha256").update(sourceBytes).digest("hex");
     assert.throws(

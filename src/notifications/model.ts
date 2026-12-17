@@ -1,4 +1,4 @@
-import { createHash, createHmac } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import {
   brotliDecompressSync,
   gunzipSync,
@@ -12,7 +12,6 @@ import { parseStrictJson } from "../http/strict-json.ts";
 import { isValidWebhookDnsHostname } from "../infrastructure/network/public-address.ts";
 import { MAX_NOTIFY_URL_BYTES } from "../orders/model.ts";
 
-export const WEBHOOK_PROTOCOL_VERSION = 1;
 export const WEBHOOK_TARGET_FINGERPRINT_VERSION = 1;
 export const WEBHOOK_DELIVERY_REQUEST_FINGERPRINT_VERSION = 1;
 export const MAX_WEBHOOK_RESPONSE_BYTES = 16 * 1024;
@@ -25,7 +24,7 @@ const uuidV4Pattern =
 const fingerprintPattern = /^[0-9a-f]{64}$/;
 const controlCharacterPattern = /\p{Cc}/u;
 
-export type WebhookTargetFormat = "NATIVE_JSON_V1" | "EPAY_V1" | "EPAY_V2";
+export type WebhookTargetFormat = "NATIVE_JSON_V2" | "EPAY_V1" | "EPAY_V2";
 export type WebhookDeliveryStatus =
   | "PENDING"
   | "LEASED"
@@ -80,6 +79,8 @@ export interface WebhookDelivery {
 }
 
 export interface WebhookAttempt {
+  readonly nativeVersion?: 1 | 2;
+  readonly previousKeyId?: string | null;
   readonly protocol?: "native" | "epay_v1" | "epay_v2";
   readonly requestMethod?: "POST" | "GET";
   readonly requestUrl?: string | null;
@@ -209,9 +210,9 @@ export function isValidWebhookReason(value: string): boolean {
 export function prepareWebhookTarget(
   value: string,
   allowedOrigin: string,
-  format: WebhookTargetFormat = "NATIVE_JSON_V1",
+  format: WebhookTargetFormat = "NATIVE_JSON_V2",
 ): PreparedWebhookTarget {
-  if (!["NATIVE_JSON_V1", "EPAY_V1", "EPAY_V2"].includes(format)) {
+  if (!["NATIVE_JSON_V2", "EPAY_V1", "EPAY_V2"].includes(format)) {
     throw new WebhookTargetError("webhook_target_invalid");
   }
   if (
@@ -252,7 +253,8 @@ export function prepareWebhookTarget(
   const requestFingerprint = fingerprintTuple([
     "perpay:webhook-target-request",
     WEBHOOK_TARGET_FINGERPRINT_VERSION,
-    format,
+    // Preserve the published URL commitment across the wire protocol upgrade.
+    format === "NATIVE_JSON_V2" ? "NATIVE_JSON_V1" : format,
     allowedOrigin,
     normalized,
   ]);
@@ -284,7 +286,7 @@ export class WebhookTargetError extends Error {
 export function webhookSigningKeyFingerprint(secret: string): string {
   return createHash("sha256")
     .update("perpay:webhook-signing-key:v1\0", "utf8")
-    .update(Buffer.from(secret, "base64url"))
+    .update(Buffer.from(secret.slice("pp_wh_".length), "base64url"))
     .digest("hex");
 }
 
@@ -314,44 +316,60 @@ export function webhookBodyFingerprint(body: Uint8Array): string {
   return createHash("sha256").update(body).digest("hex");
 }
 
-export function webhookSignature(input: {
-  readonly secret: string;
-  readonly keyId: string;
+export interface WebhookMaterial {
+  readonly siteId: string;
   readonly timestamp: number;
   readonly deliveryId: string;
   readonly eventId: string;
   readonly attemptNumber: number;
   readonly body: Uint8Array;
-}): string {
-  if (typeof input.secret !== "string" || input.secret.length === 0) {
-    throw new RangeError("webhook signing secret is invalid");
-  }
-  const secretBytes = Buffer.from(input.secret, "base64url");
-  if (secretBytes.byteLength < 32) {
-    throw new RangeError("webhook signing secret is invalid");
-  }
-  assertUuid(input.keyId, "webhook key ID");
+}
+
+export function webhookSignature(input: WebhookMaterial & { readonly secret: string }): string {
+  if (!/^pp_wh_[A-Za-z0-9_-]{43}$/.test(input.secret)) throw new RangeError("invalid webhook secret");
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$/.test(input.siteId)) throw new RangeError("invalid webhook site");
   assertUuid(input.deliveryId, "webhook delivery ID");
   assertUuid(input.eventId, "webhook event ID");
-  if (!Number.isSafeInteger(input.timestamp) || input.timestamp < 0) {
+  if (!Number.isSafeInteger(input.timestamp) || input.timestamp < 1 || input.timestamp > 999_999_999_999) {
     throw new RangeError("webhook signature timestamp is invalid");
   }
-  if (!Number.isSafeInteger(input.attemptNumber) || input.attemptNumber < 1) {
+  if (!Number.isSafeInteger(input.attemptNumber) || input.attemptNumber < 1 || input.attemptNumber > 999_999_999) {
     throw new RangeError("webhook attempt number is invalid");
   }
-  const bodyFingerprint = webhookBodyFingerprint(input.body);
-  const canonical = [
-    "perpay:webhook:v1",
-    input.keyId,
-    String(input.timestamp),
-    input.deliveryId,
-    input.eventId,
-    String(input.attemptNumber),
-    bodyFingerprint,
-  ].join("\n");
-  return `v1=${createHmac("sha256", secretBytes)
-    .update(canonical, "utf8")
-    .digest("hex")}`;
+  const material = ["perpay:webhook:v2", input.siteId, String(input.timestamp), input.deliveryId, input.eventId,
+    String(input.attemptNumber), webhookBodyFingerprint(input.body)].join("\n");
+  return "v2=" + createHmac("sha256", input.secret).update(material).digest("hex");
+}
+
+export function webhookHeaders(input: WebhookMaterial, active: string, previous?: string) {
+  const signatures = [webhookSignature({ ...input, secret: active })];
+  if (previous) signatures.push(webhookSignature({ ...input, secret: previous }));
+  return {
+    "x-perpay-webhook-site-id": input.siteId,
+    "x-perpay-webhook-timestamp": String(input.timestamp),
+    "x-perpay-webhook-delivery-id": input.deliveryId,
+    "x-perpay-webhook-event-id": input.eventId,
+    "x-perpay-webhook-attempt": String(input.attemptNumber),
+    "x-perpay-webhook-signature": signatures.join(","),
+  };
+}
+
+export function verifyWebhookSignature(
+  input: WebhookMaterial & { readonly signature: string; readonly secrets: readonly string[] },
+  nowSeconds = Math.floor(Date.now() / 1000),
+): boolean {
+  if (!Number.isSafeInteger(nowSeconds) || Math.abs(nowSeconds - input.timestamp) > 300 ||
+      !/^v2=[0-9a-f]{64}(, *v2=[0-9a-f]{64})?$/.test(input.signature) ||
+      input.secrets.length < 1 || input.secrets.length > 2 || input.body.byteLength > MAX_WEBHOOK_REQUEST_BYTES) return false;
+  const supplied = input.signature.split(/, */).map(value => Buffer.from(value));
+  let verified = false;
+  try {
+    for (const secret of input.secrets) {
+      const expected = Buffer.from(webhookSignature({ ...input, secret }));
+      for (const actual of supplied) verified = timingSafeEqual(expected, actual) || verified;
+    }
+    return verified;
+  } catch { return false; }
 }
 
 export function decodeWebhookResponseBody(
@@ -527,14 +545,7 @@ export interface WebhookAckResult {
   readonly code: string;
 }
 
-const webhookAckSchema = z
-  .object({
-    schema: z.literal("perpay:webhook-ack:v1"),
-    ack: z.literal(true),
-    event_id: z.string().regex(uuidV4Pattern),
-    delivery_id: z.string().regex(uuidV4Pattern),
-  })
-  .strict();
+const webhookAckSchema = z.object({ ack: z.literal(true) }).strict();
 
 export function assessWebhookAck(input: {
   readonly status: number;
@@ -560,12 +571,6 @@ export function assessWebhookAck(input: {
   }
   const ack = webhookAckSchema.safeParse(parsed);
   if (!ack.success) return { acknowledged: false, code: "ack_shape_invalid" };
-  if (ack.data.event_id !== input.eventId) {
-    return { acknowledged: false, code: "ack_event_mismatch" };
-  }
-  if (ack.data.delivery_id !== input.deliveryId) {
-    return { acknowledged: false, code: "ack_delivery_mismatch" };
-  }
   return { acknowledged: true, code: "acknowledged" };
 }
 

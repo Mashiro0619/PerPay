@@ -158,10 +158,7 @@ export function seedNotificationScenarios(context: NotificationScenarioContext):
     if (result.kind === "transport") {
       return webhooks.completeAttempt({ ...input, outcome: result.outcome, errorCode: result.errorCode });
     }
-    const body = Buffer.from(JSON.stringify(result.kind === "ack" ? {
-      schema: "perpay:webhook-ack:v1", ack: true,
-      event_id: claimed.event.eventId, delivery_id: claimed.delivery.deliveryId,
-    } : result.invalidAck ? { success: true, message: "示例付款状态已更新" } : { error: "synthetic_receiver_failure" }));
+    const body = Buffer.from(JSON.stringify(result.kind === "ack" ? { ack: true } : result.invalidAck ? { success: true, message: "示例付款状态已更新" } : { error: "synthetic_receiver_failure" }));
     const httpStatus = result.kind === "ack" ? 200 : result.status;
     const ack = assessWebhookAck({
       status: httpStatus, contentType: "application/json; charset=utf-8",
