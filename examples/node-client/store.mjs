@@ -5,6 +5,16 @@ import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { DemoError, eventReceipt, validateSnapshot, validateSiteId } from './perpay.mjs';
 
+// Checkout expiry increments the order version without replacing the payment.
+function samePayment(current, snapshot) {
+  return current?.order_id === snapshot.order_id && current.payment_status === snapshot.payment_status &&
+    current.requested_amount_cents === snapshot.requested_amount_cents &&
+    current.payable_amount_cents === snapshot.payable_amount_cents &&
+    current.received_amount_cents === snapshot.received_amount_cents &&
+    current.confirmed_by_operation_id === snapshot.confirmed_by_operation_id &&
+    (current.version === snapshot.version || Boolean(snapshot.confirmed_by_operation_id));
+}
+
 export class DemoStore {
   constructor(filename, origin, siteId, protocol = 'native') {
     if (!['native', 'epay_v1', 'epay_v2'].includes(protocol)) throw new Error('支付协议无效。');
@@ -110,6 +120,7 @@ export class DemoStore {
       throw new DemoError(409, '同一订单版本出现不一致的状态，未更新本地记录。');
     }
     const next = { ...previous, ...snapshot, source };
+    if (this.protocol === 'native' && !samePayment(previous, snapshot)) delete next.notification_received_at;
     if (this.protocol === 'native' && snapshot.payment_status !== 'UNPAID') {
       next.checkout_url = null;
       // An earlier payment may already have been fulfilled outside this store.
@@ -157,6 +168,16 @@ export class DemoStore {
       this.db.prepare("INSERT OR REPLACE INTO meta VALUES ('events_cursor', ?)").run(page.next_cursor);
     });
   }
+  recordPaymentEvidence(snapshot, source) {
+    const no = snapshot.merchant_order_no;
+    const current = this.get(no)?.snapshot;
+    if (!samePayment(current, snapshot)) return;
+    if (source === 'webhook' && !current.notification_received_at) {
+      const now = Date.now();
+      this.db.prepare('UPDATE orders SET snapshot_json=?, updated_at=? WHERE merchant_order_no=?')
+        .run(JSON.stringify({ ...current, source, notification_received_at: now }), now, no);
+    }
+  }
   receiveInsideTransaction({ event, snapshot, digest, ignoredFutureEvent }, source) {
     const existing = this.db.prepare('SELECT * FROM received_events WHERE event_id = ?').get(event.event_id);
     const native = this.protocol === 'native';
@@ -173,6 +194,7 @@ export class DemoStore {
             existing.order_version !== event.order_version || existing.event_type !== event.event_type) {
           throw new DemoError(409, '同一事件号的业务信息不一致，请查单核对。');
         }
+        if (snapshot && prior) this.recordPaymentEvidence(snapshot, source);
         return 'duplicate';
       }
       this.db.prepare('INSERT INTO event_facts VALUES (?, ?, ?)').run(event.event_id, facts, JSON.stringify(event));
@@ -183,6 +205,7 @@ export class DemoStore {
       if (current?.payment_status === 'CONFIRMED' && current.version === existing.order_version && current.notification_received_at) return 'duplicate';
     }
     const disposition = ignoredFutureEvent || !snapshot ? 'ignored_future_event' : this.applyInsideTransaction(snapshot, source);
+    if (native && disposition === 'ignored_older_version') this.recordPaymentEvidence(snapshot, source);
     if (!native && disposition === 'ignored_unknown_order') throw new DemoError(503, '本地尚未记录该业务订单，请稍后重试。');
     const merchantNo = snapshot?.merchant_order_no ?? (typeof event.merchant_order_no === 'string' ? event.merchant_order_no : 'unknown');
     const version = native ? (Number.isSafeInteger(event.order_version) ? event.order_version : 0) : this.get(merchantNo).snapshot.version;
