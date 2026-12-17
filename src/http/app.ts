@@ -425,19 +425,23 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     ? new SetupToken(dependencies.onSetupToken)
     : null;
   const publicCheckoutBudget = new PublicCheckoutRateLimiter();
-  const manualCheckoutBudget = new PublicCheckoutRateLimiter({sourceBurst:5,sourceRequestsPerSecond:1,globalBurst:30,globalRequestsPerSecond:10});
+  const admitCheckout = publicCheckoutBudget.createAdmissionQueue();
+  const admitEpay = publicCheckoutBudget.createAdmissionQueue();
+  const admitManualCheck = new PublicCheckoutRateLimiter({
+    sourceBurst: 5, sourceRequestsPerSecond: 1, globalBurst: 30, globalRequestsPerSecond: 10,
+  }).createAdmissionQueue();
   const cspReportBudget = new PublicCheckoutRateLimiter({sourceBurst:10,sourceRequestsPerSecond:2,globalBurst:60,globalRequestsPerSecond:20});
   const apiPreAuthBudget = new PublicCheckoutRateLimiter({
     sourceBurst: 120,
     sourceRequestsPerSecond: 30,
     disableGlobalLimit: true,
   });
-  const apiClientBudget = new PublicCheckoutRateLimiter({
+  const admitApiClient = new PublicCheckoutRateLimiter({
     sourceBurst: 120,
     sourceRequestsPerSecond: 30,
     globalBurst: 600,
     globalRequestsPerSecond: 150,
-  });
+  }).createAdmissionQueue();
   const collectionCodeCache = new CollectionCodeSvgCache();
   const checkoutThemes = dependencies.checkoutThemes ?? new CheckoutThemeStore(dependencies.database);
   const adminSession = requireAdminSession(dependencies.identity, dependencies.config.secureCookies);
@@ -752,11 +756,11 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   });
   app.get("/admin/*", serveAdmin);
 
-  app.get("/checkout/:token", (context) => {
+  app.get("/checkout/:token", async (context) => {
     const acceptLanguage = context.req.header("accept-language") ?? null;
     context.header("vary", "Accept-Language");
     const sourceAddress = remoteAddress(context, dependencies.config.trustedProxy);
-    if (!publicCheckoutBudget.take(sourceAddress)) {
+    if (!await admitCheckout(sourceAddress)) {
       context.header("retry-after", "1");
       const auditScope = currentAuditContext();
       if (auditScope) auditScope.errorCode = "public_checkout_rate_limited";
@@ -839,9 +843,9 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     }), status);
   });
 
-  app.get("/api/public/v1/checkouts/:token/qr.svg", (context) => {
+  app.get("/api/public/v1/checkouts/:token/qr.svg", async (context) => {
     const sourceAddress = remoteAddress(context, dependencies.config.trustedProxy);
-    if (!publicCheckoutBudget.take(sourceAddress)) {
+    if (!await admitCheckout(sourceAddress)) {
       throw new HttpApiError(
         429,
         "public_checkout_rate_limited",
@@ -877,9 +881,9 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     return context.body(svg);
   });
 
-  app.get("/api/public/v1/checkouts/:token/logo.png", (context) => {
+  app.get("/api/public/v1/checkouts/:token/logo.png", async (context) => {
     const sourceAddress = remoteAddress(context, dependencies.config.trustedProxy);
-    if (!publicCheckoutBudget.take(sourceAddress)) {
+    if (!await admitCheckout(sourceAddress)) {
       throw new HttpApiError(
         429,
         "public_checkout_rate_limited",
@@ -907,9 +911,9 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     return context.body(Buffer.from(logo.bytes));
   });
 
-  app.get("/api/public/v1/checkouts/:token/assets/:kind", (context) => {
+  app.get("/api/public/v1/checkouts/:token/assets/:kind", async (context) => {
     const sourceAddress = remoteAddress(context, dependencies.config.trustedProxy);
-    if (!publicCheckoutBudget.take(sourceAddress)) {
+    if (!await admitCheckout(sourceAddress)) {
       throw new HttpApiError(
         429,
         "public_checkout_rate_limited",
@@ -1448,8 +1452,9 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     },
     requireReady: () => requirePaymentDatabaseReady(dependencies),
     requireBackground: () => requirePaymentBackgroundReady(dependencies),
-    rateLimit: context => {
-      if (!publicCheckoutBudget.take(remoteAddress(context, dependencies.config.trustedProxy))) {
+    rateLimit: async context => {
+      const admit = context.req.path.startsWith("/api/public/") ? admitCheckout : admitEpay;
+      if (!await admit(remoteAddress(context, dependencies.config.trustedProxy))) {
         throw new HttpApiError(429, "public_checkout_rate_limited", "请求过于频繁，请稍后重试。", 1);
       }
     },
@@ -2459,7 +2464,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       maximumBodyBytes,
       apiFailureAuditLimiter,
       apiPreAuthBudget,
-      apiClientBudget,
+      admitApiClient,
       options,
     );
 
@@ -2530,7 +2535,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   app.post("/api/public/v1/checkouts/:token/check", async (context) => {
     requireSameOrigin(context, dependencies.config.publicOrigin);
     if (dependencies.demoMode) throw new HttpApiError(403, "origin_not_allowed", "当前操作不可用。");
-    if (!manualCheckoutBudget.take(remoteAddress(context, dependencies.config.trustedProxy))) {
+    if (!await admitManualCheck(remoteAddress(context, dependencies.config.trustedProxy))) {
       throw new HttpApiError(429, "public_checkout_rate_limited", "手动核实过于频繁，请稍后重试", 5);
     }
     await readJson(context, emptyObjectSchema, 1024);
@@ -2550,9 +2555,9 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     return context.json({data:{...serializePublicCheckout(checkout),...(verification ? {verification} : {})}},pending ? 202 : 200);
   });
 
-  app.get("/api/public/v1/checkouts/:token", (context) => {
+  app.get("/api/public/v1/checkouts/:token", async (context) => {
     const sourceAddress = remoteAddress(context, dependencies.config.trustedProxy);
-    if (!publicCheckoutBudget.take(sourceAddress)) {
+    if (!await admitCheckout(sourceAddress)) {
       throw new HttpApiError(
         429,
         "public_checkout_rate_limited",
@@ -2931,7 +2936,7 @@ function requireApiClient(
   maximumBodyBytes: number,
   failureAuditLimiter: ApiFailureAuditLimiter,
   preAuthBudget: PublicCheckoutRateLimiter,
-  clientBudget: PublicCheckoutRateLimiter,
+  admitClient: (clientId: string) => Promise<boolean>,
   options?: { readonly requireDatabaseReady?: boolean },
 ): MiddlewareHandler<AppEnvironment> {
   return async (context, next) => {
@@ -2996,7 +3001,7 @@ function requireApiClient(
       throw new HttpApiError(401, "api_authentication_failed", "API 认证失败");
     }
 
-    if (!clientBudget.take(client.clientId)) {
+    if (!await admitClient(client.clientId)) {
       throw new HttpApiError(429, "api_rate_limited", "API 请求过于频繁，请稍后重试", 1);
     }
     if (options?.requireDatabaseReady) {
@@ -3011,7 +3016,8 @@ function requireApiClient(
         verified.timestamp,
         client.keyVersion,
         client.secretFingerprint,
-        nowMs,
+        // Grace or signature validity may have ended while this request waited.
+        dependencies.apiClock?.() ?? Date.now(),
         dependencies.sites ? authentication.clientId : undefined,
       );
     } catch (error) {

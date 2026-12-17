@@ -1,4 +1,5 @@
 import { performance } from "node:perf_hooks";
+import { setImmediate as nextTurn } from "node:timers/promises";
 
 import { aggregateRateLimitSource } from "../infrastructure/network/rate-limit-source.ts";
 
@@ -50,6 +51,25 @@ export class PublicCheckoutRateLimiter {
 
   get trackedSourceCount(): number {
     return this.#sourceBuckets.size;
+  }
+
+  // Space out starts of synchronous SQLite work without waiting for requests
+  // to finish. Independent queues can share one rate budget, so a burst of
+  // EasyPay orders does not queue buyers behind all of those writes.
+  createAdmissionQueue() {
+    let tail = Promise.resolve();
+    let waiting = 0;
+    return async (source: string, now = performance.now()): Promise<boolean> => {
+      if (waiting >= this.#options.globalBurst || !this.take(source, now)) return false;
+      waiting++;
+      tail = tail.then(() => nextTurn());
+      try {
+        await tail;
+        return true;
+      } finally {
+        waiting--;
+      }
+    };
   }
 
   take(sourceAddress: string, now = performance.now()): boolean {
