@@ -28,7 +28,7 @@ interface RouteOptions {
   readonly readBody: (context: Context<AppEnvironment>, maximumBytes: number) => Promise<Buffer>;
   readonly requireReady: () => void;
   readonly requireBackground: () => void;
-  readonly rateLimit: (context: Context<AppEnvironment>) => void;
+  readonly rateLimit: (context: Context<AppEnvironment>) => Promise<void>;
 }
 
 const exportSchema = z.object({
@@ -169,7 +169,7 @@ export function registerEpayRoutes(app: Hono<AppEnvironment>, dependencies: AppD
     let credentials: EpayCredentials | null = null;
     let authenticated = false;
     try {
-      options.rateLimit(context);
+      await options.rateLimit(context);
       if (dependencies.demoMode) throw new EpayProtocolError("demo_read_only", "演示实例不接收外部付款请求。");
       let body: Buffer | undefined;
       if (context.req.method === "POST") {
@@ -262,8 +262,8 @@ export function registerEpayRoutes(app: Hono<AppEnvironment>, dependencies: AppD
   for (const path of ["/api/pay/refund", "/api/pay/close", "/api/transfer/create", "/api/merchant/settle"]) {
     app.post(path, handle("epay_v2", "unsupported"));
   }
-  app.get("/api/public/v1/checkouts/:token/return", context => {
-    options.rateLimit(context);
+  app.get("/api/public/v1/checkouts/:token/return", async context => {
+    await options.rateLimit(context);
     const token = context.req.param("token");
     const metadata = epay.order(dependencies.orders.publicCheckoutContext(token).orderId);
     if (!metadata?.returnUrl) return context.notFound();

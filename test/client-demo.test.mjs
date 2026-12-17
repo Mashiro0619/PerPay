@@ -470,6 +470,29 @@ describe('Native v2 reading and synchronization', () => {
     } finally { restored.close(); }
   });
 
+  it('rechecks a previous API key when its grace expires between authentication and admission', async t => {
+    const f = await fixture(t);
+    const path = '/api/v2/system/status';
+    const rotation = f.sites.rotateSecret('default', 'api_secret', f.sites.get('default').revision, audit, Date.now(), 60);
+    const end = rotation.site.apiPreviousExpiresAt;
+    const seen = Promise.withResolvers();
+    let now = end - 1;
+    const lookup = f.sites.credential.bind(f.sites);
+    t.mock.method(f.sites, 'credential', (...args) => {
+      const result = lookup(...args);
+      seen.resolve(Boolean(result));
+      return result;
+    });
+    const app = createApp({ ...f, startedAt: new Date(), apiClock: () => now });
+    const nonce = randomUUID();
+    const read = key => app.request(path, { headers: signRequest(key, 'GET', path, Buffer.alloc(0), now, nonce) });
+    const old = read(config);
+    assert.equal(await seen.promise, true);
+    now = end;
+    assert.equal((await old).status, 401);
+    assert.equal((await read({ ...config, keyId: rotation.keyId, secret: rotation.secret })).status, 200);
+  });
+
   it('keeps the nonce scope stable through grace, revocation and expiration', async t => {
     const { app, client, sites } = await fixture(t);
     const path = '/api/v2/system/status';

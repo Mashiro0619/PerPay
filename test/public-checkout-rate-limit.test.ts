@@ -4,6 +4,25 @@ import { describe, it } from "node:test";
 import { PublicCheckoutRateLimiter } from "../src/http/public-checkout-rate-limit.ts";
 
 describe("public checkout rate limiter", () => {
+  it("paces starts across turns and bounds the backlog even as the budget refills", async () => {
+    const budget = new PublicCheckoutRateLimiter({ globalBurst: 3 });
+    const merchants = budget.createAdmissionQueue();
+    const buyers = budget.createAdmissionQueue();
+    const order: string[] = [];
+    const enter = (admit: typeof buyers, id: string) => admit(id, 0).then(accepted => {
+      assert.equal(accepted, true);
+      order.push(id);
+    });
+    const waiting = [enter(merchants, "first"), enter(merchants, "second"), enter(buyers, "buyer")];
+    assert.equal(await buyers("shared-budget-exhausted", 0), false);
+    const third = merchants("third", 1_000);
+    assert.equal(await merchants("overflow", 1_000), false);
+    await Promise.all(waiting);
+    assert.deepEqual(order, ["first", "buyer", "second"]);
+    assert.equal(await third, true);
+    assert.equal(await merchants("after", 1_000), true);
+  });
+
   it("isolates source budgets and does not charge source-rejected requests globally", () => {
     const limiter = new PublicCheckoutRateLimiter({
       sourceBurst: 1,
