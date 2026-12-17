@@ -231,6 +231,7 @@ export class OrderService {
           requestFingerprint: fingerprintCreateOrderRequest(request, epay ? 1 : 2),
           ttlMilliseconds: (request.expires_in_seconds ?? settings.collection.orderTtlSeconds) * 1000,
           allowZeroAmountOffset: settings.collection.allowZeroAmountOffset === true,
+          amountOffsetMode: settings.collection.amountOffsetMode ?? "INCREASE",
           amountOffsetMaximumCents: settings.collection.amountOffsetMaximumCents,
           amountReuseCooldownSeconds: settings.collection.amountReuseCooldownSeconds,
           checkoutKeyRotationMilliseconds: settings.advanced.checkoutKeyRotationDays *
@@ -552,7 +553,14 @@ export class OrderService {
     const policy = site?.configuration.policy;
     let collection: CollectionSettings;
     if (policy) {
-      collection = { codePayload: settings.collection?.codePayload ?? "", orderTtlSeconds: policy.orders.order_ttl_seconds, allowZeroAmountOffset: policy.orders.allow_zero_amount_offset === true, amountOffsetMaximumCents: policy.orders.amount_offset_maximum_cents, amountReuseCooldownSeconds: policy.orders.amount_reuse_cooldown_seconds };
+      collection = {
+        codePayload: settings.collection?.codePayload ?? "",
+        orderTtlSeconds: policy.orders.order_ttl_seconds,
+        allowZeroAmountOffset: policy.orders.allow_zero_amount_offset,
+        amountOffsetMode: policy.orders.amount_offset_mode,
+        amountOffsetMaximumCents: policy.orders.amount_offset_maximum_cents,
+        amountReuseCooldownSeconds: policy.orders.amount_reuse_cooldown_seconds,
+      };
     } else if ("webhook" in settings) {
       if (!settings.collection) throw new OrderError("system_not_configured", "收款配置未完成");
       collection = settings.collection;

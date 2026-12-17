@@ -120,6 +120,60 @@ it("creates with explicit website policy after the migrated default website is d
   } finally { f.close(); }
 });
 
+it("uses the closest available price across sites and respects cooldown, replay and policy changes", async () => {
+  const f = await fixture();
+  try {
+    const a = f.createSite("减价"), b = f.createSite("双向");
+    function configure(site: typeof a, mode: "DECREASE" | "BIDIRECTIONAL") {
+      const configuration = structuredClone(site.configuration);
+      Object.assign(configuration.policy.orders, {
+        amount_offset_mode: mode, amount_offset_maximum_cents: 2, amount_reuse_cooldown_seconds: 60,
+      });
+      return f.sites.update(site.clientId, { revision: site.revision, configuration }, audit, f.now());
+    }
+    const discounted = configure(a, "DECREASE");
+    configure(b, "BIDIRECTIONAL");
+    const oa = f.orders.forSite(a.clientId), ob = f.orders.forSite(b.clientId);
+    const item = (no: string, cents = 8000) => ({ ...request(no), amount_cents: cents });
+    const first = oa.create(item("order-a")).order;
+    assert.equal(first.payableAmountCents, 7999);
+    assert.equal(oa.publicCheckout(first.checkoutToken).paymentInstructions?.payableAmountCents, 7999);
+    const second = ob.create(item("order-b")).order;
+    assert.equal(second.payableAmountCents, 8001);
+    // The nearest negative price belongs to A. B may increase twice in succession.
+    assert.equal(ob.create(item("order-c")).order.payableAmountCents, 8002);
+    assert.equal(ob.create(item("order-d")).order.payableAmountCents, 7998);
+    assert.throws(() => ob.create(item("order-e")), { code: "amount_slots_exhausted" });
+    configure(discounted, "BIDIRECTIONAL");
+    assert.equal(oa.create(item("order-a")).order.orderId, first.orderId);
+    assert.equal(oa.get(first.orderId).payableAmountCents, 7999);
+    const closed = ob.close(second.orderId);
+    f.setNow(closed.checkout.closedAt! + 59_999);
+    assert.throws(() => oa.create(item("order-e")), { code: "amount_slots_exhausted" });
+    f.setNow(closed.checkout.closedAt! + 60_000);
+    assert.equal(oa.create(item("order-e")).order.payableAmountCents, 8001);
+    assert.equal(f.database.integrityCheck().ok, true);
+  } finally { f.close(); }
+});
+
+it("separates an impossible amount from occupied prices and never falls back to a forbidden direction", async () => {
+  const f = await fixture();
+  try {
+    const site = f.createSite("小额");
+    const configuration = structuredClone(site.configuration);
+    configuration.policy.orders.amount_offset_mode = "DECREASE";
+    const current = f.sites.update(site.clientId, { revision: site.revision, configuration }, audit, f.now());
+    const orders = f.orders.forSite(site.clientId);
+    const one = { ...request("one-cent"), amount_cents: 1 };
+    assert.throws(() => orders.create(one), { code: "no_eligible_amount" });
+    assert.equal(f.database.read(db => Number(db.prepare("SELECT count(*) AS n FROM payment_orders").get()!.n)), 0);
+    configuration.policy.orders.allow_zero_amount_offset = true;
+    f.sites.update(site.clientId, { revision: current.revision, configuration }, audit, f.now());
+    assert.equal(orders.create(one).order.payableAmountCents, 1);
+    assert.throws(() => orders.create({ ...request("second-cent"), amount_cents: 1 }), { code: "amount_slots_exhausted" });
+  } finally { f.close(); }
+});
+
 it("defaults to +0.01 offset and starts from 0.00 only when allow_zero_amount_offset is enabled on the site", async () => {
   const f = await fixture();
   try {

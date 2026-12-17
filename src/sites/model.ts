@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { AMOUNT_OFFSET_MODES, MAX_OFFSET_CENTS } from "../shared/amount-allocation.ts";
 import { z } from "zod";
 import {
   amountReuseCooldownSecondsSchema,
@@ -179,8 +180,9 @@ export type SiteCollection = z.infer<typeof siteCollectionSchema>;
 
 export const siteOrderPolicySchema = z.object({
   order_ttl_seconds: orderTtlSecondsSchema,
+  amount_offset_mode: z.enum(AMOUNT_OFFSET_MODES).default("INCREASE"),
   allow_zero_amount_offset: z.boolean().default(false),
-  amount_offset_maximum_cents: z.number().int().min(0).max(99),
+  amount_offset_maximum_cents: z.number().int().min(0).max(MAX_OFFSET_CENTS),
   amount_reuse_cooldown_seconds: amountReuseCooldownSecondsSchema,
   pending_order_limit: z.number().int().positive().nullable(),
 }).strict().superRefine((input, context) => {
@@ -188,7 +190,7 @@ export const siteOrderPolicySchema = z.object({
     context.addIssue({
       code: "custom",
       path: ["amount_offset_maximum_cents"],
-      message: "未开启允许原价起时，最大加价金额至少为 1 分。",
+      message: "未开启原价优先时，调价上限至少为 1 分。",
     });
   }
 });

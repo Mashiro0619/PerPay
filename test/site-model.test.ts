@@ -13,7 +13,7 @@ import {
 import { DEFAULT_SITE_CHECKOUT_DISPLAY_EXTRAS } from "../src/shared/checkout-display.ts";
 
 const policy = (): SitePolicy => ({
-  orders: { order_ttl_seconds: 300, allow_zero_amount_offset: false, amount_offset_maximum_cents: 99, amount_reuse_cooldown_seconds: 60, pending_order_limit: null },
+  orders: { order_ttl_seconds: 300, amount_offset_mode: "INCREASE", allow_zero_amount_offset: false, amount_offset_maximum_cents: 99, amount_reuse_cooldown_seconds: 60, pending_order_limit: null },
   display: { checkout_name: "PerPay", checkout_help_url: null, checkout_show_product_name: true, ...DEFAULT_SITE_CHECKOUT_DISPLAY_EXTRAS },
   notification_delivery: { timeout_milliseconds: 5000, maximum_attempts: 12, retry_base_seconds: 5, retry_maximum_seconds: 3600 },
 });
@@ -85,6 +85,8 @@ describe("complete website configuration", () => {
     const legacyOrders = { order_ttl_seconds: 300, amount_offset_maximum_cents: 99, amount_reuse_cooldown_seconds: 60, pending_order_limit: null };
     const parsedLegacy = sitePolicySchema.parse({ ...policy(), orders: legacyOrders });
     assert.equal(parsedLegacy.orders.allow_zero_amount_offset, false);
+    assert.equal(parsedLegacy.orders.amount_offset_mode, "INCREASE");
+    assert.equal(sitePolicySchema.safeParse({ ...policy(), orders: { ...legacyOrders, amount_offset_mode: "RANDOM" } }).success, false);
 
     const zeroOnly = sitePolicySchema.parse({
       ...policy(),

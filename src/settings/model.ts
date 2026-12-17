@@ -1,4 +1,5 @@
 import type { AdminAccess } from "./admin-access.ts";
+import type { AmountOffsetMode } from "../shared/amount-allocation.ts";
 import { checkoutHelpUrl } from "../shared/checkout-help.ts";
 import {
   CHECKOUT_TEXT_MAX_LENGTH,
@@ -48,6 +49,7 @@ export interface CollectionSettings {
   readonly codePayload: string;
   readonly orderTtlSeconds: number;
   readonly allowZeroAmountOffset?: boolean;
+  readonly amountOffsetMode?: AmountOffsetMode;
   readonly amountOffsetMaximumCents: number;
   readonly amountReuseCooldownSeconds: number;
 }
