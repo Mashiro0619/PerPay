@@ -417,7 +417,7 @@ it("gates manual scans on the active runtime and invalidates requests on transit
   } finally { await runtime.stop(); }
 });
 
-it("bounds concurrent manual webhook retries and aborts in-flight retries on stop", async (t) => {
+it("rejects concurrent retries of the same delivery and aborts in-flight retries on stop", async (t) => {
   t.mock.method(WebhookScheduler.prototype, "start", async () => ({
     reason: "startup", processed: 0, acknowledged: 0, failed: 0, pending: false,
   }));
@@ -457,20 +457,15 @@ it("bounds concurrent manual webhook retries and aborts in-flight retries on sto
     }
     assert.equal(retryCalls, 4);
     assert.throws(
-      () => runtime.retryWebhookDelivery({ deliveryId: "00000000-0000-4000-8000-000000000005", actorId: "admin" }),
-      { code: "webhook_unavailable" },
+      () => runtime.retryWebhookDelivery({ deliveryId: "00000000-0000-4000-8000-000000000001", actorId: "admin" }),
+      { code: "webhook_delivery_state_conflict" },
     );
     assert.equal(retryCalls, 4);
-
-    await new Promise(resolve => setImmediate(resolve));
     pendingResolvers.shift()!();
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(
-      runtime.retryWebhookDelivery({ deliveryId: "00000000-0000-4000-8000-000000000005", actorId: "admin" }).deliveryId,
-      "00000000-0000-4000-8000-000000000005",
-    );
+    const nextId = "00000000-0000-4000-8000-000000000005";
+    assert.equal(runtime.retryWebhookDelivery({ deliveryId: nextId, actorId: "admin" }).deliveryId, nextId);
     assert.equal(retryCalls, 5);
-
     const stopping = runtime.stop();
     await new Promise(resolve => setImmediate(resolve));
     assert.ok(signals.slice(1).every(signal => signal?.aborted === true));

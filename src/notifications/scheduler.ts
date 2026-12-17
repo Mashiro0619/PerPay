@@ -32,6 +32,7 @@ export interface WebhookSchedulerOptions {
 }
 
 export interface WebhookProcessor {
+  readonly concurrency?: number;
   processOne(signal?: AbortSignal): Promise<WebhookProcessResult>;
 }
 
@@ -87,6 +88,7 @@ export class WebhookScheduler {
   #lastErrorCode: string | null = null;
   #consecutiveFailures = 0;
   #abortController: AbortController | null = null;
+  #refill: (() => void) | null = null;
 
   constructor(options: WebhookSchedulerOptions) {
     this.#activity = options.activity;
@@ -122,7 +124,11 @@ export class WebhookScheduler {
       return Promise.reject(new RangeError("webhook reason is invalid"));
     }
     if (this.#stopped) return Promise.reject(new Error("webhook scheduler is stopped"));
-    if (this.#current) return this.#current;
+    if (this.#current) {
+      // A new merchant may have work while a previous site's connection is still open.
+      this.#refill?.();
+      return this.#current;
+    }
     const previousErrorCode = this.#lastErrorCode;
     const previousConsecutiveFailures = this.#consecutiveFailures;
     this.#lastAttemptAt = safeNow(this.#clock());
@@ -158,7 +164,6 @@ export class WebhookScheduler {
           this.#consecutiveFailures = previousConsecutiveFailures;
         } else {
           this.#state = "healthy";
-          this.#lastSuccessAt = safeNow(this.#clock());
           this.#lastErrorCode = null;
           this.#consecutiveFailures = 0;
         }
@@ -237,14 +242,44 @@ export class WebhookScheduler {
     let processed = 0;
     let acknowledged = 0;
     let failed = 0;
-    for (let index = 0; index < this.#maximumDeliveriesPerRun; index += 1) {
-      const result = await this.#service.processOne(signal);
-      if (!result.processed) break;
-      processed += 1;
-      if (result.outcome === "ACKNOWLEDGED") acknowledged += 1;
-      if (result.outcome !== "ACKNOWLEDGED") failed += 1;
-      if (signal.aborted) break;
-      await yieldToEventLoop();
+    const concurrency = this.#service.concurrency ?? 1;
+    const workers = new Set<Promise<void>>();
+    let remaining = this.#maximumDeliveriesPerRun;
+    let failure: { error: unknown } | undefined;
+    const worker = async () => {
+      while (remaining > 0 && !signal.aborted && !failure) {
+        remaining -= 1;
+        const result = await this.#service.processOne(signal);
+        if (!result.processed) {
+          remaining += 1;
+          return;
+        }
+        processed += 1;
+        if (result.outcome === "ACKNOWLEDGED") {
+          acknowledged += 1;
+          this.#lastSuccessAt = safeNow(this.#clock());
+        } else failed += 1;
+        if (remaining > 0 && !signal.aborted) await yieldToEventLoop();
+      }
+    };
+    this.#refill = () => {
+      // A later trigger has its own bounded batch, even if a slow site still
+      // occupies a previous slot. Never accumulate unused budgets across ticks.
+      if (workers.size < concurrency) {
+        remaining = Math.max(remaining, this.#maximumDeliveriesPerRun - workers.size);
+      }
+      while (workers.size < concurrency && remaining > 0 && !signal.aborted && !failure) {
+        const task = worker().catch(error => { failure ??= { error }; }).finally(() => workers.delete(task));
+        workers.add(task);
+      }
+    };
+    try {
+      this.#refill();
+      // Also wait for workers added by a trigger during this run.
+      while (workers.size) await Promise.all(workers);
+      if (failure) throw failure.error;
+    } finally {
+      this.#refill = null;
     }
     const counts = this.#storeCounts();
     return {

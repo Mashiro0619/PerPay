@@ -19,6 +19,7 @@ import { createOrderRequestSchema } from "../src/orders/model.ts";
 import { LedgerStore } from "../src/ledger/store.ts";
 import { ReconciliationStore } from "../src/reconciliation/store.ts";
 import { WebhookStore, type CompleteWebhookAttemptInput } from "../src/notifications/store.ts";
+import { SiteWebhookProcessor } from "../src/notifications/site-processor.ts";
 import { assessWebhookAck } from "../src/notifications/model.ts";
 import { createApp, type AppDependencies } from "../src/http/app.ts";
 import { SettingsError } from "../src/settings/store.ts";
@@ -501,6 +502,16 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
         const currentLedger = new LedgerStore(currentDb);
         const currentReconciliation = new ReconciliationStore(currentDb);
         const currentWebhooks = new WebhookStore(currentDb);
+        const previewWebhooks = new SiteWebhookProcessor({
+          sites: currentSites, webhooks: currentWebhooks, clock: liveNow,
+          transport: () => ({ async post(request) {
+            request.beforeSend?.();
+            const body = Buffer.from(NATIVE_ACK);
+            return { status: 200, contentType: "application/json", contentEncoding: null, body,
+              responseFingerprint: createHash("sha256").update(body).digest("hex"),
+              resolvedAddressesFingerprint: "0".repeat(64), connectedAddress: "192.0.2.1" };
+          } }),
+        });
         const currentActivity = new ActivityRecorder({ database: currentDb, clock: liveNow });
         recorder = currentActivity;
         activity = currentActivity;
@@ -557,6 +568,9 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
           config, database: currentDb, activity: currentActivity, identity: currentIdentity, settings: currentSettings,
           sites: currentSites, orders: currentOrders, ledger: currentLedger, reconciliation: currentReconciliation,
           webhookStore: currentWebhooks, retryWebhookDelivery, maintenance,
+          testSiteWebhook: options.interactive
+            ? async input => ({ ...await previewWebhooks.testWebhook(input), simulated: true })
+            : undefined,
           backupHealth: currentBackupHealth,
           startedAt: new Date(capturedAt - 8 * DAY), clock: liveNow, demoMode: true,
           runtimeStatus: () => ({ configured: true, transitioning: false,

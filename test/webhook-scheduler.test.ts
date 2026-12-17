@@ -60,7 +60,7 @@ describe("WebhookScheduler", () => {
       state: "healthy",
       inFlight: false,
       lastAttemptAt: 10_000,
-      lastSuccessAt: 10_001,
+      lastSuccessAt: null,
       lastErrorCode: null,
       consecutiveFailures: 0,
       pendingDeliveries: 2,
@@ -164,11 +164,11 @@ describe("WebhookScheduler", () => {
     assert.equal(scheduler.health().state, "healthy");
     assert.equal(scheduler.health().lastErrorCode, null);
     assert.equal(scheduler.health().consecutiveFailures, 0);
-    assert.equal(scheduler.health().lastSuccessAt, 26_001);
+    assert.equal(scheduler.health().lastSuccessAt, null);
     assert.equal(scheduler.health().deadLetters, 1);
     await scheduler.trigger("dead_letter_poll_again");
     assert.equal(scheduler.health().state, "healthy");
-    assert.equal(scheduler.health().lastSuccessAt, 26_003);
+    assert.equal(scheduler.health().lastSuccessAt, null);
     assert.equal(scheduler.health().consecutiveFailures, 0);
     assert.equal(scheduler.health().deadLetters, 1);
     await scheduler.stop();
