@@ -294,7 +294,24 @@ describe("Native v2 admin UI", () => {
     await user.click(screen.getByRole("button", { name: "发送测试通知" }));
     expect(await screen.findByText("应答格式不符合约定")).toBeInTheDocument();
     expect(send.mock.calls[0]?.[0].body).toEqual({ revision: site.revision, notify_url: "https://shop.example.com/custom" });
-    await user.type(url, "2");
+    await user.click(screen.getByRole("button", { name: /原生 API v2 私有配置（含密钥）/ }));
+    const exported = screen.getByRole("textbox", { name: /异步通知 URL/ });
+    await user.type(exported, "2");
+    expect(url).toHaveValue("https://shop.example.com/custom2");
+    expect(screen.queryByText("应答格式不符合约定")).not.toBeInTheDocument();
+    const late = Promise.withResolvers<Awaited<ReturnType<typeof api.testSiteWebhook<true>>>>();
+    send.mockReturnValueOnce(late.promise);
+    await user.click(screen.getByRole("button", { name: "发送测试通知" }));
+    await user.type(exported, "3");
+    await act(async () => late.resolve({
+      data: { data: { acknowledged: true, event_id: "bbbbbbbb-2222-4222-8222-333333333333",
+        dns: "ok", tls: "ok", http_status: 200, error_code: null, elapsed_ms: 40 } },
+      request: new Request("https://shop.example.com/custom2"), response: Response.json({}),
+    }));
+    expect(screen.queryByText("接收端已签收")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "发送测试通知" }));
+    expect(await screen.findByText("应答格式不符合约定")).toBeInTheDocument();
+    await user.type(url, "4");
     expect(screen.queryByText("应答格式不符合约定")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "提前停用" }));
     expect(revoke).not.toHaveBeenCalled();
