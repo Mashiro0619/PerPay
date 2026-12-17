@@ -183,6 +183,12 @@ export class EpayStore {
     });
   }
 
+  isCurrentSigningKey(siteId: string, protocol: EpayProtocol, keyId: string): boolean {
+    return this.#database.read(db => Boolean(db.prepare(
+      "SELECT 1 FROM epay_credentials WHERE credential_id = ? AND site_id = ? AND purpose = ? AND retired_at IS NULL",
+    ).get(keyId, siteId, protocol === "epay_v1" ? "v1_key" : "v2_platform")));
+  }
+
   exportConfiguration(siteId: string, input: EpayExportInput, audit: SettingsAuditContext, now = Date.now()): EpayExportSnapshot {
     siteClientIdSchema.parse(siteId);
     if (!["native", "epay_v1", "epay_v2"].includes(input.protocol)) throw new RangeError("invalid export protocol");

@@ -20,7 +20,7 @@ import { isEpaySuccessAck } from "../epay/protocol.ts";
 export interface WebhookDeliveryConfig {
   readonly secret: string;
   readonly previous?: { keyId: string; secret: string; expiresAt: number } | null;
-  readonly stillCurrent?: () => boolean;
+  readonly stillCurrent?: (attempt: ClaimedWebhookAttempt["attempt"]) => boolean;
   readonly timeoutMilliseconds: number;
   readonly maximumAttempts: number;
   readonly retryBaseMilliseconds: number;
@@ -241,7 +241,7 @@ export class WebhookDeliveryService {
       }
       // DNS can outlast a rotation or a grace period. Reclaim with fresh credentials
       // instead of sending signatures different from the recorded attempt.
-      if (this.#config.stillCurrent?.() === false || (native && claimed.attempt.previousKeyId &&
+      if (this.#config.stillCurrent?.(claimed.attempt) === false || (native && claimed.attempt.previousKeyId &&
           (!previous || previous.keyId !== claimed.attempt.previousKeyId || previous.expiresAt <= this.#clock()))) {
         throw new WebhookTransportError({ code: "transport_cancelled",
           message: "通知配置或签名密钥已变化，将重新投递", retryable: true, beforeSend: true });

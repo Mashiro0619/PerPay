@@ -265,7 +265,8 @@ export class SiteWebhookProcessor {
         canDeliver: eventId => this.#webhooks.isPaymentConfirmationActive(eventId),
       },
       config: {
-        stillCurrent: () => this.#sites.isCurrentRevision(clientId, site.revision),
+        stillCurrent: ({ protocol, keyId }) => this.#sites.isCurrentRevision(clientId, site.revision) &&
+          (!protocol || protocol === "native" || this.#epay?.isCurrentSigningKey(clientId, protocol, keyId) === true),
         secret: secret ?? "",
         previous: secret ? this.#sites.previousNotificationSecret(clientId, this.#clock()) : null,
         timeoutMilliseconds: policy.timeout_milliseconds,
