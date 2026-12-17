@@ -1889,7 +1889,8 @@ function countReconciliationDomainViolations(connection: DatabaseSync): number {
                orders.payment_status = 'CONFIRMED' AND EXISTS (
                  SELECT 1 FROM payment_matches AS replacement
                    JOIN financial_operations AS operation ON operation.financial_operation_id = replacement.created_by_operation_id
-                  WHERE replacement.order_id = payment_match.order_id AND replacement.status = 'SETTLED'
+                  WHERE replacement.order_id = payment_match.order_id
+                    AND replacement.match_role = 'PRIMARY_SETTLEMENT' AND replacement.status = 'SETTLED'
                     AND operation.operation_type = 'MANUAL_SETTLEMENT' AND operation.reason IS NOT NULL
                     AND operation.created_at >= resolution.created_at
                )

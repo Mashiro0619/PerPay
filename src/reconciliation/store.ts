@@ -2362,8 +2362,10 @@ function readActiveMatchForEntry(connection: DatabaseSync, ledgerEntryId: string
 }
 
 function readActiveMatchForOrder(connection: DatabaseSync, orderId: string): PaymentMatch | null {
+  // Match the partial unique index instead of scanning all settled entries.
   const row = connection
-    .prepare(`${PAYMENT_MATCH_COLUMNS} WHERE order_id = ? AND status = 'SETTLED'`)
+    .prepare(`${PAYMENT_MATCH_COLUMNS}
+      WHERE order_id = ? AND match_role = 'PRIMARY_SETTLEMENT' AND status = 'SETTLED'`)
     .get(orderId) as unknown as PaymentMatchRow | undefined;
   return row ? mapPaymentMatch(row) : null;
 }
