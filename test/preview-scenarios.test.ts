@@ -374,15 +374,17 @@ describe("complete local preview scenarios", () => {
         assert.ok(deliveries.some(item => item.delivery.status === "ACKNOWLEDGED" && item.delivery.attempt_count > 1), "Include retry then success");
         assert.ok(deliveries.some(item => item.delivery.predecessor_delivery_id && item.delivery.status === "ACKNOWLEDGED"), "Include administrator redelivery then success");
         assert.ok(deliveries.some(item => item.delivery.status === "DEAD_LETTER" && item.attempts.some(attempt => attempt.http_status === 200 && attempt.outcome !== "ACKNOWLEDGED")), "Include HTTP success with an invalid business acknowledgement");
-        const unmaterializedId = preview.scenarios.notifications.orders.unmaterialized;
-        assert.ok(unmaterializedId);
-        const unmaterialized = details.find(order => order.order_id === unmaterializedId)!;
-        assert.equal(unmaterialized.payment.status, "CONFIRMED");
-        assert.ok(unmaterialized.notification.notify_url);
-        assert.deepEqual(unmaterialized.latest_notification, {
-          event_type: "PAYMENT_CONFIRMED", status: "UNMATERIALIZED", completed_at: null,
+        const queuedId = preview.scenarios.notifications.orders.justQueued;
+        assert.ok(queuedId);
+        const queued = details.find(order => order.order_id === queuedId)!;
+        assert.equal(queued.payment.status, "CONFIRMED");
+        assert.ok(queued.notification.notify_url);
+        assert.deepEqual(queued.latest_notification, {
+          event_type: "PAYMENT_CONFIRMED", status: "PENDING", completed_at: null,
         });
-        assert.deepEqual(await all<OrderWebhookDeliveryDetail>("/api/admin/v1/orders/" + unmaterializedId + "/notifications/deliveries"), [], "A configured callback awaiting materialization must retain the real empty state");
+        const initial = await all<OrderWebhookDeliveryDetail>("/api/admin/v1/orders/" + queuedId + "/notifications/deliveries");
+        assert.equal(initial.length, 1);
+        assert.equal(initial[0]?.delivery.attempt_count, 0);
         const global = await all<WebhookDeliverySummary>("/api/admin/v1/webhooks/deliveries");
         for (const item of deliveries) assert.ok(global.some(row => row.delivery_id === item.delivery.delivery_id));
       });

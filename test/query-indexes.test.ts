@@ -278,7 +278,7 @@ describe("incremental confirmed-totals and active-work-items indexes", () => {
         f.setNow(f.now() + 3_000);
         const settled = reconciliation.reconcileEntry(entry.ledgerEntryId, f.now());
         assert.equal(settled.kind, "auto_settled");
-        webhooks.materialize(20, f.now());
+
         return { order, settled };
       };
 
@@ -532,7 +532,7 @@ describe("incremental confirmed-totals and active-work-items indexes", () => {
       f.setNow(f.now() + 3_000);
       const settled1 = reconciliation.reconcileEntry(credit1.ledgerEntryId, f.now());
       assert.equal(settled1.kind, "auto_settled");
-      webhooks.materialize(10, f.now());
+
       await warmAnalyticsDailyIndex(f.database);
       await warmConfirmedTotalsIndex(f.database);
       assert.equal(f.database.read((db) => ensureAnalyticsDailyIndex(db)), true);

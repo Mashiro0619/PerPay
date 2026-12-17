@@ -12,7 +12,7 @@ it("continues retrying ignored notifications, retains dismissal through final fa
     fixture.createSettlement("ignored-notification", 999, notifyUrl);
     const context = { actorId: "admin", requestId: "ignore-notification", remoteAddressHash: "a".repeat(64) };
     const store = fixture.webhooks;
-    const now = Date.now(); assert.equal(store.materialize(10, now), 1);
+    const now = Date.now();
     const first = store.claimNext({ clientId: "default", siteRevision: fixture.services.sites.get("default")!.revision, now, leaseMilliseconds: 10_000, maximumAttempts: 2 }); assert.ok(first);
     function finish(attempt: ClaimedWebhookAttempt, at: number, acknowledged = false) {
       return store.completeAttempt({ deliveryId: attempt.delivery.deliveryId, attemptId: attempt.attempt.attemptId,

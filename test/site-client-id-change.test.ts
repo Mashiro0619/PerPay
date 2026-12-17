@@ -104,7 +104,7 @@ it("preserves financial evidence and delivers a pre-rename notification with the
     const credential = sites.credential("default")!;
     const notificationSecret = sites.notificationSecret("default")!;
     const now = Date.now();
-    fixture.webhooks.materialize(100, now);
+
     const tables = ["payment_orders", "checkout_sessions", "order_events", "financial_operations", "outbox_events", "webhook_targets", "webhook_deliveries", "site_secrets", "api_client_keys", "webhook_signing_keys"];
     const before = fixture.database.read(connection => tables.map(table => connection.prepare("SELECT * FROM " + table + " ORDER BY rowid").all()));
     const current = sites.get("default")!;

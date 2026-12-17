@@ -63,7 +63,7 @@ describe("WebhookDeliveryService", () => {
       outcome: null,
       errorCode: null,
     });
-    assert.deepEqual(store.materializeCalls, [{ limit: 64, now: 3_001 }]);
+
     assert.deepEqual(store.claimCalls, [{
       now: 3_000,
       leaseMilliseconds: 7_000,
@@ -98,7 +98,7 @@ describe("WebhookDeliveryService", () => {
       outcome: "ACKNOWLEDGED",
       errorCode: null,
     });
-    assert.deepEqual(store.materializeCalls, []);
+
     assert.ok(request !== null);
     const sent = request as Parameters<WebhookTransport["post"]>[0];
     assert.equal(sent.targetUrl, "https://hooks.example.test/receive?tenant=personal");
@@ -343,7 +343,6 @@ describe("WebhookDeliveryService", () => {
 });
 
 class FakeWebhookStore implements WebhookDeliveryStore {
-  readonly materializeCalls: Array<{ readonly limit: number; readonly now: number }> = [];
   readonly claimCalls: Array<{
     readonly now: number;
     readonly leaseMilliseconds: number;
@@ -356,11 +355,6 @@ class FakeWebhookStore implements WebhookDeliveryStore {
   constructor(claimed: ClaimedWebhookAttempt | null, completionError: Error | null = null) {
     this.#claimed = claimed;
     this.#completionError = completionError;
-  }
-
-  materialize(limit: number, now: number): number {
-    this.materializeCalls.push({ limit, now });
-    return this.#claimed === null ? 0 : 1;
   }
 
   claimNext(input: {

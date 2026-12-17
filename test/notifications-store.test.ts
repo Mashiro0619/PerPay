@@ -45,8 +45,7 @@ const PROVIDER_IDENTITY = {
 describe("WebhookStore", () => {
   it("materializes, retries, acknowledges, and projects one durable event", async () => {
     await withWebhookContext(async ({ database, store, outboxCreatedAt }) => {
-      assert.equal(store.materialize(10, DELIVERY_TIME), 1);
-      assert.equal(store.materialize(10, DELIVERY_TIME), 0);
+      assert.equal(store.counts().pending, 1);
       const claimed = store.claimNext({ clientId: API_CLIENT_ID,
         now: DELIVERY_TIME,
         leaseMilliseconds: 30_000,
@@ -137,7 +136,7 @@ describe("WebhookStore", () => {
 
   it("pages complete delivery histories for one order in stable descending order", async () => {
     await withWebhookContext(async ({ database, store, order }) => {
-      assert.equal(store.materialize(10, DELIVERY_TIME), 1);
+
       const first = acknowledgeNextDelivery(store, DELIVERY_TIME);
       const second = store.replay({
         redeliveryId: randomUUID(),
@@ -157,8 +156,9 @@ describe("WebhookStore", () => {
         now: DELIVERY_TIME,
       }).delivery;
 
-      const expectedIds = [first.deliveryId, second.deliveryId, third.deliveryId]
-        .sort((left, right) => left < right ? 1 : left > right ? -1 : 0);
+      const expectedIds = [first, second, third]
+        .sort((left, right) => right.createdAt - left.createdAt || right.deliveryId.localeCompare(left.deliveryId))
+        .map(delivery => delivery.deliveryId);
       const firstPage = store.listDeliveriesForOrder({
         orderId: order.order.orderId,
         limit: 2,
@@ -337,7 +337,7 @@ describe("WebhookStore", () => {
 
   it("recovers expired leases, honors a lowered maximum, and rotates keys monotonically", async () => {
     await withWebhookContext(async ({ database, store, signingSecret, sites }) => {
-      assert.equal(store.materialize(10, DELIVERY_TIME), 1);
+
       const claimed = store.claimNext({ clientId: API_CLIENT_ID,
         now: DELIVERY_TIME,
         leaseMilliseconds: 1_000,
@@ -461,15 +461,14 @@ describe("WebhookStore", () => {
   it("detects a committed notification target that is missing", async () => {
     await withWebhookContext(async ({ database }) => {
       database.write((connection) => {
-        const trigger = connection
-          .prepare(
-            "SELECT sql FROM sqlite_schema WHERE type = 'trigger' AND name = 'webhook_targets_no_delete'",
-          )
-          .get() as { sql: string } | undefined;
-        assert.ok(trigger?.sql);
-        connection.exec("DROP TRIGGER webhook_targets_no_delete");
-        connection.exec("DELETE FROM webhook_targets");
-        connection.exec(trigger.sql);
+        for (const table of ["webhook_deliveries", "webhook_targets"]) {
+          const trigger = connection.prepare("SELECT sql FROM sqlite_schema WHERE type='trigger' AND name=?")
+            .get(`${table}_no_delete`);
+          assert.ok(trigger?.sql);
+          connection.exec(`DROP TRIGGER ${table}_no_delete`);
+          connection.exec(`DELETE FROM ${table}`);
+          connection.exec(String(trigger.sql));
+        }
       });
 
       const integrity = database.integrityCheck();
@@ -481,7 +480,7 @@ describe("WebhookStore", () => {
 
   it("claims a RETRY_WAIT delivery immediately, records an audit event, and rejects non-waiting states", async () => {
     await withWebhookContext(async ({ database, store }) => {
-      assert.equal(store.materialize(10, DELIVERY_TIME), 1);
+
       const first = store.claimNext({
         clientId: API_CLIENT_ID,
         now: DELIVERY_TIME,
@@ -583,7 +582,7 @@ describe("WebhookStore", () => {
 
   it("matches exact HTTP status codes and 'HTTP <code>' searches without substring false positives", async () => {
     await withWebhookContext(({ store, order }) => {
-      assert.equal(store.materialize(10, DELIVERY_TIME), 1);
+
       const leased = store.claimNext({
         clientId: API_CLIENT_ID,
         now: DELIVERY_TIME,
@@ -770,7 +769,7 @@ async function withWebhookContext(
 }
 
 function acknowledgeFirstDelivery(store: WebhookStore) {
-  assert.equal(store.materialize(10, DELIVERY_TIME), 1);
+
   const claimed = store.claimNext({ clientId: API_CLIENT_ID,
     now: DELIVERY_TIME,
     leaseMilliseconds: 30_000,

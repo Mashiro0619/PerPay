@@ -20,34 +20,34 @@ import {
 import { configureTestSiteNotifications } from "./site-notification-fixture.ts";
 
 describe("admin order notification summaries", () => {
-  it("distinguishes no target, no business event and unmaterialized events without creating deliveries", async () => {
+  it("distinguishes no target, no business event and already pending deliveries without changing them", async () => {
     await withHttpFixture(async (fixture) => {
       const unconfigured = fixture.createOrder("unconfigured", 1_000);
       const paidWithoutTarget = fixture.createSettlement("paid-unconfigured", 2_000).order;
       const { notifyUrl } = enableNotifications(fixture);
       const noEvent = fixture.createOrder("no-event", 3_000, notifyUrl);
-      const unmaterialized = fixture.createSettlement("unmaterialized", 4_000, notifyUrl).order;
+      const enqueued = fixture.createSettlement("enqueued", 4_000, notifyUrl).order;
       const connection = fixture.database.read((db) => db);
       const before = connection.prepare("SELECT total_changes() AS count").get();
 
       const missingId = randomUUID();
       const summaries = adminOrderNotificationSummaries(fixture.database, [
         unconfigured.orderId, paidWithoutTarget.orderId, noEvent.orderId,
-        unmaterialized.orderId, missingId,
+        enqueued.orderId, missingId,
       ]);
       assert.deepEqual(summaries.get(unconfigured.orderId), expected("NOT_CONFIGURED", 0));
       assert.deepEqual(summaries.get(paidWithoutTarget.orderId), expected("NOT_CONFIGURED", 0));
       assert.deepEqual(summaries.get(noEvent.orderId), expected("NO_EVENT", 0));
-      assert.deepEqual(summaries.get(unmaterialized.orderId), expected("UNMATERIALIZED"));
+      assert.deepEqual(summaries.get(enqueued.orderId), expected("PENDING"));
       assert.equal(latestOrderNotification(fixture.database, paidWithoutTarget.orderId), null);
       assert.equal(latestOrderNotification(fixture.database, noEvent.orderId), null);
-      assert.deepEqual(latestOrderNotification(fixture.database, unmaterialized.orderId), {
-        event_type: "PAYMENT_CONFIRMED", status: "UNMATERIALIZED", completed_at: null,
+      assert.deepEqual(latestOrderNotification(fixture.database, enqueued.orderId), {
+        event_type: "PAYMENT_CONFIRMED", status: "PENDING", completed_at: null,
       });
       assert.equal(summaries.has(missingId), false);
       assert.equal(summaries.size, 4);
       assert.deepEqual(connection.prepare("SELECT total_changes() AS count").get(), before);
-      assert.equal(fixture.webhooks.listDeliveries({ limit: 10 }).deliveries.length, 0);
+      assert.equal(fixture.webhooks.listDeliveries({ limit: 10 }).deliveries.length, 1);
     });
   });
 
@@ -56,7 +56,7 @@ describe("admin order notification summaries", () => {
       const { notifyUrl } = enableNotifications(fixture);
       const { order } = fixture.createSettlement("delivery-states", 1_000, notifyUrl);
       const now = Date.now();
-      assert.equal(fixture.webhooks.materialize(10, now), 1);
+
       assertSummary(fixture, order.orderId, "PENDING");
       const attempt = claim(fixture, now);
       assertSummary(fixture, order.orderId, "LEASED");
@@ -74,7 +74,7 @@ describe("admin order notification summaries", () => {
       const { allowedOrigin, notifyUrl } = enableNotifications(fixture);
       const { order } = fixture.createSettlement("generations", 1_000, notifyUrl);
       const now = Date.now();
-      fixture.webhooks.materialize(10, now);
+
       const first = finish(fixture, claim(fixture, now), "PERMANENT_FAILURE", now + 1);
       const second = fixture.webhooks.replay({
         redeliveryId: randomUUID(), deliveryId: first.deliveryId,
@@ -104,18 +104,17 @@ describe("admin order notification summaries", () => {
       const { allowedOrigin, notifyUrl } = enableNotifications(fixture);
       const { order, result } = fixture.createSettlement("multiple-events", 1_000, notifyUrl);
       const now = Date.now();
-      fixture.webhooks.materialize(10, now);
+
       finish(fixture, claim(fixture, now), "ACKNOWLEDGED", now + 1);
       fixture.reconciliation.reverseSettlement({
         financialOperationId: randomUUID(), paymentMatchId: result.paymentMatchId,
         actorId: "admin", reason: "disputed receipt", now: now + 2,
       });
-      assertSummary(fixture, order.orderId, "UNMATERIALIZED", 2, 1);
-      assert.deepEqual(latestOrderNotification(fixture.database, order.orderId), {
-        event_type: "PAYMENT_DISPUTED", status: "UNMATERIALIZED", completed_at: null,
-      });
-      assert.equal(fixture.webhooks.materialize(10, now + 3), 1);
       assertSummary(fixture, order.orderId, "PENDING", 2, 1);
+      assert.deepEqual(latestOrderNotification(fixture.database, order.orderId), {
+        event_type: "PAYMENT_DISPUTED", status: "PENDING", completed_at: null,
+      });
+
       const disputed = claim(fixture, now + 3);
       assert.equal(disputed.event.eventType, "PAYMENT_DISPUTED");
       assertSummary(fixture, order.orderId, "LEASED", 2, 1);
@@ -135,46 +134,36 @@ describe("admin order notification summaries", () => {
     });
   });
 
-  it("prioritizes stopped and retrying events above leased, pending and unmaterialized events", async () => {
+  it("keeps historical refund evidence out of the queue and preserves delivery priority", async () => {
     await withHttpFixture(async (fixture) => {
       const { notifyUrl } = enableNotifications(fixture);
-      const { order } = fixture.createSettlement("priority", 1_000, notifyUrl);
+      const { order, result } = fixture.createSettlement("priority", 1_000, notifyUrl);
       const now = Date.now();
-      fixture.webhooks.materialize(10, now);
-      finish(fixture, claim(fixture, now), "ACKNOWLEDGED", now + 1);
+      const success = claim(fixture, now);
+      fixture.reconciliation.reverseSettlement({
+        financialOperationId: randomUUID(), paymentMatchId: result.paymentMatchId,
+        actorId: "admin", reason: "disputed receipt", now: now + 1,
+      });
+      assertSummary(fixture, order.orderId, "LEASED", 2, 0);
+      const dispute = claim(fixture, now + 2);
+      finish(fixture, dispute, "RETRYABLE_FAILURE", now + 3);
+      assertSummary(fixture, order.orderId, "RETRY_WAIT", 2, 0);
+      finish(fixture, success, "PERMANENT_FAILURE", now + 4);
+      assertSummary(fixture, order.orderId, "DEAD_LETTER", 2, 0);
 
-      const addRefundEvent = (sequence: number) => {
-        const debit = fixture.recordDebit(`priority-refund-${sequence}`, 100, sequence + 2);
-        seedLegacyRefund(fixture.database, {
-          financialOperationId: randomUUID(), orderId: order.orderId,
-          ledgerEntryId: debit.ledgerEntryId, actorId: "admin", reason: "historical refund event",
-          now: now + sequence * 2,
-        });
-      };
-
-      addRefundEvent(1);
-      assertSummary(fixture, order.orderId, "UNMATERIALIZED", 2, 1);
-      fixture.webhooks.materialize(10, now + 3);
-      addRefundEvent(2);
-      assertSummary(fixture, order.orderId, "PENDING", 3, 1);
-      const second = claim(fixture, now + 4);
-      assert.equal(second.event.eventType, "REFUND_UPDATED");
-      assertSummary(fixture, order.orderId, "LEASED", 3, 1);
-      fixture.webhooks.materialize(10, now + 5);
-      assertSummary(fixture, order.orderId, "LEASED", 3, 1);
-      const third = claim(fixture, now + 5);
-      finish(fixture, second, "RETRYABLE_FAILURE", now + 6);
-      assertSummary(fixture, order.orderId, "RETRY_WAIT", 3, 1);
-      addRefundEvent(3);
-      assertSummary(fixture, order.orderId, "RETRY_WAIT", 4, 1);
-      fixture.webhooks.materialize(10, now + 7);
-      assertSummary(fixture, order.orderId, "RETRY_WAIT", 4, 1);
-      finish(fixture, third, "PERMANENT_FAILURE", now + 8);
-      assertSummary(fixture, order.orderId, "DEAD_LETTER", 4, 1);
+      const older = fixture.createSettlement("legacy-refund", 2_000, notifyUrl).order;
+      const later = Math.max(Date.now(), now + 5);
+      finish(fixture, claim(fixture, later), "ACKNOWLEDGED", later + 1);
+      const debit = fixture.recordDebit("legacy-refund-1", 100, 3);
+      seedLegacyRefund(fixture.database, {
+        financialOperationId: randomUUID(), orderId: older.orderId,
+        ledgerEntryId: debit.ledgerEntryId, actorId: "admin", reason: "historical refund", now: later + 2,
+      });
+      assertSummary(fixture, older.orderId, "UNMATERIALIZED", 2, 1);
+      assert.equal(fixture.webhooks.listDeliveriesForOrder({ orderId: older.orderId, limit: 10 }).deliveries.length, 1);
       assert.equal(fixture.database.integrityCheck().ok, true);
     });
   });
-
   it("uses the order's saved target after site changes and keeps requested website orders isolated", async () => {
     await withHttpFixture(async (fixture) => {
       const { notifyUrl } = enableNotifications(fixture);
@@ -201,11 +190,11 @@ describe("admin order notification summaries", () => {
       const second = createAtSite(secondSite.clientId, 2_000, "https://second.example.com/notify");
       const noEvent = fixture.createOrder("saved-target", 3_000, notifyUrl);
       const unconfigured = fixture.createOrder("no-saved-target", 4_000);
-      assert.equal(fixture.webhooks.materialize(10, Date.now(), "default"), 1);
+
       const ids = [first.orderId, second.orderId, noEvent.orderId, unconfigured.orderId];
       const before = adminOrderNotificationSummaries(fixture.database, ids);
       assert.deepEqual(before.get(first.orderId), expected("PENDING"));
-      assert.deepEqual(before.get(second.orderId), expected("UNMATERIALIZED"));
+      assert.deepEqual(before.get(second.orderId), expected("PENDING"));
       assert.deepEqual(before.get(noEvent.orderId), expected("NO_EVENT", 0));
       assert.deepEqual(before.get(unconfigured.orderId), expected("NOT_CONFIGURED", 0));
 
@@ -215,7 +204,7 @@ describe("admin order notification summaries", () => {
       });
       assert.deepEqual(adminOrderNotificationSummaries(fixture.database, ids), before);
       const secondPage = adminOrderNotificationSummaries(fixture.database, [second.orderId]);
-      assert.deepEqual([...secondPage], [[second.orderId, expected("UNMATERIALIZED")]]);
+      assert.deepEqual([...secondPage], [[second.orderId, expected("PENDING")]]);
     });
   });
 
@@ -224,7 +213,7 @@ describe("admin order notification summaries", () => {
       const { notifyUrl } = enableNotifications(fixture);
       const first = fixture.createSettlement("bounded-read", 1_000, notifyUrl).order;
       const second = fixture.createOrder("bounded-read-no-target", 2_000);
-      fixture.webhooks.materialize(10, Date.now());
+
       const connection = fixture.database.read((db) => db);
       const prepare = context.mock.method(connection, "prepare");
       const allowed = new Map<string, Set<string>>([

@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { EpayStore } from "../epay/store.ts";
-import { indexPendingWebhooks, LIVE_NOTIFICATION_TARGET } from "../notifications/live-target.ts";
+import { LIVE_NOTIFICATION_TARGET } from "../notifications/live-target.ts";
+import { prepareDispatchIndex } from "../notifications/dispatch-index.ts";
 import type { DatabaseSync } from "node:sqlite";
 import type { AppDatabase } from "../database/database.ts";
 import { appendAuditEvent, IdentityTransaction } from "../database/identity-store.ts";
@@ -315,31 +316,22 @@ export class SiteStore {
     });
   }
 
-  indexNotificationPage(): boolean {
-    return this.#database.read(connection => indexPendingWebhooks(connection, true));
-  }
-
-  nextNotificationSite(afterClientId: string | null, now: number): string | null {
+  nextNotificationSite(afterClientId: string | null, now: number, busy: ReadonlySet<string> = new Set()): string | null {
     if (afterClientId !== null) siteClientIdSchema.parse(afterClientId);
     return this.#database.read(connection => {
-      indexPendingWebhooks(connection);
+      prepareDispatchIndex(connection);
       const row = connection.prepare(
         `SELECT site.client_id FROM sites AS site WHERE site.deleted_at IS NULL
+          AND site.client_id NOT IN (SELECT value FROM json_each(?))
           AND json_extract(site.configuration, '$.notifications_enabled') = 1
-          AND (EXISTS (
-            SELECT 1 FROM pending_webhooks AS pending
-             WHERE pending.client_id = site.client_id
-               AND pending.allowed_origin = json_extract(site.configuration, '$.notification_origin'))
-          OR EXISTS (
-            SELECT 1 FROM webhook_deliveries AS delivery CROSS JOIN webhook_targets AS target
-            WHERE delivery.status IN ('PENDING', 'RETRY_WAIT', 'LEASED')
-              AND target.target_id = delivery.target_id AND target.api_client_id = site.client_id AND ${LIVE_NOTIFICATION_TARGET}
-              AND json_extract(site.configuration, '$.notification_origin') = target.allowed_origin
-              AND (
-              (delivery.status IN ('PENDING', 'RETRY_WAIT') AND delivery.next_attempt_at <= ?) OR
-              (delivery.status = 'LEASED' AND delivery.lease_expires_at <= ?))))
+          AND EXISTS (
+            SELECT 1 FROM temp.pending_dispatch AS queue
+            CROSS JOIN webhook_targets AS target ON target.target_id = queue.target_id
+            WHERE queue.client_id = site.client_id
+              AND queue.allowed_origin = json_extract(site.configuration, '$.notification_origin')
+              AND queue.due_at <= ? AND ${LIVE_NOTIFICATION_TARGET})
           ORDER BY CASE WHEN ? IS NULL OR site.client_id > ? THEN 0 ELSE 1 END, site.client_id LIMIT 1`,
-      ).get(now, now, afterClientId, afterClientId) as { client_id: string } | undefined;
+      ).get(JSON.stringify([...busy]), now, afterClientId, afterClientId) as { client_id: string } | undefined;
       return row?.client_id ?? null;
     });
   }

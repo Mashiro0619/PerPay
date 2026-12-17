@@ -116,7 +116,7 @@ for (const mode of ["both", "notify-only", "return-only", "neither"] as const) {
       assert.ok(html.includes('href="' + helpUrl + '"'));
       assert.equal(html.includes('href="' + returnUrl + '"'), hasReturn);
       assert.ok(!html.includes(notifyUrl), "notification target must not become a public checkout link");
-      assert.equal(webhooks.materialize(10, baseTime + 66_000), hasNotify ? 1 : 0);
+      assert.equal(webhooks.counts().pending, hasNotify ? 1 : 0);
       const deliveries = webhooks.listDeliveriesForOrder({ orderId: order.orderId, limit: 10 });
       assert.equal(deliveries.deliveries.length, hasNotify ? 1 : 0);
       if (hasNotify) assert.equal(deliveries.deliveries[0]?.target.targetUrl, notifyUrl);

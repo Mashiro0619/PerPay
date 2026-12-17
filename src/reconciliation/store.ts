@@ -11,6 +11,7 @@ import { manualLedgerBlocked, manualOrderEligibilitySql, manualProviderAccountEl
 import { normalizeListQuery, MATCH_SORT_FIELDS, EXCEPTION_SORT_FIELDS, type MatchSort, type ExceptionSort, type ListQuery, type ListPosition } from "../shared/list-query.ts";
 import { listKeyset, listSearch } from "../database/list-query.ts";
 import { randomUUID } from "node:crypto";
+import { enqueueFirstDelivery } from "../notifications/live-target.ts";
 import { auditContextAvailable, auditSiteContext } from "../audit/context.ts";
 import { appendAuditEvent } from "../database/identity-store.ts";
 import type { DatabaseSync } from "node:sqlite";
@@ -2628,6 +2629,7 @@ function insertOutboxEvent(
       ).changes,
     "outbox event insert",
   );
+  enqueueFirstDelivery(connection, input.order.order_id, outboxEventId, input.eventType === "PAYMENT_CONFIRMED", input.now);
 }
 
 function decisionResult(

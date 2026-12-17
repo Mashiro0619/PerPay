@@ -166,7 +166,7 @@ describe("reconciliation reminder visibility", () => {
       const credit = fixture.recordCredit("webhook-reminder-credit", order.payableAmountCents, 1);
       const settledAt = Date.now() + 500;
       assert.equal(fixture.reconciliation.reconcileEntry(credit.ledgerEntryId, settledAt).kind, "auto_settled");
-      fixture.webhooks.materialize(10, settledAt + 100, siteId);
+
       const siteRevision = fixture.services.sites.get(siteId)!.revision;
       const claimed = fixture.webhooks.claimNext({
         clientId: siteId,

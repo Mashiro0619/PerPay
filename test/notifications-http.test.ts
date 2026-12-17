@@ -576,7 +576,6 @@ async function withNotificationFixture(
       orders.push({ order, notifyUrl, event, httpProjection });
     }
 
-    assert.equal(webhooks.materialize(10, Date.now()), 2);
     const deliveries: FixtureDelivery[] = [];
     while (true) {
       const claimed = webhooks.claimNext({ clientId: "default", siteRevision: settingsStore.siteStore()!.get("default")!.revision,

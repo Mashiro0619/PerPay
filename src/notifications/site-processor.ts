@@ -1,5 +1,4 @@
 import { fingerprintSecret } from "../settings/model.ts";
-import { setImmediate } from "node:timers/promises";
 import type { SiteSnapshot } from "../sites/model.ts";
 import type { SiteStore } from "../sites/store.ts";
 import type { WebhookDelivery } from "./model.ts";
@@ -44,7 +43,6 @@ export class SiteWebhookProcessor {
   }
 
   async processOne(signal?: AbortSignal): Promise<WebhookProcessResult> {
-    while (!signal?.aborted && this.#sites.indexNotificationPage()) await setImmediate();
     if (signal?.aborted) return idle();
     const visited = new Set<string>();
     while (true) {
@@ -174,7 +172,6 @@ export class SiteWebhookProcessor {
       siteId: clientId,
       siteName: site.configuration.name,
       store: {
-        materialize: (limit, now) => this.#webhooks.materialize(limit, now, clientId, origin),
         claimNext: input => this.#webhooks.claimNext({ ...input, clientId, siteRevision: site.revision,
           secretFingerprint, ...(epayCredentials ? { epayCredentials } : {}) }),
         completeAttempt: input => this.#webhooks.completeAttempt(input),

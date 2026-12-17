@@ -203,7 +203,7 @@ export async function createPreviewDemo(options: { port?: number; now?: number; 
       return entry.entry;
     }
     function deliver(clientId: string, outcome: CompleteWebhookAttemptInput["outcome"] = "ACKNOWLEDGED", maximumAttempts = 5, expectedOrderId?: string) {
-      webhooks.materialize(100, now, clientId);
+
       const claim = webhooks.claimNext({ clientId, siteRevision: sites.get(clientId)!.revision, now, leaseMilliseconds: 30_000, maximumAttempts });
       if (!claim) return false;
       if (expectedOrderId !== undefined) assert.equal(claim.event.orderId, expectedOrderId, "Demo notification must belong to the intended order");

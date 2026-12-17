@@ -17,9 +17,10 @@ import type { DatabaseSync } from "node:sqlite";
 
 import type { AppDatabase } from "../database/database.ts";
 import { appendAuditEvent } from "../database/identity-store.ts";
-import { indexPendingWebhooks, LIVE_NOTIFICATION_TARGET } from "./live-target.ts";
+import { LIVE_NOTIFICATION_TARGET } from "./live-target.ts";
 import { searchRows } from "../database/search.ts";
 import { activeDeliveryCounts } from "./queue-counts.ts";
+import { prepareDispatchIndex } from "./dispatch-index.ts";
 import {
   MAX_WEBHOOK_BATCH_ITEMS,
   MAX_WEBHOOK_RESPONSE_BYTES,
@@ -45,6 +46,7 @@ const UUID_V4_PATTERN =
 const FINGERPRINT_PATTERN = /^[0-9a-f]{64}$/;
 const MAX_LEASE_MILLISECONDS = 120_000;
 const REDELIVERY_BLOCKED_REASON_SQL = `CASE
+  WHEN outbox.event_type = 'REFUND_UPDATED' THEN 'historical_refund'
   WHEN outbox.event_type = 'PAYMENT_CONFIRMED'
    AND NOT EXISTS (
      SELECT 1 FROM payment_orders AS confirmed_order
@@ -64,11 +66,7 @@ const EFFECTIVE_DELIVERY_ATTEMPTS_SQL = `(delivery.attempt_count - (
      AND cancelled_attempt.error_code = 'transport_cancelled_before_send'
 ))`;
 
-const EFFECTIVE_TABLE_ATTEMPTS_SQL = `(attempt_count - (
-  SELECT COUNT(*) FROM webhook_attempts AS cancelled_attempt
-   WHERE cancelled_attempt.delivery_id = webhook_deliveries.delivery_id
-     AND cancelled_attempt.error_code = 'transport_cancelled_before_send'
-))`;
+type RedeliveryBlockedReason = "payment_confirmation_revoked" | "historical_refund" | null;
 
 export interface WebhookSigningKey {
   readonly keyVersion: number;
@@ -179,7 +177,7 @@ export interface WebhookDeliveryPage {
 
 export interface WebhookDeliverySummary {
   readonly isLatest: boolean;
-  readonly redeliveryBlockedReason: "payment_confirmation_revoked" | null;
+  readonly redeliveryBlockedReason: RedeliveryBlockedReason;
   readonly lastHttpStatus: number | null;
   readonly delivery: WebhookDelivery;
   readonly eventType: string;
@@ -198,7 +196,7 @@ export interface WebhookDeliveryCursor {
 export interface WebhookDeliveryDetail {
   readonly isLatest: boolean;
   readonly latestDeliveryId: string;
-  readonly redeliveryBlockedReason: "payment_confirmation_revoked" | null;
+  readonly redeliveryBlockedReason: RedeliveryBlockedReason;
   readonly delivery: WebhookDelivery;
   readonly event: WebhookEvent;
   readonly target: WebhookTargetProjection;
@@ -303,75 +301,6 @@ export class WebhookStore {
     });
   }
 
-  materialize(limit: number, now: number, clientId?: string, allowedOrigin?: string | null): number {
-    if (clientId !== undefined) siteClientIdSchema.parse(clientId);
-    if (allowedOrigin !== undefined && allowedOrigin !== null) {
-      assertActiveAllowedOrigin(allowedOrigin);
-    }
-    assertPositiveInteger(limit, "webhook materialize limit");
-    assertTime(now, "webhook materialize time");
-    this.#database.read(connection => indexPendingWebhooks(connection));
-    return this.#database.write((connection) => {
-      const rows = connection
-        .prepare(
-          `SELECT pending.outbox_event_id, pending.created_at AS event_created_at,
-                  pending.target_id, target.created_at AS target_created_at
-             FROM pending_webhooks AS pending CROSS JOIN webhook_targets AS target
-            WHERE target.target_id = pending.target_id
-              ${clientId ? "AND pending.client_id = ?" : ""}
-              ${allowedOrigin ? "AND pending.allowed_origin = ?" : ""}
-            ORDER BY pending.created_at, pending.outbox_event_id
-            LIMIT ?`,
-        )
-        .all(
-          ...(clientId ? [clientId] : []),
-          ...(allowedOrigin ? [allowedOrigin] : []),
-          limit,
-        ) as unknown as MaterializationRow[];
-      let inserted = 0;
-      for (const row of rows) {
-        const deliveryTime = Math.max(
-          now,
-          toSafeInteger(row.event_created_at, "webhook event time"),
-          toSafeInteger(row.target_created_at, "webhook target time"),
-        );
-        const requestFingerprint = webhookDeliveryRequestFingerprint({
-          eventId: row.outbox_event_id,
-          targetId: row.target_id,
-          generation: 1,
-          predecessorDeliveryId: null,
-          requestedByType: "SYSTEM",
-          requestedByActorId: null,
-          reason: null,
-        });
-        const result = connection
-          .prepare(
-            `INSERT INTO webhook_deliveries(
-               delivery_id, outbox_event_id, target_id, generation,
-               predecessor_delivery_id, request_key, request_fingerprint,
-               request_fingerprint_version, requested_by_type, requested_by_actor_id,
-               reason, status, attempt_count, next_attempt_at, lease_token,
-               lease_expires_at, acknowledged_at, dead_lettered_at, last_error_code,
-               created_at, updated_at
-             ) VALUES (?, ?, ?, 1, NULL, ?, ?, 1, 'SYSTEM', NULL, NULL,
-                       'PENDING', 0, ?, NULL, NULL, NULL, NULL, NULL, ?, ?)`,
-          )
-          .run(
-            randomUUID(),
-            row.outbox_event_id,
-            row.target_id,
-            row.outbox_event_id,
-            requestFingerprint,
-            deliveryTime,
-            deliveryTime,
-            deliveryTime,
-          );
-        assertChangedOnce(result.changes, "webhook delivery materialization");
-        inserted += 1;
-      }
-      return inserted;
-    });
-  }
 
   claimNext(input: {
     readonly epayCredentials?: EpayCredentials | null;
@@ -392,6 +321,7 @@ export class WebhookStore {
       throw new RangeError("webhook lease duration is invalid");
     }
     assertPositiveInteger(input.maximumAttempts, "webhook maximum attempts");
+    this.#database.read(prepareDispatchIndex);
     return this.#database.write((connection) => {
       recoverExpiredLeases(connection, input.now);
       let activeAllowedOrigin: string | null = null;
@@ -437,19 +367,27 @@ export class WebhookStore {
                   target.order_id, target.api_client_id, target.target_format,
                   target.target_url, target.allowed_origin, target.url_fingerprint,
                   target.created_at AS target_created_at
-             FROM webhook_deliveries AS delivery
-             JOIN outbox_events AS outbox ON outbox.outbox_event_id = delivery.outbox_event_id
-             JOIN webhook_targets AS target ON target.target_id = delivery.target_id
-            WHERE (? IS NULL OR target.api_client_id = ?) AND delivery.status IN ('PENDING', 'RETRY_WAIT')
+             FROM temp.pending_dispatch AS queue
+             CROSS JOIN webhook_deliveries AS delivery ON delivery.delivery_id = queue.delivery_id
+             CROSS JOIN outbox_events AS outbox ON outbox.outbox_event_id = delivery.outbox_event_id
+             CROSS JOIN webhook_targets AS target ON target.target_id = delivery.target_id
+            WHERE ${input.clientId === undefined ? "" : "queue.client_id = ? AND queue.allowed_origin = ? AND"}
+              queue.due_at <= ? AND delivery.status IN ('PENDING', 'RETRY_WAIT')
               AND ${LIVE_NOTIFICATION_TARGET}
-              AND (? IS NULL OR target.allowed_origin = ?)
+              AND target.api_client_id = queue.client_id AND target.allowed_origin = queue.allowed_origin
               AND target.target_format IN (${formatPlaceholders})
-              AND delivery.next_attempt_at <= ?
+              AND outbox.event_type IN ('PAYMENT_CONFIRMED', 'PAYMENT_DISPUTED')
               AND ${EFFECTIVE_DELIVERY_ATTEMPTS_SQL} < ?
-            ORDER BY delivery.next_attempt_at, delivery.created_at, delivery.delivery_id
+              AND NOT EXISTS (
+                SELECT 1 FROM temp.pending_dispatch AS earlier
+                 WHERE earlier.target_id = queue.target_id AND earlier.order_version < queue.order_version
+                   AND earlier.due_at <= ?
+              )
+            ORDER BY queue.due_at, queue.created_at, queue.delivery_id
             LIMIT 1`,
         )
-        .get(input.clientId ?? null, input.clientId ?? null, activeAllowedOrigin, activeAllowedOrigin, ...claimableFormats, input.now, input.maximumAttempts) as ClaimRow | undefined;
+        .get(...(input.clientId === undefined ? [] : [input.clientId, activeAllowedOrigin]),
+          input.now, ...claimableFormats, input.maximumAttempts, input.now) as ClaimRow | undefined;
       if (!row) return null;
       const compatible = row.target_format !== "NATIVE_JSON_V1";
       const epay = compatible && input.epayCredentials
@@ -1260,12 +1198,6 @@ export class WebhookStore {
   }
 }
 
-interface MaterializationRow {
-  readonly outbox_event_id: string;
-  readonly event_created_at: bigint | number;
-  readonly target_id: string;
-  readonly target_created_at: bigint | number;
-}
 
 interface EventRow {
   readonly outbox_event_id: string;
@@ -1315,7 +1247,7 @@ interface DeliveryRow {
 
 interface DeliverySummaryRow extends DeliveryRow {
   readonly latest_delivery_id: string;
-  readonly redelivery_blocked_reason: "payment_confirmation_revoked" | null;
+  readonly redelivery_blocked_reason: RedeliveryBlockedReason;
   readonly last_http_status: bigint | number | null;
   readonly event_type: string;
   readonly aggregate_id: string;
@@ -1335,7 +1267,7 @@ type ClaimRow = DeliveryRow & EventRow & {
 };
 type DetailRow = DeliveryRow & EventRow & {
   readonly latest_delivery_id: string;
-  readonly redelivery_blocked_reason: "payment_confirmation_revoked" | null;
+  readonly redelivery_blocked_reason: RedeliveryBlockedReason;
   readonly order_id: string;
   readonly api_client_id: string;
   readonly target_format: WebhookTargetFormat;
@@ -1493,25 +1425,21 @@ function deadLetterExhaustedDeliveries(
           SET status = 'DEAD_LETTER', dead_lettered_at = max(updated_at, ?),
               last_error_code = COALESCE(NULLIF(last_error_code, ''), 'maximum_attempts_reached'),
               updated_at = max(updated_at, ?)
-        WHERE status IN ('PENDING', 'RETRY_WAIT')
-          AND attempt_count >= ?
-          AND EXISTS (
-            SELECT 1 FROM webhook_targets AS target
-             WHERE target.target_id = webhook_deliveries.target_id
-               AND ${LIVE_NOTIFICATION_TARGET}
-               AND (? IS NULL OR target.allowed_origin = ?)
-               AND (? IS NULL OR target.api_client_id = ?)
-          )
-          AND ${EFFECTIVE_TABLE_ATTEMPTS_SQL} >= ?`,
+        WHERE delivery_id IN (
+          SELECT queue.delivery_id FROM temp.pending_dispatch AS queue
+          CROSS JOIN webhook_deliveries AS delivery ON delivery.delivery_id = queue.delivery_id
+          CROSS JOIN webhook_targets AS target ON target.target_id = delivery.target_id
+           WHERE ${clientId === undefined ? "" : "queue.client_id = ? AND queue.allowed_origin = ? AND"}
+             queue.attempt_count >= ? AND delivery.status IN ('PENDING', 'RETRY_WAIT')
+             AND ${LIVE_NOTIFICATION_TARGET}
+             AND ${EFFECTIVE_DELIVERY_ATTEMPTS_SQL} >= ?
+        )`,
     )
     .run(
       now,
       now,
+      ...(clientId === undefined ? [] : [clientId, allowedOrigin]),
       maximumAttempts,
-      allowedOrigin,
-      allowedOrigin,
-      clientId ?? null,
-      clientId ?? null,
       maximumAttempts,
     );
   return toSafeInteger(result.changes, "exhausted webhook delivery count");
@@ -1873,6 +1801,9 @@ function replayOnConnection(
   if (!Number(target.live)) {
     throw new WebhookStoreError("webhook_delivery_state_conflict", "历史沙箱订单不支持重新发送通知。");
   }
+  if (!connection.prepare("SELECT 1 FROM outbox_events WHERE outbox_event_id=? AND event_type IN ('PAYMENT_CONFIRMED','PAYMENT_DISPUTED')").get(original.outbox_event_id)) {
+    throw new WebhookStoreError("webhook_delivery_state_conflict", "历史退款记录不再对外发送。");
+  }
   if (redeliveryBlockedReason(connection, target.target_format, original.outbox_event_id)) {
     throw new WebhookStoreError("webhook_payment_confirmation_revoked", "原付款确认已撤销，不能重新发送成功通知，请核对订单当前状态。");
   }
@@ -2015,6 +1946,9 @@ function validateRetryCandidate(
   }
   if (!Number(row.live)) {
     throw new WebhookStoreError("webhook_delivery_state_conflict", "历史沙箱订单不支持立即重试通知。");
+  }
+  if (row.event_type === "REFUND_UPDATED") {
+    throw new WebhookStoreError("webhook_delivery_state_conflict", "历史退款记录不再对外发送。");
   }
   if (redeliveryBlockedReason(connection, row.target_format, row.outbox_event_id)) {
     throw new WebhookStoreError("webhook_payment_confirmation_revoked", "原付款确认已撤销，不能重新发送成功通知，请核对订单当前状态。");

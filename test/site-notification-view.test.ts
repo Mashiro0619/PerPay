@@ -20,7 +20,7 @@ it("identifies each notification's website in admin lists, details and embedded 
       const entry = f.recordCredit("notice-" + clientId, order.payableAmountCents, 1);
       assert.equal(f.reconciliation.reconcileEntry(entry.ledgerEntryId).kind, "auto_settled");
     }
-    assert.equal(f.webhooks.materialize(10, Date.now()), 2);
+
     const headers = { cookie: (await login(f.app)).cookie };
     const snapshot = () => f.database.read(db => Object.fromEntries(["webhook_targets", "webhook_deliveries", "outbox_events"].map(table => [table, db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()])));
     const before = snapshot();

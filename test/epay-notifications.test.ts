@@ -126,7 +126,7 @@ for (const protocol of ["epay_v1", "epay_v2"] as const) {
       confirmOrder(f, historical);
       const webhooks = new WebhookStore(f.database);
       // Materialize separately so the historical delivery is due before the valid delivery.
-      assert.equal(webhooks.materialize(64, f.now(), credentials.siteId), 1);
+
       f.setNow(f.now() + 1000);
       const valid = createOrder(f, credentials, protocol);
       confirmOrder(f, valid);
@@ -232,7 +232,7 @@ for (const protocol of ["epay_v1", "epay_v2"] as const) {
       assert.equal(attempt.httpStatus, 202);
       assert.equal(attempt.responseFingerprint, response(202, " \nsuccess\r\n").responseFingerprint);
       assert.equal((await service.processOne()).processed, false);
-      assert.equal(webhooks.materialize(64, f.now(), credentials.siteId), 0);
+
       assert.equal(sent.length, 1);
       new ReconciliationStore(f.database).reverseSettlement({
         financialOperationId: randomUUID(), paymentMatchId: settlement.paymentMatch.paymentMatchId,
@@ -403,7 +403,7 @@ test("cross-site credentials and modified GET evidence are rejected by claims, i
     const other = configure(f, "epay_v1", "网站二");
     confirmOrder(f, createOrder(f, first, "epay_v1"));
     const webhooks = new WebhookStore(f.database);
-    webhooks.materialize(64, f.now(), first.siteId);
+
     assert.throws(() => webhooks.claimNext({
       clientId: first.siteId, siteRevision: f.sites.get(first.siteId)!.revision,
       epayCredentials: other, now: f.now(), leaseMilliseconds: 30000, maximumAttempts: 3,
