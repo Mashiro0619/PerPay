@@ -605,7 +605,7 @@ export class WebhookStore {
   }): WebhookReplayResult {
     assertUuid(input.redeliveryId, "webhook redelivery ID");
     assertUuid(input.deliveryId, "webhook delivery ID");
-    assertIdentifier(input.actorId, "webhook actor ID");
+    assertActorId(input.actorId);
     assertReason(input.reason);
     assertActiveAllowedOrigin(input.activeAllowedOrigin);
     assertTime(input.now, "webhook replay time");
@@ -620,7 +620,7 @@ export class WebhookStore {
 
   replayBatch(input: ReplayWebhookBatchInput): WebhookBatchRedeliverResult {
     assertUuid(input.operationId, "webhook batch operation ID");
-    assertIdentifier(input.actorId, "webhook actor ID");
+    assertActorId(input.actorId);
     assertReason(input.reason);
     assertActiveAllowedOrigin(input.activeAllowedOrigin);
     assertTime(input.now, "webhook batch replay time");
@@ -735,7 +735,7 @@ export class WebhookStore {
 
   inspectRetryEligibility(input: InspectRetryEligibilityInput): WebhookDelivery {
     assertUuid(input.deliveryId, "webhook delivery ID");
-    assertIdentifier(input.actorId, "webhook actor ID");
+    assertActorId(input.actorId);
     assertActiveAllowedOrigin(input.activeAllowedOrigin);
     assertTime(input.now, "webhook retry time");
     assertPositiveInteger(input.maximumAttempts, "webhook maximum attempts");
@@ -758,7 +758,7 @@ export class WebhookStore {
       readonly siteIds: ReadonlySet<string>;
     },
   ): WebhookBatchRetryResult {
-    assertIdentifier(input.actorId, "webhook actor ID");
+    assertActorId(input.actorId);
     assertTime(input.now, "webhook batch retry audit time");
     return this.#database.write((connection) => {
       const { result, siteIds } = prepare(item => this.#claimDeliveryForRetry(connection, item));
@@ -794,7 +794,7 @@ export class WebhookStore {
 
   #claimDeliveryForRetry(connection: DatabaseSync, input: ClaimDeliveryForRetryInput): ClaimedWebhookAttempt {
     assertUuid(input.deliveryId, "webhook delivery ID");
-    assertIdentifier(input.actorId, "webhook actor ID");
+    assertActorId(input.actorId);
     assertActiveAllowedOrigin(input.activeAllowedOrigin);
     assertTime(input.now, "webhook retry time");
     if (
@@ -1608,6 +1608,12 @@ function assertIdentifier(value: string, label: string): void {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value)) {
     throw new RangeError(`${label} is invalid`);
   }
+}
+
+function assertActorId(value: string): void {
+  // Delegated actions use the token's public UUID in the audit trail.
+  if (value.startsWith("token:")) assertUuid(value.slice("token:".length), "webhook actor ID");
+  else assertIdentifier(value, "webhook actor ID");
 }
 
 function assertReason(value: string): void {

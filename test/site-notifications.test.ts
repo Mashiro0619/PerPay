@@ -10,6 +10,7 @@ import { SiteWebhookProcessor } from "../src/notifications/site-processor.ts";
 import { adminWorkItemSummary, ignoreAllAdminWorkItems, restoreAdminWorkItem } from "../src/http/admin-work-items.ts";
 import { WebhookTransportError } from "../src/notifications/transport.ts";
 import { createApp } from "../src/http/app.ts";
+import { AdminTokens } from "../src/identity/admin-tokens.ts";
 import { HTTP_TEST_ADMIN_PASSWORD } from "./http-fixture.ts";
 import { verifyWebhookSignature, webhookSignature } from "../src/notifications/model.ts";
 import { createOrderRequestSchema } from "../src/orders/model.ts";
@@ -151,6 +152,48 @@ describe("website notification processing", () => {
       await scheduler.stop();
       f.close();
     }
+  });
+
+  it("allows an operate token to retry a waiting delivery and records its own audit identity", async () => {
+    const f = await createSitePaymentFixture();
+    try {
+      const site = configure(f, "Retry");
+      createEvent(f, site.clientId, "https://retry.example.com/notify");
+      const webhooks = new WebhookStore(f.database);
+      const processor = new SiteWebhookProcessor({
+        sites: f.sites, webhooks, clock: f.now,
+        transport: () => ({ async post() { return networkFailure(); } }),
+      });
+      const first = await processor.processOne();
+      assert.equal(first.status, "RETRY_WAIT");
+      const deliveryId = first.deliveryId!;
+      assert.throws(() => processor.retryDelivery({ deliveryId, actorId: "token:invalid" }), /webhook actor ID/);
+
+      const pending: Promise<unknown>[] = [];
+      const app = createApp({
+        ...f, startedAt: new Date(), clock: f.now, webhookStore: webhooks,
+        retryWebhookDelivery(input) {
+          const retry = processor.retryDelivery(input);
+          pending.push(retry.execute());
+          return retry.delivery;
+        },
+      });
+      const issue = (scope: "read" | "operate") => new AdminTokens(f.database, f.now).create({
+        name: scope, scopes: [scope], expires_at: f.now() + 60_000,
+      }, audit)!;
+      const retry = (token: string) => app.request(`/api/admin/v1/webhooks/deliveries/${deliveryId}/actions/retry`, {
+        method: "POST", headers: { authorization: "Bearer " + token, "content-type": "application/json" }, body: "{}",
+      });
+      assert.equal((await retry(issue("read").token)).status, 403);
+      const operator = issue("operate");
+      assert.equal((await retry(operator.token)).status, 202);
+      await Promise.all(pending);
+      assert.equal(webhooks.delivery(deliveryId)!.delivery.attemptCount, 2);
+      const actors = f.database.read(db => db.prepare(
+        "SELECT actor_id FROM audit_events WHERE subject_id=? AND action='webhook.delivery_retried'",
+      ).all(deliveryId).map(row => row.actor_id));
+      assert.deepEqual(actors, ["token:" + operator.record.token_id]);
+    } finally { f.close(); }
   });
 
   it("retries an initial HTTP 401 only after backoff and acknowledges the same delivery on its second attempt", async () => {
