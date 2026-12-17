@@ -18,7 +18,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { AppDatabase } from "../database/database.ts";
 import { appendAuditEvent } from "../database/identity-store.ts";
 import { LIVE_NOTIFICATION_TARGET } from "./live-target.ts";
-import { nativeEvent } from "../orders/native.ts";
+import { prepareWebhookBodyV2 } from "../orders/native.ts";
 import { searchRows } from "../database/search.ts";
 import { activeDeliveryCounts } from "./queue-counts.ts";
 import { prepareDispatchIndex } from "./dispatch-index.ts";
@@ -1408,9 +1408,8 @@ function beginAttempt(
   const target = mapTarget(row);
   let wireEvent = event, previousId: string | null = null;
   if (!epay) {
-    const snapshot = nativeEvent(db, target.apiClientId, event.eventId);
-    if (!snapshot) throw new Error("missing native merchant event");
-    const payloadJson = JSON.stringify(snapshot);
+    const payloadJson = prepareWebhookBodyV2(db)(target.apiClientId, event.eventId);
+    if (!payloadJson) throw new Error("missing native merchant event");
     wireEvent = { ...event, payloadJson, payloadFingerprint: webhookBodyFingerprint(Buffer.from(payloadJson)) };
     const previous = db.prepare(`SELECT key_id FROM site_secret_grace
       WHERE client_id=? AND secret_name='webhook_secret' AND expires_at > ?`).get(target.apiClientId, now);

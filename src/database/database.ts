@@ -1,5 +1,5 @@
 import { HealthProbeCache } from "../infrastructure/health-probe-cache.ts";
-import { nativeEvent } from "../orders/native.ts";
+import { prepareWebhookBodyV2 } from "../orders/native.ts";
 import { webhookBodyFingerprint } from "../notifications/model.ts";
 import { readAdminAccess, readRecoverableAdminAccess } from "../settings/admin-access.ts";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -3476,12 +3476,13 @@ function countWebhookCryptographicDomainViolations(connection: DatabaseSync): nu
   }
   let violations = 0;
   if (tableExists(connection, "native_event_log")) {
+    const bodyV2 = prepareWebhookBodyV2(connection);
     const posted = connection.prepare(`SELECT DISTINCT t.api_client_id, d.outbox_event_id, a.request_body_fingerprint
       FROM webhook_attempts a JOIN webhook_deliveries d ON d.delivery_id = a.delivery_id
       JOIN webhook_targets t ON t.target_id = d.target_id WHERE a.native_version = 2`).iterate();
     for (const attempt of posted) {
-      const event = nativeEvent(connection, String(attempt.api_client_id), String(attempt.outbox_event_id));
-      if (!event || webhookBodyFingerprint(Buffer.from(JSON.stringify(event))) !== attempt.request_body_fingerprint) violations++;
+      const body = bodyV2(String(attempt.api_client_id), String(attempt.outbox_event_id));
+      if (!body || webhookBodyFingerprint(Buffer.from(body)) !== attempt.request_body_fingerprint) violations++;
     }
   }
   const attempts = connection.prepare(`SELECT attempt.request_url, attempt.request_fingerprint, attempt.epay_key_id,

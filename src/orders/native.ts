@@ -80,7 +80,7 @@ const eventSelect = `SELECT log.sequence, log.event_id, log.client_id, log.order
   JOIN financial_operations op ON op.financial_operation_id = e.financial_operation_id AND op.order_id = o.order_id
   LEFT JOIN ledger_entries l ON l.ledger_entry_id = op.ledger_entry_id`;
 
-function evidence(row: PaymentEvidence | undefined, confirmed: boolean) {
+function evidenceV2(row: PaymentEvidence | undefined, confirmed: boolean) {
   if (confirmed && (!row || row.reverses_operation_id)) throw new Error("missing active payment evidence");
   return {
     confirmed_by_operation_id: confirmed ? row!.financial_operation_id : null,
@@ -90,7 +90,9 @@ function evidence(row: PaymentEvidence | undefined, confirmed: boolean) {
   };
 }
 
-function projectEvent(row: PaymentEventRow) {
+// Frozen for webhook_attempts.native_version = 2. Field order, nulls, and
+// evidence are part of the stored digest. Extend read APIs outside this function.
+function projectEventV2(row: PaymentEventRow) {
   const facts = JSON.parse(row.payload_json) as Record<string, string | number | null>;
   const disputed = row.event_type === "PAYMENT_DISPUTED";
   if (disputed !== Boolean(row.reverses_operation_id)) throw new Error("invalid payment reversal evidence");
@@ -115,15 +117,30 @@ function projectEvent(row: PaymentEventRow) {
     payment_basis: facts.payment_basis,
     refund_status: facts.refund_status,
     metadata: JSON.parse(row.metadata_json) as Record<string, string>,
-    ...evidence(row, !disputed),
+    ...evidenceV2(row, !disputed),
     ...(disputed ? { reverses_operation_id: row.reverses_operation_id, reason: "MATCH_REVERSED" } : {}),
   };
 }
 
+const oneEvent = eventSelect + " WHERE log.client_id = ? AND log.event_id = ?";
+
+export function serializeWebhookBodyV2(row: PaymentEventRow) {
+  return JSON.stringify(projectEventV2(row));
+}
+
+// Reuse the statement across a whole backup inspection. Delivery and inspection
+// must serialize the same revision, independent of the live /events response.
+export function prepareWebhookBodyV2(db: DatabaseSync) {
+  const statement = db.prepare(oneEvent);
+  return (siteId: string, eventId: string) => {
+    const row = statement.get(siteId, eventId) as unknown as PaymentEventRow | undefined;
+    return row ? serializeWebhookBodyV2(row) : null;
+  };
+}
+
 export function nativeEvent(db: DatabaseSync, siteId: string, eventId: string) {
-  const row = db.prepare(eventSelect + " WHERE log.client_id = ? AND log.event_id = ?")
-    .get(siteId, eventId) as unknown as PaymentEventRow | undefined;
-  return row ? projectEvent(row) : null;
+  const row = db.prepare(oneEvent).get(siteId, eventId) as unknown as PaymentEventRow | undefined;
+  return row ? projectEventV2(row) : null;
 }
 
 export function nativeOrderId(db: DatabaseSync, siteId: string, identifier: string, byNumber: boolean): string | null {
@@ -149,7 +166,7 @@ export function nativeOrder(db: DatabaseSync, siteId: string, order: OrderProjec
     metadata: JSON.parse(String(row.metadata_json)) as Record<string, string>,
     payment_status: order.payment.status, payment_basis: order.payment.basis, refund_status: order.refund.status,
     order_version: order.version, created_at_ms: order.createdAt, updated_at_ms: order.updatedAt,
-    ...evidence(payment, order.payment.status === "CONFIRMED"),
+    ...evidenceV2(payment, order.payment.status === "CONFIRMED"),
     checkout: {
       status: order.checkout.status, expires_at_ms: order.checkout.expiresAt, closed_at_ms: order.checkout.closedAt,
       checkout_url: order.checkout.status === "OPEN" && order.payment.status === "UNPAID"
@@ -186,7 +203,7 @@ export function nativeEvents(db: DatabaseSync, siteId: string, master: Uint8Arra
   const current = Number(db.prepare("SELECT coalesce(max(sequence),0) AS n FROM native_event_log WHERE client_id = ?").get(siteId)!.n);
   if (current < after || (savedUpper !== null && savedUpper > current)) throw new NativeCursorError(true);
   const upper = savedUpper ?? current;
-  const data: ReturnType<typeof projectEvent>[] = [];
+  const data: ReturnType<typeof projectEventV2>[] = [];
   let last = after, more = false, bytes = 0;
   if (q.start !== "now") {
     const sql = eventSelect + " WHERE log.client_id = ? AND log.sequence > ? AND log.sequence <= ?" +
@@ -195,7 +212,7 @@ export function nativeEvents(db: DatabaseSync, siteId: string, master: Uint8Arra
     for (const raw of rows) {
       if (data.length === q.limit) { more = true; break; }
       const row = raw as unknown as PaymentEventRow;
-      const event = projectEvent(row);
+      const event = projectEventV2(row);
       // Reserve more than the largest encoded cursor and page envelope.
       bytes += Buffer.byteLength(JSON.stringify(event)) + 1;
       if (bytes > 256 * 1024 - 640) {
