@@ -293,7 +293,7 @@ test("latest notification generation filters precede pagination and stay site sc
   }
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(manifest.origin + "/admin" + site + "/notifications?status=DEAD_LETTER");
-  await expect(page.getByRole("button", { name: /^切换网站，当前为/ })).toBeVisible();
+  await expect(page.locator('[data-slot="site-header"] [aria-current="page"]')).toHaveText("回调通知");
   await page.getByRole("button", { name: "仅看最新批次" }).click();
   await expect(page).toHaveURL(/latest=1/);
   await expect(page.getByText("旧批次", { exact: true }).first()).toBeHidden();

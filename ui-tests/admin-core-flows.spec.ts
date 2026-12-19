@@ -581,19 +581,23 @@ test("defaults and site checkout editors fill the viewport and return to their s
 test.describe("touch header sizing", () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
 
-  test("site name and title fit the header and studio actions use their own sizes", async ({ page, manifest }) => {
+  test("mobile header keeps one title and the sidebar still switches sites", async ({ page, manifest }) => {
     await login(page, manifest);
     const site = manifest.routes.find((path) => /^\/sites\/[^/]+\/settings$/.test(path))!;
     await page.goto(manifest.origin + "/admin" + site);
     const header = page.locator('[data-slot="site-header"]');
-    const scope = header.getByRole("button", { name: /^切换网站，当前为/ });
     const title = header.locator('[aria-current="page"]');
-    await expect(scope).toBeVisible();
+    await expect(header.getByRole("button", { name: /^切换网站，当前为/ })).toHaveCount(0);
     await expect(title).toBeVisible();
     const bounds = (await header.boundingBox())!;
     const label = (await title.boundingBox())!;
-    expect((await scope.boundingBox())!.y).toBeGreaterThanOrEqual(bounds.y);
+    expect(label.y).toBeGreaterThanOrEqual(bounds.y);
     expect(label.y + label.height).toBeLessThanOrEqual(bounds.y + bounds.height);
+    await header.locator('[data-slot="sidebar-trigger"]').click();
+    const switcher = page.locator('[aria-description="切换工作区"]:visible');
+    await expect(switcher).toHaveAccessibleName(/单站点/);
+    await switcher.click();
+    await expect(page.getByPlaceholder("搜索业务网站…")).toBeVisible();
 
     await page.goto(manifest.origin + "/admin" + site + "/checkout");
     const tools = page.locator("[data-checkout-studio] header");
