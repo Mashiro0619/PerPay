@@ -145,7 +145,7 @@ export function MobileBottomNav() {
                     aria-hidden="true"
                   />
                   {tab.badge !== undefined && tab.badge > 0 && (
-                    <span className="absolute -top-0.5 -right-2.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-foreground px-1 text-[10px] leading-none font-semibold text-background tabular-nums">
+                    <span className="absolute bottom-1/2 left-[calc(50%+8px)] inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-foreground px-[4px] text-[10px] leading-none font-semibold text-background tabular-nums">
                       {tab.badge > 99 ? "99+" : tab.badge}
                     </span>
                   )}

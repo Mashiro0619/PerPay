@@ -941,7 +941,7 @@ function SiteHeader({
   const location = useLocation();
   const { demoReadOnly } = useAuth();
   const { siteId, activeSite, accounts, setCommandOpen } = useWorkspace();
-  const { state: sidebarState, setOpenMobile } = useSidebar();
+  const { state: sidebarState } = useSidebar();
   const fromState = (location.state as { from?: string } | null)?.from;
 
   const activeAccountName = useMemo(() => {
@@ -975,13 +975,13 @@ function SiteHeader({
   return (
     <header
       data-slot="site-header"
-      className="sticky top-0 z-30 flex h-(--header-height) shrink-0 items-center gap-2 border-b bg-background/95 backdrop-blur-sm md:rounded-t-xl"
+      className="@container/header sticky top-0 z-30 flex h-(--header-height) shrink-0 items-center gap-2 border-b bg-background/95 backdrop-blur-sm md:rounded-t-xl"
     >
-      <div className="flex w-full min-w-0 items-center gap-1 px-4 max-[18rem]:gap-0 max-[18rem]:px-1.5 lg:gap-2 lg:px-6">
+      <div className="flex w-full min-w-0 items-center gap-1 px-4 @max-[19rem]/header:gap-[4px] @max-[19rem]/header:px-[12px] lg:gap-2 lg:px-6">
         <Tooltip>
           <TooltipTrigger
             data-slot="sidebar-trigger"
-            render={<SidebarTrigger className="-ml-1" />}
+            render={<SidebarTrigger className="-ml-1 @max-[19rem]/header:mx-0 @max-[19rem]/header:max-w-[40px]" />}
           />
           <TooltipContent side="bottom" align="start" className="hidden items-center gap-1.5 md:inline-flex">
             <span>{sidebarState === "expanded" ? "收起侧边栏" : "展开侧边栏"}</span>
@@ -990,18 +990,18 @@ function SiteHeader({
         </Tooltip>
         <Separator
           orientation="vertical"
-          className="mx-2 max-[18rem]:hidden h-4 data-vertical:self-auto"
+          className="mx-2 h-4 data-vertical:self-auto @max-[19rem]/header:hidden"
         />
 
         {singleGlobalTitle ? (
           <h1 className="min-w-0 flex-1 truncate text-base font-medium">{crumbs[0]!.label}</h1>
         ) : (
-          <div className="flex min-w-0 flex-1 items-center gap-2">
+          <div className="flex min-w-0 flex-1 items-center gap-2 @max-[19rem]/header:gap-[4px]">
             {location.pathname === "/sites/new" && (
               <Button
                 variant="ghost"
                 size="icon-sm"
-                className="-ml-2 sm:hidden"
+                className="-ml-2 sm:hidden @max-[19rem]/header:ml-0 @max-[19rem]/header:max-w-[40px]"
                 aria-label="返回业务网站"
                 nativeButton={false}
                 render={<Link to="/sites" />}
@@ -1009,56 +1009,41 @@ function SiteHeader({
                 <ArrowLeftIcon aria-hidden="true" />
               </Button>
             )}
-            <div className="flex min-w-0 flex-col sm:contents">
-              {siteId && !isOverview && (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="link"
-                  className="relative h-4 max-w-full self-start gap-1 px-0 max-[18rem]:text-[min(0.75rem,5vw)] text-muted-foreground after:absolute after:inset-x-0 after:-inset-y-1 sm:hidden"
-                  onClick={() => setOpenMobile(true)}
-                  aria-label={`切换网站，当前为${activeSite?.configuration.name ?? shortId(siteId)}`}
-                >
-                  <span className="truncate">{activeSite?.configuration.name ?? shortId(siteId)}</span>
-                  <ChevronsUpDownIcon className="size-3" aria-hidden="true" />
-                </Button>
-              )}
-              <Breadcrumb className="min-w-0">
-                <BreadcrumbList className="flex-nowrap">
-                  {crumbs.map((crumb, idx) => {
-                    const last = idx === crumbs.length - 1;
-                    return (
-                      <Fragment key={`${crumb.to ?? "current"}-${idx}`}>
-                        <BreadcrumbItem className={cn(!last && "hidden sm:inline-flex", "min-w-0")}>
-                          {last || !crumb.to ? (
-                            promoteHeading ? (
-                              <h1
-                                aria-current="page"
-                                className="max-w-full truncate text-base font-medium text-foreground max-[18rem]:text-[min(1rem,6vw)] sm:max-w-[280px]"
-                              >
-                                {crumb.label}
-                              </h1>
-                            ) : (
-                              <BreadcrumbPage className="max-w-full truncate text-sm font-medium max-[18rem]:text-[min(1rem,6vw)] sm:max-w-[280px]">
-                                {crumb.label}
-                              </BreadcrumbPage>
-                            )
-                          ) : (
-                            <BreadcrumbLink
-                              className="max-w-[160px] truncate text-sm"
-                              render={<Link to={crumb.to} />}
+            <Breadcrumb className="min-w-0">
+              <BreadcrumbList className="flex-nowrap">
+                {crumbs.map((crumb, idx) => {
+                  const last = idx === crumbs.length - 1;
+                  return (
+                    <Fragment key={`${crumb.to ?? "current"}-${idx}`}>
+                      <BreadcrumbItem className={cn(!last && "hidden sm:inline-flex", "min-w-0")}>
+                        {last || !crumb.to ? (
+                          promoteHeading ? (
+                            <h1
+                              aria-current="page"
+                              className="max-w-full truncate text-base font-medium text-foreground max-[18rem]:text-[min(1rem,6vw)] sm:max-w-[280px]"
                             >
                               {crumb.label}
-                            </BreadcrumbLink>
-                          )}
-                        </BreadcrumbItem>
-                        {!last && <BreadcrumbSeparator className="hidden sm:inline-flex" />}
-                      </Fragment>
-                    );
-                  })}
-                </BreadcrumbList>
-              </Breadcrumb>
-            </div>
+                            </h1>
+                          ) : (
+                            <BreadcrumbPage className="max-w-full truncate text-sm font-medium max-[18rem]:text-[min(1rem,6vw)] sm:max-w-[280px]">
+                              {crumb.label}
+                            </BreadcrumbPage>
+                          )
+                        ) : (
+                          <BreadcrumbLink
+                            className="max-w-[160px] truncate text-sm"
+                            render={<Link to={crumb.to} />}
+                          >
+                            {crumb.label}
+                          </BreadcrumbLink>
+                        )}
+                      </BreadcrumbItem>
+                      {!last && <BreadcrumbSeparator className="hidden sm:inline-flex" />}
+                    </Fragment>
+                  );
+                })}
+              </BreadcrumbList>
+            </Breadcrumb>
             {isOverview && activeSite && (
               <StatusPill
                 size="xs"
@@ -1069,9 +1054,9 @@ function SiteHeader({
           </div>
         )}
 
-        <div className="ml-auto flex shrink-0 items-center gap-1.5 max-[18rem]:gap-0">
+        <div className="ml-auto flex shrink-0 items-center gap-1.5 @max-[19rem]/header:gap-0 @max-[19rem]/header:[&_button]:max-w-[40px]">
           {demoReadOnly && (
-            <Badge variant="secondary" className="shrink-0 text-xs">
+            <Badge variant="secondary" className="shrink-0 text-xs @max-[19rem]/header:px-[6px]">
               <span className="sm:hidden">演示</span>
               <span className="hidden sm:inline">只读演示</span>
             </Badge>
