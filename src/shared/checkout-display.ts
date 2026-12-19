@@ -1370,7 +1370,7 @@ export const CHECKOUT_STYLE_PRESETS: readonly CheckoutStylePreset[] = /* @__PURE
   {
     id: "alpine-azure",
     name: "蓝色收银台",
-    subtitle: "顶部品牌栏 · 蓝色按钮",
+    subtitle: "浅蓝底 · 顶部品牌栏",
     preview: {
       surface: "#f5f8fd",
       card: "#ffffff",

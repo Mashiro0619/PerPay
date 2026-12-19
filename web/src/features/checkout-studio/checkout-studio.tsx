@@ -812,7 +812,7 @@ export function CheckoutStudio({
                 {title ?? "收银台工坊"}
               </h1>
             </div>
-            <div className="order-3 col-span-2 flex min-w-0 items-center gap-1.5 lg:order-none">
+            <div className={cn("order-3 flex min-w-0 flex-wrap items-center gap-1.5 lg:order-none", mobilePane !== "preview" && "max-lg:col-span-2")}>
               <Button
                 type="button"
                 variant="ghost"
@@ -931,126 +931,128 @@ export function CheckoutStudio({
           {/* Center: Order States + Device + Theme + Locale + Zoom (hidden on mobile editor mode; shown in mobile preview mode and always on desktop) */}
           <div
             className={cn(
-              "order-4 col-span-2 min-w-0 flex-wrap items-center gap-1.5 border-t pt-2 lg:flex lg:justify-center xl:order-2 xl:col-span-1 xl:border-t-0 xl:pt-0",
-              mobilePane === "preview" ? "flex" : "hidden",
+              "lg:order-4 lg:col-span-2 lg:flex lg:min-w-0 lg:flex-wrap lg:items-center lg:justify-center lg:gap-1.5 lg:border-t lg:pt-2 xl:order-2 xl:col-span-1 xl:border-t-0 xl:pt-0",
+              mobilePane === "preview" ? "contents" : "hidden",
             )}
           >
-            {/* Order state switcher */}
-            <div className="admin-scroll-fade inline-flex max-w-full flex-nowrap items-center overflow-x-auto rounded-lg border border-border bg-muted/40 p-0.5">
-              {PREVIEW_STATES.map((item) => (
+            <div className="order-5 col-span-2 flex min-w-0 flex-wrap items-center gap-1.5 border-t pt-2 lg:contents">
+              {/* Order state switcher */}
+              <div className="admin-scroll-fade inline-flex max-w-full flex-nowrap items-center overflow-x-auto rounded-lg border border-border bg-muted/40 p-0.5">
+                {PREVIEW_STATES.map((item) => (
+                  <Button
+                    key={item.value}
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    aria-pressed={previewState === item.value}
+                    onClick={() => switchPreviewState(item.value)}
+                    className={cn(
+                      "h-6 shrink-0 rounded-md px-2 text-[11px] font-medium transition-colors",
+                      previewState === item.value
+                        ? "bg-background text-foreground shadow-xs hover:bg-background"
+                        : "text-muted-foreground hover:bg-transparent hover:text-foreground",
+                    )}
+                  >
+                    {item.label}
+                  </Button>
+                ))}
+              </div>
+
+              {/* Viewport switcher */}
+              <div className="inline-flex items-center rounded-lg border border-border bg-muted/40 p-0.5">
+                {(
+                  [
+                    ["desktop", "桌面", MonitorIcon],
+                    ["tablet", "平板", TabletIcon],
+                    ["mobile", "手机", SmartphoneIcon],
+                  ] as const
+                ).map(([mode, label, Icon]) => (
+                  <Button
+                    key={mode}
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    aria-label={`${label}预览`}
+                    aria-pressed={viewport === mode}
+                    title={`${label}预览`}
+                    onClick={() => setViewport(mode)}
+                    className={cn(
+                      "h-6 gap-1 rounded-md px-1.5 text-[11px] font-medium transition-colors sm:px-2",
+                      viewport === mode
+                        ? "bg-background text-foreground shadow-xs hover:bg-background"
+                        : "text-muted-foreground hover:bg-transparent hover:text-foreground",
+                    )}
+                  >
+                    <Icon className="size-3.5" aria-hidden="true" />
+                    <span className="hidden 2xl:inline">{label}</span>
+                  </Button>
+                ))}
+              </div>
+
+              {/* Light / Dark */}
+              <div className="inline-flex items-center rounded-lg border border-border bg-muted/40 p-0.5">
                 <Button
-                  key={item.value}
                   type="button"
                   variant="ghost"
-                  size="xs"
-                  aria-pressed={previewState === item.value}
-                  onClick={() => switchPreviewState(item.value)}
+                  size="icon-xs"
+                  aria-label="浅色预览"
+                  aria-pressed={previewTheme === "light"}
+                  title="浅色预览"
+                  onClick={() => setPreviewTheme("light")}
                   className={cn(
-                    "h-6 shrink-0 rounded-md px-2 text-[11px] font-medium transition-colors",
-                    previewState === item.value
+                    "size-6 rounded-md transition-colors",
+                    previewTheme === "light"
                       ? "bg-background text-foreground shadow-xs hover:bg-background"
                       : "text-muted-foreground hover:bg-transparent hover:text-foreground",
                   )}
                 >
-                  {item.label}
+                  <SunIcon className="size-3.5" aria-hidden="true" />
                 </Button>
-              ))}
-            </div>
-
-            {/* Viewport switcher */}
-            <div className="inline-flex items-center rounded-lg border border-border bg-muted/40 p-0.5">
-              {(
-                [
-                  ["desktop", "桌面", MonitorIcon],
-                  ["tablet", "平板", TabletIcon],
-                  ["mobile", "手机", SmartphoneIcon],
-                ] as const
-              ).map(([mode, label, Icon]) => (
                 <Button
-                  key={mode}
                   type="button"
                   variant="ghost"
-                  size="xs"
-                  aria-label={`${label}预览`}
-                  aria-pressed={viewport === mode}
-                  title={`${label}预览`}
-                  onClick={() => setViewport(mode)}
+                  size="icon-xs"
+                  aria-label="深色预览"
+                  aria-pressed={previewTheme === "dark"}
+                  title="深色预览"
+                  onClick={() => setPreviewTheme("dark")}
                   className={cn(
-                    "h-6 gap-1 rounded-md px-1.5 text-[11px] font-medium transition-colors sm:px-2",
-                    viewport === mode
+                    "size-6 rounded-md transition-colors",
+                    previewTheme === "dark"
                       ? "bg-background text-foreground shadow-xs hover:bg-background"
                       : "text-muted-foreground hover:bg-transparent hover:text-foreground",
                   )}
                 >
-                  <Icon className="size-3.5" aria-hidden="true" />
-                  <span className="hidden 2xl:inline">{label}</span>
+                  <MoonIcon className="size-3.5" aria-hidden="true" />
                 </Button>
-              ))}
-            </div>
+              </div>
 
-            {/* Light / Dark */}
-            <div className="inline-flex items-center rounded-lg border border-border bg-muted/40 p-0.5">
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                aria-label="浅色预览"
-                aria-pressed={previewTheme === "light"}
-                title="浅色预览"
-                onClick={() => setPreviewTheme("light")}
-                className={cn(
-                  "size-6 rounded-md transition-colors",
-                  previewTheme === "light"
-                    ? "bg-background text-foreground shadow-xs hover:bg-background"
-                    : "text-muted-foreground hover:bg-transparent hover:text-foreground",
-                )}
-              >
-                <SunIcon className="size-3.5" aria-hidden="true" />
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                aria-label="深色预览"
-                aria-pressed={previewTheme === "dark"}
-                title="深色预览"
-                onClick={() => setPreviewTheme("dark")}
-                className={cn(
-                  "size-6 rounded-md transition-colors",
-                  previewTheme === "dark"
-                    ? "bg-background text-foreground shadow-xs hover:bg-background"
-                    : "text-muted-foreground hover:bg-transparent hover:text-foreground",
-                )}
-              >
-                <MoonIcon className="size-3.5" aria-hidden="true" />
-              </Button>
-            </div>
-
-            {/* Locale switcher */}
-            <div className="inline-flex items-center rounded-lg border border-border bg-muted/40 p-0.5">
-              {RESOLVED_CHECKOUT_LOCALES.map((code) => (
-                <Button
-                  key={code}
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  aria-pressed={previewLocale === code}
-                  title={`预览语言：${RESOLVED_CHECKOUT_LOCALE_LABELS[code]}`}
-                  onClick={() => setPreviewLocale(code)}
-                  className={cn(
-                    "h-6 rounded-md px-1.5 text-[10.5px] font-medium transition-colors",
-                    previewLocale === code
-                      ? "bg-background text-foreground shadow-xs hover:bg-background"
-                      : "text-muted-foreground hover:bg-transparent hover:text-foreground",
-                  )}
-                >
-                  {code === "zh-CN" ? "简" : code === "zh-TW" ? "繁" : "EN"}
-                </Button>
-              ))}
+              {/* Locale switcher */}
+              <div className="inline-flex items-center rounded-lg border border-border bg-muted/40 p-0.5">
+                {RESOLVED_CHECKOUT_LOCALES.map((code) => (
+                  <Button
+                    key={code}
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    aria-pressed={previewLocale === code}
+                    title={`预览语言：${RESOLVED_CHECKOUT_LOCALE_LABELS[code]}`}
+                    onClick={() => setPreviewLocale(code)}
+                    className={cn(
+                      "h-6 rounded-md px-1.5 text-[10.5px] font-medium transition-colors",
+                      previewLocale === code
+                        ? "bg-background text-foreground shadow-xs hover:bg-background"
+                        : "text-muted-foreground hover:bg-transparent hover:text-foreground",
+                    )}
+                  >
+                    {code === "zh-CN" ? "简" : code === "zh-TW" ? "繁" : "EN"}
+                  </Button>
+                ))}
+              </div>
             </div>
 
             {/* Zoom Fit vs 100% + Fullscreen */}
-            <div className="inline-flex items-center gap-1">
+            <div className="inline-flex items-center gap-1 max-lg:order-4 max-lg:justify-self-end">
               <Button
                 type="button"
                 variant="outline"
@@ -1065,8 +1067,8 @@ export function CheckoutStudio({
               <Button
                 type="button"
                 variant="outline"
-                size="icon-xs"
-                className="size-7"
+                size="xs"
+                className="lg:size-7 lg:p-0"
                 aria-label="全屏预览"
                 title="全屏预览"
                 onClick={() => {
@@ -1075,6 +1077,7 @@ export function CheckoutStudio({
                 }}
               >
                 <ExpandIcon className="size-3.5" aria-hidden="true" />
+                <span className="lg:hidden">全屏</span>
               </Button>
             </div>
           </div>
