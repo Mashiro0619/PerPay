@@ -23,6 +23,8 @@ import { Disclosure } from "@/components/disclosure";
 import { ErrorState } from "@/components/error-state";
 import { JsonDialog } from "@/components/json-dialog";
 import { RawJsonMenu } from "@/components/raw-json-menu";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { StatusDot, StatusPill } from "@/components/status-badge";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -85,6 +87,7 @@ export function NotificationDetailView({
   const [toggling, setToggling] = useState(false);
   const [redeliverOpen, setRedeliverOpen] = useState(false);
   const [redelivering, setRedelivering] = useState(false);
+  const isMobile = useIsMobile();
   const [jsonOpen, setJsonOpen] = useState(false);
 
   useEffect(() => {
@@ -306,7 +309,7 @@ export function NotificationDetailView({
       ) : (
         <>
           {redeliverButton}
-          {canToggleReminder && (
+          {canToggleReminder && !isMobile && (
             <Button
               variant="outline"
               size="sm"
@@ -326,7 +329,15 @@ export function NotificationDetailView({
           {orderLinkButton}
         </>
       )}
-      <RawJsonMenu onInspectJson={() => setJsonOpen(true)} />
+      <RawJsonMenu
+        onInspectJson={() => setJsonOpen(true)}
+        extraItems={isMobile && !isAcknowledged && canToggleReminder && (
+          <DropdownMenuItem disabled={toggling} onClick={() => void toggleReminder()}>
+            {reminderIgnored ? <EyeIcon aria-hidden="true" /> : <EyeOffIcon aria-hidden="true" />}
+            {reminderIgnored ? "恢复提醒" : "忽略提醒"}
+          </DropdownMenuItem>
+        )}
+      />
     </div>
   );
 
@@ -622,23 +633,7 @@ export function NotificationDetailView({
                 </p>
                 <div className="flex flex-wrap items-center gap-2.5">
                   <h1 className="min-w-0 text-[22px] leading-tight font-semibold tracking-[-0.025em] text-foreground md:text-2xl">
-                    {payloadOrderNo ? (
-                      <>
-                        <span className="wrap-anywhere">{payloadOrderNo}</span>
-                        {" · "}
-                        <span className="whitespace-nowrap">
-                          {webhookEventLabel(event.event_type)}
-                        </span>
-                      </>
-                    ) : (
-                      <>
-                        <span className="whitespace-nowrap">
-                          {webhookEventLabel(event.event_type)}
-                        </span>
-                        {" · "}
-                        <span className="wrap-anywhere">{shortId(event.order_id)}</span>
-                      </>
-                    )}
+                    {webhookEventLabel(event.event_type)}
                   </h1>
                   <StatusPill
                     spec={statusMeta}
@@ -648,6 +643,8 @@ export function NotificationDetailView({
                   {!detail.is_latest && <Badge variant="secondary">历史批次</Badge>}
                   {reminderIgnored && <Badge variant="secondary">已忽略提醒</Badge>}
                 </div>
+                <CopyText label={payloadOrderNo ? "复制商户单号" : "复制订单编号"}
+                  value={payloadOrderNo ?? event.order_id} wrap className="w-fit font-mono text-sm" />
                 <p className="break-all font-mono text-xs text-muted-foreground">
                   {target.target_url}
                 </p>
