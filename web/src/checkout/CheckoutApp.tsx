@@ -732,7 +732,7 @@ export function CheckoutApp({
               ? (initial.notFoundDetail ?? copy.detail)
               : copy.detail;
 
-  const showStatusBadge = !openPayment || (canPay && showCountdown);
+  const showStatusBadge = !order || awaitingStartup || state.suspended || (canPay && showCountdown);
   const countdownUrgent = Boolean(
     canPay && order && showCountdown && remaining > 0 && remaining < 60,
   );
@@ -740,15 +740,7 @@ export function CheckoutApp({
     <Badge
       className="checkout-status-badge h-auto min-h-6 max-w-full whitespace-normal px-2.5 py-1 leading-none"
       data-countdown-urgent={countdownUrgent || undefined}
-      variant={
-        state.visual === "CONFIRMED"
-          ? "success"
-          : ["DISPUTED", "NOT_FOUND"].includes(state.visual)
-            ? "destructive"
-            : countdownUrgent
-              ? "warning"
-              : "secondary"
-      }
+      variant={state.visual === "NOT_FOUND" ? "destructive" : countdownUrgent ? "warning" : "secondary"}
     >
       {canPay && order ? (
         <>
@@ -882,8 +874,10 @@ export function CheckoutApp({
 
   const hasOrderProduct = Boolean(order && showProductName && order.product_name);
   const hasOrderNumber = Boolean(order && showMerchantOrderNo && order.merchant_order_no);
-  const showSummaryOriginalAmount = isDemotedAmountState;
-  const hasOrderMeta = hasOrderProduct || hasOrderNumber || showSummaryOriginalAmount;
+  const orderNo = order?.merchant_order_no ?? "";
+  const suffix = orderNo.slice(-8);
+  const shortOrderNo = orderNo.length <= 14 ? orderNo : "…" + (suffix.replace(/^[._-]+/u, "") || suffix);
+  const hasOrderMeta = hasOrderProduct || hasOrderNumber;
   const hasRefundAlert = Boolean(order && order.refund.status !== "NONE");
   const customNotice = order ? display.notice : null;
   const hasHighlights = Boolean(order && display.highlights.length > 0);
@@ -1593,7 +1587,7 @@ export function CheckoutApp({
             {hasOrderProduct && <span className="truncate">{order.product_name}</span>}
             {hasOrderNumber && (
               <span className="shrink-0 font-mono text-muted-foreground" title={order.merchant_order_no}>
-                #{order.merchant_order_no.slice(-8)}
+                #{shortOrderNo}
               </span>
             )}
           </div>
@@ -1792,7 +1786,7 @@ export function CheckoutApp({
           copied={download.copied}
           saving={download.busy}
           merchantName={showBrand ? systemName : null}
-          orderSuffix={hasOrderNumber ? order!.merchant_order_no.slice(-8) : null}
+          orderSuffix={hasOrderNumber ? shortOrderNo : null}
           countdown={showCountdown ? messages.countdownPrefix + countdown : null}
           pauseMessage={paymentPaused ? state.message || messages.suspendedHeading : null}
           pauseHeading={messages.suspendedHeading}
@@ -2037,28 +2031,6 @@ export function CheckoutApp({
                     <Copy className="mt-[0.2em] size-3 text-muted-foreground transition-colors group-hover:text-foreground" aria-hidden="true" />
                   )}
                 </Button>
-              </dd>
-            </div>
-          )}
-          {showSummaryOriginalAmount && (
-            <div
-              className={cn(
-                "checkout-receipt-row checkout-receipt-amount-row flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5",
-                useTwoColumns && "md:flex-col md:items-stretch md:gap-1",
-              )}
-              data-checkout-amount
-            >
-              <dt
-                className="checkout-breakdown-label text-xs text-muted-foreground"
-                data-amount-label
-              >
-                {amountLabel}
-              </dt>
-              <dd
-                className="checkout-receipt-value checkout-breakdown-value font-medium tabular-nums text-foreground"
-                data-payable-amount
-              >
-                {formattedAmount}
               </dd>
             </div>
           )}

@@ -49,9 +49,9 @@ describe("checkout presents payment results without internal confirmation explan
   it("keeps disputed payments actionable without describing internal reversal details", () => {
     const html = markup("INFERRED", "DISPUTED");
     expect(html).toContain("付款待商家核实");
-    expect(html).toContain("商品原价");
+    expect(html).not.toContain("商品原价");
     expect(html).not.toContain("订单金额");
-    expect(html).toContain("¥10.00");
+    expect(html).not.toContain("¥10.00");
     expect(html).not.toContain("实付金额");
     expect(html).not.toContain("¥10.01");
     expect(html).toContain("请勿重复付款，联系商家核对付款记录即可。");
@@ -66,7 +66,7 @@ describe("checkout presents payment results without internal confirmation explan
     expect(html).not.toContain("款项已");
     expect(html).not.toContain("refund_mark");
   });
-  it("uses 商品原价 rather than 实付金额 when a disputed order has no received amount", () => {
+  it("keeps the merchant reference without a misleading price when the receipt is disputed", () => {
     const initial: CheckoutInitial = {
       systemName: "PerPay", serverTime: Date.UTC(2026, 9, 21), initialError: null,
       apiUrl: "/api/public/v1/checkouts/synthetic-disputed-unreceived", qrUrl: "/synthetic-qr.svg", qrAvailable: false,
@@ -78,10 +78,11 @@ describe("checkout presents payment results without internal confirmation explan
       },
     };
     const html = renderToString(<CheckoutApp initial={initial} />);
-    expect(html).toContain("商品原价");
+    expect(html).toContain("merchant-disputed-null");
+    expect(html).not.toContain("商品原价");
     expect(html).not.toContain("订单金额");
     expect(html).not.toContain("实付金额");
-    expect(html).toContain("¥10.00");
+    expect(html).not.toContain("¥10.00");
   });
   it("escapes the configured system name in the checkout identity", () => {
     const html = markup("INFERRED", "CONFIRMED", "NONE", "<script>example</script>");

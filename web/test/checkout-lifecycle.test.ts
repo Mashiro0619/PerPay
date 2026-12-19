@@ -270,8 +270,8 @@ describe("checkout payment layout", () => {
       const badges = container.querySelectorAll(
         '[data-checkout-status] [data-slot="badge"]',
       );
-      expect(badges).toHaveLength(1);
-      expect(badges[0]).not.toHaveTextContent("待付款");
+      expect(badges).toHaveLength(0);
+      expect(container.querySelector("[data-status-heading]")).toHaveTextContent(checkoutCopy[status].heading);
     },
   );
 });
@@ -290,7 +290,7 @@ describe("checkout desktop composition", () => {
       container.querySelector("[data-payable-amount]"),
     );
     expect(within(summary).getByText("测试商品")).toBeInTheDocument();
-    expect(payment.querySelector("[data-checkout-mobile-order]")).toHaveTextContent("测试商品#ew-order");
+    expect(payment.querySelector("[data-checkout-mobile-order]")).toHaveTextContent("测试商品#preview-order");
     expect(summary).toContainElement(screen.getByText("preview-order"));
     expect(
       screen.queryByRole("button", { name: "复制商家订单号" }),
@@ -854,10 +854,10 @@ function prepareDownload() {
 }
 describe("checkout shadcn view and PNG lifecycle", () => {
   it.each([
-    ["UNPAID", "secondary"], ["CONFIRMED", "success"], ["DISPUTED", "destructive"],
-    ["CLOSED", "secondary"], ["EXPIRED", "secondary"], ["NOT_FOUND", "destructive"],
+    ["UNPAID", "secondary"], ["CONFIRMED", null], ["DISPUTED", null],
+    ["CLOSED", null], ["EXPIRED", null], ["NOT_FOUND", "destructive"],
     ["RATE_LIMITED", "secondary"], ["UNAVAILABLE", "secondary"],
-  ] as const)("gives %s an explicit semantic badge without changing payment actions", (visual, variant) => {
+  ] as const)("shows a single terminal status or the appropriate live badge for %s", (visual, variant) => {
     const value = initial();
     if (["NOT_FOUND", "RATE_LIMITED", "UNAVAILABLE"].includes(visual)) {
       value.checkout = null;
@@ -869,8 +869,14 @@ describe("checkout shadcn view and PNG lifecycle", () => {
     } else if (visual === "CLOSED" || visual === "EXPIRED") value.checkout!.checkout.status = visual;
     const { container } = render(createElement(CheckoutApp, { initial: value }));
     const badge = container.querySelector('[data-slot="badge"]');
-    expect(badge).toHaveAttribute("data-variant", variant);
-    expect(badge).toHaveTextContent(checkoutCopy[visual].badge);
+    if (variant) {
+      expect(badge).toHaveAttribute("data-variant", variant);
+      expect(badge).toHaveTextContent(checkoutCopy[visual].badge);
+    } else {
+      expect(badge).toBeNull();
+      expect(container.querySelector("[data-status-heading]")).toHaveTextContent(checkoutCopy[visual].heading);
+      expect(container.querySelector(".checkout-state-icon")).toBeVisible();
+    }
     expect(Boolean(container.querySelector("[data-qr-image]"))).toBe(visual === "UNPAID");
   });
   it("exports the displayed same-origin QR as a white-backed PNG without another request", () => {

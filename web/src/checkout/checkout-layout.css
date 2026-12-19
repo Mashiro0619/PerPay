@@ -1676,15 +1676,6 @@ button[data-payable-amount][data-checkout-money-digits] {
     }
   }
 
-  [data-checkout-layout][data-two-column="true"] .checkout-receipt-amount-row .checkout-breakdown-label {
-    flex: none;
-    min-width: 0;
-  }
-  [data-checkout-layout][data-two-column="true"] .checkout-receipt-amount-row .checkout-breakdown-value {
-    margin-inline-start: 0;
-    text-align: left;
-  }
-
   /* Keep short order summaries together even when the QR column is taller. */
   :is([data-desktop-layout="card"], [data-desktop-layout="banner"], [data-desktop-layout="terminal"])[data-has-two-columns] [data-checkout-summary] {
     justify-content: center;
@@ -2462,10 +2453,6 @@ button[data-payable-amount][data-checkout-money-digits] {
     justify-content: flex-start;
     margin-inline-start: 0;
   }
-  [data-checkout-page][data-desktop-layout="cashier"] [data-checkout-summary] .checkout-receipt-amount-row .checkout-breakdown-label {
-    flex: none;
-    min-width: 0;
-  }
   [data-checkout-page][data-desktop-layout="cashier"] [data-checkout-summary] [data-merchant-order-no] {
     white-space: normal;
     word-break: break-all;
@@ -2972,10 +2959,6 @@ button[data-payable-amount][data-checkout-money-digits] {
     text-align: left;
     justify-content: flex-start;
     margin-inline-start: 0;
-  }
-  [data-checkout-page][data-desktop-layout="showcase"] [data-checkout-summary] .checkout-receipt-amount-row .checkout-breakdown-label {
-    flex: none;
-    min-width: 0;
   }
   [data-checkout-page][data-desktop-layout="terminal"] .checkout-terminal-chrome {
     border-radius: var(--checkout-radius-control);
