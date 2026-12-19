@@ -33,7 +33,8 @@
     </div>
     <section class="events" aria-labelledby="events-heading">
       <h2 id="events-heading">收款事件</h2>
-      <button type="button" id="sync" hidden>补拉事件</button>
+      <p id="sync-hint" class="hint" hidden>首次从可查的历史事件开始，之后从上次进度继续。</p>
+      <button type="button" id="sync" aria-describedby="sync-hint" hidden>补拉事件</button>
       <p id="events-empty" class="muted events-empty">暂无记录。</p>
       <ol id="events" hidden></ol>
     </section>

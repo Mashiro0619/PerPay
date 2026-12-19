@@ -30,9 +30,34 @@ label.check { flex-direction: row; align-items: flex-start; font-weight: 400; ma
 #orders { margin-top: 18px; } .order { padding: 20px 0; border-top: 1px solid #d9dde5; } .order:last-child { padding-bottom: 0; }
 .order { scroll-margin-block: 18px; }
 .order:focus { outline: 2px solid #2563eb; outline-offset: 6px; border-radius: 4px; }
-.order h3 { font-size: 15px; margin: 0; overflow-wrap: anywhere; } .order p { font-size: 13px; margin-top: 5px; overflow-wrap: anywhere; }
-.order .id { font-size: 11px; color: #626978; } .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 14px; } .actions button, .actions a { font-size: 12px; }
+.order h3 { font-size: 16px; line-height: 1.4; margin: 0; flex: 1 1 125px; min-width: 0; overflow-wrap: anywhere; } .order p { font-size: 13px; margin-top: 6px; overflow-wrap: anywhere; }
+.order-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; }
+.order-statuses { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex-shrink: 0; max-width: 100%; }
+.order-status { display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 999px; border: 1px solid transparent; font-size: 12px; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }
+.order-status.is-confirmed { background: #e8f5ee; color: #166534; border-color: #b7dec8; }
+.order-status.is-unpaid { background: #fcf5e7; color: #724506; border-color: #e8d4ad; }
+.order-status.is-disputed { background: #fdeced; color: #a92933; border-color: #f1c1c5; }
+.order-status.is-pending { background: #eceff4; color: #434a57; border-color: #d2d7e1; }
+.order-status.is-refund { background: #edf2ff; color: #1d4ed8; border-color: #c4d5fd; }
+.order-money { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; margin-top: 8px; }
+.order-money p, .order-meta p { margin-top: 0; }
+.order-money .order-amount { color: #20232b; }
+.order-money .order-amount.is-note { font-size: 14px; font-weight: 600; }
+.order-amount-label { font-size: 13px; font-weight: 600; color: #474e5d; margin-right: 2px; }
+.order-amount-value { font-size: 20px; font-weight: 700; line-height: 1.25; font-variant-numeric: tabular-nums; }
+.order-money .order-amount-sub { font-size: 13px; color: #626978; font-variant-numeric: tabular-nums; }
+.order-meta { display: flex; flex-direction: column; gap: 5px; margin-top: 10px; }
+.order-meta-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.order-meta p { font-size: 12px; }
+.order-meta .order-id-wrap { min-width: 0; color: #626978; }
+.order .id { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; color: #474e5d; overflow-wrap: anywhere; }
+.order-meta .order-version { padding: 1px 7px; border-radius: 4px; background: #eceff4; color: #434a57; font-size: 12px; line-height: 1.45; }
+.order-meta .order-source { color: #3d4452; }
+.order-meta .order-time { color: #626978; font-variant-numeric: tabular-nums; }
+.order .order-note { font-size: 12px; margin-top: 6px; }
+.order .order-note.is-warn { color: #724506; }
+.actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 14px; } .actions button, .actions a { font-size: 12px; }
 .empty { padding: 36px 0; color: #626978; text-align: center; font-size: 14px; }
-.events { margin-top: 36px; border-top: 1px solid #d9dde5; padding-top: 24px; } .events-empty { margin-top: 12px; font-size: 13px; } .events ol { margin: 12px 0 0; padding-left: 24px; } .events li { margin: 8px 0; font-size: 13px; overflow-wrap: anywhere; }
+.events { margin-top: 36px; border-top: 1px solid #d9dde5; padding-top: 24px; } #sync-hint { margin-top: 6px; } #sync { margin-top: 10px; } .events-empty { margin-top: 12px; font-size: 13px; } .events ol { margin: 12px 0 0; padding-left: 24px; } .events li { margin: 8px 0; font-size: 13px; overflow-wrap: anywhere; }
 footer { margin-top: 36px; padding-top: 16px; color: #626978; border-top: 1px solid #d9dde5; font-size: 12px; }
 @media (max-width: 760px) { body { padding: 20px 16px; } .page-heading { align-items: flex-start; flex-direction: column; } .workspace { grid-template-columns: minmax(0, 1fr); gap: 28px; } h1 { font-size: 23px; } input:not([type=checkbox]) { font-size: 16px; } }
