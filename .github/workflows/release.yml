@@ -201,6 +201,8 @@ jobs:
         with:
           context: .
           platforms: linux/amd64
+          # Keep the dependency cache, but refresh system packages on every build.
+          no-cache-filters: runtime
           push: true
           outputs: type=image,name=${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true
           build-args: APP_VERSION=${{ needs.verify.outputs.version }}
@@ -217,6 +219,7 @@ jobs:
         with:
           context: .
           platforms: linux/arm64
+          no-cache-filters: runtime
           push: true
           outputs: type=image,name=${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true
           build-args: APP_VERSION=${{ needs.verify.outputs.version }}
