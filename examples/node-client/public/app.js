@@ -64,31 +64,77 @@ function renderOrders(orders, origin) {
     const item = element('article', '', 'order');
     item.id = 'order-' + order.merchant_order_no;
     item.tabIndex = -1;
-    item.append(element('h3', order.product_name), element('p', order.merchant_order_no, 'id'));
     const snapshot = order.snapshot;
-    item.append(element('p', '原价 ' + money(order.amount_cents) + (snapshot ? snapshot.payment_protocol ? ' · 应付以收银台为准' : ' · 应付 ' + money(snapshot.payable_amount_cents) : ' · 尚未收到下单结果')));
+    const epay = Boolean(snapshot?.payment_protocol);
+    const head = element('div', '', 'order-head');
+    head.append(element('h3', order.product_name));
+    const statuses = element('div', '', 'order-statuses');
     if (snapshot) {
-      const epay = Boolean(snapshot.payment_protocol);
       const status = labels[snapshot.payment_status] ?? snapshot.payment_status;
-      const amount = !epay && snapshot.received_amount_cents != null ? ' · 实收 ' + money(snapshot.received_amount_cents) : '';
-      const refund = snapshot.refund_status && snapshot.refund_status !== 'NONE' ? ' · ' + labels[snapshot.refund_status] : '';
-      item.append(element('p', status + amount + refund + (epay ? ' · 本地版本 ' : ' · 版本 ') + snapshot.version));
+      const statusTone = snapshot.payment_status === 'CONFIRMED' ? 'is-confirmed'
+        : snapshot.payment_status === 'DISPUTED' ? 'is-disputed'
+        : snapshot.payment_status === 'UNPAID' ? 'is-unpaid'
+        : 'is-pending';
+      statuses.append(element('span', status, 'order-status ' + statusTone));
+      if (snapshot.refund_status && snapshot.refund_status !== 'NONE') {
+        statuses.append(element('span', labels[snapshot.refund_status] ?? snapshot.refund_status, 'order-status is-refund'));
+      }
+    } else {
+      statuses.append(element('span', '尚未收到下单结果', 'order-status is-pending'));
+    }
+    head.append(statuses);
+    item.append(head);
+
+    const moneyRow = element('div', '', 'order-money');
+    if (snapshot) {
+      if (epay) {
+        moneyRow.append(element('p', '应付以收银台为准', 'order-amount is-note'));
+      } else {
+        const received = snapshot.received_amount_cents != null;
+        const amount = element('p', '', 'order-amount');
+        amount.append(
+          element('span', received ? '实收 ' : '应付 ', 'order-amount-label'),
+          element('strong', money(snapshot.received_amount_cents ?? snapshot.payable_amount_cents), 'order-amount-value'),
+        );
+        moneyRow.append(amount);
+        if (received) moneyRow.append(element('p', '应付 ' + money(snapshot.payable_amount_cents), 'order-amount-sub'));
+      }
+    }
+    moneyRow.append(element('p', '原价 ' + money(order.amount_cents), 'order-amount-sub'));
+    item.append(moneyRow);
+
+    const meta = element('div', '', 'order-meta');
+    const identity = element('div', '', 'order-meta-row');
+    const idWrap = element('p', '', 'order-id-wrap');
+    idWrap.append(element('span', '单号 ', 'order-meta-label'), element('span', order.merchant_order_no, 'id'));
+    identity.append(idWrap);
+    if (snapshot) identity.append(element('p', (epay ? '本地版本 ' : '版本 ') + snapshot.version, 'order-version'));
+    meta.append(identity);
+    if (snapshot) {
       const source = snapshot.source === 'sync' ? '补拉收款事件'
         : snapshot.source === 'return' ? '浏览器回跳后查单'
         : snapshot.source === 'webhook' ? (epay && !snapshot.notification_received_at ? '旧版记录，未区分回跳与通知' : '已验签通知')
         : 'PerPay 服务端响应';
-      item.append(element('p', '来源：' + source, 'muted'));
-      if (snapshot.return_received_at) item.append(element('p', '浏览器回跳 ' + new Date(snapshot.return_received_at).toLocaleString(), 'muted'));
-      if (snapshot.notification_received_at) item.append(element('p', '收到异步通知 ' + new Date(snapshot.notification_received_at).toLocaleString(), 'muted'));
-      else if (snapshot.return_received_at) item.append(element('p', '尚未收到异步通知，请核对通知地址。', 'muted'));
+      const provenance = element('div', '', 'order-meta-row order-provenance');
+      provenance.append(element('p', '来源：' + source, 'order-source'));
+      if (snapshot.return_received_at) provenance.append(element('p', '浏览器回跳 ' + new Date(snapshot.return_received_at).toLocaleString(), 'order-time muted'));
+      if (snapshot.notification_received_at) provenance.append(element('p', '收到异步通知 ' + new Date(snapshot.notification_received_at).toLocaleString(), 'order-time muted'));
+      meta.append(provenance);
+    }
+    item.append(meta);
+
+    if (snapshot) {
+      if (!snapshot.notification_received_at && snapshot.return_received_at) {
+        item.append(element('p', '尚未收到异步通知，请核对通知地址。', 'order-note is-warn'));
+      }
       if (snapshot.payment_status === 'UNPAID' && snapshot.checkout_status !== 'OPEN') {
-        item.append(element('p', labels[snapshot.checkout_status] ?? '收银台状态暂时未知，请稍后手动查单。', 'muted'));
+        item.append(element('p', labels[snapshot.checkout_status] ?? '收银台状态暂时未知，请稍后手动查单。', 'order-note muted'));
       } else if (snapshot.payment_status === 'UNPAID' && snapshot.expires_at && Date.parse(snapshot.expires_at) <= Date.now()) {
-        item.append(element('p', labels.EXPIRED, 'muted'));
+        item.append(element('p', labels.EXPIRED, 'order-note muted'));
       }
     }
-    if (order.note) item.append(element('p', '备注 ' + order.note, 'muted'));
-    if (!order.notifications) item.append(element('p', '此旧订单没有回调地址，需手动查单。', 'muted'));
+    if (order.note) item.append(element('p', '备注 ' + order.note, 'order-note muted'));
+    if (!order.notifications) item.append(element('p', '此旧订单没有回调地址，需手动查单。', 'order-note muted'));
     if (order.last_error) item.append(element('p', order.last_error, 'error'));
     const actions = element('div', '', 'actions');
     if (snapshot?.checkout_url && snapshot.payment_status === 'UNPAID' && snapshot.checkout_status === 'OPEN' && (!snapshot.expires_at || Date.parse(snapshot.expires_at) > Date.now())) {
@@ -117,7 +163,9 @@ async function refresh(revealOrder) {
   csrf = state.csrf;
   const ready = state.readiness;
   const epay = state.protocol && state.protocol !== 'native';
+  const syncHint = document.querySelector('#sync-hint');
   document.querySelector('#sync').hidden = Boolean(epay);
+  if (syncHint) syncHint.hidden = Boolean(epay);
   document.querySelector('#sync').textContent = state.recovering ? '恢复同步' : '补拉事件';
   document.querySelector('#connection').textContent = (protocolNames[state.protocol] ?? '原生 API') + ' · ' + state.perpay_url +
     (ready ? ' · 身份验证通过' : '');
