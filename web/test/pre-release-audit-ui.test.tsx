@@ -28,7 +28,7 @@ import { SiteSettingsPage } from "../src/pages/site-settings-page";
 import * as epayApi from "../src/api/integration";
 import * as siteApi from "../src/lib/site-api";
 import type { CheckoutInitial, CheckoutViewOrder } from "../../src/shared/checkout-view";
-import { order as baseOrder, settings as baseSettings } from "./fixtures";
+import { alipayAccount, order as baseOrder, settings as baseSettings } from "./fixtures";
 
 function makeSite(id: string, name: string, revision = 3, accepting = true): Site {
   return {
@@ -78,7 +78,7 @@ function makeSite(id: string, name: string, revision = 3, accepting = true): Sit
 const mockWorkspaceState = {
   siteId: null as string | null,
   sites: [makeSite("site_1", "站点一"), makeSite("site_2", "站点二")],
-  accounts: [],
+  accounts: [] as AlipayAccount[],
   sitesLoading: false,
   settings: baseSettings,
   status: {
@@ -196,6 +196,7 @@ function makeDeliveryDetail(id: string, orderId: string): WebhookDeliveryDetail 
 describe("pre-release audit UI regressions", () => {
   beforeEach(() => {
     mockWorkspaceState.siteId = null;
+    mockWorkspaceState.accounts = [];
     mockWorkspaceState.sites = [makeSite("site_1", "站点一"), makeSite("site_2", "站点二")];
   });
 
@@ -575,6 +576,33 @@ describe("pre-release audit UI regressions", () => {
     });
 
     resolveSite2({ data: [], page: { next_cursor: null } });
+  });
+
+  it("keeps test orders blocked while paused or unconfigured and accepts an alternate configured route", () => {
+    const site = makeSite("site_1", "站点一", 1, false);
+    mockWorkspaceState.sites = [site];
+    mockWorkspaceState.accounts = [
+      { ...alipayAccount, id: "acc_1", configured: false },
+      { ...alipayAccount, id: "acc_2" },
+    ];
+    const create = vi.spyOn(siteApi, "createTestPayment");
+    const form = () => (
+      <QueryClientProvider client={appQueryClient}>
+        <MemoryRouter><TestPaymentForm defaultSiteId="site_1" /></MemoryRouter>
+      </QueryClientProvider>
+    );
+    const view = render(form());
+    const submit = screen.getByRole("button", { name: "创建测试订单" });
+    expect(submit).toBeDisabled();
+    expect(screen.getByText(/恢复接单/)).toBeVisible();
+    site.configuration.accepting_orders = true;
+    view.rerender(form());
+    expect(submit).toBeDisabled();
+    expect(screen.getByRole("link", { name: "配置并启用收款账号" })).toHaveAttribute("href", "/accounts/acc_1");
+    site.configuration.collection = { mode: "RANDOM", accounts: [{ account_id: "acc_1" }, { account_id: "acc_2" }] };
+    view.rerender(form());
+    expect(submit).toBeEnabled();
+    expect(create).not.toHaveBeenCalled();
   });
 
   it("preserves explicit target site #101+ via api.getSite instead of falling back to sites[0] in TestPaymentForm", async () => {

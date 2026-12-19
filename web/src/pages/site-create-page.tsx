@@ -25,6 +25,7 @@ import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
 import { useDraftNavigation, useRegisterDraft } from "@/context/drafts";
 import { accountsKey, sitesKey, statusKey } from "@/context/workspace";
+import { boundAccounts, canCollect } from "@/lib/site-collection";
 import { normalizeSiteDisplay } from "@/features/checkout-studio/normalize-display";
 import {
   CollectionRoutingCard,
@@ -106,7 +107,7 @@ export function SiteCreatePage() {
     const list = accountsQuery.data?.data ?? [];
     if (list.length > 0) {
       initializedAccountsRef.current = true;
-      const preferred = list.find((a) => a.enabled && a.configured) ?? list[0]!;
+      const preferred = list.find(canCollect) ?? list[0]!;
       setCollection({ mode: "FIXED", accounts: [{ account_id: preferred.id, weight: 1 }] });
     }
   }, [accountsQuery.data, accessLost]);
@@ -352,6 +353,9 @@ export function SiteCreatePage() {
             disabled={demoReadOnly || submitting}
             onChange={setCollection}
           />
+          {accepting && collection.accounts.length > 0 && !boundAccounts(collection, accounts).some(canCollect) && (
+            <FieldDescription>可以先建站。收款账号配置并启用后，网站才能接单。</FieldDescription>
+          )}
         </SettingsSectionRow>
 
         <SettingsSectionRow

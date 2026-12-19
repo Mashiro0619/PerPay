@@ -60,6 +60,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useWorkspace } from "@/context/workspace";
+import { canCollect } from "@/lib/site-collection";
 import { MobileOrderSummary } from "@/features/orders/mobile-order-summary";
 import { OrderAmount } from "@/features/orders/order-amount";
 import { OrderDetailView } from "@/features/orders/order-detail-view";
@@ -152,12 +153,13 @@ const KPI_FOOTER =
 const KPI_BREAKDOWN = cn(KPI_FOOTER, "@max-[204px]/card:flex-col @max-[204px]/card:items-start");
 
 export function OverviewPage() {
-  const { session } = useAuth();
+  const { session, demoReadOnly } = useAuth();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const {
     siteId,
     sites,
+    sitesLoaded,
     accounts,
     status,
     settings,
@@ -196,7 +198,7 @@ export function OverviewPage() {
   const chartParam = parseChartTypeParam(searchParams.get("chart"));
   const defaultChartType = normalizeChartType(settings?.display.dashboard_chart_type);
   const chartType = chartParam ?? defaultChartType;
-  const hasReadyAccount = accounts.some((a) => a.enabled && a.configured);
+  const hasReadyAccount = accounts.some(canCollect);
   const isCumulative = chartType === "CUMULATIVE";
   const todayIso = beijingDate();
 
@@ -324,6 +326,15 @@ export function OverviewPage() {
     : null;
 
   const recentOrders = ordersAccessLost ? [] : (recentOrdersQuery.data?.data ?? []);
+  // A configured account alone says nothing about site binding or the first order.
+  const showSetup = !siteId && status && sitesLoaded &&
+    (!status.configured || (recentOrdersQuery.isSuccess && recentOrders.length === 0));
+  const testSite = useMemo(() => {
+    if (!showSetup || !hasReadyAccount) return;
+    const available = new Set(accounts.filter(canCollect).map(account => account.id));
+    return sites.find(({ configuration }) => configuration.accepting_orders &&
+      configuration.collection?.accounts.some(route => available.has(route.account_id)));
+  }, [showSetup, hasReadyAccount, sites, accounts]);
   const siteRanking = siteOverviewAccessLost ? [] : (siteOverviewQuery.data?.data ?? []);
   const totalSiteAmount = siteOverviewAccessLost
     ? 0
@@ -410,7 +421,7 @@ export function OverviewPage() {
 
   return (
     <div className="admin-panel-enter flex flex-1 flex-col gap-4 md:gap-5">
-      {status && !status.configured && !siteId && (
+      {showSetup && (
         <Card className="gap-4 py-4 shadow-xs sm:py-5">
           <CardHeader className="gap-1">
             <CardTitle className="text-base">3 步完成首次收款配置</CardTitle>
@@ -423,34 +434,33 @@ export function OverviewPage() {
                 current: !hasReadyAccount,
                 title: "配置支付宝收款账号",
                 desc: hasReadyAccount
-                  ? "收款账号已就绪。"
+                  ? "收款账号已配置。"
                   : "添加收款码，配置支付宝应用和密钥。",
                 cta: hasReadyAccount ? "管理账号" : "前往配置账号",
                 to: "/accounts",
               },
               {
                 step: 2,
-                done: sites.length > 0,
-                current: hasReadyAccount && sites.length === 0,
+                done: Boolean(testSite),
+                current: hasReadyAccount && !testSite,
                 title: "新建并绑定业务网站",
                 desc:
-                  sites.length > 0
-                    ? `已有 ${sites.length} 个网站，请核对绑定的收款账号。`
-                    : "选择收款账号，设置网站名称和域名。",
+                  testSite ? `已绑定「${testSite.configuration.name}」。` :
+                  sites.length > 0 ? "请核对网站的接单开关和收款账号。" : "选择收款账号，设置网站名称和域名。",
                 cta: sites.length > 0 ? "查看网站" : "新建业务网站",
                 to: sites.length > 0 ? "/sites" : "/sites/new",
               },
               {
                 step: 3,
                 done: false,
-                current: hasReadyAccount && sites.length > 0,
+                current: Boolean(testSite),
                 title: "发起一笔测试收款",
-                desc: session?.temporaryPreview
+                desc: demoReadOnly ? "只读演示无法创建测试订单。" : session?.temporaryPreview
                   ? "使用演示订单查看付款流程，不会实际转账。"
                   : "测试需实际付款。要验证回调，请从业务网站下单。",
                 cta: "发起测试收款",
-                onClick: () => openTestPayment(),
-                disabled: !hasReadyAccount || sites.length === 0,
+                onClick: () => openTestPayment(testSite?.client_id),
+                disabled: demoReadOnly || !testSite,
               },
             ].map((item) => (
               <div
@@ -481,7 +491,7 @@ export function OverviewPage() {
                   )}
                   <div className="flex min-w-0 flex-col gap-0.5">
                     <span className="text-sm font-medium text-foreground">{item.title}</span>
-                    <span className="text-xs leading-relaxed text-muted-foreground">
+                    <span className="text-xs leading-relaxed wrap-anywhere text-muted-foreground">
                       {item.desc}
                     </span>
                   </div>
