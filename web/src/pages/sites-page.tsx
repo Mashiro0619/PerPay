@@ -49,6 +49,8 @@ import { useCursorPagination } from "@/hooks/use-cursor-pagination";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { count, formatPercent, money } from "@/lib/format";
 import { siteBasePath } from "@/lib/scope";
+import { useWorkspace } from "@/context/workspace";
+import { indexAccountsBySite, siteCollectionStatus } from "@/lib/site-collection";
 
 type RangeDays = "7" | "30" | "90";
 type SortKey = "amount" | "work_items" | "client_id";
@@ -103,6 +105,8 @@ export function SitesPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { demoReadOnly, session } = useAuth();
+  const { accounts } = useWorkspace();
+  const accountsBySite = useMemo(() => indexAccountsBySite(accounts), [accounts]);
   const isMobile = useIsMobile();
   const range = parseRangeParam(searchParams.get("range"));
   const statusTab = parseStatusParam(searchParams.get("status"));
@@ -238,11 +242,10 @@ export function SitesPage() {
       {
         id: "status",
         header: "状态",
-        className: "w-[96px]",
+        className: "w-[124px]",
         cell: (row) => (
           <StatusPill
-            label={row.accepting_orders ? "接单中" : "已暂停"}
-            tone={row.accepting_orders ? "success" : "muted"}
+            spec={siteCollectionStatus(row.accepting_orders, accountsBySite.get(row.client_id) ?? [])}
             size="xs"
           />
         ),
@@ -342,7 +345,7 @@ export function SitesPage() {
         },
       },
     ],
-    [range, totalAmount, totalSites],
+    [accountsBySite, range, totalAmount, totalSites],
   );
 
   const renderTabCount = (n: number, active: boolean) =>
@@ -387,7 +390,7 @@ export function SitesPage() {
                 {displayCounts !== null && renderTabCount(displayCounts.total, statusTab === "all")}
               </TabsTrigger>
               <TabsTrigger value="accepting" className="shrink-0">
-                接单中
+                未暂停
                 {acceptingCount !== undefined && renderTabCount(acceptingCount, statusTab === "accepting")}
               </TabsTrigger>
               <TabsTrigger value="paused" className="shrink-0">
@@ -655,8 +658,7 @@ export function SitesPage() {
                   {row.name}
                 </span>
                 <StatusPill
-                  label={row.accepting_orders ? "接单中" : "已暂停"}
-                  tone={row.accepting_orders ? "success" : "muted"}
+                  spec={siteCollectionStatus(row.accepting_orders, accountsBySite.get(row.client_id) ?? [])}
                   size="xs"
                   className="shrink-0"
                 />
@@ -769,8 +771,7 @@ export function SitesPage() {
                       </div>
                       <div className="flex shrink-0 items-center gap-1.5">
                         <StatusPill
-                          label={row.accepting_orders ? "接单中" : "已暂停"}
-                          tone={row.accepting_orders ? "success" : "muted"}
+                  spec={siteCollectionStatus(row.accepting_orders, accountsBySite.get(row.client_id) ?? [])}
                           size="xs"
                           className="shrink-0"
                         />

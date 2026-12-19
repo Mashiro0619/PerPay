@@ -36,6 +36,7 @@ import { useWorkspace } from "@/context/workspace";
 import { money, parseAmount, preciseDateTime, signedMoneyDelta } from "@/lib/format";
 import { useOperationKey } from "@/lib/idempotency";
 import { scopedPath } from "@/lib/scope";
+import { boundAccounts, canCollect } from "@/lib/site-collection";
 import { createTestPayment, fetchOrderDetail, orderCheckoutRedirectUrl } from "@/lib/site-api";
 import { CopyText } from "./copy-text";
 
@@ -112,7 +113,11 @@ export function TestPaymentForm({
   const [selectedSite, setSelectedSite] = useState<string>(
     () => requestedSiteId ?? sites[0]?.client_id ?? "",
   );
-  const policy = availableSites.find(site => site.client_id === selectedSite)?.configuration.policy.orders;
+  const target = availableSites.find(site => site.client_id === selectedSite)?.configuration;
+  const policy = target?.policy.orders;
+  const bound = boundAccounts(target?.collection, accounts);
+  const paused = target?.accepting_orders === false;
+  const needsAccount = bound.length > 0 && !bound.some(canCollect);
   const decreaseOnly = policy?.amount_offset_mode === "DECREASE" && !policy.allow_zero_amount_offset;
   const minimum = decreaseOnly ? "0.02" : "0.01";
   const [enteredAmount, setAmountInput] = useState<string | null>(null);
@@ -192,9 +197,11 @@ export function TestPaymentForm({
     Boolean(requestedSiteId && selectedSite === requestedSiteId && needsRequestedLookup && requestedSiteQuery.isError);
   const targetSiteLoading =
     Boolean(requestedSiteId && selectedSite === requestedSiteId && needsRequestedLookup && requestedSiteQuery.isPending);
+  const cannotSubmit = submitting || demoReadOnly || !target || targetSiteLoading || targetSiteMissing || paused || needsAccount;
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (cannotSubmit) return;
     setAmountError(null);
     setSubmitError(null);
     if (!selectedSite) {
@@ -405,6 +412,14 @@ export function TestPaymentForm({
           {targetSiteMissing && (
             <FieldError>无法加载该网站，请刷新或选择其他网站。</FieldError>
           )}
+          {paused ? (
+            <FieldDescription>请选择其他网站，或在「基本信息」恢复接单。</FieldDescription>
+          ) : needsAccount && (
+            <FieldDescription>
+              请先<Link to={bound.length === 1 ? `/accounts/${encodeURIComponent(bound[0]!.id)}` : "/accounts"}
+                onClick={onDone} className="underline underline-offset-4">配置并启用收款账号</Link>。
+            </FieldDescription>
+          )}
         </Field>
 
         <Field data-invalid={Boolean(amountError) || undefined}>
@@ -469,7 +484,7 @@ export function TestPaymentForm({
           )}
           <Button
             type="submit"
-            disabled={submitting || demoReadOnly || siteItems.length === 0 || targetSiteLoading || targetSiteMissing}
+            disabled={cannotSubmit}
           >
             {submitting ? (
               <Spinner data-icon="inline-start" aria-hidden="true" />
@@ -488,7 +503,7 @@ export function TestPaymentForm({
           )}
           <Button
             type="submit"
-            disabled={submitting || demoReadOnly || siteItems.length === 0 || targetSiteLoading || targetSiteMissing}
+            disabled={cannotSubmit}
           >
             {submitting ? (
               <Spinner data-icon="inline-start" aria-hidden="true" />

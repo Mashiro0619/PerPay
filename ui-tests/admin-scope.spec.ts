@@ -49,6 +49,22 @@ test("a failed release refresh hides stale commands across navigation and channe
   await expect(failure).toHaveCount(0);
 });
 
+test("first collection guide stays after account setup until the first order", async ({ page, manifest }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const orders = (url: URL) => url.origin === manifest.origin && url.pathname === "/api/admin/v1/orders";
+  await page.route(orders, async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), data: [] } });
+  });
+  await login(page, manifest);
+  await expect(page.getByText("3 步完成首次收款配置")).toBeVisible();
+  await expect(page.getByText(/^已绑定「/)).toBeVisible();
+  await page.unroute(orders);
+  await page.reload();
+  await expect(page.locator("main tbody tr").first()).toBeVisible();
+  await expect(page.getByText("3 步完成首次收款配置")).toHaveCount(0);
+});
+
 test("daily amounts and totals fit narrow screens with enlarged text", async ({ page, manifest }) => {
   await page.setViewportSize({ width: 320, height: 812 });
   await page.route("**/system/analytics?*", async route => {

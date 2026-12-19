@@ -57,6 +57,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
 import { sitesKey, useWorkspace } from "@/context/workspace";
+import { boundAccounts, canCollect, siteCollectionStatus } from "@/lib/site-collection";
 import { triggerBlobDownload } from "@/lib/download";
 import { GraceChoice, PreviousKey, WebhookTest } from "./native-integration-tools";
 import { dateTime, shortId } from "@/lib/format";
@@ -246,7 +247,7 @@ export function SiteIntegrationPanel({
   onSiteUpdated: (updated: Site, previousRevision?: number) => void;
 }) {
   const { demoReadOnly } = useAuth();
-  const { openTestPayment } = useWorkspace();
+  const { openTestPayment, accounts } = useWorkspace();
   const getOpKey = useOperationKey();
 
   const [protocol, setProtocol] = useState<IntegrationProtocol>("native");
@@ -317,7 +318,10 @@ export function SiteIntegrationPanel({
   const publicClientId = site.api_client_id ?? site.client_id;
   const gatewayOrigin = epay?.public_origin?.replace(/\/$/, "") || window.location.origin;
   const hasNotifyOrigin = Boolean(site.configuration.notification_origin?.trim());
-  const hasAccounts = (site.configuration.collection?.accounts.length ?? 0) > 0;
+  const bound = boundAccounts(site.configuration.collection, accounts);
+  const collection = siteCollectionStatus(site.configuration.accepting_orders, bound);
+  const configured = bound.filter(canCollect).length;
+  const accountLink = bound.length === 1 ? `/accounts/${encodeURIComponent(bound[0]!.id)}` : "/accounts";
   const missingNativeWebhookSecret =
     protocol === "native" && site.configuration.notifications_enabled && !site.secrets.webhook_secret;
   const activeProtocolEnabled =
@@ -596,26 +600,26 @@ export function SiteIntegrationPanel({
 
       {/* Setup readiness strip */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/25 px-4 py-2.5 text-xs">
-        <div className="grid w-full grid-cols-2 gap-x-3 gap-y-1.5 max-[18rem]:grid-cols-1 sm:flex sm:w-auto sm:flex-wrap sm:items-center sm:gap-x-4">
+        <div className="grid w-full grid-cols-[repeat(auto-fit,minmax(min(100%,8rem),1fr))] gap-x-3 gap-y-1.5 sm:flex sm:w-auto sm:flex-wrap sm:items-center sm:gap-x-4">
           <span className="inline-flex min-w-0 items-start gap-1.5 text-foreground">
-            {site.configuration.accepting_orders ? (
+            {collection.tone === "success" ? (
               <CheckCircle2Icon className="mt-0.5 size-3.5 shrink-0 text-success-foreground" aria-hidden="true" />
             ) : (
               <AlertCircleIcon className="mt-0.5 size-3.5 shrink-0 text-warning-foreground" aria-hidden="true" />
             )}
-            <span>{site.configuration.accepting_orders ? "接单中" : "已暂停接单"}</span>
+            <span>{site.configuration.accepting_orders ? collection.label : "已暂停接单"}</span>
           </span>
           <span className="inline-flex min-w-0 items-start gap-1.5 text-foreground">
-            {hasAccounts ? (
+            {configured > 0 ? (
               <CheckCircle2Icon className="mt-0.5 size-3.5 shrink-0 text-success-foreground" aria-hidden="true" />
             ) : (
               <AlertCircleIcon className="mt-0.5 size-3.5 shrink-0 text-warning-foreground" aria-hidden="true" />
             )}
-            <span>
-              {hasAccounts
-                ? `${site.configuration.collection?.accounts.length ?? 0} 个收款账号`
-                : "未绑定收款账号"}
-            </span>
+            {bound.length ? (
+              <Link to={accountLink} className="underline underline-offset-4">
+                {configured ? `${configured} 个账号已配置` : "前往配置收款账号"}
+              </Link>
+            ) : <span>{site.configuration.collection?.accounts.length ? "待核对收款账号" : "未绑定收款账号"}</span>}
           </span>
           <span className="inline-flex min-w-0 items-start gap-1.5 text-foreground">
             {hasNotifyOrigin ? (

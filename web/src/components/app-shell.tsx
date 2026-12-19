@@ -79,6 +79,7 @@ import { useAuth } from "@/context/auth";
 import { useDraftNavigation } from "@/context/drafts";
 import { useSiteOptions, useWorkspace } from "@/context/workspace";
 import { shortId, shortcutLabel } from "@/lib/format";
+import { boundAccounts, indexAccountsBySite, siteCollectionStatus } from "@/lib/site-collection";
 import { scopedPath, siteBasePath, stripSiteScope, switchScopePath } from "@/lib/scope";
 import { getSystemHealthBadges } from "@/lib/system-health";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -282,7 +283,8 @@ function WorkspaceBrandSwitcher() {
   const navigate = useNavigate();
   const systemName = useSystemName();
   const { demoReadOnly } = useAuth();
-  const { siteId, activeSite, sites, sitesLoaded, sitesHasMore } = useWorkspace();
+  const { siteId, activeSite, sites, sitesLoaded, sitesHasMore, accounts } = useWorkspace();
+  const accountsBySite = useMemo(() => indexAccountsBySite(accounts), [accounts]);
   const { isMobile, state, setOpenMobile } = useSidebar();
   const [open, setOpen] = useState(false);
   const cmdRef = useRef<HTMLDivElement | null>(null);
@@ -327,11 +329,16 @@ function WorkspaceBrandSwitcher() {
     : !activeSite
       ? "单站点"
       : activePublicId ?? "单站点";
-  const activeSitePaused = Boolean(siteId && activeSite && !activeSite.configuration.accepting_orders);
+  const activeStatus = activeSite && siteCollectionStatus(
+    activeSite.configuration.accepting_orders, accountsBySite.get(activeSite.client_id) ?? [],
+  );
+  const dotColor = (tone?: string) => tone === "success" ? "bg-success-foreground"
+    : tone === "warning" ? "bg-warning-foreground" : "bg-muted-foreground/50";
 
   const renderSiteItem = (site: (typeof options)[number]) => {
     const active = siteId === site.client_id;
     const accepting = site.configuration.accepting_orders;
+    const status = siteCollectionStatus(accepting, accountsBySite.get(site.client_id) ?? []);
     const publicId = site.api_client_id ?? site.client_id;
     const monogram = siteMonogram(site.configuration.name, publicId);
     return (
@@ -354,7 +361,7 @@ function WorkspaceBrandSwitcher() {
           <span
             className={cn(
               "absolute -right-0.5 -bottom-0.5 size-2 rounded-full ring-2 ring-popover",
-              accepting ? "bg-success-foreground" : "bg-muted-foreground/50",
+              dotColor(status.tone),
             )}
           />
         </span>
@@ -369,7 +376,7 @@ function WorkspaceBrandSwitcher() {
             {site.configuration.name}
           </span>
           <span className="block truncate font-mono text-[11px] text-muted-foreground/80">
-            {shortId(publicId)}
+            {shortId(publicId)}{status.tone === "warning" && ` · ${status.label}`}
           </span>
         </span>
         <span className="flex size-4 shrink-0 items-center justify-center">
@@ -410,9 +417,7 @@ function WorkspaceBrandSwitcher() {
               <span
                 className={cn(
                   "absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-sidebar",
-                  !activeSite || activeSite.configuration.accepting_orders
-                    ? "bg-success-foreground"
-                    : "bg-muted-foreground/50",
+                  dotColor(activeStatus?.tone),
                 )}
               />
             </div>
@@ -432,11 +437,13 @@ function WorkspaceBrandSwitcher() {
               >
                 {visualSubtitle}
               </span>
-              {siteId && activeSite && (
-                <span className="sr-only">· 单站点{activeSitePaused ? "" : " · 接单中"}</span>
-              )}
-              {activeSitePaused && (
-                <span className="shrink-0 text-[11px] text-sidebar-foreground/55">· 已暂停</span>
+              {siteId && activeStatus && (
+                <>
+                  <span className="sr-only">· 单站点</span>
+                  <span className={activeStatus.tone === "success" ? "sr-only" : "shrink-0 text-[11px] text-sidebar-foreground/55"}>
+                    · {activeStatus.label}
+                  </span>
+                </>
               )}
             </span>
           </div>
@@ -520,7 +527,7 @@ function WorkspaceBrandSwitcher() {
                 <CommandGroup
                   heading={
                     <span className="flex items-center justify-between">
-                      <span>接单中</span>
+                      <span>未暂停</span>
                       {!trimmedSearch && (
                         <span className="font-mono tabular-nums">
                           {acceptingSites.length}
@@ -1056,8 +1063,7 @@ function SiteHeader({
               <StatusPill
                 size="xs"
                 className="hidden sm:inline-flex"
-                label={activeSite.configuration.accepting_orders ? "接单中" : "已暂停"}
-                tone={activeSite.configuration.accepting_orders ? "success" : "muted"}
+                spec={siteCollectionStatus(activeSite.configuration.accepting_orders, boundAccounts(activeSite.configuration.collection, accounts))}
               />
             )}
           </div>
