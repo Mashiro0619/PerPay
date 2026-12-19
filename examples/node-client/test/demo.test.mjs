@@ -236,6 +236,36 @@ describe('standalone PerPay caller demo', () => {
     assert.equal(state('active'), 'PENDING');
     assert.equal(store.events().length, 5);
   });
+  it('keeps an unverified payment on hold after recovery despite late lookups or a delayed signed receipt', () => {
+    const store = new DemoStore(':memory:', origin, config.siteId);
+    try {
+      const state = () => store.db.prepare('SELECT state FROM fulfillment_jobs').get().state;
+      const empty = next_cursor => ({ data: [], page: { has_more: false, next_cursor } });
+      store.prepare(payload());
+      const saved = snapshot(2, 'CONFIRMED');
+      store.apply(saved, 'api');
+      store.receivePage(empty('old'), null);
+      store.expireCursor('old');
+      store.receivePage(empty('history'), null, 'anchor');
+      assert.equal(store.receivePage(empty('current'), 'anchor').review, 1);
+      assert.equal(state(), 'HELD');
+      store.apply(saved, 'api');
+      assert.equal(state(), 'HELD');
+      const late = webhook();
+      store.receive(verifyWebhook(late.headers, late.bytes, secret, config.siteId));
+      assert.ok(store.get(no).snapshot.notification_received_at);
+      assert.equal(state(), 'HELD');
+      store.apply(snapshot(3, 'CONFIRMED'), 'api');
+      assert.equal(state(), 'HELD');
+      assert.match(store.get(no).last_error, /人工核对/);
+      const id = randomUUID();
+      const replacement = webhook({ version: 5, extra: { financial_operation_id: id, confirmed_by_operation_id: id } });
+      store.receivePage({ data: [webhook({ version: 4, status: 'DISPUTED' }).event, replacement.event],
+        page: { has_more: false, next_cursor: 'updated' } }, 'current');
+      assert.equal(state(), 'PENDING');
+      assert.equal(store.get(no).last_error, null);
+    } finally { store.close(); }
+  });
   it('does not release an entitlement between a confirmation page and a later dispute page', () => {
     const store = new DemoStore(':memory:', origin, config.siteId);
     try {

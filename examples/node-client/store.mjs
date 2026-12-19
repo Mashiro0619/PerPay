@@ -5,6 +5,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { DemoError, eventReceipt, validateSnapshot, validateSiteId } from './perpay.mjs';
 
+const recoveryWarning = '恢复后未找到原收款确认，请人工核对。';
+
 // Checkout expiry increments the order version without replacing the payment.
 function samePayment(current, snapshot) {
   return current?.order_id === snapshot.order_id && current.payment_status === snapshot.payment_status &&
@@ -120,12 +122,21 @@ export class DemoStore {
       throw new DemoError(409, '同一订单版本出现不一致的状态，未更新本地记录。');
     }
     const next = { ...previous, ...snapshot, source };
+    let reviewError = null;
     if (this.protocol === 'native' && !samePayment(previous, snapshot)) delete next.notification_received_at;
     if (this.protocol === 'native' && snapshot.payment_status !== 'UNPAID') {
       next.checkout_url = null;
       // An earlier payment may already have been fulfilled outside this store.
       // A later lookup may refresh its evidence, but must not create a new task.
-      const hold = snapshot.payment_status === 'DISPUTED' || snapshot.refund_status !== 'NONE';
+      // Recovery can leave a confirmed order on hold. The same confirmation
+      // arriving again (even at a newer checkout version) cannot lift that hold.
+      if (previous?.payment_status === 'CONFIRMED' && previous.refund_status === 'NONE' &&
+          snapshot.payment_status === 'CONFIRMED' && snapshot.refund_status === 'NONE' &&
+          (!previous.confirmed_by_operation_id || previous.confirmed_by_operation_id === snapshot.confirmed_by_operation_id) &&
+          this.db.prepare("SELECT 1 FROM fulfillment_jobs WHERE merchant_order_no=? AND state='HELD'").get(snapshot.merchant_order_no)) {
+        reviewError = recoveryWarning;
+      }
+      const hold = reviewError !== null || snapshot.payment_status === 'DISPUTED' || snapshot.refund_status !== 'NONE';
       const syncing = source === 'sync' || this.recovery();
       const state = hold ? 'HELD' : syncing ? 'SYNCING' : 'PENDING';
       if (!previous || previous.payment_status === 'UNPAID') {
@@ -143,7 +154,7 @@ export class DemoStore {
     }
     if (source === 'return') next.return_received_at = Date.now();
     if (source === 'webhook') next.notification_received_at = Date.now();
-    this.db.prepare('UPDATE orders SET order_id = ?, snapshot_json = ?, last_error = NULL, updated_at = ? WHERE merchant_order_no = ?').run(snapshot.order_id, JSON.stringify(next), Date.now(), snapshot.merchant_order_no);
+    this.db.prepare('UPDATE orders SET order_id = ?, snapshot_json = ?, last_error = ?, updated_at = ? WHERE merchant_order_no = ?').run(snapshot.order_id, JSON.stringify(next), reviewError, Date.now(), snapshot.merchant_order_no);
     return previous && snapshot.version === previous.version ? 'same_version' : 'updated';
   }
   receive(verified) {
@@ -190,9 +201,8 @@ export class DemoStore {
       } else if (!page.has_more) {
         if (recovery) {
           this.db.exec("DELETE FROM meta WHERE name='events_recovery'");
-          const warning = '恢复后未找到原收款确认，请人工核对。';
           review = this.db.prepare(`UPDATE orders SET last_error=? WHERE merchant_order_no IN
-            (SELECT merchant_order_no FROM fulfillment_jobs WHERE state='VERIFYING')`).run(warning).changes;
+            (SELECT merchant_order_no FROM fulfillment_jobs WHERE state='VERIFYING')`).run(recoveryWarning).changes;
           this.db.prepare("UPDATE fulfillment_jobs SET state='HELD',updated_at=? WHERE state='VERIFYING'").run(Date.now());
         }
         this.db.prepare("UPDATE fulfillment_jobs SET state='PENDING',updated_at=? WHERE state='SYNCING'").run(Date.now());
