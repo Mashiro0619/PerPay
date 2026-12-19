@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { AlertCircleIcon } from "lucide-react";
 import { cn } from "cn";
@@ -413,8 +413,10 @@ export function OrderPolicyCard({
 
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-muted/50 px-3 py-2.5 text-xs" aria-live="polite">
           <span className="text-muted-foreground">原价 ¥80.00 时的应付示例</span>
-          <span className="tabular-nums">
-            {exampleCandidates.map((amount) => money(amount)).join("、")}
+          <span className="min-w-0 tabular-nums">
+            {exampleCandidates.map((amount, index) => (
+              <Fragment key={amount}>{index > 0 && <>、<wbr /></>}{money(amount)}</Fragment>
+            ))}
           </span>
         </div>
       </div>
@@ -611,13 +613,14 @@ export function CollectionRoutingCard({
             spacing={0}
             disabled={disabled}
             aria-label="收款账号分配策略"
+            className="max-w-full"
           >
             {MODE_OPTIONS.map((opt) => (
               <ToggleGroupItem
                 key={opt.value}
                 value={opt.value}
                 disabled={disabled || (!canBalance && opt.value !== "FIXED")}
-                className="px-3"
+                className="h-auto min-h-7 min-w-0 shrink whitespace-normal"
               >
                 {opt.label}
               </ToggleGroupItem>

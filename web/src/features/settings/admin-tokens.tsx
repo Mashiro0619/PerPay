@@ -110,16 +110,18 @@ export function AdminTokensSection() {
               autoComplete="off" placeholder="例如，订单巡检" required />
           </Field>
           <div className="flex flex-wrap gap-x-5 gap-y-3">
-            <Field className="w-auto min-w-0">
+            <Field className="w-auto min-w-0 max-w-full">
               <FieldLabel id={id + "-ttl"}>有效期</FieldLabel>
               <ToggleGroup variant="outline" spacing={0} size="sm" aria-labelledby={id + "-ttl"} disabled={pending}
+                className="max-w-full [&>button]:h-auto [&>button]:min-h-7 [&>button]:min-w-0 [&>button]:shrink [&>button]:whitespace-normal"
                 value={[String(days)]} onValueChange={values => { if (values[0]) setDays(Number(values[0])); }}>
                 {durations.map(day => <ToggleGroupItem key={day} value={String(day)}>{day} 天</ToggleGroupItem>)}
               </ToggleGroup>
             </Field>
-            <Field className="w-auto min-w-0">
+            <Field className="w-auto min-w-0 max-w-full">
               <FieldLabel id={id + "-scopes"}>权限</FieldLabel>
               <ToggleGroup multiple variant="outline" spacing={0} size="sm" aria-labelledby={id + "-scopes"}
+                className="max-w-full [&>button]:h-auto [&>button]:min-h-7 [&>button]:min-w-0 [&>button]:shrink [&>button]:whitespace-normal"
                 disabled={pending} value={permissions} onValueChange={values => setPermissions(scopes.filter(scope => values.includes(scope)))}>
                 {scopes.map(scope => <ToggleGroupItem key={scope} value={scope}>{labels[scope]}</ToggleGroupItem>)}
               </ToggleGroup>

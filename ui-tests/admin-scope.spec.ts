@@ -65,6 +65,40 @@ test("first collection guide stays after account setup until the first order", a
   await expect(page.getByText("3 步完成首次收款配置")).toHaveCount(0);
 });
 
+test("settings labels and site controls fit narrow screens with enlarged text", async ({ page, manifest }) => {
+  await login(page, manifest);
+  const site = manifest.routes.find(path => /^\/sites\/[^/]+\/settings$/.test(path));
+  expect(site).toBeTruthy();
+  for (const [path, label] of [
+    ["/settings/security", "管理员密码"],
+    ["/settings/defaults", "自定义查账间隔"],
+    [`${site}/policy`, "按权重分配"],
+    [`${site}/integration`, "易支付 V2"],
+  ] as const) {
+    await page.goto(manifest.origin + "/admin" + path);
+    await expect(page.getByText(label, { exact: true }).first()).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    for (const [width, scale] of [[320, 125], [390, 200]] as const) {
+      await page.setViewportSize({ width, height: 844 });
+      const result = await page.evaluate(percent => {
+        document.documentElement.style.fontSize = percent + "%";
+        const labels = [...document.querySelectorAll('main [role="tab"]')].map(tab => {
+          const range = document.createRange();
+          range.selectNodeContents(tab);
+          return range.getBoundingClientRect();
+        });
+        return {
+          width: document.documentElement.scrollWidth,
+          overlap: labels.some((a, i) => labels.slice(i + 1).some(b =>
+            a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom)),
+        };
+      }, scale);
+      expect(result.width, path).toBeLessThanOrEqual(width + 1);
+      expect(result.overlap, path).toBe(false);
+    }
+  }
+});
+
 test("daily amounts and totals fit narrow screens with enlarged text", async ({ page, manifest }) => {
   await page.setViewportSize({ width: 320, height: 812 });
   await page.route("**/system/analytics?*", async route => {

@@ -1109,7 +1109,7 @@ export function OverviewPage() {
         className="w-full flex-col justify-start gap-3 sm:gap-4"
       >
         <div className="flex min-h-8 flex-wrap items-center justify-between gap-2">
-          <TabsList aria-label="选择总览明细视图" className="max-w-full flex-nowrap justify-start max-[18rem]:w-full">
+          <TabsList aria-label="选择总览明细视图" className="max-w-full flex-wrap justify-start max-[18rem]:w-full">
             <TabsTrigger value="orders" className="shrink-0 px-1.5 text-xs min-[24rem]:px-2.5 max-[18rem]:min-w-0 max-[18rem]:flex-1 max-[18rem]:px-0 max-[18rem]:text-[5vw] sm:px-3 sm:text-sm">
               近期订单
             </TabsTrigger>

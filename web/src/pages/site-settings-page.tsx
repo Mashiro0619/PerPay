@@ -478,7 +478,7 @@ export function SiteSettingsPage() {
         }}
         className="max-w-full min-w-0"
       >
-        <TabsList className="admin-scroll-fade flex-nowrap overflow-x-auto max-[18rem]:w-full max-[18rem]:flex-wrap">
+        <TabsList className="flex-wrap max-[18rem]:w-full">
           {NAV_ITEMS.map((item) => {
             const tabDirty =
               (item.value === "general" && hasGeneralChanges) ||

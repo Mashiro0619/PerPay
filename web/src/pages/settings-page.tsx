@@ -307,9 +307,9 @@ export function SettingsPage({ defaultsStudio = false }: { defaultsStudio?: bool
             switchGroup(v);
           }
         }}
-        className={defaultsStudio ? "hidden" : "max-w-full min-w-0"}
+        className={defaultsStudio ? "hidden" : "@container/settings max-w-full min-w-0"}
       >
-        <TabsList className="grid w-full grid-cols-4 sm:inline-flex sm:w-auto">
+        <TabsList className="grid w-full grid-cols-2 @min-[17.5rem]/settings:grid-cols-4 @min-[22rem]/settings:inline-flex @min-[22rem]/settings:w-auto">
           {NAV_ITEMS.map((item) => (
             <TabsTrigger
               key={item.value}

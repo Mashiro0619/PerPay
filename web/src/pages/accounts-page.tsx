@@ -296,11 +296,11 @@ export function AccountsPage() {
                   >
                     <div
                       className={cn(
-                        "flex items-start justify-between gap-3 p-4 sm:p-5",
+                        "@container/account flex items-start justify-between gap-3 p-4 sm:p-5",
                         isSingle && "@3xl/main:flex-1",
                       )}
                     >
-                      <div className="flex min-w-0 items-start gap-3.5">
+                      <div className="flex min-w-0 items-start gap-3.5 @max-[15rem]/account:flex-col @max-[15rem]/account:gap-2">
                         {acc.code_payload ? (
                           <Button
                             type="button"
@@ -332,7 +332,7 @@ export function AccountsPage() {
                             <CreditCardIcon className="size-5" aria-hidden="true" />
                           </div>
                         )}
-                        <div className="flex min-w-0 flex-1 flex-col gap-1">
+                        <div className="flex min-w-0 max-w-full flex-1 flex-col gap-1">
                           <div className="flex min-w-0 flex-wrap items-center gap-2">
                             <h2 className="min-w-0 text-base font-semibold tracking-tight text-foreground">
                               <Link
