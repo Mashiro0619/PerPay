@@ -716,7 +716,7 @@ export function SystemPage() {
     <PageShell width="xl">
       {/* Compact health hero summary strip */}
       {status && (
-        <div className="flex items-start justify-between gap-3 rounded-lg border bg-card px-4 py-3 shadow-xs sm:items-center sm:px-5">
+        <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2 rounded-lg border bg-card px-4 py-3 shadow-xs sm:items-center sm:px-5">
           <div className="flex min-w-0 flex-col items-start gap-1.5 text-xs sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-4">
             <StatusPill
               label={
@@ -742,8 +742,9 @@ export function SystemPage() {
                       : "warning"
               }
               size="xs"
+              className="h-auto min-h-5 max-w-full leading-snug whitespace-normal"
             />
-            <span className="text-muted-foreground tabular-nums">
+            <span className="max-w-full text-muted-foreground wrap-anywhere tabular-nums">
               实例 <span className="font-mono">{shortId(status.instance_id)}</span>
             </span>
           </div>
@@ -752,7 +753,7 @@ export function SystemPage() {
             variant="ghost"
             size="xs"
             disabled={refreshingStatus || officialUpdateQuery.isFetching}
-            className="shrink-0 text-muted-foreground hover:text-foreground"
+            className="ml-auto shrink-0 text-muted-foreground hover:text-foreground"
             onClick={() => void handleRefreshAll()}
           >
             <RefreshCwIcon
@@ -875,9 +876,9 @@ export function SystemPage() {
                       key={svc.id}
                       className="flex flex-1 flex-col justify-center gap-2 px-4 py-3.5 sm:px-5"
                     >
-                      <div className="flex items-start justify-between gap-3 sm:items-center">
-                        <div className="flex min-w-0 items-start gap-3">
-                          <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted/70 text-muted-foreground">
+                      <div className="@container/service flex flex-wrap items-start justify-between gap-x-3 gap-y-2 sm:items-center">
+                        <div className="flex min-w-0 flex-1 items-start gap-3 @max-[15rem]/service:basis-full">
+                          <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted/70 text-muted-foreground @max-[15rem]/service:hidden">
                             <Icon className="size-4" aria-hidden="true" />
                           </span>
                           <div className="flex min-w-0 flex-col gap-1">
@@ -886,7 +887,7 @@ export function SystemPage() {
                               {svc.summaryItems.map((part, partIdx) => (
                                 <span
                                   key={`${svc.id}-p-${partIdx}`}
-                                  className="inline-flex items-center gap-1.5 whitespace-nowrap"
+                                  className="inline-flex max-w-full items-center gap-1.5"
                                 >
                                   {partIdx > 0 && (
                                     <span aria-hidden="true" className="hidden text-muted-foreground/50 sm:inline">

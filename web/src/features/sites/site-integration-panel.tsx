@@ -10,7 +10,6 @@ import {
   PencilIcon,
   RefreshCwIcon,
 } from "lucide-react";
-import { cn } from "cn";
 import { api, ApiError, queryClient, result, type Site } from "@/api/client";
 import {
   exportSiteIntegration,
@@ -212,7 +211,7 @@ function NativeIdentifier({ label, value }: { label: string; value: string }) {
       label={label}
       className="max-sm:flex-col max-sm:gap-0.5 max-sm:items-stretch max-sm:[&>span:last-child]:text-left"
       labelClassName="max-sm:text-xs"
-      value={<CopyText subtle wrap label={label} value={value}
+      value={<CopyText wrap label={`复制${label}`} value={value}
         className="leading-5 sm:text-right! [&>span]:break-normal [&>span]:wrap-anywhere [&>span]:text-balance" />}
     />
   );
@@ -562,28 +561,14 @@ export function SiteIntegrationPanel({
           size="sm"
           spacing={0}
           aria-label="选择接入协议"
-          className="max-w-full max-[22rem]:w-full"
+          className="max-w-full min-w-0"
         >
-          {PROTOCOL_OPTIONS.map((opt) => {
-            const enabled =
-              opt.value === "native"
-                ? Boolean(site.secrets.api_secret)
-                : opt.value === "epay_v1"
-                  ? Boolean(epay?.v1_enabled)
-                  : Boolean(epay?.v2_enabled);
-            return (
-              <ToggleGroupItem key={opt.value} value={opt.value} className="gap-1.5 px-3 max-[22rem]:h-auto max-[22rem]:min-h-7 max-[22rem]:min-w-0 max-[22rem]:flex-1 max-[22rem]:gap-1 max-[22rem]:px-1! max-[22rem]:py-1 max-[22rem]:whitespace-normal max-[18rem]:text-[5vw]">
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    "size-1.5 rounded-full",
-                    enabled ? "bg-success-foreground" : "bg-muted-foreground/40",
-                  )}
-                />
-                {opt.label}
-              </ToggleGroupItem>
-            );
-          })}
+          {PROTOCOL_OPTIONS.map((opt) => (
+            <ToggleGroupItem key={opt.value} value={opt.value}
+              className="h-auto min-h-7 min-w-0 shrink whitespace-normal">
+              {opt.label}
+            </ToggleGroupItem>
+          ))}
         </ToggleGroup>
         {!demoReadOnly && (
           <Button

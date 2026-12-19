@@ -53,7 +53,7 @@ export function Disclosure({
           <span className="min-w-0 sm:truncate">{label}</span>
         </span>
         {hint && (
-          <span className="shrink-0 pl-5 text-xs font-normal text-muted-foreground tabular-nums sm:pl-0">
+          <span className="min-w-0 max-w-full pl-5 text-xs font-normal text-muted-foreground tabular-nums sm:pl-0">
             {hint}
           </span>
         )}
