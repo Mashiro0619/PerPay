@@ -61,6 +61,19 @@ describe("manual candidate window query", () => {
     });
   });
 
+  it("keeps dense same-price recommendations ordered even when a page needs older matches", () => {
+    withProjection((db) => {
+      for (let value = 1; value <= 100; value++) {
+        order(db, value);
+        if (value >= 98 || value <= 2) slot(db, value, 1100, 1800);
+      }
+      ledger(db, 101, 1500, 100);
+      const query = { contextId: id(101), q: "", view: "recommended", limit: 2, position: null } as const;
+      assert.deepEqual(pageIds(db, "orders", query), [100, 99, 98, 2, 1].map(id));
+      assert.deepEqual(pageIds(db, "orders", { ...query, q: id(1) }), [id(1)]);
+    });
+  });
+
   it("filters foreign-site and conflicting ledger evidence before pagination", () => {
     withProjection((db) => {
       order(db, 1, "site_a"); order(db, 2, "site_b"); slot(db, 1, 1100, 1800);

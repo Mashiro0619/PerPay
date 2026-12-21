@@ -88,6 +88,8 @@ export function readManualCandidates(
     throw new ListQueryError("人工关联可能匹配的记录查询无效");
   }
   const paired = query.contextId !== null;
+  let receiptEnd: SQLInputValue = null;
+  const probeSize = Math.max(64, query.limit + 1);
   let providers: string[] = [];
   if (paired) {
     // Resolve the fixed side once. A single source can seek in the time index
@@ -95,7 +97,11 @@ export function readManualCandidates(
     const keys = accountGenerationKeysSql(connection, orders ? "entry" : "profile_provider");
     const context = connection.prepare(orders ? `
       SELECT (SELECT json_group_array(provider_account_key) FROM (${keys})) AS providers,
-             ${manualLedgerEligibilitySql(connection, "entry")} AS eligible
+             ${manualLedgerEligibilitySql(connection, "entry")} AS eligible,
+             ${query.view === "recommended" ? `CASE WHEN EXISTS (
+               SELECT 1 FROM payment_orders WHERE payable_amount_cents = entry.amount_cents
+               LIMIT 1 OFFSET ${probeSize}
+             ) THEN entry.occurred_at + entry.occurred_at_precision_ms END` : "NULL"} AS receipt_end
         FROM ledger_entries entry WHERE entry.ledger_entry_id = ?` : `
       SELECT (SELECT json_group_array(provider_account_key) FROM (${keys})) AS providers
         FROM payment_orders o JOIN collection_profile_provider_accounts profile_provider
@@ -103,6 +109,7 @@ export function readManualCandidates(
        WHERE o.order_id = ?`).get(query.contextId);
     if (!context) return null;
     if (orders && !context.eligible) return { selections: [], nextPosition: null };
+    if (orders) receiptEnd = context.receipt_end!;
     providers = JSON.parse(String(context.providers)) as string[];
   }
   // A fixed order limits candidates to one receiving account and gateway.
@@ -114,10 +121,10 @@ export function readManualCandidates(
   const time = orders ? "o.created_at" : "l.occurred_at";
   const predicates = [manualOrderEligibilitySql("o")];
   const parameters: SQLInputValue[] = [];
-  let from = "payment_orders o";
+  let joins = "";
   if (paired) {
-    from =
-      "payment_orders o JOIN ledger_entries l ON " +
+    joins =
+      " JOIN ledger_entries l ON " +
       (orders ? "l.ledger_entry_id = ?" : "o.order_id = ?") +
       // Each order has at most one slot. Its covered fields define the payment window.
       " LEFT JOIN amount_slots s INDEXED BY amount_slots_order_interval_idx ON s.order_id = o.order_id";
@@ -207,6 +214,7 @@ export function readManualCandidates(
     : "0";
   // Every recommendation now overlaps the payment window. Both views page by
   // time and ID, retaining the two zero fields in the existing opaque cursor.
+  const cursorParameters: SQLInputValue[] = [];
   if (query.position) {
     const { value, keys } = query.position;
     const priority = numericKey(keys[0]);
@@ -221,10 +229,10 @@ export function readManualCandidates(
     const seek = `(${time}, ${id}) < (?, ?)`;
     if (groupCopies) grouping += " HAVING " + seek;
     else predicates.push(seek);
-    parameters.push(recordTime, keys[2]!);
+    cursorParameters.push(recordTime, keys[2]!);
   }
-  parameters.push(query.limit + 1);
-  const rows = connection
+  parameters.push(...cursorParameters, query.limit + 1);
+  const select = (source: string, args: SQLInputValue[]) => connection
     .prepare(
       "SELECT " +
         id +
@@ -237,13 +245,24 @@ export function readManualCandidates(
         " AS overlaps, " +
         distance +
         " AS distance FROM " +
-        from +
+        source + " o" + joins +
         " WHERE " +
         predicates.join(" AND ") +
         grouping +
         " ORDER BY record_time DESC, id DESC LIMIT ?",
     )
-    .all(...parameters) as unknown as CandidateRow[];
+    .all(...args) as unknown as CandidateRow[];
+  // created_at = eligible_from. No later order can overlap this receipt.
+  // Probe a bounded prefix in cursor order before sorting a large same-price history.
+  let rows: CandidateRow[] = [];
+  if (receiptEnd !== null && query.view === "recommended") {
+    const recent = `(SELECT * FROM payment_orders WHERE created_at < ?
+      ${query.position ? "AND (created_at, order_id) < (?, ?)" : ""}
+      ORDER BY created_at DESC, order_id DESC LIMIT ?)`;
+    rows = select(recent, [receiptEnd, ...cursorParameters, probeSize, ...parameters]);
+  }
+  // Only a full page plus its lookahead proves that older rows cannot affect this page.
+  if (rows.length <= query.limit) rows = select("payment_orders", parameters);
   const selected = rows.slice(0, query.limit);
   const last = selected.at(-1);
   const histories = readPaymentHistories(connection, !paired ? [] : orders ? [query.contextId!] : selected.map(row => row.id));
