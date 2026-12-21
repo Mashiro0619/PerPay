@@ -37,6 +37,7 @@ const EPAY_CALLBACK_RESERVED_FIELDS: ReadonlySet<string> = new Set([
 
 export interface ParseEpayParametersOptions {
   readonly allowCallbackUrlAmpersand?: boolean;
+  readonly allowMirroredV1OrderQuery?: boolean;
 }
 
 export interface AppendEpayParametersOptions {
@@ -51,23 +52,47 @@ export function parseEpayParameters(query: string, body?: string | Uint8Array, o
   if (Buffer.byteLength(query) + Buffer.byteLength(form) > 64 * 1024) {
     throw new EpayProtocolError("invalid_parameters", "表单参数过大。");
   }
-  const parameters: Record<string, string> = Object.create(null) as Record<string, string>;
-  for (const source of [query.startsWith("?") ? query.slice(1) : query, form]) {
-    if (!source) continue;
-    for (const pair of source.split("&")) {
-      if (!pair) continue;
-      const separator = pair.indexOf("=");
-      const key = decodeComponent(separator < 0 ? pair : pair.slice(0, separator));
-      const value = decodeComponent(separator < 0 ? "" : pair.slice(separator + 1));
-      validateField(key, value, {
-        allowCallbackUrlAmpersand: Boolean(options?.allowCallbackUrlAmpersand),
-        allowOutTradeNoInReturnUrl: true,
-      });
+  const search = query.startsWith("?") ? query.slice(1) : query;
+  const parameters = decodeFields(search || form, options);
+  if (search && form) {
+    const posted = decodeFields(form, options);
+    // Some V1 clients send the whole lookup twice. Compare before merging so a
+    // partial overlap cannot turn into a complete match as fields are copied.
+    if (options?.allowMirroredV1OrderQuery && isMirroredV1OrderQuery(parameters, posted)) {
+      return Object.freeze(parameters);
+    }
+    for (const [key, value] of Object.entries(posted)) {
       if (Object.hasOwn(parameters, key)) throw new EpayProtocolError("invalid_parameters", "参数名不能重复。");
       parameters[key] = value;
     }
   }
   return Object.freeze(parameters);
+}
+
+const v1OrderQueryFields = ["act", "pid", "key", "out_trade_no"] as const;
+
+function isMirroredV1OrderQuery(query: EpayParameters, form: EpayParameters): boolean {
+  return query.act === "order" &&
+    Object.keys(query).length === v1OrderQueryFields.length &&
+    Object.keys(form).length === v1OrderQueryFields.length &&
+    v1OrderQueryFields.every(key => Boolean(query[key]) && query[key] === form[key]);
+}
+
+function decodeFields(source: string, options?: ParseEpayParametersOptions): Record<string, string> {
+  const parameters = Object.create(null) as Record<string, string>;
+  for (const pair of source.split("&")) {
+    if (!pair) continue;
+    const separator = pair.indexOf("=");
+    const key = decodeComponent(separator < 0 ? pair : pair.slice(0, separator));
+    const value = decodeComponent(separator < 0 ? "" : pair.slice(separator + 1));
+    validateField(key, value, {
+      allowCallbackUrlAmpersand: Boolean(options?.allowCallbackUrlAmpersand),
+      allowOutTradeNoInReturnUrl: true,
+    });
+    if (Object.hasOwn(parameters, key)) throw new EpayProtocolError("invalid_parameters", "参数名不能重复。");
+    parameters[key] = value;
+  }
+  return parameters;
 }
 
 function decodeComponent(value: string): string {

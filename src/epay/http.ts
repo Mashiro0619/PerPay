@@ -178,6 +178,7 @@ export function registerEpayRoutes(app: Hono<AppEnvironment>, dependencies: AppD
         body = await options.readBody(context, 16 * 1024);
       }
       const parameters = parseEpayParameters(new URL(context.req.url).search.slice(1), body, {
+        allowMirroredV1OrderQuery: action === "legacy" && context.req.method === "POST",
         allowCallbackUrlAmpersand: action === "create" || action === "submit",
       });
       credentials = epay.credential(parameters.pid ?? "", { protocol, forCreation: action === "create" || action === "submit" });
