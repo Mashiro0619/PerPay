@@ -183,6 +183,8 @@ test("mobile checkout pins transient refresh warnings below the topbar without s
   const notice = page.locator(".checkout-notice-banner");
   await expect(notice).toBeVisible();
   await expect(notice).toHaveAttribute("data-variant", "warning");
+  // The first warning and the paused checkout can paint on separate frames.
+  await (await page.locator("[data-status-heading]").elementHandle()).waitForElementState("stable");
   const noticeBox = (await notice.boundingBox())!;
   const afterHeading = (await page.locator("[data-status-heading]").boundingBox())!;
   const cardBox = (await page.locator("[data-checkout-layout]").boundingBox())!;
@@ -228,6 +230,8 @@ test("desktop checkout renders card and compact layouts cleanly when configured"
       await page.goto(openUrl);
       await page.clock.runFor(1_600);
       await expect(page.locator("[data-checkout-page]")).toHaveAttribute("data-desktop-layout", layout);
+      // Wait for the new box before comparing it with its divider and content.
+      await (await page.locator("[data-checkout-layout]").elementHandle()).waitForElementState("stable");
 
       const headerBox = (await page.locator("header").boundingBox())!;
       const cardBox = (await page.locator("[data-checkout-layout]").boundingBox())!;
