@@ -143,6 +143,10 @@ function listPath(resource, query = {}) {
   for (const [key, value] of Object.entries(query)) if (value != null) params.set(key, String(value));
   return '/api/v2/' + resource + (params.size ? '?' + params : '');
 }
+const paymentStatuses = ['UNPAID', 'CONFIRMED', 'DISPUTED'];
+export function unknownPaymentStatus(status) {
+  return typeof status === 'string' && status.length > 0 && !paymentStatuses.includes(status);
+}
 export function validateSnapshot(snapshot) {
   const epay = ['epay_v1', 'epay_v2'].includes(snapshot?.payment_protocol);
   if (!snapshot || typeof snapshot.order_id !== 'string' || typeof snapshot.merchant_order_no !== 'string' ||
@@ -154,7 +158,7 @@ export function validateSnapshot(snapshot) {
       snapshot.received_amount_cents < 0 || snapshot.received_amount_cents > 9_999_999_999)) ||
     (!epay && (snapshot.payment_status === 'UNPAID' ? snapshot.received_amount_cents !== null : !(snapshot.received_amount_cents > 0))) ||
     (!epay && (snapshot.payment_status === 'CONFIRMED' ? !UUID.test(snapshot.confirmed_by_operation_id) : snapshot.confirmed_by_operation_id !== null)) ||
-    !['UNPAID', 'CONFIRMED', 'DISPUTED'].includes(snapshot.payment_status) || !['NONE', 'PARTIAL', 'FULL'].includes(snapshot.refund_status)) {
+    !paymentStatuses.includes(snapshot.payment_status) || !['NONE', 'PARTIAL', 'FULL'].includes(snapshot.refund_status)) {
     throw new DemoError(422, '订单数据缺少有效的 ID、金额、状态或版本。');
   }
   return snapshot;
@@ -194,10 +198,8 @@ export function eventReceipt(event, siteId) {
     }
     return { event, test: true };
   }
-  if (!['PAYMENT_CONFIRMED', 'PAYMENT_DISPUTED'].includes(event.event_type) ||
-      (typeof event.payment_status === 'string' && event.payment_status &&
-       !['UNPAID', 'CONFIRMED', 'DISPUTED'].includes(event.payment_status))) {
-    return { event, snapshot: null, ignoredFutureEvent: true };
+  if (!['PAYMENT_CONFIRMED', 'PAYMENT_DISPUTED'].includes(event.event_type) || unknownPaymentStatus(event.payment_status)) {
+    return { event, snapshot: null, needsReview: true };
   }
   const snapshot = snapshotOf(event, siteId);
   const confirmed = event.event_type === 'PAYMENT_CONFIRMED';
@@ -205,7 +207,7 @@ export function eventReceipt(event, siteId) {
       (confirmed ? snapshot.payment_status !== 'CONFIRMED' || event.confirmed_by_operation_id !== event.financial_operation_id ||
         'reverses_operation_id' in event : snapshot.payment_status !== 'DISPUTED' || !UUID.test(event.reverses_operation_id) ||
         event.financial_operation_id === event.reverses_operation_id)) throw new DemoError(422, '事件类型、收款状态或确认编号不一致。');
-  return { event, snapshot, ignoredFutureEvent: false };
+  return { event, snapshot, needsReview: false };
 }
 export function verifyWebhook(headers, bytes, secret, siteId, now = Date.now()) {
   const get = name => headers.get('x-perpay-webhook-' + name);
