@@ -119,6 +119,7 @@ export interface StoredAdminCloseOrderResult {
 }
 
 export interface StoredAdminOrderDetail extends StoredAdminOrder {
+  readonly checkoutAvailable: boolean;
   readonly events: readonly AdminOrderEventProjection[];
 }
 
@@ -916,10 +917,12 @@ export class OrderStore {
     return buildStoredAdminOrderPage(rows, limit);
   }
 
-  adminCheckoutToken(orderId: string): string | undefined {
+  adminCheckoutToken(orderId: string): string | null | undefined {
     return this.#database.read((connection) => {
       const aggregate = readAggregateByAdminId(connection, orderId);
-      return aggregate ? withCheckoutToken(connection, aggregate).checkoutToken : undefined;
+      if (!aggregate) return undefined;
+      if (!checkoutAvailable(aggregate, this.#peekLogicalNow(connection))) return null;
+      return withCheckoutToken(connection, aggregate).checkoutToken;
     });
   }
 
@@ -933,10 +936,7 @@ export class OrderStore {
       }
       return {
         kind: "done",
-        value: {
-          ...mapStoredAdminOrder(aggregate),
-          events: readAdminOrderEvents(connection, orderId),
-        },
+        value: mapStoredAdminOrderDetail(connection, aggregate, now),
       } as const;
     });
     if (fast.kind === "done") return fast.value;
@@ -947,10 +947,7 @@ export class OrderStore {
       expireOrderByIdIfDue(connection, aggregate.order.apiClientId, orderId, now);
       aggregate = readAggregateByAdminId(connection, orderId);
       if (!aggregate) throw new Error("administrator order aggregate cannot be read");
-      return {
-        ...mapStoredAdminOrder(aggregate),
-        events: readAdminOrderEvents(connection, orderId),
-      };
+      return mapStoredAdminOrderDetail(connection, aggregate, now);
     });
   }
 
@@ -967,10 +964,7 @@ export class OrderStore {
       }
       return {
         kind: "done",
-        value: {
-          ...mapStoredAdminOrder(aggregate),
-          events: readAdminOrderEvents(connection, aggregate.order.orderId),
-        },
+        value: mapStoredAdminOrderDetail(connection, aggregate, now),
       } as const;
     });
     if (fast.kind === "done") return fast.value;
@@ -981,10 +975,7 @@ export class OrderStore {
       expireOrderByIdIfDue(connection, apiClientId, aggregate.order.orderId, now);
       aggregate = readAggregateByMerchantOrderNumber(connection, apiClientId, merchantOrderNo);
       if (!aggregate) throw new Error("administrator merchant order aggregate cannot be read");
-      return {
-        ...mapStoredAdminOrder(aggregate),
-        events: readAdminOrderEvents(connection, aggregate.order.orderId),
-      };
+      return mapStoredAdminOrderDetail(connection, aggregate, now);
     });
   }
 
@@ -1074,10 +1065,7 @@ export class OrderStore {
           );
         }
         return {
-          order: {
-            ...mapStoredAdminOrder(aggregate),
-            events: readAdminOrderEvents(connection, input.orderId),
-          },
+          order: mapStoredAdminOrderDetail(connection, aggregate, now),
           replayed: true,
         };
       }
@@ -1140,10 +1128,7 @@ export class OrderStore {
       aggregate = readAggregateByAdminId(connection, input.orderId);
       if (!aggregate) throw new Error("closed administrator order aggregate cannot be read");
       return {
-        order: {
-          ...mapStoredAdminOrder(aggregate),
-          events: readAdminOrderEvents(connection, input.orderId),
-        },
+        order: mapStoredAdminOrderDetail(connection, aggregate, now),
         replayed: false,
       };
     });
@@ -1915,6 +1900,18 @@ function mapStoredAdminOrder(
   });
 }
 
+function mapStoredAdminOrderDetail(
+  connection: DatabaseSync,
+  aggregate: Omit<StoredOrderAggregate, "checkoutToken">,
+  now: number,
+): StoredAdminOrderDetail {
+  return {
+    ...mapStoredAdminOrder(aggregate),
+    checkoutAvailable: checkoutAvailable(aggregate, now),
+    events: readAdminOrderEvents(connection, aggregate.order.orderId),
+  };
+}
+
 type AdminOrderEventRow = {
   readonly event_id: string;
   readonly sequence: bigint | number;
@@ -2212,6 +2209,16 @@ function readOrRotateActiveCheckoutTokenKey(
     .run(nextVersion, material, now);
   assertChangedOnce(inserted.changes, "checkout token key rotation");
   return { version: nextVersion, material, activatedAt: now };
+}
+
+function checkoutAvailable(
+  aggregate: Omit<StoredOrderAggregate, "checkoutToken">,
+  now: number,
+): boolean {
+  // A read-only link lookup may precede the expiration sweep.
+  return aggregate.order.checkoutStatus === "OPEN"
+    ? now - aggregate.order.expiresAt < aggregate.checkout.terminalObservationMilliseconds
+    : isTerminalCheckoutObservable(aggregate, now);
 }
 
 function isTerminalCheckoutObservable(

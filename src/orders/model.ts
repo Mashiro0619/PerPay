@@ -324,6 +324,7 @@ export interface AdminOrderEventProjection {
 }
 
 export interface AdminOrderDetailProjection extends AdminOrderSummaryProjection {
+  readonly checkoutAvailable: boolean;
   readonly origin: OrderOrigin;
   readonly note: string | null;
   readonly notification: {

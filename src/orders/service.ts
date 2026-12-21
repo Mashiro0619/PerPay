@@ -316,9 +316,9 @@ export class OrderService {
     };
   }
 
-  adminCheckoutToken(orderId: string): string {
+  adminCheckoutToken(orderId: string): string | null {
     const token = this.#store.adminCheckoutToken(orderId);
-    if (!token) throw orderNotFound();
+    if (token === undefined) throw orderNotFound();
     return token;
   }
 
@@ -511,6 +511,7 @@ export class OrderService {
   #projectAdminOrderDetail(aggregate: StoredAdminOrderDetail): AdminOrderDetailProjection {
     return {
       ...this.#projectAdminOrder(aggregate),
+      checkoutAvailable: aggregate.checkoutAvailable,
       origin: aggregate.order.origin,
       note: aggregate.order.note,
       notification: { notifyUrl: aggregate.webhookTarget?.targetUrl ?? null },

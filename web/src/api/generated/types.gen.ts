@@ -1053,6 +1053,7 @@ export type AdminOrderSummary = {
     provider_account_key?: string | null;
 };
 export type AdminOrderDetail = {
+    checkout_available: boolean;
     order_origin: 'NATIVE' | 'EPAY' | 'ADMIN_TEST' | 'UNATTRIBUTED';
     site_name?: string | null;
     order_id: ResourceId;

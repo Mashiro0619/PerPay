@@ -69,6 +69,7 @@ const details = {
   orderLong: "/orders/" + demo.scenarios.lifecycle.longDescription,
   orderPaid: "/orders/" + demo.scenarios.lifecycle.fullEvidence,
   orderExpired: "/orders/" + demo.scenarios.lifecycle.expired,
+  orderArchivedCheckout: "/orders/" + demo.scenarios.lifecycle.largeAmount,
   orderDisputed: "/orders/" + demo.scenarios.lifecycle.disputed,
   notificationDns: "/notifications/" + demo.scenarios.notifications.deliveries.dnsRetry,
   notificationHttp: "/notifications/" + retryHttp.id,
@@ -97,7 +98,8 @@ const details = {
 const checkouts: Record<string, string> = {};
 for (const [name, id] of Object.entries(demo.scenarios.lifecycle)) {
   const response = await demo.app.request("/api/admin/v1/orders/" + id + "/checkout", { headers: { cookie } });
-  if (response.headers.has("location")) checkouts[name] = response.headers.get("location")!;
+  const location = response.headers.get("location");
+  if (location?.startsWith("/checkout/")) checkouts[name] = location;
 }
 const openCheckout = checkouts.open!;
 const checkoutApiPrefix = "/api/public/v1/checkouts/";
