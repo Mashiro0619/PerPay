@@ -800,19 +800,22 @@ export function CheckoutStudio({
         className="checkout-studio-workbench flex h-dvh min-h-0 min-w-0 flex-col overflow-hidden bg-card pb-[env(safe-area-inset-bottom)]"
         data-checkout-studio
       >
-        <header className="grid shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 border-b bg-background px-2 pt-[calc(0.5rem+env(safe-area-inset-top))] pb-2 sm:px-3 xl:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
+        <header className="@container/studio-header grid shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 border-b bg-background px-2 pt-[calc(0.5rem+env(safe-area-inset-top))] pb-2 sm:px-3 xl:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
           <div className="contents lg:flex lg:min-w-0 lg:items-center lg:gap-2">
-            <div className="flex min-w-0 flex-1 items-center gap-1.5">
+            <div className="flex min-w-0 flex-1 items-center gap-1.5 @max-[15rem]/studio-header:col-span-2">
               {onBack && (
                 <Button type="button" variant="ghost" size="icon-sm" aria-label="返回" title="返回" onClick={onBack} disabled={saving}>
                   <ArrowLeftIcon aria-hidden="true" />
                 </Button>
               )}
-              <h1 className="truncate text-sm font-semibold" title={title}>
+              <h1
+                className="min-w-0 text-sm font-semibold wrap-anywhere @max-[15rem]/studio-header:line-clamp-2 @max-[15rem]/studio-header:leading-snug @min-[15rem]/studio-header:truncate"
+                title={title}
+              >
                 {title ?? "收银台工坊"}
               </h1>
             </div>
-            <div className={cn("order-3 flex min-w-0 flex-wrap items-center gap-1.5 lg:order-none", mobilePane !== "preview" && "max-lg:col-span-2")}>
+            <div className={cn("order-3 flex min-w-0 flex-wrap items-center gap-1.5 @max-[15rem]/studio-header:col-span-2 lg:order-none", mobilePane !== "preview" && "max-lg:col-span-2")}>
               <Button
                 type="button"
                 variant="ghost"
@@ -1052,7 +1055,7 @@ export function CheckoutStudio({
             </div>
 
             {/* Zoom Fit vs 100% + Fullscreen */}
-            <div className="inline-flex items-center gap-1 max-lg:order-4 max-lg:justify-self-end">
+            <div className="inline-flex flex-wrap items-center gap-1 max-lg:order-4 max-lg:@min-[15rem]/studio-header:justify-self-end @max-[15rem]/studio-header:col-span-2 @max-[15rem]/studio-header:justify-self-start">
               <Button
                 type="button"
                 variant="outline"
@@ -1083,7 +1086,7 @@ export function CheckoutStudio({
           </div>
 
           {/* Right: Theme Library + Template Menu + Reset + Save */}
-          <div className="order-2 flex items-center justify-end gap-1 sm:gap-1.5 xl:order-3">
+          <div className="order-2 flex flex-wrap items-center justify-end gap-1 @max-[15rem]/studio-header:col-span-2 sm:gap-1.5 xl:order-3">
             <Button
               type="button"
               variant="outline"
@@ -1283,9 +1286,9 @@ export function CheckoutStudio({
                       })}
                     </div>
 
-                    <section className={sectionCls("theme_mode")} data-inspector-section="theme_mode">
+                    <section className={cn("@container/theme-mode", sectionCls("theme_mode"))} data-inspector-section="theme_mode">
                       <h3 className="text-xs font-semibold text-foreground">默认明暗模式</h3>
-                      <div className="grid grid-cols-3 gap-1.5">
+                      <div className="flex flex-wrap gap-1.5 @min-[15rem]/theme-mode:grid @min-[15rem]/theme-mode:grid-cols-[1.3fr_1fr_1fr]">
                         {CHECKOUT_THEME_MODES.map((mode) => (
                           <Button
                             key={mode}
@@ -1299,7 +1302,7 @@ export function CheckoutStudio({
                               setPreviewTheme(null);
                             }}
                             className={cn(
-                              "h-auto w-full rounded-md border px-2 py-1.5 text-xs font-medium transition-colors",
+                              "h-auto min-w-0 max-w-full flex-auto rounded-md border px-2 py-1.5 text-xs font-medium whitespace-normal transition-colors",
                               display.checkout_theme_mode === mode
                                 ? "border-foreground bg-accent text-foreground hover:bg-accent"
                                 : "border-border bg-card text-muted-foreground hover:bg-muted/40 hover:text-foreground",
