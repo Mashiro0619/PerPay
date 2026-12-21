@@ -1015,7 +1015,7 @@ function SiteHeader({
                   const last = idx === crumbs.length - 1;
                   return (
                     <Fragment key={`${crumb.to ?? "current"}-${idx}`}>
-                      <BreadcrumbItem className={cn(!last && "hidden sm:inline-flex", "min-w-0")}>
+                      <BreadcrumbItem className={cn(!last && "hidden sm:@min-[32rem]/header:inline-flex", "min-w-0")}>
                         {last || !crumb.to ? (
                           promoteHeading ? (
                             <h1
@@ -1038,7 +1038,7 @@ function SiteHeader({
                           </BreadcrumbLink>
                         )}
                       </BreadcrumbItem>
-                      {!last && <BreadcrumbSeparator className="hidden sm:inline-flex" />}
+                      {!last && <BreadcrumbSeparator className="hidden sm:@min-[32rem]/header:inline-flex" />}
                     </Fragment>
                   );
                 })}
@@ -1057,15 +1057,15 @@ function SiteHeader({
         <div className="ml-auto flex shrink-0 items-center gap-1.5 @max-[19rem]/header:gap-0 @max-[19rem]/header:[&_button]:max-w-[40px]">
           {demoReadOnly && (
             <Badge variant="secondary" className="shrink-0 text-xs @max-[19rem]/header:px-[6px]">
-              <span className="sm:hidden">演示</span>
-              <span className="hidden sm:inline">只读演示</span>
+              <span className="sm:@min-[32rem]/header:hidden">演示</span>
+              <span className="hidden sm:@min-[32rem]/header:inline">只读演示</span>
             </Badge>
           )}
           <Button
             type="button"
             variant="outline"
             size="sm"
-            className="hidden h-8 gap-2 px-2.5 text-muted-foreground hover:text-foreground md:inline-flex"
+            className="hidden h-8 gap-2 px-2.5 text-muted-foreground hover:text-foreground md:@min-[32rem]/header:inline-flex"
             aria-description="快速搜索"
             onClick={() => setCommandOpen(true)}
           >
@@ -1079,7 +1079,7 @@ function SiteHeader({
             type="button"
             variant="ghost"
             size="icon-sm"
-            className="md:hidden"
+            className="md:@min-[32rem]/header:hidden"
             aria-label="快速搜索"
             onClick={() => setCommandOpen(true)}
           >
