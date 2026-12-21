@@ -89,7 +89,7 @@ npm run test:ui -- --project core
 | --- | --- |
 | [ci.yml](../../.github/workflows/ci.yml) | `npm run check`、依赖审计、分片 Chromium `core` |
 | [release.yml](../../.github/workflows/release.yml) | 版本号、OpenAPI、类型、单测、构建、依赖审计、Chromium `core`、双架构候选镜像的升级恢复与发布 |
-| [container-validation.yml](../../.github/workflows/container-validation.yml) | 手动运行 Linux `amd64`/`arm64` 镜像扫描、1.2.0 升级和存储检查、进程中断恢复、租约恢复及 Compose 备份还原，不发布镜像 |
+| [container-validation.yml](../../.github/workflows/container-validation.yml) | 手动运行 Linux `amd64`/`arm64` 镜像扫描、1.2.0 和 1.2.1 升级与回退、1.2.0 大库检查、进程中断恢复、租约恢复及 Compose 备份还原，不发布镜像 |
 | [支付宝 SDK 验证](../../scripts/validation/alipay-sdk/README.md) | SDK 适配器签名、验签、原始响应保存与传输限制（已纳入常规 Node 测试） |
 | [易支付兼容验证](../../scripts/validation/epay/README.md) | 独立环境下用固定版本 PHP/Go SDK 与 New API 实测交互 |
 | [调用端 Demo](../../examples/node-client/README.md) | 原生 / V1 / V2 端到端联调与接收端验签 |
@@ -138,7 +138,7 @@ node scripts/validation/run-linux-validation.mjs \
 
 发布前用上一稳定版检查公告。普通补丁应能直接查看升级命令，跨主版本或有破坏性变更时必须先确认。展开长公告和命令后，核对桌面端服务状态和备份列表的位置保持不变。
 
-1. [发布流程](../../.github/workflows/release.yml)按提交构建两个无版本标签的平台镜像，记录各自摘要并扫描。原生 amd64、arm64 运行器分别拉取对应摘要，从 1.2.0 执行升级、大库启动、备份与恢复。随后在每个平台用同一候选镜像执行 `--phase=recovery`，检查四个强制退出场景。归档只上传各阶段的 `result.json`。
+1. [发布流程](../../.github/workflows/release.yml)按提交构建两个无版本标签的平台镜像，记录各自摘要并扫描。原生 amd64、arm64 运行器分别拉取对应摘要，分别从 1.2.0 和 1.2.1 升级、备份、恢复，再用原版本核验回退。大库启动和恢复沿用 1.2.0 样本。随后在每个平台用同一候选镜像执行 `--phase=recovery`，检查四个强制退出场景。归档只上传各阶段的 `result.json`。
 2. 上述检查通过后生成附件，校验三个服务的目标镜像，在 amd64 上用候选摘要覆盖附件中的镜像并演练 Compose 初始化、备份、恢复与重启。此前任一步失败，均不创建正式版本标签。
 3. 重新核对 Git 标签对象与提交，按原平台摘要创建固定版本镜像，逐架构核对清单和公开摘要。稳定版从已验收的完整索引更新 `latest`，预发布跳过此步。最后发布 GitHub Release 和附件。
 4. 三个公开步骤无法同时完成。中断时先核对固定标签、`latest` 和 Release 各自的状态。固定标签已存在时，重跑只接受两个平台摘要均与新构建一致的镜像。若 `latest` 已更新且缺少 Release，重跑会核对相同版本的索引摘要后跳过重复推广。若仅推广失败，先排查网络和权限，[恢复流程](../../.github/workflows/release-recovery.yml)只处理满足其前置条件的损坏索引。摘要不符时停止，不覆盖固定版本。

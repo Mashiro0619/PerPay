@@ -317,9 +317,12 @@ test("release builds, scans, verifies, and publishes fixed and latest images", (
   ]);
   const native = workflow.jobs.qualify.steps.find(step => step.env?.CANDIDATE_IMAGE);
   assert.equal(native.env.CANDIDATE_IMAGE, "${{ env.IMAGE_NAME }}@${{ needs.images.outputs[matrix.arch] }}");
-  assert.match(native.run, /for phase in upgrade storage/u);
+  assert.ok(native.run.includes("for baseline in 1.2.0 1.2.1; do"));
+  assert.ok(native.run.includes('docker pull "${IMAGE_NAME}:$baseline"'));
+  assert.ok(native.run.includes('run-linux-validation.mjs --phase=upgrade'));
+  assert.ok(native.run.includes('--baseline-image="${IMAGE_NAME}:$baseline" --baseline-version="$baseline"'));
   assert.ok(native.run.includes('--baseline-image="${IMAGE_NAME}:1.2.0" --baseline-version=1.2.0'));
-  assert.ok(native.run.includes('run-linux-validation.mjs --phase="$phase"'));
+  assert.ok(native.run.includes('run-linux-validation.mjs --phase=storage'));
   assert.ok(native.run.replaceAll("\\\n", " ").replace(/\s+/gu, " ")
     .includes('run-linux-validation.mjs --phase=recovery --candidate-image="$CANDIDATE_IMAGE"'));
   assert.equal(native["continue-on-error"], undefined);
@@ -542,13 +545,14 @@ test("container validation is manual and exercises the real deployment lifecycle
   const scan = steps.find((step) => step.uses?.includes("aquasecurity/trivy-action@"));
   assert.equal(scan.with.severity, "HIGH,CRITICAL");
   assert.equal(scan.with["exit-code"], 1);
-  const validation = steps.find(step => step.run?.includes("for phase in upgrade storage; do"));
+  const validation = steps.find(step => step.run?.includes("for baseline in 1.2.0 1.2.1; do"));
   for (const required of [
-    'image="ghcr.io/mashiro0619/perpay:1.2.0"',
+    'image="ghcr.io/mashiro0619/perpay:$baseline"',
     'docker pull --platform "linux/${ARCHITECTURE}" "$image"',
-    "for phase in upgrade storage; do",
-    'node scripts/validation/run-linux-validation.mjs --phase="$phase"',
-    '--baseline-image="$image" --baseline-version=1.2.0 --candidate-image="$IMAGE"',
+    'node scripts/validation/run-linux-validation.mjs --phase=upgrade',
+    '--baseline-image="$image" --baseline-version="$baseline" --candidate-image="$IMAGE"',
+    'node scripts/validation/run-linux-validation.mjs --phase=storage',
+    '--baseline-image=ghcr.io/mashiro0619/perpay:1.2.0 --baseline-version=1.2.0 --candidate-image="$IMAGE"',
   ]) assert.ok(validation?.run.includes(required), `missing upgrade validation: ${required}`);
   assert.ok(steps.some(step => step.run?.includes('run-linux-validation.mjs --phase=recovery --candidate-image="$IMAGE"')));
   const evidence = steps.find(step => step.name === "Preserve validation reports");
