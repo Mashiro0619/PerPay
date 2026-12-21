@@ -6,13 +6,20 @@ export class SearchBusyError extends Error {}
 
 const queues = new WeakMap<DatabaseSync, { tail: Promise<void>; size: number }>();
 
+interface SearchPrefix {
+  sql: string;
+  parameters: (string | number)[];
+  limit: number;
+}
+
 export function searchRows<Row>(
   connection: DatabaseSync,
   sql: string,
   parameters: (string | number)[],
   signal: AbortSignal,
+  prefix?: SearchPrefix,
 ): Promise<Row[]> {
-  return readInWorker<Row[]>(connection, sql, parameters, signal, {});
+  return readInWorker<Row[]>(connection, sql, parameters, signal, { prefix });
 }
 
 export function readOrderCsv(
@@ -31,7 +38,7 @@ async function readInWorker<Result>(
   sql: string,
   parameters: (string | number)[],
   signal: AbortSignal,
-  options: { csv?: OrderCsvOptions },
+  options: { csv?: OrderCsvOptions; prefix?: SearchPrefix | undefined },
 ): Promise<Result> {
   const queue = queues.get(connection) ?? { tail: Promise.resolve(), size: 0 };
   if (queue.size >= 8) throw new SearchBusyError();

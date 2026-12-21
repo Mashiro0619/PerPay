@@ -202,13 +202,32 @@ function hasTargetOriginSchema(connection: DatabaseSync): boolean {
   return present;
 }
 
+const deliveryTime = "CASE WHEN delivery.status = 'DEAD_LETTER' THEN COALESCE(delivery.dead_lettered_at, delivery.updated_at) ELSE delivery.updated_at END";
+
 // It includes ended records so ignored history survives the underlying resolution.
 export function workItemsCte(
   includeInactiveOrigin = false,
   activeOnly = false,
   ignoredOnly = false,
   deliveryKeyword = "",
+  prefix?: ReturnType<typeof listKeyset>,
 ): string {
+  // Take one globally ordered prefix. Per-kind limits can skip a match that
+  // precedes another kind's results when many early rows are ineligible.
+  const leading = prefix ? `leading AS MATERIALIZED (
+    SELECT kind, item_id FROM (
+      SELECT 'FINANCIAL_EXCEPTION' AS kind, exception_id AS item_id, created_at,
+             created_at AS actionable_at, 1 AS priority FROM financial_exceptions
+      UNION ALL
+      SELECT 'LEDGER_CONFLICT', conflict_id, created_at, created_at, 1 FROM ledger_conflicts
+      UNION ALL
+      SELECT 'NOTIFICATION_FAILURE', delivery_id, created_at, ${deliveryTime},
+             CASE WHEN status = 'DEAD_LETTER' THEN 1 ELSE 0 END FROM webhook_deliveries AS delivery
+    ) ${prefix.where ? "WHERE " + prefix.where : ""} ORDER BY ${prefix.orderBy} LIMIT ?
+  ),` : "";
+  const source = (table: string, alias: string, kind: AdminWorkItemKind, id: string) =>
+    prefix ? `(SELECT * FROM ${table} WHERE ${id} IN (SELECT item_id FROM leading WHERE kind = '${kind}')) AS ${alias}`
+      : table + " AS " + alias;
   const notificationActionable = actionableNotificationFailureSql(includeInactiveOrigin);
   const matching = deliverySearch(deliveryKeyword, true);
   const notificationWhere = ignoredOnly
@@ -217,7 +236,7 @@ export function workItemsCte(
       ? "WHERE " + [matching.where, notificationActionable].filter(Boolean).join(" AND ")
       : "";
   return `
-  WITH resources AS (
+  WITH ${leading} resources AS (
     SELECT 'FINANCIAL_EXCEPTION' AS kind, exception.exception_id AS item_id,
       exception.provider_account_key, exception.status, exception.exception_type AS category,
       exception.order_id, exception.ledger_entry_id, exception.candidate_id,
@@ -226,7 +245,7 @@ export function workItemsCte(
       exception.created_at, exception.created_at AS actionable_at, NULL AS updated_at,
       ${activeOnly ? "1" : "CASE WHEN exception.status = 'OPEN' AND exception.exception_type NOT IN ('UNMATCHED_DEBIT', 'UNLINKED_REFUND') THEN 1 ELSE 0 END"} AS actionable,
       ${activeOnly ? "0" : "CASE WHEN exception.status = 'OPEN' AND exception.exception_type NOT IN ('UNMATCHED_DEBIT', 'UNLINKED_REFUND') THEN 0 ELSE 1 END"} AS ended
-    FROM ${ignoredOnly ? "admin_work_item_states AS ig CROSS JOIN financial_exceptions AS exception ON exception.exception_id = ig.item_id WHERE ig.kind = 'FINANCIAL_EXCEPTION' AND ig.ignored = 1" : `financial_exceptions AS exception${activeOnly ? "\n    WHERE exception.status = 'OPEN' AND exception.exception_type NOT IN ('UNMATCHED_DEBIT', 'UNLINKED_REFUND')" : ""}`}
+    FROM ${ignoredOnly ? "admin_work_item_states AS ig CROSS JOIN financial_exceptions AS exception ON exception.exception_id = ig.item_id WHERE ig.kind = 'FINANCIAL_EXCEPTION' AND ig.ignored = 1" : source("financial_exceptions", "exception", "FINANCIAL_EXCEPTION", "exception_id") + (activeOnly ? "\n    WHERE exception.status = 'OPEN' AND exception.exception_type NOT IN ('UNMATCHED_DEBIT', 'UNLINKED_REFUND')" : "")}
     UNION ALL
     SELECT 'LEDGER_CONFLICT', conflict.conflict_id, conflict.provider_account_key,
       conflict.status, conflict.conflict_type, NULL, conflict.existing_ledger_entry_id,
@@ -234,18 +253,18 @@ export function workItemsCte(
       conflict.created_at, conflict.created_at, NULL,
       ${activeOnly ? "1" : "CASE WHEN conflict.status = 'OPEN' THEN 1 ELSE 0 END"},
       ${activeOnly ? "0" : "CASE WHEN conflict.status = 'OPEN' THEN 0 ELSE 1 END"}
-    FROM ${ignoredOnly ? "admin_work_item_states AS ig CROSS JOIN ledger_conflicts AS conflict ON conflict.conflict_id = ig.item_id WHERE ig.kind = 'LEDGER_CONFLICT' AND ig.ignored = 1" : `ledger_conflicts AS conflict${activeOnly ? "\n    WHERE conflict.status = 'OPEN'" : ""}`}
+    FROM ${ignoredOnly ? "admin_work_item_states AS ig CROSS JOIN ledger_conflicts AS conflict ON conflict.conflict_id = ig.item_id WHERE ig.kind = 'LEDGER_CONFLICT' AND ig.ignored = 1" : source("ledger_conflicts", "conflict", "LEDGER_CONFLICT", "conflict_id") + (activeOnly ? "\n    WHERE conflict.status = 'OPEN'" : "")}
     UNION ALL
     SELECT 'NOTIFICATION_FAILURE', delivery.delivery_id,
       COALESCE(account.provider_account_key, profile.provider_account_key),
       delivery.status, outbox.event_type, outbox.aggregate_id, NULL, NULL, NULL,
       delivery.attempt_count, delivery.next_attempt_at, delivery.last_error_code, delivery.dead_lettered_at,
       delivery.created_at,
-      CASE WHEN delivery.status = 'DEAD_LETTER' THEN COALESCE(delivery.dead_lettered_at, delivery.updated_at) ELSE delivery.updated_at END,
+      ${deliveryTime},
       delivery.updated_at,
       ${activeOnly ? "1" : `CASE WHEN ${notificationActionable} THEN 1 ELSE 0 END`},
       ${activeOnly ? "0" : `CASE WHEN ${endedNotificationFailureSql(includeInactiveOrigin)} THEN 1 ELSE 0 END`}
-    FROM ${ignoredOnly ? "admin_work_item_states AS ig CROSS JOIN webhook_deliveries AS delivery ON delivery.delivery_id = ig.item_id" : "webhook_deliveries AS delivery"}
+    FROM ${ignoredOnly ? "admin_work_item_states AS ig CROSS JOIN webhook_deliveries AS delivery ON delivery.delivery_id = ig.item_id" : source("webhook_deliveries", "delivery", "NOTIFICATION_FAILURE", "delivery_id")}
     JOIN webhook_targets AS target ON target.target_id = delivery.target_id
     JOIN outbox_events AS outbox ON outbox.outbox_event_id = delivery.outbox_event_id
     JOIN payment_orders AS orders ON orders.order_id = outbox.aggregate_id
@@ -493,15 +512,16 @@ function readWorkItemPage(
     // the full work-item predicate, including ledger and candidate identifiers.
     const keyword = active && (input.type === "ALL" || input.type === "NOTIFICATION_FAILURE") ? query.q : "";
     const remainingSearch = keyword ? `(kind = 'NOTIFICATION_FAILURE' OR ${search.where})` : search.where;
-    const sql = workItemsCte(hasTargetOriginSchema(connection), active, !active, keyword) + `
+    const listing = (filter: string) => `
       SELECT *, ${sort} AS sort_at FROM work_items
       WHERE (? = 'ALL' OR kind = ?) AND ${active ? ACTIVE_WORK_ITEMS : "ignored = 1"}
         ${seek.where ? "AND " + seek.where : ""}
-        ${remainingSearch ? "AND " + remainingSearch : ""}
+        ${filter ? "AND " + filter : ""}
         ${siteFilter ? `AND order_id IN (SELECT order_id FROM payment_orders WHERE ${siteFilter.where})` : ""}
       ORDER BY ${seek.orderBy} LIMIT ?`;
-    const parameters = [
-      ...deliverySearch(keyword, true).parameters,
+    const scope = hasTargetOriginSchema(connection);
+    const sql = workItemsCte(scope, active, !active, keyword) + listing(remainingSearch);
+    const filters = [
       input.type,
       input.type,
       ...seek.parameters,
@@ -509,8 +529,14 @@ function readWorkItemPage(
       ...(siteFilter ? siteFilter.parameters : []),
       input.limit + 1,
     ];
+    const parameters = [...deliverySearch(keyword, true).parameters, ...filters];
+    const prefix = signal && active && query.q ? {
+      sql: workItemsCte(scope, true, false, "", seek) + listing(search.where),
+      parameters: [...seek.parameters, Math.max(64, input.limit + 1), ...filters],
+      limit: input.limit,
+    } : undefined;
     return signal
-      ? searchRows<WorkItemRow>(connection, sql, parameters, signal).then(toPage)
+      ? searchRows<WorkItemRow>(connection, sql, parameters, signal, prefix).then(toPage)
       : toPage(connection.prepare(sql).all(...parameters) as unknown as WorkItemRow[]);
   });
 }
