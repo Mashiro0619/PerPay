@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 
 export const MAX_REQUESTED_AMOUNT_CENTS = MAX_PAYABLE_AMOUNT_CENTS - 1;
+export const ALIPAY_CHANNEL = "alipay";
 export const MAX_IDEMPOTENCY_KEY_BYTES = 256;
 export const MAX_ORDER_PRODUCT_NAME_CHARACTERS = 200;
 export const MAX_ORDER_PRODUCT_NAME_BYTES = MAX_ORDER_PRODUCT_NAME_CHARACTERS * 4;
@@ -159,7 +160,7 @@ export const createOrderRequestSchema = z
     note: orderNoteSchema.nullable().optional(),
     notify_url: notifyUrlSchema.optional(),
     return_url: returnUrlSchema.optional(),
-    channel: z.literal("alipay").optional(),
+    channel: z.literal(ALIPAY_CHANNEL).optional(),
     expires_in_seconds: z.number().int().min(60).max(1800).optional(),
     metadata: merchantMetadataSchema.optional(),
   })
@@ -367,7 +368,7 @@ export function fingerprintCreateOrderRequest(request: CreateOrderRequest, versi
     ["amount_cents", request.amount_cents],
     ["description", description],
     ...(version === 2 ? [
-      ["channel", request.channel ?? "alipay"],
+      ["channel", request.channel ?? ALIPAY_CHANNEL],
       ["expires_in_seconds", request.expires_in_seconds ?? null],
       ["metadata", Object.keys(request.metadata ?? {}).sort().map(key => [key, request.metadata![key]])],
     ] : []),

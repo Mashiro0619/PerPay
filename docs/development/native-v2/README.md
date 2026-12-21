@@ -78,7 +78,7 @@
 | `amount_cents` | 1–9,999,999,998 分。应付和实收不超过 9,999,999,999 分，不能用 32 位整数保存 |
 | `product_name`、`note` | 去除首尾空白。商品名 1–200 个 Unicode 码点，备注最多 500 个。空备注、未传和 `null` 等价 |
 | `notify_url`、`return_url` | 各不超过 4096 个 UTF-8 字节，分别匹配本站登记的 HTTPS 来源。地址不得包含用户凭据、片段或控制字符。省略 `notify_url` 时不推送，仍可补拉 |
-| `channel` | 省略等于 `alipay`。查单和事件使用 `payment_channel` |
+| `channel` | 仅支持 `alipay`。省略与显式指定等价。渠道在下单时确定，订单列表、详情、回调和补拉都返回 `payment_channel` |
 | `expires_in_seconds` | 60–1800 整数秒。省略时按首次创建的站点默认值处理 |
 | `metadata` | 省略等于 `{}`。最多 20 对字符串。键格式同商户单号，值最多 256 个 Unicode 码点。解析后按紧凑 JSON 计算 UTF-8 长度，含标点和必要转义，最多 4096 字节。普通 Unicode 字符和斜杠不额外转义。不放密钥或隐私数据 |
 

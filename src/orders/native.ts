@@ -2,7 +2,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { z } from "zod";
-import type { OrderProjection } from "./model.ts";
+import { ALIPAY_CHANNEL, type OrderProjection } from "./model.ts";
 
 const id = z.string().regex(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
 const limit = z.string().regex(/^[1-9][0-9]?$|^100$/).transform(Number).default(50);
@@ -109,7 +109,7 @@ function projectEventV2(row: PaymentEventRow) {
     product_name: facts.product_name,
     note: facts.note ?? null,
     currency: facts.currency,
-    payment_channel: "alipay",
+    payment_channel: ALIPAY_CHANNEL,
     requested_amount_cents: facts.requested_amount_cents,
     payable_amount_cents: facts.payable_amount_cents,
     received_amount_cents: facts.received_amount_cents,
@@ -160,7 +160,7 @@ export function nativeOrder(db: DatabaseSync, siteId: string, order: OrderProjec
       .get(siteId, order.orderId) as unknown as PaymentEventRow | undefined;
   return {
     site_id: siteId, order_id: order.orderId, merchant_order_no: order.merchantOrderNo,
-    product_name: order.productName, note: order.note, currency: order.currency, payment_channel: "alipay",
+    product_name: order.productName, note: order.note, currency: order.currency, payment_channel: ALIPAY_CHANNEL,
     requested_amount_cents: order.requestedAmountCents, payable_amount_cents: order.payableAmountCents,
     received_amount_cents: order.receivedAmountCents,
     metadata: JSON.parse(String(row.metadata_json)) as Record<string, string>,
@@ -187,9 +187,9 @@ export function nativeOrders(db: DatabaseSync, siteId: string, master: Uint8Arra
     where.push("(created_at, order_id) < (?, ?)"); args.push(created, orderId);
   }
   const rows = db.prepare(`SELECT api_client_id AS site_id, order_id, merchant_order_no, currency,
-    requested_amount_cents, payable_amount_cents, received_amount_cents, payment_status,
+    ? AS payment_channel, requested_amount_cents, payable_amount_cents, received_amount_cents, payment_status,
     version AS order_version, created_at AS created_at_ms FROM payment_orders WHERE ${where.join(" AND ")}
-    ORDER BY created_at DESC, order_id DESC LIMIT ?`).all(...args, q.limit + 1);
+    ORDER BY created_at DESC, order_id DESC LIMIT ?`).all(ALIPAY_CHANNEL, ...args, q.limit + 1);
   const data = rows.slice(0, q.limit).map(row => Object.fromEntries(Object.entries(row).map(
     ([k, v]) => [k, typeof v === "bigint" ? Number(v) : v])));
   const last = data.at(-1);

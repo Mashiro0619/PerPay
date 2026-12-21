@@ -3663,6 +3663,7 @@ paths:
                     order_id: 0e1c5b30-c44e-49fe-87af-000000000001
                     merchant_order_no: SHOP.801-001
                     currency: CNY
+                    payment_channel: alipay
                     requested_amount_cents: 8000
                     payable_amount_cents: 7999
                     received_amount_cents: 7999
@@ -8460,7 +8461,11 @@ components:
         return_url:
           $ref: '#/components/schemas/NativeMerchantUrl'
           description: 买家返回地址。浏览器返回不能证明收款。
-        channel: { type: string, enum: [alipay], default: alipay }
+        channel:
+          type: string
+          enum: [alipay]
+          default: alipay
+          description: 省略等同于显式指定 alipay。重试原单不会重新选择渠道。
         expires_in_seconds:
           type: integer
           minimum: 60
@@ -8503,13 +8508,18 @@ components:
           then: { properties: { closed_at_ms: { $ref: '#/components/schemas/NativeTimeMs' } } }
     NativeOrderFacts:
       type: object
-      required: [site_id, order_id, merchant_order_no, currency, requested_amount_cents,
+      required: [site_id, order_id, merchant_order_no, currency, payment_channel, requested_amount_cents,
         payable_amount_cents, received_amount_cents, payment_status, order_version]
       properties:
         site_id: { $ref: '#/components/schemas/NativeSiteId' }
         order_id: { $ref: '#/components/schemas/NativeResourceId' }
         merchant_order_no: { $ref: '#/components/schemas/NativeMerchantOrderNumber' }
         currency: { type: string, const: CNY }
+        payment_channel:
+          type: string
+          minLength: 1
+          examples: [alipay]
+          description: 下单时确定的支付渠道。列表、详情和收款事件返回相同值。
         requested_amount_cents: { $ref: '#/components/schemas/NativeRequestedAmount' }
         payable_amount_cents:
           $ref: '#/components/schemas/NativeAmount'
@@ -8542,12 +8552,11 @@ components:
       allOf:
         - $ref: '#/components/schemas/NativeOrderFacts'
         - type: object
-          required: [product_name, note, payment_channel, payment_basis, refund_status,
+          required: [product_name, note, payment_basis, refund_status,
             confirmed_by_operation_id, paid_at_ms, paid_at_precision_ms, alipay_order_no, metadata]
           properties:
             product_name: { type: string, minLength: 1, maxLength: 200 }
             note: { type: [string, 'null'], maxLength: 500 }
-            payment_channel: { type: string, minLength: 1, examples: [alipay] }
             payment_basis: { type: string, minLength: 1, examples: [NONE, INFERRED, MANUAL] }
             refund_status: { type: string, minLength: 1, examples: [NONE, PARTIAL, FULL] }
             confirmed_by_operation_id:

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { parseStrictJson } from "../http/strict-json.ts";
 import { verifyWebhookSignature, webhookHeaders } from "../notifications/model.ts";
+import { ALIPAY_CHANNEL } from "../orders/model.ts";
 import { createApiRequestNonce, signApiRequest } from "../security/api-signature.ts";
 import { MAX_RPC_BYTES, tool, withQuery, type McpTool } from "./protocol.ts";
 
@@ -80,7 +81,7 @@ export function merchantTools(env: NodeJS.ProcessEnv, send: typeof fetch = fetch
     tool("create_order", "创建真实收款订单。按原价整分填写，重试沿用业务单号和幂等键。", z.strictObject({
       merchant_order_no: merchantNumber, idempotency_key: z.string().min(1).max(256),
       product_name: z.string().min(1), amount_cents: z.int().positive(), note: z.string().nullable().optional(),
-      channel: z.literal("alipay").optional(), expires_in_seconds: z.int().min(60).max(1800).optional(),
+      channel: z.literal(ALIPAY_CHANNEL).optional(), expires_in_seconds: z.int().min(60).max(1800).optional(),
       notify_url: z.string().optional(), return_url: z.string().optional(),
       metadata: z.record(merchantNumber, z.string()).optional(),
     }), false, (args, signal) => call("POST", "/api/v2/orders", signal, args)),

@@ -72,6 +72,7 @@ import {
   type TrustedProxyPolicy,
 } from "../infrastructure/network/trusted-proxy.ts";
 import {
+  ALIPAY_CHANNEL,
   checkoutStatusSchema,
   createOrderRequestSchema,
   merchantOrderNumberSchema,
@@ -2597,7 +2598,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       }
       return context.json({
         data: {
-          channels: ["alipay"],
+          channels: [ALIPAY_CHANNEL],
           order_ttl_seconds: site.configuration.policy.orders.order_ttl_seconds,
           status: code === null ? "ready" : "not_ready",
           code,
