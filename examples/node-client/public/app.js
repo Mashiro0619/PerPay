@@ -72,7 +72,7 @@ function renderOrders(orders, origin) {
     head.append(element('h3', order.product_name));
     const statuses = element('div', '', 'order-statuses');
     if (order.needs_review) {
-      statuses.append(element('span', '待核对', 'order-status is-pending'));
+      statuses.append(element('span', order.fulfilled_dispute ? '已发货 · 有争议' : '待核对', 'order-status is-pending'));
     } else if (snapshot) {
       const status = labels[snapshot.payment_status] ?? snapshot.payment_status;
       const statusTone = snapshot.payment_status === 'CONFIRMED' ? 'is-confirmed'
@@ -242,6 +242,7 @@ document.querySelector('#reload').addEventListener('click', () => operate(docume
 document.querySelector('#sync').addEventListener('click', event => operate(event.currentTarget, async () => {
   const result = await request('/demo/events', {});
   report(`本次核对 ${result.count} 条事件。` + (result.review ? `有 ${result.review} 笔收款需要人工核对。` : '')
+    + (result.fulfilled_disputes ? `其中 ${result.fulfilled_disputes} 笔已发货后发生争议。` : '')
     + (result.more ? '请继续同步，直到核对完成。' : '已核对到本轮末尾。'), Boolean(result.review));
 }));
 newNumber(); void refresh().catch(() => report('无法连接本机示例服务，请检查运行状态。', true));

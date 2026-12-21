@@ -7,6 +7,7 @@ import { DemoError, UUID, eventReceipt, validateSnapshot, validateSiteId } from 
 
 const recoveryWarning = '恢复后未找到原收款确认，请人工核对。';
 const reviewWarning = '请手动查单，核实前请勿发货或重复付款。';
+const fulfilledDisputeWarning = '已发货后收款被撤销，请核对发货记录和实际到账。';
 
 function checkSameVersion(previous, snapshot) {
   if (previous?.version === snapshot.version && (
@@ -82,8 +83,10 @@ export class DemoStore {
       FROM orders o LEFT JOIN payment_reviews r USING (merchant_order_no)
       LEFT JOIN fulfillment_jobs j USING (merchant_order_no) WHERE o.merchant_order_no = ?`).get(no);
     if (!row) return null;
-    return { ...row, last_error: row.review_version === null ? row.last_error : reviewWarning,
-      request: JSON.parse(row.request_json), snapshot: row.snapshot_json ? JSON.parse(row.snapshot_json) : null };
+    const snapshot = row.snapshot_json ? JSON.parse(row.snapshot_json) : null;
+    const fulfilledDispute = row.job_state === 'DONE' && snapshot?.payment_status === 'DISPUTED';
+    return { ...row, snapshot, request: JSON.parse(row.request_json), fulfilledDispute,
+      last_error: fulfilledDispute ? fulfilledDisputeWarning : row.review_version === null ? row.last_error : reviewWarning };
   }
   prepare(payload) {
     return this.transaction(() => {
@@ -275,9 +278,16 @@ export class DemoStore {
         this.db.prepare("UPDATE fulfillment_jobs SET state='PENDING',updated_at=? WHERE state='SYNCING'").run(Date.now());
         this.db.exec("UPDATE payment_reviews SET resume_state='PENDING' WHERE resume_state='SYNCING'");
       }
-      review += this.db.prepare('SELECT count(*) AS n FROM payment_reviews').get().n;
+      const pending = this.db.prepare(`WITH disputes AS (
+        SELECT merchant_order_no FROM fulfillment_jobs JOIN orders USING (merchant_order_no)
+          WHERE state='DONE' AND json_extract(snapshot_json,'$.payment_status')='DISPUTED'
+      ) SELECT count(*) AS total, (SELECT count(*) FROM disputes) AS fulfilled FROM (
+        SELECT merchant_order_no FROM payment_reviews UNION SELECT merchant_order_no FROM disputes
+      )`).get();
+      review += pending.total;
       this.db.prepare("INSERT OR REPLACE INTO meta VALUES ('events_cursor', ?)").run(next);
-      return { count: data.length, more: page.has_more || Boolean(this.recovery()), review };
+      return { count: data.length, more: page.has_more || Boolean(this.recovery()), review,
+        ...(pending.fulfilled ? { fulfilled_disputes: pending.fulfilled } : {}) };
     });
   }
   recordPaymentEvidence(snapshot, source) {
@@ -336,7 +346,7 @@ export class DemoStore {
   list() {
     return this.db.prepare('SELECT merchant_order_no FROM orders ORDER BY created_at DESC LIMIT 30').all().map(({ merchant_order_no }) => {
       const row = this.get(merchant_order_no);
-      return { merchant_order_no, product_name: row.request.product_name, amount_cents: row.request.amount_cents, note: row.request.note ?? '', notifications: Boolean(row.request.notify_url), snapshot: row.snapshot, needs_review: row.review_version !== null, last_error: row.last_error, updated_at: row.updated_at };
+      return { merchant_order_no, product_name: row.request.product_name, amount_cents: row.request.amount_cents, note: row.request.note ?? '', notifications: Boolean(row.request.notify_url), snapshot: row.snapshot, needs_review: row.review_version !== null || row.fulfilledDispute, fulfilled_dispute: row.fulfilledDispute, last_error: row.last_error, updated_at: row.updated_at };
     });
   }
   events() {

@@ -453,6 +453,23 @@ describe('standalone PerPay caller demo', () => {
     assert.equal(state('other'), 'PENDING');
     assert.equal(state('fresh'), 'PENDING');
   });
+  it('flags a dispute after fulfillment once, without resurrecting a completed job', () => {
+    const store = new DemoStore(':memory:', origin, config.siteId);
+    try {
+      store.prepare(payload());
+      store.apply(snapshot(2, 'CONFIRMED'), 'api');
+      store.db.exec("UPDATE fulfillment_jobs SET state='DONE'");
+      const revoked = webhook({ version: 3, status: 'DISPUTED' }).event;
+      const page = { data: [revoked], page: { has_more: false, next_cursor: 'end' } };
+      assert.deepEqual(store.receivePage(page, null), { count: 1, more: false, review: 1, fulfilled_disputes: 1 });
+      assert.equal(store.receivePage(page, 'end').fulfilled_disputes, 1);
+      assert.equal(store.list()[0].needs_review, true);
+      assert.match(store.list()[0].last_error, /已发货/);
+      store.apply({ ...snapshot(4, 'CONFIRMED'), confirmed_by_operation_id: randomUUID() }, 'api');
+      assert.equal(store.list()[0].needs_review, false);
+      assert.equal(store.db.prepare('SELECT state FROM fulfillment_jobs').get().state, 'DONE');
+    } finally { store.close(); }
+  });
   it('checks the newest known facts while reviewing an unknown payment change', () => {
     const store = new DemoStore(':memory:', origin, config.siteId);
     try {
