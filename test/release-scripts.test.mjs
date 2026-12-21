@@ -366,6 +366,7 @@ test("release builds, scans, verifies, and publishes fixed and latest images", (
   ]);
   for (const build of builds) {
     assert.equal(build.with.push, true);
+    assert.equal(build.with["no-cache-filters"], "runtime");
     assert.match(build.with.outputs, /push-by-digest=true/u);
     assert.equal(build.with.provenance, false);
   }
@@ -531,13 +532,16 @@ test("container validation is manual and exercises the real deployment lifecycle
   const build = steps.find(step => step.name === "Build the application image");
   for (const required of [
     'docker build --platform "linux/${ARCHITECTURE}"',
+    '--no-cache-filter runtime',
     '--label "org.opencontainers.image.revision=${GITHUB_SHA}"',
     'docker image inspect "$IMAGE"',
     '.[0].Architecture == $architecture',
     '.[0].Config.Labels["org.opencontainers.image.version"] == $version',
     '.[0].Config.Labels["org.opencontainers.image.revision"] == $revision',
   ]) assert.ok(build?.run.includes(required), `missing platform build verification: ${required}`);
-  assert.ok(steps.some((step) => step.uses?.includes("aquasecurity/trivy-action@")));
+  const scan = steps.find((step) => step.uses?.includes("aquasecurity/trivy-action@"));
+  assert.equal(scan.with.severity, "HIGH,CRITICAL");
+  assert.equal(scan.with["exit-code"], 1);
   const validation = steps.find(step => step.run?.includes("for baseline in 1.1.0 1.1.1; do"));
   for (const required of [
     'image="ghcr.io/mashiro0619/perpay:${baseline}"',
@@ -548,7 +552,7 @@ test("container validation is manual and exercises the real deployment lifecycle
   ]) assert.ok(validation?.run.includes(required), `missing upgrade validation: ${required}`);
   assert.ok(steps.some(step => step.run?.includes('run-linux-validation.mjs --phase=recovery --candidate-image="$IMAGE"')));
   const evidence = steps.find(step => step.name === "Preserve validation reports");
-  assert.equal(evidence?.if, "always()");
+  assert.equal(evidence?.if, "success() || hashFiles('.scratch/linux-validation/*/result.json') != ''");
   assert.equal(evidence?.with.path, ".scratch/linux-validation/*/result.json");
   assert.equal(evidence?.with["include-hidden-files"], true);
   assert.equal(evidence?.with["if-no-files-found"], "error");
