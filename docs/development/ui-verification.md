@@ -75,6 +75,7 @@ npm run test:ui -- --project core
 | --- | --- |
 | `npm run test:ui` | 运行全部核心业务流、CSP 与无障碍回归 |
 | `npm run test:ui -- ui-tests/admin-core-flows.spec.ts` | 运行单个 spec 文件 |
+| `npm run test:ui -- ui-tests/admin-narrow.spec.ts` | 检查手机分类和按钮文字、第三页翻页、大字订单详情、工坊主题及失效链接。界面越界时从报告附件核对文字位置与截图 |
 | `npm run typecheck:ui` | 检查 `ui-tests/` 及测试夹具类型 |
 | `node scripts/summarize-ui-run.mjs <输出目录>` | 汇总单次运行结果（含失败 trace、截图及 axe 人工复核项） |
 
