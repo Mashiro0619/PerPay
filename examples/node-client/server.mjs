@@ -266,7 +266,8 @@ export function createDemoServer({ config, client = createDemoClient(config), st
       }
       if (request.method === 'GET' && request.url === '/demo/state') {
         json(response, 200, { csrf, perpay_url: config.url, protocol: config.protocol ?? 'native', readiness: store.readiness,
-          recovering: !epay && Boolean(store.recovery()), notifications: Boolean(config.notifyUrl), orders: store.list(), events: store.events() }); return;
+          recovering: !epay && Boolean(store.recovery()), pulling: !epay && store.pulling(),
+          notifications: Boolean(config.notifyUrl), orders: store.list(), events: store.events() }); return;
       }
       if (request.method === 'POST' && request.url === '/demo/status') {
         const readiness = await checkConnection(config, client);

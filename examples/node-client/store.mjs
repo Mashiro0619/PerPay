@@ -192,7 +192,7 @@ export class DemoStore {
         reviewError = recoveryWarning;
       }
       const hold = reviewError !== null || snapshot.payment_status === 'DISPUTED' || snapshot.refund_status !== 'NONE';
-      const syncing = source === 'sync' || row.resume_state === 'SYNCING' || this.recovery();
+      const syncing = source === 'sync' || this.pulling();
       const state = hold ? 'HELD' : syncing ? 'SYNCING' : 'PENDING';
       if (!previous || previous.payment_status === 'UNPAID') {
         this.db.prepare('INSERT INTO fulfillment_jobs VALUES (?, ?, ?) ON CONFLICT DO NOTHING')
@@ -222,6 +222,9 @@ export class DemoStore {
   recovery() {
     return this.db.prepare("SELECT value FROM meta WHERE name='events_recovery'").get()?.value ?? null;
   }
+  pulling() {
+    return !!this.db.prepare("SELECT 1 FROM meta WHERE name IN ('events_more', 'events_recovery')").get();
+  }
   expireCursor(cursor) {
     this.transaction(() => {
       if (!cursor || this.cursor() !== cursor) return;
@@ -244,14 +247,15 @@ export class DemoStore {
         const receipt = eventReceipt(event, this.siteId);
         if (receipt.test) throw new DemoError(502, '补拉结果含测试通知。');
         const digest = createHash('sha256').update(JSON.stringify(event)).digest('hex');
-        const disposition = this.receiveInsideTransaction({ ...receipt, digest }, 'sync');
-        // A lookup can be the first confirmation of an order under review.
-        // Keep it inside the same batch until any later disputes arrive.
-        if (page.has_more && typeof event.merchant_order_no === 'string' &&
-            (disposition === 'needs_review' || (receipt.needsReview && disposition === 'duplicate'))) {
-          this.db.prepare(`UPDATE payment_reviews SET resume_state='SYNCING'
-            WHERE merchant_order_no=? AND (resume_state IS NULL OR resume_state='PENDING')`).run(event.merchant_order_no);
-        }
+        this.receiveInsideTransaction({ ...receipt, digest }, 'sync');
+      }
+      // Any remaining page could revoke a confirmation received by another path.
+      // Commit the gate, existing jobs and cursor together, including on restart.
+      if (page.has_more) {
+        this.db.exec("INSERT OR IGNORE INTO meta VALUES ('events_more','1')");
+        this.db.prepare("UPDATE fulfillment_jobs SET state='SYNCING', updated_at=? WHERE state='PENDING'").run(Date.now());
+      } else {
+        this.db.exec("DELETE FROM meta WHERE name='events_more'");
       }
       // Reconcile the restored history first, then catch up from the separately
       // saved starting point. Never release work between the two snapshots.

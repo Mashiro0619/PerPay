@@ -170,7 +170,11 @@ async function refresh(revealOrder) {
   const syncHint = document.querySelector('#sync-hint');
   document.querySelector('#sync').hidden = Boolean(epay);
   if (syncHint) syncHint.hidden = Boolean(epay);
-  document.querySelector('#sync').textContent = state.recovering ? '恢复同步' : '补拉事件';
+  document.querySelector('#sync').textContent = state.recovering ? '恢复同步' : state.pulling ? '继续补拉' : '补拉事件';
+  if (syncHint && !epay) {
+    syncHint.dataset.idle ??= syncHint.textContent;
+    syncHint.textContent = state.pulling ? '本轮尚未同步完，发货任务已暂停。请继续同步。' : syncHint.dataset.idle;
+  }
   document.querySelector('#connection').textContent = (protocolNames[state.protocol] ?? '原生 API') + ' · ' + state.perpay_url +
     (ready ? ' · 身份验证通过' : '');
   document.querySelector('#note-label').textContent = epay ? '备注（可选，仅本机）' : '订单备注（可选，发送给 PerPay）';

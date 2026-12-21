@@ -419,6 +419,40 @@ describe('standalone PerPay caller demo', () => {
       assert.equal(store.events().length, 3);
     } finally { store.close(); }
   });
+  it('keeps the entire pull paused across restart, live reconfirmation, lookup and a failed last page', t => {
+    const dir = mkdtempSync(join(tmpdir(), 'perpay-batch-'));
+    const open = () => new DemoStore(join(dir, 'orders.sqlite'), origin, config.siteId);
+    let store = open();
+    t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+    const state = id => store.db.prepare('SELECT state FROM fulfillment_jobs WHERE merchant_order_no=?').get(id).state;
+    const other = { ...snapshot(2, 'CONFIRMED'), merchant_order_no: 'other', order_id: randomUUID() };
+    const fresh = { ...other, merchant_order_no: 'fresh', order_id: randomUUID() };
+    for (const id of [no, 'other', 'fresh']) store.prepare({ ...payload(), merchant_order_no: id });
+    store.apply(other, 'api');
+    const first = webhook().event;
+    const reversal = webhook({ version: 3, status: 'DISPUTED' }).event;
+    store.receivePage({ data: [first, reversal], page: { next_cursor: 'mid', has_more: true } }, null);
+    store.close();
+    store = open();
+    assert.equal(state(no), 'HELD');
+    assert.equal(state('other'), 'SYNCING');
+    store.apply(fresh, 'api');
+    assert.equal(state('fresh'), 'SYNCING');
+    const id = randomUUID();
+    const paid = webhook({ version: 4, extra: { confirmed_by_operation_id: id, financial_operation_id: id } });
+    store.receive(verifyWebhook(paid.headers, paid.bytes, secret, config.siteId));
+    assert.equal(state(no), 'SYNCING');
+    store.apply({ ...snapshot(4, 'CONFIRMED'), confirmed_by_operation_id: id }, 'api');
+    const revoked = webhook({ version: 5, status: 'DISPUTED', extra: { reverses_operation_id: id } }).event;
+    const page = { next_cursor: 'end', has_more: false };
+    assert.throws(() => store.receivePage({ data: [revoked, {}], page }, 'mid'));
+    assert.equal(state(no), 'SYNCING');
+    assert.equal(store.cursor(), 'mid');
+    store.receivePage({ data: [paid.event, revoked], page }, 'mid');
+    assert.equal(state(no), 'HELD');
+    assert.equal(state('other'), 'PENDING');
+    assert.equal(state('fresh'), 'PENDING');
+  });
   it('checks the newest known facts while reviewing an unknown payment change', () => {
     const store = new DemoStore(':memory:', origin, config.siteId);
     try {
