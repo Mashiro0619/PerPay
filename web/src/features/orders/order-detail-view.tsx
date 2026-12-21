@@ -219,7 +219,7 @@ export function OrderDetailView({
             <Skeleton className="h-10 w-48" />
             <Skeleton className="h-4 w-64" />
           </div>
-          <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_336px]">
+          <div className="grid grid-cols-1 gap-6 xl:@min-[52rem]/main:grid-cols-[minmax(0,1fr)_21rem] xl:@min-[52rem]/main:gap-8">
             <div className="flex flex-col gap-6">
               <Skeleton className="h-36 w-full rounded-xl" />
               <Skeleton className="h-36 w-full rounded-xl" />
@@ -609,7 +609,7 @@ export function OrderDetailView({
         className="flex flex-col justify-between gap-2.5 rounded-lg border bg-card p-3.5"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <StatusPill
               label={MATCH_STATUS_META[match.status]?.label ?? match.status}
               tone={MATCH_STATUS_META[match.status]?.tone ?? "muted"}
@@ -833,7 +833,7 @@ export function OrderDetailView({
         <div
           className={cn(
             "grid grid-cols-1 gap-3",
-            mode === "page" && activeMatches.length > 1 && "sm:grid-cols-2",
+            mode === "page" && activeMatches.length > 1 && "grid-cols-[repeat(auto-fit,minmax(min(100%,18rem),1fr))]",
           )}
         >
           {activeMatches.map(renderMatchTile)}
@@ -1243,14 +1243,14 @@ export function OrderDetailView({
             </div>
           </header>
 
-          <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_336px] xl:gap-8">
+          <div className="grid grid-cols-1 gap-6 xl:@min-[52rem]/main:grid-cols-[minmax(0,1fr)_21rem] xl:@min-[52rem]/main:gap-8">
             <div className="flex min-w-0 flex-col gap-6">
               {disputeBanner}
               {matchSection}
               {notificationsSection}
               {timelineSection}
             </div>
-            <aside className="order-first flex min-w-0 flex-col gap-4 self-start xl:sticky xl:top-[calc(var(--header-height)+1rem)] xl:order-none">
+            <aside className="order-first flex min-w-0 flex-col gap-4 self-start xl:@min-[52rem]/main:sticky xl:@min-[52rem]/main:top-[calc(var(--header-height)+1rem)] xl:@min-[52rem]/main:order-none">
               {inspectorCard}
             </aside>
           </div>
