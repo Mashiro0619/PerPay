@@ -205,7 +205,7 @@ await withHttpFixture(async (f) => {
     assert.equal(response.status, 200);
     const firstMs = performance.now() - start;
     const body = (await response.json()) as {
-      data: unknown[];
+      data: Record<string, string>[];
       page: { next_cursor: string | null };
     };
     let nextMs: number | null = null;
@@ -217,6 +217,26 @@ await withHttpFixture(async (f) => {
       );
       assert.equal(next.status, 200);
       nextMs = performance.now() - start;
+      const second = await next.json() as typeof body;
+      const key = resource === "work-items" ? "resource_id" : resource === "orders" ? "order_id" : "delivery_id";
+      const ids = [...body.data, ...second.data].map(row => row[key]);
+      assert.ok(ids.every(Boolean) && second.data.length > 0, resource + " missing page or identifier");
+      assert.equal(new Set(ids).size, ids.length, resource + " repeated a row across pages");
+      if (query.startsWith("q=") && resource !== "orders") {
+        // The cloned deliveries have identical timestamps and attempt counts.
+        // Check the complete tiebreak order independently of the cursor code.
+        const direction = query.endsWith("=asc") ? "ASC" : "DESC";
+        const keyword = new URLSearchParams(query).get("q")!;
+        const expected = f.database.read(db => db.prepare(`
+          SELECT delivery_id FROM webhook_deliveries AS d
+            JOIN outbox_events AS e ON e.outbox_event_id = d.outbox_event_id
+            JOIN payment_orders AS o ON o.order_id = e.aggregate_id
+            JOIN webhook_targets AS t ON t.target_id = d.target_id
+           WHERE instr(o.merchant_order_no, ?) OR instr(o.product_name, ?)
+              OR instr(t.target_url, ?) OR instr(d.last_error_code, ?)
+           ORDER BY delivery_id ${direction} LIMIT 40`).all(keyword, keyword, keyword, keyword).map(row => row.delivery_id));
+        assert.deepEqual(ids, expected, resource + " skipped or reordered a delivery");
+      }
     }
     rows.push({
       resource,

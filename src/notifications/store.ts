@@ -10,7 +10,7 @@ import {
   siteClientIdSchema,
 } from "../sites/model.ts";
 import { normalizeListQuery, DELIVERY_SORT_FIELDS, type DeliverySort, type ListQuery, type ListPosition } from "../shared/list-query.ts";
-import { deliverySearch, listKeyset, listCreatedDates } from "../database/list-query.ts";
+import { deliverySearch, listKeyset, listCreatedDates, listSearch } from "../database/list-query.ts";
 import { randomUUID } from "node:crypto";
 import { isIP } from "node:net";
 import type { DatabaseSync } from "node:sqlite";
@@ -1017,20 +1017,15 @@ export class WebhookStore {
       const position = input.cursor?.position ?? (input.cursor ? {value: input.cursor.createdAt, keys: [input.cursor.deliveryId]} : null);
       const seek = listKeyset(expression, ["delivery.delivery_id"], query.sortOrder, position, query.sortBy === "next_attempt_at");
       const httpStatusMatch = /^(?:http\s*)?([1-5]\d{2})$/i.exec(query.q.trim());
-      const textSearch = deliverySearch(query.q);
       const httpStatusPredicate =
         "(SELECT attempt.http_status FROM webhook_attempts AS attempt WHERE attempt.delivery_id = delivery.delivery_id AND attempt.outcome != 'STARTED' ORDER BY attempt.attempt_number DESC LIMIT 1) = ?";
-      const search = httpStatusMatch
-        ? {
-            where: textSearch.where
-              ? `(${textSearch.where} OR ${httpStatusPredicate})`
-              : httpStatusPredicate,
-            parameters: [...textSearch.parameters, Number(httpStatusMatch[1])],
-          }
-        : textSearch;
+      const withHttpStatus = (search: ReturnType<typeof listSearch>) => httpStatusMatch ? {
+        where: `(${search.where} OR ${httpStatusPredicate})`,
+        parameters: [...search.parameters, Number(httpStatusMatch[1])],
+      } : search;
       const dates = listCreatedDates("delivery.created_at", query.createdFrom, query.createdTo);
-      const where = [seek.where, search.where, dates.where].filter(Boolean);
-      const parameters: Array<string | number> = [...seek.parameters, ...search.parameters, ...dates.parameters];
+      const where = [dates.where];
+      const parameters: Array<string | number> = [...dates.parameters];
       const siteFilter = buildSiteInClause("target.api_client_id", clientIds);
       if (siteFilter) {
         where.push(siteFilter.where);
@@ -1052,7 +1047,9 @@ export class WebhookStore {
         assertTime(input.cursor.createdAt, "webhook delivery cursor time");
         assertUuid(input.cursor.deliveryId, "webhook delivery cursor ID");
       }
-      const sql = `SELECT delivery.*, outbox.event_type, outbox.aggregate_id,
+      const listing = (source: string, search: string) => {
+        const conditions = [search, ...where].filter(Boolean);
+        return `SELECT delivery.*, outbox.event_type, outbox.aggregate_id,
                   target.target_format, target.target_url, target.url_fingerprint,
                   (SELECT attempt.http_status FROM webhook_attempts AS attempt
                     WHERE attempt.delivery_id = delivery.delivery_id
@@ -1062,14 +1059,15 @@ export class WebhookStore {
                     WHERE newer.outbox_event_id = delivery.outbox_event_id
                       AND newer.target_id = delivery.target_id ORDER BY newer.generation DESC LIMIT 1) AS latest_delivery_id,
                   ${REDELIVERY_BLOCKED_REASON_SQL}
-             FROM webhook_deliveries AS delivery
+             FROM ${source} AS delivery
              JOIN outbox_events AS outbox
                ON outbox.outbox_event_id = delivery.outbox_event_id
              JOIN payment_orders AS orders ON orders.order_id = outbox.aggregate_id
              JOIN webhook_targets AS target
                ON target.target_id = delivery.target_id
-            ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
+            ${conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : ""}
             ORDER BY ${seek.orderBy} LIMIT ?`;
+      };
       parameters.push(input.limit + 1);
       const toPage = (rows: DeliverySummaryRow[]): WebhookDeliveryPage => {
         const hasMore = rows.length > input.limit;
@@ -1095,9 +1093,28 @@ export class WebhookStore {
             : null,
         };
       };
+      let prefixQuery;
+      if (signal && query.q && query.sortBy !== "next_attempt_at") {
+        // Read a bounded prefix from the sort index. A full page + lookahead
+        // proves that no later delivery can change the result, even with filters.
+        const prefix = `(SELECT * FROM webhook_deliveries AS delivery
+          ${seek.where ? "WHERE " + seek.where : ""} ORDER BY ${seek.orderBy} LIMIT ?)`;
+        const direct = withHttpStatus(listSearch([
+          "delivery.delivery_id", "delivery.outbox_event_id", "delivery.last_error_code",
+          "target.target_url", "outbox.aggregate_id", "orders.merchant_order_no", "orders.product_name",
+        ], query.q));
+        prefixQuery = {
+          sql: listing(prefix, direct.where),
+          parameters: [...seek.parameters, Math.max(64, input.limit + 1), ...direct.parameters, ...parameters],
+          limit: input.limit,
+        };
+      }
+      const search = withHttpStatus(deliverySearch(query.q));
+      const sql = listing("webhook_deliveries", [seek.where, search.where].filter(Boolean).join(" AND "));
+      const args = [...seek.parameters, ...search.parameters, ...parameters];
       return signal
-        ? searchRows<DeliverySummaryRow>(connection, sql, parameters, signal).then(toPage)
-        : toPage(connection.prepare(sql).all(...parameters) as unknown as DeliverySummaryRow[]);
+        ? searchRows<DeliverySummaryRow>(connection, sql, args, signal, prefixQuery).then(toPage)
+        : toPage(connection.prepare(sql).all(...args) as unknown as DeliverySummaryRow[]);
     });
   }
 }
