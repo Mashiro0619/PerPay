@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import { inspectComposeContract } from "./compose-contract.mjs";
+import { readReleaseNotes } from "./release-policy.mjs";
 import { isReleaseVersion } from "../src/shared/release-version.ts";
 
 // Record each release's schema ceiling with its version so an existing tag
@@ -122,9 +123,11 @@ export function inspectVersionFiles(root, requestedTag) {
   if (requestedTag !== undefined) {
     if (requestedTag !== `v${packageVersion}`) {
       errors.push(`release tag=${requestedTag} does not match package.json=${packageVersion}`);
-    } else if (/^v\d+\.\d+\.\d+$/u.test(requestedTag)) {
-      const notes = resolve(root, "docs/releases", requestedTag + ".md");
-      if (existsSync(notes) && /发布候选稿|正式发布后|本版发布后/u.test(readFileSync(notes, "utf8"))) {
+    } else if (isReleaseVersion(packageVersion)) {
+      const { contents, internalOnly } = readReleaseNotes(root, packageVersion);
+      if (internalOnly) {
+        errors.push(`${requestedTag} is an internal-only build and cannot be published`);
+      } else if (/^v\d+\.\d+\.\d+$/u.test(requestedTag) && /发布候选稿|正式发布后|本版发布后/u.test(contents)) {
         errors.push(`docs/releases/${requestedTag}.md still contains draft release notes`);
       }
     }

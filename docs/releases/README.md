@@ -12,7 +12,7 @@
 
 | 版本 | 重点 | 数据库结构版本（schema） |
 | --- | --- | --- |
-| [2.0.0-alpha.1](v2.0.0-alpha.1.md) | 开发中，原生 v2、双向调价、事件补拉、管理令牌与 MCP | 55 |
+| [2.0.0-alpha.1](v2.0.0-alpha.1.md) | 内部验收，原生 v2、双向调价、事件补拉、管理令牌与 MCP | 55 |
 
 可下载的版本以 [GitHub Releases](https://github.com/Mashiro0619/PerPay/releases) 为准。源码变更见[待发布变更](unreleased.md)，已发布版本的演练结果见 [1.2.0 发布验收](../development/v1.2.0-acceptance.md#发布验收)。
 

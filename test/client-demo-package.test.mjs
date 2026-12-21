@@ -61,8 +61,22 @@ describe('caller demo distribution', () => {
     assert.equal(demoPackage.version, releasePackage.version, 'release attachment must identify the same release as the application');
     assert.equal(demoPackage.dependencies, undefined);
     const guide=content.get('perpay-client-demo/README.md').toString('utf8');
-    assert.ok(guide.includes('https://github.com/Mashiro0619/PerPay/blob/v' + releasePackage.version + '/docs/alipay-setup.md'));
+    const notes = await readFile(new URL('../docs/releases/v' + releasePackage.version + '.md', import.meta.url), 'utf8');
+    if (notes.includes('<!-- perpay:internal-only -->')) {
+      assert.ok(guide.includes('同版源码中的 `docs/alipay-setup.md`'));
+      assert.ok(guide.includes('同版源码中的 `USAGE.md`'));
+      assert.ok(!guide.includes('/blob/v' + releasePackage.version + '/'));
+    } else {
+      assert.ok(guide.includes('https://github.com/Mashiro0619/PerPay/blob/v' + releasePackage.version + '/docs/alipay-setup.md'));
+    }
     assert.ok(!guide.includes('/blob/main/'));
+  });
+  it('pins guide links for published builds even when the working version is internal', async t => {
+    const directory = await copyFixture(t);
+    await writeFile(join(directory, 'package.json'), JSON.stringify({ version: '1.2.1' }));
+    const guide = entries(await buildDemoArchive(directory)).get('perpay-client-demo/README.md').toString('utf8');
+    assert.ok(guide.includes('https://github.com/Mashiro0619/PerPay/blob/v1.2.1/docs/alipay-setup.md'));
+    assert.ok(guide.includes('https://github.com/Mashiro0619/PerPay/blob/v1.2.1/USAGE.md'));
   });
   it('never includes local environment files, databases, logs or private keys', async t => {
     const directory = await copyFixture(t);
