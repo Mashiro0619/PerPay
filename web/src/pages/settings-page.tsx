@@ -537,7 +537,7 @@ function DisplaySection({
                 maxLength={200}
                 value={notFoundDetail}
                 disabled={locked}
-                placeholder="链接已失效或不完整，请向商家获取新链接。"
+                placeholder="已付款请联系商家核对，勿重复付款。未付款请向商家获取新链接。"
                 onChange={(e) => setNotFoundDetail(e.target.value)}
               />
             </Field>

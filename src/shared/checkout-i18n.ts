@@ -309,7 +309,7 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
       NOT_FOUND: {
         badge: "订单不可用",
         heading: "找不到这个订单",
-        detail: "链接已失效或不完整，请向商家获取新链接。",
+        detail: "链接已失效或不完整。已付款请联系商家核对，勿重复付款。未付款请向商家获取新链接。",
       },
       RATE_LIMITED: {
         badge: "稍后自动重试",
@@ -456,7 +456,7 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
     },
     rejection: {
       notFoundTitle: "收银台不存在",
-      notFoundDetail: "付款链接可能已失效或不完整，请向商家获取新的付款链接。",
+      notFoundDetail: "已付款请联系商家核对，勿重复付款。未付款请向商家获取新的付款链接。",
       rateLimitedTitle: "请求过于频繁，请稍后重试",
       rateLimitedDetail: "请稍后重新加载页面。",
       reload: "重新加载页面",
@@ -490,7 +490,7 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
       NOT_FOUND: {
         badge: "訂單不可用",
         heading: "找不到這筆訂單",
-        detail: "連結已失效或不完整，請向商家取得新連結。",
+        detail: "連結已失效或不完整。已付款請聯絡商家核對，勿重複付款。未付款請向商家取得新連結。",
       },
       RATE_LIMITED: {
         badge: "稍後自動重試",
@@ -637,7 +637,7 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
     },
     rejection: {
       notFoundTitle: "收銀台不存在",
-      notFoundDetail: "付款連結可能已失效或不完整，請向商家取得新的付款連結。",
+      notFoundDetail: "已付款請聯絡商家核對，勿重複付款。未付款請向商家取得新的付款連結。",
       rateLimitedTitle: "請求過於頻繁，請稍後重試",
       rateLimitedDetail: "請稍後重新載入頁面。",
       reload: "重新載入頁面",
@@ -671,7 +671,7 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
       NOT_FOUND: {
         badge: "Unavailable",
         heading: "Order not found",
-        detail: "This payment link is invalid or expired. Ask the merchant for a new link.",
+        detail: "This link is invalid or expired. If you already paid, contact the merchant and do not pay again. Otherwise, ask for a new link.",
       },
       RATE_LIMITED: {
         badge: "Retrying soon",
@@ -818,7 +818,7 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
     },
     rejection: {
       notFoundTitle: "Checkout not found",
-      notFoundDetail: "This payment link may be invalid or expired. Ask the merchant for a new link.",
+      notFoundDetail: "If you already paid, contact the merchant and do not pay again. Otherwise, ask for a new link.",
       rateLimitedTitle: "Too many requests",
       rateLimitedDetail: "Please wait a moment and reload this page.",
       reload: "Reload page",
