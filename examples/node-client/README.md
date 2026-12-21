@@ -13,8 +13,7 @@
 
 ### 获取示例文件
 
-- 从对应版本的 [GitHub Releases](https://github.com/Mashiro0619/PerPay/releases) 下载 `demo.zip` 解压并进入 `perpay-client-demo`；
-- 或直接使用仓库中的 `examples/node-client` 目录。
+内部联调请使用同一份源码中的 `examples/node-client` 目录。已发布的版本可从对应的 [GitHub Release](https://github.com/Mashiro0619/PerPay/releases) 下载 `demo.zip`，解压后进入 `perpay-client-demo`。
 
 ### 配置 `.env`
 

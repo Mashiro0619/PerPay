@@ -2,7 +2,9 @@
 
 # 2.0.0 开发计划与交接
 
-**当前阶段**　`2.0.0-alpha.1` [体验和专项复审](#alpha-体验和专项复审)。本地已接通 v55、调价、[原生 API 与通知](native-v2/README.md)、[令牌与 MCP](../agent-integration.md)、后台、收银台、工坊和商户示例。当前稳定版为 [1.2.1](../releases/v1.2.1.md)。
+**当前阶段**　`2.0.0-alpha.1` [内部验收和专项复审](#alpha-体验和专项复审)。本地已接通 v55、调价、[原生 API 与通知](native-v2/README.md)、[令牌与 MCP](../agent-integration.md)、后台、收银台、工坊和商户示例。当前稳定版为 [1.2.1](../releases/v1.2.1.md)。
+
+Alpha.1 按提交区分内部构建，不打发布标签，不创建 GitHub Release，不发布镜像。只用[独立容器验收](../../.github/workflows/container-validation.yml)检查双架构。版本说明中的 `perpay:internal-only` 标记会阻止带标签的发布检查。首个对外版本另行决定。
 
 [实施顺序](#实施顺序) · [商户切换](#200-商户切换) · [调价规则](#加价与减价) · [升级边界](#升级边界) · [验证记录](#协议验证记录) · [未排期](#候选功能) · [1.2.0 归档](v1.2.0-acceptance.md)
 
@@ -26,7 +28,7 @@
 | 3 | [补拉、调度与换钥](#通知调度与密钥轮换) | 商户客户端调通全部 9 个操作。乱序、撤销再确认、丢回执和换钥不会重复履约。慢站不拖住其他站 |
 | 4 | [后台、收银台与工坊](#后台收银台与工坊) | 桌面和手机核对调价、手工差额、历史明细、诊断及密钥切换。预览与真实付款页金额一致 |
 | 5 | [管理令牌、MCP 和接入材料](#agent-工具和权限) | 用最小权限和全部权限分别验证允许与禁止的操作。用交付的商户示例从零接通 |
-| 6 | 升级演练、协议定版与发布验收 | 同一候选提交通过 `npm run check`、`npm run test:ui -- --project core` 和 Linux 双架构升级、恢复、回退。检查安装包、发布说明及后台升级提示 |
+| 6 | 升级演练、协议定版与内部验收 | 同一候选提交通过 `npm run check`、`npm run test:ui -- --project core` 和 Linux 双架构升级、恢复、回退。检查示例包、升级说明及后台升级提示 |
 
 **接口改动顺序。** 变更接口前先更新[根目录 OpenAPI](../../openapi.yaml)，运行 `npm run api:types`、`npm run api:check`。原生开发稿已合并，使用[契约测试](../../test/native-v2-contract.test.mjs)和[签名向量](native-v2/signature-vectors.json)复核。[后台类型生成](../../scripts/generate-api-types.mjs)只选后台路径，商户客户端和回调接收端需单独联调。
 
