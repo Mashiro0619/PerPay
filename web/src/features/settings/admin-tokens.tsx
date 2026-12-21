@@ -102,26 +102,26 @@ export function AdminTokensSection() {
   const template = mcpTemplate();
   return (
     <SettingsSectionRow title="管理令牌" description="供自动化脚本和 MCP 使用，权限覆盖全部网站。">
-      <div className="grid min-w-0 gap-4">
-        <form className="grid min-w-0 gap-3" onSubmit={event => { event.preventDefault(); void create(); }}>
+      <div className="grid min-w-0 grid-cols-1 gap-4">
+        <form className="@container/token-form grid min-w-0 grid-cols-1 gap-3" onSubmit={event => { event.preventDefault(); void create(); }}>
           <Field>
             <FieldLabel htmlFor={id}>令牌名称</FieldLabel>
             <Input id={id} value={name} onChange={e => setName(e.target.value)} maxLength={64} disabled={pending}
               autoComplete="off" placeholder="例如，订单巡检" required />
           </Field>
           <div className="flex flex-wrap gap-x-5 gap-y-3">
-            <Field className="w-auto min-w-0 max-w-full">
+            <Field className="w-auto min-w-0 max-w-full @max-[15rem]/token-form:w-full">
               <FieldLabel id={id + "-ttl"}>有效期</FieldLabel>
-              <ToggleGroup variant="outline" spacing={0} size="sm" aria-labelledby={id + "-ttl"} disabled={pending}
-                className="max-w-full [&>button]:h-auto [&>button]:min-h-7 [&>button]:min-w-0 [&>button]:shrink [&>button]:whitespace-normal"
+              <ToggleGroup variant="outline" spacing={1} size="sm" aria-labelledby={id + "-ttl"} disabled={pending}
+                className="max-w-full flex-wrap @max-[15rem]/token-form:grid @max-[15rem]/token-form:grid-cols-2"
                 value={[String(days)]} onValueChange={values => { if (values[0]) setDays(Number(values[0])); }}>
                 {durations.map(day => <ToggleGroupItem key={day} value={String(day)}>{day} 天</ToggleGroupItem>)}
               </ToggleGroup>
             </Field>
-            <Field className="w-auto min-w-0 max-w-full">
+            <Field className="w-auto min-w-0 max-w-full @max-[15rem]/token-form:w-full">
               <FieldLabel id={id + "-scopes"}>权限</FieldLabel>
-              <ToggleGroup multiple variant="outline" spacing={0} size="sm" aria-labelledby={id + "-scopes"}
-                className="max-w-full [&>button]:h-auto [&>button]:min-h-7 [&>button]:min-w-0 [&>button]:shrink [&>button]:whitespace-normal"
+              <ToggleGroup multiple variant="outline" spacing={1} size="sm" aria-labelledby={id + "-scopes"}
+                className="max-w-full flex-wrap @max-[15rem]/token-form:grid @max-[15rem]/token-form:grid-cols-1"
                 disabled={pending} value={permissions} onValueChange={values => setPermissions(scopes.filter(scope => values.includes(scope)))}>
                 {scopes.map(scope => <ToggleGroupItem key={scope} value={scope}>{labels[scope]}</ToggleGroupItem>)}
               </ToggleGroup>
@@ -139,7 +139,7 @@ export function AdminTokensSection() {
         </form>
 
         {query.isPending ? <Skeleton className="h-14" /> : query.error ? (
-          <ErrorState error={query.error} onRetry={() => void query.refetch()} />
+          <ErrorState className="min-w-0" error={query.error} onRetry={() => void query.refetch()} />
         ) : records.length > 0 && (
           <ul className="divide-y rounded-lg border px-3">
             {records.map(record => {
