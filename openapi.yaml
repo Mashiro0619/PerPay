@@ -2485,7 +2485,7 @@ paths:
         Intended for a browser link, not a JSON fetch. List and detail JSON remain capability-free.
         This lookup does not reopen closed or expired orders, extend validity, or change payment
         state. The public checkout still enforces payment-entry readiness and the original terminal
-        observation window, and can return 404 after that window has elapsed.
+        observation window. After that window, this link returns to the administrator order detail.
         The redirect response is not cacheable and does not send a referrer.
       security:
         - AdminSessionCookie: []
@@ -2494,14 +2494,14 @@ paths:
         - $ref: '#/components/parameters/OrderId'
       responses:
         '302':
-          description: Same-origin navigation to the order's existing public checkout
+          description: Same-origin navigation to the existing checkout or the administrator order detail
           headers:
             Location:
               required: true
-              description: Relative path to the existing capability-based checkout
+              description: Relative path to the checkout or order detail
               schema:
                 type: string
-                pattern: '^/checkout/pct1_[A-Za-z0-9_-]{43}$'
+                pattern: '^/(?:checkout/pct1_[A-Za-z0-9_-]{43}|admin/orders/[0-9a-fA-F-]{36})$'
             Cache-Control:
               schema: { type: string, enum: [no-store] }
             Referrer-Policy:
@@ -6817,8 +6817,8 @@ paths:
         JSON fetch. List and detail JSON remain capability-free. This lookup does
         not reopen closed or expired orders, extend validity, or change payment
         state. The public checkout still enforces payment-entry readiness and the
-        original terminal observation window, and can return 404 after that window
-        has elapsed. The redirect response is not cacheable and does not send a
+        original terminal observation window. After that window, this link returns to the
+        site's order detail. The redirect response is not cacheable and does not send a
         referrer.
       security:
         - AdminSessionCookie: []
@@ -6832,14 +6832,14 @@ paths:
         - $ref: "#/components/parameters/OrderId"
       responses:
         "302":
-          description: Same-origin navigation to the order's existing public checkout
+          description: Same-origin navigation to the existing checkout or the site's order detail
           headers:
             Location:
               required: true
-              description: Relative path to the existing capability-based checkout
+              description: Relative path to the checkout or order detail
               schema:
                 type: string
-                pattern: ^/checkout/pct1_[A-Za-z0-9_-]{43}$
+                pattern: '^/(?:checkout/pct1_[A-Za-z0-9_-]{43}|admin/sites/[^/]+/orders/[0-9a-fA-F-]{36})$'
             Cache-Control:
               schema:
                 type: string
@@ -11510,6 +11510,7 @@ components:
       additionalProperties: false
       required:
         - order_id
+        - checkout_available
         - order_origin
         - api_client_id
         - merchant_order_no
@@ -11533,6 +11534,9 @@ components:
         - updated_at
         - version
       properties:
+        checkout_available:
+          type: boolean
+          description: Whether the original public checkout is still visible, including a read-only final status.
         order_origin:
           type: string
           enum: [NATIVE, EPAY, ADMIN_TEST, UNATTRIBUTED]

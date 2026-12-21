@@ -1397,7 +1397,12 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
 
   // Resolve the existing capability only on explicit admin navigation, never in list/detail JSON.
   app.get("/api/admin/v1/orders/:orderId/checkout", adminSession, (context) => {
-    const token = dependencies.orders.adminCheckoutToken(requireOrderId(context.req.param("orderId")));
+    const orderId = requireOrderId(context.req.param("orderId"));
+    const token = dependencies.orders.adminCheckoutToken(orderId);
+    if (token === null) {
+      const site = context.get("adminSiteId");
+      return context.redirect(`/admin${site ? `/sites/${encodeURIComponent(site)}` : ""}/orders/${orderId}`, 302);
+    }
     return context.redirect(`/checkout/${encodeURIComponent(token)}`, 302);
   });
 
@@ -4675,6 +4680,7 @@ function serializeAdminOrderDetail(order: AdminOrderDetailProjection, database: 
     : { matches: [], exceptions: [] };
   return {
     ...serializeAdminOrderSummary(order),
+    checkout_available: order.checkoutAvailable,
     order_origin: order.origin,
     site_name: identity.site_name,
     note: order.note,

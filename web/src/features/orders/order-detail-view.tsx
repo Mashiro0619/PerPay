@@ -267,12 +267,13 @@ export function OrderDetailView({
     deliveries.some((item) => item.event.order_id !== orderId);
   const primaryStatus = orderPrimaryStatus(order.payment.status, order.checkout.status);
   const paymentLabel = order.payment.status === "CONFIRMED" ? "已收款" : primaryStatus.label;
-  const checkoutLabel = order.checkout.status === "OPEN" && order.payment.status !== "UNPAID"
+  const checkoutLabel = !order.checkout_available
+    ? "付款链接已失效"
+    : order.checkout.status === "OPEN" && order.payment.status !== "UNPAID"
     ? "已停止收款"
     : CHECKOUT_STATUS_META[order.checkout.status].label;
   const isLivePending = order.payment.status === "UNPAID" && order.checkout.status === "OPEN";
   const isTerminalUnpaid = order.payment.status === "UNPAID" && !isLivePending;
-  const isTerminal = order.payment.status === "CONFIRMED" || isTerminalUnpaid;
   const canClose = !staleOrder && isLivePending;
   const canRefundMark =
     !staleOrder &&
@@ -504,9 +505,7 @@ export function OrderDetailView({
   const highlightManualSettle =
     order.payment.status === "DISPUTED" || (isTerminalUnpaid && openExceptions.length > 0);
   const collapseManualSettleOnTiny =
-    canManualSettle && !demoReadOnly && !highlightManualSettle && !isTerminal;
-  const collapseCheckoutOnTiny =
-    !isTerminal && canManualSettle && !demoReadOnly && highlightManualSettle;
+    canManualSettle && !demoReadOnly && isLivePending;
 
   const actionControls = (
     <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -521,14 +520,11 @@ export function OrderDetailView({
           {order.payment.status === "DISPUTED" ? "重新核对收款" : "人工确认收款"}
         </Button>
       )}
-      {!isTerminal && (
+      {isLivePending && order.checkout_available && (
         <Button
           variant="ghost"
           size="sm"
-          className={cn(
-            "text-muted-foreground hover:text-foreground",
-            collapseCheckoutOnTiny && "max-[24rem]:hidden",
-          )}
+          className="text-muted-foreground hover:text-foreground"
           render={<a href={checkoutUrl} target="_blank" rel="noopener noreferrer" />}
           nativeButton={false}
         >
@@ -546,21 +542,14 @@ export function OrderDetailView({
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-48">
           <DropdownMenuGroup>
-            {isTerminal && (
+            {!order.checkout_available ? (
+              <DropdownMenuItem disabled>付款链接已失效</DropdownMenuItem>
+            ) : !isLivePending && (
               <DropdownMenuItem
                 render={<a href={checkoutUrl} target="_blank" rel="noopener noreferrer" />}
               >
                 <ExternalLinkIcon aria-hidden="true" />
-                预览收银台页
-              </DropdownMenuItem>
-            )}
-            {collapseCheckoutOnTiny && (
-              <DropdownMenuItem
-                className="min-[24rem]:hidden"
-                render={<a href={checkoutUrl} target="_blank" rel="noopener noreferrer" />}
-              >
-                <ExternalLinkIcon aria-hidden="true" />
-                打开收银台
+                {order.payment.status === "DISPUTED" ? "查看核实页" : "预览收银台页"}
               </DropdownMenuItem>
             )}
             <DropdownMenuItem onClick={() => setJsonOpen(true)}>

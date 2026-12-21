@@ -125,6 +125,7 @@ describe("administrator checkout navigation", () => {
         assert.equal(text.includes(order.checkoutToken), false);
         assert.equal(text.includes("checkout_url"), false);
         assert.equal(text.includes("token_digest"), false);
+        if (path.endsWith(order.orderId)) assert.equal(JSON.parse(text).data.checkout_available, true);
       }
       assert.equal(fixture.database.integrityCheck().ok, true);
     });
@@ -227,12 +228,17 @@ describe("administrator checkout navigation", () => {
         404,
       );
       const revoked = snapshot(fixture);
-      assertRedirect(
-        await app.request(checkoutPath(order.orderId), {
-          headers: { cookie: auth.cookie },
-        }),
-        order.checkoutToken,
-      );
+      const headers = { cookie: auth.cookie };
+      for (const scope of ["", "/sites/" + orders.adminGet(order.orderId).apiClientId]) {
+        const path = scope + "/orders/" + order.orderId;
+        const redirect = await app.request("/api/admin/v1" + path + "/checkout", { headers });
+        assert.equal(redirect.status, 302);
+        assert.equal(redirect.headers.get("location"), "/admin" + path);
+        assert.equal(redirect.headers.get("cache-control"), "no-store");
+        const detail = await app.request("/api/admin/v1" + path, { headers });
+        assert.equal(detail.status, 200);
+        assert.equal((await detail.json() as { data: { checkout_available: boolean } }).data.checkout_available, false);
+      }
       assert.deepEqual(snapshot(fixture), revoked);
       assert.equal(
         (await app.request("/checkout/" + order.checkoutToken)).status,
