@@ -158,9 +158,136 @@ describe('standalone PerPay caller demo', () => {
     for (const extra of [{ payment_status: 'FUTURE_STATUS' }, { event_type: 'FUTURE_EVENT' }]) {
       const signed = webhook({ extra });
       const receipt = verifyWebhook(signed.headers, signed.bytes, secret, config.siteId);
-      assert.equal(receipt.ignoredFutureEvent, true);
+      assert.equal(receipt.needsReview, true);
       assert.equal(receipt.snapshot, null);
     }
+  });
+  it('keeps unknown payment changes isolated when the last page would release a confirmation', () => {
+    for (const split of [false, true]) {
+      const store = new DemoStore(':memory:', origin, config.siteId);
+      try {
+        const other = webhook({ extra: { merchant_order_no: 'other', order_id: randomUUID() } }).event;
+        for (const id of [no, 'other']) store.prepare({ ...payload(), merchant_order_no: id });
+        const paid = webhook({ extra: { display_hint: 'extra' } }).event;
+        const unknown = webhook({ version: 3, extra: split ? { payment_status: 'REVIEWING' } : { event_type: 'FUTURE_PAYMENT' } }).event;
+        const state = id => store.db.prepare('SELECT state FROM fulfillment_jobs WHERE merchant_order_no=?').get(id).state;
+        if (split) store.receivePage({ data: [paid], page: { has_more: true, next_cursor: 'mid' } }, null);
+        const page = { data: [...(split ? [] : [paid]), unknown, other], page: { has_more: false, next_cursor: 'end' } };
+        assert.equal(store.receivePage(page, split ? 'mid' : null).review, 1);
+        assert.equal(store.cursor(), 'end');
+        assert.equal(state(no), 'HELD');
+        assert.equal(state('other'), 'PENDING');
+        assert.equal(store.events().find(e => e.event_id === unknown.event_id).disposition, 'needs_review');
+        assert.match(store.get(no).last_error, /查单/);
+        assert.equal(store.apply(snapshot(2, 'CONFIRMED'), 'api'), 'ignored_older_version');
+        assert.equal(state(no), 'HELD');
+        store.apply(snapshot(4, 'CONFIRMED'), 'api');
+        assert.equal(state(no), 'PENDING');
+        assert.equal(store.get(no).last_error, null);
+      } finally { store.close(); }
+    }
+  });
+  it('keeps an early unknown payment on file through restart, retries and delayed confirmations', t => {
+    const directory = mkdtempSync(join(tmpdir(), 'perpay-review-'));
+    const open = () => new DemoStore(join(directory, 'orders.sqlite'), origin, config.siteId);
+    let store = open();
+    t.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
+    const receive = signed => store.receive(verifyWebhook(signed.headers, signed.bytes, secret, config.siteId));
+    const state = () => store.db.prepare('SELECT state FROM fulfillment_jobs').get()?.state;
+    store.prepare(payload());
+    const pending = webhook({ version: 4, extra: { payment_status: 'UNDER_REVIEW' } });
+    assert.equal(receive(pending), 'needs_review');
+    store.close();
+    store = open();
+    assert.equal(receive(pending), 'duplicate');
+    assert.equal(receive(webhook()), 'ignored_older_version');
+    assert.equal(state(), undefined);
+    assert.equal(store.list()[0].needs_review, true);
+    assert.equal(receive(webhook({ version: 5 })), 'needs_review');
+    assert.equal(store.apply(snapshot(4, 'CONFIRMED'), 'api'), 'ignored_older_version');
+    assert.equal(state(), undefined);
+    store.apply(snapshot(5, 'CONFIRMED'), 'api');
+    assert.equal(state(), 'PENDING');
+    assert.equal(receive(pending), 'duplicate');
+    assert.equal(receive(webhook({ version: 4, extra: { event_type: 'FUTURE_EVENT' } })), 'ignored_older_version');
+    assert.equal(state(), 'PENDING');
+    store.db.exec("UPDATE fulfillment_jobs SET state='DONE'");
+    assert.equal(receive(webhook({ version: 6, extra: { event_type: 'FUTURE_EVENT' } })), 'needs_review');
+    store.apply(snapshot(6, 'CONFIRMED'), 'api');
+    assert.equal(state(), 'DONE');
+  });
+  it('cannot release the first confirmation during a review between two pages', () => {
+    const store = new DemoStore(':memory:', origin, config.siteId);
+    try {
+      store.prepare(payload());
+      const state = () => store.db.prepare('SELECT state FROM fulfillment_jobs').get()?.state;
+      const pending = webhook({ extra: { event_type: 'FUTURE_EVENT' } }).event;
+      store.receivePage({ data: [pending], page: { next_cursor: 'mid', has_more: true } }, null);
+      store.apply(snapshot(3, 'CONFIRMED'), 'api');
+      assert.equal(state(), 'SYNCING');
+      const dispute = webhook({ version: 4, status: 'DISPUTED' }).event;
+      store.receivePage({ data: [dispute], page: { next_cursor: 'end', has_more: false } }, 'mid');
+      assert.equal(state(), 'HELD');
+    } finally { store.close(); }
+  });
+  it('keeps a recovery hold when a review is followed by the original confirmation', () => {
+    const store = new DemoStore(':memory:', origin, config.siteId);
+    try {
+      store.prepare(payload());
+      const empty = next_cursor => ({ data: [], page: { next_cursor, has_more: false } });
+      store.apply(snapshot(2, 'CONFIRMED'), 'api');
+      store.receivePage(empty('old'), null);
+      const unknown = webhook({ version: 3, extra: { payment_status: 'REVIEWING' } });
+      store.receive(verifyWebhook(unknown.headers, unknown.bytes, secret, config.siteId));
+      store.expireCursor('old');
+      store.receivePage(empty('history'), null, 'anchor');
+      store.receivePage(empty('new'), 'anchor');
+      store.apply(snapshot(4, 'CONFIRMED'), 'api');
+      assert.equal(store.db.prepare('SELECT state FROM fulfillment_jobs').get().state, 'HELD');
+      assert.match(store.get(no).last_error, /恢复后/);
+    } finally { store.close(); }
+  });
+  it('does not clear an unknown status through an earlier lookup, a retry, or a failed refresh', async t => {
+    const waiting = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    const current = snapshot(3, 'CONFIRMED');
+    const replies = [waiting.promise, { ...current, payment_status: 'UNDER_REVIEW' }, snapshot(4), current];
+    const { store, base, headers } = await serverFixture(t, { client: {
+      getOrder() { started.resolve(); return replies.shift(); }, createOrder: async () => current,
+    } });
+    const query = (action = 'refresh') => fetch(base + '/demo/orders/' + no + '/' + action, { method: 'POST', headers, body: '{}' });
+    const state = () => store.db.prepare('SELECT state FROM fulfillment_jobs').get().state;
+    store.prepare(payload());
+    store.apply(snapshot(2, 'CONFIRMED'), 'api');
+    const late = query();
+    await started.promise;
+    const signed = webhook({ version: 3, extra: { event_type: 'FUTURE_EVENT' } });
+    const notify = () => fetch(base + '/webhooks/perpay', { method: 'POST', headers: signed.headers, body: signed.bytes });
+    assert.deepEqual(await (await notify()).json(), { ack: true });
+    waiting.resolve(current);
+    assert.equal((await (await late).json()).disposition, 'needs_review');
+    assert.equal((await (await query('retry')).json()).disposition, 'needs_review');
+    assert.equal((await (await query()).json()).disposition, 'needs_review');
+    assert.equal((await query()).status, 409);
+    assert.equal(state(), 'HELD');
+    assert.equal((await query()).status, 200);
+    assert.equal((await notify()).status, 200);
+    assert.equal(state(), 'PENDING');
+  });
+  it('keeps merchant event pages atomic and refuses unsupported payment channels and currencies', () => {
+    const store = new DemoStore(':memory:', origin, config.siteId);
+    try {
+      store.prepare(payload());
+      const pending = webhook({ version: 3, extra: { event_type: 'FUTURE' } }).event;
+      for (const extra of [{ payment_channel: 'other' }, { currency: 'USDT' }, { requested_amount_cents: 77 }, { order_id: randomUUID() }]) {
+        assert.throws(() => store.receivePage({
+          data: [webhook().event, pending, webhook({ version: 4, extra }).event], page: { next_cursor: 'next', has_more: false },
+        }, null));
+        assert.equal(store.cursor(), null);
+        assert.equal(store.events().length, 0);
+        assert.equal(store.list()[0].needs_review, false);
+      }
+    } finally { store.close(); }
   });
   it('deduplicates events, rejects conflicting event bodies and ignores lower versions', () => {
     const store = new DemoStore(':memory:', origin, config.clientId);
@@ -290,6 +417,21 @@ describe('standalone PerPay caller demo', () => {
       store.receivePage({ data: [next.event], page: { has_more: false, next_cursor: 'complete' } }, 'end');
       assert.equal(state(), 'PENDING');
       assert.equal(store.events().length, 3);
+    } finally { store.close(); }
+  });
+  it('checks the newest known facts while reviewing an unknown payment change', () => {
+    const store = new DemoStore(':memory:', origin, config.siteId);
+    try {
+      store.prepare(payload());
+      const unknown = webhook({ version: 3, extra: { event_type: 'FUTURE' } }).event;
+      const dispute = webhook({ version: 5, status: 'DISPUTED' }).event;
+      store.receivePage({ data: [webhook().event, unknown, dispute], page: { has_more: false, next_cursor: 'end' } }, null);
+      assert.throws(() => store.apply(snapshot(5, 'CONFIRMED'), 'api'), { status: 409 });
+      assert.equal(store.list()[0].needs_review, true);
+      assert.equal(store.db.prepare('SELECT state FROM fulfillment_jobs').get().state, 'HELD');
+      store.apply(snapshot(5, 'DISPUTED'), 'api');
+      assert.equal(store.list()[0].needs_review, false);
+      assert.equal(store.db.prepare('SELECT state FROM fulfillment_jobs').get().state, 'HELD');
     } finally { store.close(); }
   });
   it('does not create a new fulfillment for an existing confirmed order when refreshing its evidence', () => {

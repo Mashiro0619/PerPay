@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DemoError, MERCHANT_NO, PerPayClient, checkKey, validateKeyId, validateSiteId, orderSnapshot, perpayOrigin, validateClientId, verifyWebhook } from './perpay.mjs';
+import { DemoError, MERCHANT_NO, PerPayClient, checkKey, validateKeyId, validateSiteId, orderSnapshot, perpayOrigin, unknownPaymentStatus, validateClientId, verifyWebhook } from './perpay.mjs';
 import { DemoStore } from './store.mjs';
 import { EpayClient, readEpayConfig, verifyEpayNotification } from './epay.mjs';
 
@@ -151,9 +151,19 @@ export function createDemoServer({ config, client = createDemoClient(config), st
           : null;
         if (context.superseded) return { merchant_order_no: no, disposition: 'ignored_older_version' };
         const apply = async (result, initial) => {
+          if (!epay && unknownPaymentStatus(result?.payment_status)) {
+            if (result.merchant_order_no !== no || result.payment_channel !== 'alipay' || result.currency !== 'CNY') {
+              throw new DemoError(502, '无法核对订单、支付渠道或币种。');
+            }
+            return store.transaction(() => store.reviewInsideTransaction(result));
+          }
           const snapshot = epay ? result : orderSnapshot(result, config.url, config.siteId);
           if (snapshot.merchant_order_no !== no) throw new DemoError(502, 'PerPay 返回了另一笔业务订单。');
           if (context.superseded) return 'ignored_older_version';
+          if (!epay) {
+            const review = store.get(no).review_version;
+            if (review !== null && (create || review !== initial.review_version)) return 'needs_review';
+          }
           const url = savedUrl ?? snapshot.checkout_url;
           if ((!create || recovery) && epay && snapshot.payment_status === 'UNPAID' && url &&
               !['CONFIRMED', 'DISPUTED'].includes(initial.snapshot?.payment_status)) {

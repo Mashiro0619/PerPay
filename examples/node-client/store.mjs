@@ -3,9 +3,19 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
-import { DemoError, eventReceipt, validateSnapshot, validateSiteId } from './perpay.mjs';
+import { DemoError, UUID, eventReceipt, validateSnapshot, validateSiteId } from './perpay.mjs';
 
 const recoveryWarning = '恢复后未找到原收款确认，请人工核对。';
+const reviewWarning = '请手动查单，核实前请勿发货或重复付款。';
+
+function checkSameVersion(previous, snapshot) {
+  if (previous?.version === snapshot.version && (
+    snapshot.payment_status !== previous.payment_status || snapshot.refund_status !== previous.refund_status ||
+    snapshot.payable_amount_cents !== previous.payable_amount_cents ||
+    snapshot.received_amount_cents !== previous.received_amount_cents ||
+    (previous.confirmed_by_operation_id !== undefined && snapshot.confirmed_by_operation_id !== previous.confirmed_by_operation_id)
+  )) throw new DemoError(409, '同一订单版本出现不一致的状态，未更新本地记录。');
+}
 
 // Checkout expiry increments the order version without replacing the payment.
 function samePayment(current, snapshot) {
@@ -32,6 +42,7 @@ export class DemoStore {
       'CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;',
       'CREATE TABLE IF NOT EXISTS orders (merchant_order_no TEXT PRIMARY KEY, request_json TEXT NOT NULL, order_id TEXT UNIQUE, checkout_url TEXT, snapshot_json TEXT, last_error TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL) STRICT;',
       'CREATE TABLE IF NOT EXISTS fulfillment_jobs (merchant_order_no TEXT PRIMARY KEY, state TEXT NOT NULL, updated_at INTEGER NOT NULL) STRICT;',
+      'CREATE TABLE IF NOT EXISTS payment_reviews (merchant_order_no TEXT PRIMARY KEY REFERENCES orders, order_id TEXT NOT NULL, order_version INTEGER NOT NULL, resume_state TEXT, known_snapshot_json TEXT) STRICT;',
       "CREATE INDEX IF NOT EXISTS fulfillment_syncing ON fulfillment_jobs(state) WHERE state='SYNCING';",
       'CREATE TABLE IF NOT EXISTS event_facts (event_id TEXT PRIMARY KEY, facts_json TEXT NOT NULL, event_json TEXT NOT NULL) STRICT;',
       'CREATE TABLE IF NOT EXISTS received_events (event_id TEXT PRIMARY KEY, body_sha256 TEXT NOT NULL, merchant_order_no TEXT NOT NULL, event_type TEXT NOT NULL, order_version INTEGER NOT NULL, disposition TEXT NOT NULL, received_at INTEGER NOT NULL) STRICT;',
@@ -40,6 +51,9 @@ export class DemoStore {
       this.transaction(() => {
         if (!this.db.prepare('PRAGMA table_info(orders)').all().some(column => column.name === 'checkout_url')) {
           this.db.exec('ALTER TABLE orders ADD COLUMN checkout_url TEXT');
+        }
+        if (!this.db.prepare('PRAGMA table_info(payment_reviews)').all().some(column => column.name === 'known_snapshot_json')) {
+          this.db.exec('ALTER TABLE payment_reviews ADD COLUMN known_snapshot_json TEXT');
         }
         const existing = this.db.prepare('SELECT value FROM meta WHERE name = ?').get('perpay_origin');
         // Keep the metadata key for older databases. Its value is the stable website identity.
@@ -63,8 +77,13 @@ export class DemoStore {
     catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
   get(no) {
-    const row = this.db.prepare('SELECT * FROM orders WHERE merchant_order_no = ?').get(no);
-    return row ? { ...row, request: JSON.parse(row.request_json), snapshot: row.snapshot_json ? JSON.parse(row.snapshot_json) : null } : null;
+    const row = this.db.prepare(`SELECT o.*, r.order_id AS review_id, r.order_version AS review_version,
+        r.resume_state, r.known_snapshot_json, j.state AS job_state
+      FROM orders o LEFT JOIN payment_reviews r USING (merchant_order_no)
+      LEFT JOIN fulfillment_jobs j USING (merchant_order_no) WHERE o.merchant_order_no = ?`).get(no);
+    if (!row) return null;
+    return { ...row, last_error: row.review_version === null ? row.last_error : reviewWarning,
+      request: JSON.parse(row.request_json), snapshot: row.snapshot_json ? JSON.parse(row.snapshot_json) : null };
   }
   prepare(payload) {
     return this.transaction(() => {
@@ -91,6 +110,29 @@ export class DemoStore {
         .run(created.order_id, url.href, Date.now(), no);
     });
   }
+  // Keep the last understood snapshot intact, even if the unknown event arrived
+  // before the first confirmation. Only a fresh order lookup may lift this pause.
+  reviewInsideTransaction(fact) {
+    const no = fact.merchant_order_no;
+    const row = typeof no === 'string' && this.get(no);
+    if (!row) return 'ignored_future_event';
+    if (this.protocol !== 'native' || fact.site_id !== this.siteId || !UUID.test(fact.order_id) ||
+        !Number.isSafeInteger(fact.order_version) || fact.order_version < 1 ||
+        (fact.payment_channel !== undefined && fact.payment_channel !== 'alipay') ||
+        (fact.currency !== undefined && fact.currency !== 'CNY')) {
+      throw new DemoError(422, '无法核对收款来源或订单版本。');
+    }
+    if ((row.order_id && row.order_id !== fact.order_id) || (row.review_id && row.review_id !== fact.order_id) ||
+        (fact.requested_amount_cents !== undefined && fact.requested_amount_cents !== row.request.amount_cents)) {
+      throw new DemoError(409, '待核对的收款与本地订单不一致。');
+    }
+    if (fact.order_version < Math.max(row.snapshot?.version ?? 0, row.review_version ?? 0)) return 'ignored_older_version';
+    this.db.prepare(`INSERT INTO payment_reviews(merchant_order_no, order_id, order_version, resume_state) VALUES (?, ?, ?, ?)
+      ON CONFLICT(merchant_order_no) DO UPDATE SET order_version=excluded.order_version`).run(no, fact.order_id, fact.order_version, row.job_state);
+    this.db.prepare("UPDATE fulfillment_jobs SET state='HELD', updated_at=? WHERE merchant_order_no=? AND state!='DONE'").run(Date.now(), no);
+    this.db.prepare('UPDATE orders SET updated_at=? WHERE merchant_order_no=?').run(Date.now(), no);
+    return 'needs_review';
+  }
   apply(snapshot, source, expectedVersion) { return this.transaction(() => this.applyInsideTransaction(snapshot, source, expectedVersion)); }
   applyInsideTransaction(snapshot, source, expectedVersion) {
     validateSnapshot(snapshot);
@@ -98,7 +140,8 @@ export class DemoStore {
     if (this.protocol === 'native' && snapshot.site_id !== this.siteId) throw new DemoError(409, '订单网站与本地数据目录不一致。');
     const row = this.get(snapshot.merchant_order_no);
     if (!row) return 'ignored_unknown_order';
-    if (row.request.amount_cents !== snapshot.requested_amount_cents || (row.order_id && row.order_id !== snapshot.order_id)) throw new DemoError(409, '订单 ID 或金额与本地业务订单不一致，未更新状态。');
+    if (row.request.amount_cents !== snapshot.requested_amount_cents || (row.order_id && row.order_id !== snapshot.order_id) ||
+        (row.review_id && row.review_id !== snapshot.order_id)) throw new DemoError(409, '订单 ID 或金额与本地业务订单不一致，未更新状态。');
     const previous = row.snapshot;
     if (this.protocol !== 'native') {
       // A notification may have committed while this lookup was in flight.
@@ -113,13 +156,25 @@ export class DemoStore {
       snapshot = { ...snapshot, payment_status: payment, version: previous ? previous.version + Number(changed) : 1 };
     }
     if (previous && snapshot.version < previous.version) return 'ignored_older_version';
-    if (previous && snapshot.version === previous.version && (
-      snapshot.payment_status !== previous.payment_status || snapshot.refund_status !== previous.refund_status ||
-      snapshot.payable_amount_cents !== previous.payable_amount_cents ||
-      snapshot.received_amount_cents !== previous.received_amount_cents ||
-      (previous.confirmed_by_operation_id !== undefined && snapshot.confirmed_by_operation_id !== previous.confirmed_by_operation_id)
-    )) {
-      throw new DemoError(409, '同一订单版本出现不一致的状态，未更新本地记录。');
+    checkSameVersion(previous, snapshot);
+    if (row.review_version !== null) {
+      if (snapshot.version < row.review_version) return 'ignored_older_version';
+      const known = row.known_snapshot_json ? JSON.parse(row.known_snapshot_json) : previous;
+      checkSameVersion(known, snapshot);
+      if (source !== 'api') {
+        this.db.prepare('UPDATE payment_reviews SET order_version=?, known_snapshot_json=? WHERE merchant_order_no=?')
+          .run(snapshot.version, JSON.stringify(snapshot), snapshot.merchant_order_no);
+        return 'needs_review';
+      }
+      if (snapshot.payment_status === 'UNPAID' && known && known.payment_status !== 'UNPAID') {
+        throw new DemoError(409, '查单结果与原收款记录冲突，请人工核对。');
+      }
+      // Restore only work that this review paused. An older recovery hold or a
+      // completed entitlement must survive a successful lookup.
+      if (['PENDING', 'SYNCING'].includes(row.resume_state)) {
+        this.db.prepare("UPDATE fulfillment_jobs SET state=? WHERE merchant_order_no=? AND state='HELD'").run(row.resume_state, snapshot.merchant_order_no);
+      }
+      this.db.prepare('DELETE FROM payment_reviews WHERE merchant_order_no=?').run(snapshot.merchant_order_no);
     }
     const next = { ...previous, ...snapshot, source };
     let reviewError = null;
@@ -137,7 +192,7 @@ export class DemoStore {
         reviewError = recoveryWarning;
       }
       const hold = reviewError !== null || snapshot.payment_status === 'DISPUTED' || snapshot.refund_status !== 'NONE';
-      const syncing = source === 'sync' || this.recovery();
+      const syncing = source === 'sync' || row.resume_state === 'SYNCING' || this.recovery();
       const state = hold ? 'HELD' : syncing ? 'SYNCING' : 'PENDING';
       if (!previous || previous.payment_status === 'UNPAID') {
         this.db.prepare('INSERT INTO fulfillment_jobs VALUES (?, ?, ?) ON CONFLICT DO NOTHING')
@@ -174,6 +229,7 @@ export class DemoStore {
       this.db.exec("DELETE FROM meta WHERE name='events_cursor'; INSERT OR REPLACE INTO meta VALUES ('events_recovery','start')");
       // An empty restored feed cannot vouch for a previously confirmed payment.
       this.db.prepare("UPDATE fulfillment_jobs SET state='VERIFYING', updated_at=? WHERE state IN ('SYNCING','PENDING')").run(Date.now());
+      this.db.exec("UPDATE payment_reviews SET resume_state='HELD' WHERE resume_state IN ('SYNCING','PENDING')");
     });
   }
   receivePage({ data, page }, expectedCursor, anchor = null) {
@@ -188,7 +244,14 @@ export class DemoStore {
         const receipt = eventReceipt(event, this.siteId);
         if (receipt.test) throw new DemoError(502, '补拉结果含测试通知。');
         const digest = createHash('sha256').update(JSON.stringify(event)).digest('hex');
-        this.receiveInsideTransaction({ ...receipt, digest }, 'sync');
+        const disposition = this.receiveInsideTransaction({ ...receipt, digest }, 'sync');
+        // A lookup can be the first confirmation of an order under review.
+        // Keep it inside the same batch until any later disputes arrive.
+        if (page.has_more && typeof event.merchant_order_no === 'string' &&
+            (disposition === 'needs_review' || (receipt.needsReview && disposition === 'duplicate'))) {
+          this.db.prepare(`UPDATE payment_reviews SET resume_state='SYNCING'
+            WHERE merchant_order_no=? AND (resume_state IS NULL OR resume_state='PENDING')`).run(event.merchant_order_no);
+        }
       }
       // Reconcile the restored history first, then catch up from the separately
       // saved starting point. Never release work between the two snapshots.
@@ -206,7 +269,9 @@ export class DemoStore {
           this.db.prepare("UPDATE fulfillment_jobs SET state='HELD',updated_at=? WHERE state='VERIFYING'").run(Date.now());
         }
         this.db.prepare("UPDATE fulfillment_jobs SET state='PENDING',updated_at=? WHERE state='SYNCING'").run(Date.now());
+        this.db.exec("UPDATE payment_reviews SET resume_state='PENDING' WHERE resume_state='SYNCING'");
       }
+      review += this.db.prepare('SELECT count(*) AS n FROM payment_reviews').get().n;
       this.db.prepare("INSERT OR REPLACE INTO meta VALUES ('events_cursor', ?)").run(next);
       return { count: data.length, more: page.has_more || Boolean(this.recovery()), review };
     });
@@ -225,7 +290,7 @@ export class DemoStore {
         .run(Date.now(), no);
     }
   }
-  receiveInsideTransaction({ event, snapshot, digest, ignoredFutureEvent }, source) {
+  receiveInsideTransaction({ event, snapshot, digest, needsReview }, source) {
     const existing = this.db.prepare('SELECT * FROM received_events WHERE event_id = ?').get(event.event_id);
     const native = this.protocol === 'native';
     if (native) {
@@ -251,8 +316,8 @@ export class DemoStore {
       const current = this.get(snapshot.merchant_order_no)?.snapshot;
       if (current?.payment_status === 'CONFIRMED' && current.version === existing.order_version && current.notification_received_at) return 'duplicate';
     }
-    const disposition = ignoredFutureEvent || !snapshot ? 'ignored_future_event' : this.applyInsideTransaction(snapshot, source);
-    if (native && disposition === 'ignored_older_version') this.recordPaymentEvidence(snapshot, source);
+    const disposition = needsReview ? this.reviewInsideTransaction(event) : this.applyInsideTransaction(snapshot, source);
+    if (native && snapshot && disposition === 'ignored_older_version') this.recordPaymentEvidence(snapshot, source);
     if (!native && disposition === 'ignored_unknown_order') throw new DemoError(503, '本地尚未记录该业务订单，请稍后重试。');
     const merchantNo = snapshot?.merchant_order_no ?? (typeof event.merchant_order_no === 'string' ? event.merchant_order_no : 'unknown');
     const version = native ? (Number.isSafeInteger(event.order_version) ? event.order_version : 0) : this.get(merchantNo).snapshot.version;
@@ -267,7 +332,7 @@ export class DemoStore {
   list() {
     return this.db.prepare('SELECT merchant_order_no FROM orders ORDER BY created_at DESC LIMIT 30').all().map(({ merchant_order_no }) => {
       const row = this.get(merchant_order_no);
-      return { merchant_order_no, product_name: row.request.product_name, amount_cents: row.request.amount_cents, note: row.request.note ?? '', notifications: Boolean(row.request.notify_url), snapshot: row.snapshot, last_error: row.last_error, updated_at: row.updated_at };
+      return { merchant_order_no, product_name: row.request.product_name, amount_cents: row.request.amount_cents, note: row.request.note ?? '', notifications: Boolean(row.request.notify_url), snapshot: row.snapshot, needs_review: row.review_version !== null, last_error: row.last_error, updated_at: row.updated_at };
     });
   }
   events() {

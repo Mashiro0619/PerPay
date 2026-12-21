@@ -13,7 +13,7 @@ const statusHints = {
   alipay_accounts_unavailable: '收款账号暂不可用，请检查最近一次查账结果。',
   reconciliation_not_ready: '对账尚未就绪，请稍后再检查。',
 };
-const labels = { UNPAID: '未确认付款', CONFIRMED: '已确认付款', DISPUTED: '付款存在争议', NONE: '无退款', PARTIAL: '部分退款已登记', FULL: '全额退款已登记', OPEN: '收银台开放', CLOSED: '收银台已关闭', EXPIRED: '收银台已过期', PAYMENT_CONFIRMED: '付款确认', PAYMENT_DISPUTED: '付款争议', REFUND_UPDATED: '退款记录更新', updated: '已更新', same_version: '同版本', ignored_older_version: '已忽略旧版本', ignored_unknown_order: '非本机订单，未处理', ignored_future_event: '已忽略未知通知类型' };
+const labels = { UNPAID: '未确认付款', CONFIRMED: '已确认付款', DISPUTED: '付款存在争议', NONE: '无退款', PARTIAL: '部分退款已登记', FULL: '全额退款已登记', OPEN: '收银台开放', CLOSED: '收银台已关闭', EXPIRED: '收银台已过期', PAYMENT_CONFIRMED: '付款确认', PAYMENT_DISPUTED: '付款争议', REFUND_UPDATED: '退款记录更新', updated: '已更新', same_version: '同版本', ignored_older_version: '已忽略旧版本', ignored_unknown_order: '非本机订单，未处理', ignored_future_event: '已保存未知事件', needs_review: '收款待核对' };
 const money = cents => cents == null ? '未知' : new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' }).format(cents / 100);
 function element(tag, text, className) { const node = document.createElement(tag); node.textContent = text; if (className) node.className = className; return node; }
 let feedbackOrder = null;
@@ -49,6 +49,7 @@ function orderAction(no, action, text) {
   button.addEventListener('click', () => operate(button.parentElement, async () => {
     const result = await request('/demo/orders/' + encodeURIComponent(no) + '/' + action, {});
     if (result.checkout_warning) report(result.checkout_warning, true);
+    else if (result.disposition === 'needs_review') report('暂时无法确认付款，请核对 PerPay 后台的收款记录。', true);
     else if (result.disposition === 'ignored_older_version') report('查询期间订单已更新，已保留新状态。');
     else report(action === 'retry' ? '已用原单号和原参数重试。' : '已向 PerPay 查询当前状态。');
   }, no));
@@ -64,12 +65,15 @@ function renderOrders(orders, origin) {
     const item = element('article', '', 'order');
     item.id = 'order-' + order.merchant_order_no;
     item.tabIndex = -1;
-    const snapshot = order.snapshot;
+    // The saved snapshot predates a pending review and may still show a payment link.
+    const snapshot = order.needs_review ? null : order.snapshot;
     const epay = Boolean(snapshot?.payment_protocol);
     const head = element('div', '', 'order-head');
     head.append(element('h3', order.product_name));
     const statuses = element('div', '', 'order-statuses');
-    if (snapshot) {
+    if (order.needs_review) {
+      statuses.append(element('span', '待核对', 'order-status is-pending'));
+    } else if (snapshot) {
       const status = labels[snapshot.payment_status] ?? snapshot.payment_status;
       const statusTone = snapshot.payment_status === 'CONFIRMED' ? 'is-confirmed'
         : snapshot.payment_status === 'DISPUTED' ? 'is-disputed'
@@ -145,7 +149,7 @@ function renderOrders(orders, origin) {
     }
     const lookup = orderAction(order.merchant_order_no, 'refresh', '手动查单');
     actions.append(lookup);
-    if (!snapshot) {
+    if (!snapshot && !order.needs_review) {
       lookup.classList.add('primary');
       actions.append(orderAction(order.merchant_order_no, 'retry', '按原参数重试'));
     }
@@ -233,8 +237,8 @@ document.querySelector('#reload').addEventListener('click', () => operate(docume
 }));
 document.querySelector('#sync').addEventListener('click', event => operate(event.currentTarget, async () => {
   const result = await request('/demo/events', {});
-  report(`本次核对 ${result.count} 条事件。` + (result.review ? `有 ${result.review} 笔收款需要人工核对，已暂停履约。`
-    : result.more ? '请继续同步，直到核对完成。' : '已核对到本轮末尾。'), Boolean(result.review));
+  report(`本次核对 ${result.count} 条事件。` + (result.review ? `有 ${result.review} 笔收款需要人工核对。` : '')
+    + (result.more ? '请继续同步，直到核对完成。' : '已核对到本轮末尾。'), Boolean(result.review));
 }));
 newNumber(); void refresh().catch(() => report('无法连接本机示例服务，请检查运行状态。', true));
 setInterval(() => { if (!document.hidden && !busy) void refresh().catch(() => {}); }, 5000);
