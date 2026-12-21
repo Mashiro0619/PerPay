@@ -98,7 +98,7 @@ npm run test:ui -- --project core
 
 [run-linux-validation.mjs](../../scripts/validation/run-linux-validation.mjs) 针对预构建的本地 Linux 镜像执行升级、备份恢复与故障注入测试。宿主机需具备支持版本的 Node.js 与同架构 Docker，镜像须携带版本与 40 位 Commit SHA 的 OCI 标签。
 
-- **升级基线**为 `1.2.0`（v54）。脚本核验镜像对应的提交号 `6f950cb4`，目标取自 [DATABASE_COMPATIBILITY.maximum](../../src/version.ts)。
+- **升级基线**默认为 `1.2.0`（v54，`6f950cb4`）。复测补丁版时同时指定 `--baseline-version=1.2.1` 和 `--baseline-image=ghcr.io/mashiro0619/perpay:1.2.1`。脚本会核对镜像版本和提交号（1.2.1 为 `90ea8eb4`）。目标取自 [DATABASE_COMPATIBILITY.maximum](../../src/version.ts)。
 
 ```sh
 node scripts/validation/run-linux-validation.mjs \

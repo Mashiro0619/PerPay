@@ -18,7 +18,10 @@ const options = Object.fromEntries(process.argv.slice(2).map(argument => {
   assert.ok(match, "Use --name=value options"); return [match[1], match[2]];
 }));
 for (const key of Object.keys(options)) assert.ok(["baseline-image", "baseline-version", "candidate-image", "output", "phase", "scenarios"].includes(key), "Unknown option");
-const baselineRevisions = { "1.2.0": "6f950cb4ead902bc314a148d184bb68e920c6ca3" };
+const baselineRevisions = {
+  "1.2.0": "6f950cb4ead902bc314a148d184bb68e920c6ca3",
+  "1.2.1": "90ea8eb469faf6d35c6c53d9c0319cdce58691db",
+};
 const baselineVersion = options["baseline-version"] ?? "1.2.0";
 assert.ok(Object.hasOwn(baselineRevisions, baselineVersion), "Unsupported baseline version");
 const phase = options.phase ?? "all";
