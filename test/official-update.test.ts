@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { describe, it } from "node:test";
 
@@ -45,6 +46,19 @@ describe("official update checks", () => {
       published_at: "2026-09-09T12:00:00.000Z", checked_at: new Date(now).toISOString() });
     assert.equal(calls, 1);
     assert.equal(Object.isFrozen(result), true);
+  });
+
+  it("keeps older migration steps out of the 1.2.0 to 1.2.1 breaking change warning", async () => {
+    const body = readFileSync(new URL("../docs/releases/v1.2.1.md", import.meta.url), "utf8");
+    const checker = new OfficialUpdateChecker({
+      currentVersion: "1.2.0",
+      fetch: async () => Response.json(release("1.2.1", { body })),
+    });
+    const result = await checker.check("stable");
+    assert.equal(result.status, "update_available");
+    assert.equal(result.breaking_changes, undefined);
+    assert.match(result.upgrade_notes ?? "", /重复充值/);
+    assert.match(result.release_notes ?? "", /1\.1\.x/);
   });
 
   it("uses only the chosen GitHub release, including same-major breaking changes and migration steps", async () => {
