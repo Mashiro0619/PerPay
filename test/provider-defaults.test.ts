@@ -12,13 +12,14 @@ import { PROVIDER_TIMING_DEFAULTS } from "../src/settings/provider-defaults.ts";
 import { createV1Database } from "./v1-schema-fixture.ts";
 
 async function withDatabasePath(run: (databasePath: string) => Promise<void>): Promise<void> {
-  const directory = mkdtempSync(join(tmpdir(), "perpay-provider-defaults-"));
+  const tempRoot = realpathSync(tmpdir());
+  const directory = mkdtempSync(join(tempRoot, "perpay-provider-defaults-"));
   try {
     await run(join(directory, "perpay.sqlite3"));
   } finally {
     const target = realpathSync(directory);
     assert.equal(resolve(target), resolve(directory));
-    assert.equal(dirname(target), resolve(tmpdir()));
+    assert.equal(dirname(target), tempRoot);
     assert.ok(basename(target).startsWith("perpay-provider-defaults-"));
     rmSync(target, { recursive: true, force: true });
   }
