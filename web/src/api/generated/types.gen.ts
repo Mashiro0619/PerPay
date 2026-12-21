@@ -47,6 +47,7 @@ export type NativeOrderFacts = unknown & {
     order_id: NativeResourceId;
     merchant_order_no: NativeMerchantOrderNumber;
     currency: 'CNY';
+    payment_channel: string;
     requested_amount_cents: NativeRequestedAmount;
     payable_amount_cents: NativeAmount;
     received_amount_cents: NativeAmount | null;
@@ -59,7 +60,6 @@ export type NativeOrderSummary = NativeOrderFacts & {
 export type NativePaymentSnapshot = NativeOrderFacts & {
     product_name: string;
     note: string | null;
-    payment_channel: string;
     payment_basis: string;
     refund_status: string;
     confirmed_by_operation_id: NativeResourceId | null;

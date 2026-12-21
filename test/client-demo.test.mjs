@@ -122,11 +122,14 @@ describe('caller demo compatibility with PerPay', () => {
     assert.equal(created.product_name, input.product_name);
     assert.equal(JSON.stringify(created).includes(config.notifyUrl), false);
     assert.equal(orderSnapshot(created, origin, config.siteId).checkout_status, 'OPEN');
-    assert.equal((await client.createOrder(payload)).order_id, created.order_id);
+    assert.equal(created.payment_channel, 'alipay');
+    assert.equal((await client.createOrder({ ...payload, channel: 'alipay' })).order_id, created.order_id);
     assert.equal(requests[1].status, 200);
     assert.notEqual(requests[0].options.headers['x-perpay-nonce'], requests[1].options.headers['x-perpay-nonce']);
     assert.equal((await client.getOrder(created.order_id)).order_id, created.order_id);
     assert.equal((await client.getByMerchantNo(input.merchant_order_no)).order_id, created.order_id);
+    await assert.rejects(client.createOrder({ ...payload, channel: 'future_channel' }), error => error.upstreamStatus === 422);
+    await assert.rejects(client.createOrder({ ...payload, currency: 'USDT' }), error => error.upstreamStatus === 422);
     await assert.rejects(client.createOrder({ ...payload, amount_cents: 30 }), /409/);
     // The server must reject the demo's signature if the transmitted bytes change.
     const bytes = Buffer.from(JSON.stringify(payload));
@@ -206,6 +209,8 @@ describe('caller demo compatibility with PerPay', () => {
     const settled = settle(f, created);
     const current = await client.getOrder(created.order_id);
     assert.equal(current.payment_status, 'CONFIRMED');
+    assert.equal(current.payment_channel, 'alipay');
+    assert.equal((await client.listOrders({ payment_status: 'CONFIRMED' })).data[0].payment_channel, current.payment_channel);
     assert.equal(current.received_amount_cents, 7999);
     assert.equal(current.checkout.checkout_url, null);
     assert.equal(current.confirmed_by_operation_id, settled.operationId);
@@ -220,6 +225,7 @@ describe('caller demo compatibility with PerPay', () => {
         request.beforeSend?.();
         const headers = new Headers({ ...request.headers, 'content-type': 'application/json' });
         const receipt = verifyWebhook(headers, request.body, demoConfig.webhookSecret, config.siteId, now);
+        assert.equal(receipt.event.payment_channel, current.payment_channel);
         outbound.push({ ...receipt, raw: request.body, headers });
         const response = await fetch(base + '/webhooks/perpay', { method: 'POST', headers, body: request.body });
         assert.equal(response.status, 200);
@@ -294,6 +300,7 @@ describe('caller demo compatibility with PerPay', () => {
     assert.equal(outbound[4].event.financial_operation_id, confirmation);
     assert.deepEqual(jobs(), ['DONE']);
     const history = await client.listEvents({ order_id: created.order_id });
+    assert.ok(history.data.every(event => event.payment_channel === current.payment_channel));
     assert.deepEqual(history.data.map(item => item.financial_operation_id), [settled.operationId, reversalId, confirmation]);
     assert.equal(store.events().length, 3);
     assert.equal(store.receive(first), 'duplicate');
@@ -329,6 +336,7 @@ describe('Native v2 reading and synchronization', () => {
     const last = await client.listOrders({ cursor, payment_status: 'UNPAID', limit: 10 });
     assert.equal(last.page.next_cursor, null);
     assert.deepEqual([...first.data, ...last.data].map(o => o.merchant_order_no).sort(), ['Alpha', 'Beta']);
+    assert.ok([...first.data, ...last.data].every(row => row.payment_channel === 'alipay'));
     assert.deepEqual((await client.listOrders({ created_before_ms: order.created_at_ms })).data, []);
     await assert.rejects(client.listEvents({ cursor }), statusIs(400));
     await assert.rejects(client.listOrders({ cursor }), statusIs(400));

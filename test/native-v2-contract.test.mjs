@@ -151,6 +151,10 @@ test("the discounted order, lookup and event examples agree on money and reversa
   const request = json(post.requestBody.content).example;
   const created = json(resolve(post.responses["201"]).content).example.data;
   const current = json(resolve(post.responses["200"]).content).example.data;
+  const summary = json(spec.paths["/api/v2/orders"].get.responses["200"].content).example.data[0];
+  assert.ok(spec.components.schemas.NativeOrderFacts.required.includes("payment_channel"));
+  assert.equal(summary.payment_channel, "alipay");
+  assert.equal(summary.order_id, created.order_id);
   const [paid, disputed, reconfirmed] = ["paid", "disputed", "reconfirmed"].map((label) =>
     JSON.parse(vector(label).body),
   );
@@ -159,6 +163,7 @@ test("the discounted order, lookup and event examples agree on money and reversa
   assert.deepEqual(request, JSON.parse(guide[1]));
   assert.deepEqual(request, JSON.parse(vector("create").body));
   for (const snapshot of [created, current, paid, disputed, reconfirmed]) {
+    assert.equal(snapshot.payment_channel, summary.payment_channel);
     assert.equal(snapshot.site_id, site.site_id);
     assert.equal(snapshot.order_id, created.order_id);
     assert.equal(snapshot.merchant_order_no, request.merchant_order_no);
