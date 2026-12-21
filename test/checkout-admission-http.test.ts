@@ -41,6 +41,7 @@ describe("checkout page admission", () => {
         assert.ok(nonce);
         assert.ok(missing.headers.get("content-security-policy")?.includes(`'nonce-${nonce}'`));
         assert.match(html, /请向商家获取新的付款链接/);
+        assert.match(html, /已付款请联系商家核对，勿重复付款/);
         assert.match(html, /prefers-color-scheme:dark/);
         assert.match(html, /收银台不存在/);
         assert.doesNotMatch(
