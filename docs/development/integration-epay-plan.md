@@ -55,7 +55,8 @@
 实现位于 [src/epay/protocol.ts](../../src/epay/protocol.ts)，核心不变量如下：
 
 - **先原文验签，再业务解码**：`sign`、`sign_type` 与协议空值不参与签名，`"0"` 参与签名。V1 保留纯空格字符串；V2 按 PHP `trim` 判定空值剔除，其余字段保留原文。V2 下单/查单结果平铺在顶层；列表结果放在顶层 `data` 数组（按 PHP SDK 约定，`data` 数组不参与顶层签名）。
-- **防拼接歧义与下单白名单**：签名串直接以 `key=value&...` 拼接而不做二次 URL 编码，因此拒绝参数名含 `&`/`=`、数组参数、重复同名参数及 GET/POST 同名冲突。非 URL 参数值（如 `name`、`param`）严禁含 `&`（对齐 `go-epay v0.0.5`）；下单接口启用标准字段白名单（`EPAY_CREATE_PARAMETERS`），仅允许 `notify_url` / `return_url` 的查询串包含 `&`（路径与子查询值仍禁 `&`），并禁止回调查询参数使用协议保留字段名（防止参数拆分/合并走私）。
+- **V1 单笔查单**仅在 `POST /api.php` 下兼容两份完全相同的 `act=order`、`pid`、`key`、`out_trade_no`。网址和表单分别解码一次，各自拒绝重复字段。部分重叠、值冲突或多带字段的重复请求仍拒绝。核对商户密钥和按网站查单的规则不变。
+- **防拼接歧义与下单白名单**：签名串直接以 `key=value&...` 拼接而不做二次 URL 编码，因此在下单时拒绝参数名含 `&`/`=`、数组参数、重复同名参数及 GET/POST 同名冲突。非 URL 参数值（如 `name`、`param`）严禁含 `&`（对齐 `go-epay v0.0.5`）；下单接口启用标准字段白名单（`EPAY_CREATE_PARAMETERS`），仅允许 `notify_url` / `return_url` 的查询串包含 `&`（路径与子查询值仍禁 `&`），并禁止回调查询参数使用协议保留字段名（防止参数拆分/合并走私）。
 - **参数要求与截断**：页面下单可省 `type`（默认支付宝），API 下单强校验 `type=alipay`；V2 API 支持 `method=web|jump`，统一返回 `pay_type=jump` 与收银台 URL。V1 页面下单必填 `return_url`，V1 API 与 V2 允许省略；`notify_url` 必填；两者须匹配站点白名单 HTTPS origin。商品名验签后按完整 UTF-8 字符截断至 `127` 字节，幂等冲突对比原始业务载荷；单号始终按字符串处理。
 - **查询、回调 URL 与直收限制**：查单同时给 `trade_no` 与 `out_trade_no` 时优先 `trade_no`。V1 按 `page`、V2 按 `offset` 分页（`limit` 默认 `20`，上限 `50`），严格限本站点数据。回调 URL 自带固定 query 参与签名，入库前校验无重名键、不与保留字段重名（`return_url` 例外允许携带与本单一致的 `out_trade_no` 并在回跳时去重复用），以及经 PHP 解码后键名不变。直收模式下商户余额恒为 `0.00`、结算关闭。
 

@@ -15,7 +15,8 @@ const compose = readFileSync(new URL("../docker-compose.yml", import.meta.url), 
 const dockerfile = readFileSync(new URL("../Dockerfile", import.meta.url), "utf8");
 
 function withVersionFiles(version, run, schemaMaximum = 26) {
-  const root = mkdtempSync(join(tmpdir(), "perpay-release-policy-"));
+  const tempRoot = realpathSync(tmpdir());
+  const root = mkdtempSync(join(tempRoot, "perpay-release-policy-"));
   try {
     mkdirSync(join(root, "src"));
     writeFileSync(join(root, "package.json"), JSON.stringify({ version }));
@@ -28,7 +29,7 @@ function withVersionFiles(version, run, schemaMaximum = 26) {
   } finally {
     const target = realpathSync(root);
     assert.equal(resolve(target), resolve(root));
-    assert.equal(dirname(target), resolve(tmpdir()));
+    assert.equal(dirname(target), tempRoot);
     assert.ok(basename(target).startsWith("perpay-release-policy-"));
     rmSync(target, { recursive: true, force: true });
   }
@@ -123,6 +124,7 @@ const recordedSchemaMaximum = [
   ["1.1.0", 52],
   ["1.1.1", 52],
   ["1.2.0", 54],
+  ["1.2.1", 54],
 ];
 
 for (const [version, schemaMaximum] of recordedSchemaMaximum) {

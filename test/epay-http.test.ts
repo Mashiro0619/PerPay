@@ -215,6 +215,58 @@ test("V1 and V2 normal entry points authenticate, replay once and isolate orders
   } finally { f.close(); }
 });
 
+test("EasyPay V1 single-order lookup accepts only an exact copy of all four fields across URL and form", async () => {
+  const f = await fixture();
+  try {
+    const outTradeNo = "SUB2-10.00";
+    const { pid, v1Key } = f.first.credentials;
+    const fields = { act: "order", pid, key: v1Key!, out_trade_no: outTradeNo };
+    const encoded = new URLSearchParams(fields).toString();
+    const post = async (query: string, body: string) => {
+      const response = await f.app.request("/api.php?" + query, {
+        method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body,
+      });
+      return response.json() as Promise<{ code: number; status?: number; money?: string; trade_no?: string }>;
+    };
+    const mirrored = (params: Record<string, string>) => {
+      const copy = new URLSearchParams(params).toString();
+      return post(copy, copy);
+    };
+    await f.create("epay_v1", outTradeNo);
+    const metadata = f.epay.findOrder(f.first.site.clientId, { outTradeNo })!;
+    const order = f.orders.forSite(metadata.siteId).get(metadata.orderId);
+    assert.equal((await mirrored(fields)).status, 0);
+    const split = new URLSearchParams({ pid, key: v1Key!, out_trade_no: outTradeNo });
+    assert.equal((await post("act=order", split.toString())).status, 0);
+
+    f.settle(order);
+    const paid = await mirrored(fields);
+    assert.equal(paid.code, 1);
+    assert.equal(paid.status, 1);
+    assert.equal(paid.money, "10.00");
+    assert.equal(paid.trade_no, metadata.tradeNo);
+    const reversed = new URLSearchParams([...new URLSearchParams(encoded)].reverse()).toString();
+    assert.deepEqual(await post(encoded, reversed.replace("SUB2-", "SUB2%2D")), paid);
+
+    // Neither source has precedence. Reject conflicts even when one copy is valid.
+    for (const [name, value] of Object.entries({ act: "orders", pid: f.second.credentials.pid,
+      key: "wrong", out_trade_no: "OTHER" })) {
+      const changed = new URLSearchParams({ ...fields, [name]: value }).toString();
+      assert.equal((await post(encoded, changed)).code, -1);
+      assert.equal((await post(changed, encoded)).code, -1);
+    }
+    assert.equal((await post(encoded, "act=order")).code, -1);
+    assert.equal((await post(encoded + "&%61ct=order", encoded)).code, -1);
+    assert.equal((await post(encoded, encoded + "&pid=" + pid)).code, -1);
+    assert.equal((await post(encoded + "&extra=1", encoded)).code, -1);
+    assert.equal((await mirrored({ ...fields, trade_no: metadata.tradeNo })).code, -1);
+    assert.equal((await mirrored({ ...fields, act: "query" })).code, -1);
+    assert.equal((await mirrored({ ...fields, act: "orders" })).code, -1);
+    assert.equal((await mirrored({ ...fields, key: "wrong" })).code, -1);
+    assert.equal((await mirrored({ ...fields, pid: f.second.credentials.pid, key: f.second.credentials.v1Key! })).code, -1);
+  } finally { f.close(); }
+});
+
 test("invalid signatures, stale timestamps, duplicate fields and conflicting native numbers create no compatibility orders", async () => {
   const f = await fixture();
   try {

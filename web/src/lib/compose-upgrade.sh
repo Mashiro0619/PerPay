@@ -3,7 +3,9 @@
   version='__PERPAY_VERSION__'
   target="ghcr.io/mashiro0619/perpay:$version"
   fail() { printf '%s\n' "$1" >&2; exit 1; }
-  file="$(realpath -e -- "${COMPOSE_FILE:-docker-compose.yml}")"
+  compose_input="${COMPOSE_FILE:-docker-compose.yml}"
+  test -e "$compose_input" || fail '未找到配置文件，请检查 COMPOSE_FILE。'
+  file="$(realpath -- "$compose_input")"
   app="$(docker compose -f "$file" ps --status running -q app)"
   test -n "$app" || fail '未找到运行中的应用，请检查项目名和配置文件。'
   project="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$app")"

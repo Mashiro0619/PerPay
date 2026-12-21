@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 /**
- * Run inside isolated v1.2.0/candidate images with --network none and /app/dist.
+ * Run inside isolated v1.2.x/candidate images with --network none and /app/dist.
  * Required: PERPAY_UPGRADE_ISOLATED=1, PERPAY_UPGRADE_RUN_ID, synthetic original
  * PERPAY_MASTER_KEY, and ordinary /data, /backups, /run/perpay-secrets volumes.
  * /validation-state/isolation.json must match kind, run_id, data_dir and backup_dir.
@@ -22,6 +22,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const KIND = "perpay-linux-upgrade-validation";
+const v54Versions = new Set(["1.2.0", "1.2.1"]);
 const TABLES = ["admin_identity", "alipay_accounts", "alipay_account_generations", "alipay_account_secrets",
   "sites", "site_secrets", "api_client_config", "api_client_keys", "webhook_signing_keys", "collection_profiles",
   "payment_orders", "checkout_sessions", "checkout_token_keys", "order_events", "provider_account_bindings",
@@ -351,7 +352,7 @@ export async function verifyBusinessData({ modules: m, database, config, fixture
     requireCondition(!db.prepare("SELECT 1 FROM sites LEFT JOIN epay_sites ON epay_sites.site_id = sites.client_id WHERE epay_sites.pid IS NULL LIMIT 1").get(), "epay_site_identity_missing");
     if (expectedSchema >= 55) {
       const origin = kind => db.prepare("SELECT order_origin FROM payment_orders WHERE order_id=?").get(fixture.orders[kind].orderId)?.order_origin;
-      requireCondition(origin("paid") === "NATIVE" && origin("closed") === (fixture.version === "1.2.0" ? "UNATTRIBUTED" : "ADMIN_TEST"),
+      requireCondition(origin("paid") === "NATIVE" && origin("closed") === (v54Versions.has(fixture.version) ? "UNATTRIBUTED" : "ADMIN_TEST"),
         "incorrect_merchant_order_visibility");
       requireCondition(db.prepare("SELECT 1 FROM native_event_log WHERE client_id=? AND event_id=? AND order_id=?")
         .get(fixture.siteId, fixture.eventId, fixture.orders.paid.orderId), "missing_original_event");
@@ -438,7 +439,7 @@ export async function advanceBusinessData({ modules: m, database, config, fixtur
   const settingsStore = new m.RuntimeSettingsStore(database, config.masterKey); settingsStore.initialize();
   const settings = new m.RuntimeSettingsService({ store: settingsStore, verifyProviderApplicationKey: async () => { throw new Error("no_external_verification"); } });
   const sites = settingsStore.siteStore(), accounts = settingsStore.accountStore();
-  if (fixture.version === "1.2.0") await verifyHistoricalReplay(m, database, sites, fixture);
+  if (v54Versions.has(fixture.version)) await verifyHistoricalReplay(m, database, sites, fixture);
   const orders = new m.OrderService(database, () => settings.instanceSnapshot(), undefined, sites, fixture.siteId,
     { accounts: () => accounts.snapshots(), available: id => id === fixture.accountId && accounts.view(id).configured });
   const request = m.createOrderRequestSchema.parse({ idempotency_key: "linux-upgrade-after-migration", merchant_order_no: "linux-upgrade-after-migration",
@@ -511,7 +512,7 @@ export async function verifyHttpIdentity({ modules: m, config, fixture, request 
         requireCondition(lookup.status === 200 && current.order_id === order.orderId &&
           current.payment_status === "CONFIRMED" && current.received_amount_cents === current.payable_amount_cents,
           "http_native_payment_not_found");
-        if (kind === "upgraded" || fixture.version !== "1.2.0") {
+        if (kind === "upgraded" || !v54Versions.has(fixture.version)) {
           const replay = await signedCall("/api/v2/orders", order.request);
           requireCondition(replay.status === 200 && (await replay.json()).data?.order_id === order.orderId, "v2_request_not_replayed");
           idempotentReplayStatus = replay.status;
@@ -576,7 +577,7 @@ export async function runUpgradeFixture(arguments_ = process.argv.slice(2), envi
   const config = m.loadConfig(environment);
   requireCondition(config.databasePath === "/data/perpay.sqlite3", "unexpected_database_path");
   if (mode === "seed") {
-    requireCondition((flags.length === 0 || flags.length === 1 && flags[0] === "--storage-history") && m.APP_VERSION === "1.2.0" && m.DATABASE_COMPATIBILITY.maximum === 54, "seed_requires_actual_v1_2_image");
+    requireCondition((flags.length === 0 || flags.length === 1 && flags[0] === "--storage-history") && v54Versions.has(m.APP_VERSION) && m.DATABASE_COMPATIBILITY.maximum === 54, "seed_requires_actual_v1_2_image");
     requireCondition(!existsSync(config.databasePath) && !existsSync(privatePath) && !existsSync(snapshotPath), "refusing_existing_fixture_data");
   } else {
     requireCondition(existsSync(config.databasePath), "verification_requires_existing_database");

@@ -156,12 +156,15 @@ describe("Node HTTP adapter boundaries", () => {
     const test = await fixture({ PERPAY_TRUSTED_PROXY_CIDRS: "127.0.0.0/8" });
     const target = `/api/public/v1/checkouts/pct1_${"A".repeat(43)}`;
     try {
-      const firstSourceResponses = await Promise.all(
-        Array.from({ length: 160 }, () => request(test.address, {
-          path: target,
-          headers: { "x-forwarded-for": "198.51.100.23, 127.0.0.2" },
-        })),
-      );
+      const firstSourceResponses: { status: number; body: string }[] = [];
+      for (let offset = 0; offset < 160; offset += 32) {
+        firstSourceResponses.push(...await Promise.all(
+          Array.from({ length: 32 }, () => request(test.address, {
+            path: target,
+            headers: { "x-forwarded-for": "198.51.100.23, 127.0.0.2" },
+          })),
+        ));
+      }
       const limited = firstSourceResponses.find((response) => response.status === 429);
       assert.ok(limited);
       assert.equal(
@@ -183,12 +186,15 @@ describe("Node HTTP adapter boundaries", () => {
     const test = await fixture();
     const target = `/api/public/v1/checkouts/pct1_${"A".repeat(43)}`;
     try {
-      const responses = await Promise.all(
-        Array.from({ length: 160 }, (_, index) => request(test.address, {
-          path: target,
-          headers: { "x-forwarded-for": `198.51.100.${index + 1}` },
-        })),
-      );
+      const responses: { status: number; body: string }[] = [];
+      for (let offset = 0; offset < 160; offset += 32) {
+        responses.push(...await Promise.all(
+          Array.from({ length: 32 }, (_, index) => request(test.address, {
+            path: target,
+            headers: { "x-forwarded-for": `198.51.100.${offset + index + 1}` },
+          })),
+        ));
+      }
       assert.ok(responses.some((response) => response.status === 429));
     } finally {
       await test.close();
