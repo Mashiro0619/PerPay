@@ -24,12 +24,12 @@ export function ErrorState({
   return (
     <Alert variant="destructive" className={className}>
       <AlertCircleIcon aria-hidden="true" />
-      <AlertTitle>{title}</AlertTitle>
-      <AlertDescription className="flex flex-col gap-1">
+      <AlertTitle className="min-w-0 wrap-anywhere">{title}</AlertTitle>
+      <AlertDescription className="flex min-w-0 flex-col gap-1">
         <span className="wrap-anywhere">{message}</span>
         {requestId && (
-          <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
-            <span>请求号：</span>
+          <span className="inline-flex min-w-0 flex-wrap items-center gap-1 text-xs text-muted-foreground">
+            <span>请求号</span>
             <CopyText value={requestId} truncate className="text-xs" label="复制请求号" />
           </span>
         )}

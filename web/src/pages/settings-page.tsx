@@ -1158,7 +1158,7 @@ function SecurityAndAccessSection({
               </Field>
 
               {!disabled && (
-                <div className="flex flex-col gap-1.5">
+                <div className="@container/ip-input flex flex-col gap-1.5">
                   <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                     <Input
                       value={newCidr}
@@ -1178,10 +1178,11 @@ function SecurityAndAccessSection({
                       className="min-w-0 flex-1 font-mono text-xs"
                       aria-label="新增白名单 CIDR"
                     />
-                    <div className="flex shrink-0 items-center gap-2">
+                    <div className="flex min-w-0 flex-wrap items-center gap-2 sm:shrink-0">
                       <Button
                         type="button"
                         variant="outline"
+                        className="max-w-full @max-[14rem]/ip-input:h-auto @max-[14rem]/ip-input:min-h-8 @max-[14rem]/ip-input:py-1 @max-[14rem]/ip-input:whitespace-normal"
                         disabled={ipLocked || !pendingCidr}
                         onClick={() => addCidr(newCidr)}
                       >
@@ -1192,6 +1193,7 @@ function SecurityAndAccessSection({
                         <Button
                           type="button"
                           variant="secondary"
+                          className="max-w-full @max-[14rem]/ip-input:h-auto @max-[14rem]/ip-input:min-h-8 @max-[14rem]/ip-input:py-1 @max-[14rem]/ip-input:whitespace-normal"
                           disabled={ipLocked || cidrs.includes(currentIpCidr)}
                           onClick={() => addCidr(currentIpCidr)}
                         >
@@ -1240,7 +1242,7 @@ function SecurityAndAccessSection({
                       item === currentIpCidr || item === accessData.current_ip;
                     return (
                       <div key={item} className="flex items-center justify-between gap-2 px-4 py-2.5">
-                        <div className="flex min-w-0 items-center gap-2">
+                        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                           <span className="min-w-0 font-mono text-xs wrap-anywhere">{item}</span>
                           {isSelf && (
                             <Badge variant="secondary" className="h-5 shrink-0 text-[10.5px]">
