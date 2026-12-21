@@ -37,6 +37,7 @@ jobs:
           set -euo pipefail
           version="$(node -p 'require("./package.json").version')"
           docker build --platform "linux/${ARCHITECTURE}" \
+            --no-cache-filter runtime \
             --build-arg "APP_VERSION=${version}" \
             --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
             --tag "$IMAGE" .
@@ -85,7 +86,9 @@ jobs:
         run: node scripts/validation/run-linux-validation.mjs --phase=recovery --candidate-image="$IMAGE"
 
       - name: Preserve validation reports
-        if: always()
+        # A failed build or image scan produces no lifecycle report. Keep partial
+        # results on failure and still require a report after successful checks.
+        if: success() || hashFiles('.scratch/linux-validation/*/result.json') != ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: container-validation-${{ matrix.architecture }}-${{ github.run_attempt }}
