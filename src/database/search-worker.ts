@@ -1,12 +1,13 @@
 import { DatabaseSync } from "node:sqlite";
 import { parentPort, workerData } from "node:worker_threads";
 
-// One statement, one WAL snapshot. No shared writer, lease or TEMP state.
-const { path, sql, parameters } = workerData;
+// Each export or search reads a single WAL snapshot.
+const { path, sql, parameters, csv } = workerData;
 const db = new DatabaseSync(path, { readOnly: true, defensive: true, readBigInts: true });
 try {
   db.exec("PRAGMA query_only = ON; PRAGMA trusted_schema = OFF");
-  parentPort!.postMessage(db.prepare(sql).all(...parameters));
+  const rows = db.prepare(sql).all(...parameters);
+  parentPort!.postMessage(csv ? (await import("../http/order-csv.ts")).renderOrderCsv(rows, csv) : rows);
 } finally {
   db.close();
 }

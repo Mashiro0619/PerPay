@@ -47,7 +47,7 @@ it("exports one snapshot while another connection commits state changes", async 
       read: <T>(operation: (connection: DatabaseSync) => T) => operation(db),
     } as AppDatabase;
     for (let i = 0; i < 20; i++) {
-      const csv = exportOrders(
+      const csv = await exportOrders(
         owner,
         { created_from: "2026-10-01", created_to: "2026-10-01" },
         now,

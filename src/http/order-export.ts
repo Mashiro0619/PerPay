@@ -12,12 +12,13 @@ import {
   listSearch,
 } from "../database/list-query.ts";
 import { createdDateRange } from "../shared/created-dates.ts";
-import { ORDER_ORIGIN_LABEL, type OrderOrigin } from "../shared/order-origin.ts";
+import { readOrderCsv } from "../database/search.ts";
 import {
   normalizeListQuery,
   ORDER_SORT_FIELDS,
   ListQueryError,
 } from "../shared/list-query.ts";
+export { csvCell } from "./order-csv.ts";
 
 export const orderExportSchema = z
   .object({
@@ -39,39 +40,15 @@ export const orderExportSchema = z
   );
 export type OrderExportInput = z.infer<typeof orderExportSchema>;
 export const MAX_EXPORT_ORDERS = 10_000;
-export function csvCell(value: string): string {
-  // Spreadsheet programs may interpret formulas even after leading whitespace.
-  const safe = /^[\s\u0000-\u001f]*[=+@-]|^[\t\r\n]/u.test(value)
-    ? "'" + value
-    : value;
-  return '"' + safe.replaceAll('"', '""') + '"';
-}
-function cents(value: unknown): bigint | "" {
-  return value === null ? "" : BigInt(value as bigint | number);
-}
-function orderCell(value: string | bigint): string {
-  if (typeof value === "string") return csvCell(value);
-  // Format only integer amounts here. Untrusted strings keep formula protection.
-  const absolute = value < 0n ? -value : value;
-  return `"${value < 0n ? "-" : ""}${absolute / 100n}.${String(absolute % 100n).padStart(2, "0")}"`;
-}
-function timestamp(value: unknown): string {
-  return value === null
-    ? ""
-    : new Date(Number(value) + 8 * 3_600_000)
-        .toISOString()
-        .replace("T", " ")
-        .replace(".000Z", " +08:00")
-        .replace(/Z$/, " +08:00");
-}
 /** A single SELECT is one SQLite read snapshot, including historical confirmations.
  * Never use adminPage here: it performs an expiry sweep and changes financial records.
  */
-export function exportOrders(
+export async function exportOrders(
   database: AppDatabase,
   input: OrderExportInput,
   now: number,
-): string {
+  signal: AbortSignal = new AbortController().signal,
+): Promise<string> {
   const query = normalizeListQuery(
     {
       q: input.q ?? "",
@@ -127,14 +104,10 @@ export function exportOrders(
     where.push(checkout + " = ?");
     parameters.push(now, input.checkout_status);
   }
-  let includeWebsite = false;
-  let includeAccount = false;
-  const rows = database.read((db) => {
-    includeWebsite = db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sites'").get() !== undefined;
-    includeAccount = db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'alipay_accounts'").get() !== undefined;
-    return db
-      .prepare(
-        `SELECT orders.api_client_id, ${includeWebsite ? "(SELECT json_extract(configuration, '$.name') FROM sites WHERE client_id = orders.api_client_id)" : "NULL"} AS site_name, orders.merchant_order_no, orders.order_id, orders.product_name,
+  const csv = await database.read((db) => {
+    const includeWebsite = db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sites'").get() !== undefined;
+    const includeAccount = db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'alipay_accounts'").get() !== undefined;
+    const sql = `SELECT orders.api_client_id, ${includeWebsite ? "(SELECT json_extract(configuration, '$.name') FROM sites WHERE client_id = orders.api_client_id)" : "NULL"} AS site_name, orders.merchant_order_no, orders.order_id, orders.product_name,
       orders.requested_amount_cents, orders.payable_amount_cents, orders.received_amount_cents,
       orders.order_origin,
       orders.payable_amount_cents - orders.requested_amount_cents AS adjustment_cents,
@@ -142,65 +115,11 @@ export function exportOrders(
       orders.currency, orders.payment_status, ${checkout} AS checkout_status, orders.created_at,
       ${includeAccount ? "orders.alipay_account_id, (SELECT name FROM alipay_accounts WHERE account_id = orders.alipay_account_id)" : "NULL AS alipay_account_id, NULL"} AS alipay_account_name,
       (SELECT MAX(e.occurred_at) FROM order_events e WHERE e.order_id = orders.order_id AND e.event_type = 'PAYMENT_CONFIRMED') AS confirmed_at
-    FROM payment_orders AS orders WHERE ${where.join(" AND ")} ORDER BY ${sort.orderBy} LIMIT ?`,
-      )
-      .all(now, ...parameters, MAX_EXPORT_ORDERS + 1);
+    FROM payment_orders AS orders WHERE ${where.join(" AND ")} ORDER BY ${sort.orderBy} LIMIT ?`;
+    return readOrderCsv(db, sql, [now, ...parameters, MAX_EXPORT_ORDERS + 1], signal, {
+      includeWebsite, includeAccount, limit: MAX_EXPORT_ORDERS,
+    });
   });
-  if (rows.length > MAX_EXPORT_ORDERS)
-    throw new ListQueryError("导出结果超过 10,000 条，请缩小筛选范围");
-  const header = [
-    "商户订单号（业务网站）",
-    "内部订单编号（PerPay）",
-    "商品",
-    "下单金额（元）",
-    "应付金额（元）",
-    "实收金额（元）",
-    "币种",
-    "付款状态",
-    "收银台状态",
-    "创建时间（北京时间）",
-    "PerPay 确认时间",
-    ...(includeWebsite ? ["业务网站 ID", "业务网站名称"] : []),
-    ...(includeAccount ? ["收款账号 ID", "收款账号名称"] : []),
-    "订单来源",
-    "调价金额（元）",
-    "实收差额（元）",
-  ];
-  const payment: Record<string, string> = {
-    UNPAID: "未付款",
-    CONFIRMED: "收款已确认",
-    DISPUTED: "收款有争议",
-  };
-  const lifecycle: Record<string, string> = {
-    OPEN: "开放中",
-    CLOSED: "已关闭",
-    EXPIRED: "已过期",
-  };
-  return (
-    "\uFEFF" +
-    [
-      header,
-      ...rows.map((row) => [
-        String(row.merchant_order_no),
-        String(row.order_id),
-        String(row.product_name),
-        cents(row.requested_amount_cents),
-        cents(row.payable_amount_cents),
-        cents(row.received_amount_cents),
-        String(row.currency),
-        payment[String(row.payment_status)]!,
-        lifecycle[String(row.checkout_status)]!,
-        timestamp(row.created_at),
-        timestamp(row.confirmed_at),
-        ...(includeWebsite ? [String(row.api_client_id), String(row.site_name ?? "")] : []),
-        ...(includeAccount ? [String(row.alipay_account_id ?? ""), String(row.alipay_account_name ?? "")] : []),
-        ORDER_ORIGIN_LABEL[row.order_origin as OrderOrigin],
-        cents(row.adjustment_cents),
-        cents(row.difference_cents),
-      ]),
-    ]
-      .map((row) => row.map(orderCell).join(","))
-      .join("\r\n") +
-    "\r\n"
-  );
+  if (csv === null) throw new ListQueryError("导出结果超过 10,000 条，请缩小筛选范围");
+  return csv;
 }
