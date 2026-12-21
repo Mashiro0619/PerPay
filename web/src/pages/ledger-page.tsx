@@ -890,9 +890,9 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
         <Tabs
           value={tab}
           onValueChange={(v) => switchTab(resolveTab(String(v), defaultTab))}
-          className="max-w-full min-w-0"
+          className="max-w-full min-w-0 @max-[15rem]/main:w-full"
         >
-          <TabsList ref={tabScrollRef} className="admin-scroll-fade flex-nowrap overflow-x-auto">
+          <TabsList ref={tabScrollRef} className="flex-wrap gap-y-0.5 @max-[15rem]/main:w-full @max-[15rem]/main:*:data-[slot=tabs-trigger]:grow @max-[15rem]/main:*:data-[slot=tabs-trigger]:px-1 @max-[15rem]/main:*:data-[slot=tabs-trigger]:text-xs">
             <TabsTrigger value="entries" className="shrink-0">
               支付宝流水
             </TabsTrigger>
@@ -902,7 +902,7 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
           </TabsList>
         </Tabs>
 
-        <div className="ml-auto flex shrink-0 items-center gap-2">
+        <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
           {isSandboxEnv && (
             <Badge
               variant="outline"
@@ -1035,7 +1035,7 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
             )}
             {" "}待核对
           </span>
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             {openExceptions > 0 && (
               <Button
                 variant="outline"

@@ -490,7 +490,7 @@ export function NotificationsPage() {
         onValueChange={(v) => patchParams({ status: String(v) })}
         className="max-w-full min-w-0"
       >
-        <TabsList ref={tabScrollRef} className="admin-scroll-fade flex-nowrap overflow-x-auto max-sm:grid max-sm:w-full max-sm:grid-cols-3">
+        <TabsList ref={tabScrollRef} className="admin-scroll-fade sm:overflow-x-auto max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:@min-[15rem]/main:grid-cols-3">
           {STATUS_TABS.map((t) => (
             <TabsTrigger key={t.value} value={t.value} className="shrink-0 max-sm:px-1 max-sm:text-xs">
               {t.label}

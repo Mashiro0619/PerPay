@@ -405,6 +405,16 @@ export function SitesPage() {
         </div>
 
         <div className="flex w-full flex-wrap items-center justify-between gap-2 sm:w-auto sm:justify-end">
+          <ToolbarSelect
+            value={range}
+            items={RANGE_OPTIONS}
+            ariaLabel="统计周期"
+            className="@min-[14rem]/main:hidden"
+            onChange={(next) => {
+              updateParams({ range: next === "30" ? null : next });
+              resetCursors();
+            }}
+          />
           <ToggleGroup
             value={[range]}
             onValueChange={(vals) => {
@@ -418,7 +428,7 @@ export function SitesPage() {
             size="sm"
             spacing={0}
             aria-label="统计周期"
-            className="max-w-full max-[18rem]:w-full"
+            className="max-w-full @max-[14rem]/main:hidden"
           >
             {RANGE_OPTIONS.map((opt) => (
               <ToggleGroupItem key={opt.value} value={opt.value} className="h-8 min-w-0 px-2 max-[18rem]:flex-1 max-[18rem]:px-1! text-xs sm:px-2.5 sm:text-sm">
@@ -457,7 +467,7 @@ export function SitesPage() {
             resetCursors();
           }}
         />
-        <div className="flex shrink-0 items-center gap-2 sm:ml-auto">
+        <div className="flex min-w-0 flex-wrap items-center gap-2 sm:ml-auto">
           <ToolbarSelect
             value={sortBy}
             onChange={(v) => {
