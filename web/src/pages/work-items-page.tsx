@@ -832,7 +832,7 @@ export function WorkItemsPage() {
               "admin-scroll-fade sm:flex-nowrap sm:overflow-x-auto **:data-[slot=badge]:h-5 **:data-[slot=badge]:min-w-5 **:data-[slot=badge]:rounded-full **:data-[slot=badge]:px-1.5",
               visibleTypeTabs.length === 3
                 ? "max-sm:flex max-sm:w-full max-sm:flex-wrap"
-                : "max-sm:grid max-sm:w-full max-sm:grid-cols-2",
+                : "max-sm:grid max-sm:w-full max-sm:grid-cols-1 max-sm:@min-[17rem]/main:grid-cols-2",
             )}
           >
             {visibleTypeTabs.map((t) => {
@@ -842,7 +842,7 @@ export function WorkItemsPage() {
                   key={t.value}
                   value={t.value}
                   className={cn(
-                    "shrink-0 px-2 text-xs sm:px-3 sm:text-sm",
+                    "shrink-0 gap-1 px-1.5 text-xs sm:gap-1.5 sm:px-3 sm:text-sm",
                     visibleTypeTabs.length === 3 && "max-sm:flex-auto",
                   )}
                 >
@@ -860,7 +860,7 @@ export function WorkItemsPage() {
             })}
           </TabsList>
         </Tabs>
-        <div className="flex shrink-0 items-center justify-between gap-2 md:ml-auto md:justify-end">
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 md:ml-auto md:justify-end">
           <ToggleGroup
             value={[visibility]}
             onValueChange={(vals) => {
@@ -874,10 +874,10 @@ export function WorkItemsPage() {
             spacing={0}
             aria-label="切换待处理与已忽略"
           >
-            <ToggleGroupItem value="ACTIVE" className="h-8 px-3">
+            <ToggleGroupItem value="ACTIVE" className="h-8 px-3 @max-[15rem]/main:px-1! @max-[15rem]/main:text-xs">
               待处理
             </ToggleGroupItem>
-            <ToggleGroupItem value="IGNORED" className="h-8 px-3">
+            <ToggleGroupItem value="IGNORED" className="h-8 px-3 @max-[15rem]/main:px-1! @max-[15rem]/main:text-xs">
               已忽略
             </ToggleGroupItem>
           </ToggleGroup>
@@ -889,7 +889,7 @@ export function WorkItemsPage() {
                     type="button"
                     variant="outline"
                     size="icon-sm"
-                    className={TOOLBAR_CONTROL_CLS}
+                    className={cn(TOOLBAR_CONTROL_CLS, "ml-auto shrink-0")}
                     disabled={busy || visibility !== "ACTIVE" || isPlaceholder || rows.length === 0}
                     aria-label="待处理批量操作"
                   />

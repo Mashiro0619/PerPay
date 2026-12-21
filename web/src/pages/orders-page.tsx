@@ -403,9 +403,9 @@ export function OrdersPage() {
           onValueChange={(next) => patchParams({ tab: parseOrderTab(String(next)), status: undefined })}
           className="max-w-full min-w-0 max-sm:w-full"
         >
-          <TabsList ref={tabScrollRef} className="admin-scroll-fade flex-nowrap overflow-x-auto max-sm:grid max-sm:w-full max-sm:grid-cols-3">
+          <TabsList ref={tabScrollRef} className="admin-scroll-fade sm:overflow-x-auto max-sm:grid max-sm:w-full max-sm:grid-cols-[repeat(2,minmax(max-content,1fr))] max-sm:@min-[17rem]/main:grid-cols-3">
             {ORDER_TABS.map((t) => (
-              <TabsTrigger key={t.value} value={t.value} className="shrink-0 max-sm:gap-1 max-sm:px-1 max-sm:text-xs">
+              <TabsTrigger key={t.value} value={t.value} className="shrink-0 max-sm:gap-1 max-sm:px-1 max-sm:text-xs @max-[12rem]/main:gap-0.5 @max-[12rem]/main:px-0">
                 <span>{t.label}</span>
                 {t.value === "unpaid" && !dirty && globalPendingOrders > 0 && (
                   <Badge

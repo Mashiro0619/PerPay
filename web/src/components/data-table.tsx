@@ -76,15 +76,15 @@ export function ErrorPaginationBar({
 }) {
   if (!hasPrev) return null;
   return (
-    <div className="flex flex-col gap-2.5 px-1 text-xs text-muted-foreground sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+    <div className="@container/pager flex flex-col gap-2.5 px-1 text-xs text-muted-foreground sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
       <span className="tabular-nums">第 {pageNumber} 页</span>
-      <div className="flex items-center gap-2 sm:gap-1.5">
+      <div className="flex flex-wrap items-center gap-2 sm:gap-1.5">
         {onFirst && (
           <Button
             type="button"
             variant="outline"
             size="sm"
-            className="shrink-0"
+            className="max-w-full shrink-0 @max-[14rem]/pager:flex-1"
             disabled={loading}
             onClick={onFirst}
           >
@@ -95,7 +95,7 @@ export function ErrorPaginationBar({
           type="button"
           variant="outline"
           size="sm"
-          className="flex-1 sm:flex-none"
+          className="max-w-full flex-1 sm:flex-none"
           disabled={loading}
           onClick={onPrev}
         >
@@ -346,19 +346,19 @@ export function DataTable<T>({
         : `当前显示 ${rows.length} 条`);
     const showFirst = Boolean(pagination?.onFirst && pagination.pageNumber > 2);
     return (
-      <div className="flex flex-col gap-2.5 px-1 text-xs text-muted-foreground sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+      <div className="@container/pager flex flex-col gap-2.5 px-1 text-xs text-muted-foreground sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
           <span>{labelText}</span>
           {footerSummary && <span>{footerSummary}</span>}
         </div>
         {hasNav && pagination && (
-          <div className="flex items-center gap-2 sm:gap-1.5">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-1.5">
             {showFirst && (
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                className="shrink-0"
+                className="max-w-full shrink-0 @max-[14rem]/pager:flex-1"
                 disabled={pagination.loading}
                 onClick={pagination.onFirst}
               >
@@ -369,7 +369,7 @@ export function DataTable<T>({
               type="button"
               variant="outline"
               size="sm"
-              className="flex-1 sm:flex-none"
+              className="max-w-full flex-1 sm:flex-none"
               disabled={!pagination.hasPrev || pagination.loading}
               onClick={pagination.onPrev}
             >
@@ -380,7 +380,7 @@ export function DataTable<T>({
               type="button"
               variant="outline"
               size="sm"
-              className="flex-1 sm:flex-none"
+              className="max-w-full flex-1 sm:flex-none"
               disabled={!pagination.hasNext || pagination.loading}
               onClick={pagination.onNext}
             >
@@ -415,7 +415,7 @@ export function DataTable<T>({
               {!pagedEmpty && emptyDescription && <EmptyDescription>{emptyDescription}</EmptyDescription>}
             </EmptyHeader>
             {pagedEmpty && pagination ? (
-              <EmptyContent className="flex flex-row items-center justify-center gap-2">
+              <EmptyContent className="flex flex-row flex-wrap items-center justify-center gap-2">
                 <Button type="button" variant="outline" size="sm" onClick={pagination.onPrev}>
                   返回上一页
                 </Button>
