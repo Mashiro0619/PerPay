@@ -49,6 +49,41 @@ test("a failed release refresh hides stale commands across navigation and channe
   await expect(failure).toHaveCount(0);
 });
 
+test("expanding release notes and upgrade commands leaves services and backups in place", async ({ page, manifest }) => {
+  await page.setViewportSize({ width: 1600, height: 1000 });
+  await page.route("**/system/update?*", route => route.fulfill({ json: { data: {
+    status: "update_available", current_version: "1.2.0", latest_version: "2.0.0",
+    release_url: "https://github.com/Mashiro0619/PerPay/releases/tag/v2.0.0",
+    checked_at: "2026-10-02T00:00:00Z", published_at: "2026-10-01T00:00:00Z",
+    breaking_changes: "升级前请核对商户接口。", upgrade_notes: "备份数据库并保留原主密钥。",
+    release_notes: "收银台、订单与通知的更新说明。\n".repeat(18),
+  } } }));
+  await login(page, manifest);
+  await page.goto(manifest.origin + "/admin/system");
+  const services = page.locator("section").filter({ has: page.getByRole("heading", { name: "后台服务状态" }) });
+  const backups = page.getByRole("heading", { name: /^备份文件/ });
+  const updates = page.getByRole("heading", { name: "版本与更新" });
+  await expect(page.getByText("支付宝流水同步", { exact: true })).toBeVisible();
+  await expect(page.getByText("此版本包含破坏性变更")).toBeVisible();
+  const measure = async () => ({
+    services: await services.evaluate(el => el.getBoundingClientRect().height),
+    backups: await backups.evaluate(el => el.getBoundingClientRect().top + window.scrollY),
+  });
+  const initial = await measure();
+  await page.getByRole("button", { name: "本次更新内容" }).click();
+  await page.getByRole("button", { name: "Docker 升级命令" }).click();
+  const review = page.getByRole("checkbox", { name: /我已核对/ });
+  await expect(review).toBeVisible();
+  await expect(page.getByText("Bash 升级脚本")).toHaveCount(0);
+  await review.click();
+  await expect(page.getByText("Bash 升级脚本")).toBeVisible();
+  expect(await measure()).toEqual(initial);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect.poll(async () => (await backups.boundingBox())!.y > (await updates.boundingBox())!.y).toBe(true);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
 test("first collection guide stays after account setup until the first order", async ({ page, manifest }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const orders = (url: URL) => url.origin === manifest.origin && url.pathname === "/api/admin/v1/orders";

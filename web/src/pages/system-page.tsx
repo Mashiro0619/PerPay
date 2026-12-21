@@ -684,6 +684,7 @@ export function SystemPage() {
   );
 
   const backupItems = backupsQuery.data?.data.items ?? [];
+  const canCreateBackup = !demoReadOnly && !restoreHold;
   const backupTotalBytes = useMemo(
     () => backupItems.reduce((sum, f) => sum + (f.size_bytes ?? 0), 0),
     [backupItems],
@@ -859,258 +860,252 @@ export function SystemPage() {
         </Alert>
       )}
 
-      {/* Equal-height 8:4 top split: icon-led daemon list + Version & Update card */}
-      <div className="grid grid-cols-1 items-stretch gap-6 @5xl/main:grid-cols-12">
-        <div className="flex min-w-0 flex-col @5xl/main:col-span-8">
-          <SectionBlock title="后台服务状态" className="flex-1">
-            {!status && statusError ? (
-              <ErrorState error={statusError} onRetry={refetchStatus} />
-            ) : !status ? (
-              <Skeleton className="h-60 w-full rounded-lg" />
-            ) : (
-              <div className="flex flex-1 flex-col divide-y divide-border/70 overflow-hidden rounded-lg border bg-card">
-                {serviceRows.map((svc) => {
-                  const Icon = svc.icon;
-                  return (
-                    <div
-                      key={svc.id}
-                      className="flex flex-1 flex-col justify-center gap-2 px-4 py-3.5 sm:px-5"
-                    >
-                      <div className="@container/service flex flex-wrap items-start justify-between gap-x-3 gap-y-2 sm:items-center">
-                        <div className="flex min-w-0 flex-1 items-start gap-3 @max-[15rem]/service:basis-full">
-                          <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted/70 text-muted-foreground @max-[15rem]/service:hidden">
-                            <Icon className="size-4" aria-hidden="true" />
-                          </span>
-                          <div className="flex min-w-0 flex-col gap-1">
-                            <span className="text-sm font-medium text-foreground">{svc.name}</span>
-                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-muted-foreground tabular-nums sm:gap-x-1.5">
-                              {svc.summaryItems.map((part, partIdx) => (
-                                <span
-                                  key={`${svc.id}-p-${partIdx}`}
-                                  className="inline-flex max-w-full items-center gap-1.5"
-                                >
-                                  {partIdx > 0 && (
-                                    <span aria-hidden="true" className="hidden text-muted-foreground/50 sm:inline">
-                                      ·
-                                    </span>
-                                  )}
-                                  <span>{part}</span>
-                                </span>
-                              ))}
-                              {svc.link && (
-                                <span className="hidden items-center gap-1.5 sm:inline-flex">
-                                  <span
-                                    aria-hidden="true"
-                                    className="size-0.5 shrink-0 rounded-full bg-muted-foreground/60"
-                                  />
-                                  <Link
-                                    to={svc.link.to}
-                                    className="whitespace-nowrap text-foreground/80 underline-offset-4 hover:text-foreground hover:underline"
-                                  >
-                                    {svc.link.label}
-                                  </Link>
-                                </span>
-                              )}
-                            </div>
+      <div className="grid grid-cols-1 items-start gap-6 @5xl/main:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] @5xl/main:grid-rows-[auto_1fr]">
+        <SectionBlock title="后台服务状态">
+          {!status && statusError ? (
+            <ErrorState error={statusError} onRetry={refetchStatus} />
+          ) : !status ? (
+            <Skeleton className="h-60 w-full rounded-lg" />
+          ) : (
+            <div className="divide-y divide-border/70 overflow-hidden rounded-lg border bg-card">
+              {serviceRows.map((svc) => {
+                const Icon = svc.icon;
+                return (
+                  <div
+                    key={svc.id}
+                    className="flex flex-col gap-2 px-4 py-3.5 sm:px-5"
+                  >
+                    <div className="@container/service flex flex-wrap items-start justify-between gap-x-3 gap-y-2 sm:items-center">
+                      <div className="flex min-w-0 flex-1 items-start gap-3 @max-[15rem]/service:basis-full">
+                        <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted/70 text-muted-foreground @max-[15rem]/service:hidden">
+                          <Icon className="size-4" aria-hidden="true" />
+                        </span>
+                        <div className="flex min-w-0 flex-col gap-1">
+                          <span className="text-sm font-medium text-foreground">{svc.name}</span>
+                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-muted-foreground tabular-nums sm:gap-x-1.5">
+                            {svc.summaryItems.map((part, partIdx) => (
+                              <span
+                                key={`${svc.id}-p-${partIdx}`}
+                                className="inline-flex max-w-full items-center gap-1.5"
+                              >
+                                {partIdx > 0 && (
+                                  <span aria-hidden="true" className="hidden text-muted-foreground/50 sm:inline">
+                                    ·
+                                  </span>
+                                )}
+                                <span>{part}</span>
+                              </span>
+                            ))}
                             {svc.link && (
-                              <div className="pt-0.5 sm:hidden">
+                              <span className="hidden items-center gap-1.5 sm:inline-flex">
+                                <span
+                                  aria-hidden="true"
+                                  className="size-0.5 shrink-0 rounded-full bg-muted-foreground/60"
+                                />
                                 <Link
                                   to={svc.link.to}
-                                  className="inline-flex items-center gap-0.5 text-xs font-medium text-foreground/85 underline decoration-border underline-offset-4 hover:text-foreground hover:decoration-foreground/50"
+                                  className="whitespace-nowrap text-foreground/80 underline-offset-4 hover:text-foreground hover:underline"
                                 >
                                   {svc.link.label}
                                 </Link>
-                              </div>
+                              </span>
                             )}
                           </div>
-                        </div>
-                        <StatusPill spec={svc.meta} size="xs" className="shrink-0" />
-                      </div>
-                      {svc.error && (
-                        <p
-                          className={cn(
-                            "rounded-md px-2.5 py-1.5 text-xs wrap-anywhere sm:ml-11",
-                            svc.meta.tone === "warning"
-                              ? "bg-warning/45 text-warning-foreground"
-                              : "bg-danger/45 text-danger-foreground",
+                          {svc.link && (
+                            <div className="pt-0.5 sm:hidden">
+                              <Link
+                                to={svc.link.to}
+                                className="inline-flex items-center gap-0.5 text-xs font-medium text-foreground/85 underline decoration-border underline-offset-4 hover:text-foreground hover:decoration-foreground/50"
+                              >
+                                {svc.link.label}
+                              </Link>
+                            </div>
                           )}
-                        >
-                          {svc.error}
-                        </p>
-                      )}
+                        </div>
+                      </div>
+                      <StatusPill spec={svc.meta} size="xs" className="shrink-0" />
                     </div>
-                  );
-                })}
-              </div>
-            )}
-          </SectionBlock>
-        </div>
-
-        <div className="flex min-w-0 flex-col @5xl/main:col-span-4">
-          <SectionBlock title="版本与更新" className="flex-1">
-            <div className="flex flex-1 flex-col gap-3.5 rounded-lg border bg-card p-4 sm:p-5">
-              <div className="flex min-w-0 flex-col gap-0.5">
-                <span className="text-xs text-muted-foreground">当前版本</span>
-                <span className="font-mono text-lg font-semibold tracking-tight text-foreground wrap-anywhere tabular-nums">
-                  {official?.current_version ?? status?.version ?? "—"}
-                </span>
-              </div>
-
-              {officialUpdateQuery.error && (
-                <p role="alert" className="wrap-anywhere text-xs text-destructive">
-                  刷新版本信息失败。{officialUpdateQuery.error.message}{official && " 下方是上次检查结果。"}
-                </p>
-              )}
-              {officialUpdateQuery.isPending ? (
-                <p role="status" className="text-xs text-muted-foreground">正在检查{updateChannel === "stable" ? "正式版" : "预发布版"}…</p>
-              ) : official?.status === "disabled" ? (
-                <p className="rounded-lg bg-muted/45 px-3 py-2 text-xs text-muted-foreground">
-                  {OFFICIAL_UPDATE_DISABLED_LABEL[official.reason] ?? official.reason}
-                </p>
-              ) : official ? (
-                <OfficialRelease
-                  key={updateChannel}
-                  release={official}
-                  canUpgrade={!restoreHold && !refreshingStatus && !officialUpdateQuery.isFetching && !officialUpdateQuery.isError}
-                />
-              ) : null}
-
-              <div className="mt-auto flex items-center justify-between gap-2 border-t border-border/60 pt-3 text-xs text-muted-foreground">
-                <span>更新通道</span>
-                <ToggleGroup
-                  value={[updateChannel]}
-                  onValueChange={(vals) => {
-                    const next = vals[0];
-                    if (next === "stable" || next === "prerelease") setUpdateChannel(next);
-                  }}
-                  variant="outline"
-                  size="sm"
-                  spacing={0}
-                  aria-label="切换更新通道"
-                >
-                  <ToggleGroupItem value="stable" className="h-6 px-2 text-[11px]">
-                    稳定版
-                  </ToggleGroupItem>
-                  <ToggleGroupItem value="prerelease" className="h-6 px-2 text-[11px]">
-                    预览版
-                  </ToggleGroupItem>
-                </ToggleGroup>
-              </div>
-            </div>
-          </SectionBlock>
-        </div>
-      </div>
-
-      {/* Bottom data management: 备份文件 */}
-      <SectionBlock
-        title={backupsQuery.data ? `备份文件 · ${count(backupItems.length)}` : "备份文件"}
-        className="pt-1"
-        action={
-          !demoReadOnly && !restoreHold ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={maintenanceActionBusy}
-              onClick={() => setBackupConfirmOpen(true)}
-            >
-              {maintenanceActionBusy ? (
-                <Spinner data-icon="inline-start" aria-hidden="true" />
-              ) : (
-                <DatabaseBackupIcon data-icon="inline-start" aria-hidden="true" />
-              )}
-              立即备份
-            </Button>
-          ) : undefined
-        }
-      >
-        {backupsQuery.error && (
-          <ErrorState error={backupsQuery.error} onRetry={() => void backupsQuery.refetch()} />
-        )}
-        {(!backupsQuery.error || backupItems.length > 0) && (
-          <DataTable
-            tableLabel="备份文件列表"
-            rows={backupItems}
-            columns={backupCols}
-            getRowId={(f) => f.name}
-            loading={backupsQuery.isPending && !restoreHold}
-            footerSummary={
-              backupItems.length > 0 ? (
-                <span className="tabular-nums">共占用 {formatBytes(backupTotalBytes)}</span>
-              ) : undefined
-            }
-            emptyTitle="暂无备份文件"
-            emptyDescription="可点击「立即备份」创建第一份备份。"
-            renderMobileCard={(f) => (
-              <div className="flex flex-col gap-1.5 text-xs text-muted-foreground tabular-nums">
-                <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
-                  <span className="font-medium text-foreground" title="北京时间">{preciseDateTime(f.created_at)}</span>
-                  <span>{formatBytes(f.size_bytes)}</span>
-                </div>
-                <Disclosure
-                  label="文件信息"
-                  hint={f.safety_backup && <Badge variant="secondary" className="h-5 text-xs">安全快照</Badge>}
-                >
-                  <div className="flex flex-col items-start gap-2">
-                    <span>文件名</span>
-                    <CopyText value={f.name} label="复制备份文件名" wrap />
-                    {f.sha256 && (
-                      <>
-                        <span>SHA-256</span>
-                        <CopyText value={f.sha256} label="复制 SHA-256" wrap />
-                      </>
+                    {svc.error && (
+                      <p
+                        className={cn(
+                          "rounded-md px-2.5 py-1.5 text-xs wrap-anywhere sm:ml-11",
+                          svc.meta.tone === "warning"
+                            ? "bg-warning/45 text-warning-foreground"
+                            : "bg-danger/45 text-danger-foreground",
+                        )}
+                      >
+                        {svc.error}
+                      </p>
                     )}
                   </div>
-                </Disclosure>
-                {restoreUnavailable(f) && <span className="text-warning-foreground">{restoreUnavailable(f)}</span>}
-              </div>
+                );
+              })}
+            </div>
+          )}
+        </SectionBlock>
+
+        <SectionBlock title="版本与更新" className="@5xl/main:row-span-2">
+          <div className="flex flex-col gap-3.5 rounded-lg border bg-card p-4 sm:p-5">
+            <div className="flex min-w-0 flex-col gap-0.5">
+              <span className="text-xs text-muted-foreground">当前版本</span>
+              <span className="font-mono text-lg font-semibold tracking-tight text-foreground wrap-anywhere tabular-nums">
+                {official?.current_version ?? status?.version ?? "—"}
+              </span>
+            </div>
+
+            {officialUpdateQuery.error && (
+              <p role="alert" className="wrap-anywhere text-xs text-destructive">
+                刷新版本信息失败。{officialUpdateQuery.error.message}{official && " 下方是上次检查结果。"}
+              </p>
             )}
-            renderMobileActions={(f) => (
-              <div className="flex flex-wrap items-center gap-1.5 px-3 pb-3">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  disabled={!f.sha256 || downloadingBackup === f.name}
-                  onClick={() => void handleDownloadBackup(f)}
-                >
-                  {downloadingBackup === f.name ? (
-                    <Spinner data-icon="inline-start" aria-hidden="true" />
-                  ) : (
-                    <DownloadIcon data-icon="inline-start" aria-hidden="true" />
-                  )}
-                  下载
-                </Button>
-                {!demoReadOnly && !restoreHold && (
-                  <>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="xs"
-                      disabled={Boolean(restoreUnavailable(f)) || maintenanceActionBusy}
-                      onClick={() => setRestoreTarget(f)}
-                    >
-                      <RotateCcwIcon data-icon="inline-start" aria-hidden="true" />
-                      恢复
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      className="ml-auto text-danger-foreground hover:bg-danger/50 hover:text-danger-foreground"
-                      disabled={!f.sha256 || maintenanceActionBusy}
-                      onClick={() => setDeleteBackupTarget(f)}
-                    >
-                      <Trash2Icon data-icon="inline-start" aria-hidden="true" />
-                      删除
-                    </Button>
-                  </>
+            {officialUpdateQuery.isPending ? (
+              <p role="status" className="text-xs text-muted-foreground">正在检查{updateChannel === "stable" ? "正式版" : "预发布版"}…</p>
+            ) : official?.status === "disabled" ? (
+              <p className="rounded-lg bg-muted/45 px-3 py-2 text-xs text-muted-foreground">
+                {OFFICIAL_UPDATE_DISABLED_LABEL[official.reason] ?? official.reason}
+              </p>
+            ) : official ? (
+              <OfficialRelease
+                key={updateChannel}
+                release={official}
+                canUpgrade={!restoreHold && !refreshingStatus && !officialUpdateQuery.isFetching && !officialUpdateQuery.isError}
+              />
+            ) : null}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3 text-xs text-muted-foreground">
+              <span>更新通道</span>
+              <ToggleGroup
+                value={[updateChannel]}
+                onValueChange={(vals) => {
+                  const next = vals[0];
+                  if (next === "stable" || next === "prerelease") setUpdateChannel(next);
+                }}
+                variant="outline"
+                size="sm"
+                spacing={0}
+                aria-label="切换更新通道"
+              >
+                <ToggleGroupItem value="stable" className="h-6 px-2 text-[11px]">
+                  稳定版
+                </ToggleGroupItem>
+                <ToggleGroupItem value="prerelease" className="h-6 px-2 text-[11px]">
+                  预览版
+                </ToggleGroupItem>
+              </ToggleGroup>
+            </div>
+          </div>
+        </SectionBlock>
+
+        <SectionBlock
+          title={backupsQuery.data ? `备份文件 · ${count(backupItems.length)}` : "备份文件"}
+          action={
+            canCreateBackup ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={maintenanceActionBusy}
+                onClick={() => setBackupConfirmOpen(true)}
+              >
+                {maintenanceActionBusy ? (
+                  <Spinner data-icon="inline-start" aria-hidden="true" />
+                ) : (
+                  <DatabaseBackupIcon data-icon="inline-start" aria-hidden="true" />
                 )}
-              </div>
-            )}
-          />
-        )}
-      </SectionBlock>
+                立即备份
+              </Button>
+            ) : undefined
+          }
+        >
+          {backupsQuery.error && (
+            <ErrorState error={backupsQuery.error} onRetry={() => void backupsQuery.refetch()} />
+          )}
+          {(!backupsQuery.error || backupItems.length > 0) && (
+            <DataTable
+              tableLabel="备份文件列表"
+              rows={backupItems}
+              columns={backupCols}
+              getRowId={(f) => f.name}
+              loading={backupsQuery.isPending && !restoreHold}
+              footerSummary={
+                backupItems.length > 0 ? (
+                  <span className="tabular-nums">共占用 {formatBytes(backupTotalBytes)}</span>
+                ) : undefined
+              }
+              emptyTitle={demoReadOnly ? "演示环境暂无备份" : "暂无备份文件"}
+              emptyDescription={canCreateBackup ? "点击「立即备份」创建第一份备份。" :
+                restoreHold ? "恢复完成后可查看和创建备份。" : undefined}
+              renderMobileCard={(f) => (
+                <div className="flex flex-col gap-1.5 text-xs text-muted-foreground tabular-nums">
+                  <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+                    <span className="font-medium text-foreground" title="北京时间">{preciseDateTime(f.created_at)}</span>
+                    <span>{formatBytes(f.size_bytes)}</span>
+                  </div>
+                  <Disclosure
+                    label="文件信息"
+                    hint={f.safety_backup && <Badge variant="secondary" className="h-5 text-xs">安全快照</Badge>}
+                  >
+                    <div className="flex flex-col items-start gap-2">
+                      <span>文件名</span>
+                      <CopyText value={f.name} label="复制备份文件名" wrap />
+                      {f.sha256 && (
+                        <>
+                          <span>SHA-256</span>
+                          <CopyText value={f.sha256} label="复制 SHA-256" wrap />
+                        </>
+                      )}
+                    </div>
+                  </Disclosure>
+                  {restoreUnavailable(f) && <span className="text-warning-foreground">{restoreUnavailable(f)}</span>}
+                </div>
+              )}
+              renderMobileActions={(f) => (
+                <div className="flex flex-wrap items-center gap-1.5 px-3 pb-3">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={!f.sha256 || downloadingBackup === f.name}
+                    onClick={() => void handleDownloadBackup(f)}
+                  >
+                    {downloadingBackup === f.name ? (
+                      <Spinner data-icon="inline-start" aria-hidden="true" />
+                    ) : (
+                      <DownloadIcon data-icon="inline-start" aria-hidden="true" />
+                    )}
+                    下载
+                  </Button>
+                  {!demoReadOnly && !restoreHold && (
+                    <>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        disabled={Boolean(restoreUnavailable(f)) || maintenanceActionBusy}
+                        onClick={() => setRestoreTarget(f)}
+                      >
+                        <RotateCcwIcon data-icon="inline-start" aria-hidden="true" />
+                        恢复
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        className="ml-auto text-danger-foreground hover:bg-danger/50 hover:text-danger-foreground"
+                        disabled={!f.sha256 || maintenanceActionBusy}
+                        onClick={() => setDeleteBackupTarget(f)}
+                      >
+                        <Trash2Icon data-icon="inline-start" aria-hidden="true" />
+                        删除
+                      </Button>
+                    </>
+                  )}
+                </div>
+              )}
+            />
+          )}
+        </SectionBlock>
+      </div>
 
       <ConfirmDialog
         open={backupConfirmOpen}
