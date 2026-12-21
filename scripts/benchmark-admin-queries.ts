@@ -228,7 +228,7 @@ await withHttpFixture(async (f) => {
   }
   if (count <= 10000) {
     const start = performance.now();
-    const csv = exportOrders(f.database, {created_from:date,created_to:date}, f.baseTime);
+    const csv = await exportOrders(f.database, {created_from:date,created_to:date}, f.baseTime);
     const returned = csv.split("\r\n").length - 2;
     assert.equal(returned, count);
     rows.push({resource:"orders/export",query:dateQuery,firstMs:Number((performance.now()-start).toFixed(3)),nextMs:null,returned});

@@ -3479,6 +3479,7 @@ export type ExportAdministratorOrdersErrors = {
     401: ErrorEnvelope;
     403: ErrorEnvelope;
     422: ErrorEnvelope;
+    429: ErrorEnvelope;
     503: ErrorEnvelope;
 };
 export type ExportAdministratorOrdersError = ExportAdministratorOrdersErrors[keyof ExportAdministratorOrdersErrors];
@@ -5391,6 +5392,7 @@ export type SiteExportAdministratorOrdersErrors = {
     404: ErrorEnvelope;
     409: ErrorEnvelope;
     422: ErrorEnvelope;
+    429: ErrorEnvelope;
     503: ErrorEnvelope;
 };
 export type SiteExportAdministratorOrdersError = SiteExportAdministratorOrdersErrors[keyof SiteExportAdministratorOrdersErrors];

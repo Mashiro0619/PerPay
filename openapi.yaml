@@ -2373,6 +2373,7 @@ paths:
         '401': { $ref: '#/components/responses/AdminUnauthorized' }
         '403': { $ref: '#/components/responses/FinancialWriteForbidden' }
         '422': { $ref: '#/components/responses/ValidationFailed' }
+        '429': { $ref: '#/components/responses/AdminRateLimited' }
         '503': { $ref: '#/components/responses/Unavailable' }
   /api/admin/v1/orders:
     get:
@@ -6660,6 +6661,8 @@ paths:
                 $ref: "#/components/schemas/ErrorEnvelope"
         "422":
           $ref: "#/components/responses/ValidationFailed"
+        "429":
+          $ref: "#/components/responses/AdminRateLimited"
         "503":
           $ref: "#/components/responses/Unavailable"
   /api/admin/v1/sites/{clientId}/test-payments:

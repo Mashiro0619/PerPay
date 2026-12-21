@@ -1329,7 +1329,8 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     requireCsrf(context, dependencies.identity, dependencies.config.secureCookies);
     const input = await readJson(context, orderExportSchema, MAX_JSON_BODY_BYTES);
     requireCurrentSession(context, dependencies.identity);
-    const csv = exportOrders(dependencies.database, input, dependencies.clock?.() ?? Date.now());
+    const csv = await exportOrders(dependencies.database, input, dependencies.clock?.() ?? Date.now(), context.req.raw.signal);
+    requireCurrentSession(context, dependencies.identity);
     const exportSiteIds = normalizeSiteClientIds(input.api_client_id, input.api_client_ids);
     dependencies.database.write(connection => appendAuditEvent(connection, {
       occurredAt: dependencies.clock?.() ?? Date.now(), actorType: "ADMIN", actorId: context.get("adminSession").session.username,
@@ -2710,7 +2711,8 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     }
     if (error instanceof SearchBusyError) {
       context.header("retry-after", "1");
-      return errorResponse(context, 429, "api_rate_limited", "搜索繁忙，请稍后重试");
+      return errorResponse(context, 429, "api_rate_limited",
+        context.req.path.endsWith("/orders/export") ? "导出繁忙，请稍后重试" : "搜索繁忙，请稍后重试");
     }
     if (error instanceof ListQueryError) return errorResponse(context, 422, "validation_failed", error.message);
     if (error instanceof HttpApiError) {
