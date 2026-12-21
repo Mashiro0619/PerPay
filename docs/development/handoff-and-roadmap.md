@@ -1,6 +1,8 @@
 <!-- SPDX-License-Identifier: MIT -->
 
-# 1.2.0 开发清单与 2.0.0 路线图
+# 1.2.1 补丁与 2.0.0 路线图
+
+**1.2.1**　[补丁说明](../releases/v1.2.1.md)和[发布流程](https://github.com/Mashiro0619/PerPay/actions/workflows/release.yml?query=branch%3Av1.2.1)。基于已合并 #15 的 `e0b55ccb`，继续使用 v54。单笔查单的重复字段例外仅适用于完整一致的两份 V1 查单参数。验证时要覆盖表单、网址、分开传参及冲突拒绝，并核对原价、商户身份和订单归属。
 
 **[1.2.0 发布验收](#发布验收)**　开发分支已通过 Windows 回归和 Linux 双架构手动验收。正式版本以 [v1.2.0 发布流程](https://github.com/Mashiro0619/PerPay/actions/workflows/release.yml?query=branch%3Av1.2.0)的提交、镜像摘要和[公开附件](https://github.com/Mashiro0619/PerPay/releases/tag/v1.2.0)为准。
 
