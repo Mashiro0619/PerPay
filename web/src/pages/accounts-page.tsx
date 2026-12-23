@@ -352,6 +352,11 @@ export function AccountsPage() {
                                 待启用新密钥
                               </Badge>
                             )}
+                            {(acc.fixed_amount_codes?.length ?? 0) > 0 && (
+                              <Badge variant="secondary" className="h-5 text-[11px] font-normal tabular-nums">
+                                {acc.fixed_amount_codes.length} 个固额码
+                              </Badge>
+                            )}
                           </div>
                           <div className="text-xs text-muted-foreground">
                             {acc.app_id ? (

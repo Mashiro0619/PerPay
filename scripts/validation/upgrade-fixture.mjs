@@ -30,6 +30,7 @@ const TABLES = ["admin_identity", "alipay_accounts", "alipay_account_generations
   "payment_matches", "match_candidates", "financial_exceptions", "ledger_transactions", "ledger_postings",
   "outbox_events", "webhook_targets", "webhook_deliveries", "webhook_attempts"];
 const EPAY_TABLES = ["epay_sites", "epay_credentials", "epay_orders"];
+const V56_TABLES = ["alipay_account_fixed_codes"];
 
 function requireCondition(condition, code) { if (!condition) throw new Error(code); }
 function canonical(value) {
@@ -224,7 +225,7 @@ export function captureSnapshot(database, fixture, imageVersion) {
   return database.read(db => {
     const schemaVersion = Number(db.prepare("SELECT MAX(version) AS value FROM schema_migrations").get().value);
     const tables = {};
-    for (const table of [...TABLES, ...(schemaVersion >= 41 ? EPAY_TABLES : [])]) {
+    for (const table of [...TABLES, ...(schemaVersion >= 41 ? EPAY_TABLES : []), ...(schemaVersion >= 56 ? V56_TABLES : [])]) {
       const columns = db.prepare(`PRAGMA table_info(${quote(table)})`).all();
       requireCondition(columns.length > 0, "snapshot_table_missing:" + table);
       const primary = columns.filter(column => Number(column.pk) > 0).sort((left, right) => Number(left.pk) - Number(right.pk)).map(column => String(column.name));
@@ -310,9 +311,12 @@ export async function verifyBusinessData({ modules: m, database, config, fixture
   const settingsStore = new m.RuntimeSettingsStore(database, config.masterKey); settingsStore.initialize();
   requireCondition(database.integrityCheck().ok, "database_integrity_failed");
   let initializedEpaySites = 0;
-  requireCondition(baseline.schemaVersion === expectedSchema || (baseline.schemaVersion === 54 && expectedSchema === 55),
+  requireCondition(
+    baseline.schemaVersion === expectedSchema ||
+      (baseline.schemaVersion === 54 && (expectedSchema === 55 || expectedSchema === 56)) ||
+      (baseline.schemaVersion === 55 && expectedSchema === 56),
     "unsupported_upgrade_path");
-  const exchanging = baseline.schemaVersion === 54 && expectedSchema === 55;
+  const exchanging = baseline.schemaVersion === 54 && expectedSchema >= 55;
   const preservedRows = database.read(db => {
     if (baseline.observationHistory !== undefined) {
       requireCondition(digest(captureObservationHistory(db, baseline.observationHistory.count)) === digest(baseline.observationHistory), "historical_observations_changed");
@@ -320,7 +324,7 @@ export async function verifyBusinessData({ modules: m, database, config, fixture
     requireCondition(Number(db.prepare("SELECT MAX(version) AS value FROM schema_migrations").get().value) === expectedSchema, "unexpected_verified_schema");
     let checked = 0;
     for (const [table, saved] of Object.entries(baseline.tables)) {
-      requireCondition(TABLES.includes(table) || EPAY_TABLES.includes(table), "unknown_snapshot_table");
+      requireCondition(TABLES.includes(table) || EPAY_TABLES.includes(table) || V56_TABLES.includes(table), "unknown_snapshot_table");
       const currentColumns = new Set(db.prepare(`PRAGMA table_info(${quote(table)})`).all().map(column => String(column.name)));
       const selectableColumns = saved.columns;
       requireCondition(selectableColumns.every(column => currentColumns.has(column)), "preserved_column_missing:" + table);
@@ -435,7 +439,7 @@ async function verifyHistoricalReplay(m, database, sites, fixture) {
 }
 
 export async function advanceBusinessData({ modules: m, database, config, fixture }) {
-  requireCondition(m.DATABASE_COMPATIBILITY.maximum === 55, "advance_requires_candidate_schema");
+  requireCondition(m.DATABASE_COMPATIBILITY.maximum === 56, "advance_requires_candidate_schema");
   const settingsStore = new m.RuntimeSettingsStore(database, config.masterKey); settingsStore.initialize();
   const settings = new m.RuntimeSettingsService({ store: settingsStore, verifyProviderApplicationKey: async () => { throw new Error("no_external_verification"); } });
   const sites = settingsStore.siteStore(), accounts = settingsStore.accountStore();
@@ -572,7 +576,7 @@ export async function runUpgradeFixture(arguments_ = process.argv.slice(2), envi
     requireCondition((flags.length === 2 || flags.length === 3 && labelFlag) && schemaFlag && checkpointFlag, "verify_requires_schema_and_checkpoint");
     requireCondition(m.DATABASE_COMPATIBILITY.maximum === expectedSchema, "verification_image_schema_mismatch");
   }
-  if (mode === "advance") requireCondition(flags.length === 0 && m.DATABASE_COMPATIBILITY.maximum === 55, "advance_requires_candidate_schema");
+  if (mode === "advance") requireCondition(flags.length === 0 && m.DATABASE_COMPATIBILITY.maximum === 56, "advance_requires_candidate_schema");
   if (mode === "http-verify") requireCondition(flags.length === 1 && checkpointFlag, "http_verify_requires_checkpoint");
   const config = m.loadConfig(environment);
   requireCondition(config.databasePath === "/data/perpay.sqlite3", "unexpected_database_path");

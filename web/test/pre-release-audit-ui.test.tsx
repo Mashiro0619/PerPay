@@ -966,6 +966,7 @@ describe("pre-release audit UI regressions", () => {
         environment: "PRODUCTION",
         app_id: "20260001",
         code_payload: "https://qr.alipay.com/acc-sync-1",
+        fixed_amount_codes: [],
         platform_public_key: null,
         application_public_key: null,
         pending_application_key: null,

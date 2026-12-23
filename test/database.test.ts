@@ -296,7 +296,7 @@ describe("AppDatabase", () => {
         assert.equal(upgraded.integrityCheck().ok, true);
         assert.equal(
           upgraded.read((connection) => Number((connection.prepare("SELECT max(version) AS version FROM schema_migrations").get() as { version: bigint }).version)),
-          55,
+          56,
         );
       } finally {
         upgraded.close();

@@ -14,18 +14,62 @@ import {
 } from "../settings/model.ts";
 import { SettingsError, type SettingsAuditContext } from "../settings/store.ts";
 import { SettingsFieldError } from "../settings/validation.ts";
-import { ALIPAY_ACCOUNT_GENERATION_PREFIX, AlipayAccountError, alipayAccountIdSchema, assertProductionAlipayEnvironment, type AlipayAccountSnapshot, type AlipayAccountView } from "./model.ts";
+import { ALIPAY_ACCOUNT_GENERATION_PREFIX, AlipayAccountError, alipayAccountIdSchema, assertProductionAlipayEnvironment, type AlipayAccountSnapshot, type AlipayAccountView, type AlipayFixedAmountCode } from "./model.ts";
 import { collectionCodeError, collectionCodeId } from "../shared/collection-code.ts";
 import { verifyAlipayAccountSecrets } from "./integrity.ts";
 
 type Int = number | bigint;
-const ACCOUNT_AUDIT_FIELDS = ["name", "enabled", "code_payload", "environment", "app_id", "deleted", "private_key", "public_key", "pending_private_key"];
+const ACCOUNT_AUDIT_FIELDS = ["name", "enabled", "code_payload", "environment", "app_id", "deleted", "private_key", "public_key", "pending_private_key", "fixed_amount_code_amounts"];
 const accountAuditSnapshots = new AsyncLocalStorage<{ connection: DatabaseSync; before: Record<string, unknown> }>();
+function hasFixedCodesTable(db: DatabaseSync): boolean {
+  return db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'alipay_account_fixed_codes'").get() !== undefined;
+}
+function normalizeFixedAmountCodes(codes: readonly AlipayFixedAmountCode[]): AlipayFixedAmountCode[] {
+  return [...codes]
+    .sort((left, right) => left.amount_cents - right.amount_cents)
+    .map(code => ({ amount_cents: code.amount_cents, code_payload: code.code_payload }));
+}
+function readFixedAmountCodes(db: DatabaseSync, accountId: string): AlipayFixedAmountCode[] {
+  if (!hasFixedCodesTable(db)) return [];
+  const rows = db.prepare("SELECT amount_cents, code_payload FROM alipay_account_fixed_codes WHERE account_id = ? ORDER BY amount_cents, code_payload").all(accountId) as Array<{ amount_cents: Int; code_payload: string }>;
+  return rows.map(row => ({ amount_cents: Number(row.amount_cents), code_payload: row.code_payload }));
+}
+function fixedCodeFingerprint(amountCents: number, codePayload: string): string {
+  return createHash("sha256").update(`${amountCents}\0${codePayload}`, "utf8").digest("hex").slice(0, 16);
+}
+function fixedCodeDigest(codes: readonly AlipayFixedAmountCode[]): string {
+  const hash = createHash("sha256");
+  for (const code of codes) hash.update(`${code.amount_cents}\0${code.code_payload}\n`, "utf8");
+  return hash.digest("hex").slice(0, 16);
+}
+function readFixedCodeAmountsSummary(db: DatabaseSync, accountId: string): {
+  readonly count: number;
+  readonly amounts: readonly number[];
+  readonly fingerprints: readonly string[];
+  readonly digest: string;
+} {
+  if (!hasFixedCodesTable(db)) return { count: 0, amounts: [], fingerprints: [], digest: fixedCodeDigest([]) };
+  const rows = db.prepare("SELECT amount_cents, code_payload FROM alipay_account_fixed_codes WHERE account_id = ? ORDER BY amount_cents, code_payload").all(accountId) as Array<{ amount_cents: Int; code_payload: string }>;
+  const codes = rows.map(row => ({ amount_cents: Number(row.amount_cents), code_payload: row.code_payload }));
+  return {
+    count: codes.length,
+    amounts: codes.map(code => code.amount_cents),
+    fingerprints: codes.map(code => fixedCodeFingerprint(code.amount_cents, code.code_payload)),
+    digest: fixedCodeDigest(codes),
+  };
+}
+function sameFixedAmountCodes(left: readonly AlipayFixedAmountCode[], right: readonly AlipayFixedAmountCode[]): boolean {
+  return left.length === right.length && left.every((code, index) => {
+    const other = right[index];
+    return other !== undefined && other.amount_cents === code.amount_cents && other.code_payload === code.code_payload;
+  });
+}
 function accountAuditView(db: DatabaseSync, id: string): Record<string, unknown> {
   const row = db.prepare("SELECT name, enabled, code_payload, environment, app_id, deleted_at FROM alipay_accounts WHERE account_id = ?").get(id);
   if (!row) return {};
   const view: Record<string, unknown> = { name: row.name, enabled: Number(row.enabled) === 1, code_payload: row.code_payload,
-    environment: row.environment, app_id: row.app_id, deleted: row.deleted_at !== null, private_key: null, public_key: null, pending_private_key: null };
+    environment: row.environment, app_id: row.app_id, deleted: row.deleted_at !== null, private_key: null, public_key: null,
+    pending_private_key: null, fixed_amount_code_amounts: readFixedCodeAmountsSummary(db, id) };
   for (const entry of db.prepare("SELECT secret_name, secret_fingerprint FROM alipay_account_secrets WHERE account_id = ?").all(id)) {
     if (entry.secret_name === "private_key" || entry.secret_name === "public_key") view[entry.secret_name] = entry.secret_fingerprint;
   }
@@ -47,6 +91,7 @@ interface PrefetchedSnapshotData {
   readonly privateRow: SecretRow | null;
   readonly publicRow: SecretRow | null;
   readonly pendingRow: ChangeRow | null;
+  readonly fixedAmountCodes?: readonly AlipayFixedAmountCode[] | undefined;
 }
 
 interface PrefetchedViewData {
@@ -63,6 +108,7 @@ interface ChangeRow {
 export interface AccountWrite {
   readonly name:string;readonly enabled:boolean;readonly code_payload:string|null;readonly environment:"PRODUCTION"|"SANDBOX";
   readonly app_id:string|null;readonly platform_public_key?:string|null|undefined;readonly private_key?:string|undefined;
+  readonly fixed_amount_codes?:readonly AlipayFixedAmountCode[]|undefined;
 }
 function encrypted(row: Pick<SecretRow,"cipher_version"|"nonce"|"ciphertext"|"authentication_tag">):EncryptedSecret {
   return {cipherVersion:Number(row.cipher_version) as 1,nonce:Buffer.from(row.nonce),ciphertext:Buffer.from(row.ciphertext),authenticationTag:Buffer.from(row.authentication_tag)};
@@ -119,7 +165,7 @@ export class AlipayAccountStore {
       const rows = db.prepare("SELECT * FROM alipay_accounts WHERE deleted_at IS NULL ORDER BY created_at,account_id").all() as unknown as AccountRow[];
       if (rows.length === 0) return [];
       const timing = this.#timing(db);
-      const { secretsByAccount, pendingByAccount } = this.#bulkSnapshotMetadata(db);
+      const { secretsByAccount, pendingByAccount, fixedCodesByAccount } = this.#bulkSnapshotMetadata(db);
       return rows.map(row => {
         const secrets = secretsByAccount.get(row.account_id);
         return this.#snapshot(db, row, {
@@ -127,6 +173,7 @@ export class AlipayAccountStore {
           privateRow: secrets?.privateRow ?? null,
           publicRow: secrets?.publicRow ?? null,
           pendingRow: pendingByAccount.get(row.account_id) ?? null,
+          fixedAmountCodes: fixedCodesByAccount.get(row.account_id) ?? [],
         });
       });
     });
@@ -160,7 +207,7 @@ export class AlipayAccountStore {
       const rows = db.prepare("SELECT * FROM alipay_accounts WHERE deleted_at IS NULL ORDER BY created_at,account_id").all() as unknown as AccountRow[];
       if (rows.length === 0) return [];
       const timing = this.#timing(db);
-      const { secretsByAccount, pendingByAccount } = this.#bulkSnapshotMetadata(db);
+      const { secretsByAccount, pendingByAccount, fixedCodesByAccount } = this.#bulkSnapshotMetadata(db);
       const viewData = this.#bulkViewMetadata(db);
       return rows.map(row => {
         const secrets = secretsByAccount.get(row.account_id);
@@ -169,6 +216,7 @@ export class AlipayAccountStore {
           privateRow: secrets?.privateRow ?? null,
           publicRow: secrets?.publicRow ?? null,
           pendingRow: pendingByAccount.get(row.account_id) ?? null,
+          fixedAmountCodes: fixedCodesByAccount.get(row.account_id) ?? [],
         });
         return this.#view(db, snapshot, viewData);
       });
@@ -204,6 +252,7 @@ export class AlipayAccountStore {
     const hasHistory = prefetched ? prefetched.accountsWithHistory.has(id) : this.#hasHistory(db,id);
     return {
       id,revision:account.revision,name:account.name,enabled:account.enabled,code_payload:account.codePayload,
+      fixed_amount_codes:account.fixedAmountCodes,
       environment:account.environment,app_id:account.appId,platform_public_key:account.platformPublicKey,
       provider_account_key:account.providerAccountKey,configured:account.configured,
       application_public_key:account.applicationKey?.uploadPublicKey??null,application_key_fingerprint:account.applicationKey?.fingerprint??null,
@@ -217,11 +266,13 @@ export class AlipayAccountStore {
   create(input:AccountWrite & { readonly operation_id?: string | undefined },audit:SettingsAuditContext):AlipayAccountView {
     assertProductionAlipayEnvironment(input.environment);
     const id="alipay_"+(input.operation_id??randomUUID());
+    const fixedCodes=normalizeFixedAmountCodes(input.fixed_amount_codes ?? []);
     // Canonical fields bind retries without retaining another copy of key material.
     const fingerprint=createHash("sha256").update(JSON.stringify({
       name:input.name,enabled:input.enabled,code_payload:input.code_payload,
       environment:input.environment,app_id:input.app_id,
       platform_public_key:input.platform_public_key??null,private_key:input.private_key??null,
+      ...(fixedCodes.length>0?{fixed_amount_codes:fixedCodes}:{}),
     })).digest("hex");
     this.#write(id, db=>{
       if(input.operation_id) {
@@ -240,6 +291,7 @@ export class AlipayAccountStore {
         VALUES (?,0,?,?,?,?,?,?,?,?)`).run(id,input.name,Number(input.enabled),input.code_payload,input.environment,input.app_id,providerKey,now,now);
       if(providerKey)this.#appendGeneration(db,id,providerKey,now);
       this.#saveCredentials(db,id,input,null,now);
+      this.#replaceFixedCodes(db,id,fixedCodes,now);
       this.#snapshot(db,this.#row(db,id));
       this.#audit(db,id,audit,"alipay_account.created",0,{name:input.name,...(input.operation_id?{creation_fingerprint:fingerprint}:{})},now);
     });
@@ -263,6 +315,7 @@ export class AlipayAccountStore {
       );
       if(identityChanged&&providerKey)this.#appendGeneration(db,id,providerKey,now);
       this.#saveCredentials(db,id,input,identityChanged?null:current,now);
+      if(input.fixed_amount_codes!==undefined)this.#replaceFixedCodes(db,id,normalizeFixedAmountCodes(input.fixed_amount_codes),now);
       if(identityChanged&&input.platform_public_key===undefined) db.prepare("DELETE FROM alipay_account_secrets WHERE account_id=? AND secret_name='public_key'").run(id);
       this.#snapshot(db,this.#row(db,id));
       this.#audit(db,id,audit,"alipay_account.updated",revision+1,{name:input.name,enabled:input.enabled},now);
@@ -278,6 +331,7 @@ export class AlipayAccountStore {
       db.prepare(`UPDATE alipay_application_key_changes SET state='DISCARDED',cipher_version=NULL,nonce=NULL,ciphertext=NULL,
         authentication_tag=NULL,finished_revision=?,finished_at=? WHERE account_id=? AND state='PENDING'`).run(revision+1,now,id);
       db.prepare("DELETE FROM alipay_account_secrets WHERE account_id=?").run(id);
+      if(hasFixedCodesTable(db))db.prepare("DELETE FROM alipay_account_fixed_codes WHERE account_id=?").run(id);
       // Profiles and their provider links are immutable, including unused profiles
       // created by runtime initialization. Retain their account/generation owner.
       db.prepare(`UPDATE alipay_accounts SET revision=revision+1,enabled=0,code_payload=NULL,app_id=NULL,
@@ -373,6 +427,7 @@ export class AlipayAccountStore {
   #bulkSnapshotMetadata(db:DatabaseSync): {
     secretsByAccount: Map<string, { privateRow: SecretRow | null; publicRow: SecretRow | null }>;
     pendingByAccount: Map<string, ChangeRow>;
+    fixedCodesByAccount: Map<string, AlipayFixedAmountCode[]>;
   } {
     const secretsByAccount = new Map<string, { privateRow: SecretRow | null; publicRow: SecretRow | null }>();
     const secretRows = db.prepare(
@@ -394,7 +449,21 @@ export class AlipayAccountStore {
     for (const row of pendingRows) {
       pendingByAccount.set(row.account_id, row);
     }
-    return { secretsByAccount, pendingByAccount };
+    const fixedCodesByAccount = new Map<string, AlipayFixedAmountCode[]>();
+    if (hasFixedCodesTable(db)) {
+      const fixedRows = db.prepare(
+        "SELECT account_id, amount_cents, code_payload FROM alipay_account_fixed_codes ORDER BY account_id, amount_cents",
+      ).all() as Array<{ account_id: string; amount_cents: Int; code_payload: string }>;
+      for (const row of fixedRows) {
+        let list = fixedCodesByAccount.get(row.account_id);
+        if (!list) {
+          list = [];
+          fixedCodesByAccount.set(row.account_id, list);
+        }
+        list.push({ amount_cents: Number(row.amount_cents), code_payload: row.code_payload });
+      }
+    }
+    return { secretsByAccount, pendingByAccount, fixedCodesByAccount };
   }
   #bulkViewMetadata(db:DatabaseSync): PrefetchedViewData {
     const sitesByAccount = new Map<string, Array<{ client_id: string; name: string }>>();
@@ -455,6 +524,7 @@ export class AlipayAccountStore {
     const privateRow=prefetched ? prefetched.privateRow : ((db.prepare("SELECT * FROM alipay_account_secrets WHERE account_id=? AND secret_name='private_key'").get(row.account_id) as unknown as SecretRow|undefined)??null);
     const publicRow=prefetched ? prefetched.publicRow : ((db.prepare("SELECT * FROM alipay_account_secrets WHERE account_id=? AND secret_name='public_key'").get(row.account_id) as unknown as SecretRow|undefined)??null);
     const pendingRow=prefetched ? prefetched.pendingRow : ((db.prepare("SELECT * FROM alipay_application_key_changes WHERE account_id=? AND state='PENDING'").get(row.account_id) as unknown as ChangeRow|undefined)??null);
+    const fixedAmountCodes=prefetched?.fixedAmountCodes??readFixedAmountCodes(db,row.account_id);
     const pendingKey=pendingRow?`${pendingRow.change_id}:${pendingRow.new_fingerprint}:${Buffer.from(pendingRow.authentication_tag).toString("hex")}`:"";
     const revision=Number(row.revision);
     const cached=this.#snapshotCache.get(row.account_id);
@@ -466,6 +536,7 @@ export class AlipayAccountStore {
       cached.snapshot.name===row.name &&
       cached.snapshot.enabled===(Number(row.enabled)===1) &&
       cached.snapshot.codePayload===row.code_payload &&
+      sameFixedAmountCodes(cached.snapshot.fixedAmountCodes, fixedAmountCodes) &&
       cached.snapshot.environment===row.environment &&
       cached.snapshot.appId===row.app_id &&
       cached.snapshot.providerAccountKey===row.provider_account_key &&
@@ -481,7 +552,7 @@ export class AlipayAccountStore {
       ...timing,environment:row.environment,appId:row.app_id,privateKey:privateDecoded.pem,publicKey:publicPem,
     }):null;
     const snapshot:AlipayAccountSnapshot={id:row.account_id,revision,name:row.name,enabled:Number(row.enabled)===1,codePayload:row.code_payload,
-      environment:row.environment,appId:row.app_id,platformPublicKey:publicPem,providerAccountKey:row.provider_account_key,provider,
+      fixedAmountCodes,environment:row.environment,appId:row.app_id,platformPublicKey:publicPem,providerAccountKey:row.provider_account_key,provider,
       configured:isProductionProvider(provider)&&row.code_payload!==null&&collectionCodeError(row.code_payload)===null,applicationKey,
       pendingApplicationKey:pendingRow?this.#change(pendingRow):null,
       createdAt:Number(row.created_at),updatedAt:Number(row.updated_at)};
@@ -566,15 +637,55 @@ export class AlipayAccountStore {
     db.prepare("INSERT INTO alipay_account_generations VALUES (?,?,?)").run(key,id,createdAt);
   }
   #advance(db:DatabaseSync,id:string,now:number):void {db.prepare("UPDATE alipay_accounts SET revision=revision+1,updated_at=? WHERE account_id=?").run(now,id);}
+  #replaceFixedCodes(db:DatabaseSync,id:string,codes:readonly AlipayFixedAmountCode[],now:number):void {
+    if(!hasFixedCodesTable(db)) {
+      if(codes.length>0)throw new Error("fixed amount codes require schema v56");
+      return;
+    }
+    db.prepare("DELETE FROM alipay_account_fixed_codes WHERE account_id=?").run(id);
+    const insert=db.prepare(`INSERT INTO alipay_account_fixed_codes(account_id,amount_cents,code_payload,created_at,updated_at)
+      VALUES (?,?,?,?,?)`);
+    for(const code of codes) {
+      const result=insert.run(id,code.amount_cents,code.code_payload,now,now);
+      if(Number(result.changes)!==1)throw new Error("fixed amount code insert changed unexpected rows");
+    }
+  }
   #assertUnique(db:DatabaseSync,id:string,input:AccountWrite):void {
     if(input.app_id&&db.prepare("SELECT 1 FROM alipay_accounts WHERE environment=? AND app_id=? AND account_id!=? AND deleted_at IS NULL").get(input.environment,input.app_id,id)) throw new AlipayAccountError("alipay_account_app_conflict","这个应用已用于另一个支付宝账号，请勿重复添加。");
+    const fixedCodes=input.fixed_amount_codes!==undefined?normalizeFixedAmountCodes(input.fixed_amount_codes):readFixedAmountCodes(db,id);
     const codeId = input.code_payload === null ? null : collectionCodeId(input.code_payload);
-    if (codeId === null) return;
+    const fixedEntries=fixedCodes.map(code=>({amount_cents:code.amount_cents,id:collectionCodeId(code.code_payload)}));
+    if(codeId!==null&&fixedEntries.some(entry=>entry.id===codeId)) {
+      throw new SettingsFieldError("fixed_amount_codes","固定金额收款码不能与通用收款码使用同一个支付宝收款码。");
+    }
+    const seenFixedIds=new Set<string>();
+    for(const entry of fixedEntries) {
+      if(entry.id===null)continue;
+      if(seenFixedIds.has(entry.id))throw new SettingsFieldError("fixed_amount_codes","同一账号内不能重复使用同一个支付宝收款码。");
+      seenFixedIds.add(entry.id);
+    }
     const accounts = db.prepare(`SELECT name, code_payload FROM alipay_accounts
       WHERE environment = ? AND account_id != ? AND deleted_at IS NULL AND code_payload IS NOT NULL`)
       .all(input.environment, id) as Array<{ name: string; code_payload: string }>;
-    const duplicate = accounts.find(account => collectionCodeId(account.code_payload) === codeId);
-    if (duplicate) throw new SettingsFieldError("code_payload", `这个收款码已用于“${duplicate.name}”。更换应用请在该账号中操作。`);
+    const otherFixed=hasFixedCodesTable(db)
+      ? db.prepare(`SELECT account.name AS name, fixed.code_payload AS code_payload
+          FROM alipay_account_fixed_codes AS fixed JOIN alipay_accounts AS account USING(account_id)
+          WHERE account.environment = ? AND account.account_id != ? AND account.deleted_at IS NULL`)
+          .all(input.environment, id) as Array<{ name: string; code_payload: string }>
+      : [];
+    if(codeId!==null) {
+      const duplicate = accounts.find(account => collectionCodeId(account.code_payload) === codeId);
+      if (duplicate) throw new SettingsFieldError("code_payload", `这个收款码已用于“${duplicate.name}”。更换应用请在该账号中操作。`);
+      const duplicateFixed = otherFixed.find(account => collectionCodeId(account.code_payload) === codeId);
+      if (duplicateFixed) throw new SettingsFieldError("code_payload", `这个收款码已用于“${duplicateFixed.name}”的固定金额收款码。更换应用请在该账号中操作。`);
+    }
+    for(const entry of fixedEntries) {
+      if(entry.id===null)continue;
+      const duplicateGeneral=accounts.find(account=>collectionCodeId(account.code_payload)===entry.id);
+      if(duplicateGeneral)throw new SettingsFieldError("fixed_amount_codes",`固定金额收款码已用于“${duplicateGeneral.name}”。请更换收款码或收款账号。`);
+      const duplicateFixed=otherFixed.find(account=>collectionCodeId(account.code_payload)===entry.id);
+      if(duplicateFixed)throw new SettingsFieldError("fixed_amount_codes",`固定金额收款码已用于“${duplicateFixed.name}”。请更换收款码或收款账号。`);
+    }
   }
   #sites(db:DatabaseSync,id:string):Array<{client_id:string;name:string}> {
     return db.prepare(`SELECT site.client_id,json_extract(site.configuration,'$.name') AS name FROM sites AS site

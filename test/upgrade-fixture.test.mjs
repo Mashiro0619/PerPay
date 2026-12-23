@@ -129,7 +129,7 @@ describe("isolated cross-version business fixture", () => {
       const { fixture } = await seedBusinessData({ modules: m, database, config });
       const baseline = captureSnapshot(database, fixture, m.APP_VERSION);
       assert.equal(baseline.tables.webhook_attempts.rows.length, 1);
-      const verify = saved => verifyBusinessData({ modules: m, database, config, fixture, baseline: saved, expectedSchema: 55 });
+      const verify = saved => verifyBusinessData({ modules: m, database, config, fixture, baseline: saved, expectedSchema: 56 });
       await assert.rejects(verify({ ...baseline, schemaVersion: 52 }), /unsupported_upgrade_path/);
       const missingColumn = structuredClone(baseline);
       missingColumn.tables.payment_orders.columns.push("not_a_real_column");

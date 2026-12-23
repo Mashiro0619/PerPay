@@ -799,7 +799,10 @@ describe("checkout controller", () => {
       parseCheckoutPayload({
         data: { ...order, refund_mark: { note: "private" }, note: "private" },
       }),
-    ).toEqual(order);
+    ).toEqual({
+      ...order,
+      payment_instructions: { ...order.payment_instructions!, fixed_amount_code: false },
+    });
     expect(() =>
       parseCheckoutPayload({ data: { ...order, requested_amount_cents: 1.5 } }),
     ).toThrow();

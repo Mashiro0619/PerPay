@@ -634,6 +634,8 @@ export const AUDIT_FIELD_LABEL: Record<string, string> = {
   code_payload: "收款码链接",
   collection_code_payload: "收款码链接",
   collection_qr_text: "收款码链接",
+  fixed_amount_codes: "固定金额收款码",
+  fixed_amount_code_amounts: "固定金额收款码",
   "collection.accounts": "收款账号",
   accounts: "收款账号列表",
   provider_timeout_milliseconds: "查账请求超时",

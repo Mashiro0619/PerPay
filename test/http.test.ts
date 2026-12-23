@@ -1555,6 +1555,7 @@ describe("order HTTP contract", () => {
           payment_instructions: {
             payable_amount_cents: number;
             collection_code_payload: string;
+            fixed_amount_code: boolean;
           } | null;
           checkout: { status: string };
         };
@@ -1566,6 +1567,7 @@ describe("order HTTP contract", () => {
       assert.equal(publicBody.data.product_name, "HTTP contract");
       assert.equal(Object.hasOwn(publicBody.data, "note"), false);
       assert.equal(publicBody.data.payment_instructions?.payable_amount_cents, 1_001);
+      assert.equal(publicBody.data.payment_instructions?.fixed_amount_code, false);
       assert.equal(publicBody.data.checkout.status, "OPEN");
 
       assert.equal(

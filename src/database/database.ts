@@ -27,6 +27,7 @@ import {
   BASELINE_V53_MIGRATION,
   BASELINE_V54_MIGRATION,
   BASELINE_V55_MIGRATION,
+  BASELINE_V56_MIGRATION,
   UPGRADE_MIGRATIONS,
   migrationChecksum,
 } from "./migrations.ts";
@@ -670,7 +671,7 @@ interface ExpectedMigrationEntry {
   readonly checksum: string;
 }
 
-const BASELINES = [BASELINE_V53_MIGRATION, BASELINE_V54_MIGRATION, BASELINE_V55_MIGRATION];
+const BASELINES = [BASELINE_V53_MIGRATION, BASELINE_V54_MIGRATION, BASELINE_V55_MIGRATION, BASELINE_V56_MIGRATION];
 const BASELINE_CHECKSUMS = new Map(BASELINES.map((entry) => [entry.name, migrationChecksum(entry)]));
 const EXPECTED_CHAIN_BY_VERSION = new Map<number, ExpectedMigrationEntry>([
   ...LEGACY_MIGRATIONS_V1_TO_V52.map((entry) => [entry.version, entry] as const),
@@ -714,7 +715,7 @@ async function migrate(
     throw unsupportedLegacyUpgradeError(newestAppliedBeforeMigration);
   }
 
-  // Brand-new empty database: apply consolidated v55 baseline in a single transaction.
+  // Brand-new empty database: apply consolidated v56 baseline in a single transaction.
   if (!existed && before.length === 0) {
     connection.exec(`
       CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -730,11 +731,11 @@ async function migrate(
     connection.exec("BEGIN IMMEDIATE");
     try {
       try {
-        connection.exec(BASELINE_V55_MIGRATION.sql);
-        insert.run(BASELINE_V55_MIGRATION.version, BASELINE_V55_MIGRATION.name, BASELINE_CHECKSUMS.get(BASELINE_V55_MIGRATION.name)!);
+        connection.exec(BASELINE_V56_MIGRATION.sql);
+        insert.run(BASELINE_V56_MIGRATION.version, BASELINE_V56_MIGRATION.name, BASELINE_CHECKSUMS.get(BASELINE_V56_MIGRATION.name)!);
       } catch (error) {
         throw new Error(
-          `database migration ${BASELINE_V55_MIGRATION.version} (${BASELINE_V55_MIGRATION.name}) failed`,
+          `database migration ${BASELINE_V56_MIGRATION.version} (${BASELINE_V56_MIGRATION.name}) failed`,
           { cause: error },
         );
       }

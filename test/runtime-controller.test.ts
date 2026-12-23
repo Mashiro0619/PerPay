@@ -48,6 +48,7 @@ function makeAccount(
     name: "Default",
     enabled: true,
     codePayload: "https://qr.alipay.com/runtime-test",
+    fixedAmountCodes: [],
     environment: provider.environment,
     appId: provider.appId,
     platformPublicKey: provider.publicKeyPem,

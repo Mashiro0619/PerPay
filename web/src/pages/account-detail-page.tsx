@@ -7,12 +7,22 @@ import {
   CircleDashedIcon,
   ExternalLinkIcon,
   KeyRoundIcon,
+  PlusIcon,
+  QrCodeIcon,
   RefreshCwIcon,
   Trash2Icon,
   UploadIcon,
 } from "lucide-react";
 import { cn } from "cn";
-import { api, ApiError, queryClient, refreshOperationalData, result, type AlipayAccount } from "@/api/client";
+import {
+  api,
+  ApiError,
+  queryClient,
+  refreshOperationalData,
+  result,
+  type AlipayAccount,
+  type AlipayFixedAmountCode,
+} from "@/api/client";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { CopyText } from "@/components/copy-text";
 import { DetailPageHeader, SettingsSectionRow } from "@/components/detail-layout";
@@ -52,13 +62,50 @@ import { useAuth } from "@/context/auth";
 import { useDraftNavigation } from "@/context/drafts";
 import { accountsKey, statusKey, useWorkspace } from "@/context/workspace";
 import { alipayApplicationUrl } from "@/lib/application-key";
-import { compactDateTime, preciseDateTime, shortId } from "@/lib/format";
+import { compactDateTime, money, preciseDateTime, shortId } from "@/lib/format";
 import { MANUAL_SCAN_UNAVAILABLE_LABEL } from "@/lib/labels";
 import { siteBasePath } from "@/lib/scope";
 import { accountReadinessItems } from "@/pages/accounts-page";
 import { decodeQrImage, qrImageAccept } from "@/qr-image";
 import { accountCollectionStatus } from "@/lib/labels";
-import { collectionCodeError } from "../../../src/shared/collection-code";
+import { collectionCodeError, collectionCodeId } from "../../../src/shared/collection-code";
+
+const MAX_FIXED_AMOUNT_CODES = 100;
+const MAX_FIXED_AMOUNT_CENTS = 100_000_000;
+
+interface FixedCodeDraftRow {
+  readonly key: string;
+  readonly amountInput: string;
+  readonly codePayload: string;
+}
+
+function centsToAmountInput(cents: number): string {
+  return (cents / 100).toFixed(2);
+}
+
+function parseFixedAmountInput(raw: string): { cents: number | null; error: string | null } {
+  const trimmed = raw.trim().replace(/^[¥￥\s]+/, "");
+  if (!trimmed) return { cents: null, error: "请输入固定金额。" };
+  if (!/^\d+(?:\.\d{1,2})?$/.test(trimmed)) {
+    return { cents: null, error: "请输入有效的人民币金额（最多两位小数）。" };
+  }
+  const [whole = "0", fraction = ""] = trimmed.split(".");
+  const cents = Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
+  if (!Number.isSafeInteger(cents) || cents < 1) {
+    return { cents: null, error: "固定金额必须大于等于 0.01 元。" };
+  }
+  if (cents > MAX_FIXED_AMOUNT_CENTS) {
+    return { cents: null, error: "固定金额不能超过 1,000,000 元。" };
+  }
+  return { cents, error: null };
+}
+
+function canonicalFixedCodesSignature(codes: readonly AlipayFixedAmountCode[] | undefined): string {
+  return [...(codes ?? [])]
+    .sort((a, b) => a.amount_cents - b.amount_cents)
+    .map((item) => `${item.amount_cents}\t${item.code_payload.trim()}`)
+    .join("\n");
+}
 
 function historyIndex(): number {
   if (typeof window === "undefined") return 0;
@@ -72,6 +119,20 @@ export function AccountDetailPage() {
   const { demoReadOnly } = useAuth();
   const { status } = useWorkspace();
   const qrFileRef = useRef<HTMLInputElement>(null);
+  const fixedBatchFileRef = useRef<HTMLInputElement>(null);
+  const fixedRowFileRef = useRef<HTMLInputElement>(null);
+  const fixedRowDecodeTargetRef = useRef<string | null>(null);
+  const pendingFocusFixedRowRef = useRef<{ key: string; onlyIfEmpty: boolean } | null>(null);
+  const fixedRowSeqRef = useRef(0);
+  const nextFixedRowKey = () => `fixed-${++fixedRowSeqRef.current}`;
+  const toFixedDraftRows = (codes: readonly AlipayFixedAmountCode[] | undefined): FixedCodeDraftRow[] =>
+    [...(codes ?? [])]
+      .sort((a, b) => a.amount_cents - b.amount_cents)
+      .map((item) => ({
+        key: nextFixedRowKey(),
+        amountInput: centsToAmountInput(item.amount_cents),
+        codePayload: item.code_payload,
+      }));
   const entryIdxRef = useRef<{ accountId: string; idx: number } | null>(null);
   if (entryIdxRef.current?.accountId !== accountId) {
     entryIdxRef.current = { accountId, idx: historyIndex() };
@@ -123,10 +184,20 @@ export function AccountDetailPage() {
   const [enabled, setEnabled] = useState(true);
   const [appId, setAppId] = useState("");
   const [codePayload, setCodePayload] = useState("");
+  const [fixedCodeRows, setFixedCodeRows] = useState<FixedCodeDraftRow[]>([]);
+  const [fixedCodesSubmitted, setFixedCodesSubmitted] = useState(false);
   const [platformPublicKey, setPlatformPublicKey] = useState("");
   const [privateKey, setPrivateKey] = useState("");
-  const [fieldErrors, setFieldErrors] = useState<Partial<Record<"name" | "app_id" | "code_payload" | "platform_public_key" | "private_key", string>>>({});
+  const [fieldErrors, setFieldErrors] = useState<
+    Partial<
+      Record<
+        "name" | "app_id" | "code_payload" | "fixed_amount_codes" | "platform_public_key" | "private_key",
+        string
+      >
+    >
+  >({});
   const [decodingQr, setDecodingQr] = useState(false);
+  const [decodingFixedTarget, setDecodingFixedTarget] = useState<string | null>(null);
 
   const [saving, setSaving] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -147,7 +218,7 @@ export function AccountDetailPage() {
   } | null>(null);
   const [activatePubKey, setActivatePubKey] = useState("");
   const [publicKeyOpen, setPublicKeyOpen] = useState(false);
-  const [qrZoomOpen, setQrZoomOpen] = useState(false);
+  const [qrZoom, setQrZoom] = useState<{ title: string; payload: string } | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteRevision, setDeleteRevision] = useState<number | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -158,6 +229,7 @@ export function AccountDetailPage() {
     enabled: boolean;
     appId: string;
     codePayload: string;
+    fixedCodesSignature: string;
     platformPublicKey: string;
     hasAppKey: boolean;
   } | null>(null);
@@ -167,11 +239,32 @@ export function AccountDetailPage() {
     enabled: acc.enabled,
     appId: acc.app_id ?? "",
     codePayload: acc.code_payload ?? "",
+    fixedCodesSignature: canonicalFixedCodesSignature(acc.fixed_amount_codes),
     platformPublicKey: acc.platform_public_key ?? "",
     hasAppKey: Boolean(acc.application_public_key),
   });
 
+  const lastAccountIdRef = useRef<string | null>(null);
+  const activeIdRef = useRef(accountId);
+  activeIdRef.current = accountId;
+  const qrDecodeAbortRef = useRef<AbortController | null>(null);
+  const fixedQrDecodeAbortRef = useRef<AbortController | null>(null);
+  const { allowNextNavigation } = useDraftNavigation();
+  const isDirtyRef = useRef(false);
+
+  const cancelPendingQrDecodes = () => {
+    qrDecodeAbortRef.current?.abort();
+    qrDecodeAbortRef.current = null;
+    fixedQrDecodeAbortRef.current?.abort();
+    fixedQrDecodeAbortRef.current = null;
+    fixedRowDecodeTargetRef.current = null;
+    pendingFocusFixedRowRef.current = null;
+    setDecodingQr(false);
+    setDecodingFixedTarget(null);
+  };
+
   const syncFromAccount = (acc: AlipayAccount) => {
+    cancelPendingQrDecodes();
     setDraftOwnerId(acc.id);
     setBaseRevision(acc.revision);
     setBaseValues(snapshotAccountBase(acc));
@@ -179,6 +272,8 @@ export function AccountDetailPage() {
     setEnabled(acc.enabled);
     setAppId(acc.app_id ?? "");
     setCodePayload(acc.code_payload ?? "");
+    setFixedCodeRows(toFixedDraftRows(acc.fixed_amount_codes));
+    setFixedCodesSubmitted(false);
     setPlatformPublicKey(acc.platform_public_key ?? "");
     setPrivateKey("");
     setFieldErrors({});
@@ -192,26 +287,32 @@ export function AccountDetailPage() {
     setActivateTarget(null);
     setActivatePubKey("");
     setPublicKeyOpen(false);
-    setQrZoomOpen(false);
+    setQrZoom(null);
     setDeleteOpen(false);
     setDeleteRevision(null);
     setFieldErrors({});
+    setFixedCodesSubmitted(false);
     setEditingPlatformKey(false);
   }, [accountId]);
 
-  const lastAccountIdRef = useRef<string | null>(null);
-  const activeIdRef = useRef(accountId);
-  activeIdRef.current = accountId;
-  const qrDecodeAbortRef = useRef<AbortController | null>(null);
-  const { allowNextNavigation } = useDraftNavigation();
-  const isDirtyRef = useRef(false);
-
   useEffect(() => {
     return () => {
-      qrDecodeAbortRef.current?.abort();
-      qrDecodeAbortRef.current = null;
+      cancelPendingQrDecodes();
     };
   }, [accountId]);
+
+  useEffect(() => {
+    if (decodingFixedTarget !== null) return;
+    const pending = pendingFocusFixedRowRef.current;
+    if (!pending) return;
+    const input = document.getElementById(`ac-fixed-amount-${pending.key}`);
+    if (input instanceof HTMLInputElement && !input.disabled) {
+      pendingFocusFixedRowRef.current = null;
+      if (!pending.onlyIfEmpty || !input.value.trim()) {
+        input.focus();
+      }
+    }
+  }, [fixedCodeRows, decodingFixedTarget]);
 
   // Synchronously align form state with incoming account so warm-cache mounts &
   // account switches render immediately without a 1-frame <Skeleton> flash.
@@ -223,22 +324,137 @@ export function AccountDetailPage() {
     setEnabled(account.enabled);
     setAppId(account.app_id ?? "");
     setCodePayload(account.code_payload ?? "");
+    setFixedCodeRows(toFixedDraftRows(account.fixed_amount_codes));
+    setFixedCodesSubmitted(false);
     setPlatformPublicKey(account.platform_public_key ?? "");
     setPrivateKey("");
     setEditingPlatformKey(false);
   }
 
+  const fixedCodesAnalysis = useMemo(() => {
+    const generalCodeId = codePayload.trim() ? collectionCodeId(codePayload.trim()) : null;
+    const amountCounts = new Map<number, number>();
+    const codeIdCounts = new Map<string, number>();
+    const parsedAmounts = new Map<string, { cents: number | null; error: string | null }>();
+
+    for (const row of fixedCodeRows) {
+      const parsed = parseFixedAmountInput(row.amountInput);
+      parsedAmounts.set(row.key, parsed);
+      if (parsed.cents !== null) {
+        amountCounts.set(parsed.cents, (amountCounts.get(parsed.cents) ?? 0) + 1);
+      }
+      const trimmedPayload = row.codePayload.trim();
+      const id = trimmedPayload && collectionCodeError(trimmedPayload) === null
+        ? collectionCodeId(trimmedPayload)
+        : null;
+      if (id !== null) {
+        codeIdCounts.set(id, (codeIdCounts.get(id) ?? 0) + 1);
+      }
+    }
+
+    const rowErrors = new Map<
+      string,
+      {
+        readonly cents: number | null;
+        readonly amountError: string | null;
+        readonly visibleAmountError: string | null;
+        readonly payloadError: string | null;
+        readonly visiblePayloadError: string | null;
+      }
+    >();
+    const validCodes: AlipayFixedAmountCode[] = [];
+    let summaryError: string | null =
+      fixedCodeRows.length > MAX_FIXED_AMOUNT_CODES
+        ? `固定金额收款码最多配置 ${MAX_FIXED_AMOUNT_CODES} 个。`
+        : null;
+    let hasAnyError = summaryError !== null;
+
+    for (const row of fixedCodeRows) {
+      const parsed = parsedAmounts.get(row.key) ?? { cents: null, error: "请输入固定金额。" };
+      let amountError = parsed.error;
+      if (!amountError && parsed.cents !== null && (amountCounts.get(parsed.cents) ?? 0) > 1) {
+        amountError = "同一金额只能配置一个固定金额收款码。";
+      }
+      const amountMissing = !row.amountInput.trim();
+      const visibleAmountError = amountError && (!amountMissing || fixedCodesSubmitted) ? amountError : null;
+
+      const trimmedPayload = row.codePayload.trim();
+      let payloadError: string | null = null;
+      if (!trimmedPayload) {
+        payloadError = "请输入或识别固定金额收款码链接。";
+      } else {
+        const formatErr = collectionCodeError(trimmedPayload);
+        if (formatErr) {
+          payloadError = formatErr;
+        } else {
+          const id = collectionCodeId(trimmedPayload);
+          if (id !== null && generalCodeId !== null && id === generalCodeId) {
+            payloadError = "固定金额收款码不能与通用收款码使用同一个支付宝收款码。";
+          } else if (id !== null && (codeIdCounts.get(id) ?? 0) > 1) {
+            payloadError = "同一账号内不能重复使用同一个支付宝收款码。";
+          }
+        }
+      }
+      const payloadMissing = !trimmedPayload;
+      const visiblePayloadError =
+        payloadError && (!payloadMissing || fixedCodesSubmitted) ? payloadError : null;
+
+      rowErrors.set(row.key, {
+        cents: parsed.cents,
+        amountError,
+        visibleAmountError,
+        payloadError,
+        visiblePayloadError,
+      });
+
+      if (amountError || payloadError) {
+        hasAnyError = true;
+        if (!summaryError) summaryError = amountError ?? payloadError;
+      } else if (parsed.cents !== null) {
+        validCodes.push({ amount_cents: parsed.cents, code_payload: trimmedPayload });
+      }
+    }
+
+    const parsedCodes = hasAnyError
+      ? null
+      : [...validCodes].sort((a, b) => a.amount_cents - b.amount_cents);
+
+    return {
+      rowErrors,
+      parsedCodes,
+      summaryError,
+      hasAnyError,
+    };
+  }, [codePayload, fixedCodeRows, fixedCodesSubmitted]);
+
   const isDirty = useMemo(() => {
     if (!account || !baseValues || draftOwnerId !== account.id || draftOwnerId !== accountId) return false;
+    const fixedCodesDirty =
+      fixedCodesAnalysis.parsedCodes === null
+        ? true
+        : canonicalFixedCodesSignature(fixedCodesAnalysis.parsedCodes) !== baseValues.fixedCodesSignature;
     return (
       name !== baseValues.name ||
       enabled !== baseValues.enabled ||
       appId.trim() !== baseValues.appId ||
       codePayload.trim() !== baseValues.codePayload ||
+      fixedCodesDirty ||
       platformPublicKey.trim() !== baseValues.platformPublicKey ||
       (!baseValues.hasAppKey && privateKey.trim().length > 0)
     );
-  }, [account, accountId, baseValues, draftOwnerId, name, enabled, appId, codePayload, platformPublicKey, privateKey]);
+  }, [
+    account,
+    accountId,
+    baseValues,
+    draftOwnerId,
+    name,
+    enabled,
+    appId,
+    codePayload,
+    fixedCodesAnalysis.parsedCodes,
+    platformPublicKey,
+    privateKey,
+  ]);
   isDirtyRef.current = isDirty;
 
   useEffect(() => {
@@ -293,12 +509,17 @@ export function AccountDetailPage() {
   };
 
   const handleSave = async () => {
-    if (!account) return;
+    if (!account || decodingQr || decodingFixedTarget !== null) return;
     const trimmedName = name.trim();
     const nextErrors: typeof fieldErrors = {};
     if (!trimmedName) nextErrors.name = "请输入账号备注名称。";
     if (appIdFormatError) nextErrors.app_id = appIdFormatError;
     if (qrValidationError) nextErrors.code_payload = qrValidationError;
+    if (fixedCodesAnalysis.hasAnyError) {
+      setFixedCodesSubmitted(true);
+      nextErrors.fixed_amount_codes =
+        fixedCodesAnalysis.summaryError ?? "请检查固定金额收款码配置。";
+    }
     if (Object.keys(nextErrors).length > 0) {
       setFieldErrors(nextErrors);
       if (nextErrors.name) {
@@ -307,6 +528,12 @@ export function AccountDetailPage() {
         toast.add({ title: "开放平台 AppID 格式无效", description: nextErrors.app_id, type: "warning" });
       } else if (nextErrors.code_payload) {
         toast.add({ title: "收款码链接格式无效", description: nextErrors.code_payload, type: "error" });
+      } else if (nextErrors.fixed_amount_codes) {
+        toast.add({
+          title: "固定金额收款码配置无效",
+          description: nextErrors.fixed_amount_codes,
+          type: "warning",
+        });
       }
       return;
     }
@@ -323,6 +550,7 @@ export function AccountDetailPage() {
             environment: "PRODUCTION",
             app_id: appId.trim() || null,
             code_payload: codePayload.trim() || null,
+            fixed_amount_codes: fixedCodesAnalysis.parsedCodes ?? [],
             platform_public_key: platformPublicKey.trim() || null,
             ...(!account.application_public_key && privateKey.trim()
               ? { private_key: privateKey.trim() }
@@ -338,6 +566,10 @@ export function AccountDetailPage() {
         if (err.fields.name) mapped.name = err.fields.name;
         if (err.fields.app_id) mapped.app_id = err.fields.app_id;
         if (err.fields.code_payload) mapped.code_payload = err.fields.code_payload;
+        const fixedFieldError =
+          err.fields.fixed_amount_codes ??
+          Object.entries(err.fields).find(([key]) => key.startsWith("fixed_amount_codes."))?.[1];
+        if (fixedFieldError) mapped.fixed_amount_codes = fixedFieldError;
         if (err.fields.platform_public_key) {
           mapped.platform_public_key = err.fields.platform_public_key;
           setEditingPlatformKey(true);
@@ -371,6 +603,8 @@ export function AccountDetailPage() {
       const decoded = await decodeQrImage(file, controller.signal);
       if (controller.signal.aborted || activeIdRef.current !== targetAccountId) return;
       setCodePayload(decoded);
+      clearFieldError("code_payload");
+      clearFieldError("fixed_amount_codes");
       toast.add({ title: "已识别收款码，请保存更改", type: "success" });
     } catch (err) {
       if (controller.signal.aborted || activeIdRef.current !== targetAccountId) return;
@@ -383,6 +617,139 @@ export function AccountDetailPage() {
       if (qrDecodeAbortRef.current === controller) {
         qrDecodeAbortRef.current = null;
         setDecodingQr(false);
+      }
+    }
+  };
+
+  const handleAddFixedRow = () => {
+    if (decodingFixedTarget !== null || fixedCodeRows.length >= MAX_FIXED_AMOUNT_CODES) return;
+    const rowKey = nextFixedRowKey();
+    pendingFocusFixedRowRef.current = { key: rowKey, onlyIfEmpty: false };
+    setFixedCodeRows((prev) => [...prev, { key: rowKey, amountInput: "", codePayload: "" }]);
+    clearFieldError("fixed_amount_codes");
+  };
+
+  const handleUpdateFixedRow = (key: string, patch: Partial<Pick<FixedCodeDraftRow, "amountInput" | "codePayload">>) => {
+    if (decodingFixedTarget === "batch" || decodingFixedTarget === key) return;
+    setFixedCodeRows((prev) => prev.map((row) => (row.key === key ? { ...row, ...patch } : row)));
+    clearFieldError("fixed_amount_codes");
+  };
+
+  const handleRemoveFixedRow = (key: string) => {
+    if (decodingFixedTarget === "batch" || decodingFixedTarget === key) return;
+    setFixedCodeRows((prev) => prev.filter((row) => row.key !== key));
+    clearFieldError("fixed_amount_codes");
+  };
+
+  const handleDecodeFixedBatchFiles = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files ?? []);
+    event.target.value = "";
+    if (files.length === 0) return;
+    const remainingSlots = MAX_FIXED_AMOUNT_CODES - fixedCodeRows.length;
+    if (remainingSlots <= 0) {
+      toast.add({ title: `固定金额收款码最多配置 ${MAX_FIXED_AMOUNT_CODES} 个`, type: "warning" });
+      return;
+    }
+    const batch = files.slice(0, remainingSlots);
+    const truncated = files.length > batch.length;
+    fixedQrDecodeAbortRef.current?.abort();
+    const controller = new AbortController();
+    fixedQrDecodeAbortRef.current = controller;
+    const targetAccountId = account?.id ?? accountId;
+    setDecodingFixedTarget("batch");
+    const added: FixedCodeDraftRow[] = [];
+    let failedCount = 0;
+    let firstError: string | undefined;
+    try {
+      for (const file of batch) {
+        if (controller.signal.aborted || activeIdRef.current !== targetAccountId) return;
+        try {
+          const decoded = await decodeQrImage(file, controller.signal);
+          if (controller.signal.aborted || activeIdRef.current !== targetAccountId) return;
+          added.push({
+            key: nextFixedRowKey(),
+            amountInput: "",
+            codePayload: decoded,
+          });
+        } catch (err) {
+          if (controller.signal.aborted || activeIdRef.current !== targetAccountId) return;
+          failedCount += 1;
+          if (!firstError && err instanceof Error) firstError = err.message;
+        }
+      }
+      if (added.length > 0) {
+        pendingFocusFixedRowRef.current = { key: added[0]!.key, onlyIfEmpty: false };
+        setFixedCodeRows((prev) => [...prev, ...added].slice(0, MAX_FIXED_AMOUNT_CODES));
+        clearFieldError("fixed_amount_codes");
+      }
+      if (added.length > 0 && failedCount === 0) {
+        toast.add({
+          title:
+            added.length === 1
+              ? "已识别固定金额收款码，请填写对应金额后保存"
+              : `已识别 ${added.length} 张固定金额收款码，请为每张二维码填写对应金额后保存`,
+          description: truncated ? `超出 ${MAX_FIXED_AMOUNT_CODES} 个上限的图片已自动忽略。` : undefined,
+          type: "success",
+        });
+      } else if (added.length > 0) {
+        toast.add({
+          title: `已识别 ${added.length} 张，${failedCount} 张识别失败`,
+          description: firstError,
+          type: "warning",
+        });
+      } else {
+        toast.add({
+          title: "二维码识别失败",
+          description: firstError,
+          type: "error",
+        });
+      }
+    } finally {
+      if (fixedQrDecodeAbortRef.current === controller) {
+        fixedQrDecodeAbortRef.current = null;
+        setDecodingFixedTarget(null);
+      }
+    }
+  };
+
+  const handleDecodeFixedRowFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    const rowKey = fixedRowDecodeTargetRef.current;
+    fixedRowDecodeTargetRef.current = null;
+    if (!file || !rowKey) return;
+    fixedQrDecodeAbortRef.current?.abort();
+    const controller = new AbortController();
+    fixedQrDecodeAbortRef.current = controller;
+    const targetAccountId = account?.id ?? accountId;
+    setDecodingFixedTarget(rowKey);
+    try {
+      const decoded = await decodeQrImage(file, controller.signal);
+      if (controller.signal.aborted || activeIdRef.current !== targetAccountId) return;
+      pendingFocusFixedRowRef.current = { key: rowKey, onlyIfEmpty: true };
+      setFixedCodeRows((prev) =>
+        prev.map((row) =>
+          row.key === rowKey
+            ? {
+                ...row,
+                codePayload: decoded,
+              }
+            : row,
+        ),
+      );
+      clearFieldError("fixed_amount_codes");
+      toast.add({ title: "已识别收款码，请填写或核对对应金额后保存", type: "success" });
+    } catch (err) {
+      if (controller.signal.aborted || activeIdRef.current !== targetAccountId) return;
+      toast.add({
+        title: "二维码识别失败",
+        description: err instanceof Error ? err.message : undefined,
+        type: "error",
+      });
+    } finally {
+      if (fixedQrDecodeAbortRef.current === controller) {
+        fixedQrDecodeAbortRef.current = null;
+        setDecodingFixedTarget(null);
       }
     }
   };
@@ -894,11 +1261,12 @@ export function AccountDetailPage() {
                   <Input
                     id="ac-qr"
                     value={codePayload}
-                    disabled={inputDisabled}
+                    disabled={inputDisabled || decodingQr}
                     aria-invalid={Boolean(effectiveQrError) || undefined}
                     onChange={(e) => {
                       setCodePayload(e.target.value);
                       clearFieldError("code_payload");
+                      clearFieldError("fixed_amount_codes");
                     }}
                     placeholder="https://qr.alipay.com/fkx…"
                     className="font-mono text-xs"
@@ -931,8 +1299,12 @@ export function AccountDetailPage() {
                         variant="outline"
                         size="xs"
                         className="text-muted-foreground hover:text-foreground"
-                        disabled={inputDisabled}
-                        onClick={() => setCodePayload("")}
+                        disabled={inputDisabled || decodingQr}
+                        onClick={() => {
+                          setCodePayload("");
+                          clearFieldError("code_payload");
+                          clearFieldError("fixed_amount_codes");
+                        }}
                       >
                         清空
                       </Button>
@@ -945,7 +1317,12 @@ export function AccountDetailPage() {
                     type="button"
                     variant="ghost"
                     aria-label="放大预览收款码"
-                    onClick={() => setQrZoomOpen(true)}
+                    onClick={() =>
+                      setQrZoom({
+                        title: `${account.name} · 收款码`,
+                        payload: codePayload.trim(),
+                      })
+                    }
                     className="h-auto shrink-0 self-start rounded-lg border bg-white p-2 hover:bg-white hover:ring-2 hover:ring-ring/40"
                   >
                     <QrCode
@@ -958,6 +1335,220 @@ export function AccountDetailPage() {
                 )}
               </div>
             </Field>
+          </SettingsSectionRow>
+
+          <SettingsSectionRow
+            title="固定金额收款码"
+            description="可选。按金额配置支付宝「设置金额」收款码，订单应付金额命中时自动展示对应固额码（扫码免输金额），未命中自动回退至通用收款码。"
+          >
+            <div id="ac-fixed-codes" className="flex flex-col gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs text-muted-foreground tabular-nums">
+                  {fixedCodeRows.length > 0
+                    ? `已配置 ${fixedCodeRows.length} / ${MAX_FIXED_AMOUNT_CODES} 个`
+                    : "未配置时，所有订单均使用上方通用收款码"}
+                </span>
+                {!demoReadOnly && !isLegacySandbox && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Input
+                      ref={fixedBatchFileRef}
+                      type="file"
+                      multiple
+                      accept={qrImageAccept}
+                      className="hidden"
+                      aria-label="批量上传固定金额收款码图片"
+                      disabled={inputDisabled || decodingFixedTarget !== null}
+                      onChange={(e) => void handleDecodeFixedBatchFiles(e)}
+                    />
+                    <Input
+                      ref={fixedRowFileRef}
+                      type="file"
+                      accept={qrImageAccept}
+                      className="hidden"
+                      aria-label="上传单条固定金额收款码图片"
+                      disabled={inputDisabled || decodingFixedTarget !== null}
+                      onChange={(e) => void handleDecodeFixedRowFile(e)}
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      disabled={
+                        inputDisabled ||
+                        decodingFixedTarget !== null ||
+                        fixedCodeRows.length >= MAX_FIXED_AMOUNT_CODES
+                      }
+                      onClick={() => fixedBatchFileRef.current?.click()}
+                    >
+                      <ButtonBusyContent
+                        pending={decodingFixedTarget === "batch"}
+                        pendingLabel="识别中…"
+                      >
+                        <UploadIcon data-icon="inline-start" aria-hidden="true" />
+                        从图片添加
+                      </ButtonBusyContent>
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      disabled={
+                        inputDisabled ||
+                        decodingFixedTarget !== null ||
+                        fixedCodeRows.length >= MAX_FIXED_AMOUNT_CODES
+                      }
+                      onClick={handleAddFixedRow}
+                    >
+                      <PlusIcon data-icon="inline-start" aria-hidden="true" />
+                      添加固额码
+                    </Button>
+                  </div>
+                )}
+              </div>
+
+              {fieldErrors.fixed_amount_codes && (
+                <FieldError role="alert">{fieldErrors.fixed_amount_codes}</FieldError>
+              )}
+
+              {fixedCodeRows.length === 0 ? (
+                <div className="flex items-center gap-3 rounded-lg border border-dashed border-border/80 bg-muted/20 px-4 py-3.5 text-xs text-muted-foreground">
+                  <QrCodeIcon className="size-4 shrink-0 text-muted-foreground/70" aria-hidden="true" />
+                  <span>
+                    可在支付宝「收钱 → 设置金额」保存常用面额收款码，上传图片识别后为每张二维码填写对应的固定金额。
+                  </span>
+                </div>
+              ) : (
+                <div className="flex flex-col gap-2.5" data-fixed-amount-codes-list>
+                  {fixedCodeRows.map((row, index) => {
+                    const rowState = fixedCodesAnalysis.rowErrors.get(row.key);
+                    const amountErr = rowState?.visibleAmountError ?? null;
+                    const payloadErr = rowState?.visiblePayloadError ?? null;
+                    const trimmedPayload = row.codePayload.trim();
+                    const canPreview = Boolean(trimmedPayload && !rowState?.payloadError);
+                    const previewLabel =
+                      rowState?.cents !== null && rowState?.cents !== undefined
+                        ? money(rowState.cents)
+                        : `#${index + 1}`;
+                    const decodingThisRow = decodingFixedTarget === row.key;
+                    const rowBusy = decodingFixedTarget === "batch" || decodingThisRow;
+                    return (
+                      <div
+                        key={row.key}
+                        data-fixed-amount-code-row
+                        className="flex flex-col gap-2.5 rounded-lg border bg-card p-3"
+                      >
+                        <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
+                          {canPreview ? (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              aria-label={`放大预览 ${previewLabel} 固定金额收款码`}
+                              onClick={() =>
+                                setQrZoom({
+                                  title: `${account.name} · 固额码 ${previewLabel}`,
+                                  payload: trimmedPayload,
+                                })
+                              }
+                              className="size-12 shrink-0 self-start rounded-md border bg-white p-1 hover:bg-white hover:ring-2 hover:ring-ring/40"
+                            >
+                              <QrCode
+                                value={trimmedPayload}
+                                border={1}
+                                className="size-full"
+                                label={`${previewLabel} 固额码`}
+                                decorative
+                              />
+                            </Button>
+                          ) : (
+                            <div
+                              className="flex size-12 shrink-0 items-center justify-center rounded-md border border-dashed border-border bg-muted/35 text-muted-foreground"
+                              aria-hidden="true"
+                            >
+                              <QrCodeIcon className="size-4 opacity-60" />
+                            </div>
+                          )}
+
+                          <div className="grid min-w-0 flex-1 grid-cols-1 gap-2 sm:grid-cols-[8.5rem_minmax(0,1fr)]">
+                            <div className="flex min-w-0 flex-col gap-1">
+                              <div className="relative">
+                                <span
+                                  aria-hidden="true"
+                                  className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-xs text-muted-foreground"
+                                >
+                                  ¥
+                                </span>
+                                <Input
+                                  id={`ac-fixed-amount-${row.key}`}
+                                  aria-label={`第 ${index + 1} 个固定金额（元）`}
+                                  inputMode="decimal"
+                                  value={row.amountInput}
+                                  disabled={inputDisabled || rowBusy}
+                                  aria-invalid={Boolean(amountErr) || undefined}
+                                  onChange={(e) =>
+                                    handleUpdateFixedRow(row.key, { amountInput: e.target.value })
+                                  }
+                                  placeholder="10.00"
+                                  className="pl-6 font-mono text-xs tabular-nums"
+                                />
+                              </div>
+                              {amountErr && <FieldError>{amountErr}</FieldError>}
+                            </div>
+
+                            <div className="flex min-w-0 flex-col gap-1">
+                              <Input
+                                id={`ac-fixed-payload-${row.key}`}
+                                aria-label={`第 ${index + 1} 个固额收款码链接`}
+                                value={row.codePayload}
+                                disabled={inputDisabled || rowBusy}
+                                aria-invalid={Boolean(payloadErr) || undefined}
+                                onChange={(e) =>
+                                  handleUpdateFixedRow(row.key, { codePayload: e.target.value })
+                                }
+                                placeholder="https://qr.alipay.com/fkx…"
+                                className="font-mono text-xs"
+                              />
+                              {payloadErr && <FieldError>{payloadErr}</FieldError>}
+                            </div>
+                          </div>
+
+                          {!demoReadOnly && !isLegacySandbox && (
+                            <div className="flex shrink-0 items-center gap-1 self-end sm:self-start">
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="xs"
+                                disabled={inputDisabled || decodingFixedTarget !== null}
+                                aria-label={`从图片识别第 ${index + 1} 个固额码`}
+                                onClick={() => {
+                                  fixedRowDecodeTargetRef.current = row.key;
+                                  fixedRowFileRef.current?.click();
+                                }}
+                              >
+                                <ButtonBusyContent pending={decodingThisRow} pendingLabel="识别中…">
+                                  <UploadIcon data-icon="inline-start" aria-hidden="true" />
+                                  识图
+                                </ButtonBusyContent>
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon-xs"
+                                disabled={inputDisabled || rowBusy}
+                                aria-label={`移除第 ${index + 1} 个固定金额收款码`}
+                                className="text-muted-foreground hover:text-destructive"
+                                onClick={() => handleRemoveFixedRow(row.key)}
+                              >
+                                <Trash2Icon className="size-3.5" aria-hidden="true" />
+                              </Button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </SettingsSectionRow>
 
           <SettingsSectionRow
@@ -1245,7 +1836,7 @@ export function AccountDetailPage() {
         <DirtyBar
           dirty={isDirty && !demoReadOnly}
           saving={saving}
-          disabled={Boolean(qrValidationError) || keyBusy || deleting}
+          disabled={Boolean(qrValidationError) || decodingQr || decodingFixedTarget !== null || keyBusy || deleting}
           message="账号配置有未保存的更改"
           onSave={() => void handleSave()}
           onReset={() => syncFromAccount(account)}
@@ -1324,20 +1915,22 @@ export function AccountDetailPage() {
           </DialogContent>
         </Dialog>
 
-        <Dialog open={qrZoomOpen} onOpenChange={setQrZoomOpen}>
+        <Dialog open={qrZoom !== null} onOpenChange={(open) => !open && setQrZoom(null)}>
           <DialogContent data-private-surface="" className="sm:max-w-xs">
             <DialogHeader className="min-w-0 pr-8">
-              <DialogTitle className="truncate leading-snug">{account.name} · 收款码</DialogTitle>
-              <DialogDescription>扫码核对目标收款账号是否正确。</DialogDescription>
+              <DialogTitle className="truncate leading-snug">
+                {qrZoom?.title ?? `${account.name} · 收款码`}
+              </DialogTitle>
+              <DialogDescription>扫码核对目标收款账号与预设金额是否正确。</DialogDescription>
             </DialogHeader>
-            {codePayload.trim() && !qrValidationError && (
+            {qrZoom && (
               <div className="flex flex-col items-center gap-3">
                 <div className="rounded-xl border bg-white p-3.5 shadow-xs">
-                  <QrCode value={codePayload.trim()} className="size-52" label="收款码放大预览" />
+                  <QrCode value={qrZoom.payload} className="size-52" label="收款码放大预览" />
                 </div>
                 <CopyText
                   subtle
-                  value={codePayload.trim()}
+                  value={qrZoom.payload}
                   label="收款码链接"
                   truncate
                   className="max-w-full text-xs text-muted-foreground"

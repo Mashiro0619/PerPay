@@ -211,13 +211,18 @@ export interface CheckoutMessages {
     readonly wechatBlocked: string;
     readonly launching: (amount: string) => string;
     readonly launchingCopied: (amount: string) => string;
+    readonly launchingFixed: (amount: string) => string;
     readonly unavailable: string;
     readonly unsupported: string;
   };
+  readonly fixedAmountBadge: string;
   readonly instructions: {
     readonly desktop: (amount: string) => string;
+    readonly desktopFixed: (amount: string) => string;
     readonly mobileLaunch: (amount: string) => string;
+    readonly mobileLaunchFixed: (amount: string) => string;
     readonly mobileScan: (amount: string) => string;
+    readonly mobileScanFixed: (amount: string) => string;
   };
   readonly summary: {
     readonly regionLabel: string;
@@ -238,6 +243,7 @@ export interface CheckoutMessages {
     readonly supportQrHint: string;
     readonly standeeHeader: string;
     readonly standeeFooter: string;
+    readonly standeeFooterFixed: string;
     readonly confirmedGuideCta: string;
   };
   readonly helpDefaultLabel: string;
@@ -387,16 +393,25 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
         `正在打开支付宝，请严格按 ${amount} 付款；如未自动跳转，请保存二维码后扫码。`,
       launchingCopied: (amount) =>
         `已复制应付金额 ${amount}，正在打开支付宝；如未自动跳转，请保存二维码后扫码。`,
+      launchingFixed: (amount) =>
+        `正在打开支付宝，确认 ${amount} 后直接付款；如未自动跳转，请保存二维码后扫码。`,
       unavailable: "暂时无法打开支付宝，请保存二维码后扫码付款。",
       unsupported: "此订单不支持直接打开支付宝，请保存二维码后扫码付款。",
     },
+    fixedAmountBadge: "已预设金额 · 扫码直付",
     instructions: {
       desktop: (amount) =>
         `打开支付宝「扫一扫」，严格按 ${amount} 付款，切勿修改金额。`,
+      desktopFixed: (amount) =>
+        `打开支付宝「扫一扫」，已预设金额 ${amount}，核对后直接付款。`,
       mobileLaunch: (amount) =>
         `点「打开支付宝」或扫码，严格按 ${amount} 付款`,
+      mobileLaunchFixed: (amount) =>
+        `点「打开支付宝」或扫码，已预设 ${amount} 直接付款`,
       mobileScan: (amount) =>
         `保存二维码后用支付宝扫一扫，严格按 ${amount} 付款`,
+      mobileScanFixed: (amount) =>
+        `保存二维码后用支付宝扫一扫，已预设 ${amount} 直接付款`,
     },
     summary: {
       regionLabel: "订单信息",
@@ -417,6 +432,7 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
       supportQrHint: "扫码添加客服，或先保存二维码。",
       standeeHeader: "支付宝扫一扫付款",
       standeeFooter: "请按页面应付金额准确支付",
+      standeeFooterFixed: "已预设应付金额 · 扫码核对直付",
       confirmedGuideCta: "立即前往",
     },
     helpDefaultLabel: "商家帮助",
@@ -568,16 +584,25 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
         `正在開啟支付寶，請嚴格按 ${amount} 付款；如未自動跳轉，請儲存 QR Code 後掃碼。`,
       launchingCopied: (amount) =>
         `已複製應付金額 ${amount}，正在開啟支付寶；如未自動跳轉，請儲存 QR Code 後掃碼。`,
+      launchingFixed: (amount) =>
+        `正在開啟支付寶，確認 ${amount} 後直接付款；如未自動跳轉，請儲存 QR Code 後掃碼。`,
       unavailable: "暫時無法開啟支付寶，請儲存 QR Code 後掃碼付款。",
       unsupported: "此訂單不支援直接開啟支付寶，請儲存 QR Code 後掃碼付款。",
     },
+    fixedAmountBadge: "已預設金額 · 掃碼直付",
     instructions: {
       desktop: (amount) =>
         `開啟支付寶「掃一掃」，嚴格按 ${amount} 付款，切勿修改金額。`,
+      desktopFixed: (amount) =>
+        `開啟支付寶「掃一掃」，已預設金額 ${amount}，核對後直接付款。`,
       mobileLaunch: (amount) =>
         `點「開啟支付寶」或掃碼，嚴格按 ${amount} 付款`,
+      mobileLaunchFixed: (amount) =>
+        `點「開啟支付寶」或掃碼，已預設 ${amount} 直接付款`,
       mobileScan: (amount) =>
         `儲存 QR Code 後用支付寶掃一掃，嚴格按 ${amount} 付款`,
+      mobileScanFixed: (amount) =>
+        `儲存 QR Code 後用支付寶掃一掃，已預設 ${amount} 直接付款`,
     },
     summary: {
       regionLabel: "訂單資訊",
@@ -598,6 +623,7 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
       supportQrHint: "掃碼加入客服，或先儲存 QR Code。",
       standeeHeader: "支付寶掃一掃付款",
       standeeFooter: "請按頁面應付金額準確支付",
+      standeeFooterFixed: "已預設應付金額 · 掃碼核對直付",
       confirmedGuideCta: "立即前往",
     },
     helpDefaultLabel: "商家協助",
@@ -749,16 +775,25 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
         `Opening Alipay. Pay the exact amount ${amount}, or save the QR code if it doesn't open.`,
       launchingCopied: (amount) =>
         `Copied ${amount} and opening Alipay. Save the QR code if it doesn't open.`,
+      launchingFixed: (amount) =>
+        `Opening Alipay with ${amount} preset. Confirm and pay, or save the QR code if it doesn't open.`,
       unavailable: "Could not open Alipay. Save the QR code and scan it in Alipay.",
       unsupported: "This order cannot open Alipay directly. Save the QR code and scan it in Alipay.",
     },
+    fixedAmountBadge: "Preset amount · scan & pay",
     instructions: {
       desktop: (amount) =>
         `Open Alipay Scan and pay the exact amount ${amount}. Do not alter the amount.`,
+      desktopFixed: (amount) =>
+        `Open Alipay Scan. Amount ${amount} is preset — verify and pay.`,
       mobileLaunch: (amount) =>
         `Tap "Open Alipay" or scan to pay the exact amount ${amount}.`,
+      mobileLaunchFixed: (amount) =>
+        `Tap "Open Alipay" or scan to pay preset ${amount}.`,
       mobileScan: (amount) =>
         `Save the QR code and scan in Alipay for the exact amount ${amount}.`,
+      mobileScanFixed: (amount) =>
+        `Save the QR code and scan in Alipay to pay preset ${amount}.`,
     },
     summary: {
       regionLabel: "Order summary",
@@ -779,6 +814,7 @@ const MESSAGES: Readonly<Record<ResolvedCheckoutLocale, CheckoutMessages>> = {
       supportQrHint: "Scan or save the code to contact support.",
       standeeHeader: "Scan with Alipay",
       standeeFooter: "Pay the exact amount shown above",
+      standeeFooterFixed: "Amount preset in QR · verify & pay",
       confirmedGuideCta: "Continue",
     },
     helpDefaultLabel: "Merchant help",

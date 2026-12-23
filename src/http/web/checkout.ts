@@ -151,6 +151,7 @@ export function renderCheckoutPage(input: CheckoutPageInput): string {
                 payable_amount_cents:
                   order.paymentInstructions.payableAmountCents,
                 currency: order.paymentInstructions.currency,
+                fixed_amount_code: order.paymentInstructions.fixedAmountCode,
               }
             : null,
           checkout: {
@@ -309,6 +310,7 @@ export function renderCheckoutPreviewShell(cspNonce: string): string {
       payment_instructions: {
         payable_amount_cents: 9901,
         currency: "CNY",
+        fixed_amount_code: false,
       },
       checkout: {
         status: "OPEN",

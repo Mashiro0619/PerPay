@@ -61,7 +61,7 @@
 4. **配置原生凭据**　首次生成用 `POST /api/admin/v1/sites/:clientId/secrets/api_secret/actions/rotate` 和 `POST /api/admin/v1/sites/:clientId/secrets/webhook_secret/actions/rotate`。再次调用将更换密钥。查看已有通知密钥用 `POST /api/admin/v1/sites/:clientId/secrets/webhook_secret/actions/view`。
 5. **启用回调**　用 `PUT /api/admin/v1/sites/:clientId` 保存 `notification_origin`、`notifications_enabled` 和可选的 `return_origin`。使用最新的 `revision`，路径中的 `:clientId` 取[稳定网站编号](docs/multi-site.md#创建与接入)。
 
-当前最新数据库结构版本（schema）为 55，仅支持从 1.2.0 的 v54 直接升级。升级与回滚规则见 [维护、升级与恢复](docs/maintenance.md#固定版本与回滚)。
+当前最新数据库结构版本（schema）为 56，支持从 1.2.0 或 1.2.1 的 v54 以及 v55 直接升级。升级与回滚规则见 [维护、升级与恢复](docs/maintenance.md#固定版本与回滚)。
 
 ---
 

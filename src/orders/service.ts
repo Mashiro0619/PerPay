@@ -166,7 +166,10 @@ export class OrderService {
   initialize(): SyncCollectionProfileResult | null {
     if (this.#accounts) {
       for (const account of this.#accounts.accounts()) {
-        if (account.environment === "PRODUCTION" && account.codePayload && account.providerAccountKey) this.syncAccountCollectionProfile(account);
+        if (account.environment === "PRODUCTION" && account.codePayload && account.providerAccountKey) {
+          this.syncAccountCollectionProfile(account);
+          this.syncAccountFixedCollectionProfiles(account);
+        }
       }
       return null;
     }
@@ -201,6 +204,19 @@ export class OrderService {
     }));
   }
 
+  syncAccountFixedCollectionProfiles(account: AlipayAccountSnapshot): ReadonlyMap<number, string> {
+    if (!account.providerAccountKey) throw new OrderError("system_not_configured", "支付宝账号还未完成配置。");
+    const profileIdsByAmount = new Map<number, string>();
+    for (const fixed of account.fixedAmountCodes) {
+      const result = this.#runStoreOperation(() => this.#store.syncCollectionProfile({
+        alipayAccountId: account.id, providerAccountKey: account.providerAccountKey!, codePayload: fixed.code_payload,
+        ...fingerprintCollectionCodeProfile(fixed.code_payload, account.providerAccountKey!), activate: false,
+      }));
+      profileIdsByAmount.set(fixed.amount_cents, result.profile.profileId);
+    }
+    return profileIdsByAmount;
+  }
+
   create(
     request: CreateOrderRequest,
     beforeCreate?: (() => void) | undefined,
@@ -214,6 +230,9 @@ export class OrderService {
     const candidates = this.#accounts && site ? collectionCandidates(site.configuration.collection,
       this.#accounts.accounts(), this.#accounts.available ?? (() => true), this.#accounts.random) : null;
     const collectionProfileIds = candidates?.map(account => this.syncAccountCollectionProfile(account).profile.profileId);
+    const fixedProfileIdsByAccount = candidates
+      ? new Map(candidates.map(account => [account.id, this.syncAccountFixedCollectionProfiles(account)] as const))
+      : undefined;
     if (candidates === null) this.syncCollectionProfile(settings.collection, settings.providerAccountKey);
     const format = epay ? epay.protocol === "epay_v1" ? "EPAY_V1" : "EPAY_V2" : "NATIVE_JSON_V2";
     const webhookTarget = this.#prepareWebhookTarget(request, webhook, format);
@@ -223,6 +242,7 @@ export class OrderService {
         {
           apiClientId: clientId,
           ...(collectionProfileIds ? { collectionProfileIds } : {}),
+          ...(fixedProfileIdsByAccount ? { fixedProfileIdsByAccount } : {}),
           ...(site ? { siteRevision: site.revision } : {}),
           request,
           ...(epay ? { epay } : {}),
@@ -401,6 +421,7 @@ export class OrderService {
               payableAmountCents: aggregate.order.payableAmountCents,
               currency: aggregate.order.currency,
               collectionCodePayload: aggregate.collectionProfile.codePayload,
+              fixedAmountCode: aggregate.order.collectionCodeFixedAmountCents !== null,
             }
           : null,
       checkout: checkoutProjection(aggregate),

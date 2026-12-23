@@ -219,6 +219,7 @@ const SECURE_CSRF_COOKIE = "__Host-perpay_csrf";
 const SESSION_COOKIE_MAX_AGE_SECONDS = 12 * 60 * 60;
 const MAX_JSON_BODY_BYTES = 16 * 1024;
 const MAX_SITE_JSON_BODY_BYTES = 64 * 1024;
+const MAX_ALIPAY_ACCOUNT_JSON_BODY_BYTES = 320 * 1024;
 const MAX_PASSWORD_BYTES = 1024;
 const ORDER_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const TEST_PAYMENT_MAX_AMOUNT_CENTS = 10_000;
@@ -1863,13 +1864,13 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     });
     app.get("/api/admin/v1/alipay-accounts/:accountId", adminSession, context => context.json({ data: accountView(alipayAccounts.get(accountId(context))) }));
     app.post("/api/admin/v1/alipay-accounts", adminSession, financialWrite, async context => {
-      const body = await readJson(context, createAlipayAccountInputSchema, MAX_JSON_BODY_BYTES);
+      const body = await readJson(context, createAlipayAccountInputSchema, MAX_ALIPAY_ACCOUNT_JSON_BODY_BYTES);
       const data = await alipayAccounts.create(body, settingsAuditContext(context, dependencies));
       context.header("location", `/api/admin/v1/alipay-accounts/${encodeURIComponent(data.id)}`);
       return context.json({ data: accountView(data) }, 201);
     });
     app.put("/api/admin/v1/alipay-accounts/:accountId", adminSession, financialWrite, async context => {
-      const body = await readJson(context, updateAlipayAccountInputSchema, MAX_JSON_BODY_BYTES);
+      const body = await readJson(context, updateAlipayAccountInputSchema, MAX_ALIPAY_ACCOUNT_JSON_BODY_BYTES);
       return context.json({ data: accountView(await alipayAccounts.update(accountId(context), body, settingsAuditContext(context, dependencies))) });
     });
     app.delete("/api/admin/v1/alipay-accounts/:accountId", adminSession, financialWrite, async context => {
@@ -4904,6 +4905,7 @@ function serializePublicCheckout(checkout: PublicCheckoutProjection) {
             payable_amount_cents: checkout.paymentInstructions.payableAmountCents,
             currency: checkout.paymentInstructions.currency,
             collection_code_payload: checkout.paymentInstructions.collectionCodePayload,
+            fixed_amount_code: checkout.paymentInstructions.fixedAmountCode,
           },
     checkout: {
       status: checkout.checkout.status,

@@ -75,7 +75,7 @@ function buildInlineInitial(
       product_name: sample.productName,
       return_url: sample.hasReturnUrl ? "https://merchant.example/return" : null,
       payment_instructions: isUnpaid
-        ? { payable_amount_cents: sample.payableAmountCents, currency: "CNY" }
+        ? { payable_amount_cents: sample.payableAmountCents, currency: "CNY", fixed_amount_code: false }
         : null,
       checkout: {
         status: isClosed ? "CLOSED" : isExpired ? "EXPIRED" : "OPEN",

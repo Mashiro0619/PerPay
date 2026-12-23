@@ -20,6 +20,7 @@ const checkout = Object.freeze({
     payableAmountCents: 1_001,
     currency: "CNY",
     collectionCodePayload: "https://qr.alipay.com/example",
+    fixedAmountCode: false,
   }),
   checkout: Object.freeze({
     status: "OPEN",

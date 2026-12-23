@@ -123,6 +123,7 @@ export interface CheckoutViewOrder {
     payable_amount_cents: number;
     currency: "CNY";
     collection_code_payload?: string;
+    fixed_amount_code?: boolean;
   } | null;
   checkout: {
     status: "OPEN" | "CLOSED" | "EXPIRED";
@@ -268,6 +269,10 @@ export function parseCheckoutPayload(payload: unknown, internalReturnUrl?: strin
             collectionCodeError(instructions.collection_code_payload) === null
               ? { collection_code_payload: instructions.collection_code_payload }
               : {}),
+            fixed_amount_code:
+              typeof instructions.fixed_amount_code === "boolean"
+                ? instructions.fixed_amount_code
+                : false,
           },
     checkout: {
       status: checkout.status as CheckoutViewOrder["checkout"]["status"],

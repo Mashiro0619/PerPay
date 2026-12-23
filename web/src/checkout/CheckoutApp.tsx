@@ -384,6 +384,7 @@ export function CheckoutApp({
   const paymentPaused = openPayment && (state.unavailable || !state.qrAvailable);
   const canPay = openPayment && !reviewing && !paymentPaused;
   const showQrBlock = canPay || (paymentPaused && expanded);
+  const isFixedAmountCode = Boolean(canPay && order?.payment_instructions?.fixed_amount_code);
   const directLaunchUrl = order?.payment_instructions?.collection_code_payload
     ? alipayQrLaunchUrl(order.payment_instructions.collection_code_payload)
     : null;
@@ -781,8 +782,12 @@ export function CheckoutApp({
     setLaunchingAlipay(false);
     if (isAlipaySchemeBlockedBrowser(navigator.userAgent)) {
       event.preventDefault();
-      void copyCheckoutAmount(exactPayableText);
+      if (!isFixedAmountCode) void copyCheckoutAmount(exactPayableText);
       setLaunchHint(messages.alipayLaunch.wechatBlocked);
+      return;
+    }
+    if (isFixedAmountCode) {
+      setLaunchHint(messages.alipayLaunch.launchingFixed(formattedAmount));
       return;
     }
     setLaunchHint(messages.alipayLaunch.launching(formattedAmount));
@@ -797,11 +802,11 @@ export function CheckoutApp({
     setLaunchAttempted(true);
     const token = ++launchToken.current;
     if (isAlipaySchemeBlockedBrowser(navigator.userAgent)) {
-      void copyCheckoutAmount(exactPayableText);
+      if (!isFixedAmountCode) void copyCheckoutAmount(exactPayableText);
       setLaunchHint(messages.alipayLaunch.wechatBlocked);
       return;
     }
-    const copyPromise = copyCheckoutAmount(exactPayableText);
+    const copyPromise = isFixedAmountCode ? null : copyCheckoutAmount(exactPayableText);
     setLaunchingAlipay(true);
     try {
       const latestSnapshot = await controller.ensureLatest();
@@ -833,18 +838,23 @@ export function CheckoutApp({
         return;
       }
       const latestCents = latest.payment_instructions!.payable_amount_cents;
+      const latestFixedAmount = Boolean(latest.payment_instructions?.fixed_amount_code);
       const latestExact = (latestCents / 100).toFixed(2);
-      const copied =
-        latestExact === exactPayableText
-          ? await copyPromise
-          : await copyCheckoutAmount(latestExact);
-      if (launchToken.current !== token) return;
       const latestFormatted = checkoutMoney(latestCents);
-      setLaunchHint(
-        copied
-          ? messages.alipayLaunch.launchingCopied(latestFormatted)
-          : messages.alipayLaunch.launching(latestFormatted),
-      );
+      if (latestFixedAmount) {
+        setLaunchHint(messages.alipayLaunch.launchingFixed(latestFormatted));
+      } else {
+        const copied =
+          copyPromise !== null && latestExact === exactPayableText
+            ? await copyPromise
+            : await copyCheckoutAmount(latestExact);
+        if (launchToken.current !== token) return;
+        setLaunchHint(
+          copied
+            ? messages.alipayLaunch.launchingCopied(latestFormatted)
+            : messages.alipayLaunch.launching(latestFormatted),
+        );
+      }
       navigateToAlipayScheme(url);
     } catch {
       if (launchToken.current === token) {
@@ -1640,6 +1650,18 @@ export function CheckoutApp({
             </strong>
           )}
         </div>
+        {isFixedAmountCode && (
+          <div className="flex justify-center">
+            <Badge
+              variant="secondary"
+              className="h-5 gap-1 px-2 text-[11px] font-medium text-emerald-700 dark:text-emerald-300"
+              data-checkout-fixed-amount-badge
+            >
+              <CheckCircle2 className="size-3 shrink-0" aria-hidden="true" />
+              <span>{messages.fixedAmountBadge}</span>
+            </Badge>
+          </div>
+        )}
         {customAdjustmentHint && (
           <p
             className="checkout-adjustment-pill text-center text-xs text-muted-foreground"
@@ -1769,7 +1791,7 @@ export function CheckoutApp({
           </div>
           {isStandee && (
             <div className="checkout-qr-standee-foot">
-              {messages.summary.standeeFooter}
+              {isFixedAmountCode ? messages.summary.standeeFooterFixed : messages.summary.standeeFooter}
             </div>
           )}
         </div>}
@@ -1815,11 +1837,17 @@ export function CheckoutApp({
       >
         <span className="checkout-instructions-touch">
           {canLaunchAlipay
-            ? messages.instructions.mobileLaunch(formattedAmount)
-            : messages.instructions.mobileScan(formattedAmount)}
+            ? isFixedAmountCode
+              ? messages.instructions.mobileLaunchFixed(formattedAmount)
+              : messages.instructions.mobileLaunch(formattedAmount)
+            : isFixedAmountCode
+              ? messages.instructions.mobileScanFixed(formattedAmount)
+              : messages.instructions.mobileScan(formattedAmount)}
         </span>
         <span className="checkout-instructions-desktop">
-          {messages.instructions.desktop(formattedAmount)}
+          {isFixedAmountCode
+            ? messages.instructions.desktopFixed(formattedAmount)
+            : messages.instructions.desktop(formattedAmount)}
         </span>
         {customPaymentInstructions && <span className="block">{customPaymentInstructions}</span>}
       </p>

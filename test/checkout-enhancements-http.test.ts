@@ -315,7 +315,7 @@ describe("checkout enhancements HTTP & SSR integration", () => {
           ) as { version: bigint }).version,
         );
         assert.equal(newestVersion, DATABASE_COMPATIBILITY.maximum);
-        assert.ok(newestVersion >= 55);
+        assert.ok(newestVersion >= 56);
         const schemaMarker = upgraded.read((connection) =>
           connection.prepare("SELECT value FROM system_metadata WHERE key = 'site_display_schema_version'").get(),
         ) as { value: string } | undefined;

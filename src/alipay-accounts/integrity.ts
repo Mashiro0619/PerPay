@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
-import { alipayAccountIdSchema } from "./model.ts";
+import { alipayAccountIdSchema, MAX_FIXED_AMOUNT_CODES } from "./model.ts";
+import { collectionCodeError, collectionCodeId } from "../shared/collection-code.ts";
 import { RuntimeSecretCipher, type AlipayCipherSecretName } from "../settings/crypto.ts";
 import { parseProviderApplicationPrivateKey, parsePlatformPublicKey, publicKeyFingerprint } from "../settings/model.ts";
 
@@ -40,6 +41,55 @@ export function countAlipayAccountDomainViolations(connection: DatabaseSync): nu
     AND NOT EXISTS(SELECT 1 FROM runtime_master_key_guard WHERE singleton_key=1) THEN 1 ELSE 0 END AS total`);
   violations += count(`SELECT count(*) AS total FROM payment_orders AS orders JOIN collection_profiles AS profile ON profile.profile_id=orders.collection_profile_id
     JOIN amount_slots AS slot ON slot.order_id=orders.order_id WHERE orders.alipay_account_id != profile.alipay_account_id OR slot.alipay_account_id != orders.alipay_account_id`);
+  if (connection.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='alipay_account_fixed_codes'").get()) {
+    type FixedCodeRow = { account_id: string; code_payload: string };
+    type AccountCodeRow = { account_id: string; environment: string; code_payload: string | null; deleted_at: number | bigint | null };
+    const fixedRows = connection.prepare("SELECT account_id, code_payload FROM alipay_account_fixed_codes").all() as unknown as FixedCodeRow[];
+    const accounts = connection.prepare("SELECT account_id, environment, code_payload, deleted_at FROM alipay_accounts").all() as unknown as AccountCodeRow[];
+    const accountsById = new Map(accounts.map(account => [account.account_id, account]));
+    const fixedCounts = new Map<string, number>();
+    const fixedIdsByAccount = new Map<string, Set<string>>();
+    const codeHolders = new Map<string, { general: Set<string>; fixed: Set<string> }>();
+    const holder = (environment: string, codeId: string) => {
+      const key = `${environment}\u0000${codeId}`;
+      let entry = codeHolders.get(key);
+      if (!entry) { entry = { general: new Set(), fixed: new Set() }; codeHolders.set(key, entry); }
+      return entry;
+    };
+    for (const account of accounts) {
+      if (account.deleted_at !== null || account.code_payload === null) continue;
+      const codeId = collectionCodeId(account.code_payload);
+      if (codeId !== null) holder(account.environment, codeId).general.add(account.account_id);
+    }
+    for (const code of fixedRows) {
+      const payload = String(code.code_payload);
+      if (collectionCodeError(payload) !== null) violations++;
+      fixedCounts.set(code.account_id, (fixedCounts.get(code.account_id) ?? 0) + 1);
+      const account = accountsById.get(code.account_id);
+      if (!account || account.deleted_at !== null) violations++;
+      const codeId = collectionCodeId(payload);
+      if (codeId === null) continue;
+      let seen = fixedIdsByAccount.get(code.account_id);
+      if (!seen) { seen = new Set(); fixedIdsByAccount.set(code.account_id, seen); }
+      if (seen.has(codeId)) violations++;
+      else seen.add(codeId);
+      if (account && account.code_payload !== null && collectionCodeId(account.code_payload) === codeId) violations++;
+      if (account && account.deleted_at === null) holder(account.environment, codeId).fixed.add(code.account_id);
+    }
+    for (const total of fixedCounts.values()) {
+      if (total > MAX_FIXED_AMOUNT_CODES) violations++;
+    }
+    for (const entry of codeHolders.values()) {
+      if (entry.fixed.size === 0) continue;
+      const participants = new Set([...entry.general, ...entry.fixed]);
+      if (participants.size > 1) violations += participants.size - 1;
+    }
+    if (connection.prepare("PRAGMA table_info(payment_orders)").all().some(column => column.name === "collection_code_fixed_amount_cents")) {
+      violations += count(`SELECT count(*) AS total FROM payment_orders
+        WHERE collection_code_fixed_amount_cents IS NOT NULL
+          AND collection_code_fixed_amount_cents != payable_amount_cents`);
+    }
+  }
   if (connection.prepare("PRAGMA table_info(alipay_accounts)").all().some(column => column.name === "deleted_at")) {
     const hasArchivedLedger = connection.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='archived_ledger_keys'").get() !== undefined;
     violations += count(`SELECT count(*) AS total FROM alipay_accounts AS account WHERE account.deleted_at IS NOT NULL AND (

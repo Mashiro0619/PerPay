@@ -17,7 +17,7 @@ import {
   V51_SCHEMA_CATALOG_SHA256,
   V52_SCHEMA_CATALOG_SHA256,
 } from "../src/database/legacy-manifest.ts";
-import { BASELINE_V55_MIGRATION } from "../src/database/migrations.ts";
+import { BASELINE_V56_MIGRATION } from "../src/database/migrations.ts";
 import {
   conflictFingerprint,
   normalizeProviderIdentity,
@@ -239,7 +239,7 @@ function seedPopulatedV1Database(databasePath: string, schemaVersion: 51 | 52) {
       amount_cents: 1_000,
       product_name: "升级校验商品",
     });
-    // Seed the released order shape without asking the v55 store to write into a retired schema.
+    // Seed the released order shape without asking the current store to write into a retired schema.
     const order = { orderId: randomUUID(), payableAmountCents: orderReq.amount_cents + 1 };
     const checkoutId = randomUUID(), createdAt = now + 10;
     const checkoutKey = connection.prepare("SELECT key_material FROM checkout_token_keys WHERE key_version=1").get()!;
@@ -541,7 +541,7 @@ describe("PerPay v1.0.0 / v1.1.0 upgrade parity and pre-v1.0.0 rejection", () =>
   for (const startVersion of [51, 52] as const) {
     const releaseLabel = startVersion === 51 ? "v1.0.0" : "v1.1.0";
 
-    it(`verifies read-only ${releaseLabel} (v${startVersion}) backup through v54 and upgrades to byte-identical v55 baseline`, async () => {
+    it(`verifies read-only ${releaseLabel} (v${startVersion}) backup through v54 and upgrades to byte-identical v56 baseline`, async () => {
       const directory = mkdtempSync(join(tmpdir(), `perpay-upgrade-v${startVersion}-`));
       const databasePath = join(directory, "perpay.sqlite3");
       try {
@@ -572,14 +572,14 @@ describe("PerPay v1.0.0 / v1.1.0 upgrade parity and pre-v1.0.0 rejection", () =>
           assert.equal(existsSync(backupPath), true);
           assert.equal(upgraded.integrityCheck().ok, true);
 
-          // 3. Verify 100% byte-identical sqlite_schema catalog vs fresh BASELINE_V55_SQL
+          // 3. Verify 100% byte-identical sqlite_schema catalog vs fresh BASELINE_V56_SQL
           const fresh = new DatabaseSync(":memory:", {
             enableForeignKeyConstraints: true,
             readBigInts: true,
           });
           try {
             fresh.exec(APP_LEASE_DDL);
-            fresh.exec(BASELINE_V55_MIGRATION.sql);
+            fresh.exec(BASELINE_V56_MIGRATION.sql);
             assert.equal(upgraded.read(schemaCatalog), schemaCatalog(fresh));
           } finally {
             fresh.close();
@@ -589,7 +589,7 @@ describe("PerPay v1.0.0 / v1.1.0 upgrade parity and pre-v1.0.0 rejection", () =>
           upgraded.read((db) => {
             assert.equal(
               Number((db.prepare("SELECT COUNT(*) AS c FROM schema_migrations").get() as { c: bigint }).c),
-              55,
+              56,
             );
             assert.equal(
               (db.prepare("SELECT value FROM system_metadata WHERE key = 'legacy_history_archived'").get() as { value: string } | undefined)?.value,

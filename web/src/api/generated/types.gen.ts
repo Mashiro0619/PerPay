@@ -284,12 +284,17 @@ export type AlipayAccountCheck = {
     checked_at: string;
     message: string;
 };
+export type AlipayFixedAmountCode = {
+    amount_cents: number;
+    code_payload: string;
+};
 export type AlipayAccount = {
     id: string;
     revision: number;
     name: string;
     enabled: boolean;
     code_payload: string | null;
+    fixed_amount_codes: Array<AlipayFixedAmountCode>;
     environment: 'PRODUCTION' | 'SANDBOX';
     app_id: string | null;
     platform_public_key: string | null;
@@ -326,6 +331,7 @@ export type AlipayAccountInput = {
     name: string;
     enabled?: boolean;
     code_payload?: string | null;
+    fixed_amount_codes?: Array<AlipayFixedAmountCode>;
     environment?: 'PRODUCTION';
     app_id?: string | null;
     platform_public_key?: string | null;
@@ -339,6 +345,7 @@ export type UpdateAlipayAccountRequest = {
     app_id: string | null;
     platform_public_key?: string | null;
     private_key?: string;
+    fixed_amount_codes?: Array<AlipayFixedAmountCode>;
     revision: number;
 };
 export type AlipayAccountEnvelope = {
@@ -1253,6 +1260,7 @@ export type PublicPaymentInstructions = {
     payable_amount_cents: number;
     currency: 'CNY';
     collection_code_payload: string;
+    fixed_amount_code: boolean;
 };
 export type FinancialDecisionRequest = {
     financial_operation_id: ResourceId;

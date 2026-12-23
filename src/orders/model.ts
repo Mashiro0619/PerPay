@@ -206,6 +206,7 @@ export interface PaymentOrder {
   readonly returnUrl: string | null;
   readonly returnUrlFingerprint: string;
   readonly collectionProfileId: string;
+  readonly collectionCodeFixedAmountCents: number | null;
   readonly checkoutStatus: CheckoutStatus;
   readonly paymentStatus: PaymentStatus;
   readonly refundStatus: RefundStatus;
@@ -246,6 +247,7 @@ export interface PublicPaymentInstructions {
   readonly payableAmountCents: number;
   readonly currency: Currency;
   readonly collectionCodePayload: string;
+  readonly fixedAmountCode: boolean;
 }
 
 /** Authenticated order data, including the deterministically reconstructed checkout reference. */

@@ -911,12 +911,12 @@ describe("pre-release audit regressions", () => {
       advanceV1Fixture(legacy.connection);
       legacy.owner.close();
     }
-    // Upgrade creates pre-migration-v54-to-v55.sqlite3 containing the active session!
+    // Upgrade creates pre-migration-v54-to-v56.sqlite3 containing the active session!
     const upgraded = await AppDatabase.open(migPath, { masterKey: keyMaster });
     upgraded.close();
     restoreMigrationBackup({
       dataDirectory: migDir,
-      backupName: "perpay.sqlite3.pre-migration-v54-to-v55.sqlite3",
+      backupName: "perpay.sqlite3.pre-migration-v54-to-v56.sqlite3",
       confirmReplaceCurrentDatabase: true,
       masterKey: keyMaster,
     });

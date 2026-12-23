@@ -36,7 +36,7 @@ async function validCheckout(page: Page, manifest: Manifest, requested: number, 
       checkout: {
         merchantOrderNo: order.merchant_order_no, requestedAmountCents: requested,
         currency: "CNY", productName: order.product_name, returnUrl: order.return_url,
-        paymentInstructions: { payableAmountCents: payable, currency: "CNY", collectionCodePayload: "UI responsiveness regression only; do not pay" },
+        paymentInstructions: { payableAmountCents: payable, currency: "CNY", collectionCodePayload: "UI responsiveness regression only; do not pay", fixedAmountCode: false },
         checkout: { status: "OPEN", expiresAt: Date.parse(order.checkout.expires_at), closedAt: null },
         payment: { status: order.payment.status, basis: order.payment.basis, receivedAmountCents: order.payment.received_amount_cents },
         refund: order.refund,

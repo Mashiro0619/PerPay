@@ -164,6 +164,7 @@ export interface CreateStoredOrderInput {
   readonly adminTest?: boolean;
   readonly apiClientId: string;
   readonly collectionProfileIds?: readonly string[];
+  readonly fixedProfileIdsByAccount?: ReadonlyMap<string, ReadonlyMap<number, string>>;
   readonly siteRevision?: number;
   readonly request: CreateOrderRequest;
   readonly idempotencyKeyDigest: string;
@@ -584,6 +585,23 @@ export class OrderStore {
       }
       if (!selected) return { kind: "amount_slots_exhausted", retryAfterSeconds };
       const { profile, allocation } = selected;
+      let effectiveProfile = profile;
+      let collectionCodeFixedAmountCents: number | null = null;
+      const fixedProfileId = input.fixedProfileIdsByAccount
+        ?.get(profile.alipayAccountId)
+        ?.get(allocation.payableAmountCents);
+      if (fixedProfileId !== undefined) {
+        const fixedProfile = readCollectionProfileById(connection, fixedProfileId);
+        if (!fixedProfile) throw new Error("fixed collection profile is missing");
+        if (fixedProfile.alipayAccountId !== profile.alipayAccountId) {
+          throw new Error("fixed collection profile belongs to another Alipay account");
+        }
+        if (fixedProfile.providerAccountKey !== profile.providerAccountKey) {
+          throw new Error("fixed collection profile belongs to another provider account generation");
+        }
+        effectiveProfile = fixedProfile;
+        collectionCodeFixedAmountCents = allocation.payableAmountCents;
+      }
 
       const expiresAt = now + input.ttlMilliseconds;
       if (!Number.isSafeInteger(expiresAt) || expiresAt <= now ||
@@ -614,18 +632,18 @@ export class OrderStore {
              allocation_offset_max_cents, amount_reuse_cooldown_seconds, received_amount_cents, currency,
              product_name, note, note_fingerprint, note_fingerprint_version,
              return_url, return_url_fingerprint, return_url_fingerprint_version,
-             collection_profile_id, checkout_status, payment_status,
+             collection_profile_id, collection_code_fixed_amount_cents, checkout_status, payment_status,
              refund_status, payment_basis, eligible_from, created_at, expires_at,
              closed_at, updated_at, version, order_origin, allocation_mode, allocation_prefer_original, metadata_json
            ) VALUES (
              ?, ?, ${accountColumn ? "?," : ""} ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'CNY',
-             ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', 'UNPAID', 'NONE', 'NONE', ?, ?, ?, NULL, ?, 1, ?, ?, ?, ?
+             ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', 'UNPAID', 'NONE', 'NONE', ?, ?, ?, NULL, ?, 1, ?, ?, ?, ?
            )`,
         )
         .run(
           orderId,
           input.apiClientId,
-          ...(accountColumn ? [profile.alipayAccountId] : []),
+          ...(accountColumn ? [effectiveProfile.alipayAccountId] : []),
           input.request.merchant_order_no,
           input.idempotencyKeyDigest,
           IDEMPOTENCY_KEY_DIGEST_VERSION,
@@ -643,7 +661,8 @@ export class OrderStore {
           input.returnUrl ?? null,
           fingerprintOrderReturnUrl(input.returnUrl ?? null),
           ORDER_RETURN_URL_FINGERPRINT_VERSION,
-          profile.profileId,
+          effectiveProfile.profileId,
+          collectionCodeFixedAmountCents,
           now,
           now,
           expiresAt,
@@ -707,8 +726,8 @@ export class OrderStore {
         .run(
           slotId,
           orderId,
-          ...(accountColumn ? [profile.alipayAccountId] : []),
-          profile.profileId,
+          ...(accountColumn ? [effectiveProfile.alipayAccountId] : []),
+          effectiveProfile.profileId,
           allocation.payableAmountCents,
           allocation.generation,
           now,
@@ -1483,6 +1502,7 @@ type AggregateRow = {
   return_url_fingerprint: string;
   return_url_fingerprint_version: bigint | number;
   collection_profile_id: string;
+  collection_code_fixed_amount_cents: bigint | number | null;
   checkout_status: CheckoutStatus;
   payment_status: PaymentStatus;
   refund_status: RefundStatus;
@@ -1540,6 +1560,7 @@ const AGGREGATE_SELECT = `
     orders.return_url_fingerprint,
     orders.return_url_fingerprint_version,
     orders.collection_profile_id,
+    orders.collection_code_fixed_amount_cents,
     orders.checkout_status,
     orders.payment_status,
     orders.refund_status,
@@ -1853,6 +1874,10 @@ function mapAggregate(row: AggregateRow): Omit<StoredOrderAggregate, "checkoutTo
     returnUrl: row.return_url,
     returnUrlFingerprint: row.return_url_fingerprint,
     collectionProfileId: row.collection_profile_id,
+    collectionCodeFixedAmountCents: nullableSafeInteger(
+      row.collection_code_fixed_amount_cents,
+      "collection code fixed amount",
+    ),
     checkoutStatus: row.checkout_status,
     paymentStatus: row.payment_status,
     refundStatus: row.refund_status,

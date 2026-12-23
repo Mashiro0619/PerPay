@@ -45,6 +45,7 @@ function buildPreviewOrder(payload: CheckoutStudioPreviewPayload, now: number): 
       ? {
           payable_amount_cents: sample.payableAmountCents,
           currency: "CNY",
+          fixed_amount_code: false,
         }
       : null,
     checkout: {

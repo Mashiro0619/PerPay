@@ -9410,6 +9410,22 @@ components:
           format: date-time
         message:
           type: string
+    AlipayFixedAmountCode:
+      type: object
+      additionalProperties: false
+      required:
+        - amount_cents
+        - code_payload
+      properties:
+        amount_cents:
+          type: integer
+          minimum: 1
+          maximum: 100000000
+        code_payload:
+          type: string
+          minLength: 8
+          maxLength: 2331
+          x-perpay-max-utf8-bytes: 2331
     AlipayAccount:
       type: object
       additionalProperties: false
@@ -9419,6 +9435,7 @@ components:
         - name
         - enabled
         - code_payload
+        - fixed_amount_codes
         - environment
         - app_id
         - platform_public_key
@@ -9449,6 +9466,11 @@ components:
           type:
             - string
             - "null"
+        fixed_amount_codes:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/AlipayFixedAmountCode"
         environment:
           type: string
           enum:
@@ -9575,6 +9597,11 @@ components:
           type:
             - string
             - "null"
+        fixed_amount_codes:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/AlipayFixedAmountCode"
         environment:
           type: string
           enum:
@@ -9631,6 +9658,11 @@ components:
           type: string
           minLength: 1
           maxLength: 16384
+        fixed_amount_codes:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/AlipayFixedAmountCode"
         revision:
           type: integer
           minimum: 0
@@ -12022,7 +12054,7 @@ components:
     PublicPaymentInstructions:
       type: object
       additionalProperties: false
-      required: [payable_amount_cents, currency, collection_code_payload]
+      required: [payable_amount_cents, currency, collection_code_payload, fixed_amount_code]
       properties:
         payable_amount_cents: { type: integer, minimum: 1, maximum: 9999999999 }
         currency: { const: CNY }
@@ -12032,6 +12064,9 @@ components:
           maxLength: 2331
           x-perpay-max-utf8-bytes: 2331
           description: The configured collection-code payload, bounded by QR Code version 40 ECC M byte capacity.
+        fixed_amount_code:
+          type: boolean
+          description: True when this order uses the account's fixed-amount code for its payable amount; otherwise the general collection code applies.
     FinancialDecisionRequest:
       type: object
       additionalProperties: false

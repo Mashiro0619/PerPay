@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { BASELINE_V53_SQL } from "./baseline-v53.ts";
 import { BASELINE_V55_SQL, V55_SQL } from "./baseline-v55.ts";
+import { BASELINE_V56_SQL, V56_SQL } from "./baseline-v56.ts";
 import {
   BASELINE_V54_SQL,
   V54_CHECKOUT_THEMES_AND_ASSETS_SQL,
@@ -37,6 +38,12 @@ export const BASELINE_V55_MIGRATION: Migration = Object.freeze({
   version: 55,
   name: "v55_baseline",
   sql: BASELINE_V55_SQL,
+});
+
+export const BASELINE_V56_MIGRATION: Migration = Object.freeze({
+  version: 56,
+  name: "v56_baseline",
+  sql: BASELINE_V56_SQL,
 });
 
 /** The older steps remain immutable for checksum verification of previously upgraded databases. */
@@ -1130,6 +1137,11 @@ export const UPGRADE_MIGRATIONS: readonly Migration[] = Object.freeze([
     version: 55,
     name: "native_v2_and_amount_allocation",
     sql: V55_SQL,
+  },
+  {
+    version: 56,
+    name: "alipay_fixed_amount_codes",
+    sql: V56_SQL,
   },
 ]);
 
