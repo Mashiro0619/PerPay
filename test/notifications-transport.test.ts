@@ -523,6 +523,31 @@ describe("webhook outbound transport", () => {
     assert.equal(maximumActiveResolvers, 4);
   });
 
+  it("retains DNS capacity until a cancelled resolver actually stops", async () => {
+    const pending = deferred<readonly ResolverAddress[]>();
+    let started = 0;
+    const transport = new NodeWebhookTransport("https://hooks.example.test", {
+      startHostnameResolution: () => {
+        started += 1;
+        return resolutionTask(pending.promise);
+      },
+    });
+
+    const controller = new AbortController();
+    const cancelled = Array.from({ length: 4 }, () => assert.rejects(
+      transport.post({ ...postInput(), signal: controller.signal }),
+      { code: "transport_cancelled", beforeSend: true },
+    ));
+    const waiting = assert.rejects(transport.post(postInput()), { code: "dns_no_addresses" });
+    await waitFor(() => started === 4);
+    controller.abort();
+    await Promise.all(cancelled);
+    assert.equal(started, 4);
+    pending.resolve([]);
+    await waiting;
+    assert.equal(started, 5);
+  });
+
   it("cancels or times out during DNS without opening HTTPS", async () => {
     let requestCalls = 0;
     let resolverCalls = 0;

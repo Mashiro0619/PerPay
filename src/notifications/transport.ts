@@ -13,7 +13,10 @@ import {
   isValidWebhookDnsHostname,
   runWithDeadline,
 } from "../infrastructure/network/public-address.ts";
-import type { HostnameResolutionAddress } from "../infrastructure/network/cancellable-dns.ts";
+import type {
+  HostnameResolution,
+  HostnameResolutionAddress,
+} from "../infrastructure/network/cancellable-dns.ts";
 import {
   pinnedHttpsOptions,
   transportDependencies,
@@ -279,12 +282,7 @@ export class NodeWebhookTransport implements WebhookTransport {
   ): Promise<readonly ResolvedAddress[]> {
     let records: readonly HostnameResolutionAddress[];
     try {
-      records = await this.#dnsGate.run(
-        () => this.#dependencies.startHostnameResolution(hostname),
-        deadline,
-        signal,
-        this.#dependencies,
-      );
+      records = await this.#dnsGate.run(hostname, deadline, signal, this.#dependencies);
     } catch (error) {
       if (error instanceof WebhookTransportError) throw error;
       throw new WebhookTransportError({
@@ -308,34 +306,19 @@ export class NodeWebhookTransport implements WebhookTransport {
         retryable: false,
       });
     }
-    const seen = new Set<string>();
-    const addresses: ResolvedAddress[] = [];
+    const addresses = new Map<string, ResolvedAddress>();
     for (const record of records) {
-      if (
-        !record ||
-        (record.family !== 4 && record.family !== 6) ||
-        isIP(record.address) !== record.family ||
-        !isPublicWebhookAddress(record.address, record.family)
-      ) {
+      const { address, family } = record ?? {};
+      if ((family !== 4 && family !== 6) || !isPublicWebhookAddress(address, family)) {
         throw new WebhookTransportError({
           code: "target_address_forbidden",
           message: "通知目标 DNS 返回了非公网地址",
           retryable: false,
         });
       }
-      const key = `${record.family}:${record.address}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      addresses.push({ address: record.address, family: record.family });
+      addresses.set(address, { address, family });
     }
-    if (addresses.length === 0) {
-      throw new WebhookTransportError({
-        code: "dns_no_addresses",
-        message: "通知目标没有可用公网地址",
-        retryable: true,
-      });
-    }
-    return Object.freeze(selectDialAddresses(addresses));
+    return Object.freeze(selectDialAddresses([...addresses.values()]));
   }
 }
 
@@ -343,37 +326,17 @@ function selectDialAddresses(
   addresses: readonly ResolvedAddress[],
 ): readonly ResolvedAddress[] {
   if (addresses.length <= MAX_DIAL_ADDRESSES) return addresses;
-  const ipv4: ResolvedAddress[] = [];
-  const ipv6: ResolvedAddress[] = [];
-  for (const address of addresses) {
-    if (address.family === 4) ipv4.push(address);
-    else ipv6.push(address);
-  }
-  const half = Math.floor(MAX_DIAL_ADDRESSES / 2);
-  let ipv4Limit = Math.min(ipv4.length, half);
-  let ipv6Limit = Math.min(ipv6.length, half);
-  let remaining = MAX_DIAL_ADDRESSES - ipv4Limit - ipv6Limit;
-  if (remaining > 0) {
-    const extraIpv4 = Math.min(ipv4.length - ipv4Limit, remaining);
-    ipv4Limit += extraIpv4;
-    remaining -= extraIpv4;
-    const extraIpv6 = Math.min(ipv6.length - ipv6Limit, remaining);
-    ipv6Limit += extraIpv6;
-  }
-  const selected: ResolvedAddress[] = [];
-  let ipv4Used = 0;
-  let ipv6Used = 0;
-  for (const address of addresses) {
-    if (address.family === 4) {
-      if (ipv4Used >= ipv4Limit) continue;
-      ipv4Used += 1;
-    } else {
-      if (ipv6Used >= ipv6Limit) continue;
-      ipv6Used += 1;
-    }
-    selected.push(address);
-  }
-  return selected;
+  // Keep resolver order, letting either family take the other's unused slots.
+  const ipv4 = addresses.filter(({ family }) => family === 4).length;
+  const ipv6 = addresses.length - ipv4;
+  const fairShare = Math.ceil(MAX_DIAL_ADDRESSES / 2);
+  const limit4 = Math.min(ipv4, Math.max(fairShare, MAX_DIAL_ADDRESSES - ipv6));
+  const remaining = { 4: limit4, 6: MAX_DIAL_ADDRESSES - limit4 };
+  return addresses.filter(({ family }) => {
+    if (remaining[family] === 0) return false;
+    remaining[family] -= 1;
+    return true;
+  });
 }
 
 function requestPinnedAddresses(input: {
@@ -713,18 +676,9 @@ function normalizeExtensionHeaders(
   return normalized;
 }
 
-interface DnsWaiter {
-  grant(): boolean;
-}
-
-interface CancellableOperation<T> {
-  readonly result: Promise<T>;
-  cancel(): void;
-}
-
 class DnsResolutionGate {
   readonly #maximum: number;
-  readonly #waiters: DnsWaiter[] = [];
+  readonly #waiters = new Set<() => void>();
   #active = 0;
 
   constructor(maximum: number) {
@@ -734,31 +688,27 @@ class DnsResolutionGate {
     this.#maximum = maximum;
   }
 
-  async run<T>(
-    operation: () => CancellableOperation<T>,
+  async run(
+    hostname: string,
     deadline: number,
     signal: AbortSignal | undefined,
     dependencies: TransportDependencies,
-  ): Promise<T> {
+  ): Promise<readonly HostnameResolutionAddress[]> {
     await this.#acquire(deadline, signal, dependencies);
-    let resolution: CancellableOperation<T>;
+    let resolution: HostnameResolution;
     try {
-      resolution = operation();
+      resolution = dependencies.startHostnameResolution(hostname);
     } catch (error) {
       this.#release();
       throw error;
     }
-    const tracked = resolution.result.then(
-      (value) => {
-        this.#release();
-        return value;
-      },
-      (error: unknown) => {
-        this.#release();
-        throw error;
-      },
-    );
-    return withDeadline(tracked, deadline, signal, dependencies, () => resolution.cancel());
+    // A timed-out caller can leave DNS running. Release only when the resolver settles.
+    const result = resolution.result.finally(() => this.#release());
+    return runWithDeadline(result, deadline, signal, dependencies, {
+      onTimeout: timeoutError,
+      onAbort: cancelledBeforeSendError,
+      cancelOperation: () => resolution.cancel(),
+    });
   }
 
   #acquire(
@@ -767,75 +717,37 @@ class DnsResolutionGate {
     dependencies: TransportDependencies,
   ): Promise<void> {
     if (signal?.aborted) return Promise.reject(cancelledBeforeSendError());
-    if (deadline - dependencies.now() < 1) return Promise.reject(timeoutError());
+    const remaining = Math.floor(deadline - dependencies.now());
+    if (remaining < 1) return Promise.reject(timeoutError());
     if (this.#active < this.#maximum) {
       this.#active += 1;
       return Promise.resolve();
     }
     return new Promise<void>((resolve, reject) => {
-      let settled = false;
-      let timer: NodeJS.Timeout | null = null;
-      let waiter: DnsWaiter | null = null;
-      const cleanup = () => {
+      let timer: NodeJS.Timeout | undefined;
+      const finish = (error?: WebhookTransportError) => {
+        if (!this.#waiters.delete(grant)) return;
         if (timer) dependencies.cancelTimeout(timer);
-        timer = null;
         signal?.removeEventListener("abort", onAbort);
+        if (error) reject(error);
+        else resolve();
       };
-      const rejectOnce = (error: WebhookTransportError) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        if (waiter) {
-          const index = this.#waiters.indexOf(waiter);
-          if (index >= 0) this.#waiters.splice(index, 1);
-        }
-        reject(error);
-      };
-      const onAbort = () => rejectOnce(cancelledBeforeSendError());
-      waiter = {
-        grant: () => {
-          if (settled) return false;
-          settled = true;
-          cleanup();
-          this.#active += 1;
-          resolve();
-          return true;
-        },
-      };
-      this.#waiters.push(waiter);
-      const remaining = Math.floor(deadline - dependencies.now());
-      if (remaining < 1) {
-        rejectOnce(timeoutError());
-        return;
-      }
-      timer = dependencies.scheduleTimeout(() => rejectOnce(timeoutError()), remaining);
-      timer.unref();
+      const grant = () => finish();
+      const onAbort = () => finish(cancelledBeforeSendError());
+      this.#waiters.add(grant);
       signal?.addEventListener("abort", onAbort, { once: true });
+      timer = dependencies.scheduleTimeout(() => finish(timeoutError()), remaining);
+      timer.unref();
     });
   }
 
   #release(): void {
     if (this.#active < 1) throw new Error("DNS concurrency gate underflow");
-    this.#active -= 1;
-    while (this.#waiters.length > 0) {
-      const waiter = this.#waiters.shift();
-      if (waiter?.grant()) return;
-    }
+    // Transfer this slot directly to the oldest remaining waiter, if any.
+    const grant = this.#waiters.values().next().value;
+    if (grant) grant();
+    else this.#active -= 1;
   }
-}
-
-async function withDeadline<T>(
-  operation: Promise<T>,
-  deadline: number,
-  signal: AbortSignal | undefined,
-  dependencies: TransportDependencies,
-  cancelOperation?: (() => void) | undefined,
-): Promise<T> {
-  return runWithDeadline(operation, deadline, signal, dependencies, {
-    onTimeout: timeoutError,
-    onAbort: cancelledBeforeSendError,
-    cancelOperation,
-  });
 }
 
 const sharedProductionDnsGate = new DnsResolutionGate(MAX_SHARED_PRODUCTION_DNS_RESOLUTIONS);
@@ -848,15 +760,14 @@ function matchesApprovedAddress(
   addresses: readonly ResolvedAddress[],
   connectedAddress: string,
 ): boolean {
-  const family = isIP(connectedAddress);
-  if (family !== 4 && family !== 6) return false;
+  if (addresses.some(({ address }) => address === connectedAddress)) return true;
+  // The same IPv6 address may be written with different amounts of zero compression.
+  if (isIP(connectedAddress) !== 6) return false;
   const approved = new BlockList();
-  for (const address of addresses) {
-    if (address.family === family) {
-      approved.addAddress(address.address, family === 4 ? "ipv4" : "ipv6");
-    }
+  for (const { address, family } of addresses) {
+    if (family === 6) approved.addAddress(address, "ipv6");
   }
-  return approved.check(connectedAddress, family === 4 ? "ipv4" : "ipv6");
+  return approved.check(connectedAddress, "ipv6");
 }
 
 function fingerprintBytes(bytes: Uint8Array): string {
