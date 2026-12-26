@@ -209,6 +209,68 @@ function formatEvidenceValue(key: string, value: unknown): string {
   }
 }
 
+function detailFallback(
+  query: { isPending: boolean; error: unknown; refetch: () => unknown },
+  height: string,
+  backTo?: string,
+  backLabel?: string,
+) {
+  return (
+    <div className="flex flex-col gap-4">
+      {backTo && <MobileBackLink to={backTo} label={backLabel} />}
+      {query.isPending ? (
+        <>
+          <Skeleton className="h-24 w-full rounded-xl" />
+          <Skeleton className={cn("w-full rounded-xl", height)} />
+        </>
+      ) : (
+        <ErrorState error={query.error} onRetry={() => void query.refetch()} />
+      )}
+    </div>
+  );
+}
+
+function ledgerPath(siteId: string | null, ledgerId: string, orderId?: string | null) {
+  const path = `/ledger/${encodeURIComponent(ledgerId)}`;
+  if (!siteId) return path;
+  const query = orderId ? `?order_id=${encodeURIComponent(orderId)}` : "";
+  return scopedPath(`/reconciliation${path}${query}`, siteId);
+}
+
+function CopyRow({ label, value }: { label: string; value: string }) {
+  return <MetaRow label={label} value={<CopyText subtle value={value} label={label} truncate />} />;
+}
+
+function CompactIdCopy({ value, label }: { value: string; label: string }) {
+  return (
+    <CopyText
+      subtle
+      value={value}
+      display={compactTailId(value)}
+      label={label}
+      className="shrink-0"
+    />
+  );
+}
+
+function ReminderButton({
+  ignored,
+  pending,
+  onClick,
+}: {
+  ignored: boolean;
+  pending: boolean;
+  onClick: () => void;
+}) {
+  const Icon = pending ? Spinner : ignored ? EyeIcon : EyeOffIcon;
+  return (
+    <Button variant="outline" size="sm" disabled={pending} onClick={onClick}>
+      <Icon data-icon="inline-start" aria-hidden="true" />
+      {ignored ? "恢复提醒" : "忽略提醒"}
+    </Button>
+  );
+}
+
 export function ExceptionDetailView({
   exceptionId,
   siteId = null,
@@ -264,22 +326,8 @@ export function ExceptionDetailView({
       fetchReconciliationLedger(siteId, targetLedgerId!, loadedEx?.order_id ?? undefined, signal),
   });
 
-  if (query.isPending) {
-    return (
-      <div className="flex flex-col gap-4">
-        {mode === "page" && backTo && <MobileBackLink to={backTo} label={backLabel} />}
-        <Skeleton className="h-24 w-full rounded-xl" />
-        <Skeleton className="h-36 w-full rounded-xl" />
-      </div>
-    );
-  }
-  if (query.error || !query.data?.data) {
-    return (
-      <div className="flex flex-col gap-4">
-        {mode === "page" && backTo && <MobileBackLink to={backTo} label={backLabel} />}
-        <ErrorState error={query.error} onRetry={() => void query.refetch()} />
-      </div>
-    );
+  if (query.isPending || query.error || !query.data?.data) {
+    return detailFallback(query, "h-36", mode === "page" ? backTo : undefined, backLabel);
   }
 
   const ex = query.data.data;
@@ -355,6 +403,33 @@ export function ExceptionDetailView({
       : (EXCEPTION_REASON_LABEL[detailReason] ?? detailReason)
     : null;
 
+  const diagnosticFacts = hasDiagnosticFacts && (
+    <div className="rounded-lg border border-border/75 bg-muted/25 px-4 py-2.5">
+      {isResolved && <MetaRow label="发现时间" value={preciseDateTime(ex.created_at)} tabular />}
+      {differenceCents !== null && (!orderSummary || !ledgerSummary) && (
+        <MetaRow label="金额差额" value={signedMoneyDelta(differenceCents)} mono tabular />
+      )}
+      {checkoutStatusRaw && (
+        <MetaRow
+          label="触发时收银台状态"
+          value={
+            CHECKOUT_STATUS_META[checkoutStatusRaw as keyof typeof CHECKOUT_STATUS_META]
+              ?.label ?? checkoutStatusRaw
+          }
+        />
+      )}
+      {candidateCount !== null && (
+        <MetaRow label="候选匹配数" value={`${candidateCount} 笔`} tabular />
+      )}
+      {overlappingCount !== null && (
+        <MetaRow label="同时段已确认订单" value={`${overlappingCount} 笔`} tabular />
+      )}
+      {discoveryReasonText && (isResolved || !wasReversed) && (
+        <MetaRow label="异常说明" value={discoveryReasonText} multiline />
+      )}
+    </div>
+  );
+
   return (
     <div className="@container flex flex-col gap-5">
       <div className="flex flex-col gap-3 border-b border-border/75 pb-4">
@@ -399,21 +474,11 @@ export function ExceptionDetailView({
             (ex.reminder_ignored ||
               (ex.exception_type !== "UNMATCHED_DEBIT" &&
                 ex.exception_type !== "UNLINKED_REFUND")) && (
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={toggling}
+              <ReminderButton
+                pending={toggling}
+                ignored={ex.reminder_ignored}
                 onClick={() => void changeReminder(exceptionId, ex.reminder_ignored)}
-              >
-                {toggling ? (
-                  <Spinner data-icon="inline-start" aria-hidden="true" />
-                ) : ex.reminder_ignored ? (
-                  <EyeIcon data-icon="inline-start" aria-hidden="true" />
-                ) : (
-                  <EyeOffIcon data-icon="inline-start" aria-hidden="true" />
-                )}
-                {ex.reminder_ignored ? "恢复提醒" : "忽略提醒"}
-              </Button>
+              />
             )}
           {ex.order_id && (
             <Button
@@ -433,14 +498,7 @@ export function ExceptionDetailView({
               render={
                 <DetailLink
                   returnLabel="返回流水"
-                  to={
-                    siteId
-                      ? scopedPath(
-                          `/reconciliation/ledger/${encodeURIComponent(ex.ledger_entry_id)}${ex.order_id ? `?order_id=${encodeURIComponent(ex.order_id)}` : ""}`,
-                          siteId,
-                        )
-                      : `/ledger/${encodeURIComponent(ex.ledger_entry_id)}`
-                  }
+                  to={ledgerPath(siteId, ex.ledger_entry_id, ex.order_id)}
                 />
               }
               nativeButton={false}
@@ -556,68 +614,9 @@ export function ExceptionDetailView({
         </div>
       )}
 
-      {hasDiagnosticFacts && (
-        isResolved ? (
-          <SectionBlock title="发现时">
-            <div className="rounded-lg border border-border/75 bg-muted/25 px-4 py-2.5">
-              <MetaRow label="发现时间" value={preciseDateTime(ex.created_at)} tabular />
-              {differenceCents !== null && (!orderSummary || !ledgerSummary) && (
-                <MetaRow label="金额差额" value={signedMoneyDelta(differenceCents)} mono tabular />
-              )}
-              {checkoutStatusRaw && (
-                <MetaRow
-                  label="触发时收银台状态"
-                  value={
-                    CHECKOUT_STATUS_META[checkoutStatusRaw as keyof typeof CHECKOUT_STATUS_META]
-                      ?.label ?? checkoutStatusRaw
-                  }
-                />
-              )}
-              {candidateCount !== null && (
-                <MetaRow label="候选匹配数" value={`${candidateCount} 笔`} tabular />
-              )}
-              {overlappingCount !== null && (
-                <MetaRow label="同时段已确认订单" value={`${overlappingCount} 笔`} tabular />
-              )}
-              {discoveryReasonText && (
-                <MetaRow
-                  label="异常说明"
-                  value={discoveryReasonText}
-                  multiline
-                />
-              )}
-            </div>
-          </SectionBlock>
-        ) : (
-          <div className="rounded-lg border border-border/75 bg-muted/25 px-4 py-2.5">
-            {differenceCents !== null && (!orderSummary || !ledgerSummary) && (
-              <MetaRow label="金额差额" value={signedMoneyDelta(differenceCents)} mono tabular />
-            )}
-            {checkoutStatusRaw && (
-              <MetaRow
-                label="触发时收银台状态"
-                value={
-                  CHECKOUT_STATUS_META[checkoutStatusRaw as keyof typeof CHECKOUT_STATUS_META]
-                    ?.label ?? checkoutStatusRaw
-                }
-              />
-            )}
-            {candidateCount !== null && (
-              <MetaRow label="候选匹配数" value={`${candidateCount} 笔`} tabular />
-            )}
-            {overlappingCount !== null && (
-              <MetaRow label="同时段已确认订单" value={`${overlappingCount} 笔`} tabular />
-            )}
-            {discoveryReasonText && !wasReversed && (
-              <MetaRow
-                label="异常说明"
-                value={discoveryReasonText}
-                multiline
-              />
-            )}
-          </div>
-        )
-      )}
+      {isResolved && diagnosticFacts
+        ? <SectionBlock title="发现时">{diagnosticFacts}</SectionBlock>
+        : diagnosticFacts}
 
       {(orderSummary || ledgerSummary) && (
         <div
@@ -760,29 +759,9 @@ export function ExceptionDetailView({
                 {ledgerSummary.memo && <MetaRow label="账单备注" value={ledgerSummary.memo} multiline />}
                 {ledgerSummary.provider_order_no &&
                   ledgerSummary.provider_order_no !== ledgerSummary.external_event_id && (
-                    <MetaRow
-                      label="支付宝业务号"
-                      value={
-                        <CopyText
-                          subtle
-                          value={ledgerSummary.provider_order_no}
-                          label="支付宝业务号"
-                          truncate
-                        />
-                      }
-                    />
+                    <CopyRow label="支付宝业务号" value={ledgerSummary.provider_order_no} />
                   )}
-                <MetaRow
-                  label="外部流水号"
-                  value={
-                    <CopyText
-                      subtle
-                      value={ledgerSummary.external_event_id}
-                      label="外部流水号"
-                      truncate
-                    />
-                  }
-                />
+                <CopyRow label="外部流水号" value={ledgerSummary.external_event_id} />
               </div>
             </SectionBlock>
           )}
@@ -791,14 +770,8 @@ export function ExceptionDetailView({
 
       <Disclosure label="技术标识">
         <div className="rounded-lg border border-border/75 bg-muted/20 px-4 py-2.5">
-          <MetaRow
-            label="异常 ID"
-            value={<CopyText subtle value={ex.exception_id} label="异常 ID" truncate />}
-          />
-          <MetaRow
-            label="关联键"
-            value={<CopyText subtle value={ex.context_key} label="关联键" truncate />}
-          />
+          <CopyRow label="异常 ID" value={ex.exception_id} />
+          <CopyRow label="关联键" value={ex.context_key} />
         </div>
       </Disclosure>
 
@@ -851,22 +824,8 @@ export function ConflictDetailView({
     queryFn: ({ signal }) => result(api.getLedgerConflict({ path: { conflictId }, signal })),
   });
 
-  if (query.isPending) {
-    return (
-      <div className="flex flex-col gap-4">
-        {mode === "page" && backTo && <MobileBackLink to={backTo} label={backLabel} />}
-        <Skeleton className="h-24 w-full rounded-xl" />
-        <Skeleton className="h-48 w-full rounded-xl" />
-      </div>
-    );
-  }
-  if (query.error || !query.data?.data) {
-    return (
-      <div className="flex flex-col gap-4">
-        {mode === "page" && backTo && <MobileBackLink to={backTo} label={backLabel} />}
-        <ErrorState error={query.error} onRetry={() => void query.refetch()} />
-      </div>
-    );
+  if (query.isPending || query.error || !query.data?.data) {
+    return detailFallback(query, "h-48", mode === "page" ? backTo : undefined, backLabel);
   }
 
   const detail = query.data.data;
@@ -960,36 +919,11 @@ export function ConflictDetailView({
       label="账单页编号与指纹"
     >
       <div className="flex flex-col">
-        {existingRawPageId && (
-          <MetaRow
-            label="已有原始页 ID"
-            value={<CopyText subtle value={existingRawPageId} label="已有原始页 ID" truncate />}
-          />
-        )}
-        {incomingRawPageId && (
-          <MetaRow
-            label="本次原始页 ID"
-            value={<CopyText subtle value={incomingRawPageId} label="本次原始页 ID" truncate />}
-          />
-        )}
-        {existingFp && (
-          <MetaRow
-            label="已有页指纹"
-            value={<CopyText subtle value={existingFp} label="已有页指纹" truncate />}
-          />
-        )}
-        {incomingFp && (
-          <MetaRow
-            label="本次页指纹"
-            value={<CopyText subtle value={incomingFp} label="本次页指纹" truncate />}
-          />
-        )}
-        {requestFingerprint && (
-          <MetaRow
-            label="请求参数指纹"
-            value={<CopyText subtle value={requestFingerprint} label="请求参数指纹" truncate />}
-          />
-        )}
+        {existingRawPageId && <CopyRow label="已有原始页 ID" value={existingRawPageId} />}
+        {incomingRawPageId && <CopyRow label="本次原始页 ID" value={incomingRawPageId} />}
+        {existingFp && <CopyRow label="已有页指纹" value={existingFp} />}
+        {incomingFp && <CopyRow label="本次页指纹" value={incomingFp} />}
+        {requestFingerprint && <CopyRow label="请求参数指纹" value={requestFingerprint} />}
       </div>
     </Disclosure>
   );
@@ -1131,10 +1065,7 @@ export function ConflictDetailView({
         <MetaRow label="验签状态" value={rawPage.signature_verified ? "已验证" : "未通过"} />
         <MetaRow label="HTTP 状态" value={rawPage.http_status} mono />
         {rawPage.trace_id && (
-          <MetaRow
-            label="链路 ID"
-            value={<CopyText subtle value={rawPage.trace_id} label="链路 ID" truncate />}
-          />
+          <CopyRow label="链路 ID" value={rawPage.trace_id} />
         )}
       </div>
     </Disclosure>
@@ -1151,16 +1082,8 @@ export function ConflictDetailView({
         {technicalReason && (
           <MetaRow label="原始原因" value={technicalReason} mono wrap />
         )}
-        <MetaRow
-          label="冲突 ID"
-          value={<CopyText subtle value={conflict.conflict_id} label="冲突 ID" truncate />}
-        />
-        <MetaRow
-          label="冲突指纹"
-          value={
-            <CopyText subtle value={conflict.conflict_fingerprint} label="冲突指纹" truncate />
-          }
-        />
+        <CopyRow label="冲突 ID" value={conflict.conflict_id} />
+        <CopyRow label="冲突指纹" value={conflict.conflict_fingerprint} />
       </div>
     </Disclosure>
   );
@@ -1178,20 +1101,21 @@ export function ConflictDetailView({
           <MetaRow label="解决时间" value={preciseDateTime(conflict.resolved_at)} tabular />
         )}
         {conflict.external_event_id && (
-          <MetaRow
-            label="外部流水号"
-            value={
-              <CopyText
-                subtle
-                value={conflict.external_event_id}
-                label="外部流水号"
-                truncate
-              />
-            }
-          />
+          <CopyRow label="外部流水号" value={conflict.external_event_id} />
         )}
       </div>
       {technicalDisclosure}
+    </div>
+  );
+
+  const conflictSections = (
+    <div className={cn("flex flex-col gap-5", mode === "page" && "min-w-0")}>
+      {alertBlock}
+      {variantCard}
+      {diffSection}
+      {resolutionSection}
+      {rawPageSection}
+      {mode === "sheet" && technicalDisclosure}
     </div>
   );
 
@@ -1241,21 +1165,11 @@ export function ConflictDetailView({
             </Button>
           )}
           {!hideReminderAction && conflict.status === "OPEN" && !demoReadOnly && (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={toggling}
+            <ReminderButton
+              pending={toggling}
+              ignored={conflict.reminder_ignored}
               onClick={() => void changeReminder(conflictId, conflict.reminder_ignored)}
-            >
-              {toggling ? (
-                <Spinner data-icon="inline-start" aria-hidden="true" />
-              ) : conflict.reminder_ignored ? (
-                <EyeIcon data-icon="inline-start" aria-hidden="true" />
-              ) : (
-                <EyeOffIcon data-icon="inline-start" aria-hidden="true" />
-              )}
-              {conflict.reminder_ignored ? "恢复提醒" : "忽略提醒"}
-            </Button>
+            />
           )}
           {existing && (
             <Button
@@ -1274,27 +1188,12 @@ export function ConflictDetailView({
 
       {mode === "page" ? (
         <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_300px] xl:gap-8">
-          <div className="flex min-w-0 flex-col gap-5">
-            {alertBlock}
-            {variantCard}
-            {diffSection}
-            {resolutionSection}
-            {rawPageSection}
-          </div>
+          {conflictSections}
           <aside className="order-first min-w-0 self-start xl:sticky xl:top-[calc(var(--header-height)+1rem)] xl:order-none">
             {summaryCard}
           </aside>
         </div>
-      ) : (
-        <div className="flex flex-col gap-5">
-          {alertBlock}
-          {variantCard}
-          {diffSection}
-          {resolutionSection}
-          {rawPageSection}
-          {technicalDisclosure}
-        </div>
-      )}
+      ) : conflictSections}
 
       <ConfirmDialog
         open={resolveAction !== null}
@@ -1374,34 +1273,15 @@ export function MatchDetailView({
     queryFn: ({ signal }) => fetchPaymentMatch(siteId, paymentMatchId, signal),
   });
 
-  if (query.isPending) {
-    return (
-      <div className="flex flex-col gap-4">
-        {mode === "page" && backTo && <MobileBackLink to={backTo} label={backLabel} />}
-        <Skeleton className="h-24 w-full rounded-xl" />
-        <Skeleton className="h-40 w-full rounded-xl" />
-      </div>
-    );
-  }
-  if (query.error || !query.data?.data) {
-    return (
-      <div className="flex flex-col gap-4">
-        {mode === "page" && backTo && <MobileBackLink to={backTo} label={backLabel} />}
-        <ErrorState error={query.error} onRetry={() => void query.refetch()} />
-      </div>
-    );
+  if (query.isPending || query.error || !query.data?.data) {
+    return detailFallback(query, "h-40", mode === "page" ? backTo : undefined, backLabel);
   }
 
   const m = query.data.data;
   const staleMatch = query.isPlaceholderData || m.payment_match_id !== paymentMatchId;
   const meta = MATCH_STATUS_META[m.status] ?? { label: m.status, tone: "muted" as const };
   const orderStatus = orderPrimaryStatus(m.order.payment_status, m.order.checkout_status);
-  const ledgerTo = siteId
-    ? scopedPath(
-        `/reconciliation/ledger/${encodeURIComponent(m.ledger_entry_id)}?order_id=${encodeURIComponent(m.order_id)}`,
-        siteId,
-      )
-    : `/ledger/${encodeURIComponent(m.ledger_entry_id)}`;
+  const ledgerTo = ledgerPath(siteId, m.ledger_entry_id, m.order_id);
 
   const handleReverse = (reason: string) => {
     if (staleMatch) return;
@@ -1620,55 +1500,27 @@ export function CandidateDetailView({
         {occurredAt !== null && <MetaRow label="入账时间" value={preciseDateTime(occurredAt)} tabular />}
         {occupiedFrom !== null && <MetaRow label="金额占用开始" value={preciseDateTime(occupiedFrom)} tabular />}
         {releasedAt !== null && <MetaRow label="金额释放时间" value={preciseDateTime(releasedAt)} tabular />}
-        <MetaRow
-          label="关联订单"
-          value={
-            <span className="inline-flex min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-0.5">
-              <CopyText
-                subtle
-                value={c.order_id}
-                display={compactTailId(c.order_id)}
-                label="订单 ID"
-                className="shrink-0"
-              />
-              <DetailLink
-                returnLabel="返回订单"
-                to={scopedPath(`/orders/${encodeURIComponent(c.order_id)}`, siteId)}
-                className="text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
-              >
-                打开
-              </DetailLink>
-            </span>
-          }
-        />
-        <MetaRow
-          label="关联流水"
-          value={
-            <span className="inline-flex min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-0.5">
-              <CopyText
-                subtle
-                value={c.ledger_entry_id}
-                display={compactTailId(c.ledger_entry_id)}
-                label="流水 ID"
-                className="shrink-0"
-              />
-              <DetailLink
-                returnLabel="返回流水"
-                to={
-                  siteId
-                    ? scopedPath(
-                        `/reconciliation/ledger/${encodeURIComponent(c.ledger_entry_id)}?order_id=${encodeURIComponent(c.order_id)}`,
-                        siteId,
-                      )
-                    : `/ledger/${encodeURIComponent(c.ledger_entry_id)}`
-                }
-                className="text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
-              >
-                打开
-              </DetailLink>
-            </span>
-          }
-        />
+        {[
+          { name: "订单", id: c.order_id, to: scopedPath(`/orders/${encodeURIComponent(c.order_id)}`, siteId) },
+          { name: "流水", id: c.ledger_entry_id, to: ledgerPath(siteId, c.ledger_entry_id, c.order_id) },
+        ].map(({ name, id, to }) => (
+          <MetaRow
+            key={name}
+            label={`关联${name}`}
+            value={
+              <span className="inline-flex min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-0.5">
+                <CompactIdCopy value={id} label={`${name} ID`} />
+                <DetailLink
+                  returnLabel={`返回${name}`}
+                  to={to}
+                  className="text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
+                >
+                  打开
+                </DetailLink>
+              </span>
+            }
+          />
+        ))}
         <MetaRow label="生成时间" value={preciseDateTime(c.created_at)} tabular />
         {c.decided_at && <MetaRow label="处理时间" value={preciseDateTime(c.decided_at)} tabular />}
       </div>
@@ -1695,42 +1547,13 @@ export function CandidateDetailView({
 
       <Disclosure label="技术标识">
         <div className="rounded-lg border border-border/75 bg-muted/20 px-4 py-2.5">
-          <MetaRow
-            label="候选 ID"
-            value={
-              <CopyText
-                subtle
-                value={c.candidate_id}
-                display={compactTailId(c.candidate_id)}
-                label="候选 ID"
-                className="shrink-0"
-              />
-            }
-          />
-          <MetaRow
-            label="对账时段编号"
-            value={
-              <CopyText
-                subtle
-                value={c.slot_id}
-                display={compactTailId(c.slot_id)}
-                label="对账时段编号"
-                className="shrink-0"
-              />
-            }
-          />
-          <MetaRow
-            label="候选指纹"
-            value={
-              <CopyText
-                subtle
-                value={c.candidate_fingerprint}
-                display={compactTailId(c.candidate_fingerprint)}
-                label="候选指纹"
-                className="shrink-0"
-              />
-            }
-          />
+          {[
+            { label: "候选 ID", value: c.candidate_id },
+            { label: "对账时段编号", value: c.slot_id },
+            { label: "候选指纹", value: c.candidate_fingerprint },
+          ].map(({ label, value }) => (
+            <MetaRow key={label} label={label} value={<CompactIdCopy value={value} label={label} />} />
+          ))}
         </div>
       </Disclosure>
 
@@ -1843,13 +1666,7 @@ export function ReconciliationLedgerView({
                 >
                   <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                     <StatusDot label={spec.label} tone={spec.tone} className="text-xs" />
-                    <CopyText
-                      subtle
-                      value={c.order_id}
-                      display={compactTailId(c.order_id)}
-                      label="订单 ID"
-                      className="shrink-0"
-                    />
+                    <CompactIdCopy value={c.order_id} label="订单 ID" />
                   </div>
                   <div className="ml-auto flex shrink-0 items-center gap-1">
                     <Button
