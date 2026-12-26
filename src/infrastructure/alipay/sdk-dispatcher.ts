@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 import { Dispatcher } from "urllib";
 
-import { AlipayProviderError, classifyHttpResponse, getHeader } from "./errors.ts";
+import { AlipayProviderError, classifyHttpResponse, getHeader, type AlipayProviderErrorOptions } from "./errors.ts";
+import { validateRawResponse } from "./provider.ts";
 import { normalizeV3Headers } from "./headers.ts";
 import {
   ACCOUNT_LOG_QUERY_PATH,
@@ -17,6 +18,7 @@ export interface SdkTransportDispatcherOptions {
   readonly signal?: AbortSignal | undefined;
   readonly timeoutMilliseconds: number;
   readonly requestId: string;
+  readonly expectedAlipayCertSn?: string | undefined;
 }
 
 type LegacyDispatchHandler = Required<Pick<Dispatcher.DispatchHandler,
@@ -25,9 +27,7 @@ type LegacyDispatchHandler = Required<Pick<Dispatcher.DispatchHandler,
 
 /** A single SDK call owns this dispatcher and its original response evidence. */
 export class SdkTransportDispatcher extends Dispatcher {
-  readonly #transport: V3Transport;
-  readonly #timeoutMilliseconds: number;
-  readonly #requestId: string;
+  readonly #options: SdkTransportDispatcherOptions;
   readonly #abort = new AbortController();
   readonly #signal: AbortSignal;
   #signedRequest: SignedV3Request | null = null;
@@ -39,9 +39,7 @@ export class SdkTransportDispatcher extends Dispatcher {
 
   constructor(options: SdkTransportDispatcherOptions) {
     super();
-    this.#transport = options.transport;
-    this.#timeoutMilliseconds = options.timeoutMilliseconds;
-    this.#requestId = options.requestId;
+    this.#options = { ...options };
     this.#signal = options.signal
       ? AbortSignal.any([options.signal, this.#abort.signal])
       : this.#abort.signal;
@@ -69,23 +67,19 @@ export class SdkTransportDispatcher extends Dispatcher {
   }
 
   async #run(options: Dispatcher.DispatchOptions, handler: LegacyDispatchHandler): Promise<void> {
-    this.#signedRequest = prepareRequest(options, this.#requestId);
+    const { requestId, transport, timeoutMilliseconds, expectedAlipayCertSn } = this.#options;
+    this.#signedRequest = prepareRequest(options, requestId);
     handler.onConnect(reason => this.#abort.abort(reason ?? cancellationError()));
-    this.#response = await this.#transport.request(this.#signedRequest, {
-      timeoutMilliseconds: this.#timeoutMilliseconds,
-      signal: this.#signal,
-    });
+    const response = validateRawResponse(await transport.request(this.#signedRequest, {
+      timeoutMilliseconds, signal: this.#signal,
+    }));
+    // Keep the original bytes even if the SDK rejects the response or the caller cancels.
+    this.#response = response;
+    validateSdkResponse(response, requestId, expectedAlipayCertSn);
     this.#throwIfAborted();
 
-    // urllib follows redirects by default. Reject them before handing over the response.
-    if (this.#response.status < 200 || (this.#response.status >= 300 && this.#response.status < 400)) {
-      throw classifyHttpResponse(this.#response,
-        getHeader(this.#response.headers, "alipay-trace-id") ?? this.#requestId);
-    }
-
-    const headers = normalizeV3Headers(this.#response.headers);
     const rawHeaders: Buffer[] = [];
-    for (const [name, values] of Object.entries(headers)) {
+    for (const [name, values] of Object.entries(response.headers)) {
       for (const value of typeof values === "string" ? [values] : values) {
         rawHeaders.push(Buffer.from(name, "latin1"), Buffer.from(value, "latin1"));
       }
@@ -114,8 +108,8 @@ export class SdkTransportDispatcher extends Dispatcher {
       });
     };
 
-    await waitForResume(handler.onHeaders(this.#response.status, rawHeaders, resume, ""));
-    const body = Buffer.from(this.#response.body);
+    await waitForResume(handler.onHeaders(response.status, rawHeaders, resume, ""));
+    const body = Buffer.from(response.body);
     if (body.length > 0) {
       resumed = false;
       await waitForResume(handler.onData(body));
@@ -202,6 +196,49 @@ function prepareRequest(options: Dispatcher.DispatchOptions, requestId: string):
     body: "",
     headers: Object.freeze(headers),
     requestId,
+  });
+}
+
+function validateSdkResponse(response: RawV3Response, requestId: string, expectedAlipayCertSn: string | undefined): void {
+  if (response.status < 200 || response.status >= 300) {
+    throw classifyHttpResponse(response, getHeader(response.headers, "alipay-trace-id") ?? requestId);
+  }
+  const encoding = getHeader(response.headers, "content-encoding");
+  if (response.headers["content-encoding"] !== undefined && encoding !== "identity") {
+    throw responseError(response, requestId, {
+      kind: "invalid_response",
+      code: "response_invalid_shape",
+      message: "provider response uses an unsupported content encoding",
+      signatureVerified: null,
+    });
+  }
+  for (const header of ["alipay-timestamp", "alipay-nonce", "alipay-signature"]) {
+    if (!getHeader(response.headers, header)) {
+      throw responseError(response, requestId, {
+        kind: "signature_invalid",
+        code: "response_signature_missing",
+        message: "provider response is missing a unique signature header",
+        signatureVerified: false,
+      });
+    }
+  }
+  if (expectedAlipayCertSn !== undefined && getHeader(response.headers, "alipay-sn") !== expectedAlipayCertSn) {
+    throw responseError(response, requestId, {
+      kind: "signature_invalid",
+      code: "response_certificate_mismatch",
+      message: "provider response certificate did not match the configured certificate",
+      signatureVerified: false,
+    });
+  }
+}
+
+export function responseError(response: RawV3Response, requestId: string, details: AlipayProviderErrorOptions): AlipayProviderError {
+  return new AlipayProviderError({
+    ...details,
+    status: details.status ?? response.status,
+    traceId: details.traceId ?? getHeader(response.headers, "alipay-trace-id") ?? requestId,
+    rawBody: Buffer.from(response.body).toString("utf8"),
+    responseHeaders: response.headers,
   });
 }
 

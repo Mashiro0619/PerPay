@@ -2,12 +2,16 @@
 import { createPrivateKey, createPublicKey, KeyObject, type KeyLike } from "node:crypto";
 import { AlipayProviderError } from "./errors.ts";
 
-// Keep these imports exercised in environments that pass raw PEM strings while
-// making malformed keys fail at the adapter boundary rather than in a request.
 export function validateV3Keys(privateKey: KeyObject | string, publicKey: KeyObject | string): void {
+  parseV3Keys(privateKey, publicKey);
+}
+
+export function parseV3Keys(privateKey: KeyObject | string, publicKey: KeyObject | string) {
   try {
-    requireRsaKey(privateKey, "private");
-    requireRsaKey(publicKey, "public");
+    return {
+      privateKey: requireRsaKey(privateKey, "private"),
+      publicKey: requireRsaKey(publicKey, "public"),
+    };
   } catch (error) {
     throw new AlipayProviderError({
       kind: "configuration",
