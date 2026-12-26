@@ -6,7 +6,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { AppDatabase } from "../database/database.ts";
 import { prepareArchivedLedgerLookup } from "../database/archived-keys.ts";
 import { appendAuditEvent } from "../database/identity-store.ts";
-import { statementFor } from "../database/statement.ts";
+import { readByKey, statementFor } from "../database/statement.ts";
 import type { AccountLogDetail } from "../infrastructure/alipay/types.ts";
 import { siblingProviderAccountKeys } from "../reconciliation/payment-identity.ts";
 import {
@@ -1092,14 +1092,6 @@ const readConflict = readByKey(
 const conflictByFingerprint = statementFor(`
   SELECT ${CONFLICT_COLUMNS} FROM ledger_conflicts WHERE provider_account_key=? AND conflict_fingerprint=?
 `);
-
-function readByKey<Row, Value>(sql: string, map: (row: Row) => Value) {
-  const statement = statementFor(sql);
-  return (connection: DatabaseSync, key: string): Value | null => {
-    const row = statement(connection).get(key) as Row | undefined;
-    return row ? map(row) : null;
-  };
-}
 
 const readProviderIdentityBinding = readByKey(`
   SELECT provider_account_key, provider_kind, provider_endpoint, external_account_id,

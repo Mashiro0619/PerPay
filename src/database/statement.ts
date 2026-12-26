@@ -13,3 +13,12 @@ export function statementFor(sql: string) {
     return statement;
   };
 }
+
+/** Map the current row on every lookup, including repeat reads in a write transaction. */
+export function readByKey<Row, Value>(sql: string, map: (row: Row) => Value) {
+  const statement = statementFor(sql);
+  return (connection: DatabaseSync, key: string): Value | null => {
+    const row = statement(connection).get(key) as Row | undefined;
+    return row ? map(row) : null;
+  };
+}

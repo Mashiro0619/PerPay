@@ -14,7 +14,7 @@ import { normalizeListQuery, MATCH_SORT_FIELDS, EXCEPTION_SORT_FIELDS, type Matc
 import { listKeyset, listSearch } from "../database/list-query.ts";
 import { randomUUID } from "node:crypto";
 import { enqueueFirstDelivery } from "../notifications/live-target.ts";
-import { statementFor } from "../database/statement.ts";
+import { readByKey, statementFor } from "../database/statement.ts";
 import { auditOrderSnapshot } from "../audit/context.ts";
 import { appendAuditEvent } from "../database/identity-store.ts";
 import type { DatabaseSync } from "node:sqlite";
@@ -650,32 +650,27 @@ export class ReconciliationStore {
     return this.#database.read(connection => {
       const page = readManualCandidates(connection, "orders", query);
       if (!page) return null;
-      const rows = connection.prepare(REVIEW_ORDER_COLUMNS + " WHERE order_id IN (SELECT value FROM json_each(?))")
-        .all(JSON.stringify(page.selections.map(item => item.id))) as unknown as ReviewOrderRow[];
-      const records = new Map(rows.map(row => {
-        const order = mapReviewOrder(row);
-        return [row.order_id, order.checkoutStatus === "OPEN" && order.expiresAt <= now
-          ? { ...order, checkoutStatus: "EXPIRED" as const } : order] as const;
-      }));
-      return { items: page.selections.map(item => ({record: records.get(item.id)!, recommendation: item.recommendation})), nextPosition: page.nextPosition };
+      const orders = readReviewOrders(connection, page.selections.map(item => item.id));
+      const items = page.selections.map(({ id, recommendation }) => {
+        const order = orders.get(id) ?? invalidState("manual order is missing");
+        const record = order.checkoutStatus === "OPEN" && order.expiresAt <= now
+          ? { ...order, checkoutStatus: "EXPIRED" as const } : order;
+        return { record, recommendation };
+      });
+      return { items, nextPosition: page.nextPosition };
     });
   }
+
   manualLedgerPage(query: ManualCandidateQuery): ManualCandidatePage<ReconciliationLedgerProjection> | null {
     return this.#database.read(connection => {
       const page = readManualCandidates(connection, "ledger-entries", query);
       if (!page) return null;
-      const rows = connection.prepare(`
-        SELECT entry.*, generation.account_id, account.name AS account_name
-          FROM ledger_entries entry
-          LEFT JOIN alipay_account_generations generation USING (provider_account_key)
-          LEFT JOIN alipay_accounts account ON account.account_id = generation.account_id
-         WHERE entry.ledger_entry_id IN (SELECT value FROM json_each(?))`)
-        .all(JSON.stringify(page.selections.map(item => item.id))) as unknown as
-          Array<ReviewLedgerRow & { account_id: string | null; account_name: string | null }>;
-      const records = new Map(rows.map(row => [row.ledger_entry_id, {
-        ...mapReviewLedger(row), alipayAccountId: row.account_id, alipayAccountName: row.account_name,
-      }]));
-      return { items: page.selections.map(item => ({record: records.get(item.id)!, recommendation: item.recommendation})), nextPosition: page.nextPosition };
+      const records = readAccountLedgerEntries(connection, page.selections.map(item => item.id));
+      const items = page.selections.map(({ id, recommendation }) => ({
+        record: records.get(id) ?? invalidState("manual ledger entry is missing"),
+        recommendation,
+      }));
+      return { items, nextPosition: page.nextPosition };
     });
   }
 
@@ -938,16 +933,7 @@ export class ReconciliationStore {
   paymentMatchDetailsForOrder(orderId: string): readonly PaymentMatchDetail[] {
     requireIdentifier(orderId, "order ID");
     return this.#database.read((connection) => {
-      const rows = connection
-        .prepare(
-          `SELECT payment_match_id, ledger_entry_id, order_id, candidate_id,
-                  evidence_type, evidence_json, status, created_by_operation_id,
-                  resolved_by_operation_id, created_at, updated_at, resolved_at
-             FROM payment_matches
-            WHERE order_id = ?
-            ORDER BY created_at DESC, payment_match_id DESC`,
-        )
-        .all(orderId) as unknown as PaymentMatchRow[];
+      const rows = matchesForOrder(connection).all(orderId) as unknown as PaymentMatchRow[];
       return readPaymentMatchDetails(connection, rows.map(mapPaymentMatch));
     });
   }
@@ -1026,29 +1012,20 @@ export class ReconciliationStore {
 
   exception(exceptionId: string): FinancialException | null {
     requireIdentifier(exceptionId, "financial exception ID");
-    return this.#database.read((connection) => {
-      const row = connection
-        .prepare(`${EXCEPTION_COLUMNS} WHERE exception_id = ?`)
-        .get(exceptionId) as unknown as ExceptionRow | undefined;
-      return row ? mapException(row) : null;
-    });
+    return this.#database.read(connection => readException(connection, exceptionId));
   }
 
   financialExceptionsForOrder(orderId: string): readonly FinancialException[] {
     requireIdentifier(orderId, "order ID");
     return this.#database.read((connection) => Object.freeze(
-      (connection
-        .prepare(`${EXCEPTION_COLUMNS} WHERE order_id = ? ORDER BY created_at DESC, exception_id DESC`)
-        .all(orderId) as unknown as ExceptionRow[]).map(mapException),
+      (exceptionsForOrder(connection).all(orderId) as unknown as ExceptionRow[]).map(mapException),
     ));
   }
 
   listCandidates(ledgerEntryId: string): readonly MatchCandidate[] {
     requireIdentifier(ledgerEntryId, "ledger entry ID");
     return this.#database.read((connection) => Object.freeze(
-      (connection
-        .prepare(`${CANDIDATE_COLUMNS} WHERE ledger_entry_id = ? ORDER BY created_at, candidate_id`)
-        .all(ledgerEntryId) as unknown as CandidateRow[]).map(mapCandidate),
+      (candidatesForEntry(connection).all(ledgerEntryId) as unknown as CandidateRow[]).map(mapCandidate),
     ));
   }
 
@@ -1248,15 +1225,54 @@ function reconciliationTarget(
   return entry;
 }
 
-function readReviewLedgerEntry(
-  connection: DatabaseSync,
-  ledgerEntryId: string,
-): ReconciliationLedgerProjection | null {
-  const row = connection
-    .prepare(`${REVIEW_LEDGER_COLUMNS} WHERE ledger_entry_id = ?`)
-    .get(ledgerEntryId) as unknown as ReviewLedgerRow | undefined;
-  return row ? mapReviewLedger(row) : null;
+// Single details and list pages use the same projection. One key avoids a JSON
+// round trip, multiple keys are loaded together without changing display order.
+function byIds<Key extends string, Row extends Record<Key, string>, Value>(
+  select: string,
+  key: Key,
+  map: (row: Row) => Value,
+) {
+  const one = readByKey(`${select} WHERE ${key} = ?`, map);
+  const batch = statementFor(`${select} WHERE ${key} IN (SELECT value FROM json_each(?))`);
+  function many(db: DatabaseSync, ids: readonly string[]): Map<string, Value> {
+    const result = new Map<string, Value>();
+    if (ids.length === 1) {
+      const value = one(db, ids[0]!);
+      if (value !== null) result.set(ids[0]!, value);
+    } else if (ids.length) {
+      const rows = batch(db).all(JSON.stringify(ids)) as unknown as Row[];
+      for (const row of rows) result.set(row[key], map(row));
+    }
+    return result;
+  }
+  return { one, many };
 }
+
+const { one: readCandidate, many: readCandidates } = byIds(CANDIDATE_COLUMNS, "candidate_id", mapCandidate);
+const { one: readReviewOrder, many: readReviewOrders } = byIds(REVIEW_ORDER_COLUMNS, "order_id", mapReviewOrder);
+const { one: readReviewLedgerEntry, many: readReviewEntries } =
+  byIds(REVIEW_LEDGER_COLUMNS, "ledger_entry_id", mapReviewLedger);
+const { one: readOperation, many: readOperations } = byIds(OPERATION_COLUMNS, "financial_operation_id", mapOperation);
+const readAccountLedgerEntries = byIds(`
+  SELECT entry.*, generation.account_id, account.name AS account_name
+    FROM ledger_entries entry
+    LEFT JOIN alipay_account_generations generation USING (provider_account_key)
+    LEFT JOIN alipay_accounts account ON account.account_id = generation.account_id
+`, "ledger_entry_id", (row: ReviewLedgerRow & { account_id: string | null; account_name: string | null }) => ({
+  ...mapReviewLedger(row),
+  alipayAccountId: row.account_id,
+  alipayAccountName: row.account_name,
+})).many;
+
+const matchesForOrder = statementFor(`
+  ${PAYMENT_MATCH_COLUMNS} WHERE order_id = ? ORDER BY created_at DESC, payment_match_id DESC
+`);
+const exceptionsForOrder = statementFor(`
+  ${EXCEPTION_COLUMNS} WHERE order_id = ? ORDER BY created_at DESC, exception_id DESC
+`);
+const candidatesForEntry = statementFor(`
+  ${CANDIDATE_COLUMNS} WHERE ledger_entry_id = ? ORDER BY created_at, candidate_id
+`);
 
 function mapReviewLedger(row: ReviewLedgerRow): ReconciliationLedgerProjection {
   const occurredAt = toSafeInteger(row.occurred_at, "ledger occurrence time");
@@ -1291,8 +1307,9 @@ function requirePaymentMatchDetail(
   const ledgerEntry = readReviewLedgerEntry(connection, paymentMatch.ledgerEntryId);
   const order = readReviewOrder(connection, paymentMatch.orderId);
   const creationOperation = readOperation(connection, paymentMatch.createdByOperationId);
-  const resolutionOperation = paymentMatch.resolvedByOperationId === null
-    ? null : readOperation(connection, paymentMatch.resolvedByOperationId);
+  const resolutionOperation = paymentMatch.resolvedByOperationId === paymentMatch.createdByOperationId
+    ? creationOperation
+    : paymentMatch.resolvedByOperationId === null ? null : readOperation(connection, paymentMatch.resolvedByOperationId);
   if (!ledgerEntry || !order || !creationOperation || (paymentMatch.resolvedByOperationId !== null && !resolutionOperation)) {
     throw new Error("payment match facts are incomplete");
   }
@@ -1316,46 +1333,13 @@ function readPaymentMatchDetails(
   const candidateIds = paymentMatches.flatMap((match) =>
     match.candidateId === null ? [] : [match.candidateId]
   );
-  const candidates = new Map(
-    (candidateIds.length === 0
-      ? []
-      : (connection
-          .prepare(`${CANDIDATE_COLUMNS} WHERE candidate_id IN (SELECT value FROM json_each(?))`)
-          .all(JSON.stringify(candidateIds)) as unknown as CandidateRow[])
-    ).map((row) => {
-      const candidate = mapCandidate(row);
-      return [candidate.candidateId, candidate] as const;
-    }),
-  );
-  const ledgerEntries = new Map(
-    (connection
-      .prepare(`${REVIEW_LEDGER_COLUMNS} WHERE ledger_entry_id IN (SELECT value FROM json_each(?))`)
-      .all(JSON.stringify(paymentMatches.map((match) => match.ledgerEntryId))) as unknown as ReviewLedgerRow[])
-      .map((row) => {
-        const entry = mapReviewLedger(row);
-        return [entry.ledgerEntryId, entry] as const;
-      }),
-  );
-  const orders = new Map(
-    (connection
-      .prepare(`${REVIEW_ORDER_COLUMNS} WHERE order_id IN (SELECT value FROM json_each(?))`)
-      .all(JSON.stringify(paymentMatches.map((match) => match.orderId))) as unknown as ReviewOrderRow[])
-      .map((row) => {
-        const order = mapReviewOrder(row);
-        return [order.orderId, order] as const;
-      }),
-  );
+  const candidates = readCandidates(connection, candidateIds);
+  const ledgerEntries = readReviewEntries(connection, paymentMatches.map(match => match.ledgerEntryId));
+  const orders = readReviewOrders(connection, paymentMatches.map(match => match.orderId));
   const operationIds = [...new Set(paymentMatches.flatMap((match) =>
     [match.createdByOperationId, ...(match.resolvedByOperationId ? [match.resolvedByOperationId] : [])]
   ))];
-  const operations = new Map(
-    (connection.prepare(
-      `${OPERATION_COLUMNS} WHERE financial_operation_id IN (SELECT value FROM json_each(?))`
-    ).all(JSON.stringify(operationIds)) as unknown as FinancialOperationRow[]).map((row) => {
-      const operation = mapOperation(row);
-      return [operation.financialOperationId, operation] as const;
-    }),
-  );
+  const operations = readOperations(connection, operationIds);
   return Object.freeze(paymentMatches.map((paymentMatch) => {
     const ledgerEntry = ledgerEntries.get(paymentMatch.ledgerEntryId);
     const order = orders.get(paymentMatch.orderId);
@@ -1369,16 +1353,6 @@ function readPaymentMatchDetails(
     }
     return Object.freeze({ paymentMatch, candidate, ledgerEntry, order, creationOperation, resolutionOperation });
   }));
-}
-
-function readReviewOrder(
-  connection: DatabaseSync,
-  orderId: string,
-): ReconciliationOrderProjection | null {
-  const row = connection
-    .prepare(`${REVIEW_ORDER_COLUMNS} WHERE order_id = ?`)
-    .get(orderId) as unknown as ReviewOrderRow | undefined;
-  return row ? mapReviewOrder(row) : null;
 }
 
 function mapReviewOrder(row: ReviewOrderRow): ReconciliationOrderProjection {
@@ -1861,19 +1835,12 @@ function supersedeStaleEligibleCandidates(
   }
 }
 
-const latestOpenException = statementFor(`
+const readException = readByKey(`${EXCEPTION_COLUMNS} WHERE exception_id = ?`, mapException);
+const findOpenExceptionForLedgerEntry = readByKey(`
   ${EXCEPTION_COLUMNS}
    WHERE ledger_entry_id = ? AND status = 'OPEN'
    ORDER BY created_at DESC, exception_id DESC LIMIT 1
-`);
-
-function findOpenExceptionForLedgerEntry(
-  connection: DatabaseSync,
-  ledgerEntryId: string,
-): FinancialException | null {
-  const row = latestOpenException(connection).get(ledgerEntryId) as ExceptionRow | undefined;
-  return row ? mapException(row) : null;
-}
+`, mapException);
 
 function ensureException(
   connection: DatabaseSync,
@@ -1926,11 +1893,7 @@ function ensureException(
           ).changes,
         "financial exception insert",
       );
-      return mapException(
-        connection
-          .prepare(`${EXCEPTION_COLUMNS} WHERE exception_id = ?`)
-          .get(exceptionId) as unknown as ExceptionRow,
-      );
+      return readException(connection, exceptionId) ?? invalidState("inserted exception cannot be read");
     }
 
     const history = readExceptionClassificationHistory(connection, input);
@@ -2076,8 +2039,7 @@ const addOperation = statementFor(`
   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `);
 
-const operationById = statementFor(`${OPERATION_COLUMNS} WHERE financial_operation_id = ?`);
-const operationByKey = statementFor(`${OPERATION_COLUMNS} WHERE operation_key = ?`);
+const readOperationByKey = readByKey(`${OPERATION_COLUMNS} WHERE operation_key = ?`, mapOperation);
 const auditAmount = statementFor("SELECT amount_cents FROM ledger_entries WHERE ledger_entry_id = ?");
 
 function insertFinancialOperation(connection: DatabaseSync, input: OperationRequest): FinancialOperation {
@@ -2136,22 +2098,11 @@ function replayDecision(
   return decisionResult(connection, existing, request.paymentMatchId, true);
 }
 
-function readOperation(connection: DatabaseSync, id: string): FinancialOperation | null {
-  const row = operationById(connection).get(id) as FinancialOperationRow | undefined;
-  return row ? mapOperation(row) : null;
-}
-
-function readOperationByKey(connection: DatabaseSync, operationKey: string): FinancialOperation | null {
-  const row = operationByKey(connection).get(operationKey) as FinancialOperationRow | undefined;
-  return row ? mapOperation(row) : null;
-}
-
-function readCandidate(connection: DatabaseSync, candidateId: string): MatchCandidate | null {
-  const row = connection
-    .prepare(`${CANDIDATE_COLUMNS} WHERE candidate_id = ?`)
-    .get(candidateId) as unknown as CandidateRow | undefined;
-  return row ? mapCandidate(row) : null;
-}
+const candidateForSlot = statementFor(`
+  ${CANDIDATE_COLUMNS}
+   WHERE ledger_entry_id = ? AND order_id = ? AND slot_id = ?
+     AND evidence_type = 'AMOUNT_INFERRED' AND rule_version = ?
+`);
 
 function readCandidateByTuple(
   connection: DatabaseSync,
@@ -2159,75 +2110,42 @@ function readCandidateByTuple(
   orderId: string,
   slotId: string,
 ): MatchCandidate | null {
-  const row = connection
-    .prepare(
-      `${CANDIDATE_COLUMNS}
-        WHERE ledger_entry_id = ? AND order_id = ? AND slot_id = ?
-          AND evidence_type = 'AMOUNT_INFERRED' AND rule_version = ?`,
-    )
-    .get(ledgerEntryId, orderId, slotId, RECONCILIATION_RULE_VERSION) as unknown as CandidateRow | undefined;
+  const row = candidateForSlot(connection)
+    .get(ledgerEntryId, orderId, slotId, RECONCILIATION_RULE_VERSION) as CandidateRow | undefined;
   return row ? mapCandidate(row) : null;
 }
 
-function readPaymentMatch(connection: DatabaseSync, paymentMatchId: string): PaymentMatch | null {
-  const row = connection
-    .prepare(`${PAYMENT_MATCH_COLUMNS} WHERE payment_match_id = ?`)
-    .get(paymentMatchId) as unknown as PaymentMatchRow | undefined;
-  return row ? mapPaymentMatch(row) : null;
-}
-
-function readPaymentMatchByCreationOperation(
-  connection: DatabaseSync,
-  financialOperationId: string,
-): PaymentMatch | null {
-  const row = connection
-    .prepare(`${PAYMENT_MATCH_COLUMNS} WHERE created_by_operation_id = ?`)
-    .get(financialOperationId) as unknown as PaymentMatchRow | undefined;
-  return row ? mapPaymentMatch(row) : null;
-}
-
-const activeEntryMatch = statementFor(`
+const readPaymentMatch = readByKey(`${PAYMENT_MATCH_COLUMNS} WHERE payment_match_id = ?`, mapPaymentMatch);
+const readPaymentMatchByCreationOperation = readByKey(`
+  ${PAYMENT_MATCH_COLUMNS} WHERE created_by_operation_id = ?
+`, mapPaymentMatch);
+const readActiveMatchForEntry = readByKey(`
   ${PAYMENT_MATCH_COLUMNS} WHERE ledger_entry_id = ? AND status = 'SETTLED'
+`, mapPaymentMatch);
+// Match the partial unique index instead of scanning all settled entries.
+const readActiveMatchForOrder = readByKey(`
+  ${PAYMENT_MATCH_COLUMNS} WHERE order_id = ? AND match_role = 'PRIMARY_SETTLEMENT' AND status = 'SETTLED'
+`, mapPaymentMatch);
+
+const latestMatch = statementFor(`
+  SELECT payment_match_id FROM payment_matches
+   WHERE ledger_entry_id = ? ORDER BY created_at DESC, payment_match_id DESC LIMIT 1
 `);
 
-function readActiveMatchForEntry(connection: DatabaseSync, ledgerEntryId: string): PaymentMatch | null {
-  const row = activeEntryMatch(connection).get(ledgerEntryId) as PaymentMatchRow | undefined;
-  return row ? mapPaymentMatch(row) : null;
-}
-
-function readActiveMatchForOrder(connection: DatabaseSync, orderId: string): PaymentMatch | null {
-  // Match the partial unique index instead of scanning all settled entries.
-  const row = connection
-    .prepare(`${PAYMENT_MATCH_COLUMNS}
-      WHERE order_id = ? AND match_role = 'PRIMARY_SETTLEMENT' AND status = 'SETTLED'`)
-    .get(orderId) as unknown as PaymentMatchRow | undefined;
-  return row ? mapPaymentMatch(row) : null;
-}
-
 function latestMatchContext(connection: DatabaseSync, ledgerEntryId: string): string {
-  const row = connection
-    .prepare(
-      `SELECT payment_match_id
-         FROM payment_matches
-        WHERE ledger_entry_id = ?
-        ORDER BY created_at DESC, payment_match_id DESC
-        LIMIT 1`,
-    )
-    .get(ledgerEntryId) as { payment_match_id: string } | undefined;
+  const row = latestMatch(connection).get(ledgerEntryId) as { payment_match_id: string } | undefined;
   return row?.payment_match_id ?? "initial";
 }
 
+const decisionOrder = statementFor(`
+  SELECT order_id, merchant_order_no, product_name, note, requested_amount_cents,
+         payable_amount_cents, received_amount_cents, currency, payment_status,
+         payment_basis, refund_status, updated_at, version
+    FROM payment_orders WHERE order_id = ?
+`);
+
 function requireOrderDecision(connection: DatabaseSync, orderId: string): OrderDecisionRow {
-  const row = connection
-    .prepare(
-      `SELECT order_id, merchant_order_no, product_name, note,
-               requested_amount_cents,
-              payable_amount_cents, received_amount_cents, currency,
-              payment_status, payment_basis, refund_status, updated_at, version
-         FROM payment_orders
-        WHERE order_id = ?`,
-    )
-    .get(orderId) as unknown as OrderDecisionRow | undefined;
+  const row = decisionOrder(connection).get(orderId) as OrderDecisionRow | undefined;
   if (!row) throw new ReconciliationError("candidate_not_found", "payment order does not exist");
   return row;
 }
