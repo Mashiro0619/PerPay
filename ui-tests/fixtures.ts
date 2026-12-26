@@ -51,6 +51,14 @@ export const test = base.extend<{ manifest: Manifest }, { harness: Manifest }>({
   },
 });
 export { expect };
+/** Show the regular controls on this page only. The demo still rejects writes. */
+export async function showEditableControls(page: Page, url: string) {
+  await page.route(url, async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: (await response.text()).replace(' data-perpay-demo="readonly"', "") });
+  });
+}
+
 export async function login(page: Page, manifest: Manifest) {
   await page.context().addCookies(manifest.sessionCookies.map(cookie => ({ ...cookie, url: manifest.origin, httpOnly: !cookie.name.includes("csrf"), sameSite: "Strict" })));
   await page.goto(manifest.origin + "/admin/");

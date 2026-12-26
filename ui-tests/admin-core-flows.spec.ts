@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import { audit } from "./audit";
-import { expect, login, record, test } from "./fixtures";
+import { expect, login, record, showEditableControls, test } from "./fixtures";
 
 const CAPTURE_DIR = process.env.PERPAY_CAPTURE_DIR;
 
@@ -526,11 +526,7 @@ test.describe("admin core flows & visual verification", () => {
 test("a settings conflict keeps the edited draft until the administrator discards it", async ({ page, manifest }) => {
   await login(page, manifest);
   const url = manifest.origin + "/admin/settings/display";
-  // Only this page is editable. No write reaches the read-only demo.
-  await page.route(url, async route => {
-    const response = await route.fetch();
-    await route.fulfill({ response, body: (await response.text()).replace(' data-perpay-demo="readonly"', "") });
-  });
+  await showEditableControls(page, url);
   await page.route(manifest.origin + "/api/admin/v1/settings/display", route => route.fulfill({
     status: 409,
     json: { error: { code: "settings_revision_conflict", message: "设置已更新", request_id: "conflict" } },

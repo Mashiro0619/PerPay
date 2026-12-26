@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import type { Locator, TestInfo } from "@playwright/test";
-import { expect, login, test } from "./fixtures";
+import { expect, login, showEditableControls, test } from "./fixtures";
 
 // Measure just the actionable labels. Truncated product names and scrollable tables
 // are intentional and aren't covered by this assertion.
@@ -47,12 +47,7 @@ async function checkLabels(controls: Locator, info: TestInfo, name: string) {
 test("mobile admin actions keep their text and counts visible with enlarged fonts", async ({ page, manifest }, info) => {
   await login(page, manifest);
   const site = manifest.routes.find(path => /^\/sites\/[^/]+\/settings$/.test(path))!;
-  // Render the editable IP controls only in this page. The fixture server stays
-  // read-only, and the test discards its local selection without saving.
-  await page.route(manifest.origin + "/admin/settings/admin-access", async route => {
-    const response = await route.fetch();
-    await route.fulfill({ response, body: (await response.text()).replace(' data-perpay-demo="readonly"', "") });
-  });
+  await showEditableControls(page, manifest.origin + "/admin/settings/admin-access");
   for (const [path, selector] of [
     ["/orders", 'main [role="tab"]'],
     ["/notifications", 'main [role="tab"]'],
@@ -118,6 +113,15 @@ test("order details and recent orders reflow at double text size", async ({ page
   await expect(summary).toHaveCSS("position", "static");
   await checkLabels(page.locator('[data-slot="breadcrumb"] [aria-current="page"]'), info, "detail-title");
   await info.attach("desktop-order", { body: await page.screenshot(), contentType: "image/png" });
+
+  const pendingUrl = manifest.origin + "/admin" + manifest.details.orderLong;
+  await showEditableControls(page, pendingUrl);
+  await page.goto(pendingUrl);
+  const settle = page.getByRole("button", { name: "人工确认收款", exact: true });
+  await expect(settle).toBeVisible();
+  await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+  await expect(page.locator("html")).toHaveCSS("font-size", "32px");
+  await checkLabels(settle, info, "pending-order-action");
 
   await page.setViewportSize({ width: 320, height: 568 });
   await page.goto(manifest.origin + "/admin/");
