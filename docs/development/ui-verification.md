@@ -95,6 +95,20 @@ npm run test:ui -- --project core
 | [调用端 Demo](../../examples/node-client/README.md) | 原生 / V1 / V2 端到端联调与接收端验签 |
 | 查询基准脚本 | `scripts/benchmark-admin-queries.ts`、`scripts/benchmark-manual-candidates.ts`（通过 `node --experimental-strip-types` 运行） |
 
+## 原生 v2 跨版本回归
+
+日常 `npm run check` 会核对[旧请求和历史通知](../../test/native-v2-contract.test.mjs)、[旧游标和中断的商户补拉](../../test/client-demo.test.mjs)。本地不指定旧包时，商户两端都使用当前源码，额外模拟服务端增加展示字段。
+
+本机复测其他版本时，将可信的旧版 v2 `demo.zip` 解压到独立目录，指定包含 `perpay.mjs` 和 `store.mjs` 的路径。测试会加载其中的 JavaScript，使用临时数据库和合成凭据。不要指向商户生产目录。
+
+```sh
+PERPAY_PREVIOUS_V2_DEMO=/path/to/perpay-client-demo node --experimental-strip-types --test test/client-demo.test.mjs test/native-v2-contract.test.mjs
+```
+
+Windows PowerShell 中先用 `$env:PERPAY_PREVIOUS_V2_DEMO` 指定目录，再单独执行上面的 `node` 命令。在首个 v2 公开版本发布前，可用内部基线 `9db08295` 的 `examples/node-client`。发布后分别用首发版和上一稳定版验证，记录客户端来源和候选提交。
+
+旧客户端需能验签当前服务发出的确认、撤销及换钥重试通知。旧程序下单后记录一笔已发货订单，另一笔补拉到第一页时关闭。新客户端打开同一份商户库，重试创建不改订单号、应付或有效期。续读到撤销后任务仍暂停。重读历史不重复登记，已发货的记录保持完成。另按[升级兼容规则](native-v2/README.md#2x-升级兼容)核对真实部署的回调、查单及履约端。
+
 ## Linux 升级与进程恢复
 
 [run-linux-validation.mjs](../../scripts/validation/run-linux-validation.mjs) 针对预构建的本地 Linux 镜像执行升级、备份恢复与故障注入测试。宿主机需具备支持版本的 Node.js 与同架构 Docker，镜像须携带版本与 40 位 Commit SHA 的 OCI 标签。
