@@ -1,5 +1,5 @@
 import { assertSiteOrder, assertSiteResource, assertSiteLedger, SITE_ADMIN_ROUTES } from "../sites/admin-scope.ts";
-import { AlipayAccountError, alipayAccountIdSchema, createAlipayAccountInputSchema, updateAlipayAccountInputSchema, type AlipayAccountView } from "../alipay-accounts/model.ts";
+import { alipayAccountIdSchema, createAlipayAccountInputSchema, updateAlipayAccountInputSchema, type AlipayAccountView } from "../alipay-accounts/model.ts";
 import type { AlipayAccountService } from "../alipay-accounts/service.ts";
 import { siteOverview, warmSiteOverviewIndexes } from "./site-overview.ts";
 import { instanceDisplayInputSchema } from "../settings/model.ts";
@@ -9,7 +9,7 @@ import { EpayProtocolError } from "../epay/protocol.ts";
 import { Readable } from "node:stream";
 import type { MaintenanceController } from "../maintenance/controller.ts";
 import { MaintenanceError, maintenanceRequestSchema } from "../maintenance/model.ts";
-import { EpayError, readEpayOrder } from "../epay/store.ts";
+import { readEpayOrder } from "../epay/store.ts";
 import {
   changeSiteClientIdInputSchema,
   createSiteInputSchema,
@@ -32,7 +32,7 @@ import { adminOrderNotificationSummaries, latestOrderNotification } from "./admi
 import { readManualCandidateQuery } from "./manual-candidates.ts";
 import { manualLedgerBlocked } from "../reconciliation/manual-eligibility.ts";
 import type { ManualRecommendation } from "../reconciliation/manual-candidates.ts";
-import { SearchBusyError } from "../database/search.ts";
+import { HttpApiError, registerHttpErrors } from "./errors.ts";
 import { ListQueryError } from "../shared/list-query.ts";
 import {
   readAdminOrderPageQuery, readAdminWorkItemPageQuery, readExceptionPageQuery,
@@ -50,13 +50,12 @@ import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { z } from "zod";
 
 import type { BackupHealth } from "../backup/runner.ts";
-import { BackupDownloadError, createBackupCatalogProvider, openBackupDownload } from "../backup/catalog.ts";
+import { createBackupCatalogProvider, openBackupDownload } from "../backup/catalog.ts";
 import type { AppConfig } from "../config.ts";
-import { DatabaseLeaseUnavailable, type AppDatabase } from "../database/database.ts";
+import type { AppDatabase } from "../database/database.ts";
 import { IdentityError, IdentityService, MIN_ADMIN_PASSWORD_CHARACTERS, type AuthenticatedSession } from "../identity/service.ts";
 import { SetupToken } from "../identity/setup-token.ts";
 import {
-  LedgerConflictError,
   type LedgerConflict,
   type LedgerConflictDetail,
   type LedgerConflictOperation,
@@ -66,7 +65,6 @@ import {
   type LedgerStore,
 } from "../ledger/index.ts";
 import {
-  ForwardedAddressError,
   resolveForwardedClientAddress,
   type TrustedProxyPolicy,
 } from "../infrastructure/network/trusted-proxy.ts";
@@ -80,11 +78,10 @@ import {
   type PublicCheckoutProjection,
 } from "../orders/model.ts";
 import { digestCheckoutToken, isCanonicalCheckoutToken } from "../orders/checkout-token.ts";
-import { OrderError, type OrderErrorCode, type OrderService } from "../orders/service.ts";
+import { OrderError, type OrderService } from "../orders/service.ts";
 import {
   financialDecisionRequestSchema,
   manualSettlementRequestSchema,
-  ReconciliationError,
   type FinancialDecisionResult,
   type FinancialException,
   type FinancialExceptionSummary,
@@ -93,7 +90,6 @@ import {
   type PaymentMatchDetail,
   type ReconciliationLedgerProjection,
   type ReconciliationOrderProjection,
-  type ReconciliationErrorCode,
   type ReconciliationSchedulerHealth,
   type ReconciliationStore,
 } from "../reconciliation/index.ts";
@@ -114,9 +110,8 @@ import {
   type WebhookStore,
 } from "../notifications/index.ts";
 import type { SiteRetryWebhookInput, WebhookDiagnosticInput, WebhookDiagnostic } from "../notifications/site-processor.ts";
-import { WebhookTargetError } from "../notifications/model.ts";
 import type { SiteBatchRetryWebhookInput } from "../runtime/controller.ts";
-import { eventListQuery, NativeCursorError, nativeEvent, nativeEvents, nativeOrder, nativeOrderId, nativeOrders, orderListQuery } from "../orders/native.ts";
+import { eventListQuery, nativeEvent, nativeEvents, nativeOrder, nativeOrderId, nativeOrders, orderListQuery } from "../orders/native.ts";
 import {
   ApiSignatureError,
   validateApiHeaderFormat,
@@ -135,7 +130,6 @@ import {
   activateProviderApplicationKeySchema,
   applicationKeyChangeActionSchema,
   RuntimeSettingsService,
-  SettingsError,
 } from "../settings/index.ts";
 import { SettingsFieldError } from "../settings/validation.ts";
 import { APP_VERSION } from "../version.ts";
@@ -155,7 +149,6 @@ import {
   renderCheckoutRejection,
 } from "./web/checkout.ts";
 import {
-  CheckoutThemeError,
   CheckoutThemeStore,
   checkoutAssetKindSchema,
   checkoutAssetOwnerIdSchema,
@@ -173,7 +166,6 @@ import { webAssetResponse } from "./web/asset-response.ts";
 import { loadAdminFrontend } from "./web/admin.ts";
 import { type HttpErrorCode } from "./error-codes.ts";
 import { systemAnalytics, warmSystemAnalyticsIndexes } from "./system-analytics.ts";
-import { AdminOperationError } from "../database/admin-operation-store.ts";
 import { adminCloseOrderRequestSchema } from "../database/order-store.ts";
 import { adminRefundMarks, adminRefundMarkHistory, reviewedRefundMarkRequestSchema, setAdminRefundMark } from "../database/admin-refund-mark-store.ts";
 import type { ActivityRecorder } from "../audit/activity.ts";
@@ -2552,128 +2544,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     }
   }
 
-  app.notFound((context) =>
-    errorResponse(context, 404, "route_not_found", "请求的资源不存在"),
-  );
-
-  app.onError((error, context) => {
-    if (error instanceof NativeCursorError) return errorResponse(context, error.expired ? 410 : 400,
-      error.expired ? "cursor_expired" : "cursor_invalid", error.message);
-    if (error instanceof DatabaseLeaseUnavailable) {
-      context.header("retry-after", "5");
-      return errorResponse(context, 503, "system_not_ready", "收款系统暂未就绪，请稍后重试");
-    }
-    if (error instanceof BackupDownloadError) return errorResponse(context, error.status, error.code, error.message);
-    if (error instanceof MaintenanceError) return errorResponse(context, error.status, error.code, error.message);
-    if (error instanceof EpayError) {
-      return errorResponse(context, error.code === "epay_revision_conflict" ? 409 : 422, error.code, error.message);
-    }
-    if (error instanceof AlipayAccountError) {
-      return errorResponse(context, error.code === "alipay_account_not_found" ? 404 : 409, error.code, error.message);
-    }
-    if (error instanceof CheckoutThemeError) {
-      const codeMap = {
-        theme_not_found: [404, "checkout_theme_not_found"],
-        theme_revision_conflict: [409, "checkout_theme_revision_conflict"],
-        theme_limit_exceeded: [409, "checkout_theme_limit_exceeded"],
-        asset_owner_not_found: [404, "checkout_asset_owner_not_found"],
-        asset_not_found: [404, "checkout_asset_not_found"],
-        asset_invalid: [422, "checkout_asset_invalid"],
-        asset_version_conflict: [409, "checkout_asset_version_conflict"],
-      } as const;
-      const [status, code] = codeMap[error.code];
-      return errorResponse(context, status, code, error.message);
-    }
-    if (error instanceof WebhookTargetError) {
-      return errorResponse(context, 422, error.code, "请填写本站允许的 HTTPS 通知地址。");
-    }
-    if (error instanceof SiteError) {
-      if (error.retryAfterSeconds !== undefined) context.header("retry-after", String(error.retryAfterSeconds));
-      const status = error.code === "site_not_found" ? 404 : error.code === "site_paused" || error.code === "site_order_limit_exceeded" ? 503 : error.code === "site_collection_required" || error.code === "site_collection_invalid" ? 422 : 409;
-      return errorResponse(context, status, error.code, error.message,
-        error.code === "site_client_id_conflict" ? { client_id: error.message } : undefined);
-    }
-    if (error instanceof AdminOperationError) return errorResponse(context, error.status, error.code, error.message);
-    if (error instanceof ForwardedAddressError) {
-      return errorResponse(
-        context,
-        400,
-        "forwarded_header_invalid",
-        "受信代理提供的 X-Forwarded-For 无效",
-      );
-    }
-    if (error instanceof SettingsFieldError) {
-      return errorResponse(context, 422, "settings_validation_failed", error.hint, { [error.field]: error.hint });
-    }
-    if (error instanceof SearchBusyError) {
-      context.header("retry-after", "1");
-      return errorResponse(context, 429, "api_rate_limited",
-        context.req.path.endsWith("/orders/export") ? "导出繁忙，请稍后重试" : "搜索繁忙，请稍后重试");
-    }
-    if (error instanceof ListQueryError) return errorResponse(context, 422, "validation_failed", error.message);
-    if (error instanceof HttpApiError) {
-      if (error.retryAfterSeconds !== undefined) {
-        context.header("retry-after", String(error.retryAfterSeconds));
-      }
-      return errorResponse(context, error.status, error.code, error.message, error.fields);
-    }
-    if (error instanceof IdentityError) {
-      if (error.retryAfterSeconds !== undefined) {
-        context.header("retry-after", String(error.retryAfterSeconds));
-      }
-      const status = identityStatus(error.code);
-      return errorResponse(context, status, error.code, error.message);
-    }
-    if (error instanceof OrderError) {
-      if (error.retryAfterSeconds !== undefined) {
-        context.header("retry-after", String(error.retryAfterSeconds));
-      }
-      return errorResponse(context, orderStatus(error.code), error.code, error.message);
-    }
-    if (error instanceof ReconciliationError) {
-      return errorResponse(
-        context,
-        reconciliationStatus(error.code),
-        error.code,
-        reconciliationMessage(error.code),
-      );
-    }
-    if (error instanceof LedgerConflictError) {
-      return errorResponse(
-        context,
-        ledgerConflictStatus(error.code),
-        error.code,
-        ledgerConflictMessage(error.code),
-      );
-    }
-    if (error instanceof WebhookStoreError) {
-      return errorResponse(
-        context,
-        webhookStoreStatus(error.code),
-        error.code,
-        webhookStoreMessage(error),
-      );
-    }
-    if (error instanceof SettingsError) {
-      return errorResponse(
-        context,
-        settingsStatus(error.code),
-        error.code,
-        error.message,
-      );
-    }
-
-    console.error(
-      JSON.stringify({
-        level: "error",
-        event: "http_request_failed",
-        request_id: context.get("requestId"),
-        message: error instanceof Error ? error.message : "unknown_error",
-      }),
-    );
-    return errorResponse(context, 500, "internal_error", "服务器处理请求失败");
-  });
-
+  registerHttpErrors(app);
   return app;
 }
 
@@ -3763,167 +3634,6 @@ function parseContentLength(value: string | undefined): number | undefined {
   return parsed;
 }
 
-function identityStatus(code: IdentityError["code"]): 401 | 403 | 409 | 429 | 503 {
-  switch (code) {
-    case "invalid_credentials":
-    case "session_invalid":
-    case "api_client_invalid":
-      return 401;
-    case "csrf_invalid":
-    case "current_password_incorrect":
-      return 403;
-    case "password_unchanged":
-    case "api_nonce_replayed":
-    case "identity_already_initialized":
-      return 409;
-    case "auth_rate_limited":
-      return 429;
-    case "identity_not_initialized":
-    case "password_work_busy":
-      return 503;
-  }
-}
-
-function orderStatus(code: OrderErrorCode): 404 | 409 | 422 | 503 {
-  switch (code) {
-    case "order_not_found":
-    case "checkout_not_found":
-      return 404;
-    case "idempotency_conflict":
-    case "merchant_order_no_conflict":
-    case "order_archived":
-    case "order_close_not_allowed":
-      return 409;
-    case "amount_slots_exhausted":
-    case "alipay_accounts_unavailable":
-    case "order_clock_unavailable":
-    case "system_not_configured":
-      return 503;
-    case "webhook_disabled":
-    case "webhook_target_invalid":
-    case "webhook_target_not_allowed":
-    case "no_eligible_amount":
-    case "return_url_invalid":
-    case "return_url_not_allowed":
-      return 422;
-  }
-}
-
-function settingsStatus(code: SettingsError["code"]): 409 | 422 | 503 {
-  switch (code) {
-    case "provider_application_key_missing":
-    case "provider_application_key_verification_failed":
-      return 422;
-    case "settings_revision_conflict":
-    case "provider_switch_blocked":
-    case "provider_application_key_rotation_not_supported":
-    case "provider_application_key_change_pending":
-    case "provider_application_key_change_conflict":
-      return 409;
-    case "settings_not_configured":
-      return 503;
-  }
-}
-
-function reconciliationStatus(code: ReconciliationErrorCode): 404 | 409 | 503 {
-  switch (code) {
-    case "candidate_not_found":
-    case "match_not_found":
-      return 404;
-    case "match_state_conflict":
-    case "candidate_set_changed":
-    case "operation_conflict":
-      return 409;
-    case "financial_clock_unavailable":
-      return 503;
-  }
-}
-
-function reconciliationMessage(code: ReconciliationErrorCode): string {
-  switch (code) {
-    case "candidate_not_found":
-      return "可能匹配的记录或订单不存在";
-    case "match_not_found":
-      return "收款关联不存在";
-    case "match_state_conflict":
-      return "资金事实或处理状态已经变化";
-    case "candidate_set_changed":
-      return "可能匹配的记录集合已经变化，请刷新后重新判断";
-    case "operation_conflict":
-      return "资金操作编号已用于不同请求";
-    case "financial_clock_unavailable":
-      return "资金操作时钟暂时不可用";
-  }
-}
-
-function ledgerConflictStatus(code: LedgerConflictError["code"]): 404 | 409 {
-  switch (code) {
-    case "ledger_conflict_not_found":
-      return 404;
-    case "ledger_conflict_state_conflict":
-    case "ledger_conflict_action_not_allowed":
-    case "ledger_conflict_operation_conflict":
-      return 409;
-  }
-}
-
-function ledgerConflictMessage(code: LedgerConflictError["code"]): string {
-  switch (code) {
-    case "ledger_conflict_not_found":
-      return "账本冲突不存在";
-    case "ledger_conflict_state_conflict":
-      return "账本冲突处理状态已经变化";
-    case "ledger_conflict_action_not_allowed":
-      return "该账本冲突不允许执行此处理动作";
-    case "ledger_conflict_operation_conflict":
-      return "账本冲突处理编号已用于不同请求";
-  }
-}
-
-function webhookStoreStatus(
-  code: WebhookStoreError["code"],
-): 404 | 409 | 503 {
-  switch (code) {
-    case "webhook_delivery_not_found":
-      return 404;
-    case "webhook_operation_conflict":
-    case "webhook_delivery_state_conflict":
-    case "webhook_payment_confirmation_revoked":
-    case "webhook_disabled":
-    case "webhook_target_inactive":
-      return 409;
-    case "webhook_unavailable":
-    case "webhook_signing_key_rollback":
-    case "webhook_signing_key_unavailable":
-      return 503;
-  }
-}
-
-function webhookStoreMessage(error: WebhookStoreError): string {
-  if (/[\u3400-\u9fff]/u.test(error.message)) {
-    return error.message;
-  }
-  switch (error.code) {
-    case "webhook_delivery_not_found":
-      return "通知投递不存在";
-    case "webhook_operation_conflict":
-      return "重新发送的操作编号已用于不同的通知请求";
-    case "webhook_delivery_state_conflict":
-      return "通知投递状态已经变化";
-    case "webhook_payment_confirmation_revoked":
-      return "原付款确认已撤销，不能重新发送成功通知，请核对订单当前状态。";
-    case "webhook_disabled":
-      return "通知功能未启用";
-    case "webhook_target_inactive":
-      return "通知目标不再属于当前允许的 origin";
-    case "webhook_unavailable":
-      return "通知服务暂时繁忙或不可用，请稍后重试";
-    case "webhook_signing_key_rollback":
-    case "webhook_signing_key_unavailable":
-      return "通知签名密钥不可用";
-  }
-}
-
 function requireResourceId(value: string, code: HttpErrorCode, message: string): string {
   if (!ORDER_ID_PATTERN.test(value)) throw new HttpApiError(404, code, message);
   return value;
@@ -4635,58 +4345,6 @@ function serializeFinancialExceptionSummary(summary: FinancialExceptionSummary |
     resolved: summary.resolved,
     total: summary.total,
   };
-}
-
-function errorResponse(
-  context: Context<AppEnvironment>,
-  status: 400 | 401 | 403 | 404 | 409 | 410 | 413 | 415 | 422 | 429 | 500 | 503,
-  code: HttpErrorCode,
-  message: string,
-  fields?: Readonly<Record<string, string>>,
-): Response {
-  const auditScope = currentAuditContext();
-  if (auditScope) auditScope.errorCode = code;
-  if (context.req.path.startsWith("/api/v2/")) {
-    const retryable = status === 429 || status === 500 || (status === 503 &&
-      !["site_paused", "system_not_configured", "webhook_disabled"].includes(code));
-    return context.json({
-      error: { code, retryable, hint: message, ...(fields ? { fields } : {}) },
-      request_id: context.get("requestId"),
-    }, status);
-  }
-  return context.json(
-    {
-      error: {
-        code,
-        message,
-        request_id: context.get("requestId"),
-        ...(fields ? { fields } : {}),
-      },
-    },
-    status,
-  );
-}
-
-class HttpApiError extends Error {
-  readonly status: 400 | 401 | 403 | 404 | 409 | 413 | 415 | 422 | 429 | 503;
-  readonly code: HttpErrorCode;
-  readonly retryAfterSeconds: number | undefined;
-  readonly fields: Readonly<Record<string, string>> | undefined;
-
-  constructor(
-    status: 400 | 401 | 403 | 404 | 409 | 413 | 415 | 422 | 429 | 503,
-    code: HttpErrorCode,
-    message: string,
-    retryAfterSeconds?: number,
-    fields?: Readonly<Record<string, string>>,
-  ) {
-    super(message);
-    this.name = "HttpApiError";
-    this.status = status;
-    this.code = code;
-    this.retryAfterSeconds = retryAfterSeconds;
-    this.fields = fields;
-  }
 }
 
 function serializeManualRecommendation(value: ManualRecommendation | null) {
