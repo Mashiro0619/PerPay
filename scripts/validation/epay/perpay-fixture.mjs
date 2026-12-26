@@ -16,8 +16,11 @@ export async function createPerPayInteropFixture(newApiPort) {
   const epay = f.settings.epayStore();
   let site = f.createSite('New API 隔离商户');
   const generated = f.sites.rotateSecret(site.clientId, 'webhook_secret', site.revision, audit);
+  const policy = structuredClone(generated.site.configuration.policy);
+  policy.orders = { ...policy.orders, amount_offset_mode: 'BIDIRECTIONAL',
+    amount_offset_maximum_cents: 5, allow_zero_amount_offset: false };
   site = f.sites.update(site.clientId, { revision: generated.site.revision, configuration: {
-    ...generated.site.configuration, notifications_enabled: true,
+    ...generated.site.configuration, policy, notifications_enabled: true,
     notification_origin: 'https://shop.example', return_origin: 'https://shop.example',
   } }, audit);
   const configuration = epay.get(site.clientId);
@@ -51,10 +54,12 @@ export async function createPerPayInteropFixture(newApiPort) {
   const providerTime = time => new Date(time + 8 * 3600000).toISOString().slice(0, 19).replace('T', ' ');
   let sequence = 0;
   async function pay(parameters) {
+    assert.equal(parameters.money, '10.00');
     const submit = await app.request('/submit.php', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(parameters).toString() });
     assert.equal(submit.status, 302, await submit.clone().text());
     const metadata = epay.findOrder(site.clientId, { outTradeNo: parameters.out_trade_no });
     const order = f.orders.forSite(site.clientId).get(metadata.orderId);
+    assert.equal(order.requestedAmountCents, 1000);
     f.setNow(f.now() + 5000);
     const entry = recordLedgerEntry(ledger, { start: providerTime(f.now() - 60000), end: providerTime(f.now() + 60000) },
       'newapi-' + ++sequence, order.payableAmountCents, f.now() - 1000, f.now(), 'CREDIT', f.snapshot.activeProviderAccountKey);
@@ -63,13 +68,16 @@ export async function createPerPayInteropFixture(newApiPort) {
     const returned = await app.request('/api/public/v1/checkouts/' + order.checkoutToken + '/return');
     assert.equal(returned.status, 302);
     const url = new URL(returned.headers.get('location'));
+    assert.equal(url.searchParams.get('money'), parameters.money);
     const query = await app.request('/api.php?' + new URLSearchParams({ act: 'order', pid: credentials.pid, key: credentials.v1Key, trade_no: metadata.tradeNo }));
     const queried = await query.json();
     assert.equal(queried.status, 1); assert.equal(queried.money, parameters.money);
     return { returnUrl: 'http://127.0.0.1:' + newApiPort + url.pathname + url.search, orderId: order.orderId,
+      amounts: { requestedCents: order.requestedAmountCents, payableCents: order.payableAmountCents },
       async notify() {
         const result = await processor.processOne();
         assert.equal(result.outcome, 'ACKNOWLEDGED', JSON.stringify(result));
+        assert.equal(new URL(delivered.at(-1)).searchParams.get('money'), parameters.money);
         return delivered.at(-1);
       } };
   }
