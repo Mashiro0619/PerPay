@@ -274,6 +274,26 @@ describe('standalone PerPay caller demo', () => {
     assert.equal((await notify()).status, 200);
     assert.equal(state(), 'PENDING');
   });
+  it('rejects incompatible pages before a cursor can be persisted', async () => {
+    const list = (body) => new PerPayClient({ ...config, fetchImpl: async () => Response.json(body) });
+    for (const page of [
+      { has_more: true, next_cursor: 'loop' }, { has_more: false, next_cursor: 1 },
+      { has_more: false, next_cursor: ' '.repeat(5) }, { has_more: false, next_cursor: 'x'.repeat(513) },
+    ]) await assert.rejects(list({ data: [], page }).listEvents(), { status: 502 });
+    await assert.rejects(list({ data: { site_id: 'default' } }).listEvents(), { status: 502 });
+    await assert.rejects(list({ data: [], page: { has_more: false, next_cursor: 'wrong' } }).listOrders(), { status: 502 });
+    const next = await list({ data: [], page: { has_more: false, next_cursor: 'here', extra: 1 } }).listEvents();
+    assert.equal(next.page.next_cursor, 'here');
+    const store = new DemoStore(':memory:', origin, config.siteId);
+    try {
+      store.receivePage(next, null);
+      const stale = { data: [webhook().event], page: { has_more: true, next_cursor: 'here' } };
+      assert.throws(() => store.receivePage(stale, 'here'), { status: 502 });
+      assert.equal(store.cursor(), 'here');
+      assert.equal(store.events().length, 0);
+      store.receivePage(next, 'here'); // An idle feed may return the same cursor.
+    } finally { store.close(); }
+  });
   it('keeps merchant event pages atomic and refuses unsupported payment channels and currencies', () => {
     const store = new DemoStore(':memory:', origin, config.siteId);
     try {
