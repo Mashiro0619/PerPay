@@ -457,7 +457,10 @@ describe('standalone PerPay caller demo', () => {
     const pull = () => fetch(base + '/demo/events', { method: 'POST', headers, body: '{}' });
     assert.equal((await pull()).status, 410);
     assert.equal(store.db.prepare("SELECT value FROM meta WHERE name='events_previous_cursor'").get().value, 'expired');
-    assert.equal((await (await fetch(base + '/demo/state')).json()).recovering, true);
+    const demoState = async () => (await fetch(base + '/demo/state')).json();
+    const recovering = await demoState();
+    assert.equal(recovering.recovering, true);
+    assert.equal(recovering.orders.find(order => order.merchant_order_no === 'missing').needs_review, true);
     assert.equal((await (await pull()).json()).more, true);
     assert.equal(state(no), 'SYNCING');
     assert.equal((await (await pull()).json()).more, true);
@@ -472,6 +475,8 @@ describe('standalone PerPay caller demo', () => {
     assert.equal(state('missing'), 'HELD');
     assert.equal(state('done'), 'DONE');
     assert.equal(state('active'), 'PENDING');
+    const orders = (await demoState()).orders;
+    assert.deepEqual(orders.filter(order => order.needs_review).map(order => order.merchant_order_no), ['missing']);
     assert.equal(store.events().length, 5);
   });
   it('keeps an unverified payment on hold after recovery despite late lookups or a delayed signed receipt', () => {
@@ -487,6 +492,11 @@ describe('standalone PerPay caller demo', () => {
       store.receivePage(empty('history'), null, 'anchor');
       assert.equal(store.receivePage(empty('current'), 'anchor').review, 1);
       assert.equal(state(), 'HELD');
+      assert.equal(store.list()[0].needs_review, true);
+      assert.equal(store.receivePage(empty('current'), 'current').review, 1);
+      store.failure(no, '查单失败');
+      assert.equal(store.list()[0].needs_review, true);
+      assert.match(store.list()[0].last_error, /恢复后/);
       store.apply(saved, 'api');
       assert.equal(state(), 'HELD');
       const late = webhook();
@@ -501,6 +511,8 @@ describe('standalone PerPay caller demo', () => {
       store.receivePage({ data: [webhook({ version: 4, status: 'DISPUTED' }).event, replacement.event],
         page: { has_more: false, next_cursor: 'updated' } }, 'current');
       assert.equal(state(), 'PENDING');
+      assert.equal(store.list()[0].needs_review, false);
+      assert.equal(store.receivePage(empty('next'), 'updated').review, 0);
       assert.equal(store.get(no).last_error, null);
     } finally { store.close(); }
   });

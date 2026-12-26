@@ -108,8 +108,16 @@ export class DemoStore {
     if (!row) return null;
     const snapshot = row.snapshot_json ? JSON.parse(row.snapshot_json) : null;
     const fulfilledDispute = row.job_state === 'DONE' && snapshot?.payment_status === 'DISPUTED';
+    // A saved confirmation can outlive the server backup. Its job remains
+    // on hold even if a later failed lookup overwrites the last error.
+    const recoveryHold = row.job_state === 'HELD' && snapshot?.payment_status === 'CONFIRMED' && snapshot.refund_status === 'NONE';
+    let lastError = row.last_error;
+    if (fulfilledDispute) lastError = fulfilledDisputeWarning;
+    else if (row.review_version !== null) lastError = reviewWarning;
+    else if (recoveryHold) lastError = recoveryWarning;
     return { ...row, snapshot, request: JSON.parse(row.request_json), fulfilledDispute,
-      last_error: fulfilledDispute ? fulfilledDisputeWarning : row.review_version === null ? row.last_error : reviewWarning };
+      needsReview: fulfilledDispute || row.review_version !== null || row.job_state === 'VERIFYING' || recoveryHold,
+      last_error: lastError };
   }
   prepare(payload) {
     return this.transaction(() => {
@@ -294,7 +302,6 @@ export class DemoStore {
       // Reconcile the restored history first, then catch up from the separately
       // saved starting point. Never release work between the two snapshots.
       let next = page.next_cursor;
-      let review = 0;
       if (recovery && recovery !== 'catchup') {
         const start = recovery === 'start' ? anchor : recovery;
         if (!page.has_more) next = start;
@@ -302,8 +309,6 @@ export class DemoStore {
       } else if (!page.has_more) {
         if (recovery) {
           this.db.exec("DELETE FROM meta WHERE name='events_recovery'");
-          review = this.db.prepare(`UPDATE orders SET last_error=? WHERE merchant_order_no IN
-            (SELECT merchant_order_no FROM fulfillment_jobs WHERE state='VERIFYING')`).run(recoveryWarning).changes;
           this.db.prepare("UPDATE fulfillment_jobs SET state='HELD',updated_at=? WHERE state='VERIFYING'").run(Date.now());
         }
         this.db.prepare("UPDATE fulfillment_jobs SET state='PENDING',updated_at=? WHERE state='SYNCING'").run(Date.now());
@@ -313,11 +318,14 @@ export class DemoStore {
         SELECT merchant_order_no FROM fulfillment_jobs JOIN orders USING (merchant_order_no)
           WHERE state='DONE' AND json_extract(snapshot_json,'$.payment_status')='DISPUTED'
       ) SELECT count(*) AS total, (SELECT count(*) FROM disputes) AS fulfilled FROM (
-        SELECT merchant_order_no FROM payment_reviews UNION SELECT merchant_order_no FROM disputes
+        SELECT merchant_order_no FROM payment_reviews
+        UNION SELECT merchant_order_no FROM disputes
+        UNION SELECT merchant_order_no FROM fulfillment_jobs JOIN orders USING (merchant_order_no)
+          WHERE state='HELD' AND json_extract(snapshot_json,'$.payment_status')='CONFIRMED'
+            AND json_extract(snapshot_json,'$.refund_status')='NONE'
       )`).get();
-      review += pending.total;
       this.db.prepare("INSERT OR REPLACE INTO meta VALUES ('events_cursor', ?)").run(next);
-      return { count: data.length, more: page.has_more || Boolean(this.recovery()), review,
+      return { count: data.length, more: page.has_more || Boolean(this.recovery()), review: pending.total,
         ...(pending.fulfilled ? { fulfilled_disputes: pending.fulfilled } : {}) };
     });
   }
@@ -384,7 +392,7 @@ export class DemoStore {
   list() {
     return this.db.prepare('SELECT merchant_order_no FROM orders ORDER BY created_at DESC LIMIT 30').all().map(({ merchant_order_no }) => {
       const row = this.get(merchant_order_no);
-      return { merchant_order_no, product_name: row.request.product_name, amount_cents: row.request.amount_cents, note: row.request.note ?? '', notifications: Boolean(row.request.notify_url), snapshot: row.snapshot, needs_review: row.review_version !== null || row.fulfilledDispute, fulfilled_dispute: row.fulfilledDispute, last_error: row.last_error, updated_at: row.updated_at };
+      return { merchant_order_no, product_name: row.request.product_name, amount_cents: row.request.amount_cents, note: row.request.note ?? '', notifications: Boolean(row.request.notify_url), snapshot: row.snapshot, needs_review: row.needsReview, fulfilled_dispute: row.fulfilledDispute, last_error: row.last_error, updated_at: row.updated_at };
     });
   }
   events() {
