@@ -175,75 +175,33 @@ export function classifyHttpResponse(response: RawV3Response, traceId: string): 
       cause: error,
     });
   }
-  const retryAfterSeconds = parseRetryAfter(headers);
-  const status = response.status;
-  const rawBody = response.body;
-  if (status === 401) {
-    return new AlipayProviderError({
-      kind: "authentication",
-      code: "remote_authentication_failed",
-      message: "provider rejected the application credentials",
-      status,
-      traceId,
-      rawBody,
-      responseHeaders: headers,
+  const { status, body } = response;
+  const failure = (kind: AlipayErrorKind, code: AlipayErrorCode, message: string) =>
+    new AlipayProviderError({
+      kind, code, message, status, traceId, rawBody: body, responseHeaders: headers,
+      retryAfterSeconds: kind === "rate_limited" || kind === "transient" ? parseRetryAfter(headers) : undefined,
     });
+
+  if (status === 401) {
+    return failure("authentication", "remote_authentication_failed", "provider rejected the application credentials");
   }
   if (status === 403) {
-    return new AlipayProviderError({
-      kind: "authorization",
-      code: "remote_authorization_failed",
-      message: "provider rejected the application permission",
-      status,
-      traceId,
-      rawBody,
-      responseHeaders: headers,
-    });
+    return failure("authorization", "remote_authorization_failed", "provider rejected the application permission");
   }
   if (status === 429) {
-    return new AlipayProviderError({
-      kind: "rate_limited",
-      code: "remote_rate_limited",
-      message: "provider rate limit reached",
-      status,
-      retryAfterSeconds,
-      traceId,
-      rawBody,
-      responseHeaders: headers,
-    });
+    return failure("rate_limited", "remote_rate_limited", "provider rate limit reached");
   }
   if (status === 408 || status === 425 || status >= 500) {
-    return new AlipayProviderError({
-      kind: "transient",
-      code: status >= 500 ? "remote_server_error" : "unexpected_http_status",
-      message: "provider returned a retryable HTTP error",
-      status,
-      retryAfterSeconds,
-      traceId,
-      rawBody,
-      responseHeaders: headers,
-    });
+    return failure(
+      "transient",
+      status >= 500 ? "remote_server_error" : "unexpected_http_status",
+      "provider returned a retryable HTTP error",
+    );
   }
   if (status >= 400) {
-    return new AlipayProviderError({
-      kind: "permanent",
-      code: "remote_client_error",
-      message: "provider rejected the request",
-      status,
-      traceId,
-      rawBody,
-      responseHeaders: headers,
-    });
+    return failure("permanent", "remote_client_error", "provider rejected the request");
   }
-  return new AlipayProviderError({
-    kind: "invalid_response",
-    code: "unexpected_http_status",
-    message: "provider returned an unexpected HTTP status",
-    status,
-    traceId,
-    rawBody,
-    responseHeaders: headers,
-  });
+  return failure("invalid_response", "unexpected_http_status", "provider returned an unexpected HTTP status");
 }
 
 export function parseRetryAfter(headers: V3Headers): number | undefined {

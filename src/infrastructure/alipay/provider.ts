@@ -215,7 +215,7 @@ export function validateRawResponse(response: RawV3Response): RawV3Response {
       message: "transport returned an invalid response body",
     });
   }
-  const bytes = Buffer.from(response.body);
+  const bytes = new Uint8Array(response.body);
   let headers;
   try {
     headers = normalizeV3Headers(response.headers);
@@ -230,31 +230,20 @@ export function validateRawResponse(response: RawV3Response): RawV3Response {
       cause: error,
     });
   }
-  if (bytes.byteLength > MAX_PROVIDER_RESPONSE_BYTES) {
+  const oversized = bytes.byteLength > MAX_PROVIDER_RESPONSE_BYTES;
+  if (oversized || !isUtf8(bytes)) {
     throw new AlipayProviderError({
       kind: "invalid_response",
-      code: "response_body_too_large",
-      message: "provider response body exceeds the configured limit",
+      code: oversized ? "response_body_too_large" : "response_invalid_utf8",
+      message: oversized
+        ? "provider response body exceeds the configured limit"
+        : "provider response body is not valid UTF-8",
       status: response.status,
-      responseHeaders: response.headers,
+      responseHeaders: headers,
       rawBody: bytes,
     });
   }
-  if (!isUtf8(bytes)) {
-    throw new AlipayProviderError({
-      kind: "invalid_response",
-      code: "response_invalid_utf8",
-      message: "provider response body is not valid UTF-8",
-      status: response.status,
-      responseHeaders: response.headers,
-      rawBody: bytes,
-    });
-  }
-  return Object.freeze({
-    status: response.status,
-    headers,
-    body: new Uint8Array(bytes),
-  });
+  return Object.freeze({ status: response.status, headers, body: bytes });
 }
 
 function isProviderTimestamp(value: string): boolean {
