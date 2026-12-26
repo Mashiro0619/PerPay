@@ -8,11 +8,8 @@ import {
 } from "node:http";
 import { BlockList, isIP } from "node:net";
 
-import {
-  isPublicWebhookAddress,
-  isValidWebhookDnsHostname,
-  runWithDeadline,
-} from "../infrastructure/network/public-address.ts";
+import { isMerchantHttpsUrl } from "../infrastructure/network/merchant-url.ts";
+import { isPublicWebhookAddress, runWithDeadline } from "../infrastructure/network/public-address.ts";
 import type {
   HostnameResolution,
   HostnameResolutionAddress,
@@ -142,17 +139,7 @@ export class NodeWebhookTransport implements WebhookTransport {
         cause,
       });
     }
-    if (
-      parsed.protocol !== "https:" ||
-      allowedOrigin.includes("#") ||
-      allowedOrigin.endsWith("?") ||
-      parsed.pathname !== "/" ||
-      parsed.search !== "" ||
-      parsed.hash !== "" ||
-      parsed.username !== "" ||
-      parsed.password !== "" ||
-      !isValidWebhookDnsHostname(parsed.hostname)
-    ) {
+    if (!isMerchantHttpsUrl(allowedOrigin, parsed) || parsed.pathname !== "/" || parsed.search) {
       throw new WebhookTransportError({
         code: "webhook_target_invalid",
         message: "通知允许 origin 必须是 HTTPS DNS origin",
@@ -248,16 +235,9 @@ export class NodeWebhookTransport implements WebhookTransport {
       });
     }
     if (
-      target.protocol !== "https:" ||
-      target.username !== "" ||
-      target.password !== "" ||
-      value.includes("#") ||
-      value.endsWith("?") ||
-      target.hash !== "" ||
-      !isValidWebhookDnsHostname(target.hostname) ||
+      !isMerchantHttpsUrl(value, target) ||
       target.origin !== this.#allowedOrigin.origin ||
-      /\p{Cc}/u.test(value) ||
-      /%(?:0[0-9a-f]|1[0-9a-f]|7f)/i.test(`${target.pathname}${target.search}`)
+      /\p{Cc}/u.test(value)
     ) {
       throw new WebhookTransportError({
         code: "webhook_target_invalid",

@@ -9,7 +9,7 @@ import {
 import { z } from "zod";
 
 import { parseStrictJson } from "../http/strict-json.ts";
-import { isValidWebhookDnsHostname } from "../infrastructure/network/public-address.ts";
+import { normalizeMerchantUrl } from "../infrastructure/network/merchant-url.ts";
 import { MAX_NOTIFY_URL_BYTES } from "../orders/model.ts";
 
 export const WEBHOOK_TARGET_FINGERPRINT_VERSION = 1;
@@ -215,36 +215,9 @@ export function prepareWebhookTarget(
   if (!["NATIVE_JSON_V2", "EPAY_V1", "EPAY_V2"].includes(format)) {
     throw new WebhookTargetError("webhook_target_invalid");
   }
-  if (
-    value !== value.trim() ||
-    Buffer.byteLength(value, "utf8") > MAX_NOTIFY_URL_BYTES ||
-    controlCharacterPattern.test(value)
-  ) {
-    throw new WebhookTargetError("webhook_target_invalid");
-  }
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    throw new WebhookTargetError("webhook_target_invalid");
-  }
-  if (
-    url.protocol !== "https:" ||
-    url.username !== "" ||
-    url.password !== "" ||
-    value.includes("#") ||
-    value.endsWith("?") ||
-    url.hash !== "" ||
-    !isValidWebhookDnsHostname(url.hostname) ||
-    url.origin !== allowedOrigin ||
-    /%(?:0[0-9a-f]|1[0-9a-f]|7f)/i.test(`${url.pathname}${url.search}`)
-  ) {
-    throw new WebhookTargetError("webhook_target_not_allowed");
-  }
-  const normalized = url.toString();
-  if (Buffer.byteLength(normalized, "utf8") > MAX_NOTIFY_URL_BYTES) {
-    throw new WebhookTargetError("webhook_target_invalid");
-  }
+  const target = normalizeMerchantUrl(value, allowedOrigin, MAX_NOTIFY_URL_BYTES);
+  if ("error" in target) throw new WebhookTargetError(`webhook_target_${target.error}`);
+  const normalized = target.url;
   const urlFingerprint = fingerprintTuple([
     "perpay:webhook-target-url",
     WEBHOOK_TARGET_FINGERPRINT_VERSION,
