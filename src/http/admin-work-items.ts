@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { assertSiteResource } from "../sites/admin-scope.ts";
+import { prepareSiteResourceCheck } from "../sites/admin-scope.ts";
 import {
   buildSiteInClause,
   normalizeSiteClientIds,
@@ -618,28 +618,20 @@ function assertScopedKind(kind: AdminWorkItemKind) {
   }
 }
 
-function assertSiteTarget(
-  connection: DatabaseSync,
-  clientId: string,
-  target: WorkItemTarget,
-  sites: boolean,
-) {
-  assertScopedKind(target.type);
-  if (sites) {
-    assertSiteResource(connection, clientId, target.type === "NOTIFICATION_FAILURE" ? "delivery" : "exception", target.resource_id);
-    return;
-  }
-  const row = connection.prepare(workItemsCteFor(connection) + `
-    SELECT 1 FROM work_items w JOIN payment_orders o ON o.order_id = w.order_id
-     WHERE w.kind = ? AND w.item_id = ? AND o.api_client_id = ?`,
-  ).get(target.type, target.resource_id, clientId);
-  if (!row) throw new AdminOperationError(404, "order_not_found", "当前网站下不存在该记录");
-}
-
-// A site path must authorize every item before replay. A global filter applies only to a new selection.
-function assertSiteTargets(connection: DatabaseSync, clientId: string, targets: readonly WorkItemTarget[]) {
-  const sites = hasSites(connection);
-  for (const target of targets) assertSiteTarget(connection, clientId, target, sites);
+function siteTargetCheck(connection: DatabaseSync, clientId: string, sites = hasSites(connection)) {
+  const check = sites ? prepareSiteResourceCheck(connection, clientId) : null;
+  return ({ type, resource_id }: WorkItemTarget) => {
+    assertScopedKind(type);
+    if (check) {
+      check(type === "NOTIFICATION_FAILURE" ? "delivery" : "exception", resource_id);
+      return;
+    }
+    const row = connection.prepare(workItemsCteFor(connection) + `
+      SELECT 1 FROM work_items w JOIN payment_orders o ON o.order_id = w.order_id
+       WHERE w.kind = ? AND w.item_id = ? AND o.api_client_id = ?`,
+    ).get(type, resource_id, clientId);
+    if (!row) throw new AdminOperationError(404, "order_not_found", "当前网站下不存在该记录");
+  };
 }
 
 function mutableWorkItems(
@@ -649,12 +641,14 @@ function mutableWorkItems(
   action: "ignore" | "restore",
 ) {
   const sites = hasSites(connection);
+  // Site paths authorize targets before replay. Global filters apply only to new selections.
+  const check = filters.length === 1 ? siteTargetCheck(connection, filters[0]!, sites) : null;
   const lookup = connection.prepare(workItemsCteFor(connection) + `
     SELECT order_id, ignored, ended, actionable,
            ${sites ? "(SELECT api_client_id FROM payment_orders o WHERE o.order_id = w.order_id)" : "NULL"} AS site_id
       FROM work_items w WHERE kind = ? AND item_id = ?`);
   return targets.map(target => {
-    if (filters.length === 1) assertSiteTarget(connection, filters[0]!, target, sites);
+    check?.(target);
     if (filters.length > 1) assertScopedKind(target.type);
     const row = lookup.get(target.type, target.resource_id) as WorkItemState | undefined;
     if (filters.length > 1 && (!row?.site_id || !filters.includes(row.site_id))) {
@@ -747,7 +741,7 @@ export function ignoreAllAdminWorkItems(
     ) {
       throw new AdminOperationError(409, "site_scope_conflict", "批量忽略范围与当前网站不一致");
     }
-    if (target && context.expectedClientId) assertSiteTargets(connection, context.expectedClientId, [target]);
+    if (target && context.expectedClientId) siteTargetCheck(connection, context.expectedClientId)(target);
     const replay = replayAdminOperation<IgnoreAllResult>(
       connection,
       parsed.operation_id,
@@ -828,7 +822,7 @@ export function ignoreSelectedAdminWorkItems(
     ) {
       throw new AdminOperationError(409, "site_scope_conflict", "选择忽略范围与当前网站不一致");
     }
-    if (context.expectedClientId) assertSiteTargets(connection, context.expectedClientId, canonicalItems);
+    if (context.expectedClientId) canonicalItems.forEach(siteTargetCheck(connection, context.expectedClientId));
     const replay = replayAdminOperation<IgnoreSelectedResult>(
       connection,
       parsed.operation_id,
@@ -881,7 +875,7 @@ export function restoreAdminWorkItem(
     resource_id: input.resource_id,
   });
   return database.write((connection) => {
-    if (context.expectedClientId) assertSiteTargets(connection, context.expectedClientId, [input]);
+    if (context.expectedClientId) siteTargetCheck(connection, context.expectedClientId)(input);
     const replay = replayAdminOperation<RestoreWorkItemResult>(
       connection,
       input.operation_id,

@@ -1,31 +1,45 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { AdminOperationError } from "../database/admin-operation-store.ts";
 import { hasOpenLedgerConflictIdentity, siblingProviderAccountKeysSql } from "../reconciliation/payment-identity.ts";
+
+const siteOrders = `SELECT 1 FROM payment_orders AS o JOIN sites AS s ON s.client_id = o.api_client_id
+  WHERE o.api_client_id = ? AND s.deleted_at IS NULL`;
+
+function orderOutsideSite() {
+  return new AdminOperationError(404, "order_not_found", "当前网站下不存在该订单");
+}
+
 /** An administrator scope is an explicit operation boundary, not another identity. */
 export function assertSiteOrder(db: DatabaseSync, clientId: string | undefined, orderId: string): void {
-    if (!clientId)
-        return;
-    if (!db.prepare("SELECT 1 FROM payment_orders AS o JOIN sites AS s ON s.client_id = o.api_client_id WHERE o.order_id = ? AND o.api_client_id = ? AND s.deleted_at IS NULL").get(orderId, clientId)) {
-        throw new AdminOperationError(404, "order_not_found", "当前网站下不存在该订单");
-    }
+  if (clientId && !db.prepare(siteOrders + " AND o.order_id = ?").get(clientId, orderId)) throw orderOutsideSite();
 }
+
 export type SiteResource = "order" | "delivery" | "match" | "candidate" | "exception";
 const resources = {
     order: ["payment_orders", "order_id"], delivery: ["webhook_targets t JOIN webhook_deliveries d ON d.target_id = t.target_id", "d.delivery_id"],
     match: ["payment_matches", "payment_match_id"], candidate: ["match_candidates", "candidate_id"], exception: ["financial_exceptions", "exception_id"],
 } as const;
-export function assertSiteResource(db: DatabaseSync, clientId: string | undefined, kind: SiteResource, id: string): string | null {
-    if (!clientId)
-        return null;
+
+/** Reuse statements within one operation, never an earlier ownership decision. */
+export function prepareSiteResourceCheck(db: DatabaseSync, clientId: string) {
+  const queries: Partial<Record<SiteResource, StatementSync>> = {};
+  return (kind: SiteResource, id: string): string => {
     const [table, column] = resources[kind];
-    const row = db.prepare(`SELECT order_id FROM ${table} WHERE ${column} = ?`).get(id) as {
-        order_id: string | null;
-    } | undefined;
-    if (!row?.order_id)
-        throw new AdminOperationError(404, "order_not_found", "当前网站下不存在该记录");
-    assertSiteOrder(db, clientId, row.order_id);
-    return row.order_id;
+    const query = queries[kind] ??= db.prepare(
+      `SELECT item.order_id, EXISTS (${siteOrders} AND o.order_id = item.order_id) AS owned
+         FROM (SELECT order_id FROM ${table} WHERE ${column} = ?) AS item`,
+    );
+    const row = query.get(clientId, id);
+    if (!row?.order_id) throw new AdminOperationError(404, "order_not_found", "当前网站下不存在该记录");
+    if (!row.owned) throw orderOutsideSite();
+    return String(row.order_id);
+  };
 }
+
+export function assertSiteResource(db: DatabaseSync, clientId: string | undefined, kind: SiteResource, id: string): string | null {
+  return clientId ? prepareSiteResourceCheck(db, clientId)(kind, id) : null;
+}
+
 /** Shared ledger evidence is not silently reassigned from a different website. */
 export function otherSiteLedgerEvidenceSql(db: DatabaseSync, alias: "entry" | "l"): string {
     return `EXISTS (
