@@ -361,74 +361,53 @@ export class LedgerConflictError extends Error {
   }
 }
 
-export type RecordPageResult =
-  | {
-      readonly kind: "inserted";
-      readonly page: RawPageRecord;
-      readonly normalized: readonly PageNormalizationResult[];
-      readonly cursor: LedgerCursor;
-    }
-  | {
-      readonly kind: "duplicate";
-      readonly page: RawPageRecord;
-      readonly normalized: readonly PageNormalizationResult[];
-      readonly cursor: LedgerCursor;
-    }
-  | {
-      readonly kind: "confirmed_variant";
-      readonly page: RawPageRecord;
-      readonly normalized: readonly PageNormalizationResult[];
-      readonly cursor: LedgerCursor;
-    }
-  | {
-      readonly kind: "variant";
-      readonly page: RawPageRecord;
-      readonly normalized: readonly [];
-      readonly cursor: LedgerCursor;
-    };
+interface RecordedPage {
+  readonly page: RawPageRecord;
+  readonly cursor: LedgerCursor;
+}
 
-export type RecordSegmentPageResult =
+interface ProcessedPage extends RecordedPage {
+  readonly normalized: readonly PageNormalizationResult[];
+}
+
+export type RecordPageResult =
+  | (ProcessedPage & { readonly kind: "inserted" })
+  | (ProcessedPage & { readonly kind: "duplicate" })
+  | (ProcessedPage & { readonly kind: "confirmed_variant" })
+  | (RecordedPage & { readonly kind: "variant"; readonly normalized: readonly [] });
+
+type ProcessedObservation = Exclude<RecordPageResult["kind"], "variant">;
+
+export type RecordSegmentPageResult = RecordedPage & {
+  readonly segment: IngestSegment;
+  readonly run: IngestRun;
+} & (
   | {
       readonly kind: "split";
-      readonly observation: "inserted" | "duplicate" | "confirmed_variant";
-      readonly page: RawPageRecord;
-      readonly segment: IngestSegment;
+      readonly observation: ProcessedObservation;
       readonly children: readonly [IngestSegment, IngestSegment];
       readonly normalized: readonly [];
-      readonly cursor: LedgerCursor;
-      readonly run: IngestRun;
     }
   | {
       readonly kind: "density_exceeded";
-      readonly observation: "inserted" | "duplicate" | "confirmed_variant";
-      readonly page: RawPageRecord;
-      readonly segment: IngestSegment;
+      readonly observation: ProcessedObservation;
       readonly children: readonly [];
       readonly normalized: readonly [];
-      readonly cursor: LedgerCursor;
-      readonly run: IngestRun;
     }
   | {
       readonly kind: "variant";
       readonly observation: "variant";
-      readonly page: RawPageRecord;
-      readonly segment: IngestSegment;
       readonly children: readonly [];
       readonly normalized: readonly [];
-      readonly cursor: LedgerCursor;
-      readonly run: IngestRun;
     }
   | {
       readonly kind: "accepted";
-      readonly observation: "inserted" | "duplicate" | "confirmed_variant";
-      readonly page: RawPageRecord;
-      readonly segment: IngestSegment;
+      readonly observation: ProcessedObservation;
       readonly children: readonly [];
       readonly normalized: readonly PageNormalizationResult[];
-      readonly cursor: LedgerCursor;
-      readonly run: IngestRun;
       readonly rootCompleted: boolean;
-    };
+    }
+);
 
 export type PageNormalizationResult =
   | { readonly kind: "created"; readonly entry: LedgerEntry; readonly rawEventId: string; readonly conflict?: LedgerConflict }

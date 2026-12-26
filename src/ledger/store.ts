@@ -298,7 +298,6 @@ interface PreparedSegmentPage {
 
 interface RetainedSegmentPage {
   readonly observation: "inserted" | "duplicate" | "confirmed_variant" | "variant";
-  readonly newlyObserved: boolean;
   readonly page: RawPageRecord;
   /** True only when this response has not yet been accepted by a terminal segment. */
   readonly shouldNormalize: boolean;
@@ -565,53 +564,25 @@ export class LedgerStore {
         prepared,
         observationKind,
       );
-      if (!retained.newlyObserved) {
-        throw new Error("pending ingest segment already observed this provider page");
-      }
 
-      if (retained.observation === "variant") {
-        failPaginationVariant(
-          connection,
-          run,
-          segment,
-          retained,
-          prepared.now,
-          retryIntervalMilliseconds,
-        );
-        return {
-          kind: "variant",
-          observation: "variant",
-          page: retained.page,
-          segment: requireSegment(connection, segment.ingestSegmentId),
-          children: [],
-          normalized: [],
-          cursor: requireCursor(connection, run.providerAccountKey, scanLaneForKind(run.scanKind)),
-          run: requireRun(connection, run.ingestRunId),
-        };
+      const state = () => ({
+        page: retained.page,
+        segment: requireSegment(connection, segment.ingestSegmentId),
+        cursor: requireCursor(connection, run.providerAccountKey, cursor.scanLane),
+        run: requireRun(connection, run.ingestRunId),
+      });
+      const { observation } = retained;
+      if (observation === "variant") {
+        failPaginationVariant(connection, run, segment, retained, prepared.now, retryIntervalMilliseconds);
+        return { kind: "variant", observation, ...state(), children: [], normalized: [] };
       }
 
       if (input.page.hasMore) {
         updateRunProgress(connection, run.ingestRunId, 0);
         const split = splitLedgerWindow({ start: segment.windowStart, end: segment.windowEnd });
         if (split === null) {
-          failDensityExceeded(
-            connection,
-            run,
-            segment,
-            retained.page,
-            prepared.now,
-            retryIntervalMilliseconds,
-          );
-          return {
-            kind: "density_exceeded",
-            observation: retained.observation,
-            page: retained.page,
-            segment: requireSegment(connection, segment.ingestSegmentId),
-            children: [],
-            normalized: [],
-            cursor: requireCursor(connection, run.providerAccountKey, scanLaneForKind(run.scanKind)),
-            run: requireRun(connection, run.ingestRunId),
-          };
+          failDensityExceeded(connection, run, segment, retained.page, prepared.now, retryIntervalMilliseconds);
+          return { kind: "density_exceeded", observation, ...state(), children: [], normalized: [] };
         }
 
         const splitResult = connection
@@ -623,30 +594,9 @@ export class LedgerStore {
           .run(split.splitAt, prepared.now, segment.ingestSegmentId);
         assertChangedOnce(splitResult.changes, "ingest segment split");
         clearIngestScheduleState(connection, run.providerAccountKey);
-        const left = insertChildSegment(
-          connection,
-          segment,
-          split.left.start,
-          split.left.end,
-          prepared.now,
-        );
-        const right = insertChildSegment(
-          connection,
-          segment,
-          split.right.start,
-          split.right.end,
-          prepared.now,
-        );
-        return {
-          kind: "split",
-          observation: retained.observation,
-          page: retained.page,
-          segment: requireSegment(connection, segment.ingestSegmentId),
-          children: [left, right],
-          normalized: [],
-          cursor: requireCursor(connection, run.providerAccountKey, scanLaneForKind(run.scanKind)),
-          run: requireRun(connection, run.ingestRunId),
-        };
+        const left = insertChildSegment(connection, segment, split.left.start, split.left.end, prepared.now);
+        const right = insertChildSegment(connection, segment, split.right.start, split.right.end, prepared.now);
+        return { kind: "split", observation, ...state(), children: [left, right], normalized: [] };
       }
 
       // Only a stable, accepted provider view proves the previous failure recovered.
@@ -686,17 +636,7 @@ export class LedgerStore {
 
       const rootCompleted = !hasPendingSegments(connection, run.ingestRunId);
       if (rootCompleted) completeSegmentRun(connection, run, cursor, prepared.now);
-      return {
-        kind: "accepted",
-        observation: retained.observation,
-        page: retained.page,
-        segment: requireSegment(connection, segment.ingestSegmentId),
-        children: [],
-        normalized,
-        cursor: requireCursor(connection, run.providerAccountKey, scanLaneForKind(run.scanKind)),
-        run: requireRun(connection, run.ingestRunId),
-        rootCompleted,
-      };
+      return { kind: "accepted", observation, ...state(), children: [], normalized, rootCompleted };
     });
   }
 
@@ -2450,12 +2390,9 @@ function retainSegmentPage(
     page.pageSize,
   );
   const latest = readLatestPageObservation(connection, run.providerAccountKey, requestHash);
-  const existingExact = readRawPageByFingerprints(
-    connection,
-    run.providerAccountKey,
-    requestHash,
-    prepared.responseHash,
-  );
+  const existingExact = latest?.page.responseFingerprint === prepared.responseHash
+    ? latest.page
+    : readRawPageByFingerprints(connection, run.providerAccountKey, requestHash, prepared.responseHash);
   if (existingExact !== null) {
     if (
       existingExact.windowStart !== segment.windowStart ||
@@ -2503,29 +2440,17 @@ function retainSegmentPage(
     retainedPage = requireRawPage(connection, rawPageId);
   }
 
-  if (latest === null) {
-    if (existingExact !== null) {
-      throw new Error("stored provider page has no ordered observation evidence");
-    }
-    const newlyObserved = insertPageObservation(
-      connection,
-      run.ingestRunId,
-      segment.ingestSegmentId,
-      retainedPage.rawPageId,
-      observationKind,
-      prepared,
-      "PROCESSED",
-    );
-    return {
-      observation: "inserted",
-      newlyObserved,
-      page: retainedPage,
-      shouldNormalize: observationKind === "ACCEPTED_LEAF",
-      previousVariantRawPageId: null,
-    };
-  }
-
-  if (latest.page.responseFingerprint !== prepared.responseHash) {
+  let observation: RetainedSegmentPage["observation"];
+  let shouldNormalize = false;
+  let previousVariantRawPageId: string | null = null;
+  if (!latest) {
+    if (existingExact) throw new Error("stored provider page has no ordered observation evidence");
+    observation = "inserted";
+    shouldNormalize = observationKind === "ACCEPTED_LEAF";
+  } else if (latest.page.responseFingerprint !== prepared.responseHash) {
+    // A historical match is still a change from the last signed response.
+    observation = "variant";
+    previousVariantRawPageId = latest.page.rawPageId;
     insertConflict(connection, {
       providerAccountKey: run.providerAccountKey,
       conflictType: "RAW_PAGE_VARIANT",
@@ -2553,57 +2478,29 @@ function retainSegmentPage(
       }),
       now: prepared.now,
     });
-    const newlyObserved = insertPageObservation(
-      connection,
-      run.ingestRunId,
-      segment.ingestSegmentId,
-      retainedPage.rawPageId,
-      observationKind,
-      prepared,
-      "REJECTED_VARIANT",
-    );
-    return {
-      observation: "variant",
-      newlyObserved,
-      page: retainedPage,
-      shouldNormalize: false,
-      previousVariantRawPageId: latest.page.rawPageId,
-    };
+  } else {
+    const processed = hasProcessedPageObservation(connection, retainedPage.rawPageId);
+    const expected = processed && observationKind === "ACCEPTED_LEAF" ? page.details.length : 0;
+    if (rawEventCountForPage(connection, retainedPage.rawPageId) !== expected) {
+      throw new Error("duplicate provider segment raw event count is inconsistent");
+    }
+    observation = latest.disposition === "REJECTED_VARIANT" ? "confirmed_variant" : "duplicate";
+    shouldNormalize = observation === "confirmed_variant" && !processed && observationKind === "ACCEPTED_LEAF";
   }
 
-  if (existingExact === null) {
-    throw new Error("ordered provider observation references missing exact evidence");
-  }
-  const wasEverProcessed = hasProcessedPageObservation(connection, retainedPage.rawPageId);
-  const storedDetails = rawEventCountForPage(connection, retainedPage.rawPageId);
-  if (observationKind === "OVERSIZED_PROBE" && storedDetails !== 0) {
-    throw new Error("duplicate provider segment raw event count is inconsistent");
-  }
-  if (observationKind === "ACCEPTED_LEAF" &&
-      ((wasEverProcessed && storedDetails !== page.details.length) ||
-        (!wasEverProcessed && storedDetails !== 0))) {
-    throw new Error("duplicate provider segment raw event count is inconsistent");
-  }
-  const confirmedVariant = latest.disposition === "REJECTED_VARIANT";
-  const newlyObserved = insertPageObservation(
+  insertPageObservation(
     connection,
     run.ingestRunId,
     segment.ingestSegmentId,
     retainedPage.rawPageId,
     observationKind,
     prepared,
-    "PROCESSED",
+    observation === "variant" ? "REJECTED_VARIANT" : "PROCESSED",
   );
-  if (confirmedVariant && newlyObserved) {
+  if (observation === "confirmed_variant" && latest) {
     confirmPageVariantConflict(connection, latest, retainedPage, prepared.now);
   }
-  return {
-    observation: confirmedVariant ? "confirmed_variant" : "duplicate",
-    newlyObserved,
-    page: retainedPage,
-    shouldNormalize: confirmedVariant && !wasEverProcessed && observationKind === "ACCEPTED_LEAF",
-    previousVariantRawPageId: null,
-  };
+  return { observation, page: retainedPage, shouldNormalize, previousVariantRawPageId };
 }
 
 function insertPageObservation(
@@ -2614,9 +2511,13 @@ function insertPageObservation(
   observationKind: SegmentObservationKind,
   prepared: PreparedSegmentPage,
   disposition: PageObservationDisposition,
-): boolean {
-  const sequence = nextPageObservationSequence(connection);
-  const attempt = nextPageObservationAttempt(connection, ingestSegmentId, rawPageId);
+): void {
+  const counters = observationCounters(connection).get(ingestSegmentId, rawPageId) as {
+    sequence: bigint | number;
+    attempt: bigint | number;
+  };
+  const sequence = nextObservationNumber(counters.sequence, "sequence");
+  const attempt = nextObservationNumber(counters.attempt, "attempt");
   const inserted = connection
     .prepare(
       `INSERT INTO ingest_run_page_observations(
@@ -2640,37 +2541,19 @@ function insertPageObservation(
       sequence,
     );
   assertChangedOnce(inserted.changes, "ingest page observation insert");
-  return true;
 }
 
-function nextPageObservationAttempt(
-  connection: DatabaseSync,
-  ingestSegmentId: string,
-  rawPageId: string,
-): number {
-  const row = connection.prepare(
-    `SELECT COALESCE(MAX(observation_attempt), 0) AS latest_attempt
-       FROM ingest_run_page_observations
-      WHERE ingest_segment_id = ? AND raw_page_id = ?`,
-  ).get(ingestSegmentId, rawPageId) as { latest_attempt: bigint | number };
-  const latest = toSafeInteger(row.latest_attempt, "latest provider page observation attempt");
-  if (latest >= Number.MAX_SAFE_INTEGER) {
-    throw new Error("provider page observation attempt is exhausted");
-  }
-  return latest + 1;
-}
+const observationCounters = statementFor(`
+  SELECT (SELECT coalesce(max(observation_sequence), 0)
+            FROM ingest_run_page_observations) AS sequence,
+         (SELECT coalesce(max(observation_attempt), 0)
+            FROM ingest_run_page_observations
+           WHERE ingest_segment_id=? AND raw_page_id=?) AS attempt
+`);
 
-function nextPageObservationSequence(connection: DatabaseSync): number {
-  const row = connection
-    .prepare(
-      `SELECT COALESCE(MAX(observation_sequence), 0) AS latest_sequence
-         FROM ingest_run_page_observations`,
-    )
-    .get() as { latest_sequence: bigint | number };
-  const latest = toSafeInteger(row.latest_sequence, "latest provider page observation sequence");
-  if (latest >= Number.MAX_SAFE_INTEGER) {
-    throw new Error("provider page observation sequence is exhausted");
-  }
+function nextObservationNumber(value: number | bigint, field: "attempt" | "sequence"): number {
+  const latest = toSafeInteger(value, `latest provider page observation ${field}`);
+  if (latest >= Number.MAX_SAFE_INTEGER) throw new Error(`provider page observation ${field} is exhausted`);
   return latest + 1;
 }
 
