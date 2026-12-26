@@ -68,21 +68,37 @@ try {
   const quota = () => database.prepare('SELECT quota FROM users WHERE id=?').get(userId).quota;
   const fulfilled = () => database.prepare('SELECT COUNT(*) AS count FROM user_subscriptions WHERE user_id=?').get(userId).count;
   const results = [];
+  async function exercisePayment(parameters, flow, first) {
+    assert.equal(verifyEpayV1(parameters, key), true);
+    const paid = await perpay.pay(parameters);
+    async function visitReturn() {
+      const response = await fetch(paid.returnUrl, { redirect: 'manual' });
+      if (flow === 'subscription') {
+        // New API redirects on both successful and failed subscription returns.
+        assert.equal(response.status, 302);
+        assert.equal(new URL(response.headers.get('location'), origin).searchParams.get('pay'), 'success');
+      } else {
+        assert.equal(response.status, 200);
+      }
+    }
+    if (first === 'return') await visitReturn();
+    const notify = await paid.notify();
+    const duplicates = await Promise.all([fetch(notify), fetch(notify)]);
+    for (const response of duplicates) {
+      assert.equal(response.status, 200);
+      assert.equal((await response.text()).trim(), 'success');
+    }
+    if (first === 'notify') await visitReturn();
+    return { flow, first, ...paid.amounts, deliveries: 1 + duplicates.length };
+  }
   for (const first of ['return', 'notify']) {
     const before = quota();
     const order = await api('/api/user/pay', { amount: 10, payment_method: 'alipay' });
-    assert.equal(verifyEpayV1(order.data, key), true);
-    const paid = await perpay.pay(order.data);
-    const returned = paid.returnUrl;
-    if (first === 'return') await fetch(returned, { redirect: 'manual' });
-    const notify = await paid.notify();
-    const deliveries = await Promise.all([fetch(notify), fetch(notify)]);
-    for (const response of deliveries) assert.equal((await response.text()).trim(), 'success');
-    if (first === 'notify') await fetch(returned, { redirect: 'manual' });
+    const payment = await exercisePayment(order.data, 'topup', first);
     const row = database.prepare('SELECT amount,status FROM top_ups WHERE trade_no=?').get(order.data.out_trade_no);
     assert.equal(row.status, 'success');
     assert.equal(quota() - before, row.amount * 500000);
-    results.push({ flow: 'topup', first, deliveries: 3, fulfillmentCount: 1 });
+    results.push({ ...payment, fulfillmentCount: 1 });
   }
   const created = await api('/api/subscription/admin/plans', { plan: {
     title: 'Synthetic Epay Validation', price_amount: 10, duration_unit: 'month', duration_value: 1,
@@ -91,17 +107,11 @@ try {
   for (const first of ['return', 'notify']) {
     const before = fulfilled();
     const order = await api('/api/subscription/epay/pay', { plan_id: created.data.id, payment_method: 'alipay' });
-    assert.equal(verifyEpayV1(order.data, key), true);
-    const paid = await perpay.pay(order.data);
-    const returned = paid.returnUrl;
-    if (first === 'return') assert.equal((await fetch(returned, { redirect: 'manual' })).status, 302);
-    const notify = await paid.notify();
-    const deliveries = await Promise.all([fetch(notify), fetch(notify)]);
-    for (const response of deliveries) assert.equal((await response.text()).trim(), 'success');
-    if (first === 'notify') assert.equal((await fetch(returned, { redirect: 'manual' })).status, 302);
+    const payment = await exercisePayment(order.data, 'subscription', first);
     assert.equal(fulfilled() - before, 1);
-    results.push({ flow: 'subscription', first, deliveries: 3, fulfillmentCount: 1 });
+    results.push({ ...payment, fulfillmentCount: 1 });
   }
+  assert.deepEqual(results.map(row => row.payableCents - row.requestedCents), [1, -1, 2, -2]);
   assert.equal(perpay.integrity().ok, true);
   const evidence = { ...provenance, verifiedAt: new Date().toISOString(), results };
   await writeFile(join(directory, 'results.json'), JSON.stringify(evidence, null, 2));
