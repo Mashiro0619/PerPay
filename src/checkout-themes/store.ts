@@ -56,7 +56,7 @@ export class CheckoutThemeError extends Error {
   }
 }
 
-interface ThemeRow extends CheckoutAssetVersions {
+interface StoredTheme {
   theme_id: string;
   name: string;
   description: string | null;
@@ -64,6 +64,9 @@ interface ThemeRow extends CheckoutAssetVersions {
   theme_config: string;
   created_at: number | bigint;
   updated_at: number | bigint;
+}
+
+interface ThemeRow extends StoredTheme, CheckoutAssetVersions {
   bound_site_count: number | bigint;
 }
 
@@ -115,7 +118,10 @@ function assertAssetVersion(
   kind: CheckoutAssetKind,
   expectedVersion: string | null,
 ): void {
-  const current = readAssetVersionsMap(connection, ownerType, ownerId)[`${kind}_version`];
+  const row = connection.prepare(
+    "SELECT sha256 FROM checkout_assets WHERE owner_type = ? AND owner_id = ? AND asset_kind = ?",
+  ).get(ownerType, ownerId, kind) as { sha256: string } | undefined;
+  const current = row?.sha256.slice(0, 12) ?? null;
   if (current !== expectedVersion) {
     throw new CheckoutThemeError(
       "asset_version_conflict",
@@ -181,32 +187,33 @@ function readThemeRow(connection: DatabaseSync, themeId: string): ThemeRow | und
   ).get(themeId) as ThemeRow | undefined;
 }
 
-function assertOwnerExists(
+function requireTheme(
   connection: DatabaseSync,
-  ownerType: CheckoutAssetOwnerType,
-  ownerId: string,
-): void {
-  if (ownerType === "defaults") {
-    if (ownerId !== "defaults") {
-      throw new CheckoutThemeError("asset_owner_not_found", "默认模板归属标识必须为 defaults。");
-    }
-    return;
+  themeId: string,
+  expected?: { revision: number; conflict: string },
+): StoredTheme {
+  const row = connection.prepare("SELECT * FROM checkout_themes WHERE theme_id = ?")
+    .get(themeId) as StoredTheme | undefined;
+  if (!row) throw new CheckoutThemeError("theme_not_found", "收银台主题不存在。");
+  if (expected && Number(row.revision) !== expected.revision) {
+    throw new CheckoutThemeError("theme_revision_conflict", expected.conflict);
   }
-  if (ownerType === "site") {
-    const exists = connection
-      .prepare("SELECT 1 FROM sites WHERE client_id = ? AND deleted_at IS NULL")
-      .get(ownerId);
-    if (!exists) {
-      throw new CheckoutThemeError("asset_owner_not_found", "业务网站不存在。");
-    }
-    return;
+  return row;
+}
+
+function ownerError(connection: DatabaseSync, type: CheckoutAssetOwnerType, id: string): string | null {
+  if (type === "defaults") return id === "defaults" ? null : "默认模板归属标识必须为 defaults。";
+  if (type === "site") {
+    const site = connection.prepare("SELECT 1 FROM sites WHERE client_id = ? AND deleted_at IS NULL").get(id);
+    return site ? null : "业务网站不存在。";
   }
-  const exists = connection
-    .prepare("SELECT 1 FROM checkout_themes WHERE theme_id = ?")
-    .get(ownerId);
-  if (!exists) {
-    throw new CheckoutThemeError("asset_owner_not_found", "收银台主题不存在。");
-  }
+  const theme = connection.prepare("SELECT 1 FROM checkout_themes WHERE theme_id = ?").get(id);
+  return theme ? null : "收银台主题不存在。";
+}
+
+function assertOwnerExists(connection: DatabaseSync, type: CheckoutAssetOwnerType, id: string): void {
+  const error = ownerError(connection, type, id);
+  if (error) throw new CheckoutThemeError("asset_owner_not_found", error);
 }
 
 function summarizeThemeConfigDiff(
@@ -223,24 +230,38 @@ function summarizeThemeConfigDiff(
   return changed.sort();
 }
 
-function planThemeSync(connection: DatabaseSync, theme: ThemeRow) {
-  const themeId = theme.theme_id;
-  const themeConfig = checkoutThemeConfigSchema.parse(JSON.parse(theme.theme_config));
-  const rows = connection
-    .prepare(
-      `SELECT client_id, revision, configuration, updated_at
-         FROM sites
-        WHERE deleted_at IS NULL
-          AND json_extract(configuration, '$.policy.display.checkout_theme_id') = ?
-        ORDER BY client_id`,
-    )
-    .all(themeId) as Array<{
+function adminAction(audit: SettingsAuditContext, occurredAt: number) {
+  return {
+    actorType: "ADMIN",
+    actorId: audit.actorId,
+    requestId: audit.requestId,
+    remoteAddressHash: audit.remoteAddressHash,
+    occurredAt,
+    outcome: "SUCCESS",
+  } as const;
+}
+
+const UPDATE_SITE = `
+  UPDATE sites SET configuration = ?, revision = revision + 1, updated_at = ?
+   WHERE client_id = ? AND revision = ? AND deleted_at IS NULL`;
+
+function boundSites(connection: DatabaseSync, themeId: string, ordered: boolean) {
+  return connection.prepare(
+    `SELECT client_id, revision, configuration, updated_at FROM sites
+      WHERE deleted_at IS NULL AND ${SITE_THEME} = ?
+      ${ordered ? "ORDER BY client_id" : ""}`,
+  ).all(themeId) as Array<{
     client_id: string;
     revision: number | bigint;
     configuration: string;
     updated_at: number | bigint;
   }>;
+}
 
+function planThemeSync(connection: DatabaseSync, theme: StoredTheme) {
+  const themeId = theme.theme_id;
+  const themeConfig = checkoutThemeConfigSchema.parse(JSON.parse(theme.theme_config));
+  const rows = boundSites(connection, themeId, true);
   const sites = rows.map((row) => {
     const current = siteConfigurationSchema.parse(JSON.parse(row.configuration));
     const display = applyCheckoutThemeConfigToDisplay(current.policy.display, themeConfig, themeId);
@@ -274,9 +295,7 @@ function syncBoundSitesTx(
   audit: SettingsAuditContext,
   now: number,
 ): number {
-  const update = connection.prepare(
-    "UPDATE sites SET configuration = ?, revision = revision + 1, updated_at = ? WHERE client_id = ? AND revision = ? AND deleted_at IS NULL",
-  );
+  const update = connection.prepare(UPDATE_SITE);
   let synced = 0;
   for (const { preview, updatedAt, configuration } of sites) {
     if (!configuration) continue;
@@ -289,15 +308,10 @@ function syncBoundSitesTx(
     }
     synced += 1;
     appendAuditEvent(connection, {
-      occurredAt: writtenAt,
-      actorType: "ADMIN",
-      actorId: audit.actorId,
+      ...adminAction(audit, writtenAt),
       action: "site.checkout_theme_synced",
-      outcome: "SUCCESS",
       subjectType: "website",
       subjectId: preview.client_id,
-      requestId: audit.requestId,
-      remoteAddressHash: audit.remoteAddressHash,
       details: {
         theme_id: themeId,
         revision: preview.revision + 1,
@@ -410,15 +424,10 @@ export class CheckoutThemeStore {
       }
 
       appendAuditEvent(connection, {
-        occurredAt: now,
-        actorType: "ADMIN",
-        actorId: audit.actorId,
+        ...adminAction(audit, now),
         action: "checkout_theme.created",
-        outcome: "SUCCESS",
         subjectType: "checkout_theme",
         subjectId: themeId,
-        requestId: audit.requestId,
-        remoteAddressHash: audit.remoteAddressHash,
         details: { theme_id: themeId, name: parsed.name, revision: 0 },
         context: {
           changes: auditChanges(null, { name: parsed.name, description: parsed.description }, ["name", "description"]),
@@ -440,16 +449,10 @@ export class CheckoutThemeStore {
     checkoutThemeIdSchema.parse(themeId);
     const parsed = updateCheckoutThemeInputSchema.parse(input);
     return this.#database.write((connection) => {
-      const current = readThemeRow(connection, themeId);
-      if (!current) {
-        throw new CheckoutThemeError("theme_not_found", "收银台主题不存在。");
-      }
-      if (Number(current.revision) !== parsed.revision) {
-        throw new CheckoutThemeError(
-          "theme_revision_conflict",
-          "收银台主题已被其他操作修改，请刷新后重试。",
-        );
-      }
+      const current = requireTheme(connection, themeId, {
+        revision: parsed.revision,
+        conflict: "收银台主题已被其他操作修改，请刷新后重试。",
+      });
       const writtenAt = Math.max(now, Number(current.updated_at));
       const updated = connection
         .prepare(
@@ -479,15 +482,10 @@ export class CheckoutThemeStore {
       );
 
       appendAuditEvent(connection, {
-        occurredAt: writtenAt,
-        actorType: "ADMIN",
-        actorId: audit.actorId,
+        ...adminAction(audit, writtenAt),
         action: "checkout_theme.updated",
-        outcome: "SUCCESS",
         subjectType: "checkout_theme",
         subjectId: themeId,
-        requestId: audit.requestId,
-        remoteAddressHash: audit.remoteAddressHash,
         details: {
           theme_id: themeId,
           name: parsed.name,
@@ -515,11 +513,9 @@ export class CheckoutThemeStore {
 
   previewSync(themeId: string) {
     checkoutThemeIdSchema.parse(themeId);
-    return this.#database.read((connection) => {
-      const theme = readThemeRow(connection, themeId);
-      if (!theme) throw new CheckoutThemeError("theme_not_found", "收银台主题不存在。");
-      return planThemeSync(connection, theme).preview;
-    });
+    return this.#database.read((connection) =>
+      planThemeSync(connection, requireTheme(connection, themeId)).preview,
+    );
   }
 
   syncBoundSites(
@@ -531,16 +527,10 @@ export class CheckoutThemeStore {
     checkoutThemeIdSchema.parse(themeId);
     const parsed = syncCheckoutThemeInputSchema.parse(input);
     return this.#database.write((connection) => {
-      const current = readThemeRow(connection, themeId);
-      if (!current) {
-        throw new CheckoutThemeError("theme_not_found", "收银台主题不存在。");
-      }
-      if (Number(current.revision) !== parsed.revision) {
-        throw new CheckoutThemeError(
-          "theme_revision_conflict",
-          "收银台主题已更新，请刷新后再同步。",
-        );
-      }
+      const current = requireTheme(connection, themeId, {
+        revision: parsed.revision,
+        conflict: "收银台主题已更新，请刷新后再同步。",
+      });
       const plan = planThemeSync(connection, current);
       if (parsed.preview_token !== plan.preview.preview_token) {
         throw new CheckoutThemeError(
@@ -556,15 +546,10 @@ export class CheckoutThemeStore {
         now,
       );
       appendAuditEvent(connection, {
-        occurredAt: now,
-        actorType: "ADMIN",
-        actorId: audit.actorId,
+        ...adminAction(audit, now),
         action: "checkout_theme.synced",
-        outcome: "SUCCESS",
         subjectType: "checkout_theme",
         subjectId: themeId,
-        requestId: audit.requestId,
-        remoteAddressHash: audit.remoteAddressHash,
         details: { theme_id: themeId, revision: parsed.revision, synced_site_count: syncedSiteCount },
       });
       const next = readThemeRow(connection, themeId);
@@ -585,100 +570,41 @@ export class CheckoutThemeStore {
     checkoutThemeIdSchema.parse(themeId);
     const parsed = deleteCheckoutThemeInputSchema.parse(input);
     return this.#database.write((connection) => {
-      const current = readThemeRow(connection, themeId);
-      if (!current) {
-        throw new CheckoutThemeError("theme_not_found", "收银台主题不存在。");
-      }
-      if (Number(current.revision) !== parsed.revision) {
-        throw new CheckoutThemeError(
-          "theme_revision_conflict",
-          "收银台主题已更新，请刷新后再删除。",
-        );
-      }
-
-      const boundRows = connection
-        .prepare(
-          `SELECT client_id, revision, configuration, updated_at
-             FROM sites
-            WHERE deleted_at IS NULL
-              AND json_extract(configuration, '$.policy.display.checkout_theme_id') = ?`,
-        )
-        .all(themeId) as Array<{
-        client_id: string;
-        revision: number | bigint;
-        configuration: string;
-        updated_at: number | bigint;
-      }>;
+      const current = requireTheme(connection, themeId, {
+        revision: parsed.revision,
+        conflict: "收银台主题已更新，请刷新后再删除。",
+      });
+      const boundRows = boundSites(connection, themeId, false);
+      const update = connection.prepare(UPDATE_SITE);
 
       let unboundCount = 0;
       for (const row of boundRows) {
         const config = siteConfigurationSchema.parse(JSON.parse(row.configuration));
-        const nextConfig = {
-          ...config,
-          policy: {
-            ...config.policy,
-            display: {
-              ...config.policy.display,
-              checkout_theme_id: null,
-            },
-          },
-        };
+        config.policy.display.checkout_theme_id = null;
         const rev = Number(row.revision);
         const writtenAt = Math.max(now, Number(row.updated_at));
-        const res = connection
-          .prepare(
-            "UPDATE sites SET configuration = ?, revision = revision + 1, updated_at = ? WHERE client_id = ? AND revision = ? AND deleted_at IS NULL",
-          )
-          .run(JSON.stringify(nextConfig), writtenAt, row.client_id, rev);
+        const res = update.run(JSON.stringify(config), writtenAt, row.client_id, rev);
         if (Number(res.changes) === 1) {
           unboundCount += 1;
           appendAuditEvent(connection, {
-            occurredAt: writtenAt,
-            actorType: "ADMIN",
-            actorId: audit.actorId,
+            ...adminAction(audit, writtenAt),
             action: "site.checkout_theme_unbound",
-            outcome: "SUCCESS",
             subjectType: "website",
             subjectId: row.client_id,
-            requestId: audit.requestId,
-            remoteAddressHash: audit.remoteAddressHash,
             details: { theme_id: themeId, revision: rev + 1, reason: "theme_deleted" },
             context: auditSiteContext(connection, row.client_id),
           });
         }
       }
 
-      // Also clear any dangling reference in site_defaults so new sites never inherit a deleted theme_id.
-      const defaultsRow = connection
-        .prepare(
-          `SELECT revision, policy, updated_at
-             FROM site_defaults
-            WHERE singleton_key = 1
-              AND json_extract(policy, '$.display.checkout_theme_id') = ?`,
-        )
-        .get(themeId) as { revision: number | bigint; policy: string; updated_at: number | bigint } | undefined;
-      if (defaultsRow) {
-        const parsedPolicy = JSON.parse(defaultsRow.policy) as Record<string, unknown>;
-        const currentDisplay =
-          parsedPolicy.display && typeof parsedPolicy.display === "object"
-            ? (parsedPolicy.display as Record<string, unknown>)
-            : null;
-        if (currentDisplay && currentDisplay.checkout_theme_id === themeId) {
-          const nextPolicy = {
-            ...parsedPolicy,
-            display: {
-              ...currentDisplay,
-              checkout_theme_id: null,
-            },
-          };
-          const defWrittenAt = Math.max(now, Number(defaultsRow.updated_at));
-          connection
-            .prepare(
-              "UPDATE site_defaults SET policy = ?, revision = revision + 1, updated_at = ? WHERE singleton_key = 1 AND revision = ?",
-            )
-            .run(JSON.stringify(nextPolicy), defWrittenAt, Number(defaultsRow.revision));
-        }
-      }
+      // Only detach the default if it still points at this theme. Leave every other field intact.
+      connection.prepare(
+        `UPDATE site_defaults
+            SET policy = json_set(policy, '$.display.checkout_theme_id', NULL),
+                revision = revision + 1,
+                updated_at = MAX(updated_at, ?)
+          WHERE singleton_key = 1 AND json_extract(policy, '$.display.checkout_theme_id') = ?`,
+      ).run(now, themeId);
 
       connection
         .prepare("DELETE FROM checkout_assets WHERE owner_type = 'theme' AND owner_id = ?")
@@ -688,15 +614,10 @@ export class CheckoutThemeStore {
         .run(themeId, parsed.revision);
 
       appendAuditEvent(connection, {
-        occurredAt: now,
-        actorType: "ADMIN",
-        actorId: audit.actorId,
+        ...adminAction(audit, now),
         action: "checkout_theme.deleted",
-        outcome: "SUCCESS",
         subjectType: "checkout_theme",
         subjectId: themeId,
-        requestId: audit.requestId,
-        remoteAddressHash: audit.remoteAddressHash,
         details: {
           theme_id: themeId,
           name: current.name,
@@ -710,17 +631,7 @@ export class CheckoutThemeStore {
   ownerExists(ownerType: CheckoutAssetOwnerType, ownerId: string): boolean {
     if (!checkoutAssetOwnerTypeSchema.safeParse(ownerType).success) return false;
     if (!checkoutAssetOwnerIdSchema.safeParse(ownerId).success) return false;
-    return this.#database.read((connection) => {
-      try {
-        assertOwnerExists(connection, ownerType, ownerId);
-        return true;
-      } catch (err) {
-        if (err instanceof CheckoutThemeError && err.code === "asset_owner_not_found") {
-          return false;
-        }
-        throw err;
-      }
-    });
+    return this.#database.read((connection) => ownerError(connection, ownerType, ownerId) === null);
   }
 
   getAssetVersions(
@@ -810,8 +721,7 @@ export class CheckoutThemeStore {
     return this.#database.write((connection) => {
       assertOwnerExists(connection, ownerType, ownerId);
       assertAssetVersion(connection, ownerType, ownerId, kind, expectedVersion);
-      const assetId = randomUUID();
-      connection
+      const saved = connection
         .prepare(
           `INSERT INTO checkout_assets(asset_id, owner_type, owner_id, asset_kind, mime_type, width, height, byte_size, sha256, content, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -823,10 +733,11 @@ export class CheckoutThemeStore {
              byte_size = excluded.byte_size,
              sha256 = excluded.sha256,
              content = excluded.content,
-             updated_at = excluded.updated_at`,
+             updated_at = excluded.updated_at
+           RETURNING asset_id, owner_type, owner_id, asset_kind, mime_type, width, height, byte_size, sha256, updated_at`,
         )
-        .run(
-          assetId,
+        .get(
+          randomUUID(),
           ownerType,
           ownerId,
           kind,
@@ -837,18 +748,13 @@ export class CheckoutThemeStore {
           verified.sha256,
           verified.bytes,
           now,
-        );
+        ) as unknown as AssetMetaRow;
 
       appendAuditEvent(connection, {
-        occurredAt: now,
-        actorType: "ADMIN",
-        actorId: audit.actorId,
+        ...adminAction(audit, now),
         action: "checkout_asset.updated",
-        outcome: "SUCCESS",
         subjectType: ownerType === "site" ? "website" : "checkout_theme",
         subjectId: ownerId,
-        requestId: audit.requestId,
-        remoteAddressHash: audit.remoteAddressHash,
         details: {
           owner_type: ownerType,
           owner_id: ownerId,
@@ -862,13 +768,6 @@ export class CheckoutThemeStore {
         ...(ownerType === "site" ? { context: auditSiteContext(connection, ownerId) } : {}),
       });
 
-      const saved = connection
-        .prepare(
-          `SELECT asset_id, owner_type, owner_id, asset_kind, mime_type, width, height, byte_size, sha256, updated_at
-             FROM checkout_assets
-            WHERE owner_type = ? AND owner_id = ? AND asset_kind = ?`,
-        )
-        .get(ownerType, ownerId, kind) as unknown as AssetMetaRow;
       return mapAssetMeta(saved);
     });
   }
@@ -896,15 +795,10 @@ export class CheckoutThemeStore {
       const deleted = Number(result.changes) > 0;
       if (deleted) {
         appendAuditEvent(connection, {
-          occurredAt: now,
-          actorType: "ADMIN",
-          actorId: audit.actorId,
+          ...adminAction(audit, now),
           action: "checkout_asset.deleted",
-          outcome: "SUCCESS",
           subjectType: ownerType === "site" ? "website" : "checkout_theme",
           subjectId: ownerId,
-          requestId: audit.requestId,
-          remoteAddressHash: audit.remoteAddressHash,
           details: { owner_type: ownerType, owner_id: ownerId, asset_kind: kind },
           ...(ownerType === "site" ? { context: auditSiteContext(connection, ownerId) } : {}),
         });
