@@ -44,10 +44,9 @@ export function retryDelay(
         : fallback;
   return Math.min(60000, Math.max(250, delay));
 }
-export function createCheckoutController(initial: CheckoutInitial) {
-  const listeners = new Set<() => void>();
-  let state: CheckoutSnapshot = {
-    initialized: false,
+export function initialSnapshot(initial: CheckoutInitial, initialized: boolean): CheckoutSnapshot {
+  return {
+    initialized,
     revalidatingAfterRestore: false,
     order: initial.checkout,
     visual: initialCheckoutState(initial),
@@ -61,6 +60,21 @@ export function createCheckoutController(initial: CheckoutInitial) {
     retryAt: 0,
     qrAvailable: initial.qrAvailable,
   };
+}
+
+export function checkoutOrderLocale(initial: CheckoutInitial, order: CheckoutViewOrder | null) {
+  const configured = order?.display?.locale;
+  if (isResolvedCheckoutLocale(configured)) return configured;
+  if (configured !== "auto") return initial.resolvedLocale ?? "zh-CN";
+  if (initial.checkout?.display?.locale === "auto" && initial.resolvedLocale) {
+    return initial.resolvedLocale;
+  }
+  return resolveCheckoutLocale("auto", typeof navigator !== "undefined" ? navigator.languages : null);
+}
+
+export function createCheckoutController(initial: CheckoutInitial) {
+  const listeners = new Set<() => void>();
+  let state = initialSnapshot(initial, false);
   const serverSnapshot = state;
   let alive = false,
     listening = false,
@@ -81,36 +95,21 @@ export function createCheckoutController(initial: CheckoutInitial) {
     state = { ...state, ...patch };
     for (const listener of listeners) listener();
   };
-  const initialLocaleWasAuto = initial.checkout?.display?.locale === "auto";
   const copy = () => {
-    if (localeOverride && state.order?.display?.show_locale_toggle === true) {
-      return getCheckoutMessages(localeOverride).controller;
-    }
-    const configured = state.order?.display?.locale;
-    const resolved = isResolvedCheckoutLocale(configured)
-      ? configured
-      : configured === "auto"
-        ? (initialLocaleWasAuto && initial.resolvedLocale
-            ? initial.resolvedLocale
-            : resolveCheckoutLocale(
-                "auto",
-                typeof navigator !== "undefined" ? navigator.languages : null,
-              ))
-        : (initial.resolvedLocale ?? "zh-CN");
-    return getCheckoutMessages(resolved).controller;
+    const locale = localeOverride && state.order?.display?.show_locale_toggle === true
+      ? localeOverride
+      : checkoutOrderLocale(initial, state.order);
+    return getCheckoutMessages(locale).controller;
   };
   const stopTimer = () => {
     clearTimeout(timer);
     timer = undefined;
   };
-  const interval = () =>
-    state.visual === "UNPAID"
-      ? 2500
-      : ["CONFIRMED", "DISPUTED", "EXPIRED", "CLOSED"].includes(state.visual)
-        ? 30000
-        : ["UNAVAILABLE", "RATE_LIMITED"].includes(state.visual)
-          ? 2500
-          : null;
+  const failureDelay = () => Math.min(30000, 1000 * 2 ** Math.min(failures, 5));
+  const interval = () => {
+    if (state.visual === "NOT_FOUND") return null;
+    return ["UNPAID", "UNAVAILABLE", "RATE_LIMITED"].includes(state.visual) ? 2500 : 30000;
+  };
   const schedule = (delay: number | null) => {
     stopTimer();
     if (
@@ -208,6 +207,20 @@ export function createCheckoutController(initial: CheckoutInitial) {
     window.removeEventListener("pagehide", hide);
     window.removeEventListener("pageshow", show);
   }
+
+  function finishManualQuery(feedback: string) {
+    manualDeadline = 0;
+    emit({ busy: false, feedback });
+  }
+
+  function reportQueryFailure(kind: "response" | "network") {
+    if (!state.busy && !state.reviewing) return;
+    const text = copy();
+    finishManualQuery(!state.order
+      ? text.queryIncompleteMissing
+      : kind === "network" ? text.queryFailedOrder : text.queryIncompleteOrder);
+  }
+
   async function refresh(manual = false) {
     // An explicit click may replace a background read, but never duplicate a submitted check.
     if (manual && active && !state.busy) abort();
@@ -240,6 +253,14 @@ export function createCheckoutController(initial: CheckoutInitial) {
     );
     if (!isSameOriginUrl(target, location.href)) return;
     stopTimer();
+    inflight = requestStatus(target, { manual, reviewing, checking });
+    return inflight;
+  }
+
+  async function requestStatus(
+    target: URL,
+    { manual, reviewing, checking }: { manual: boolean; reviewing: boolean; checking: boolean },
+  ) {
     const controller = new AbortController();
     active = controller;
     const request = ++generation;
@@ -249,21 +270,21 @@ export function createCheckoutController(initial: CheckoutInitial) {
       typeof reason === "object" &&
       reason !== null &&
       "name" in reason &&
-      (reason as { name?: unknown }).name === "TimeoutError";
-    const current = () =>
-      alive && generation === request && !controller.signal.aborted;
+      reason.name === "TimeoutError";
+    const isCurrent = () => {
+      if (timedOut) throw controller.signal.reason ?? new DOMException("刷新超时", "TimeoutError");
+      return alive && generation === request && !controller.signal.aborted;
+    };
     if (manual) {
       if (reviewing) verificationId = undefined;
       manualDeadline = mono() + 30000;
       emit({ busy: true, reviewing: reviewing || state.reviewing, feedback: reviewing ? copy().checking : "" });
     }
-    const task = (async () => {
-    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      controller.abort(new DOMException("刷新超时", "TimeoutError"));
+    }, 10000);
     try {
-      timeout = setTimeout(() => {
-        timedOut = true;
-        controller.abort(new DOMException("刷新超时", "TimeoutError"));
-      }, 10000);
       const requestInit: RequestInit & { priority?: "high" | "low" | "auto" } = {
         method: checking ? "POST" : "GET",
         headers: {
@@ -278,19 +299,9 @@ export function createCheckoutController(initial: CheckoutInitial) {
         signal: controller.signal,
       };
       const response = await fetch(target, requestInit);
-      if (timedOut) throw controller.signal.reason ?? new DOMException("刷新超时", "TimeoutError");
-      if (!current()) return;
+      if (!isCurrent()) return;
       if (!response.ok) {
-        if (state.busy || state.reviewing) {
-          const hasOrder = !!state.order;
-          manualDeadline = 0;
-          emit({
-            busy: false,
-            feedback: hasOrder
-              ? copy().queryIncompleteOrder
-              : copy().queryIncompleteMissing,
-          });
-        }
+        reportQueryFailure("response");
         if (response.status === 404) {
           emit({
             visual: "NOT_FOUND",
@@ -328,10 +339,7 @@ export function createCheckoutController(initial: CheckoutInitial) {
         }
         failures++;
         const retryAfter = response.headers.get("retry-after");
-        const delay = retryDelay(
-          retryAfter,
-          Math.min(30000, 1000 * 2 ** Math.min(failures, 5)),
-        );
+        const delay = retryDelay(retryAfter, failureDelay());
         emit({
           qrAvailable: false,
           // Manual/visibility retries may bypass local backoff, not a server deadline.
@@ -349,8 +357,7 @@ export function createCheckoutController(initial: CheckoutInitial) {
         return;
       }
       const payload = await response.json();
-      if (timedOut) throw controller.signal.reason ?? new DOMException("刷新超时", "TimeoutError");
-      if (!current()) return;
+      if (!isCurrent()) return;
       const order = parseCheckoutPayload(payload, initial.internalReturnUrl);
       const date = Date.parse(response.headers.get("date") ?? "");
       if (Number.isFinite(date)) {
@@ -379,8 +386,7 @@ export function createCheckoutController(initial: CheckoutInitial) {
         if (checking && state.reviewing) verificationId = order.verification?.id;
         const progress = order.verification?.id === verificationId ? order.verification : undefined;
         if (!state.reviewing) {
-          manualDeadline = 0;
-          emit({ busy: false, feedback: "" });
+          finishManualQuery("");
         } else if (
           progress &&
           ["WAITING", "SCANNING", "RECONCILING"].includes(progress.state)
@@ -395,15 +401,13 @@ export function createCheckoutController(initial: CheckoutInitial) {
               : copy().reconciling;
           emit({ feedback: state.busy ? feedback : copy().stillChecking });
         } else {
-          manualDeadline = 0;
-          emit({
-            busy: false,
-            feedback: progress?.state === "COMPLETED"
+          finishManualQuery(
+            progress?.state === "COMPLETED"
               ? copy().notFoundCompleted
               : progress?.state === "FAILED"
                 ? copy().verificationFailed
                 : copy().syncing,
-          });
+          );
         }
       }
       updateClock();
@@ -420,25 +424,16 @@ export function createCheckoutController(initial: CheckoutInitial) {
       )
         return;
       failures++;
-      if (state.busy || state.reviewing) {
-        const hasOrder = !!state.order;
-        manualDeadline = 0;
-        emit({
-          busy: false,
-          feedback: hasOrder
-            ? copy().queryFailedOrder
-            : copy().queryIncompleteMissing,
-        });
-      }
+      reportQueryFailure("network");
       emit({
         qrAvailable: false,
         message: wasTimedOut
           ? copy().refreshTimeout
           : copy().refreshUnavailable,
       });
-      schedule(Math.min(30000, 1000 * 2 ** Math.min(failures, 5)));
+      schedule(failureDelay());
     } finally {
-      if (timeout !== undefined) clearTimeout(timeout);
+      clearTimeout(timeout);
       if (active === controller) {
         active = undefined;
         inflight = undefined;
@@ -448,16 +443,10 @@ export function createCheckoutController(initial: CheckoutInitial) {
         }
       }
     }
-    })();
-    inflight = task;
-    return task;
   }
+
   async function ensureLatest(): Promise<CheckoutSnapshot> {
-    if (inflight) {
-      await inflight;
-      return state;
-    }
-    await refresh(false);
+    await (inflight ?? refresh());
     return state;
   }
   return {
@@ -516,10 +505,7 @@ export function createCheckoutController(initial: CheckoutInitial) {
       // Publish readiness only after the clock and lifecycle guards are running.
       emit({ initialized: true });
       return () => {
-        emit({ initialized: false });
-        alive = false;
-        abort();
-        clearInterval(tickTimer);
+        hide();
         detach();
       };
     },
