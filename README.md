@@ -173,6 +173,10 @@ docker compose ps
 
 完整目录见 [docs/README.md](docs/README.md)，版本变更见 [CHANGELOG.md](CHANGELOG.md)。技术栈：Node.js 24 · TypeScript · Hono · SQLite · React · Vite · shadcn/ui。
 
+## 反馈与贡献
+
+欢迎在 [Issues](https://github.com/Mashiro0619/PerPay/issues) 提问、反馈问题或提出功能建议。外部 PR 仅接受小范围的缺陷修复、兼容性修复和文档纠错。新功能由维护者评估和开发，详见[贡献指南](CONTRIBUTING.md)。
+
 ## 许可证与友链
 
 - 开源协议：[MIT License](LICENSE) · [免责声明](DISCLAIMER.md) · [第三方声明](NOTICE) · [安全报告](SECURITY.md)
