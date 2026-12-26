@@ -4,6 +4,7 @@ import { createHash, createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { parse } from "yaml";
+import { createOrderRequestSchema, digestIdempotencyKey, fingerprintCreateOrderRequest, fingerprintOrderReturnUrl } from "../src/orders/model.ts";
 import { serializeWebhookBodyV2 } from "../src/orders/native.ts";
 
 const directory = new URL("../docs/development/native-v2/", import.meta.url);
@@ -13,6 +14,18 @@ const { site, vectors } = JSON.parse(read("signature-vectors.json"));
 const hook = spec.webhooks.perpayPayment.post;
 const json = (content) => content["application/json"];
 const vector = (label) => vectors.find((item) => item.label === label);
+
+test("preserves the request identity of v2 orders created before a server upgrade", () => {
+  // Baseline 9db08295. A client can resend the original request after the
+  // server has been upgraded but before it has received a create response.
+  const order = createOrderRequestSchema.parse(JSON.parse(vector("create").body));
+  assert.equal(digestIdempotencyKey("default", order.idempotency_key),
+    "3ba347386b15b470fb7aee4d141fabb75fbcedf37d269775d72202306e15d973");
+  assert.equal(fingerprintCreateOrderRequest(order, 2),
+    "d8ff1170b7e48cac8aa0ad84aba9939d0dfd7f80fb6450607e4793770ab7db3b");
+  assert.equal(fingerprintOrderReturnUrl(order.return_url),
+    "8caed75d1a75195555e1dd1f0864c109be1a6d1521facbfa682812459e5ed00c");
+});
 
 test("reconstructs the original webhook v2 bytes for historical attempt digests", () => {
   // The public signing vectors allow arbitrary JSON order. These digests pin
