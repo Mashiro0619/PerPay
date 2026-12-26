@@ -81,6 +81,24 @@ describe("Alipay account configuration",()=>{
       assert.ok(store.snapshot(first.id).provider);
     });
   });
+  it("revalidates a pending key when its stored ciphertext changes after a cache hit", async () => {
+    await withAccounts(async ({ db, store, service }) => {
+      const account = await configured(service, "待换钥", "pending-check");
+      await service.regenerateApplicationKey(account.id, {
+        revision: account.revision,
+        change_id: randomUUID(),
+        base_fingerprint: account.application_key_fingerprint!,
+      }, keyAudit());
+      assert.ok(store.snapshot(account.id).pendingApplicationKey);
+      db.write(connection => connection.prepare(`
+        UPDATE alipay_application_key_changes SET ciphertext = zeroblob(length(ciphertext))
+        WHERE account_id = ? AND state = 'PENDING'
+      `).run(account.id));
+      assert.throws(() => store.snapshot(account.id), /could not be decrypted/);
+      assert.throws(() => store.list(), /could not be decrypted/);
+    });
+  });
+
   it("keeps historical sandbox accounts readable without allowing checks, key changes or silent conversion",async()=>{
     await withAccounts(async({db,store,service})=>{
       const account=await configured(service,"历史账号","historic-app");
