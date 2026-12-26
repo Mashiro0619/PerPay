@@ -48,7 +48,7 @@ pwsh -File scripts/validation/epay/build-new-api.ps1 -Repository ../new-api
 node --experimental-strip-types scripts/validation/epay/new-api.mjs
 ```
 
-构建脚本用 `git archive` 把指定提交导出到独立目录，补入 `go:embed` 需要的静态首页，再生成二进制文件及同目录下的 `.json` 清单。清单记录源提交和二进制哈希。检查脚本确认两者相符后，用全新的 SQLite 数据库、随机管理员密码和会话密钥启动进程。`NEW_API_BINARY` 可以指定另一份构建产物，它也必须与旁边的清单相符。
+构建脚本用 `git archive` 把指定提交导出到独立目录。只在副本中补入 `go:embed` 需要的静态首页，并将 HTTP 监听地址限定为 `127.0.0.1`，避免初始化期间局域网内的其他人访问。检查脚本核对清单中的源提交、监听地址和二进制哈希，用全新的 SQLite 数据库、随机管理员密码和会话密钥启动进程。`NEW_API_BINARY` 可指定另一份构建产物。旧清单缺少 `listenAddress` 时重新构建。
 
 <a id="已执行结果"></a>
 
@@ -69,7 +69,7 @@ New API 检查程序读取新网站默认生成的易支付密钥。请求经过
 | --- | --- |
 | `.scratch/epay-clients/php-v*.zip`、`v1/`、`v2/` | 已核对的外部 SDK |
 | `epay_v1.json`、`epay_v2.json` | 本轮合成密钥、请求和回调样例 |
-| `new-api-validation.exe.json` | 固定源提交与本轮二进制哈希 |
+| `new-api-validation.exe.json` | 固定源提交、监听地址与本轮二进制哈希 |
 | `newapi-run-*/results.json` | 本轮充值、订阅及重复处理结果 |
 | `newapi-run-*/server.log` | 独立 New API 进程日志 |
 

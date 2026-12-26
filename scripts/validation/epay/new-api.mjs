@@ -18,6 +18,7 @@ const scratch = join(root, '.scratch', 'epay-clients');
 const binary = process.env.NEW_API_BINARY ?? join(scratch, 'new-api-validation.exe');
 const provenance = JSON.parse((await readFile(binary + '.json', 'utf8')).replace(/^\uFEFF/, ''));
 assert.equal(provenance.sourceCommit, '6c1575c32ba93ad92f7837993ce8fa282bae17ee');
+assert.equal(provenance.listenAddress, '127.0.0.1', 'Rebuild the loopback-only backend with build-new-api.ps1');
 assert.equal(createHash('sha256').update(await readFile(binary)).digest('hex'), provenance.binarySha256);
 await mkdir(scratch, { recursive: true });
 const directory = await mkdtemp(join(scratch, 'newapi-run-'));
@@ -29,7 +30,7 @@ const child = spawn(binary, [], {
   cwd: directory, windowsHide: true, env: { ...process.env, SQL_DSN: '', LOG_SQL_DSN: '', REDIS_CONN_STRING: '',
     SQLITE_PATH: filename, PORT: String(port), SESSION_SECRET: randomBytes(32).toString('hex'),
     SESSION_COOKIE_SECURE: 'false', SESSION_COOKIE_TRUSTED_URL: '', PASSWORD_LOGIN_ENCRYPTION_ENABLED: 'false',
-    GIN_MODE: 'release' },
+    GIN_MODE: 'release', ENABLE_PPROF: 'false' },
 });
 let logs = ''; child.stdout.on('data', chunk => { logs += chunk; }); child.stderr.on('data', chunk => { logs += chunk; });
 let token = '';
