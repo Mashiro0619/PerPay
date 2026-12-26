@@ -5,6 +5,7 @@ import {
   hasSettledPaymentIdentity,
   openLedgerConflictIdentitySql,
   readPaymentHistory,
+  requiresNativeEventLog,
   settledPaymentIdentitySql,
 } from "./payment-identity.ts";
 import { manualLedgerBlocked, manualOrderEligibilitySql, manualProviderAccountEligibilitySql } from "./manual-eligibility.ts";
@@ -12,6 +13,7 @@ import { normalizeListQuery, MATCH_SORT_FIELDS, EXCEPTION_SORT_FIELDS, type Matc
 import { listKeyset, listSearch } from "../database/list-query.ts";
 import { randomUUID } from "node:crypto";
 import { enqueueFirstDelivery } from "../notifications/live-target.ts";
+import { statementFor } from "../database/statement.ts";
 import { auditOrderSnapshot } from "../audit/context.ts";
 import { appendAuditEvent } from "../database/identity-store.ts";
 import type { DatabaseSync } from "node:sqlite";
@@ -2575,13 +2577,37 @@ function insertOrderEvent(
   );
 }
 
+// The two history rows are trigger writes. SQLite's changes count covers
+// only the parent write, so verify both before publishing the decision.
+const recordedHistory = statementFor(`
+  SELECT 1
+    FROM payment_matches AS m
+    JOIN payment_match_events AS history
+      ON history.payment_match_id = m.payment_match_id AND history.status = m.status
+   WHERE m.payment_match_id = ? AND m.order_id = ? AND m.resolved_by_operation_id = ?
+     AND m.status = ? AND history.occurred_at = m.updated_at
+`);
+
+const recordedFeed = statementFor(`
+  SELECT 1 FROM payment_orders AS orders
+    LEFT JOIN native_event_log AS feed ON feed.event_id = ?
+   WHERE orders.order_id = ?
+     AND CASE WHEN orders.order_origin = 'NATIVE'
+              THEN feed.order_id = orders.order_id AND feed.client_id = orders.api_client_id
+              ELSE feed.event_id IS NULL END
+`);
+
 function insertOutboxEvent(
   connection: DatabaseSync,
   input: {
     readonly operation: FinancialOperation;
     readonly order: OrderDecisionRow;
     readonly eventType: "PAYMENT_CONFIRMED" | "PAYMENT_DISPUTED";
-    readonly eventDetails: Readonly<Record<string, unknown>>;
+    readonly eventDetails: {
+      readonly payment_match_id: string;
+      readonly candidate_id?: string;
+      readonly evidence_type?: "AMOUNT_INFERRED" | "MANUAL";
+    };
     readonly now: number;
   },
 ): void {
@@ -2627,7 +2653,18 @@ function insertOutboxEvent(
       ).changes,
     "outbox event insert",
   );
-  enqueueFirstDelivery(connection, input.order.order_id, outboxEventId, input.eventType === "PAYMENT_CONFIRMED", input.now);
+  const confirmed = input.eventType === "PAYMENT_CONFIRMED";
+  const recorded = recordedHistory(connection).get(
+    input.eventDetails.payment_match_id,
+    input.order.order_id,
+    input.operation.financialOperationId,
+    confirmed ? "SETTLED" : "REVERSED",
+  );
+  if (!recorded || (requiresNativeEventLog(connection) &&
+    !recordedFeed(connection).get(outboxEventId, input.order.order_id))) {
+    throw new Error("settlement history was not persisted");
+  }
+  enqueueFirstDelivery(connection, input.order.order_id, outboxEventId, confirmed, input.now);
 }
 
 function decisionResult(

@@ -18,7 +18,7 @@ function installIdentityFunctions(db: DatabaseSync) {
 // Backup integrity checks and older standalone ledgers can lack some evidence.
 function inspectSchema(db: DatabaseSync, version: number, members?: ReturnType<typeof installIdentityFunctions>) {
   const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all().map(row => row.name));
-  const columns = (table: "ledger_entries" | "ledger_conflicts") =>
+  const columns = (table: "ledger_entries" | "ledger_conflicts" | "payment_orders") =>
     new Set(db.prepare(`PRAGMA table_info(${table})`).all().map(row => row.name));
   const conflicts = columns("ledger_conflicts");
   const generations = tables.has("alipay_account_generations");
@@ -31,6 +31,7 @@ function inspectSchema(db: DatabaseSync, version: number, members?: ReturnType<t
     sources: linked && members ? { members, revision: "", rebound: false } : null,
     generations,
     archives,
+    nativeEvents: tables.has("native_event_log") || columns("payment_orders").has("order_origin"),
     entries: columns("ledger_entries"),
     keyedConflicts: conflicts.has("provider_account_key") && conflicts.has("external_event_id"),
   };
@@ -43,6 +44,12 @@ function identitySchema(db: DatabaseSync) {
   const schema = inspectSchema(db, version, previous?.members);
   schemas.set(db, schema);
   return schema;
+}
+
+// Both the order origin and the merchant feed were introduced in v55.
+// Recognize the schema even if one of the two is missing.
+export function requiresNativeEventLog(db: DatabaseSync): boolean {
+  return identitySchema(db).nativeEvents;
 }
 
 // The set of sources allowed to fund an order stays within its local account.

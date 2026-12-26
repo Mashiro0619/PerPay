@@ -653,6 +653,40 @@ describe("automatic reconciliation settlement", () => {
     });
   });
 
+  it("keeps settlement and reversal atomic when a triggered history write is skipped", async () => {
+    await withStores(({ database, orders, reconciliation, recordCredit }) => {
+      const order = createOrder(orders, "history", 999).order;
+      const entry = recordCredit("history-entry", order.payableAmountCents, EVENT_TIME);
+      const settle = () => reconciliation.reconcileEntry(entry.ledgerEntryId, BASE_TIME + 120_000);
+      const skipHistory = (operation: () => unknown) => {
+        for (const table of ["payment_match_events", "native_event_log"]) {
+          database.write(db => db.exec(`
+            CREATE TEMP TRIGGER skip_history BEFORE INSERT ON main.${table}
+            BEGIN SELECT RAISE(IGNORE); END;
+          `));
+          assert.throws(operation, /settlement history was not persisted/);
+          database.write(db => db.exec("DROP TRIGGER temp.skip_history"));
+          assert.equal(database.integrityCheck().ok, true);
+        }
+      };
+      skipHistory(settle);
+      assert.equal(orders.orderById(API_CLIENT_ID, order.orderId)?.order.paymentStatus, "UNPAID");
+      const result = settle();
+      assert.equal(result.kind, "auto_settled");
+      const input = {
+        financialOperationId: randomUUID(),
+        paymentMatchId: result.paymentMatchId,
+        actorId: "admin",
+        reason: "duplicate receipt",
+        now: BASE_TIME + 130_000,
+      };
+      skipHistory(() => reconciliation.reverseSettlement(input));
+      assert.equal(reconciliation.paymentMatch(result.paymentMatchId)?.status, "SETTLED");
+      assert.equal(reconciliation.reverseSettlement(input).paymentMatch.status, "REVERSED");
+      assert.equal(database.integrityCheck().ok, true);
+    });
+  });
+
   it("supports manual claim and reversal while retaining legacy partial-to-full refund history", async () => {
     await withStores(async ({ database, orders, reconciliation, recordCredit, recordDebit }) => {
       const order = createOrder(orders, "manual", 999);
