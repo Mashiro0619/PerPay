@@ -718,7 +718,6 @@ export function OverviewPage() {
                 chartType={chartType}
                 chartData={chartData}
                 metric={metric}
-                isCumulative={isCumulative}
                 avgAmountYuan={dailyStats?.avgAmountYuan ?? 0}
                 todayIso={todayIso}
               />
