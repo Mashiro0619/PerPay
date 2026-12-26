@@ -32,140 +32,78 @@ export interface ReconciliationIssueContext {
   readonly raw_event_summary: ReconciliationRawEventSummary | null;
 }
 
-export interface ReconciliationIssueContextLookups {
-  readonly orders: ReadonlyMap<string, OrderIdentitySummary>;
-  readonly ledgerEntries: ReadonlyMap<string, ReconciliationLedgerEntrySummary>;
-  readonly rawEvents: ReadonlyMap<string, ReconciliationRawEventSummary>;
-  readonly settledOrderIds: ReadonlyMap<string, string>;
+interface IssueReference {
+  readonly orderId?: string | null;
+  readonly ledgerEntryId?: string | null;
+  readonly rawEventId?: string | null;
 }
 
-interface LedgerEntrySummaryRow {
-  ledger_entry_id: string;
-  external_event_id: string;
-  occurred_at: bigint | number;
-  amount_cents: bigint | number;
-  direction: "CREDIT" | "DEBIT";
-  currency: "CNY";
-  alipay_order_no: string | null;
-  merchant_order_no: string | null;
-  trans_memo: string | null;
-  other_account: string | null;
-}
-
-interface RawEventSummaryRow {
-  raw_event_id: string;
-  external_event_id: string | null;
-  occurred_at_text: string | null;
-  amount_text: string | null;
-  direction_text: string | null;
-  alipay_order_no: string | null;
-  merchant_order_no: string | null;
-  trans_memo: string | null;
-  other_account: string | null;
-}
+type LedgerRow = Omit<ReconciliationLedgerEntrySummary, "occurred_at" | "amount_cents"> & {
+  occurred_at: number | bigint;
+  amount_cents: number | bigint;
+  settled_order_id: string | null;
+};
 
 function uniqueIds(values: readonly (string | null | undefined)[]): string[] {
-  return [...new Set(values.filter((value): value is string => typeof value === "string" && value.length > 0))];
+  return [...new Set(values.filter((id): id is string => typeof id === "string" && id.length > 0))];
 }
 
-function placeholders(count: number): string {
-  return Array.from({ length: count }, () => "?").join(",");
-}
-
-/** Batches the small related-record summaries needed by reconciliation lists. */
+/** Keep one context per input, including duplicates and missing records. */
 export function loadReconciliationIssueContexts(
   database: AppDatabase,
-  input: {
-    readonly orderIds?: readonly (string | null | undefined)[];
-    readonly ledgerEntryIds?: readonly (string | null | undefined)[];
-    readonly rawEventIds?: readonly (string | null | undefined)[];
-  },
-): ReconciliationIssueContextLookups {
-  const ledgerEntryIds = uniqueIds(input.ledgerEntryIds ?? []);
-  const rawEventIds = uniqueIds(input.rawEventIds ?? []);
-  const { ledgerEntries, rawEvents, settledOrderIds } = database.read((connection) => {
-    const ledgerEntries = new Map<string, ReconciliationLedgerEntrySummary>();
-    if (ledgerEntryIds.length) {
-      const rows = connection.prepare(
-        `SELECT ledger_entry_id, external_event_id, occurred_at, amount_cents, direction,
-                currency, alipay_order_no, merchant_order_no, trans_memo, other_account
-           FROM ledger_entries
-          WHERE ledger_entry_id IN (${placeholders(ledgerEntryIds.length)})`,
-      ).all(...ledgerEntryIds) as unknown as LedgerEntrySummaryRow[];
-      for (const row of rows) {
-        ledgerEntries.set(row.ledger_entry_id, {
-          ledger_entry_id: row.ledger_entry_id,
-          external_event_id: row.external_event_id,
-          occurred_at: new Date(Number(row.occurred_at)).toISOString(),
-          amount_cents: Number(row.amount_cents),
-          direction: row.direction,
-          currency: row.currency,
-          provider_order_no: row.alipay_order_no,
-          merchant_order_no: row.merchant_order_no,
-          memo: row.trans_memo,
-          other_account: row.other_account,
+  issues: readonly IssueReference[],
+): ReconciliationIssueContext[] {
+  const entryIds = uniqueIds(issues.map(item => item.ledgerEntryId));
+  const rawIds = uniqueIds(issues.map(item => item.rawEventId));
+  const ledger = new Map<string, ReconciliationLedgerEntrySummary>();
+  const raw = new Map<string, ReconciliationRawEventSummary>();
+  const settled = new Map<string, string>();
+  database.read(db => {
+    if (entryIds.length) {
+      const entries = db.prepare(
+        `SELECT ledger_entry_id, external_event_id, occurred_at, amount_cents, direction, currency,
+                alipay_order_no AS provider_order_no, merchant_order_no, trans_memo AS memo, other_account,
+                (SELECT MIN(m.order_id) FROM payment_matches m
+                  WHERE m.ledger_entry_id = e.ledger_entry_id AND m.status = 'SETTLED'
+                 HAVING COUNT(DISTINCT m.order_id) = 1) AS settled_order_id
+           FROM ledger_entries e
+          WHERE ledger_entry_id IN (${entryIds.map(() => "?").join(",")})`,
+      ).all(...entryIds) as unknown as LedgerRow[];
+      for (const entry of entries) {
+        if (entry.settled_order_id) settled.set(entry.ledger_entry_id, entry.settled_order_id);
+        ledger.set(entry.ledger_entry_id, {
+          ledger_entry_id: entry.ledger_entry_id,
+          external_event_id: entry.external_event_id,
+          occurred_at: new Date(Number(entry.occurred_at)).toISOString(),
+          amount_cents: Number(entry.amount_cents),
+          direction: entry.direction,
+          currency: entry.currency,
+          provider_order_no: entry.provider_order_no,
+          merchant_order_no: entry.merchant_order_no,
+          memo: entry.memo,
+          other_account: entry.other_account,
         });
       }
     }
-
-    const rawEvents = new Map<string, ReconciliationRawEventSummary>();
-    if (rawEventIds.length) {
-      const rows = connection.prepare(
+    if (rawIds.length) {
+      const events = db.prepare(
         `SELECT raw_event_id, external_event_id, occurred_at_text, amount_text, direction_text,
-                alipay_order_no, merchant_order_no, trans_memo, other_account
+                alipay_order_no, merchant_order_no, trans_memo AS memo, other_account
            FROM provider_raw_events
-          WHERE raw_event_id IN (${placeholders(rawEventIds.length)})`,
-      ).all(...rawEventIds) as unknown as RawEventSummaryRow[];
-      for (const row of rows) {
-        rawEvents.set(row.raw_event_id, {
-          raw_event_id: row.raw_event_id,
-          external_event_id: row.external_event_id,
-          occurred_at_text: row.occurred_at_text,
-          amount_text: row.amount_text,
-          direction_text: row.direction_text,
-          alipay_order_no: row.alipay_order_no,
-          merchant_order_no: row.merchant_order_no,
-          memo: row.trans_memo,
-          other_account: row.other_account,
-        });
-      }
+          WHERE raw_event_id IN (${rawIds.map(() => "?").join(",")})`,
+      ).all(...rawIds) as unknown as ReconciliationRawEventSummary[];
+      for (const event of events) raw.set(event.raw_event_id, { ...event });
     }
-
-    const settledOrderIds = new Map<string, string>();
-    if (ledgerEntryIds.length) {
-      const rows = connection.prepare(
-        `SELECT ledger_entry_id, MIN(order_id) AS order_id
-           FROM payment_matches
-          WHERE status = 'SETTLED'
-            AND ledger_entry_id IN (${placeholders(ledgerEntryIds.length)})
-          GROUP BY ledger_entry_id
-         HAVING COUNT(DISTINCT order_id) = 1`,
-      ).all(...ledgerEntryIds) as unknown as Array<{ ledger_entry_id: string; order_id: string }>;
-      for (const row of rows) settledOrderIds.set(row.ledger_entry_id, row.order_id);
-    }
-
-    return { ledgerEntries, rawEvents, settledOrderIds };
   });
 
-  const orderIds = new Set(uniqueIds(input.orderIds ?? []));
-  for (const orderId of settledOrderIds.values()) orderIds.add(orderId);
-  const orders = adminOrderIdentities(database, [...orderIds]);
-  return { orders, ledgerEntries, rawEvents, settledOrderIds };
-}
-
-export function reconciliationIssueContext(
-  lookups: ReconciliationIssueContextLookups,
-  input: {
-    readonly orderId?: string | null;
-    readonly ledgerEntryId?: string | null;
-    readonly rawEventId?: string | null;
-  },
-): ReconciliationIssueContext {
-  const ledgerEntry = input.ledgerEntryId ? lookups.ledgerEntries.get(input.ledgerEntryId) ?? null : null;
-  const orderId = input.orderId ?? (input.ledgerEntryId ? lookups.settledOrderIds.get(input.ledgerEntryId) ?? null : null);
-  return {
-    order_summary: orderId ? lookups.orders.get(orderId) ?? null : null,
-    ledger_entry_summary: ledgerEntry,
-    raw_event_summary: input.rawEventId ? lookups.rawEvents.get(input.rawEventId) ?? null : null,
-  };
+  const orderIds = issues.map(item => item.orderId ?? (item.ledgerEntryId ? settled.get(item.ledgerEntryId) : null));
+  const orders = adminOrderIdentities(database, uniqueIds(orderIds));
+  return issues.map(({ ledgerEntryId, rawEventId }, index) => {
+    const orderId = orderIds[index];
+    return {
+      order_summary: orderId ? orders.get(orderId) ?? null : null,
+      ledger_entry_summary: ledgerEntryId ? ledger.get(ledgerEntryId) ?? null : null,
+      raw_event_summary: rawEventId ? raw.get(rawEventId) ?? null : null,
+    };
+  });
 }

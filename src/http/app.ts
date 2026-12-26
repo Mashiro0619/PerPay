@@ -27,7 +27,7 @@ import type { LedgerManualScanRequest, LedgerManualScanStatus } from "../runtime
 import { adminAccessInputSchema, readAdminAccess, createAdminAccessPolicy } from "../settings/admin-access.ts";
 import { exportOrders, orderExportSchema } from "./order-export.ts";
 import { adminOrderIdentities, type OrderIdentitySummary } from "./admin-order-summary.ts";
-import { loadReconciliationIssueContexts, reconciliationIssueContext, type ReconciliationIssueContext } from "./reconciliation-issue-context.ts";
+import { loadReconciliationIssueContexts, type ReconciliationIssueContext } from "./reconciliation-issue-context.ts";
 import { adminOrderNotificationSummaries, latestOrderNotification } from "./admin-order-notification-summary.ts";
 import { readManualCandidateQuery } from "./manual-candidates.ts";
 import { manualLedgerBlocked } from "../reconciliation/manual-eligibility.ts";
@@ -4086,17 +4086,14 @@ function serializeFinancialOperation(result: FinancialDecisionResult["operation"
 
 function serializeLedgerConflicts(conflicts: readonly LedgerConflict[], database: AppDatabase) {
   const ignored = adminIgnoredWorkItemIds(database, "LEDGER_CONFLICT", conflicts.map((item) => item.conflictId));
-  const issueContexts = loadReconciliationIssueContexts(database, {
-    ledgerEntryIds: conflicts.map((item) => item.existingLedgerEntryId),
-    rawEventIds: conflicts.map((item) => item.rawEventId),
-  });
-  return conflicts.map((conflict) => serializeLedgerConflict(
+  const contexts = loadReconciliationIssueContexts(database, conflicts.map(conflict => ({
+    ledgerEntryId: conflict.existingLedgerEntryId,
+    rawEventId: conflict.rawEventId,
+  })));
+  return conflicts.map((conflict, index) => serializeLedgerConflict(
     conflict,
     conflict.status === "OPEN" && ignored.has(conflict.conflictId),
-    reconciliationIssueContext(issueContexts, {
-      ledgerEntryId: conflict.existingLedgerEntryId,
-      rawEventId: conflict.rawEventId,
-    }),
+    contexts[index]!,
   ));
 }
 
@@ -4223,17 +4220,11 @@ function serializeFinancialDecision(result: FinancialDecisionResult) {
 
 function serializeFinancialExceptions(exceptions: readonly FinancialException[], database: AppDatabase) {
   const ignored = adminIgnoredWorkItemIds(database, "FINANCIAL_EXCEPTION", exceptions.map((item) => item.exceptionId));
-  const issueContexts = loadReconciliationIssueContexts(database, {
-    orderIds: exceptions.map((item) => item.orderId),
-    ledgerEntryIds: exceptions.map((item) => item.ledgerEntryId),
-  });
-  return exceptions.map((exception) => serializeFinancialException(
+  const contexts = loadReconciliationIssueContexts(database, exceptions);
+  return exceptions.map((exception, index) => serializeFinancialException(
     exception,
     exception.status === "OPEN" && ignored.has(exception.exceptionId),
-    reconciliationIssueContext(issueContexts, {
-      orderId: exception.orderId,
-      ledgerEntryId: exception.ledgerEntryId,
-    }),
+    contexts[index]!,
   ));
 }
 

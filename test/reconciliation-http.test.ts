@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { describe, it } from "node:test";
+import { loadReconciliationIssueContexts } from "../src/http/reconciliation-issue-context.ts";
 import { seedLegacyRefund } from "./legacy-refund-fixture.ts";
 import { API_SECRET, withHttpFixture, login, postFinancial, responseData, responseErrorCode, readCount, readCountWhere, readText } from "./reconciliation-http-fixture.ts";
 
@@ -297,6 +298,13 @@ describe("reconciliation HTTP contract", () => {
       assert.equal(manualData.payment_match.status, "SETTLED");
 
       const auto = fixture.createSettlement("reverse", 3_999);
+      const entry = { ledgerEntryId: auto.entry.ledgerEntryId };
+      const summaries = () => loadReconciliationIssueContexts(fixture.database, [
+        entry,
+        { ...entry, orderId: auto.order.orderId },
+        { ledgerEntryId: manualEntry.ledgerEntryId },
+      ]).map(context => context.order_summary?.order_id ?? null);
+      assert.deepEqual(summaries(), [auto.order.orderId, auto.order.orderId, manualOrder.orderId]);
       const reversed = await postFinancial(
         fixture.app,
         `/api/admin/v1/reconciliation/matches/${auto.result.paymentMatchId}/actions/reverse`,
@@ -310,6 +318,7 @@ describe("reconciliation HTTP contract", () => {
       const reversedData = await responseData<Record<string, any>>(reversed);
       assert.equal(reversedData.operation.operation_type, "REVERSE_SETTLEMENT");
       assert.equal(reversedData.payment_match.status, "REVERSED");
+      assert.deepEqual(summaries(), [null, auto.order.orderId, manualOrder.orderId]);
 
       const debit = fixture.recordDebit("http-refund-entry", 500, 2);
       const refund = await postFinancial(
