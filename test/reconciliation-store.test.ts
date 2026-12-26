@@ -691,26 +691,19 @@ describe("automatic reconciliation settlement", () => {
     await withStores(async ({ database, orders, reconciliation, recordCredit, recordDebit }) => {
       const order = createOrder(orders, "manual", 999);
       const credit = recordCredit("manual-credit", order.order.payableAmountCents + 7, EVENT_TIME);
-      const manualOperationId = randomUUID();
-      const manual = reconciliation.settleManually({
-        financialOperationId: manualOperationId,
+      const claim = {
+        financialOperationId: randomUUID(),
         orderId: order.order.orderId,
         ledgerEntryId: credit.ledgerEntryId,
         actorId: "admin",
         reason: "exception claim",
         now: BASE_TIME + 120_000,
-      });
+      };
+      const manual = reconciliation.settleManually(claim);
       assert.equal(manual.operation.operationType, "MANUAL_SETTLEMENT");
       assert.equal(manual.replayed, false);
       assert.equal(orders.orderById(API_CLIENT_ID, order.order.orderId)?.order.paymentBasis, "MANUAL");
-      const replay = reconciliation.settleManually({
-        financialOperationId: manualOperationId,
-        orderId: order.order.orderId,
-        ledgerEntryId: credit.ledgerEntryId,
-        actorId: "admin",
-        reason: "exception claim",
-        now: BASE_TIME + 121_000,
-      });
+      const replay = reconciliation.settleManually({ ...claim, now: BASE_TIME + 121_000 });
       assert.equal(replay.replayed, true);
       assert.equal(reconciliation.paymentMatch(manual.paymentMatch.paymentMatchId)?.status, "SETTLED");
 
@@ -725,6 +718,14 @@ describe("automatic reconciliation settlement", () => {
       assert.equal(orders.orderById(API_CLIENT_ID, order.order.orderId)?.order.paymentStatus, "DISPUTED");
       assert.equal(orders.orderById(API_CLIENT_ID, order.order.orderId)?.order.paymentBasis, "MANUAL");
       assert.equal(reconciliation.paymentMatch(manual.paymentMatch.paymentMatchId)?.status, "REVERSED");
+
+      const historical = reconciliation.settleManually({ ...claim, now: BASE_TIME + 123_000 });
+      assert.deepEqual(historical, { ...manual, replayed: true });
+      assert.equal(reconciliation.paymentMatch(manual.paymentMatch.paymentMatchId)?.status, "REVERSED");
+      assert.equal(orders.orderById(API_CLIENT_ID, order.order.orderId)?.order.version, reversed.orderVersion);
+      assert.throws(() => reconciliation.settleManually({ ...claim, actorId: "another-admin", now: BASE_TIME + 123_000 }), {
+        code: "operation_conflict",
+      });
 
       const refundOrder = createOrder(orders, "refund", 99_999);
       const refundCredit = recordCredit("refund-credit", refundOrder.order.payableAmountCents, BASE_TIME + 180_000);

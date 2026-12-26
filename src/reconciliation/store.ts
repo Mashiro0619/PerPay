@@ -689,7 +689,10 @@ export class ReconciliationStore {
         ? readPaymentMatchByCreationOperation(connection, existingOperation.financialOperationId)
         : null;
       const paymentMatchId = existingMatch?.paymentMatchId ?? randomUUID();
-      const operationInput: FinancialOperationFingerprintInput = {
+      const request: OperationRequest = {
+        financialOperationId: input.financialOperationId,
+        operationKey: `admin:${input.financialOperationId}`,
+        now,
         operationType: "MANUAL_SETTLEMENT",
         actorType: "ADMIN",
         actorId: input.actorId,
@@ -700,8 +703,7 @@ export class ReconciliationStore {
         reversesOperationId: null,
         reason,
       };
-      const replay = readDecisionReplay(connection, input.financialOperationId, operationInput);
-      if (replay) return decisionResult(connection, replay, paymentMatchId, true);
+      if (existingOperation) return replayDecision(connection, existingOperation, request);
 
       assertSiteLedger(connection, input.expectedClientId, input.ledgerEntryId);
       const entry = requireLedgerEntry(connection, input.ledgerEntryId);
@@ -727,16 +729,7 @@ export class ReconciliationStore {
       }
 
       supersedeStaleEligibleCandidates(connection, entry, new Set(), now);
-      const operation = insertFinancialOperation(connection, {
-        financialOperationId: input.financialOperationId,
-        operationKey: `admin:${input.financialOperationId}`,
-        fingerprintInput: operationInput,
-        orderId: order.order_id,
-        ledgerEntryId: entry.ledger_entry_id,
-        reversesOperationId: null,
-        reason,
-        now,
-      });
+      const operation = insertFinancialOperation(connection, request);
       const receivedAmountCents = toSafeInteger(entry.amount_cents, "ledger amount");
       postAccountingTransaction(connection, {
         operation,
@@ -838,7 +831,10 @@ export class ReconciliationStore {
       const reversesOperationId = existingOperation?.operationType === "REVERSE_SETTLEMENT"
         ? existingOperation.reversesOperationId
         : match.resolvedByOperationId;
-      const operationInput: FinancialOperationFingerprintInput = {
+      const request: OperationRequest = {
+        financialOperationId: input.financialOperationId,
+        operationKey: `admin:${input.financialOperationId}`,
+        now,
         operationType: "REVERSE_SETTLEMENT",
         actorType: "ADMIN",
         actorId: input.actorId,
@@ -849,8 +845,7 @@ export class ReconciliationStore {
         reversesOperationId,
         reason: input.reason,
       };
-      const replay = readDecisionReplay(connection, input.financialOperationId, operationInput);
-      if (replay) return decisionResult(connection, replay, match.paymentMatchId, true);
+      if (existingOperation) return replayDecision(connection, existingOperation, request);
       if (match.status !== "SETTLED" || match.resolvedByOperationId === null) {
         throw new ReconciliationError("match_state_conflict", "only a settled match can be reversed");
       }
@@ -861,16 +856,7 @@ export class ReconciliationStore {
         throw new ReconciliationError("match_state_conflict", "settlement facts have changed");
       }
 
-      const operation = insertFinancialOperation(connection, {
-        financialOperationId: input.financialOperationId,
-        operationKey: `admin:${input.financialOperationId}`,
-        fingerprintInput: operationInput,
-        orderId: match.orderId,
-        ledgerEntryId: match.ledgerEntryId,
-        reversesOperationId: match.resolvedByOperationId,
-        reason: input.reason,
-        now,
-      });
+      const operation = insertFinancialOperation(connection, request);
       postAccountingTransaction(connection, {
         operation,
         orderId: match.orderId,
@@ -1720,8 +1706,9 @@ function autoSettleCandidate(
   }
 
   const paymentMatchId = randomUUID();
-  const operationId = randomUUID();
-  const fingerprintInput: FinancialOperationFingerprintInput = {
+  const operation = insertFinancialOperation(connection, {
+    financialOperationId: randomUUID(),
+    operationKey,
     operationType: "AUTO_SETTLEMENT",
     actorType: "SYSTEM",
     actorId: null,
@@ -1729,15 +1716,6 @@ function autoSettleCandidate(
     ledgerEntryId: entry.ledger_entry_id,
     candidateId: candidate.candidateId,
     paymentMatchId,
-    reversesOperationId: null,
-    reason: null,
-  };
-  const operation = insertFinancialOperation(connection, {
-    financialOperationId: operationId,
-    operationKey,
-    fingerprintInput,
-    orderId: candidate.orderId,
-    ledgerEntryId: entry.ledger_entry_id,
     reversesOperationId: null,
     reason: null,
     now,
@@ -1855,8 +1833,9 @@ function supersedeStaleEligibleCandidates(
     .map(mapCandidate)
     .filter((candidate) => !activeCandidateIds.has(candidate.candidateId));
   for (const candidate of stale) {
-    const operationId = randomUUID();
-    const input: FinancialOperationFingerprintInput = {
+    const operation = insertFinancialOperation(connection, {
+      financialOperationId: randomUUID(),
+      operationKey: `supersede:${candidate.candidateId}`,
       operationType: "SUPERSEDE_CANDIDATE",
       actorType: "SYSTEM",
       actorId: null,
@@ -1864,15 +1843,6 @@ function supersedeStaleEligibleCandidates(
       ledgerEntryId: candidate.ledgerEntryId,
       candidateId: candidate.candidateId,
       paymentMatchId: null,
-      reversesOperationId: null,
-      reason: null,
-    };
-    const operation = insertFinancialOperation(connection, {
-      financialOperationId: operationId,
-      operationKey: `supersede:${candidate.candidateId}`,
-      fingerprintInput: input,
-      orderId: candidate.orderId,
-      ledgerEntryId: candidate.ledgerEntryId,
       reversesOperationId: null,
       reason: null,
       now,
@@ -2092,89 +2062,87 @@ function resolveEntryExceptions(
     );
 }
 
-function insertFinancialOperation(
-  connection: DatabaseSync,
-  input: {
-    readonly financialOperationId: string;
-    readonly operationKey: string;
-    readonly fingerprintInput: FinancialOperationFingerprintInput;
-    readonly orderId: string | null;
-    readonly ledgerEntryId: string | null;
-    readonly reversesOperationId: string | null;
-    readonly reason: string | null;
-    readonly now: number;
-  },
-): FinancialOperation {
-  const requestFingerprint = financialOperationFingerprint(input.fingerprintInput);
-  assertChangedOnce(
-    connection
-      .prepare(
-        `INSERT INTO financial_operations(
-           financial_operation_id, operation_key, request_fingerprint, request_json,
-           operation_type, actor_type, actor_id, order_id, ledger_entry_id,
-           reverses_operation_id, reason, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        input.financialOperationId,
-        input.operationKey,
-        requestFingerprint,
-        JSON.stringify(financialOperationEvidence(input.fingerprintInput)),
-        input.fingerprintInput.operationType,
-        input.fingerprintInput.actorType,
-        input.fingerprintInput.actorId,
-        input.orderId,
-        input.ledgerEntryId,
-        input.reversesOperationId,
-        input.reason,
-        input.now,
-      ).changes,
-    "financial operation insert",
+interface OperationRequest extends FinancialOperationFingerprintInput {
+  readonly financialOperationId: string;
+  readonly operationKey: string;
+  readonly now: number;
+}
+
+const addOperation = statementFor(`
+  INSERT INTO financial_operations(
+    financial_operation_id, operation_key, request_fingerprint, request_json,
+    operation_type, actor_type, actor_id, order_id, ledger_entry_id,
+    reverses_operation_id, reason, created_at
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`);
+
+const operationById = statementFor(`${OPERATION_COLUMNS} WHERE financial_operation_id = ?`);
+const operationByKey = statementFor(`${OPERATION_COLUMNS} WHERE operation_key = ?`);
+const auditAmount = statementFor("SELECT amount_cents FROM ledger_entries WHERE ledger_entry_id = ?");
+
+function insertFinancialOperation(connection: DatabaseSync, input: OperationRequest): FinancialOperation {
+  const inserted = addOperation(connection).run(
+    input.financialOperationId,
+    input.operationKey,
+    financialOperationFingerprint(input),
+    JSON.stringify(financialOperationEvidence(input)),
+    input.operationType,
+    input.actorType,
+    input.actorId,
+    input.orderId,
+    input.ledgerEntryId,
+    input.reversesOperationId,
+    input.reason,
+    input.now,
   );
+  assertChangedOnce(inserted.changes, "financial operation insert");
+
   const order = input.orderId ? auditOrderSnapshot(connection, input.orderId) : undefined;
-  const entry = input.ledgerEntryId ? connection.prepare("SELECT amount_cents FROM ledger_entries WHERE ledger_entry_id = ?").get(input.ledgerEntryId) : undefined;
+  const entry = input.ledgerEntryId ? auditAmount(connection).get(input.ledgerEntryId) : undefined;
   appendAuditEvent(connection, {
-    occurredAt: input.now, actorType: input.fingerprintInput.actorType, actorId: input.fingerprintInput.actorId ?? undefined,
-    action: "financial." + input.fingerprintInput.operationType.toLowerCase(), outcome: "SUCCESS",
-    subjectType: "financial_operation", subjectId: input.financialOperationId,
+    occurredAt: input.now,
+    actorType: input.actorType,
+    actorId: input.actorId ?? undefined,
+    action: "financial." + input.operationType.toLowerCase(),
+    outcome: "SUCCESS",
+    subjectType: "financial_operation",
+    subjectId: input.financialOperationId,
     context: order?.context ?? { siteId: null, siteName: null },
-    details: { financial_operation_id: input.financialOperationId, operation_type: input.fingerprintInput.operationType,
-      order_id: input.orderId, ledger_entry_id: input.ledgerEntryId, reverses_operation_id: input.reversesOperationId,
-      amount_cents: entry?.amount_cents === undefined ? null : Number(entry.amount_cents) },
+    details: {
+      financial_operation_id: input.financialOperationId,
+      operation_type: input.operationType,
+      order_id: input.orderId,
+      ledger_entry_id: input.ledgerEntryId,
+      reverses_operation_id: input.reversesOperationId,
+      amount_cents: entry?.amount_cents === undefined ? null : Number(entry.amount_cents),
+    },
   });
   return readOperation(connection, input.financialOperationId) ?? invalidState("inserted operation cannot be read");
 }
 
-function readDecisionReplay(
+function replayDecision(
   connection: DatabaseSync,
-  financialOperationId: string,
-  input: FinancialOperationFingerprintInput,
-): FinancialOperation | null {
-  const existing = readOperation(connection, financialOperationId);
-  if (!existing) {
-    return null;
-  }
+  existing: FinancialOperation,
+  request: OperationRequest,
+): FinancialDecisionResult {
   if (
-    existing.operationKey !== `admin:${financialOperationId}` ||
-    existing.requestFingerprint !== financialOperationFingerprint(input) ||
-    existing.operationType !== input.operationType
+    !request.paymentMatchId ||
+    existing.operationKey !== request.operationKey ||
+    existing.operationType !== request.operationType ||
+    existing.requestFingerprint !== financialOperationFingerprint(request)
   ) {
     throw new ReconciliationError("operation_conflict", "financial operation ID was reused with different input");
   }
-  return existing;
+  return decisionResult(connection, existing, request.paymentMatchId, true);
 }
 
 function readOperation(connection: DatabaseSync, id: string): FinancialOperation | null {
-  const row = connection
-    .prepare(`${OPERATION_COLUMNS} WHERE financial_operation_id = ?`)
-    .get(id) as unknown as FinancialOperationRow | undefined;
+  const row = operationById(connection).get(id) as FinancialOperationRow | undefined;
   return row ? mapOperation(row) : null;
 }
 
 function readOperationByKey(connection: DatabaseSync, operationKey: string): FinancialOperation | null {
-  const row = connection
-    .prepare(`${OPERATION_COLUMNS} WHERE operation_key = ?`)
-    .get(operationKey) as unknown as FinancialOperationRow | undefined;
+  const row = operationByKey(connection).get(operationKey) as FinancialOperationRow | undefined;
   return row ? mapOperation(row) : null;
 }
 
@@ -2554,21 +2522,19 @@ function decisionResult(
   });
 }
 
+const decisionEvents = statementFor(`
+  SELECT sequence, occurred_at FROM order_events
+   WHERE order_id = ? AND event_type = ?
+     AND json_extract(details_json, '$.financial_operation_id') = ?
+`);
+
 function decisionOrderVersion(
   connection: DatabaseSync,
   operation: FinancialOperation,
   orderId: string,
 ): number {
   const eventType = decisionEventType(operation.operationType);
-  const rows = connection
-    .prepare(
-      `SELECT sequence, occurred_at
-         FROM order_events
-        WHERE order_id = ?
-          AND event_type = ?
-          AND json_extract(details_json, '$.financial_operation_id') = ?`,
-    )
-    .all(orderId, eventType, operation.financialOperationId) as Array<{
+  const rows = decisionEvents(connection).all(orderId, eventType, operation.financialOperationId) as Array<{
       sequence: bigint | number;
       occurred_at: bigint | number;
     }>;
