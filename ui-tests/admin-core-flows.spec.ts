@@ -461,21 +461,20 @@ test.describe("admin core flows & visual verification", () => {
 
     // 2. Settings 4-tab bar fits inside 360px with zero clipped tabs
     await page.goto(`${manifest.origin}/admin/settings/display`);
+    const settingsTabs = page.getByRole("main").getByRole("tab");
+    await expect(settingsTabs).toHaveCount(4);
     await waitPageReady(page);
-    const settingsTabs = await page.evaluate(() => {
-      const tabs = [...document.querySelectorAll('main [role="tab"]')];
+    const settingsLayout = await settingsTabs.evaluateAll((tabs) => {
       return {
         overflow: document.documentElement.scrollWidth - window.innerWidth,
-        count: tabs.length,
         outOfView: tabs.filter((el) => {
           const r = el.getBoundingClientRect();
           return r.right > window.innerWidth + 1 || el.scrollWidth > el.clientWidth + 2;
         }).length,
       };
     });
-    expect(settingsTabs.overflow).toBeLessThanOrEqual(1);
-    expect(settingsTabs.count).toBe(4);
-    expect(settingsTabs.outOfView).toBe(0);
+    expect(settingsLayout.overflow).toBeLessThanOrEqual(1);
+    expect(settingsLayout.outOfView).toBe(0);
 
     // 3. Checkout Studio: 6-col rail fits inside 360px, toggles to preview, and Desktop preview fits 360px
     const siteSettingsRoute = manifest.routes.find((r) => /^\/sites\/[^/]+\/settings$/.test(r));
