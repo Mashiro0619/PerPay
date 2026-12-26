@@ -3,6 +3,7 @@ import { readManualCandidates, type ManualCandidateQuery, type ManualCandidatePa
 import {
   hasOpenLedgerConflictIdentity,
   hasSettledPaymentIdentity,
+  identityStatement,
   openLedgerConflictIdentitySql,
   readPaymentHistory,
   requiresNativeEventLog,
@@ -455,6 +456,64 @@ const indexPendingLedger = queueIndex("ledger_entries", `
    WHERE rowid > ? AND rowid <= ? AND ${requiresReconciliation} ON CONFLICT DO NOTHING
 `);
 
+const ordersWithSlots = `
+  FROM payment_orders AS orders
+  JOIN collection_profiles AS profile ON profile.profile_id = orders.collection_profile_id
+  JOIN collection_profile_provider_accounts AS profile_provider ON profile_provider.profile_id = profile.profile_id
+  JOIN amount_slots AS slot ON slot.order_id = orders.order_id
+`;
+
+interface PendingRow {
+  ledger_entry_id: string;
+  occurred_at: number | bigint;
+}
+
+function pendingReader(source: "pending" | "entry", from: string) {
+  // Keep separate plans for the first page and a range seek. The sweep uses
+  // the queue index, while order review seeks directly in the account ledger.
+  const orderedBy = `${source}.occurred_at, ${source}.ledger_entry_id`;
+  const plan = (after: boolean) => identityStatement(db => `
+    SELECT ${source}.ledger_entry_id, ${source}.occurred_at
+    ${from}
+      ${after ? `AND (${orderedBy}) > (?, ?)` : ""}
+      AND NOT ${settledPaymentIdentitySql(db, "entry", "automatic")}
+      AND NOT EXISTS (
+        SELECT 1 FROM provider_account_bindings AS source
+         WHERE source.provider_account_key = entry.provider_account_key AND source.provider_endpoint = ?
+      )
+      AND NOT ${openLedgerConflictIdentitySql(db, "entry")}
+    ORDER BY ${orderedBy}
+    LIMIT ?
+  `);
+  const first = plan(false);
+  const next = plan(true);
+  return (db: DatabaseSync, cursor: ReconciliationSweepCursor | null, limit: number, orderId?: string) => {
+    const query = cursor ? next(db) : first(db);
+    return query.all(
+      ...(orderId === undefined ? [] : [orderId]),
+      ...(cursor ? [cursor.occurredAt, cursor.ledgerEntryId] : []),
+      SANDBOX_PROVIDER_ENDPOINT,
+      limit + 1,
+    ) as unknown as PendingRow[];
+  };
+}
+
+const readPendingPage = pendingReader("pending", `
+  FROM pending_ledger AS pending CROSS JOIN ledger_entries AS entry
+ WHERE entry.ledger_entry_id = pending.ledger_entry_id
+`);
+
+const readOrderPage = pendingReader("entry", `${ordersWithSlots}
+  JOIN ledger_entries AS entry
+    ON entry.provider_account_key = profile_provider.provider_account_key
+   AND entry.direction = 'CREDIT'
+   AND entry.currency = orders.currency
+   AND entry.amount_cents = orders.payable_amount_cents
+   AND entry.occurred_at > orders.eligible_from - 1000
+   AND ${overlapsSlot("entry")}
+ WHERE orders.order_id = ? AND entry.state IN ('UNALLOCATED', 'CANDIDATE')
+`);
+
 /** Each decision owns a short BEGIN IMMEDIATE transaction through AppDatabase.write(). */
 export class ReconciliationStore {
   readonly #database: DatabaseOwner;
@@ -543,25 +602,7 @@ export class ReconciliationStore {
     }
     const rows = this.#database.read((connection) => {
       indexPendingLedger(connection);
-      return connection.prepare(
-        `SELECT pending.ledger_entry_id, pending.occurred_at
-           FROM pending_ledger AS pending CROSS JOIN ledger_entries
-          WHERE ledger_entries.ledger_entry_id = pending.ledger_entry_id
-            ${cursor ? "AND (pending.occurred_at, pending.ledger_entry_id) > (?, ?)" : ""}
-            AND NOT ${settledPaymentIdentitySql(connection, "ledger_entries", "automatic")}
-            AND NOT EXISTS (
-              SELECT 1 FROM provider_account_bindings AS source
-               WHERE source.provider_account_key = ledger_entries.provider_account_key
-                 AND source.provider_endpoint = ?
-            )
-            AND NOT ${openLedgerConflictIdentitySql(connection, "ledger_entries")}
-          ORDER BY pending.occurred_at, pending.ledger_entry_id
-          LIMIT ?`,
-      ).all(
-        ...(cursor ? [cursor.occurredAt, cursor.ledgerEntryId] : []),
-        SANDBOX_PROVIDER_ENDPOINT,
-        limit + 1,
-      ) as unknown as Array<{ ledger_entry_id: string; occurred_at: bigint | number }>;
+      return readPendingPage(connection, cursor, limit);
     });
     const selected = rows.slice(0, limit);
     const last = selected.at(-1);
@@ -586,39 +627,7 @@ export class ReconciliationStore {
   ): ReconciliationBatchResult & { readonly nextCursor: ReconciliationSweepCursor | null } {
     requireIdentifier(orderId, "order ID");
     validateBatchLimit(limit);
-    const rows = this.#database.read((connection) =>
-      (connection
-        .prepare(
-          `SELECT entry.ledger_entry_id, entry.occurred_at
-             FROM payment_orders AS orders
-             JOIN collection_profiles AS profile
-               ON profile.profile_id = orders.collection_profile_id
-             JOIN collection_profile_provider_accounts AS profile_provider
-               ON profile_provider.profile_id = profile.profile_id
-             JOIN amount_slots AS slot ON slot.order_id = orders.order_id
-             JOIN ledger_entries AS entry
-               ON entry.provider_account_key = profile_provider.provider_account_key
-              AND entry.direction = 'CREDIT'
-              AND entry.currency = orders.currency
-              AND entry.amount_cents = orders.payable_amount_cents
-              AND entry.occurred_at > orders.eligible_from - 1000
-              AND ${overlapsSlot("entry")}
-            WHERE orders.order_id = ?
-              ${cursor ? "AND (entry.occurred_at, entry.ledger_entry_id) > (?, ?)" : ""}
-              AND entry.state IN ('UNALLOCATED', 'CANDIDATE')
-              AND NOT ${settledPaymentIdentitySql(connection, "entry", "automatic")}
-              AND NOT EXISTS (
-                SELECT 1 FROM provider_account_bindings AS source
-                 WHERE source.provider_account_key = entry.provider_account_key
-                   AND source.provider_endpoint = ?
-              )
-              AND NOT ${openLedgerConflictIdentitySql(connection, "entry")}
-            ORDER BY entry.occurred_at, entry.ledger_entry_id
-            LIMIT ?`,
-        )
-        .all(orderId, ...(cursor ? [cursor.occurredAt, cursor.ledgerEntryId] : []), SANDBOX_PROVIDER_ENDPOINT, limit + 1) as
-          Array<{ ledger_entry_id: string; occurred_at: number | bigint }>),
-    );
+    const rows = this.#database.read(db => readOrderPage(db, cursor, limit, orderId));
     const results: ReconcileEntryResult[] = [];
     for (const row of rows) {
       results.push(this.reconcileEntry(row.ledger_entry_id, nowInput));
@@ -636,7 +645,6 @@ export class ReconciliationStore {
       } : null,
     });
   }
-
 
   manualOrderPage(query: ManualCandidateQuery, now = Date.now()): ManualCandidatePage<ReconciliationOrderProjection> | null {
     return this.#database.read(connection => {
@@ -1416,11 +1424,7 @@ function requireLedgerEntry(connection: DatabaseSync, ledgerEntryId: string): Le
   return entry;
 }
 
-const providerSlots = `
-  FROM payment_orders AS orders
-  JOIN collection_profiles AS profile ON profile.profile_id = orders.collection_profile_id
-  JOIN collection_profile_provider_accounts AS profile_provider ON profile_provider.profile_id = profile.profile_id
-  JOIN amount_slots AS slot ON slot.order_id = orders.order_id
+const providerSlots = `${ordersWithSlots}
  WHERE profile_provider.provider_account_key = $provider
    AND orders.currency = $currency`;
 
