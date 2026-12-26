@@ -17,6 +17,7 @@ import {
   warmWorkItemsIndex,
 } from "../src/database/work-items-index.ts";
 import {
+  adminActiveIgnoredWorkItemIds,
   adminWorkItemPage,
   adminWorkItemSummary,
   ignoreAllAdminWorkItems,
@@ -426,6 +427,17 @@ describe("incremental confirmed-totals and active-work-items indexes", () => {
         adminWorkItemPage(f.database, { type: "ALL", visibility: "IGNORED", apiClientId: alpha.clientId, cursor: null, limit: 10 }).items.length,
         1,
       );
+      const lookup = t.mock.method(connection, "prepare");
+      const deliveryId = claimA.delivery.deliveryId;
+      const pageIds = [deliveryId, deliveryId, claimB1.delivery.deliveryId, randomUUID()];
+      const hidden = adminActiveIgnoredWorkItemIds(f.database, "NOTIFICATION_FAILURE", pageIds);
+      const readFlags = lookup.mock.calls.map(call => call.arguments[0]).find(sql => sql.includes("json_each"));
+      lookup.mock.restore();
+      assert.deepEqual([...hidden], [deliveryId]);
+      assert.ok(readFlags);
+      const flagsPlan = connection.prepare("EXPLAIN QUERY PLAN " + readFlags).all(JSON.stringify(pageIds), "NOTIFICATION_FAILURE");
+      assert.ok(flagsPlan.some(row => /SEARCH state .*item_id=/.test(String(row.detail))),
+        "reading a page of reminder flags must not scan all ignored history");
       restoreAdminWorkItem(
         f.database,
         { operation_id: randomUUID(), type: "NOTIFICATION_FAILURE", resource_id: claimA.delivery.deliveryId },

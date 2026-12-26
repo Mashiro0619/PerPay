@@ -184,6 +184,15 @@ interface WorkItemRow {
   readonly sort_at: number | bigint;
 }
 
+const activeException = "exception.status = 'OPEN' AND exception.exception_type NOT IN ('UNMATCHED_DEBIT', 'UNLINKED_REFUND')";
+const activeConflict = "conflict.status = 'OPEN'";
+const deliveryJoins = `
+    JOIN webhook_targets AS target ON target.target_id = delivery.target_id
+    JOIN outbox_events AS outbox ON outbox.outbox_event_id = delivery.outbox_event_id
+    JOIN payment_orders AS orders ON orders.order_id = outbox.aggregate_id
+    JOIN collection_profiles AS profile ON profile.profile_id = orders.collection_profile_id
+    LEFT JOIN collection_profile_provider_accounts AS account ON account.profile_id = profile.profile_id`;
+
 const deliveryTime = "CASE WHEN delivery.status = 'DEAD_LETTER' THEN COALESCE(delivery.dead_lettered_at, delivery.updated_at) ELSE delivery.updated_at END";
 
 // One projection drives tabs, reminders, bulk selection and restore. Ended records retain ignored history.
@@ -207,16 +216,27 @@ export function workItemsCte(
              CASE WHEN status = 'DEAD_LETTER' THEN 1 ELSE 0 END FROM webhook_deliveries AS delivery
     ) ${prefix.where ? "WHERE " + prefix.where : ""} ORDER BY ${prefix.orderBy} LIMIT ?
   ),` : "";
-  const source = (table: string, alias: string, kind: AdminWorkItemKind, id: string) =>
-    prefix ? `(SELECT * FROM ${table} WHERE ${id} IN (SELECT item_id FROM leading WHERE kind = '${kind}')) AS ${alias}`
-      : table + " AS " + alias;
+  function source(
+    table: string, alias: string, kind: AdminWorkItemKind, id: string,
+    condition: string, joins = "",
+  ) {
+    if (ignoredOnly) {
+      return `admin_work_item_states AS ig CROSS JOIN ${table} AS ${alias} ON ${alias}.${id} = ig.item_id
+        ${joins} WHERE ig.kind = '${kind}' AND ig.ignored = 1`;
+    }
+    const rows = prefix
+      ? `(SELECT * FROM ${table} WHERE ${id} IN (SELECT item_id FROM leading WHERE kind = '${kind}'))`
+      : table;
+    return `${rows} AS ${alias} ${joins} ${activeOnly ? "WHERE " + condition : ""}`;
+  }
+  function flags(actionable: string, ended?: string) {
+    if (activeOnly) return "1 AS actionable, 0 AS ended";
+    const end = ended ? `CASE WHEN ${ended} THEN 1 ELSE 0 END` : `CASE WHEN ${actionable} THEN 0 ELSE 1 END`;
+    return `CASE WHEN ${actionable} THEN 1 ELSE 0 END AS actionable, ${end} AS ended`;
+  }
   const notificationActionable = actionableNotificationFailureSql(includeInactiveOrigin);
   const matching = deliverySearch(deliveryKeyword, true);
-  const notificationWhere = ignoredOnly
-    ? "WHERE ig.kind = 'NOTIFICATION_FAILURE' AND ig.ignored = 1"
-    : activeOnly
-      ? "WHERE " + [matching.where, notificationActionable].filter(Boolean).join(" AND ")
-      : "";
+  const notificationWhere = [matching.where, notificationActionable].filter(Boolean).join(" AND ");
   return `
   WITH ${leading} resources AS (
     SELECT 'FINANCIAL_EXCEPTION' AS kind, exception.exception_id AS item_id,
@@ -225,17 +245,15 @@ export function workItemsCte(
       NULL AS external_event_id, NULL AS attempt_count, NULL AS next_attempt_at,
       NULL AS last_error_code, NULL AS dead_lettered_at,
       exception.created_at, exception.created_at AS actionable_at, NULL AS updated_at,
-      ${activeOnly ? "1" : "CASE WHEN exception.status = 'OPEN' AND exception.exception_type NOT IN ('UNMATCHED_DEBIT', 'UNLINKED_REFUND') THEN 1 ELSE 0 END"} AS actionable,
-      ${activeOnly ? "0" : "CASE WHEN exception.status = 'OPEN' AND exception.exception_type NOT IN ('UNMATCHED_DEBIT', 'UNLINKED_REFUND') THEN 0 ELSE 1 END"} AS ended
-    FROM ${ignoredOnly ? "admin_work_item_states AS ig CROSS JOIN financial_exceptions AS exception ON exception.exception_id = ig.item_id WHERE ig.kind = 'FINANCIAL_EXCEPTION' AND ig.ignored = 1" : source("financial_exceptions", "exception", "FINANCIAL_EXCEPTION", "exception_id") + (activeOnly ? "\n    WHERE exception.status = 'OPEN' AND exception.exception_type NOT IN ('UNMATCHED_DEBIT', 'UNLINKED_REFUND')" : "")}
+      ${flags(activeException)}
+    FROM ${source("financial_exceptions", "exception", "FINANCIAL_EXCEPTION", "exception_id", activeException)}
     UNION ALL
     SELECT 'LEDGER_CONFLICT', conflict.conflict_id, conflict.provider_account_key,
       conflict.status, conflict.conflict_type, NULL, conflict.existing_ledger_entry_id,
       NULL, conflict.external_event_id, NULL, NULL, NULL, NULL,
       conflict.created_at, conflict.created_at, NULL,
-      ${activeOnly ? "1" : "CASE WHEN conflict.status = 'OPEN' THEN 1 ELSE 0 END"},
-      ${activeOnly ? "0" : "CASE WHEN conflict.status = 'OPEN' THEN 0 ELSE 1 END"}
-    FROM ${ignoredOnly ? "admin_work_item_states AS ig CROSS JOIN ledger_conflicts AS conflict ON conflict.conflict_id = ig.item_id WHERE ig.kind = 'LEDGER_CONFLICT' AND ig.ignored = 1" : source("ledger_conflicts", "conflict", "LEDGER_CONFLICT", "conflict_id") + (activeOnly ? "\n    WHERE conflict.status = 'OPEN'" : "")}
+      ${flags(activeConflict)}
+    FROM ${source("ledger_conflicts", "conflict", "LEDGER_CONFLICT", "conflict_id", activeConflict)}
     UNION ALL
     SELECT 'NOTIFICATION_FAILURE', delivery.delivery_id,
       COALESCE(account.provider_account_key, profile.provider_account_key),
@@ -244,15 +262,8 @@ export function workItemsCte(
       delivery.created_at,
       ${deliveryTime},
       delivery.updated_at,
-      ${activeOnly ? "1" : `CASE WHEN ${notificationActionable} THEN 1 ELSE 0 END`},
-      ${activeOnly ? "0" : `CASE WHEN ${endedNotificationFailureSql(includeInactiveOrigin)} THEN 1 ELSE 0 END`}
-    FROM ${ignoredOnly ? "admin_work_item_states AS ig CROSS JOIN webhook_deliveries AS delivery ON delivery.delivery_id = ig.item_id" : source("webhook_deliveries", "delivery", "NOTIFICATION_FAILURE", "delivery_id")}
-    JOIN webhook_targets AS target ON target.target_id = delivery.target_id
-    JOIN outbox_events AS outbox ON outbox.outbox_event_id = delivery.outbox_event_id
-    JOIN payment_orders AS orders ON orders.order_id = outbox.aggregate_id
-    JOIN collection_profiles AS profile ON profile.profile_id = orders.collection_profile_id
-    LEFT JOIN collection_profile_provider_accounts AS account ON account.profile_id = profile.profile_id
-    ${notificationWhere}
+      ${flags(notificationActionable, endedNotificationFailureSql(includeInactiveOrigin))}
+    FROM ${source("webhook_deliveries", "delivery", "NOTIFICATION_FAILURE", "delivery_id", notificationWhere, deliveryJoins)}
   ), work_items AS (
     SELECT resources.*, COALESCE(state.ignored, 0) AS ignored,
       CASE WHEN resources.kind != 'NOTIFICATION_FAILURE' OR resources.status = 'DEAD_LETTER' THEN 1 ELSE 0 END AS priority,
@@ -263,8 +274,6 @@ export function workItemsCte(
     LEFT JOIN admin_operation_log AS operation ON operation.operation_id = state.operation_id
   )`;
 }
-
-export const WORK_ITEMS_CTE = workItemsCte(false);
 
 function workItemsCteFor(
   connection: DatabaseSync,
@@ -346,35 +355,20 @@ function workItemSearch(q: string) {
     q,
   );
   if (!q) return direct;
-  const orders = listSearch(
-    ["searched_order.merchant_order_no", "searched_order.product_name"],
-    q,
-  );
+  const orders = listSearch(["searched_order.merchant_order_no", "searched_order.product_name"], q);
   const entries = listSearch(["searched_entry.external_event_id"], q);
-  const deliveries = listSearch(
-    ["searched_delivery.outbox_event_id", "searched_target.target_url"],
-    q,
-  );
+  const deliveries = listSearch(["searched_delivery.outbox_event_id", "searched_target.target_url"], q);
   return {
-    where:
-      "(" +
-      direct.where +
-      " OR EXISTS (SELECT 1 FROM payment_orders AS searched_order WHERE searched_order.order_id = work_items.order_id AND " +
-      orders.where +
-      ")" +
-      " OR EXISTS (SELECT 1 FROM ledger_entries AS searched_entry WHERE searched_entry.ledger_entry_id = work_items.ledger_entry_id AND " +
-      entries.where +
-      ")" +
-      " OR EXISTS (SELECT 1 FROM webhook_deliveries AS searched_delivery JOIN webhook_targets AS searched_target ON searched_target.target_id = searched_delivery.target_id WHERE work_items.kind = 'NOTIFICATION_FAILURE' AND searched_delivery.delivery_id = work_items.item_id AND " +
-      deliveries.where +
-      ")" +
-      ")",
-    parameters: [
-      ...direct.parameters,
-      ...orders.parameters,
-      ...entries.parameters,
-      ...deliveries.parameters,
-    ],
+    where: `(${direct.where}
+      OR EXISTS (SELECT 1 FROM payment_orders AS searched_order
+                  WHERE searched_order.order_id = work_items.order_id AND ${orders.where})
+      OR EXISTS (SELECT 1 FROM ledger_entries AS searched_entry
+                  WHERE searched_entry.ledger_entry_id = work_items.ledger_entry_id AND ${entries.where})
+      OR EXISTS (SELECT 1 FROM webhook_deliveries AS searched_delivery
+                   JOIN webhook_targets AS searched_target ON searched_target.target_id = searched_delivery.target_id
+                  WHERE work_items.kind = 'NOTIFICATION_FAILURE'
+                    AND searched_delivery.delivery_id = work_items.item_id AND ${deliveries.where}))`,
+    parameters: [...direct.parameters, ...orders.parameters, ...entries.parameters, ...deliveries.parameters],
   };
 }
 
@@ -433,28 +427,19 @@ function readWorkItemPage(
     const search = workItemSearch(query.q);
     const toPage = (rows: WorkItemRow[]): AdminWorkItemPage => {
       const selected = rows.slice(0, input.limit);
+      const items = Object.freeze(selected.map(mapWorkItem));
       const last = selected.at(-1);
-      return {
-        items: Object.freeze(selected.map(mapWorkItem)),
-        nextCursor:
-          rows.length > input.limit && last
-            ? {
-                actionableAt: safeInteger(last.sort_at),
-                kind: last.kind,
-                itemId: last.item_id,
-                ...(input.query
-                  ? {
-                      position: {
-                        value: safeInteger(last.sort_at),
-                        keys: priority
-                          ? [String(safeInteger(last.priority)), last.kind, last.item_id]
-                          : [last.kind, last.item_id],
-                      },
-                    }
-                  : {}),
-              }
-            : null,
+      if (rows.length <= input.limit || !last) return { items, nextCursor: null };
+      const actionableAt = safeInteger(last.sort_at);
+      const keys = [last.kind, last.item_id];
+      if (priority && input.query) keys.unshift(String(safeInteger(last.priority)));
+      const nextCursor = {
+        actionableAt,
+        kind: last.kind,
+        itemId: last.item_id,
+        ...(input.query ? { position: { value: actionableAt, keys } } : {}),
       };
+      return { items, nextCursor };
     };
     // A separate read-only connection cannot see the writer's temporary tables.
     if (!signal && visibility === "ACTIVE" && ensureWorkItemsIndex(connection)) {
@@ -541,47 +526,43 @@ function priorityKeyset(position: ListPosition | null, order: "asc" | "desc") {
   };
 }
 
-/** Read reminder visibility in one query without changing the underlying resource state. */
+/** Only ignored reminders on this page need the live resource check. */
+function liveReminder(connection: DatabaseSync, kind: AdminWorkItemKind) {
+  switch (kind) {
+    case "FINANCIAL_EXCEPTION":
+      return `SELECT 1 FROM financial_exceptions AS exception
+               WHERE exception.exception_id = state.item_id AND ${activeException}`;
+    case "LEDGER_CONFLICT":
+      return `SELECT 1 FROM ledger_conflicts AS conflict
+               WHERE conflict.conflict_id = state.item_id AND ${activeConflict}`;
+    case "NOTIFICATION_FAILURE":
+      return `SELECT 1 FROM webhook_deliveries AS delivery ${deliveryJoins}
+               WHERE delivery.delivery_id = state.item_id
+                 AND ${endedNotificationFailureSql(targetOriginRequirement.supports(connection))} IS NOT TRUE`;
+  }
+}
+
 export function adminIgnoredWorkItemIds(
   database: AppDatabase,
   kind: AdminWorkItemKind,
   ids: readonly string[],
+  activeOnly = false,
 ): ReadonlySet<string> {
-  if (ids.length === 0) return new Set();
-  return database.read(
-    (connection) =>
-      new Set(
-        (
-          connection
-            .prepare(
-              "SELECT item_id FROM admin_work_item_states WHERE kind = ? AND ignored = 1 AND item_id IN (SELECT value FROM json_each(?))",
-            )
-            .all(kind, JSON.stringify(ids)) as Array<{ item_id: string }>
-        ).map((row) => row.item_id),
-      ),
-  );
+  if (!ids.length) return new Set();
+  return database.read(connection => {
+    // Keep the bounded page outermost even when the visibility index covers the entire history.
+    const rows = connection.prepare(`
+      SELECT state.item_id FROM json_each(?) AS selected
+       CROSS JOIN admin_work_item_states AS state ON state.item_id = selected.value
+       WHERE state.kind = ? AND state.ignored = 1
+         ${activeOnly ? `AND EXISTS (${liveReminder(connection, kind)})` : ""}`
+    ).all(JSON.stringify(ids), kind) as Array<{ item_id: string }>;
+    return new Set(rows.map(row => row.item_id));
+  });
 }
 
-/** Read non-ended ignored reminder IDs using the shared work-item projection. */
-export function adminActiveIgnoredWorkItemIds(
-  database: AppDatabase,
-  kind: AdminWorkItemKind,
-  ids: readonly string[],
-): ReadonlySet<string> {
-  if (ids.length === 0) return new Set();
-  return database.read(
-    (connection) =>
-      new Set(
-        (
-          connection
-            .prepare(
-              workItemsCteFor(connection) +
-                "SELECT item_id FROM work_items WHERE kind = ? AND ignored = 1 AND ended = 0 AND item_id IN (SELECT value FROM json_each(?))",
-            )
-            .all(kind, JSON.stringify(ids)) as Array<{ item_id: string }>
-        ).map((row) => row.item_id),
-      ),
-  );
+export function adminActiveIgnoredWorkItemIds(database: AppDatabase, kind: AdminWorkItemKind, ids: readonly string[]) {
+  return adminIgnoredWorkItemIds(database, kind, ids, true);
 }
 
 type WorkItemTarget = z.infer<typeof workItemTargetSchema>;
