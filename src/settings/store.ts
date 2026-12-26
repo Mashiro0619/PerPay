@@ -1,19 +1,17 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import type { DatabaseSync } from "node:sqlite";
 
 import { AlipayAccountStore } from "../alipay-accounts/store.ts";
-import { auditChanges, type AuditChange } from "../audit/context.ts";
+import { auditChanges } from "../audit/context.ts";
 import type { AppDatabase } from "../database/database.ts";
 import { IdentityTransaction } from "../database/identity-store.ts";
 import { EpayStore } from "../epay/store.ts";
 import { collectionCodeError } from "../shared/collection-code.ts";
 import { SiteStore } from "../sites/store.ts";
-import { readAdminAccess, type AdminAccess, type AdminAccessInput } from "./admin-access.ts";
+import { parseStoredAdminAccess, readAdminAccess, type AdminAccess, type AdminAccessInput } from "./admin-access.ts";
 import { collectionPolicyInputSchema, type CollectionPolicyInput } from "./collection-policy.ts";
 import { RuntimeSecretCipher } from "./crypto.ts";
 import { ensureRuntimeMasterKeyGuard } from "./master-key-guard.ts";
 import {
-  API_CLIENT_ID,
   isProductionProvider,
   type AdvancedSettingsInput,
   type BackupSettingsInput,
@@ -23,8 +21,6 @@ import {
   type InstanceRuntimeSettingsSnapshot,
   type RuntimeSettingsStatus,
 } from "./model.ts";
-
-export type PaymentSettingsSnapshot = InstanceRuntimeSettingsSnapshot;
 
 const SETTINGS_AUDIT_FIELDS = [
   "admin_access",
@@ -43,28 +39,18 @@ const SETTINGS_AUDIT_FIELDS = [
   "dashboard_chart_type",
 ] as const;
 
-const settingsAuditSnapshots = new AsyncLocalStorage<{
-  connection: DatabaseSync;
-  before: Record<string, unknown>;
-}>();
-
-function settingsAuditView(connection: DatabaseSync): Record<string, unknown> {
-  const row = connection.prepare("SELECT * FROM runtime_configuration WHERE singleton_key = 1").get() ?? {};
-  const view: Record<string, unknown> = Object.fromEntries(
-    SETTINGS_AUDIT_FIELDS.map((field) => [field, row[field] ?? null]),
-  );
-  if (typeof view.admin_access === "string") view.admin_access = JSON.parse(view.admin_access);
-  return view;
-}
-
-function settingsChanges(connection: DatabaseSync): AuditChange[] {
-  const snapshot = settingsAuditSnapshots.getStore();
-  return snapshot?.connection === connection
-    ? auditChanges(snapshot.before, settingsAuditView(connection), SETTINGS_AUDIT_FIELDS)
-    : [];
+function settingsAuditView(connection: DatabaseSync) {
+  const row = connection.prepare(
+    `SELECT revision, ${SETTINGS_AUDIT_FIELDS.join(", ")} FROM runtime_configuration WHERE singleton_key = 1`,
+  ).get() as (Record<string, unknown> & { revision: number | bigint }) | undefined;
+  if (!row) throw new Error("runtime configuration singleton is missing");
+  if (typeof row.admin_access === "string") row.admin_access = JSON.parse(row.admin_access);
+  return row;
 }
 
 interface ConfigurationRow {
+  readonly admin_access: string;
+  readonly provider_account_key: string | null;
   readonly revision: bigint | number;
   readonly payment_revision: bigint | number;
   readonly checkout_key_rotation_days: bigint | number;
@@ -128,21 +114,12 @@ export class RuntimeSettingsStore {
     return this.#epay.available() ? this.#epay : null;
   }
 
-  #write<T>(operation: (connection: DatabaseSync) => T): T {
-    return this.#database.write((connection) =>
-      settingsAuditSnapshots.run(
-        { connection, before: settingsAuditView(connection) },
-        () => operation(connection),
-      ),
-    );
-  }
-
   initialize(): void {
-    this.#write((connection) => ensureRuntimeMasterKeyGuard(connection, this.#cipher));
+    this.#database.write((connection) => ensureRuntimeMasterKeyGuard(connection, this.#cipher));
     this.accountStore()?.verifySecrets();
-    this.#write((connection) => this.#sites.finishNativeUpgrade(connection));
+    this.#database.write((connection) => this.#sites.finishNativeUpgrade(connection));
     if (this.#epay.available()) {
-      this.#write((connection) => this.#epay.initializeDefaults(connection));
+      this.#database.write((connection) => this.#epay.initializeDefaults(connection));
     }
   }
 
@@ -153,11 +130,7 @@ export class RuntimeSettingsStore {
         .prepare("SELECT system_name, checkout_not_found_detail, dashboard_chart_type FROM runtime_configuration WHERE singleton_key = 1")
         .get() as Pick<ConfigurationRow, "system_name" | "checkout_not_found_detail" | "dashboard_chart_type"> | undefined;
       if (!row) throw new Error("runtime configuration singleton is missing");
-      return {
-        systemName: row.system_name,
-        checkoutNotFoundDetail: row.checkout_not_found_detail ?? null,
-        dashboardChartType: normalizeChartType(row.dashboard_chart_type),
-      };
+      return displaySettings(row);
     });
   }
 
@@ -166,22 +139,15 @@ export class RuntimeSettingsStore {
   }
 
   saveAdminAccess(input: AdminAccessInput, audit: SettingsAuditContext): void {
-    this.#write((connection) => {
-      assertRevision(connection, input.revision);
-      const now = Date.now();
-      const updated = connection.prepare(
-        `UPDATE runtime_configuration
-            SET admin_access = ?, revision = revision + 1, updated_at = max(updated_at, ?)
-          WHERE singleton_key = 1 AND revision = ?`,
-      ).run(JSON.stringify({ enabled: input.enabled, cidrs: input.cidrs }), now, input.revision);
-      assertUpdated(updated.changes);
-      appendSettingsAudit(connection, audit, now, "settings.admin_access_updated", {
-        revision: input.revision + 1,
-        enabled: input.enabled,
-        cidrs: input.cidrs,
-        payment_revision_changed: false,
-      });
-    });
+    const access = { enabled: input.enabled, cidrs: input.cidrs };
+    this.#database.write((connection) => updateSettings(connection, audit, {
+      revision: input.revision,
+      now: Date.now(),
+      action: "settings.admin_access_updated",
+      values: { admin_access: JSON.stringify(access) },
+      details: access,
+      paymentRevisionChanged: false,
+    }));
   }
 
   status(): RuntimeSettingsStatus {
@@ -240,35 +206,20 @@ export class RuntimeSettingsStore {
     now = Date.now(),
   ): InstanceRuntimeSettingsSnapshot {
     const parsed = collectionPolicyInputSchema.parse(input);
-    return this.#write((connection) => {
-      assertRevision(connection, parsed.revision);
-      assertUpdated(
-        connection.prepare(
-          `UPDATE runtime_configuration
-              SET revision = revision + 1,
-                  payment_revision = payment_revision + 1,
-                  provider_timeout_milliseconds = ?,
-                  provider_scan_interval_milliseconds = ?,
-                  provider_active_scan_interval_milliseconds = ?,
-                  provider_minimum_scan_interval_milliseconds = ?,
-                  provider_safety_lag_milliseconds = ?,
-                  provider_maximum_success_age_milliseconds = ?,
-                  updated_at = max(updated_at, ?)
-            WHERE singleton_key = 1 AND revision = ?`,
-        ).run(
-          parsed.timeout_milliseconds,
-          parsed.scan_interval_seconds * 1000,
-          parsed.active_scan_interval_seconds * 1000,
-          parsed.minimum_scan_interval_seconds * 1000,
-          parsed.safety_lag_seconds * 1000,
-          parsed.maximum_success_age_seconds * 1000,
-          now,
-          parsed.revision,
-        ).changes,
-      );
-      appendSettingsAudit(connection, audit, now, "settings.collection_policy_updated", {
-        revision: parsed.revision + 1,
-        payment_revision_changed: true,
+    return this.#database.write((connection) => {
+      updateSettings(connection, audit, {
+        revision: parsed.revision,
+        now,
+        action: "settings.collection_policy_updated",
+        values: {
+          provider_timeout_milliseconds: parsed.timeout_milliseconds,
+          provider_scan_interval_milliseconds: parsed.scan_interval_seconds * 1000,
+          provider_active_scan_interval_milliseconds: parsed.active_scan_interval_seconds * 1000,
+          provider_minimum_scan_interval_milliseconds: parsed.minimum_scan_interval_seconds * 1000,
+          provider_safety_lag_milliseconds: parsed.safety_lag_seconds * 1000,
+          provider_maximum_success_age_milliseconds: parsed.maximum_success_age_seconds * 1000,
+        },
+        paymentRevisionChanged: true,
       });
       return this.#instanceSnapshot(connection);
     });
@@ -279,27 +230,18 @@ export class RuntimeSettingsStore {
     audit: SettingsAuditContext,
     now = Date.now(),
   ): InstanceRuntimeSettingsSnapshot {
-    return this.#write((connection) => {
-      assertRevision(connection, input.revision);
-      const updated = connection.prepare(
-        `UPDATE runtime_configuration
-            SET revision = revision + 1,
-                checkout_key_rotation_days = ?,
-                checkout_terminal_observation_seconds = ?,
-                updated_at = max(updated_at, ?)
-          WHERE singleton_key = 1 AND revision = ?`,
-      ).run(
-        input.checkout_key_rotation_days,
-        input.checkout_terminal_observation_seconds,
-        now,
-        input.revision,
-      );
-      assertUpdated(updated.changes);
-      appendSettingsAudit(connection, audit, now, "settings.advanced_updated", {
-        revision: input.revision + 1,
+    return this.#database.write((connection) => {
+      const values = {
         checkout_key_rotation_days: input.checkout_key_rotation_days,
         checkout_terminal_observation_seconds: input.checkout_terminal_observation_seconds,
-        payment_revision_changed: false,
+      };
+      updateSettings(connection, audit, {
+        revision: input.revision,
+        now,
+        action: "settings.advanced_updated",
+        values,
+        details: values,
+        paymentRevisionChanged: false,
       });
       return this.#instanceSnapshot(connection);
     });
@@ -310,21 +252,14 @@ export class RuntimeSettingsStore {
     audit: SettingsAuditContext,
     now = Date.now(),
   ): InstanceRuntimeSettingsSnapshot {
-    return this.#write((connection) => {
-      assertRevision(connection, input.revision);
-      const updated = connection.prepare(
-        `UPDATE runtime_configuration
-            SET revision = revision + 1,
-                backup_interval_seconds = ?,
-                backup_keep_count = ?,
-                updated_at = max(updated_at, ?)
-          WHERE singleton_key = 1 AND revision = ?`,
-      ).run(input.interval_seconds, input.keep_count, now, input.revision);
-      assertUpdated(updated.changes);
-      appendSettingsAudit(connection, audit, now, "settings.backup_updated", {
-        revision: input.revision + 1,
-        interval_seconds: input.interval_seconds,
-        keep_count: input.keep_count,
+    return this.#database.write((connection) => {
+      const { revision, interval_seconds, keep_count } = input;
+      updateSettings(connection, audit, {
+        revision,
+        now,
+        action: "settings.backup_updated",
+        values: { backup_interval_seconds: interval_seconds, backup_keep_count: keep_count },
+        details: { interval_seconds, keep_count },
       });
       return this.#instanceSnapshot(connection);
     });
@@ -335,31 +270,19 @@ export class RuntimeSettingsStore {
     audit: SettingsAuditContext,
     now = Date.now(),
   ): void {
-    this.#write((connection) => {
-      assertRevision(connection, input.revision);
-      assertUpdated(
-        connection.prepare(
-          `UPDATE runtime_configuration
-              SET revision = revision + 1,
-                  system_name = COALESCE(?, system_name),
-                  dashboard_chart_type = ?,
-                  checkout_not_found_detail = CASE WHEN ? THEN ? ELSE checkout_not_found_detail END,
-                  updated_at = max(updated_at, ?)
-            WHERE singleton_key = 1 AND revision = ?`,
-        ).run(
-          input.system_name ?? null,
-          input.dashboard_chart_type,
-          input.checkout_not_found_detail !== undefined ? 1 : 0,
-          input.checkout_not_found_detail ?? null,
-          now,
-          input.revision,
-        ).changes,
-      );
-      appendSettingsAudit(connection, audit, now, "settings.display_updated", {
-        revision: input.revision + 1,
-        payment_revision_changed: false,
-      });
-    });
+    this.#database.write((connection) => updateSettings(connection, audit, {
+      revision: input.revision,
+      now,
+      action: "settings.display_updated",
+      values: {
+        ...(input.system_name != null ? { system_name: input.system_name } : {}),
+        dashboard_chart_type: input.dashboard_chart_type,
+        ...(input.checkout_not_found_detail !== undefined
+          ? { checkout_not_found_detail: input.checkout_not_found_detail }
+          : {}),
+      },
+      paymentRevisionChanged: false,
+    }));
   }
 
   /** Reads instance-level settings without decrypting any legacy runtime_secrets RSA keys. */
@@ -367,31 +290,21 @@ export class RuntimeSettingsStore {
     return this.#database.read((connection) => this.#instanceSnapshot(connection));
   }
 
-  paymentSnapshot(): InstanceRuntimeSettingsSnapshot {
-    return this.instanceSnapshot();
-  }
-
   #instanceSnapshot(connection: DatabaseSync): InstanceRuntimeSettingsSnapshot {
     const row = connection.prepare(
       `SELECT revision, payment_revision, checkout_key_rotation_days,
               checkout_terminal_observation_seconds, backup_interval_seconds,
               backup_keep_count, system_name, checkout_not_found_detail,
-              dashboard_chart_type, updated_at
+              dashboard_chart_type, updated_at, admin_access,
+              (SELECT provider_account_key FROM alipay_accounts
+                WHERE deleted_at IS NULL AND enabled = 1 AND environment = 'PRODUCTION'
+                  AND provider_account_key IS NOT NULL
+                ORDER BY created_at ASC, account_id ASC LIMIT 1) AS provider_account_key
          FROM runtime_configuration WHERE singleton_key = 1`,
     ).get() as ConfigurationRow | undefined;
     if (!row) throw new Error("runtime configuration singleton is missing");
-    const activeAccount = connection.prepare(
-      "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'alipay_accounts'",
-    ).get()
-      ? (connection.prepare(
-          `SELECT provider_account_key FROM alipay_accounts
-            WHERE deleted_at IS NULL AND enabled = 1 AND environment = 'PRODUCTION'
-              AND provider_account_key IS NOT NULL
-            ORDER BY created_at ASC, account_id ASC LIMIT 1`,
-        ).get() as { provider_account_key: string } | undefined)
-      : undefined;
     return {
-      adminAccess: readAdminAccess(connection),
+      adminAccess: parseStoredAdminAccess(row.admin_access),
       revision: safeInteger(row.revision, "runtime configuration revision"),
       paymentRevision: safeInteger(row.payment_revision, "payment configuration revision"),
       updatedAt: safeInteger(row.updated_at, "runtime configuration updated time"),
@@ -408,44 +321,25 @@ export class RuntimeSettingsStore {
         intervalSeconds: safeInteger(row.backup_interval_seconds, "backup interval"),
         keepCount: safeInteger(row.backup_keep_count, "backup keep count"),
       },
-      display: {
-        systemName: row.system_name,
-        checkoutNotFoundDetail: row.checkout_not_found_detail ?? null,
-        dashboardChartType: normalizeChartType(row.dashboard_chart_type),
-      },
-      activeProviderAccountKey: activeAccount?.provider_account_key ?? null,
+      display: displaySettings(row),
+      activeProviderAccountKey: row.provider_account_key,
     };
   }
 }
 
-export { API_CLIENT_ID };
-
-function normalizeChartType(value: DashboardChartType | "LINE"): DashboardChartType {
-  return value === "BAR" || value === "CUMULATIVE" ? value : "AREA";
+function displaySettings(
+  row: Pick<ConfigurationRow, "system_name" | "checkout_not_found_detail" | "dashboard_chart_type">,
+): DisplaySettings {
+  const chart = row.dashboard_chart_type;
+  return {
+    systemName: row.system_name,
+    checkoutNotFoundDetail: row.checkout_not_found_detail ?? null,
+    dashboardChartType: chart === "BAR" || chart === "CUMULATIVE" ? chart : "AREA",
+  };
 }
 
 function hasSiteSchema(connection: DatabaseSync): boolean {
   return connection.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sites'").get() !== undefined;
-}
-
-function assertRevision(connection: DatabaseSync, expected: number): void {
-  const row = connection.prepare("SELECT revision FROM runtime_configuration WHERE singleton_key = 1").get() as
-    | { revision: number | bigint }
-    | undefined;
-  if (!row) throw new Error("runtime configuration singleton is missing");
-  const current = safeInteger(row.revision, "runtime configuration revision");
-  if (current !== expected) {
-    throw new SettingsError(
-      "settings_revision_conflict",
-      `settings changed concurrently: expected revision ${expected}, current revision ${current}`,
-    );
-  }
-}
-
-function assertUpdated(changes: bigint | number): void {
-  if (Number(changes) !== 1) {
-    throw new SettingsError("settings_revision_conflict", "settings changed concurrently");
-  }
 }
 
 function safeInteger(value: bigint | number, label: string): number {
@@ -454,16 +348,43 @@ function safeInteger(value: bigint | number, label: string): number {
   return parsed;
 }
 
-function appendSettingsAudit(
-  connection: DatabaseSync,
-  audit: SettingsAuditContext,
-  occurredAt: number,
-  action: string,
-  details: Readonly<Record<string, unknown>>,
-): void {
+interface SettingsUpdate {
+  revision: number;
+  now: number;
+  action: string;
+  values: Partial<Record<(typeof SETTINGS_AUDIT_FIELDS)[number], string | number | null>>;
+  details?: Readonly<Record<string, unknown>>;
+  paymentRevisionChanged?: boolean;
+}
+
+function updateSettings(connection: DatabaseSync, audit: SettingsAuditContext, update: SettingsUpdate): void {
+  const { revision, now, action, values, paymentRevisionChanged } = update;
+  const before = settingsAuditView(connection);
+  const current = safeInteger(before.revision, "runtime configuration revision");
+  if (current !== revision) {
+    throw new SettingsError(
+      "settings_revision_conflict",
+      `settings changed concurrently: expected revision ${revision}, current revision ${current}`,
+    );
+  }
+
+  // Only fixed configuration column names enter SQL. Explicit null clears an optional value.
+  const columns = SETTINGS_AUDIT_FIELDS.filter((column) => Object.hasOwn(values, column));
+  const assignments = columns.map((column) => `${column} = ?`);
+  if (paymentRevisionChanged) assignments.push("payment_revision = payment_revision + 1");
+  const updated = connection.prepare(
+    `UPDATE runtime_configuration
+        SET ${assignments.join(", ")}, revision = revision + 1, updated_at = max(updated_at, ?)
+      WHERE singleton_key = 1 AND revision = ?`,
+  ).run(...columns.map((column) => values[column]!), now, revision);
+  if (Number(updated.changes) !== 1) {
+    throw new SettingsError("settings_revision_conflict", "settings changed concurrently");
+  }
+
+  const changes = auditChanges(before, settingsAuditView(connection), SETTINGS_AUDIT_FIELDS);
   new IdentityTransaction(connection).appendAudit({
-    context: { changes: settingsChanges(connection), siteId: null, siteName: null },
-    occurredAt,
+    context: { changes, siteId: null, siteName: null },
+    occurredAt: now,
     actorType: "ADMIN",
     actorId: audit.actorId,
     action,
@@ -472,6 +393,10 @@ function appendSettingsAudit(
     subjectId: "1",
     requestId: audit.requestId,
     remoteAddressHash: audit.remoteAddressHash,
-    details,
+    details: {
+      revision: revision + 1,
+      ...update.details,
+      ...(paymentRevisionChanged !== undefined ? { payment_revision_changed: paymentRevisionChanged } : {}),
+    },
   });
 }
