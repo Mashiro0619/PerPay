@@ -42,7 +42,6 @@ label.check { flex-direction: row; align-items: flex-start; font-weight: 400; ma
 .order-money { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; margin-top: 8px; }
 .order-money p, .order-meta p { margin-top: 0; }
 .order-money .order-amount { color: #20232b; }
-.order-money .order-amount.is-note { font-size: 14px; font-weight: 600; }
 .order-amount-label { font-size: 13px; font-weight: 600; color: #474e5d; margin-right: 2px; }
 .order-amount-value { font-size: 20px; font-weight: 700; line-height: 1.25; font-variant-numeric: tabular-nums; }
 .order-money .order-amount-sub { font-size: 13px; color: #626978; font-variant-numeric: tabular-nums; }
