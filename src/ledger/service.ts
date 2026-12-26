@@ -192,10 +192,7 @@ export class LedgerIngestService {
         return {
           ...emptyResult("FAILED", reason),
           errorCode: scheduleState.lastErrorCode,
-          retryAfterSeconds: Math.max(
-            1,
-            Math.ceil((scheduleState.cooldownUntil - scheduleNow) / 1_000),
-          ),
+          retryAfterSeconds: retryAfterSeconds(scheduleState, scheduleNow),
           retryable: scheduleState.retryable,
           cooldownActive: true,
         };
@@ -247,19 +244,23 @@ export class LedgerIngestService {
       };
     }
 
-    let pages = 0;
-    let details = 0;
-    let createdEntries = 0;
-    let duplicateEntries = 0;
-    let isolatedDetails = 0;
-    let conflicts = 0;
+    const progress = { ...emptyResult("PARTIAL", reason), ingestRunId: run.ingestRunId };
+    const failed = (errorCode: string, retryable: boolean, fallbackDelay: number | null = null): LedgerScanResult => ({
+      ...progress,
+      status: "FAILED",
+      errorCode,
+      retryable,
+      retryAfterSeconds: retryAfterSeconds(
+        this.#store.getIngestScheduleState(this.#providerAccountKey),
+        safeNow(this.#clock()),
+      ) ?? fallbackDelay,
+    });
     let activeSegment: IngestSegment | null = null;
 
     try {
-      const requestBudget = run.scanKind === "NORMAL"
-        ? this.#maxRequestsPerRun
-        : Math.min(1, this.#maxRequestsPerRun);
-      while (pages < requestBudget) {
+      // Compensation always yields after one request so the normal tail can run.
+      const requestBudget = run.scanKind === "NORMAL" ? this.#maxRequestsPerRun : 1;
+      while (progress.pages < requestBudget) {
         if (signal.aborted) throw abortError();
         activeSegment = this.#store.getNextPendingSegment(run.ingestRunId);
         if (activeSegment === null) {
@@ -273,7 +274,7 @@ export class LedgerIngestService {
           signal,
         };
         const page = await this.#provider.queryPage(request);
-        pages += 1;
+        progress.pages += 1;
         validateSegmentPage(page, activeSegment, run.pageSize);
         const recorded = this.#store.recordSegmentPage({
           ingestRunId: run.ingestRunId,
@@ -282,58 +283,19 @@ export class LedgerIngestService {
           retryIntervalMilliseconds: scanIntervalMilliseconds,
           now: safeNow(this.#clock()),
         });
-        if (recorded.kind === "variant") {
-          return {
-            status: "FAILED",
-            reason,
-            ingestRunId: run.ingestRunId,
-            pages,
-            details,
-            createdEntries,
-            duplicateEntries,
-            isolatedDetails,
-            conflicts,
-            errorCode: "pagination_variant",
-            retryAfterSeconds: retryAfterSeconds(
-              this.#store.getIngestScheduleState(this.#providerAccountKey),
-              safeNow(this.#clock()),
-            ),
-            retryable: true,
-            normalCompleted: false,
-            cooldownActive: false,
-          };
-        }
-        if (recorded.kind === "density_exceeded") {
-          return {
-            status: "FAILED",
-            reason,
-            ingestRunId: run.ingestRunId,
-            pages,
-            details,
-            createdEntries,
-            duplicateEntries,
-            isolatedDetails,
-            conflicts,
-            errorCode: "pagination_density_exceeded",
-            retryAfterSeconds: retryAfterSeconds(
-              this.#store.getIngestScheduleState(this.#providerAccountKey),
-              safeNow(this.#clock()),
-            ),
-            retryable: false,
-            normalCompleted: false,
-            cooldownActive: false,
-          };
-        }
+        if (recorded.kind === "variant") return failed("pagination_variant", true);
+        if (recorded.kind === "density_exceeded") return failed("pagination_density_exceeded", false);
         if (recorded.kind === "split") continue;
 
-        details += page.details.length;
+        progress.details += page.details.length;
         for (const result of recorded.normalized) {
           if (result.kind === "created") {
-            createdEntries += 1;
-            if (result.conflict) conflicts += 1;
-          } else if (result.kind === "duplicate" || result.kind === "archived_duplicate") duplicateEntries += 1;
-          else if (result.kind === "isolated") isolatedDetails += 1;
-          else conflicts += 1;
+            progress.createdEntries += 1;
+            if (result.conflict) progress.conflicts += 1;
+          } else if (result.kind === "duplicate" || result.kind === "archived_duplicate") {
+            progress.duplicateEntries += 1;
+          } else if (result.kind === "isolated") progress.isolatedDetails += 1;
+          else progress.conflicts += 1;
         }
         if (recorded.rootCompleted) {
           const completedAt = safeNow(this.#clock());
@@ -352,15 +314,8 @@ export class LedgerIngestService {
             );
           const continuationPending = compensationPending || normalPending;
           return {
+            ...progress,
             status: continuationPending ? "PARTIAL" : "COMPLETED",
-            reason,
-            ingestRunId: run.ingestRunId,
-            pages,
-            details,
-            createdEntries,
-            duplicateEntries,
-            isolatedDetails,
-            conflicts,
             // A successful compensation pass can need another normal poll,
             // but it does not invalidate the normal coverage already recorded.
             errorCode: continuationPending
@@ -368,11 +323,8 @@ export class LedgerIngestService {
                 ? "normal_continuation"
                 : "compensation_continuation"
               : null,
-            retryAfterSeconds: null,
-            retryable: false,
             normalCompleted: run.scanKind === "NORMAL" && !normalPending,
             ...(normalCursorAfter?.complete ? { normalWindowEnd: parseShanghai(normalCursorAfter.windowEnd) } : {}),
-            cooldownActive: false,
           };
         }
       }
@@ -380,22 +332,10 @@ export class LedgerIngestService {
       this.#store.markIngestBatchYield(run.ingestRunId, safeNow(this.#clock()));
 
       return {
-        status: "PARTIAL",
-        reason,
-        ingestRunId: run.ingestRunId,
-        pages,
-        details,
-        createdEntries,
-        duplicateEntries,
-        isolatedDetails,
-        conflicts,
+        ...progress,
         errorCode: run.scanKind === "NORMAL"
           ? "request_budget_exhausted"
           : "compensation_continuation",
-        retryAfterSeconds: null,
-        retryable: false,
-        normalCompleted: false,
-        cooldownActive: false,
       };
     } catch (error) {
       const aborted = signal.aborted;
@@ -418,8 +358,8 @@ export class LedgerIngestService {
         const errorDetails = {
           reason,
           validation_reason: providerError?.validationReason ?? null,
-          pages,
-          details,
+          pages: progress.pages,
+          details: progress.details,
           ingest_segment_id: activeSegment?.ingestSegmentId ?? null,
           segment_start: activeSegment?.windowStart ?? null,
           segment_end: activeSegment?.windowEnd ?? null,
@@ -467,25 +407,7 @@ export class LedgerIngestService {
         // Preserve the original scan failure; the store's startup integrity
         // checks will surface a failure to persist the diagnostic itself.
       }
-      return {
-        status: "FAILED",
-        reason,
-        ingestRunId: run.ingestRunId,
-        pages,
-        details,
-        createdEntries,
-        duplicateEntries,
-        isolatedDetails,
-        conflicts,
-        errorCode: code,
-        retryAfterSeconds: retryAfterSeconds(
-          this.#store.getIngestScheduleState(this.#providerAccountKey),
-          safeNow(this.#clock()),
-        ) ?? providerError?.retryAfterSeconds ?? null,
-        retryable,
-        normalCompleted: false,
-        cooldownActive: false,
-      };
+      return failed(code, retryable, providerError?.retryAfterSeconds);
     }
   }
 }
@@ -733,10 +655,10 @@ function segmentPageError(page: AccountLogPage | null | undefined, message: stri
     validationReason,
     message,
     signatureVerified,
-    ...(status === undefined ? {} : { status }),
-    ...(traceId === undefined ? {} : { traceId }),
-    ...(rawBody === undefined ? {} : { rawBody }),
-    ...(responseHeaders === undefined ? {} : { responseHeaders }),
+    status,
+    traceId,
+    rawBody,
+    responseHeaders,
   });
 }
 
@@ -804,10 +726,9 @@ function boundedDiagnostic(value: string | null, maximum: number): string | null
 
 function responseDigest(body: string | Uint8Array | null): Record<string, unknown> {
   if (body === null) return {};
-  const bytes = typeof body === "string" ? Buffer.from(body, "utf8") : Buffer.from(body);
   return {
-    response_body_bytes: bytes.byteLength,
-    response_body_sha256: createHash("sha256").update(bytes).digest("hex"),
+    response_body_bytes: Buffer.byteLength(body),
+    response_body_sha256: createHash("sha256").update(body).digest("hex"),
   };
 }
 
