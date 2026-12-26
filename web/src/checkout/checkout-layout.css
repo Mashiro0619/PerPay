@@ -62,164 +62,185 @@
 }
 
 /* Curated WCAG-AA brand accent presets (static selectors — zero inline style). */
-:is(.checkout-qr-dialog, [data-checkout-page]):is(
-  [data-checkout-accent="alipay"],
-  [data-checkout-accent="emerald"],
-  [data-checkout-accent="indigo"],
-  [data-checkout-accent="violet"],
-  [data-checkout-accent="rose"],
-  [data-checkout-accent="amber"]
-) {
-  --primary-foreground: oklch(0.985 0 0);
-  --ring: var(--primary);
-}
-:is(.checkout-qr-dialog, [data-checkout-page])[data-checkout-accent="alipay"] {
+.checkout-qr-dialog[data-checkout-accent="alipay"],
+[data-checkout-page][data-checkout-accent="alipay"] {
   --primary: oklch(0.49 0.17 247);
+  --primary-foreground: oklch(0.985 0 0);
+  --ring: oklch(0.49 0.17 247);
+  --checkout-accent-text: oklch(0.45 0.17 247);
   --checkout-accent-soft: oklch(0.49 0.17 247 / 10%);
   --checkout-accent-border: oklch(0.49 0.17 247 / 28%);
-  --checkout-accent-text: oklch(0.45 0.17 247);
   --checkout-gradient-end: oklch(0.45 0.19 266);
 }
-:is(.checkout-qr-dialog, [data-checkout-page])[data-checkout-accent="emerald"] {
+.checkout-qr-dialog[data-checkout-accent="emerald"],
+[data-checkout-page][data-checkout-accent="emerald"] {
   --primary: oklch(0.44 0.13 160);
+  --primary-foreground: oklch(0.985 0 0);
+  --ring: oklch(0.44 0.13 160);
+  --checkout-accent-text: oklch(0.40 0.13 160);
   --checkout-accent-soft: oklch(0.44 0.13 160 / 10%);
   --checkout-accent-border: oklch(0.44 0.13 160 / 28%);
-  --checkout-accent-text: oklch(0.40 0.13 160);
   --checkout-gradient-end: oklch(0.42 0.14 182);
 }
-:is(.checkout-qr-dialog, [data-checkout-page])[data-checkout-accent="indigo"] {
+.checkout-qr-dialog[data-checkout-accent="indigo"],
+[data-checkout-page][data-checkout-accent="indigo"] {
   --primary: oklch(0.45 0.18 265);
+  --primary-foreground: oklch(0.985 0 0);
+  --ring: oklch(0.45 0.18 265);
+  --checkout-accent-text: oklch(0.42 0.18 265);
   --checkout-accent-soft: oklch(0.45 0.18 265 / 10%);
   --checkout-accent-border: oklch(0.45 0.18 265 / 28%);
-  --checkout-accent-text: oklch(0.42 0.18 265);
   --checkout-gradient-end: oklch(0.46 0.19 292);
 }
-:is(.checkout-qr-dialog, [data-checkout-page])[data-checkout-accent="violet"] {
+.checkout-qr-dialog[data-checkout-accent="violet"],
+[data-checkout-page][data-checkout-accent="violet"] {
   --primary: oklch(0.46 0.19 292);
+  --primary-foreground: oklch(0.985 0 0);
+  --ring: oklch(0.46 0.19 292);
+  --checkout-accent-text: oklch(0.43 0.19 292);
   --checkout-accent-soft: oklch(0.46 0.19 292 / 10%);
   --checkout-accent-border: oklch(0.46 0.19 292 / 28%);
-  --checkout-accent-text: oklch(0.43 0.19 292);
   --checkout-gradient-end: oklch(0.48 0.19 322);
 }
-:is(.checkout-qr-dialog, [data-checkout-page])[data-checkout-accent="rose"] {
+.checkout-qr-dialog[data-checkout-accent="rose"],
+[data-checkout-page][data-checkout-accent="rose"] {
   --primary: oklch(0.48 0.19 14);
+  --primary-foreground: oklch(0.985 0 0);
+  --ring: oklch(0.48 0.19 14);
+  --checkout-accent-text: oklch(0.44 0.19 14);
   --checkout-accent-soft: oklch(0.48 0.19 14 / 10%);
   --checkout-accent-border: oklch(0.48 0.19 14 / 28%);
-  --checkout-accent-text: oklch(0.44 0.19 14);
   --checkout-gradient-end: oklch(0.50 0.18 36);
 }
-:is(.checkout-qr-dialog, [data-checkout-page])[data-checkout-accent="amber"] {
+.checkout-qr-dialog[data-checkout-accent="amber"],
+[data-checkout-page][data-checkout-accent="amber"] {
   --primary: oklch(0.47 0.13 65);
+  --primary-foreground: oklch(0.985 0 0);
+  --ring: oklch(0.47 0.13 65);
+  --checkout-accent-text: oklch(0.43 0.13 65);
   --checkout-accent-soft: oklch(0.47 0.13 65 / 11%);
   --checkout-accent-border: oklch(0.47 0.13 65 / 30%);
-  --checkout-accent-text: oklch(0.43 0.13 65);
   --checkout-gradient-end: oklch(0.44 0.13 42);
 }
-.dark :is(.checkout-qr-dialog, [data-checkout-page]):is(
-  [data-checkout-accent="alipay"],
-  [data-checkout-accent="emerald"],
-  [data-checkout-accent="indigo"],
-  [data-checkout-accent="violet"],
-  [data-checkout-accent="rose"],
-  [data-checkout-accent="amber"]
-) {
-  --primary-foreground: oklch(0.16 0 0);
-  --ring: var(--primary);
-}
-.dark :is(.checkout-qr-dialog, [data-checkout-page])[data-checkout-accent="alipay"] {
+.dark .checkout-qr-dialog[data-checkout-accent="alipay"],
+.dark [data-checkout-page][data-checkout-accent="alipay"] {
   --primary: oklch(0.72 0.15 247);
+  --primary-foreground: oklch(0.16 0 0);
+  --ring: oklch(0.72 0.15 247);
+  --checkout-accent-text: oklch(0.75 0.14 247);
   --checkout-accent-soft: oklch(0.72 0.15 247 / 16%);
   --checkout-accent-border: oklch(0.72 0.15 247 / 36%);
-  --checkout-accent-text: oklch(0.75 0.14 247);
   --checkout-gradient-end: oklch(0.72 0.16 268);
 }
-.dark :is(.checkout-qr-dialog, [data-checkout-page])[data-checkout-accent="emerald"] {
+.dark .checkout-qr-dialog[data-checkout-accent="emerald"],
+.dark [data-checkout-page][data-checkout-accent="emerald"] {
   --primary: oklch(0.75 0.14 160);
+  --primary-foreground: oklch(0.16 0 0);
+  --ring: oklch(0.75 0.14 160);
+  --checkout-accent-text: oklch(0.78 0.14 160);
   --checkout-accent-soft: oklch(0.75 0.14 160 / 16%);
   --checkout-accent-border: oklch(0.75 0.14 160 / 36%);
-  --checkout-accent-text: oklch(0.78 0.14 160);
   --checkout-gradient-end: oklch(0.74 0.14 184);
 }
-.dark :is(.checkout-qr-dialog, [data-checkout-page])[data-checkout-accent="indigo"] {
+.dark .checkout-qr-dialog[data-checkout-accent="indigo"],
+.dark [data-checkout-page][data-checkout-accent="indigo"] {
   --primary: oklch(0.74 0.145 265);
+  --primary-foreground: oklch(0.16 0 0);
+  --ring: oklch(0.74 0.145 265);
+  --checkout-accent-text: oklch(0.77 0.14 265);
   --checkout-accent-soft: oklch(0.74 0.145 265 / 16%);
   --checkout-accent-border: oklch(0.74 0.145 265 / 36%);
-  --checkout-accent-text: oklch(0.77 0.14 265);
   --checkout-gradient-end: oklch(0.74 0.15 292);
 }
-.dark :is(.checkout-qr-dialog, [data-checkout-page])[data-checkout-accent="violet"] {
+.dark .checkout-qr-dialog[data-checkout-accent="violet"],
+.dark [data-checkout-page][data-checkout-accent="violet"] {
   --primary: oklch(0.74 0.15 292);
+  --primary-foreground: oklch(0.16 0 0);
+  --ring: oklch(0.74 0.15 292);
+  --checkout-accent-text: oklch(0.78 0.15 292);
   --checkout-accent-soft: oklch(0.74 0.15 292 / 16%);
   --checkout-accent-border: oklch(0.74 0.15 292 / 36%);
-  --checkout-accent-text: oklch(0.78 0.15 292);
   --checkout-gradient-end: oklch(0.74 0.16 322);
 }
-.dark :is(.checkout-qr-dialog, [data-checkout-page])[data-checkout-accent="rose"] {
+.dark .checkout-qr-dialog[data-checkout-accent="rose"],
+.dark [data-checkout-page][data-checkout-accent="rose"] {
   --primary: oklch(0.74 0.155 14);
+  --primary-foreground: oklch(0.16 0 0);
+  --ring: oklch(0.74 0.155 14);
+  --checkout-accent-text: oklch(0.78 0.15 14);
   --checkout-accent-soft: oklch(0.74 0.155 14 / 16%);
   --checkout-accent-border: oklch(0.74 0.155 14 / 36%);
-  --checkout-accent-text: oklch(0.78 0.15 14);
   --checkout-gradient-end: oklch(0.76 0.15 38);
 }
-.dark :is(.checkout-qr-dialog, [data-checkout-page])[data-checkout-accent="amber"] {
+.dark .checkout-qr-dialog[data-checkout-accent="amber"],
+.dark [data-checkout-page][data-checkout-accent="amber"] {
   --primary: oklch(0.79 0.14 75);
+  --primary-foreground: oklch(0.16 0 0);
+  --ring: oklch(0.79 0.14 75);
+  --checkout-accent-text: oklch(0.82 0.13 75);
   --checkout-accent-soft: oklch(0.79 0.14 75 / 16%);
   --checkout-accent-border: oklch(0.79 0.14 75 / 36%);
-  --checkout-accent-text: oklch(0.82 0.13 75);
   --checkout-gradient-end: oklch(0.76 0.15 52);
 }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme]) :is(.checkout-qr-dialog, [data-checkout-page]):is(
-    [data-checkout-accent="alipay"],
-    [data-checkout-accent="emerald"],
-    [data-checkout-accent="indigo"],
-    [data-checkout-accent="violet"],
-    [data-checkout-accent="rose"],
-    [data-checkout-accent="amber"]
-  ) {
-    --primary-foreground: oklch(0.16 0 0);
-    --ring: var(--primary);
-  }
-  :root:not([data-theme]) :is(.checkout-qr-dialog, [data-checkout-page])[data-checkout-accent="alipay"] {
+  :root:not([data-theme]) .checkout-qr-dialog[data-checkout-accent="alipay"],
+  :root:not([data-theme]) [data-checkout-page][data-checkout-accent="alipay"] {
     --primary: oklch(0.72 0.15 247);
+    --primary-foreground: oklch(0.16 0 0);
+    --ring: oklch(0.72 0.15 247);
+    --checkout-accent-text: oklch(0.76 0.14 247);
     --checkout-accent-soft: oklch(0.72 0.15 247 / 16%);
     --checkout-accent-border: oklch(0.72 0.15 247 / 36%);
-    --checkout-accent-text: oklch(0.76 0.14 247);
     --checkout-gradient-end: oklch(0.70 0.16 266);
   }
-  :root:not([data-theme]) :is(.checkout-qr-dialog, [data-checkout-page])[data-checkout-accent="emerald"] {
+  :root:not([data-theme]) .checkout-qr-dialog[data-checkout-accent="emerald"],
+  :root:not([data-theme]) [data-checkout-page][data-checkout-accent="emerald"] {
     --primary: oklch(0.75 0.14 160);
+    --primary-foreground: oklch(0.16 0 0);
+    --ring: oklch(0.75 0.14 160);
+    --checkout-accent-text: oklch(0.78 0.13 160);
     --checkout-accent-soft: oklch(0.75 0.14 160 / 16%);
     --checkout-accent-border: oklch(0.75 0.14 160 / 36%);
-    --checkout-accent-text: oklch(0.78 0.13 160);
     --checkout-gradient-end: oklch(0.74 0.14 182);
   }
-  :root:not([data-theme]) :is(.checkout-qr-dialog, [data-checkout-page])[data-checkout-accent="indigo"] {
+  :root:not([data-theme]) .checkout-qr-dialog[data-checkout-accent="indigo"],
+  :root:not([data-theme]) [data-checkout-page][data-checkout-accent="indigo"] {
     --primary: oklch(0.74 0.145 265);
+    --primary-foreground: oklch(0.16 0 0);
+    --ring: oklch(0.74 0.145 265);
+    --checkout-accent-text: oklch(0.78 0.14 265);
     --checkout-accent-soft: oklch(0.74 0.145 265 / 16%);
     --checkout-accent-border: oklch(0.74 0.145 265 / 36%);
-    --checkout-accent-text: oklch(0.78 0.14 265);
     --checkout-gradient-end: oklch(0.74 0.15 292);
   }
-  :root:not([data-theme]) :is(.checkout-qr-dialog, [data-checkout-page])[data-checkout-accent="violet"] {
+  :root:not([data-theme]) .checkout-qr-dialog[data-checkout-accent="violet"],
+  :root:not([data-theme]) [data-checkout-page][data-checkout-accent="violet"] {
     --primary: oklch(0.74 0.15 292);
+    --primary-foreground: oklch(0.16 0 0);
+    --ring: oklch(0.74 0.15 292);
+    --checkout-accent-text: oklch(0.78 0.14 292);
     --checkout-accent-soft: oklch(0.74 0.15 292 / 16%);
     --checkout-accent-border: oklch(0.74 0.15 292 / 36%);
-    --checkout-accent-text: oklch(0.78 0.14 292);
     --checkout-gradient-end: oklch(0.74 0.15 322);
   }
-  :root:not([data-theme]) :is(.checkout-qr-dialog, [data-checkout-page])[data-checkout-accent="rose"] {
+  :root:not([data-theme]) .checkout-qr-dialog[data-checkout-accent="rose"],
+  :root:not([data-theme]) [data-checkout-page][data-checkout-accent="rose"] {
     --primary: oklch(0.74 0.155 14);
+    --primary-foreground: oklch(0.16 0 0);
+    --ring: oklch(0.74 0.155 14);
+    --checkout-accent-text: oklch(0.78 0.145 14);
     --checkout-accent-soft: oklch(0.74 0.155 14 / 16%);
     --checkout-accent-border: oklch(0.74 0.155 14 / 36%);
-    --checkout-accent-text: oklch(0.78 0.145 14);
     --checkout-gradient-end: oklch(0.75 0.15 40);
   }
-  :root:not([data-theme]) :is(.checkout-qr-dialog, [data-checkout-page])[data-checkout-accent="amber"] {
+  :root:not([data-theme]) .checkout-qr-dialog[data-checkout-accent="amber"],
+  :root:not([data-theme]) [data-checkout-page][data-checkout-accent="amber"] {
     --primary: oklch(0.79 0.14 75);
+    --primary-foreground: oklch(0.16 0 0);
+    --ring: oklch(0.79 0.14 75);
+    --checkout-accent-text: oklch(0.82 0.13 75);
     --checkout-accent-soft: oklch(0.79 0.14 75 / 16%);
     --checkout-accent-border: oklch(0.79 0.14 75 / 36%);
-    --checkout-accent-text: oklch(0.82 0.13 75);
     --checkout-gradient-end: oklch(0.76 0.15 52);
   }
 }
