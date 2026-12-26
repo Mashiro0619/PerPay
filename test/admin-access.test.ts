@@ -63,6 +63,15 @@ describe("administrator IP allowlist", () => {
       false,
     );
   });
+  it("never reuses a cached allowlist for a malformed entry containing its separator", () => {
+    const cidrs = ["192.0.2.10", "192.0.2.20"];
+    const malformed = { enabled: true, cidrs: [cidrs.join("\0")] };
+    assert.equal(adminAccessSchema.safeParse(malformed).success, false);
+    createAdminAccessPolicy(cidrs);
+    assert.equal(adminAccessSchema.safeParse(malformed).success, false);
+    assert.throws(() => createAdminAccessPolicy(malformed.cidrs), /invalid address/);
+  });
+
   for (const proxied of [false, true])
     it("enforces routes and prevents lockout: proxy=" + proxied, async () => {
       const directory = mkdtempSync(join(tmpdir(), "perpay-allowlist-"));

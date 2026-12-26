@@ -1,100 +1,32 @@
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
+
+import { statementFor } from "../database/statement.ts";
 import { createIpPolicy } from "../infrastructure/network/ip-policy.ts";
-export const adminAccessSchema = z
-  .object({
+
+function accessSchema(mode: "input" | "stored" | "recovery") {
+  return z.strictObject({
     enabled: z.boolean(),
     cidrs: z.array(z.string().trim().min(1)).max(100),
-  })
-  .strict()
-  .superRefine((value, context) => {
-    if (Buffer.byteLength(value.cidrs.join("\n"), "utf8") > 8192)
-      context.addIssue({
-        code: "custom",
-        path: ["cidrs"],
-        message: "白名单内容不能超过 8 KB",
-      });
-    try {
-      createAdminAccessPolicy(value.cidrs);
-    } catch {
-      context.addIssue({
-        code: "custom",
-        path: ["cidrs"],
-        message: "请输入有效的 IP 或网段（例如 192.0.2.10 或 192.0.2.0/24），不支持放行全部地址",
-      });
-    }
-    if (value.enabled && value.cidrs.length === 0)
-      context.addIssue({
-        code: "custom",
-        path: ["cidrs"],
-        message: "启用时至少需要一条规则",
-      });
-  });
+  }).superRefine(({ enabled, cidrs }, context) => {
+    const invalid = (message: string) => context.addIssue({ code: "custom", path: ["cidrs"], message });
+    if (Buffer.byteLength(cidrs.join("\n")) > 8192) invalid("白名单内容不能超过 8 KB");
 
-const storedAdminAccessSchema = z
-  .object({
-    enabled: z.boolean(),
-    cidrs: z.array(z.string().trim().min(1)).max(100),
-  })
-  .strict()
-  .superRefine((value, context) => {
-    if (Buffer.byteLength(value.cidrs.join("\n"), "utf8") > 8192) {
-      context.addIssue({
-        code: "custom",
-        path: ["cidrs"],
-        message: "白名单内容不能超过 8 KB",
-      });
-    }
+    // Disabled legacy rules and offline recovery only require valid CIDR syntax.
     try {
-      // Enabled allowlists must satisfy current strict wildcard restrictions,
-      // while disabled legacy rules stored by older versions only require valid
-      // IP/CIDR syntax so database upgrades and backups are never blocked.
-      if (value.enabled) {
-        createAdminAccessPolicy(value.cidrs);
-      } else {
-        createIpPolicy(value.cidrs, true, false);
-      }
+      if (mode === "input" || (mode === "stored" && enabled)) createAdminAccessPolicy(cidrs);
+      else createIpPolicy(cidrs, true, false);
     } catch {
-      context.addIssue({
-        code: "custom",
-        path: ["cidrs"],
-        message: "请输入有效的 IP 或网段（例如 192.0.2.10 或 192.0.2.0/24），不支持放行全部地址",
-      });
+      const message = "请输入有效的 IP 或网段（例如 192.0.2.10 或 192.0.2.0/24）";
+      invalid(mode === "recovery" ? message : message + "，不支持放行全部地址");
     }
-    if (value.enabled && value.cidrs.length === 0) {
-      context.addIssue({
-        code: "custom",
-        path: ["cidrs"],
-        message: "启用时至少需要一条规则",
-      });
-    }
+    if (mode !== "recovery" && enabled && cidrs.length === 0) invalid("启用时至少需要一条规则");
   });
+}
 
-const recoverableAdminAccessSchema = z
-  .object({
-    enabled: z.boolean(),
-    cidrs: z.array(z.string().trim().min(1)).max(100),
-  })
-  .strict()
-  .superRefine((value, context) => {
-    if (Buffer.byteLength(value.cidrs.join("\n"), "utf8") > 8192) {
-      context.addIssue({
-        code: "custom",
-        path: ["cidrs"],
-        message: "白名单内容不能超过 8 KB",
-      });
-    }
-    try {
-      createIpPolicy(value.cidrs, true, false);
-    } catch {
-      context.addIssue({
-        code: "custom",
-        path: ["cidrs"],
-        message: "请输入有效的 IP 或网段（例如 192.0.2.10 或 192.0.2.0/24）",
-      });
-    }
-  });
-
+const storedAdminAccessSchema = accessSchema("stored");
+const recoverableAdminAccessSchema = accessSchema("recovery");
+export const adminAccessSchema = accessSchema("input");
 export const adminAccessInputSchema = adminAccessSchema.safeExtend({
   revision: z.number().int().nonnegative(),
 });
@@ -102,25 +34,21 @@ export type AdminAccess = z.infer<typeof adminAccessSchema>;
 export type AdminAccessInput = z.infer<typeof adminAccessInputSchema>;
 
 let cachedRawAccess: { raw: string; value: AdminAccess } | null = null;
-let cachedPolicy: { key: string; policy: ReturnType<typeof createIpPolicy> } | null = null;
+let cachedPolicy: ReturnType<typeof createIpPolicy> | undefined;
+const getAccess = statementFor("SELECT admin_access FROM runtime_configuration WHERE singleton_key = 1");
 
 function storedAccessJson(connection: DatabaseSync): string {
-  const row = connection
-    .prepare(
-      "SELECT admin_access FROM runtime_configuration WHERE singleton_key = 1",
-    )
-    .get() as { admin_access: string } | undefined;
+  const row = getAccess(connection).get() as { admin_access: string } | undefined;
   if (!row) throw new Error("runtime configuration singleton is missing");
   return row.admin_access;
 }
 
 export function parseStoredAdminAccess(raw: string): AdminAccess {
-  if (cachedRawAccess?.raw === raw) {
-    return { enabled: cachedRawAccess.value.enabled, cidrs: [...cachedRawAccess.value.cidrs] };
+  if (cachedRawAccess?.raw !== raw) {
+    cachedRawAccess = { raw, value: storedAdminAccessSchema.parse(JSON.parse(raw)) };
   }
-  const parsed = storedAdminAccessSchema.parse(JSON.parse(raw));
-  cachedRawAccess = { raw, value: { enabled: parsed.enabled, cidrs: [...parsed.cidrs] } };
-  return parsed;
+  const { enabled, cidrs } = cachedRawAccess.value;
+  return { enabled, cidrs: [...cidrs] };
 }
 
 export function readAdminAccess(connection: DatabaseSync): AdminAccess {
@@ -133,9 +61,16 @@ export function readRecoverableAdminAccess(connection: DatabaseSync): AdminAcces
 }
 
 export function createAdminAccessPolicy(cidrs: readonly string[]) {
-  const key = cidrs.join("\0");
-  if (cachedPolicy?.key === key) return cachedPolicy.policy;
-  const policy = createIpPolicy(cidrs, true);
-  cachedPolicy = { key, policy };
-  return policy;
+  if (!cachedPolicy || !sameRules(cachedPolicy.cidrs, cidrs)) {
+    cachedPolicy = createIpPolicy(cidrs, true);
+  }
+  return cachedPolicy;
+}
+
+function sameRules(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
 }
