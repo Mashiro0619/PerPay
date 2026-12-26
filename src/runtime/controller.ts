@@ -46,25 +46,14 @@ import { isProductionProvider, type InstanceRuntimeSettingsSnapshot } from "../s
 import { SettingsError } from "../settings/store.ts";
 import type { ActivityRecorder } from "../audit/activity.ts";
 import { createAuditContext, currentAuditContext, runWithAuditContext } from "../audit/context.ts";
+import {
+  disabledLedgerHealth, disabledReconciliationHealth, disabledWebhookHealth, paymentRuntimeStatus,
+  type AccountRuntimeHealth, type PaymentRuntimeStatus, type RevisionedLedgerHealth, type RevisionedReconciliationHealth,
+} from "./health.ts";
 
-export interface RevisionedLedgerHealth extends LedgerSchedulerHealth {
-  readonly enabled: boolean;
-  readonly paymentRevision: number | null;
-}
-
-export interface RevisionedReconciliationHealth extends ReconciliationSchedulerHealth {
-  readonly enabled: boolean;
-  readonly paymentRevision: number | null;
-}
-
-export interface PaymentRuntimeStatus {
-  readonly configured: boolean;
-  readonly transitioning: boolean;
-  readonly paymentRevision: number;
-  readonly activeProviderAccountKey: string | null;
-  readonly scanIntervalMilliseconds: number | null;
-  readonly maximumSuccessAgeMilliseconds: number | null;
-}
+export type {
+  AccountRuntimeHealth, PaymentRuntimeStatus, RevisionedLedgerHealth, RevisionedReconciliationHealth,
+} from "./health.ts";
 
 interface RuntimeControllerOptions {
   readonly epay?: EpayStore;
@@ -85,37 +74,6 @@ interface AccountWorker {
   readonly scheduler: LedgerIngestScheduler;
   readonly manualScanner: LedgerManualScanner;
 }
-
-export interface AccountRuntimeHealth {
-  readonly state: string;
-  readonly lastSuccessAt: number | null;
-  readonly lastErrorCode: string | null;
-  readonly collectionReady: boolean;
-}
-
-const disabledLedgerHealth: RevisionedLedgerHealth = Object.freeze({
-  enabled: false,
-  paymentRevision: null,
-  state: "idle",
-  inFlight: false,
-  lastAttemptAt: null,
-  lastSuccessAt: null,
-  lastErrorCode: null,
-  consecutiveFailures: 0,
-});
-
-const disabledReconciliationHealth: RevisionedReconciliationHealth = Object.freeze({
-  enabled: false,
-  paymentRevision: null,
-  state: "idle",
-  inFlight: false,
-  lastAttemptAt: null,
-  lastSuccessAt: null,
-  lastErrorCode: null,
-  consecutiveFailures: 0,
-  pendingOrders: 0,
-  continuationPending: false,
-});
 
 const MAX_QUEUED_MANUAL_WEBHOOK_RETRIES = 200;
 
@@ -290,21 +248,8 @@ export class RuntimeController {
   }
 
   status(): PaymentRuntimeStatus {
-    const snapshot = this.#snapshot;
-    const accounts = this.#accounts();
-    const primaryAccount =
-      accounts.find(account => account.enabled && account.configured && isProductionProvider(account.provider))
-      ?? accounts.find(account => isProductionProvider(account.provider))
-      ?? null;
-    const provider = primaryAccount?.provider ?? null;
-    return Object.freeze({
-      configured: accounts.some(account => account.environment === "PRODUCTION" && account.configured && account.enabled && isProductionProvider(account.provider)),
-      transitioning: this.#transitioning,
-      paymentRevision: snapshot?.paymentRevision ?? 0,
-      activeProviderAccountKey: primaryAccount?.providerAccountKey ?? null,
-      scanIntervalMilliseconds: provider?.scanIntervalMilliseconds ?? null,
-      maximumSuccessAgeMilliseconds: provider?.maximumSuccessAgeMilliseconds ?? null,
-    });
+    const revision = this.#snapshot?.paymentRevision ?? 0;
+    return paymentRuntimeStatus(this.#accounts(), revision, this.#transitioning);
   }
 
   ledgerHealth(): RevisionedLedgerHealth {
@@ -376,13 +321,7 @@ export class RuntimeController {
     if (this.#webhookScheduler) return this.#webhookScheduler.health();
     const counts = this.#webhooks.counts();
     return Object.freeze({
-      enabled: false,
-      state: "idle",
-      inFlight: false,
-      lastAttemptAt: null,
-      lastSuccessAt: null,
-      lastErrorCode: null,
-      consecutiveFailures: 0,
+      ...disabledWebhookHealth,
       pendingDeliveries: counts.pending,
       deadLetters: counts.dead,
     });

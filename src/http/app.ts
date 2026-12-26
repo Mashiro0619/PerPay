@@ -2,7 +2,7 @@ import { assertSiteOrder, assertSiteResource, assertSiteLedger, SITE_ADMIN_ROUTE
 import { AlipayAccountError, alipayAccountIdSchema, createAlipayAccountInputSchema, updateAlipayAccountInputSchema, type AlipayAccountView } from "../alipay-accounts/model.ts";
 import type { AlipayAccountService } from "../alipay-accounts/service.ts";
 import { siteOverview, warmSiteOverviewIndexes } from "./site-overview.ts";
-import { instanceDisplayInputSchema, isProductionProvider } from "../settings/model.ts";
+import { instanceDisplayInputSchema } from "../settings/model.ts";
 import { SiteError, type SiteStore } from "../sites/store.ts";
 import { registerEpayRoutes } from "../epay/http.ts";
 import { EpayProtocolError } from "../epay/protocol.ts";
@@ -124,11 +124,10 @@ import {
   verifyApiRequestSignature,
   type ApiRequestAuthentication,
 } from "../security/api-signature.ts";
-import type {
-  PaymentRuntimeStatus,
-  RevisionedLedgerHealth,
-  RevisionedReconciliationHealth,
-} from "../runtime/index.ts";
+import {
+  disabledLedgerHealth, disabledReconciliationHealth, disabledWebhookHealth, paymentRuntimeStatus,
+  type AccountRuntimeHealth, type PaymentRuntimeStatus, type RevisionedLedgerHealth, type RevisionedReconciliationHealth,
+} from "../runtime/health.ts";
 import {
   advancedSettingsInputSchema,
   backupSettingsInputSchema,
@@ -274,8 +273,8 @@ export interface AppDependencies {
   readonly maintenance?: MaintenanceController | undefined;
   readonly activity?: ActivityRecorder | undefined;
   readonly alipayAccounts?: AlipayAccountService | undefined;
-  readonly accountHealth?: ((accountId: string) => { state: string; lastSuccessAt: number | null; lastErrorCode: string | null; collectionReady: boolean }) | undefined;
-  readonly accountHealthMap?: (() => ReadonlyMap<string, { state: string; lastSuccessAt: number | null; lastErrorCode: string | null; collectionReady: boolean }>) | undefined;
+  readonly accountHealth?: ((accountId: string) => AccountRuntimeHealth) | undefined;
+  readonly accountHealthMap?: (() => ReadonlyMap<string, AccountRuntimeHealth>) | undefined;
   readonly sites?: SiteStore | undefined;
   readonly checkoutThemes?: CheckoutThemeStore | undefined;
   readonly config: AppConfig;
@@ -322,44 +321,8 @@ export interface AppDependencies {
   readonly onOrderAvailable?: ((orderId: string) => void) | undefined;
 }
 
-const disabledLedgerHealth = Object.freeze({
-  enabled: false,
-  paymentRevision: null,
-  state: "idle" as const,
-  inFlight: false,
-  lastAttemptAt: null,
-  lastSuccessAt: null,
-  lastErrorCode: null,
-  consecutiveFailures: 0,
-});
-
 // Static build assets are shared across app instances and in-process restores.
 const adminFrontend = loadAdminFrontend();
-
-const disabledReconciliationHealth = Object.freeze({
-  enabled: false,
-  paymentRevision: null,
-  state: "idle" as const,
-  inFlight: false,
-  lastAttemptAt: null,
-  lastSuccessAt: null,
-  lastErrorCode: null,
-  consecutiveFailures: 0,
-  pendingOrders: 0,
-  continuationPending: false,
-});
-
-const disabledWebhookHealth: WebhookSchedulerHealth = Object.freeze({
-  enabled: false,
-  state: "idle" as const,
-  inFlight: false,
-  lastAttemptAt: null,
-  lastSuccessAt: null,
-  lastErrorCode: null,
-  consecutiveFailures: 0,
-  pendingDeliveries: 0,
-  deadLetters: 0,
-});
 
 const disabledBackupHealth = Object.freeze({
   enabled: false,
@@ -639,30 +602,16 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       probeOperations.clear();
       return context.json({ status: "not_ready", code: "system_not_ready" }, 503);
     }
-    const runtime = currentRuntimeStatus(dependencies);
-    const ledger = currentLedgerHealth(dependencies, runtime);
-    const reconciliation = currentReconciliationHealth(dependencies, runtime);
-    const webhook = dependencies.webhookHealth?.() ?? disabledWebhookHealth;
-    const collection = collectionFreshness(dependencies, runtime, ledger);
-    const confirmation = confirmationFreshness(dependencies, runtime, reconciliation);
+    const snapshot = backgroundSnapshot(dependencies);
+    const { runtime } = snapshot;
     const operations = probeOperations.read(JSON.stringify([
       runtime.activeProviderAccountKey, runtime.paymentRevision, runtime.transitioning,
       dependencies.settings?.status().revision ?? null,
     ]), () => operationalSummaries(dependencies, true, false));
-    const configured = dependencies.identity.isInitialized() && runtime.configured;
-    const ready = configured && !runtime.transitioning &&
-      collection.ready && confirmation.ready;
-    const degraded = ready && (
-      isBackgroundHealthDegraded(ledger, collection.ready) ||
-      isBackgroundHealthDegraded(reconciliation) ||
-      (webhook.lastErrorCode !== "webhook_delivery_failed" && isBackgroundHealthDegraded(webhook)) ||
-      operations.unavailable ||
-      (operations.conflicts?.open ?? 0) > 0 ||
-      (operations.exceptions?.open ?? 0) > 0
-    );
+    const { status, ready, configured } = paymentReadiness(dependencies, snapshot, operations, database.ok);
     return context.json(
       {
-        status: ready ? (degraded ? "degraded" : "ready") : "not_ready",
+        status,
         code: ready ? null : !configured ? "system_not_configured" : "reconciliation_not_ready",
       },
       ready ? 200 : 503,
@@ -1049,7 +998,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   });
 
   app.get("/api/admin/v1/system/status", adminSession, async (context) =>
-    context.json({ data: await systemStatus(dependencies, true) }),
+    context.json({ data: await adminSystemStatus(dependencies) }),
   );
 
   app.get("/api/admin/v1/system/backups", adminSession, async (context) => {
@@ -1814,7 +1763,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     };
     const accountView = (
       account: AlipayAccountView,
-      healthById?: ReadonlyMap<string, { state: string; lastSuccessAt: number | null; lastErrorCode: string | null; collectionReady: boolean }>,
+      healthById?: ReadonlyMap<string, AccountRuntimeHealth>,
     ) => serializeAlipayAccount(account, dependencies, healthById);
     app.get("/api/admin/v1/alipay-accounts", adminSession, context => {
       const healthById = dependencies.accountHealthMap?.();
@@ -3347,30 +3296,20 @@ function currentLedgerHealth(
   dependencies: AppDependencies,
   runtime: PaymentRuntimeStatus,
 ): RevisionedLedgerHealth {
-  if (dependencies.ledgerHealth) {
-    const health = dependencies.ledgerHealth();
-    return {
-      ...health,
-      paymentRevision:
-        health.paymentRevision ?? runtime.paymentRevision,
-    };
-  }
-  return disabledLedgerHealth;
+  const health = dependencies.ledgerHealth?.();
+  return health
+    ? { ...health, paymentRevision: health.paymentRevision ?? runtime.paymentRevision }
+    : disabledLedgerHealth;
 }
 
 function currentReconciliationHealth(
   dependencies: AppDependencies,
   runtime: PaymentRuntimeStatus,
 ): RevisionedReconciliationHealth {
-  if (dependencies.reconciliationHealth) {
-    const health = dependencies.reconciliationHealth();
-    return {
-      ...health,
-      paymentRevision:
-        health.paymentRevision ?? runtime.paymentRevision,
-    };
-  }
-  return disabledReconciliationHealth;
+  const health = dependencies.reconciliationHealth?.();
+  return health
+    ? { ...health, paymentRevision: health.paymentRevision ?? runtime.paymentRevision }
+    : disabledReconciliationHealth;
 }
 
 function currentRuntimeStatus(dependencies: AppDependencies): PaymentRuntimeStatus {
@@ -3379,19 +3318,7 @@ function currentRuntimeStatus(dependencies: AppDependencies): PaymentRuntimeStat
   const accounts = dependencies.alipayAccounts?.store().snapshots()
     ?? dependencies.settings?.accountService()?.store().snapshots()
     ?? [];
-  const primaryAccount =
-    accounts.find(account => account.enabled && account.configured && isProductionProvider(account.provider))
-    ?? accounts.find(account => isProductionProvider(account.provider))
-    ?? null;
-  const provider = primaryAccount?.provider ?? null;
-  return {
-    configured: accounts.some(account => account.environment === "PRODUCTION" && account.configured && account.enabled && isProductionProvider(account.provider)),
-    transitioning: false,
-    paymentRevision: snapshot?.paymentRevision ?? 0,
-    activeProviderAccountKey: primaryAccount?.providerAccountKey ?? null,
-    scanIntervalMilliseconds: provider?.scanIntervalMilliseconds ?? null,
-    maximumSuccessAgeMilliseconds: provider?.maximumSuccessAgeMilliseconds ?? null,
-  };
+  return paymentRuntimeStatus(accounts, snapshot?.paymentRevision ?? 0, false);
 }
 
 interface OperationalSummaries {
@@ -3494,7 +3421,7 @@ function operationalSummaries(
 function serializeAlipayAccount(
   account: AlipayAccountView,
   dependencies: AppDependencies,
-  healthById?: ReadonlyMap<string, { state: string; lastSuccessAt: number | null; lastErrorCode: string | null; collectionReady: boolean }>,
+  healthById?: ReadonlyMap<string, AccountRuntimeHealth>,
 ) {
   const health = healthById?.get(account.id) ?? dependencies.accountHealth?.(account.id);
   return { ...account, ...(health ? { health: { state: health.state, last_success_at: nullableIsoTime(health.lastSuccessAt), last_error_code: health.lastErrorCode, collection_ready: health.collectionReady }, manual_scan: dependencies.ledgerManualScan?.(account.id) } : {}) };
@@ -3516,7 +3443,41 @@ function readUnpaidOrdersCount(database: AppDatabase, databaseOk: boolean, now: 
   }
 }
 
-async function systemStatus(dependencies: AppDependencies, administrator = false) {
+function backgroundSnapshot(dependencies: AppDependencies, includeAccounts = false) {
+  const runtime = currentRuntimeStatus(dependencies);
+  const ledger = currentLedgerHealth(dependencies, runtime);
+  const reconciliation = currentReconciliationHealth(dependencies, runtime);
+  const webhook = dependencies.webhookHealth?.() ?? disabledWebhookHealth;
+  const accountHealthById = includeAccounts ? dependencies.accountHealthMap?.() : undefined;
+  const collection = collectionFreshness(dependencies, runtime, ledger, accountHealthById);
+  const confirmation = confirmationFreshness(dependencies, runtime, reconciliation);
+  return { runtime, ledger, reconciliation, webhook, accountHealthById, collection, confirmation };
+}
+
+function paymentReadiness(
+  dependencies: AppDependencies,
+  snapshot: ReturnType<typeof backgroundSnapshot>,
+  operations: OperationalSummaries,
+  databaseOk: boolean,
+  backup?: { readonly enabled: boolean; readonly ok: boolean },
+) {
+  const { runtime, ledger, reconciliation, webhook, collection, confirmation } = snapshot;
+  const initialized = dependencies.identity.isInitialized();
+  const configured = initialized && runtime.configured;
+  const ready = databaseOk && configured && !runtime.transitioning && collection.ready && confirmation.ready;
+  const degraded = ready && (
+    isBackgroundHealthDegraded(ledger, collection.ready) ||
+    isBackgroundHealthDegraded(reconciliation) ||
+    (webhook.lastErrorCode !== "webhook_delivery_failed" && isBackgroundHealthDegraded(webhook)) ||
+    (backup?.enabled && !backup.ok) ||
+    operations.unavailable ||
+    (operations.conflicts?.open ?? 0) > 0 ||
+    (operations.exceptions?.open ?? 0) > 0
+  );
+  return { initialized, configured, ready, status: ready ? (degraded ? "degraded" : "ready") : "not_ready" };
+}
+
+async function adminSystemStatus(dependencies: AppDependencies) {
   const database = dependencies.database.health();
   if (database.ok) {
     try {
@@ -3526,13 +3487,8 @@ async function systemStatus(dependencies: AppDependencies, administrator = false
     }
   }
   // Warming yields between slices. Capture all live counts after the last yield.
-  const runtime = currentRuntimeStatus(dependencies);
-  const ledger = currentLedgerHealth(dependencies, runtime);
-  const reconciliation = currentReconciliationHealth(dependencies, runtime);
-  const webhook = dependencies.webhookHealth?.() ?? disabledWebhookHealth;
-  const accountHealthById = dependencies.accountHealthMap?.();
-  const collection = collectionFreshness(dependencies, runtime, ledger, accountHealthById);
-  const confirmation = confirmationFreshness(dependencies, runtime, reconciliation);
+  const snapshot = backgroundSnapshot(dependencies, true);
+  const { runtime, ledger, reconciliation, webhook, accountHealthById, collection, confirmation } = snapshot;
   const operations = operationalSummaries(dependencies, database.ok);
   const unpaidOrders = readUnpaidOrdersCount(
     dependencies.database,
@@ -3555,27 +3511,16 @@ async function systemStatus(dependencies: AppDependencies, administrator = false
         })()
       : undefined;
   // Capture diagnostics with the same synchronous runtime snapshot before awaiting backup I/O.
-  const diagnostics = administrator ? ledgerDiagnostics(dependencies, runtime, ledger) : undefined;
-  const manualScan = administrator ? currentLedgerManualScan(dependencies, database.ok) : undefined;
+  const diagnostics = ledgerDiagnostics(dependencies, runtime, ledger);
+  const manualScan = currentLedgerManualScan(dependencies, database.ok);
   const backup = await currentBackupHealth(dependencies);
-  const configured = dependencies.identity.isInitialized() && runtime.configured;
-  const ready = database.ok && configured && !runtime.transitioning &&
-    collection.ready && confirmation.ready;
-  const degraded = ready && (
-    isBackgroundHealthDegraded(ledger, collection.ready) ||
-    isBackgroundHealthDegraded(reconciliation) ||
-    (webhook.lastErrorCode !== "webhook_delivery_failed" && isBackgroundHealthDegraded(webhook)) ||
-    (backup.enabled && !backup.ok) ||
-    operations.unavailable ||
-    (operations.conflicts?.open ?? 0) > 0 ||
-    (operations.exceptions?.open ?? 0) > 0
-  );
+  const { status, initialized, configured } = paymentReadiness(dependencies, snapshot, operations, database.ok, backup);
   return {
-    status: ready ? (degraded ? "degraded" : "ready") : "not_ready",
+    status,
     version: APP_VERSION,
     instance_id: dependencies.database.instanceId(),
-    ...(administrator ? { public_origin: dependencies.config.publicOrigin } : {}),
-    initialized: dependencies.identity.isInitialized(),
+    public_origin: dependencies.config.publicOrigin,
+    initialized,
     configured,
     settings_revision: dependencies.settings?.status().revision ?? null,
     payment_revision: runtime.paymentRevision,
@@ -3583,8 +3528,8 @@ async function systemStatus(dependencies: AppDependencies, administrator = false
     database,
     ledger: {
       ...serializeLedgerHealth(ledger, collection),
-      ...(diagnostics ? { diagnostics } : {}),
-      ...(manualScan ? { manual_scan: manualScan } : {}),
+      diagnostics,
+      manual_scan: manualScan,
       conflicts: serializeLedgerConflictSummary(operations.conflicts),
     },
     reconciliation: {
@@ -3594,7 +3539,9 @@ async function systemStatus(dependencies: AppDependencies, administrator = false
     webhook: serializeWebhookHealth(webhook, webhookStatusCounts),
     work_items: operations.workItems,
     ...(dependencies.settings ? { backup_policy: dependencies.settings.publicView().backup } : {}),
-    ...(administrator && dependencies.alipayAccounts ? { alipay_accounts: dependencies.alipayAccounts.list().map(account => serializeAlipayAccount(account, dependencies, accountHealthById)) } : {}),
+    ...(dependencies.alipayAccounts ? {
+      alipay_accounts: dependencies.alipayAccounts.list().map(account => serializeAlipayAccount(account, dependencies, accountHealthById)),
+    } : {}),
     backup,
   };
 }
@@ -3687,18 +3634,42 @@ async function currentBackupHealth(dependencies: AppDependencies) {
   }
 }
 
-interface CollectionFreshness {
+interface SchedulerFreshness {
   readonly ready: boolean;
   readonly lastSuccessAgeMilliseconds: number | null;
   readonly maximumSuccessAgeMilliseconds: number | null;
+}
+
+function schedulerFreshness(
+  dependencies: AppDependencies,
+  runtime: PaymentRuntimeStatus,
+  health: RevisionedLedgerHealth | RevisionedReconciliationHealth,
+  applicable: boolean,
+): SchedulerFreshness {
+  const { maximumSuccessAgeMilliseconds } = runtime;
+  let age: number | null = null;
+  if (
+    applicable && !runtime.transitioning && maximumSuccessAgeMilliseconds !== null &&
+    health.enabled && health.lastSuccessAt !== null
+  ) {
+    const now = dependencies.clock?.() ?? Date.now();
+    const elapsed = now - health.lastSuccessAt;
+    if (Number.isSafeInteger(now) && now >= 0 && Number.isSafeInteger(elapsed) && elapsed >= 0) age = elapsed;
+  }
+  return {
+    ready: health.state !== "stopped" && age !== null &&
+      maximumSuccessAgeMilliseconds !== null && age <= maximumSuccessAgeMilliseconds,
+    lastSuccessAgeMilliseconds: age,
+    maximumSuccessAgeMilliseconds,
+  };
 }
 
 function collectionFreshness(
   dependencies: AppDependencies,
   runtime: PaymentRuntimeStatus,
   health: RevisionedLedgerHealth,
-  accountHealthById?: ReadonlyMap<string, { state: string; lastSuccessAt: number | null; lastErrorCode: string | null; collectionReady: boolean }>,
-): CollectionFreshness {
+  accountHealthById?: ReadonlyMap<string, AccountRuntimeHealth>,
+): SchedulerFreshness {
   const maximumSuccessAgeMilliseconds = runtime.maximumSuccessAgeMilliseconds;
   if (dependencies.accountHealth && dependencies.alipayAccounts) {
     const resolvedMap = accountHealthById ?? dependencies.accountHealthMap?.();
@@ -3708,88 +3679,19 @@ function collectionFreshness(
     const age = health.lastSuccessAt === null ? null : (dependencies.clock?.() ?? Date.now()) - health.lastSuccessAt;
     return { ready, lastSuccessAgeMilliseconds: age !== null && age >= 0 ? age : null, maximumSuccessAgeMilliseconds };
   }
-  if (
-    !runtime.configured ||
-    runtime.transitioning ||
-    maximumSuccessAgeMilliseconds === null ||
-    !health.enabled ||
-    health.paymentRevision !== runtime.paymentRevision
-  ) {
-    return {
-      ready: false,
-      lastSuccessAgeMilliseconds: null,
-      maximumSuccessAgeMilliseconds,
-    };
-  }
-  if (health.lastSuccessAt === null) {
-    return {
-      ready: false,
-      lastSuccessAgeMilliseconds: null,
-      maximumSuccessAgeMilliseconds,
-    };
-  }
-  const now = dependencies.clock?.() ?? Date.now();
-  if (!Number.isSafeInteger(now) || now < 0) {
-    return {
-      ready: false,
-      lastSuccessAgeMilliseconds: null,
-      maximumSuccessAgeMilliseconds,
-    };
-  }
-  const successAge = now - health.lastSuccessAt;
-  const validAge = Number.isSafeInteger(successAge) && successAge >= 0;
-  return {
-    ready:
-      health.state !== "stopped" &&
-      validAge &&
-      successAge <= maximumSuccessAgeMilliseconds,
-    lastSuccessAgeMilliseconds: validAge ? successAge : null,
-    maximumSuccessAgeMilliseconds,
-  };
-}
-
-interface ConfirmationFreshness {
-  readonly ready: boolean;
-  readonly lastSuccessAgeMilliseconds: number | null;
-  readonly maximumSuccessAgeMilliseconds: number | null;
+  const current = runtime.configured && health.paymentRevision === runtime.paymentRevision;
+  return schedulerFreshness(dependencies, runtime, health, current);
 }
 
 function confirmationFreshness(
   dependencies: AppDependencies,
   runtime: PaymentRuntimeStatus,
   health: RevisionedReconciliationHealth,
-): ConfirmationFreshness {
-  const maximumSuccessAgeMilliseconds = runtime.maximumSuccessAgeMilliseconds;
-  if (
-    (!dependencies.accountHealth && !runtime.configured) ||
-    runtime.transitioning ||
-    maximumSuccessAgeMilliseconds === null ||
-    !health.enabled ||
-    (!dependencies.accountHealth && health.paymentRevision !== runtime.paymentRevision) ||
-    health.state === "stopped" ||
-    health.lastSuccessAt === null
-  ) {
-    return {
-      ready: false,
-      lastSuccessAgeMilliseconds: null,
-      maximumSuccessAgeMilliseconds,
-    };
-  }
-  const now = dependencies.clock?.() ?? Date.now();
-  if (!Number.isSafeInteger(now) || now < 0) {
-    return {
-      ready: false,
-      lastSuccessAgeMilliseconds: null,
-      maximumSuccessAgeMilliseconds,
-    };
-  }
-  const successAge = now - health.lastSuccessAt;
-  const validAge = Number.isSafeInteger(successAge) && successAge >= 0;
-  return {
-    ready: validAge && successAge <= maximumSuccessAgeMilliseconds,
-    lastSuccessAgeMilliseconds: validAge ? successAge : null,
-    maximumSuccessAgeMilliseconds,
-  };
+): SchedulerFreshness {
+  // A stopped confirmation task has no applicable run. A stopped ledger still reports its last age.
+  const current = dependencies.accountHealth !== undefined ||
+    (runtime.configured && health.paymentRevision === runtime.paymentRevision);
+  return schedulerFreshness(dependencies, runtime, health, current && health.state !== "stopped");
 }
 
 function requirePaymentEntryReady(dependencies: AppDependencies, alipayAccountId?: string): void {
@@ -4650,10 +4552,7 @@ function nullableIsoTime(value: number | null): string | null {
   return value === null ? null : new Date(value).toISOString();
 }
 
-function serializeLedgerHealth(
-  health: LedgerSchedulerHealth & { readonly enabled: boolean },
-  freshness: CollectionFreshness,
-) {
+function serializeScheduler(health: RevisionedLedgerHealth | RevisionedReconciliationHealth | WebhookSchedulerHealth) {
   return {
     enabled: health.enabled,
     state: health.state,
@@ -4662,6 +4561,15 @@ function serializeLedgerHealth(
     last_success_at: health.lastSuccessAt,
     last_error_code: health.lastErrorCode,
     consecutive_failures: health.consecutiveFailures,
+  };
+}
+
+function serializeLedgerHealth(
+  health: RevisionedLedgerHealth,
+  freshness: SchedulerFreshness,
+) {
+  return {
+    ...serializeScheduler(health),
     collection_ready: freshness.ready,
     last_success_age_milliseconds: freshness.lastSuccessAgeMilliseconds,
     maximum_success_age_milliseconds: freshness.maximumSuccessAgeMilliseconds,
@@ -4669,18 +4577,12 @@ function serializeLedgerHealth(
 }
 
 function serializeReconciliationHealth(
-  health: ReconciliationSchedulerHealth & { readonly enabled: boolean },
-  freshness: ConfirmationFreshness,
+  health: RevisionedReconciliationHealth,
+  freshness: SchedulerFreshness,
   unpaidOrders?: number,
 ) {
   return {
-    enabled: health.enabled,
-    state: health.state,
-    in_flight: health.inFlight,
-    last_attempt_at: health.lastAttemptAt,
-    last_success_at: health.lastSuccessAt,
-    last_error_code: health.lastErrorCode,
-    consecutive_failures: health.consecutiveFailures,
+    ...serializeScheduler(health),
     pending_orders: health.pendingOrders,
     ...(unpaidOrders !== undefined ? { unpaid_orders: unpaidOrders } : {}),
     continuation_pending: health.continuationPending,
@@ -4698,13 +4600,7 @@ function serializeWebhookHealth(
   const leased = health.leasedDeliveries ?? fallbackCounts?.leased;
   const retryWait = health.retryWaitDeliveries ?? fallbackCounts?.retryWait;
   return {
-    enabled: health.enabled,
-    state: health.state,
-    in_flight: health.inFlight,
-    last_attempt_at: health.lastAttemptAt,
-    last_success_at: health.lastSuccessAt,
-    last_error_code: health.lastErrorCode,
-    consecutive_failures: health.consecutiveFailures,
+    ...serializeScheduler(health),
     pending_deliveries: health.pendingDeliveries,
     ...(queued !== undefined ? { queued_deliveries: queued } : {}),
     ...(leased !== undefined ? { leased_deliveries: leased } : {}),
