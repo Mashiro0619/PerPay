@@ -533,6 +533,19 @@ describe("incremental confirmed-totals and active-work-items indexes", () => {
       const settled1 = reconciliation.reconcileEntry(credit1.ledgerEntryId, f.now());
       assert.equal(settled1.kind, "auto_settled");
 
+      // A failed cursor update must roll back both the aggregate and the cursor before retry.
+      f.database.read(db => {
+        const cursor = () => db.prepare(
+          "SELECT last_rowid FROM analytics_daily_cursor WHERE table_name = 'webhook_deliveries'",
+        ).get();
+        const before = cursor();
+        db.exec(`CREATE TEMP TRIGGER reject_daily_cursor AFTER UPDATE ON analytics_daily_cursor
+          BEGIN SELECT RAISE(FAIL, 'rejected daily cursor'); END`);
+        assert.throws(() => indexAnalyticsDaily(db, true), /rejected daily cursor/);
+        assert.deepEqual(cursor(), before);
+        assert.equal(db.prepare("SELECT 1 FROM notification_daily_totals").get(), undefined);
+        db.exec("DROP TRIGGER reject_daily_cursor");
+      });
       await warmAnalyticsDailyIndex(f.database);
       await warmConfirmedTotalsIndex(f.database);
       assert.equal(f.database.read((db) => ensureAnalyticsDailyIndex(db)), true);

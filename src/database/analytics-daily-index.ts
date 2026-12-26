@@ -1,23 +1,14 @@
 import type { DatabaseSync, StatementSync } from "node:sqlite";
-import { setImmediate } from "node:timers/promises";
-
+import { indexSavepoint, prepareRowidScan, warmIndex } from "./index-build.ts";
 import type { AppDatabase } from "./database.ts";
 
 const DAY_MILLISECONDS = 86_400_000;
 const CHINA_OFFSET_MILLISECONDS = 8 * 3_600_000;
-const CHUNK_SIZE = 512n;
 const CURSOR_CAUGHT_UP = 9223372036854775807n;
 
-type AnalyticsBuildPhase = "orders" | "deliveries" | "ready";
-
 interface AnalyticsDailyIndexState {
-  phase: AnalyticsBuildPhase;
-  ordersLast: bigint;
-  deliveriesLast: bigint;
-  readonly maxOrderRowid: StatementSync;
-  readonly maxDeliveryRowid: StatementSync;
-  readonly appendOrders: StatementSync;
-  readonly appendDeliveries: StatementSync;
+  readonly pending: ReturnType<typeof prepareRowidScan>[];
+  last: bigint;
   readonly updateCursor: StatementSync;
 }
 
@@ -25,7 +16,7 @@ const supportCache = new WeakMap<DatabaseSync, boolean>();
 const indexStates = new WeakMap<DatabaseSync, AnalyticsDailyIndexState>();
 
 /**
- * True on real application databases (v51-v54) whose immutability triggers guarantee
+ * True on application databases whose immutability triggers guarantee
  * payment_orders.(created_at, api_client_id) and webhook_deliveries.(created_at, target_id)
  * never mutate and rows are never deleted.
  */
@@ -162,17 +153,10 @@ function createSchemaAndTriggersSql(): string {
   `;
 }
 
-function getOrInitializeState(connection: DatabaseSync): AnalyticsDailyIndexState {
-  let state = indexStates.get(connection);
-  if (state) return state;
-  connection.exec("SAVEPOINT initialize_analytics_daily");
-  try {
+function initialize(connection: DatabaseSync): AnalyticsDailyIndexState {
+  const state = indexSavepoint(connection, () => {
     connection.exec(createSchemaAndTriggersSql());
-    const maxOrderRowid = connection.prepare("SELECT COALESCE(MAX(rowid), 0) AS last FROM main.payment_orders");
-    maxOrderRowid.setReadBigInts(true);
-    const maxDeliveryRowid = connection.prepare("SELECT COALESCE(MAX(rowid), 0) AS last FROM main.webhook_deliveries");
-    maxDeliveryRowid.setReadBigInts(true);
-    const appendOrders = connection.prepare(`
+    const orders = prepareRowidScan(connection, "payment_orders", `
       INSERT INTO order_daily_totals (
         day_index, api_client_id, orders_created, orders_unpaid, orders_confirmed,
         orders_disputed, orders_ever_confirmed, current_received_amount_cents
@@ -196,7 +180,7 @@ function getOrInitializeState(connection: DatabaseSync): AnalyticsDailyIndexStat
         orders_ever_confirmed = orders_ever_confirmed + excluded.orders_ever_confirmed,
         current_received_amount_cents = current_received_amount_cents + excluded.current_received_amount_cents
     `);
-    const appendDeliveries = connection.prepare(`
+    const deliveries = prepareRowidScan(connection, "webhook_deliveries", `
       INSERT INTO notification_daily_totals (
         day_index, api_client_id, notifications_acknowledged, notifications_failed, notifications_pending
       )
@@ -217,93 +201,32 @@ function getOrInitializeState(connection: DatabaseSync): AnalyticsDailyIndexStat
     const updateCursor = connection.prepare(
       "UPDATE analytics_daily_cursor SET last_rowid = ? WHERE table_name = ?",
     );
-    state = {
-      phase: "orders",
-      ordersLast: 0n,
-      deliveriesLast: 0n,
-      maxOrderRowid,
-      maxDeliveryRowid,
-      appendOrders,
-      appendDeliveries,
-      updateCursor,
-    };
-    connection.exec("RELEASE initialize_analytics_daily");
-  } catch (error) {
-    if (connection.isTransaction) {
-      connection.exec("ROLLBACK TO initialize_analytics_daily; RELEASE initialize_analytics_daily");
-    }
-    throw error;
-  }
+    return { pending: [orders, deliveries], last: 0n, updateCursor };
+  });
   indexStates.set(connection, state);
   return state;
 }
 
 function advanceOneStep(connection: DatabaseSync, state: AnalyticsDailyIndexState): boolean {
-  if (state.phase === "ready") return false;
-  if (state.phase === "orders") {
-    let nextOrdersLast = state.ordersLast;
-    let nextPhase: AnalyticsBuildPhase = state.phase;
-    connection.exec("SAVEPOINT analytics_orders_slice");
-    try {
-      const maxRowid = state.maxOrderRowid.get()!.last as bigint;
-      if (nextOrdersLast < maxRowid) {
-        const end = nextOrdersLast + CHUNK_SIZE < maxRowid ? nextOrdersLast + CHUNK_SIZE : maxRowid;
-        state.appendOrders.run(nextOrdersLast, end);
-        nextOrdersLast = end;
-      }
-      if (nextOrdersLast >= maxRowid) {
-        state.updateCursor.run(CURSOR_CAUGHT_UP, "payment_orders");
-        nextPhase = "deliveries";
-      } else {
-        state.updateCursor.run(nextOrdersLast, "payment_orders");
-      }
-      connection.exec("RELEASE analytics_orders_slice");
-    } catch (error) {
-      if (connection.isTransaction) {
-        connection.exec("ROLLBACK TO analytics_orders_slice; RELEASE analytics_orders_slice");
-      }
-      throw error;
-    }
-    state.ordersLast = nextOrdersLast;
-    state.phase = nextPhase;
-    return true;
-  }
-  if (state.phase === "deliveries") {
-    let nextDeliveriesLast = state.deliveriesLast;
-    let nextPhase: AnalyticsBuildPhase = state.phase;
-    connection.exec("SAVEPOINT analytics_deliveries_slice");
-    try {
-      const maxRowid = state.maxDeliveryRowid.get()!.last as bigint;
-      if (nextDeliveriesLast < maxRowid) {
-        const end = nextDeliveriesLast + CHUNK_SIZE < maxRowid ? nextDeliveriesLast + CHUNK_SIZE : maxRowid;
-        state.appendDeliveries.run(nextDeliveriesLast, end);
-        nextDeliveriesLast = end;
-      }
-      if (nextDeliveriesLast >= maxRowid) {
-        state.updateCursor.run(CURSOR_CAUGHT_UP, "webhook_deliveries");
-        nextPhase = "ready";
-      } else {
-        state.updateCursor.run(nextDeliveriesLast, "webhook_deliveries");
-      }
-      connection.exec("RELEASE analytics_deliveries_slice");
-    } catch (error) {
-      if (connection.isTransaction) {
-        connection.exec("ROLLBACK TO analytics_deliveries_slice; RELEASE analytics_deliveries_slice");
-      }
-      throw error;
-    }
-    state.deliveriesLast = nextDeliveriesLast;
-    state.phase = nextPhase;
-    return state.phase !== "ready";
-  }
-  return false;
+  const scan = state.pending[0]!;
+  // Inserts above the cursor are picked up by the next slice. Once caught up, triggers own all new rows.
+  const next = indexSavepoint(connection, () => {
+    const maximum = scan.maximum();
+    const end = scan.append(state.last, maximum);
+    const finished = end >= maximum;
+    state.updateCursor.run(finished ? CURSOR_CAUGHT_UP : end, scan.table);
+    return finished ? null : end;
+  });
+  if (next === null) state.pending.shift();
+  state.last = next ?? 0n;
+  return state.pending.length > 0;
 }
 
 export function indexAnalyticsDaily(connection: DatabaseSync, onePage = false): boolean {
   const existing = indexStates.get(connection);
-  if (existing?.phase === "ready") return false;
+  if (existing?.pending.length === 0) return false;
   if (connection.isTransaction || !supportsAnalyticsDailyIndex(connection)) return false;
-  const state = existing ?? getOrInitializeState(connection);
+  const state = existing ?? initialize(connection);
   if (onePage) return advanceOneStep(connection, state);
   while (advanceOneStep(connection, state)) {
     // Drain synchronously for direct non-async callers.
@@ -312,15 +235,10 @@ export function indexAnalyticsDaily(connection: DatabaseSync, onePage = false): 
 }
 
 export function ensureAnalyticsDailyIndex(connection: DatabaseSync): boolean {
-  const existing = indexStates.get(connection);
-  if (existing?.phase === "ready") return true;
-  if (connection.isTransaction || !supportsAnalyticsDailyIndex(connection)) return false;
-  indexAnalyticsDaily(connection, false);
-  return indexStates.get(connection)?.phase === "ready";
+  indexAnalyticsDaily(connection);
+  return indexStates.get(connection)?.pending.length === 0;
 }
 
-export async function warmAnalyticsDailyIndex(database: AppDatabase): Promise<void> {
-  while (database.read((connection) => indexAnalyticsDaily(connection, true))) {
-    await setImmediate();
-  }
+export function warmAnalyticsDailyIndex(database: AppDatabase): Promise<void> {
+  return warmIndex(database, indexAnalyticsDaily);
 }
