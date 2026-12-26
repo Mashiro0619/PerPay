@@ -21,18 +21,18 @@ import {
   api,
   result,
   setRestoreSessionHold,
+  type BackupFile,
+  type MaintenanceJob,
+  type MaintenanceKind,
+  type MaintenanceRequest,
+  type MaintenanceState,
 } from "@/api/client";
 import {
   downloadManagedBackupFile,
   getMaintenanceJob,
   getMaintenanceState,
-  listManagedBackupFiles,
   maintenanceJobRequiresLogin,
   maintenanceKey,
-  startMaintenance,
-  type MaintenanceJob,
-  type MaintenanceState,
-  type ManagedBackupFile,
 } from "@/api/maintenance";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { CopyText } from "@/components/copy-text";
@@ -74,7 +74,63 @@ import {
   SCAN_KIND_LABEL,
 } from "@/lib/labels";
 
-function restoreUnavailable(file: ManagedBackupFile): string | null {
+const backupFilesKey = ["backup-files"] as const;
+
+const BACKUP_SOURCE_ALERT = {
+  missing: "找不到源数据库，请检查数据卷挂载",
+  empty: "源数据库为空，请检查数据卷",
+  uninitialized: "等待创建管理员，尚未备份",
+  unreadable: "无法读取源数据库或实例标识",
+  uninitialized_backup: "最新快照创建于初始化前，等待首次有效备份",
+  first_backup_overdue: "首次备份超时，请检查备份服务",
+} as const;
+
+const SUBMIT_MESSAGES = {
+  BACKUP: {
+    queued: "已启动即时备份任务",
+    error: "启动备份失败",
+    success: "即时备份已完成",
+    failure: "即时备份失败",
+  },
+  DELETE_BACKUP: {
+    queued: "已提交删除备份任务",
+    error: "删除失败",
+    success: "备份已删除",
+    failure: "删除备份失败",
+  },
+  RESTORE: { queued: "已提交恢复任务", error: "提交恢复失败" },
+};
+
+function isInFlightJob(job: MaintenanceJob | null | undefined): boolean {
+  return job?.status === "QUEUED" || job?.status === "RUNNING";
+}
+
+function toastError(title: string, err: unknown) {
+  toast.add({
+    title,
+    description: err instanceof Error ? err.message : undefined,
+    type: "error",
+  });
+}
+
+function notifyJobResult(job: MaintenanceJob, succeededTitle: string, failedTitle: string) {
+  const succeeded = job.status === "SUCCEEDED";
+  toast.add({
+    title: succeeded ? succeededTitle : failedTitle,
+    description: succeeded ? job.message : (job.error ?? job.message),
+    type: succeeded ? "success" : "error",
+  });
+}
+
+function healthMeta(state: string) {
+  return HEALTH_STATE_META[state] ?? { label: state, tone: "muted" as const };
+}
+
+function errorCodeText(code: string | null | undefined): string | null {
+  return code ? `错误码：${code}` : null;
+}
+
+function restoreUnavailable(file: BackupFile): string | null {
   switch (file.restore_status) {
     case "candidate": return file.sha256 ? null : "无法读取文件摘要";
     case "incompatible": return `数据库 v${file.schema_version} 与当前版本不兼容，请使用匹配版本恢复`;
@@ -98,11 +154,26 @@ export function SystemPage() {
   const [jobBusy, setJobBusy] = useState(false);
   const [downloadingBackup, setDownloadingBackup] = useState<string | null>(null);
   const [backupConfirmOpen, setBackupConfirmOpen] = useState(false);
-  const [restoreTarget, setRestoreTarget] = useState<ManagedBackupFile | null>(null);
-  const [deleteBackupTarget, setDeleteBackupTarget] = useState<ManagedBackupFile | null>(null);
+  const [restoreTarget, setRestoreTarget] = useState<BackupFile | null>(null);
+  const [deleteBackupTarget, setDeleteBackupTarget] = useState<BackupFile | null>(null);
 
   const [updateChannel, setUpdateChannel] = useState<"stable" | "prerelease">("stable");
   const [refreshingStatus, setRefreshingStatus] = useState(false);
+
+  const canMutateBackups = !demoReadOnly && !restoreHold;
+
+  const invalidateMaintenanceData = (includeMaintenance = true) =>
+    Promise.all([
+      ...(includeMaintenance ? [queryClient.invalidateQueries({ queryKey: maintenanceKey })] : []),
+      queryClient.invalidateQueries({ queryKey: backupFilesKey }),
+      queryClient.invalidateQueries({ queryKey: statusKey }),
+    ]);
+
+  const relogin = (notice: string) => {
+    setRestoreSessionHold(null);
+    forceSignedOut(notice);
+    void navigate("/login", { replace: true });
+  };
 
   const maintenanceQuery = useQuery<MaintenanceState>({
     queryKey: maintenanceKey,
@@ -111,9 +182,9 @@ export function SystemPage() {
   });
 
   const backupsQuery = useQuery({
-    queryKey: ["backup-files"],
+    queryKey: backupFilesKey,
     enabled: !restoreHold,
-    queryFn: ({ signal }) => listManagedBackupFiles(signal),
+    queryFn: ({ signal }) => result(api.listBackupFiles({ signal })),
   });
 
   const updateKey = ["official-update", updateChannel] as const;
@@ -150,8 +221,7 @@ export function SystemPage() {
           setTrackedJob(null);
           setUnknownJob(trackedJobId);
           setRestoreSessionHold(null);
-          void queryClient.invalidateQueries({ queryKey: ["backup-files"] });
-          void queryClient.invalidateQueries({ queryKey: statusKey });
+          void invalidateMaintenanceData(false);
           return;
         }
         setUnknownJob(null);
@@ -159,19 +229,10 @@ export function SystemPage() {
         if (job.status === "SUCCEEDED" || job.status === "FAILED") {
           setTrackedJobId(null);
           const kindLabel = MAINTENANCE_KIND_LABEL[job.kind] ?? job.kind;
-          toast.add({
-            title:
-              job.status === "SUCCEEDED" ? `${kindLabel}已完成` : `${kindLabel}失败`,
-            description: job.status === "FAILED" ? (job.error ?? job.message) : job.message,
-            type: job.status === "SUCCEEDED" ? "success" : "error",
-          });
+          notifyJobResult(job, `${kindLabel}已完成`, `${kindLabel}失败`);
           if (!maintenanceJobRequiresLogin(job)) {
             setRestoreSessionHold(null);
-            await Promise.all([
-              queryClient.invalidateQueries({ queryKey: maintenanceKey }),
-              queryClient.invalidateQueries({ queryKey: ["backup-files"] }),
-              queryClient.invalidateQueries({ queryKey: statusKey }),
-            ]);
+            await invalidateMaintenanceData();
           }
           return;
         }
@@ -207,14 +268,8 @@ export function SystemPage() {
     if (trackedJobId === prev.id) return;
     if (serverLatestJob && maintenanceJobRequiresLogin(serverLatestJob)) return;
     setRestoreSessionHold(null);
-    void Promise.all([
-      queryClient.invalidateQueries({ queryKey: ["backup-files"] }),
-      queryClient.invalidateQueries({ queryKey: statusKey }),
-    ]);
+    void invalidateMaintenanceData(false);
   }, [serverActiveJob, serverLatestJob, trackedJobId]);
-
-  const isInFlightJob = (job: MaintenanceJob | null | undefined): boolean =>
-    job?.status === "QUEUED" || job?.status === "RUNNING";
 
   const activeJob =
     (isInFlightJob(trackedJob) ? trackedJob : null) ??
@@ -234,43 +289,48 @@ export function SystemPage() {
     maintenanceQuery.error instanceof ApiError &&
     maintenanceQuery.error.status === 401;
 
-  const handleStartBackup = async () => {
+  const submitMaintenance = async (kind: MaintenanceKind) => {
     setJobBusy(true);
     try {
-      const controller = new AbortController();
-      const opId = getOpKey({ kind: "BACKUP" });
-      const job = await startMaintenance({ operation_id: opId, kind: "BACKUP" }, controller.signal);
+      let body: MaintenanceRequest;
+      if (kind === "BACKUP") {
+        body = { operation_id: getOpKey({ kind }), kind };
+      } else {
+        const file = kind === "RESTORE" ? restoreTarget : deleteBackupTarget;
+        if (!file?.sha256 || (kind === "RESTORE" && restoreUnavailable(file))) return;
+        const { name, sha256 } = file;
+        body = { operation_id: getOpKey({ kind, name, sha256 }), kind, name, expected_sha256: sha256 };
+      }
+      const { data: job } = await result(api.startMaintenanceJob({ body, signal: new AbortController().signal }));
       getOpKey.reset();
-      setBackupConfirmOpen(false);
       setTrackedJob(job);
-      if (isInFlightJob(job)) {
+      if (kind === "RESTORE") {
+        setRestoreSessionHold(body.operation_id);
+        setRestoreTarget(null);
+      } else if (kind === "BACKUP") {
+        setBackupConfirmOpen(false);
+      } else {
+        setDeleteBackupTarget(null);
+      }
+
+      // A restore can invalidate the current session even if submission returns a terminal job.
+      if (kind === "RESTORE" || isInFlightJob(job)) {
         setTrackedJobId(job.id);
-        toast.add({ title: "已启动即时备份任务", type: "info" });
+        toast.add({ title: SUBMIT_MESSAGES[kind].queued, type: "info" });
       } else {
         setTrackedJobId(null);
-        toast.add({
-          title: job.status === "SUCCEEDED" ? "即时备份已完成" : "即时备份失败",
-          description: job.status === "FAILED" ? (job.error ?? job.message) : job.message,
-          type: job.status === "SUCCEEDED" ? "success" : "error",
-        });
-        await Promise.all([
-          queryClient.invalidateQueries({ queryKey: maintenanceKey }),
-          queryClient.invalidateQueries({ queryKey: ["backup-files"] }),
-          queryClient.invalidateQueries({ queryKey: statusKey }),
-        ]);
+        const { success, failure } = SUBMIT_MESSAGES[kind];
+        notifyJobResult(job, success, failure);
+        await invalidateMaintenanceData();
       }
     } catch (err) {
-      toast.add({
-        title: "启动备份失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
+      toastError(SUBMIT_MESSAGES[kind].error, err);
     } finally {
       setJobBusy(false);
     }
   };
 
-  const handleDownloadBackup = async (file: ManagedBackupFile) => {
+  const handleDownloadBackup = async (file: BackupFile) => {
     if (!file.sha256) {
       toast.add({ title: "备份缺少校验信息，无法下载", type: "warning" });
       return;
@@ -282,98 +342,9 @@ export function SystemPage() {
       triggerBlobDownload(blob, file.name);
       toast.add({ title: "备份下载已开始", type: "success" });
     } catch (err) {
-      toast.add({
-        title: "下载失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
+      toastError("下载失败", err);
     } finally {
       setDownloadingBackup(null);
-    }
-  };
-
-  const handleConfirmRestore = async () => {
-    if (!restoreTarget?.sha256 || restoreUnavailable(restoreTarget)) return;
-    setJobBusy(true);
-    try {
-      const controller = new AbortController();
-      const opId = getOpKey({
-        kind: "RESTORE",
-        name: restoreTarget.name,
-        sha256: restoreTarget.sha256,
-      });
-      const job = await startMaintenance(
-        {
-          operation_id: opId,
-          kind: "RESTORE",
-          name: restoreTarget.name,
-          expected_sha256: restoreTarget.sha256,
-        },
-        controller.signal,
-      );
-      getOpKey.reset();
-      setRestoreSessionHold(opId);
-      setTrackedJob(job);
-      setTrackedJobId(job.id);
-      setRestoreTarget(null);
-      toast.add({ title: "已提交恢复任务", type: "info" });
-    } catch (err) {
-      toast.add({
-        title: "提交恢复失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setJobBusy(false);
-    }
-  };
-
-  const handleConfirmDeleteBackup = async () => {
-    if (!deleteBackupTarget?.sha256) return;
-    setJobBusy(true);
-    try {
-      const controller = new AbortController();
-      const opId = getOpKey({
-        kind: "DELETE_BACKUP",
-        name: deleteBackupTarget.name,
-        sha256: deleteBackupTarget.sha256,
-      });
-      const job = await startMaintenance(
-        {
-          operation_id: opId,
-          kind: "DELETE_BACKUP",
-          name: deleteBackupTarget.name,
-          expected_sha256: deleteBackupTarget.sha256,
-        },
-        controller.signal,
-      );
-      getOpKey.reset();
-      setTrackedJob(job);
-      setDeleteBackupTarget(null);
-      if (isInFlightJob(job)) {
-        setTrackedJobId(job.id);
-        toast.add({ title: "已提交删除备份任务", type: "info" });
-      } else {
-        setTrackedJobId(null);
-        toast.add({
-          title: job.status === "SUCCEEDED" ? "备份已删除" : "删除备份失败",
-          description: job.status === "FAILED" ? (job.error ?? job.message) : job.message,
-          type: job.status === "SUCCEEDED" ? "success" : "error",
-        });
-        await Promise.all([
-          queryClient.invalidateQueries({ queryKey: maintenanceKey }),
-          queryClient.invalidateQueries({ queryKey: ["backup-files"] }),
-          queryClient.invalidateQueries({ queryKey: statusKey }),
-        ]);
-      }
-    } catch (err) {
-      toast.add({
-        title: "删除失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setJobBusy(false);
     }
   };
 
@@ -383,7 +354,7 @@ export function SystemPage() {
       const tasks: Promise<unknown>[] = [
         queryClient.refetchQueries({ queryKey: statusKey }),
         queryClient.refetchQueries({ queryKey: maintenanceKey }),
-        queryClient.refetchQueries({ queryKey: ["backup-files"] }),
+        queryClient.refetchQueries({ queryKey: backupFilesKey }),
       ];
       if (!restoreHold && official?.status !== "disabled") {
         // The result and any error must outlive this page and stay scoped to this channel.
@@ -402,21 +373,11 @@ export function SystemPage() {
 
   const official = officialUpdateQuery.data?.data;
 
-
   const serviceRows = useMemo(() => {
     if (!status) return [];
-    const ledgerMeta = HEALTH_STATE_META[status.ledger.state] ?? {
-      label: status.ledger.state,
-      tone: "muted" as const,
-    };
-    const reconMeta = HEALTH_STATE_META[status.reconciliation.state] ?? {
-      label: status.reconciliation.state,
-      tone: "muted" as const,
-    };
-    const webhookMeta = HEALTH_STATE_META[status.webhook.state] ?? {
-      label: status.webhook.state,
-      tone: "muted" as const,
-    };
+    const ledgerMeta = healthMeta(status.ledger.state);
+    const reconMeta = healthMeta(status.reconciliation.state);
+    const webhookMeta = healthMeta(status.webhook.state);
     const waitingFirstBackup = getSystemHealthBadges(status).waitingFirstBackup;
     const dbBackupOk =
       status.database.ok &&
@@ -436,14 +397,7 @@ export function SystemPage() {
       backupFlags.push("无法读取备份状态，请检查备份卷、状态文件和备份服务日志");
     }
     const source = status.backup.source_status;
-    if (source && source !== "ready") backupFlags.push({
-      missing: "找不到源数据库，请检查数据卷挂载",
-      empty: "源数据库为空，请检查数据卷",
-      uninitialized: "等待创建管理员，尚未备份",
-      unreadable: "无法读取源数据库或实例标识",
-      uninitialized_backup: "最新快照创建于初始化前，等待首次有效备份",
-      first_backup_overdue: "首次备份超时，请检查备份服务",
-    }[source]);
+    if (source && source !== "ready") backupFlags.push(BACKUP_SOURCE_ALERT[source]);
     if (status.backup.recovery_required) backupFlags.push("需要恢复检查");
     if (status.backup.clock_moved_backwards) backupFlags.push("检测到系统时钟回拨");
     if (status.backup.configuration_mismatch) backupFlags.push("备份配置与容器不一致");
@@ -474,9 +428,7 @@ export function SystemPage() {
             : { to: "/ledger", label: "查看流水" },
         error: status.ledger.diagnostics?.latest_failure
           ? `${SCAN_KIND_LABEL[status.ledger.diagnostics.latest_failure.scan_kind] ?? status.ledger.diagnostics.latest_failure.scan_kind} · ${status.ledger.diagnostics.latest_failure.reason}`
-          : status.ledger.last_error_code
-            ? `错误码：${status.ledger.last_error_code}`
-            : null,
+          : errorCodeText(status.ledger.last_error_code),
       },
       {
         id: "recon",
@@ -493,9 +445,7 @@ export function SystemPage() {
           financialExceptions > 0
             ? { to: "/work-items?type=FINANCIAL_EXCEPTION", label: `待处理异常 ${count(financialExceptions)}` }
             : { to: "/orders?tab=unpaid", label: "查看订单" },
-        error: status.reconciliation.last_error_code
-          ? `错误码：${status.reconciliation.last_error_code}`
-          : null,
+        error: errorCodeText(status.reconciliation.last_error_code),
       },
       {
         id: "webhook",
@@ -514,9 +464,7 @@ export function SystemPage() {
                 label: `失败通知 ${count(status.webhook.dead_letters)}`,
               }
             : { to: "/notifications", label: "通知队列" },
-        error: status.webhook.last_error_code
-          ? `错误码：${status.webhook.last_error_code}`
-          : null,
+        error: errorCodeText(status.webhook.last_error_code),
       },
       {
         id: "db",
@@ -553,7 +501,24 @@ export function SystemPage() {
   const healthyCount = serviceRows.filter((s) => s.ok).length;
   const hasAttention = failedAccountsCount > 0 || openWorkItemsTotal > 0;
 
-  const backupCols = useMemo<ColumnDef<ManagedBackupFile>[]>(
+  const renderDownloadButton = (file: BackupFile, variant: "ghost" | "outline") => (
+    <Button
+      type="button"
+      variant={variant}
+      size="xs"
+      disabled={!file.sha256 || downloadingBackup === file.name}
+      onClick={() => void handleDownloadBackup(file)}
+    >
+      {downloadingBackup === file.name ? (
+        <Spinner data-icon="inline-start" aria-hidden="true" />
+      ) : (
+        <DownloadIcon data-icon="inline-start" aria-hidden="true" />
+      )}
+      下载
+    </Button>
+  );
+
+  const backupCols = useMemo<ColumnDef<BackupFile>[]>(
     () => [
       {
         id: "created_at",
@@ -566,17 +531,20 @@ export function SystemPage() {
       {
         id: "name",
         header: "备份文件",
-        cell: (f) => (
-          <div className="flex w-0 min-w-full flex-col gap-1">
-            <span className="flex min-w-0 items-center gap-2">
-              {f.safety_backup && <Badge variant="secondary" className="h-5 shrink-0 text-xs">安全快照</Badge>}
-              <CopyText subtle value={f.name} label="备份文件名" className="text-xs text-muted-foreground" />
-            </span>
-            {restoreUnavailable(f) && (
-              <span className="text-xs whitespace-normal text-warning-foreground">{restoreUnavailable(f)}</span>
-            )}
-          </div>
-        ),
+        cell: (f) => {
+          const unavailableReason = restoreUnavailable(f);
+          return (
+            <div className="flex w-0 min-w-full flex-col gap-1">
+              <span className="flex min-w-0 items-center gap-2">
+                {f.safety_backup && <Badge variant="secondary" className="h-5 shrink-0 text-xs">安全快照</Badge>}
+                <CopyText subtle value={f.name} label="备份文件名" className="text-xs text-muted-foreground" />
+              </span>
+              {unavailableReason && (
+                <span className="text-xs whitespace-normal text-warning-foreground">{unavailableReason}</span>
+              )}
+            </div>
+          );
+        },
       },
       {
         id: "size",
@@ -594,107 +562,90 @@ export function SystemPage() {
         header: "",
         align: "right",
         className: "w-[120px]",
-        cell: (f) => {
-          const canMutate = !demoReadOnly && !restoreHold;
-          const hasMenu = Boolean(f.sha256);
-          return (
-            <div className="flex items-center justify-end gap-1">
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                disabled={!f.sha256 || downloadingBackup === f.name}
-                onClick={() => void handleDownloadBackup(f)}
-              >
-                {downloadingBackup === f.name ? (
-                  <Spinner data-icon="inline-start" aria-hidden="true" />
-                ) : (
-                  <DownloadIcon data-icon="inline-start" aria-hidden="true" />
-                )}
-                下载
-              </Button>
-              {hasMenu && (
-                <DropdownMenu>
-                  <DropdownMenuTrigger
-                    render={
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-xs"
-                        aria-label={`更多操作：${f.name}`}
-                      />
-                    }
-                  >
-                    <MoreHorizontalIcon aria-hidden="true" />
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" className="w-44">
-                    <DropdownMenuGroup>
+        cell: (f) => (
+          <div className="flex items-center justify-end gap-1">
+            {renderDownloadButton(f, "ghost")}
+            {Boolean(f.sha256) && (
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={`更多操作：${f.name}`}
+                    />
+                  }
+                >
+                  <MoreHorizontalIcon aria-hidden="true" />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-44">
+                  <DropdownMenuGroup>
+                    <DropdownMenuItem
+                      onClick={() => {
+                        if (!f.sha256) return;
+                        if (!navigator.clipboard) {
+                          toast.add({ title: "当前浏览器不支持剪贴板复制", type: "warning" });
+                          return;
+                        }
+                        void navigator.clipboard
+                          .writeText(f.sha256)
+                          .then(() =>
+                            toast.add({ title: "已复制 SHA-256 校验值", type: "success" }),
+                          )
+                          .catch(() => toast.add({ title: "复制失败", type: "warning" }));
+                      }}
+                    >
+                      <CopyIcon aria-hidden="true" />
+                      复制 SHA-256
+                    </DropdownMenuItem>
+                    {canMutateBackups && (
                       <DropdownMenuItem
-                        onClick={() => {
-                          if (!f.sha256) return;
-                          if (!navigator.clipboard) {
-                            toast.add({ title: "当前浏览器不支持剪贴板复制", type: "warning" });
-                            return;
-                          }
-                          void navigator.clipboard
-                            .writeText(f.sha256)
-                            .then(() =>
-                              toast.add({ title: "已复制 SHA-256 校验值", type: "success" }),
-                            )
-                            .catch(() => toast.add({ title: "复制失败", type: "warning" }));
-                        }}
+                        disabled={maintenanceActionBusy || Boolean(restoreUnavailable(f))}
+                        onClick={() => setRestoreTarget(f)}
                       >
-                        <CopyIcon aria-hidden="true" />
-                        复制 SHA-256
+                        <RotateCcwIcon aria-hidden="true" />
+                        恢复此备份
                       </DropdownMenuItem>
-                      {canMutate && (
-                        <DropdownMenuItem
-                          disabled={maintenanceActionBusy || Boolean(restoreUnavailable(f))}
-                          onClick={() => setRestoreTarget(f)}
-                        >
-                          <RotateCcwIcon aria-hidden="true" />
-                          恢复此备份
-                        </DropdownMenuItem>
-                      )}
-                    </DropdownMenuGroup>
-                    {canMutate && (
-                      <>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuGroup>
-                          <DropdownMenuItem
-                            variant="destructive"
-                            disabled={maintenanceActionBusy}
-                            onClick={() => setDeleteBackupTarget(f)}
-                          >
-                            <Trash2Icon aria-hidden="true" />
-                            删除备份
-                          </DropdownMenuItem>
-                        </DropdownMenuGroup>
-                      </>
                     )}
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              )}
-            </div>
-          );
-        },
+                  </DropdownMenuGroup>
+                  {canMutateBackups && (
+                    <>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuGroup>
+                        <DropdownMenuItem
+                          variant="destructive"
+                          disabled={maintenanceActionBusy}
+                          onClick={() => setDeleteBackupTarget(f)}
+                        >
+                          <Trash2Icon aria-hidden="true" />
+                          删除备份
+                        </DropdownMenuItem>
+                      </DropdownMenuGroup>
+                    </>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
+          </div>
+        ),
       },
     ],
-    [downloadingBackup, demoReadOnly, restoreHold, maintenanceActionBusy],
+    [downloadingBackup, canMutateBackups, maintenanceActionBusy],
   );
 
   const backupItems = backupsQuery.data?.data.items ?? [];
-  const canCreateBackup = !demoReadOnly && !restoreHold;
   const backupTotalBytes = useMemo(
     () => backupItems.reduce((sum, f) => sum + (f.size_bytes ?? 0), 0),
     [backupItems],
   );
-  const criticalBackupAlerts = Boolean(
-    status &&
-      (status.backup.recovery_required ||
-        status.backup.clock_moved_backwards ||
-        status.backup.configuration_mismatch),
-  );
+  const criticalBackupMessages = status
+    ? [
+        status.backup.recovery_required && "请检查数据库恢复结果。",
+        status.backup.clock_moved_backwards && "服务器时间曾回拨，请检查时间同步。",
+        status.backup.configuration_mismatch && "备份服务与主服务的配置不一致。",
+      ].filter((msg): msg is string => Boolean(msg))
+    : [];
 
   if (activeJob?.stage === "recovery_required") {
     return (
@@ -767,19 +718,11 @@ export function SystemPage() {
         </div>
       )}
 
-      {criticalBackupAlerts && status && (
+      {criticalBackupMessages.length > 0 && (
         <Alert variant="destructive">
           <AlertTriangleIcon aria-hidden="true" />
           <AlertTitle>检测到关键备份告警</AlertTitle>
-          <AlertDescription>
-            {[
-              status.backup.recovery_required && "请检查数据库恢复结果。",
-              status.backup.clock_moved_backwards && "服务器时间曾回拨，请检查时间同步。",
-              status.backup.configuration_mismatch && "备份服务与主服务的配置不一致。",
-            ]
-              .filter(Boolean)
-              .join(" ")}
-          </AlertDescription>
+          <AlertDescription>{criticalBackupMessages.join(" ")}</AlertDescription>
         </Alert>
       )}
       {unknownJob && (
@@ -801,11 +744,7 @@ export function SystemPage() {
             <Button
               type="button"
               size="xs"
-              onClick={() => {
-                setRestoreSessionHold(null);
-                forceSignedOut("登录会话已失效，请重新登录并核对恢复结果。");
-                void navigate("/login", { replace: true });
-              }}
+              onClick={() => relogin("登录会话已失效，请重新登录并核对恢复结果。")}
             >
               重新登录
             </Button>
@@ -820,8 +759,7 @@ export function SystemPage() {
         />
       )}
       {activeJob &&
-        (activeJob.status === "QUEUED" ||
-          activeJob.status === "RUNNING" ||
+        (isInFlightJob(activeJob) ||
           activeJob.status === "FAILED" ||
           requiresRelogin) && (
         <Alert variant={activeJob.status === "FAILED" ? "destructive" : "default"}>
@@ -847,11 +785,13 @@ export function SystemPage() {
               <Button
                 type="button"
                 size="xs"
-                onClick={() => {
-                  setRestoreSessionHold(null);
-                  forceSignedOut(activeJob.status === "SUCCEEDED" ? "数据库恢复已完成，请重新登录。" : "数据库恢复失败，请重新登录并核对数据。");
-                  void navigate("/login", { replace: true });
-                }}
+                onClick={() =>
+                  relogin(
+                    activeJob.status === "SUCCEEDED"
+                      ? "数据库恢复已完成，请重新登录。"
+                      : "数据库恢复失败，请重新登录并核对数据。",
+                  )
+                }
               >
                 重新登录
               </Button>
@@ -999,7 +939,7 @@ export function SystemPage() {
         <SectionBlock
           title={backupsQuery.data ? `备份文件 · ${count(backupItems.length)}` : "备份文件"}
           action={
-            canCreateBackup ? (
+            canMutateBackups ? (
               <Button
                 type="button"
                 variant="outline"
@@ -1033,49 +973,39 @@ export function SystemPage() {
                 ) : undefined
               }
               emptyTitle={demoReadOnly ? "演示环境暂无备份" : "暂无备份文件"}
-              emptyDescription={canCreateBackup ? "点击「立即备份」创建第一份备份。" :
+              emptyDescription={canMutateBackups ? "点击「立即备份」创建第一份备份。" :
                 restoreHold ? "恢复完成后可查看和创建备份。" : undefined}
-              renderMobileCard={(f) => (
-                <div className="flex flex-col gap-1.5 text-xs text-muted-foreground tabular-nums">
-                  <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
-                    <span className="font-medium text-foreground" title="北京时间">{preciseDateTime(f.created_at)}</span>
-                    <span>{formatBytes(f.size_bytes)}</span>
-                  </div>
-                  <Disclosure
-                    label="文件信息"
-                    hint={f.safety_backup && <Badge variant="secondary" className="h-5 text-xs">安全快照</Badge>}
-                  >
-                    <div className="flex flex-col items-start gap-2">
-                      <span>文件名</span>
-                      <CopyText value={f.name} label="复制备份文件名" wrap />
-                      {f.sha256 && (
-                        <>
-                          <span>SHA-256</span>
-                          <CopyText value={f.sha256} label="复制 SHA-256" wrap />
-                        </>
-                      )}
+              renderMobileCard={(f) => {
+                const unavailableReason = restoreUnavailable(f);
+                return (
+                  <div className="flex flex-col gap-1.5 text-xs text-muted-foreground tabular-nums">
+                    <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+                      <span className="font-medium text-foreground" title="北京时间">{preciseDateTime(f.created_at)}</span>
+                      <span>{formatBytes(f.size_bytes)}</span>
                     </div>
-                  </Disclosure>
-                  {restoreUnavailable(f) && <span className="text-warning-foreground">{restoreUnavailable(f)}</span>}
-                </div>
-              )}
+                    <Disclosure
+                      label="文件信息"
+                      hint={f.safety_backup && <Badge variant="secondary" className="h-5 text-xs">安全快照</Badge>}
+                    >
+                      <div className="flex flex-col items-start gap-2">
+                        <span>文件名</span>
+                        <CopyText value={f.name} label="复制备份文件名" wrap />
+                        {f.sha256 && (
+                          <>
+                            <span>SHA-256</span>
+                            <CopyText value={f.sha256} label="复制 SHA-256" wrap />
+                          </>
+                        )}
+                      </div>
+                    </Disclosure>
+                    {unavailableReason && <span className="text-warning-foreground">{unavailableReason}</span>}
+                  </div>
+                );
+              }}
               renderMobileActions={(f) => (
                 <div className="flex flex-wrap items-center gap-1.5 px-3 pb-3">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    disabled={!f.sha256 || downloadingBackup === f.name}
-                    onClick={() => void handleDownloadBackup(f)}
-                  >
-                    {downloadingBackup === f.name ? (
-                      <Spinner data-icon="inline-start" aria-hidden="true" />
-                    ) : (
-                      <DownloadIcon data-icon="inline-start" aria-hidden="true" />
-                    )}
-                    下载
-                  </Button>
-                  {!demoReadOnly && !restoreHold && (
+                  {renderDownloadButton(f, "outline")}
+                  {canMutateBackups && (
                     <>
                       <Button
                         type="button"
@@ -1114,7 +1044,7 @@ export function SystemPage() {
         description="备份期间服务照常运行。完成后可在备份列表下载。"
         confirmLabel="开始备份"
         pending={jobBusy}
-        onConfirm={handleStartBackup}
+        onConfirm={() => submitMaintenance("BACKUP")}
       />
 
       <ConfirmDialog
@@ -1125,7 +1055,7 @@ export function SystemPage() {
         confirmLabel="确认回退整库"
         destructive
         pending={jobBusy}
-        onConfirm={handleConfirmRestore}
+        onConfirm={() => submitMaintenance("RESTORE")}
       >
         <p className="wrap-anywhere font-mono text-xs">{restoreTarget?.name}</p>
         <p className="text-sm leading-relaxed">
@@ -1141,7 +1071,7 @@ export function SystemPage() {
         confirmLabel="确认删除"
         destructive
         pending={jobBusy}
-        onConfirm={handleConfirmDeleteBackup}
+        onConfirm={() => submitMaintenance("DELETE_BACKUP")}
       />
     </PageShell>
   );
