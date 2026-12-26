@@ -457,81 +457,13 @@ export class ReconciliationStore {
 
   reconcileEntry(ledgerEntryId: string, nowInput?: number): ReconcileEntryResult {
     requireIdentifier(ledgerEntryId, "ledger entry ID");
-    const preflight = this.#database.read<ReconcileEntryResult | null>((connection) => {
-      const entry = readLedgerEntry(connection, ledgerEntryId);
-      // A new credit requires a decision. Check its source, matches and
-      // conflicts once inside the write transaction, not twice per receipt.
-      const existingOpen = entry?.state === "UNALLOCATED" && entry.direction === "CREDIT"
-        ? findOpenExceptionForLedgerEntry(connection, ledgerEntryId)
-        : null;
-      if (entry?.state === "UNALLOCATED" && entry.direction === "CREDIT" && !existingOpen) return null;
-      if (entry && connection.prepare(
-        "SELECT 1 FROM provider_account_bindings WHERE provider_account_key = ? AND provider_endpoint = ?",
-      ).get(entry.provider_account_key, SANDBOX_PROVIDER_ENDPOINT)) {
-        return { kind: "ignored", ledgerEntryId };
-      }
-      if (
-        !entry ||
-        entry.state === "CONFLICT" ||
-        entry.state === "ISOLATED" ||
-        entry.state === "IGNORED" ||
-        hasOpenLedgerConflict(connection, ledgerEntryId) ||
-        entry.direction === "DEBIT"
-      ) {
-        return { kind: "ignored", ledgerEntryId };
-      }
-      const activeMatch = readActiveMatchForEntry(connection, ledgerEntryId);
-      if (activeMatch) {
-        return { kind: "allocated", ledgerEntryId, paymentMatchId: activeMatch.paymentMatchId };
-      }
-      if (entry.state === "ALLOCATED") return null;
-      if (hasSettledPaymentIdentity(connection, ledgerEntryId, "automatic")) {
-        return { kind: "ignored", ledgerEntryId };
-      }
-      if (existingOpen) {
-        const hasEligibleCandidate = connection.prepare(
-          "SELECT 1 FROM match_candidates WHERE ledger_entry_id = ? AND status = 'ELIGIBLE' LIMIT 1",
-        ).get(ledgerEntryId) !== undefined;
-        if (!hasEligibleCandidate && readCandidateFacts(connection, entry).length === 0) {
-          return { kind: "unmatched", ledgerEntryId, exceptionId: existingOpen.exceptionId };
-        }
-      }
-      return null;
-    });
-    if (preflight !== null) return preflight;
+    const preflight = this.#database.read(db => reconciliationTarget(db, ledgerEntryId, "preflight"));
+    if ("kind" in preflight) return preflight;
+
     return this.#database.write((connection) => {
-      const entry = readLedgerEntry(connection, ledgerEntryId);
-      // Historical identity belongs to the immutable source binding, even if
-      // the owning account has since switched to a production application.
-      if (entry && connection.prepare(
-        "SELECT 1 FROM provider_account_bindings WHERE provider_account_key = ? AND provider_endpoint = ?",
-      ).get(entry.provider_account_key, SANDBOX_PROVIDER_ENDPOINT)) {
-        return { kind: "ignored", ledgerEntryId };
-      }
-      if (
-        !entry ||
-        entry.state === "CONFLICT" ||
-        entry.state === "ISOLATED" ||
-        entry.state === "IGNORED" ||
-        hasOpenLedgerConflict(connection, ledgerEntryId)
-      ) {
-        return { kind: "ignored", ledgerEntryId };
-      }
-
-      // Outgoing funds are retained as ledger evidence, not payment-match work.
-      // This also leaves previously allocated legacy refund debits untouched.
-      if (entry.direction === "DEBIT") return { kind: "ignored", ledgerEntryId };
-
-      const activeMatch = readActiveMatchForEntry(connection, ledgerEntryId);
-      if (activeMatch) {
-        return { kind: "allocated", ledgerEntryId, paymentMatchId: activeMatch.paymentMatchId };
-      }
-      if (entry.state === "ALLOCATED") {
-        throw new ReconciliationError("match_state_conflict", "allocated ledger entry has no active match");
-      }
-      // A different source copy already represents this payment. Keep its
-      // immutable evidence, but never create a second settlement or candidate.
-      if (hasSettledPaymentIdentity(connection, ledgerEntryId, "automatic")) return { kind: "ignored", ledgerEntryId };
+      // Re-read under the write lock. Another decision may have won since preflight.
+      const entry = reconciliationTarget(connection, ledgerEntryId, "write");
+      if ("kind" in entry) return entry;
 
       const now = financialNow(connection, nowInput, this.#clock);
       const settledOrderOverlap = readSettledOrderOverlap(connection, entry);
@@ -539,79 +471,37 @@ export class ReconciliationStore {
       const candidates = facts
         .map((fact) => ensureCandidate(connection, entry, fact, now))
         .filter((candidate) => candidate.status === "ELIGIBLE");
-      supersedeStaleEligibleCandidates(connection, entry, new Set(candidates.map((item) => item.candidateId)), now);
+      const candidateIds = candidates.map(candidate => candidate.candidateId);
+      supersedeStaleEligibleCandidates(connection, entry, new Set(candidateIds), now);
 
-      if (candidates.length === 0) {
-        setLedgerState(connection, entry, "UNALLOCATED", now);
-        const existingOpen = findOpenExceptionForLedgerEntry(connection, ledgerEntryId);
-        if (existingOpen) {
-          return { kind: "unmatched", ledgerEntryId, exceptionId: existingOpen.exceptionId };
-        }
-        const classification = classifyUnmatchedCredit(connection, entry, settledOrderOverlap);
-        const exception = ensureException(connection, {
-          providerAccountKey: entry.provider_account_key,
-          exceptionType: classification.exceptionType,
-          ledgerEntryId,
-          orderId: classification.orderId,
-          candidateId: null,
-          contextKey: classification.contextKey,
-          details: classification.details,
-          now,
-        });
-        return { kind: "unmatched", ledgerEntryId, exceptionId: exception.exceptionId };
+      if (candidates.length === 1) {
+        const candidate = candidates[0];
+        if (!candidate) throw new Error("candidate disappeared");
+        if (settledOrderOverlap.count === 0) return autoSettleCandidate(connection, entry, candidate, now);
       }
 
-      if (candidates.length > 1) {
-        setLedgerState(connection, entry, "CANDIDATE", now);
-        const existingOpen = findOpenExceptionForLedgerEntry(connection, ledgerEntryId);
-        if (existingOpen) {
-          return {
-            kind: "ambiguous",
-            ledgerEntryId,
-            candidateIds: Object.freeze(candidates.map((candidate) => candidate.candidateId)),
-            exceptionId: existingOpen.exceptionId,
-          };
-        }
-        const exception = ensureException(connection, {
-          providerAccountKey: entry.provider_account_key,
-          exceptionType: "AMBIGUOUS_MATCH",
-          ledgerEntryId,
+      const ambiguous = candidates.length > 1;
+      setLedgerState(connection, entry, ambiguous ? "CANDIDATE" : "UNALLOCATED", now);
+      let exception = findOpenExceptionForLedgerEntry(connection, ledgerEntryId);
+      if (!exception) {
+        const classification = ambiguous ? {
+          exceptionType: "AMBIGUOUS_MATCH" as const,
           orderId: null,
-          candidateId: null,
           contextKey: `rule:${RECONCILIATION_RULE_VERSION}`,
           details: { candidate_count: candidates.length },
-          now,
-        });
-        return {
-          kind: "ambiguous",
-          ledgerEntryId,
-          candidateIds: Object.freeze(candidates.map((candidate) => candidate.candidateId)),
-          exceptionId: exception.exceptionId,
-        };
-      }
-
-      const candidate = candidates[0];
-      if (!candidate) throw new Error("candidate disappeared");
-      if (settledOrderOverlap.count > 0) {
-        setLedgerState(connection, entry, "UNALLOCATED", now);
-        const existingOpen = findOpenExceptionForLedgerEntry(connection, ledgerEntryId);
-        if (existingOpen) {
-          return { kind: "unmatched", ledgerEntryId, exceptionId: existingOpen.exceptionId };
-        }
-        const classification = duplicatePaymentClassification(settledOrderOverlap);
-        const exception = ensureException(connection, {
+        } : classifyUnmatchedCredit(connection, entry, settledOrderOverlap);
+        exception = ensureException(connection, {
           providerAccountKey: entry.provider_account_key,
-          exceptionType: classification.exceptionType,
           ledgerEntryId,
-          orderId: classification.orderId,
           candidateId: null,
-          contextKey: classification.contextKey,
-          details: classification.details,
+          ...classification,
           now,
         });
-        return { kind: "unmatched", ledgerEntryId, exceptionId: exception.exceptionId };
       }
-      return autoSettleCandidate(connection, entry, candidate, now);
+      const { exceptionId } = exception;
+      return ambiguous
+        ? { kind: "ambiguous", ledgerEntryId, candidateIds: Object.freeze(candidateIds), exceptionId }
+        : { kind: "unmatched", ledgerEntryId, exceptionId };
     });
   }
 
@@ -1301,19 +1191,63 @@ const EXCEPTION_COLUMNS = `
 
 const PAYMENT_MATCH_STATUSES = new Set<PaymentMatchStatus>(["SETTLED", "REVERSED"]);
 
+const ledgerById = statementFor(`
+  SELECT ledger_entry_id, provider_account_key, semantic_fingerprint,
+         occurred_at, occurred_at_precision_ms, amount_cents, direction, currency, state
+    FROM ledger_entries WHERE ledger_entry_id = ?
+`);
+const sandboxSource = statementFor(`
+  SELECT 1 FROM provider_account_bindings WHERE provider_account_key = ? AND provider_endpoint = ?
+`);
+const eligibleCandidate = statementFor(`
+  SELECT 1 FROM match_candidates WHERE ledger_entry_id = ? AND status = 'ELIGIBLE' LIMIT 1
+`);
+
 function readLedgerEntry(connection: DatabaseSync, ledgerEntryId: string): LedgerEntryRow | null {
-  return connection
-    .prepare(
-      `SELECT ledger_entry_id, provider_account_key, semantic_fingerprint,
-              occurred_at, occurred_at_precision_ms, amount_cents, direction, currency, state
-         FROM ledger_entries
-        WHERE ledger_entry_id = ?`,
-    )
-    .get(ledgerEntryId) as unknown as LedgerEntryRow | undefined ?? null;
+  const row = ledgerById(connection).get(ledgerEntryId) as LedgerEntryRow | undefined;
+  return row ?? null;
 }
 
-function hasOpenLedgerConflict(connection: DatabaseSync, ledgerEntryId: string): boolean {
-  return hasOpenLedgerConflictIdentity(connection, ledgerEntryId);
+// Return a final decision or the receipt that still needs work. A fresh credit
+// skips the expensive checks only during the read-only preflight.
+function reconciliationTarget(
+  db: DatabaseSync,
+  ledgerEntryId: string,
+  phase: "preflight" | "write",
+): LedgerEntryRow | ReconcileEntryResult {
+  const entry = readLedgerEntry(db, ledgerEntryId);
+  if (!entry) return { kind: "ignored", ledgerEntryId };
+
+  let open: FinancialException | null = null;
+  if (phase === "preflight" && entry.state === "UNALLOCATED" && entry.direction === "CREDIT") {
+    open = findOpenExceptionForLedgerEntry(db, ledgerEntryId);
+    if (!open) return entry;
+  }
+
+  // Use the source at ingestion, even if the account has since switched gateways.
+  if (
+    sandboxSource(db).get(entry.provider_account_key, SANDBOX_PROVIDER_ENDPOINT) ||
+    entry.state === "CONFLICT" ||
+    entry.state === "ISOLATED" ||
+    entry.state === "IGNORED" ||
+    hasOpenLedgerConflictIdentity(db, ledgerEntryId) ||
+    entry.direction === "DEBIT"
+  ) {
+    return { kind: "ignored", ledgerEntryId };
+  }
+  const active = readActiveMatchForEntry(db, ledgerEntryId);
+  if (active) return { kind: "allocated", ledgerEntryId, paymentMatchId: active.paymentMatchId };
+  if (entry.state === "ALLOCATED") {
+    if (phase === "preflight") return entry;
+    throw new ReconciliationError("match_state_conflict", "allocated ledger entry has no active match");
+  }
+  if (hasSettledPaymentIdentity(db, ledgerEntryId, "automatic")) {
+    return { kind: "ignored", ledgerEntryId };
+  }
+  if (open && !eligibleCandidate(db).get(ledgerEntryId) && !readCandidateFacts(db, entry).length) {
+    return { kind: "unmatched", ledgerEntryId, exceptionId: open.exceptionId };
+  }
+  return entry;
 }
 
 function readReviewLedgerEntry(
@@ -1591,7 +1525,6 @@ function classifyUnmatchedCredit(
   entry: LedgerEntryRow,
   settledOrderOverlap: SettledOrderOverlap,
 ): UnmatchedCreditClassification {
-  const previousContext = latestMatchContext(connection, entry.ledger_entry_id);
   if (settledOrderOverlap.count > 0) {
     return duplicatePaymentClassification(settledOrderOverlap);
   }
@@ -1710,7 +1643,7 @@ function classifyUnmatchedCredit(
   return {
     exceptionType: "UNMATCHED_CREDIT",
     orderId: null,
-    contextKey: previousContext,
+    contextKey: latestMatchContext(connection, entry.ledger_entry_id),
     details: { reason: "no_exact_amount_slot_interval" },
   };
 }
@@ -1797,7 +1730,7 @@ function autoSettleCandidate(
   candidate: MatchCandidate,
   now: number,
 ): ReconcileEntryResult {
-  if (hasOpenLedgerConflict(connection, entry.ledger_entry_id)) {
+  if (hasOpenLedgerConflictIdentity(connection, entry.ledger_entry_id)) {
     throw new ReconciliationError(
       "match_state_conflict",
       "ledger entry has unresolved provider evidence conflicts",
@@ -2024,18 +1957,17 @@ function supersedeStaleEligibleCandidates(
   }
 }
 
+const latestOpenException = statementFor(`
+  ${EXCEPTION_COLUMNS}
+   WHERE ledger_entry_id = ? AND status = 'OPEN'
+   ORDER BY created_at DESC, exception_id DESC LIMIT 1
+`);
+
 function findOpenExceptionForLedgerEntry(
   connection: DatabaseSync,
   ledgerEntryId: string,
 ): FinancialException | null {
-  const row = connection
-    .prepare(
-      `${EXCEPTION_COLUMNS}
-        WHERE ledger_entry_id = ? AND status = 'OPEN'
-        ORDER BY created_at DESC, exception_id DESC
-        LIMIT 1`,
-    )
-    .get(ledgerEntryId) as unknown as ExceptionRow | undefined;
+  const row = latestOpenException(connection).get(ledgerEntryId) as ExceptionRow | undefined;
   return row ? mapException(row) : null;
 }
 
@@ -2352,13 +2284,12 @@ function readPaymentMatchByCreationOperation(
   return row ? mapPaymentMatch(row) : null;
 }
 
+const activeEntryMatch = statementFor(`
+  ${PAYMENT_MATCH_COLUMNS} WHERE ledger_entry_id = ? AND status = 'SETTLED'
+`);
+
 function readActiveMatchForEntry(connection: DatabaseSync, ledgerEntryId: string): PaymentMatch | null {
-  const row = connection
-    .prepare(
-      `${PAYMENT_MATCH_COLUMNS}
-        WHERE ledger_entry_id = ? AND status = 'SETTLED'`,
-    )
-    .get(ledgerEntryId) as unknown as PaymentMatchRow | undefined;
+  const row = activeEntryMatch(connection).get(ledgerEntryId) as PaymentMatchRow | undefined;
   return row ? mapPaymentMatch(row) : null;
 }
 
