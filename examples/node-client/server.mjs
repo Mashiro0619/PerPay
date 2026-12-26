@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DemoError, MERCHANT_NO, PerPayClient, checkKey, validateKeyId, validateSiteId, orderSnapshot, perpayOrigin, unknownPaymentStatus, validateClientId, verifyWebhook } from './perpay.mjs';
+import { DemoError, MERCHANT_NO, PerPayClient, checkKey, validateKeyId, validateSiteId, orderSnapshot, perpayOrigin, needsPaymentReview, validateClientId, verifyWebhook } from './perpay.mjs';
 import { DemoStore } from './store.mjs';
 import { EpayClient, readEpayConfig, verifyEpayNotification } from './epay.mjs';
 
@@ -151,7 +151,7 @@ export function createDemoServer({ config, client = createDemoClient(config), st
           : null;
         if (context.superseded) return { merchant_order_no: no, disposition: 'ignored_older_version' };
         const apply = async (result, initial) => {
-          if (!epay && unknownPaymentStatus(result?.payment_status)) {
+          if (!epay && needsPaymentReview(result)) {
             if (result.merchant_order_no !== no || result.payment_channel !== 'alipay' || result.currency !== 'CNY') {
               throw new DemoError(502, '无法核对订单、支付渠道或币种。');
             }

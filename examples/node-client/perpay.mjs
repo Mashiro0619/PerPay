@@ -158,6 +158,13 @@ const paymentStatuses = ['UNPAID', 'CONFIRMED', 'DISPUTED'];
 export function unknownPaymentStatus(status) {
   return typeof status === 'string' && status.length > 0 && !paymentStatuses.includes(status);
 }
+const refundStatuses = ['NONE', 'PARTIAL', 'FULL'];
+const paymentBases = ['NONE', 'INFERRED', 'MANUAL'];
+export function needsPaymentReview(fact) {
+  const unknown = (value, known) => typeof value === 'string' && value.length > 0 && !known.includes(value);
+  return unknownPaymentStatus(fact?.payment_status) || unknown(fact?.refund_status, refundStatuses) ||
+    unknown(fact?.payment_basis, paymentBases);
+}
 export function validateSnapshot(snapshot) {
   const epay = ['epay_v1', 'epay_v2'].includes(snapshot?.payment_protocol);
   if (!snapshot || typeof snapshot.order_id !== 'string' || typeof snapshot.merchant_order_no !== 'string' ||
@@ -169,7 +176,7 @@ export function validateSnapshot(snapshot) {
       snapshot.received_amount_cents < 0 || snapshot.received_amount_cents > 9_999_999_999)) ||
     (!epay && (snapshot.payment_status === 'UNPAID' ? snapshot.received_amount_cents !== null : !(snapshot.received_amount_cents > 0))) ||
     (!epay && (snapshot.payment_status === 'CONFIRMED' ? !UUID.test(snapshot.confirmed_by_operation_id) : snapshot.confirmed_by_operation_id !== null)) ||
-    !paymentStatuses.includes(snapshot.payment_status) || !['NONE', 'PARTIAL', 'FULL'].includes(snapshot.refund_status)) {
+    !paymentStatuses.includes(snapshot.payment_status) || !refundStatuses.includes(snapshot.refund_status)) {
     throw new DemoError(422, '订单数据缺少有效的 ID、金额、状态或版本。');
   }
   return snapshot;
@@ -179,11 +186,12 @@ function snapshotOf(order, siteId) {
   return validateSnapshot({
     site_id: siteId, order_id: order.order_id, merchant_order_no: order.merchant_order_no, currency: order.currency,
     requested_amount_cents: order.requested_amount_cents, payable_amount_cents: order.payable_amount_cents,
-    received_amount_cents: order.received_amount_cents, payment_status: order.payment_status,
+    received_amount_cents: order.received_amount_cents, payment_status: order.payment_status, payment_basis: order.payment_basis,
     confirmed_by_operation_id: order.confirmed_by_operation_id, refund_status: order.refund_status, version: order.order_version,
   });
 }
 export function orderSnapshot(order, origin, siteId) {
+  if (needsPaymentReview(order)) throw new DemoError(422, '收款信息需要核对，请勿自动履约。');
   const snapshot = snapshotOf(order, siteId);
   const checkout = order.checkout;
   const payable = snapshot.payment_status === 'UNPAID' && checkout?.status === 'OPEN';
@@ -209,7 +217,7 @@ export function eventReceipt(event, siteId) {
     }
     return { event, test: true };
   }
-  if (!['PAYMENT_CONFIRMED', 'PAYMENT_DISPUTED'].includes(event.event_type) || unknownPaymentStatus(event.payment_status)) {
+  if (!['PAYMENT_CONFIRMED', 'PAYMENT_DISPUTED'].includes(event.event_type) || needsPaymentReview(event)) {
     return { event, snapshot: null, needsReview: true };
   }
   const snapshot = snapshotOf(event, siteId);
