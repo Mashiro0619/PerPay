@@ -100,21 +100,21 @@ export interface WebhookTransportResponse {
   readonly connectedAddress: string;
 }
 
+interface WebhookRequest {
+  readonly beforeSend?: (() => void) | undefined;
+  readonly targetUrl: string;
+  readonly timeoutMilliseconds: number;
+  readonly signal?: AbortSignal | undefined;
+}
+
+interface WebhookPost extends WebhookRequest {
+  readonly body: Buffer;
+  readonly headers: Readonly<Record<string, string>>;
+}
+
 export interface WebhookTransport {
-  get?(input: {
-    readonly beforeSend?: (() => void) | undefined;
-    readonly targetUrl: string;
-    readonly timeoutMilliseconds: number;
-    readonly signal?: AbortSignal | undefined;
-  }): Promise<WebhookTransportResponse>;
-  post(input: {
-    readonly beforeSend?: (() => void) | undefined;
-    readonly targetUrl: string;
-    readonly body: Buffer;
-    readonly headers: Readonly<Record<string, string>>;
-    readonly timeoutMilliseconds: number;
-    readonly signal?: AbortSignal | undefined;
-  }): Promise<WebhookTransportResponse>;
+  get?(input: WebhookRequest): Promise<WebhookTransportResponse>;
+  post(input: WebhookPost): Promise<WebhookTransportResponse>;
 }
 
 export type WebhookTransportTestDependencies = Partial<TransportDependencies>;
@@ -154,35 +154,15 @@ export class NodeWebhookTransport implements WebhookTransport {
     this.#dependencies = transportDependencies(testingDependencies);
   }
 
-  async post(input: {
-    readonly beforeSend?: (() => void) | undefined;
-    readonly targetUrl: string;
-    readonly body: Buffer;
-    readonly headers: Readonly<Record<string, string>>;
-    readonly timeoutMilliseconds: number;
-    readonly signal?: AbortSignal | undefined;
-  }): Promise<WebhookTransportResponse> {
+  async post(input: WebhookPost): Promise<WebhookTransportResponse> {
     return this.#request({ ...input, method: "POST" });
   }
 
-  async get(input: {
-    readonly beforeSend?: (() => void) | undefined;
-    readonly targetUrl: string;
-    readonly timeoutMilliseconds: number;
-    readonly signal?: AbortSignal | undefined;
-  }): Promise<WebhookTransportResponse> {
+  async get(input: WebhookRequest): Promise<WebhookTransportResponse> {
     return this.#request({ ...input, method: "GET", body: Buffer.alloc(0), headers: {} });
   }
 
-  async #request(input: {
-    readonly beforeSend?: (() => void) | undefined;
-    readonly method: "GET" | "POST";
-    readonly targetUrl: string;
-    readonly body: Buffer;
-    readonly headers: Readonly<Record<string, string>>;
-    readonly timeoutMilliseconds: number;
-    readonly signal?: AbortSignal | undefined;
-  }): Promise<WebhookTransportResponse> {
+  async #request(input: WebhookPost & { method: "GET" | "POST" }): Promise<WebhookTransportResponse> {
     if (
       !Number.isSafeInteger(input.timeoutMilliseconds) ||
       input.timeoutMilliseconds < 1 ||
@@ -202,11 +182,11 @@ export class NodeWebhookTransport implements WebhookTransport {
       });
     }
     const target = this.#parseTarget(input.targetUrl, input.method === "GET" ? 16 * 1024 : 4096);
-    if (input.signal?.aborted) throw cancelledBeforeSendError();
+    if (input.signal?.aborted) throw cancelledError();
     const deadline = this.#dependencies.now() + input.timeoutMilliseconds;
     const addresses = await this.#resolveAddresses(target.hostname, deadline, input.signal);
     const addressesFingerprint = fingerprintAddresses(addresses);
-    if (input.signal?.aborted) throw cancelledBeforeSendError(addressesFingerprint);
+    if (input.signal?.aborted) throw cancelledError(addressesFingerprint);
     if (deadline - this.#dependencies.now() < 1) throw timeoutError(addressesFingerprint);
     input.beforeSend?.();
     return requestPinnedAddresses({
@@ -336,34 +316,20 @@ function requestPinnedAddresses(input: {
     let request: ClientRequest | null = null;
     let response: IncomingMessage | null = null;
     let deadlineTimer: NodeJS.Timeout | null = null;
-    let responseBytes = 0;
-    const chunks: Buffer[] = [];
-
-    const cleanup = () => {
+    const settle = () => {
+      settled = true;
       if (deadlineTimer) input.dependencies.cancelTimeout(deadlineTimer);
       deadlineTimer = null;
       input.signal?.removeEventListener("abort", onAbort);
     };
     const finishError = (error: WebhookTransportError) => {
       if (settled) return;
-      settled = true;
-      cleanup();
+      settle();
       response?.destroy();
       request?.destroy(error);
       reject(error);
     };
-    const finishResponse = (value: WebhookTransportResponse) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolve(value);
-    };
-    const onAbort = () =>
-      finishError(
-        requestDispatched
-          ? cancelledError(input.addressesFingerprint)
-          : cancelledBeforeSendError(input.addressesFingerprint),
-      );
+    const onAbort = () => finishError(cancelledError(input.addressesFingerprint, !requestDispatched));
 
     if (input.signal?.aborted) {
       onAbort();
@@ -381,15 +347,88 @@ function requestPinnedAddresses(input: {
     );
     deadlineTimer.unref();
 
+    const onResponse = (incoming: IncomingMessage) => {
+      if (settled) {
+        incoming.destroy();
+        return;
+      }
+      response = incoming;
+      const connectedAddress = incoming.socket?.remoteAddress;
+      const failResponse = (code: WebhookTransportErrorCode, message: string, cause?: unknown) => {
+        if (settled) return;
+        finishError(new WebhookTransportError({
+          code,
+          message,
+          retryable: code === "transport_network" || code === "response_status_invalid",
+          resolvedAddressesFingerprint: input.addressesFingerprint,
+          connectedAddress: connectedAddress ?? null,
+          cause,
+        }));
+      };
+
+      if (!connectedAddress || !matchesApprovedAddress(input.addresses, connectedAddress)) {
+        return failResponse("target_address_forbidden", "通知 TLS 连接地址未通过 DNS 绑定校验");
+      }
+      const status = incoming.statusCode;
+      if (typeof status !== "number" || !Number.isInteger(status) || status < 100 || status > 599) {
+        return failResponse("response_status_invalid", "通知响应 HTTP 状态码无效");
+      }
+      const canAcknowledge = input.method === "GET" ? status >= 200 && status < 300 : status === 200;
+      const headers = readResponseHeaders(incoming.headersDistinct);
+      if (canAcknowledge && !headers.valid) {
+        return failResponse("response_headers_invalid", "通知响应头无效");
+      }
+
+      const chunks: Buffer[] = [];
+      let size = 0;
+      const complete = () => {
+        if (settled) return;
+        settle();
+        const body = Buffer.concat(chunks, size);
+        resolve({
+          status,
+          contentType: headers.contentType,
+          contentEncoding: headers.contentEncoding,
+          retryAfter: headers.retryAfter,
+          body,
+          responseFingerprint: fingerprintBytes(body),
+          resolvedAddressesFingerprint: input.addressesFingerprint,
+          connectedAddress,
+        });
+      };
+      incoming.on("data", (chunk: Buffer | string) => {
+        if (settled) return;
+        const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        const available = MAX_WEBHOOK_RESPONSE_BYTES - size;
+        if (bytes.length <= available) {
+          chunks.push(Buffer.from(bytes));
+          size += bytes.length;
+          return;
+        }
+        if (canAcknowledge) {
+          return failResponse("response_body_too_large", "通知响应体超过上限");
+        }
+        // Preserve HTTP status and a bounded prefix for large error pages, so e.g. 502 can retry.
+        if (available > 0) chunks.push(Buffer.from(bytes.subarray(0, available)));
+        size = MAX_WEBHOOK_RESPONSE_BYTES;
+        complete();
+        incoming.destroy();
+      });
+      incoming.once("error", (cause) => failResponse("transport_network", "读取通知响应失败", cause));
+      incoming.once("aborted", () => failResponse("transport_network", "通知响应被中止"));
+      incoming.once("close", () => {
+        if (!settled && !incoming.complete) failResponse("transport_network", "通知响应连接提前关闭");
+      });
+      incoming.once("end", complete);
+    };
+
     try {
       const headers: Record<string, string> = {
         ...normalizeExtensionHeaders(input.headers, input.addressesFingerprint),
         host: input.endpoint.host,
         ...(input.method === "POST"
           ? { "content-length": String(input.body.byteLength), "content-type": "application/json" }
-          : input.body.byteLength > 0
-            ? { "content-length": String(input.body.byteLength) }
-            : {}),
+          : {}),
         accept: input.method === "POST" ? "application/json" : "text/plain",
         "accept-encoding": "identity",
         "user-agent": ALLOWED_USER_AGENT,
@@ -404,127 +443,7 @@ function requestPinnedAddresses(input: {
           rejectUnauthorized: true,
           minVersion: "TLSv1.2",
         },
-        (incoming) => {
-          if (settled) {
-            incoming.destroy();
-            return;
-          }
-          response = incoming;
-          const connectedAddress = incoming.socket?.remoteAddress;
-          if (
-            !connectedAddress ||
-            !matchesApprovedAddress(input.addresses, connectedAddress)
-          ) {
-            finishError(new WebhookTransportError({
-              code: "target_address_forbidden",
-              message: "通知 TLS 连接地址未通过 DNS 绑定校验",
-              retryable: false,
-              resolvedAddressesFingerprint: input.addressesFingerprint,
-              connectedAddress: connectedAddress ?? null,
-            }));
-            return;
-          }
-          const status = incoming.statusCode;
-          if (typeof status !== "number" || !Number.isInteger(status) || status < 100 || status > 599) {
-            finishError(new WebhookTransportError({
-              code: "response_status_invalid",
-              message: "通知响应 HTTP 状态码无效",
-              retryable: true,
-              resolvedAddressesFingerprint: input.addressesFingerprint,
-              connectedAddress,
-            }));
-            return;
-          }
-          const isAckCandidateStatus = input.method === "GET"
-            ? status >= 200 && status < 300
-            : status === 200;
-          const headerValues = readResponseHeaders(incoming.headersDistinct);
-          if (isAckCandidateStatus && !headerValues.valid) {
-            finishError(new WebhookTransportError({
-              code: "response_headers_invalid",
-              message: "通知响应头无效",
-              retryable: false,
-              resolvedAddressesFingerprint: input.addressesFingerprint,
-              connectedAddress,
-            }));
-            return;
-          }
-          const emitResponse = () => {
-            const body = Buffer.concat(chunks, responseBytes);
-            finishResponse({
-              status,
-              contentType: headerValues.contentType,
-              contentEncoding: headerValues.contentEncoding,
-              retryAfter: headerValues.retryAfter,
-              body,
-              responseFingerprint: fingerprintBytes(body),
-              resolvedAddressesFingerprint: input.addressesFingerprint,
-              connectedAddress,
-            });
-          };
-          incoming.on("data", (chunk: Buffer | string) => {
-            if (settled) return;
-            const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-            if (responseBytes + bytes.byteLength > MAX_WEBHOOK_RESPONSE_BYTES) {
-              if (isAckCandidateStatus) {
-                finishError(new WebhookTransportError({
-                  code: "response_body_too_large",
-                  message: "通知响应体超过上限",
-                  retryable: false,
-                  resolvedAddressesFingerprint: input.addressesFingerprint,
-                  connectedAddress,
-                }));
-                return;
-              }
-              // Non-ACK error pages (e.g. Cloudflare/Nginx 502 or framework 500 HTML)
-              // frequently exceed 16 KiB; keep a bounded prefix and preserve the real HTTP status
-              // so retryable failures retry instead of dead-lettering on attempt #1.
-              const remainingBytes = MAX_WEBHOOK_RESPONSE_BYTES - responseBytes;
-              if (remainingBytes > 0) {
-                chunks.push(Buffer.from(bytes.subarray(0, remainingBytes)));
-                responseBytes += remainingBytes;
-              }
-              emitResponse();
-              incoming.destroy();
-              return;
-            }
-            responseBytes += bytes.byteLength;
-            chunks.push(Buffer.from(bytes));
-          });
-          incoming.once("error", (cause) => {
-            finishError(new WebhookTransportError({
-              code: "transport_network",
-              message: "读取通知响应失败",
-              retryable: true,
-              resolvedAddressesFingerprint: input.addressesFingerprint,
-              connectedAddress,
-              cause,
-            }));
-          });
-          incoming.once("aborted", () => {
-            finishError(new WebhookTransportError({
-              code: "transport_network",
-              message: "通知响应被中止",
-              retryable: true,
-              resolvedAddressesFingerprint: input.addressesFingerprint,
-              connectedAddress,
-            }));
-          });
-          incoming.once("close", () => {
-            if (!settled && !incoming.complete) {
-              finishError(new WebhookTransportError({
-                code: "transport_network",
-                message: "通知响应连接提前关闭",
-                retryable: true,
-                resolvedAddressesFingerprint: input.addressesFingerprint,
-                connectedAddress,
-              }));
-            }
-          });
-          incoming.once("end", () => {
-            emitResponse();
-          });
-        },
+        onResponse,
       );
       request.once("error", (cause: NodeJS.ErrnoException) => {
         if (settled) return;
@@ -686,7 +605,7 @@ class DnsResolutionGate {
     const result = resolution.result.finally(() => this.#release());
     return runWithDeadline(result, deadline, signal, dependencies, {
       onTimeout: timeoutError,
-      onAbort: cancelledBeforeSendError,
+      onAbort: cancelledError,
       cancelOperation: () => resolution.cancel(),
     });
   }
@@ -696,7 +615,7 @@ class DnsResolutionGate {
     signal: AbortSignal | undefined,
     dependencies: TransportDependencies,
   ): Promise<void> {
-    if (signal?.aborted) return Promise.reject(cancelledBeforeSendError());
+    if (signal?.aborted) return Promise.reject(cancelledError());
     const remaining = Math.floor(deadline - dependencies.now());
     if (remaining < 1) return Promise.reject(timeoutError());
     if (this.#active < this.#maximum) {
@@ -713,7 +632,7 @@ class DnsResolutionGate {
         else resolve();
       };
       const grant = () => finish();
-      const onAbort = () => finish(cancelledBeforeSendError());
+      const onAbort = () => finish(cancelledError());
       this.#waiters.add(grant);
       signal?.addEventListener("abort", onAbort, { once: true });
       timer = dependencies.scheduleTimeout(() => finish(timeoutError()), remaining);
@@ -754,22 +673,12 @@ function fingerprintBytes(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-function cancelledBeforeSendError(addressesFingerprint: string | null = null): WebhookTransportError {
+function cancelledError(addressesFingerprint: string | null = null, beforeSend = true): WebhookTransportError {
   return new WebhookTransportError({
     code: "transport_cancelled",
-    message: "通知请求在发出前被取消",
+    message: beforeSend ? "通知请求在发出前被取消" : "通知请求被取消",
     retryable: true,
-    beforeSend: true,
-    resolvedAddressesFingerprint: addressesFingerprint,
-  });
-}
-
-function cancelledError(addressesFingerprint: string | null = null): WebhookTransportError {
-  return new WebhookTransportError({
-    code: "transport_cancelled",
-    message: "通知请求被取消",
-    retryable: true,
-    beforeSend: false,
+    beforeSend,
     resolvedAddressesFingerprint: addressesFingerprint,
   });
 }
