@@ -694,6 +694,28 @@ describe("administrator work item projection", () => {
     }
   });
 
+  it("checks each selected resource again before replay in a website workspace", () => {
+    withSiteWorkItemsFixture(({ database, connection }) => {
+      const context = { actorId: "admin", expectedClientId: "site_a", now: 4000 };
+      const input = {
+        operation_id: randomUUID(), api_client_id: "site_a",
+        items: [
+          { type: "NOTIFICATION_FAILURE" as const, resource_id: IDS.retryNewest },
+          { type: "FINANCIAL_EXCEPTION" as const, resource_id: IDS.exceptionLower },
+        ],
+      };
+      const result = ignoreSelectedAdminWorkItems(database, input, context);
+      assert.equal(result.ignored_count, 2);
+      const before = adminOperationSnapshot(connection);
+      connection.prepare("UPDATE payment_orders SET api_client_id = 'site_b' WHERE order_id = ?").run(IDS.orderLinked);
+      assert.throws(
+        () => ignoreSelectedAdminWorkItems(database, input, context),
+        (error: unknown) => error instanceof AdminOperationError && error.code === "order_not_found",
+      );
+      assert.deepEqual(adminOperationSnapshot(connection), before);
+    });
+  });
+
   it("ignores explicitly selected work items idempotently and rejects invalid, ended, duplicate, or out-of-scope targets", () => {
     withSiteWorkItemsFixture(({ database, connection }) => {
       const selectedOp = {

@@ -602,124 +602,115 @@ export function adminActiveIgnoredWorkItemIds(
   );
 }
 
-function resolveWorkItemSiteId(connection: DatabaseSync, orderId: string | null): string | null {
-  if (!orderId) return null;
-  if (!connection.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sites'").get()) {
-    return null;
-  }
-  const row = connection
-    .prepare("SELECT api_client_id FROM payment_orders WHERE order_id = ?")
-    .get(orderId) as { api_client_id?: string | null } | undefined;
-  return typeof row?.api_client_id === "string" ? row.api_client_id : null;
+type WorkItemTarget = z.infer<typeof workItemTargetSchema>;
+type WorkItemMember = Pick<WorkItemRow, "kind" | "item_id">;
+type WorkItemState = Pick<WorkItemRow, "order_id" | "ignored" | "ended" | "actionable"> & {
+  readonly site_id: string | null;
+};
+
+function hasSites(connection: DatabaseSync) {
+  return !!connection.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sites'").get();
 }
 
-function assertWorkItemInSiteScope(
+function assertScopedKind(kind: AdminWorkItemKind) {
+  if (kind === "LEDGER_CONFLICT") {
+    throw new AdminOperationError(404, "work_item_not_found", "账本冲突请到「待处理（全部网站）」处理");
+  }
+}
+
+function assertSiteTarget(
   connection: DatabaseSync,
   clientId: string,
-  kind: AdminWorkItemKind,
-  resourceId: string,
-): void {
-  if (kind === "LEDGER_CONFLICT") {
-    throw new AdminOperationError(
-      404,
-      "work_item_not_found",
-      "账本冲突请到「待处理（全部网站）」处理",
-    );
-  }
-  const hasSitesTable = !!connection
-    .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sites'")
-    .get();
-  if (hasSitesTable) {
-    assertSiteResource(
-      connection,
-      clientId,
-      kind === "NOTIFICATION_FAILURE" ? "delivery" : "exception",
-      resourceId,
-    );
+  target: WorkItemTarget,
+  sites: boolean,
+) {
+  assertScopedKind(target.type);
+  if (sites) {
+    assertSiteResource(connection, clientId, target.type === "NOTIFICATION_FAILURE" ? "delivery" : "exception", target.resource_id);
     return;
   }
-  const row = connection
-    .prepare(
-      workItemsCteFor(connection) +
-        "SELECT order_id FROM work_items WHERE kind = ? AND item_id = ?",
-    )
-    .get(kind, resourceId) as { order_id: string | null } | undefined;
-  if (
-    !row?.order_id ||
-    !connection
-      .prepare("SELECT 1 FROM payment_orders WHERE order_id = ? AND api_client_id = ?")
-      .get(row.order_id, clientId)
-  ) {
-    throw new AdminOperationError(404, "order_not_found", "当前网站下不存在该记录");
-  }
+  const row = connection.prepare(workItemsCteFor(connection) + `
+    SELECT 1 FROM work_items w JOIN payment_orders o ON o.order_id = w.order_id
+     WHERE w.kind = ? AND w.item_id = ? AND o.api_client_id = ?`,
+  ).get(target.type, target.resource_id, clientId);
+  if (!row) throw new AdminOperationError(404, "order_not_found", "当前网站下不存在该记录");
 }
 
-function assertWorkItemInAnySiteScope(
-  connection: DatabaseSync,
-  clientIds: readonly string[],
-  kind: AdminWorkItemKind,
-  resourceId: string,
-): void {
-  if (clientIds.length === 1) {
-    assertWorkItemInSiteScope(connection, clientIds[0]!, kind, resourceId);
-    return;
-  }
-  if (kind === "LEDGER_CONFLICT") {
-    throw new AdminOperationError(
-      404,
-      "work_item_not_found",
-      "账本冲突请到「待处理（全部网站）」处理",
-    );
-  }
-  const row = connection
-    .prepare(
-      workItemsCteFor(connection) +
-        "SELECT order_id FROM work_items WHERE kind = ? AND item_id = ?",
-    )
-    .get(kind, resourceId) as { order_id: string | null } | undefined;
-  const orderSiteId = row?.order_id ? resolveWorkItemSiteId(connection, row.order_id) : null;
-  if (!orderSiteId || !clientIds.includes(orderSiteId)) {
-    throw new AdminOperationError(404, "order_not_found", "所选网站筛选范围内不存在该记录");
-  }
+// A site path must authorize every item before replay. A global filter applies only to a new selection.
+function assertSiteTargets(connection: DatabaseSync, clientId: string, targets: readonly WorkItemTarget[]) {
+  const sites = hasSites(connection);
+  for (const target of targets) assertSiteTarget(connection, clientId, target, sites);
 }
 
-function validateTargetWorkItem(
+function mutableWorkItems(
   connection: DatabaseSync,
-  kind: AdminWorkItemKind,
-  resourceId: string,
-  siteClientIds: readonly string[],
-): WorkItemRow {
-  if (siteClientIds.length > 0) {
-    assertWorkItemInAnySiteScope(connection, siteClientIds, kind, resourceId);
+  targets: readonly WorkItemTarget[],
+  filters: readonly string[],
+  action: "ignore" | "restore",
+) {
+  const sites = hasSites(connection);
+  const lookup = connection.prepare(workItemsCteFor(connection) + `
+    SELECT order_id, ignored, ended, actionable,
+           ${sites ? "(SELECT api_client_id FROM payment_orders o WHERE o.order_id = w.order_id)" : "NULL"} AS site_id
+      FROM work_items w WHERE kind = ? AND item_id = ?`);
+  return targets.map(target => {
+    if (filters.length === 1) assertSiteTarget(connection, filters[0]!, target, sites);
+    if (filters.length > 1) assertScopedKind(target.type);
+    const row = lookup.get(target.type, target.resource_id) as WorkItemState | undefined;
+    if (filters.length > 1 && (!row?.site_id || !filters.includes(row.site_id))) {
+      throw new AdminOperationError(404, "order_not_found", "所选网站筛选范围内不存在该记录");
+    }
+    if (!row) throw new AdminOperationError(404, "work_item_not_found", "提醒对应的记录不存在");
+    if (Number(row.ended) === 1) {
+      throw new AdminOperationError(409, "work_item_ended",
+        action === "ignore" ? "提醒已结束，无需忽略" : "提醒已结束，无需恢复提醒");
+    }
+    if (Number(row.ignored) === 0 && Number(row.actionable) === 0) {
+      throw new AdminOperationError(404, "work_item_not_found",
+        action === "ignore" ? "该记录当前没有可忽略的待处理提醒" : "该记录当前没有可恢复的提醒");
+    }
+    return { ...row, kind: target.type, item_id: target.resource_id };
+  });
+}
+
+function siteScopeFields(siteIds: readonly string[]) {
+  if (siteIds.length === 1) return { api_client_id: siteIds[0]! };
+  return siteIds.length > 1 ? { api_client_ids: siteIds } : {};
+}
+
+function recordIgnored(
+  connection: DatabaseSync,
+  context: AdminOperationContext,
+  fingerprint: string,
+  result: IgnoreAllResult | IgnoreSelectedResult,
+  members: readonly WorkItemMember[],
+  auditSiteId: string | null,
+  auditDetails: Readonly<Record<string, unknown>>,
+) {
+  const now = adminOperationTime(connection, context.now);
+  recordAdminOperation(connection, {
+    operationId: result.operation_id,
+    action: "work_items.ignore_all",
+    requestFingerprint: fingerprint,
+    result,
+    now,
+    context,
+    membershipFingerprint: adminFingerprint(members),
+    ...(auditSiteId ? { auditSiteId } : {}),
+    auditDetails,
+  });
+  if (!members.length) return;
+  const member = connection.prepare(
+    "INSERT INTO admin_work_item_operations(operation_id, kind, item_id) VALUES (?, ?, ?)",
+  );
+  const state = connection.prepare(`
+    INSERT INTO admin_work_item_states(kind, item_id, ignored, operation_id, updated_at)
+    VALUES (?, ?, 1, ?, ?)
+    ON CONFLICT(kind, item_id) DO UPDATE SET ignored = 1, operation_id = excluded.operation_id, updated_at = excluded.updated_at`);
+  for (const item of members) {
+    member.run(result.operation_id, item.kind, item.item_id);
+    state.run(item.kind, item.item_id, result.operation_id, now);
   }
-  const item = connection
-    .prepare(
-      workItemsCteFor(connection) +
-        "SELECT * FROM work_items WHERE kind = ? AND item_id = ?",
-    )
-    .get(kind, resourceId) as WorkItemRow | undefined;
-  if (!item) {
-    throw new AdminOperationError(
-      404,
-      "work_item_not_found",
-      "提醒对应的记录不存在",
-    );
-  }
-  if (Number(item.ended) === 1) {
-    throw new AdminOperationError(
-      409,
-      "work_item_ended",
-      "提醒已结束，无需忽略",
-    );
-  }
-  if (Number(item.ignored) === 0 && Number(item.actionable) === 0) {
-    throw new AdminOperationError(
-      404,
-      "work_item_not_found",
-      "该记录当前没有可忽略的待处理提醒",
-    );
-  }
-  return item;
 }
 
 export interface IgnoreAllResult {
@@ -738,17 +729,14 @@ export function ignoreAllAdminWorkItems(
 ): IgnoreAllResult {
   const parsed = ignoreAllWorkItemsSchema.parse(input);
   const siteIds = normalizeSiteClientIds(parsed.api_client_id, parsed.api_client_ids);
-  const siteFilter = buildSiteInClause("api_client_id", siteIds);
-  const siteScopeFields =
-    siteIds.length === 1
-      ? { api_client_id: siteIds[0]! }
-      : siteIds.length > 1
-        ? { api_client_ids: siteIds }
-        : {};
+  const scope = siteScopeFields(siteIds);
+  const target = parsed.resource_id
+    ? { type: parsed.type as AdminWorkItemKind, resource_id: parsed.resource_id }
+    : null;
   const q = parsed.q ?? "";
   const fingerprint = adminFingerprint({
     type: parsed.type,
-    ...siteScopeFields,
+    ...scope,
     ...(q ? { q } : {}),
     ...(parsed.resource_id ? { resource_id: parsed.resource_id } : {}),
   });
@@ -759,14 +747,7 @@ export function ignoreAllAdminWorkItems(
     ) {
       throw new AdminOperationError(409, "site_scope_conflict", "批量忽略范围与当前网站不一致");
     }
-    if (parsed.resource_id && context.expectedClientId) {
-      assertWorkItemInSiteScope(
-        connection,
-        context.expectedClientId,
-        parsed.type as AdminWorkItemKind,
-        parsed.resource_id,
-      );
-    }
+    if (target && context.expectedClientId) assertSiteTargets(connection, context.expectedClientId, [target]);
     const replay = replayAdminOperation<IgnoreAllResult>(
       connection,
       parsed.operation_id,
@@ -775,72 +756,43 @@ export function ignoreAllAdminWorkItems(
       context.actorId,
     );
     if (replay) return replay;
-    let singleRow: WorkItemRow | undefined;
-    if (parsed.resource_id) {
-      singleRow = validateTargetWorkItem(
-        connection,
-        parsed.type as AdminWorkItemKind,
-        parsed.resource_id,
-        siteIds,
-      );
+    const singleRow = target
+      ? mutableWorkItems(connection, [target], context.expectedClientId ? [] : siteIds, "ignore")[0]
+      : undefined;
+    let members: WorkItemMember[];
+    if (singleRow && !q) {
+      members = Number(singleRow.ignored) === 0 ? [{ kind: singleRow.kind, item_id: singleRow.item_id }] : [];
+    } else {
+      const search = workItemSearch(q);
+      const siteFilter = buildSiteInClause("api_client_id", siteIds);
+      members = connection.prepare(
+        workItemsCteFor(connection, true) +
+        "SELECT kind, item_id FROM work_items WHERE ignored = 0 AND actionable = 1 AND (? = 'ALL' OR kind = ?)" +
+        (search.where ? " AND " + search.where : "") +
+        (siteFilter ? ` AND order_id IN (SELECT order_id FROM payment_orders WHERE ${siteFilter.where})` : "") +
+        (parsed.resource_id ? " AND item_id = ?" : "") +
+        " ORDER BY kind, item_id",
+      ).all(
+        parsed.type, parsed.type, ...search.parameters, ...(siteFilter?.parameters ?? []),
+        ...(parsed.resource_id ? [parsed.resource_id] : []),
+      ) as WorkItemMember[];
     }
-    const search = workItemSearch(q);
-    const members = parsed.resource_id && !q
-      ? (Number(singleRow!.ignored) === 0
-          ? [{ kind: singleRow!.kind, item_id: singleRow!.item_id }]
-          : [])
-      : (connection
-          .prepare(
-            workItemsCteFor(connection) +
-              "SELECT kind, item_id FROM work_items WHERE ignored = 0 AND actionable = 1 AND (? = 'ALL' OR kind = ?) " +
-              (search.where ? "AND " + search.where : "") +
-              (siteFilter ? ` AND order_id IN (SELECT order_id FROM payment_orders WHERE ${siteFilter.where})` : "") +
-              (parsed.resource_id ? " AND item_id = ?" : "") +
-              " ORDER BY kind, item_id",
-          )
-          .all(parsed.type, parsed.type, ...search.parameters, ...(siteFilter ? siteFilter.parameters : []), ...(parsed.resource_id ? [parsed.resource_id] : [])) as Array<{
-          kind: AdminWorkItemKind;
-          item_id: string;
-        }>);
-    const now = adminOperationTime(connection, context.now);
     const result: IgnoreAllResult = {
       operation_id: parsed.operation_id,
       type: parsed.type,
       ignored_count: members.length,
-      ...siteScopeFields,
+      ...scope,
       ...(q ? { q } : {}),
       ...(parsed.resource_id ? { resource_id: parsed.resource_id } : {}),
     };
-    const inferredSiteId =
-      (siteIds.length === 1 ? siteIds[0]! : null) ??
-      (singleRow ? resolveWorkItemSiteId(connection, singleRow.order_id) : null);
-    recordAdminOperation(connection, {
-      operationId: parsed.operation_id,
-      action: "work_items.ignore_all",
-      requestFingerprint: fingerprint,
-      result,
-      now,
-      context,
-      membershipFingerprint: adminFingerprint(members),
-      ...(inferredSiteId ? { auditSiteId: inferredSiteId } : {}),
-      auditDetails: {
-        ignore_scope: parsed.resource_id ? "single" : "all",
-        type: parsed.type,
-        ignored_count: members.length,
-        ...siteScopeFields,
-        ...(parsed.resource_id ? { resource_id: parsed.resource_id } : {}),
-      },
+    const auditSiteId = scope.api_client_id ?? singleRow?.site_id ?? null;
+    recordIgnored(connection, context, fingerprint, result, members, auditSiteId, {
+      ignore_scope: parsed.resource_id ? "single" : "all",
+      type: parsed.type,
+      ignored_count: members.length,
+      ...scope,
+      ...(parsed.resource_id ? { resource_id: parsed.resource_id } : {}),
     });
-    const member = connection.prepare(
-      "INSERT INTO admin_work_item_operations(operation_id, kind, item_id) VALUES (?, ?, ?)",
-    );
-    const state =
-      connection.prepare(`INSERT INTO admin_work_item_states(kind, item_id, ignored, operation_id, updated_at) VALUES (?, ?, 1, ?, ?)
-      ON CONFLICT(kind, item_id) DO UPDATE SET ignored = 1, operation_id = excluded.operation_id, updated_at = excluded.updated_at`);
-    for (const item of members) {
-      member.run(parsed.operation_id, item.kind, item.item_id);
-      state.run(item.kind, item.item_id, parsed.operation_id, now);
-    }
     return result;
   });
 }
@@ -860,18 +812,13 @@ export function ignoreSelectedAdminWorkItems(
 ): IgnoreSelectedResult {
   const parsed = ignoreSelectedWorkItemsSchema.parse(input);
   const siteIds = normalizeSiteClientIds(parsed.api_client_id, parsed.api_client_ids);
-  const siteScopeFields =
-    siteIds.length === 1
-      ? { api_client_id: siteIds[0]! }
-      : siteIds.length > 1
-        ? { api_client_ids: siteIds }
-        : {};
+  const scope = siteScopeFields(siteIds);
   const canonicalItems = [...parsed.items]
     .map((item) => ({ type: item.type, resource_id: item.resource_id }))
     .sort((a, b) => a.type.localeCompare(b.type) || a.resource_id.localeCompare(b.resource_id));
   const fingerprint = adminFingerprint({
     type: "ALL",
-    ...siteScopeFields,
+    ...scope,
     items: canonicalItems,
   });
   return database.write((connection) => {
@@ -881,11 +828,7 @@ export function ignoreSelectedAdminWorkItems(
     ) {
       throw new AdminOperationError(409, "site_scope_conflict", "选择忽略范围与当前网站不一致");
     }
-    if (context.expectedClientId) {
-      for (const item of canonicalItems) {
-        assertWorkItemInSiteScope(connection, context.expectedClientId, item.type, item.resource_id);
-      }
-    }
+    if (context.expectedClientId) assertSiteTargets(connection, context.expectedClientId, canonicalItems);
     const replay = replayAdminOperation<IgnoreSelectedResult>(
       connection,
       parsed.operation_id,
@@ -894,57 +837,27 @@ export function ignoreSelectedAdminWorkItems(
       context.actorId,
     );
     if (replay) return replay;
-    const rows = canonicalItems.map((item) =>
-      validateTargetWorkItem(connection, item.type, item.resource_id, siteIds),
-    );
+    const rows = mutableWorkItems(connection, canonicalItems, context.expectedClientId ? [] : siteIds, "ignore");
     const members = rows
       .filter((row) => Number(row.ignored) === 0)
       .map((row) => ({ kind: row.kind, item_id: row.item_id }));
-    const now = adminOperationTime(connection, context.now);
     const result: IgnoreSelectedResult = {
       operation_id: parsed.operation_id,
       type: "ALL",
       ignored_count: members.length,
-      ...siteScopeFields,
+      ...scope,
       items: canonicalItems,
     };
-    const distinctSiteIds = new Set(
-      rows
-        .map((row) => resolveWorkItemSiteId(connection, row.order_id))
-        .filter((siteId): siteId is string => siteId !== null),
-    );
-    const inferredSiteId =
-      (siteIds.length === 1 ? siteIds[0]! : null) ??
-      (distinctSiteIds.size === 1 && rows.every((row) => row.order_id !== null)
-        ? [...distinctSiteIds][0]
-        : null);
-    recordAdminOperation(connection, {
-      operationId: parsed.operation_id,
-      action: "work_items.ignore_all",
-      requestFingerprint: fingerprint,
-      result,
-      now,
-      context,
-      membershipFingerprint: adminFingerprint(members),
-      ...(inferredSiteId ? { auditSiteId: inferredSiteId } : {}),
-      auditDetails: {
-        ignore_scope: "selected",
-        type: "ALL",
-        selected_count: canonicalItems.length,
-        ignored_count: members.length,
-        ...siteScopeFields,
-      },
+    const owners = new Set(rows.map(row => row.site_id).filter(id => id !== null));
+    const auditSiteId = scope.api_client_id ??
+      (owners.size === 1 && rows.every(row => row.order_id !== null) ? [...owners][0]! : null);
+    recordIgnored(connection, context, fingerprint, result, members, auditSiteId, {
+      ignore_scope: "selected",
+      type: "ALL",
+      selected_count: canonicalItems.length,
+      ignored_count: members.length,
+      ...scope,
     });
-    const member = connection.prepare(
-      "INSERT INTO admin_work_item_operations(operation_id, kind, item_id) VALUES (?, ?, ?)",
-    );
-    const state =
-      connection.prepare(`INSERT INTO admin_work_item_states(kind, item_id, ignored, operation_id, updated_at) VALUES (?, ?, 1, ?, ?)
-      ON CONFLICT(kind, item_id) DO UPDATE SET ignored = 1, operation_id = excluded.operation_id, updated_at = excluded.updated_at`);
-    for (const item of members) {
-      member.run(parsed.operation_id, item.kind, item.item_id);
-      state.run(item.kind, item.item_id, parsed.operation_id, now);
-    }
     return result;
   });
 }
@@ -968,9 +881,7 @@ export function restoreAdminWorkItem(
     resource_id: input.resource_id,
   });
   return database.write((connection) => {
-    if (context.expectedClientId) {
-      assertWorkItemInSiteScope(connection, context.expectedClientId, input.type, input.resource_id);
-    }
+    if (context.expectedClientId) assertSiteTargets(connection, context.expectedClientId, [input]);
     const replay = replayAdminOperation<RestoreWorkItemResult>(
       connection,
       input.operation_id,
@@ -979,30 +890,7 @@ export function restoreAdminWorkItem(
       context.actorId,
     );
     if (replay) return replay;
-    const item = connection
-      .prepare(
-        workItemsCteFor(connection) +
-          "SELECT * FROM work_items WHERE kind = ? AND item_id = ?",
-      )
-      .get(input.type, input.resource_id) as WorkItemRow | undefined;
-    if (!item)
-      throw new AdminOperationError(
-        404,
-        "work_item_not_found",
-        "提醒对应的记录不存在",
-      );
-    if (Number(item.ended) === 1)
-      throw new AdminOperationError(
-        409,
-        "work_item_ended",
-        "提醒已结束，无需恢复提醒",
-      );
-    if (Number(item.ignored) === 0 && Number(item.actionable) === 0)
-      throw new AdminOperationError(
-        404,
-        "work_item_not_found",
-        "该记录当前没有可恢复的提醒",
-      );
+    const item = mutableWorkItems(connection, [input], [], "restore")[0]!;
     const now = adminOperationTime(connection, context.now);
     const result = {
       operation_id: input.operation_id,
@@ -1010,8 +898,7 @@ export function restoreAdminWorkItem(
       resource_id: input.resource_id,
       restored: Number(item.ignored) === 1,
     };
-    const inferredSiteId =
-      context.expectedClientId ?? resolveWorkItemSiteId(connection, item.order_id);
+    const inferredSiteId = context.expectedClientId ?? item.site_id;
     recordAdminOperation(connection, {
       operationId: input.operation_id,
       action: "work_items.restore",
