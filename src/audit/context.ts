@@ -3,17 +3,9 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { normalizeIpAddress } from "../infrastructure/network/ip-policy.ts";
+import type { AuditActorType, AuditChange, AuditJsonValue } from "../shared/audit.ts";
 
-export type AuditActorType = "SYSTEM" | "ANONYMOUS" | "ADMIN" | "API_CLIENT";
-export type AuditJsonValue = null | boolean | number | string | AuditJsonValue[] | { [key: string]: AuditJsonValue };
-export interface AuditChange {
-  readonly field: string;
-  readonly kind: "value" | "redacted_change";
-  readonly before?: AuditJsonValue | undefined;
-  readonly after?: AuditJsonValue | undefined;
-  readonly configured_before?: boolean | undefined;
-  readonly configured_after?: boolean | undefined;
-}
+export type { AuditActorType, AuditChange, AuditJsonValue };
 export interface AuditContextInput {
   readonly activityId?: string | null | undefined;
   readonly requestId?: string | null | undefined;
@@ -52,7 +44,7 @@ export interface StoredAuditContext {
 
 export const MAX_AUDIT_CONTEXT_BYTES = 64 * 1024;
 const scopeStorage = new AsyncLocalStorage<AuditScope>();
-const sensitiveField = /password|secret|token|cookie|private|credential|authorization|signature|code[_-]?payload|collection[_-]?code|public[_-]?key/i;
+export const SENSITIVE_AUDIT_FIELD = /password|secret|token|cookie|private|credential|authorization|signature|code[_-]?payload|collection[_-]?code|public[_-]?key/i;
 
 export function normalizeAuditAddress(value: string | null | undefined): string | null {
   return normalizeIpAddress(value ?? undefined) ?? null;
@@ -117,7 +109,7 @@ export function auditChanges(
   for (const field of fields) {
     const left = fieldValue(before, field), right = fieldValue(after, field);
     if (canonicalAuditJson(left) === canonicalAuditJson(right)) continue;
-    if (sensitiveField.test(field) || redactedFields.includes(field)) {
+    if (SENSITIVE_AUDIT_FIELD.test(field) || redactedFields.includes(field)) {
       changes.push(redactedAuditChange(field, configured(left), configured(right)));
     } else {
       changes.push({ field, kind: "value", before: safeValue(left, field), after: safeValue(right, field) });
@@ -132,7 +124,7 @@ export function redactedAuditChange(field: string, before = true, after = true):
 export function serializeAuditContext(input: AuditContextInput = {}): { value: StoredAuditContext; json: string; fingerprint: string } {
   const scope = currentAuditContext();
   const choose = <T>(specified: T | undefined, inherited: T | undefined): T | undefined => specified === undefined ? inherited : specified;
-  const value: StoredAuditContext = {
+  let value: StoredAuditContext = {
     version: 1,
     activity_id: boundedText(choose(input.activityId, scope?.activityId), 128),
     request_id: boundedText(choose(input.requestId, scope?.requestId), 128),
@@ -141,34 +133,26 @@ export function serializeAuditContext(input: AuditContextInput = {}): { value: S
     site_id: boundedText(choose(input.siteId, scope?.siteId), 128),
     site_name: boundedText(choose(input.siteName, scope?.siteName), 256),
     changes: (input.changes ?? []).map(change => {
-      if (change.kind === "redacted_change" || sensitiveField.test(change.field)) {
+      if (change.kind === "redacted_change" || SENSITIVE_AUDIT_FIELD.test(change.field)) {
         return redactedAuditChange(change.field,
           change.configured_before ?? configured(change.before), change.configured_after ?? configured(change.after));
       }
       return { field: change.field, kind: "value" as const, before: safeValue(change.before, change.field), after: safeValue(change.after, change.field) };
     }),
   };
-  let json = canonicalAuditJson(value);
-  if (Buffer.byteLength(json, "utf8") > MAX_AUDIT_CONTEXT_BYTES) {
-    const changes = value.changes.map(change => change.kind === "redacted_change" ? change : {
-      ...change, before: summarizeValue(change.before), after: summarizeValue(change.after),
-    });
-    const compact = { ...value, changes };
-    json = canonicalAuditJson(compact);
-    if (Buffer.byteLength(json, "utf8") > MAX_AUDIT_CONTEXT_BYTES) {
-      // Field paths stay intact; only the optional value previews are removed.
-      for (const change of changes) {
-        if (change.kind !== "value") continue;
-        for (const item of [change.before, change.after]) {
-          if (item && typeof item === "object" && !Array.isArray(item) && item.truncated === true) item.preview = "";
-        }
-      }
-      json = canonicalAuditJson(compact);
+  // Keep all field paths. First summarize large values, then drop only their previews.
+  for (const compact of [summarizeValue, withoutPreview, null]) {
+    const json = canonicalAuditJson(value);
+    if (Buffer.byteLength(json) <= MAX_AUDIT_CONTEXT_BYTES) {
+      return { value, json, fingerprint: auditContextFingerprint(json) };
     }
-    if (Buffer.byteLength(json, "utf8") > MAX_AUDIT_CONTEXT_BYTES) throw new Error("audit context field paths exceed the allowed size");
-    return { value: compact, json, fingerprint: auditContextFingerprint(json) };
+    if (!compact) break;
+    const changes = value.changes.map(change => change.kind === "redacted_change" ? change : {
+      ...change, before: compact(change.before), after: compact(change.after),
+    });
+    value = { ...value, changes };
   }
-  return { value, json, fingerprint: auditContextFingerprint(json) };
+  throw new Error("audit context field paths exceed the allowed size");
 }
 export function auditContextFingerprint(json: string): string {
   return createHash("sha256").update("perpay-audit-context-v1\0").update(json, "utf8").digest("hex");
@@ -234,12 +218,21 @@ function safeValue(value: unknown, field = "", depth = 0): AuditJsonValue {
   if (depth >= 8) return "[嵌套内容省略]";
   if (Array.isArray(value)) return value.map(item => safeValue(item, field, depth + 1));
   if (typeof value === "object") return Object.fromEntries(Object.entries(value)
-    .filter(([key]) => !sensitiveField.test(key) && !["__proto__", "constructor", "prototype"].includes(key))
+    .filter(([key]) => !SENSITIVE_AUDIT_FIELD.test(key) && !["__proto__", "constructor", "prototype"].includes(key))
     .map(([key, entry]) => [key, safeValue(entry, key, depth + 1)]));
   return null;
 }
 function summarizeValue(value: AuditJsonValue | undefined): AuditJsonValue {
   const json = canonicalAuditJson(value ?? null);
-  if (Buffer.byteLength(json, "utf8") <= 512) return value ?? null;
-  return { truncated: true, preview: Array.from(typeof value === "string" ? value : json).slice(0, 128).join(""), bytes: Buffer.byteLength(json, "utf8"), sha256: createHash("sha256").update(json).digest("hex") };
+  const bytes = Buffer.byteLength(json);
+  if (bytes <= 512) return value ?? null;
+  const text = typeof value === "string" ? value : json;
+  const preview = Array.from(text.slice(0, 256)).slice(0, 128).join("");
+  return { truncated: true, preview, bytes, sha256: createHash("sha256").update(json).digest("hex") };
+}
+
+function withoutPreview(value: AuditJsonValue | undefined): AuditJsonValue {
+  return value && typeof value === "object" && "truncated" in value && value.truncated === true
+    ? { ...value, preview: "" }
+    : value ?? null;
 }

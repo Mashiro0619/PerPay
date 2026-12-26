@@ -4,7 +4,9 @@ import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { z } from "zod";
 import type { AppDatabase } from "../database/database.ts";
 import { normalizeIpAddress } from "../infrastructure/network/ip-policy.ts";
-import { csvCell } from "../http/order-export.ts";
+import { csvCell } from "../http/order-csv.ts";
+import { ACTIVITY_RETENTION_DAYS, ACTIVITY_RETENTION_MILLISECONDS, type ActivityCaptureStatus } from "./activity.ts";
+import { SENSITIVE_AUDIT_FIELD } from "./context.ts";
 import { createdDateRange, CreatedDateError } from "../shared/created-dates.ts";
 import { ListQueryError, normalizeKeyword } from "../shared/list-query.ts";
 import {
@@ -16,25 +18,15 @@ import {
 } from "../shared/audit.ts";
 
 type ReadDatabase = Pick<AppDatabase, "read">;
-const DAY = 86_400_000;
-const ACTIVITY_RETENTION_DAYS = 30;
 export const MAX_AUDIT_EXPORT_ROWS = 10_000;
 const CURSOR_PREFIX = "perpay:audit:v1";
 const FILTER_KEYS = ["source", "category", "action", "outcome", "actor_type", "site_id", "source_address", "created_from", "created_to", "q", "deduplicate_http"] as const;
 const QUERY_KEYS = new Set<string>([...FILTER_KEYS, "limit", "cursor"]);
 const actionSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/);
-const siteSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/);
-const MAX_AUDIT_SITE_FILTERS = 100;
-function parseAuditSiteIds(raw: string): readonly string[] | null {
-  if (!raw) return null;
-  const parts = raw.split(",");
-  if (parts.length === 0 || parts.length > MAX_AUDIT_SITE_FILTERS) return null;
-  for (const part of parts) {
-    if (!siteSchema.safeParse(part).success) return null;
-  }
-  return [...new Set(parts)].sort();
-}
-const siteFilterSchema = z.string().refine((value) => parseAuditSiteIds(value) !== null);
+const siteFilterSchema = z.string().refine(value => {
+  const ids = value.split(",");
+  return ids.length <= 100 && ids.every(id => /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id));
+});
 const filterSchema = z.object({
   source: z.enum(AUDIT_SOURCES).optional(), category: z.enum(AUDIT_CATEGORIES).optional(),
   action: actionSchema.optional(), outcome: z.enum(AUDIT_OUTCOMES).optional(),
@@ -43,6 +35,9 @@ const filterSchema = z.object({
   created_to: z.string().optional(), q: z.string().optional(),
   deduplicate_http: z.boolean().optional(),
 }).strict();
+const pageFilterSchema = filterSchema.extend({
+  deduplicate_http: z.enum(["true", "false"]).transform(value => value === "true").optional(),
+});
 export const auditExportSchema = filterSchema.extend({ created_from: z.string(), created_to: z.string() });
 interface Position { readonly occurredAt: number; readonly source: AuditSource; readonly sequence: number }
 interface AuditCursor { readonly snapshot: AuditSnapshot; readonly position: Position }
@@ -92,54 +87,32 @@ function jsonObject(value: unknown): Record<string, unknown> {
   if (!isObject(parsed)) throw unavailable();
   return parsed;
 }
-function validateFilters(value: unknown): AuditFilters {
-  const parsed = filterSchema.safeParse(value);
-  if (!parsed.success) throw new ListQueryError("审计筛选条件无效，请重新设置");
-  const input = parsed.data;
+function normalizeFilters(input: z.infer<typeof filterSchema>): AuditFilters {
   try { createdDateRange(input.created_from, input.created_to); } catch (error) {
     if (error instanceof CreatedDateError) throw new ListQueryError(error.message);
     throw error;
   }
   const address = input.source_address === undefined ? undefined : normalizeIpAddress(input.source_address);
   if (input.source_address !== undefined && !address) throw new ListQueryError("来源 IP 须为有效的 IPv4 或 IPv6 地址");
-  const output: Record<string, string | boolean> = {};
-  for (const key of FILTER_KEYS) {
-    if (key === "deduplicate_http") {
-      if (input.deduplicate_http === true) output.deduplicate_http = true;
-      continue;
-    }
-    const item =
-      key === "source_address"
-        ? address
-        : key === "q"
-          ? normalizeKeyword(input.q ?? "")
-          : key === "site_id" && input.site_id !== undefined
-            ? parseAuditSiteIds(input.site_id)!.join(",")
-            : input[key];
-    if (item !== undefined && item !== "") output[key] = item;
-  }
-  return output as AuditFilters;
+  const normalized = {
+    ...input,
+    site_id: input.site_id && [...new Set(input.site_id.split(","))].sort().join(","),
+    source_address: address,
+    q: normalizeKeyword(input.q ?? ""),
+  };
+  return Object.fromEntries(Object.entries(normalized).filter(([, item]) => item !== undefined && item !== "" && item !== false));
 }
 export function readAuditPageQuery(values: URLSearchParams): AuditPageQuery {
   for (const key of values.keys()) if (!QUERY_KEYS.has(key) || values.getAll(key).length !== 1) {
     throw new ListQueryError("审计筛选条件无效或重复，请重新设置");
   }
-  const raw: Record<string, unknown> = {};
-  for (const [key, value] of values) {
-    if (key === "limit" || key === "cursor") continue;
-    if (key === "deduplicate_http") {
-      if (value === "true") raw[key] = true;
-      else if (value === "false") raw[key] = false;
-      else throw new ListQueryError("审计筛选条件无效，请重新设置");
-      continue;
-    }
-    raw[key] = value;
-  }
-  const filters = validateFilters(raw);
-  const limitText = values.get("limit") ?? "20";
+  const { limit: limitText = "20", cursor, ...raw } = Object.fromEntries(values);
+  const parsed = pageFilterSchema.safeParse(raw);
+  if (!parsed.success) throw new ListQueryError("审计筛选条件无效，请重新设置");
+  const filters = normalizeFilters(parsed.data);
   if (!/^[1-9][0-9]{0,2}$/.test(limitText) || Number(limitText) > 100) throw new ListQueryError("审计每页条数须为 1 至 100");
   const limit = Number(limitText);
-  return { filters, limit, cursor: values.has("cursor") ? decodeCursor(values.get("cursor")!, filters, limit) : null };
+  return { filters, limit, cursor: cursor === undefined ? null : decodeCursor(cursor, filters, limit) };
 }
 function queryFingerprint(filters: AuditFilters, limit: number): string {
   return createHash("sha256").update(JSON.stringify([FILTER_KEYS.map(key => filters[key] ?? null), limit])).digest("hex");
@@ -223,33 +196,29 @@ function buildFilterConditions(filters: AuditFilters, prefix = ""): { conditions
   }
   if (filters.site_id !== undefined) {
     const parts = filters.site_id.split(",");
-    const includeUnassociated = parts.includes(AUDIT_UNASSOCIATED_SITE);
-    const concrete = parts.filter((part) => part !== AUDIT_UNASSOCIATED_SITE);
-    const siteClauses: string[] = [];
-    if (includeUnassociated) siteClauses.push(`${prefix}site_id IS NULL`);
-    if (concrete.length === 1) {
-      siteClauses.push(`${prefix}site_id = ?`);
-      parameters.push(concrete[0]!);
-    } else if (concrete.length > 1) {
-      siteClauses.push(`${prefix}site_id IN (${concrete.map(() => "?").join(", ")})`);
+    const concrete = parts.filter(id => id !== AUDIT_UNASSOCIATED_SITE);
+    const sites: string[] = [];
+    if (parts.includes(AUDIT_UNASSOCIATED_SITE)) sites.push(`${prefix}site_id IS NULL`);
+    if (concrete.length) {
+      sites.push(`${prefix}site_id IN (${concrete.map(() => "?").join(", ")})`);
       parameters.push(...concrete);
     }
-    if (siteClauses.length === 1) conditions.push(siteClauses[0]!);
-    else if (siteClauses.length > 1) conditions.push(`(${siteClauses.join(" OR ")})`);
+    conditions.push(`(${sites.join(" OR ")})`);
   }
   const dates = createdDateRange(filters.created_from, filters.created_to);
   if (dates) { conditions.push(`${prefix}occurred_at >= ? AND ${prefix}occurred_at < ?`); parameters.push(dates.start, dates.end); }
   if (filters.q) {
     const search = "%" + filters.q.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_") + "%";
-    conditions.push("(" + ["event_id", "action", "actor_id", "subject_id", "request_id", "activity_id", "site_id", "site_name", "source_address", "route"].map(column => `${prefix}${column} LIKE ? ESCAPE '\\'`).join(" OR ") + ")");
-    for (let index = 0; index < 10; index++) parameters.push(search);
+    const columns = ["event_id", "action", "actor_id", "subject_id", "request_id", "activity_id", "site_id", "site_name", "source_address", "route"];
+    conditions.push("(" + columns.map(column => `${prefix}${column} LIKE ? ESCAPE '\\'`).join(" OR ") + ")");
+    parameters.push(...columns.map(() => search));
   }
   return { conditions, parameters };
 }
 
 function selectRows(db: DatabaseSync, filters: AuditFilters, boundary: AuditSnapshot, position: Position | null, limit: number, evidence: boolean, now: number): AuditRow[] {
   const { conditions, parameters } = buildFilterConditions(filters);
-  const activityCutoff = Math.max(0, Math.max(now, boundary.captured_at) - ACTIVITY_RETENTION_DAYS * DAY);
+  const activityCutoff = Math.max(0, Math.max(now, boundary.captured_at) - ACTIVITY_RETENTION_MILLISECONDS);
   const sources = filters.source ? [filters.source] : AUDIT_SOURCES;
   const bindings: SQLInputValue[] = [];
   const selections = sources.map(source => {
@@ -342,7 +311,6 @@ const SAFE_DETAIL_KEYS = new Set([
   "command", "exit_code", "rebuild_state", "quarantine_unreadable", "force_unreadable_lock",
   "source_id", "source_sequence", "gap_count", "missing_events", "after_sequence", "through_sequence", "pruned_through_at", "signal",
 ]);
-const SENSITIVE_FIELD = /password|secret|token|cookie|private|credential|authorization|signature|code[_-]?payload|collection[_-]?code|public[_-]?key/i;
 function safeJsonValue(value: unknown, depth = 0): AuditJsonValue | undefined {
   if (depth > 8) return undefined;
   if (value === null || typeof value === "boolean" || typeof value === "string") return value;
@@ -351,7 +319,7 @@ function safeJsonValue(value: unknown, depth = 0): AuditJsonValue | undefined {
   if (!isObject(value)) return undefined;
   const output: Record<string, AuditJsonValue> = {};
   for (const [key, entry] of Object.entries(value)) {
-    if (SENSITIVE_FIELD.test(key) || key === "__proto__" || key === "constructor" || key === "prototype") continue;
+    if (SENSITIVE_AUDIT_FIELD.test(key) || key === "__proto__" || key === "constructor" || key === "prototype") continue;
     const safe = safeJsonValue(entry, depth + 1);
     if (safe !== undefined) output[key] = safe;
   }
@@ -362,10 +330,10 @@ function safeDetails(raw: unknown): Readonly<Record<string, AuditJsonValue>> {
   const value = jsonObject(raw);
   const output: Record<string, AuditJsonValue> = {};
   for (const [key, entry] of Object.entries(value)) {
-    if (!SAFE_DETAIL_KEYS.has(key) || (SENSITIVE_FIELD.test(key) && key !== "field")) continue;
+    if (!SAFE_DETAIL_KEYS.has(key) || (SENSITIVE_AUDIT_FIELD.test(key) && key !== "field")) continue;
     if (isObject(entry)) {
       const projected: Record<string, AuditJsonValue> = {};
-      for (const [nestedKey, nestedValue] of Object.entries(entry)) if (SAFE_DETAIL_KEYS.has(nestedKey) && !SENSITIVE_FIELD.test(nestedKey)) {
+      for (const [nestedKey, nestedValue] of Object.entries(entry)) if (SAFE_DETAIL_KEYS.has(nestedKey) && !SENSITIVE_AUDIT_FIELD.test(nestedKey)) {
         const safe = safeJsonValue(nestedValue);
         if (safe !== undefined) projected[nestedKey] = safe;
       }
@@ -384,7 +352,7 @@ function changes(raw: unknown): readonly AuditChange[] {
   const result: AuditChange[] = [];
   for (const change of context.changes) {
     if (!isObject(change) || typeof change.field !== "string" || !["value", "redacted_change"].includes(String(change.kind))) throw unavailable();
-    const redacted = change.kind === "redacted_change" || SENSITIVE_FIELD.test(change.field);
+    const redacted = change.kind === "redacted_change" || SENSITIVE_AUDIT_FIELD.test(change.field);
     const before = redacted ? undefined : safeJsonValue(change.before);
     const after = redacted ? undefined : safeJsonValue(change.after);
     result.push({ field: change.field, kind: redacted ? "redacted_change" : "value",
@@ -403,39 +371,38 @@ export function queryAuditEvent(database: ReadDatabase, source: string, eventId:
   if (!AUDIT_SOURCES.includes(source as AuditSource) || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(eventId)) throw missing();
   return database.read(db => {
     requireAuditTables(db);
-    const activityCutoff = Math.max(0, now - ACTIVITY_RETENTION_DAYS * DAY);
+    const activityCutoff = Math.max(0, now - ACTIVITY_RETENTION_MILLISECONDS);
     const row = db.prepare(`${source === "core" ? coreProjection(true, false) : activityProjection(true)} WHERE ${source === "core" ? "e." : ""}event_id = ?${source === "activity" ? " AND occurred_at >= ?" : ""}`)
       .get(...(source === "core" ? [activityCutoff, eventId] : [eventId, activityCutoff])) as AuditRow | undefined;
     if (!row) throw missing();
     const activityId = textOrNull(row.activity_id);
-    const related: AuditRelatedEvent[] = [];
-    if (activityId) {
-      const core = db.prepare(`SELECT 'core' AS source, e.event_id, ${CORE_ACTION} AS action, e.occurred_at, e.outcome FROM audit_events e JOIN audit_event_context c USING(event_id) WHERE c.activity_id = ? ORDER BY e.sequence`).all(activityId) as AuditRow[];
-      const activities = db.prepare("SELECT 'activity' AS source, event_id, action, occurred_at, outcome FROM activity_events WHERE activity_id = ? AND occurred_at >= ? ORDER BY sequence").all(activityId, Math.max(0, now - ACTIVITY_RETENTION_DAYS * DAY)) as AuditRow[];
-      related.push(...[...core, ...activities].filter(entry => entry.source !== source || entry.event_id !== eventId).map(relatedProjection));
-    }
+    // An activity can link to the same core event by activity ID and by explicit ID.
+    // An IN subquery returns each event once while keeping the lookup on the event key.
+    let explicit = "[]";
     if (source === "activity") {
-      let explicitIds: unknown;
-      try { explicitIds = JSON.parse(String(row.core_event_ids_json)); } catch { throw unavailable(); }
-      if (!Array.isArray(explicitIds) || explicitIds.length > 10_000 || explicitIds.some(id => typeof id !== "string" || id.length > 128)) throw unavailable();
-      const ids = [...new Set(explicitIds as string[])];
-      if (ids.length > 0) {
-        const explicit = db.prepare(`SELECT 'core' AS source, e.event_id, ${CORE_ACTION} AS action, e.occurred_at, e.outcome FROM audit_events e WHERE e.event_id IN (${ids.map(() => "?").join(",")})`).all(...ids) as AuditRow[];
-        const seen = new Set(related.map(entry => entry.source + ":" + entry.event_id));
-        for (const entry of explicit) if (!seen.has("core:" + String(entry.event_id))) related.push(relatedProjection(entry));
-      }
+      let ids: unknown;
+      try { ids = JSON.parse(String(row.core_event_ids_json)); } catch { throw unavailable(); }
+      if (!Array.isArray(ids) || ids.length > 10_000 || ids.some(id => typeof id !== "string" || id.length > 128)) throw unavailable();
+      const unique = new Set(ids);
+      explicit = unique.size === ids.length ? String(row.core_event_ids_json) : JSON.stringify([...unique]);
     }
+    const links = !activityId && source === "core" ? [] : db.prepare(`
+      SELECT 'core' AS source, e.event_id, ${CORE_ACTION} AS action, e.occurred_at, e.outcome
+        FROM audit_events e WHERE e.event_id IN (
+          SELECT event_id FROM audit_event_context WHERE activity_id = ?
+          UNION ALL SELECT value FROM json_each(?))
+      UNION ALL
+      SELECT 'activity', event_id, action, occurred_at, outcome FROM activity_events
+       WHERE activity_id = ? AND occurred_at >= ?`).all(activityId || null, explicit, activityId || null, activityCutoff);
+    const related = links.filter(entry => entry.source !== source || entry.event_id !== eventId).map(relatedProjection);
     related.sort((left, right) => right.occurred_at.localeCompare(left.occurred_at) || right.source.localeCompare(left.source) || right.event_id.localeCompare(left.event_id));
     return { ...item(row), details: safeDetails(row.details_json), changes: changes(row.context_json),
       context_fingerprint: textOrNull(row.context_fingerprint),
       related_events: related, related_activity_available: activityId === null ? null : source === "activity" || related.some(entry => entry.source === "activity") };
   });
 }
-export interface RawAuditCaptureState {
-  readonly state: "healthy" | "degraded";
-  readonly bufferedEvents: number; readonly droppedEvents: number; readonly writeFailures: number;
+export interface RawAuditCaptureState extends Omit<ActivityCaptureStatus, "lastDroppedAt" | "retentionDays"> {
   readonly lastDroppedAt?: number | null;
-  readonly lastFlushAt: number | null; readonly lastErrorCode: string | null;
 }
 export function projectAuditCaptureState(value: RawAuditCaptureState | null | undefined): AuditCaptureState {
   if (!value) return { state: "unavailable", buffered_events: 0, dropped_events: 0, write_failures: 0,
@@ -542,7 +509,7 @@ function readMetadataSource(db: DatabaseSync, source: AuditSource, cutoff: numbe
 export function queryAuditMetadata(database: ReadDatabase, capture?: AuditCaptureState, now = Date.now()): AuditMetadata {
   return database.read(db => {
     requireAuditTables(db);
-    const cutoff = Math.max(0, now - ACTIVITY_RETENTION_DAYS * DAY);
+    const cutoff = Math.max(0, now - ACTIVITY_RETENTION_MILLISECONDS);
     const dataVersion = Number(db.prepare("PRAGMA data_version").get()!.data_version);
     const schemaVersion = Number(db.prepare("PRAGMA schema_version").get()!.schema_version);
     // Never publish uncommitted facts. An external writer/schema replacement or
@@ -573,7 +540,7 @@ function csvTimestamp(value: string): string { return new Date(Date.parse(value)
 export function exportAuditEvents(database: ReadDatabase, input: unknown, now = Date.now()): AuditExportResult {
   const parsed = auditExportSchema.safeParse(input);
   if (!parsed.success) throw new ListQueryError("请选择有效的审计导出范围");
-  const filters = validateFilters(parsed.data);
+  const filters = normalizeFilters(parsed.data);
   const dates = createdDateRange(filters.created_from, filters.created_to)!;
   if (dates.days > 366) throw new ListQueryError("审计导出日期跨度最多 366 天，请缩小范围");
   const result = database.read(db => {
