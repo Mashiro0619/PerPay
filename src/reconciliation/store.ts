@@ -725,89 +725,15 @@ export class ReconciliationStore {
 
       supersedeStaleEligibleCandidates(connection, entry, new Set(), now);
       const operation = insertFinancialOperation(connection, request);
-      const receivedAmountCents = toSafeInteger(entry.amount_cents, "ledger amount");
-      postAccountingTransaction(connection, {
-        operation,
-        orderId: order.order_id,
-        ledgerEntryId: entry.ledger_entry_id,
-        transactionType: "SETTLEMENT",
-        amountCents: receivedAmountCents,
-        debitAccount: "PROVIDER_CASH",
-        creditAccount: "ORDER_SETTLEMENT",
-        now,
+      settleCredit(connection, order, entry, operation, paymentMatchId, {
+        candidateId: null,
+        evidenceType: "MANUAL",
+        evidence: manualSettlementEvidence({
+          financialOperationId: operation.financialOperationId,
+          actorId: input.actorId,
+          reason,
+        }),
       });
-      const evidence = manualSettlementEvidence({
-        financialOperationId: operation.financialOperationId,
-        actorId: input.actorId,
-        reason,
-      });
-      assertChangedOnce(
-        connection
-          .prepare(
-            `INSERT INTO payment_matches(
-               payment_match_id, ledger_entry_id, order_id, candidate_id,
-               match_role, evidence_type, evidence_json, status,
-               created_by_operation_id, resolved_by_operation_id,
-               created_at, updated_at, resolved_at
-             ) VALUES (?, ?, ?, NULL, 'PRIMARY_SETTLEMENT', 'MANUAL', ?,
-                       'SETTLED', ?, ?, ?, ?, ?)`,
-          )
-          .run(
-            paymentMatchId,
-            entry.ledger_entry_id,
-            order.order_id,
-            JSON.stringify(evidence),
-            operation.financialOperationId,
-            operation.financialOperationId,
-            now,
-            now,
-            now,
-          ).changes,
-        "manual payment match insert",
-      );
-      setLedgerState(connection, entry, "ALLOCATED", now);
-      const nextVersion = updateOrderPayment(connection, {
-        order,
-        paymentStatus: "CONFIRMED",
-        paymentBasis: "MANUAL",
-        receivedAmountCents,
-        now,
-      });
-      insertOrderEvent(connection, {
-        orderId: order.order_id,
-        sequence: nextVersion,
-        type: "PAYMENT_CONFIRMED",
-        now,
-        details: {
-          financial_operation_id: operation.financialOperationId,
-          payment_match_id: paymentMatchId,
-          evidence_type: "MANUAL",
-        },
-      });
-      insertOutboxEvent(connection, {
-        operation,
-        order: {
-          ...order,
-          received_amount_cents: BigInt(receivedAmountCents),
-          payment_status: "CONFIRMED",
-          payment_basis: "MANUAL",
-          version: nextVersion,
-        },
-        eventType: "PAYMENT_CONFIRMED",
-        eventDetails: {
-          payment_match_id: paymentMatchId,
-          evidence_type: "MANUAL",
-        },
-        now,
-      });
-      resolveEntryExceptions(
-        connection,
-        entry.ledger_entry_id,
-        operation,
-        "manually_settled",
-        paymentMatchId,
-        now,
-      );
       if (order.payment_status === "DISPUTED") {
         resolveOrderDisputes(connection, operation, paymentMatchId, now);
       }
@@ -852,52 +778,12 @@ export class ReconciliationStore {
       }
 
       const operation = insertFinancialOperation(connection, request);
-      postAccountingTransaction(connection, {
-        operation,
-        orderId: match.orderId,
-        ledgerEntryId: match.ledgerEntryId,
-        transactionType: "REVERSAL",
-        amountCents: toSafeInteger(order.received_amount_cents, "received amount"),
-        debitAccount: "ORDER_SETTLEMENT",
-        creditAccount: "PROVIDER_CASH",
-        now,
-      });
-      assertChangedOnce(
-        connection
-          .prepare(
-            `UPDATE payment_matches
-                SET status = 'REVERSED', resolved_by_operation_id = ?,
-                    updated_at = ?, resolved_at = ?
-              WHERE payment_match_id = ? AND status = 'SETTLED'`,
-          )
-          .run(operation.financialOperationId, now, now, match.paymentMatchId).changes,
-        "payment match reversal",
-      );
+      const amount = toSafeInteger(order.received_amount_cents, "received amount");
+      postAccountingTransaction(connection, operation, "REVERSAL", amount);
+      const reversed = reverseMatch(connection).run(operation.financialOperationId, now, now, match.paymentMatchId);
+      assertChangedOnce(reversed.changes, "payment match reversal");
       setLedgerState(connection, entry, "CONFLICT", now);
-      const nextVersion = updateOrderPayment(connection, {
-        order,
-        paymentStatus: "DISPUTED",
-        paymentBasis: order.payment_basis,
-        receivedAmountCents: toSafeInteger(order.received_amount_cents, "received amount"),
-        now,
-      });
-      insertOrderEvent(connection, {
-        orderId: order.order_id,
-        sequence: nextVersion,
-        type: "PAYMENT_DISPUTED",
-        now,
-        details: {
-          financial_operation_id: operation.financialOperationId,
-          payment_match_id: match.paymentMatchId,
-        },
-      });
-      insertOutboxEvent(connection, {
-        operation,
-        order: { ...order, payment_status: "DISPUTED", payment_basis: order.payment_basis, version: nextVersion },
-        eventType: "PAYMENT_DISPUTED",
-        eventDetails: { payment_match_id: match.paymentMatchId },
-        now,
-      });
+      recordPaymentEvents(connection, order, operation, amount, { payment_match_id: match.paymentMatchId });
       ensureException(connection, {
         providerAccountKey: entry.provider_account_key,
         exceptionType: "RECONCILIATION_CONFLICT",
@@ -1705,87 +1591,7 @@ function autoSettleCandidate(
       .run(operation.financialOperationId, now, now, candidate.candidateId).changes,
     "automatic candidate selection",
   );
-  const receivedAmountCents = toSafeInteger(entry.amount_cents, "ledger amount");
-  postAccountingTransaction(connection, {
-    operation,
-    orderId: order.order_id,
-    ledgerEntryId: entry.ledger_entry_id,
-    transactionType: "SETTLEMENT",
-    amountCents: receivedAmountCents,
-    debitAccount: "PROVIDER_CASH",
-    creditAccount: "ORDER_SETTLEMENT",
-    now,
-  });
-  assertChangedOnce(
-    connection
-      .prepare(
-        `INSERT INTO payment_matches(
-           payment_match_id, ledger_entry_id, order_id, candidate_id,
-           match_role, evidence_type, evidence_json, status,
-           created_by_operation_id, resolved_by_operation_id,
-           created_at, updated_at, resolved_at
-         ) VALUES (?, ?, ?, ?, 'PRIMARY_SETTLEMENT', 'AMOUNT_INFERRED', ?,
-                   'SETTLED', ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        paymentMatchId,
-        entry.ledger_entry_id,
-        candidate.orderId,
-        candidate.candidateId,
-        JSON.stringify(candidate.evidence),
-        operation.financialOperationId,
-        operation.financialOperationId,
-        now,
-        now,
-        now,
-      ).changes,
-    "automatic payment match insert",
-  );
-  setLedgerState(connection, entry, "ALLOCATED", now);
-  const nextVersion = updateOrderPayment(connection, {
-    order,
-    paymentStatus: "CONFIRMED",
-    paymentBasis: "INFERRED",
-    receivedAmountCents,
-    now,
-  });
-  insertOrderEvent(connection, {
-    orderId: order.order_id,
-    sequence: nextVersion,
-    type: "PAYMENT_CONFIRMED",
-    now,
-    details: {
-      financial_operation_id: operation.financialOperationId,
-      payment_match_id: paymentMatchId,
-      candidate_id: candidate.candidateId,
-      evidence_type: "AMOUNT_INFERRED",
-    },
-  });
-  insertOutboxEvent(connection, {
-    operation,
-    order: {
-      ...order,
-      received_amount_cents: BigInt(receivedAmountCents),
-      payment_status: "CONFIRMED",
-      payment_basis: "INFERRED",
-      version: nextVersion,
-    },
-    eventType: "PAYMENT_CONFIRMED",
-    eventDetails: {
-      payment_match_id: paymentMatchId,
-      candidate_id: candidate.candidateId,
-      evidence_type: "AMOUNT_INFERRED",
-    },
-    now,
-  });
-  resolveEntryExceptions(
-    connection,
-    entry.ledger_entry_id,
-    operation,
-    "auto_settled",
-    paymentMatchId,
-    now,
-  );
+  settleCredit(connection, order, entry, operation, paymentMatchId, candidate);
   return {
     kind: "auto_settled",
     ledgerEntryId: entry.ledger_entry_id,
@@ -2165,38 +1971,69 @@ function manualOrderUsesProviderAccount(
     .get(ledgerEntryId, orderId) !== undefined;
 }
 
-function updateOrderPayment(
+type SettlementProof =
+  | Pick<MatchCandidate, "candidateId" | "evidenceType" | "evidence">
+  | { readonly candidateId: null; readonly evidenceType: "MANUAL"; readonly evidence: Readonly<Record<string, unknown>> };
+
+const addPaymentMatch = statementFor(`
+  INSERT INTO payment_matches(
+    payment_match_id, ledger_entry_id, order_id, candidate_id,
+    match_role, evidence_type, evidence_json, status,
+    created_by_operation_id, resolved_by_operation_id, created_at, updated_at, resolved_at
+  ) VALUES (?, ?, ?, ?, 'PRIMARY_SETTLEMENT', ?, ?, 'SETTLED', ?, ?, ?, ?, ?)
+`);
+
+// Eligibility and evidence differ. Once accepted, both paths account for the
+// actual credit, including a manual settlement above or below the payable amount.
+function settleCredit(
   connection: DatabaseSync,
-  input: {
-    readonly order: OrderDecisionRow;
-    readonly paymentStatus: OrderDecisionRow["payment_status"];
-    readonly paymentBasis: OrderDecisionRow["payment_basis"];
-    readonly receivedAmountCents: number | null;
-    readonly now: number;
-  },
-): number {
-  const nextVersion = toSafeInteger(input.order.version, "order version") + 1;
-  assertChangedOnce(
-    connection
-      .prepare(
-        `UPDATE payment_orders
-            SET payment_status = ?, payment_basis = ?, received_amount_cents = ?,
-                updated_at = ?, version = version + 1
-          WHERE order_id = ? AND version = ? AND payment_status = ?`,
-      )
-      .run(
-        input.paymentStatus,
-        input.paymentBasis,
-        input.receivedAmountCents,
-        input.now,
-        input.order.order_id,
-        input.order.version,
-        input.order.payment_status,
-      ).changes,
-    "payment order state update",
+  order: OrderDecisionRow,
+  entry: LedgerEntryRow,
+  operation: FinancialOperation,
+  paymentMatchId: string,
+  proof: SettlementProof,
+): void {
+  const { financialOperationId, createdAt: now } = operation;
+  const amount = toSafeInteger(entry.amount_cents, "ledger amount");
+  postAccountingTransaction(connection, operation, "SETTLEMENT", amount);
+  const match = addPaymentMatch(connection).run(
+    paymentMatchId,
+    entry.ledger_entry_id,
+    order.order_id,
+    proof.candidateId,
+    proof.evidenceType,
+    JSON.stringify(proof.evidence),
+    financialOperationId,
+    financialOperationId,
+    now,
+    now,
+    now,
   );
-  return nextVersion;
+  const manual = proof.evidenceType === "MANUAL";
+  assertChangedOnce(match.changes, manual ? "manual payment match insert" : "automatic payment match insert");
+  setLedgerState(connection, entry, "ALLOCATED", now);
+  recordPaymentEvents(connection, order, operation, amount, manual
+    ? { payment_match_id: paymentMatchId, evidence_type: "MANUAL" }
+    : { payment_match_id: paymentMatchId, candidate_id: proof.candidateId, evidence_type: "AMOUNT_INFERRED" });
+  resolveEntryExceptions(
+    connection,
+    entry.ledger_entry_id,
+    operation,
+    manual ? "manually_settled" : "auto_settled",
+    paymentMatchId,
+    now,
+  );
 }
+
+const reverseMatch = statementFor(`
+  UPDATE payment_matches SET status = 'REVERSED', resolved_by_operation_id = ?, updated_at = ?, resolved_at = ?
+   WHERE payment_match_id = ? AND status = 'SETTLED'
+`);
+
+const changeLedgerState = statementFor(`
+  UPDATE ledger_entries SET state = ?, updated_at = ?
+   WHERE ledger_entry_id = ? AND state = ?
+`);
 
 function setLedgerState(
   connection: DatabaseSync,
@@ -2205,127 +2042,134 @@ function setLedgerState(
   now: number,
 ): void {
   if (entry.state === state) return;
-  assertChangedOnce(
-    connection
-      .prepare(
-        `UPDATE ledger_entries
-            SET state = ?, updated_at = ?
-          WHERE ledger_entry_id = ? AND state = ?`,
-      )
-      .run(state, now, entry.ledger_entry_id, entry.state).changes,
-    "ledger entry state update",
-  );
+  const updated = changeLedgerState(connection).run(state, now, entry.ledger_entry_id, entry.state);
+  assertChangedOnce(updated.changes, "ledger entry state update");
 }
+
+const addTransaction = statementFor(`
+  INSERT INTO ledger_transactions(
+    ledger_transaction_id, financial_operation_id, order_id, ledger_entry_id,
+    transaction_type, currency, status, created_at, posted_at
+  ) VALUES (?, ?, ?, ?, ?, 'CNY', 'DRAFT', ?, NULL)
+`);
+const addPosting = statementFor(`
+  INSERT INTO ledger_postings(
+    posting_id, ledger_transaction_id, account_code, side,
+    amount_cents, currency, order_id, ledger_entry_id, created_at
+  ) VALUES (?, ?, ?, ?, ?, 'CNY', ?, ?, ?)
+`);
+const postTransaction = statementFor(`
+  UPDATE ledger_transactions SET status = 'POSTED', posted_at = ?
+   WHERE ledger_transaction_id = ? AND status = 'DRAFT'
+`);
 
 function postAccountingTransaction(
   connection: DatabaseSync,
-  input: {
-    readonly operation: FinancialOperation;
-    readonly orderId: string;
-    readonly ledgerEntryId: string;
-    readonly transactionType: "SETTLEMENT" | "REVERSAL";
-    readonly amountCents: number;
-    readonly debitAccount: "PROVIDER_CASH" | "ORDER_SETTLEMENT";
-    readonly creditAccount: "PROVIDER_CASH" | "ORDER_SETTLEMENT";
-    readonly now: number;
-  },
+  operation: FinancialOperation,
+  type: "SETTLEMENT" | "REVERSAL",
+  amountCents: number,
 ): void {
+  const { financialOperationId, orderId, ledgerEntryId, createdAt } = operation;
+  if (!orderId || !ledgerEntryId) throw new Error("accounting operation is missing payment facts");
   const transactionId = randomUUID();
-  assertChangedOnce(
-    connection
-      .prepare(
-        `INSERT INTO ledger_transactions(
-           ledger_transaction_id, financial_operation_id, order_id,
-           ledger_entry_id, transaction_type, currency, status,
-           created_at, posted_at
-         ) VALUES (?, ?, ?, ?, ?, 'CNY', 'DRAFT', ?, NULL)`,
-      )
-      .run(
-        transactionId,
-        input.operation.financialOperationId,
-        input.orderId,
-        input.ledgerEntryId,
-        input.transactionType,
-        input.now,
-      ).changes,
-    "ledger transaction insert",
+  const transaction = addTransaction(connection).run(
+    transactionId,
+    financialOperationId,
+    orderId,
+    ledgerEntryId,
+    type,
+    createdAt,
   );
-  const insert = connection.prepare(
-    `INSERT INTO ledger_postings(
-       posting_id, ledger_transaction_id, account_code, side,
-       amount_cents, currency, order_id, ledger_entry_id, created_at
-     ) VALUES (?, ?, ?, ?, ?, 'CNY', ?, ?, ?)`,
-  );
-  assertChangedOnce(
-    insert.run(
+  assertChangedOnce(transaction.changes, "ledger transaction insert");
+
+  const insert = addPosting(connection);
+  const record = (side: "DEBIT" | "CREDIT", account: "PROVIDER_CASH" | "ORDER_SETTLEMENT") => {
+    const posting = insert.run(
       randomUUID(),
       transactionId,
-      input.debitAccount,
-      "DEBIT",
-      input.amountCents,
-      input.orderId,
-      input.ledgerEntryId,
-      input.now,
-    ).changes,
-    "debit posting insert",
-  );
-  assertChangedOnce(
-    insert.run(
-      randomUUID(),
-      transactionId,
-      input.creditAccount,
-      "CREDIT",
-      input.amountCents,
-      input.orderId,
-      input.ledgerEntryId,
-      input.now,
-    ).changes,
-    "credit posting insert",
-  );
-  assertChangedOnce(
-    connection
-      .prepare(
-        `UPDATE ledger_transactions
-            SET status = 'POSTED', posted_at = ?
-          WHERE ledger_transaction_id = ? AND status = 'DRAFT'`,
-      )
-      .run(input.now, transactionId).changes,
-    "ledger transaction post",
-  );
+      account,
+      side,
+      amountCents,
+      orderId,
+      ledgerEntryId,
+      createdAt,
+    );
+    assertChangedOnce(posting.changes, `${side.toLowerCase()} posting insert`);
+  };
+  const settlement = type === "SETTLEMENT";
+  record("DEBIT", settlement ? "PROVIDER_CASH" : "ORDER_SETTLEMENT");
+  record("CREDIT", settlement ? "ORDER_SETTLEMENT" : "PROVIDER_CASH");
+  const posted = postTransaction(connection).run(createdAt, transactionId);
+  assertChangedOnce(posted.changes, "ledger transaction post");
 }
 
-function insertOrderEvent(
+type PaymentEventDetails =
+  | { readonly payment_match_id: string; readonly evidence_type: "AMOUNT_INFERRED"; readonly candidate_id: string }
+  | { readonly payment_match_id: string; readonly evidence_type: "MANUAL" }
+  | { readonly payment_match_id: string; readonly evidence_type?: never };
+
+const changeOrderPayment = statementFor(`
+  UPDATE payment_orders SET payment_status = ?, payment_basis = ?, received_amount_cents = ?,
+         updated_at = ?, version = version + 1
+   WHERE order_id = ? AND version = ? AND payment_status = ?
+`);
+const addOrderEvent = statementFor(`
+  INSERT INTO order_events(
+    event_id, order_id, sequence, event_type, occurred_at, details_json, details_fingerprint
+  ) VALUES (?, ?, ?, ?, ?, ?, ?)
+`);
+
+// The order journal and outbox must describe the very same version and evidence.
+function recordPaymentEvents(
   connection: DatabaseSync,
-  input: {
-    readonly orderId: string;
-    readonly sequence: number;
-    readonly type:
-      | "PAYMENT_CONFIRMED"
-      | "PAYMENT_DISPUTED";
-    readonly now: number;
-    readonly details: Readonly<Record<string, unknown>>;
-  },
+  order: OrderDecisionRow,
+  operation: FinancialOperation,
+  receivedAmountCents: number,
+  details: PaymentEventDetails,
 ): void {
-  const detailsJson = JSON.stringify(input.details);
-  assertChangedOnce(
-    connection
-      .prepare(
-        `INSERT INTO order_events(
-           event_id, order_id, sequence, event_type, occurred_at,
-           details_json, details_fingerprint
-         ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        randomUUID(),
-        input.orderId,
-        input.sequence,
-        input.type,
-        input.now,
-        detailsJson,
-        orderEventDetailsFingerprint(detailsJson),
-      ).changes,
-    "payment order event insert",
+  const now = operation.createdAt;
+  const reversal = operation.operationType === "REVERSE_SETTLEMENT";
+  const eventType = reversal ? "PAYMENT_DISPUTED" : "PAYMENT_CONFIRMED";
+  const paymentStatus = reversal ? "DISPUTED" : "CONFIRMED";
+  const paymentBasis = reversal
+    ? order.payment_basis
+    : details.evidence_type === "MANUAL" ? "MANUAL" : "INFERRED";
+  const version = toSafeInteger(order.version, "order version") + 1;
+  const updated = changeOrderPayment(connection).run(
+    paymentStatus,
+    paymentBasis,
+    receivedAmountCents,
+    now,
+    order.order_id,
+    order.version,
+    order.payment_status,
   );
+  assertChangedOnce(updated.changes, "payment order state update");
+
+  const json = JSON.stringify({ financial_operation_id: operation.financialOperationId, ...details });
+  const event = addOrderEvent(connection).run(
+    randomUUID(),
+    order.order_id,
+    version,
+    eventType,
+    now,
+    json,
+    orderEventDetailsFingerprint(json),
+  );
+  assertChangedOnce(event.changes, "payment order event insert");
+  insertOutboxEvent(connection, {
+    operation,
+    order: {
+      ...order,
+      received_amount_cents: BigInt(receivedAmountCents),
+      payment_status: paymentStatus,
+      payment_basis: paymentBasis,
+      version,
+    },
+    eventType,
+    eventDetails: details,
+    now,
+  });
 }
 
 // The two history rows are trigger writes. SQLite's changes count covers
@@ -2348,17 +2192,20 @@ const recordedFeed = statementFor(`
               ELSE feed.event_id IS NULL END
 `);
 
+const addOutboxEvent = statementFor(`
+  INSERT INTO outbox_events(
+    outbox_event_id, financial_operation_id, aggregate_type, aggregate_id,
+    aggregate_version, event_type, payload_json, payload_fingerprint, created_at
+  ) VALUES (?, ?, 'PAYMENT_ORDER', ?, ?, ?, ?, ?, ?)
+`);
+
 function insertOutboxEvent(
   connection: DatabaseSync,
   input: {
     readonly operation: FinancialOperation;
     readonly order: OrderDecisionRow;
     readonly eventType: "PAYMENT_CONFIRMED" | "PAYMENT_DISPUTED";
-    readonly eventDetails: {
-      readonly payment_match_id: string;
-      readonly candidate_id?: string;
-      readonly evidence_type?: "AMOUNT_INFERRED" | "MANUAL";
-    };
+    readonly eventDetails: PaymentEventDetails;
     readonly now: number;
   },
 ): void {
@@ -2383,27 +2230,17 @@ function insertOutboxEvent(
     order_version: toSafeInteger(input.order.version, "order version"),
     occurred_at: input.now,
   });
-  assertChangedOnce(
-    connection
-      .prepare(
-        `INSERT INTO outbox_events(
-           outbox_event_id, financial_operation_id, aggregate_type,
-           aggregate_id, aggregate_version, event_type, payload_json,
-           payload_fingerprint, created_at
-         ) VALUES (?, ?, 'PAYMENT_ORDER', ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        outboxEventId,
-        input.operation.financialOperationId,
-        input.order.order_id,
-        input.order.version,
-        input.eventType,
-        payloadJson,
-        outboxPayloadFingerprint(payloadJson),
-        input.now,
-      ).changes,
-    "outbox event insert",
+  const inserted = addOutboxEvent(connection).run(
+    outboxEventId,
+    input.operation.financialOperationId,
+    input.order.order_id,
+    input.order.version,
+    input.eventType,
+    payloadJson,
+    outboxPayloadFingerprint(payloadJson),
+    input.now,
   );
+  assertChangedOnce(inserted.changes, "outbox event insert");
   const confirmed = input.eventType === "PAYMENT_CONFIRMED";
   const recorded = recordedHistory(connection).get(
     input.eventDetails.payment_match_id,
