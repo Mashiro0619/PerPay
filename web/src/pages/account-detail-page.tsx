@@ -1,10 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "react-router";
 import {
   ArrowLeftIcon,
   CheckCircle2Icon,
-  CircleDashedIcon,
   ExternalLinkIcon,
   KeyRoundIcon,
   RefreshCwIcon,
@@ -12,10 +11,10 @@ import {
   UploadIcon,
 } from "lucide-react";
 import { cn } from "cn";
-import { api, ApiError, queryClient, refreshOperationalData, result, type AlipayAccount } from "@/api/client";
+import { api, ApiError, queryClient, refreshOperationalData, result, type AlipayAccount, type AlipayAccountEnvelope } from "@/api/client";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { CopyText } from "@/components/copy-text";
-import { DetailPageHeader, SettingsSectionRow } from "@/components/detail-layout";
+import { DetailPageHeader, MobileBackLink, SettingsSectionRow } from "@/components/detail-layout";
 import { DirtyBar } from "@/components/dirty-bar";
 import { ErrorState } from "@/components/error-state";
 import { PageShell } from "@/components/page-header";
@@ -50,15 +49,46 @@ import { toast } from "@/components/ui/toast";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useAuth } from "@/context/auth";
 import { useDraftNavigation } from "@/context/drafts";
-import { accountsKey, statusKey, useWorkspace } from "@/context/workspace";
+import { useWorkspace } from "@/context/workspace";
 import { alipayApplicationUrl } from "@/lib/application-key";
 import { compactDateTime, preciseDateTime, shortId } from "@/lib/format";
-import { MANUAL_SCAN_UNAVAILABLE_LABEL } from "@/lib/labels";
+import { accountCollectionStatus, MANUAL_SCAN_UNAVAILABLE_LABEL } from "@/lib/labels";
 import { siteBasePath } from "@/lib/scope";
-import { accountReadinessItems } from "@/pages/accounts-page";
+import {
+  AccountAppIdField,
+  AccountQrZoomDialog,
+  AccountReadinessList,
+  accountReadinessItems,
+  invalidateAccountQueries,
+  validateAlipayAppId,
+} from "@/pages/accounts-page";
 import { decodeQrImage, qrImageAccept } from "@/qr-image";
-import { accountCollectionStatus } from "@/lib/labels";
 import { collectionCodeError } from "../../../src/shared/collection-code";
+
+function accountForm(account: AlipayAccount | null) {
+  return {
+    name: account?.name ?? "",
+    enabled: account?.enabled ?? true,
+    app_id: account?.app_id ?? "",
+    code_payload: account?.code_payload ?? "",
+    platform_public_key: account?.platform_public_key ?? "",
+    private_key: "",
+  };
+}
+
+type AccountForm = ReturnType<typeof accountForm>;
+
+const ACCOUNT_FIELD_KEYS = ["name", "app_id", "code_payload", "platform_public_key", "private_key"] as const;
+type AccountFieldErrorKey = (typeof ACCOUNT_FIELD_KEYS)[number];
+type AccountFieldErrors = Partial<Record<AccountFieldErrorKey, string>>;
+type KeyAction = "generate" | "rotate" | "discard" | "activate";
+
+type AccountModal =
+  | { kind: "publicKey" }
+  | { kind: "qrZoom" }
+  | { kind: "rotateKey"; revision: number; fingerprint: string }
+  | { kind: "activateKey"; revision: number; changeId: string }
+  | { kind: "delete"; revision: number };
 
 function historyIndex(): number {
   if (typeof window === "undefined") return 0;
@@ -66,49 +96,69 @@ function historyIndex(): number {
   return typeof state?.idx === "number" ? state.idx : 0;
 }
 
+function toastActionError(title: string, err: unknown) {
+  toast.add({ title, description: err instanceof Error ? err.message : undefined, type: "error" });
+}
+
+function WithDisabledTooltip({ reason, children }: { reason: string | null; children: ReactNode }) {
+  if (!reason) return children;
+  return (
+    <Tooltip>
+      <TooltipTrigger render={<span className="inline-flex" tabIndex={0} />}>{children}</TooltipTrigger>
+      <TooltipContent>{reason}</TooltipContent>
+    </Tooltip>
+  );
+}
+
+function PublicKeyCodeBlock({ title, value, maxHeight }: { title: string; value: string; maxHeight: string }) {
+  return (
+    <CodeBlock size="sm">
+      <CodeBlockHeader>
+        <CodeBlockTitle>{title}</CodeBlockTitle>
+        <CodeBlockActions>
+          <CodeBlockCopyButton value={value} />
+        </CodeBlockActions>
+      </CodeBlockHeader>
+      <CodeBlockContent wrap className={maxHeight}>
+        {value}
+      </CodeBlockContent>
+    </CodeBlock>
+  );
+}
+
 export function AccountDetailPage() {
   const { accountId = "" } = useParams();
+  return <AccountEditor key={accountId} accountId={accountId} />;
+}
+
+function AccountEditor({ accountId }: { accountId: string }) {
   const navigate = useNavigate();
   const { demoReadOnly } = useAuth();
   const { status } = useWorkspace();
   const qrFileRef = useRef<HTMLInputElement>(null);
-  const entryIdxRef = useRef<{ accountId: string; idx: number } | null>(null);
-  if (entryIdxRef.current?.accountId !== accountId) {
-    entryIdxRef.current = { accountId, idx: historyIndex() };
-  }
-  const canGoBack = entryIdxRef.current.idx > 0;
+  const [entryIdx] = useState(historyIndex);
+  const canGoBack = entryIdx > 0;
   const handleBack = () => {
-    const entryIdx = entryIdxRef.current?.idx ?? 0;
-    if (entryIdx <= 0) {
-      void navigate("/accounts");
-      return;
-    }
     const delta = entryIdx - historyIndex() - 1;
     void navigate(delta < 0 ? delta : -1);
   };
-  const mobileBackButton = canGoBack ? (
-    <Button
-      type="button"
-      variant="ghost"
-      size="xs"
-      className="-ml-2 text-muted-foreground hover:text-foreground"
-      onClick={handleBack}
-    >
-      <ArrowLeftIcon data-icon="inline-start" aria-hidden="true" />
-      返回上一页
-    </Button>
-  ) : (
-    <Button
-      variant="ghost"
-      size="xs"
-      className="-ml-2 text-muted-foreground hover:text-foreground"
-      render={<Link to="/accounts" />}
-      nativeButton={false}
-    >
-      <ArrowLeftIcon data-icon="inline-start" aria-hidden="true" />
-      返回收款账号
-    </Button>
-  );
+  const renderMobileBack = (className?: string) =>
+    canGoBack ? (
+      <div className={cn("sm:hidden", className)}>
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          className="-ml-2 text-muted-foreground hover:text-foreground"
+          onClick={handleBack}
+        >
+          <ArrowLeftIcon data-icon="inline-start" aria-hidden="true" />
+          返回上一页
+        </Button>
+      </div>
+    ) : (
+      <MobileBackLink to="/accounts" label="返回收款账号" className={className} />
+    );
 
   const query = useQuery({
     queryKey: ["alipay-account", accountId],
@@ -116,186 +166,104 @@ export function AccountDetailPage() {
     queryFn: ({ signal }) => result(api.getAlipayAccount({ path: { accountId }, signal })),
   });
 
-  const account = query.data?.data ?? null;
-
-  const [draftOwnerId, setDraftOwnerId] = useState<string | null>(null);
-  const [name, setName] = useState("");
-  const [enabled, setEnabled] = useState(true);
-  const [appId, setAppId] = useState("");
-  const [codePayload, setCodePayload] = useState("");
-  const [platformPublicKey, setPlatformPublicKey] = useState("");
-  const [privateKey, setPrivateKey] = useState("");
-  const [fieldErrors, setFieldErrors] = useState<Partial<Record<"name" | "app_id" | "code_payload" | "platform_public_key" | "private_key", string>>>({});
+  const account = query.data?.data?.id === accountId ? query.data.data : null;
+  const [base, setBase] = useState(account);
+  const [form, setForm] = useState(() => accountForm(account));
+  const [fieldErrors, setFieldErrors] = useState<AccountFieldErrors>({});
+  const [editingPlatformKey, setEditingPlatformKey] = useState(false);
   const [decodingQr, setDecodingQr] = useState(false);
 
   const [saving, setSaving] = useState(false);
   const [checking, setChecking] = useState(false);
   const [scanning, setScanning] = useState(false);
-  const [keyAction, setKeyAction] = useState<"generate" | "rotate" | "discard" | "activate" | null>(
-    null,
-  );
-  const keyBusy = keyAction !== null;
-  const [rotateKeyOpen, setRotateKeyOpen] = useState(false);
-  const [rotateKeyTarget, setRotateKeyTarget] = useState<{
-    revision: number;
-    fingerprint: string;
-  } | null>(null);
-  const [activateOpen, setActivateOpen] = useState(false);
-  const [activateTarget, setActivateTarget] = useState<{
-    revision: number;
-    changeId: string;
-  } | null>(null);
-  const [activatePubKey, setActivatePubKey] = useState("");
-  const [publicKeyOpen, setPublicKeyOpen] = useState(false);
-  const [qrZoomOpen, setQrZoomOpen] = useState(false);
-  const [deleteOpen, setDeleteOpen] = useState(false);
-  const [deleteRevision, setDeleteRevision] = useState<number | null>(null);
   const [deleting, setDeleting] = useState(false);
-  const [editingPlatformKey, setEditingPlatformKey] = useState(false);
-  const [baseRevision, setBaseRevision] = useState<number | null>(null);
-  const [baseValues, setBaseValues] = useState<{
-    name: string;
-    enabled: boolean;
-    appId: string;
-    codePayload: string;
-    platformPublicKey: string;
-    hasAppKey: boolean;
-  } | null>(null);
+  const [keyAction, setKeyAction] = useState<KeyAction | null>(null);
+  const keyBusy = keyAction !== null;
+  const [modal, setModal] = useState<AccountModal | null>(null);
+  const [activatePubKey, setActivatePubKey] = useState("");
 
-  const snapshotAccountBase = (acc: AlipayAccount) => ({
-    name: acc.name,
-    enabled: acc.enabled,
-    appId: acc.app_id ?? "",
-    codePayload: acc.code_payload ?? "",
-    platformPublicKey: acc.platform_public_key ?? "",
-    hasAppKey: Boolean(acc.application_public_key),
-  });
+  const closeModal = (kind: AccountModal["kind"]) =>
+    setModal((prev) => (prev?.kind === kind ? null : prev));
 
-  const syncFromAccount = (acc: AlipayAccount) => {
-    setDraftOwnerId(acc.id);
-    setBaseRevision(acc.revision);
-    setBaseValues(snapshotAccountBase(acc));
-    setName(acc.name);
-    setEnabled(acc.enabled);
-    setAppId(acc.app_id ?? "");
-    setCodePayload(acc.code_payload ?? "");
-    setPlatformPublicKey(acc.platform_public_key ?? "");
-    setPrivateKey("");
+  const closeActivateModal = () => {
+    closeModal("activateKey");
+    setActivatePubKey("");
+  };
+
+  const clearPrivateKey = () =>
+    setForm((prev) => (prev.private_key ? { ...prev, private_key: "" } : prev));
+
+  const qrDecodeAbortRef = useRef<AbortController | null>(null);
+  const { allowNextNavigation } = useDraftNavigation();
+  useEffect(() => () => qrDecodeAbortRef.current?.abort(), []);
+
+  const syncFromAccount = (source: AlipayAccount) => {
+    setBase(source);
+    setForm(accountForm(source));
     setFieldErrors({});
     setEditingPlatformKey(false);
   };
+  if (account && !base) syncFromAccount(account);
 
-  useEffect(() => {
-    setRotateKeyOpen(false);
-    setRotateKeyTarget(null);
-    setActivateOpen(false);
-    setActivateTarget(null);
-    setActivatePubKey("");
-    setPublicKeyOpen(false);
-    setQrZoomOpen(false);
-    setDeleteOpen(false);
-    setDeleteRevision(null);
-    setFieldErrors({});
-    setEditingPlatformKey(false);
-  }, [accountId]);
-
-  const lastAccountIdRef = useRef<string | null>(null);
-  const activeIdRef = useRef(accountId);
-  activeIdRef.current = accountId;
-  const qrDecodeAbortRef = useRef<AbortController | null>(null);
-  const { allowNextNavigation } = useDraftNavigation();
-  const isDirtyRef = useRef(false);
-
-  useEffect(() => {
-    return () => {
-      qrDecodeAbortRef.current?.abort();
-      qrDecodeAbortRef.current = null;
-    };
-  }, [accountId]);
-
-  // Synchronously align form state with incoming account so warm-cache mounts &
-  // account switches render immediately without a 1-frame <Skeleton> flash.
-  if (account && draftOwnerId !== account.id) {
-    setDraftOwnerId(account.id);
-    setBaseRevision(account.revision);
-    setBaseValues(snapshotAccountBase(account));
-    setName(account.name);
-    setEnabled(account.enabled);
-    setAppId(account.app_id ?? "");
-    setCodePayload(account.code_payload ?? "");
-    setPlatformPublicKey(account.platform_public_key ?? "");
-    setPrivateKey("");
-    setEditingPlatformKey(false);
-  }
-
-  const isDirty = useMemo(() => {
-    if (!account || !baseValues || draftOwnerId !== account.id || draftOwnerId !== accountId) return false;
-    return (
-      name !== baseValues.name ||
-      enabled !== baseValues.enabled ||
-      appId.trim() !== baseValues.appId ||
-      codePayload.trim() !== baseValues.codePayload ||
-      platformPublicKey.trim() !== baseValues.platformPublicKey ||
-      (!baseValues.hasAppKey && privateKey.trim().length > 0)
-    );
-  }, [account, accountId, baseValues, draftOwnerId, name, enabled, appId, codePayload, platformPublicKey, privateKey]);
+  const isDirty = Boolean(base && (
+    form.name !== base.name ||
+    form.enabled !== base.enabled ||
+    form.app_id.trim() !== (base.app_id ?? "") ||
+    form.code_payload.trim() !== (base.code_payload ?? "") ||
+    form.platform_public_key.trim() !== (base.platform_public_key ?? "") ||
+    (!base.application_public_key && form.private_key.trim())
+  ));
+  const isDirtyRef = useRef(isDirty);
   isDirtyRef.current = isDirty;
+
+  // An imported private key no longer applies once the server has an application key.
+  // Only our own key operation may advance the revision of a dirty draft.
+  const syncKeys = (source: AlipayAccount, previousRevision?: number) => {
+    if (source.application_public_key) clearPrivateKey();
+    setBase((prev) => prev && ({
+      ...prev,
+      revision: prev.revision === previousRevision ? source.revision : prev.revision,
+      application_public_key: source.application_public_key || prev.application_public_key,
+    }));
+  };
 
   useEffect(() => {
     if (!account) return;
-    const changed = lastAccountIdRef.current !== account.id;
-    lastAccountIdRef.current = account.id;
-    if (changed || !isDirtyRef.current) {
-      syncFromAccount(account);
-    } else if (account.application_public_key) {
-      setPrivateKey("");
-      setBaseValues((prev) => (prev ? { ...prev, hasAppKey: true } : prev));
-    }
-  }, [account?.id, account?.revision]);
+    if (!isDirty) syncFromAccount(account);
+    else if (account.application_public_key) syncKeys(account);
+  }, [account?.revision]);
 
-  const applyAccount = (
-    updated: AlipayAccount,
-    preserveDirty = false,
-    expectedBaseRevision?: number,
-  ) => {
+  const applyAccount = (updated: AlipayAccount, previousRevision?: number) => {
     queryClient.setQueryData(["alipay-account", updated.id], { data: updated });
-    if (activeIdRef.current === updated.id) {
-      if (!preserveDirty || !isDirtyRef.current) {
-        syncFromAccount(updated);
-      } else {
-        if (expectedBaseRevision !== undefined && baseRevision === expectedBaseRevision) {
-          setBaseRevision(updated.revision);
-        }
-        if (updated.application_public_key) {
-          setPrivateKey("");
-          setBaseValues((prev) => (prev ? { ...prev, hasAppKey: true } : prev));
-        }
-      }
+    if (updated.id === accountId) {
+      if (previousRevision !== undefined && isDirtyRef.current) syncKeys(updated, previousRevision);
+      else syncFromAccount(updated);
     }
-    void queryClient.invalidateQueries({ queryKey: accountsKey });
-    void queryClient.invalidateQueries({ queryKey: statusKey });
+    void invalidateAccountQueries();
   };
 
-  const qrValidationError = codePayload.trim() ? collectionCodeError(codePayload.trim()) : null;
-  const appIdFormatError =
-    appId.trim() && !/^[A-Za-z0-9._-]{1,64}$/.test(appId.trim())
-      ? "AppID 只能包含字母、数字、点、下划线和连字符（1–64 位）。"
-      : null;
+  const trimmedCodePayload = form.code_payload.trim();
+  const qrValidationError = trimmedCodePayload ? collectionCodeError(trimmedCodePayload) : null;
+  const appIdFormatError = validateAlipayAppId(form.app_id);
   const effectiveAppIdError = appIdFormatError ?? fieldErrors.app_id ?? null;
   const effectiveQrError = qrValidationError ?? fieldErrors.code_payload ?? null;
-  const clearFieldError = (key: keyof typeof fieldErrors) => {
-    setFieldErrors((prev) => {
-      if (!prev[key]) return prev;
-      const next = { ...prev };
-      delete next[key];
-      return next;
-    });
+
+  const updateField = <K extends keyof AccountForm>(
+    field: K,
+    value: AccountForm[K],
+    clearError = true,
+  ) => {
+    setForm((prev) => ({ ...prev, [field]: value }));
+    const key: keyof AccountForm = field;
+    if (clearError && key !== "enabled") {
+      setFieldErrors((prev) => prev[key] ? { ...prev, [key]: undefined } : prev);
+    }
   };
 
   const handleSave = async () => {
     if (!account) return;
-    const trimmedName = name.trim();
-    const nextErrors: typeof fieldErrors = {};
+    const trimmedName = form.name.trim();
+    const nextErrors: AccountFieldErrors = {};
     if (!trimmedName) nextErrors.name = "请输入账号备注名称。";
     if (appIdFormatError) nextErrors.app_id = appIdFormatError;
     if (qrValidationError) nextErrors.code_payload = qrValidationError;
@@ -317,15 +285,15 @@ export function AccountDetailPage() {
         api.updateAlipayAccount({
           path: { accountId: account.id },
           body: {
-            revision: baseRevision ?? account.revision,
+            revision: base?.revision ?? account.revision,
             name: trimmedName,
-            enabled,
+            enabled: form.enabled,
             environment: "PRODUCTION",
-            app_id: appId.trim() || null,
-            code_payload: codePayload.trim() || null,
-            platform_public_key: platformPublicKey.trim() || null,
-            ...(!account.application_public_key && privateKey.trim()
-              ? { private_key: privateKey.trim() }
+            app_id: form.app_id.trim() || null,
+            code_payload: trimmedCodePayload || null,
+            platform_public_key: form.platform_public_key.trim() || null,
+            ...(!account.application_public_key && form.private_key.trim()
+              ? { private_key: form.private_key.trim() }
               : {}),
           },
         }),
@@ -334,25 +302,18 @@ export function AccountDetailPage() {
       toast.add({ title: "收款账号配置已保存", type: "success" });
     } catch (err) {
       if (err instanceof ApiError) {
-        const mapped: typeof fieldErrors = {};
-        if (err.fields.name) mapped.name = err.fields.name;
-        if (err.fields.app_id) mapped.app_id = err.fields.app_id;
-        if (err.fields.code_payload) mapped.code_payload = err.fields.code_payload;
-        if (err.fields.platform_public_key) {
-          mapped.platform_public_key = err.fields.platform_public_key;
-          setEditingPlatformKey(true);
+        const mapped: AccountFieldErrors = {};
+        for (const key of ACCOUNT_FIELD_KEYS) {
+          const msg = err.fields[key];
+          if (msg) mapped[key] = msg;
         }
-        if (err.fields.private_key) mapped.private_key = err.fields.private_key;
+        if (mapped.platform_public_key) setEditingPlatformKey(true);
         if (err.code === "alipay_account_app_conflict" && !mapped.app_id) {
           mapped.app_id = err.message;
         }
         if (Object.keys(mapped).length > 0) setFieldErrors(mapped);
       }
-      toast.add({
-        title: "保存失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
+      toastActionError("保存失败", err);
     } finally {
       setSaving(false);
     }
@@ -365,20 +326,15 @@ export function AccountDetailPage() {
     qrDecodeAbortRef.current?.abort();
     const controller = new AbortController();
     qrDecodeAbortRef.current = controller;
-    const targetAccountId = account?.id ?? accountId;
     setDecodingQr(true);
     try {
       const decoded = await decodeQrImage(file, controller.signal);
-      if (controller.signal.aborted || activeIdRef.current !== targetAccountId) return;
-      setCodePayload(decoded);
+      if (controller.signal.aborted) return;
+      updateField("code_payload", decoded, false);
       toast.add({ title: "已识别收款码，请保存更改", type: "success" });
     } catch (err) {
-      if (controller.signal.aborted || activeIdRef.current !== targetAccountId) return;
-      toast.add({
-        title: "二维码识别失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
+      if (controller.signal.aborted) return;
+      toastActionError("二维码识别失败", err);
     } finally {
       if (qrDecodeAbortRef.current === controller) {
         qrDecodeAbortRef.current = null;
@@ -397,17 +353,9 @@ export function AccountDetailPage() {
         description: res.data.message,
         type: res.data.ok ? "success" : "warning",
       });
-      await Promise.all([
-        query.refetch(),
-        queryClient.invalidateQueries({ queryKey: accountsKey }),
-        queryClient.invalidateQueries({ queryKey: statusKey }),
-      ]);
+      await Promise.all([query.refetch(), invalidateAccountQueries()]);
     } catch (err) {
-      toast.add({
-        title: "检测失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
+      toastActionError("检测失败", err);
     } finally {
       setChecking(false);
     }
@@ -421,183 +369,116 @@ export function AccountDetailPage() {
       toast.add({ title: "已提交即时查账", type: "success" });
       await refreshOperationalData();
     } catch (err) {
-      toast.add({
-        title: "查账失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
+      toastActionError("查账失败", err);
     } finally {
       setScanning(false);
     }
   };
 
-  const handleGenerateKey = async () => {
-    if (!account) return;
-    setKeyAction("generate");
+  const runKeyAction = async (
+    action: KeyAction,
+    previousRevision: number,
+    errorTitle: string,
+    request: () => Promise<AlipayAccountEnvelope>,
+  ): Promise<AlipayAccount | null> => {
+    setKeyAction(action);
     try {
-      const previousRevision = baseRevision ?? account.revision;
-      const res = await result(
-        api.generateAlipayAccountApplicationKey({
-          path: { accountId: account.id },
-          body: { revision: previousRevision },
-        }),
-      );
-      applyAccount(res.data, true, previousRevision);
-      if (activeIdRef.current === res.data.id) {
-        setPrivateKey("");
-      }
-      toast.add({ title: "已生成新的应用密钥对", type: "success" });
+      const res = await request();
+      applyAccount(res.data, previousRevision);
+      return res.data;
     } catch (err) {
-      toast.add({
-        title: "生成密钥失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
+      toastActionError(errorTitle, err);
+      return null;
     } finally {
       setKeyAction(null);
     }
   };
 
+  const handleGenerateKey = async () => {
+    if (!account) return;
+    const rev = base?.revision ?? account.revision;
+    const updated = await runKeyAction("generate", rev, "生成密钥失败", () =>
+      result(api.generateAlipayAccountApplicationKey({ path: { accountId: account.id }, body: { revision: rev } })),
+    );
+    if (!updated) return;
+    if (accountId === updated.id) clearPrivateKey();
+    toast.add({ title: "已生成新的应用密钥对", type: "success" });
+  };
+
   const handleStartRotateKey = async () => {
-    const fingerprint = rotateKeyTarget?.fingerprint ?? account?.application_key_fingerprint;
+    const target = modal?.kind === "rotateKey" ? modal : null;
+    const fingerprint = target?.fingerprint ?? account?.application_key_fingerprint;
     if (!account || !fingerprint) return;
-    setKeyAction("rotate");
-    try {
-      const changeId =
-        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-          ? crypto.randomUUID()
-          : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-      const previousRevision = rotateKeyTarget?.revision ?? baseRevision ?? account.revision;
-      const res = await result(
-        api.regenerateAlipayAccountApplicationKey({
-          path: { accountId: account.id },
-          body: {
-            revision: previousRevision,
-            change_id: changeId,
-            base_fingerprint: fingerprint,
-          },
-        }),
-      );
-      applyAccount(res.data, true, previousRevision);
-      setRotateKeyOpen(false);
-      setRotateKeyTarget(null);
-      toast.add({
-        title: res.data.pending_application_key ? "已生成待启用新密钥" : "已更换应用密钥对",
-        description: res.data.pending_application_key
-          ? "请先将新应用公钥上传至支付宝开放平台，再点击「验证并启用」。"
-          : undefined,
-        type: "success",
-      });
-    } catch (err) {
-      toast.add({
-        title: "更换密钥失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setKeyAction(null);
-    }
+    const changeId =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    const rev = target?.revision ?? base?.revision ?? account.revision;
+    const updated = await runKeyAction("rotate", rev, "更换密钥失败", () =>
+      result(api.regenerateAlipayAccountApplicationKey({
+        path: { accountId: account.id },
+        body: { revision: rev, change_id: changeId, base_fingerprint: fingerprint },
+      })),
+    );
+    if (!updated) return;
+    if (accountId === updated.id) closeModal("rotateKey");
+    toast.add({
+      title: updated.pending_application_key ? "已生成待启用新密钥" : "已更换应用密钥对",
+      description: updated.pending_application_key
+        ? "请先将新应用公钥上传至支付宝开放平台，再点击「验证并启用」。"
+        : undefined,
+      type: "success",
+    });
   };
 
   const handleDiscardPending = async () => {
     if (!account?.pending_application_key) return;
-    setKeyAction("discard");
-    try {
-      const previousRevision = baseRevision ?? account.revision;
-      const res = await result(
-        api.discardAlipayAccountApplicationKey({
-          path: { accountId: account.id },
-          body: {
-            revision: previousRevision,
-            change_id: account.pending_application_key.change_id,
-          },
-        }),
-      );
-      applyAccount(res.data, true, previousRevision);
-      toast.add({ title: "已放弃待启用密钥变更", type: "success" });
-    } catch (err) {
-      toast.add({
-        title: "放弃失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setKeyAction(null);
-    }
+    const rev = base?.revision ?? account.revision;
+    const changeId = account.pending_application_key.change_id;
+    const updated = await runKeyAction("discard", rev, "放弃失败", () =>
+      result(api.discardAlipayAccountApplicationKey({
+        path: { accountId: account.id },
+        body: { revision: rev, change_id: changeId },
+      })),
+    );
+    if (updated) toast.add({ title: "已放弃待启用密钥变更", type: "success" });
   };
 
   const handleActivatePending = async () => {
-    const changeId = activateTarget?.changeId ?? account?.pending_application_key?.change_id;
+    const target = modal?.kind === "activateKey" ? modal : null;
+    const changeId = target?.changeId ?? account?.pending_application_key?.change_id;
     if (!account || !changeId || !activatePubKey.trim()) return;
-    setKeyAction("activate");
-    try {
-      const previousRevision = activateTarget?.revision ?? baseRevision ?? account.revision;
-      const res = await result(
-        api.activateAlipayAccountApplicationKey({
-          path: { accountId: account.id },
-          body: {
-            revision: previousRevision,
-            change_id: changeId,
-            platform_public_key: activatePubKey.trim(),
-          },
-        }),
-      );
-      applyAccount(res.data, true, previousRevision);
-      if (activeIdRef.current === res.data.id) {
-        const nextPlatformKey = res.data.platform_public_key ?? "";
-        setPlatformPublicKey(nextPlatformKey);
-        setPrivateKey("");
-        setBaseValues((prev) =>
-          prev
-            ? {
-                ...prev,
-                platformPublicKey: nextPlatformKey,
-                hasAppKey: Boolean(res.data.application_public_key),
-              }
-            : prev,
-        );
-      }
-      setActivateOpen(false);
-      setActivateTarget(null);
-      setActivatePubKey("");
-      toast.add({ title: "新应用密钥验证通过并已启用", type: "success" });
-    } catch (err) {
-      toast.add({
-        title: "验证启用失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setKeyAction(null);
+    const rev = target?.revision ?? base?.revision ?? account.revision;
+    const updated = await runKeyAction("activate", rev, "验证启用失败", () =>
+      result(api.activateAlipayAccountApplicationKey({
+        path: { accountId: account.id },
+        body: { revision: rev, change_id: changeId, platform_public_key: activatePubKey.trim() },
+      })),
+    );
+    if (!updated) return;
+    if (accountId === updated.id) {
+      const platform_public_key = updated.platform_public_key ?? "";
+      setForm((prev) => ({ ...prev, platform_public_key, private_key: "" }));
+      setBase((prev) => prev && { ...prev, platform_public_key, application_public_key: updated.application_public_key });
+      closeActivateModal();
     }
+    toast.add({ title: "新应用密钥验证通过并已启用", type: "success" });
   };
 
   const handleDelete = async () => {
     if (!account) return;
+    const revision = modal?.kind === "delete" ? modal.revision : base?.revision ?? account.revision;
     setDeleting(true);
     try {
-      await result(
-        api.deleteAlipayAccount({
-          path: { accountId: account.id },
-          body: { revision: deleteRevision ?? baseRevision ?? account.revision },
-        }),
-      );
+      await result(api.deleteAlipayAccount({ path: { accountId: account.id }, body: { revision } }));
       const deletedId = account.id;
-      const deletedName = account.name;
-      toast.add({ title: `已删除账号「${deletedName}」`, type: "success" });
+      toast.add({ title: `已删除账号「${account.name}」`, type: "success" });
       allowNextNavigation();
       void navigate("/accounts", { replace: true });
       queryClient.removeQueries({ queryKey: ["alipay-account", deletedId] });
-      void Promise.all([
-        queryClient.invalidateQueries({ queryKey: accountsKey }),
-        queryClient.invalidateQueries({ queryKey: statusKey }),
-      ]);
+      void invalidateAccountQueries();
     } catch (err) {
-      toast.add({
-        title: "删除失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
+      toastActionError("删除失败", err);
     } finally {
       setDeleting(false);
     }
@@ -616,18 +497,8 @@ export function AccountDetailPage() {
   if (query.error || !account) {
     return (
       <PageShell width="md">
-        <div className="sm:hidden">{mobileBackButton}</div>
+        {renderMobileBack()}
         <ErrorState error={query.error} onRetry={() => void query.refetch()} />
-      </PageShell>
-    );
-  }
-
-  if (draftOwnerId !== account.id) {
-    return (
-      <PageShell width="md">
-        <Skeleton className="h-12 w-56" />
-        <Skeleton className="h-52 w-full rounded-lg" />
-        <Skeleton className="h-52 w-full rounded-lg" />
       </PageShell>
     );
   }
@@ -639,14 +510,12 @@ export function AccountDetailPage() {
   const readiness = accountReadinessItems(account);
   const missingReadiness = readiness.filter((r) => !r.done);
   const globalManualScan = status?.ledger.manual_scan;
-  const globalHardReason =
+  const useGlobalScan =
     globalManualScan &&
     !globalManualScan.available &&
     (globalManualScan.unavailable_reason === "demo_read_only" ||
-      globalManualScan.unavailable_reason === "database_unavailable")
-      ? globalManualScan.unavailable_reason
-      : null;
-  const manualScan = globalHardReason ? globalManualScan : (account.manual_scan ?? globalManualScan);
+      globalManualScan.unavailable_reason === "database_unavailable");
+  const manualScan = useGlobalScan ? globalManualScan : (account.manual_scan ?? globalManualScan);
   const globalScanInFlight = Boolean(
     manualScan?.request?.state === "WAITING" ||
       manualScan?.request?.state === "RUNNING" ||
@@ -656,6 +525,34 @@ export function AccountDetailPage() {
     manualScan && !manualScan.available
       ? (MANUAL_SCAN_UNAVAILABLE_LABEL[manualScan.unavailable_reason ?? ""] ?? "当前暂不可手动查账")
       : null;
+  const checkReason =
+    manualScan?.unavailable_reason === "demo_read_only"
+      ? "本地演示环境未连接支付宝，无法检测连接"
+      : null;
+  const scanReason = !account.enabled ? "账号已停用，启用后可手动查账" : globalScanBlocked;
+  const platformKeyUnchanged = Boolean(
+    account.platform_public_key && form.platform_public_key.trim() === account.platform_public_key,
+  );
+  const subtitleItems: Array<{ key: string; text: string; title?: string }> = [];
+  if (account.health?.last_success_at) {
+    subtitleItems.push({
+      key: "sync",
+      text: `最近同步 ${compactDateTime(account.health.last_success_at)}`,
+      title: preciseDateTime(account.health.last_success_at),
+    });
+  }
+  if (account.last_check?.ok) {
+    subtitleItems.push({
+      key: "check",
+      text: `最近检测通过（${preciseDateTime(account.last_check.checked_at)}）`,
+    });
+  }
+  if (account.sites.length > 0) {
+    subtitleItems.push({
+      key: "sites",
+      text: `绑定 ${account.sites.length} 个网站`,
+    });
+  }
 
   return (
     <PageShell width="md">
@@ -669,100 +566,57 @@ export function AccountDetailPage() {
           }
           subtitle={
             <>
-              {account.health?.last_success_at && (
-                <span className="text-xs tabular-nums" title={preciseDateTime(account.health.last_success_at)}>
-                  最近同步 {compactDateTime(account.health.last_success_at)}
-                </span>
-              )}
-              {account.health?.last_success_at && (account.last_check?.ok || account.sites.length > 0) && (
-                <span
-                  aria-hidden="true"
-                  className="inline-block size-0.5 shrink-0 rounded-full bg-muted-foreground/55"
-                />
-              )}
-              {account.last_check && account.last_check.ok && (
-                <span className="text-xs tabular-nums">
-                  最近检测通过（{preciseDateTime(account.last_check.checked_at)}）
-                </span>
-              )}
-              {account.last_check?.ok && account.sites.length > 0 && (
-                <span
-                  aria-hidden="true"
-                  className="inline-block size-0.5 shrink-0 rounded-full bg-muted-foreground/55"
-                />
-              )}
-              {account.sites.length > 0 && (
-                <span className="text-xs tabular-nums">绑定 {account.sites.length} 个网站</span>
-              )}
+              {subtitleItems.map((item, index) => (
+                <Fragment key={item.key}>
+                  {index > 0 && (
+                    <span
+                      aria-hidden="true"
+                      className="inline-block size-0.5 shrink-0 rounded-full bg-muted-foreground/55"
+                    />
+                  )}
+                  <span className="text-xs tabular-nums" title={item.title}>
+                    {item.text}
+                  </span>
+                </Fragment>
+              ))}
             </>
           }
           actions={
             !demoReadOnly && account.configured && !isLegacySandbox ? (
               <>
-                {(() => {
-                  const checkReason =
-                    manualScan?.unavailable_reason === "demo_read_only"
-                      ? "本地演示环境未连接支付宝，无法检测连接"
-                      : null;
-                  const checkBtn = (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={checking || Boolean(checkReason)}
-                      onClick={() => void handleCheck()}
+                <WithDisabledTooltip reason={checkReason}>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={checking || Boolean(checkReason)}
+                    onClick={() => void handleCheck()}
+                  >
+                    {checking ? (
+                      <Spinner data-icon="inline-start" aria-hidden="true" />
+                    ) : (
+                      <CheckCircle2Icon data-icon="inline-start" aria-hidden="true" />
+                    )}
+                    测试连接
+                  </Button>
+                </WithDisabledTooltip>
+                <WithDisabledTooltip reason={scanReason}>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={scanning || globalScanInFlight || Boolean(scanReason)}
+                    onClick={() => void handleScan()}
+                  >
+                    <ButtonBusyContent
+                      pending={scanning || globalScanInFlight}
+                      pendingLabel="查账中…"
                     >
-                      {checking ? (
-                        <Spinner data-icon="inline-start" aria-hidden="true" />
-                      ) : (
-                        <CheckCircle2Icon data-icon="inline-start" aria-hidden="true" />
-                      )}
-                      测试连接
-                    </Button>
-                  );
-                  return checkReason ? (
-                    <Tooltip>
-                      <TooltipTrigger render={<span className="inline-flex" tabIndex={0} />}>
-                        {checkBtn}
-                      </TooltipTrigger>
-                      <TooltipContent>{checkReason}</TooltipContent>
-                    </Tooltip>
-                  ) : (
-                    checkBtn
-                  );
-                })()}
-                {(() => {
-                  const scanReason = !account.enabled
-                    ? "账号已停用，启用后可手动查账"
-                    : globalScanBlocked;
-                  const scanBtn = (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={scanning || globalScanInFlight || Boolean(scanReason)}
-                      onClick={() => void handleScan()}
-                    >
-                      <ButtonBusyContent
-                        pending={scanning || globalScanInFlight}
-                        pendingLabel="查账中…"
-                      >
-                        <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
-                        立即查账
-                      </ButtonBusyContent>
-                    </Button>
-                  );
-                  return scanReason ? (
-                    <Tooltip>
-                      <TooltipTrigger render={<span className="inline-flex" tabIndex={0} />}>
-                        {scanBtn}
-                      </TooltipTrigger>
-                      <TooltipContent>{scanReason}</TooltipContent>
-                    </Tooltip>
-                  ) : (
-                    scanBtn
-                  );
-                })()}
+                      <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
+                      立即查账
+                    </ButtonBusyContent>
+                  </Button>
+                </WithDisabledTooltip>
               </>
             ) : undefined
           }
@@ -793,27 +647,7 @@ export function AccountDetailPage() {
             <span className="font-medium text-foreground tabular-nums">
               还差 {missingReadiness.length} 项配置即可启用自动查账
             </span>
-            <div className="flex flex-wrap items-center gap-1.5">
-              {readiness.map((item) => (
-                <a
-                  key={item.key}
-                  href={`#${item.anchor}`}
-                  className={cn(
-                    "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] transition-colors",
-                    item.done
-                      ? "border-border/70 bg-background/80 text-muted-foreground"
-                      : "border-warning-foreground/35 bg-background font-medium text-foreground hover:bg-muted",
-                  )}
-                >
-                  {item.done ? (
-                    <CheckCircle2Icon className="size-3 text-success-foreground" aria-hidden="true" />
-                  ) : (
-                    <CircleDashedIcon className="size-3 text-warning-foreground" aria-hidden="true" />
-                  )}
-                  {item.label}
-                </a>
-              ))}
-            </div>
+            <AccountReadinessList items={readiness} linked />
           </div>
         )}
 
@@ -828,38 +662,21 @@ export function AccountDetailPage() {
                   <Input
                     id="ac-name"
                     maxLength={80}
-                    value={name}
+                    value={form.name}
                     disabled={inputDisabled}
                     aria-invalid={Boolean(fieldErrors.name) || undefined}
-                    onChange={(e) => {
-                      setName(e.target.value);
-                      clearFieldError("name");
-                    }}
+                    onChange={(e) => updateField("name", e.target.value)}
                   />
                   {fieldErrors.name && <FieldError>{fieldErrors.name}</FieldError>}
                 </Field>
-                <Field data-invalid={Boolean(effectiveAppIdError) || undefined}>
-                  <FieldLabel htmlFor="ac-appid">开放平台 AppID</FieldLabel>
-                  <Input
-                    id="ac-appid"
-                    value={appId}
-                    disabled={inputDisabled}
-                    aria-invalid={Boolean(effectiveAppIdError) || undefined}
-                    onChange={(e) => {
-                      setAppId(e.target.value);
-                      clearFieldError("app_id");
-                    }}
-                    placeholder="202100…"
-                    className="font-mono"
-                  />
-                  {effectiveAppIdError ? (
-                    <FieldError>{effectiveAppIdError}</FieldError>
-                  ) : appId.trim() && !/^\d{14,20}$/.test(appId.trim()) ? (
-                    <FieldDescription className="text-warning-foreground">
-                      支付宝开放平台正式 AppID 通常为 16 位数字（如 202100…），请核对后再连接测试。
-                    </FieldDescription>
-                  ) : null}
-                </Field>
+                <AccountAppIdField
+                  id="ac-appid"
+                  label="开放平台 AppID"
+                  value={form.app_id}
+                  disabled={inputDisabled}
+                  error={effectiveAppIdError}
+                  onChange={(next) => updateField("app_id", next)}
+                />
               </div>
               <Field
                 orientation="horizontal"
@@ -875,9 +692,9 @@ export function AccountDetailPage() {
                 </div>
                 <Switch
                   id="ac-enabled"
-                  checked={enabled}
+                  checked={form.enabled}
                   disabled={inputDisabled}
-                  onCheckedChange={(c) => setEnabled(Boolean(c))}
+                  onCheckedChange={(c) => updateField("enabled", Boolean(c))}
                 />
               </Field>
             </FieldGroup>
@@ -893,13 +710,10 @@ export function AccountDetailPage() {
                 <div className="flex min-w-0 flex-1 flex-col gap-2">
                   <Input
                     id="ac-qr"
-                    value={codePayload}
+                    value={form.code_payload}
                     disabled={inputDisabled}
                     aria-invalid={Boolean(effectiveQrError) || undefined}
-                    onChange={(e) => {
-                      setCodePayload(e.target.value);
-                      clearFieldError("code_payload");
-                    }}
+                    onChange={(e) => updateField("code_payload", e.target.value)}
                     placeholder="https://qr.alipay.com/fkx…"
                     className="font-mono text-xs"
                   />
@@ -925,14 +739,14 @@ export function AccountDetailPage() {
                         从图片识别
                       </ButtonBusyContent>
                     </Button>
-                    {codePayload && !demoReadOnly && (
+                    {form.code_payload && !demoReadOnly && (
                       <Button
                         type="button"
                         variant="outline"
                         size="xs"
                         className="text-muted-foreground hover:text-foreground"
                         disabled={inputDisabled}
-                        onClick={() => setCodePayload("")}
+                        onClick={() => updateField("code_payload", "", false)}
                       >
                         清空
                       </Button>
@@ -940,16 +754,16 @@ export function AccountDetailPage() {
                   </div>
                   {effectiveQrError && <FieldError>{effectiveQrError}</FieldError>}
                 </div>
-                {codePayload.trim() && !effectiveQrError && (
+                {trimmedCodePayload && !effectiveQrError && (
                   <Button
                     type="button"
                     variant="ghost"
                     aria-label="放大预览收款码"
-                    onClick={() => setQrZoomOpen(true)}
+                    onClick={() => setModal({ kind: "qrZoom" })}
                     className="h-auto shrink-0 self-start rounded-lg border bg-white p-2 hover:bg-white hover:ring-2 hover:ring-ring/40"
                   >
                     <QrCode
-                      value={codePayload.trim()}
+                      value={trimmedCodePayload}
                       className="size-20"
                       label="收款码预览"
                       decorative
@@ -966,7 +780,7 @@ export function AccountDetailPage() {
               <>
                 私钥加密保存在服务器，无法查看原文。
                 <a
-                  href={alipayApplicationUrl(appId || account.app_id)}
+                  href={alipayApplicationUrl(form.app_id || account.app_id)}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="ml-1 inline-flex items-center gap-0.5 text-foreground underline underline-offset-4 hover:opacity-80"
@@ -1005,7 +819,7 @@ export function AccountDetailPage() {
                       type="button"
                       variant="outline"
                       size="sm"
-                      onClick={() => setPublicKeyOpen(true)}
+                      onClick={() => setModal({ kind: "publicKey" })}
                     >
                       查看公钥
                     </Button>
@@ -1018,11 +832,11 @@ export function AccountDetailPage() {
                       disabled={mutationBusy}
                       onClick={() => {
                         if (account.application_public_key && account.application_key_fingerprint) {
-                          setRotateKeyTarget({
-                            revision: baseRevision ?? account.revision,
+                          setModal({
+                            kind: "rotateKey",
+                            revision: base?.revision ?? account.revision,
                             fingerprint: account.application_key_fingerprint,
                           });
-                          setRotateKeyOpen(true);
                         } else {
                           void handleGenerateKey();
                         }
@@ -1046,28 +860,16 @@ export function AccountDetailPage() {
                       </span>
                     </div>
                     <ol className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-0.5 text-xs text-muted-foreground">
-                      <li>
-                        <span className="font-mono font-medium text-foreground">1.</span> 复制下方新应用公钥
-                      </li>
-                      <li>
-                        <span className="font-mono font-medium text-foreground">2.</span> 上传至支付宝开放平台
-                      </li>
-                      <li>
-                        <span className="font-mono font-medium text-foreground">3.</span> 点击「验证并启用」粘贴支付宝公钥
-                      </li>
+                      {["复制下方新应用公钥", "上传至支付宝开放平台", "点击「验证并启用」粘贴支付宝公钥"].map(
+                        (step, index) => (
+                          <li key={step}>
+                            <span className="font-mono font-medium text-foreground">{index + 1}.</span> {step}
+                          </li>
+                        ),
+                      )}
                     </ol>
                   </div>
-                  <CodeBlock size="sm">
-                    <CodeBlockHeader>
-                      <CodeBlockTitle>新应用公钥</CodeBlockTitle>
-                      <CodeBlockActions>
-                        <CodeBlockCopyButton value={pendingKey.public_key} />
-                      </CodeBlockActions>
-                    </CodeBlockHeader>
-                    <CodeBlockContent wrap className="max-h-28">
-                      {pendingKey.public_key}
-                    </CodeBlockContent>
-                  </CodeBlock>
+                  <PublicKeyCodeBlock title="新应用公钥" value={pendingKey.public_key} maxHeight="max-h-28" />
                   {!demoReadOnly && (
                     <div className="flex flex-wrap items-center gap-2">
                       <Button
@@ -1075,12 +877,12 @@ export function AccountDetailPage() {
                         size="sm"
                         disabled={mutationBusy}
                         onClick={() => {
-                          setActivateTarget({
-                            revision: baseRevision ?? account.revision,
+                          setActivatePubKey("");
+                          setModal({
+                            kind: "activateKey",
+                            revision: base?.revision ?? account.revision,
                             changeId: pendingKey.change_id,
                           });
-                          setActivatePubKey("");
-                          setActivateOpen(true);
                         }}
                       >
                         验证并启用
@@ -1100,9 +902,7 @@ export function AccountDetailPage() {
               )}
 
               <FieldGroup>
-                {account.platform_public_key &&
-                !editingPlatformKey &&
-                platformPublicKey.trim() === account.platform_public_key ? (
+                {account.platform_public_key && platformKeyUnchanged && !editingPlatformKey ? (
                   <div
                     id="ac-pub"
                     className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card px-4 py-3"
@@ -1128,30 +928,25 @@ export function AccountDetailPage() {
                   <Field data-invalid={Boolean(fieldErrors.platform_public_key) || undefined}>
                     <div className="flex items-center justify-between gap-2">
                       <FieldLabel htmlFor="ac-pub">支付宝公钥（用于验签）</FieldLabel>
-                      {account.platform_public_key &&
-                        !fieldErrors.platform_public_key &&
-                        platformPublicKey.trim() === account.platform_public_key && (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="xs"
-                            className="text-muted-foreground"
-                            onClick={() => setEditingPlatformKey(false)}
-                          >
-                            收起
-                          </Button>
-                        )}
+                      {platformKeyUnchanged && !fieldErrors.platform_public_key && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          className="text-muted-foreground"
+                          onClick={() => setEditingPlatformKey(false)}
+                        >
+                          收起
+                        </Button>
+                      )}
                     </div>
                     <Textarea
                       id="ac-pub"
                       rows={3}
-                      value={platformPublicKey}
+                      value={form.platform_public_key}
                       disabled={inputDisabled}
                       aria-invalid={Boolean(fieldErrors.platform_public_key) || undefined}
-                      onChange={(e) => {
-                        setPlatformPublicKey(e.target.value);
-                        clearFieldError("platform_public_key");
-                      }}
+                      onChange={(e) => updateField("platform_public_key", e.target.value)}
                       placeholder="粘贴支付宝开放平台提供的支付宝公钥（支持纯 Base64 或 PEM）…"
                       className="font-mono text-xs"
                     />
@@ -1171,13 +966,10 @@ export function AccountDetailPage() {
                     <Textarea
                       id="ac-priv"
                       rows={3}
-                      value={privateKey}
+                      value={form.private_key}
                       disabled={inputDisabled}
                       aria-invalid={Boolean(fieldErrors.private_key) || undefined}
-                      onChange={(e) => {
-                        setPrivateKey(e.target.value);
-                        clearFieldError("private_key");
-                      }}
+                      onChange={(e) => updateField("private_key", e.target.value)}
                       placeholder="粘贴已有 RSA2 应用私钥（PKCS#8 / PKCS#1 PEM 或纯 Base64）"
                       className="font-mono text-xs"
                     />
@@ -1227,10 +1019,7 @@ export function AccountDetailPage() {
                   variant="destructive"
                   size="sm"
                   disabled={!account.deletable || mutationBusy}
-                  onClick={() => {
-                    setDeleteRevision(baseRevision ?? account.revision);
-                    setDeleteOpen(true);
-                  }}
+                  onClick={() => setModal({ kind: "delete", revision: base?.revision ?? account.revision })}
                 >
                   <Trash2Icon data-icon="inline-start" aria-hidden="true" />
                   删除收款账号
@@ -1240,7 +1029,7 @@ export function AccountDetailPage() {
           )}
         </div>
 
-        <div className="border-t border-border/75 pt-4 sm:hidden">{mobileBackButton}</div>
+        {renderMobileBack("border-t border-border/75 pt-4")}
 
         <DirtyBar
           dirty={isDirty && !demoReadOnly}
@@ -1251,7 +1040,10 @@ export function AccountDetailPage() {
           onReset={() => syncFromAccount(account)}
         />
 
-        <Dialog open={publicKeyOpen} onOpenChange={setPublicKeyOpen}>
+        <Dialog
+          open={modal?.kind === "publicKey"}
+          onOpenChange={(open) => !open && closeModal("publicKey")}
+        >
           <DialogContent data-private-surface="" className="sm:max-w-xl">
             <DialogHeader className="min-w-0 pr-8">
               <DialogTitle className="leading-snug">当前应用公钥</DialogTitle>
@@ -1260,30 +1052,15 @@ export function AccountDetailPage() {
               </DialogDescription>
             </DialogHeader>
             {account.application_public_key && (
-              <CodeBlock size="sm">
-                <CodeBlockHeader>
-                  <CodeBlockTitle>RSA2 应用公钥</CodeBlockTitle>
-                  <CodeBlockActions>
-                    <CodeBlockCopyButton value={account.application_public_key} />
-                  </CodeBlockActions>
-                </CodeBlockHeader>
-                <CodeBlockContent wrap className="max-h-56">
-                  {account.application_public_key}
-                </CodeBlockContent>
-              </CodeBlock>
+              <PublicKeyCodeBlock title="RSA2 应用公钥" value={account.application_public_key} maxHeight="max-h-56" />
             )}
             <DialogFooter showCloseButton />
           </DialogContent>
         </Dialog>
 
         <Dialog
-          open={activateOpen}
-          onOpenChange={(o) => {
-            if (!keyBusy) {
-              setActivateOpen(o);
-              if (!o) setActivateTarget(null);
-            }
-          }}
+          open={modal?.kind === "activateKey"}
+          onOpenChange={(open) => !keyBusy && !open && closeActivateModal()}
         >
           <DialogContent data-private-surface="" className="sm:max-w-lg">
             <DialogHeader className="min-w-0 pr-8">
@@ -1305,12 +1082,7 @@ export function AccountDetailPage() {
               />
             </Field>
             <DialogFooter>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={keyBusy}
-                onClick={() => setActivateOpen(false)}
-              >
+              <Button type="button" variant="outline" disabled={keyBusy} onClick={closeActivateModal}>
                 取消
               </Button>
               <Button
@@ -1324,36 +1096,18 @@ export function AccountDetailPage() {
           </DialogContent>
         </Dialog>
 
-        <Dialog open={qrZoomOpen} onOpenChange={setQrZoomOpen}>
-          <DialogContent data-private-surface="" className="sm:max-w-xs">
-            <DialogHeader className="min-w-0 pr-8">
-              <DialogTitle className="truncate leading-snug">{account.name} · 收款码</DialogTitle>
-              <DialogDescription>扫码核对目标收款账号是否正确。</DialogDescription>
-            </DialogHeader>
-            {codePayload.trim() && !qrValidationError && (
-              <div className="flex flex-col items-center gap-3">
-                <div className="rounded-xl border bg-white p-3.5 shadow-xs">
-                  <QrCode value={codePayload.trim()} className="size-52" label="收款码放大预览" />
-                </div>
-                <CopyText
-                  subtle
-                  value={codePayload.trim()}
-                  label="收款码链接"
-                  truncate
-                  className="max-w-full text-xs text-muted-foreground"
-                />
-              </div>
-            )}
-            <DialogFooter showCloseButton />
-          </DialogContent>
-        </Dialog>
+        <AccountQrZoomDialog
+          open={modal?.kind === "qrZoom"}
+          onOpenChange={(open) => !open && closeModal("qrZoom")}
+          accountName={account.name}
+          description="扫码核对目标收款账号是否正确。"
+          payload={trimmedCodePayload && !qrValidationError ? trimmedCodePayload : null}
+          qrLabel="收款码放大预览"
+        />
 
         <ConfirmDialog
-          open={rotateKeyOpen}
-          onOpenChange={(open) => {
-            setRotateKeyOpen(open);
-            if (!open) setRotateKeyTarget(null);
-          }}
+          open={modal?.kind === "rotateKey"}
+          onOpenChange={(open) => !open && closeModal("rotateKey")}
           title="更换应用密钥对"
           description="生成后，请先将新应用公钥上传至支付宝开放平台，再点「验证并启用」。在此之前，PerPay 仍使用原密钥。"
           summary={<span>{account.name}{account.app_id && ` · AppID ${account.app_id}`}</span>}
@@ -1363,11 +1117,8 @@ export function AccountDetailPage() {
         />
 
         <ConfirmDialog
-          open={deleteOpen}
-          onOpenChange={(open) => {
-            setDeleteOpen(open);
-            if (!open) setDeleteRevision(null);
-          }}
+          open={modal?.kind === "delete"}
+          onOpenChange={(open) => !open && closeModal("delete")}
           title={`删除收款账号「${account.name}」`}
           description="确认删除此收款账号及其本地加密私钥？"
           confirmLabel="确认删除"

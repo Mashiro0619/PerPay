@@ -1004,6 +1004,29 @@ describe("pre-release audit UI regressions", () => {
 
     await screen.findByDisplayValue("新账号名");
     expect(screen.queryByRole("button", { name: /保存更改/ })).not.toBeInTheDocument();
+
+    const user = userEvent.setup();
+    await user.type(screen.getByDisplayValue("新账号名"), "-draft");
+    const keyLabel = "导入应用私钥（可选）";
+    await user.type(screen.getByLabelText(keyLabel), "test-only");
+    act(() => {
+      appQueryClient.setQueryData(["alipay-account", "acc_sync_1"], {
+        data: { ...makeAccount(3, "他人修改"), application_public_key: "server-key" },
+      });
+    });
+    await waitFor(() => expect(screen.queryByLabelText(keyLabel)).not.toBeInTheDocument());
+    act(() => {
+      appQueryClient.setQueryData(["alipay-account", "acc_sync_1"], {
+        data: makeAccount(4, "又一次修改"),
+      });
+    });
+    expect(await screen.findByLabelText(keyLabel)).toHaveValue("");
+    const update = vi.spyOn(api, "updateAlipayAccount").mockRejectedValue(new Error("conflict"));
+    await user.click(screen.getByRole("button", { name: /保存更改/ }));
+    await waitFor(() => expect(update).toHaveBeenCalledOnce());
+    const body = update.mock.calls[0]![0].body;
+    expect(body).toMatchObject({ name: "新账号名-draft", revision: 2 });
+    expect(body).not.toHaveProperty("private_key");
   });
 
   it("updates selected target site in TestPaymentForm when defaultSiteId prop changes while mounted", async () => {
