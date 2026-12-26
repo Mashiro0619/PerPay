@@ -523,6 +523,36 @@ test.describe("admin core flows & visual verification", () => {
   });
 });
 
+test("a settings conflict keeps the edited draft until the administrator discards it", async ({ page, manifest }) => {
+  await login(page, manifest);
+  const url = manifest.origin + "/admin/settings/display";
+  // Only this page is editable. No write reaches the read-only demo.
+  await page.route(url, async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: (await response.text()).replace(' data-perpay-demo="readonly"', "") });
+  });
+  await page.route(manifest.origin + "/api/admin/v1/settings/display", route => route.fulfill({
+    status: 409,
+    json: { error: { code: "settings_revision_conflict", message: "设置已更新", request_id: "conflict" } },
+  }));
+  await page.goto(url);
+  const name = page.locator("#ds-sysname");
+  const bar = page.getByRole("region", { name: "未保存更改操作栏" });
+  const original = await name.inputValue();
+  await expect(bar).toBeHidden();
+  await name.fill("待保存的实例名称");
+  await bar.getByRole("button", { name: /保存更改/ }).click();
+  await expect(page.getByText("保存失败", { exact: true }).first()).toBeVisible();
+  await expect(name).toHaveValue("待保存的实例名称");
+  await page.getByRole("tab", { name: "安全与访问" }).click();
+  const dialog = page.getByRole("alertdialog", { name: "放弃未保存的更改？" });
+  await dialog.getByRole("button", { name: "取消" }).click();
+  await expect(name).toHaveValue("待保存的实例名称");
+  await bar.getByRole("button", { name: "放弃" }).click();
+  await expect(bar).toBeHidden();
+  await expect(name).toHaveValue(original);
+});
+
 test("defaults and site checkout editors fill the viewport and return to their source", async ({ page, manifest }) => {
   await login(page, manifest);
   const site = manifest.routes.find((path) => /^\/sites\/[^/]+\/settings$/.test(path))!;

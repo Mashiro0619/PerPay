@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams } from "react-router";
 import {
@@ -151,8 +151,79 @@ function MiniChartWireframe({ type }: { type: DashboardChartType }) {
   );
 }
 
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+function toastError(title: string, err: unknown, type: "error" | "warning" = "error") {
+  toast.add({
+    title,
+    description: err instanceof Error ? err.message : undefined,
+    type,
+  });
+}
+
+function useReportDirty(
+  dirty: boolean,
+  disabled: boolean,
+  onDirtyChange: (dirty: boolean) => void,
+) {
+  useEffect(() => {
+    onDirtyChange(dirty && !disabled);
+    return () => onDirtyChange(false);
+  }, [dirty, disabled, onDirtyChange]);
+}
+
+function useRevisionDraft<S extends { revision: number }, D>(
+  data: S | undefined,
+  read: (source: S) => D,
+  isDirty: (draft: D, base: D) => boolean,
+) {
+  function snapshot(source: S) {
+    const draft = read(source);
+    return { draft, base: structuredClone(draft), revision: source.revision };
+  }
+
+  const [state, setState] = useState(() => (data ? snapshot(data) : null));
+  // Seed on first render with data, before a switch or an error placeholder can flash.
+  if (data && !state) setState(snapshot(data));
+  const dirty = state !== null && isDirty(state.draft, state.base);
+
+  // A new server revision may refresh a clean form. Never rebase unsaved changes.
+  useEffect(() => {
+    if (data && !dirty && state?.revision !== data.revision) setState(snapshot(data));
+  }, [data?.revision]);
+
+  function patch(changes: Partial<D>) {
+    setState((prev) => prev && { ...prev, draft: { ...prev.draft, ...changes } });
+  }
+
+  function sync(source: S, edits?: Partial<D>) {
+    const next = snapshot(source);
+    if (edits) next.draft = { ...next.draft, ...edits };
+    setState(next);
+  }
+
+  function setRevision(revision: number) {
+    setState((prev) => prev && { ...prev, revision });
+  }
+
+  return { state, dirty, patch, sync, setRevision };
+}
+
 function normalizeChartType(raw: unknown): DashboardChartType {
   return raw === "BAR" || raw === "CUMULATIVE" ? raw : "AREA";
+}
+
+function normalizePolicy(policy: SitePolicy): SitePolicy {
+  return {
+    ...policy,
+    display: normalizeSiteDisplay(policy.display),
+  };
+}
+
+function backupIntervalUnit(seconds: number): "hours" | "days" {
+  return seconds >= 86_400 && seconds % 86_400 === 0 ? "days" : "hours";
 }
 
 /** Keep all runtime-settings revision caches aligned after any PUT to prevent 409 conflicts. */
@@ -228,21 +299,191 @@ const POLLING_PRESETS: ReadonlyArray<{
   },
 ];
 
-function matchPollingPreset(
-  value: Omit<CollectionPolicyRequest, "revision"> | null | undefined,
-): string | null {
-  if (!value) return null;
-  const hit = POLLING_PRESETS.find(
-    (p) =>
-      p.values.active_scan_interval_seconds === value.active_scan_interval_seconds &&
-      p.values.scan_interval_seconds === value.scan_interval_seconds &&
-      p.values.minimum_scan_interval_seconds === value.minimum_scan_interval_seconds &&
-      p.values.safety_lag_seconds === value.safety_lag_seconds &&
-      p.values.timeout_milliseconds === value.timeout_milliseconds &&
-      p.values.maximum_success_age_seconds === value.maximum_success_age_seconds,
-  );
-  return hit?.id ?? null;
+type PollFieldValues = Omit<CollectionPolicyRequest, "revision">;
+
+function samePollFields(a: PollFieldValues, b: PollFieldValues): boolean {
+  return POLLING_FIELDS.every(({ key }) => a[key] === b[key]);
 }
+
+function matchPollingPreset(value: PollFieldValues | null | undefined): string | null {
+  if (!value) return null;
+  return POLLING_PRESETS.find((p) => samePollFields(p.values, value))?.id ?? null;
+}
+
+const POLLING_FIELDS: ReadonlyArray<{
+  key: keyof PollFieldValues;
+  id?: string;
+  label: string;
+  hint: string;
+  min: number;
+  max: number;
+  scale?: number;
+}> = [
+  { key: "active_scan_interval_seconds", label: "活跃间隔（秒）", hint: "存在待付订单时（5–3600）", min: 5, max: 3600 },
+  { key: "scan_interval_seconds", label: "常规间隔（秒）", hint: "无待付订单时（5–3600）", min: 5, max: 3600 },
+  { key: "minimum_scan_interval_seconds", label: "最小间隔（秒）", hint: "防接口限流（5–3600）", min: 5, max: 3600 },
+  { key: "safety_lag_seconds", label: "回看延迟（秒）", hint: "暂不查最近多少秒的流水（5–300）", min: 5, max: 300 },
+  { key: "timeout_milliseconds", id: "cp-timeout_seconds", label: "请求超时（秒）", hint: "范围 1–120 秒", min: 1, max: 120, scale: 1000 },
+  { key: "maximum_success_age_seconds", label: "同步超时告警阈值（秒）", hint: "超时未成功同步则告警（10–86400 秒）", min: 10, max: 86400 },
+];
+
+function PollingPresetState({
+  active,
+  savedCurrent,
+  dirty,
+  compact = false,
+}: {
+  active: boolean;
+  savedCurrent: boolean;
+  dirty: boolean;
+  compact?: boolean;
+}) {
+  if (active) {
+    return (
+      <span className={cn("inline-flex items-center gap-1 font-medium text-foreground", compact ? "shrink-0 text-[11px]" : "text-xs")}>
+        <CheckIcon className="size-3.5 shrink-0" aria-hidden="true" />
+        <span>{dirty ? "待保存" : "当前"}</span>
+      </span>
+    );
+  }
+  if (!savedCurrent) return null;
+  return (
+    <span className={cn("text-muted-foreground", compact ? "shrink-0 text-[11px]" : "text-xs font-normal")}>
+      当前生效
+    </span>
+  );
+}
+
+type PasswordFieldKey = "current" | "new" | "confirm";
+
+const PASSWORD_FIELDS: ReadonlyArray<{
+  key: PasswordFieldKey;
+  id: string;
+  label: string;
+  toggleSubject: string;
+  autoComplete: string;
+}> = [
+  { key: "current", id: "pw-cur", label: "当前密码", toggleSubject: "当前密码", autoComplete: "current-password" },
+  { key: "new", id: "pw-new", label: "新密码", toggleSubject: "新密码", autoComplete: "new-password" },
+  { key: "confirm", id: "pw-cfm", label: "确认新密码", toggleSubject: "确认密码", autoComplete: "new-password" },
+];
+
+function PasswordInputField({
+  id,
+  label,
+  toggleSubject,
+  autoComplete,
+  value,
+  disabled,
+  invalid,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  toggleSubject: string;
+  autoComplete: string;
+  value: string;
+  disabled: boolean;
+  invalid: boolean;
+  onChange: (value: string) => void;
+}) {
+  const [visible, setVisible] = useState(false);
+  return (
+    <Field data-invalid={invalid || undefined}>
+      <FieldLabel htmlFor={id}>{label}</FieldLabel>
+      <InputGroup>
+        <InputGroupInput
+          id={id}
+          type={visible ? "text" : "password"}
+          autoComplete={autoComplete}
+          value={value}
+          disabled={disabled}
+          aria-invalid={invalid || undefined}
+          onChange={(e) => onChange(e.target.value)}
+        />
+        <InputGroupAddon align="inline-end">
+          <InputGroupButton
+            type="button"
+            size="icon-xs"
+            aria-label={visible ? `隐藏${toggleSubject}` : `显示${toggleSubject}`}
+            aria-pressed={visible}
+            disabled={disabled}
+            onClick={() => setVisible((v) => !v)}
+          >
+            {visible ? <EyeOffIcon aria-hidden="true" /> : <EyeIcon aria-hidden="true" />}
+          </InputGroupButton>
+        </InputGroupAddon>
+      </InputGroup>
+    </Field>
+  );
+}
+
+function validateIpOrCidr(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return "请输入 IPv4 / IPv6 地址或 CIDR 网段。";
+  const slashIdx = trimmed.indexOf("/");
+  const hasPrefix = slashIdx !== -1;
+  if (hasPrefix && trimmed.indexOf("/", slashIdx + 1) !== -1) {
+    return "格式无效，请填写如 192.168.1.0/24、203.0.113.10 或 2001:db8::/32。";
+  }
+  const addr = hasPrefix ? trimmed.slice(0, slashIdx) : trimmed;
+  const prefixStr = hasPrefix ? trimmed.slice(slashIdx + 1) : null;
+  if (prefixStr !== null && !/^\d{1,3}$/.test(prefixStr)) {
+    return "掩码前缀必须为非负整数（IPv4 0–32，IPv6 0–128）。";
+  }
+  const isValidIpv4 = (ip: string) => {
+    const parts = ip.split(".");
+    if (parts.length !== 4) return false;
+    return parts.every(
+      (p) => /^\d{1,3}$/.test(p) && (p.length === 1 || !p.startsWith("0")) && Number(p) <= 255,
+    );
+  };
+  const isValidIpv6 = (ip: string) => {
+    if (!ip.includes(":")) return false;
+    const doubleColons = ip.split("::");
+    if (doubleColons.length > 2) return false;
+    const checkParts = (part: string) => {
+      if (!part) return 0;
+      const segments = part.split(":");
+      let count = 0;
+      for (let i = 0; i < segments.length; i += 1) {
+        const seg = segments[i]!;
+        if (i === segments.length - 1 && seg.includes(".")) {
+          if (!isValidIpv4(seg)) return -1;
+          count += 2;
+        } else if (/^[0-9a-fA-F]{1,4}$/.test(seg)) {
+          count += 1;
+        } else {
+          return -1;
+        }
+      }
+      return count;
+    };
+    if (doubleColons.length === 2) {
+      const left = checkParts(doubleColons[0]!);
+      const right = checkParts(doubleColons[1]!);
+      return left >= 0 && right >= 0 && left + right < 8;
+    }
+    return checkParts(ip) === 8;
+  };
+
+  if (isValidIpv4(addr)) {
+    if (prefixStr !== null && Number(prefixStr) > 32) {
+      return "IPv4 掩码前缀须在 0–32 之间。";
+    }
+    return null;
+  }
+  if (isValidIpv6(addr)) {
+    if (prefixStr !== null && Number(prefixStr) > 128) {
+      return "IPv6 掩码前缀须在 0–128 之间。";
+    }
+    return null;
+  }
+  return "请输入有效的 IPv4 / IPv6 地址或 CIDR 网段（如 203.0.113.10 或 192.168.1.0/24）。";
+}
+
+const IP_ACTION_BTN_CLASS =
+  "max-w-full @max-[14rem]/ip-input:h-auto @max-[14rem]/ip-input:min-h-8 @max-[14rem]/ip-input:py-1 @max-[14rem]/ip-input:whitespace-normal";
 
 const BACKUP_PRESETS = [
   { seconds: 21_600, label: "6 小时" },
@@ -375,43 +616,23 @@ function DisplaySection({
   const { settings } = useWorkspace();
   const s = settings!;
 
-  const initialChartType = normalizeChartType(s.display.dashboard_chart_type);
-  const [systemName, setSystemName] = useState(s.display.system_name ?? "PerPay");
-  const [chartType, setChartType] = useState<DashboardChartType>(initialChartType);
-  const [notFoundDetail, setNotFoundDetail] = useState(s.display.checkout_not_found_detail ?? "");
-  const [baseSnapshot, setBaseSnapshot] = useState(() => ({
-    systemName: s.display.system_name ?? "PerPay",
-    chartType: initialChartType,
-    notFoundDetail: s.display.checkout_not_found_detail ?? "",
-  }));
-  const [baseRevision, setBaseRevision] = useState(s.revision);
+  const display = useRevisionDraft(
+    s,
+    (r) => ({
+      systemName: r.display.system_name ?? "PerPay",
+      chartType: normalizeChartType(r.display.dashboard_chart_type),
+      notFoundDetail: r.display.checkout_not_found_detail ?? "",
+    }),
+    (a, b) =>
+      a.systemName !== b.systemName ||
+      a.chartType !== b.chartType ||
+      a.notFoundDetail !== b.notFoundDetail,
+  );
+  const { draft, revision: baseRevision } = display.state!;
   const [saving, setSaving] = useState(false);
 
-  const dirty =
-    systemName !== baseSnapshot.systemName ||
-    chartType !== baseSnapshot.chartType ||
-    notFoundDetail !== baseSnapshot.notFoundDetail;
-  const isDirtyRef = useRef(dirty);
-  isDirtyRef.current = dirty;
-
-  useEffect(() => {
-    if (isDirtyRef.current) return;
-    const nextName = s.display.system_name ?? "PerPay";
-    const nextChart = normalizeChartType(s.display.dashboard_chart_type);
-    const nextNotFound = s.display.checkout_not_found_detail ?? "";
-    setBaseRevision(s.revision);
-    setBaseSnapshot({ systemName: nextName, chartType: nextChart, notFoundDetail: nextNotFound });
-    setSystemName(nextName);
-    setChartType(nextChart);
-    setNotFoundDetail(nextNotFound);
-  }, [s.revision]);
-
   const locked = disabled || saving;
-
-  useEffect(() => {
-    onDirtyChange(dirty && !disabled);
-    return () => onDirtyChange(false);
-  }, [dirty, disabled, onDirtyChange]);
+  useReportDirty(display.dirty, disabled, onDirtyChange);
 
   const handleSave = async () => {
     setSaving(true);
@@ -420,28 +641,17 @@ function DisplaySection({
         api.updateDisplaySettings({
           body: {
             revision: baseRevision,
-            system_name: systemName.trim() || "PerPay",
-            checkout_not_found_detail: notFoundDetail.trim() || null,
-            dashboard_chart_type: chartType,
+            system_name: draft.systemName.trim() || "PerPay",
+            checkout_not_found_detail: draft.notFoundDetail.trim() || null,
+            dashboard_chart_type: draft.chartType,
           },
         }),
       );
       syncRuntimeSettingsCaches(res);
-      const nextName = res.data.display.system_name ?? "PerPay";
-      const nextChart = normalizeChartType(res.data.display.dashboard_chart_type);
-      const nextNotFound = res.data.display.checkout_not_found_detail ?? "";
-      setBaseRevision(res.data.revision);
-      setBaseSnapshot({ systemName: nextName, chartType: nextChart, notFoundDetail: nextNotFound });
-      setSystemName(nextName);
-      setChartType(nextChart);
-      setNotFoundDetail(nextNotFound);
+      display.sync(res.data);
       toast.add({ title: "常规与品牌设置已保存", type: "success" });
     } catch (err) {
-      toast.add({
-        title: "保存失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
+      toastError("保存失败", err);
     } finally {
       setSaving(false);
     }
@@ -460,10 +670,10 @@ function DisplaySection({
               <Input
                 id="ds-sysname"
                 maxLength={40}
-                value={systemName}
+                value={draft.systemName}
                 disabled={locked}
                 placeholder="PerPay"
-                onChange={(e) => setSystemName(e.target.value)}
+                onChange={(e) => display.patch({ systemName: e.target.value })}
               />
             </Field>
           </div>
@@ -475,11 +685,11 @@ function DisplaySection({
           <Field>
             <FieldLabel>默认图表类型</FieldLabel>
             <ToggleGroup
-              value={[chartType]}
+              value={[draft.chartType]}
               onValueChange={(vals) => {
                 const next = vals[0];
                 if (next === "AREA" || next === "BAR" || next === "CUMULATIVE") {
-                  setChartType(next);
+                  display.patch({ chartType: next });
                 }
               }}
               variant="outline"
@@ -489,7 +699,7 @@ function DisplaySection({
               className="grid max-w-lg grid-cols-3 gap-2.5"
             >
               {CHART_TYPE_OPTIONS.map((opt) => {
-                const active = chartType === opt.value;
+                const active = draft.chartType === opt.value;
                 return (
                   <ToggleGroupItem
                     key={opt.value}
@@ -523,22 +733,22 @@ function DisplaySection({
                 <span
                   className={cn(
                     "font-mono text-[11px] tabular-nums",
-                    notFoundDetail.length >= 200
+                    draft.notFoundDetail.length >= 200
                       ? "text-warning-foreground"
                       : "text-muted-foreground",
                   )}
                 >
-                  {notFoundDetail.length}/200
+                  {draft.notFoundDetail.length}/200
                 </span>
               </div>
               <Textarea
                 id="ds-notfound"
                 rows={3}
                 maxLength={200}
-                value={notFoundDetail}
+                value={draft.notFoundDetail}
                 disabled={locked}
                 placeholder="已付款请联系商家核对，勿重复付款。未付款请向商家获取新链接。"
-                onChange={(e) => setNotFoundDetail(e.target.value)}
+                onChange={(e) => display.patch({ notFoundDetail: e.target.value })}
               />
             </Field>
           </div>
@@ -546,19 +756,10 @@ function DisplaySection({
       </div>
 
       <DirtyBar
-        dirty={dirty && !disabled}
+        dirty={display.dirty && !disabled}
         saving={saving}
         onSave={() => void handleSave()}
-        onReset={() => {
-          const nextName = s.display.system_name ?? "PerPay";
-          const nextChart = normalizeChartType(s.display.dashboard_chart_type);
-          const nextNotFound = s.display.checkout_not_found_detail ?? "";
-          setBaseRevision(s.revision);
-          setBaseSnapshot({ systemName: nextName, chartType: nextChart, notFoundDetail: nextNotFound });
-          setSystemName(nextName);
-          setChartType(nextChart);
-          setNotFoundDetail(nextNotFound);
-        }}
+        onReset={() => display.sync(s)}
       />
     </>
   );
@@ -579,19 +780,17 @@ function SecurityAndAccessSection({
   const { allowNextNavigation } = useDraftNavigation();
 
   // Password form state
-  const [currentPassword, setCurrentPassword] = useState("");
-  const [newPassword, setNewPassword] = useState("");
-  const [confirmPassword, setConfirmPassword] = useState("");
-  const [showCurrent, setShowCurrent] = useState(false);
-  const [showNew, setShowNew] = useState(false);
-  const [showConfirm, setShowConfirm] = useState(false);
+  const [passwords, setPasswords] = useState<Record<PasswordFieldKey, string>>({
+    current: "",
+    new: "",
+    confirm: "",
+  });
   const [pwError, setPwError] = useState<string | null>(null);
-  const [pwErrorField, setPwErrorField] = useState<"current" | "new" | "confirm" | null>(null);
+  const [pwErrorField, setPwErrorField] = useState<PasswordFieldKey | null>(null);
   const [pwSaving, setPwSaving] = useState(false);
 
   // Sessions state
-  const [revokeOthersOpen, setRevokeOthersOpen] = useState(false);
-  const [revokeAllOpen, setRevokeAllOpen] = useState(false);
+  const [revokeDialog, setRevokeDialog] = useState<"others" | "all" | null>(null);
   const [revokeBusy, setRevokeBusy] = useState<string | null>(null);
 
   const sessionsQuery = useQuery({
@@ -607,221 +806,111 @@ function SecurityAndAccessSection({
     queryFn: ({ signal }) => result(api.getAdminAccessSettings({ signal })),
   });
   const accessData = accessQuery.data?.data;
-  const [ipEnabled, setIpEnabled] = useState(() => accessData?.enabled ?? false);
-  const [cidrs, setCidrs] = useState<string[]>(() => (accessData ? [...accessData.cidrs] : []));
   const [newCidr, setNewCidr] = useState("");
   const [cidrHint, setCidrHint] = useState<string | null>(null);
   const [ipSaving, setIpSaving] = useState(false);
-  const [accessSyncedRev, setAccessSyncedRev] = useState<number | null>(() =>
-    accessData ? accessData.revision : null,
-  );
-  const [accessBase, setAccessBase] = useState<{ enabled: boolean; cidrs: string[] } | null>(() =>
-    accessData ? { enabled: accessData.enabled, cidrs: [...accessData.cidrs] } : null,
-  );
-
-  // Synchronously seed IP allowlist state when cached/fetched data arrives (no Switch OFF->ON flash).
-  if (accessData && accessSyncedRev === null) {
-    setAccessSyncedRev(accessData.revision);
-    setAccessBase({ enabled: accessData.enabled, cidrs: [...accessData.cidrs] });
-    setIpEnabled(accessData.enabled);
-    setCidrs([...accessData.cidrs]);
-  }
 
   const pendingCidr = newCidr.trim();
-  const ipDirty = Boolean(
-    accessData &&
-      accessSyncedRev !== null &&
-      accessBase !== null &&
-      (ipEnabled !== accessBase.enabled ||
-        JSON.stringify(cidrs) !== JSON.stringify(accessBase.cidrs) ||
-        (pendingCidr.length > 0 && !cidrs.includes(pendingCidr))),
+  const access = useRevisionDraft(
+    accessData,
+    (d) => ({ enabled: d.enabled, cidrs: [...d.cidrs] }),
+    (draft, base) =>
+      draft.enabled !== base.enabled ||
+      JSON.stringify(draft.cidrs) !== JSON.stringify(base.cidrs) ||
+      (pendingCidr.length > 0 && !draft.cidrs.includes(pendingCidr)),
   );
-  const ipDirtyRef = useRef(ipDirty);
-  ipDirtyRef.current = ipDirty;
+  const ipEnabled = access.state?.draft.enabled ?? false;
+  const cidrs = access.state?.draft.cidrs ?? [];
 
-  useEffect(() => {
-    if (!accessData) return;
-    if (accessSyncedRev === accessData.revision) return;
-    if (accessSyncedRev !== null && ipDirtyRef.current) return;
-    setAccessSyncedRev(accessData.revision);
-    setAccessBase({ enabled: accessData.enabled, cidrs: [...accessData.cidrs] });
-    setIpEnabled(accessData.enabled);
-    setCidrs([...accessData.cidrs]);
-  }, [accessData?.revision, accessSyncedRev]);
-
-  useEffect(() => {
-    onDirtyChange(ipDirty && !disabled);
-    return () => onDirtyChange(false);
-  }, [ipDirty, disabled, onDirtyChange]);
+  useReportDirty(access.dirty, disabled, onDirtyChange);
 
   const currentIpCidr = accessData?.current_ip
     ? accessData.current_ip.includes(":")
       ? `${accessData.current_ip}/128`
       : `${accessData.current_ip}/32`
     : null;
+  const isSelfCidr = (value: string) =>
+    value === currentIpCidr || value === accessData?.current_ip;
+
+  const setFieldError = (field: PasswordFieldKey | null, message: string) => {
+    setPwError(message);
+    setPwErrorField(field);
+  };
 
   const handleChangePassword = async (event: React.FormEvent) => {
     event.preventDefault();
     setPwError(null);
     setPwErrorField(null);
-    if (!currentPassword) {
-      setPwError("请输入当前密码。");
-      setPwErrorField("current");
+    if (!passwords.current) {
+      setFieldError("current", "请输入当前密码。");
       return;
     }
-    const err = validatePassword(newPassword);
+    const err = validatePassword(passwords.new);
     if (err) {
-      setPwError(err);
-      setPwErrorField("new");
+      setFieldError("new", err);
       return;
     }
-    if (newPassword !== confirmPassword) {
-      setPwError("两次输入的新密码不一致。");
-      setPwErrorField("confirm");
+    if (passwords.new !== passwords.confirm) {
+      setFieldError("confirm", "两次输入的新密码不一致。");
       return;
     }
     setPwSaving(true);
     try {
       await result(
         api.changeAdministratorPassword({
-          body: { current_password: currentPassword, new_password: newPassword },
+          body: { current_password: passwords.current, new_password: passwords.new },
         }),
       );
-      setCurrentPassword("");
-      setNewPassword("");
-      setConfirmPassword("");
+      setPasswords({ current: "", new: "", confirm: "" });
       toast.add({ title: "管理员密码已更新", type: "success" });
       await sessionsQuery.refetch();
     } catch (e) {
       const msg = e instanceof Error ? e.message : "修改密码失败。";
-      setPwError(msg);
-      if (/当前密码|原密码|旧密码|密码错误/.test(msg)) {
-        setPwErrorField("current");
-      } else if (/新密码|长度|相同/.test(msg)) {
-        setPwErrorField("new");
-      } else {
-        setPwErrorField(null);
-      }
+      const field = /当前密码|原密码|旧密码|密码错误/.test(msg)
+        ? "current"
+        : /新密码|长度|相同/.test(msg)
+          ? "new"
+          : null;
+      setFieldError(field, msg);
     } finally {
       setPwSaving(false);
     }
   };
 
-  const handleRevokeOne = async (sessionId: string) => {
-    setRevokeBusy(sessionId);
+  const runRevoke = async (busyKey: string, errorTitle: string, task: () => Promise<void>) => {
+    setRevokeBusy(busyKey);
     try {
+      await task();
+    } catch (e) {
+      toastError(errorTitle, e);
+    } finally {
+      setRevokeBusy(null);
+    }
+  };
+
+  const handleRevokeOne = (sessionId: string) =>
+    runRevoke(sessionId, "撤销失败", async () => {
       await result(api.revokeAdministratorSession({ path: { session_id: sessionId }, body: {} }));
       toast.add({ title: "已下线该会话", type: "success" });
       await sessionsQuery.refetch();
-    } catch (e) {
-      toast.add({
-        title: "撤销失败",
-        description: e instanceof Error ? e.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setRevokeBusy(null);
-    }
-  };
+    });
 
-  const handleRevokeOthers = async () => {
-    setRevokeBusy("others");
-    try {
+  const handleRevokeOthers = () =>
+    runRevoke("others", "操作失败", async () => {
       const res = await result(api.revokeOtherAdministratorSessions({ body: {} }));
-      setRevokeOthersOpen(false);
+      setRevokeDialog(null);
       toast.add({ title: `已下线 ${res.data.revoked_sessions} 个其他设备会话`, type: "success" });
       await sessionsQuery.refetch();
-    } catch (e) {
-      toast.add({
-        title: "操作失败",
-        description: e instanceof Error ? e.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setRevokeBusy(null);
-    }
-  };
+    });
 
-  const handleRevokeAll = async () => {
-    setRevokeBusy("all");
-    try {
+  const handleRevokeAll = () =>
+    runRevoke("all", "操作失败", async () => {
       await result(api.revokeAllAdministratorSessions({ body: {} }));
-      setRevokeAllOpen(false);
+      setRevokeDialog(null);
       allowNextNavigation();
       forceSignedOut("已撤销全部设备会话，请重新登录。");
       void navigate("/login", { replace: true });
-    } catch (e) {
-      toast.add({
-        title: "操作失败",
-        description: e instanceof Error ? e.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setRevokeBusy(null);
-    }
-  };
-
-  const validateIpOrCidr = (raw: string): string | null => {
-    const trimmed = raw.trim();
-    if (!trimmed) return "请输入 IPv4 / IPv6 地址或 CIDR 网段。";
-    const slashIdx = trimmed.indexOf("/");
-    const hasPrefix = slashIdx !== -1;
-    if (hasPrefix && trimmed.indexOf("/", slashIdx + 1) !== -1) {
-      return "格式无效，请填写如 192.168.1.0/24、203.0.113.10 或 2001:db8::/32。";
-    }
-    const addr = hasPrefix ? trimmed.slice(0, slashIdx) : trimmed;
-    const prefixStr = hasPrefix ? trimmed.slice(slashIdx + 1) : null;
-    if (prefixStr !== null && !/^\d{1,3}$/.test(prefixStr)) {
-      return "掩码前缀必须为非负整数（IPv4 0–32，IPv6 0–128）。";
-    }
-    const isValidIpv4 = (ip: string) => {
-      const parts = ip.split(".");
-      if (parts.length !== 4) return false;
-      return parts.every((p) => /^\d{1,3}$/.test(p) && (p.length === 1 || !p.startsWith("0")) && Number(p) <= 255);
-    };
-    const isValidIpv6 = (ip: string) => {
-      if (!ip.includes(":")) return false;
-      const doubleColons = ip.split("::");
-      if (doubleColons.length > 2) return false;
-      const checkParts = (part: string) => {
-        if (!part) return 0;
-        const segments = part.split(":");
-        let count = 0;
-        for (let i = 0; i < segments.length; i += 1) {
-          const seg = segments[i]!;
-          if (i === segments.length - 1 && seg.includes(".")) {
-            if (!isValidIpv4(seg)) return -1;
-            count += 2;
-          } else if (/^[0-9a-fA-F]{1,4}$/.test(seg)) {
-            count += 1;
-          } else {
-            return -1;
-          }
-        }
-        return count;
-      };
-      if (doubleColons.length === 2) {
-        const left = checkParts(doubleColons[0]!);
-        const right = checkParts(doubleColons[1]!);
-        return left >= 0 && right >= 0 && left + right < 8;
-      }
-      return checkParts(ip) === 8;
-    };
-
-    if (isValidIpv4(addr)) {
-      if (prefixStr !== null && Number(prefixStr) > 32) {
-        return "IPv4 掩码前缀须在 0–32 之间。";
-      }
-      return null;
-    }
-    if (isValidIpv6(addr)) {
-      if (prefixStr !== null && Number(prefixStr) > 128) {
-        return "IPv6 掩码前缀须在 0–128 之间。";
-      }
-      return null;
-    }
-    return "请输入有效的 IPv4 / IPv6 地址或 CIDR 网段（如 203.0.113.10 或 192.168.1.0/24）。";
-  };
+    });
 
   const addCidr = (value: string) => {
     const trimmed = value.trim();
@@ -835,7 +924,7 @@ function SecurityAndAccessSection({
       setCidrHint(`规则 ${trimmed} 已存在于白名单中。`);
       return;
     }
-    setCidrs((prev) => [...prev, trimmed]);
+    access.patch({ cidrs: [...cidrs, trimmed] });
     setNewCidr("");
     setCidrHint(null);
   };
@@ -856,24 +945,21 @@ function SecurityAndAccessSection({
       const res = await result(
         api.updateAdminAccessSettings({
           body: {
-            revision: accessSyncedRev ?? accessData.revision,
+            revision: access.state?.revision ?? accessData.revision,
             enabled: ipEnabled,
             cidrs: nextCidrs,
           },
         }),
       );
       syncRuntimeSettingsCaches(res, "admin-access");
-      setAccessSyncedRev(res.data.revision);
+      access.setRevision(res.data.revision);
       const refreshed = await accessQuery.refetch();
-      if (refreshed.data?.data) {
-        setAccessSyncedRev(refreshed.data.data.revision);
-        setAccessBase({ enabled: refreshed.data.data.enabled, cidrs: [...refreshed.data.data.cidrs] });
-        setIpEnabled(refreshed.data.data.enabled);
-        setCidrs([...refreshed.data.data.cidrs]);
-      } else {
-        setAccessBase({ enabled: ipEnabled, cidrs: [...nextCidrs] });
-        setCidrs(nextCidrs);
-      }
+      access.sync(refreshed.data?.data ?? {
+        ...accessData,
+        revision: res.data.revision,
+        enabled: ipEnabled,
+        cidrs: nextCidrs,
+      });
       setNewCidr("");
       setCidrHint(null);
       toast.add({ title: "访问白名单已保存", type: "success" });
@@ -881,11 +967,7 @@ function SecurityAndAccessSection({
       if (e instanceof ApiError && e.fields.cidrs) {
         setCidrHint(e.fields.cidrs);
       }
-      toast.add({
-        title: "保存失败",
-        description: e instanceof Error ? e.message : undefined,
-        type: "error",
-      });
+      toastError("保存失败", e);
     } finally {
       setIpSaving(false);
     }
@@ -905,102 +987,25 @@ function SecurityAndAccessSection({
             className="flex max-w-md flex-col gap-4"
           >
             <FieldGroup>
-              <Field data-invalid={pwErrorField === "current" || undefined}>
-                <FieldLabel htmlFor="pw-cur">当前密码</FieldLabel>
-                <InputGroup>
-                  <InputGroupInput
-                    id="pw-cur"
-                    type={showCurrent ? "text" : "password"}
-                    autoComplete="current-password"
-                    value={currentPassword}
-                    disabled={disabled || pwSaving}
-                    aria-invalid={pwErrorField === "current" || undefined}
-                    onChange={(e) => {
-                      setCurrentPassword(e.target.value);
-                      if (pwErrorField === "current") {
-                        setPwError(null);
-                        setPwErrorField(null);
-                      }
-                    }}
-                  />
-                  <InputGroupAddon align="inline-end">
-                    <InputGroupButton
-                      type="button"
-                      size="icon-xs"
-                      aria-label={showCurrent ? "隐藏当前密码" : "显示当前密码"}
-                      aria-pressed={showCurrent}
-                      disabled={disabled || pwSaving}
-                      onClick={() => setShowCurrent((v) => !v)}
-                    >
-                      {showCurrent ? <EyeOffIcon aria-hidden="true" /> : <EyeIcon aria-hidden="true" />}
-                    </InputGroupButton>
-                  </InputGroupAddon>
-                </InputGroup>
-              </Field>
-              <Field data-invalid={pwErrorField === "new" || undefined}>
-                <FieldLabel htmlFor="pw-new">新密码</FieldLabel>
-                <InputGroup>
-                  <InputGroupInput
-                    id="pw-new"
-                    type={showNew ? "text" : "password"}
-                    autoComplete="new-password"
-                    value={newPassword}
-                    disabled={disabled || pwSaving}
-                    aria-invalid={pwErrorField === "new" || undefined}
-                    onChange={(e) => {
-                      setNewPassword(e.target.value);
-                      if (pwErrorField === "new") {
-                        setPwError(null);
-                        setPwErrorField(null);
-                      }
-                    }}
-                  />
-                  <InputGroupAddon align="inline-end">
-                    <InputGroupButton
-                      type="button"
-                      size="icon-xs"
-                      aria-label={showNew ? "隐藏新密码" : "显示新密码"}
-                      aria-pressed={showNew}
-                      disabled={disabled || pwSaving}
-                      onClick={() => setShowNew((v) => !v)}
-                    >
-                      {showNew ? <EyeOffIcon aria-hidden="true" /> : <EyeIcon aria-hidden="true" />}
-                    </InputGroupButton>
-                  </InputGroupAddon>
-                </InputGroup>
-              </Field>
-              <Field data-invalid={pwErrorField === "confirm" || undefined}>
-                <FieldLabel htmlFor="pw-cfm">确认新密码</FieldLabel>
-                <InputGroup>
-                  <InputGroupInput
-                    id="pw-cfm"
-                    type={showConfirm ? "text" : "password"}
-                    autoComplete="new-password"
-                    value={confirmPassword}
-                    disabled={disabled || pwSaving}
-                    aria-invalid={pwErrorField === "confirm" || undefined}
-                    onChange={(e) => {
-                      setConfirmPassword(e.target.value);
-                      if (pwErrorField === "confirm") {
-                        setPwError(null);
-                        setPwErrorField(null);
-                      }
-                    }}
-                  />
-                  <InputGroupAddon align="inline-end">
-                    <InputGroupButton
-                      type="button"
-                      size="icon-xs"
-                      aria-label={showConfirm ? "隐藏确认密码" : "显示确认密码"}
-                      aria-pressed={showConfirm}
-                      disabled={disabled || pwSaving}
-                      onClick={() => setShowConfirm((v) => !v)}
-                    >
-                      {showConfirm ? <EyeOffIcon aria-hidden="true" /> : <EyeIcon aria-hidden="true" />}
-                    </InputGroupButton>
-                  </InputGroupAddon>
-                </InputGroup>
-              </Field>
+              {PASSWORD_FIELDS.map((field) => (
+                <PasswordInputField
+                  key={field.key}
+                  id={field.id}
+                  label={field.label}
+                  toggleSubject={field.toggleSubject}
+                  autoComplete={field.autoComplete}
+                  value={passwords[field.key]}
+                  disabled={disabled || pwSaving}
+                  invalid={pwErrorField === field.key}
+                  onChange={(value) => {
+                    setPasswords((prev) => ({ ...prev, [field.key]: value }));
+                    if (pwErrorField === field.key) {
+                      setPwError(null);
+                      setPwErrorField(null);
+                    }
+                  }}
+                />
+              ))}
               {pwError && <FieldError>{pwError}</FieldError>}
             </FieldGroup>
             <div>
@@ -1025,7 +1030,7 @@ function SecurityAndAccessSection({
                     size="xs"
                     className="text-danger-foreground hover:bg-danger/40 hover:text-danger-foreground"
                     disabled={revokeBusy !== null}
-                    onClick={() => setRevokeAllOpen(true)}
+                    onClick={() => setRevokeDialog("all")}
                   >
                     全部退出（含当前）
                   </Button>
@@ -1048,7 +1053,7 @@ function SecurityAndAccessSection({
                     variant="outline"
                     size="xs"
                     disabled={revokeBusy !== null}
-                    onClick={() => setRevokeOthersOpen(true)}
+                    onClick={() => setRevokeDialog("others")}
                   >
                     下线其他
                   </Button>
@@ -1153,7 +1158,9 @@ function SecurityAndAccessSection({
                   id="aa-enabled"
                   checked={ipEnabled}
                   disabled={ipLocked}
-                  onCheckedChange={(c) => setIpEnabled(Boolean(c))}
+                  onCheckedChange={(c) =>
+                    access.patch({ enabled: Boolean(c) })
+                  }
                 />
               </Field>
 
@@ -1182,7 +1189,7 @@ function SecurityAndAccessSection({
                       <Button
                         type="button"
                         variant="outline"
-                        className="max-w-full @max-[14rem]/ip-input:h-auto @max-[14rem]/ip-input:min-h-8 @max-[14rem]/ip-input:py-1 @max-[14rem]/ip-input:whitespace-normal"
+                        className={IP_ACTION_BTN_CLASS}
                         disabled={ipLocked || !pendingCidr}
                         onClick={() => addCidr(newCidr)}
                       >
@@ -1193,7 +1200,7 @@ function SecurityAndAccessSection({
                         <Button
                           type="button"
                           variant="secondary"
-                          className="max-w-full @max-[14rem]/ip-input:h-auto @max-[14rem]/ip-input:min-h-8 @max-[14rem]/ip-input:py-1 @max-[14rem]/ip-input:whitespace-normal"
+                          className={IP_ACTION_BTN_CLASS}
                           disabled={ipLocked || cidrs.includes(currentIpCidr)}
                           onClick={() => addCidr(currentIpCidr)}
                         >
@@ -1213,15 +1220,8 @@ function SecurityAndAccessSection({
 
               {ipEnabled &&
                 accessData.current_ip &&
-                !cidrs.some(
-                  (c) =>
-                    c === currentIpCidr ||
-                    c === accessData.current_ip ||
-                    c === "0.0.0.0/0" ||
-                    c === "::/0",
-                ) &&
-                pendingCidr !== currentIpCidr &&
-                pendingCidr !== accessData.current_ip && (
+                !cidrs.some((c) => isSelfCidr(c) || c === "0.0.0.0/0" || c === "::/0") &&
+                !isSelfCidr(pendingCidr) && (
                   <p className="flex items-start gap-1.5 rounded-md border border-warning-foreground/30 bg-warning/20 px-3 py-2 text-xs text-foreground">
                     <AlertCircleIcon
                       className="mt-0.5 size-3.5 shrink-0 text-warning-foreground"
@@ -1237,34 +1237,32 @@ function SecurityAndAccessSection({
 
               {cidrs.length > 0 ? (
                 <div className="divide-y divide-border/70 overflow-hidden rounded-lg border bg-card">
-                  {cidrs.map((item) => {
-                    const isSelf =
-                      item === currentIpCidr || item === accessData.current_ip;
-                    return (
-                      <div key={item} className="flex items-center justify-between gap-2 px-4 py-2.5">
-                        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-                          <span className="min-w-0 font-mono text-xs wrap-anywhere">{item}</span>
-                          {isSelf && (
-                            <Badge variant="secondary" className="h-5 shrink-0 text-[10.5px]">
-                              当前 IP
-                            </Badge>
-                          )}
-                        </div>
-                        {!disabled && (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon-xs"
-                            disabled={ipLocked}
-                            aria-label={`移除 ${item}`}
-                            onClick={() => setCidrs((prev) => prev.filter((x) => x !== item))}
-                          >
-                            <Trash2Icon aria-hidden="true" />
-                          </Button>
+                  {cidrs.map((item) => (
+                    <div key={item} className="flex items-center justify-between gap-2 px-4 py-2.5">
+                      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                        <span className="min-w-0 font-mono text-xs wrap-anywhere">{item}</span>
+                        {isSelfCidr(item) && (
+                          <Badge variant="secondary" className="h-5 shrink-0 text-[10.5px]">
+                            当前 IP
+                          </Badge>
                         )}
                       </div>
-                    );
-                  })}
+                      {!disabled && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-xs"
+                          disabled={ipLocked}
+                          aria-label={`移除 ${item}`}
+                          onClick={() =>
+                              access.patch({ cidrs: cidrs.filter((x) => x !== item) })
+                          }
+                        >
+                          <Trash2Icon aria-hidden="true" />
+                        </Button>
+                      )}
+                    </div>
+                  ))}
                 </div>
               ) : (
                 <div className="rounded-lg border border-dashed px-4 py-4 text-center text-xs text-muted-foreground">
@@ -1277,24 +1275,21 @@ function SecurityAndAccessSection({
       </div>
 
       <DirtyBar
-        dirty={ipDirty && !disabled}
+        dirty={access.dirty && !disabled}
         saving={ipSaving}
         message="IP 访问白名单有未保存的更改"
         onSave={() => void handleSaveIp()}
         onReset={() => {
           if (!accessData) return;
-          setAccessSyncedRev(accessData.revision);
-          setAccessBase({ enabled: accessData.enabled, cidrs: [...accessData.cidrs] });
-          setIpEnabled(accessData.enabled);
-          setCidrs([...accessData.cidrs]);
+          access.sync(accessData);
           setNewCidr("");
           setCidrHint(null);
         }}
       />
 
       <ConfirmDialog
-        open={revokeOthersOpen}
-        onOpenChange={setRevokeOthersOpen}
+        open={revokeDialog === "others"}
+        onOpenChange={(open) => !open && setRevokeDialog(null)}
         title={`下线其他 ${otherCount} 台设备`}
         description="其他设备将立即退出，当前浏览器保持登录。"
         confirmLabel="确认下线"
@@ -1304,8 +1299,8 @@ function SecurityAndAccessSection({
       />
 
       <ConfirmDialog
-        open={revokeAllOpen}
-        onOpenChange={setRevokeAllOpen}
+        open={revokeDialog === "all"}
+        onOpenChange={(open) => !open && setRevokeDialog(null)}
         title="退出全部设备"
         description="所有设备将立即退出，包括当前浏览器。请确保记得管理员密码。"
         confirmLabel="确认退出全部"
@@ -1342,105 +1337,28 @@ function PollingAndDefaultsSection({
   const pollData = pollQuery.data?.data;
   const defaultsData = defaultsQuery.data?.data;
 
-  const serializePollFields = (value: CollectionPolicyRequest): string =>
-    JSON.stringify({
-      scan_interval_seconds: value.scan_interval_seconds,
-      active_scan_interval_seconds: value.active_scan_interval_seconds,
-      minimum_scan_interval_seconds: value.minimum_scan_interval_seconds,
-      safety_lag_seconds: value.safety_lag_seconds,
-      timeout_milliseconds: value.timeout_milliseconds,
-      maximum_success_age_seconds: value.maximum_success_age_seconds,
-    });
-
-  const [pollDraft, setPollDraft] = useState<CollectionPolicyRequest | null>(() =>
-    pollData ? { ...pollData } : null,
+  const poll = useRevisionDraft(
+    pollData,
+    (d) => ({ ...d }),
+    (draft, base) => !samePollFields(draft, base),
   );
-  const [pollBase, setPollBase] = useState<string>(() =>
-    pollData ? serializePollFields(pollData) : "",
-  );
-  const [policyDraft, setPolicyDraft] = useState<SitePolicy | null>(() => {
-    if (!defaultsData) return null;
-    return structuredClone({
-      ...defaultsData.policy,
-      display: normalizeSiteDisplay(defaultsData.policy.display),
-    });
-  });
-  const [policyBase, setPolicyBase] = useState(() => {
-    if (!defaultsData) return "";
-    return JSON.stringify({
-      ...defaultsData.policy,
-      display: normalizeSiteDisplay(defaultsData.policy.display),
-    });
-  });
-  const [policyBaseRev, setPolicyBaseRev] = useState<number | null>(() =>
-    defaultsData ? defaultsData.revision : null,
+  const policy = useRevisionDraft(
+    defaultsData,
+    (d) => structuredClone(normalizePolicy(d.policy)),
+    (draft, base) => JSON.stringify(draft) !== JSON.stringify(base),
   );
   const [saving, setSaving] = useState(false);
   const [themeLibOpen, setThemeLibOpen] = useState(false);
 
-  // Synchronously seed drafts when queries resolve so inactive->active tab switches never flash <ErrorState>.
-  if (pollData && pollDraft === null) {
-    setPollDraft({ ...pollData });
-    setPollBase(serializePollFields(pollData));
-  }
-  if (defaultsData && policyDraft === null) {
-    const norm: SitePolicy = {
-      ...defaultsData.policy,
-      display: normalizeSiteDisplay(defaultsData.policy.display),
-    };
-    setPolicyDraft(structuredClone(norm));
-    setPolicyBase(JSON.stringify(norm));
-    setPolicyBaseRev(defaultsData.revision);
-  }
+  const pollDraft = poll.state?.draft ?? null;
+  const policyDraft = policy.state?.draft ?? null;
+  const dirty = poll.dirty || policy.dirty;
+  useReportDirty(dirty, disabled, onDirtyChange);
 
-  const pollDirty = Boolean(
-    pollDraft && pollBase && serializePollFields(pollDraft) !== pollBase,
-  );
-  const policyDirty = Boolean(
-    policyDraft && policyBase && JSON.stringify(policyDraft) !== policyBase,
-  );
-  const pollDirtyRef = useRef(pollDirty);
-  pollDirtyRef.current = pollDirty;
-  const policyDirtyRef = useRef(policyDirty);
-  policyDirtyRef.current = policyDirty;
-
-  useEffect(() => {
-    if (!pollData) return;
-    if (pollDraft !== null && pollDirtyRef.current) return;
-    setPollDraft({ ...pollData });
-    setPollBase(serializePollFields(pollData));
-  }, [pollData?.revision]);
-
-  useEffect(() => {
-    if (!defaultsData) return;
-    if (policyDraft !== null && policyDirtyRef.current) return;
-    const norm: SitePolicy = {
-      ...defaultsData.policy,
-      display: normalizeSiteDisplay(defaultsData.policy.display),
-    };
-    setPolicyDraft(structuredClone(norm));
-    setPolicyBase(JSON.stringify(norm));
-    setPolicyBaseRev(defaultsData.revision);
-  }, [defaultsData?.revision]);
-
-  const dirty = pollDirty || policyDirty;
-
-  useEffect(() => {
-    onDirtyChange(dirty && !disabled);
-    return () => onDirtyChange(false);
-  }, [dirty, disabled, onDirtyChange]);
-
-  const matchedPresetId = useMemo(() => matchPollingPreset(pollDraft), [pollDraft]);
-  const savedPresetId = useMemo(() => {
-    if (!pollBase) return null;
-    try {
-      return matchPollingPreset(JSON.parse(pollBase) as Omit<CollectionPolicyRequest, "revision">);
-    } catch {
-      return null;
-    }
-  }, [pollBase]);
+  const matchedPresetId = matchPollingPreset(poll.state?.draft);
+  const savedPresetId = matchPollingPreset(poll.state?.base);
   const customActive = matchedPresetId === null;
-  const customSavedCurrent = Boolean(pollBase) && savedPresetId === null;
+  const customSavedCurrent = Boolean(poll.state?.base) && savedPresetId === null;
 
   if (pollQuery.isPending || defaultsQuery.isPending) {
     return <Skeleton className="h-64 w-full rounded-xl" />;
@@ -1452,44 +1370,39 @@ function PollingAndDefaultsSection({
     setSaving(true);
     let pollSaved = false;
     try {
-      if (!appearanceOnly && pollDirty && pollDraft) {
-        const res = await result(api.updateCollectionPolicy({ body: pollDraft }));
+      if (!appearanceOnly && poll.dirty && poll.state) {
+        const res = await result(api.updateCollectionPolicy({ body: poll.state.draft }));
         syncRuntimeSettingsCaches(res, "collection-policy");
         pollSaved = true;
         const refreshed = await pollQuery.refetch();
-        if (refreshed.data?.data) {
-          setPollDraft({ ...refreshed.data.data });
-          setPollBase(serializePollFields(refreshed.data.data));
-        } else {
-          setPollBase(serializePollFields(pollDraft));
-        }
+        poll.sync(refreshed.data?.data ?? poll.state.draft);
       }
-      if (policyDirty && policyDraft && defaultsData) {
-        const policy = appearanceOnly
-          ? { ...(JSON.parse(policyBase) as SitePolicy), display: policyDraft.display }
-          : policyDraft;
+      if (policy.dirty && policy.state && defaultsData) {
+        const bodyPolicy = appearanceOnly
+          ? { ...policy.state.base, display: policy.state.draft.display }
+          : policy.state.draft;
         const res = await result(
           api.updateSiteDefaults({
-            body: { revision: policyBaseRev ?? defaultsData.revision, policy },
+            body: { revision: policy.state.revision, policy: bodyPolicy },
           }),
         );
         queryClient.setQueryData(["site-defaults"], res);
-        const norm: SitePolicy = {
-          ...res.data.policy,
-          display: normalizeSiteDisplay(res.data.policy.display),
-        };
-        setPolicyDraft(appearanceOnly ? { ...policyDraft, display: norm.display } : structuredClone(norm));
-        setPolicyBase(JSON.stringify(norm));
-        setPolicyBaseRev(res.data.revision);
+        const edits = appearanceOnly
+          ? { ...policy.state.draft, display: normalizeSiteDisplay(res.data.policy.display) }
+          : undefined;
+        policy.sync(res.data, edits);
       }
-      toast.add({ title: appearanceOnly ? "新网站默认外观已保存" : "查账与默认策略已保存", type: "success" });
+      toast.add({
+        title: appearanceOnly ? "新网站默认外观已保存" : "查账与默认策略已保存",
+        type: "success",
+      });
       return true;
     } catch (err) {
-      toast.add({
-        title: pollSaved ? "查账策略已保存，但默认策略保存失败" : "保存失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: pollSaved ? "warning" : "error",
-      });
+      toastError(
+        pollSaved ? "查账策略已保存，但默认策略保存失败" : "保存失败",
+        err,
+        pollSaved ? "warning" : "error",
+      );
       return false;
     } finally {
       setSaving(false);
@@ -1497,7 +1410,7 @@ function PollingAndDefaultsSection({
   };
 
   if (studio) {
-    if (!policyDraft || !defaultsData || !policyBase) {
+    if (!policy.state || !defaultsData) {
       return (
         <div className="flex flex-col items-start gap-3 p-4">
           <Button variant="ghost" onClick={() => void navigate("/settings/site-defaults", { replace: true })}>
@@ -1507,16 +1420,20 @@ function PollingAndDefaultsSection({
         </div>
       );
     }
-    const base = JSON.parse(policyBase) as SitePolicy;
-    const updateDisplay = (display: SitePolicy["display"]) => setPolicyDraft({ ...policyDraft, display });
+    const { draft, base } = policy.state;
+    const updateDisplay = (display: SitePolicy["display"]) =>
+      policy.patch({ display });
     return (
       <StudioWorkspace
         title="新网站默认外观"
         backTo="/settings/site-defaults"
-        orderPolicy={policyDraft.orders}
-        value={policyDraft.display}
-        dirty={JSON.stringify(policyDraft.display) !== JSON.stringify(base.display)}
-        otherDirty={pollDirty || JSON.stringify({ ...policyDraft, display: base.display }) !== policyBase}
+        orderPolicy={draft.orders}
+        value={draft.display}
+        dirty={JSON.stringify(draft.display) !== JSON.stringify(base.display)}
+        otherDirty={
+          poll.dirty ||
+          JSON.stringify({ ...draft, display: base.display }) !== JSON.stringify(base)
+        }
         withinSettings={(path) => ["/settings/site-defaults", "/settings/defaults", "/settings/collection-policy"].includes(path)}
         disabled={locked}
         saving={saving}
@@ -1549,12 +1466,7 @@ function PollingAndDefaultsSection({
                       variant="ghost"
                       aria-pressed={active}
                       disabled={locked}
-                      onClick={() =>
-                        setPollDraft({
-                          ...pollDraft,
-                          ...preset.values,
-                        })
-                      }
+                      onClick={() => poll.patch(preset.values)}
                       className={cn(
                         "flex h-auto flex-col items-start gap-1 rounded-lg border px-3.5 py-3 text-left font-normal whitespace-normal transition-colors",
                         active
@@ -1569,14 +1481,12 @@ function PollingAndDefaultsSection({
                             <span className="text-[11px] font-normal text-muted-foreground">推荐</span>
                           )}
                         </span>
-                        {active ? (
-                          <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-foreground">
-                            <CheckIcon className="size-3.5 shrink-0" aria-hidden="true" />
-                            <span>{pollDirty ? "待保存" : "当前"}</span>
-                          </span>
-                        ) : isSavedCurrent ? (
-                          <span className="shrink-0 text-[11px] text-muted-foreground">当前生效</span>
-                        ) : null}
+                        <PollingPresetState
+                          active={active}
+                          savedCurrent={isSavedCurrent}
+                          dirty={poll.dirty}
+                          compact
+                        />
                       </div>
                       <span className="font-mono text-[11px] text-foreground/80 tabular-nums">
                         待付 {preset.values.active_scan_interval_seconds} 秒 · 空闲 {preset.values.scan_interval_seconds} 秒
@@ -1598,14 +1508,11 @@ function PollingAndDefaultsSection({
                 label={
                   <span className="inline-flex items-center gap-2">
                     <span>自定义查账间隔</span>
-                    {customActive ? (
-                      <span className="inline-flex items-center gap-1 text-xs font-medium text-foreground">
-                        <CheckIcon className="size-3.5 shrink-0" aria-hidden="true" />
-                        <span>{pollDirty ? "待保存" : "当前"}</span>
-                      </span>
-                    ) : customSavedCurrent ? (
-                      <span className="text-xs font-normal text-muted-foreground">当前生效</span>
-                    ) : null}
+                    <PollingPresetState
+                      active={customActive}
+                      savedCurrent={customSavedCurrent}
+                      dirty={poll.dirty}
+                    />
                   </span>
                 }
                 hint={
@@ -1615,77 +1522,34 @@ function PollingAndDefaultsSection({
                 }
               >
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  {(
-                    [
-                      { key: "active_scan_interval_seconds", label: "活跃间隔（秒）", hint: "存在待付订单时（5–3600）", min: 5, max: 3600 },
-                      { key: "scan_interval_seconds", label: "常规间隔（秒）", hint: "无待付订单时（5–3600）", min: 5, max: 3600 },
-                      { key: "minimum_scan_interval_seconds", label: "最小间隔（秒）", hint: "防接口限流（5–3600）", min: 5, max: 3600 },
-                      { key: "safety_lag_seconds", label: "回看延迟（秒）", hint: "暂不查最近多少秒的流水（5–300）", min: 5, max: 300 },
-                    ] as const
-                  ).map((f) => (
-                    <Field key={f.key}>
-                      <FieldLabel htmlFor={`cp-${f.key}`}>{f.label}</FieldLabel>
-                      <IntegerInput
-                        id={`cp-${f.key}`}
-                        min={f.min}
-                        max={f.max}
-                        value={pollDraft[f.key]}
-                        fallback={pollDraft[f.key]}
-                        disabled={locked}
-                        className="tabular-nums"
-                        onCommit={(n) =>
-                          setPollDraft({
-                            ...pollDraft,
-                            [f.key]: Math.max(f.min, Math.min(f.max, n)),
-                          })
-                        }
-                      />
-                      <FieldDescription>{f.hint}</FieldDescription>
-                    </Field>
-                  ))}
-                  <Field>
-                    <FieldLabel htmlFor="cp-timeout_seconds">请求超时（秒）</FieldLabel>
-                    <IntegerInput
-                      id="cp-timeout_seconds"
-                      min={1}
-                      max={120}
-                      value={Math.max(1, Math.min(120, Math.round(pollDraft.timeout_milliseconds / 1000)))}
-                      fallback={Math.max(1, Math.min(120, Math.round(pollDraft.timeout_milliseconds / 1000)))}
-                      disabled={locked}
-                      className="tabular-nums"
-                      onCommit={(sec) =>
-                        setPollDraft({
-                          ...pollDraft,
-                          timeout_milliseconds: Math.max(1000, Math.min(120_000, sec * 1000)),
-                        })
-                      }
-                    />
-                    <FieldDescription>范围 1–120 秒</FieldDescription>
-                  </Field>
-                  <Field>
-                    <FieldLabel htmlFor="cp-maximum_success_age_seconds">
-                      同步超时告警阈值（秒）
-                    </FieldLabel>
-                    <IntegerInput
-                      id="cp-maximum_success_age_seconds"
-                      min={10}
-                      max={86400}
-                      value={pollDraft.maximum_success_age_seconds}
-                      fallback={pollDraft.maximum_success_age_seconds}
-                      disabled={locked}
-                      className="tabular-nums"
-                      onCommit={(n) =>
-                        setPollDraft({
-                          ...pollDraft,
-                          maximum_success_age_seconds: Math.max(10, Math.min(86400, n)),
-                        })
-                      }
-                    />
-                    <FieldDescription>超时未成功同步则告警（10–86400 秒）</FieldDescription>
-                  </Field>
+                  {POLLING_FIELDS.map((f) => {
+                    const id = f.id ?? `cp-${f.key}`;
+                    const displayValue = f.scale
+                      ? clamp(Math.round(pollDraft[f.key] / f.scale), f.min, f.max)
+                      : pollDraft[f.key];
+                    return (
+                      <Field key={f.key}>
+                        <FieldLabel htmlFor={id}>{f.label}</FieldLabel>
+                        <IntegerInput
+                          id={id}
+                          min={f.min}
+                          max={f.max}
+                          value={displayValue}
+                          fallback={displayValue}
+                          disabled={locked}
+                          className="tabular-nums"
+                          onCommit={(n) => {
+                            const clamped = clamp(n, f.min, f.max);
+                        poll.patch({ [f.key]: f.scale ? clamped * f.scale : clamped });
+                          }}
+                        />
+                        <FieldDescription>{f.hint}</FieldDescription>
+                      </Field>
+                    );
+                  })}
                 </div>
               </Disclosure>
-              {pollDirty && (
+              {poll.dirty && (
                 <p className="text-xs text-muted-foreground">
                   已调整查账节奏，点击底部「保存更改」后生效。
                 </p>
@@ -1705,13 +1569,13 @@ function PollingAndDefaultsSection({
               <OrderPolicyCard
                 value={policyDraft.orders}
                 disabled={locked}
-                onChange={(orders) => setPolicyDraft({ ...policyDraft, orders })}
+                onChange={(orders) => policy.patch({ orders })}
               />
               <NotificationPolicyCard
                 value={policyDraft.notification_delivery}
                 disabled={locked}
                 onChange={(notification_delivery) =>
-                  setPolicyDraft({ ...policyDraft, notification_delivery })
+                  policy.patch({ notification_delivery })
                 }
               />
             </div>
@@ -1792,15 +1656,12 @@ function PollingAndDefaultsSection({
                 currentAssetOwner={{ ownerType: "defaults", ownerId: "defaults" }}
                 disabled={locked}
                 onApplyTheme={(display) => {
-                  setPolicyDraft({ ...policyDraft, display });
+                  policy.patch({ display });
                   void queryClient.invalidateQueries({ queryKey: ["checkout-assets"] });
                 }}
                 onUnboundTheme={(removedId) => {
                   if (normDisplay.checkout_theme_id === removedId) {
-                    setPolicyDraft({
-                      ...policyDraft,
-                      display: { ...normDisplay, checkout_theme_id: null },
-                    });
+                      policy.patch({ display: { ...normDisplay, checkout_theme_id: null } });
                   }
                 }}
               />
@@ -1815,19 +1676,8 @@ function PollingAndDefaultsSection({
         allowPathname={(path) => path === "/settings/site-defaults/checkout"}
         onSave={() => void handleSave()}
         onReset={() => {
-          if (pollData) {
-            setPollDraft({ ...pollData });
-            setPollBase(serializePollFields(pollData));
-          }
-          if (defaultsData) {
-            const norm: SitePolicy = {
-              ...defaultsData.policy,
-              display: normalizeSiteDisplay(defaultsData.policy.display),
-            };
-            setPolicyDraft(structuredClone(norm));
-            setPolicyBase(JSON.stringify(norm));
-            setPolicyBaseRev(defaultsData.revision);
-          }
+          if (pollData) poll.sync(pollData);
+          if (defaultsData) policy.sync(defaultsData);
         }}
       />
     </>
@@ -1849,126 +1699,76 @@ function BackupAndAdvancedSection({
   const { settings } = useWorkspace();
   const s = settings!;
 
-  const [intervalSeconds, setIntervalSeconds] = useState(s.backup.interval_seconds);
-  const [unit, setUnit] = useState<"hours" | "days">(() =>
-    s.backup.interval_seconds >= 86_400 && s.backup.interval_seconds % 86_400 === 0
-      ? "days"
-      : "hours",
+  const schedule = useRevisionDraft(
+    s,
+    ({ backup }) => ({
+      intervalSeconds: backup.interval_seconds,
+      keepCount: backup.keep_count,
+      unit: backupIntervalUnit(backup.interval_seconds),
+    }),
+    (a, b) => a.intervalSeconds !== b.intervalSeconds || a.keepCount !== b.keepCount,
   );
-  const [keepCount, setKeepCount] = useState(s.backup.keep_count);
-  const [rotationDays, setRotationDays] = useState(s.advanced.checkout_key_rotation_days);
-  const [obsSeconds, setObsSeconds] = useState(s.advanced.checkout_terminal_observation_seconds);
-  const [backupBase, setBackupBase] = useState(() => ({
-    intervalSeconds: s.backup.interval_seconds,
-    keepCount: s.backup.keep_count,
-  }));
-  const [advBase, setAdvBase] = useState(() => ({
-    rotationDays: s.advanced.checkout_key_rotation_days,
-    obsSeconds: s.advanced.checkout_terminal_observation_seconds,
-  }));
-  const [baseRevision, setBaseRevision] = useState(s.revision);
+  const params = useRevisionDraft(
+    s,
+    ({ advanced }) => ({
+      rotationDays: advanced.checkout_key_rotation_days,
+      obsSeconds: advanced.checkout_terminal_observation_seconds,
+    }),
+    (a, b) => a.rotationDays !== b.rotationDays || a.obsSeconds !== b.obsSeconds,
+  );
+  const backup = schedule.state!.draft;
+  const { unit } = backup;
+  const advanced = params.state!.draft;
   const [saving, setSaving] = useState(false);
-
-  const backupDirty =
-    intervalSeconds !== backupBase.intervalSeconds || keepCount !== backupBase.keepCount;
-  const advDirty =
-    rotationDays !== advBase.rotationDays || obsSeconds !== advBase.obsSeconds;
-  const backupDirtyRef = useRef(backupDirty);
-  backupDirtyRef.current = backupDirty;
-  const advDirtyRef = useRef(advDirty);
-  advDirtyRef.current = advDirty;
-
+  const [baseRevision, setBaseRevision] = useState(s.revision);
+  const dirty = schedule.dirty || params.dirty;
+  // Both requests share a revision, even when just one form is dirty.
   useEffect(() => {
-    if (!backupDirtyRef.current && !advDirtyRef.current) {
-      setBaseRevision(s.revision);
-    }
-    if (!backupDirtyRef.current) {
-      setIntervalSeconds(s.backup.interval_seconds);
-      setUnit(
-        s.backup.interval_seconds >= 86_400 && s.backup.interval_seconds % 86_400 === 0
-          ? "days"
-          : "hours",
-      );
-      setKeepCount(s.backup.keep_count);
-      setBackupBase({
-        intervalSeconds: s.backup.interval_seconds,
-        keepCount: s.backup.keep_count,
-      });
-    }
-    if (!advDirtyRef.current) {
-      setRotationDays(s.advanced.checkout_key_rotation_days);
-      setObsSeconds(s.advanced.checkout_terminal_observation_seconds);
-      setAdvBase({
-        rotationDays: s.advanced.checkout_key_rotation_days,
-        obsSeconds: s.advanced.checkout_terminal_observation_seconds,
-      });
-    }
+    if (!dirty) setBaseRevision(s.revision);
   }, [s.revision]);
-
-  const dirty = backupDirty || advDirty;
   const locked = disabled || saving;
-
-  useEffect(() => {
-    onDirtyChange(dirty && !disabled);
-    return () => onDirtyChange(false);
-  }, [dirty, disabled, onDirtyChange]);
+  useReportDirty(dirty, disabled, onDirtyChange);
 
   const displayInterval =
     unit === "days"
-      ? Math.max(1, Math.min(7, Math.round(intervalSeconds / 86_400)))
-      : Math.max(1, Math.min(168, Math.round(intervalSeconds / 3600)));
+      ? clamp(Math.round(backup.intervalSeconds / 86_400), 1, 7)
+      : clamp(Math.round(backup.intervalSeconds / 3600), 1, 168);
 
-  const obsMinutes = Math.max(1, Math.round(obsSeconds / 60));
+  const obsMinutes = Math.max(1, Math.round(advanced.obsSeconds / 60));
 
   const handleSave = async () => {
     setSaving(true);
     let backupSaved = false;
     try {
       let currentRev = baseRevision;
-      if (backupDirty) {
+      if (schedule.dirty) {
         const res = await result(
           api.updateBackupSettings({
             body: {
               revision: currentRev,
-              interval_seconds: intervalSeconds,
-              keep_count: keepCount,
+              interval_seconds: backup.intervalSeconds,
+              keep_count: backup.keepCount,
             },
           }),
         );
         syncRuntimeSettingsCaches(res);
         backupSaved = true;
-        setIntervalSeconds(res.data.backup.interval_seconds);
-        setUnit(
-          res.data.backup.interval_seconds >= 86_400 &&
-            res.data.backup.interval_seconds % 86_400 === 0
-            ? "days"
-            : "hours",
-        );
-        setKeepCount(res.data.backup.keep_count);
-        setBackupBase({
-          intervalSeconds: res.data.backup.interval_seconds,
-          keepCount: res.data.backup.keep_count,
-        });
+        schedule.sync(res.data);
         currentRev = res.data.revision;
         setBaseRevision(currentRev);
       }
-      if (advDirty) {
+      if (params.dirty) {
         const res = await result(
           api.updateAdvancedSettings({
             body: {
               revision: currentRev,
-              checkout_key_rotation_days: rotationDays,
-              checkout_terminal_observation_seconds: obsSeconds,
+              checkout_key_rotation_days: advanced.rotationDays,
+              checkout_terminal_observation_seconds: advanced.obsSeconds,
             },
           }),
         );
         syncRuntimeSettingsCaches(res);
-        setRotationDays(res.data.advanced.checkout_key_rotation_days);
-        setObsSeconds(res.data.advanced.checkout_terminal_observation_seconds);
-        setAdvBase({
-          rotationDays: res.data.advanced.checkout_key_rotation_days,
-          obsSeconds: res.data.advanced.checkout_terminal_observation_seconds,
-        });
+        params.sync(res.data);
         setBaseRevision(res.data.revision);
       }
       await queryClient.invalidateQueries({ queryKey: statusKey });
@@ -1977,11 +1777,11 @@ function BackupAndAdvancedSection({
       if (backupSaved) {
         await queryClient.invalidateQueries({ queryKey: statusKey });
       }
-      toast.add({
-        title: backupSaved ? "自动备份计划已保存，但高级参数保存失败" : "保存失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: backupSaved ? "warning" : "error",
-      });
+      toastError(
+        backupSaved ? "自动备份计划已保存，但高级参数保存失败" : "保存失败",
+        err,
+        backupSaved ? "warning" : "error",
+      );
     } finally {
       setSaving(false);
     }
@@ -1994,8 +1794,8 @@ function BackupAndAdvancedSection({
           title="自动备份计划"
           description={
             <span className="tabular-nums">
-              {backupIntervalLabel(intervalSeconds)}备份一次，保留 {keepCount} 份（约{" "}
-              {durationLabel(intervalSeconds * keepCount)}）。
+              {backupIntervalLabel(backup.intervalSeconds)}备份一次，保留 {backup.keepCount} 份（约{" "}
+              {durationLabel(backup.intervalSeconds * backup.keepCount)}）。
             </span>
           }
         >
@@ -2014,7 +1814,7 @@ function BackupAndAdvancedSection({
                   onCommit={(n) => {
                     const clamped = Math.max(1, n);
                     const nextSec = unit === "days" ? clamped * 86_400 : clamped * 3600;
-                    setIntervalSeconds(Math.max(3600, Math.min(604_800, nextSec)));
+                    schedule.patch({ intervalSeconds: clamp(nextSec, 3600, 604_800) });
                   }}
                 />
                 <Select
@@ -2022,12 +1822,11 @@ function BackupAndAdvancedSection({
                   value={unit}
                   disabled={locked}
                   onValueChange={(next) => {
-                    if (next === "hours" || next === "days") {
-                      setUnit(next);
-                      if (next === "days") {
-                        const days = Math.max(1, Math.min(7, Math.round(intervalSeconds / 86_400)));
-                        setIntervalSeconds(days * 86_400);
-                      }
+                    if (next === "days") {
+                      const days = clamp(Math.round(backup.intervalSeconds / 86_400), 1, 7);
+                      schedule.patch({ unit: next, intervalSeconds: days * 86_400 });
+                    } else if (next === "hours") {
+                      schedule.patch({ unit: next });
                     }
                   }}
                 >
@@ -2047,7 +1846,7 @@ function BackupAndAdvancedSection({
               </div>
               <div className="flex flex-wrap gap-1.5 pt-1">
                 {BACKUP_PRESETS.map((p) => {
-                  const active = intervalSeconds === p.seconds;
+                  const active = backup.intervalSeconds === p.seconds;
                   return (
                     <Button
                       key={p.seconds}
@@ -2062,8 +1861,7 @@ function BackupAndAdvancedSection({
                           "border-foreground bg-accent font-medium text-accent-foreground",
                       )}
                       onClick={() => {
-                        setIntervalSeconds(p.seconds);
-                        setUnit(p.seconds >= 86_400 ? "days" : "hours");
+                      schedule.patch({ intervalSeconds: p.seconds, unit: backupIntervalUnit(p.seconds) });
                       }}
                     >
                       {p.label}
@@ -2080,11 +1878,13 @@ function BackupAndAdvancedSection({
                 id="bp-keep"
                 min={1}
                 max={365}
-                value={keepCount}
-                fallback={keepCount}
+                value={backup.keepCount}
+                fallback={backup.keepCount}
                 disabled={locked}
                 className="tabular-nums"
-                onCommit={(n) => setKeepCount(Math.max(1, Math.min(365, n)))}
+                onCommit={(n) =>
+                  schedule.patch({ keepCount: clamp(n, 1, 365) })
+                }
               />
               <FieldDescription>可保留 1–365 份，超出后自动删除最早的常规备份。</FieldDescription>
             </Field>
@@ -2099,7 +1899,7 @@ function BackupAndAdvancedSection({
           <Disclosure
             variant="bordered"
             label="密钥轮换与收银台保留时间"
-            hint={`轮换 ${rotationDays} 天 · 可查看 ${obsMinutes} 分钟`}
+            hint={`轮换 ${advanced.rotationDays} 天 · 可查看 ${obsMinutes} 分钟`}
             defaultOpen={defaultAdvancedOpen}
           >
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -2109,11 +1909,13 @@ function BackupAndAdvancedSection({
                   id="adv-rot"
                   min={1}
                   max={3650}
-                  value={rotationDays}
-                  fallback={rotationDays}
+                  value={advanced.rotationDays}
+                  fallback={advanced.rotationDays}
                   disabled={locked}
                   className="tabular-nums"
-                  onCommit={(n) => setRotationDays(Math.max(1, Math.min(3650, n)))}
+                  onCommit={(n) =>
+                    params.patch({ rotationDays: clamp(n, 1, 3650) })
+                  }
                 />
                 <FieldDescription>范围 1–3650 天。</FieldDescription>
               </Field>
@@ -2127,10 +1929,9 @@ function BackupAndAdvancedSection({
                   fallback={obsMinutes}
                   disabled={locked}
                   className="tabular-nums"
-                  onCommit={(mins) => {
-                    const clamped = Math.max(1, Math.min(10_080, mins));
-                    setObsSeconds(clamped * 60);
-                  }}
+                  onCommit={(mins) =>
+                    params.patch({ obsSeconds: clamp(mins, 1, 10_080) * 60 })
+                  }
                 />
                 <FieldDescription>范围 1–10080 分钟（最长 7 天）。</FieldDescription>
               </Field>
@@ -2145,23 +1946,8 @@ function BackupAndAdvancedSection({
         onSave={() => void handleSave()}
         onReset={() => {
           setBaseRevision(s.revision);
-          setIntervalSeconds(s.backup.interval_seconds);
-          setUnit(
-            s.backup.interval_seconds >= 86_400 && s.backup.interval_seconds % 86_400 === 0
-              ? "days"
-              : "hours",
-          );
-          setKeepCount(s.backup.keep_count);
-          setBackupBase({
-            intervalSeconds: s.backup.interval_seconds,
-            keepCount: s.backup.keep_count,
-          });
-          setRotationDays(s.advanced.checkout_key_rotation_days);
-          setObsSeconds(s.advanced.checkout_terminal_observation_seconds);
-          setAdvBase({
-            rotationDays: s.advanced.checkout_key_rotation_days,
-            obsSeconds: s.advanced.checkout_terminal_observation_seconds,
-          });
+          schedule.sync(s);
+          params.sync(s);
         }}
       />
     </>
