@@ -1646,62 +1646,49 @@ function insertRawEvent(
 
 function prepareRawEvent(detail: AccountLogDetail): PreparedRawEvent {
   let shapeInvalid = false;
-  const externalEventId = boundedString(detail.accountLogId, 256);
-  const occurredAtText = boundedString(detail.occurredAt, 128);
-  const amountText = boundedString(detail.amount, 128);
-  const directionText = boundedString(detail.direction, 64);
-  const alipayOrderRaw = blankToNull(detail.alipayOrderNo);
-  const alipayOrderNo = boundedString(alipayOrderRaw, 128);
-  const merchantOrderRaw = blankToNull(detail.merchantOrderNo);
-  const merchantOrderNo = boundedString(merchantOrderRaw, 128);
-  const transMemoRaw = blankToNull(detail.transMemo);
-  const transMemo = boundedString(transMemoRaw, 1024);
-  const otherAccountRaw = blankToNull(detail.otherAccount);
-  const otherAccount = boundedString(otherAccountRaw, 256);
-  if (
-    invalidBoundedValue(detail.accountLogId, externalEventId) ||
-    invalidBoundedValue(detail.occurredAt, occurredAtText) ||
-    invalidBoundedValue(detail.amount, amountText) ||
-    invalidBoundedValue(detail.direction, directionText) ||
-    invalidBoundedValue(alipayOrderRaw, alipayOrderNo) ||
-    invalidBoundedValue(merchantOrderRaw, merchantOrderNo) ||
-    invalidBoundedValue(transMemoRaw, transMemo) ||
-    invalidBoundedValue(otherAccountRaw, otherAccount)
-  ) {
+  function field(value: unknown, maximum: number, optional = false): string | null {
+    if (value === null || value === undefined) return null;
+    if (typeof value === "string") {
+      const text = value.trim();
+      if (optional && !text) return null;
+      if (text && text.length <= maximum && !text.includes("\0")) return text;
+    }
     shapeInvalid = true;
+    return null;
   }
 
-  let serialized: string;
+  const fields = {
+    externalEventId: field(detail.accountLogId, 256),
+    occurredAtText: field(detail.occurredAt, 128),
+    amountText: field(detail.amount, 128),
+    directionText: field(detail.direction, 64),
+    alipayOrderNo: field(detail.alipayOrderNo, 128, true),
+    merchantOrderNo: field(detail.merchantOrderNo, 128, true),
+    transMemo: field(detail.transMemo, 1024, true),
+    otherAccount: field(detail.otherAccount, 256, true),
+  };
+
+  let payload: string;
   try {
-    serialized = JSON.stringify(detail.raw);
-    if (typeof serialized !== "string") throw new TypeError("provider detail is not JSON data");
+    payload = JSON.stringify(detail.raw);
+    if (typeof payload !== "string") throw new TypeError("provider detail is not JSON data");
   } catch {
-    serialized = JSON.stringify({ _perpay_invalid_shape: true });
+    payload = JSON.stringify({ _perpay_invalid_shape: true });
     shapeInvalid = true;
   }
-  let rawPayload = toBytes(serialized);
-  if (rawPayload.byteLength > LEDGER_MAX_RAW_EVENT_BYTES) {
-    rawPayload = toBytes(
-      JSON.stringify({
-        _perpay_invalid_shape: true,
-        original_payload_sha256: payloadFingerprint(rawPayload),
-        original_payload_bytes: rawPayload.byteLength,
-      }),
-    );
+  const bytes = Buffer.byteLength(payload);
+  if (bytes > LEDGER_MAX_RAW_EVENT_BYTES) {
+    payload = JSON.stringify({
+      _perpay_invalid_shape: true,
+      original_payload_sha256: payloadFingerprint(payload),
+      original_payload_bytes: bytes,
+    });
     shapeInvalid = true;
   }
-
   return {
     rawEventId: randomUUID(),
-    payloadFingerprint: payloadFingerprint(rawPayload),
-    externalEventId,
-    occurredAtText,
-    amountText,
-    directionText,
-    alipayOrderNo,
-    merchantOrderNo,
-    transMemo,
-    otherAccount,
+    payloadFingerprint: payloadFingerprint(payload),
+    ...fields,
     shapeInvalid,
   };
 }
@@ -3268,23 +3255,6 @@ function parseJsonObject(value: string, label: string): Record<string, unknown> 
     throw new Error(`${label} is invalid`);
   }
   return parsed as Record<string, unknown>;
-}
-
-function blankToNull(value: unknown): unknown {
-  if (typeof value === "string" && !value.includes("\0") && value.trim().length === 0) return null;
-  return value;
-}
-
-function boundedString(value: unknown, maximum: number): string | null {
-  if (value === null || value === undefined) return null;
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  if (trimmed.length < 1 || trimmed.length > maximum || trimmed.includes("\0")) return null;
-  return trimmed;
-}
-
-function invalidBoundedValue(original: unknown, normalized: string | null): boolean {
-  return original !== null && original !== undefined && normalized === null;
 }
 
 function validateErrorLabel(value: string, label: string, maximum: number): void {

@@ -592,11 +592,11 @@ export function requestFingerprint(
 }
 
 export function responseFingerprint(body: string | Uint8Array): string {
-  return sha256(toBytes(body));
+  return sha256(body);
 }
 
 export function payloadFingerprint(payload: string | Uint8Array): string {
-  return sha256(toBytes(payload));
+  return sha256(payload);
 }
 
 export function conflictFingerprint(parts: readonly unknown[]): string {
