@@ -247,55 +247,39 @@ export class OrderStore {
     ) {
       throw new Error("collection profile input fingerprints are invalid");
     }
+    const assertOwner = (profile: CollectionProfile) => {
+      if (profile.providerAccountKey !== providerAccountKey) {
+        throw new Error("collection profile belongs to another provider account generation");
+      }
+      if (input.alipayAccountId !== undefined && profile.alipayAccountId !== input.alipayAccountId) {
+        throw new Error("collection profile belongs to another Alipay account");
+      }
+    };
+    const unchanged = (profile: CollectionProfile, now: number, previousProfileId: string | null) => {
+      assertOwner(profile);
+      return { profile, changed: false, created: false, previousProfileId, activatedAt: now };
+    };
+
     const existingReadOnly = this.#database.read((connection) => {
       const now = this.#peekLogicalNow(connection);
-      const active = readActiveCollectionProfile(connection);
+      const active = readCollectionProfile(connection, "active");
       if (active?.profileFingerprint === input.profileFingerprint) {
-        return {
-          profile: active,
-          changed: false,
-          created: false,
-          previousProfileId: active.profileId,
-          activatedAt: now,
-        } satisfies SyncCollectionProfileResult;
+        return unchanged(active, now, active.profileId);
       }
-      if (input.activate === false) {
-        const profile = readCollectionProfileByFingerprint(connection, input.profileFingerprint);
-        if (profile) {
-          if (profile.providerAccountKey !== providerAccountKey) {
-            throw new Error("collection profile belongs to another provider account generation");
-          }
-          if (input.alipayAccountId !== undefined && profile.alipayAccountId !== input.alipayAccountId) {
-            throw new Error("collection profile belongs to another Alipay account");
-          }
-          return {
-            profile,
-            changed: false,
-            created: false,
-            previousProfileId: null,
-            activatedAt: now,
-          } satisfies SyncCollectionProfileResult;
-        }
-      }
-      return null;
+      if (input.activate !== false) return null;
+      const profile = readCollectionProfile(connection, { fingerprint: input.profileFingerprint });
+      return profile ? unchanged(profile, now, null) : null;
     });
     if (existingReadOnly) return existingReadOnly;
 
     return this.#database.write((connection) => {
       const now = this.#logicalNow(connection);
-      const accountColumn = hasAccountColumn(connection);
-      const active = readActiveCollectionProfile(connection);
+      const active = readCollectionProfile(connection, "active");
       if (active?.profileFingerprint === input.profileFingerprint) {
-        return {
-          profile: active,
-          changed: false,
-          created: false,
-          previousProfileId: active.profileId,
-          activatedAt: now,
-        };
+        return unchanged(active, now, active.profileId);
       }
 
-      let profile = readCollectionProfileByFingerprint(connection, input.profileFingerprint);
+      let profile = readCollectionProfile(connection, { fingerprint: input.profileFingerprint });
       let created = false;
       if (!profile) {
         const versionRow = connection
@@ -306,13 +290,13 @@ export class OrderStore {
         const inserted = connection
           .prepare(
             `INSERT INTO collection_profiles(
-               profile_id, ${accountColumn ? "alipay_account_id," : ""} version, provider_account_key, code_payload,
+               profile_id, alipay_account_id, version, provider_account_key, code_payload,
                payload_fingerprint, profile_fingerprint, evidence_policy, created_at
-             ) VALUES (?, ${accountColumn ? "?," : ""} ?, 'primary', ?, ?, ?, 'UNIQUE_AMOUNT_AUTO', ?)`,
+             ) VALUES (?, ?, ?, 'primary', ?, ?, ?, 'UNIQUE_AMOUNT_AUTO', ?)`,
           )
           .run(
             profileId,
-            ...(accountColumn ? [input.alipayAccountId ?? "default"] : []),
+            input.alipayAccountId ?? "default",
             version,
             input.codePayload,
             input.payloadFingerprint,
@@ -321,16 +305,11 @@ export class OrderStore {
           );
         assertChangedOnce(inserted.changes, "collection profile insert");
         linkCollectionProfileProvider(connection, profileId, providerAccountKey, now);
-        profile = readCollectionProfileById(connection, profileId);
+        profile = readCollectionProfile(connection, { id: profileId });
         if (!profile) throw new Error("inserted collection profile cannot be read");
         created = true;
       }
-      if (profile.providerAccountKey !== providerAccountKey) {
-        throw new Error("collection profile belongs to another provider account generation");
-      }
-      if (input.alipayAccountId !== undefined && profile.alipayAccountId !== input.alipayAccountId) {
-        throw new Error("collection profile belongs to another Alipay account");
-      }
+      assertOwner(profile);
       if (input.activate === false) {
         return { profile, changed: created, created, previousProfileId: null, activatedAt: now };
       }
@@ -421,7 +400,6 @@ export class OrderStore {
     return this.#database.write((connection) => {
       const now = this.#logicalNow(connection);
       expireDueOrders(connection, now, EXPIRY_SWEEP_LIMIT);
-      const accountColumn = hasAccountColumn(connection);
       const origin = input.epay ? "EPAY" : input.adminTest ? "ADMIN_TEST" : "NATIVE";
       const fingerprintVersion = input.epay ? 1 : CREATE_ORDER_REQUEST_FINGERPRINT_VERSION;
 
@@ -566,8 +544,8 @@ export class OrderStore {
       }
 
       const profiles = input.collectionProfileIds === undefined
-        ? [readActiveCollectionProfile(connection)]
-        : input.collectionProfileIds.map(id => readCollectionProfileById(connection, id));
+        ? [readCollectionProfile(connection, "active")]
+        : input.collectionProfileIds.map(id => readCollectionProfile(connection, { id }));
       if (profiles.length === 0 || profiles.some(profile => !profile)) {
         throw new Error("collection profile is not initialized");
       }
@@ -606,7 +584,7 @@ export class OrderStore {
       const orderInsert = connection
         .prepare(
           `INSERT INTO payment_orders(
-             order_id, api_client_id, ${accountColumn ? "alipay_account_id," : ""} merchant_order_no, idempotency_key_digest,
+             order_id, api_client_id, alipay_account_id, merchant_order_no, idempotency_key_digest,
              idempotency_key_digest_version,
              request_fingerprint, request_fingerprint_version,
              webhook_target_request_fingerprint,
@@ -618,14 +596,14 @@ export class OrderStore {
              refund_status, payment_basis, eligible_from, created_at, expires_at,
              closed_at, updated_at, version, order_origin, allocation_mode, allocation_prefer_original, metadata_json
            ) VALUES (
-             ?, ?, ${accountColumn ? "?," : ""} ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'CNY',
+             ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'CNY',
              ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', 'UNPAID', 'NONE', 'NONE', ?, ?, ?, NULL, ?, 1, ?, ?, ?, ?
            )`,
         )
         .run(
           orderId,
           input.apiClientId,
-          ...(accountColumn ? [profile.alipayAccountId] : []),
+          profile.alipayAccountId,
           input.request.merchant_order_no,
           input.idempotencyKeyDigest,
           IDEMPOTENCY_KEY_DIGEST_VERSION,
@@ -700,14 +678,14 @@ export class OrderStore {
       const slotInsert = connection
         .prepare(
           `INSERT INTO amount_slots(
-             slot_id, order_id, ${accountColumn ? "alipay_account_id," : ""} collection_profile_id, payable_amount_cents,
+             slot_id, order_id, alipay_account_id, collection_profile_id, payable_amount_cents,
              generation, occupied_from, released_at, release_reason
-           ) VALUES (?, ?, ${accountColumn ? "?," : ""} ?, ?, ?, ?, NULL, NULL)`,
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL)`,
         )
         .run(
           slotId,
           orderId,
-          ...(accountColumn ? [profile.alipayAccountId] : []),
+          profile.alipayAccountId,
           profile.profileId,
           allocation.payableAmountCents,
           allocation.generation,
@@ -829,7 +807,7 @@ export class OrderStore {
         where.push("orders.checkout_status = 'OPEN' AND orders.expires_at > ?"); parameters.push(now);
       } else if (filters.checkoutStatus === "CLOSED") where.push("orders.checkout_status = 'CLOSED'");
       const statement = connection.prepare(
-        `${aggregateSelect(connection)} ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY ${seek.orderBy} LIMIT ?`
+        `${AGGREGATE_SELECT} ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY ${seek.orderBy} LIMIT ?`
       );
       const readRows = () => statement.all(...parameters, limit + 1) as unknown as AggregateRow[];
       let rows = readRows();
@@ -893,7 +871,7 @@ export class OrderStore {
       parameters.push(cursor.createdAt, cursor.orderId);
     }
     const statement = connection.prepare(
-      `${aggregateSelect(connection)}
+      `${AGGREGATE_SELECT}
        ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
        ORDER BY orders.created_at DESC, orders.order_id DESC
        LIMIT ?`,
@@ -1589,15 +1567,6 @@ const ADMIN_ORDER_CHECKOUT_PAYMENT_SELECT = AGGREGATE_SELECT.replace(
   "FROM payment_orders AS orders INDEXED BY payment_orders_checkout_payment_created_idx",
 );
 
-function hasAccountColumn(connection: DatabaseSync): boolean {
-  return (connection.prepare("PRAGMA table_info(collection_profiles)").all() as { name: string }[])
-    .some(column => column.name === "alipay_account_id");
-}
-
-function aggregateSelect(connection: DatabaseSync, select = AGGREGATE_SELECT): string {
-  return hasAccountColumn(connection) ? select : select.replace("orders.alipay_account_id,", "'default' AS alipay_account_id,");
-}
-
 function readExpiredAdminOrderRows(
   connection: DatabaseSync,
   paymentStatus: PaymentStatus | null,
@@ -1651,7 +1620,7 @@ function readAdminOrderCheckoutBranch(
     : ADMIN_ORDER_CHECKOUT_PAYMENT_SELECT;
   return connection
     .prepare(
-      `${aggregateSelect(connection, select)}
+      `${select}
        WHERE ${where.join(" AND ")}
        ORDER BY orders.created_at DESC, orders.order_id DESC
        LIMIT ?`,
@@ -1717,7 +1686,7 @@ function readAggregateById(
   orderId: string,
 ): Omit<StoredOrderAggregate, "checkoutToken"> | undefined {
   const row = connection
-    .prepare(`${aggregateSelect(connection)} WHERE orders.api_client_id = ? AND orders.order_id = ?`)
+    .prepare(`${AGGREGATE_SELECT} WHERE orders.api_client_id = ? AND orders.order_id = ?`)
     .get(apiClientId, orderId) as AggregateRow | undefined;
   return row ? mapAggregate(row) : undefined;
 }
@@ -1727,7 +1696,7 @@ function readAggregateByAdminId(
   orderId: string,
 ): Omit<StoredOrderAggregate, "checkoutToken"> | undefined {
   const row = connection
-    .prepare(`${aggregateSelect(connection)} WHERE orders.order_id = ?`)
+    .prepare(`${AGGREGATE_SELECT} WHERE orders.order_id = ?`)
     .get(orderId) as AggregateRow | undefined;
   return row ? mapAggregate(row) : undefined;
 }
@@ -1739,7 +1708,7 @@ function readAggregateByMerchantOrderNumber(
 ): Omit<StoredOrderAggregate, "checkoutToken"> | undefined {
   const row = connection
     .prepare(
-      `${aggregateSelect(connection)}
+      `${AGGREGATE_SELECT}
        WHERE orders.api_client_id = ? AND orders.merchant_order_no = ?`,
     )
     .get(apiClientId, merchantOrderNo) as AggregateRow | undefined;
@@ -1753,7 +1722,7 @@ function readAggregateByIdempotencyDigest(
 ): Omit<StoredOrderAggregate, "checkoutToken"> | undefined {
   const row = connection
     .prepare(
-      `${aggregateSelect(connection)}
+      `${AGGREGATE_SELECT}
        WHERE orders.api_client_id = ? AND orders.idempotency_key_digest = ?`,
     )
     .get(apiClientId, digest) as AggregateRow | undefined;
@@ -1787,7 +1756,7 @@ function readAggregateByTokenDigest(
   digest: string,
 ): Omit<StoredOrderAggregate, "checkoutToken"> | undefined {
   const row = connection
-    .prepare(`${aggregateSelect(connection)} WHERE checkout.token_digest = ?`)
+    .prepare(`${AGGREGATE_SELECT} WHERE checkout.token_digest = ?`)
     .get(digest) as AggregateRow | undefined;
   return row ? mapAggregate(row) : undefined;
 }
@@ -2241,62 +2210,29 @@ function assertPositiveSafeInteger(value: number, label: string): void {
   }
 }
 
-function readActiveCollectionProfile(connection: DatabaseSync): CollectionProfile | undefined {
-  const row = connection
-    .prepare(
-      `SELECT profile.profile_id, ${hasAccountColumn(connection) ? "profile.alipay_account_id" : "'default' AS alipay_account_id"}, profile.version,
-              COALESCE(link.provider_account_key, profile.provider_account_key)
-                AS provider_account_key,
-              profile.code_payload, profile.payload_fingerprint,
-              profile.profile_fingerprint, profile.evidence_policy, profile.created_at
-         FROM active_collection_profile AS active
-         JOIN collection_profiles AS profile ON profile.profile_id = active.profile_id
-         LEFT JOIN collection_profile_provider_accounts AS link
-           ON link.profile_id = profile.profile_id
-        WHERE active.singleton_key = 1`,
-    )
-    .get() as CollectionProfileRow | undefined;
-  return row ? mapCollectionProfile(row) : undefined;
-}
+const PROFILE_SELECT = `
+  SELECT profile.profile_id, profile.alipay_account_id, profile.version,
+         COALESCE(link.provider_account_key, profile.provider_account_key) AS provider_account_key,
+         profile.code_payload, profile.payload_fingerprint,
+         profile.profile_fingerprint, profile.evidence_policy, profile.created_at
+    FROM collection_profiles AS profile
+    LEFT JOIN collection_profile_provider_accounts AS link ON link.profile_id = profile.profile_id`;
 
-function readCollectionProfileByFingerprint(
+function readCollectionProfile(
   connection: DatabaseSync,
-  fingerprint: string,
+  lookup: "active" | { id: string } | { fingerprint: string },
 ): CollectionProfile | undefined {
-  const row = connection
-    .prepare(
-      `SELECT profile.profile_id, ${hasAccountColumn(connection) ? "profile.alipay_account_id" : "'default' AS alipay_account_id"}, profile.version,
-              COALESCE(link.provider_account_key, profile.provider_account_key)
-                AS provider_account_key,
-              profile.code_payload, profile.payload_fingerprint,
-              profile.profile_fingerprint, profile.evidence_policy, profile.created_at
-         FROM collection_profiles AS profile
-         LEFT JOIN collection_profile_provider_accounts AS link
-           ON link.profile_id = profile.profile_id
-        WHERE profile.profile_fingerprint = ?`,
-    )
-    .get(fingerprint) as CollectionProfileRow | undefined;
-  return row ? mapCollectionProfile(row) : undefined;
-}
-
-function readCollectionProfileById(
-  connection: DatabaseSync,
-  profileId: string,
-): CollectionProfile | undefined {
-  const row = connection
-    .prepare(
-      `SELECT profile.profile_id, ${hasAccountColumn(connection) ? "profile.alipay_account_id" : "'default' AS alipay_account_id"}, profile.version,
-              COALESCE(link.provider_account_key, profile.provider_account_key)
-                AS provider_account_key,
-              profile.code_payload, profile.payload_fingerprint,
-              profile.profile_fingerprint, profile.evidence_policy, profile.created_at
-         FROM collection_profiles AS profile
-         LEFT JOIN collection_profile_provider_accounts AS link
-           ON link.profile_id = profile.profile_id
-        WHERE profile.profile_id = ?`,
-    )
-    .get(profileId) as CollectionProfileRow | undefined;
-  return row ? mapCollectionProfile(row) : undefined;
+  let row;
+  if (lookup === "active") {
+    row = connection.prepare(`${PROFILE_SELECT}
+      JOIN active_collection_profile AS active ON active.profile_id = profile.profile_id
+      WHERE active.singleton_key = 1`).get();
+  } else if ("id" in lookup) {
+    row = connection.prepare(`${PROFILE_SELECT} WHERE profile.profile_id = ?`).get(lookup.id);
+  } else {
+    row = connection.prepare(`${PROFILE_SELECT} WHERE profile.profile_fingerprint = ?`).get(lookup.fingerprint);
+  }
+  return row ? mapCollectionProfile(row as unknown as CollectionProfileRow) : undefined;
 }
 
 interface CollectionProfileRow {

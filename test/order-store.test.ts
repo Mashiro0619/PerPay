@@ -38,6 +38,22 @@ describe("OrderStore", () => {
     });
   });
 
+  it("checks account ownership even when the submitted collection profile is already active", async () => {
+    await withStore(async ({ store }) => {
+      const codePayload = "https://qr.example.test/active-owner";
+      const active = syncProfile(store, codePayload);
+      const input = { codePayload, ...fingerprintCollectionCodeProfile(codePayload), activate: false };
+      assert.throws(
+        () => store.syncCollectionProfile({ ...input, alipayAccountId: "another-account" }),
+        /another Alipay account/,
+      );
+      const same = store.syncCollectionProfile({ ...input, alipayAccountId: active.profile.alipayAccountId });
+      assert.equal(same.profile.profileId, active.profile.profileId);
+      assert.equal(same.changed, false);
+      assert.equal(same.previousProfileId, active.profile.profileId);
+    });
+  });
+
   it("creates one complete aggregate and replays the exact idempotent request", async () => {
     await withStore(async ({ database, store }) => {
       syncProfile(store, "https://qr.example.test/profile-a");
