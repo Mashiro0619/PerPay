@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { digestIdempotencyKey } from "../orders/model.ts";
+import { statementFor } from "./statement.ts";
 
 export function archiveIdentityDigest(value: string): Buffer {
   return createHash("sha256").update(value).digest();
@@ -47,18 +48,19 @@ export function findArchivedOrderForRequest(
   return row && { orderId: row.order_id, archiveId: row.archive_id };
 }
 
+// Ingestion runs after migration. Missing archive evidence must stop the page.
+const archivedLedgerEntry = statementFor(`
+  SELECT ledger_entry_id, archive_id, semantic_fingerprint
+    FROM archived_ledger_keys
+   WHERE provider_account_key IN (SELECT value FROM json_each(?))
+     AND external_event_digest = ?
+   ORDER BY payment_settled DESC, ledger_entry_id ASC
+   LIMIT 1
+`);
+
 export function prepareArchivedLedgerLookup(connection: DatabaseSync, providerAccountKeys: readonly string[]) {
-  if (!connection.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'archived_ledger_keys'").get()) {
-    return () => undefined;
-  }
   const keys = JSON.stringify(providerAccountKeys);
-  const statement = connection.prepare(`
-    SELECT ledger_entry_id, archive_id, semantic_fingerprint
-      FROM archived_ledger_keys
-     WHERE provider_account_key IN (SELECT value FROM json_each(?))
-       AND external_event_digest = ?
-     ORDER BY payment_settled DESC, ledger_entry_id ASC
-     LIMIT 1`);
+  const statement = archivedLedgerEntry(connection);
   return (externalEventId: string) => {
     const row = statement.get(keys, archiveIdentityDigest(externalEventId)) as
       { ledger_entry_id: string; archive_id: string; semantic_fingerprint: string } | undefined;

@@ -381,9 +381,8 @@ export class LedgerStore {
       }
       assertProviderIdentityBindingIntegrity(binding);
       const active = readActiveProviderIdentity(connection);
-      const hasAccounts = connection.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'alipay_accounts'").get();
-      const account = hasAccounts && connection.prepare("SELECT account_id FROM alipay_accounts WHERE provider_account_key = ?").get(providerAccountKey);
-      if (!account && (active === null || active.providerAccountKey !== providerAccountKey)) {
+      const account = configuredAccount(connection).get(providerAccountKey);
+      if (!account && active?.providerAccountKey !== providerAccountKey) {
         throw new Error("provider account must be active before ledger ingestion");
       }
       const running = readRunningRun(connection, providerAccountKey, scanLane);
@@ -1107,6 +1106,8 @@ const readProviderIdentityBinding = readByKey(`
          identity_fingerprint_version, identity_fingerprint, bound_at
     FROM provider_account_bindings WHERE provider_account_key = ?
 `, mapProviderIdentityBinding);
+
+const configuredAccount = statementFor("SELECT 1 FROM alipay_accounts WHERE provider_account_key = ?");
 
 const activeProvider = statementFor(`
   SELECT activation_id, sequence, provider_account_key, previous_provider_account_key,

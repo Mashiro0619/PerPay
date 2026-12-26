@@ -592,6 +592,20 @@ describe("LedgerStore segment ingestion", () => {
     });
   });
 
+  it("does not accept a new credit when archive deduplication is unavailable", async () => {
+    await withLedgerStore(async ({ database, store }) => {
+      const run = store.startIngestRun({ ...WINDOW, pageSize: 1, now: STARTED_AT });
+      const items = page(1, 1, false, [detail("archived", "3.01", "CREDIT", "2026-08-14 00:01:00")]);
+      const record = () => recordOnlyLeaf(store, run.ingestRunId, items, '{"rows":1}', STARTED_AT + 1_000);
+      const before = databaseCounts(database);
+      database.write(db => db.exec("ALTER TABLE archived_ledger_keys RENAME TO unavailable_keys"));
+      assert.throws(record, /archived_ledger_keys/);
+      assert.deepEqual(databaseCounts(database), before);
+      database.write(db => db.exec("ALTER TABLE unavailable_keys RENAME TO archived_ledger_keys"));
+      assert.equal(record().kind, "accepted");
+    });
+  });
+
   it("rolls back a whole page when a later insert is silently skipped and retries with fresh facts", async () => {
     await withLedgerStore(async ({ database, store }) => {
       const run = store.startIngestRun({ ...WINDOW, pageSize: 2, now: STARTED_AT });
