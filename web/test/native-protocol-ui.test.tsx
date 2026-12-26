@@ -87,21 +87,33 @@ function makeSite(overrides?: Partial<Site>): Site {
   } as unknown as Site;
 }
 
+const epayConfig = {
+  client_id: "shop_demo",
+  pid: "1001",
+  revision: 1,
+  v1_enabled: false,
+  v2_enabled: false,
+  v1_key_version: 1,
+  merchant_key_version: 1,
+  platform_key_version: 1,
+  public_origin: "https://pay.example.com",
+};
+
+function renderIntegration() {
+  render(
+    <QueryClientProvider client={appQueryClient}>
+      <MemoryRouter>
+        <SiteIntegrationPanel site={makeSite()} onSiteUpdated={() => {}} />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
 describe("Native v2 admin UI", () => {
   beforeEach(() => {
     appQueryClient.clear();
     mockWorkspaceSites = [];
-    vi.spyOn(epayApi, "getSiteEpay").mockResolvedValue({
-      client_id: "shop_demo",
-      pid: "1001",
-      revision: 1,
-      v1_enabled: false,
-      v2_enabled: false,
-      v1_key_version: 1,
-      merchant_key_version: 1,
-      platform_key_version: 1,
-      public_origin: "https://pay.example.com",
-    });
+    vi.spyOn(epayApi, "getSiteEpay").mockResolvedValue({ ...epayConfig });
   });
 
   afterEach(() => {
@@ -320,17 +332,24 @@ describe("Native v2 admin UI", () => {
     expect(revoke.mock.calls[0]?.[0].body).toEqual({ revision: site.revision });
   });
 
+  it.each([
+    [0, "确认生成"],
+    [1, "确认轮换"],
+    [-1, "确认轮换"],
+  ] as const)("requires a rotation warning unless V1 key version is explicitly zero (%s)", async (version, label) => {
+    vi.mocked(epayApi.getSiteEpay).mockResolvedValue({ ...epayConfig, v1_key_version: version });
+    const user = userEvent.setup();
+    renderIntegration();
+    await user.click(screen.getByText("易支付 V1"));
+    await user.click(await screen.findByRole("button", { name: /^(生成|轮换)$/ }));
+    expect(await screen.findByRole("button", { name: label })).toBeInTheDocument();
+  });
+
   it("discards a late secret even when the request completes after returning to the page", async () => {
     const user = userEvent.setup();
     const pending = Promise.withResolvers<Awaited<ReturnType<typeof epayApi.viewEpaySecret>>>();
     const read = vi.spyOn(epayApi, "viewEpaySecret").mockReturnValue(pending.promise);
-    render(
-      <QueryClientProvider client={appQueryClient}>
-        <MemoryRouter>
-          <SiteIntegrationPanel site={makeSite()} onSiteUpdated={() => {}} />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    renderIntegration();
     await user.click(screen.getByText("易支付 V1"));
     await user.click(await screen.findByRole("button", { name: "查看" }));
     const signal = read.mock.calls[0]![2];
@@ -348,13 +367,7 @@ describe("Native v2 admin UI", () => {
     const user = userEvent.setup();
     const exportSpy = vi.spyOn(epayApi, "exportSiteIntegration");
     const download = vi.spyOn(downloads, "triggerBlobDownload").mockImplementation(() => {});
-    render(
-      <QueryClientProvider client={appQueryClient}>
-        <MemoryRouter>
-          <SiteIntegrationPanel site={makeSite()} onSiteUpdated={() => {}} />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    renderIntegration();
     await screen.findByText("https://pay.example.com");
     await user.click(screen.getByRole("button", { name: /接口速查与配置模板/ }));
     for (const [label, protocol, placeholder] of [
@@ -382,13 +395,7 @@ describe("Native v2 admin UI", () => {
       .spyOn(epayApi, "exportSiteIntegration")
       .mockResolvedValue(new Blob(["PAYMENT_PROTOCOL=native\n"], { type: "text/plain" }));
 
-    render(
-      <QueryClientProvider client={appQueryClient}>
-        <MemoryRouter>
-          <SiteIntegrationPanel site={makeSite()} onSiteUpdated={() => {}} />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    renderIntegration();
 
     await user.click(screen.getByRole("button", { name: /原生 API v2 私有配置（含密钥）/ }));
     expect(screen.queryByText(/epay unavailable/)).not.toBeInTheDocument();

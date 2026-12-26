@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
 import {
@@ -119,7 +119,7 @@ interface RotationTarget {
   kind: "api_secret" | "webhook_secret" | EpaySecret;
   label: string;
   revision: number;
-  isInitial?: boolean;
+  isInitial: boolean;
 }
 
 function rotationDescription({ kind, isInitial }: RotationTarget): string {
@@ -234,6 +234,17 @@ export function integrationBrief(protocol: IntegrationProtocol): string {
   ].join("\n");
 }
 
+function Readiness({ ready, children }: { ready: boolean | null; children: ReactNode }) {
+  const Icon = ready ? CheckCircle2Icon : AlertCircleIcon;
+  const tone = ready === null ? "text-muted-foreground" : ready ? "text-success-foreground" : "text-warning-foreground";
+  return (
+    <span className="inline-flex min-w-0 items-start gap-1.5 text-foreground">
+      <Icon className={`mt-0.5 size-3.5 shrink-0 ${tone}`} aria-hidden="true" />
+      {children}
+    </span>
+  );
+}
+
 /**
  * Protocol-scoped integration workspace: pick ONE protocol (原生 API / 易支付 V1 / 易支付 V2)
  * and see only its status switch, gateway, ID/PID, secrets, and export trigger.
@@ -281,15 +292,9 @@ export function SiteIntegrationPanel({
     return () => window.clearTimeout(timeout);
   }, [secretModal]);
 
-  const [rotateTarget, openRotation] = useState<RotationTarget | null>(null);
-  const [graceSeconds, setGraceSeconds] = useState(86_400);
-  const setRotateTarget = (next: RotationTarget | null) => {
-    if (next) setGraceSeconds(86_400);
-    openRotation(next);
-  };
+  const [rotateTarget, setRotateTarget] = useState<(RotationTarget & { graceSeconds: number }) | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
-  const [renameOpen, setRenameOpen] = useState(false);
   const [renameBaseRevision, setRenameBaseRevision] = useState<number | null>(null);
   const [nextApiClientId, setNextApiClientId] = useState(site.api_client_id ?? site.client_id);
   const [renameError, setRenameError] = useState<string | null>(null);
@@ -383,7 +388,7 @@ export function SiteIntegrationPanel({
 
   const handleConfirmRotate = async () => {
     if (!rotateTarget) return;
-    const isInitial = Boolean(rotateTarget.isInitial);
+    const { isInitial } = rotateTarget;
     // Rotation can commit while the tab is hidden. Keep its revision, discard its plaintext.
     const signal = credentialSignal();
     const showRotated = (modal: SecretModalState) => {
@@ -404,7 +409,7 @@ export function SiteIntegrationPanel({
         const previousRevision = rotateTarget.revision;
         const request = {
           path: { clientId: site.client_id },
-          body: { revision: previousRevision, ...(!isInitial && { grace_seconds: graceSeconds }) },
+          body: { revision: previousRevision, ...(!isInitial && { grace_seconds: rotateTarget.graceSeconds }) },
         };
         const res = await result(apiKey ? api.rotateSiteApiSecret(request) : api.rotateSiteWebhookSecret(request));
         onSiteUpdated(res.data.site, previousRevision);
@@ -500,7 +505,6 @@ export function SiteIntegrationPanel({
         queryClient.invalidateQueries({ queryKey: ["site-overview"] }),
       ]);
       toast.add({ title: "公开 API Client ID 已更新", type: "success" });
-      setRenameOpen(false);
       setRenameBaseRevision(null);
     } catch (err) {
       setRenameError(err instanceof Error ? err.message : "修改失败。");
@@ -544,6 +548,66 @@ export function SiteIntegrationPanel({
     }
   };
 
+  function secretActions(target: RotationTarget, generated = !target.isInitial) {
+    if (demoReadOnly) return null;
+    const { kind, label } = target;
+    const ViewIcon = busyKey === kind ? Spinner : EyeIcon;
+    return (
+      <div className="flex items-center gap-1.5">
+        {generated && (
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            disabled={busyKey !== null}
+            onClick={() => void handleViewSecret(kind, label)}
+          >
+            <ViewIcon data-icon="inline-start" aria-hidden="true" />
+            查看
+          </Button>
+        )}
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          disabled={busyKey !== null}
+          onClick={() => setRotateTarget({ ...target, graceSeconds: 86_400 })}
+        >
+          <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
+          {generated ? "轮换" : "生成"}
+        </Button>
+      </div>
+    );
+  }
+
+  function epaySecret(kind: EpaySecret, label: string, version: number, hint?: string) {
+    if (!epay) return null;
+    const heading = (
+      <div className="flex items-center gap-2">
+        <span className="text-[13.5px] font-medium text-foreground">{label}</span>
+        <Badge variant="outline" className="h-5 font-mono text-[10.5px]">
+          {version > 0 ? `v${version}` : "未生成"}
+        </Badge>
+      </div>
+    );
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5">
+        {hint ? (
+          <div className="flex flex-col gap-0.5">
+            {heading}
+            <span className="text-xs text-muted-foreground">{hint}</span>
+          </div>
+        ) : heading}
+        {/* Only an explicit zero is safe to present as first-time generation. */}
+        {secretActions({ kind, label, revision: epay.revision, isInitial: version === 0 }, version > 0)}
+      </div>
+    );
+  }
+
+  const v1 = protocol === "epay_v1";
+  const switchId = v1 ? "epay-v1" : "epay-v2";
+  const field = v1 ? "v1_enabled" : "v2_enabled";
+
   return (
     <div className="flex flex-col gap-5">
       {/* Protocol switcher */}
@@ -586,42 +650,20 @@ export function SiteIntegrationPanel({
       {/* Setup readiness strip */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/25 px-4 py-2.5 text-xs">
         <div className="grid w-full grid-cols-[repeat(auto-fit,minmax(min(100%,8rem),1fr))] gap-x-3 gap-y-1.5 sm:flex sm:w-auto sm:flex-wrap sm:items-center sm:gap-x-4">
-          <span className="inline-flex min-w-0 items-start gap-1.5 text-foreground">
-            {collection.tone === "success" ? (
-              <CheckCircle2Icon className="mt-0.5 size-3.5 shrink-0 text-success-foreground" aria-hidden="true" />
-            ) : (
-              <AlertCircleIcon className="mt-0.5 size-3.5 shrink-0 text-warning-foreground" aria-hidden="true" />
-            )}
+          <Readiness ready={collection.tone === "success"}>
             <span>{site.configuration.accepting_orders ? collection.label : "已暂停接单"}</span>
-          </span>
-          <span className="inline-flex min-w-0 items-start gap-1.5 text-foreground">
-            {configured > 0 ? (
-              <CheckCircle2Icon className="mt-0.5 size-3.5 shrink-0 text-success-foreground" aria-hidden="true" />
-            ) : (
-              <AlertCircleIcon className="mt-0.5 size-3.5 shrink-0 text-warning-foreground" aria-hidden="true" />
-            )}
+          </Readiness>
+          <Readiness ready={configured > 0}>
             {bound.length ? (
               <Link to={accountLink} className="underline underline-offset-4">
                 {configured ? `${configured} 个账号已配置` : "前往配置收款账号"}
               </Link>
             ) : <span>{site.configuration.collection?.accounts.length ? "待核对收款账号" : "未绑定收款账号"}</span>}
-          </span>
-          <span className="inline-flex min-w-0 items-start gap-1.5 text-foreground">
-            {hasNotifyOrigin ? (
-              <CheckCircle2Icon className="mt-0.5 size-3.5 shrink-0 text-success-foreground" aria-hidden="true" />
-            ) : (
-              <AlertCircleIcon className="mt-0.5 size-3.5 shrink-0 text-warning-foreground" aria-hidden="true" />
-            )}
+          </Readiness>
+          <Readiness ready={hasNotifyOrigin}>
             <span>{hasNotifyOrigin ? "回调域名已配置" : "未配置回调域名"}</span>
-          </span>
-          <span className="inline-flex min-w-0 items-start gap-1.5 text-foreground">
-            {missingNativeWebhookSecret ? (
-              <AlertCircleIcon className="mt-0.5 size-3.5 shrink-0 text-warning-foreground" aria-hidden="true" />
-            ) : site.configuration.notifications_enabled ? (
-              <CheckCircle2Icon className="mt-0.5 size-3.5 shrink-0 text-success-foreground" aria-hidden="true" />
-            ) : (
-              <AlertCircleIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-            )}
+          </Readiness>
+          <Readiness ready={missingNativeWebhookSecret ? false : site.configuration.notifications_enabled || null}>
             <span>
               {missingNativeWebhookSecret
                 ? "已开通知但尚未生成原生回调密钥"
@@ -629,7 +671,7 @@ export function SiteIntegrationPanel({
                   ? "回调通知已开启"
                   : "回调通知未开启"}
             </span>
-          </span>
+          </Readiness>
         </div>
         {needsCallbackSetup && (
           <Link
@@ -659,7 +701,6 @@ export function SiteIntegrationPanel({
                     setNextApiClientId(publicClientId);
                     setRenameError(null);
                     setRenameBaseRevision(site.revision);
-                    setRenameOpen(true);
                   }}
                 >
                   <PencilIcon data-icon="inline-start" aria-hidden="true" />
@@ -697,23 +738,7 @@ export function SiteIntegrationPanel({
                         disabled={busyKey !== null} onUpdated={onSiteUpdated} />
                     )}
                   </div>
-                  {!demoReadOnly && (
-                    <div className="flex items-center gap-1.5">
-                      {generated && (
-                        <Button type="button" variant="outline" size="xs" disabled={busyKey !== null}
-                          onClick={() => void handleViewSecret(kind, label)}>
-                          {busyKey === kind ? <Spinner data-icon="inline-start" aria-hidden="true" />
-                            : <EyeIcon data-icon="inline-start" aria-hidden="true" />}
-                          查看
-                        </Button>
-                      )}
-                      <Button type="button" variant="ghost" size="xs" disabled={busyKey !== null}
-                        onClick={() => setRotateTarget({ kind, label, revision: site.revision, isInitial: !generated })}>
-                        <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
-                        {generated ? "轮换" : "生成"}
-                      </Button>
-                    </div>
-                  )}
+                  {secretActions({ kind, label, revision: site.revision, isInitial: !generated })}
                 </div>
               );
             })}
@@ -723,100 +748,22 @@ export function SiteIntegrationPanel({
         <Skeleton className="h-44 w-full rounded-xl" />
       ) : epayQuery.error || !epay ? (
         <ErrorState error={epayQuery.error} onRetry={() => void epayQuery.refetch()} />
-      ) : protocol === "epay_v1" ? (
-        <div className="overflow-hidden rounded-lg border bg-card">
-          <div className="flex items-center justify-between gap-4 border-b border-border/70 px-5 py-4">
-            <div className="flex flex-col gap-0.5">
-              <FieldLabel htmlFor="epay-v1" className="text-sm font-semibold text-foreground">
-                启用易支付 V1（MD5）
-              </FieldLabel>
-              <span className="text-xs text-muted-foreground">
-                在业务网站填写网关地址、PID 和 V1 商户密钥。
-              </span>
-            </div>
-            <Switch
-              id="epay-v1"
-              checked={epay.v1_enabled}
-              disabled={demoReadOnly || busyKey !== null}
-              onCheckedChange={(c) => void handleToggleEpay("v1_enabled", Boolean(c))}
-            />
-          </div>
-          <div className="border-b border-border/70 px-5 py-3">
-            {epay.public_origin && (
-              <MetaRow
-                wrap
-                label="网关地址"
-                value={<CopyText subtle wrap value={epay.public_origin} className="text-right! leading-5" />}
-              />
-            )}
-            <MetaRow
-              wrap
-              label="商户 PID"
-              value={<CopyText subtle wrap value={epay.pid} className="text-right! leading-5" />}
-            />
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5">
-            <div className="flex items-center gap-2">
-              <span className="text-[13.5px] font-medium text-foreground">V1 商户密钥</span>
-              <Badge variant="outline" className="h-5 font-mono text-[10.5px]">
-                {epay.v1_key_version > 0 ? `v${epay.v1_key_version}` : "未生成"}
-              </Badge>
-            </div>
-            {!demoReadOnly && (
-              <div className="flex items-center gap-1.5">
-                {epay.v1_key_version > 0 && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    disabled={busyKey !== null}
-                    onClick={() => void handleViewSecret("epay_v1", "V1 商户密钥")}
-                  >
-                    {busyKey === "epay_v1" ? (
-                      <Spinner data-icon="inline-start" aria-hidden="true" />
-                    ) : (
-                      <EyeIcon data-icon="inline-start" aria-hidden="true" />
-                    )}
-                    查看
-                  </Button>
-                )}
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  disabled={busyKey !== null}
-                  onClick={() =>
-                    setRotateTarget({
-                      kind: "epay_v1",
-                      label: "V1 商户密钥",
-                      revision: epay.revision,
-                      isInitial: epay.v1_key_version === 0,
-                    })
-                  }
-                >
-                  <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
-                  {epay.v1_key_version > 0 ? "轮换" : "生成"}
-                </Button>
-              </div>
-            )}
-          </div>
-        </div>
       ) : (
         <div className="overflow-hidden rounded-lg border bg-card">
           <div className="flex items-center justify-between gap-4 border-b border-border/70 px-5 py-4">
             <div className="flex flex-col gap-0.5">
-              <FieldLabel htmlFor="epay-v2" className="text-sm font-semibold text-foreground">
-                启用易支付 V2（RSA）
+              <FieldLabel htmlFor={switchId} className="text-sm font-semibold text-foreground">
+                启用{PROTOCOL_LABEL[protocol]}
               </FieldLabel>
               <span className="text-xs text-muted-foreground">
-                在业务网站配置商户私钥和平台公钥。
+                {v1 ? "在业务网站填写网关地址、PID 和 V1 商户密钥。" : "在业务网站配置商户私钥和平台公钥。"}
               </span>
             </div>
             <Switch
-              id="epay-v2"
-              checked={epay.v2_enabled}
+              id={switchId}
+              checked={epay[field]}
               disabled={demoReadOnly || busyKey !== null}
-              onCheckedChange={(c) => void handleToggleEpay("v2_enabled", Boolean(c))}
+              onCheckedChange={(checked) => void handleToggleEpay(field, Boolean(checked))}
             />
           </div>
           <div className="border-b border-border/70 px-5 py-3">
@@ -833,76 +780,12 @@ export function SiteIntegrationPanel({
               value={<CopyText subtle wrap value={epay.pid} className="text-right! leading-5" />}
             />
           </div>
-          <div className="divide-y divide-border/70">
-            {(
-              [
-                {
-                  key: "epay_merchant",
-                  label: "V2 商户密钥对",
-                  hint: "用商户私钥为请求签名",
-                  ver: epay.merchant_key_version,
-                },
-                {
-                  key: "epay_platform",
-                  label: "V2 平台密钥对",
-                  hint: "用平台公钥验证回调签名",
-                  ver: epay.platform_key_version,
-                },
-              ] as const
-            ).map((item) => (
-              <div
-                key={item.key}
-                className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5"
-              >
-                <div className="flex flex-col gap-0.5">
-                  <div className="flex items-center gap-2">
-                    <span className="text-[13.5px] font-medium text-foreground">{item.label}</span>
-                    <Badge variant="outline" className="h-5 font-mono text-[10.5px]">
-                      {item.ver > 0 ? `v${item.ver}` : "未生成"}
-                    </Badge>
-                  </div>
-                  <span className="text-xs text-muted-foreground">{item.hint}</span>
-                </div>
-                {!demoReadOnly && (
-                  <div className="flex items-center gap-1.5">
-                    {item.ver > 0 && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="xs"
-                        disabled={busyKey !== null}
-                        onClick={() => void handleViewSecret(item.key, item.label)}
-                      >
-                        {busyKey === item.key ? (
-                          <Spinner data-icon="inline-start" aria-hidden="true" />
-                        ) : (
-                          <EyeIcon data-icon="inline-start" aria-hidden="true" />
-                        )}
-                        查看
-                      </Button>
-                    )}
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      disabled={busyKey !== null}
-                      onClick={() =>
-                        setRotateTarget({
-                          kind: item.key,
-                          label: item.label,
-                          revision: epay.revision,
-                          isInitial: item.ver === 0,
-                        })
-                      }
-                    >
-                      <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
-                      {item.ver > 0 ? "轮换" : "生成"}
-                    </Button>
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
+          {v1 ? epaySecret("epay_v1", "V1 商户密钥", epay.v1_key_version) : (
+            <div className="divide-y divide-border/70">
+              {epaySecret("epay_merchant", "V2 商户密钥对", epay.merchant_key_version, "用商户私钥为请求签名")}
+              {epaySecret("epay_platform", "V2 平台密钥对", epay.platform_key_version, "用平台公钥验证回调签名")}
+            </div>
+          )}
         </div>
       )}
 
@@ -1109,12 +992,17 @@ export function SiteIntegrationPanel({
       >
         {rotateTarget && !rotateTarget.isInitial &&
           (rotateTarget.kind === "api_secret" || rotateTarget.kind === "webhook_secret") && (
-          <GraceChoice value={graceSeconds} onChange={setGraceSeconds}
+          <GraceChoice
+            value={rotateTarget.graceSeconds}
+            onChange={(graceSeconds) => setRotateTarget((current) => current && { ...current, graceSeconds })}
             replacing={Date.parse((rotateTarget.kind === "api_secret" ? site.api_previous_expires_at : site.webhook_previous_expires_at) ?? "") > Date.now()} />
         )}
       </ConfirmDialog>
 
-      <Dialog open={renameOpen} onOpenChange={(o) => !renaming && setRenameOpen(o)}>
+      <Dialog
+        open={renameBaseRevision !== null}
+        onOpenChange={(open) => !open && !renaming && setRenameBaseRevision(null)}
+      >
         <DialogContent className="sm:max-w-md">
           <DialogHeader className="min-w-0 pr-8">
             <DialogTitle className="leading-snug">修改公开 API Client ID</DialogTitle>
@@ -1162,7 +1050,7 @@ export function SiteIntegrationPanel({
                 type="button"
                 variant="outline"
                 disabled={renaming}
-                onClick={() => setRenameOpen(false)}
+              onClick={() => setRenameBaseRevision(null)}
               >
                 取消
               </Button>
