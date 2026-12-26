@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
-import { AsyncLocalStorage } from "node:async_hooks";
-import { isDeepStrictEqual } from "node:util";
-import { statementFor } from "../database/statement.ts";
-import { auditChanges, currentAuditContext } from "../audit/context.ts";
 import type { DatabaseSync } from "node:sqlite";
+import { isDeepStrictEqual } from "node:util";
+
+import { auditChanges, currentAuditContext } from "../audit/context.ts";
 import type { AppDatabase } from "../database/database.ts";
-import { appendAuditEvent, IdentityTransaction } from "../database/identity-store.ts";
+import { appendAuditEvent } from "../database/identity-store.ts";
+import { statementFor } from "../database/statement.ts";
 import { normalizeProviderIdentity } from "../ledger/model.ts";
 import { RuntimeSecretCipher, type EncryptedSecret } from "../settings/crypto.ts";
 import {
@@ -22,18 +22,22 @@ import { verifyAlipayAccountSecrets } from "./integrity.ts";
 
 type Int = number | bigint;
 const ACCOUNT_AUDIT_FIELDS = ["name", "enabled", "code_payload", "environment", "app_id", "deleted", "private_key", "public_key", "pending_private_key"];
-const accountAuditSnapshots = new AsyncLocalStorage<{ connection: DatabaseSync; before: Record<string, unknown> }>();
-function accountAuditView(db: DatabaseSync, id: string): Record<string, unknown> {
-  const row = db.prepare("SELECT name, enabled, code_payload, environment, app_id, deleted_at FROM alipay_accounts WHERE account_id = ?").get(id);
-  if (!row) return {};
-  const view: Record<string, unknown> = { name: row.name, enabled: Number(row.enabled) === 1, code_payload: row.code_payload,
-    environment: row.environment, app_id: row.app_id, deleted: row.deleted_at !== null, private_key: null, public_key: null, pending_private_key: null };
-  for (const entry of db.prepare("SELECT secret_name, secret_fingerprint FROM alipay_account_secrets WHERE account_id = ?").all(id)) {
-    if (entry.secret_name === "private_key" || entry.secret_name === "public_key") view[entry.secret_name] = entry.secret_fingerprint;
-  }
-  view.pending_private_key = db.prepare("SELECT change_id FROM alipay_application_key_changes WHERE account_id = ? AND state = 'PENDING'").get(id)?.change_id ?? null;
-  return view;
+const auditAccount = statementFor(`
+  SELECT a.name, a.enabled, a.code_payload, a.environment, a.app_id, a.deleted_at,
+         priv.secret_fingerprint AS private_key, pub.secret_fingerprint AS public_key,
+         pending.change_id AS pending_private_key
+    FROM alipay_accounts AS a
+    LEFT JOIN alipay_account_secrets AS priv ON priv.account_id=a.account_id AND priv.secret_name='private_key'
+    LEFT JOIN alipay_account_secrets AS pub ON pub.account_id=a.account_id AND pub.secret_name='public_key'
+    LEFT JOIN alipay_application_key_changes AS pending ON pending.account_id=a.account_id AND pending.state='PENDING'
+   WHERE a.account_id=?
+`);
+
+function accountAuditView(db: DatabaseSync, id: string) {
+  const row = auditAccount(db).get(id);
+  return row ? { ...row, enabled: Number(row.enabled) === 1, deleted: row.deleted_at !== null } : {};
 }
+
 interface AccountRow {
   account_id:string; revision:Int; name:string; enabled:Int; code_payload:string|null;
   environment:"PRODUCTION"|"SANDBOX"; app_id:string|null; provider_account_key:string|null; created_at:Int; updated_at:Int;
@@ -144,12 +148,30 @@ export class AlipayAccountStore {
     this.#database=database;
     this.#cipher=new RuntimeSecretCipher(masterKey,database.instanceId());
   }
-  #write<T>(id: string, operation: (db: DatabaseSync) => T): T {
+  #write(
+    id: string,
+    audit: SettingsAuditContext,
+    operation: (db: DatabaseSync, record: (
+      action: string, revision: number, details: Record<string, unknown>, now: number,
+    ) => void) => void,
+  ): void {
     this.#snapshotCache.delete(id);
     try {
-      return this.#database.write(db => accountAuditSnapshots.run({ connection: db, before: accountAuditView(db, id) }, () => operation(db)));
-    } finally {
+      this.#database.write(db => {
+        const before = accountAuditView(db, id);
+        operation(db, (action, revision, details, now) => {
+          const changes = auditChanges(before, accountAuditView(db, id), ACCOUNT_AUDIT_FIELDS);
+          appendAuditEvent(db, {
+            occurredAt: now, actorType: "ADMIN", actorId: audit.actorId, action,
+            outcome: "SUCCESS", subjectType: "alipay_account", subjectId: id,
+            requestId: audit.requestId, remoteAddressHash: audit.remoteAddressHash,
+            details: { ...details, revision }, context: { siteId: null, siteName: null, changes },
+          });
+        });
+      });
+    } catch (error) {
       this.#snapshotCache.delete(id);
+      throw error;
     }
   }
   verifySecrets():void {this.#database.read(db=>verifyAlipayAccountSecrets(db,this.#cipher));}
@@ -240,7 +262,7 @@ export class AlipayAccountStore {
       environment:input.environment,app_id:input.app_id,
       platform_public_key:input.platform_public_key??null,private_key:input.private_key??null,
     })).digest("hex");
-    this.#write(id, db=>{
+    this.#write(id, audit, (db, record) => {
       if(input.operation_id) {
         const previous=db.prepare("SELECT details_json FROM audit_events WHERE subject_type='alipay_account' AND subject_id=? AND action='alipay_account.created' ORDER BY sequence LIMIT 1")
           .get(id) as {details_json:string}|undefined;
@@ -258,12 +280,14 @@ export class AlipayAccountStore {
       if(providerKey)this.#appendGeneration(db,id,providerKey,now);
       this.#saveCredentials(db,id,input,null,now);
       this.#snapshot(db,this.#row(db,id));
-      this.#audit(db,id,audit,"alipay_account.created",0,{name:input.name,...(input.operation_id?{creation_fingerprint:fingerprint}:{})},now);
+      record("alipay_account.created", 0, {
+        name: input.name, ...(input.operation_id ? { creation_fingerprint: fingerprint } : {}),
+      }, now);
     });
     return this.view(id);
   }
   update(id:string,revision:number,input:AccountWrite,audit:SettingsAuditContext):AlipayAccountView {
-    this.#write(id, db=>{
+    this.#write(id, audit, (db, record) => {
       const current=this.#snapshot(db,this.#revision(db,id,revision));
       assertProductionAlipayEnvironment(current.environment);
       assertProductionAlipayEnvironment(input.environment);
@@ -282,12 +306,12 @@ export class AlipayAccountStore {
       this.#saveCredentials(db,id,input,identityChanged?null:current,now);
       if(identityChanged&&input.platform_public_key===undefined) db.prepare("DELETE FROM alipay_account_secrets WHERE account_id=? AND secret_name='public_key'").run(id);
       this.#snapshot(db,this.#row(db,id));
-      this.#audit(db,id,audit,"alipay_account.updated",revision+1,{name:input.name,enabled:input.enabled},now);
+      record("alipay_account.updated", revision + 1, { name: input.name, enabled: input.enabled }, now);
     });
     return this.view(id);
   }
   remove(id:string,revision:number,audit:SettingsAuditContext):void {
-    this.#write(id, db=>{
+    this.#write(id, audit, (db, record) => {
       const current=this.#revision(db,id,revision);
       if (!accountUsage(db, id).get(id)?.deletable) {
         throw new AlipayAccountError("alipay_account_in_use","这个账号仍被网站或收款记录使用，不能删除。可以暂停接收新订单。");
@@ -301,23 +325,23 @@ export class AlipayAccountStore {
       // created by runtime initialization. Retain their account/generation owner.
       db.prepare(`UPDATE alipay_accounts SET revision=revision+1,enabled=0,code_payload=NULL,app_id=NULL,
         provider_account_key=NULL,updated_at=?,deleted_at=? WHERE account_id=?`).run(now,now,id);
-      this.#audit(db,id,audit,"alipay_account.deleted",revision+1,{},now);
+      record("alipay_account.deleted", revision + 1, {}, now);
     });
   }
   saveInitialKey(id:string,revision:number,key:ProviderApplicationKeyMaterial,audit:SettingsAuditContext):AlipayAccountView {
-    this.#write(id, db=>{
+    this.#write(id, audit, (db, record) => {
       const current=this.#snapshot(db,this.#revision(db,id,revision));
       assertProductionAlipayEnvironment(current.environment);
       if(current.applicationKey) throw new SettingsError("provider_application_key_change_conflict","此账号已有应用密钥，请使用更换应用密钥。");
       const now=Math.max(Date.now(),current.updatedAt);
       this.#secret(db,id,"private_key",key.privateKeyPem,key.fingerprint,now);
       this.#advance(db,id,now);
-      this.#audit(db,id,audit,"alipay_account.application_key_generated",revision+1,{fingerprint:key.fingerprint},now);
+      record("alipay_account.application_key_generated", revision + 1, { fingerprint: key.fingerprint }, now);
     });
     return this.view(id);
   }
   prepareKeyChange(id:string,revision:number,changeId:string,baseFingerprint:string,key:ProviderApplicationKeyMaterial,audit:SettingsAuditContext):AlipayAccountView {
-    this.#write(id, db=>{
+    this.#write(id, audit, (db, record) => {
       const current=this.#snapshot(db,this.#revision(db,id,revision));
       assertProductionAlipayEnvironment(current.environment);
       if(current.applicationKey?.fingerprint!==baseFingerprint) throw new SettingsError("provider_application_key_change_conflict","应用密钥已变化，请刷新后重试。");
@@ -332,12 +356,13 @@ export class AlipayAccountStore {
       );
       if(!active) this.#secret(db,id,"private_key",key.privateKeyPem,key.fingerprint,now);
       this.#advance(db,id,now);
-      this.#audit(db,id,audit,active?"alipay_account.application_key_prepared":"alipay_account.application_key_regenerated",revision+1,{change_id:changeId,fingerprint:key.fingerprint},now);
+      record(active ? "alipay_account.application_key_prepared" : "alipay_account.application_key_regenerated",
+        revision + 1, { change_id: changeId, fingerprint: key.fingerprint }, now);
     });
     return this.view(id);
   }
   finishKeyChange(id:string,revision:number,changeId:string,provider:ProviderSettings|null,audit:SettingsAuditContext):AlipayAccountView {
-    this.#write(id, db=>{
+    this.#write(id, audit, (db, record) => {
       const current=this.#snapshot(db,this.#revision(db,id,revision));
       if(provider) assertProductionAlipayEnvironment(current.environment);
       const pending=current.pendingApplicationKey;
@@ -352,15 +377,21 @@ export class AlipayAccountStore {
       }
       db.prepare("UPDATE alipay_application_key_changes SET state=?,cipher_version=NULL,nonce=NULL,ciphertext=NULL,authentication_tag=NULL,finished_revision=?,finished_at=? WHERE change_id=? AND account_id=?").run(provider?"ACTIVATED":"DISCARDED",revision+1,now,changeId,id);
       this.#advance(db,id,now);
-      this.#audit(db,id,audit,provider?"alipay_account.application_key_activated":"alipay_account.application_key_discarded",revision+1,{change_id:changeId},now);
+      record(provider ? "alipay_account.application_key_activated" : "alipay_account.application_key_discarded",
+        revision + 1, { change_id: changeId }, now);
     });
     return this.view(id);
   }
   recordCheck(id:string,revision:number,ok:boolean,message:string,now:number):void {
-    this.#write(id, db=>{
-      const account=db.prepare("SELECT revision FROM alipay_accounts WHERE account_id=? AND deleted_at IS NULL").get(id) as {revision:Int}|undefined;
-      if(!account||Number(account.revision)!==revision)return;
-      db.prepare("INSERT INTO alipay_account_checks VALUES (?,?,?,?,?) ON CONFLICT(account_id) DO UPDATE SET revision=excluded.revision,ok=excluded.ok,checked_at=excluded.checked_at,message=excluded.message").run(id,revision,Number(ok),now,message);
+    this.#database.write(db => {
+      const saved = db.prepare(`
+        INSERT INTO alipay_account_checks (account_id, revision, ok, checked_at, message)
+        SELECT account_id, revision, ?, ?, ? FROM alipay_accounts
+         WHERE account_id=? AND deleted_at IS NULL AND revision=?
+        ON CONFLICT(account_id) DO UPDATE SET revision=excluded.revision, ok=excluded.ok,
+          checked_at=excluded.checked_at, message=excluded.message
+      `).run(Number(ok), now, message, id, revision);
+      if (!saved.changes) return;
       const scope = currentAuditContext();
       appendAuditEvent(db, { occurredAt: now, actorType: scope?.actorType ?? "SYSTEM", actorId: scope?.actorId ?? undefined,
         action: "alipay_account.checked", outcome: ok ? "SUCCESS" : "FAILURE", subjectType: "alipay_account", subjectId: id,
@@ -509,11 +540,5 @@ export class AlipayAccountStore {
       .all(input.environment, id) as Array<{ name: string; code_payload: string }>;
     const duplicate = accounts.find(account => collectionCodeId(account.code_payload) === codeId);
     if (duplicate) throw new SettingsFieldError("code_payload", `这个收款码已用于“${duplicate.name}”。更换应用请在该账号中操作。`);
-  }
-  #audit(db:DatabaseSync,id:string,audit:SettingsAuditContext,action:string,revision:number,details:Record<string,unknown>,now:number):void {
-    const snapshot = accountAuditSnapshots.getStore();
-    new IdentityTransaction(db).appendAudit({occurredAt:now,actorType:"ADMIN",actorId:audit.actorId,action,outcome:"SUCCESS",subjectType:"alipay_account",subjectId:id,
-      requestId:audit.requestId,remoteAddressHash:audit.remoteAddressHash,details:{...details,revision},
-      context: { siteId: null, siteName: null, changes: snapshot?.connection === db ? auditChanges(snapshot.before, accountAuditView(db, id), ACCOUNT_AUDIT_FIELDS) : [] }});
   }
 }
