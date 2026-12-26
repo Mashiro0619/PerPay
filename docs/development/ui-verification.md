@@ -99,6 +99,8 @@ npm run test:ui -- --project core
 
 日常 `npm run check` 会核对[旧请求和历史通知](../../test/native-v2-contract.test.mjs)、[旧游标和中断的商户补拉](../../test/client-demo.test.mjs)。本地不指定旧包时，商户两端都使用当前源码，额外模拟服务端增加展示字段。
 
+GitHub 的 CI、发布检查和手动容器验收都通过[固定版本的商户示例](../../.github/actions/native-v2-baseline/action.yml)验证旧客户端。手动验收在 AMD64、ARM64 上分别运行。基线来自独立检出的提交，缺少任一模块或指向被测客户端自身时检查失败。更新基线时使用已核对的完整提交号，避免跟随移动的分支。
+
 本机复测其他版本时，将可信的旧版 v2 `demo.zip` 解压到独立目录，指定包含 `perpay.mjs` 和 `store.mjs` 的路径。测试会加载其中的 JavaScript，使用临时数据库和合成凭据。不要指向商户生产目录。
 
 ```sh

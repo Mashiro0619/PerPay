@@ -1,0 +1,21 @@
+name: Prepare the previous Native v2 merchant
+description: Load a pinned, independent copy of the merchant client for upgrade tests.
+runs:
+  using: composite
+  steps:
+    - name: Check out the trusted v2 client
+      uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      with:
+        ref: 9db0829544ad736c2f491f9ac53ece84047372b0
+        path: .scratch/native-v2-baseline
+        sparse-checkout: /examples/node-client/
+        sparse-checkout-cone-mode: false
+        persist-credentials: false
+    - name: Require both merchant modules
+      shell: bash
+      run: |
+        set -euo pipefail
+        directory="$GITHUB_WORKSPACE/.scratch/native-v2-baseline/examples/node-client"
+        test -s "$directory/perpay.mjs"
+        test -s "$directory/store.mjs"
+        echo "PERPAY_PREVIOUS_V2_DEMO=$directory" >> "$GITHUB_ENV"

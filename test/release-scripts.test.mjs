@@ -484,6 +484,31 @@ test("release builds, scans, verifies, and publishes fixed and latest images", (
   assert.doesNotMatch(checkVersionText, /image tag=.*does not match package\.json/u);
 });
 
+test("CI, release and manual container checks require a pinned Native v2 merchant before testing", () => {
+  const action = "./.github/actions/native-v2-baseline";
+  const { runs } = parse(readFileSync(new URL("../.github/actions/native-v2-baseline/action.yml", import.meta.url), "utf8"));
+  const checkout = runs.steps.find(step => step.uses?.startsWith("actions/checkout@"));
+  assert.match(checkout.with.ref, /^[a-f0-9]{40}$/);
+  assert.equal(checkout.with["persist-credentials"], false);
+  assert.equal(checkout.with["sparse-checkout"], "/examples/node-client/");
+  const prepare = runs.steps.find(step => step.run?.includes("PERPAY_PREVIOUS_V2_DEMO="));
+  assert.ok(prepare.run.includes(checkout.with.path + "/examples/node-client"));
+  assert.match(prepare.run, />> "\$GITHUB_ENV"/);
+  for (const [job, command] of [
+    [parse(ciWorkflowText).jobs.check, "npm run check"],
+    [parse(releaseWorkflowText).jobs.verify, "npm test"],
+    [parse(validationWorkflowText).jobs.validate, "test/client-demo.test.mjs"],
+  ]) {
+    const baseline = job.steps.findIndex(step => step.uses === action);
+    const check = job.steps.findIndex(step => step.run?.includes(command));
+    assert.ok(baseline >= 0 && check > baseline, command);
+    for (const step of [job.steps[baseline], job.steps[check]]) {
+      assert.equal(step.if, undefined);
+      assert.equal(step["continue-on-error"], undefined);
+    }
+  }
+});
+
 test("daily CI keeps bounded Linux checks and complete independent Chromium shards", () => {
   const workflow = parse(ciWorkflowText);
   assert.deepEqual(Object.keys(workflow.jobs), ["check", "ui"]);
