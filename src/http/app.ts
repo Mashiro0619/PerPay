@@ -79,7 +79,7 @@ import {
   type OrderProjection,
   type PublicCheckoutProjection,
 } from "../orders/model.ts";
-import { digestCheckoutToken, isCanonicalCheckoutToken } from "../orders/checkout-token.ts";
+import { isCanonicalCheckoutToken } from "../orders/checkout-token.ts";
 import { OrderError, type OrderService } from "../orders/service.ts";
 import {
   financialDecisionRequestSchema,
@@ -161,7 +161,7 @@ import {
   syncCheckoutThemeInputSchema,
   updateCheckoutThemeInputSchema,
 } from "../checkout-themes/index.ts";
-import { CHECKOUT_ASSET_RULES, isCheckoutAssetKind, isCheckoutAssetVersion } from "../shared/checkout-asset.ts";
+import { CHECKOUT_ASSET_RULES, isCheckoutAssetKind, isCheckoutAssetVersion, type CheckoutAssetKind } from "../shared/checkout-asset.ts";
 import { CollectionCodeRenderError, CollectionCodeSvgCache } from "./web/collection-code.ts";
 import { WEB_ASSET_PATHS, WEB_ASSET_URLS, webAsset } from "./web/assets.ts";
 import { webAssetResponse } from "./web/asset-response.ts";
@@ -356,6 +356,13 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     : null;
   const publicCheckoutBudget = new PublicCheckoutRateLimiter();
   const admitCheckout = publicCheckoutBudget.createAdmissionQueue();
+  const checkoutAdmission: MiddlewareHandler<AppEnvironment> = async (context, next) => {
+    const address = remoteAddress(context, dependencies.config.trustedProxy);
+    if (!await admitCheckout(address)) {
+      throw new HttpApiError(429, "public_checkout_rate_limited", "公开收银台请求过于频繁", 1);
+    }
+    await next();
+  };
   const admitEpay = publicCheckoutBudget.createAdmissionQueue();
   const admitManualCheck = new PublicCheckoutRateLimiter({
     sourceBurst: 5, sourceRequestsPerSecond: 1, globalBurst: 30, globalRequestsPerSecond: 10,
@@ -651,7 +658,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
         "img-src 'self' blob:; font-src 'self'; frame-src 'self'; object-src 'none'; frame-ancestors 'none'; " +
         "base-uri 'none'; form-action 'self'; worker-src 'none'; report-to csp-endpoint",
     );
-    return context.html(adminFrontend.render(dependencies.identity.isInitialized(), publicSystemName(dependencies), dependencies.config.setupTokenEnabled, cspNonce).replace("<html", dependencies.demoMode ? '<html data-perpay-demo="readonly"' : "<html"));
+    return context.html(adminFrontend.render(dependencies.identity.isInitialized(), publicDisplay(dependencies)?.systemName ?? "PerPay", dependencies.config.setupTokenEnabled, cspNonce).replace("<html", dependencies.demoMode ? '<html data-perpay-demo="readonly"' : "<html"));
   };
   app.get("/admin", (context) => context.redirect("/admin/" + new URL(context.req.url).search, 308));
   app.get("/admin/checkout-preview", adminSession, (context) => {
@@ -700,57 +707,43 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       checkout = snapshot.checkout;
       if (checkout.paymentInstructions !== null) requirePaymentEntryReady(dependencies, snapshot.alipayAccountId);
     } catch (error) {
-      if (error instanceof OrderError) {
-        if (error.code === "checkout_not_found") {
-          initialError = {
-            status: 404,
-            code: error.code,
-            message: error.message,
-            retryAfterSeconds: null,
-          };
-          status = 404;
-        } else if (error.code === "order_clock_unavailable") {
-          initialError = {
-            status: 503,
-            code: error.code,
-            message: error.message,
-            retryAfterSeconds: error.retryAfterSeconds ?? null,
-          };
-          status = 503;
-        } else {
-          throw error;
-        }
-      } else if (error instanceof HttpApiError && error.status === 503) {
-        initialError = {
-          status: 503,
-          code: error.code,
-          message: error.message,
-          retryAfterSeconds: error.retryAfterSeconds ?? null,
-        };
+      if (error instanceof OrderError && error.code === "checkout_not_found") {
+        status = 404;
+      } else if (
+        (error instanceof OrderError && error.code === "order_clock_unavailable") ||
+        (error instanceof HttpApiError && error.status === 503)
+      ) {
         status = 503;
       } else {
         throw error;
       }
+      initialError = {
+        status, code: error.code, message: error.message,
+        retryAfterSeconds: status === 503 ? error.retryAfterSeconds ?? null : null,
+      };
+      const scope = currentAuditContext();
+      if (scope) scope.errorCode = error.code;
     }
-    if (initialError) { const auditScope = currentAuditContext(); if (auditScope) auditScope.errorCode = initialError.code; }
     if (status === 200) context.header("cache-control", "private, no-cache");
     if (status === 503 && initialError?.retryAfterSeconds != null) {
       context.header("retry-after", String(initialError.retryAfterSeconds));
     }
+    const serverTime = dependencies.clock?.() ?? Date.now();
+    const display = publicDisplay(dependencies);
     return context.html(renderCheckoutPage({
-        serverTime: dependencies.clock?.() ?? Date.now(),
-        demoMode: dependencies.demoMode ?? false,
-        acceptLanguage,
-        systemName: checkout?.display?.name ?? publicSystemName(dependencies),
-        helpUrl: checkout?.display ? checkout.display.help_url : publicCheckoutHelp(),
-        notFoundDetail: publicCheckoutNotFoundDetail(dependencies),
+      serverTime,
+      demoMode: dependencies.demoMode ?? false,
+      acceptLanguage,
+      systemName: checkout?.display?.name ?? display?.systemName ?? "PerPay",
+      helpUrl: checkout?.display?.help_url ?? null,
+      notFoundDetail: display?.checkoutNotFoundDetail ?? null,
       checkoutToken: token,
       internalReturnUrl: new URL(
         `/api/public/v1/checkouts/${encodeURIComponent(token)}/return`,
         dependencies.config.publicOrigin,
       ).href,
       checkout,
-      showProductName: checkout?.display?.show_product_name ?? checkoutProductNameVisible(),
+      showProductName: checkout?.display?.show_product_name ?? false,
       qrImageUrl: status === 503 || checkout?.paymentInstructions === null || checkout === null
         ? null
         : `/api/public/v1/checkouts/${encodeURIComponent(token)}/qr.svg`,
@@ -759,16 +752,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     }), status);
   });
 
-  app.get("/api/public/v1/checkouts/:token/qr.svg", async (context) => {
-    const sourceAddress = remoteAddress(context, dependencies.config.trustedProxy);
-    if (!await admitCheckout(sourceAddress)) {
-      throw new HttpApiError(
-        429,
-        "public_checkout_rate_limited",
-        "公开收银台请求过于频繁",
-        1,
-      );
-    }
+  app.get("/api/public/v1/checkouts/:token/qr.svg", checkoutAdmission, (context) => {
     const { checkout, alipayAccountId } = publicCheckout(dependencies, context.req.param("token"));
     if (checkout.paymentInstructions === null) {
       throw new HttpApiError(404, "checkout_code_not_found", "收款码不可用");
@@ -797,69 +781,30 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     return context.body(svg);
   });
 
-  app.get("/api/public/v1/checkouts/:token/logo.png", async (context) => {
-    const sourceAddress = remoteAddress(context, dependencies.config.trustedProxy);
-    if (!await admitCheckout(sourceAddress)) {
-      throw new HttpApiError(
-        429,
-        "public_checkout_rate_limited",
-        "公开收银台请求过于频繁",
-        1,
-      );
+  function checkoutImage(context: Context<AppEnvironment>, token: string, kind: CheckoutAssetKind | "logo") {
+    const snapshot = dependencies.orders.publicCheckoutImage(token, kind);
+    captureCheckoutAuditContext(snapshot, dependencies.database);
+    const { image } = snapshot;
+    if (!image) {
+      if (kind === "logo") throw new HttpApiError(404, "checkout_logo_not_found", "商户 Logo 不存在");
+      throw new HttpApiError(404, "checkout_asset_not_found", "收银台素材不存在");
     }
-    const token = context.req.param("token");
-    const logo = dependencies.orders.publicCheckoutLogo(token);
-    captureCheckoutAuditContext(dependencies, token);
-    if (!logo) {
-      throw new HttpApiError(404, "checkout_logo_not_found", "商户 Logo 不存在");
-    }
-    const requestedVersion = context.req.query("v");
-    context.header("content-type", "image/png");
+    const ext = image.mime_type === "image/webp" ? "webp" : "png";
+    context.header("content-type", image.mime_type);
     context.header("x-content-type-options", "nosniff");
     context.header("cross-origin-resource-policy", "same-origin");
-    context.header("content-disposition", "inline; filename=checkout-logo.png");
-    context.header(
-      "cache-control",
-      requestedVersion === logo.version
-        ? "private, max-age=300"
-        : "no-store",
-    );
-    return context.body(Buffer.from(logo.bytes));
-  });
+    context.header("content-disposition", `inline; filename=checkout-${kind}.${ext}`);
+    context.header("cache-control", context.req.query("v") === image.version ? "private, max-age=300" : "no-store");
+    return context.body(Buffer.from(image.content));
+  }
 
-  app.get("/api/public/v1/checkouts/:token/assets/:kind", async (context) => {
-    const sourceAddress = remoteAddress(context, dependencies.config.trustedProxy);
-    if (!await admitCheckout(sourceAddress)) {
-      throw new HttpApiError(
-        429,
-        "public_checkout_rate_limited",
-        "公开收银台请求过于频繁",
-        1,
-      );
-    }
-    const rawKind = context.req.param("kind");
-    if (!isCheckoutAssetKind(rawKind)) {
-      throw new HttpApiError(404, "checkout_asset_not_found", "收银台素材不存在");
-    }
-    const token = context.req.param("token");
-    const asset = dependencies.orders.publicCheckoutAsset(token, rawKind);
-    captureCheckoutAuditContext(dependencies, token);
-    if (!asset) {
-      throw new HttpApiError(404, "checkout_asset_not_found", "收银台素材不存在");
-    }
-    const requestedVersion = context.req.query("v");
-    const ext = asset.mime_type === "image/webp" ? "webp" : "png";
-    context.header("content-type", asset.mime_type);
-    context.header("x-content-type-options", "nosniff");
-    context.header("cross-origin-resource-policy", "same-origin");
-    context.header("content-disposition", `inline; filename=checkout-${rawKind}.${ext}`);
-    context.header(
-      "cache-control",
-      requestedVersion === asset.version
-        ? "private, max-age=300"
-        : "no-store",
-    );
-    return context.body(Buffer.from(asset.content));
+  app.get("/api/public/v1/checkouts/:token/logo.png", checkoutAdmission, context =>
+    checkoutImage(context, context.req.param("token"), "logo"),
+  );
+  app.get("/api/public/v1/checkouts/:token/assets/:kind", checkoutAdmission, context => {
+    const kind = context.req.param("kind");
+    if (!isCheckoutAssetKind(kind)) throw new HttpApiError(404, "checkout_asset_not_found", "收银台素材不存在");
+    return checkoutImage(context, context.req.param("token"), kind);
   });
 
   app.post("/api/admin/v1/setup", async (context) => {
@@ -2452,16 +2397,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     return context.json({data:{...serializePublicCheckout(checkout),...(verification ? {verification} : {})}},pending ? 202 : 200);
   });
 
-  app.get("/api/public/v1/checkouts/:token", async (context) => {
-    const sourceAddress = remoteAddress(context, dependencies.config.trustedProxy);
-    if (!await admitCheckout(sourceAddress)) {
-      throw new HttpApiError(
-        429,
-        "public_checkout_rate_limited",
-        "公开收银台请求过于频繁",
-        1,
-      );
-    }
+  app.get("/api/public/v1/checkouts/:token", checkoutAdmission, (context) => {
     const { checkout, orderId, alipayAccountId } = publicCheckout(dependencies, context.req.param("token"));
     if (checkout.paymentInstructions !== null) requirePaymentEntryReady(dependencies, alipayAccountId);
     const verification = dependencies.checkoutVerification?.(orderId);
@@ -2582,28 +2518,12 @@ function requireFinancialWrite(
   };
 }
 
-function publicCheckoutHelp(): string | null {
-  return null;
-}
-
-function publicSystemName(dependencies: AppDependencies): string {
+function publicDisplay(dependencies: AppDependencies) {
   try {
-    return dependencies.settings?.display().systemName ?? "PerPay";
+    return dependencies.settings?.display();
   } catch {
-    return "PerPay";
+    return undefined;
   }
-}
-
-function publicCheckoutNotFoundDetail(dependencies: AppDependencies): string | null {
-  try {
-    return dependencies.settings?.display().checkoutNotFoundDetail ?? null;
-  } catch {
-    return null;
-  }
-}
-
-function checkoutProductNameVisible(): boolean {
-  return false;
 }
 
 function requireSettingsService(dependencies: AppDependencies): RuntimeSettingsService {
@@ -3149,20 +3069,23 @@ function remoteAddress(
   );
 }
 
-function captureCheckoutAuditContext(dependencies: AppDependencies, token: string): void {
+function captureCheckoutAuditContext(
+  snapshot: { siteId: string; siteName: string | null; orderId: string },
+  imageDatabase?: AppDatabase,
+) {
   const scope = currentAuditContext();
   if (!scope) return;
-  // Pure lookup: audit enrichment must not invoke a lazy expiry or verification path.
-  try {
-    const row = dependencies.database.read(db => db.prepare(`SELECT orders.order_id, orders.api_client_id,
-      json_extract(sites.configuration, '$.name') AS site_name FROM checkout_sessions checkout
-      JOIN payment_orders orders USING(order_id) LEFT JOIN sites ON sites.client_id = orders.api_client_id
-      WHERE checkout.token_digest = ?`).get(digestCheckoutToken(token)));
-    if (row) {
-      scope.siteId = String(row.api_client_id); scope.siteName = typeof row.site_name === "string" ? row.site_name : null;
-      scope.subjectType = "order"; scope.subjectId = String(row.order_id);
-    }
-  } catch { /* A failed metadata lookup does not change a checkout result. */ }
+  let name = snapshot.siteName;
+  if (imageDatabase && name === null) {
+    // An image lookup without a site service can still identify its historical owner.
+    try {
+      name = imageDatabase.read(db => auditSiteContext(db, snapshot.siteId).siteName ?? null);
+    } catch { return; }
+  }
+  scope.siteId = snapshot.siteId;
+  scope.siteName = name;
+  scope.subjectType = "order";
+  scope.subjectId = snapshot.orderId;
 }
 
 function currentLedgerHealth(
@@ -4283,13 +4206,7 @@ function administratorEndpoint(context: Context<AppEnvironment>, suffix: string)
 function publicCheckout(dependencies: AppDependencies, token: string) {
   const snapshot = dependencies.orders.publicCheckoutContext(token);
   const { checkout, orderId } = snapshot;
-  const scope = currentAuditContext();
-  if (scope) {
-    scope.siteId = snapshot.siteId;
-    scope.siteName = snapshot.siteName;
-    scope.subjectType = "order";
-    scope.subjectId = orderId;
-  }
+  captureCheckoutAuditContext(snapshot);
   if (!checkout.returnUrl) return snapshot;
   if (!dependencies.database.read(connection => readEpayOrder(connection, orderId))) return snapshot;
   const returnUrl = new URL(

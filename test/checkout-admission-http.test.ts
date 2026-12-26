@@ -26,10 +26,12 @@ describe("checkout page admission", () => {
         const lookup = t.mock.method(services.orders, "publicCheckoutContext");
         assert.ok(checkoutFrontend);
         const render = t.mock.method(checkoutFrontend, "render");
-        const request = (token: string, address = "192.0.2.1", forwarded = address) => app.request(
-          `/checkout/${token}`, { headers: { "x-forwarded-for": forwarded } },
+        const requestPath = (path: string, address = "192.0.2.1", forwarded = address) => app.request(
+          path, { headers: { "x-forwarded-for": forwarded } },
           { incoming: { socket: { remoteAddress: proxied ? "127.0.0.1" : address, remotePort: 12345, remoteFamily: "IPv4" } } },
         );
+        const request = (token: string, address?: string, forwarded?: string) =>
+          requestPath(`/checkout/${token}`, address, forwarded);
         const canonical = `pct1_${Buffer.alloc(32, 23).toString("base64url")}`;
         assert.equal((await request(canonical)).status, 404);
         assert.equal(lookup.mock.callCount(), 1);
@@ -63,6 +65,14 @@ describe("checkout page admission", () => {
           assert.ok(deniedNonce);
           assert.ok(denied.headers.get("content-security-policy")?.includes(`'nonce-${deniedNonce}'`));
           assert.notEqual(deniedNonce, nonce);
+        }
+        for (const suffix of ["", "/qr.svg", "/logo.png", "/assets/banner", "/assets/unknown"]) {
+          const denied = await requestPath(`/api/public/v1/checkouts/${canonical}${suffix}`);
+          assert.equal(denied.status, 429, suffix);
+          assert.equal(denied.headers.get("retry-after"), "1");
+          assert.equal(denied.headers.get("cache-control"), "no-store");
+          const { error } = await denied.json() as { error: { code: string } };
+          assert.equal(error.code, "public_checkout_rate_limited");
         }
         assert.equal((await request("bad", "192.0.2.2")).status, 404);
         assert.equal((await request("bad", "192.0.2.1", proxied ? "malformed" : "192.0.2.3")).status, proxied ? 400 : 429);

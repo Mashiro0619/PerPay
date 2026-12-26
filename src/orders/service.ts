@@ -3,7 +3,7 @@ import { decodeVerifiedCheckoutLogoPng } from "../sites/checkout-logo.ts";
 import { siteDisplayToPublic } from "../shared/checkout-display.ts";
 import { checkoutLogoVersion } from "../shared/checkout-logo.ts";
 import { type CheckoutAssetKind } from "../shared/checkout-asset.ts";
-import { CheckoutThemeStore, type CheckoutAssetRecord } from "../checkout-themes/index.ts";
+import { CheckoutThemeStore } from "../checkout-themes/index.ts";
 import type { EpayOrderCreation } from "../epay/order.ts";
 import type { AlipayAccountSnapshot } from "../alipay-accounts/model.ts";
 import { collectionCandidates } from "./account-allocation.ts";
@@ -374,14 +374,24 @@ export class OrderService {
     return this.publicCheckoutContext(token).checkout;
   }
 
-  /** One verified snapshot per read. Only checkout may be sent to the payer. */
-  publicCheckoutContext(token: string) {
+  #readCheckout(token: string) {
     if (!isCanonicalCheckoutToken(token)) throw checkoutNotFound();
     const aggregate = this.#runStoreOperation(() =>
       this.#store.publicCheckoutByTokenDigest(digestCheckoutToken(token)),
     );
     if (!aggregate) throw checkoutNotFound();
     const site = this.#sites?.get(aggregate.order.apiClientId);
+    const identity = {
+      orderId: aggregate.order.orderId,
+      siteId: aggregate.order.apiClientId,
+      siteName: site?.configuration.name ?? null,
+    };
+    return { aggregate, site, identity };
+  }
+
+  /** One verified snapshot per read. Only checkout may be sent to the payer. */
+  publicCheckoutContext(token: string) {
+    const { aggregate, site, identity } = this.#readCheckout(token);
     if (this.#sites && !site) throw new Error("checkout website configuration is missing");
     const assetVersions = site
       ? this.#themes.resolveSiteAssetVersions(
@@ -407,45 +417,17 @@ export class OrderService {
           : null,
       ...orderState(aggregate.order),
     };
-    return {
-      checkout,
-      orderId: aggregate.order.orderId,
-      alipayAccountId: aggregate.order.alipayAccountId,
-      siteId: aggregate.order.apiClientId,
-      siteName: site?.configuration.name ?? null,
-    };
+    return { checkout, ...identity, alipayAccountId: aggregate.order.alipayAccountId };
   }
 
-  publicCheckoutLogo(token: string): { readonly version: string; readonly bytes: Uint8Array } | null {
-    if (!isCanonicalCheckoutToken(token)) throw checkoutNotFound();
-    const aggregate = this.#runStoreOperation(() =>
-      this.#store.publicCheckoutByTokenDigest(digestCheckoutToken(token)),
-    );
-    if (!aggregate) throw checkoutNotFound();
-    const site = this.#sites?.get(aggregate.order.apiClientId);
-    const logoBase64 = site?.configuration.policy.display.checkout_logo_png_base64 ?? null;
-    if (!logoBase64) return null;
-    const bytes = decodeVerifiedCheckoutLogoPng(logoBase64);
-    if (!bytes) return null;
-    return {
-      version: checkoutLogoVersion(logoBase64),
-      bytes,
-    };
-  }
-
-  publicCheckoutAsset(token: string, kind: CheckoutAssetKind): CheckoutAssetRecord | null {
-    if (!isCanonicalCheckoutToken(token)) throw checkoutNotFound();
-    const aggregate = this.#runStoreOperation(() =>
-      this.#store.publicCheckoutByTokenDigest(digestCheckoutToken(token)),
-    );
-    if (!aggregate) throw checkoutNotFound();
-    const site = this.#sites?.get(aggregate.order.apiClientId);
-    if (!site) return null;
-    return this.#themes.resolveSiteAsset(
-      site.clientId,
-      site.configuration.policy.display.checkout_theme_id,
-      kind,
-    );
+  publicCheckoutImage(token: string, kind: CheckoutAssetKind | "logo") {
+    const { site, identity } = this.#readCheckout(token);
+    if (!site) return { ...identity, image: null };
+    const display = site.configuration.policy.display;
+    const image = kind === "logo"
+      ? checkoutLogo(display.checkout_logo_png_base64)
+      : this.#themes.resolveSiteAsset(site.clientId, display.checkout_theme_id, kind);
+    return { ...identity, image };
   }
 
   #projectOrder(aggregate: StoredOrderAggregate): OrderProjection {
@@ -626,6 +608,12 @@ function returnUrlOrderError(code: ReturnUrlErrorCode): OrderError {
     case "return_url_not_allowed":
       return new OrderError(code, "return_url 必须位于后台配置允许的 HTTPS origin");
   }
+}
+
+function checkoutLogo(base64: string | null) {
+  if (!base64) return null;
+  const content = decodeVerifiedCheckoutLogoPng(base64);
+  return content ? { content, version: checkoutLogoVersion(base64), mime_type: "image/png" } : null;
 }
 
 function orderState(order: PaymentOrder): OrderStateProjection {
