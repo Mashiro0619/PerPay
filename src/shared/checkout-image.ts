@@ -31,22 +31,6 @@ export function readFourCC(bytes: Uint8Array, offset: number): string {
   return String.fromCharCode(bytes[offset]!, bytes[offset + 1]!, bytes[offset + 2]!, bytes[offset + 3]!);
 }
 
-// Versions use the original Base64 characters for logos, and raw byte values for assets.
-export function imageVersion(value: string | Uint8Array): string {
-  let h1 = 0x811c9dc5;
-  let h2 = 0x050c5d1f;
-  for (let i = 0; i < value.length; i += 1) {
-    const code = typeof value === "string" ? value.charCodeAt(i) : value[i]!;
-    h1 = Math.imul(h1 ^ code, 0x01000193) >>> 0;
-    h2 = Math.imul(h2 ^ code ^ ((i + 1) & 0xff), 0x01000193) >>> 0;
-  }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 0x85ebca6b) >>> 0;
-  h1 = (h1 ^ (h1 >>> 13)) >>> 0;
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 0xc2b2ae35) >>> 0;
-  h2 = (h2 ^ (h2 >>> 13)) >>> 0;
-  return h1.toString(16).padStart(8, "0") + (h2 >>> 16).toString(16).padStart(4, "0");
-}
-
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 const BIT_DEPTHS: Readonly<Record<number, readonly number[]>> = {
   0: [1, 2, 4, 8, 16],

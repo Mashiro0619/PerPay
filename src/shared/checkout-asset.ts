@@ -1,6 +1,5 @@
 import {
   fitsImageSize,
-  imageVersion,
   parseStaticPng,
   readFourCC,
   type ImageLimits,
@@ -65,15 +64,6 @@ export function isCheckoutAssetKind(value: unknown): value is CheckoutAssetKind 
   return (
     typeof value === "string" &&
     (CHECKOUT_ASSET_KINDS as readonly string[]).includes(value)
-  );
-}
-
-export function isCheckoutAssetOwnerType(
-  value: unknown,
-): value is CheckoutAssetOwnerType {
-  return (
-    typeof value === "string" &&
-    (CHECKOUT_ASSET_OWNER_TYPES as readonly string[]).includes(value)
   );
 }
 
@@ -201,8 +191,4 @@ export function parseCheckoutAssetBytes(
     return parseStaticWebpBytes(bytes, rule);
   }
   return null;
-}
-
-export function checkoutAssetVersionFromBytes(bytes: Uint8Array): string {
-  return imageVersion(bytes);
 }
