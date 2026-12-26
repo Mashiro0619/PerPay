@@ -91,20 +91,16 @@ function renderOrders(orders, origin) {
 
     const moneyRow = element('div', '', 'order-money');
     if (snapshot) {
-      if (epay) {
-        moneyRow.append(element('p', '应付以收银台为准', 'order-amount is-note'));
-      } else {
-        const received = snapshot.received_amount_cents != null;
-        const amount = element('p', '', 'order-amount');
-        amount.append(
-          element('span', received ? '实收 ' : '应付 ', 'order-amount-label'),
-          element('strong', money(snapshot.received_amount_cents ?? snapshot.payable_amount_cents), 'order-amount-value'),
-        );
-        moneyRow.append(amount);
-        if (received) moneyRow.append(element('p', '应付 ' + money(snapshot.payable_amount_cents), 'order-amount-sub'));
-      }
+      const received = !epay && snapshot.received_amount_cents != null;
+      const amount = element('p', '', 'order-amount');
+      amount.append(
+        element('span', epay ? '原价 ' : received ? '实收 ' : '应付 ', 'order-amount-label'),
+        element('strong', money(epay ? order.amount_cents : snapshot.received_amount_cents ?? snapshot.payable_amount_cents), 'order-amount-value'),
+      );
+      moneyRow.append(amount);
+      if (received) moneyRow.append(element('p', '应付 ' + money(snapshot.payable_amount_cents), 'order-amount-sub'));
     }
-    moneyRow.append(element('p', '原价 ' + money(order.amount_cents), 'order-amount-sub'));
+    if (!epay) moneyRow.append(element('p', '原价 ' + money(order.amount_cents), 'order-amount-sub'));
     item.append(moneyRow);
 
     const meta = element('div', '', 'order-meta');
@@ -179,7 +175,7 @@ async function refresh(revealOrder) {
     (ready ? ' · 身份验证通过' : '');
   document.querySelector('#note-label').textContent = epay ? '备注（可选，仅本机）' : '订单备注（可选，发送给 PerPay）';
   document.querySelector('#notification-hint').textContent = epay
-    ? '回调地址已填，请用业务订单验证通知能否送达。'
+    ? '易支付返回订单原价。实收金额请在 PerPay 后台核对。'
     : ready?.notifications === false ? '请配置回调域名和通知密钥，并开启回调通知。'
     : ready?.notifications ? '回调已启用。收到付款通知并验签后，订单状态自动更新。'
     : '收到付款通知并验签后，订单状态自动更新。';
