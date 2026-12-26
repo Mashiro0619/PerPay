@@ -63,6 +63,14 @@ describe("administrator IP allowlist", () => {
       false,
     );
   });
+  it("checks for gaps and overlaps across native and mapped IPv4 ranges", () => {
+    const partial = ["224.0.0.0/3", "::ffff:128.0.0.0/98", "0.0.0.0/1", "10.0.0.0/8"];
+    const policy = createAdminAccessPolicy(partial);
+    assert.equal(policy.isTrusted("::ffff:192.0.2.1"), false);
+    assert.equal(policy.isTrusted("128.0.0.1"), true);
+    assert.throws(() => createAdminAccessPolicy([...partial, "192.0.0.0/3"]), /entire IPv4 space/);
+  });
+
   it("never reuses a cached allowlist for a malformed entry containing its separator", () => {
     const cidrs = ["192.0.2.10", "192.0.2.20"];
     const malformed = { enabled: true, cidrs: [cidrs.join("\0")] };

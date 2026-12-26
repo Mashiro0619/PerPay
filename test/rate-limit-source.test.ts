@@ -8,6 +8,7 @@ describe("shared rate-limit source keys", () => {
     for (const address of ["2001:db8:1:2::1", "2001:0DB8:0001:0002:0000:0000:0000:ffff", "2001:db8:1:2:abcd:1234:5678:90ab"]) {
       assert.equal(aggregateRateLimitSource(address), "2001:db8:1:2::/64");
     }
+    assert.equal(aggregateRateLimitSource("2001:db8:1:2::192.0.2.5"), "2001:db8:1:2::/64");
     assert.notEqual(aggregateRateLimitSource("2001:db8:1:3::1"), "2001:db8:1:2::/64");
   });
 
