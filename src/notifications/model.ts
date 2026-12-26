@@ -374,46 +374,25 @@ export function verifyWebhookSignature(
   } catch { return false; }
 }
 
+type ResponseDecoder = (body: Uint8Array, options: { maxOutputLength: number }) => Buffer;
+const responseDecoders = new Map<string, ResponseDecoder>([
+  ["gzip", gunzipSync],
+  ["x-gzip", gunzipSync],
+  ["deflate", inflateSync],
+  ["br", brotliDecompressSync],
+  ["zstd", zstdDecompressSync],
+]);
+
 export function decodeWebhookResponseBody(
   body: Uint8Array,
   contentEncoding: string | null,
 ): { readonly ok: boolean; readonly body: Buffer } {
-  if (contentEncoding === null) {
-    return { ok: true, body: Buffer.from(body) };
-  }
-  const normalized = contentEncoding.trim().toLowerCase();
-  if (normalized.length === 0 || normalized.includes(",")) {
-    return { ok: false, body: Buffer.alloc(0) };
-  }
-  if (normalized === "identity") {
-    return { ok: true, body: Buffer.from(body) };
-  }
+  const encoding = contentEncoding === null ? "identity" : contentEncoding.trim().toLowerCase();
+  if (encoding === "identity") return { ok: true, body: Buffer.from(body) };
+  const decode = responseDecoders.get(encoding);
+  if (!decode) return { ok: false, body: Buffer.alloc(0) };
   try {
-    switch (normalized) {
-      case "gzip":
-      case "x-gzip":
-        return {
-          ok: true,
-          body: gunzipSync(body, { maxOutputLength: MAX_WEBHOOK_RESPONSE_BYTES }),
-        };
-      case "deflate":
-        return {
-          ok: true,
-          body: inflateSync(body, { maxOutputLength: MAX_WEBHOOK_RESPONSE_BYTES }),
-        };
-      case "br":
-        return {
-          ok: true,
-          body: brotliDecompressSync(body, { maxOutputLength: MAX_WEBHOOK_RESPONSE_BYTES }),
-        };
-      case "zstd":
-        return {
-          ok: true,
-          body: zstdDecompressSync(body, { maxOutputLength: MAX_WEBHOOK_RESPONSE_BYTES }),
-        };
-      default:
-        return { ok: false, body: Buffer.alloc(0) };
-    }
+    return { ok: true, body: decode(body, { maxOutputLength: MAX_WEBHOOK_RESPONSE_BYTES }) };
   } catch {
     return { ok: false, body: Buffer.alloc(0) };
   }
@@ -427,90 +406,32 @@ const RFC850_DATE_PATTERN =
 const ASCTIME_DATE_PATTERN =
   /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) ( \d|\d{2}) (\d{2}):(\d{2}):(\d{2}) (\d{4})$/;
 
-const HTTP_MONTH_INDEX: Readonly<Record<string, number>> = {
-  Jan: 0,
-  Feb: 1,
-  Mar: 2,
-  Apr: 3,
-  May: 4,
-  Jun: 5,
-  Jul: 6,
-  Aug: 7,
-  Sep: 8,
-  Oct: 9,
-  Nov: 10,
-  Dec: 11,
-};
+const HTTP_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 function parseHttpDateMilliseconds(value: string, now: number): number | null {
-  let year: number;
-  let monthName: string;
-  let day: number;
-  let hour: number;
-  let minute: number;
-  let second: number;
-
-  const imf = IMF_FIXDATE_PATTERN.exec(value);
-  if (imf) {
-    day = Number(imf[1]);
-    monthName = imf[2]!;
-    year = Number(imf[3]);
-    hour = Number(imf[4]);
-    minute = Number(imf[5]);
-    second = Number(imf[6]);
-  } else {
-    const rfc850 = RFC850_DATE_PATTERN.exec(value);
-    if (rfc850) {
-      day = Number(rfc850[1]);
-      monthName = rfc850[2]!;
-      const twoDigitYear = Number(rfc850[3]);
-      const nowYear = new Date(now).getUTCFullYear();
-      year = Math.floor(nowYear / 100) * 100 + twoDigitYear;
-      if (year > nowYear + 50) {
-        year -= 100;
-      } else if (year + 100 <= nowYear + 50) {
-        year += 100;
-      }
-      hour = Number(rfc850[4]);
-      minute = Number(rfc850[5]);
-      second = Number(rfc850[6]);
-    } else {
-      const asctime = ASCTIME_DATE_PATTERN.exec(value);
-      if (!asctime) return null;
-      monthName = asctime[1]!;
-      day = Number(asctime[2]);
-      hour = Number(asctime[3]);
-      minute = Number(asctime[4]);
-      second = Number(asctime[5]);
-      year = Number(asctime[6]);
-    }
+  const standard = IMF_FIXDATE_PATTERN.exec(value) ?? RFC850_DATE_PATTERN.exec(value);
+  const parts = standard ?? ASCTIME_DATE_PATTERN.exec(value);
+  if (!parts) return null;
+  const yearText = parts[standard ? 3 : 6]!;
+  let year = Number(yearText);
+  if (yearText.length === 2) {
+    // RFC 850 selects the most recent matching year no more than 50 years ahead.
+    const latest = new Date(now).getUTCFullYear() + 50;
+    year += 100 * Math.floor((latest - year) / 100);
   }
-
-  const month = HTTP_MONTH_INDEX[monthName];
-  if (
-    month === undefined ||
-    day < 1 ||
-    day > 31 ||
-    hour > 23 ||
-    minute > 59 ||
-    second > 59
-  ) {
-    return null;
-  }
+  const month = HTTP_MONTHS.indexOf(parts[standard ? 2 : 1]!);
+  const day = Number(parts[standard ? 1 : 2]);
+  const hour = Number(parts[standard ? 4 : 3]);
+  const minute = Number(parts[standard ? 5 : 4]);
+  const second = Number(parts[standard ? 6 : 5]);
+  if (month < 0 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) return null;
   const timestamp = Date.UTC(year, month, day, hour, minute, second);
   if (!Number.isFinite(timestamp)) return null;
   const check = new Date(timestamp);
-  if (
-    check.getUTCFullYear() !== year ||
-    check.getUTCMonth() !== month ||
-    check.getUTCDate() !== day ||
-    check.getUTCHours() !== hour ||
-    check.getUTCMinutes() !== minute ||
-    check.getUTCSeconds() !== second
-  ) {
-    return null;
-  }
-  return timestamp;
+  // Reject normalized invalid dates (including the special handling of years 0–99 by Date.UTC).
+  return check.getUTCFullYear() === year && check.getUTCMonth() === month && check.getUTCDate() === day
+    && check.getUTCHours() === hour && check.getUTCMinutes() === minute && check.getUTCSeconds() === second
+    ? timestamp : null;
 }
 
 export function parseRetryAfterMilliseconds(

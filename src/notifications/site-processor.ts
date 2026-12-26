@@ -4,7 +4,7 @@ import { assessWebhookAck, prepareWebhookTarget, webhookHeaders, webhookSigningK
 import type { SiteSnapshot } from "../sites/model.ts";
 import { SiteError, type SiteStore } from "../sites/store.ts";
 import type { WebhookDelivery } from "./model.ts";
-import { WebhookDeliveryService, webhookLeaseMilliseconds, type WebhookProcessResult } from "./service.ts";
+import { WebhookDeliveryService, idleWebhookResult, webhookLeaseMilliseconds, type WebhookProcessResult } from "./service.ts";
 import { WebhookStoreError, type ClaimDeliveryForRetryInput, type WebhookStore } from "./store.ts";
 import { NodeWebhookTransport, WebhookTransportError, type WebhookTransport } from "./transport.ts";
 import type { ActivityRecorder } from "../audit/activity.ts";
@@ -93,12 +93,12 @@ export class SiteWebhookProcessor {
   }
 
   async processOne(signal?: AbortSignal): Promise<WebhookProcessResult> {
-    if (signal?.aborted || this.#busy.size >= this.concurrency) return idle();
+    if (signal?.aborted || this.#busy.size >= this.concurrency) return idleWebhookResult();
     const visited = new Set<string>();
     while (true) {
-      if (signal?.aborted || this.#busy.size >= this.concurrency) return idle();
+      if (signal?.aborted || this.#busy.size >= this.concurrency) return idleWebhookResult();
       const clientId = this.#sites.nextNotificationSite(this.#lastClientId, this.#clock(), this.#busy);
-      if (!clientId || visited.has(clientId)) return idle();
+      if (!clientId || visited.has(clientId)) return idleWebhookResult();
       visited.add(clientId);
       this.#lastClientId = clientId;
       const site = this.#sites.get(clientId);
@@ -247,7 +247,4 @@ export class SiteWebhookProcessor {
       clock: this.#clock,
     });
   }
-}
-function idle(): WebhookProcessResult {
-  return { processed: false, deliveryId: null, status: null, outcome: null, errorCode: null };
 }
