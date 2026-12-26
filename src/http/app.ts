@@ -25,6 +25,9 @@ import { HealthProbeCache } from "../infrastructure/health-probe-cache.ts";
 import type { CheckoutVerification } from "../shared/checkout-verification.ts";
 import type { LedgerManualScanRequest, LedgerManualScanStatus } from "../runtime/ledger-manual-scan.ts";
 import { adminAccessInputSchema, readAdminAccess, createAdminAccessPolicy } from "../settings/admin-access.ts";
+import {
+  serializeAdminOrderSummary, serializeOrder, serializeOrderProduct, serializePublicCheckout,
+} from "./order-view.ts";
 import { exportOrders, orderExportSchema } from "./order-export.ts";
 import { adminOrderIdentities, type OrderIdentitySummary } from "./admin-order-summary.ts";
 import { loadReconciliationIssueContexts, type ReconciliationIssueContext } from "./reconciliation-issue-context.ts";
@@ -73,7 +76,6 @@ import {
   createOrderRequestSchema,
   merchantOrderNumberSchema,
   type AdminOrderDetailProjection,
-  type AdminOrderSummaryProjection,
   type OrderProjection,
   type PublicCheckoutProjection,
 } from "../orders/model.ts";
@@ -3648,37 +3650,6 @@ function orderNotFoundHttpError(): HttpApiError {
   return new HttpApiError(404, "order_not_found", "订单不存在");
 }
 
-function serializeAdminOrderSummary(order: AdminOrderSummaryProjection) {
-  return {
-    order_id: order.orderId,
-    api_client_id: order.apiClientId,
-    alipay_account_id: order.alipayAccountId,
-    alipay_account_name: order.alipayAccountName,
-    provider_account_key: order.providerAccountKey,
-    merchant_order_no: order.merchantOrderNo,
-    requested_amount_cents: order.requestedAmountCents,
-    payable_amount_cents: order.payableAmountCents,
-    received_amount_cents: order.receivedAmountCents,
-    currency: order.currency,
-    product_name: order.productName,
-    checkout: {
-      status: order.checkout.status,
-      expires_at: new Date(order.checkout.expiresAt).toISOString(),
-      closed_at: nullableIsoTime(order.checkout.closedAt),
-    },
-    payment: {
-      status: order.payment.status,
-      basis: order.payment.basis,
-      received_amount_cents: order.payment.receivedAmountCents,
-    },
-    refund: { status: order.refund.status },
-    eligible_from: new Date(order.eligibleFrom).toISOString(),
-    created_at: new Date(order.createdAt).toISOString(),
-    updated_at: new Date(order.updatedAt).toISOString(),
-    version: order.version,
-  };
-}
-
 function serializeAdminWorkItem(item: AdminWorkItem) {
   const common = {
     type: item.kind,
@@ -3751,44 +3722,6 @@ function serializeAdminOrderDetail(order: AdminOrderDetailProjection, database: 
       details: parseStrictJson(Buffer.from(event.detailsJson, "utf8")),
     })),
     reconciliation: financialContext,
-  };
-}
-
-function serializeOrder(order: OrderProjection, publicOrigin: string) {
-  return {
-    order_id: order.orderId,
-    merchant_order_no: order.merchantOrderNo,
-    requested_amount_cents: order.requestedAmountCents,
-    payable_amount_cents: order.payableAmountCents,
-    received_amount_cents: order.receivedAmountCents,
-    currency: order.currency,
-    product_name: order.productName,
-    note: order.note,
-    return_url: order.returnUrl,
-    checkout: {
-      status: order.checkout.status,
-      token: order.checkoutToken,
-      state_url: new URL(
-        `/api/public/v1/checkouts/${encodeURIComponent(order.checkoutToken)}`,
-        publicOrigin,
-      ).toString(),
-      checkout_url: new URL(
-        `/checkout/${encodeURIComponent(order.checkoutToken)}`,
-        publicOrigin,
-      ).toString(),
-      expires_at: new Date(order.checkout.expiresAt).toISOString(),
-      closed_at: nullableIsoTime(order.checkout.closedAt),
-    },
-    payment: {
-      status: order.payment.status,
-      basis: order.payment.basis,
-      received_amount_cents: order.payment.receivedAmountCents,
-    },
-    refund: { status: order.refund.status },
-    notification: { notify_url: order.notification.notifyUrl },
-    created_at: new Date(order.createdAt).toISOString(),
-    updated_at: new Date(order.updatedAt).toISOString(),
-    version: order.version,
   };
 }
 
@@ -3943,36 +3876,6 @@ function serializeWebhookAttempt(attempt: WebhookAttempt, delegated = false) {
   };
 }
 
-function serializePublicCheckout(checkout: PublicCheckoutProjection) {
-  return {
-    ...(checkout.display ? { display: checkout.display } : {}),
-    merchant_order_no: checkout.merchantOrderNo,
-    requested_amount_cents: checkout.requestedAmountCents,
-    currency: checkout.currency,
-    product_name: checkout.productName,
-    return_url: checkout.returnUrl,
-    payment_instructions:
-      checkout.paymentInstructions === null
-        ? null
-        : {
-            payable_amount_cents: checkout.paymentInstructions.payableAmountCents,
-            currency: checkout.paymentInstructions.currency,
-            collection_code_payload: checkout.paymentInstructions.collectionCodePayload,
-          },
-    checkout: {
-      status: checkout.checkout.status,
-      expires_at: new Date(checkout.checkout.expiresAt).toISOString(),
-      closed_at: nullableIsoTime(checkout.checkout.closedAt),
-    },
-    payment: {
-      status: checkout.payment.status,
-      basis: checkout.payment.basis,
-      received_amount_cents: checkout.payment.receivedAmountCents,
-    },
-    refund: { status: checkout.refund.status },
-  };
-}
-
 function serializeCandidate(candidate: MatchCandidate) {
   return {
     candidate_id: candidate.candidateId,
@@ -4049,12 +3952,7 @@ function serializeReconciliationOrder(order: ReconciliationOrderProjection, iden
     order_id: order.orderId,
     api_client_id: identity.api_client_id,
     site_name: identity.site_name,
-    merchant_order_no: order.merchantOrderNo,
-    requested_amount_cents: order.requestedAmountCents,
-    payable_amount_cents: order.payableAmountCents,
-    received_amount_cents: order.receivedAmountCents,
-    currency: order.currency,
-    product_name: order.productName,
+    ...serializeOrderProduct(order),
     note: order.note,
     checkout_status: order.checkoutStatus,
     payment_status: order.paymentStatus,

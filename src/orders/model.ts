@@ -248,8 +248,13 @@ export interface PublicPaymentInstructions {
   readonly collectionCodePayload: string;
 }
 
-/** Authenticated order data, including the deterministically reconstructed checkout reference. */
-export interface OrderProjection {
+export interface OrderStateProjection {
+  readonly checkout: CheckoutStateProjection;
+  readonly payment: PaymentStateProjection;
+  readonly refund: RefundStateProjection;
+}
+
+interface OrderSummaryProjection extends OrderStateProjection {
   readonly orderId: string;
   readonly merchantOrderNo: string;
   readonly requestedAmountCents: number;
@@ -257,18 +262,19 @@ export interface OrderProjection {
   readonly receivedAmountCents: number | null;
   readonly currency: Currency;
   readonly productName: string;
-  readonly note: string | null;
-  readonly returnUrl: string | null;
-  readonly checkoutToken: string;
-  readonly checkout: CheckoutStateProjection;
-  readonly payment: PaymentStateProjection;
-  readonly refund: RefundStateProjection;
-  readonly notification: {
-    readonly notifyUrl: string | null;
-  };
   readonly createdAt: number;
   readonly updatedAt: number;
   readonly version: number;
+}
+
+/** Authenticated order data, including the deterministically reconstructed checkout reference. */
+export interface OrderProjection extends OrderSummaryProjection {
+  readonly note: string | null;
+  readonly returnUrl: string | null;
+  readonly checkoutToken: string;
+  readonly notification: {
+    readonly notifyUrl: string | null;
+  };
 }
 
 export interface AdminOrderCursor {
@@ -286,25 +292,12 @@ export interface AdminOrderFilters {
 }
 
 /** Administrator order data deliberately excludes checkout credentials and request digests. */
-export interface AdminOrderSummaryProjection {
-  readonly orderId: string;
+export interface AdminOrderSummaryProjection extends OrderSummaryProjection {
   readonly apiClientId: string;
   readonly alipayAccountId: string;
   readonly alipayAccountName: string | null;
   readonly providerAccountKey: string;
-  readonly merchantOrderNo: string;
-  readonly requestedAmountCents: number;
-  readonly payableAmountCents: number;
-  readonly receivedAmountCents: number | null;
-  readonly currency: Currency;
-  readonly productName: string;
-  readonly checkout: CheckoutStateProjection;
-  readonly payment: PaymentStateProjection;
-  readonly refund: RefundStateProjection;
   readonly eligibleFrom: number;
-  readonly createdAt: number;
-  readonly updatedAt: number;
-  readonly version: number;
 }
 
 export type OrderEventType =
@@ -339,7 +332,7 @@ export interface AdminOrderPageProjection {
 }
 
 /** Public checkout data selected by a high-entropy token; it intentionally contains no token or internal IDs. */
-export interface PublicCheckoutProjection {
+export interface PublicCheckoutProjection extends OrderStateProjection {
   readonly display?: PublicCheckoutDisplay;
   readonly merchantOrderNo: string;
   readonly requestedAmountCents: number;
@@ -347,9 +340,6 @@ export interface PublicCheckoutProjection {
   readonly productName: string;
   readonly returnUrl: string | null;
   readonly paymentInstructions: PublicPaymentInstructions | null;
-  readonly checkout: CheckoutStateProjection;
-  readonly payment: PaymentStateProjection;
-  readonly refund: RefundStateProjection;
 }
 
 /**

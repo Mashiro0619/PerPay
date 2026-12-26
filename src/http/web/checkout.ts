@@ -13,6 +13,7 @@ import {
   parseAcceptLanguage,
   resolveCheckoutLocale,
 } from "../../shared/checkout-i18n.ts";
+import { serializeOrderState } from "../order-view.ts";
 import type { PublicCheckoutProjection } from "../../orders/model.ts";
 import { WEB_ASSET_URLS } from "./assets.ts";
 import { checkoutFrontend } from "./checkout-frontend.ts";
@@ -153,20 +154,7 @@ export function renderCheckoutPage(input: CheckoutPageInput): string {
                 currency: order.paymentInstructions.currency,
               }
             : null,
-          checkout: {
-            status: order.checkout.status,
-            expires_at: new Date(order.checkout.expiresAt).toISOString(),
-            closed_at:
-              order.checkout.closedAt === null
-                ? null
-                : new Date(order.checkout.closedAt).toISOString(),
-          },
-          payment: {
-            status: order.payment.status,
-            basis: order.payment.basis,
-            received_amount_cents: order.payment.receivedAmountCents,
-          },
-          refund: { status: order.refund.status },
+          ...serializeOrderState(order),
         }
       : null,
   };

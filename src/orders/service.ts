@@ -46,6 +46,8 @@ import {
   type AdminOrderSummaryProjection,
   type CreateOrderRequest,
   type OrderProjection,
+  type OrderStateProjection,
+  type PaymentOrder,
   type PublicCheckoutProjection,
 } from "./model.ts";
 
@@ -403,9 +405,7 @@ export class OrderService {
               collectionCodePayload: aggregate.collectionProfile.codePayload,
             }
           : null,
-      checkout: checkoutProjection(aggregate),
-      payment: paymentProjection(aggregate),
-      refund: { status: aggregate.order.refundStatus },
+      ...orderState(aggregate.order),
     };
     return {
       checkout,
@@ -450,25 +450,11 @@ export class OrderService {
 
   #projectOrder(aggregate: StoredOrderAggregate): OrderProjection {
     return {
-      orderId: aggregate.order.orderId,
-      merchantOrderNo: aggregate.order.merchantOrderNo,
-      requestedAmountCents: aggregate.order.requestedAmountCents,
-      payableAmountCents: aggregate.order.payableAmountCents,
-      receivedAmountCents: aggregate.order.receivedAmountCents,
-      currency: aggregate.order.currency,
-      productName: aggregate.order.productName,
+      ...orderSummary(aggregate.order),
       returnUrl: aggregate.order.returnUrl,
       note: aggregate.order.note,
       checkoutToken: aggregate.checkoutToken,
-      checkout: checkoutProjection(aggregate),
-      payment: paymentProjection(aggregate),
-      refund: { status: aggregate.order.refundStatus },
-      notification: {
-        notifyUrl: aggregate.webhookTarget?.targetUrl ?? null,
-      },
-      createdAt: aggregate.order.createdAt,
-      updatedAt: aggregate.order.updatedAt,
-      version: aggregate.order.version,
+      notification: { notifyUrl: aggregate.webhookTarget?.targetUrl ?? null },
     };
   }
 
@@ -480,31 +466,16 @@ export class OrderService {
 
   #projectAdminOrder(
     aggregate: StoredAdminOrder,
-    accountNames?: ReadonlyMap<string, string> | null,
+    names = this.#accountNameMap(),
   ): AdminOrderSummaryProjection {
-    const names = accountNames !== undefined ? accountNames : this.#accountNameMap();
+    const { order } = aggregate;
     return {
-      orderId: aggregate.order.orderId,
-      apiClientId: aggregate.order.apiClientId,
-      alipayAccountId: aggregate.order.alipayAccountId,
-      alipayAccountName:
-        aggregate.order.alipayAccountId && names
-          ? (names.get(aggregate.order.alipayAccountId) ?? null)
-          : null,
-      providerAccountKey: aggregate.order.providerAccountKey,
-      merchantOrderNo: aggregate.order.merchantOrderNo,
-      requestedAmountCents: aggregate.order.requestedAmountCents,
-      payableAmountCents: aggregate.order.payableAmountCents,
-      receivedAmountCents: aggregate.order.receivedAmountCents,
-      currency: aggregate.order.currency,
-      productName: aggregate.order.productName,
-      checkout: checkoutProjection(aggregate),
-      payment: paymentProjection(aggregate),
-      refund: { status: aggregate.order.refundStatus },
-      eligibleFrom: aggregate.order.eligibleFrom,
-      createdAt: aggregate.order.createdAt,
-      updatedAt: aggregate.order.updatedAt,
-      version: aggregate.order.version,
+      ...orderSummary(order),
+      apiClientId: order.apiClientId,
+      alipayAccountId: order.alipayAccountId,
+      alipayAccountName: order.alipayAccountId ? names?.get(order.alipayAccountId) ?? null : null,
+      providerAccountKey: order.providerAccountKey,
+      eligibleFrom: order.eligibleFrom,
     };
   }
 
@@ -657,20 +628,32 @@ function returnUrlOrderError(code: ReturnUrlErrorCode): OrderError {
   }
 }
 
-function checkoutProjection(aggregate: Pick<StoredOrderAggregate, "order">) {
+function orderState(order: PaymentOrder): OrderStateProjection {
   return {
-    status: aggregate.order.checkoutStatus,
-    expiresAt: aggregate.order.expiresAt,
-    closedAt: aggregate.order.closedAt,
-  } as const;
+    checkout: { status: order.checkoutStatus, expiresAt: order.expiresAt, closedAt: order.closedAt },
+    payment: {
+      status: order.paymentStatus,
+      basis: order.paymentBasis,
+      receivedAmountCents: order.receivedAmountCents,
+    },
+    refund: { status: order.refundStatus },
+  };
 }
 
-function paymentProjection(aggregate: Pick<StoredOrderAggregate, "order">) {
+function orderSummary(order: PaymentOrder) {
   return {
-    status: aggregate.order.paymentStatus,
-    basis: aggregate.order.paymentBasis,
-    receivedAmountCents: aggregate.order.receivedAmountCents,
-  } as const;
+    orderId: order.orderId,
+    merchantOrderNo: order.merchantOrderNo,
+    requestedAmountCents: order.requestedAmountCents,
+    payableAmountCents: order.payableAmountCents,
+    receivedAmountCents: order.receivedAmountCents,
+    currency: order.currency,
+    productName: order.productName,
+    ...orderState(order),
+    createdAt: order.createdAt,
+    updatedAt: order.updatedAt,
+    version: order.version,
+  };
 }
 
 function orderNotFound(): OrderError {
