@@ -1,4 +1,4 @@
-import { createContext, useContext, type ComponentProps } from "react";
+import { createContext, useCallback, useContext, useLayoutEffect, useRef, type ComponentProps } from "react";
 import { Link, matchRoutes, parsePath, useLocation, useNavigate } from "react-router";
 import { extractSiteScope, stripSiteScope } from "@/lib/scope";
 
@@ -27,6 +27,61 @@ export function useDetailSelection<T = string>() {
   }
 
   return [active, select] as const;
+}
+
+/** Keep navigation in the current result set and remember the open row during a refetch. */
+export function useListDetailSheet<T, K = string>({
+  rows,
+  getKey,
+  toId = String,
+  disabled = false,
+  resetOn,
+}: {
+  rows: readonly T[];
+  getKey: (row: T) => K;
+  toId?: (key: K) => string;
+  disabled?: boolean;
+  resetOn?: string | null;
+}) {
+  const [active, setActive] = useDetailSelection<K>();
+  const activeId = active === null ? null : toId(active);
+  const activeIndex = disabled || activeId === null
+    ? -1
+    : rows.findIndex((row) => toId(getKey(row)) === activeId);
+  const match = rows[activeIndex];
+  const last = useRef<{ owner: typeof resetOn; id: string; row: T } | null>(null);
+  const clearCache = useCallback(() => {
+    last.current = null;
+  }, []);
+
+  useLayoutEffect(() => {
+    if (match && activeId !== null) last.current = { owner: resetOn, id: activeId, row: match };
+    else if (last.current?.owner !== resetOn) clearCache();
+  }, [match, activeId, resetOn, clearCache]);
+
+  const cached = last.current;
+  const previous = activeIndex > 0 ? rows[activeIndex - 1] : undefined;
+  const next = activeIndex >= 0 ? rows[activeIndex + 1] : undefined;
+  return {
+    active,
+    activeId,
+    activeIndex,
+    activeRow: match ?? (cached && cached.id === activeId && cached.owner === resetOn ? cached.row : null),
+    setActive,
+    clearCache,
+    sheetProps: {
+      open: active !== null,
+      onOpenChange: (open: boolean) => {
+        if (!open) setActive(null);
+      },
+      scrollResetKey: activeId,
+      position: activeIndex < 0 ? null : { current: activeIndex + 1, total: rows.length },
+      hasPrev: previous !== undefined,
+      hasNext: next !== undefined,
+      onPrev: () => previous !== undefined && setActive(getKey(previous)),
+      onNext: () => next !== undefined && setActive(getKey(next)),
+    },
+  };
 }
 
 const routes = [

@@ -127,6 +127,7 @@ export function SitesPage() {
       },
       { replace: true },
     );
+    if (!("view" in updates)) resetCursors();
   };
   const {
     cursor: currentCursor,
@@ -210,6 +211,35 @@ export function SitesPage() {
   const totalConfirmedCount = rows.reduce((sum, row) => sum + row.confirmed_count, 0);
   const totalWorkItems = rows.reduce((sum, row) => sum + row.work_items, 0);
   const nextCursor = currentPage?.page.next_cursor ?? null;
+  const cardPager = (hasPrev || Boolean(nextCursor)) && (
+    <div className="flex items-center justify-between px-1 text-xs text-muted-foreground">
+      <span className="tabular-nums">
+        第 {pageNumber} 页 · {rows.length ? `当前 ${rows.length} 个网站` : "当前筛选 0 个网站"}
+      </span>
+      <div className="flex items-center gap-1.5">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={!hasPrev || query.isFetching}
+          onClick={popCursor}
+        >
+          <ChevronLeftIcon data-icon="inline-start" aria-hidden="true" />
+          上一页
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={!nextCursor || query.isFetching}
+          onClick={() => nextCursor && pushCursor(nextCursor)}
+        >
+          下一页
+          <ChevronRightIcon data-icon="inline-end" aria-hidden="true" />
+        </Button>
+      </div>
+    </div>
+  );
   const dirty = q !== "" || sortBy !== "amount" || statusTab !== "all";
   const noSites = totalSites === 0 && !q && statusTab === "all";
 
@@ -377,7 +407,6 @@ export function SitesPage() {
             onValueChange={(v) => {
               if (v === "all" || v === "accepting" || v === "paused") {
                 updateParams({ status: v === "all" ? null : v });
-                resetCursors();
               }
             }}
             className="max-w-full min-w-0"
@@ -412,7 +441,6 @@ export function SitesPage() {
             className="@min-[14rem]/main:hidden"
             onChange={(next) => {
               updateParams({ range: next === "30" ? null : next });
-              resetCursors();
             }}
           />
           <ToggleGroup
@@ -421,7 +449,6 @@ export function SitesPage() {
               const next = vals[0];
               if (next === "7" || next === "30" || next === "90") {
                 updateParams({ range: next === "30" ? null : next });
-                resetCursors();
               }
             }}
             variant="outline"
@@ -454,7 +481,6 @@ export function SitesPage() {
           value={q}
           onChange={(v) => {
             updateParams({ q: v || null });
-            resetCursors();
           }}
           placeholder={isMobile ? "搜索网站" : "搜索网站名称或站点标识…"}
           ariaLabel="搜索业务网站"
@@ -464,7 +490,6 @@ export function SitesPage() {
           visible={dirty}
           onReset={() => {
             updateParams({ q: null, sort: null, status: null });
-            resetCursors();
           }}
         />
         <div className="flex min-w-0 flex-wrap items-center gap-2 sm:ml-auto">
@@ -472,7 +497,6 @@ export function SitesPage() {
             value={sortBy}
             onChange={(v) => {
               updateParams({ sort: v === "amount" ? null : v });
-              resetCursors();
             }}
             items={SORT_ITEMS}
             ariaLabel="排序方式"
@@ -597,7 +621,6 @@ export function SitesPage() {
                     variant="outline"
                     onClick={() => {
                       updateParams({ q: null, sort: null, status: null });
-                      resetCursors();
                     }}
                   >
                     重置筛选
@@ -606,33 +629,7 @@ export function SitesPage() {
               ) : null}
             </Empty>
           </Card>
-          {(hasPrev || Boolean(nextCursor)) && (
-            <div className="flex items-center justify-between px-1 text-xs text-muted-foreground">
-              <span className="tabular-nums">第 {pageNumber} 页 · 当前筛选 0 个网站</span>
-              <div className="flex items-center gap-1.5">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={!hasPrev || query.isFetching}
-                  onClick={popCursor}
-                >
-                  <ChevronLeftIcon data-icon="inline-start" aria-hidden="true" />
-                  上一页
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={!nextCursor || query.isFetching}
-                  onClick={() => nextCursor && pushCursor(nextCursor)}
-                >
-                  下一页
-                  <ChevronRightIcon data-icon="inline-end" aria-hidden="true" />
-                </Button>
-              </div>
-            </div>
-          )}
+          {cardPager}
         </div>
       ) : viewMode === "list" ? (
         <DataTable
@@ -861,35 +858,7 @@ export function SitesPage() {
             })}
           </div>
 
-          {(hasPrev || Boolean(nextCursor)) && (
-            <div className="flex items-center justify-between px-1 text-xs text-muted-foreground">
-              <span className="tabular-nums">
-                第 {pageNumber} 页 · 当前 {rows.length} 个网站
-              </span>
-              <div className="flex items-center gap-1.5">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={!hasPrev || query.isFetching}
-                  onClick={popCursor}
-                >
-                  <ChevronLeftIcon data-icon="inline-start" aria-hidden="true" />
-                  上一页
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={!nextCursor || query.isFetching}
-                  onClick={() => nextCursor && pushCursor(nextCursor)}
-                >
-                  下一页
-                  <ChevronRightIcon data-icon="inline-end" aria-hidden="true" />
-                </Button>
-              </div>
-            </div>
-          )}
+          {cardPager}
         </div>
       )}
     </PageShell>

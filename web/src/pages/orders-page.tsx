@@ -1,18 +1,26 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { DownloadIcon } from "lucide-react";
 import { cn } from "cn";
 import type { AdminOrderSummary, CheckoutStatus, PaymentStatus } from "@/api/client";
 import { CopyText } from "@/components/copy-text";
 import {
+  cursorPagination,
   DataTable,
-  ErrorPaginationBar,
   type ColumnDef,
 } from "@/components/data-table";
-import { useDetailSelection } from "@/components/detail-navigation";
+import { useListDetailSheet } from "@/components/detail-navigation";
 import { DetailSheet } from "@/components/detail-sheet";
-import { ErrorState } from "@/components/error-state";
 import { FacetedFilter, MultiFacetedFilter } from "@/components/faceted-filter";
+import {
+  buildAccountOptions,
+  CsvExportDialog,
+  useCsvExport,
+  normalizeDateRange,
+  parseParam,
+  toggleSortParams,
+  useSiteFilter,
+} from "@/components/list-controls";
 import { PageShell } from "@/components/page-header";
 import {
   PageToolbar,
@@ -24,18 +32,7 @@ import { ToolbarDateRange } from "@/components/toolbar-date-range";
 import { StatusDot, StatusPill } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
-import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { toast } from "@/components/ui/toast";
 import { useWorkspace } from "@/context/workspace";
 import { MobileOrderSummary } from "@/features/orders/mobile-order-summary";
 import { OrderAmount, orderAmount } from "@/features/orders/order-amount";
@@ -43,7 +40,6 @@ import { OrderDetailView } from "@/features/orders/order-detail-view";
 import { useCursorPagination } from "@/hooks/use-cursor-pagination";
 import { useListSearchParams } from "@/hooks/use-list-search-params";
 import { useScrollFade } from "@/hooks/use-scroll-fade";
-import { triggerBlobDownload } from "@/lib/download";
 import {
   compactDateTime,
   count,
@@ -56,11 +52,8 @@ import { scopedPath } from "@/lib/scope";
 import { exportOrdersCsv, fetchOrders } from "@/lib/site-api";
 import {
   apiSiteBodyScope,
-  apiSiteQueryParam,
-  parseMultiSiteParam,
   serializeMultiSiteParam,
 } from "@/lib/site-filter";
-import { createdDatePreset } from "../../../src/shared/created-dates";
 
 type OrderTab = "all" | "unpaid" | "confirmed" | "disputed" | "expired" | "closed";
 
@@ -99,18 +92,7 @@ function parseOrderTab(raw: string | null, statusAlias?: string | null): OrderTa
   return "all";
 }
 
-type OrderSortKey = "created_at" | "payable_amount_cents" | "received_amount_cents";
-
-function parseOrderSort(raw: string | null): OrderSortKey {
-  return raw === "payable_amount_cents" || raw === "received_amount_cents" ? raw : "created_at";
-}
-
-function daysBetweenInclusive(fromIso: string, toIso: string): number {
-  const a = Date.parse(`${fromIso}T00:00:00Z`);
-  const b = Date.parse(`${toIso}T00:00:00Z`);
-  if (Number.isNaN(a) || Number.isNaN(b)) return 0;
-  return Math.floor(Math.abs(b - a) / 86_400_000) + 1;
-}
+const ORDER_SORT_KEYS = ["created_at", "payable_amount_cents", "received_amount_cents"] as const;
 
 const ORDER_PARAM_DEFAULTS = {
   tab: "all",
@@ -126,31 +108,29 @@ export function OrdersPage() {
     patchParams: patchSearchParams,
     cancelPendingSearch,
   } = useListSearchParams(ORDER_PARAM_DEFAULTS);
-  const { siteId, sites, accounts, status: sysStatus, siteName } = useWorkspace();
+  const { siteId, accounts, status: sysStatus, siteName } = useWorkspace();
 
   const tab = parseOrderTab(searchParams.get("tab"), searchParams.get("status"));
   const q = searchParams.get("q") ?? "";
-  const rawSiteParam = !siteId ? searchParams.get("site") : null;
-  const siteFilters = useMemo(() => parseMultiSiteParam(rawSiteParam), [rawSiteParam]);
-  const siteFilterParam = apiSiteQueryParam(siteFilters);
+  const {
+    values: siteFilters,
+    queryParam: siteFilterParam,
+    options: siteOptions,
+  } = useSiteFilter(searchParams);
   const accountFilter = searchParams.get("account") ?? "ALL";
-  const rawFrom = searchParams.get("from") ?? undefined;
-  const rawTo = searchParams.get("to") ?? undefined;
-  const createdFrom = rawFrom ?? rawTo;
-  const createdTo = rawTo ?? rawFrom;
+  const { from: createdFrom, to: createdTo } = normalizeDateRange(
+    searchParams.get("from"),
+    searchParams.get("to"),
+  );
 
-  const sortBy = parseOrderSort(searchParams.get("sort"));
+  const sortBy = parseParam(searchParams.get("sort"), ORDER_SORT_KEYS, "created_at");
   const sortOrder: "asc" | "desc" = searchParams.get("dir") === "asc" ? "asc" : "desc";
   const filterKey = `${siteId ?? "all"}|${tab}|${q}|${siteFilterParam ?? "ALL"}|${accountFilter}|${createdFrom ?? ""}|${createdTo ?? ""}|${sortBy}|${sortOrder}`;
   const paging = useCursorPagination(filterKey);
   const tabScrollRef = useScrollFade<HTMLDivElement>(tab);
 
-  const [activeOrderId, setActiveOrderId] = useDetailSelection();
-  const lastOrderRef = useRef<AdminOrderSummary | null>(null);
-
-  const [exportOpen, setExportOpen] = useState(false);
-  const [exportRange, setExportRange] = useState(() => createdDatePreset(30));
-  const [exporting, setExporting] = useState(false);
+  const csv = useCsvExport();
+  const { setOpen: setExportOpen } = csv;
 
   const activeTabSpec = ORDER_TABS.find((t) => t.value === tab) ?? ORDER_TABS[0]!;
   const currentCursor = paging.cursor;
@@ -161,20 +141,25 @@ export function OrdersPage() {
     paging.reset();
   };
 
+  const resetFilters = () => {
+    cancelPendingSearch();
+    patchParams({
+      q: undefined,
+      site: undefined,
+      account: undefined,
+      from: undefined,
+      to: undefined,
+    });
+  };
+
   const openExportDialog = () => {
     searchRef.current?.flush();
-    if (createdFrom) {
-      setExportRange({ from: createdFrom, to: createdTo ?? createdFrom });
-    } else {
-      setExportRange(createdDatePreset(30));
-    }
-    setExportOpen(true);
+    csv.show(createdFrom, createdTo);
   };
 
   useEffect(() => {
-    lastOrderRef.current = null;
     setExportOpen(false);
-  }, [siteId]);
+  }, [siteId, setExportOpen]);
 
   const query = useQuery({
     queryKey: [
@@ -215,11 +200,12 @@ export function OrdersPage() {
   const rows = query.data?.data ?? [];
   const nextCursor = query.data?.page.next_cursor ?? null;
 
-  const activeIndex = activeOrderId ? rows.findIndex((r) => r.order_id === activeOrderId) : -1;
-  const matchedOrder = activeIndex >= 0 ? rows[activeIndex]! : null;
-  if (matchedOrder) lastOrderRef.current = matchedOrder;
-  const activeOrder =
-    matchedOrder ?? (lastOrderRef.current?.order_id === activeOrderId ? lastOrderRef.current : null);
+  const detail = useListDetailSheet({
+    rows,
+    getKey: (r) => r.order_id,
+    disabled: query.isPlaceholderData,
+    resetOn: siteId,
+  });
 
   const pagePayableSubtotal = rows.reduce((sum, row) => sum + row.payable_amount_cents, 0);
   const pageReceivedSubtotal = rows.reduce((sum, row) => sum + (orderAmount(row).received ?? 0), 0);
@@ -322,70 +308,11 @@ export function OrdersPage() {
     return cols;
   }, [siteId, siteName]);
 
-  const siteOptions = useMemo(() => {
-    const opts = sites.map((s) => ({ value: s.client_id, label: s.configuration.name }));
-    const seen = new Set(opts.map((o) => o.value));
-    for (const id of siteFilters) {
-      if (!seen.has(id)) {
-        seen.add(id);
-        opts.push({ value: id, label: siteName(id) });
-      }
-    }
-    return opts;
-  }, [sites, siteFilters, siteName]);
-
-  const accountOptions = useMemo(
-    () => [
-      { value: "ALL", label: "全部账号" },
-      ...accounts.map((a) => ({ value: a.id, label: a.name })),
-    ],
-    [accounts],
-  );
+  const accountOptions = useMemo(() => buildAccountOptions(accounts), [accounts]);
 
   const handleSort = (key: string) => {
-    if (key !== "created_at" && key !== "payable_amount_cents" && key !== "received_amount_cents") {
-      return;
-    }
-    if (sortBy === key) {
-      patchParams({ dir: sortOrder === "desc" ? "asc" : "desc" });
-    } else {
-      patchParams({ sort: key, dir: "desc" });
-    }
-  };
-
-  const exportDays = daysBetweenInclusive(exportRange.from, exportRange.to);
-  const exportRangeTooLong = exportDays > 366;
-
-  const handleExport = async () => {
-    if (exportRangeTooLong) {
-      toast.add({ title: "单次导出最多支持 366 天", type: "warning" });
-      return;
-    }
-    setExporting(true);
-    try {
-      const blob = await exportOrdersCsv(siteId, {
-        created_from: exportRange.from,
-        created_to: exportRange.to,
-        ...(!siteId ? apiSiteBodyScope(siteFilters) : {}),
-        ...(accountFilter !== "ALL" ? { alipay_account_id: accountFilter } : {}),
-        ...(q.trim() ? { q: q.trim() } : {}),
-        ...(activeTabSpec.payment ? { payment_status: activeTabSpec.payment } : {}),
-        ...(activeTabSpec.checkout ? { checkout_status: activeTabSpec.checkout } : {}),
-        sort_by: sortBy,
-        sort_order: sortOrder,
-      });
-      triggerBlobDownload(blob, `orders_${exportRange.from}_${exportRange.to}.csv`);
-      toast.add({ title: "订单 CSV 导出成功", type: "success" });
-      setExportOpen(false);
-    } catch (err) {
-      toast.add({
-        title: "导出失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setExporting(false);
-    }
+    const patch = toggleSortParams(key, ORDER_SORT_KEYS, sortBy, sortOrder);
+    if (patch) patchParams(patch);
   };
 
   const dirty =
@@ -476,196 +403,99 @@ export function OrdersPage() {
           onChange={(f, t) => patchParams({ from: f, to: t })}
           label="创建日期"
         />
-        <ToolbarResetButton
-          visible={dirty}
-          onReset={() => {
-            cancelPendingSearch();
-            patchParams({
-              q: undefined,
-              site: undefined,
-              account: undefined,
-              from: undefined,
-              to: undefined,
-            });
-          }}
-        />
+        <ToolbarResetButton visible={dirty} onReset={resetFilters} />
       </PageToolbar>
 
       {query.isPlaceholderData && <p role="status" className="text-sm text-muted-foreground">正在筛选订单…</p>}
-      {query.error && (
-        <ErrorState error={query.error} onRetry={() => void query.refetch()} />
-      )}
 
-      {query.error && rows.length === 0 ? (
-        <ErrorPaginationBar
-          hasPrev={paging.hasPrev}
-          pageNumber={paging.pageIndex}
-          loading={query.isFetching}
-          onPrev={paging.goPrev}
-          onFirst={paging.reset}
-        />
-      ) : (
-        <DataTable
-          tableLabel="订单列表"
-          className="@max-[54rem]/main:[&_table]:table-fixed"
-          rows={query.isPlaceholderData ? [] : rows}
-          columns={columns}
-          getRowId={(r) => r.order_id}
-          loading={query.isPending || query.isPlaceholderData}
-          activeRowId={activeOrderId}
-          isRowClickable={() => !query.isPlaceholderData}
-          onRowClick={(row) => {
-            if (query.isPlaceholderData) return;
-            cancelPendingSearch();
-            setActiveOrderId(row.order_id);
-          }}
-          rowClassName="h-auto"
-          cellClassName="h-auto py-2.5"
-          sortBy={sortBy}
-          sortOrder={sortOrder}
-          onSortChange={handleSort}
-          emptyTitle={
-            dirty
-              ? "没有符合条件的订单"
-              : tab !== "all"
-                ? `暂无${activeTabSpec.label}订单`
-                : "暂无订单"
-          }
-          emptyDescription=""
-          emptyAction={
-            dirty ? (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  cancelPendingSearch();
-                  patchParams({
-                    q: undefined,
-                    site: undefined,
-                    account: undefined,
-                    from: undefined,
-                    to: undefined,
-                  });
-                }}
-              >
-                重置筛选
-              </Button>
-            ) : undefined
-          }
-          footerSummary={
-            !query.isPlaceholderData && rows.length > 0
-              ? `本页应付 ${money(pagePayableSubtotal)} · 已确认实收 ${money(pageReceivedSubtotal)}`
-              : undefined
-          }
-          pagination={{
-            hasPrev: paging.hasPrev,
-            hasNext: !query.isPlaceholderData && Boolean(nextCursor),
-            pageNumber: paging.pageIndex,
-            loading: query.isFetching,
-            onPrev: paging.goPrev,
-            onNext: () => paging.goNext(nextCursor),
-            onFirst: paging.reset,
-          }}
-          renderMobileCard={(row) => (
-            <MobileOrderSummary
-              order={row}
-              site={siteId ? undefined : row.site_name ?? siteName(row.api_client_id)}
-              showNotification
-            />
-          )}
-        />
-      )}
-
-      <DetailSheet
-        open={activeOrderId !== null}
-        onOpenChange={(open) => !open && setActiveOrderId(null)}
-        title={activeOrder?.product_name ?? shortId(activeOrderId)}
-        description={activeOrder?.merchant_order_no}
-        position={
-          !query.isPlaceholderData && activeIndex >= 0
-            ? { current: activeIndex + 1, total: rows.length }
-            : null
+      <DataTable
+        tableLabel="订单列表"
+        className="@max-[54rem]/main:[&_table]:table-fixed"
+        rows={query.isPlaceholderData ? [] : rows}
+        columns={columns}
+        getRowId={(r) => r.order_id}
+        loading={query.isPending || query.isPlaceholderData}
+        error={query.error}
+        onRetry={() => void query.refetch()}
+        activeRowId={detail.activeId}
+        isRowClickable={() => !query.isPlaceholderData}
+        onRowClick={(row) => {
+          if (query.isPlaceholderData) return;
+          cancelPendingSearch();
+          detail.setActive(row.order_id);
+        }}
+        rowClassName="h-auto"
+        cellClassName="h-auto py-2.5"
+        sortBy={sortBy}
+        sortOrder={sortOrder}
+        onSortChange={handleSort}
+        emptyTitle={
+          dirty
+            ? "没有符合条件的订单"
+            : tab !== "all"
+              ? `暂无${activeTabSpec.label}订单`
+              : "暂无订单"
         }
-        fullPageTo={
-          activeOrderId
-            ? scopedPath(`/orders/${encodeURIComponent(activeOrderId)}`, siteId)
+        emptyDescription=""
+        onResetFilters={dirty ? resetFilters : undefined}
+        footerSummary={
+          !query.isPlaceholderData && rows.length > 0
+            ? `本页应付 ${money(pagePayableSubtotal)} · 已确认实收 ${money(pageReceivedSubtotal)}`
             : undefined
         }
-        scrollResetKey={activeOrderId}
-        hasPrev={!query.isPlaceholderData && activeIndex > 0}
-        hasNext={!query.isPlaceholderData && activeIndex >= 0 && activeIndex < rows.length - 1}
-        onPrev={() =>
-          !query.isPlaceholderData &&
-          activeIndex > 0 &&
-          setActiveOrderId(rows[activeIndex - 1]!.order_id)
-        }
-        onNext={() =>
-          !query.isPlaceholderData &&
-          activeIndex >= 0 &&
-          activeIndex < rows.length - 1 &&
-          setActiveOrderId(rows[activeIndex + 1]!.order_id)
+        pagination={cursorPagination(paging, query.isPlaceholderData ? null : nextCursor, query.isFetching)}
+        renderMobileCard={(row) => (
+          <MobileOrderSummary
+            order={row}
+            site={siteId ? undefined : row.site_name ?? siteName(row.api_client_id)}
+            showNotification
+          />
+        )}
+      />
+
+      <DetailSheet
+        {...detail.sheetProps}
+        title={detail.activeRow?.product_name ?? shortId(detail.active)}
+        description={detail.activeRow?.merchant_order_no}
+        fullPageTo={
+          detail.active
+            ? scopedPath(`/orders/${encodeURIComponent(detail.active)}`, siteId)
+            : undefined
         }
       >
-        {activeOrderId && (
-          <OrderDetailView key={activeOrderId} orderId={activeOrderId} siteId={siteId} mode="sheet" />
+        {detail.active && (
+          <OrderDetailView key={detail.active} orderId={detail.active} siteId={siteId} mode="sheet" />
         )}
       </DetailSheet>
 
-      <Dialog open={exportOpen} onOpenChange={(open) => !exporting && setExportOpen(open)}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>导出订单 CSV</DialogTitle>
-            <DialogDescription>
-              按当前筛选条件导出，日期以订单创建时间为准。
-            </DialogDescription>
-          </DialogHeader>
-          <Field>
-            <FieldLabel>导出日期范围（北京时间）</FieldLabel>
-            <ToolbarDateRange
-              from={exportRange.from}
-              to={exportRange.to}
-              allowClear={false}
-              className="w-full"
-              onChange={(f, t) => {
-                if (f && t) setExportRange({ from: f, to: t });
-              }}
-            />
-            {exportRangeTooLong && (
-              <FieldDescription className="text-destructive">
-                已选 {exportDays} 天，请缩短至 366 天以内。
-              </FieldDescription>
-            )}
-            {accountFilter !== "ALL" && (
-              <FieldDescription>
-                收款账号「{accounts.find((account) => account.id === accountFilter)?.name ?? accountFilter}」
-              </FieldDescription>
-            )}
-          </Field>
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={exporting}
-              onClick={() => setExportOpen(false)}
-            >
-              取消
-            </Button>
-            <Button
-              type="button"
-              disabled={exporting || exportRangeTooLong || query.isPlaceholderData}
-              onClick={() => void handleExport()}
-            >
-              {exporting ? (
-                <Spinner data-icon="inline-start" aria-hidden="true" />
-              ) : (
-                <DownloadIcon data-icon="inline-start" aria-hidden="true" />
-              )}
-              下载 CSV
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <CsvExportDialog
+        dialog={csv}
+        keepLabel
+        title="导出订单 CSV"
+        description="按当前筛选条件导出，日期以订单创建时间为准。"
+        dateLabel="导出日期范围（北京时间）"
+        filenamePrefix="orders"
+        successMessage="订单 CSV 导出成功"
+        disabled={query.isPlaceholderData}
+        note={
+          accountFilter !== "ALL"
+            ? `收款账号「${accounts.find((account) => account.id === accountFilter)?.name ?? accountFilter}」`
+            : undefined
+        }
+        onExport={(range) =>
+          exportOrdersCsv(siteId, {
+            created_from: range.from,
+            created_to: range.to,
+            ...(!siteId ? apiSiteBodyScope(siteFilters) : {}),
+            ...(accountFilter !== "ALL" ? { alipay_account_id: accountFilter } : {}),
+            ...(q.trim() ? { q: q.trim() } : {}),
+            ...(activeTabSpec.payment ? { payment_status: activeTabSpec.payment } : {}),
+            ...(activeTabSpec.checkout ? { checkout_status: activeTabSpec.checkout } : {}),
+            sort_by: sortBy,
+            sort_order: sortOrder,
+          })
+        }
+      />
     </PageShell>
   );
 }

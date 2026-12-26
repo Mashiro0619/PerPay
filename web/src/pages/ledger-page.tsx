@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, Navigate } from "react-router";
 import {
@@ -6,7 +6,6 @@ import {
   ArrowUpRightIcon,
   JapaneseYenIcon,
   RefreshCwIcon,
-  SlidersHorizontalIcon,
 } from "lucide-react";
 import { cn } from "cn";
 import {
@@ -19,14 +18,20 @@ import {
 } from "@/api/client";
 import { CompactId, CopyText } from "@/components/copy-text";
 import {
+  cursorPagination,
   DataTable,
-  ErrorPaginationBar,
   type ColumnDef,
 } from "@/components/data-table";
-import { useDetailSelection } from "@/components/detail-navigation";
+import { useListDetailSheet } from "@/components/detail-navigation";
 import { DetailSheet } from "@/components/detail-sheet";
-import { ErrorState } from "@/components/error-state";
 import { FacetedFilter } from "@/components/faceted-filter";
+import {
+  buildAccountOptions,
+  normalizeDateRange,
+  parseParam,
+  toggleSortParams,
+  ToolbarFilterPopover,
+} from "@/components/list-controls";
 import { PageShell } from "@/components/page-header";
 import {
   PageToolbar,
@@ -159,7 +164,11 @@ function AmountRangeFilter({
           : null;
 
   return (
-    <Popover
+    <ToolbarFilterPopover
+      label="金额"
+      icon={<JapaneseYenIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />}
+      badge={summaryLabel}
+      badgeClassName="px-1.5"
       open={open}
       onOpenChange={(next) => {
         if (next) {
@@ -169,122 +178,99 @@ function AmountRangeFilter({
         }
         setOpen(next);
       }}
+      contentClassName="w-72 max-w-[calc(100vw-1.5rem)] gap-3 p-3.5"
     >
-      <PopoverTrigger
-        render={
+      <PopoverHeader>
+        <PopoverTitle className="text-sm">按金额范围筛选</PopoverTitle>
+        <PopoverDescription className="text-xs">单位为元，最多两位小数。留空不限。</PopoverDescription>
+      </PopoverHeader>
+      <form
+        className="flex flex-col gap-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          try {
+            const min = parseYuanToCents(minText);
+            const max = parseYuanToCents(maxText);
+            if (min !== undefined && max !== undefined && min > max) {
+              setError("最低金额不能大于最高金额。");
+              return;
+            }
+            onApply(min, max);
+            setOpen(false);
+          } catch (err) {
+            setError(err instanceof Error ? err.message : "金额格式无效。");
+          }
+        }}
+      >
+        <FieldGroup>
+          <div className="grid grid-cols-2 gap-2.5">
+            <Field data-invalid={Boolean(error) || undefined}>
+              <FieldLabel htmlFor={`${id}-min`} className="text-xs">
+                最低（元）
+              </FieldLabel>
+              <Input
+                id={`${id}-min`}
+                inputMode="decimal"
+                placeholder="不限"
+                value={minText}
+                onChange={(e) => {
+                  setMinText(e.target.value);
+                  if (error) setError(null);
+                }}
+                className="h-8 font-mono text-xs tabular-nums"
+              />
+            </Field>
+            <Field data-invalid={Boolean(error) || undefined}>
+              <FieldLabel htmlFor={`${id}-max`} className="text-xs">
+                最高（元）
+              </FieldLabel>
+              <Input
+                id={`${id}-max`}
+                inputMode="decimal"
+                placeholder="不限"
+                value={maxText}
+                onChange={(e) => {
+                  setMaxText(e.target.value);
+                  if (error) setError(null);
+                }}
+                className="h-8 font-mono text-xs tabular-nums"
+              />
+            </Field>
+          </div>
+          {error && <FieldError>{error}</FieldError>}
+        </FieldGroup>
+        <div className="flex items-center justify-between gap-2 pt-0.5">
           <Button
             type="button"
-            variant="outline"
-            className={cn(
-              TOOLBAR_CONTROL_CLS,
-              "gap-1.5 border-dashed bg-background px-2.5 text-xs font-normal",
-              active && "border-solid border-foreground/40 bg-accent/50",
-            )}
-          />
-        }
-      >
-        <JapaneseYenIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
-        <span>金额</span>
-        {summaryLabel && (
-          <Badge variant="secondary" className="h-4.5 rounded-sm px-1.5 font-mono text-[11px] tabular-nums">
-            {summaryLabel}
-          </Badge>
-        )}
-      </PopoverTrigger>
-      <PopoverContent align="start" className="w-72 max-w-[calc(100vw-1.5rem)] gap-3 p-3.5">
-        <PopoverHeader>
-          <PopoverTitle className="text-sm">按金额范围筛选</PopoverTitle>
-          <PopoverDescription className="text-xs">单位为元，最多两位小数。留空不限。</PopoverDescription>
-        </PopoverHeader>
-        <form
-          className="flex flex-col gap-3"
-          onSubmit={(e) => {
-            e.preventDefault();
-            try {
-              const min = parseYuanToCents(minText);
-              const max = parseYuanToCents(maxText);
-              if (min !== undefined && max !== undefined && min > max) {
-                setError("最低金额不能大于最高金额。");
-                return;
-              }
-              onApply(min, max);
+            variant="ghost"
+            size="xs"
+            disabled={!active && !minText && !maxText}
+            onClick={() => {
+              onApply(undefined, undefined);
               setOpen(false);
-            } catch (err) {
-              setError(err instanceof Error ? err.message : "金额格式无效。");
-            }
-          }}
-        >
-          <FieldGroup>
-            <div className="grid grid-cols-2 gap-2.5">
-              <Field data-invalid={Boolean(error) || undefined}>
-                <FieldLabel htmlFor={`${id}-min`} className="text-xs">
-                  最低（元）
-                </FieldLabel>
-                <Input
-                  id={`${id}-min`}
-                  inputMode="decimal"
-                  placeholder="不限"
-                  value={minText}
-                  onChange={(e) => {
-                    setMinText(e.target.value);
-                    if (error) setError(null);
-                  }}
-                  className="h-8 font-mono text-xs tabular-nums"
-                />
-              </Field>
-              <Field data-invalid={Boolean(error) || undefined}>
-                <FieldLabel htmlFor={`${id}-max`} className="text-xs">
-                  最高（元）
-                </FieldLabel>
-                <Input
-                  id={`${id}-max`}
-                  inputMode="decimal"
-                  placeholder="不限"
-                  value={maxText}
-                  onChange={(e) => {
-                    setMaxText(e.target.value);
-                    if (error) setError(null);
-                  }}
-                  className="h-8 font-mono text-xs tabular-nums"
-                />
-              </Field>
-            </div>
-            {error && <FieldError>{error}</FieldError>}
-          </FieldGroup>
-          <div className="flex items-center justify-between gap-2 pt-0.5">
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              disabled={!active && !minText && !maxText}
-              onClick={() => {
-                onApply(undefined, undefined);
-                setOpen(false);
-              }}
-            >
-              清空
+            }}
+          >
+            清空
+          </Button>
+          <div className="flex items-center gap-1.5">
+            <Button type="button" variant="outline" size="xs" onClick={() => setOpen(false)}>
+              取消
             </Button>
-            <div className="flex items-center gap-1.5">
-              <Button type="button" variant="outline" size="xs" onClick={() => setOpen(false)}>
-                取消
-              </Button>
-              <Button type="submit" size="xs">
-                应用
-              </Button>
-            </div>
+            <Button type="submit" size="xs">
+              应用
+            </Button>
           </div>
-        </form>
-      </PopoverContent>
-    </Popover>
+        </div>
+      </form>
+    </ToolbarFilterPopover>
   );
 }
 
-function resolveTab(raw: string | null, fallback: LedgerHubTab): LedgerHubTab {
-  if (raw === "entries" || raw === "matches") {
-    return raw;
-  }
-  return fallback;
-}
+const LEDGER_TABS = ["entries", "matches"] as const;
+const DIRECTION_VALUES = ["ALL", "CREDIT", "DEBIT"] as const;
+const ASSOC_VALUES = ["ALL", "MATCHED", "UNMATCHED", "MULTIPLE"] as const;
+const MATCH_STATUS_VALUES = ["ALL", "SETTLED", "REVERSED"] as const;
+const LEDGER_SORT_KEYS = ["occurred_at", "amount_cents"] as const;
 
 function ledgerStateSpec(st: string) {
   return (
@@ -338,39 +324,26 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
   const { accounts, status, siteName } = useWorkspace();
 
   const rawTabParam = searchParams.get("tab");
-  const tab = resolveTab(rawTabParam, defaultTab);
+  const tab = parseParam(rawTabParam, LEDGER_TABS, defaultTab);
   const q = searchParams.get("q") ?? "";
 
-  const direction = (
-    searchParams.get("direction") === "CREDIT" || searchParams.get("direction") === "DEBIT"
-      ? searchParams.get("direction")
-      : "ALL"
-  ) as "ALL" | "CREDIT" | "DEBIT";
+  const direction = parseParam(searchParams.get("direction"), DIRECTION_VALUES, "ALL");
   const rawState = searchParams.get("state");
   const state = (
     rawState && rawState in LEDGER_STATE_META ? rawState : "ALL"
   ) as "ALL" | AdminLedgerEntryState;
-  const rawAssoc = searchParams.get("assoc");
-  const assoc = (
-    rawAssoc === "MATCHED" || rawAssoc === "UNMATCHED" || rawAssoc === "MULTIPLE"
-      ? rawAssoc
-      : "ALL"
-  ) as "ALL" | "MATCHED" | "UNMATCHED" | "MULTIPLE";
+  const assoc = parseParam(searchParams.get("assoc"), ASSOC_VALUES, "ALL");
   const accountFilter = searchParams.get("account") ?? "ALL";
   const hasReversals = searchParams.get("rev") === "YES";
   const minAmountCents = parseCentsParam(searchParams.get("min"));
   const maxAmountCents = parseCentsParam(searchParams.get("max"));
-  const rawFrom = searchParams.get("from") ?? undefined;
-  const rawTo = searchParams.get("to") ?? undefined;
-  const occurredFrom = rawFrom ?? rawTo;
-  const occurredTo = rawTo ?? rawFrom;
-  const sortBy: "occurred_at" | "amount_cents" =
-    searchParams.get("sort") === "amount_cents" ? "amount_cents" : "occurred_at";
+  const { from: occurredFrom, to: occurredTo } = normalizeDateRange(
+    searchParams.get("from"),
+    searchParams.get("to"),
+  );
+  const sortBy = parseParam(searchParams.get("sort"), LEDGER_SORT_KEYS, "occurred_at");
   const sortOrder: "asc" | "desc" = searchParams.get("order") === "asc" ? "asc" : "desc";
-  const rawMStatus = searchParams.get("mstatus");
-  const matchStatus = (
-    rawMStatus === "SETTLED" || rawMStatus === "REVERSED" ? rawMStatus : "ALL"
-  ) as "ALL" | "SETTLED" | "REVERSED";
+  const matchStatus = parseParam(searchParams.get("mstatus"), MATCH_STATUS_VALUES, "ALL");
 
   const ownerKey = [
     tab,
@@ -392,12 +365,30 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
   const tabScrollRef = useScrollFade<HTMLDivElement>(tab);
 
   const [scanning, setScanning] = useState(false);
-  const [activeId, setActiveId] = useDetailSelection();
-  const lastMetaRef = useRef<{ id: string; title: string; description?: string } | null>(null);
 
   const patchParams = (updates: Record<string, string | undefined>) => {
     paging.reset();
     patchSearchParams(updates);
+  };
+
+  const resetFilters = () => {
+    cancelPendingSearch();
+    if (tab === "entries") {
+      patchParams({
+        q: undefined,
+        direction: undefined,
+        state: undefined,
+        assoc: undefined,
+        rev: undefined,
+        min: undefined,
+        max: undefined,
+        account: undefined,
+        from: undefined,
+        to: undefined,
+      });
+    } else {
+      patchParams({ q: undefined, mstatus: undefined });
+    }
   };
 
   const currentCursor = paging.cursor;
@@ -406,7 +397,6 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
     if (next === tab) return;
     cancelPendingSearch();
     paging.reset();
-    lastMetaRef.current = null;
     updateParams((params) => {
       for (const key of [
         "q",
@@ -608,18 +598,11 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
   };
 
   const handleSort = (key: string) => {
-    if (key !== "occurred_at" && key !== "amount_cents") return;
-    if (sortBy === key) patchParams({ order: sortOrder === "desc" ? "asc" : "desc" });
-    else patchParams({ sort: key, order: "desc" });
+    const patch = toggleSortParams(key, LEDGER_SORT_KEYS, sortBy, sortOrder, "order");
+    if (patch) patchParams(patch);
   };
 
-  const accountOptions = useMemo(
-    () => [
-      { value: "ALL", label: "全部账号" },
-      ...accounts.map((a) => ({ value: a.id, label: a.name })),
-    ],
-    [accounts],
-  );
+  const accountOptions = useMemo(() => buildAccountOptions(accounts), [accounts]);
 
   const entryCols = useMemo<ColumnDef<AdminLedgerSummary>[]>(
     () => [
@@ -838,20 +821,19 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
   const entryRows = entriesQuery.data?.data ?? [];
   const matchRows = matchesQuery.data?.data ?? [];
 
-  const activeIds = useMemo(
-    () =>
-      tab === "entries"
-        ? entryRows.map((r) => r.ledger_entry_id)
-        : matchRows.map((r) => r.payment_match_id),
-    [tab, entryRows, matchRows],
-  );
-  const activeIndex = activeId ? activeIds.indexOf(activeId) : -1;
-  const activeEntry =
-    tab === "entries" && activeIndex >= 0 ? entryRows[activeIndex] : undefined;
-  const activeMatch =
-    tab === "matches" && activeIndex >= 0 ? matchRows[activeIndex] : undefined;
-
-  const encodedActiveId = activeId ? encodeURIComponent(activeId) : null;
+  const detail = useListDetailSheet<AdminLedgerSummary | PaymentMatchDetail>({
+    rows: tab === "entries" ? entryRows : matchRows,
+    getKey: (row) => "payment_match_id" in row ? row.payment_match_id : row.ledger_entry_id,
+    resetOn: tab,
+  });
+  const row = detail.activeRow;
+  const title = row
+    ? "order" in row ? row.order.merchant_order_no : row.other_account ?? row.memo ?? "流水详情"
+    : tab === "entries" ? "流水详情" : "收款关联";
+  const description = row && "order" in row
+    ? `${money(row.ledger_entry.amount_cents)} · ${MATCH_EVIDENCE_LABEL[row.evidence_type] ?? row.evidence_type}`
+    : row?.external_event_id;
+  const encodedActiveId = detail.active ? encodeURIComponent(detail.active) : null;
   const activeFullPage =
     encodedActiveId && tab === "entries"
       ? `/ledger/${encodedActiveId}`
@@ -889,7 +871,7 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Tabs
           value={tab}
-          onValueChange={(v) => switchTab(resolveTab(String(v), defaultTab))}
+          onValueChange={(v) => switchTab(parseParam(String(v), LEDGER_TABS, defaultTab))}
           className="max-w-full min-w-0 @max-[15rem]/main:w-full"
         >
           <TabsList ref={tabScrollRef} className="flex-wrap gap-y-0.5 @max-[15rem]/main:w-full @max-[15rem]/main:*:data-[slot=tabs-trigger]:grow @max-[15rem]/main:*:data-[slot=tabs-trigger]:px-1 @max-[15rem]/main:*:data-[slot=tabs-trigger]:text-xs">
@@ -1105,78 +1087,54 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
                 onChange={(f, t) => patchParams({ from: f, to: t })}
                 label="入账日期"
               />
-              <Popover>
-                <PopoverTrigger
-                  render={
-                    <Button
-                      type="button"
-                      variant="outline"
-                      className={cn(
-                        TOOLBAR_CONTROL_CLS,
-                        "gap-1.5 border-dashed bg-background px-2.5 text-xs font-normal",
-                        extraFilterCount > 0 && "border-solid border-foreground/40 bg-accent/50",
-                      )}
+              <ToolbarFilterPopover
+                badge={extraFilterCount > 0 ? extraFilterCount : undefined}
+              >
+                <FieldGroup className="gap-3">
+                  <Field>
+                    <FieldLabel className="text-xs">收支方向</FieldLabel>
+                    <ToolbarSelect
+                      value={direction}
+                      items={DIRECTION_OPTIONS}
+                      ariaLabel="按收支方向筛选"
+                      className="w-full"
+                      onChange={(v) => patchParams({ direction: v })}
                     />
-                  }
-                >
-                  <SlidersHorizontalIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                  <span>更多筛选</span>
-                  {extraFilterCount > 0 && (
-                    <Badge
-                      variant="secondary"
-                      className="h-4.5 min-w-4.5 rounded-sm px-1 font-mono text-[11px] tabular-nums"
-                    >
-                      {extraFilterCount}
-                    </Badge>
+                  </Field>
+                  <Field>
+                    <FieldLabel className="text-xs">订单关联</FieldLabel>
+                    <ToolbarSelect
+                      value={assoc}
+                      items={ASSOC_OPTIONS}
+                      ariaLabel="按订单关联筛选"
+                      className="w-full"
+                      onChange={(v) => patchParams({ assoc: v })}
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel className="text-xs">撤销记录</FieldLabel>
+                    <ToolbarSelect
+                      value={hasReversals ? "YES" : "ALL"}
+                      items={REVERSAL_OPTIONS}
+                      ariaLabel="按撤销记录筛选"
+                      className="w-full"
+                      onChange={(v) => patchParams({ rev: v })}
+                    />
+                  </Field>
+                  {accountOptions.length > 2 && (
+                    <Field>
+                      <FieldLabel className="text-xs">收款账号</FieldLabel>
+                      <ToolbarSelect
+                        value={accountFilter}
+                        items={accountOptions}
+                        ariaLabel="按收款账号筛选"
+                        className="w-full"
+                        onChange={(v) => patchParams({ account: v })}
+                      />
+                    </Field>
                   )}
-                </PopoverTrigger>
-                <PopoverContent align="start" className="w-72 p-3.5">
-                  <FieldGroup className="gap-3">
-                    <Field>
-                      <FieldLabel className="text-xs">收支方向</FieldLabel>
-                      <ToolbarSelect
-                        value={direction}
-                        items={DIRECTION_OPTIONS}
-                        ariaLabel="按收支方向筛选"
-                        className="w-full"
-                        onChange={(v) => patchParams({ direction: v })}
-                      />
-                    </Field>
-                    <Field>
-                      <FieldLabel className="text-xs">订单关联</FieldLabel>
-                      <ToolbarSelect
-                        value={assoc}
-                        items={ASSOC_OPTIONS}
-                        ariaLabel="按订单关联筛选"
-                        className="w-full"
-                        onChange={(v) => patchParams({ assoc: v })}
-                      />
-                    </Field>
-                    <Field>
-                      <FieldLabel className="text-xs">撤销记录</FieldLabel>
-                      <ToolbarSelect
-                        value={hasReversals ? "YES" : "ALL"}
-                        items={REVERSAL_OPTIONS}
-                        ariaLabel="按撤销记录筛选"
-                        className="w-full"
-                        onChange={(v) => patchParams({ rev: v })}
-                      />
-                    </Field>
-                    {accountOptions.length > 2 && (
-                      <Field>
-                        <FieldLabel className="text-xs">收款账号</FieldLabel>
-                        <ToolbarSelect
-                          value={accountFilter}
-                          items={accountOptions}
-                          ariaLabel="按收款账号筛选"
-                          className="w-full"
-                          onChange={(v) => patchParams({ account: v })}
-                        />
-                      </Field>
-                    )}
-                  </FieldGroup>
-                </PopoverContent>
-              </Popover>
+                </FieldGroup>
+              </ToolbarFilterPopover>
             </>
           );
         })()}
@@ -1189,274 +1147,140 @@ export function LedgerPage({ defaultTab = "entries" }: { defaultTab?: LedgerHubT
             onChange={(v) => patchParams({ mstatus: v })}
           />
         )}
-        <ToolbarResetButton
-          visible={dirty}
-          onReset={() => {
-            cancelPendingSearch();
-            if (tab === "entries") {
-              patchParams({
-                q: undefined,
-                direction: undefined,
-                state: undefined,
-                assoc: undefined,
-                rev: undefined,
-                min: undefined,
-                max: undefined,
-                account: undefined,
-                from: undefined,
-                to: undefined,
-              });
-            } else {
-              patchParams({ q: undefined, mstatus: undefined });
-            }
-          }}
-        />
+        <ToolbarResetButton visible={dirty} onReset={resetFilters} />
       </PageToolbar>
 
       {tab === "entries" && (
-        <>
-          {entriesQuery.error && (
-            <ErrorState error={entriesQuery.error} onRetry={() => void entriesQuery.refetch()} />
-          )}
-          {entriesQuery.error && entryRows.length === 0 ? (
-            <ErrorPaginationBar
-              hasPrev={paging.hasPrev}
-              pageNumber={paging.pageIndex}
-              loading={entriesQuery.isFetching}
-              onPrev={paging.goPrev}
-              onFirst={paging.reset}
-            />
-          ) : (
-            <DataTable
-              tableLabel="支付宝流水列表"
-              rows={entryRows}
-              columns={entryCols}
-              getRowId={(r) => r.ledger_entry_id}
-              loading={entriesQuery.isPending}
-              activeRowId={activeId}
-              onRowClick={(r) => {
-                cancelPendingSearch();
-                setActiveId(r.ledger_entry_id);
-              }}
-              rowClassName="h-auto"
-              cellClassName="h-auto py-2.5"
-              sortBy={sortBy}
-              sortOrder={sortOrder}
-              onSortChange={handleSort}
-              emptyTitle={dirty ? "没有匹配的流水记录" : "暂无流水记录"}
-              emptyDescription={dirty ? "" : "可到「收款账号」检查查账状态。"}
-              emptyAction={
-                dirty ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      cancelPendingSearch();
-                      patchParams({
-                        q: undefined,
-                        direction: undefined,
-                        state: undefined,
-                        assoc: undefined,
-                        rev: undefined,
-                        min: undefined,
-                        max: undefined,
-                        account: undefined,
-                        from: undefined,
-                        to: undefined,
-                      });
-                    }}
-                  >
-                    重置筛选
-                  </Button>
-                ) : undefined
-              }
-              pagination={{
-                hasPrev: paging.hasPrev,
-                hasNext: Boolean(entriesQuery.data?.page.next_cursor),
-                pageNumber: paging.pageIndex,
-                loading: entriesQuery.isFetching,
-                onPrev: paging.goPrev,
-                onNext: () => paging.goNext(entriesQuery.data?.page.next_cursor),
-                onFirst: paging.reset,
-              }}
-              renderMobileCard={(row) => {
-                const st = row.states[0] ?? "UNALLOCATED";
-                const m = ledgerStateSpec(st);
-                const account = row.alipay_account_name ?? row.alipay_account_id;
-                return (
-                  <div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground tabular-nums">
-                    <div className="flex items-baseline justify-between gap-2 text-sm font-medium text-foreground">
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        {!row.content_consistent && (
-                          <AlertTriangleIcon className="size-3.5 shrink-0 text-danger-foreground" aria-label="同一流水的记录不一致" />
-                        )}
-                        <span className="truncate">{row.other_account ?? row.memo ?? "未提供对方信息"}</span>
-                      </span>
-                      <span className={cn("shrink-0 font-semibold", row.amount_cents === null && "text-danger-foreground")}>
-                        {row.amount_cents === null ? "不一致" : `${row.direction === "DEBIT" ? "-" : ""}${money(row.amount_cents)}`}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-1">
-                      <span className="shrink-0">流水</span>
-                      <CompactId value={row.external_event_id} />
-                    </div>
-                    {row.active_match && (
-                      <div className="flex items-center gap-1">
-                        <span className="shrink-0">订单</span>
-                        <CompactId value={row.active_match.merchant_order_no} />
-                      </div>
+        <DataTable
+          tableLabel="支付宝流水列表"
+          rows={entryRows}
+          columns={entryCols}
+          getRowId={(r) => r.ledger_entry_id}
+          loading={entriesQuery.isPending}
+          error={entriesQuery.error}
+          onRetry={() => void entriesQuery.refetch()}
+          activeRowId={detail.activeId}
+          onRowClick={(r) => {
+            cancelPendingSearch();
+            detail.setActive(r.ledger_entry_id);
+          }}
+          rowClassName="h-auto"
+          cellClassName="h-auto py-2.5"
+          sortBy={sortBy}
+          sortOrder={sortOrder}
+          onSortChange={handleSort}
+          emptyTitle={dirty ? "没有匹配的流水记录" : "暂无流水记录"}
+          emptyDescription={dirty ? "" : "可到「收款账号」检查查账状态。"}
+          onResetFilters={dirty ? resetFilters : undefined}
+          pagination={cursorPagination(paging, entriesQuery.data?.page.next_cursor, entriesQuery.isFetching)}
+          renderMobileCard={(row) => {
+            const st = row.states[0] ?? "UNALLOCATED";
+            const m = ledgerStateSpec(st);
+            const account = row.alipay_account_name ?? row.alipay_account_id;
+            return (
+              <div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground tabular-nums">
+                <div className="flex items-baseline justify-between gap-2 text-sm font-medium text-foreground">
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    {!row.content_consistent && (
+                      <AlertTriangleIcon className="size-3.5 shrink-0 text-danger-foreground" aria-label="同一流水的记录不一致" />
                     )}
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                      <StatusDot
-                        label={`${row.direction ? `${LEDGER_DIRECTION_LABEL[row.direction]} · ` : ""}${m.label}`}
-                        tone={m.tone}
-                        className="text-xs"
-                      />
-                      {!row.active_match && row.reversed_match_count > 0 && <span>关联曾撤销</span>}
-                      <span className="flex flex-auto items-center gap-2">
-                        {account && <span title={account} className="w-12 grow truncate">{account}</span>}
-                        <span title={preciseDateTime(row.occurred_at)} className="ml-auto shrink-0">
-                          {compactDateTime(row.occurred_at)}
-                        </span>
-                      </span>
-                    </div>
+                    <span className="truncate">{row.other_account ?? row.memo ?? "未提供对方信息"}</span>
+                  </span>
+                  <span className={cn("shrink-0 font-semibold", row.amount_cents === null && "text-danger-foreground")}>
+                    {row.amount_cents === null ? "不一致" : `${row.direction === "DEBIT" ? "-" : ""}${money(row.amount_cents)}`}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1">
+                  <span className="shrink-0">流水</span>
+                  <CompactId value={row.external_event_id} />
+                </div>
+                {row.active_match && (
+                  <div className="flex items-center gap-1">
+                    <span className="shrink-0">订单</span>
+                    <CompactId value={row.active_match.merchant_order_no} />
                   </div>
-                );
-              }}
-            />
-          )}
-        </>
+                )}
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <StatusDot
+                    label={`${row.direction ? `${LEDGER_DIRECTION_LABEL[row.direction]} · ` : ""}${m.label}`}
+                    tone={m.tone}
+                    className="text-xs"
+                  />
+                  {!row.active_match && row.reversed_match_count > 0 && <span>关联曾撤销</span>}
+                  <span className="flex flex-auto items-center gap-2">
+                    {account && <span title={account} className="w-12 grow truncate">{account}</span>}
+                    <span title={preciseDateTime(row.occurred_at)} className="ml-auto shrink-0">
+                      {compactDateTime(row.occurred_at)}
+                    </span>
+                  </span>
+                </div>
+              </div>
+            );
+          }}
+        />
       )}
 
       {tab === "matches" && (
-        <>
-          {matchesQuery.error && (
-            <ErrorState error={matchesQuery.error} onRetry={() => void matchesQuery.refetch()} />
+        <DataTable
+          tableLabel="收款关联列表"
+          rows={matchRows}
+          columns={matchCols}
+          getRowId={(r) => r.payment_match_id}
+          loading={matchesQuery.isPending}
+          error={matchesQuery.error}
+          onRetry={() => void matchesQuery.refetch()}
+          activeRowId={detail.activeId}
+          onRowClick={(r) => {
+            cancelPendingSearch();
+            detail.setActive(r.payment_match_id);
+          }}
+          rowClassName="h-auto"
+          cellClassName="h-auto py-2.5"
+          emptyTitle={dirty ? "没有匹配的收款关联" : "暂无收款关联"}
+          emptyDescription={dirty ? "" : "订单自动匹配或人工确认后会生成收款关联。"}
+          onResetFilters={dirty ? resetFilters : undefined}
+          pagination={cursorPagination(paging, matchesQuery.data?.page.next_cursor, matchesQuery.isFetching)}
+          renderMobileCard={(r) => (
+            <div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground tabular-nums">
+              <div className="flex items-baseline justify-between gap-2 text-foreground">
+                <CompactId value={r.order.merchant_order_no} className="font-medium" />
+                <span className="shrink-0 text-sm font-semibold">{money(r.ledger_entry.amount_cents)}</span>
+              </div>
+              <div className="flex min-w-0 items-center gap-1.5">
+                <span className="max-w-[45%] shrink-0 truncate">{r.order.site_name ?? siteName(r.order.api_client_id)}</span>
+                <span className="truncate border-l pl-1.5">{r.order.product_name}</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <StatusDot
+                  label={MATCH_STATUS_META[r.status]?.label ?? r.status}
+                  tone={MATCH_STATUS_META[r.status]?.tone ?? "muted"}
+                  className="text-xs"
+                />
+                <span>{MATCH_EVIDENCE_LABEL[r.evidence_type] ?? r.evidence_type}</span>
+                <span title={preciseDateTime(r.created_at)} className="ml-auto shrink-0">
+                  {compactDateTime(r.created_at)}
+                </span>
+              </div>
+            </div>
           )}
-          {matchesQuery.error && matchRows.length === 0 ? (
-            <ErrorPaginationBar
-              hasPrev={paging.hasPrev}
-              pageNumber={paging.pageIndex}
-              loading={matchesQuery.isFetching}
-              onPrev={paging.goPrev}
-              onFirst={paging.reset}
-            />
-          ) : (
-            <DataTable
-              tableLabel="收款关联列表"
-              rows={matchRows}
-              columns={matchCols}
-              getRowId={(r) => r.payment_match_id}
-              loading={matchesQuery.isPending}
-              activeRowId={activeId}
-              onRowClick={(r) => {
-                cancelPendingSearch();
-                setActiveId(r.payment_match_id);
-              }}
-              rowClassName="h-auto"
-              cellClassName="h-auto py-2.5"
-              emptyTitle={dirty ? "没有匹配的收款关联" : "暂无收款关联"}
-              emptyDescription={dirty ? "" : "订单自动匹配或人工确认后会生成收款关联。"}
-              emptyAction={
-                dirty ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      cancelPendingSearch();
-                      patchParams({ q: undefined, mstatus: undefined });
-                    }}
-                  >
-                    重置筛选
-                  </Button>
-                ) : undefined
-              }
-              pagination={{
-                hasPrev: paging.hasPrev,
-                hasNext: Boolean(matchesQuery.data?.page.next_cursor),
-                pageNumber: paging.pageIndex,
-                loading: matchesQuery.isFetching,
-                onPrev: paging.goPrev,
-                onNext: () => paging.goNext(matchesQuery.data?.page.next_cursor),
-                onFirst: paging.reset,
-              }}
-              renderMobileCard={(r) => (
-                <div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground tabular-nums">
-                  <div className="flex items-baseline justify-between gap-2 text-foreground">
-                    <CompactId value={r.order.merchant_order_no} className="font-medium" />
-                    <span className="shrink-0 text-sm font-semibold">{money(r.ledger_entry.amount_cents)}</span>
-                  </div>
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <span className="max-w-[45%] shrink-0 truncate">{r.order.site_name ?? siteName(r.order.api_client_id)}</span>
-                    <span className="truncate border-l pl-1.5">{r.order.product_name}</span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                    <StatusDot
-                      label={MATCH_STATUS_META[r.status]?.label ?? r.status}
-                      tone={MATCH_STATUS_META[r.status]?.tone ?? "muted"}
-                      className="text-xs"
-                    />
-                    <span>{MATCH_EVIDENCE_LABEL[r.evidence_type] ?? r.evidence_type}</span>
-                    <span title={preciseDateTime(r.created_at)} className="ml-auto shrink-0">
-                      {compactDateTime(r.created_at)}
-                    </span>
-                  </div>
-                </div>
-              )}
-            />
-          )}
-        </>
+        />
       )}
 
-      {(() => {
-        const computedTitle =
-          tab === "entries" && activeEntry
-            ? (activeEntry.other_account ?? activeEntry.memo ?? "流水详情")
-            : tab === "matches" && activeMatch
-              ? activeMatch.order.merchant_order_no
-              : null;
-        const computedDesc =
-          tab === "entries" && activeEntry
-            ? activeEntry.external_event_id
-            : tab === "matches" && activeMatch
-              ? `${money(activeMatch.ledger_entry.amount_cents)} · ${MATCH_EVIDENCE_LABEL[activeMatch.evidence_type] ?? activeMatch.evidence_type}`
-              : undefined;
-        if (activeId && computedTitle) {
-          lastMetaRef.current = { id: activeId, title: computedTitle, description: computedDesc };
-        }
-        const cached = activeId && lastMetaRef.current?.id === activeId ? lastMetaRef.current : null;
-        const fallbackTitle = tab === "entries" ? "流水详情" : "收款关联";
-        return (
-          <DetailSheet
-            open={activeId !== null}
-            onOpenChange={(open) => !open && setActiveId(null)}
-            scrollResetKey={activeId}
-            title={computedTitle ?? cached?.title ?? fallbackTitle}
-            description={computedDesc ?? cached?.description ?? (activeId ? shortId(activeId) : undefined)}
-            position={activeIndex >= 0 ? { current: activeIndex + 1, total: activeIds.length } : null}
-            fullPageTo={activeFullPage}
-            hasPrev={activeIndex > 0}
-            hasNext={activeIndex >= 0 && activeIndex < activeIds.length - 1}
-            onPrev={() => activeIndex > 0 && setActiveId(activeIds[activeIndex - 1]!)}
-            onNext={() =>
-              activeIndex >= 0 &&
-              activeIndex < activeIds.length - 1 &&
-              setActiveId(activeIds[activeIndex + 1]!)
-            }
-          >
-            <div className="@container">
-              {activeId && tab === "entries" && (
-                <LedgerDetailView key={activeId} ledgerEntryId={activeId} mode="sheet" />
-              )}
-              {activeId && tab === "matches" && (
-                <MatchDetailView key={activeId} paymentMatchId={activeId} mode="sheet" />
-              )}
-            </div>
-          </DetailSheet>
-        );
-      })()}
+      <DetailSheet
+        {...detail.sheetProps}
+        title={title}
+        description={description ?? (detail.active ? shortId(detail.active) : undefined)}
+        fullPageTo={activeFullPage}
+      >
+        <div className="@container">
+          {detail.active && tab === "entries" && (
+            <LedgerDetailView key={detail.active} ledgerEntryId={detail.active} mode="sheet" />
+          )}
+          {detail.active && tab === "matches" && (
+            <MatchDetailView key={detail.active} paymentMatchId={detail.active} mode="sheet" />
+          )}
+        </div>
+      </DetailSheet>
     </PageShell>
   );
 }

@@ -36,6 +36,8 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import type { useCursorPagination } from "@/hooks/use-cursor-pagination";
+import { ErrorState } from "./error-state";
 import { TOOLBAR_CONTROL_CLS } from "./page-toolbar";
 
 export interface ColumnDef<T> {
@@ -61,48 +63,81 @@ export interface CursorPaginationProps {
   readonly countLabel?: string;
 }
 
-export function ErrorPaginationBar({
-  hasPrev,
-  pageNumber,
-  loading = false,
-  onPrev,
-  onFirst,
-}: {
-  hasPrev: boolean;
-  pageNumber: number;
-  loading?: boolean;
-  onPrev: () => void;
-  onFirst?: () => void;
-}) {
-  if (!hasPrev) return null;
+export function cursorPagination(
+  paging: ReturnType<typeof useCursorPagination>,
+  nextCursor: string | null | undefined,
+  loading: boolean,
+  onNavigate?: () => void,
+): CursorPaginationProps {
+  function move(action: () => void) {
+    onNavigate?.();
+    action();
+  }
+  return {
+    hasPrev: paging.hasPrev,
+    hasNext: Boolean(nextCursor),
+    pageNumber: paging.pageIndex,
+    loading,
+    onFirst: () => move(paging.reset),
+    onPrev: () => move(paging.goPrev),
+    onNext: () => {
+      if (nextCursor) move(() => paging.goNext(nextCursor));
+    },
+  };
+}
+
+type PreviousPages = Pick<CursorPaginationProps, "hasPrev" | "pageNumber" | "onPrev" | "onFirst" | "loading">;
+
+function PageButtons({ page }: { page: CursorPaginationProps | PreviousPages }) {
+  const canAdvance = "onNext" in page;
   return (
-    <div className="@container/pager flex flex-col gap-2.5 px-1 text-xs text-muted-foreground sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
-      <span className="tabular-nums">第 {pageNumber} 页</span>
-      <div className="flex flex-wrap items-center gap-2 sm:gap-1.5">
-        {onFirst && (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="max-w-full shrink-0 @max-[14rem]/pager:flex-1"
-            disabled={loading}
-            onClick={onFirst}
-          >
-            首页
-          </Button>
-        )}
+    <div className="flex flex-wrap items-center gap-2 sm:gap-1.5">
+      {page.onFirst && (!canAdvance || page.pageNumber > 2) && (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="max-w-full shrink-0 @max-[14rem]/pager:flex-1"
+          disabled={page.loading}
+          onClick={page.onFirst}
+        >
+          首页
+        </Button>
+      )}
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className="max-w-full flex-1 sm:flex-none"
+        disabled={!page.hasPrev || page.loading}
+        onClick={page.onPrev}
+      >
+        <ChevronLeftIcon data-icon="inline-start" aria-hidden="true" />
+        上一页
+      </Button>
+      {canAdvance && (
         <Button
           type="button"
           variant="outline"
           size="sm"
           className="max-w-full flex-1 sm:flex-none"
-          disabled={loading}
-          onClick={onPrev}
+          disabled={!page.hasNext || page.loading}
+          onClick={page.onNext}
         >
-          <ChevronLeftIcon data-icon="inline-start" aria-hidden="true" />
-          上一页
+          下一页
+          <ChevronRightIcon data-icon="inline-end" aria-hidden="true" />
         </Button>
-      </div>
+      )}
+    </div>
+  );
+}
+
+export function ErrorPaginationBar({ hasPrev, pageNumber, onPrev, onFirst, loading }: PreviousPages) {
+  if (!hasPrev) return null;
+  return (
+    <div className="@container/pager flex flex-col gap-2.5 px-1 text-xs text-muted-foreground sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+      <span className="tabular-nums">第 {pageNumber} 页</span>
+      <PageButtons page={{ hasPrev, pageNumber, onPrev, onFirst, loading }} />
     </div>
   );
 }
@@ -171,37 +206,7 @@ export function useHiddenColumns<T>(columns: readonly ColumnDef<T>[]) {
  * clean card list on `< lg` tablet/mobile viewports. Supports Shift-click range
  * selection, `ArrowUp`/`ArrowDown` focused row stepping, and active-row sync.
  */
-export function DataTable<T>({
-  rows,
-  columns,
-  getRowId,
-  hiddenColumnIds,
-  loading = false,
-  fetching,
-  skeletonRows = 6,
-  activeRowId,
-  onRowClick,
-  isRowClickable,
-  renderMobileCard,
-  renderMobileActions,
-  selectedIds,
-  onSelectionChange,
-  isRowSelectable,
-  rowSelectionLabel,
-  sortBy,
-  sortOrder,
-  onSortChange,
-  pagination,
-  footerSummary,
-  showSinglePageCount = false,
-  emptyTitle = "暂无记录",
-  emptyDescription,
-  emptyAction,
-  tableLabel,
-  rowClassName,
-  cellClassName,
-  className,
-}: {
+interface DataTableProps<T> {
   rows: readonly T[];
   columns: readonly ColumnDef<T>[];
   getRowId: (row: T) => string;
@@ -226,12 +231,58 @@ export function DataTable<T>({
   showSinglePageCount?: boolean;
   emptyTitle?: string;
   emptyDescription?: string;
-  emptyAction?: ReactNode;
+  onResetFilters?: () => void;
+  error?: unknown;
+  onRetry?: () => void;
   tableLabel: string;
   rowClassName?: string;
   cellClassName?: string;
   className?: string;
-}) {
+}
+
+export function DataTable<T>(props: DataTableProps<T>) {
+  const { error, onRetry, rows, pagination } = props;
+  return (
+    <>
+      {error ? <ErrorState error={error} onRetry={onRetry} /> : null}
+      {error && rows.length === 0
+        ? pagination && <ErrorPaginationBar {...pagination} />
+        : <TableRows {...props} />}
+    </>
+  );
+}
+
+function TableRows<T>({
+  rows,
+  columns,
+  getRowId,
+  hiddenColumnIds,
+  loading = false,
+  fetching,
+  skeletonRows = 6,
+  activeRowId,
+  onRowClick,
+  isRowClickable,
+  renderMobileCard,
+  renderMobileActions,
+  selectedIds,
+  onSelectionChange,
+  isRowSelectable,
+  rowSelectionLabel,
+  sortBy,
+  sortOrder,
+  onSortChange,
+  pagination,
+  footerSummary,
+  showSinglePageCount = false,
+  emptyTitle = "暂无记录",
+  emptyDescription,
+  onResetFilters,
+  tableLabel,
+  rowClassName,
+  cellClassName,
+  className,
+}: DataTableProps<T>) {
   const tableContainerRef = useRef<HTMLDivElement | null>(null);
   const lastSelectedIdRef = useRef<string | null>(null);
   const shiftHeldRef = useRef(false);
@@ -344,51 +395,13 @@ export function DataTable<T>({
       (hasNav
         ? `第 ${pagination!.pageNumber} 页 · 当前显示 ${rows.length} 条`
         : `当前显示 ${rows.length} 条`);
-    const showFirst = Boolean(pagination?.onFirst && pagination.pageNumber > 2);
     return (
       <div className="@container/pager flex flex-col gap-2.5 px-1 text-xs text-muted-foreground sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
           <span>{labelText}</span>
           {footerSummary && <span>{footerSummary}</span>}
         </div>
-        {hasNav && pagination && (
-          <div className="flex flex-wrap items-center gap-2 sm:gap-1.5">
-            {showFirst && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="max-w-full shrink-0 @max-[14rem]/pager:flex-1"
-                disabled={pagination.loading}
-                onClick={pagination.onFirst}
-              >
-                首页
-              </Button>
-            )}
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="max-w-full flex-1 sm:flex-none"
-              disabled={!pagination.hasPrev || pagination.loading}
-              onClick={pagination.onPrev}
-            >
-              <ChevronLeftIcon data-icon="inline-start" aria-hidden="true" />
-              上一页
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="max-w-full flex-1 sm:flex-none"
-              disabled={!pagination.hasNext || pagination.loading}
-              onClick={pagination.onNext}
-            >
-              下一页
-              <ChevronRightIcon data-icon="inline-end" aria-hidden="true" />
-            </Button>
-          </div>
-        )}
+        {hasNav && pagination && <PageButtons page={pagination} />}
       </div>
     );
   };
@@ -426,7 +439,13 @@ export function DataTable<T>({
                 )}
               </EmptyContent>
             ) : (
-              emptyAction && <EmptyContent>{emptyAction}</EmptyContent>
+              onResetFilters && (
+                <EmptyContent>
+                  <Button type="button" variant="outline" size="sm" onClick={onResetFilters}>
+                    重置筛选
+                  </Button>
+                </EmptyContent>
+              )
             )}
           </Empty>
         </div>

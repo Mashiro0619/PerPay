@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useLocation, useNavigate, useParams } from "react-router";
-import { DownloadIcon, RefreshCwIcon, SlidersHorizontalIcon, XIcon } from "lucide-react";
+import { DownloadIcon, RefreshCwIcon, XIcon } from "lucide-react";
 import { cn } from "cn";
 import {
   AUDIT_ACTIVITY_ONLY_CATEGORIES,
@@ -15,16 +15,23 @@ import { api, csvResult, queryClient } from "@/api/client";
 import { CompactId, CopyText } from "@/components/copy-text";
 import {
   ColumnToggleButton,
+  cursorPagination,
   DataTable,
-  ErrorPaginationBar,
   useHiddenColumns,
   type ColumnDef,
 } from "@/components/data-table";
 import { MobileBackLink } from "@/components/detail-layout";
-import { useDetailSelection } from "@/components/detail-navigation";
+import { useListDetailSheet } from "@/components/detail-navigation";
 import { DetailSheet } from "@/components/detail-sheet";
 import { ErrorState } from "@/components/error-state";
 import { FacetedFilter, MultiFacetedFilter } from "@/components/faceted-filter";
+import {
+  CsvExportDialog,
+  useCsvExport,
+  normalizeDateRange,
+  ToolbarFilterPopover,
+  withSelectedOptions,
+} from "@/components/list-controls";
 import { PageShell } from "@/components/page-header";
 import {
   PageToolbar,
@@ -36,24 +43,14 @@ import {
 import { ToolbarDateRange } from "@/components/toolbar-date-range";
 import { StatusPill } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
-import { Button, ButtonBusyContent } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Button } from "@/components/ui/button";
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Separator } from "@/components/ui/separator";
 import { Switch } from "@/components/ui/switch";
-import { toast } from "@/components/ui/toast";
 import { AuditDetailView } from "@/features/audit/audit-detail-view";
 import { useCursorPagination } from "@/hooks/use-cursor-pagination";
 import { useListSearchParams } from "@/hooks/use-list-search-params";
-import { triggerBlobDownload } from "@/lib/download";
 import { compactDateTime, preciseDateTime, shortId } from "@/lib/format";
 import {
   ACTOR_TYPE_LABEL,
@@ -71,7 +68,6 @@ import {
   type AuditEventItem,
   type AuditSource,
 } from "../../../src/shared/audit";
-import { createdDatePreset } from "../../../src/shared/created-dates";
 
 const OUTCOME_OPTIONS = [
   { value: "ALL", label: "全部结果" },
@@ -104,19 +100,38 @@ function httpStatusTone(status: number): string {
   return "text-muted-foreground";
 }
 
-function daysBetweenInclusive(fromIso: string, toIso: string): number {
-  const a = Date.parse(`${fromIso}T00:00:00Z`);
-  const b = Date.parse(`${toIso}T00:00:00Z`);
-  if (Number.isNaN(a) || Number.isNaN(b)) return 0;
-  return Math.floor(Math.abs(b - a) / 86_400_000) + 1;
-}
-
 const AUDIT_PARAM_DEFAULTS = {
   category: "ALL",
   actor_type: "ALL",
   outcome: "ALL",
   action: "ALL",
 } as const;
+
+function FilterChip({
+  label,
+  onClear,
+  className,
+}: {
+  label: string;
+  onClear: () => void;
+  className?: string;
+}) {
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      onClick={onClear}
+      className={cn(
+        TOOLBAR_CONTROL_CLS,
+        "gap-1.5 bg-background px-2.5 text-xs font-normal",
+        className,
+      )}
+    >
+      <span>{label}</span>
+      <XIcon className="size-3 text-muted-foreground" aria-hidden="true" />
+    </Button>
+  );
+}
 
 function AuditRequest({ item }: { item: AuditEventItem }) {
   if (!item.route && !item.http_method && item.http_status == null) return null;
@@ -164,24 +179,17 @@ export function AuditPage() {
   // Normalize half-bound date ranges so `?created_from=YYYY-MM-DD` never hits backend 422.
   const filters = useMemo(() => {
     const parsed = readAuditFilters(searchParams);
-    const normalizedFrom = parsed.created_from ?? parsed.created_to;
-    const normalizedTo = parsed.created_to ?? parsed.created_from;
+    const { from, to } = normalizeDateRange(parsed.created_from, parsed.created_to);
     return {
       ...parsed,
-      ...(normalizedFrom && normalizedTo
-        ? { created_from: normalizedFrom, created_to: normalizedTo }
-        : {}),
+      ...(from && to ? { created_from: from, created_to: to } : {}),
     };
   }, [searchParams]);
 
   const filterKey = JSON.stringify(filters);
   const paging = useCursorPagination(filterKey);
 
-  const [active, setActive] = useDetailSelection<{ source: AuditSource; event_id: string }>();
-  const lastRowRef = useRef<AuditEventItem | null>(null);
-  const [exportOpen, setExportOpen] = useState(false);
-  const [exportRange, setExportRange] = useState(() => createdDatePreset(30));
-  const [exporting, setExporting] = useState(false);
+  const csv = useCsvExport();
 
   const currentCursor = paging.cursor;
   const metaQuery = useQuery(auditMetadataQuery());
@@ -225,27 +233,17 @@ export function AuditPage() {
   const retention = metaQuery.data?.data.retention;
   const isTransitioning = listQuery.isPlaceholderData;
 
-  const activeIndex =
-    !isTransitioning && active
-      ? rows.findIndex((r) => r.source === active.source && r.event_id === active.event_id)
-      : -1;
-  const matchedRow = activeIndex >= 0 ? rows[activeIndex]! : null;
-  if (matchedRow) lastRowRef.current = matchedRow;
-  const activeRow =
-    matchedRow ??
-    (active &&
-    lastRowRef.current?.source === active.source &&
-    lastRowRef.current?.event_id === active.event_id
-      ? lastRowRef.current
-      : null);
+  const detail = useListDetailSheet({
+    rows,
+    getKey: (r) => ({ source: r.source, event_id: r.event_id }),
+    toId: (k) => `${k.source}:${k.event_id}`,
+    disabled: isTransitioning,
+  });
 
   useEffect(() => {
-    if (!active || listQuery.isPending || isTransitioning || listQuery.isError) return;
-    const inCurrentRows = rows.some(
-      (r) => r.source === active.source && r.event_id === active.event_id,
-    );
-    if (inCurrentRows) return;
-    lastRowRef.current = null;
+    if (!detail.active || listQuery.isPending || isTransitioning || listQuery.isError) return;
+    if (detail.activeIndex >= 0) return;
+    detail.clearCache();
     const loc = locationRef.current;
     const nextState: Record<string, unknown> = {
       ...((loc.state as Record<string, unknown> | null) ?? {}),
@@ -260,7 +258,16 @@ export function AuditPage() {
         state: Object.keys(nextState).length > 0 ? nextState : null,
       },
     );
-  }, [active, rows, listQuery.isPending, isTransitioning, listQuery.isError, navigate]);
+  }, [
+    detail.active,
+    detail.activeIndex,
+    detail.clearCache,
+    rows,
+    listQuery.isPending,
+    isTransitioning,
+    listQuery.isError,
+    navigate,
+  ]);
 
   const categoryOptions = useMemo(() => {
     const allowed = includeActivity
@@ -286,80 +293,40 @@ export function AuditPage() {
     for (const item of filtered) {
       if (seen.has(item.action)) continue;
       seen.add(item.action);
-      const label = auditActionLabel(item.action);
-      opts.push({
-        value: item.action,
-        label: label !== item.action ? label : item.action,
-      });
+      opts.push({ value: item.action, label: auditActionLabel(item.action) });
     }
-    if (filters.action && !seen.has(filters.action)) {
-      opts.push({ value: filters.action, label: auditActionLabel(filters.action) });
-    }
-    return opts;
+    return withSelectedOptions(
+      opts,
+      filters.action ? [filters.action] : [],
+      auditActionLabel,
+    );
   }, [metaQuery.data, filters.category, filters.action, includeActivity]);
 
   const rawSiteParam = searchParams.get("site_id");
   const siteFilters = useMemo(() => parseMultiSiteParam(rawSiteParam), [rawSiteParam]);
   const metaSites = metaQuery.data?.data.sites ?? [];
-  const siteOptions = useMemo(() => {
-    const opts: Array<{ value: string; label: string }> = [
-      { value: AUDIT_UNASSOCIATED_SITE, label: "无关联网站" },
-      ...metaSites.map((s) => ({
-        value: s.site_id,
-        label: s.deleted
-          ? `${s.site_name ?? s.site_id}（已删除）`
-          : (s.site_name ?? s.site_id),
-      })),
-    ];
-    const seen = new Set(opts.map((o) => o.value));
-    for (const id of siteFilters) {
-      if (!seen.has(id)) {
-        seen.add(id);
-        opts.push({ value: id, label: id });
-      }
-    }
-    return opts;
-  }, [metaSites, siteFilters]);
+  const siteOptions = useMemo(
+    () =>
+      withSelectedOptions(
+        [
+          { value: AUDIT_UNASSOCIATED_SITE, label: "无关联网站" },
+          ...metaSites.map((s) => ({
+            value: s.site_id,
+            label: s.deleted
+              ? `${s.site_name ?? s.site_id}（已删除）`
+              : (s.site_name ?? s.site_id),
+          })),
+        ],
+        siteFilters,
+      ),
+    [metaSites, siteFilters],
+  );
 
   const capture = metaQuery.data?.data.capture;
   const captureDegraded = Boolean(capture && capture.state !== "healthy");
   const captureMeta = capture
     ? (HEALTH_STATE_META[capture.state] ?? { label: capture.state, tone: "muted" as const })
     : null;
-
-  const exportDays = daysBetweenInclusive(exportRange.from, exportRange.to);
-  const exportTooLong = exportDays > 366;
-
-  const handleExport = async () => {
-    if (exportTooLong) {
-      toast.add({ title: "单次导出最多支持 366 天", type: "warning" });
-      return;
-    }
-    setExporting(true);
-    try {
-      const blob = await csvResult(
-        api.exportAuditEvents({
-          body: {
-            ...filters,
-            created_from: exportRange.from,
-            created_to: exportRange.to,
-          },
-          parseAs: "text",
-        }),
-      );
-      triggerBlobDownload(blob, `audit_${exportRange.from}_${exportRange.to}.csv`);
-      toast.add({ title: "审计日志 CSV 导出成功", type: "success" });
-      setExportOpen(false);
-    } catch (err) {
-      toast.add({
-        title: "导出失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setExporting(false);
-    }
-  };
 
   const columns = useMemo<ColumnDef<AuditEventItem>[]>(
     () => [
@@ -546,11 +513,13 @@ export function AuditPage() {
     });
   };
 
-  const activeTitle = activeRow ? auditActionLabel(activeRow.action) : shortId(active?.event_id);
-  const activeDesc = activeRow
-    ? activeTitle === activeRow.action
-      ? preciseDateTime(activeRow.occurred_at)
-      : `${preciseDateTime(activeRow.occurred_at)} · ${activeRow.action}`
+  const activeTitle = detail.activeRow
+    ? auditActionLabel(detail.activeRow.action)
+    : shortId(detail.active?.event_id);
+  const activeDesc = detail.activeRow
+    ? activeTitle === detail.activeRow.action
+      ? preciseDateTime(detail.activeRow.occurred_at)
+      : `${preciseDateTime(detail.activeRow.occurred_at)} · ${detail.activeRow.action}`
     : undefined;
 
   return (
@@ -644,15 +613,7 @@ export function AuditPage() {
               className={TOOLBAR_CONTROL_CLS}
               onClick={() => {
                 searchRef.current?.flush();
-                if (filters.created_from) {
-                  setExportRange({
-                    from: filters.created_from,
-                    to: filters.created_to ?? filters.created_from,
-                  });
-                } else {
-                  setExportRange(createdDatePreset(30));
-                }
-                setExportOpen(true);
+                csv.show(filters.created_from, filters.created_to);
               }}
             >
               <DownloadIcon data-icon="inline-start" aria-hidden="true" />
@@ -689,114 +650,73 @@ export function AuditPage() {
           onChange={(f, t) => setParam({ created_from: f, created_to: t })}
           label="日期范围"
         />
-        <Popover>
-          <PopoverTrigger
-            render={
-              <Button
-                type="button"
-                variant="outline"
-                className={cn(
-                  TOOLBAR_CONTROL_CLS,
-                  "gap-1.5 border-dashed bg-background px-2.5 text-xs font-normal",
-                  extraFilterCount > 0 && "border-solid border-foreground/40 bg-accent/50",
-                )}
+        <ToolbarFilterPopover
+          badge={extraFilterCount > 0 ? extraFilterCount : undefined}
+          contentClassName="w-80 p-3.5"
+        >
+          <FieldGroup className="gap-3">
+            <Field>
+              <FieldLabel className="text-xs">执行结果</FieldLabel>
+              <ToolbarSelect
+                value={filters.outcome ?? "ALL"}
+                items={OUTCOME_OPTIONS}
+                ariaLabel="按执行结果筛选"
+                className="w-full"
+                onChange={(v) => setParam({ outcome: v })}
               />
-            }
-          >
-            <SlidersHorizontalIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
-            <span>更多筛选</span>
-            {extraFilterCount > 0 && (
-              <Badge
-                variant="secondary"
-                className="h-4.5 min-w-4.5 rounded-sm px-1 font-mono text-[11px] tabular-nums"
-              >
-                {extraFilterCount}
-              </Badge>
-            )}
-          </PopoverTrigger>
-          <PopoverContent align="start" className="w-80 p-3.5">
-            <FieldGroup className="gap-3">
+            </Field>
+            {(metaSites.length > 0 || siteFilters.length > 0) && (
               <Field>
-                <FieldLabel className="text-xs">执行结果</FieldLabel>
-                <ToolbarSelect
-                  value={filters.outcome ?? "ALL"}
-                  items={OUTCOME_OPTIONS}
-                  ariaLabel="按执行结果筛选"
-                  className="w-full"
-                  onChange={(v) => setParam({ outcome: v })}
+                <FieldLabel className="text-xs">关联网站</FieldLabel>
+                <MultiFacetedFilter
+                  variant="field"
+                  label="关联网站"
+                  placeholder="全部网站"
+                  ariaLabel="按关联网站筛选"
+                  values={siteFilters}
+                  options={siteOptions}
+                  onChange={(vals) => setParam({ site_id: serializeMultiSiteParam(vals) })}
                 />
               </Field>
-              {(metaSites.length > 0 || siteFilters.length > 0) && (
-                <Field>
-                  <FieldLabel className="text-xs">关联网站</FieldLabel>
-                  <MultiFacetedFilter
-                    variant="field"
-                    label="关联网站"
-                    placeholder="全部网站"
-                    ariaLabel="按关联网站筛选"
-                    values={siteFilters}
-                    options={siteOptions}
-                    onChange={(vals) => setParam({ site_id: serializeMultiSiteParam(vals) })}
-                  />
-                </Field>
-              )}
-              {actionOptions.length > 1 && (
-                <Field>
-                  <FieldLabel className="text-xs">具体动作</FieldLabel>
-                  <ToolbarSelect
-                    value={filters.action ?? "ALL"}
-                    items={actionOptions}
-                    ariaLabel="按具体动作筛选"
-                    className="w-full"
-                    onChange={(v) => setParam({ action: v })}
-                  />
-                </Field>
-              )}
-              <Separator />
-              <div className="flex items-center justify-between gap-3">
-                <label
-                  htmlFor="audit-include-activity"
-                  className="cursor-pointer text-xs font-medium text-foreground"
-                >
-                  包含接口请求与后台任务
-                </label>
-                <Switch
-                  id="audit-include-activity"
-                  size="sm"
-                  checked={includeActivity}
-                  onCheckedChange={toggleIncludeActivity}
-                />
-              </div>
-            </FieldGroup>
-          </PopoverContent>
-        </Popover>
-        {includeActivity && (
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => toggleIncludeActivity(false)}
-            className={cn(
-              TOOLBAR_CONTROL_CLS,
-              "gap-1.5 bg-background px-2.5 text-xs font-normal",
             )}
-          >
-            <span>接口请求与后台任务</span>
-            <XIcon className="size-3 text-muted-foreground" aria-hidden="true" />
-          </Button>
+            {actionOptions.length > 1 && (
+              <Field>
+                <FieldLabel className="text-xs">具体动作</FieldLabel>
+                <ToolbarSelect
+                  value={filters.action ?? "ALL"}
+                  items={actionOptions}
+                  ariaLabel="按具体动作筛选"
+                  className="w-full"
+                  onChange={(v) => setParam({ action: v })}
+                />
+              </Field>
+            )}
+            <Separator />
+            <div className="flex items-center justify-between gap-3">
+              <label
+                htmlFor="audit-include-activity"
+                className="cursor-pointer text-xs font-medium text-foreground"
+              >
+                包含接口请求与后台任务
+              </label>
+              <Switch
+                id="audit-include-activity"
+                size="sm"
+                checked={includeActivity}
+                onCheckedChange={toggleIncludeActivity}
+              />
+            </div>
+          </FieldGroup>
+        </ToolbarFilterPopover>
+        {includeActivity && (
+          <FilterChip label="接口请求与后台任务" onClear={() => toggleIncludeActivity(false)} />
         )}
         {filters.source_address && (
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => setParam({ source_address: undefined })}
-            className={cn(
-              TOOLBAR_CONTROL_CLS,
-              "gap-1.5 bg-background px-2.5 font-mono text-xs font-normal",
-            )}
-          >
-            <span>IP {filters.source_address}</span>
-            <XIcon className="size-3 text-muted-foreground" aria-hidden="true" />
-          </Button>
+          <FilterChip
+            label={`IP ${filters.source_address}`}
+            className="font-mono"
+            onClear={() => setParam({ source_address: undefined })}
+          />
         )}
         <ToolbarResetButton visible={hasFilters} onReset={resetAllFilters} />
       </PageToolbar>
@@ -806,188 +726,117 @@ export function AuditPage() {
           正在查找审计日志…
         </p>
       )}
-      {listQuery.error && (
-        <ErrorState error={listQuery.error} onRetry={() => void listQuery.refetch()} />
-      )}
 
-      {listQuery.error && rows.length === 0 ? (
-        <ErrorPaginationBar
-          hasPrev={paging.hasPrev}
-          pageNumber={paging.pageIndex}
-          loading={listQuery.isFetching}
-          onPrev={paging.goPrev}
-          onFirst={paging.reset}
-        />
-      ) : (
-        <DataTable
-          tableLabel="审计日志列表"
-          rows={rows}
-          className={cn(isTransitioning && "opacity-60")}
-          columns={columns}
-          hiddenColumnIds={hiddenColumns}
-          getRowId={(r) => `${r.source}:${r.event_id}`}
-          loading={listQuery.isPending}
-          activeRowId={active ? `${active.source}:${active.event_id}` : null}
-          isRowClickable={() => !isTransitioning}
-          onRowClick={(r) => {
-            if (isTransitioning) return;
-            cancelPendingSearch();
-            setActive({ source: r.source, event_id: r.event_id });
-          }}
-          footerSummary={includeActivity && `接口请求与后台任务保留 ${retention?.activity_days ?? 30} 天，核心审计长期保留`}
-          emptyTitle={hasFilters ? "没有匹配的审计事件" : "暂无审计事件"}
-          emptyDescription=""
-          emptyAction={
-            hasFilters ? (
-              <Button type="button" variant="outline" size="sm" onClick={resetAllFilters}>
-                重置筛选
-              </Button>
-            ) : undefined
-          }
-          pagination={{
-            hasPrev: paging.hasPrev,
-            hasNext: !isTransitioning && Boolean(nextCursor),
-            pageNumber: paging.pageIndex,
-            loading: listQuery.isFetching,
-            onPrev: paging.goPrev,
-            onNext: () => paging.goNext(nextCursor),
-            onFirst: paging.reset,
-          }}
-          renderMobileCard={(r) => {
-            const label = auditActionLabel(r.action);
-            const targetSite = r.site_name;
-            const targetId = !targetSite && r.source_type !== "HTTP" ? r.subject_id : null;
-            const client = formatAuditClient(r.user_agent);
-            return (
-              <div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
-                <div className="flex items-baseline justify-between gap-2">
-                  <span title={r.action} className={cn(
-                    "min-w-0 truncate text-sm font-medium text-foreground",
-                    label === r.action && "font-mono text-xs",
-                  )}>
-                    {label}
-                  </span>
-                  {r.is_aggregate && r.event_count > 1 && (
-                    <Badge variant="outline" className="mr-auto h-4.5 shrink-0 px-1.5 tabular-nums">
-                      ×{r.event_count}
-                    </Badge>
-                  )}
-                  <span title={preciseDateTime(r.occurred_at)} className="shrink-0 tabular-nums">
-                    {compactDateTime(r.occurred_at)}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="shrink-0">{ACTOR_TYPE_LABEL[r.actor_type] ?? r.actor_type}</span>
-                  {targetSite && <span title={targetSite} className="truncate border-l pl-2">{targetSite}</span>}
-                  {targetId && <CompactId value={targetId} />}
-                  <span className={cn(
-                    "ml-auto shrink-0",
-                    r.outcome === "SUCCESS" ? "text-success-foreground" : "font-medium text-danger-foreground",
-                  )}>
-                    {r.outcome === "SUCCESS" ? "成功" : "失败"}
-                  </span>
-                </div>
-                <AuditRequest item={r} />
-                {(r.source_address || client) && (
-                  <span className="truncate">{[r.source_address, client].filter(Boolean).join(" · ")}</span>
+      <DataTable
+        tableLabel="审计日志列表"
+        rows={rows}
+        className={cn(isTransitioning && "opacity-60")}
+        columns={columns}
+        hiddenColumnIds={hiddenColumns}
+        getRowId={(r) => `${r.source}:${r.event_id}`}
+        loading={listQuery.isPending}
+        error={listQuery.error}
+        onRetry={() => void listQuery.refetch()}
+        activeRowId={detail.activeId}
+        isRowClickable={() => !isTransitioning}
+        onRowClick={(r) => {
+          if (isTransitioning) return;
+          cancelPendingSearch();
+          detail.setActive({ source: r.source, event_id: r.event_id });
+        }}
+        footerSummary={includeActivity && `接口请求与后台任务保留 ${retention?.activity_days ?? 30} 天，核心审计长期保留`}
+        emptyTitle={hasFilters ? "没有匹配的审计事件" : "暂无审计事件"}
+        emptyDescription=""
+        onResetFilters={hasFilters ? resetAllFilters : undefined}
+        pagination={cursorPagination(paging, isTransitioning ? null : nextCursor, listQuery.isFetching)}
+        renderMobileCard={(r) => {
+          const label = auditActionLabel(r.action);
+          const targetSite = r.site_name;
+          const targetId = !targetSite && r.source_type !== "HTTP" ? r.subject_id : null;
+          const client = formatAuditClient(r.user_agent);
+          return (
+            <div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
+              <div className="flex items-baseline justify-between gap-2">
+                <span title={r.action} className={cn(
+                  "min-w-0 truncate text-sm font-medium text-foreground",
+                  label === r.action && "font-mono text-xs",
+                )}>
+                  {label}
+                </span>
+                {r.is_aggregate && r.event_count > 1 && (
+                  <Badge variant="outline" className="mr-auto h-4.5 shrink-0 px-1.5 tabular-nums">
+                    ×{r.event_count}
+                  </Badge>
                 )}
+                <span title={preciseDateTime(r.occurred_at)} className="shrink-0 tabular-nums">
+                  {compactDateTime(r.occurred_at)}
+                </span>
               </div>
-            );
-          }}
-        />
-      )}
+              <div className="flex items-center gap-2">
+                <span className="shrink-0">{ACTOR_TYPE_LABEL[r.actor_type] ?? r.actor_type}</span>
+                {targetSite && <span title={targetSite} className="truncate border-l pl-2">{targetSite}</span>}
+                {targetId && <CompactId value={targetId} />}
+                <span className={cn(
+                  "ml-auto shrink-0",
+                  r.outcome === "SUCCESS" ? "text-success-foreground" : "font-medium text-danger-foreground",
+                )}>
+                  {r.outcome === "SUCCESS" ? "成功" : "失败"}
+                </span>
+              </div>
+              <AuditRequest item={r} />
+              {(r.source_address || client) && (
+                <span className="truncate">{[r.source_address, client].filter(Boolean).join(" · ")}</span>
+              )}
+            </div>
+          );
+        }}
+      />
 
       <DetailSheet
-        open={active !== null}
-        onOpenChange={(o) => !o && setActive(null)}
+        {...detail.sheetProps}
         title={activeTitle}
         description={activeDesc}
-        position={
-          !isTransitioning && activeIndex >= 0
-            ? { current: activeIndex + 1, total: rows.length }
-            : null
-        }
         fullPageTo={
-          active ? `/audit/${active.source}/${encodeURIComponent(active.event_id)}` : undefined
+          detail.active
+            ? `/audit/${detail.active.source}/${encodeURIComponent(detail.active.event_id)}`
+            : undefined
         }
-        scrollResetKey={active ? `${active.source}:${active.event_id}` : null}
-        hasPrev={!isTransitioning && activeIndex > 0}
-        hasNext={!isTransitioning && activeIndex >= 0 && activeIndex < rows.length - 1}
-        onPrev={() => {
-          if (!isTransitioning && activeIndex > 0) {
-            const p = rows[activeIndex - 1]!;
-            setActive({ source: p.source, event_id: p.event_id });
-          }
-        }}
-        onNext={() => {
-          if (!isTransitioning && activeIndex >= 0 && activeIndex < rows.length - 1) {
-            const n = rows[activeIndex + 1]!;
-            setActive({ source: n.source, event_id: n.event_id });
-          }
-        }}
       >
-        {active && (
+        {detail.active && (
           <AuditDetailView
-            key={`${active.source}:${active.event_id}`}
-            source={active.source}
-            eventId={active.event_id}
+            key={`${detail.active.source}:${detail.active.event_id}`}
+            source={detail.active.source}
+            eventId={detail.active.event_id}
             mode="sheet"
           />
         )}
       </DetailSheet>
 
-      <Dialog open={exportOpen} onOpenChange={(o) => !exporting && setExportOpen(o)}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>导出审计日志 CSV</DialogTitle>
-            <DialogDescription>
-              按当前筛选条件导出，最多 10,000 条，日期跨度不超过 366 天。
-            </DialogDescription>
-          </DialogHeader>
-          <Field>
-            <FieldLabel>日期范围（北京时间）</FieldLabel>
-            <ToolbarDateRange
-              from={exportRange.from}
-              to={exportRange.to}
-              allowClear={false}
-              className="w-full"
-              onChange={(f, t) => {
-                if (f && t) setExportRange({ from: f, to: t });
-              }}
-            />
-            {exportTooLong && (
-              <FieldDescription className="text-destructive">
-                已选 {exportDays} 天，请缩短至 366 天以内。
-              </FieldDescription>
-            )}
-            {retention && includeActivity && (
-              <FieldDescription>
-                接口请求与后台任务仅保留最近 {retention.activity_days} 天。
-              </FieldDescription>
-            )}
-          </Field>
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={exporting}
-              onClick={() => setExportOpen(false)}
-            >
-              取消
-            </Button>
-            <Button
-              type="button"
-              disabled={exporting || exportTooLong || isTransitioning}
-              onClick={() => void handleExport()}
-            >
-              <ButtonBusyContent pending={exporting}>
-                <DownloadIcon data-icon="inline-start" aria-hidden="true" />
-                下载 CSV
-              </ButtonBusyContent>
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <CsvExportDialog
+        dialog={csv}
+        title="导出审计日志 CSV"
+        description="按当前筛选条件导出，最多 10,000 条，日期跨度不超过 366 天。"
+        filenamePrefix="audit"
+        successMessage="审计日志 CSV 导出成功"
+        disabled={isTransitioning}
+        note={
+          retention && includeActivity
+            ? `接口请求与后台任务仅保留最近 ${retention.activity_days} 天。`
+            : undefined
+        }
+        onExport={(range) =>
+          csvResult(
+            api.exportAuditEvents({
+              body: {
+                ...filters,
+                created_from: range.from,
+                created_to: range.to,
+              },
+              parseAs: "text",
+            }),
+          )
+        }
+      />
     </PageShell>
   );
 }
