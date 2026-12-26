@@ -734,9 +734,6 @@ export class ReconciliationStore {
           reason,
         }),
       });
-      if (order.payment_status === "DISPUTED") {
-        resolveOrderDisputes(connection, operation, paymentMatchId, now);
-      }
       return decisionResult(connection, operation, paymentMatchId, false);
     });
   }
@@ -1741,94 +1738,80 @@ function readExceptionClassificationHistory(
     ) as unknown as ExceptionRow[];
 }
 
-function resolveOrderDisputes(
+const reversedSettlement = `exception_type = 'RECONCILIATION_CONFLICT'
+  AND json_extract(details_json, '$.reason') = 'settlement_reversed'`;
+
+const pendingForReceipt = statementFor(`
+  SELECT exception_id, order_id FROM financial_exceptions
+   WHERE ledger_entry_id = ? AND status = 'OPEN'
+     AND (order_id IS NULL OR order_id = ? OR NOT (${reversedSettlement}))
+`);
+const disputesForOrder = statementFor(`
+  SELECT exception_id, ledger_entry_id FROM financial_exceptions
+   WHERE order_id = ? AND status = 'OPEN' AND ${reversedSettlement}
+`);
+const closeException = statementFor(`
+  UPDATE financial_exceptions
+     SET status = 'RESOLVED', resolution_operation_id = ?, resolution_json = ?,
+         resolution_fingerprint = ?, resolved_at = ?
+   WHERE exception_id = ? AND status = 'OPEN'
+`);
+
+function resolveSettlementExceptions(
   connection: DatabaseSync,
   operation: FinancialOperation,
   paymentMatchId: string,
-  now: number,
+  reconfirming: boolean,
 ): void {
-  const outstanding = connection.prepare(`SELECT DISTINCT ledger_entry_id FROM financial_exceptions
-    WHERE order_id = ? AND status = 'OPEN' AND exception_type = 'RECONCILIATION_CONFLICT'
-      AND json_extract(details_json, '$.reason') = 'settlement_reversed'`)
-    .all(operation.orderId) as { ledger_entry_id: string | null }[];
-  const resolution = JSON.stringify({ resolution: "dispute_reconfirmed", payment_match_id: paymentMatchId });
-  connection.prepare(`UPDATE financial_exceptions
-    SET status = 'RESOLVED', resolution_operation_id = ?, resolution_json = ?, resolution_fingerprint = ?, resolved_at = ?
-    WHERE order_id = ? AND status = 'OPEN' AND exception_type = 'RECONCILIATION_CONFLICT'
-      AND json_extract(details_json, '$.reason') = 'settlement_reversed'`)
-    .run(operation.financialOperationId, resolution, financialExceptionResolutionFingerprint(resolution), now, operation.orderId);
-  for (const previous of outstanding) {
-    if (!previous.ledger_entry_id || previous.ledger_entry_id === operation.ledgerEntryId || hasSettledPaymentIdentity(connection, previous.ledger_entry_id)) continue;
-    const entry = requireLedgerEntry(connection, previous.ledger_entry_id);
+  const { financialOperationId, orderId, ledgerEntryId, operationType, createdAt: now } = operation;
+  if (!orderId || !ledgerEntryId || !paymentMatchId ||
+      (operationType !== "AUTO_SETTLEMENT" && operationType !== "MANUAL_SETTLEMENT")) {
+    throw new ReconciliationError("match_state_conflict", "settlement exception resolution has incomplete operation facts");
+  }
+  const resolve = (id: string, resolution: string) => {
+    const json = JSON.stringify({ resolution, payment_match_id: paymentMatchId });
+    const updated = closeException(connection).run(
+      financialOperationId,
+      json,
+      financialExceptionResolutionFingerprint(json),
+      now,
+      id,
+    );
+    assertChangedOnce(updated.changes, "financial exception resolution");
+  };
+
+  // A receipt can supersede another order's inference, never its reversal.
+  const reason = operationType === "MANUAL_SETTLEMENT" ? "manually_settled" : "auto_settled";
+  const open = pendingForReceipt(connection).all(ledgerEntryId, orderId) as {
+    exception_id: string;
+    order_id: string | null;
+  }[];
+  for (const row of open) {
+    resolve(row.exception_id, row.order_id === null || row.order_id === orderId ? reason : "superseded_by_settlement");
+  }
+  if (!reconfirming) return;
+
+  // Replacing a payment resolves the dispute but leaves any unused money for review.
+  const previous = new Set<string>();
+  const disputes = disputesForOrder(connection).all(orderId) as { exception_id: string; ledger_entry_id: string | null }[];
+  for (const row of disputes) {
+    resolve(row.exception_id, "dispute_reconfirmed");
+    if (row.ledger_entry_id && row.ledger_entry_id !== ledgerEntryId) previous.add(row.ledger_entry_id);
+  }
+  for (const id of previous) {
+    if (hasSettledPaymentIdentity(connection, id)) continue;
+    const entry = requireLedgerEntry(connection, id);
     ensureException(connection, {
-      providerAccountKey: entry.provider_account_key, exceptionType: "UNMATCHED_CREDIT",
-      ledgerEntryId: entry.ledger_entry_id, orderId: null, candidateId: null,
-      contextKey: operation.financialOperationId,
-      details: { reason: "disputed_order_reconfirmed_with_another_payment" }, now,
+      providerAccountKey: entry.provider_account_key,
+      exceptionType: "UNMATCHED_CREDIT",
+      ledgerEntryId: id,
+      orderId: null,
+      candidateId: null,
+      contextKey: financialOperationId,
+      details: { reason: "disputed_order_reconfirmed_with_another_payment" },
+      now,
     });
   }
-}
-
-function resolveEntryExceptions(
-  connection: DatabaseSync,
-  ledgerEntryId: string,
-  operation: FinancialOperation,
-  resolution: string,
-  paymentMatchId: string,
-  now: number,
-): void {
-  const resolutionJson = JSON.stringify({ resolution, payment_match_id: paymentMatchId });
-  connection
-    .prepare(
-      `UPDATE financial_exceptions
-          SET status = 'RESOLVED', resolution_operation_id = ?,
-              resolution_json = ?, resolution_fingerprint = ?, resolved_at = ?
-        WHERE ledger_entry_id = ? AND status = 'OPEN'
-          AND (order_id IS NULL OR order_id = ?)`,
-    )
-    .run(
-      operation.financialOperationId,
-      resolutionJson,
-      financialExceptionResolutionFingerprint(resolutionJson),
-      now,
-      ledgerEntryId,
-      operation.orderId,
-    );
-
-  if (
-    operation.operationType !== "AUTO_SETTLEMENT" &&
-    operation.operationType !== "MANUAL_SETTLEMENT"
-  ) {
-    return;
-  }
-  if (operation.orderId === null || paymentMatchId === null) {
-    throw new ReconciliationError(
-      "match_state_conflict",
-      "settlement exception resolution has incomplete operation facts",
-    );
-  }
-  const supersededResolutionJson = JSON.stringify({
-    resolution: "superseded_by_settlement",
-    payment_match_id: paymentMatchId,
-  });
-  connection
-    .prepare(
-      `UPDATE financial_exceptions
-          SET status = 'RESOLVED', resolution_operation_id = ?,
-              resolution_json = ?, resolution_fingerprint = ?, resolved_at = ?
-        WHERE ledger_entry_id = ? AND status = 'OPEN'
-          AND order_id IS NOT NULL AND order_id != ?
-          AND NOT (exception_type = 'RECONCILIATION_CONFLICT'
-            AND json_extract(details_json, '$.reason') = 'settlement_reversed')`,
-    )
-    .run(
-      operation.financialOperationId,
-      supersededResolutionJson,
-      financialExceptionResolutionFingerprint(supersededResolutionJson),
-      now,
-      ledgerEntryId,
-      operation.orderId,
-    );
 }
 
 interface OperationRequest extends FinancialOperationFingerprintInput {
@@ -2015,14 +1998,7 @@ function settleCredit(
   recordPaymentEvents(connection, order, operation, amount, manual
     ? { payment_match_id: paymentMatchId, evidence_type: "MANUAL" }
     : { payment_match_id: paymentMatchId, candidate_id: proof.candidateId, evidence_type: "AMOUNT_INFERRED" });
-  resolveEntryExceptions(
-    connection,
-    entry.ledger_entry_id,
-    operation,
-    manual ? "manually_settled" : "auto_settled",
-    paymentMatchId,
-    now,
-  );
+  resolveSettlementExceptions(connection, operation, paymentMatchId, order.payment_status === "DISPUTED");
 }
 
 const reverseMatch = statementFor(`

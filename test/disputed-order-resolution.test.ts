@@ -65,6 +65,15 @@ it("can confirm another receipt while preserving an unresolved original income a
     const replacement = f.recordCredit("replacement-receipt", 1503, 9);
     const input = { financialOperationId: randomUUID(), orderId: settled.order.orderId, ledgerEntryId: replacement.ledgerEntryId,
       actorId: "admin", reason: "根据付款人提供的凭证关联实际付款" };
+    f.database.write(db => db.exec(`
+      CREATE TEMP TRIGGER skip_resolution BEFORE UPDATE OF status ON main.financial_exceptions
+      WHEN OLD.exception_type = 'RECONCILIATION_CONFLICT' BEGIN SELECT RAISE(IGNORE); END;
+    `));
+    assert.throws(() => f.reconciliation.settleManually(input), /exception resolution/);
+    assert.equal(f.services.orders.get(settled.order.orderId).payment.status, "DISPUTED");
+    assert.deepEqual(openExceptions(f), [originalException]);
+    f.database.write(db => db.exec("DROP TRIGGER temp.skip_resolution"));
+
     f.reconciliation.settleManually(input);
     assert.equal(f.reconciliation.exception(originalException.exceptionId)?.resolution?.resolution, "dispute_reconfirmed");
     const pending = openExceptions(f);
