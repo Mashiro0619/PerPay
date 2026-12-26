@@ -92,11 +92,11 @@ export class SiteError extends Error {
 export class SiteStore {
   readonly #database: DatabaseOwner;
   readonly #cipher: SiteSecretCipher;
-  readonly #epay: EpayStore;
+  readonly epay: EpayStore;
   constructor(database: DatabaseOwner, masterKey: Uint8Array) {
     this.#database = database;
     this.#cipher = new SiteSecretCipher(masterKey, database.instanceId());
-    this.#epay = new EpayStore(database, masterKey);
+    this.epay = new EpayStore(database, masterKey);
   }
 
   get(clientId: string): SiteSnapshot | null {
@@ -167,7 +167,7 @@ export class SiteStore {
       connection.prepare(
         "INSERT INTO site_api_client_ids(api_client_id, client_id, is_current, created_at) VALUES (?, ?, 1, ?)",
       ).run(clientId, clientId, now);
-      this.#epay.initializeSite(connection, clientId, audit, now);
+      this.epay.initializeSite(connection, clientId, audit, now);
       connection.prepare("INSERT INTO site_creation_requests(operation_id, request_fingerprint, client_id, created_at) VALUES (?, ?, ?, ?)").run(parsed.operation_id, fingerprint, clientId, now);
       const created = requiredSite(connection, clientId);
       auditSite(connection, audit, "site.created", clientId, now, { revision: 0 },

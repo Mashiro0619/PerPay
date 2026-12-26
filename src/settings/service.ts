@@ -54,9 +54,8 @@ export class RuntimeSettingsService {
   readonly #store: RuntimeSettingsStore;
   readonly #onApplied: SettingsApplied;
   readonly #onPaymentMutationStarted: PaymentMutationStarted;
-  readonly #verifyProviderApplicationKey: ProviderKeyVerifier;
+  readonly #accounts: AlipayAccountService;
   #mutation: Promise<void> = Promise.resolve();
-  #accounts: AlipayAccountService | null = null;
 
   constructor(options: {
     readonly store: RuntimeSettingsStore;
@@ -68,8 +67,10 @@ export class RuntimeSettingsService {
     this.#store = options.store;
     this.#onApplied = options.onApplied ?? (() => undefined);
     this.#onPaymentMutationStarted = options.onPaymentMutationStarted ?? (() => undefined);
-    this.#verifyProviderApplicationKey = options.verifyProviderApplicationKey ?? verifyProviderApplicationKey;
-    this.#accounts = options.alipayAccounts ?? null;
+    this.#accounts = options.alipayAccounts ?? new AlipayAccountService({
+      store: this.#store.accountStore(),
+      verifyProviderApplicationKey: options.verifyProviderApplicationKey ?? verifyProviderApplicationKey,
+    });
   }
 
   initialize(): InstanceRuntimeSettingsSnapshot {
@@ -121,18 +122,11 @@ export class RuntimeSettingsService {
     return this.#store.siteStore();
   }
 
-  epayStore(): EpayStore | null {
+  epayStore(): EpayStore {
     return this.#store.epayStore();
   }
 
-  accountService(): AlipayAccountService | null {
-    if (this.#accounts) return this.#accounts;
-    const store = this.#store.accountStore();
-    if (!store) return null;
-    this.#accounts = new AlipayAccountService({
-      store,
-      verifyProviderApplicationKey: this.#verifyProviderApplicationKey,
-    });
+  accountService(): AlipayAccountService {
     return this.#accounts;
   }
 

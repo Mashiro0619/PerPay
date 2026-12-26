@@ -69,10 +69,7 @@ export class EpayStore {
     this.#siteCipher = new SiteSecretCipher(masterKey, database.instanceId());
   }
 
-  available(): boolean { return this.#database.read(hasEpaySchema); }
-
   initializeDefaults(connection: DatabaseSync, now = Date.now()): void {
-    if (!hasEpaySchema(connection)) return;
     const sites = connection.prepare(`SELECT epay.site_id FROM epay_sites AS epay
       JOIN sites AS site ON site.client_id = epay.site_id
       WHERE site.deleted_at IS NULL AND epay.revision = 0
@@ -83,7 +80,6 @@ export class EpayStore {
 
   initializeSite(connection: DatabaseSync, siteId: string, audit?: SettingsAuditContext, now = Date.now()): boolean {
     if (!connection.isTransaction) throw new Error("epay defaults require the website transaction");
-    if (!hasEpaySchema(connection)) return false;
     const site = readSite(connection, siteId);
     if (!site) return false;
     const current = requiredConfiguration(connection, siteId);
@@ -367,10 +363,6 @@ export function findEpayOrder(connection: DatabaseSync, siteId: string, query: {
       WHERE epay.site_id = ? AND orders.merchant_order_no = ?`).get(siteId, query.outTradeNo) as unknown as OrderRow | undefined;
   }
   return row ? mapOrder(row) : null;
-}
-
-export function hasEpaySchema(connection: DatabaseSync): boolean {
-  return !!connection.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'epay_sites'").get();
 }
 
 export function credentialFingerprint(purpose: EpayCredentialPurpose, secret: string): string {

@@ -98,7 +98,6 @@ export class AlipayAccountStore {
     this.#database=database;
     this.#cipher=new RuntimeSecretCipher(masterKey,database.instanceId());
   }
-  available():boolean { return this.#database.read(db=>Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='alipay_accounts' AND type='table'").get())); }
   #write<T>(id: string, operation: (db: DatabaseSync) => T): T {
     this.#snapshotCache.delete(id);
     try {

@@ -9,7 +9,7 @@ import { EpayProtocolError } from "../epay/protocol.ts";
 import { Readable } from "node:stream";
 import type { MaintenanceController } from "../maintenance/controller.ts";
 import { MaintenanceError, maintenanceRequestSchema } from "../maintenance/model.ts";
-import { EpayError, hasEpaySchema, readEpayOrder } from "../epay/store.ts";
+import { EpayError, readEpayOrder } from "../epay/store.ts";
 import {
   canonicalSiteFilterScope,
   changeSiteClientIdInputSchema,
@@ -5405,7 +5405,7 @@ function publicCheckout(dependencies: AppDependencies, token: string) {
     scope.subjectType = "order";
     scope.subjectId = orderId;
   }
-  if (!checkout.returnUrl || !dependencies.database.read(hasEpaySchema)) return snapshot;
+  if (!checkout.returnUrl) return snapshot;
   if (!dependencies.database.read(connection => readEpayOrder(connection, orderId))) return snapshot;
   const returnUrl = new URL(
     `/api/public/v1/checkouts/${encodeURIComponent(token)}/return`,

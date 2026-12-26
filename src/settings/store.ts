@@ -4,7 +4,7 @@ import { AlipayAccountStore } from "../alipay-accounts/store.ts";
 import { auditChanges } from "../audit/context.ts";
 import type { AppDatabase } from "../database/database.ts";
 import { IdentityTransaction } from "../database/identity-store.ts";
-import { EpayStore } from "../epay/store.ts";
+import type { EpayStore } from "../epay/store.ts";
 import { collectionCodeError } from "../shared/collection-code.ts";
 import { SiteStore } from "../sites/store.ts";
 import { parseStoredAdminAccess, readAdminAccess, type AdminAccess, type AdminAccessInput } from "./admin-access.ts";
@@ -92,35 +92,31 @@ export class RuntimeSettingsStore {
   readonly #cipher: RuntimeSecretCipher;
   readonly #sites: SiteStore;
   readonly #accounts: AlipayAccountStore;
-  readonly #epay: EpayStore;
 
   constructor(database: AppDatabase, masterKey: Uint8Array) {
     this.#database = database;
     this.#cipher = new RuntimeSecretCipher(masterKey, database.instanceId());
     this.#sites = new SiteStore(database, masterKey);
     this.#accounts = new AlipayAccountStore(database, masterKey);
-    this.#epay = new EpayStore(database, masterKey);
   }
 
-  siteStore(): SiteStore | null {
-    return this.#database.read(hasSiteSchema) ? this.#sites : null;
+  siteStore(): SiteStore {
+    return this.#sites;
   }
 
-  accountStore(): AlipayAccountStore | null {
-    return this.#accounts.available() ? this.#accounts : null;
+  accountStore(): AlipayAccountStore {
+    return this.#accounts;
   }
 
-  epayStore(): EpayStore | null {
-    return this.#epay.available() ? this.#epay : null;
+  epayStore(): EpayStore {
+    return this.#sites.epay;
   }
 
   initialize(): void {
     this.#database.write((connection) => ensureRuntimeMasterKeyGuard(connection, this.#cipher));
-    this.accountStore()?.verifySecrets();
+    this.#accounts.verifySecrets();
     this.#database.write((connection) => this.#sites.finishNativeUpgrade(connection));
-    if (this.#epay.available()) {
-      this.#database.write((connection) => this.#epay.initializeDefaults(connection));
-    }
+    this.#database.write((connection) => this.#sites.epay.initializeDefaults(connection));
   }
 
   /** Reads public presentation flags without loading or decrypting runtime secrets. */
@@ -152,7 +148,7 @@ export class RuntimeSettingsStore {
 
   status(): RuntimeSettingsStatus {
     const snapshot = this.instanceSnapshot();
-    const accounts = this.accountStore()?.snapshots() ?? [];
+    const accounts = this.#accounts.snapshots();
     const collectionConfigured = accounts.some(
       (account) =>
         account.environment === "PRODUCTION" &&
@@ -336,10 +332,6 @@ function displaySettings(
     checkoutNotFoundDetail: row.checkout_not_found_detail ?? null,
     dashboardChartType: chart === "BAR" || chart === "CUMULATIVE" ? chart : "AREA",
   };
-}
-
-function hasSiteSchema(connection: DatabaseSync): boolean {
-  return connection.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sites'").get() !== undefined;
 }
 
 function safeInteger(value: bigint | number, label: string): number {
