@@ -129,14 +129,17 @@ describe("admin auth & first-run setup flows", () => {
     );
 
     expect(await screen.findByRole("heading", { name: "初始化管理员" })).toBeInTheDocument();
+    expect(screen.queryByText("两次输入一致")).not.toBeInTheDocument();
     await userEvent.type(screen.getByLabelText("初始化口令"), "setup-secret-1");
     await userEvent.type(screen.getByLabelText("设置密码"), "strong-pass-123");
     await userEvent.type(screen.getByLabelText("确认密码"), "mismatch");
     await userEvent.click(screen.getByRole("button", { name: "完成初始化并进入" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("两次输入的密码不一致");
+    expect(screen.queryByText("两次输入一致")).not.toBeInTheDocument();
 
     await userEvent.clear(screen.getByLabelText("确认密码"));
     await userEvent.type(screen.getByLabelText("确认密码"), "strong-pass-123");
+    expect(screen.getByText("两次输入一致")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "完成初始化并进入" }));
 
     await waitFor(() => {

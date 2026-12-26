@@ -4,7 +4,6 @@ import {
   AlertCircleIcon,
   CheckCircle2Icon,
   CheckIcon,
-  CircleDashedIcon,
   EyeIcon,
   EyeOffIcon,
   LockKeyholeIcon,
@@ -153,7 +152,7 @@ export function AuthPage() {
   };
 
   const pwLengthOk = Array.from(password).length >= MIN_ADMIN_PASSWORD_CHARACTERS;
-  const pwMatchOk = password.length > 0 && password === confirmPassword;
+  const pwMatchOk = pwLengthOk && password === confirmPassword;
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -409,7 +408,17 @@ export function AuthPage() {
 
             {isSetup && (
               <Field data-invalid={Boolean(setupErrors.confirm) || errorField === "confirm" || errorField === "all" || undefined}>
-                <FieldLabel htmlFor="auth-confirm-password">确认密码</FieldLabel>
+                <div className="flex items-center justify-between gap-2">
+                  <FieldLabel htmlFor="auth-confirm-password">确认密码</FieldLabel>
+                  <span role="status" className="inline-flex items-center gap-1 text-xs text-success-foreground">
+                    {pwMatchOk && (
+                      <>
+                        <CheckIcon className="size-3" aria-hidden="true" />
+                        两次输入一致
+                      </>
+                    )}
+                  </span>
+                </div>
                 <InputGroup className="h-10 md:h-10">
                   <InputGroupInput
                     id="auth-confirm-password"
@@ -455,21 +464,6 @@ export function AuthPage() {
                 {setupErrors.confirm && (
                   <FieldError id="auth-confirm-error" className="admin-fade-enter">{setupErrors.confirm}</FieldError>
                 )}
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-xs">
-                  <span
-                    className={cn(
-                      "inline-flex items-center gap-1 transition-colors duration-(--motion-fast)",
-                      pwMatchOk ? "text-success-foreground" : "text-muted-foreground",
-                    )}
-                  >
-                    {pwMatchOk ? (
-                      <CheckIcon className="size-3" aria-hidden="true" />
-                    ) : (
-                      <CircleDashedIcon className="size-3" aria-hidden="true" />
-                    )}
-                    两次输入一致
-                  </span>
-                </div>
               </Field>
             )}
 
