@@ -28,7 +28,7 @@ import {
 } from "../src/backup/repository.ts";
 import { inspectBackupHealth, runBackupCommand } from "../src/backup/runner.ts";
 import { AppDatabase } from "../src/database/database.ts";
-import { archiveIdentityDigest, findArchivedOrderForRequest } from "../src/database/archived-keys.ts";
+import { archiveIdentityDigest, findArchivedOrderForRequest, legacyOrderDigests } from "../src/database/archived-keys.ts";
 import {
   clearStaleMaintenanceLock,
   createOperationalBackup,
@@ -494,7 +494,7 @@ describe("pre-release audit regressions", () => {
           "default",
           digestIdempotencyKey("default", legacyIdemKey),
           "BRAND-NEW-MNO-LEGACY-IDEM",
-          legacyIdemKey,
+          legacyOrderDigests(conn, "default", legacyIdemKey),
         ),
       );
       assert.deepEqual(legacyHit, { orderId: legacyArchivedOrderId, archiveId });

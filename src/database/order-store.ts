@@ -4,7 +4,7 @@ import {
 } from "../sites/model.ts";
 import { assertSiteOrder } from "../sites/admin-scope.ts";
 import { amountCandidates, MAX_OFFSET_CENTS, type AmountOffsetMode } from "../shared/amount-allocation.ts";
-import { findArchivedOrderForRequest } from "./archived-keys.ts";
+import { findArchivedOrderForRequest, legacyOrderDigests } from "./archived-keys.ts";
 import { insertEpayOrder, readEpayOrder } from "../epay/store.ts";
 import type { EpayOrderCreation } from "../epay/order.ts";
 import { assertSiteCanCreate, readSite, SiteError } from "../sites/store.ts";
@@ -23,7 +23,6 @@ import {
   MAX_AMOUNT_REUSE_COOLDOWN_SECONDS,
   IDEMPOTENCY_KEY_DIGEST_VERSION,
   MAX_ORDER_CLOCK_AHEAD_MILLISECONDS,
-  digestIdempotencyKey,
   fingerprintOrderNote,
   fingerprintOrderReturnUrl,
   ORDER_RETURN_URL_FINGERPRINT_VERSION,
@@ -403,22 +402,20 @@ export class OrderStore {
       const origin = input.epay ? "EPAY" : input.adminTest ? "ADMIN_TEST" : "NATIVE";
       const fingerprintVersion = input.epay ? 1 : CREATE_ORDER_REQUEST_FINGERPRINT_VERSION;
 
-      let idempotent = readAggregateByIdempotencyDigest(
-        connection,
-        input.apiClientId,
-        input.idempotencyKeyDigest,
-      );
+      const { apiClientId, idempotencyKeyDigest } = input;
+      let idempotent = readAggregateByIdempotencyDigest(connection, apiClientId, idempotencyKeyDigest);
+      const legacyDigests = idempotent
+        ? []
+        : legacyOrderDigests(connection, apiClientId, input.request.idempotency_key);
+      for (const digest of legacyDigests) {
+        idempotent = readAggregateByIdempotencyDigest(connection, apiClientId, digest);
+        if (idempotent) break;
+      }
       if (idempotent) {
-        if (
-          idempotent.order.checkoutStatus === "OPEN" &&
-          idempotent.order.expiresAt <= now
-        ) {
-          expireOrder(connection, idempotent.order.orderId, now);
-          idempotent = readAggregateByIdempotencyDigest(
-            connection,
-            input.apiClientId,
-            input.idempotencyKeyDigest,
-          );
+        if (idempotent.order.checkoutStatus === "OPEN" && idempotent.order.expiresAt <= now) {
+          const { orderId } = idempotent.order;
+          expireOrder(connection, orderId, now);
+          idempotent = readAggregateById(connection, apiClientId, orderId);
           if (!idempotent) throw new Error("expired idempotent order cannot be read");
         }
         if (
@@ -444,64 +441,14 @@ export class OrderStore {
         return { kind: "existing", aggregate: withCheckoutToken(connection, idempotent) };
       }
 
-      // v14 fixed the sole API client identifier to `default`. Historical
-      // v13 digests remain bound to the former, non-secret client namespace.
-      // Recompute only those legacy digests so replay semantics stay exact.
-      let migratedReplay = readAggregateByLegacyIdempotencyKey(
-        connection,
-        input.apiClientId,
-        input.request.idempotency_key,
-      );
-      if (migratedReplay) {
-        if (
-          migratedReplay.order.checkoutStatus === "OPEN" &&
-          migratedReplay.order.expiresAt <= now
-        ) {
-          expireOrder(connection, migratedReplay.order.orderId, now);
-          migratedReplay = readAggregateByLegacyIdempotencyKey(
-            connection,
-            input.apiClientId,
-            input.request.idempotency_key,
-          );
-          if (!migratedReplay) throw new Error("expired migrated order replay cannot be read");
-        }
-        if (
-          migratedReplay.order.origin !== origin ||
-          !sameEpayRequest(connection, migratedReplay.order.orderId, input.epay) ||
-          migratedReplay.order.requestFingerprint !== input.requestFingerprint ||
-          migratedReplay.order.requestFingerprintVersion !== fingerprintVersion ||
-          migratedReplay.order.noteFingerprint !== fingerprintOrderNote(input.request.note ?? null) ||
-          !sameReturnUrlRequest(
-            migratedReplay.order.returnUrl,
-            input.returnUrl ?? null,
-            input.returnUrlRejection,
-          ) ||
-          !sameWebhookTargetRequest(
-            migratedReplay.webhookTarget,
-            input.webhookTarget ?? null,
-            input.webhookTargetRejection,
-            expectedWebhookTargetFormat(input.epay),
-          )
-        ) {
-          return { kind: "idempotency_conflict", orderId: migratedReplay.order.orderId };
-        }
-        return { kind: "existing", aggregate: withCheckoutToken(connection, migratedReplay) };
-      }
-
       const archivedOrder = findArchivedOrderForRequest(
         connection,
-        input.apiClientId,
-        input.idempotencyKeyDigest,
+        apiClientId,
+        idempotencyKeyDigest,
         input.request.merchant_order_no,
-        input.request.idempotency_key,
+        legacyDigests,
       );
-      if (archivedOrder) {
-        return {
-          kind: "archived_order",
-          orderId: archivedOrder.orderId,
-          archiveId: archivedOrder.archiveId,
-        };
-      }
+      if (archivedOrder) return { kind: "archived_order", ...archivedOrder };
 
       if (input.siteRevision !== undefined) {
         const site = readSite(connection, input.apiClientId);
@@ -1729,28 +1676,6 @@ function readAggregateByIdempotencyDigest(
   return row ? mapAggregate(row) : undefined;
 }
 
-function readAggregateByLegacyIdempotencyKey(
-  connection: DatabaseSync,
-  apiClientId: string,
-  idempotencyKey: string,
-): Omit<StoredOrderAggregate, "checkoutToken"> | undefined {
-  const namespaces = connection.prepare(
-    `SELECT namespace_id
-       FROM api_client_idempotency_namespaces
-      WHERE client_id = ?
-      ORDER BY namespace_id`,
-  ).all(apiClientId) as Array<{ namespace_id: string }>;
-  for (const namespace of namespaces) {
-    const aggregate = readAggregateByIdempotencyDigest(
-      connection,
-      apiClientId,
-      digestIdempotencyKey(namespace.namespace_id, idempotencyKey),
-    );
-    if (aggregate) return aggregate;
-  }
-  return undefined;
-}
-
 function readAggregateByTokenDigest(
   connection: DatabaseSync,
   digest: string,
@@ -2017,9 +1942,6 @@ function sameReturnUrlRequest(
 }
 
 function sameEpayRequest(connection: DatabaseSync, orderId: string, input: EpayOrderCreation | undefined): boolean {
-  if (!connection.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'epay_orders'").get()) {
-    return input === undefined;
-  }
   const existing = readEpayOrder(connection, orderId);
   if (!existing || !input) return !existing && !input;
   return existing.siteId === input.siteId && existing.protocol === input.protocol &&

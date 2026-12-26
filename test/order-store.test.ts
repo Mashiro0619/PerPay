@@ -54,6 +54,38 @@ describe("OrderStore", () => {
     });
   });
 
+  it("keeps pre-v14 idempotency under the original website through conflicts and expiry", async () => {
+    await withStore(async ({ database, store, setNow }) => {
+      syncProfile(store, "https://qr.example.test/legacy-key");
+      const namespace = "old-client";
+      const request = requestFor("legacy-key", "legacy-no", 200);
+      const input = createInput(request);
+      const old = createdAggregate(store.createOrder({
+        ...input,
+        idempotencyKeyDigest: digestIdempotencyKey(namespace, request.idempotency_key),
+      }));
+      database.write((connection) => {
+        connection.prepare(
+          "INSERT INTO api_client_idempotency_namespaces(client_id, namespace_id, recorded_at) VALUES (?, ?, ?)",
+        ).run(API_CLIENT_ID, namespace, TEST_START_MS);
+      });
+
+      const again = store.createOrder(input);
+      assert.equal(again.kind, "existing");
+      if (again.kind !== "existing") assert.fail("expected legacy replay");
+      assert.equal(again.aggregate.checkoutToken, old.checkoutToken);
+      assert.deepEqual(store.createOrder(createInput({ ...request, amount_cents: 201 })), {
+        kind: "idempotency_conflict", orderId: old.order.orderId,
+      });
+      setNow(old.order.expiresAt);
+      const expired = store.createOrder(input);
+      if (expired.kind !== "existing") assert.fail("expected expired legacy replay");
+      assert.equal(expired.aggregate.order.orderId, old.order.orderId);
+      assert.equal(expired.aggregate.order.checkoutStatus, "EXPIRED");
+      assert.equal(database.read(db => Number(db.prepare("SELECT COUNT(*) AS n FROM payment_orders").get()!.n)), 1);
+    });
+  });
+
   it("creates one complete aggregate and replays the exact idempotent request", async () => {
     await withStore(async ({ database, store }) => {
       syncProfile(store, "https://qr.example.test/profile-a");

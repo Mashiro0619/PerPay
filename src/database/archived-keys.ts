@@ -6,65 +6,45 @@ export function archiveIdentityDigest(value: string): Buffer {
   return createHash("sha256").update(value).digest();
 }
 
+// Only the original installation can have orders written under a pre-v14 client ID.
+// Read these namespaces in the order transaction, once for both live and archived keys.
+export function legacyOrderDigests(
+  connection: DatabaseSync,
+  apiClientId: string,
+  idempotencyKey: string,
+): string[] {
+  if (apiClientId !== "default") return [];
+  const rows = connection.prepare(
+    "SELECT namespace_id FROM api_client_idempotency_namespaces WHERE client_id = ? ORDER BY namespace_id",
+  ).all(apiClientId) as Array<{ namespace_id: string }>;
+  return rows.map(({ namespace_id }) => digestIdempotencyKey(namespace_id, idempotencyKey));
+}
+
 export function findArchivedOrderForRequest(
   connection: DatabaseSync,
   apiClientId: string,
   idempotencyKeyDigest: string,
   merchantOrderNo: string,
-  rawIdempotencyKey?: string,
+  legacyDigests: readonly string[],
 ): { readonly orderId: string; readonly archiveId: string } | undefined {
-  if (
-    !connection
-      .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'archived_order_keys'")
-      .get()
-  ) {
-    return undefined;
-  }
-  const direct = connection
-    .prepare(
-      `SELECT order_id, archive_id
-         FROM archived_order_keys
-        WHERE api_client_id = ?
-          AND (idempotency_key_digest = ? OR merchant_order_digest = ?)
-        LIMIT 1`,
-    )
-    .get(apiClientId, idempotencyKeyDigest, archiveIdentityDigest(merchantOrderNo)) as
-    | { order_id: string; archive_id: string }
-    | undefined;
-  if (direct) return { orderId: direct.order_id, archiveId: direct.archive_id };
+  type ArchivedOrder = { order_id: string; archive_id: string };
+  let row = connection.prepare(
+    `SELECT order_id, archive_id
+       FROM archived_order_keys
+      WHERE api_client_id = ? AND (idempotency_key_digest = ? OR merchant_order_digest = ?)
+      LIMIT 1`,
+  ).get(apiClientId, idempotencyKeyDigest, archiveIdentityDigest(merchantOrderNo)) as ArchivedOrder | undefined;
 
-  if (
-    rawIdempotencyKey !== undefined &&
-    connection
-      .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'api_client_idempotency_namespaces'")
-      .get()
-  ) {
-    const namespaces = connection
-      .prepare(
-        `SELECT namespace_id
-           FROM api_client_idempotency_namespaces
-          WHERE client_id = ?
-          ORDER BY namespace_id`,
-      )
-      .all(apiClientId) as Array<{ namespace_id: string }>;
-    for (const namespace of namespaces) {
-      const legacyDigest = digestIdempotencyKey(namespace.namespace_id, rawIdempotencyKey);
-      if (legacyDigest === idempotencyKeyDigest) continue;
-      const legacy = connection
-        .prepare(
-          `SELECT order_id, archive_id
-             FROM archived_order_keys
-            WHERE api_client_id = ?
-              AND idempotency_key_digest = ?
-            LIMIT 1`,
-        )
-        .get(apiClientId, legacyDigest) as
-        | { order_id: string; archive_id: string }
-        | undefined;
-      if (legacy) return { orderId: legacy.order_id, archiveId: legacy.archive_id };
+  if (!row && legacyDigests.length) {
+    const legacy = connection.prepare(
+      "SELECT order_id, archive_id FROM archived_order_keys WHERE api_client_id = ? AND idempotency_key_digest = ?",
+    );
+    for (const digest of legacyDigests) {
+      row = legacy.get(apiClientId, digest) as ArchivedOrder | undefined;
+      if (row) break;
     }
   }
-  return undefined;
+  return row && { orderId: row.order_id, archiveId: row.archive_id };
 }
 
 export function prepareArchivedLedgerLookup(connection: DatabaseSync, providerAccountKeys: readonly string[]) {
