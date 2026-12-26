@@ -1,6 +1,6 @@
 import { validatePublicHttpsOrigin } from "../../../src/shared/webhook-origin";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
+import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { useNavigate, useParams } from "react-router";
 import { Trash2Icon } from "lucide-react";
 import {
@@ -8,7 +8,9 @@ import {
   ApiError,
   queryClient,
   result,
+  type AlipayAccountListEnvelope,
   type Site,
+  type SiteEnvelope,
   type SiteConfiguration,
 } from "@/api/client";
 import { ConfirmDialog } from "@/components/confirm-dialog";
@@ -34,6 +36,7 @@ import {
   NotificationPolicyCard,
   OrderPolicyCard,
 } from "@/features/sites/site-policy-fields";
+import { useRevisionDraft } from "@/hooks/use-revision-draft";
 import { siteBasePath } from "@/lib/scope";
 
 type SettingsNavKey = "general" | "policy" | "integration";
@@ -76,15 +79,9 @@ function normalizeConfiguration(cfg: SiteConfiguration): SiteConfiguration {
 export function SiteSettingsPage() {
   const { clientId = "", section: rawSection } = useParams();
   const navigate = useNavigate();
-  const { demoReadOnly } = useAuth();
-  const { allowNextNavigation } = useDraftNavigation();
   const checkoutMode = isCheckoutStudioRoute(rawSection);
   const navKey = parseNavSection(rawSection);
-  const [focusField, setFocusField] = useState<"name" | "notification_origin" | "return_origin" | "collection" | "retry" | null>(null);
-  const [retryReveal, setRetryReveal] = useState(0);
   const settingsBase = `${siteBasePath(clientId)}/settings`;
-  const allowSameSiteSettings = (nextPath: string) =>
-    nextPath === settingsBase || nextPath.startsWith(`${settingsBase}/`);
 
   const siteQuery = useQuery({
     queryKey: ["site", clientId],
@@ -101,93 +98,80 @@ export function SiteSettingsPage() {
   const siteAccessLost = isAccessLostError(siteQuery.error);
   const rawSite = siteAccessLost ? null : (siteQuery.data?.data ?? null);
   const site = rawSite && rawSite.client_id === clientId ? rawSite : null;
-  const accountsAccessLost = isAccessLostError(accountsQuery.error);
-  const accounts = accountsAccessLost ? undefined : accountsQuery.data?.data;
-  const [draft, setDraft] = useState<SiteConfiguration | null>(null);
-  const [draftOwnerId, setDraftOwnerId] = useState<string | null>(null);
-  const [baseSnapshot, setBaseSnapshot] = useState<string>("");
-  const [baseRevision, setBaseRevision] = useState<number | null>(null);
-  const lastClientIdRef = useRef<string | null>(null);
-  const activeIdRef = useRef(clientId);
-  activeIdRef.current = clientId;
-  const isDirtyRef = useRef(false);
+
+  if (siteQuery.isPending) {
+    return (
+      <PageShell width={checkoutMode ? "xl" : "md"}>
+        <Skeleton className="h-9 w-48" />
+        <Skeleton className="h-72 w-full rounded-xl" />
+      </PageShell>
+    );
+  }
+
+  if (!site) {
+    return (
+      <PageShell width="md">
+        {checkoutMode && (
+          <Button variant="ghost" className="self-start" onClick={() => void navigate(settingsBase, { replace: true })}>
+            返回网站设置
+          </Button>
+        )}
+        <ErrorState error={siteQuery.error} onRetry={() => void siteQuery.refetch()} />
+      </PageShell>
+    );
+  }
+
+  // A site's editor owns its draft. All tabs share it until access is lost or the site changes.
+  return (
+    <SiteSettingsEditor
+      key={site.client_id}
+      site={site}
+      siteQuery={siteQuery}
+      accountsQuery={accountsQuery}
+      navKey={navKey}
+      checkoutMode={checkoutMode}
+    />
+  );
+}
+
+function SiteSettingsEditor({
+  site, siteQuery, accountsQuery, navKey, checkoutMode,
+}: {
+  site: Site;
+  siteQuery: UseQueryResult<SiteEnvelope>;
+  accountsQuery: UseQueryResult<AlipayAccountListEnvelope>;
+  navKey: SettingsNavKey;
+  checkoutMode: boolean;
+}) {
+  const clientId = site.client_id;
+  const navigate = useNavigate();
+  const { demoReadOnly } = useAuth();
+  const { allowNextNavigation } = useDraftNavigation();
+  const [focusField, setFocusField] = useState<"name" | "notification_origin" | "return_origin" | "collection" | "retry" | null>(null);
+  const [retryReveal, setRetryReveal] = useState(0);
+  const settingsBase = `${siteBasePath(clientId)}/settings`;
+  const allowSameSiteSettings = (nextPath: string) =>
+    nextPath === settingsBase || nextPath.startsWith(`${settingsBase}/`);
+  const accounts = isAccessLostError(accountsQuery.error) ? undefined : accountsQuery.data?.data;
+  const editor = useRevisionDraft(
+    site,
+    (source) => normalizeConfiguration(source.configuration),
+    (draft, base) => JSON.stringify(draft) !== JSON.stringify(base),
+  );
+  const { draft, base, revision } = editor.state!;
+  const isDirty = editor.dirty;
+  const latest = useRef({ isDirty, revision });
+  latest.current = { isDirty, revision };
   const [saving, setSaving] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<
     Partial<Record<"name" | "notification_origin" | "return_origin", string>>
   >({});
-  const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteRevision, setDeleteRevision] = useState<number | null>(null);
   const [deleting, setDeleting] = useState(false);
 
-  // Drop stale drafts immediately on site switch or lost access; seed warm cache without flashing <Skeleton>.
-  if (
-    (!site || siteAccessLost) &&
-    draftOwnerId !== null &&
-    (siteAccessLost || draftOwnerId !== clientId)
-  ) {
-    setDraft(null);
-    setDraftOwnerId(null);
-    setBaseSnapshot("");
-    setBaseRevision(null);
-  } else if (site && (!draft || draftOwnerId !== site.client_id)) {
-    const normalized = normalizeConfiguration(site.configuration);
-    setDraft(structuredClone(normalized));
-    setDraftOwnerId(site.client_id);
-    setBaseSnapshot(JSON.stringify(normalized));
-    setBaseRevision(site.revision);
-  }
-
-  const isDirty = useMemo(() => {
-    if (!draft || !baseSnapshot || draftOwnerId !== clientId) return false;
-    return JSON.stringify(draft) !== baseSnapshot;
-  }, [draft, baseSnapshot, draftOwnerId, clientId]);
-  isDirtyRef.current = isDirty;
-
-  const hasNonDisplayChanges = useMemo(() => {
-    if (!isDirty || !draft || !site || !baseSnapshot || draftOwnerId !== site.client_id) return false;
-    const base = JSON.parse(baseSnapshot) as SiteConfiguration;
-    const { policy: draftPolicy, ...draftRest } = draft;
-    const { policy: basePolicy, ...baseRest } = base;
-    const { display: _dd, ...draftPolicyRest } = draftPolicy;
-    const { display: _bd, ...basePolicyRest } = basePolicy;
-    return (
-      JSON.stringify({ ...draftRest, policy: draftPolicyRest }) !==
-      JSON.stringify({ ...baseRest, policy: basePolicyRest })
-    );
-  }, [isDirty, draft, site, baseSnapshot, draftOwnerId]);
-
-  useEffect(() => {
-    setDeleteOpen(false);
-    setDeleteRevision(null);
-    setFieldErrors({});
-    setFocusField(null);
-    setRetryReveal(0);
-  }, [clientId]);
-
-  useEffect(() => {
-    if (!site) {
-      lastClientIdRef.current = null;
-      return;
-    }
-    const siteChanged = lastClientIdRef.current !== site.client_id;
-    lastClientIdRef.current = site.client_id;
-    const normalized = normalizeConfiguration(site.configuration);
-    const snap = JSON.stringify(normalized);
-    if (siteChanged || !isDirtyRef.current) {
-      setDraft(structuredClone(normalized));
-      setDraftOwnerId(site.client_id);
-      setBaseSnapshot(snap);
-      setBaseRevision(site.revision);
-    }
-  }, [site?.client_id, site?.revision]);
-
   const switchNav = (next: SettingsNavKey) => {
-    const target =
-      next === "general"
-        ? `${siteBasePath(clientId)}/settings`
-        : next === "policy"
-          ? `${siteBasePath(clientId)}/settings/collection`
-          : `${siteBasePath(clientId)}/settings/integration`;
+    const target = next === "general" ? settingsBase
+      : `${settingsBase}/${next === "policy" ? "collection" : "integration"}`;
     void navigate(target, { replace: true });
   };
 
@@ -224,58 +208,35 @@ export function SiteSettingsPage() {
       queryClient.invalidateQueries({ queryKey: ["audit-metadata"] }),
     ]);
 
-  const applyUpdatedSite = (updated: Site) => {
+  function publishSite(updated: Site) {
     queryClient.setQueryData(["site", updated.client_id], { data: updated });
-    if (activeIdRef.current === updated.client_id) {
-      const normalized = normalizeConfiguration(updated.configuration);
-      setDraft((current) => checkoutMode && current
-        ? { ...current, policy: { ...current.policy, display: normalized.policy.display } }
-        : structuredClone(normalized));
-      setDraftOwnerId(updated.client_id);
-      setBaseSnapshot(JSON.stringify(normalized));
-      setBaseRevision(updated.revision);
-    }
     void invalidateSiteConsumers(updated.client_id);
-  };
+  }
 
-  const applySiteMetaUpdated = (updated: Site, previousRevision?: number) => {
-    queryClient.setQueryData(["site", updated.client_id], { data: updated });
-    if (activeIdRef.current === updated.client_id) {
-      if (!isDirtyRef.current) {
-        const normalized = normalizeConfiguration(updated.configuration);
-        setDraft(structuredClone(normalized));
-        setDraftOwnerId(updated.client_id);
-        setBaseSnapshot(JSON.stringify(normalized));
-        setBaseRevision(updated.revision);
-      } else if (previousRevision !== undefined && baseRevision === previousRevision) {
-        setBaseRevision(updated.revision);
-      }
+  function applySiteMetaUpdated(updated: Site, previousRevision?: number) {
+    if (updated.client_id === clientId) {
+      if (!latest.current.isDirty) editor.sync(updated);
+      else if (latest.current.revision === previousRevision) editor.setRevision(updated.revision);
     }
-    void invalidateSiteConsumers(updated.client_id);
-  };
+    publishSite(updated);
+  }
 
-  const { hasGeneralChanges, hasPolicyChanges } = useMemo(() => {
-    if (!isDirty || !draft || !site || !baseSnapshot || draftOwnerId !== site.client_id) {
-      return { hasGeneralChanges: false, hasPolicyChanges: false };
-    }
-    const base = JSON.parse(baseSnapshot) as SiteConfiguration;
-    const generalChanged =
-      draft.name !== base.name ||
-      draft.accepting_orders !== base.accepting_orders ||
-      draft.notifications_enabled !== base.notifications_enabled ||
-      (draft.notification_origin ?? null) !== (base.notification_origin ?? null) ||
-      (draft.return_origin ?? null) !== (base.return_origin ?? null);
-    const policyChanged =
-      JSON.stringify(draft.collection) !== JSON.stringify(base.collection) ||
-      JSON.stringify(draft.policy.orders) !== JSON.stringify(base.policy.orders) ||
-      JSON.stringify(draft.policy.notification_delivery) !==
-        JSON.stringify(base.policy.notification_delivery);
-    return { hasGeneralChanges: generalChanged, hasPolicyChanges: policyChanged };
-  }, [isDirty, draft, site, baseSnapshot, draftOwnerId]);
+  const hasGeneralChanges = isDirty && (
+    draft.name !== base.name ||
+    draft.accepting_orders !== base.accepting_orders ||
+    draft.notifications_enabled !== base.notifications_enabled ||
+    (draft.notification_origin ?? null) !== (base.notification_origin ?? null) ||
+    (draft.return_origin ?? null) !== (base.return_origin ?? null)
+  );
+  const hasPolicyChanges = isDirty && (
+    JSON.stringify(draft.collection) !== JSON.stringify(base.collection) ||
+    JSON.stringify(draft.policy.orders) !== JSON.stringify(base.policy.orders) ||
+    JSON.stringify(draft.policy.notification_delivery) !== JSON.stringify(base.policy.notification_delivery)
+  );
 
-  const missingNotifyOrigin = draft?.notifications_enabled && !draft.notification_origin?.trim();
-  const notifyOriginFormatError = validatePublicHttpsOrigin(draft?.notification_origin);
-  const returnOriginFormatError = validatePublicHttpsOrigin(draft?.return_origin);
+  const missingNotifyOrigin = draft.notifications_enabled && !draft.notification_origin?.trim();
+  const notifyOriginFormatError = validatePublicHttpsOrigin(draft.notification_origin);
+  const returnOriginFormatError = validatePublicHttpsOrigin(draft.return_origin);
   const nameFieldError = fieldErrors.name ?? null;
   const notifyOriginError = missingNotifyOrigin
     ? "开启通知须填写回调通知域名。"
@@ -291,7 +252,6 @@ export function SiteSettingsPage() {
   };
 
   const handleSave = async () => {
-    if (!site || !draft) return;
     const trimmedName = draft.name.trim();
     if (!trimmedName) {
       setFieldErrors((prev) => ({ ...prev, name: "请填写网站名称。" }));
@@ -329,32 +289,36 @@ export function SiteSettingsPage() {
   };
 
   const saveConfiguration = async (payload: SiteConfiguration) => {
-    if (!site || saving) return false;
+    if (saving) return false;
     setSaving(true);
     try {
       const res = await result(
         api.updateSite({
           path: { clientId: site.client_id },
-          body: { revision: baseRevision ?? site.revision, configuration: payload },
+          body: { revision, configuration: payload },
         }),
       );
       setFieldErrors({});
-      applyUpdatedSite(res.data);
+      if (res.data.client_id === clientId) {
+        editor.sync(res.data, checkoutMode
+          ? (current, saved) => ({ ...current, policy: { ...current.policy, display: saved.policy.display } })
+          : undefined);
+      }
+      publishSite(res.data);
       toast.add({ title: checkoutMode ? "收银台外观已保存" : "网站设置已保存", type: "success" });
       return true;
     } catch (err) {
       if (err instanceof ApiError) {
         const mapped: typeof fieldErrors = {};
-        const nameErr = err.fields["configuration.name"] ?? err.fields.name;
-        const notifyErr =
-          err.fields["configuration.notification_origin"] ?? err.fields.notification_origin;
-        const returnErr = err.fields["configuration.return_origin"] ?? err.fields.return_origin;
-        if (nameErr) mapped.name = nameErr;
-        if (notifyErr) mapped.notification_origin = notifyErr;
-        if (returnErr) mapped.return_origin = returnErr;
-        if (Object.keys(mapped).length > 0) {
+        const keys = ["name", "notification_origin", "return_origin"] as const;
+        for (const key of keys) {
+          const message = err.fields[`configuration.${key}`] ?? err.fields[key];
+          if (message) mapped[key] = message;
+        }
+        const first = keys.find((key) => mapped[key]);
+        if (first) {
           setFieldErrors(mapped);
-          if (!checkoutMode) revealField(nameErr ? "name" : notifyErr ? "notification_origin" : "return_origin");
+          if (!checkoutMode) revealField(first);
         }
       }
       toast.add({
@@ -369,23 +333,17 @@ export function SiteSettingsPage() {
   };
 
   const handleReset = () => {
-    if (!site) return;
-    const normalized = normalizeConfiguration(site.configuration);
-    setDraft(structuredClone(normalized));
-    setDraftOwnerId(site.client_id);
-    setBaseSnapshot(JSON.stringify(normalized));
-    setBaseRevision(site.revision);
+    editor.sync(site);
     setFieldErrors({});
   };
 
   const handleDelete = async () => {
-    if (!site) return;
     setDeleting(true);
     try {
       await result(
         api.deleteSite({
           path: { clientId: site.client_id },
-          body: { revision: deleteRevision ?? baseRevision ?? site.revision },
+          body: { revision: deleteRevision ?? revision },
         }),
       );
       const deletedId = site.client_id;
@@ -406,45 +364,17 @@ export function SiteSettingsPage() {
     }
   };
 
-  if (siteQuery.isPending) {
-    return (
-      <PageShell width={checkoutMode ? "xl" : "md"}>
-        <Skeleton className="h-9 w-48" />
-        <Skeleton className="h-72 w-full rounded-xl" />
-      </PageShell>
-    );
-  }
-
-  if (!site) {
-    return (
-      <PageShell width="md">
-        {checkoutMode && (
-          <Button variant="ghost" className="self-start" onClick={() => void navigate(settingsBase, { replace: true })}>
-            返回网站设置
-          </Button>
-        )}
-        <ErrorState error={siteQuery.error} onRetry={() => void siteQuery.refetch()} />
-      </PageShell>
-    );
-  }
-
-  if (!draft || draftOwnerId !== site.client_id) {
-    return (
-      <PageShell width={checkoutMode ? "xl" : "md"}>
-        <Skeleton className="h-9 w-48" />
-        <Skeleton className="h-72 w-full rounded-xl" />
-      </PageShell>
-    );
-  }
-
   const formDisabled = demoReadOnly || saving;
 
   if (checkoutMode) {
     // Build the write from the saved version. Other settings may have a separate draft.
-    const base = JSON.parse(baseSnapshot) as SiteConfiguration;
+    const withoutDisplay = (config: SiteConfiguration) => {
+      const { display: _display, ...policy } = config.policy;
+      return JSON.stringify({ ...config, policy });
+    };
     const display = draft.policy.display;
     const updateDisplay = (next: SiteConfiguration["policy"]["display"]) =>
-      setDraft({ ...draft, policy: { ...draft.policy, display: next } });
+      editor.patch({ policy: { ...draft.policy, display: next } });
 
     return (
       <StudioWorkspace
@@ -455,7 +385,7 @@ export function SiteSettingsPage() {
         orderPolicy={draft.policy.orders}
         value={display}
         dirty={JSON.stringify(display) !== JSON.stringify(base.policy.display)}
-        otherDirty={hasNonDisplayChanges}
+        otherDirty={isDirty && withoutDisplay(draft) !== withoutDisplay(base)}
         withinSettings={allowSameSiteSettings}
         disabled={formDisabled}
         saving={saving}
@@ -532,7 +462,7 @@ export function SiteSettingsPage() {
                       aria-invalid={Boolean(nameFieldError) || undefined}
                       className="max-w-md"
                       onChange={(e) => {
-                        setDraft({ ...draft, name: e.target.value });
+                          editor.patch({ name: e.target.value });
                         clearFieldError("name");
                       }}
                     />
@@ -556,7 +486,7 @@ export function SiteSettingsPage() {
                         checked={draft.accepting_orders}
                         disabled={formDisabled}
                         onCheckedChange={(c) =>
-                          setDraft({ ...draft, accepting_orders: Boolean(c) })
+                          editor.patch({ accepting_orders: Boolean(c) })
                         }
                       />
                     </Field>
@@ -577,7 +507,7 @@ export function SiteSettingsPage() {
                         checked={draft.notifications_enabled}
                         disabled={formDisabled}
                         onCheckedChange={(c) =>
-                          setDraft({ ...draft, notifications_enabled: Boolean(c) })
+                          editor.patch({ notifications_enabled: Boolean(c) })
                         }
                       />
                     </Field>
@@ -590,59 +520,30 @@ export function SiteSettingsPage() {
                 description="只填公网 HTTPS 域名，不带路径。下单时再传完整地址。"
               >
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  <Field data-invalid={Boolean(notifyOriginError) || undefined}>
-                    <FieldLabel htmlFor="ss-notify-origin">回调通知域名</FieldLabel>
-                    <Input
-                      id="ss-notify-origin"
-                      aria-describedby={notifyOriginError ? "ss-notify-error" : undefined}
-                      aria-invalid={Boolean(notifyOriginError) || undefined}
-                      required={draft.notifications_enabled}
-                      type="url"
-                      value={draft.notification_origin ?? ""}
-                      disabled={formDisabled}
-                      placeholder="https://shop.example.com"
-                      onChange={(e) => {
-                        setDraft({
-                          ...draft,
-                          notification_origin: e.target.value || null,
-                        });
-                        clearFieldError("notification_origin");
-                      }}
-                      onBlur={(e) =>
-                        setDraft({
-                          ...draft,
-                          notification_origin: e.target.value.trim() || null,
-                        })
-                      }
-                    />
-                    {notifyOriginError && <FieldError id="ss-notify-error">{notifyOriginError}</FieldError>}
-                  </Field>
-                  <Field data-invalid={Boolean(returnOriginError) || undefined}>
-                    <FieldLabel htmlFor="ss-return-origin">付款回跳域名</FieldLabel>
-                    <Input
-                      id="ss-return-origin"
-                      aria-describedby={returnOriginError ? "ss-return-error" : undefined}
-                      aria-invalid={Boolean(returnOriginError) || undefined}
-                      type="url"
-                      value={draft.return_origin ?? ""}
-                      disabled={formDisabled}
-                      placeholder="https://shop.example.com"
-                      onChange={(e) => {
-                        setDraft({
-                          ...draft,
-                          return_origin: e.target.value || null,
-                        });
-                        clearFieldError("return_origin");
-                      }}
-                      onBlur={(e) =>
-                        setDraft({
-                          ...draft,
-                          return_origin: e.target.value.trim() || null,
-                        })
-                      }
-                    />
-                    {returnOriginError && <FieldError id="ss-return-error">{returnOriginError}</FieldError>}
-                  </Field>
+                  {([
+                    { key: "notification_origin", id: "ss-notify", label: "回调通知域名", error: notifyOriginError },
+                    { key: "return_origin", id: "ss-return", label: "付款回跳域名", error: returnOriginError },
+                  ] as const).map(({ key, id, label, error }) => (
+                    <Field key={key} data-invalid={Boolean(error) || undefined}>
+                      <FieldLabel htmlFor={`${id}-origin`}>{label}</FieldLabel>
+                      <Input
+                        id={`${id}-origin`}
+                        aria-describedby={error ? `${id}-error` : undefined}
+                        aria-invalid={Boolean(error) || undefined}
+                        required={key === "notification_origin" && draft.notifications_enabled}
+                        type="url"
+                        value={draft[key] ?? ""}
+                        disabled={formDisabled}
+                        placeholder="https://shop.example.com"
+                        onChange={(e) => {
+                          editor.patch({ [key]: e.target.value || null });
+                          clearFieldError(key);
+                        }}
+                        onBlur={(e) => editor.patch({ [key]: e.target.value.trim() || null })}
+                      />
+                      {error && <FieldError id={`${id}-error`}>{error}</FieldError>}
+                    </Field>
+                  ))}
                 </div>
               </SettingsSectionRow>
 
@@ -661,8 +562,7 @@ export function SiteSettingsPage() {
                       variant="destructive"
                       size="sm"
                       onClick={() => {
-                        setDeleteRevision(baseRevision ?? site.revision);
-                        setDeleteOpen(true);
+                      setDeleteRevision(revision);
                       }}
                     >
                       <Trash2Icon data-icon="inline-start" aria-hidden="true" />
@@ -698,7 +598,7 @@ export function SiteSettingsPage() {
                         value={draft.collection ?? { mode: "FIXED", accounts: [] }}
                         accounts={accounts}
                         disabled={formDisabled}
-                        onChange={(collection) => setDraft({ ...draft, collection })}
+                        onChange={(collection) => editor.patch({ collection })}
                       />
                     </div>
                   )}
@@ -711,7 +611,7 @@ export function SiteSettingsPage() {
                     value={draft.policy.orders}
                     disabled={formDisabled}
                     onChange={(orders) =>
-                      setDraft({ ...draft, policy: { ...draft.policy, orders } })
+                      editor.patch({ policy: { ...draft.policy, orders } })
                     }
                   />
                   <NotificationPolicyCard
@@ -720,10 +620,7 @@ export function SiteSettingsPage() {
                     value={draft.policy.notification_delivery}
                     disabled={formDisabled}
                     onChange={(notification_delivery) =>
-                      setDraft({
-                        ...draft,
-                        policy: { ...draft.policy, notification_delivery },
-                      })
+                      editor.patch({ policy: { ...draft.policy, notification_delivery } })
                     }
                   />
                 </div>
@@ -750,11 +647,8 @@ export function SiteSettingsPage() {
       />
 
       <ConfirmDialog
-        open={deleteOpen}
-        onOpenChange={(open) => {
-          setDeleteOpen(open);
-          if (!open) setDeleteRevision(null);
-        }}
+        open={deleteRevision !== null}
+        onOpenChange={(open) => !open && setDeleteRevision(null)}
         title={`删除网站「${site.configuration.name}」`}
         description="网站无法恢复。API 密钥和易支付 PID 立即失效，无法再下单。历史订单和审计日志保留。"
         confirmLabel="确认删除"

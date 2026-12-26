@@ -59,6 +59,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
+import { useRevisionDraft } from "@/hooks/use-revision-draft";
 import { useDraftNavigation } from "@/context/drafts";
 import { settingsKey, statusKey, useWorkspace } from "@/context/workspace";
 import { normalizeSiteDisplay } from "@/features/checkout-studio/normalize-display";
@@ -172,43 +173,6 @@ function useReportDirty(
     onDirtyChange(dirty && !disabled);
     return () => onDirtyChange(false);
   }, [dirty, disabled, onDirtyChange]);
-}
-
-function useRevisionDraft<S extends { revision: number }, D>(
-  data: S | undefined,
-  read: (source: S) => D,
-  isDirty: (draft: D, base: D) => boolean,
-) {
-  function snapshot(source: S) {
-    const draft = read(source);
-    return { draft, base: structuredClone(draft), revision: source.revision };
-  }
-
-  const [state, setState] = useState(() => (data ? snapshot(data) : null));
-  // Seed on first render with data, before a switch or an error placeholder can flash.
-  if (data && !state) setState(snapshot(data));
-  const dirty = state !== null && isDirty(state.draft, state.base);
-
-  // A new server revision may refresh a clean form. Never rebase unsaved changes.
-  useEffect(() => {
-    if (data && !dirty && state?.revision !== data.revision) setState(snapshot(data));
-  }, [data?.revision]);
-
-  function patch(changes: Partial<D>) {
-    setState((prev) => prev && { ...prev, draft: { ...prev.draft, ...changes } });
-  }
-
-  function sync(source: S, edits?: Partial<D>) {
-    const next = snapshot(source);
-    if (edits) next.draft = { ...next.draft, ...edits };
-    setState(next);
-  }
-
-  function setRevision(revision: number) {
-    setState((prev) => prev && { ...prev, revision });
-  }
-
-  return { state, dirty, patch, sync, setRevision };
 }
 
 function normalizeChartType(raw: unknown): DashboardChartType {
@@ -1387,10 +1351,9 @@ function PollingAndDefaultsSection({
           }),
         );
         queryClient.setQueryData(["site-defaults"], res);
-        const edits = appearanceOnly
-          ? { ...policy.state.draft, display: normalizeSiteDisplay(res.data.policy.display) }
-          : undefined;
-        policy.sync(res.data, edits);
+        policy.sync(res.data, appearanceOnly
+          ? (current, saved) => ({ ...current, display: saved.display })
+          : undefined);
       }
       toast.add({
         title: appearanceOnly ? "新网站默认外观已保存" : "查账与默认策略已保存",
