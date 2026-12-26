@@ -5,9 +5,9 @@ import {
   type SiteCheckoutDisplay,
 } from "../../../../src/shared/checkout-display";
 import type { ResolvedCheckoutLocale } from "../../../../src/shared/checkout-i18n";
-import type { CheckoutInitial } from "../../../../src/shared/checkout-view";
 import { CheckoutApp } from "../../checkout/CheckoutApp";
 import {
+  buildStudioPreview,
   type CheckoutStudioIframeToParentMessage,
   type CheckoutStudioParentToIframeMessage,
   type CheckoutStudioPreviewPayload,
@@ -36,61 +36,6 @@ function clampEvenScale(rawRatio: number): number {
   const clamped = Math.max(0.2, Math.min(1, rawRatio));
   const percent = Math.floor((clamped * 100) / 2) * 2;
   return Math.max(20, Math.min(100, percent));
-}
-
-function buildInlineInitial(
-  payload: CheckoutStudioPreviewPayload,
-): CheckoutInitial {
-  const now = Date.now();
-  const { sample, orderState, display, locale, assetUrls } = payload;
-  const isUnpaid = orderState === "UNPAID";
-  const isConfirmed = orderState === "CONFIRMED";
-  const isDisputed = orderState === "DISPUTED";
-  const isClosed = orderState === "CLOSED";
-  const isExpired = orderState === "EXPIRED";
-
-  return {
-    previewMode: true,
-    resolvedLocale: locale,
-    systemName: display.name,
-    helpUrl: display.help_url,
-    showProductName: display.show_product_name,
-    serverTime: now,
-    apiUrl: "",
-    qrUrl: "/api/public/v1/checkouts/preview/qr.svg",
-    qrAvailable: isUnpaid,
-    alipayLaunchAvailable: isUnpaid,
-    initialError: null,
-    previewAssetUrls: {
-      logo: payload.logoPngBase64 ? `data:image/png;base64,${payload.logoPngBase64}` : null,
-      banner: assetUrls.banner,
-      background: assetUrls.background,
-      support_qr: assetUrls.support_qr,
-    },
-    checkout: {
-      display,
-      merchant_order_no: sample.merchantOrderNo,
-      requested_amount_cents: sample.requestedAmountCents,
-      currency: "CNY",
-      product_name: sample.productName,
-      return_url: sample.hasReturnUrl ? "https://merchant.example/return" : null,
-      payment_instructions: isUnpaid
-        ? { payable_amount_cents: sample.payableAmountCents, currency: "CNY" }
-        : null,
-      checkout: {
-        status: isClosed ? "CLOSED" : isExpired ? "EXPIRED" : "OPEN",
-        expires_at: new Date(now + (isExpired ? -60_000 : 298_000)).toISOString(),
-        closed_at: isClosed ? new Date(now - 30_000).toISOString() : null,
-      },
-      payment: {
-        status: isConfirmed ? "CONFIRMED" : isDisputed ? "DISPUTED" : "UNPAID",
-        basis: isConfirmed ? "INFERRED" : "NONE",
-        received_amount_cents:
-          isConfirmed || isDisputed ? sample.payableAmountCents : null,
-      },
-      refund: { status: "NONE" },
-    },
-  };
 }
 
 /**
@@ -249,7 +194,12 @@ export function CheckoutPreviewFrame({
   }, [iframeReady, payload]);
 
   if (IS_JSDOM) {
-    const inlineInitial = buildInlineInitial(payload);
+    const inlineInitial = buildStudioPreview(
+      payload,
+      Date.now(),
+      "/api/public/v1/checkouts/preview/qr.svg",
+      payload.logoPngBase64 ? `data:image/png;base64,${payload.logoPngBase64}` : null,
+    );
     return (
       <div
         role="region"

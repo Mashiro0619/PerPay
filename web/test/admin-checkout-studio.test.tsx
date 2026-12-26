@@ -308,6 +308,11 @@ describe("CheckoutStudio 1:1 workbench", () => {
     fireEvent.change(hexInput, { target: { value: "#zzzzzz" } });
     expect(hexInput).toHaveAttribute("aria-invalid", "true");
     expect(container.querySelector('[data-rail-error-dot="style"]')).not.toBeNull();
+    const qrColor = screen.getByLabelText("自定义二维码前景色十六进制色值");
+    fireEvent.change(qrColor, { target: { value: "#123ABC" } });
+    expect(screen.getByLabelText("自定义二维码前景色")).toHaveValue("#123abc");
+    expect(hexInput).toHaveValue("#zzzzzz");
+    expect(hexInput).toHaveAttribute("aria-invalid", "true");
     fireEvent.blur(hexInput);
     expect(hexInput).toHaveValue("");
     expect(hexInput).not.toHaveAttribute("aria-invalid");

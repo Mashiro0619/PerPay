@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { buildCheckoutCustomThemeCss } from "../../../src/shared/checkout-theme-color";
 import { renderQrCodeSvg } from "../../../src/shared/qr-svg";
-import type { CheckoutInitial, CheckoutViewOrder } from "../../../src/shared/checkout-view";
+import type { CheckoutInitial } from "../../../src/shared/checkout-view";
 import { CheckoutApp } from "./CheckoutApp";
 import {
+  buildStudioPreview,
   CHECKOUT_STUDIO_SAMPLE_ORDERS,
   type CheckoutStudioParentToIframeMessage,
   type CheckoutStudioPreviewPayload,
@@ -24,41 +25,6 @@ function base64ToPngBlobUrl(base64: string | null): string | null {
   } catch {
     return null;
   }
-}
-
-function buildPreviewOrder(payload: CheckoutStudioPreviewPayload, now: number): CheckoutViewOrder {
-  const { sample, orderState, display } = payload;
-  const isUnpaid = orderState === "UNPAID";
-  const isConfirmed = orderState === "CONFIRMED";
-  const isDisputed = orderState === "DISPUTED";
-  const isClosed = orderState === "CLOSED";
-  const isExpired = orderState === "EXPIRED";
-
-  return {
-    display,
-    merchant_order_no: sample.merchantOrderNo,
-    requested_amount_cents: sample.requestedAmountCents,
-    currency: "CNY",
-    product_name: sample.productName,
-    return_url: sample.hasReturnUrl ? "https://merchant.example/return" : null,
-    payment_instructions: isUnpaid
-      ? {
-          payable_amount_cents: sample.payableAmountCents,
-          currency: "CNY",
-        }
-      : null,
-    checkout: {
-      status: isClosed ? "CLOSED" : isExpired ? "EXPIRED" : "OPEN",
-      expires_at: new Date(now + (isExpired ? -60_000 : 298_000)).toISOString(),
-      closed_at: isClosed ? new Date(now - 30_000).toISOString() : null,
-    },
-    payment: {
-      status: isConfirmed ? "CONFIRMED" : isDisputed ? "DISPUTED" : "UNPAID",
-      basis: isConfirmed ? "INFERRED" : "NONE",
-      received_amount_cents: isConfirmed || isDisputed ? sample.payableAmountCents : null,
-    },
-    refund: { status: "NONE" },
-  };
 }
 
 function isEmbeddedPreview(): boolean {
@@ -216,27 +182,9 @@ export function CheckoutPreviewHost({ initial }: { readonly initial: CheckoutIni
 
   const liveInitial = useMemo<CheckoutInitial | null>(() => {
     if (!payload) return null;
-    const now = baseTime.current;
     return {
       ...initial,
-      previewMode: true,
-      resolvedLocale: payload.locale,
-      systemName: payload.display.name,
-      helpUrl: payload.display.help_url,
-      showProductName: payload.display.show_product_name,
-      serverTime: now,
-      apiUrl: "",
-      qrUrl: qrBlobUrl,
-      qrAvailable: payload.orderState === "UNPAID" && Boolean(qrBlobUrl),
-      alipayLaunchAvailable: payload.orderState === "UNPAID",
-      initialError: null,
-      previewAssetUrls: {
-        logo: logoBlobUrl,
-        banner: payload.assetUrls.banner,
-        background: payload.assetUrls.background,
-        support_qr: payload.assetUrls.support_qr,
-      },
-      checkout: buildPreviewOrder(payload, now),
+      ...buildStudioPreview(payload, baseTime.current, qrBlobUrl, logoBlobUrl),
     };
   }, [initial, payload, qrBlobUrl, logoBlobUrl]);
 
