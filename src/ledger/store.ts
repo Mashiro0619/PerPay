@@ -1718,27 +1718,32 @@ function normalizeAndInsert(
   findSibling: ReturnType<typeof prepareSiblingLookup>,
   findArchived: ReturnType<typeof prepareArchivedLedgerLookup>,
 ): PageNormalizationResult {
+  const { providerAccountKey, rawPageId, rawEventId, externalEventId } = rawEvent;
+  const isolate = (
+    conflictType: LedgerNormalizationError["code"],
+    reason: string,
+    id: string | null = null,
+  ): PageNormalizationResult => {
+    const conflict = insertConflict(connection, {
+      providerAccountKey,
+      conflictType,
+      rawPageId,
+      rawEventId,
+      existingLedgerEntryId: null,
+      externalEventId: id,
+      existingSemanticFingerprint: null,
+      incomingSemanticFingerprint: null,
+      details: { reason },
+      fingerprintParts: [conflictType, rawEvent.payloadFingerprint, rawPageId, rawEvent.ordinal],
+      now,
+    });
+    return { kind: "isolated", conflict, rawEventId };
+  };
   if (rawEvent.shapeInvalid) {
-    const conflict = insertNormalizationConflict(
-      connection,
-      rawEvent,
-      "INVALID_SHAPE",
-      null,
-      "provider event fields are outside the persistence contract",
-      now,
-    );
-    return { kind: "isolated", conflict, rawEventId: rawEvent.rawEventId };
+    return isolate("INVALID_SHAPE", "provider event fields are outside the persistence contract");
   }
-  if (rawEvent.externalEventId === null) {
-    const conflict = insertNormalizationConflict(
-      connection,
-      rawEvent,
-      "MISSING_EXTERNAL_ID",
-      null,
-      "provider event has no account-scoped external ID",
-      now,
-    );
-    return { kind: "isolated", conflict, rawEventId: rawEvent.rawEventId };
+  if (externalEventId === null) {
+    return isolate("MISSING_EXTERNAL_ID", "provider event has no account-scoped external ID");
   }
 
   let occurredAt: number;
@@ -1746,214 +1751,146 @@ function normalizeAndInsert(
   let amountCents: number;
   let direction: LedgerEntry["direction"];
   try {
-    const parsedOccurrence = parseOccurredAtWithPrecision(rawEvent.occurredAtText);
-    occurredAt = parsedOccurrence.milliseconds;
-    occurredAtPrecisionMilliseconds = parsedOccurrence.precisionMilliseconds;
+    const occurrence = parseOccurredAtWithPrecision(rawEvent.occurredAtText);
+    occurredAt = occurrence.milliseconds;
+    occurredAtPrecisionMilliseconds = occurrence.precisionMilliseconds;
     amountCents = parseAmountCents(rawEvent.amountText);
     direction = parseDirection(rawEvent.directionText);
     if (direction === "CREDIT" && rawEvent.amountText?.trimStart().startsWith("-")) {
       throw new LedgerNormalizationError("INVALID_AMOUNT", "账单金额为负数，收支方向却标为收入");
     }
   } catch (error) {
-    const type = error instanceof LedgerNormalizationError ? error.code : "INVALID_SHAPE";
-    const message = error instanceof Error ? error.message : "provider event normalization failed";
-    const conflict = insertNormalizationConflict(
-      connection,
-      rawEvent,
-      type,
-      rawEvent.externalEventId,
-      message,
-      now,
+    return isolate(
+      error instanceof LedgerNormalizationError ? error.code : "INVALID_SHAPE",
+      error instanceof Error ? error.message : "provider event normalization failed",
+      externalEventId,
     );
-    return { kind: "isolated", conflict, rawEventId: rawEvent.rawEventId };
   }
 
-  const merchantOrderNo = rawEvent.merchantOrderNo;
+  const { alipayOrderNo, merchantOrderNo, transMemo, otherAccount } = rawEvent;
   const semantics = semanticFingerprint({
-    externalEventId: rawEvent.externalEventId,
+    externalEventId,
     occurredAt,
     occurredAtPrecisionMilliseconds,
     amountCents,
     direction,
-    alipayOrderNo: rawEvent.alipayOrderNo,
+    alipayOrderNo,
     merchantOrderNo,
-    transMemo: rawEvent.transMemo,
-    otherAccount: rawEvent.otherAccount,
+    transMemo,
+    otherAccount,
   });
-  const existing = readLedgerEntryByExternalId(
-    connection,
-    rawEvent.providerAccountKey,
-    rawEvent.externalEventId,
-  );
-  const archived = existing
-    ? undefined
-    : findArchived(rawEvent.externalEventId);
-  if (archived) {
-    if (archived.semanticFingerprint === semantics) {
-      return {
-        kind: "archived_duplicate",
-        ledgerEntryId: archived.ledgerEntryId,
-        archiveId: archived.archiveId,
-        rawEventId: rawEvent.rawEventId,
-      };
+
+  const samePayment = (entry: LedgerEntry) =>
+    entry.amountCents === amountCents &&
+    entry.direction === direction &&
+    entry.occurredAt === occurredAt &&
+    entry.alipayOrderNo === alipayOrderNo &&
+    entry.merchantOrderNo === merchantOrderNo;
+
+  const mismatch = (
+    previous: LedgerEntry | NonNullable<ReturnType<typeof findArchived>>,
+    details: Record<string, unknown>,
+  ): LedgerConflict => {
+    const prior = "archiveId" in previous ? null : previous;
+    const parts: Array<string | number> = [
+      "DUPLICATE_EXTERNAL_ID", externalEventId, previous.semanticFingerprint, semantics,
+    ];
+    // Archived evidence carries only its original fingerprint. Live conflicts
+    // include both declared precisions, in the order used by the stored identity.
+    if (prior) {
+      details.existing_occurred_at_precision_milliseconds = prior.occurredAtPrecisionMilliseconds;
+      details.incoming_occurred_at_precision_milliseconds = occurredAtPrecisionMilliseconds;
+      parts.push(prior.occurredAtPrecisionMilliseconds, occurredAtPrecisionMilliseconds);
     }
-    const conflict = insertConflict(connection, {
-      providerAccountKey: rawEvent.providerAccountKey,
+    return insertConflict(connection, {
+      providerAccountKey,
       conflictType: "DUPLICATE_EXTERNAL_ID",
-      rawPageId: rawEvent.rawPageId,
-      rawEventId: rawEvent.rawEventId,
-      existingLedgerEntryId: null,
-      externalEventId: rawEvent.externalEventId,
-      existingSemanticFingerprint: archived.semanticFingerprint,
+      rawPageId,
+      rawEventId,
+      // The v54 foreign key permits only entries belonging to the incoming source.
+      existingLedgerEntryId: prior?.providerAccountKey === providerAccountKey ? prior.ledgerEntryId : null,
+      externalEventId,
+      existingSemanticFingerprint: previous.semanticFingerprint,
       incomingSemanticFingerprint: semantics,
-      details: {
-        reason: "已归档流水的内容与本次查询结果不一致",
-        archived_ledger_entry_id: archived.ledgerEntryId,
-        archive_id: archived.archiveId,
-      },
-      fingerprintParts: [
-        "DUPLICATE_EXTERNAL_ID",
-        rawEvent.externalEventId,
-        archived.semanticFingerprint,
-        semantics,
-      ],
+      details,
+      fingerprintParts: parts,
       now,
     });
-    return { kind: "conflict", conflict, rawEventId: rawEvent.rawEventId };
+  };
+
+  const existing = readLedgerEntryByExternalId(connection, providerAccountKey, externalEventId);
+  const archived = existing ? undefined : findArchived(externalEventId);
+  if (archived) {
+    if (archived.semanticFingerprint === semantics) {
+      return { kind: "archived_duplicate", ledgerEntryId: archived.ledgerEntryId, archiveId: archived.archiveId, rawEventId };
+    }
+    const conflict = mismatch(archived, {
+      reason: "已归档流水的内容与本次查询结果不一致",
+      archived_ledger_entry_id: archived.ledgerEntryId,
+      archive_id: archived.archiveId,
+    });
+    return { kind: "conflict", conflict, rawEventId };
   }
+
   const sibling = findSibling && (!existing || existing.semanticFingerprint === semantics)
-    ? findSibling(rawEvent.externalEventId, semantics, existing?.ledgerEntryId ?? null)
+    ? findSibling(externalEventId, semantics, existing?.ledgerEntryId ?? null)
     : null;
   let recordedConflict: LedgerConflict | undefined;
   if (sibling) {
-    // A change in masking or memo alone can be reviewed against the original
-    // without creating a second, permanently incompatible ledger entry.
-    const bothRecorded = existing !== null ||
-      sibling.amountCents !== amountCents || sibling.direction !== direction ||
-      sibling.occurredAt !== occurredAt || sibling.occurredAtPrecisionMilliseconds !== occurredAtPrecisionMilliseconds ||
-      sibling.alipayOrderNo !== rawEvent.alipayOrderNo || sibling.merchantOrderNo !== merchantOrderNo;
-    const conflict = insertConflict(connection, {
-      providerAccountKey: rawEvent.providerAccountKey,
-      conflictType: "DUPLICATE_EXTERNAL_ID",
-      rawPageId: rawEvent.rawPageId,
-      rawEventId: rawEvent.rawEventId,
-      // The v54 foreign key only allows entries owned by this raw event's source.
-      existingLedgerEntryId: null,
-      externalEventId: rawEvent.externalEventId,
-      existingSemanticFingerprint: sibling.semanticFingerprint,
-      incomingSemanticFingerprint: semantics,
-      details: {
-        reason: bothRecorded
-          ? "不同来源已记录同一流水号的两份冲突账目。请核对支付宝账单，两份记录均保留且不能再次认款。"
-          : "同一流水号在不同来源的对方账户或备注不一致。核对后可保留原流水。",
-        sibling_ledger_entry_id: sibling.ledgerEntryId,
-        both_recorded: bothRecorded,
-        existing_occurred_at_precision_milliseconds: sibling.occurredAtPrecisionMilliseconds,
-        incoming_occurred_at_precision_milliseconds: occurredAtPrecisionMilliseconds,
-      },
-      fingerprintParts: [
-        "DUPLICATE_EXTERNAL_ID", rawEvent.externalEventId, sibling.semanticFingerprint, semantics,
-        sibling.occurredAtPrecisionMilliseconds, occurredAtPrecisionMilliseconds,
-      ],
-      now,
+    // A new copy differing only in masking or memo can be reviewed against the original.
+    const bothRecorded = existing !== null || !samePayment(sibling) ||
+      sibling.occurredAtPrecisionMilliseconds !== occurredAtPrecisionMilliseconds;
+    const conflict = mismatch(sibling, {
+      reason: bothRecorded
+        ? "不同来源已记录同一流水号的两份冲突账目。请核对支付宝账单，两份记录均保留且不能再次认款。"
+        : "同一流水号在不同来源的对方账户或备注不一致。核对后可保留原流水。",
+      sibling_ledger_entry_id: sibling.ledgerEntryId,
+      both_recorded: bothRecorded,
     });
     if (!bothRecorded || existing) {
       return conflict.status === "OPEN"
-        ? { kind: "conflict", conflict, rawEventId: rawEvent.rawEventId }
-        : { kind: "duplicate", entry: existing ?? sibling, rawEventId: rawEvent.rawEventId };
+        ? { kind: "conflict", conflict, rawEventId }
+        : { kind: "duplicate", entry: existing ?? sibling, rawEventId };
     }
     recordedConflict = conflict;
   }
+
   if (existing) {
-    const precisionOnlyDifference =
-      existing.occurredAt === occurredAt &&
-      existing.occurredAtPrecisionMilliseconds !== occurredAtPrecisionMilliseconds &&
-      existing.amountCents === amountCents &&
-      existing.direction === direction &&
-      existing.currency === "CNY" &&
-      existing.alipayOrderNo === rawEvent.alipayOrderNo &&
-      existing.merchantOrderNo === merchantOrderNo &&
-      existing.transMemo === rawEvent.transMemo &&
-      existing.otherAccount === rawEvent.otherAccount;
-    if (
-      existing.semanticFingerprint === semantics &&
-      existing.occurredAtPrecisionMilliseconds === occurredAtPrecisionMilliseconds
-    ) {
-      return { kind: "duplicate", entry: existing, rawEventId: rawEvent.rawEventId };
+    const samePrecision = existing.occurredAtPrecisionMilliseconds === occurredAtPrecisionMilliseconds;
+    if (existing.semanticFingerprint === semantics && samePrecision) {
+      return { kind: "duplicate", entry: existing, rawEventId };
     }
-    const conflict = insertConflict(connection, {
-      providerAccountKey: rawEvent.providerAccountKey,
-      conflictType: "DUPLICATE_EXTERNAL_ID",
-      rawPageId: rawEvent.rawPageId,
-      rawEventId: rawEvent.rawEventId,
-      existingLedgerEntryId: existing.ledgerEntryId,
-      externalEventId: rawEvent.externalEventId,
-      existingSemanticFingerprint: existing.semanticFingerprint,
-      incomingSemanticFingerprint: semantics,
-      details: {
-        reason: precisionOnlyDifference
-          ? "same external ID has a different declared timestamp precision"
-          : "same external ID has a different normalized semantic fingerprint",
-        existing_occurred_at_precision_milliseconds: existing.occurredAtPrecisionMilliseconds,
-        incoming_occurred_at_precision_milliseconds: occurredAtPrecisionMilliseconds,
-      },
-      fingerprintParts: [
-        "DUPLICATE_EXTERNAL_ID",
-        rawEvent.externalEventId,
-        existing.semanticFingerprint,
-        semantics,
-        existing.occurredAtPrecisionMilliseconds,
-        occurredAtPrecisionMilliseconds,
-      ],
-      now,
+    const precisionOnlyDifference = !samePrecision && samePayment(existing) && existing.currency === "CNY" &&
+      existing.transMemo === transMemo && existing.otherAccount === otherAccount;
+    const conflict = mismatch(existing, {
+      reason: precisionOnlyDifference
+        ? "same external ID has a different declared timestamp precision"
+        : "same external ID has a different normalized semantic fingerprint",
     });
-    return { kind: "conflict", conflict, rawEventId: rawEvent.rawEventId };
+    return { kind: "conflict", conflict, rawEventId };
   }
 
   const ledgerEntryId = randomUUID();
   const inserted = addLedgerEntry(connection).run(
     ledgerEntryId,
-    rawEvent.providerAccountKey,
-    rawEvent.rawEventId,
-    rawEvent.externalEventId,
+    providerAccountKey,
+    rawEventId,
+    externalEventId,
     semantics,
     occurredAt,
     occurredAtPrecisionMilliseconds,
     amountCents,
     direction,
-    rawEvent.alipayOrderNo,
+    alipayOrderNo,
     merchantOrderNo,
-    rawEvent.transMemo,
-    rawEvent.otherAccount,
+    transMemo,
+    otherAccount,
     now,
     now,
   );
   assertChangedOnce(inserted.changes, "ledger entry insert");
   const entry = requireLedgerEntry(connection, ledgerEntryId);
-  return { kind: "created", entry, rawEventId: rawEvent.rawEventId, ...(recordedConflict && { conflict: recordedConflict }) };
-}
-
-function insertNormalizationConflict(
-  connection: DatabaseSync,
-  rawEvent: RawEventRecord,
-  type: Exclude<LedgerConflictType, "RAW_PAGE_VARIANT" | "DUPLICATE_EXTERNAL_ID">,
-  externalEventId: string | null,
-  reason: string,
-  now: number,
-): LedgerConflict {
-  return insertConflict(connection, {
-    providerAccountKey: rawEvent.providerAccountKey,
-    conflictType: type,
-    rawPageId: rawEvent.rawPageId,
-    rawEventId: rawEvent.rawEventId,
-    existingLedgerEntryId: null,
-    externalEventId,
-    existingSemanticFingerprint: null,
-    incomingSemanticFingerprint: null,
-    details: { reason },
-    fingerprintParts: [type, rawEvent.payloadFingerprint, rawEvent.rawPageId, rawEvent.ordinal],
-    now,
-  });
+  return { kind: "created", entry, rawEventId, ...(recordedConflict && { conflict: recordedConflict }) };
 }
 
 interface InsertConflictInput {
