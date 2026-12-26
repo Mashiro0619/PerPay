@@ -566,6 +566,28 @@ describe("webhook outbound transport", () => {
     assert.equal(requestCalls, 0);
   });
 
+  it("destroys a request cancelled during creation without sending any bytes", async () => {
+    for (const method of ["get", "post"] as const) {
+      const controller = new AbortController();
+      const client = new FakeClientRequest();
+      const transport = new NodeWebhookTransport("https://hooks.example.test", {
+        startHostnameResolution: () => resolvedResolution(publicAddresses),
+        request: () => {
+          controller.abort();
+          return client as unknown as ClientRequest;
+        },
+      });
+
+      await assert.rejects(transport[method]({ ...postInput(), signal: controller.signal }), {
+        code: "transport_cancelled",
+        beforeSend: true,
+      });
+      assert.equal(client.writes.length, 0);
+      assert.equal(client.endCount, 0);
+      assert.equal(client.destroyErrors.length, 1);
+    }
+  });
+
   it("uses a direct pinned request even when proxy environment variables exist", async () => {
     const previousHttpsProxy = process.env.HTTPS_PROXY;
     process.env.HTTPS_PROXY = "http://127.0.0.1:9";
@@ -610,6 +632,7 @@ describe("webhook public-address policy", () => {
 });
 
 class FakeClientRequest extends EventEmitter {
+  endCount = 0;
   readonly writes: Buffer[] = [];
   readonly destroyErrors: Array<Error | undefined> = [];
 
@@ -619,6 +642,7 @@ class FakeClientRequest extends EventEmitter {
   }
 
   end(): this {
+    this.endCount += 1;
     return this;
   }
 

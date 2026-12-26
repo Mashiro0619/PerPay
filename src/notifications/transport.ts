@@ -675,9 +675,14 @@ function requestPinnedAddresses(input: {
           resolvedAddressesFingerprint: input.addressesFingerprint,
         }));
       });
+      // Cancellation can run synchronously before the request handle is assigned.
+      if (settled) {
+        request.destroy();
+        return;
+      }
       requestDispatched = true;
       request.write(input.body);
-      request.end();
+      if (!settled) request.end();
     } catch (cause) {
       finishError(cause instanceof WebhookTransportError
         ? cause
