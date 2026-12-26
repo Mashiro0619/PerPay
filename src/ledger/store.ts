@@ -387,23 +387,22 @@ export class LedgerStore {
       }
       const running = readRunningRun(connection, providerAccountKey, scanLane);
       const cursor = readCursor(connection, providerAccountKey, scanLane);
+      const sameWindow = (state: IngestRun | LedgerCursor) =>
+        state.windowStart === input.start &&
+        state.windowEnd === input.end &&
+        state.pageSize === input.pageSize;
+      const canResume = cursor && !cursor.complete &&
+        sameWindow(cursor) && cursor.overlapMilliseconds === overlapMilliseconds;
       if (running) {
         if (
-          running.windowStart !== input.start ||
-          running.windowEnd !== input.end ||
-          running.pageSize !== input.pageSize ||
+          !sameWindow(running) ||
           running.scanKind !== scanKind ||
-          cursor === null ||
-          cursor.windowStart !== input.start ||
-          cursor.windowEnd !== input.end ||
-          cursor.pageSize !== input.pageSize ||
-          cursor.scanKind !== running.scanKind ||
-          cursor.overlapMilliseconds !== overlapMilliseconds ||
-          cursor.complete
+          !canResume ||
+          cursor.scanKind !== running.scanKind
         ) {
           throw new Error("provider account already has a different running ingest window");
         }
-        requireRootSegment(connection, running.ingestRunId);
+        if (!readRootSegment(connection, running.ingestRunId)) throw new Error("ingest run has no root segment");
         return running;
       }
       const now = Math.max(
@@ -436,12 +435,7 @@ export class LedgerStore {
           );
         assertChangedOnce(inserted.changes, "ledger cursor insert");
       } else if (!cursor.complete) {
-        if (
-          cursor.windowStart !== input.start ||
-          cursor.windowEnd !== input.end ||
-          cursor.pageSize !== input.pageSize ||
-          cursor.overlapMilliseconds !== overlapMilliseconds
-        ) {
+        if (!canResume) {
           throw new Error("an incomplete ledger window must be resumed with the same parameters");
         }
       } else {
@@ -1099,7 +1093,10 @@ const addLedgerEntry = statementFor(`
   INSERT INTO ledger_entries (${LEDGER_ENTRY_COLUMNS})
   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'CNY', ?, ?, ?, ?, 'UNALLOCATED', ?, ?)
 `);
-const entryById = statementFor(`SELECT ${LEDGER_ENTRY_COLUMNS} FROM ledger_entries WHERE ledger_entry_id=?`);
+const readLedgerEntry = readByKey(
+  `SELECT ${LEDGER_ENTRY_COLUMNS} FROM ledger_entries WHERE ledger_entry_id = ?`,
+  mapLedgerEntry,
+);
 const entryByExternalId = statementFor(`
   SELECT ${LEDGER_ENTRY_COLUMNS} FROM ledger_entries WHERE provider_account_key=? AND external_event_id=?
 `);
@@ -1111,35 +1108,37 @@ const addConflict = statementFor(`
     resolved_at, conflict_fingerprint
   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', NULL, ?, NULL, ?)
 `);
-const conflictById = statementFor(`SELECT ${CONFLICT_COLUMNS} FROM ledger_conflicts WHERE conflict_id=?`);
+const readConflict = readByKey(
+  `SELECT ${CONFLICT_COLUMNS} FROM ledger_conflicts WHERE conflict_id = ?`,
+  mapConflict,
+);
 const conflictByFingerprint = statementFor(`
   SELECT ${CONFLICT_COLUMNS} FROM ledger_conflicts WHERE provider_account_key=? AND conflict_fingerprint=?
 `);
 
-function readProviderIdentityBinding(
-  connection: DatabaseSync,
-  providerAccountKey: string,
-): ProviderIdentityBinding | null {
-  const row = connection.prepare(
-    `SELECT provider_account_key, provider_kind, provider_endpoint,
-            external_account_id, identity_fingerprint_version,
-            identity_fingerprint, bound_at
-       FROM provider_account_bindings
-      WHERE provider_account_key = ?`,
-  ).get(providerAccountKey) as ProviderIdentityRow | undefined;
-  return row ? mapProviderIdentityBinding(row) : null;
+function readByKey<Row, Value>(sql: string, map: (row: Row) => Value) {
+  const statement = statementFor(sql);
+  return (connection: DatabaseSync, key: string): Value | null => {
+    const row = statement(connection).get(key) as Row | undefined;
+    return row ? map(row) : null;
+  };
 }
 
-function readActiveProviderIdentity(
-  connection: DatabaseSync,
-): ProviderIdentityActivation | null {
-  const row = connection.prepare(
-    `SELECT activation_id, sequence, provider_account_key,
-            previous_provider_account_key, activated_at, reason,
-            provider_kind, provider_endpoint, external_account_id,
-            identity_fingerprint_version, identity_fingerprint, bound_at
-       FROM active_provider_account`,
-  ).get() as ProviderIdentityActivationRow | undefined;
+const readProviderIdentityBinding = readByKey(`
+  SELECT provider_account_key, provider_kind, provider_endpoint, external_account_id,
+         identity_fingerprint_version, identity_fingerprint, bound_at
+    FROM provider_account_bindings WHERE provider_account_key = ?
+`, mapProviderIdentityBinding);
+
+const activeProvider = statementFor(`
+  SELECT activation_id, sequence, provider_account_key, previous_provider_account_key,
+         activated_at, reason, provider_kind, provider_endpoint, external_account_id,
+         identity_fingerprint_version, identity_fingerprint, bound_at
+    FROM active_provider_account
+`);
+
+function readActiveProviderIdentity(connection: DatabaseSync): ProviderIdentityActivation | null {
+  const row = activeProvider(connection).get() as ProviderIdentityActivationRow | undefined;
   return row ? mapProviderIdentityActivation(row) : null;
 }
 
@@ -1241,75 +1240,37 @@ function assertProviderIdentityBindingIntegrity(binding: ProviderIdentityBinding
   }
 }
 
-function readRun(connection: DatabaseSync, ingestRunId: string): IngestRun | null {
-  const row = connection
-    .prepare(`SELECT ${INGEST_RUN_COLUMNS} FROM ingest_runs WHERE ingest_run_id = ?`)
-    .get(ingestRunId) as IngestRunRow | undefined;
-  return row ? mapRun(row) : null;
-}
+const readRun = readByKey(`
+  SELECT ${INGEST_RUN_COLUMNS} FROM ingest_runs WHERE ingest_run_id = ?
+`, mapRun);
+
+const readSegment = readByKey(`
+  SELECT ${INGEST_SEGMENT_COLUMNS} FROM ingest_segments WHERE ingest_segment_id = ?
+`, mapSegment);
+
+const readRootSegment = readByKey(`
+  SELECT ${INGEST_SEGMENT_COLUMNS} FROM ingest_segments
+   WHERE ingest_run_id = ? AND parent_segment_id IS NULL
+`, mapSegment);
+
+// Follow the chronological frontier for normal scans and the newest window
+// first for every compensation scan, including a run resumed after a restart.
+const readNextPendingSegment = readByKey(`
+  SELECT ${INGEST_SEGMENT_COLUMNS} FROM ingest_segments
+    LEFT JOIN (SELECT ingest_run_id, scan_kind FROM ingest_runs) USING (ingest_run_id)
+   WHERE ingest_run_id = ? AND state = 'PENDING'
+   ORDER BY CASE WHEN scan_kind = 'NORMAL' THEN window_start END,
+            CASE WHEN scan_kind != 'NORMAL' THEN window_start END DESC,
+            window_end, depth, ingest_segment_id
+   LIMIT 1
+`, mapSegment);
 
 function requireRun(connection: DatabaseSync, ingestRunId: string): IngestRun {
-  const run = readRun(connection, ingestRunId);
-  if (!run) throw new Error("ingest run does not exist");
-  return run;
-}
-
-function readSegment(connection: DatabaseSync, ingestSegmentId: string): IngestSegment | null {
-  const row = connection
-    .prepare(
-      `SELECT ${INGEST_SEGMENT_COLUMNS}
-         FROM ingest_segments
-        WHERE ingest_segment_id = ?`,
-    )
-    .get(ingestSegmentId) as IngestSegmentRow | undefined;
-  return row ? mapSegment(row) : null;
+  return readRun(connection, ingestRunId) ?? invalidState("ingest run does not exist");
 }
 
 function requireSegment(connection: DatabaseSync, ingestSegmentId: string): IngestSegment {
-  const segment = readSegment(connection, ingestSegmentId);
-  if (!segment) throw new Error("ingest segment does not exist");
-  return segment;
-}
-
-function readRootSegment(connection: DatabaseSync, ingestRunId: string): IngestSegment | null {
-  const row = connection
-    .prepare(
-      `SELECT ${INGEST_SEGMENT_COLUMNS}
-         FROM ingest_segments
-        WHERE ingest_run_id = ? AND parent_segment_id IS NULL`,
-    )
-    .get(ingestRunId) as IngestSegmentRow | undefined;
-  return row ? mapSegment(row) : null;
-}
-
-function requireRootSegment(connection: DatabaseSync, ingestRunId: string): IngestSegment {
-  const segment = readRootSegment(connection, ingestRunId);
-  if (!segment) throw new Error("ingest run has no root segment");
-  return segment;
-}
-
-function readNextPendingSegment(connection: DatabaseSync, ingestRunId: string): IngestSegment | null {
-  const row = connection
-    .prepare(
-      `SELECT ${INGEST_SEGMENT_COLUMNS}
-         FROM ingest_segments
-        WHERE ingest_run_id = ? AND state = 'PENDING'
-        ORDER BY
-          CASE WHEN EXISTS (
-            SELECT 1 FROM ingest_runs AS run
-             WHERE run.ingest_run_id = ingest_segments.ingest_run_id
-               AND run.scan_kind = 'NORMAL'
-          ) THEN window_start END ASC,
-          CASE WHEN EXISTS (
-            SELECT 1 FROM ingest_runs AS run
-             WHERE run.ingest_run_id = ingest_segments.ingest_run_id
-               AND run.scan_kind != 'NORMAL'
-          ) THEN window_start END DESC,
-          window_end, depth, ingest_segment_id
-        LIMIT 1`,
-    )
-    .get(ingestRunId) as IngestSegmentRow | undefined;
-  return row ? mapSegment(row) : null;
+  return readSegment(connection, ingestSegmentId) ?? invalidState("ingest segment does not exist");
 }
 
 function mapSegment(row: IngestSegmentRow): IngestSegment {
@@ -1328,25 +1289,20 @@ function mapSegment(row: IngestSegmentRow): IngestSegment {
   };
 }
 
+const runningRun = statementFor(`
+  SELECT ${INGEST_RUN_COLUMNS} FROM ingest_runs
+   WHERE provider_account_key = ? AND status = 'RUNNING'
+     AND (? IS NULL OR (CASE scan_kind WHEN 'NORMAL' THEN 'NORMAL' ELSE 'COMPENSATION' END) = ?)
+   ORDER BY started_at, ingest_run_id
+   LIMIT 1
+`);
+
 function readRunningRun(
   connection: DatabaseSync,
   providerAccountKey: string,
-  scanLane?: IngestScanLane,
+  scanLane: IngestScanLane | null = null,
 ): IngestRun | null {
-  const lanePredicate = scanLane === undefined
-    ? ""
-    : " AND (CASE scan_kind WHEN 'NORMAL' THEN 'NORMAL' ELSE 'COMPENSATION' END) = ?";
-  const row = connection
-    .prepare(
-      `SELECT ${INGEST_RUN_COLUMNS}
-         FROM ingest_runs
-        WHERE provider_account_key = ? AND status = 'RUNNING'${lanePredicate}
-        ORDER BY started_at, ingest_run_id
-        LIMIT 1`,
-    )
-    .get(...(scanLane === undefined ? [providerAccountKey] : [providerAccountKey, scanLane])) as
-      | IngestRunRow
-      | undefined;
+  const row = runningRun(connection).get(providerAccountKey, scanLane, scanLane) as IngestRunRow | undefined;
   return row ? mapRun(row) : null;
 }
 
@@ -1367,20 +1323,19 @@ function mapRun(row: IngestRunRow): IngestRun {
   };
 }
 
+const ledgerCursor = statementFor(`
+  SELECT provider_account_key, scan_lane, window_start, window_end, next_page_no,
+         page_size, scan_kind, expected_total_size, overlap_milliseconds, complete,
+         last_event_occurred_at, last_completed_at, updated_at, version
+    FROM ledger_cursors WHERE provider_account_key = ? AND scan_lane = ?
+`);
+
 function readCursor(
   connection: DatabaseSync,
   providerAccountKey: string,
   scanLane: IngestScanLane,
 ): LedgerCursor | null {
-  const row = connection
-    .prepare(
-      `SELECT provider_account_key, scan_lane, window_start, window_end, next_page_no,
-              page_size, scan_kind, expected_total_size, overlap_milliseconds, complete, last_event_occurred_at,
-              last_completed_at, updated_at, version
-         FROM ledger_cursors
-        WHERE provider_account_key = ? AND scan_lane = ?`,
-    )
-    .get(providerAccountKey, scanLane) as CursorRow | undefined;
+  const row = ledgerCursor(connection).get(providerAccountKey, scanLane) as CursorRow | undefined;
   return row ? mapCursor(row) : null;
 }
 
@@ -1389,9 +1344,7 @@ function requireCursor(
   providerAccountKey: string,
   scanLane: IngestScanLane,
 ): LedgerCursor {
-  const cursor = readCursor(connection, providerAccountKey, scanLane);
-  if (!cursor) throw new Error("ledger cursor does not exist");
-  return cursor;
+  return readCursor(connection, providerAccountKey, scanLane) ?? invalidState("ledger cursor does not exist");
 }
 
 function mapCursor(row: CursorRow): LedgerCursor {
@@ -1413,45 +1366,42 @@ function mapCursor(row: CursorRow): LedgerCursor {
   };
 }
 
+const pageByFingerprints = statementFor(`
+  SELECT ${RAW_PAGE_COLUMNS} FROM provider_raw_pages
+   WHERE provider_account_key = ? AND request_fingerprint = ? AND response_fingerprint = ?
+`);
+
 function readRawPageByFingerprints(
   connection: DatabaseSync,
   providerAccountKey: string,
   requestHash: string,
   responseHash: string,
 ): RawPageRecord | null {
-  const row = connection
-    .prepare(
-      `SELECT ${RAW_PAGE_COLUMNS}
-         FROM provider_raw_pages
-        WHERE provider_account_key = ?
-          AND request_fingerprint = ?
-          AND response_fingerprint = ?`,
-    )
+  const row = pageByFingerprints(connection)
     .get(providerAccountKey, requestHash, responseHash) as RawPageRow | undefined;
   return row ? mapRawPage(row) : null;
 }
+
+const latestObservation = statementFor(`
+  SELECT page.raw_page_id, page.ingest_run_id, page.provider_account_key,
+         page.window_start, page.window_end, page.page_no, page.page_size,
+         page.total_size, page.has_more, page.request_fingerprint,
+         page.response_fingerprint, page.http_status, page.signature_verified,
+         page.trace_id, page.received_at,
+         observation.disposition, observation.observation_sequence, observation.ingest_segment_id
+    FROM ingest_run_page_observations AS observation
+    JOIN provider_raw_pages AS page ON page.raw_page_id = observation.raw_page_id
+   WHERE page.provider_account_key = ? AND page.request_fingerprint = ?
+   ORDER BY observation.observation_sequence DESC
+   LIMIT 1
+`);
 
 function readLatestPageObservation(
   connection: DatabaseSync,
   providerAccountKey: string,
   requestHash: string,
 ): LatestPageObservation | null {
-  const row = connection
-    .prepare(
-      `SELECT
-         page.raw_page_id, page.ingest_run_id, page.provider_account_key,
-         page.window_start, page.window_end, page.page_no, page.page_size,
-         page.total_size, page.has_more, page.request_fingerprint,
-         page.response_fingerprint, page.http_status, page.signature_verified,
-         page.trace_id, page.received_at,
-         observation.disposition, observation.observation_sequence,
-         observation.ingest_segment_id
-         FROM ingest_run_page_observations AS observation
-         JOIN provider_raw_pages AS page ON page.raw_page_id = observation.raw_page_id
-        WHERE page.provider_account_key = ? AND page.request_fingerprint = ?
-        ORDER BY observation.observation_sequence DESC
-        LIMIT 1`,
-    )
+  const row = latestObservation(connection)
     .get(providerAccountKey, requestHash) as LatestPageObservationRow | undefined;
   if (!row) return null;
   if (row.disposition !== "PROCESSED" && row.disposition !== "REJECTED_VARIANT") {
@@ -1465,12 +1415,12 @@ function readLatestPageObservation(
   };
 }
 
+const readRawPage = readByKey(`
+  SELECT ${RAW_PAGE_COLUMNS} FROM provider_raw_pages WHERE raw_page_id = ?
+`, mapRawPage);
+
 function requireRawPage(connection: DatabaseSync, rawPageId: string): RawPageRecord {
-  const row = connection
-    .prepare(`SELECT ${RAW_PAGE_COLUMNS} FROM provider_raw_pages WHERE raw_page_id = ?`)
-    .get(rawPageId) as RawPageRow | undefined;
-  if (!row) throw new Error("provider raw page cannot be read");
-  return mapRawPage(row);
+  return readRawPage(connection, rawPageId) ?? invalidState("provider raw page cannot be read");
 }
 
 function mapRawPage(row: RawPageRow): RawPageRecord {
@@ -1825,9 +1775,7 @@ function readLedgerEntryByExternalId(
 }
 
 function requireLedgerEntry(connection: DatabaseSync, ledgerEntryId: string): LedgerEntry {
-  const row = entryById(connection).get(ledgerEntryId) as LedgerEntryRow | undefined;
-  if (!row) throw new Error("normalized ledger entry cannot be read");
-  return mapLedgerEntry(row);
+  return readLedgerEntry(connection, ledgerEntryId) ?? invalidState("normalized ledger entry cannot be read");
 }
 
 function mapLedgerEntry(row: LedgerEntryRow): LedgerEntry {
@@ -1864,11 +1812,6 @@ function toTimestampPrecision(
     throw new Error(`${label} is invalid`);
   }
   return precision;
-}
-
-function readConflict(connection: DatabaseSync, conflictId: string): LedgerConflict | null {
-  const row = conflictById(connection).get(conflictId) as ConflictRow | undefined;
-  return row ? mapConflict(row) : null;
 }
 
 function requireConflict(connection: DatabaseSync, conflictId: string): LedgerConflict {
@@ -2294,18 +2237,18 @@ function validateDetailsWithinSegment(
   }
 }
 
+const lastSegmentTimes = statementFor(`
+  SELECT MAX(created_at) AS latest_created_at, MAX(completed_at) AS latest_completed_at
+    FROM ingest_segments WHERE ingest_run_id = ?
+`);
+
 function clampIngestWriteTime(
   connection: DatabaseSync,
   run: IngestRun,
   cursor: LedgerCursor,
   requestedNow: number,
 ): number {
-  const row = connection.prepare(
-    `SELECT MAX(created_at) AS latest_created_at,
-            MAX(completed_at) AS latest_completed_at
-       FROM ingest_segments
-      WHERE ingest_run_id = ?`,
-  ).get(run.ingestRunId) as {
+  const row = lastSegmentTimes(connection).get(run.ingestRunId) as {
     latest_created_at: bigint | number | null;
     latest_completed_at: bigint | number | null;
   };
@@ -2529,16 +2472,12 @@ function insertChildSegment(
   return requireSegment(connection, ingestSegmentId);
 }
 
+const pendingSegment = statementFor(`
+  SELECT 1 FROM ingest_segments WHERE ingest_run_id = ? AND state = 'PENDING' LIMIT 1
+`);
+
 function hasPendingSegments(connection: DatabaseSync, ingestRunId: string): boolean {
-  const row = connection
-    .prepare(
-      `SELECT EXISTS(
-         SELECT 1 FROM ingest_segments
-          WHERE ingest_run_id = ? AND state = 'PENDING'
-       ) AS pending`,
-    )
-    .get(ingestRunId) as { pending: bigint | number };
-  return Number(row.pending) === 1;
+  return pendingSegment(connection).get(ingestRunId) !== undefined;
 }
 
 function yieldCursor(
@@ -2726,18 +2665,10 @@ function completeSegmentRun(
   advanceCompensationState(connection, run.providerAccountKey, run.scanKind, now);
 }
 
-function readCompensationState(
-  connection: DatabaseSync,
-  providerAccountKey: string,
-): LedgerCompensationState | null {
-  const row = connection.prepare(
-    `SELECT provider_account_key, next_10m_at, next_1h_at,
-            next_1d_at, updated_at
-       FROM ledger_compensation_state
-      WHERE provider_account_key = ?`,
-  ).get(providerAccountKey) as CompensationStateRow | undefined;
-  return row ? mapCompensationState(row) : null;
-}
+const readCompensationState = readByKey(`
+  SELECT provider_account_key, next_10m_at, next_1h_at, next_1d_at, updated_at
+    FROM ledger_compensation_state WHERE provider_account_key = ?
+`, mapCompensationState);
 
 function mapCompensationState(row: CompensationStateRow): LedgerCompensationState {
   return {
@@ -2749,17 +2680,13 @@ function mapCompensationState(row: CompensationStateRow): LedgerCompensationStat
   };
 }
 
-function readIngestScheduleState(
-  connection: DatabaseSync,
-  providerAccountKey: string,
-): LedgerIngestScheduleState | null {
-  const row = connection.prepare(
-    `SELECT provider_account_key, consecutive_failures, cooldown_until,
-            last_error_code, retryable, updated_at
-       FROM ledger_ingest_schedule_state
-      WHERE provider_account_key = ?`,
-  ).get(providerAccountKey) as IngestScheduleStateRow | undefined;
-  if (!row) return null;
+const readIngestScheduleState = readByKey(`
+  SELECT provider_account_key, consecutive_failures, cooldown_until,
+         last_error_code, retryable, updated_at
+    FROM ledger_ingest_schedule_state WHERE provider_account_key = ?
+`, mapIngestScheduleState);
+
+function mapIngestScheduleState(row: IngestScheduleStateRow): LedgerIngestScheduleState {
   return {
     providerAccountKey: row.provider_account_key,
     consecutiveFailures: toSafeInteger(row.consecutive_failures, "ledger ingest consecutive failures"),
