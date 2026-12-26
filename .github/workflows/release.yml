@@ -107,6 +107,8 @@ jobs:
           echo "tag_object=${tag_object}" >> "$GITHUB_OUTPUT"
           echo "commit=${release_commit}" >> "$GITHUB_OUTPUT"
 
+      - uses: ./.github/actions/native-v2-baseline
+
       - name: Run release checks
         run: |
           npm run api:check

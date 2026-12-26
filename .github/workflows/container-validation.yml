@@ -32,6 +32,20 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Use the pinned Node.js release
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.22.1
+          cache: npm
+
+      - uses: ./.github/actions/native-v2-baseline
+
+      - name: Verify Native v2 merchant upgrades
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --no-fund
+          node --experimental-strip-types --test test/client-demo.test.mjs test/native-v2-contract.test.mjs
+
       - name: Build the application image
         run: |
           set -euo pipefail
@@ -64,11 +78,6 @@ jobs:
           exit-code: 1
           format: table
           timeout: 10m0s
-
-      - name: Use the pinned Node.js release
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: 24.22.1
 
       - name: Validate both v54 upgrades and temporary storage
         run: |
