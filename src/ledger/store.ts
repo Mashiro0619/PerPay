@@ -6,6 +6,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { AppDatabase } from "../database/database.ts";
 import { prepareArchivedLedgerLookup } from "../database/archived-keys.ts";
 import { appendAuditEvent } from "../database/identity-store.ts";
+import { statementFor } from "../database/statement.ts";
 import type { AccountLogDetail } from "../infrastructure/alipay/types.ts";
 import { siblingProviderAccountKeys } from "../reconciliation/payment-identity.ts";
 import {
@@ -1198,11 +1199,38 @@ const CONFLICT_OPERATION_COLUMNS = `
   request_json, action, actor_type, actor_id, reason, created_at
 `;
 
-const CONFLICT_INCOMING_EVENT_COLUMNS = `
+const RAW_EVENT_COLUMNS = `
   raw_event_id, raw_page_id, provider_account_key, ordinal, external_event_id,
   occurred_at_text, amount_text, direction_text, alipay_order_no,
   merchant_order_no, trans_memo, other_account, payload_fingerprint, observed_at
 `;
+
+// Every detail is validated and written within its page transaction. Only the
+// statement handles are shared, scoped to the owning SQLite connection.
+const addRawEvent = statementFor(`
+  INSERT INTO provider_raw_events (${RAW_EVENT_COLUMNS})
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`);
+const addLedgerEntry = statementFor(`
+  INSERT INTO ledger_entries (${LEDGER_ENTRY_COLUMNS})
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'CNY', ?, ?, ?, ?, 'UNALLOCATED', ?, ?)
+`);
+const entryById = statementFor(`SELECT ${LEDGER_ENTRY_COLUMNS} FROM ledger_entries WHERE ledger_entry_id=?`);
+const entryByExternalId = statementFor(`
+  SELECT ${LEDGER_ENTRY_COLUMNS} FROM ledger_entries WHERE provider_account_key=? AND external_event_id=?
+`);
+const addConflict = statementFor(`
+  INSERT INTO ledger_conflicts (
+    conflict_id, provider_account_key, conflict_type, raw_page_id, raw_event_id,
+    existing_ledger_entry_id, external_event_id, existing_semantic_fingerprint,
+    incoming_semantic_fingerprint, details_json, status, resolution_json, created_at,
+    resolved_at, conflict_fingerprint
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', NULL, ?, NULL, ?)
+`);
+const conflictById = statementFor(`SELECT ${CONFLICT_COLUMNS} FROM ledger_conflicts WHERE conflict_id=?`);
+const conflictByFingerprint = statementFor(`
+  SELECT ${CONFLICT_COLUMNS} FROM ledger_conflicts WHERE provider_account_key=? AND conflict_fingerprint=?
+`);
 
 function readProviderIdentityBinding(
   connection: DatabaseSync,
@@ -1590,31 +1618,22 @@ function insertRawEvent(
   now: number,
 ): RawEventRecord & PreparedRawEvent {
   const prepared = prepareRawEvent(detail);
-  const inserted = connection
-    .prepare(
-      `INSERT INTO provider_raw_events(
-         raw_event_id, raw_page_id, provider_account_key, ordinal,
-         external_event_id, occurred_at_text, amount_text, direction_text,
-         alipay_order_no, merchant_order_no, trans_memo, other_account, payload_fingerprint,
-         observed_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .run(
-      prepared.rawEventId,
-      rawPageId,
-      providerAccountKey,
-      ordinal,
-      prepared.externalEventId,
-      prepared.occurredAtText,
-      prepared.amountText,
-      prepared.directionText,
-      prepared.alipayOrderNo,
-      prepared.merchantOrderNo,
-      prepared.transMemo,
-      prepared.otherAccount,
-      prepared.payloadFingerprint,
-      now,
-    );
+  const inserted = addRawEvent(connection).run(
+    prepared.rawEventId,
+    rawPageId,
+    providerAccountKey,
+    ordinal,
+    prepared.externalEventId,
+    prepared.occurredAtText,
+    prepared.amountText,
+    prepared.directionText,
+    prepared.alipayOrderNo,
+    prepared.merchantOrderNo,
+    prepared.transMemo,
+    prepared.otherAccount,
+    prepared.payloadFingerprint,
+    now,
+  );
   assertChangedOnce(inserted.changes, "provider raw event insert");
   return {
     ...prepared,
@@ -1905,32 +1924,23 @@ function normalizeAndInsert(
   }
 
   const ledgerEntryId = randomUUID();
-  const inserted = connection
-    .prepare(
-      `INSERT INTO ledger_entries(
-         ledger_entry_id, provider_account_key, raw_event_id, external_event_id,
-         semantic_fingerprint, occurred_at, occurred_at_precision_ms, amount_cents, direction, currency,
-         alipay_order_no, merchant_order_no, trans_memo, other_account, state,
-         created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'CNY', ?, ?, ?, ?, 'UNALLOCATED', ?, ?)`,
-    )
-    .run(
-      ledgerEntryId,
-      rawEvent.providerAccountKey,
-      rawEvent.rawEventId,
-      rawEvent.externalEventId,
-      semantics,
-      occurredAt,
-      occurredAtPrecisionMilliseconds,
-      amountCents,
-      direction,
-      rawEvent.alipayOrderNo,
-      merchantOrderNo,
-      rawEvent.transMemo,
-      rawEvent.otherAccount,
-      now,
-      now,
-    );
+  const inserted = addLedgerEntry(connection).run(
+    ledgerEntryId,
+    rawEvent.providerAccountKey,
+    rawEvent.rawEventId,
+    rawEvent.externalEventId,
+    semantics,
+    occurredAt,
+    occurredAtPrecisionMilliseconds,
+    amountCents,
+    direction,
+    rawEvent.alipayOrderNo,
+    merchantOrderNo,
+    rawEvent.transMemo,
+    rawEvent.otherAccount,
+    now,
+    now,
+  );
   assertChangedOnce(inserted.changes, "ledger entry insert");
   const entry = requireLedgerEntry(connection, ledgerEntryId);
   return { kind: "created", entry, rawEventId: rawEvent.rawEventId, ...(recordedConflict && { conflict: recordedConflict }) };
@@ -1975,40 +1985,24 @@ interface InsertConflictInput {
 
 function insertConflict(connection: DatabaseSync, input: InsertConflictInput): LedgerConflict {
   const fingerprint = conflictFingerprint(input.fingerprintParts);
-  const existing = connection
-    .prepare(
-      `SELECT ${CONFLICT_COLUMNS}
-         FROM ledger_conflicts
-        WHERE provider_account_key = ? AND conflict_fingerprint = ?`,
-    )
-    .get(input.providerAccountKey, fingerprint) as ConflictRow | undefined;
+  const existing = conflictByFingerprint(connection).get(input.providerAccountKey, fingerprint) as ConflictRow | undefined;
   if (existing) return mapConflict(existing);
 
   const conflictId = randomUUID();
-  const inserted = connection
-    .prepare(
-      `INSERT INTO ledger_conflicts(
-         conflict_id, provider_account_key, conflict_type, raw_page_id,
-         raw_event_id, existing_ledger_entry_id, external_event_id,
-         existing_semantic_fingerprint, incoming_semantic_fingerprint,
-         details_json, status, resolution_json, created_at, resolved_at,
-         conflict_fingerprint
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', NULL, ?, NULL, ?)`,
-    )
-    .run(
-      conflictId,
-      input.providerAccountKey,
-      input.conflictType,
-      input.rawPageId,
-      input.rawEventId,
-      input.existingLedgerEntryId,
-      input.externalEventId,
-      input.existingSemanticFingerprint,
-      input.incomingSemanticFingerprint,
-      serializeDetails(input.details),
-      input.now,
-      fingerprint,
-    );
+  const inserted = addConflict(connection).run(
+    conflictId,
+    input.providerAccountKey,
+    input.conflictType,
+    input.rawPageId,
+    input.rawEventId,
+    input.existingLedgerEntryId,
+    input.externalEventId,
+    input.existingSemanticFingerprint,
+    input.incomingSemanticFingerprint,
+    serializeDetails(input.details),
+    input.now,
+    fingerprint,
+  );
   assertChangedOnce(inserted.changes, "ledger conflict insert");
   return requireConflict(connection, conflictId);
 }
@@ -2018,20 +2012,12 @@ function readLedgerEntryByExternalId(
   providerAccountKey: string,
   externalEventId: string,
 ): LedgerEntry | null {
-  const row = connection
-    .prepare(
-      `SELECT ${LEDGER_ENTRY_COLUMNS}
-         FROM ledger_entries
-        WHERE provider_account_key = ? AND external_event_id = ?`,
-    )
-    .get(providerAccountKey, externalEventId) as LedgerEntryRow | undefined;
+  const row = entryByExternalId(connection).get(providerAccountKey, externalEventId) as LedgerEntryRow | undefined;
   return row ? mapLedgerEntry(row) : null;
 }
 
 function requireLedgerEntry(connection: DatabaseSync, ledgerEntryId: string): LedgerEntry {
-  const row = connection
-    .prepare(`SELECT ${LEDGER_ENTRY_COLUMNS} FROM ledger_entries WHERE ledger_entry_id = ?`)
-    .get(ledgerEntryId) as LedgerEntryRow | undefined;
+  const row = entryById(connection).get(ledgerEntryId) as LedgerEntryRow | undefined;
   if (!row) throw new Error("normalized ledger entry cannot be read");
   return mapLedgerEntry(row);
 }
@@ -2073,9 +2059,7 @@ function toTimestampPrecision(
 }
 
 function readConflict(connection: DatabaseSync, conflictId: string): LedgerConflict | null {
-  const row = connection
-    .prepare(`SELECT ${CONFLICT_COLUMNS} FROM ledger_conflicts WHERE conflict_id = ?`)
-    .get(conflictId) as ConflictRow | undefined;
+  const row = conflictById(connection).get(conflictId) as ConflictRow | undefined;
   return row ? mapConflict(row) : null;
 }
 
@@ -2149,7 +2133,7 @@ function readConflictIncomingEvent(
 ): LedgerConflictIncomingEvent | null {
   const row = connection
     .prepare(
-      `SELECT ${CONFLICT_INCOMING_EVENT_COLUMNS}
+      `SELECT ${RAW_EVENT_COLUMNS}
          FROM provider_raw_events
         WHERE raw_event_id = ?`,
     )

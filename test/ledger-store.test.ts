@@ -592,6 +592,35 @@ describe("LedgerStore segment ingestion", () => {
     });
   });
 
+  it("rolls back a whole page when a later insert is silently skipped and retries with fresh facts", async () => {
+    await withLedgerStore(async ({ database, store }) => {
+      const run = store.startIngestRun({ ...WINDOW, pageSize: 2, now: STARTED_AT });
+      const items = page(1, 2, false, [
+        detail("first", "3.01", "CREDIT", "2026-08-14 00:01:00", "merchant-1"),
+        detail("second", "4.02", "DEBIT", "2026-08-14 00:02:00"),
+      ], 2);
+      const record = () => recordOnlyLeaf(store, run.ingestRunId, items, '{"rows":2}', STARTED_AT + 1_000);
+      const before = databaseCounts(database);
+      database.write(db => db.exec(`
+        CREATE TEMP TRIGGER skip_second BEFORE INSERT ON main.ledger_entries
+        WHEN NEW.external_event_id = 'second' BEGIN SELECT RAISE(IGNORE); END;
+      `));
+      assert.throws(record, /ledger entry insert did not change exactly one row/);
+      assert.deepEqual(databaseCounts(database), before);
+      assert.equal(store.getCursor()?.complete, false);
+      database.write(db => db.exec("DROP TRIGGER temp.skip_second"));
+
+      assert.equal(record().kind, "accepted");
+      assert.equal(store.getLedgerEntry("primary", "first")?.merchantOrderNo, "merchant-1");
+      const second = store.getLedgerEntry("primary", "second");
+      assert.equal(second?.merchantOrderNo, null);
+      assert.equal(second?.amountCents, 402);
+      assert.equal(second?.direction, "DEBIT");
+      assert.equal(store.getCursor()?.complete, true);
+      assert.equal(database.integrityCheck().ok, true);
+    });
+  });
+
   it("rolls back the leaf, cursor, run, and compensation state when final completion aborts", async () => {
     await withLedgerStore(async ({ database, store }) => {
       const run = store.startIngestRun({ ...WINDOW, pageSize: 1, now: STARTED_AT });
