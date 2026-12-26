@@ -140,6 +140,29 @@ describe("query normalization and keyset contracts", () => {
 });
 
 describe("administrator global list queries", () => {
+  it("keeps route-specific validation precedence when several page filters are invalid", async () => {
+    await withHttpFixture(async ({ app }) => {
+      const { cookie } = await login(app);
+      for (const [query, message] of [
+        ["orders?api_client_id=,&limit=201", "查询参数校验失败"],
+        ["orders?api_client_id=,&alipay_account_id=", "网站筛选无效。"],
+        ["orders?alipay_account_id=x&cursor=", "收款账号筛选无效。"],
+        ["webhooks/deliveries?api_client_id=,&limit=201", "网站筛选无效"],
+        ["webhooks/deliveries?api_client_id=,&latest_only=1", "查询参数校验失败"],
+        ["work-items?api_client_id=,&q=a&q=b", "查询参数校验失败"],
+        ["orders?api_client_id=,&q=a&q=b", "查询参数不能重复"],
+        ["reconciliation/matches?status=OPEN&cursor=", "查询参数校验失败"],
+        ["ledger/conflicts?provider_account_key=&cursor=", "查询参数校验失败"],
+      ] as const) {
+        const response = await app.request("/api/admin/v1/" + query, { headers: { cookie } });
+        assert.equal(response.status, 422, query);
+        const { error } = await response.json() as { error: { code: string; message: string } };
+        assert.equal(error.code, "validation_failed", query);
+        assert.equal(error.message, message, query);
+      }
+    });
+  });
+
   it("searches beyond the first page, handles literals and excludes order notes", async () => {
     await withHttpFixture(async (f) => {
       const ids: string[] = [];
