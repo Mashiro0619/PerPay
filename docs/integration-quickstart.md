@@ -27,10 +27,10 @@
 
 ## 2. 核对身份
 
-在仓库根目录把本节代码保存为 `check.mjs`。使用 Node.js 24.15+（24.x）执行 `node --env-file=/安全目录/下载的配置.env check.mjs`，把路径替换为实际文件路径。其他语言先用[固定向量](signature-vectors.md)核对签名。
+使用 Node.js 24.15+（24.x）。从与服务端同版本的[商户示例](../examples/node-client/README.md#获取示例文件)取出 [perpay.mjs](../examples/node-client/perpay.mjs)，把本节代码保存为同目录的 `check.mjs`。只需这两个文件和后台下载的原生配置，无需安装依赖。其他语言先用[固定向量](signature-vectors.md)核对签名。
 
 ```js
-import { PerPayClient } from './examples/node-client/perpay.mjs';
+import { PerPayClient } from './perpay.mjs';
 
 const env = process.env;
 const client = new PerPayClient({
@@ -46,6 +46,12 @@ if (status.status !== 'ready' && status.code !== 'site_paused') {
   throw Error(status.code ?? '网站未就绪');
 }
 console.log('网站身份已核对', status.status, status.code);
+```
+
+进入这两个文件所在的目录，把配置路径换成实际路径后运行。
+
+```sh
+node --env-file="/安全目录/下载的配置.env" check.mjs
 ```
 
 客户端会核对 `site_id`。升级时保持暂停接单，看到 `not_ready / site_paused` 属于预期。先查一笔能识别来源的原生订单，按第 5 节验证通知，在第 6 节保存补拉起点，再恢复接单。恢复后重新运行身份检查，确认输出为 `ready` 才能下单。
@@ -71,6 +77,7 @@ const request = {
 const order = await client.createOrder(request);
 if (order.payment_status === 'UNPAID' && order.checkout.status === 'OPEN'
     && order.checkout.checkout_url) {
+  console.log('应付金额（分）', order.payable_amount_cents);
   // 仅把这个地址返回给这笔订单的买家。
   const checkoutUrl = order.checkout.checkout_url;
 }
@@ -90,7 +97,7 @@ if (order.payment_status === 'UNPAID' && order.checkout.status === 'OPEN'
 接收端使用 POST 原始正文和原始请求头。限制正文为 128 KiB，拒绝重复的签名相关头，再把 HTTP 头转成 `Headers`。不要先经过 JSON 中间件。下面的 `store` 使用已登记业务订单的 [DemoStore](../examples/node-client/store.mjs)，完整 HTTP 实现见 [server.mjs](../examples/node-client/server.mjs)。
 
 ```js
-import { verifyWebhook } from './examples/node-client/perpay.mjs';
+import { verifyWebhook } from './perpay.mjs';
 
 function receive(headers, rawBytes, store) {
   const verified = verifyWebhook(headers, rawBytes, process.env.PERPAY_WEBHOOK_SECRET,
@@ -120,5 +127,11 @@ const cursor = start.page.next_cursor;
 Node 示例为方便核对历史，首次补拉时不传参数，从可见历史开始。读到历史事件时仍须按已有记录去重。
 
 整页事件和新游标在同一事务提交。`page.has_more` 为真时继续读。空页也保存事件游标。收到 `410 cursor_expired` 后另存新起点，核对断点期间的订单，保留旧进度和收件记录。不要从头重放发货任务。
+
+### 已接入 v2 后升级 PerPay
+
+保留商户单号、幂等键、收件记录、已发货记录和补拉游标。升级后用原凭据核对身份，查一笔升级前的订单，从保存的游标继续补拉。创建结果不明时先按原商户单号查证。不要重新取 `start=now`，否则会跳过停机期间未处理的事件。
+
+可以忽略新增的展示字段。收到陌生的付款、退款状态或确认依据时，暂停该单的自动发货，核对后再恢复。遇到同一版本的金额或付款结论冲突，保留原记录并暂停处理。详见[升级兼容规则](development/native-v2/README.md#2x-升级兼容)。
 
 [所有字段和限制](development/native-v2/README.md) · [错误码与重试](integration-errors.md) · [OpenAPI](../openapi.yaml) · [工具接入](agent-integration.md)

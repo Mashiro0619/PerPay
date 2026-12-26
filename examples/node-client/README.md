@@ -20,9 +20,12 @@
 1. 在 PerPay 完成[支付宝配置](https://github.com/Mashiro0619/PerPay/blob/main/docs/alipay-setup.md)。新建业务网站，绑定收款账号并保存。
 2. 进入该网站的 **接入与设置 → 接口接入**，选择要验证的协议。使用原生 API 时，先生成「API 签名密钥」和「回调通知密钥」。易支付使用建站时自动生成的凭据。
 3. 在 **基本信息** 填写「回调通知域名」，例如 `https://shop.example.com`，打开「启用回调通知」并保存。如需回跳，再填「付款回跳域名」。这里都不填路径。
-4. 回到 **接口接入**，展开所选协议的「私有配置（含密钥）」，填写带完整路径的异步通知 URL 和可选的同步回跳 URL。点「下载含密钥的私有配置」，把下载的文件改名为 `.env` 并放在示例目录。请勿分享这个文件。要给他人看字段格式，可在「接口速查与配置模板」下载脱敏模板。
+4. 回到 **接口接入**，展开所选协议的「私有配置（含密钥）」。异步通知填 `https://shop.example.com/webhooks/perpay`，如需回跳再填 `https://shop.example.com/return`。换成自己的域名，路径与下方反向代理配置保持一致。易支付的通知与回跳必须用不同路径。
+5. 点「下载含密钥的私有配置」，把文件改名为 `.env`，放在 `server.mjs` 旁边。切换网站、协议或从旧版升级时，先核对[数据目录](#其他)。接下来直接[配置公网回调转发](#配置公网回调转发)。请勿分享私有配置。
 
-也可以在示例目录手动复制模板，再按下表填写对应协议的凭据。已使用后台导出文件时跳过复制。
+### 手动配置（可选）
+
+仅在未下载私有配置时，复制模板并按下表填写。已有 `.env` 时不要覆盖。
 
 ```sh
 # Linux / macOS
@@ -38,7 +41,7 @@ Copy-Item .env.example .env
 | `epay_v1` | `EPAY_URL`（末尾带 `/`）、`EPAY_PID`、`EPAY_V1_KEY` |
 | `epay_v2` | `EPAY_URL`（末尾带 `/`）、`EPAY_PID`、`EPAY_MERCHANT_PRIVATE_KEY`、`EPAY_PLATFORM_PUBLIC_KEY` |
 
-三种协议都要设置公网 HTTPS 回调地址 `DEMO_NOTIFY_URL`。同步回跳地址 `DEMO_RETURN_URL` 可选。易支付的通知与回跳要使用不同路径。切换网站或协议前请核对[数据目录](#其他)。以下是原生模式的配置示例。
+三种协议都要设置公网 HTTPS 回调地址 `DEMO_NOTIFY_URL`。同步回跳地址 `DEMO_RETURN_URL` 可选。以下是原生模式的配置示例。
 
 ```dotenv
 PAYMENT_PROTOCOL=native
