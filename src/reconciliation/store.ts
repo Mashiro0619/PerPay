@@ -20,7 +20,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 import type { AppDatabase } from "../database/database.ts";
 import { queueIndex } from "../database/queue-index.ts";
-import { OrderClockError, orderClockForDatabase, type OrderClock } from "../database/order-clock.ts";
+import { CHECKOUT_DEADLINE_SQL, OrderClockError, orderClockForDatabase, type OrderClock } from "../database/order-clock.ts";
 import { SANDBOX_PROVIDER_ENDPOINT } from "../settings/model.ts";
 import {
   MAX_ORDER_CLOCK_AHEAD_MILLISECONDS,
@@ -1436,11 +1436,13 @@ const matchingSlots = statementFor(`
  ORDER BY orders.eligible_from, orders.order_id
 `);
 
+// Restrict the scan by the indexed deadline before checking the full slot
+// interval. A second possible order rules out attribution, regardless of order.
 const mismatchedSlots = statementFor(`
   SELECT orders.order_id, orders.payable_amount_cents
   ${unpaidSlots}
+   AND ${CHECKOUT_DEADLINE_SQL} > $at
    AND orders.payable_amount_cents != $amount
- ORDER BY orders.eligible_from, orders.order_id
  LIMIT 2
 `);
 
@@ -1507,7 +1509,6 @@ const endedSlots = statementFor(`
    AND orders.payable_amount_cents = $amount
    AND $at >= ${checkoutEnd}
    AND $at - ${checkoutEnd} <= $attribution
- ORDER BY ended_at DESC, orders.order_id
  LIMIT 2
 `);
 

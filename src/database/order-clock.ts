@@ -5,6 +5,11 @@ import type { AppDatabase } from "./database.ts";
 
 type DatabaseOwner = Pick<AppDatabase, "read" | "write">;
 
+// Keep the expression aligned with payment_orders_scan_tail_idx. A delayed
+// expiry sweep updates closed_at, but only an explicit close shortens the window.
+export const CHECKOUT_DEADLINE_SQL =
+  "(CASE WHEN orders.checkout_status = 'CLOSED' THEN orders.closed_at ELSE orders.expires_at END)";
+
 export class OrderClockError extends Error {
   constructor() {
     super("order clock is out of sync with the system clock");

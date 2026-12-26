@@ -1,4 +1,6 @@
 import type { AppDatabase } from "../database/database.ts";
+import { CHECKOUT_DEADLINE_SQL } from "../database/order-clock.ts";
+import { statementFor } from "../database/statement.ts";
 
 export interface LedgerScanCadence {
   readonly mode: "normal" | "active" | "tail";
@@ -13,6 +15,24 @@ export interface LedgerScanCadenceOptions {
   readonly safetyLagMilliseconds: number;
   readonly clock?: () => number;
 }
+
+const unpaidOrders = `
+  SELECT 1 FROM collection_profile_provider_accounts AS account
+    JOIN payment_orders AS orders ON orders.collection_profile_id = account.profile_id
+   WHERE account.provider_account_key = $source AND orders.payment_status = 'UNPAID'
+`;
+
+const scanMode = statementFor(`
+  SELECT CASE
+    WHEN EXISTS (${unpaidOrders}
+      AND orders.checkout_status = 'OPEN' AND orders.expires_at > $now
+    ) THEN 'active'
+    WHEN EXISTS (${unpaidOrders}
+      AND ${CHECKOUT_DEADLINE_SQL} > $since AND ${CHECKOUT_DEADLINE_SQL} <= $now
+    ) THEN 'tail'
+    ELSE 'normal'
+  END AS mode
+`);
 
 /** Derives activity from durable orders, including expiries not yet materialized by a sweep. */
 export class LedgerScanCadencePolicy {
@@ -47,35 +67,11 @@ export class LedgerScanCadencePolicy {
   current(): LedgerScanCadence {
     const now = this.#clock();
     if (!Number.isSafeInteger(now) || now < 0) throw new RangeError("ledger cadence clock is invalid");
-    const mode = this.#database.read((connection) => {
-      const row = connection.prepare(
-        `SELECT CASE
-           WHEN EXISTS (
-             SELECT 1
-               FROM collection_profile_provider_accounts AS account
-               JOIN payment_orders AS orders ON orders.collection_profile_id = account.profile_id
-              WHERE account.provider_account_key = ?
-                AND orders.payment_status = 'UNPAID'
-                AND orders.checkout_status = 'OPEN'
-                AND orders.expires_at > ?
-           ) THEN 'active'
-           -- EXPIRED.closed_at can be the later sweep time, not the actual expiry.
-           WHEN EXISTS (
-             SELECT 1
-               FROM collection_profile_provider_accounts AS account
-               JOIN payment_orders AS orders ON orders.collection_profile_id = account.profile_id
-              WHERE account.provider_account_key = ?
-                AND orders.payment_status = 'UNPAID'
-                AND (CASE WHEN orders.checkout_status = 'CLOSED' THEN orders.closed_at ELSE orders.expires_at END) > ?
-                AND (CASE WHEN orders.checkout_status = 'CLOSED' THEN orders.closed_at ELSE orders.expires_at END) <= ?
-           ) THEN 'tail'
-           ELSE 'normal'
-         END AS mode`,
-      ).get(this.#providerAccountKey, now, this.#providerAccountKey, now - this.#tailMilliseconds, now) as {
-        mode: LedgerScanCadence["mode"];
-      };
-      return row.mode;
-    });
+    const { mode } = this.#database.read(connection => scanMode(connection).get({
+      $source: this.#providerAccountKey,
+      $now: now,
+      $since: now - this.#tailMilliseconds,
+    }) as { mode: LedgerScanCadence["mode"] });
     return Object.freeze({
       mode,
       intervalMilliseconds: mode === "normal" ? this.#normalIntervalMilliseconds : this.#activeIntervalMilliseconds,

@@ -13,6 +13,7 @@ import {
 } from "./ledger-manual-scan.ts";
 import { ledgerScanGate } from "../ledger/scan-gate.ts";
 import type { AppDatabase } from "../database/database.ts";
+import { CHECKOUT_DEADLINE_SQL } from "../database/order-clock.ts";
 import {
   SdkAlipayLedgerProvider,
   DEFAULT_ACCOUNT_LOG_PAGE_SIZE,
@@ -467,9 +468,9 @@ export class RuntimeController {
              MAX(EXISTS(SELECT 1 FROM payment_orders
                          WHERE collection_profile_id = p.profile_id AND payment_status = 'UNPAID'
                            AND checkout_status = 'OPEN' AND expires_at > ?)) AS has_open,
-             MAX((SELECT MAX(CASE WHEN checkout_status = 'CLOSED' THEN closed_at ELSE expires_at END)
-                    FROM payment_orders
-                   WHERE collection_profile_id = p.profile_id AND payment_status = 'UNPAID')) AS latest_deadline
+             MAX((SELECT MAX(${CHECKOUT_DEADLINE_SQL})
+                    FROM payment_orders AS orders
+                   WHERE orders.collection_profile_id = p.profile_id AND orders.payment_status = 'UNPAID')) AS latest_deadline
         FROM collection_profile_provider_accounts p WHERE p.provider_account_key = ?`
     ).get(accountKey, accountKey, now, accountKey)!);
     // Once open orders have been ruled out, every unpaid deadline above belongs to an ended order.
