@@ -509,45 +509,21 @@ export class RuntimeController {
   ): void {
     if (!accountKey) return;
     const now = safeNow(this.#clock());
-    const counts = this.#services.database.read((connection) => {
-      const row = connection.prepare(
-        `SELECT
-           (SELECT COUNT(*) FROM ledger_entries
-             WHERE provider_account_key = ?) AS ledger_entries,
-           (SELECT COUNT(*)
-              FROM payment_orders AS orders
-              JOIN collection_profile_provider_accounts AS link
-                ON link.profile_id = orders.collection_profile_id
-             WHERE link.provider_account_key = ?
-               AND orders.checkout_status = 'OPEN'
-               AND orders.expires_at > ?
-               AND orders.payment_status = 'UNPAID') AS open_orders,
-           -- EXPIRED.closed_at is the later materialization time, not the payment deadline.
-           (SELECT MAX(CASE WHEN orders.checkout_status = 'CLOSED' THEN orders.closed_at ELSE orders.expires_at END)
-              FROM payment_orders AS orders
-              JOIN collection_profile_provider_accounts AS link
-                ON link.profile_id = orders.collection_profile_id
-             WHERE link.provider_account_key = ?
-               AND (orders.checkout_status != 'OPEN' OR orders.expires_at <= ?)
-               AND orders.payment_status = 'UNPAID') AS latest_ended_order_at,
-           (SELECT COUNT(*) FROM ingest_runs
-             WHERE provider_account_key = ? AND status = 'RUNNING') AS running_scans`,
-      ).get(accountKey, accountKey, now, accountKey, now, accountKey) as {
-        readonly ledger_entries: bigint | number;
-        readonly open_orders: bigint | number;
-        readonly latest_ended_order_at: bigint | number | null;
-        readonly running_scans: bigint | number;
-      };
-      return {
-        ledgerEntries: Number(row.ledger_entries),
-        openOrders: Number(row.open_orders),
-        latestEndedOrderAt: row.latest_ended_order_at === null
-          ? null
-          : Number(row.latest_ended_order_at),
-        runningScans: Number(row.running_scans),
-      };
-    });
-    if (counts.openOrders > 0) {
+    // Look up one deadline per profile in payment_orders_scan_tail_idx. For an expired
+    // checkout this is the original deadline, even when expiry was recorded later.
+    const history = this.#services.database.read(db => db.prepare(`
+      SELECT EXISTS(SELECT 1 FROM ledger_entries WHERE provider_account_key = ?) AS has_ledger,
+             EXISTS(SELECT 1 FROM ingest_runs WHERE provider_account_key = ? AND status = 'RUNNING') AS scanning,
+             MAX(EXISTS(SELECT 1 FROM payment_orders
+                         WHERE collection_profile_id = p.profile_id AND payment_status = 'UNPAID'
+                           AND checkout_status = 'OPEN' AND expires_at > ?)) AS has_open,
+             MAX((SELECT MAX(CASE WHEN checkout_status = 'CLOSED' THEN closed_at ELSE expires_at END)
+                    FROM payment_orders
+                   WHERE collection_profile_id = p.profile_id AND payment_status = 'UNPAID')) AS latest_deadline
+        FROM collection_profile_provider_accounts p WHERE p.provider_account_key = ?`
+    ).get(accountKey, accountKey, now, accountKey)!);
+    // Once open orders have been ruled out, every unpaid deadline above belongs to an ended order.
+    if (history.has_open) {
       throw providerSwitchBlocked("当前查账账户仍有未支付订单");
     }
     const worker = alipayAccountId ? this.#accountWorkers.get(alipayAccountId) : null;
@@ -555,12 +531,12 @@ export class RuntimeController {
       ? { enabled: true, paymentRevision: worker.account.revision, ...worker.scheduler.health() }
       : disabledLedgerHealth) : this.ledgerHealth();
     const reconciliation = this.#pausedReconciliationHealth ?? this.reconciliationHealth();
-    if (counts.runningScans > 0 || ledger.inFlight || (!alipayAccountId && reconciliation.inFlight)) {
+    if (history.scanning || ledger.inFlight || (!alipayAccountId && reconciliation.inFlight)) {
       throw providerSwitchBlocked("当前查账或自动确认收款任务尚未结束");
     }
     // No recorded income does not prove that the last order has no late-visible payment.
     // Only an unused account can skip the final collection/confirmation checks.
-    if (counts.ledgerEntries === 0 && counts.latestEndedOrderAt === null) return;
+    if (!history.has_ledger && history.latest_deadline === null) return;
     const maximumAge = current.provider?.maximumSuccessAgeMilliseconds;
     if (
       maximumAge === undefined ||
@@ -571,18 +547,19 @@ export class RuntimeController {
     ) {
       throw providerSwitchBlocked("切换前需要当前查账账户完成近期查账和自动确认收款");
     }
-    if (counts.latestEndedOrderAt !== null) {
+    if (history.latest_deadline !== null) {
+      const deadline = Number(history.latest_deadline);
       // Success time records when a request started. Only the completed normal
       // cursor proves that its actual safe-tail window covered the deadline.
       const cursor = this.#services.ledger.getCursor(accountKey, "NORMAL");
       if (
         !cursor?.complete ||
         cursor.lastCompletedAt === null ||
-        parseOccurredAt(cursor.windowEnd) < counts.latestEndedOrderAt ||
+        parseOccurredAt(cursor.windowEnd) < deadline ||
         ledger.lastSuccessAt === null ||
         reconciliation.lastSuccessAt === null ||
-        ledger.lastSuccessAt < counts.latestEndedOrderAt ||
-        reconciliation.lastSuccessAt < counts.latestEndedOrderAt ||
+        ledger.lastSuccessAt < deadline ||
+        reconciliation.lastSuccessAt < deadline ||
         reconciliation.lastSuccessAt < cursor.lastCompletedAt ||
         reconciliation.inFlight ||
         reconciliation.continuationPending

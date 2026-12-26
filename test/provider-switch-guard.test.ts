@@ -38,7 +38,18 @@ describe("provider switch final collection guard", () => {
           },
           account.providerAccountKey,
         );
+        const db = f.database.read(connection => connection);
+        const prepare = t.mock.method(db, "prepare");
         assert.doesNotThrow(checkSwitch);
+        const guard = prepare.mock.calls.map(call => call.arguments[0]).find(sql =>
+          sql.includes("ledger_entries") && sql.includes("payment_orders"));
+        prepare.mock.restore();
+        assert.ok(guard);
+        const plan = db.prepare("EXPLAIN QUERY PLAN " + guard).all(
+          account.providerAccountKey, account.providerAccountKey, now, account.providerAccountKey,
+        ).map(row => String(row.detail));
+        assert.ok(plan.some(detail => detail.includes("payment_orders_active_scan_idx")));
+        assert.ok(plan.some(detail => detail.includes("payment_orders_scan_tail_idx")));
         const order = f.createOrder("switch-zero-ledger", 1000);
         assert.throws(checkSwitch, blocked);
         const store = new OrderStore(f.database, () => now);
