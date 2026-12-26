@@ -290,7 +290,7 @@ export function webhookSigningKeyFingerprint(secret: string): string {
     .digest("hex");
 }
 
-export function webhookDeliveryRequestFingerprint(input: {
+export interface WebhookDeliveryRequest {
   readonly eventId: string;
   readonly targetId: string;
   readonly generation: number;
@@ -298,7 +298,9 @@ export function webhookDeliveryRequestFingerprint(input: {
   readonly requestedByType: "SYSTEM" | "ADMIN";
   readonly requestedByActorId: string | null;
   readonly reason: string | null;
-}): string {
+}
+
+export function webhookDeliveryRequestFingerprint(input: WebhookDeliveryRequest): string {
   return fingerprintTuple([
     "perpay:webhook-delivery-request",
     WEBHOOK_DELIVERY_REQUEST_FINGERPRINT_VERSION,

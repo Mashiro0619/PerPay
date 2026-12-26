@@ -405,6 +405,24 @@ describe("website notification processing", () => {
       assert.equal(result.replayed, false);
       f.sites.update(a.clientId, { revision: restored.revision, configuration: { ...a.configuration, notifications_enabled: false } }, audit, f.now());
       assert.equal(webhooks.replay(request).replayed, true);
+
+      const match = f.database.read(db => db.prepare(
+        "SELECT payment_match_id FROM payment_matches WHERE order_id = ? AND status = 'SETTLED'",
+      ).get(claimed.event.orderId));
+      assert.ok(match);
+      new ReconciliationStore(f.database).reverseSettlement({
+        financialOperationId: randomUUID(), paymentMatchId: String(match.payment_match_id),
+        actorId: "admin", reason: "撤销认款", now: f.now() + 1,
+      });
+      const history = () => webhooks.listDeliveriesForOrder({ orderId: claimed.event.orderId, limit: 10 });
+      const before = history();
+      const receipt = webhooks.replay(request);
+      assert.equal(receipt.replayed, true);
+      assert.equal(receipt.delivery.deliveryId, result.delivery.deliveryId);
+      assert.throws(() => webhooks.replay({ ...request, redeliveryId: randomUUID() }),
+        { code: "webhook_payment_confirmation_revoked" });
+      assert.deepEqual(history(), before);
+      assert.equal(webhooks.isPaymentConfirmationActive(claimed.event.eventId), false);
     } finally { f.close(); }
   });
 

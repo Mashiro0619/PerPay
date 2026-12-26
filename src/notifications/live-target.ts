@@ -1,7 +1,7 @@
 import { SANDBOX_PROVIDER_ENDPOINT } from "../settings/model.ts";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { webhookDeliveryRequestFingerprint } from "./model.ts";
+import { WEBHOOK_DELIVERY_REQUEST_FINGERPRINT_VERSION, webhookDeliveryRequestFingerprint, type WebhookDeliveryRequest } from "./model.ts";
 
 // Callers alias webhook_targets as target. Follow the original order's
 // immutable source; an account's current environment must not relabel history.
@@ -22,14 +22,25 @@ export function enqueueFirstDelivery(db: DatabaseSync, orderId: string, eventId:
       AND ${LIVE_NOTIFICATION_TARGET}`).get(orderId, confirmed ? 1 : 0) as { target_id: string; created_at: number | bigint } | undefined;
   if (!target) return;
   const createdAt = Math.max(now, Number(target.created_at));
-  const fingerprint = webhookDeliveryRequestFingerprint({
+  enqueueDelivery(db, {
     eventId, targetId: target.target_id, generation: 1, predecessorDeliveryId: null,
     requestedByType: "SYSTEM", requestedByActorId: null, reason: null,
-  });
-  const result = db.prepare(`INSERT INTO webhook_deliveries(
-    delivery_id, outbox_event_id, target_id, generation, request_key, request_fingerprint,
-    request_fingerprint_version, requested_by_type, status, attempt_count, next_attempt_at, created_at, updated_at
-  ) VALUES (?, ?, ?, 1, ?, ?, 1, 'SYSTEM', 'PENDING', 0, ?, ?, ?)`)
-    .run(randomUUID(), eventId, target.target_id, eventId, fingerprint, createdAt, createdAt, createdAt);
-  if (Number(result.changes) !== 1) throw new Error("initial notification was not enqueued");
+  }, eventId, createdAt);
+}
+
+export function enqueueDelivery(db: DatabaseSync, request: WebhookDeliveryRequest, requestKey: string, now: number): string {
+  const id = randomUUID();
+  const result = db.prepare(`
+    INSERT INTO webhook_deliveries(
+      delivery_id, outbox_event_id, target_id, generation, predecessor_delivery_id,
+      request_key, request_fingerprint, request_fingerprint_version,
+      requested_by_type, requested_by_actor_id, reason, status,
+      attempt_count, next_attempt_at, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 0, ?, ?, ?)`).run(
+    id, request.eventId, request.targetId, request.generation, request.predecessorDeliveryId,
+    requestKey, webhookDeliveryRequestFingerprint(request), WEBHOOK_DELIVERY_REQUEST_FINGERPRINT_VERSION,
+    request.requestedByType, request.requestedByActorId, request.reason, now, now, now,
+  );
+  if (Number(result.changes) !== 1) throw new Error("notification was not enqueued");
+  return id;
 }
