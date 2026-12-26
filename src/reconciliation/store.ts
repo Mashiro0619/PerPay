@@ -365,6 +365,22 @@ interface ReviewOrderRow {
   readonly version: bigint | number;
 }
 
+// All three half-open intervals must overlap. In particular, a timestamp
+// whose precision ends exactly at the slot start does not occupy that slot.
+function overlapsSlot(source: "entry" | "ledger_entries" | "bound"): string {
+  const at = source === "bound" ? "$at" : `${source}.occurred_at`;
+  const precision = source === "bound" ? "$precision" : `${source}.occurred_at_precision_ms`;
+  return `orders.eligible_from < orders.expires_at
+    AND slot.occupied_from < orders.expires_at
+    AND (slot.released_at IS NULL OR (
+      orders.eligible_from < slot.released_at AND slot.occupied_from < slot.released_at
+    ))
+    AND ${at} + ${precision} > orders.eligible_from
+    AND ${at} + ${precision} > slot.occupied_from
+    AND ${at} < orders.expires_at
+    AND (slot.released_at IS NULL OR ${at} < slot.released_at)`;
+}
+
 // An open exception with no candidate normally waits for the administrator.
 // Revisit it if a later order occupies the matching time/amount interval,
 // or if the ledger state or resolution changes. Never cache identity checks.
@@ -393,13 +409,7 @@ const requiresReconciliation = `
          WHERE profile_provider.provider_account_key = ledger_entries.provider_account_key
            AND orders.currency = ledger_entries.currency
            AND orders.payable_amount_cents = ledger_entries.amount_cents
-           AND orders.eligible_from < orders.expires_at
-           AND slot.occupied_from < orders.expires_at
-           AND (slot.released_at IS NULL OR (orders.eligible_from < slot.released_at AND slot.occupied_from < slot.released_at))
-           AND ledger_entries.occurred_at + ledger_entries.occurred_at_precision_ms > orders.eligible_from
-           AND ledger_entries.occurred_at + ledger_entries.occurred_at_precision_ms > slot.occupied_from
-           AND ledger_entries.occurred_at < orders.expires_at
-           AND (slot.released_at IS NULL OR ledger_entries.occurred_at < slot.released_at)
+           AND ${overlapsSlot("ledger_entries")}
            AND orders.payment_status = 'UNPAID'
       )
     )`;
@@ -592,13 +602,7 @@ export class ReconciliationStore {
               AND entry.currency = orders.currency
               AND entry.amount_cents = orders.payable_amount_cents
               AND entry.occurred_at > orders.eligible_from - 1000
-              AND orders.eligible_from < orders.expires_at
-              AND slot.occupied_from < orders.expires_at
-              AND (slot.released_at IS NULL OR (orders.eligible_from < slot.released_at AND slot.occupied_from < slot.released_at))
-              AND entry.occurred_at + entry.occurred_at_precision_ms > orders.eligible_from
-              AND entry.occurred_at + entry.occurred_at_precision_ms > slot.occupied_from
-              AND entry.occurred_at < orders.expires_at
-              AND (slot.released_at IS NULL OR entry.occurred_at < slot.released_at)
+              AND ${overlapsSlot("entry")}
             WHERE orders.order_id = ?
               ${cursor ? "AND (entry.occurred_at, entry.ledger_entry_id) > (?, ?)" : ""}
               AND entry.state IN ('UNALLOCATED', 'CANDIDATE')
@@ -1412,42 +1416,46 @@ function requireLedgerEntry(connection: DatabaseSync, ledgerEntryId: string): Le
   return entry;
 }
 
+const providerSlots = `
+  FROM payment_orders AS orders
+  JOIN collection_profiles AS profile ON profile.profile_id = orders.collection_profile_id
+  JOIN collection_profile_provider_accounts AS profile_provider ON profile_provider.profile_id = profile.profile_id
+  JOIN amount_slots AS slot ON slot.order_id = orders.order_id
+ WHERE profile_provider.provider_account_key = $provider
+   AND orders.currency = $currency`;
+
+const unpaidSlots = `${providerSlots}
+   AND orders.payment_status = 'UNPAID'
+   AND ${overlapsSlot("bound")}`;
+
+const matchingSlots = statementFor(`
+  SELECT orders.order_id, orders.collection_profile_id, slot.slot_id,
+         slot.generation, slot.occupied_from, slot.released_at, orders.payment_status
+  ${unpaidSlots}
+   AND orders.payable_amount_cents = $amount
+ ORDER BY orders.eligible_from, orders.order_id
+`);
+
+const mismatchedSlots = statementFor(`
+  SELECT orders.order_id, orders.payable_amount_cents
+  ${unpaidSlots}
+   AND orders.payable_amount_cents != $amount
+ ORDER BY orders.eligible_from, orders.order_id
+ LIMIT 2
+`);
+
+function receiptBindings(entry: LedgerEntryRow) {
+  return {
+    $provider: entry.provider_account_key,
+    $currency: entry.currency,
+    $amount: entry.amount_cents,
+    $at: entry.occurred_at,
+    $precision: entry.occurred_at_precision_ms,
+  };
+}
+
 function readCandidateFacts(connection: DatabaseSync, entry: LedgerEntryRow): CandidateFactRow[] {
-  return connection
-    .prepare(
-      `SELECT orders.order_id, orders.collection_profile_id, slot.slot_id,
-              slot.generation, slot.occupied_from, slot.released_at,
-              orders.payment_status
-         FROM payment_orders AS orders
-         JOIN collection_profiles AS profile
-           ON profile.profile_id = orders.collection_profile_id
-         JOIN collection_profile_provider_accounts AS profile_provider
-           ON profile_provider.profile_id = profile.profile_id
-         JOIN amount_slots AS slot ON slot.order_id = orders.order_id
-        WHERE profile_provider.provider_account_key = ?
-          AND orders.currency = ?
-          AND orders.payable_amount_cents = ?
-          AND orders.eligible_from < orders.expires_at
-          AND slot.occupied_from < orders.expires_at
-          AND (slot.released_at IS NULL OR (orders.eligible_from < slot.released_at AND slot.occupied_from < slot.released_at))
-          AND ? + ? > orders.eligible_from
-          AND ? + ? > slot.occupied_from
-          AND ? < orders.expires_at
-          AND (slot.released_at IS NULL OR ? < slot.released_at)
-          AND orders.payment_status = 'UNPAID'
-        ORDER BY orders.eligible_from, orders.order_id`,
-    )
-    .all(
-      entry.provider_account_key,
-      entry.currency,
-      entry.amount_cents,
-      entry.occurred_at,
-      entry.occurred_at_precision_ms,
-      entry.occurred_at,
-      entry.occurred_at_precision_ms,
-      entry.occurred_at,
-      entry.occurred_at,
-    ) as unknown as CandidateFactRow[];
+  return matchingSlots(connection).all(receiptBindings(entry)) as unknown as CandidateFactRow[];
 }
 
 interface SettledOrderOverlap {
@@ -1455,59 +1463,29 @@ interface SettledOrderOverlap {
   readonly orderId: string | null;
 }
 
+// Two rows already prove that no single order can own the duplicate.
+const settledSlots = statementFor(`
+  SELECT orders.order_id
+    FROM collection_profile_provider_accounts AS profile_provider
+    JOIN amount_slots AS slot ON slot.collection_profile_id = profile_provider.profile_id
+    JOIN payment_orders AS orders
+      ON orders.order_id = slot.order_id
+     AND orders.collection_profile_id = slot.collection_profile_id
+     AND orders.payable_amount_cents = slot.payable_amount_cents
+   WHERE profile_provider.provider_account_key = $provider
+     AND slot.payable_amount_cents = $amount
+     AND orders.currency = $currency
+     AND ${overlapsSlot("bound")}
+     AND orders.payment_status IN ('CONFIRMED', 'DISPUTED')
+   LIMIT 2
+`);
+
 function readSettledOrderOverlap(
   connection: DatabaseSync,
   entry: LedgerEntryRow,
 ): SettledOrderOverlap {
-  const row = connection
-    .prepare(
-      `SELECT COUNT(*) AS overlap_count,
-              CASE
-                WHEN COUNT(*) = 1 THEN MIN(overlap.order_id)
-                ELSE NULL
-              END AS order_id
-         FROM (
-           SELECT orders.order_id
-            FROM amount_slots AS slot
-            JOIN payment_orders AS orders
-              ON orders.order_id = slot.order_id
-              AND orders.collection_profile_id = slot.collection_profile_id
-              AND orders.payable_amount_cents = slot.payable_amount_cents
-            JOIN collection_profile_provider_accounts AS profile_provider
-              ON profile_provider.profile_id = slot.collection_profile_id
-            WHERE slot.collection_profile_id IN (
-                    SELECT profile_id
-                      FROM collection_profile_provider_accounts
-                     WHERE provider_account_key = ?
-                  )
-              AND slot.payable_amount_cents = ?
-              AND orders.currency = ?
-              AND orders.eligible_from < orders.expires_at
-              AND slot.occupied_from < orders.expires_at
-              AND (slot.released_at IS NULL OR (orders.eligible_from < slot.released_at AND slot.occupied_from < slot.released_at))
-              AND ? + ? > orders.eligible_from
-              AND ? + ? > slot.occupied_from
-              AND ? < orders.expires_at
-              AND (slot.released_at IS NULL OR ? < slot.released_at)
-              AND orders.payment_status IN ('CONFIRMED', 'DISPUTED')
-            LIMIT 2
-         ) AS overlap`,
-    )
-    .get(
-      entry.provider_account_key,
-      entry.amount_cents,
-      entry.currency,
-      entry.occurred_at,
-      entry.occurred_at_precision_ms,
-      entry.occurred_at,
-      entry.occurred_at_precision_ms,
-      entry.occurred_at,
-      entry.occurred_at,
-    ) as { overlap_count: bigint | number; order_id: string | null };
-  return Object.freeze({
-    count: toSafeInteger(row.overlap_count, "settled order overlap count"),
-    orderId: row.order_id,
-  });
+  const rows = settledSlots(connection).all(receiptBindings(entry)) as { order_id: string }[];
+  return Object.freeze({ count: rows.length, orderId: rows.length === 1 ? rows[0]!.order_id : null });
 }
 
 interface UnmatchedCreditClassification {
@@ -1520,6 +1498,19 @@ interface UnmatchedCreditClassification {
   readonly details: Readonly<Record<string, unknown>>;
 }
 
+const checkoutEnd = "min(orders.expires_at, coalesce(slot.released_at, orders.expires_at))";
+const endedSlots = statementFor(`
+  SELECT orders.order_id,
+         CASE WHEN orders.checkout_status = 'OPEN' THEN 'EXPIRED' ELSE orders.checkout_status END AS checkout_status,
+         ${checkoutEnd} AS ended_at
+  ${providerSlots}
+   AND orders.payable_amount_cents = $amount
+   AND $at >= ${checkoutEnd}
+   AND $at - ${checkoutEnd} <= $attribution
+ ORDER BY ended_at DESC, orders.order_id
+ LIMIT 2
+`);
+
 function classifyUnmatchedCredit(
   connection: DatabaseSync,
   entry: LedgerEntryRow,
@@ -1529,49 +1520,17 @@ function classifyUnmatchedCredit(
     return duplicatePaymentClassification(settledOrderOverlap);
   }
 
-  const ended = connection
-    .prepare(
-      `SELECT orders.order_id,
-              CASE
-                WHEN orders.checkout_status = 'OPEN' THEN 'EXPIRED'
-                ELSE orders.checkout_status
-              END AS checkout_status,
-              min(
-                orders.expires_at,
-                coalesce(slot.released_at, orders.expires_at)
-              ) AS ended_at
-         FROM payment_orders AS orders
-         JOIN collection_profiles AS profile
-           ON profile.profile_id = orders.collection_profile_id
-         JOIN collection_profile_provider_accounts AS profile_provider
-           ON profile_provider.profile_id = profile.profile_id
-         JOIN amount_slots AS slot ON slot.order_id = orders.order_id
-        WHERE profile_provider.provider_account_key = ?
-          AND orders.currency = ?
-          AND orders.payable_amount_cents = ?
-          AND ? >= min(
-            orders.expires_at,
-            coalesce(slot.released_at, orders.expires_at)
-          )
-          AND ? - min(
-            orders.expires_at,
-            coalesce(slot.released_at, orders.expires_at)
-          ) <= ?
-        ORDER BY ended_at DESC, orders.order_id
-        LIMIT 2`,
-    )
-    .all(
-      entry.provider_account_key,
-      entry.currency,
-      entry.amount_cents,
-      entry.occurred_at,
-      entry.occurred_at,
-      MAX_LATE_PAYMENT_ATTRIBUTION_MILLISECONDS,
-    ) as unknown as Array<{
-      order_id: string;
-      checkout_status: "CLOSED" | "EXPIRED";
-      ended_at: bigint | number;
-    }>;
+  const ended = endedSlots(connection).all({
+    $provider: entry.provider_account_key,
+    $currency: entry.currency,
+    $amount: entry.amount_cents,
+    $at: entry.occurred_at,
+    $attribution: MAX_LATE_PAYMENT_ATTRIBUTION_MILLISECONDS,
+  }) as Array<{
+    order_id: string;
+    checkout_status: "CLOSED" | "EXPIRED";
+    ended_at: bigint | number;
+  }>;
   if (ended.length === 1 && ended[0]) {
     return {
       exceptionType: "CHECKOUT_ENDED_PAYMENT",
@@ -1586,40 +1545,10 @@ function classifyUnmatchedCredit(
     };
   }
 
-  const possibleMismatch = connection
-    .prepare(
-      `SELECT orders.order_id, orders.payable_amount_cents
-         FROM payment_orders AS orders
-         JOIN collection_profiles AS profile
-           ON profile.profile_id = orders.collection_profile_id
-         JOIN collection_profile_provider_accounts AS profile_provider
-           ON profile_provider.profile_id = profile.profile_id
-         JOIN amount_slots AS slot ON slot.order_id = orders.order_id
-        WHERE profile_provider.provider_account_key = ?
-          AND orders.currency = ?
-          AND orders.payable_amount_cents != ?
-          AND orders.payment_status = 'UNPAID'
-          AND orders.eligible_from < orders.expires_at
-          AND slot.occupied_from < orders.expires_at
-          AND (slot.released_at IS NULL OR (orders.eligible_from < slot.released_at AND slot.occupied_from < slot.released_at))
-          AND ? + ? > orders.eligible_from
-          AND ? + ? > slot.occupied_from
-          AND ? < orders.expires_at
-          AND (slot.released_at IS NULL OR ? < slot.released_at)
-        ORDER BY orders.eligible_from, orders.order_id
-        LIMIT 2`,
-    )
-    .all(
-      entry.provider_account_key,
-      entry.currency,
-      entry.amount_cents,
-      entry.occurred_at,
-      entry.occurred_at_precision_ms,
-      entry.occurred_at,
-      entry.occurred_at_precision_ms,
-      entry.occurred_at,
-      entry.occurred_at,
-    ) as unknown as Array<{ order_id: string; payable_amount_cents: bigint | number }>;
+  const possibleMismatch = mismatchedSlots(connection).all(receiptBindings(entry)) as Array<{
+    order_id: string;
+    payable_amount_cents: bigint | number;
+  }>;
   if (possibleMismatch.length === 1 && possibleMismatch[0]) {
     const expectedAmountCents = toSafeInteger(
       possibleMismatch[0].payable_amount_cents,
