@@ -89,6 +89,24 @@ describe("website notification processing", () => {
       f.setNow(f.now() + 3_000);
       createEvent(f, site.clientId, "https://pending.example.com/notify");
       assert.equal(webhooks.counts().pending, 2);
+
+      const leases = [0, 1].map(offset => webhooks.claimNext({
+        clientId: site.clientId, siteRevision: site.revision, now: f.now() + offset,
+        leaseMilliseconds: 1000, maximumAttempts: 3,
+      }));
+      const rows = () => leases.map(lease => webhooks.delivery(lease!.delivery.deliveryId));
+      assert.ok(leases[0] && leases[1]);
+      const leased = rows();
+      f.database.write(db => db.exec(`CREATE TEMP TRIGGER skip_last_recovery
+        BEFORE UPDATE OF status ON webhook_deliveries
+        WHEN NEW.status = 'RETRY_WAIT' AND OLD.lease_expires_at = (SELECT MAX(lease_expires_at) FROM webhook_deliveries)
+        BEGIN SELECT RAISE(IGNORE); END`));
+      assert.throws(() => webhooks.recoverExpired(f.now() + 1001), /webhook expired delivery recovery/);
+      assert.deepEqual(rows(), leased);
+      f.database.write(db => db.exec("DROP TRIGGER skip_last_recovery"));
+      assert.equal(webhooks.recoverExpired(f.now() + 1001), 2);
+      assert.deepEqual(rows().map(row => row?.attempts[0]?.outcome), ["OUTCOME_UNKNOWN", "OUTCOME_UNKNOWN"]);
+      assert.equal(f.database.integrityCheck().ok, true);
     } finally { f.close(); }
   });
 
