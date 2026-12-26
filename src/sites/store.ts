@@ -109,10 +109,9 @@ export class SiteStore {
     if (afterClientId !== null) siteClientIdSchema.parse(afterClientId);
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new RangeError("website page limit is invalid");
     return this.#database.read(connection => {
-      const publicId = hasApiClientIds(connection) ? "public.api_client_id" : "site.client_id";
       return (connection.prepare(siteSelect(connection) +
         ` WHERE site.deleted_at IS NULL AND (? IS NULL OR site.client_id > ?)
-          AND (? = '' OR instr(lower(site.client_id), lower(?)) > 0 OR instr(lower(${publicId}), lower(?)) > 0
+          AND (? = '' OR instr(lower(site.client_id), lower(?)) > 0 OR instr(lower(public.api_client_id), lower(?)) > 0
             OR instr(lower(json_extract(site.configuration, '$.name')), lower(?)) > 0)
           ORDER BY site.client_id LIMIT ?`,
       ).all(afterClientId, afterClientId, search, search, search, search, limit) as unknown as SiteRow[]).map(row => mapSite(row, connection));
@@ -165,13 +164,15 @@ export class SiteStore {
       const configuration = resolveSiteCollection(connection, parsed.configuration);
       new IdentityTransaction(connection).ensureApiClientIdentity(clientId, now);
       connection.prepare("INSERT INTO sites(client_id, revision, configuration, created_at, updated_at, deleted_at) VALUES (?, 0, ?, ?, ?, NULL)").run(clientId, JSON.stringify(configuration), now, now);
-      if (hasApiClientIds(connection)) {
-        connection.prepare("INSERT INTO site_api_client_ids(api_client_id, client_id, is_current, created_at) VALUES (?, ?, 1, ?)").run(clientId, clientId, now);
-      }
+      connection.prepare(
+        "INSERT INTO site_api_client_ids(api_client_id, client_id, is_current, created_at) VALUES (?, ?, 1, ?)",
+      ).run(clientId, clientId, now);
       this.#epay.initializeSite(connection, clientId, audit, now);
       connection.prepare("INSERT INTO site_creation_requests(operation_id, request_fingerprint, client_id, created_at) VALUES (?, ?, ?, ?)").run(parsed.operation_id, fingerprint, clientId, now);
-      auditSite(connection, audit, "site.created", clientId, now, { revision: 0 }, auditChanges(null, summarizeConfigurationForAudit(requiredSite(connection, clientId).configuration), SITE_AUDIT_FIELDS));
-      return requiredSite(connection, clientId);
+      const created = requiredSite(connection, clientId);
+      auditSite(connection, audit, "site.created", clientId, now, { revision: 0 },
+        auditChanges(null, summarizeConfigurationForAudit(created.configuration), SITE_AUDIT_FIELDS));
+      return created;
     });
   }
 
@@ -224,15 +225,17 @@ export class SiteStore {
       checkRevision(current.revision, parsed.revision);
       const configuration = resolveSiteCollection(connection, { ...parsed.configuration, collection: parsed.configuration.collection ?? current.configuration.collection });
       if (parsed.configuration.notifications_enabled && !readSecret(connection, clientId, "webhook_secret")) {
-        const epayAvailable = connection.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'epay_credentials'").get();
-        const epayKey = epayAvailable && connection.prepare(`SELECT 1 FROM epay_credentials
+        const epayKey = connection.prepare(`SELECT 1 FROM epay_credentials
           WHERE site_id = ? AND purpose IN ('v1_key', 'v2_platform') AND retired_at IS NULL LIMIT 1`).get(clientId);
         if (!epayKey) throw new SiteError("site_secret_missing", "开启通知前请先生成通知签名密钥或易支付通知密钥。");
       }
       changed(connection.prepare("UPDATE sites SET configuration = ?, revision = revision + 1, updated_at = max(updated_at, ?) WHERE client_id = ? AND revision = ? AND deleted_at IS NULL")
         .run(JSON.stringify(configuration), now, clientId, parsed.revision).changes);
-      auditSite(connection, audit, "site.updated", clientId, now, { revision: parsed.revision + 1 }, auditChanges(summarizeConfigurationForAudit(current.configuration), summarizeConfigurationForAudit(requiredSite(connection, clientId).configuration), SITE_AUDIT_FIELDS));
-      return requiredSite(connection, clientId);
+      const updated = requiredSite(connection, clientId);
+      auditSite(connection, audit, "site.updated", clientId, now, { revision: parsed.revision + 1 },
+        auditChanges(summarizeConfigurationForAudit(current.configuration),
+          summarizeConfigurationForAudit(updated.configuration), SITE_AUDIT_FIELDS));
+      return updated;
     });
   }
 
@@ -241,25 +244,16 @@ export class SiteStore {
     return this.#database.write(connection => {
       const current = requiredSite(connection, clientId);
       checkRevision(current.revision, revision);
-      if (hasApiClientIds(connection)) {
-        const latest = connection.prepare("SELECT max(created_at) AS at FROM site_client_id_changes WHERE client_id=?").get(clientId)?.at;
-        now = integer(Math.max(now, current.updatedAt, latest == null ? 0 : Number(latest)));
-      }
-      const hasArchivedOrders = connection
-        .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'archived_order_keys'")
-        .get() !== undefined;
-      if (
-        connection.prepare("SELECT 1 FROM payment_orders WHERE api_client_id = ? LIMIT 1").get(clientId) ||
-        (hasArchivedOrders &&
-          connection.prepare("SELECT 1 FROM archived_order_keys WHERE api_client_id = ? LIMIT 1").get(clientId))
-      ) {
-        throw new SiteError("site_has_history", "有历史订单的网站不能删除，请使用暂停接单。");
-      }
+      const latest = connection.prepare("SELECT max(created_at) AS at FROM site_client_id_changes WHERE client_id=?").get(clientId)?.at;
+      now = integer(Math.max(now, current.updatedAt, latest == null ? 0 : Number(latest)));
+      const history = connection.prepare(
+        `SELECT 1 FROM payment_orders WHERE api_client_id = ?
+         UNION ALL SELECT 1 FROM archived_order_keys WHERE api_client_id = ? LIMIT 1`,
+      ).get(clientId, clientId);
+      if (history) throw new SiteError("site_has_history", "有历史订单的网站不能删除，请使用暂停接单。");
       connection.prepare("UPDATE api_client_config SET enabled = 0, updated_at = max(updated_at, ?) WHERE client_id = ?").run(now, clientId);
-      if (hasApiClientIds(connection)) {
-        changed(connection.prepare("UPDATE site_api_client_ids SET retired_at = max(created_at, ?) WHERE client_id = ? AND is_current = 1 AND retired_at IS NULL")
-          .run(Math.max(now, current.updatedAt), clientId).changes);
-      }
+      changed(connection.prepare("UPDATE site_api_client_ids SET retired_at = max(created_at, ?) WHERE client_id = ? AND is_current = 1 AND retired_at IS NULL")
+        .run(now, clientId).changes);
       if (connection.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'checkout_assets'").get()) {
         connection.prepare("DELETE FROM checkout_assets WHERE owner_type = 'site' AND owner_id = ?").run(clientId);
       }
@@ -362,9 +356,9 @@ export class SiteStore {
   credential(apiClientId: string, keyId?: string, now = Date.now()) {
     if (!siteClientIdSchema.safeParse(apiClientId).success) return null;
     return this.#database.read(connection => {
-      const mapping = hasApiClientIds(connection)
-        ? connection.prepare("SELECT client_id FROM site_api_client_ids WHERE api_client_id = ? AND retired_at IS NULL").get(apiClientId) as { client_id: string } | undefined
-        : { client_id: apiClientId };
+      const mapping = connection.prepare(
+        "SELECT client_id FROM site_api_client_ids WHERE api_client_id = ? AND retired_at IS NULL",
+      ).get(apiClientId) as { client_id: string } | undefined;
       if (!mapping) return null;
       const clientId = mapping.client_id;
       if (!readSite(connection, clientId)) return null;
@@ -450,8 +444,17 @@ export function readSite(connection: DatabaseSync, clientId: string): SiteSnapsh
   const row = connection.prepare(siteSelect(connection) + " WHERE site.client_id = ? AND site.deleted_at IS NULL").get(clientId) as unknown as SiteRow | undefined;
   return row ? mapSite(row, connection) : null;
 }
-export function assertSiteCanCreate(connection: DatabaseSync, clientId: string, now: number): SiteConfiguration {
-  const site = requiredSite(connection, clientId);
+export function assertSiteCanCreate(
+  connection: DatabaseSync,
+  clientId: string,
+  now: number,
+  expectedRevision?: number,
+): SiteConfiguration {
+  const site = readSite(connection, clientId);
+  if (expectedRevision !== undefined && site?.revision !== expectedRevision) {
+    throw new SiteError("site_revision_conflict", "网站配置已变更，请重试下单。");
+  }
+  if (!site) throw new SiteError("site_not_found", "业务网站不存在。");
   if (!site.configuration.accepting_orders) throw new SiteError("site_paused", "该网站已暂停接收新订单。");
   const limit = site.configuration.policy.orders.pending_order_limit;
   if (limit !== null) {
@@ -465,8 +468,6 @@ function requiredSite(connection: DatabaseSync, clientId: string): SiteSnapshot 
   if (!site) throw new SiteError("site_not_found", "业务网站不存在。");
   return site;
 }
-const apiClientIdsTableCache = new WeakMap<DatabaseSync, boolean>();
-const scopedWebhookKeysCache = new WeakMap<DatabaseSync, boolean>();
 const parsedSiteConfigurationCache = new WeakMap<
   DatabaseSync,
   Map<string, { readonly revision: number; readonly raw: string; readonly configuration: SiteConfiguration }>
@@ -524,18 +525,7 @@ function mapSite(row: SiteRow, connection?: DatabaseSync): SiteSnapshot {
     deletedAt: row.deleted_at === null ? null : integer(row.deleted_at),
   };
 }
-function hasApiClientIds(connection: DatabaseSync): boolean {
-  if (apiClientIdsTableCache.get(connection) === true) return true;
-  const present = !!connection.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'site_api_client_ids'").get();
-  if (present) apiClientIdsTableCache.set(connection, true);
-  return present;
-}
-function hasScopedWebhookKeys(connection: DatabaseSync): boolean {
-  if (scopedWebhookKeysCache.get(connection) === true) return true;
-  const present = !!connection.prepare("SELECT 1 FROM pragma_table_info('webhook_signing_keys') WHERE name = 'client_id'").get();
-  if (present) scopedWebhookKeysCache.set(connection, true);
-  return present;
-}
+// Grace periods first appeared in v55. Pre-upgrade snapshots do not have this table.
 const graceDatabases = new WeakSet<DatabaseSync>();
 function siteSelect(connection: DatabaseSync): string {
   if (!graceDatabases.has(connection) && connection.prepare(
@@ -545,40 +535,38 @@ function siteSelect(connection: DatabaseSync): string {
     ? `(SELECT expires_at FROM site_secret_grace WHERE client_id=site.client_id AND secret_name='api_secret') AS api_previous_expiry,
        (SELECT expires_at FROM site_secret_grace WHERE client_id=site.client_id AND secret_name='webhook_secret') AS webhook_previous_expiry,`
     : "";
-  const keyIdColumn = hasScopedWebhookKeys(connection)
-    ? "(SELECT key_id FROM webhook_signing_keys WHERE client_id = site.client_id AND retired_at IS NULL LIMIT 1) AS webhook_key_id"
-    : "NULL AS webhook_key_id";
-  const secrets = `EXISTS(SELECT 1 FROM site_secrets WHERE client_id = site.client_id AND secret_name = 'api_secret') AS has_api_secret,
+  return `SELECT site.*, public.api_client_id,
+    api.secret_fingerprint AS api_fingerprint,
+    api.client_id IS NOT NULL AS has_api_secret,
     EXISTS(SELECT 1 FROM site_secrets WHERE client_id = site.client_id AND secret_name = 'webhook_secret') AS has_webhook_secret,
-    (SELECT secret_fingerprint FROM site_secrets WHERE client_id = site.client_id AND secret_name = 'api_secret') AS api_fingerprint,
-    ${grace} ${keyIdColumn}`;
-  if (!hasApiClientIds(connection)) return `SELECT site.*, site.client_id AS api_client_id, ${secrets} FROM sites AS site`;
-  return `SELECT site.*, public.api_client_id, ${secrets} FROM sites AS site
-    LEFT JOIN site_api_client_ids AS public ON public.client_id = site.client_id AND public.is_current = 1`;
+    ${grace}
+    (SELECT key_id FROM webhook_signing_keys WHERE client_id = site.client_id AND retired_at IS NULL LIMIT 1) AS webhook_key_id
+    FROM sites AS site
+    LEFT JOIN site_api_client_ids AS public ON public.client_id = site.client_id AND public.is_current = 1
+    LEFT JOIN site_secrets AS api ON api.client_id = site.client_id AND api.secret_name = 'api_secret'`;
 }
 function requireUnusedClientId(connection: DatabaseSync, clientId: string): void {
-  const mapping = hasApiClientIds(connection);
   const occupied = connection.prepare(`SELECT 1 FROM sites WHERE client_id = ?
     UNION ALL SELECT 1 FROM api_client_config WHERE client_id = ?
     UNION ALL SELECT 1 FROM api_client_idempotency_namespaces WHERE namespace_id = ?
-    ${mapping ? "UNION ALL SELECT 1 FROM site_api_client_ids WHERE api_client_id = ?" : ""} LIMIT 1`)
-    .get(clientId, clientId, clientId, ...(mapping ? [clientId] : []));
+    UNION ALL SELECT 1 FROM site_api_client_ids WHERE api_client_id = ? LIMIT 1`)
+    .get(clientId, clientId, clientId, clientId);
   if (occupied) throw new SiteError("site_client_id_conflict", "该网站 ID 已被使用，请换一个。");
 }
 function resolveSiteCollection(connection: DatabaseSync, configuration: SiteConfiguration): SiteConfiguration {
-  if (!connection.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'alipay_accounts'").get()) return configuration;
-  let collection = configuration.collection;
+  const collection = configuration.collection;
   if (!collection) {
     const rows = connection.prepare("SELECT account_id FROM alipay_accounts WHERE enabled = 1 AND deleted_at IS NULL ORDER BY account_id LIMIT 2").all() as Array<{ account_id: string }>;
     if (rows.length !== 1) throw new SiteError("site_collection_required", "请为网站选择收款账号。");
-    collection = { mode: "FIXED", accounts: [{ account_id: rows[0]!.account_id, weight: 1 }] };
+    return { ...configuration, collection: { mode: "FIXED", accounts: [{ account_id: rows[0]!.account_id, weight: 1 }] } };
   }
+  const lookup = connection.prepare("SELECT 1 FROM alipay_accounts WHERE account_id = ? AND deleted_at IS NULL");
   for (const account of collection.accounts) {
-    if (!connection.prepare("SELECT 1 FROM alipay_accounts WHERE account_id = ? AND deleted_at IS NULL").get(account.account_id)) {
+    if (!lookup.get(account.account_id)) {
       throw new SiteError("site_collection_invalid", "所选收款账号不存在，请重新选择。");
     }
   }
-  return { ...configuration, collection };
+  return configuration;
 }
 function readDefaults(connection: DatabaseSync): { revision: number; policy: SitePolicy } {
   const row = connection.prepare("SELECT revision, policy FROM site_defaults WHERE singleton_key = 1").get() as { revision: number | bigint; policy: string } | undefined;

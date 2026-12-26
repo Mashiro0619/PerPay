@@ -7,7 +7,7 @@ import { amountCandidates, MAX_OFFSET_CENTS, type AmountOffsetMode } from "../sh
 import { findArchivedOrderForRequest, legacyOrderDigests } from "./archived-keys.ts";
 import { insertEpayOrder, readEpayOrder } from "../epay/store.ts";
 import type { EpayOrderCreation } from "../epay/order.ts";
-import { assertSiteCanCreate, readSite, SiteError } from "../sites/store.ts";
+import { assertSiteCanCreate, SiteError } from "../sites/store.ts";
 import { normalizeListQuery, isDefaultQuery, ORDER_SORT_FIELDS, type ListQuery, type OrderSort } from "../shared/list-query.ts";
 import { listKeyset, listSearch, listCreatedDates } from "./list-query.ts";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -453,9 +453,7 @@ export class OrderStore {
       if (archivedOrder) return { kind: "archived_order", ...archivedOrder };
 
       if (input.siteRevision !== undefined) {
-        const site = readSite(connection, input.apiClientId);
-        if (!site || site.revision !== input.siteRevision) throw new SiteError("site_revision_conflict", "网站配置已变更，请重试下单。");
-        assertSiteCanCreate(connection, input.apiClientId, now);
+        assertSiteCanCreate(connection, input.apiClientId, now, input.siteRevision);
       }
       beforeCreate?.();
 
