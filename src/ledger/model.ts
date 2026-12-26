@@ -1,6 +1,7 @@
 import type { ListPosition } from "../shared/list-query.ts";
 import { createHash } from "node:crypto";
 
+import { calendarSecond, providerSecond } from "../infrastructure/alipay/time.ts";
 import type { AccountLogDetail, AccountLogPage } from "../infrastructure/alipay/types.ts";
 
 export const LEDGER_PROVIDER_ACCOUNT_KEY = "primary" as const;
@@ -509,13 +510,18 @@ export function providerIdentityFingerprint(input: ProviderIdentityInput): strin
   return normalizeProviderIdentity(input).identityFingerprint;
 }
 
+const FIRST_LEDGER_SECOND = Date.UTC(2000, 0, 1) - 8 * 3_600_000;
+
+function windowBounds(window: LedgerWindow): readonly [number, number] {
+  const start = providerSecond(window.start);
+  const end = providerSecond(window.end);
+  if (!(start >= FIRST_LEDGER_SECOND && end >= FIRST_LEDGER_SECOND)) throw new RangeError("ledger window is invalid");
+  if (start >= end) throw new RangeError("ledger window start must be earlier than its end");
+  return [start, end];
+}
+
 export function validateWindow(window: LedgerWindow): void {
-  if (!isProviderTimestamp(window.start) || !isProviderTimestamp(window.end)) {
-    throw new RangeError("ledger window is invalid");
-  }
-  if (window.start >= window.end) {
-    throw new RangeError("ledger window start must be earlier than its end");
-  }
+  windowBounds(window);
 }
 
 export function splitLedgerWindow(window: LedgerWindow): {
@@ -523,9 +529,7 @@ export function splitLedgerWindow(window: LedgerWindow): {
   readonly left: LedgerWindow;
   readonly right: LedgerWindow;
 } | null {
-  validateWindow(window);
-  const start = parseOccurredAt(window.start);
-  const end = parseOccurredAt(window.end);
+  const [start, end] = windowBounds(window);
   if (end - start <= 1_000) return null;
   const midpoint = Math.floor((start + end) / 2_000) * 1_000;
   if (midpoint <= start || midpoint >= end) return null;
@@ -553,10 +557,7 @@ export function rewindProviderWindowStart(
   const pivot = lastEventOccurredAt ?? start;
   if (!Number.isSafeInteger(pivot) || pivot < 0) throw new RangeError("ledger overlap pivot is invalid");
   const rewound = Math.max(0, pivot - overlapMilliseconds);
-  const local = new Date(rewound + 8 * 60 * 60 * 1000);
-  const pad = (value: number): string => String(value).padStart(2, "0");
-  return `${local.getUTCFullYear()}-${pad(local.getUTCMonth() + 1)}-${pad(local.getUTCDate())} ` +
-    `${pad(local.getUTCHours())}:${pad(local.getUTCMinutes())}:${pad(local.getUTCSeconds())}`;
+  return formatProviderTimestamp(rewound - rewound % 1_000);
 }
 
 export function validatePageSize(pageSize: number): void {
@@ -709,56 +710,21 @@ export function parseAmountCents(value: string | null): number {
   return cents;
 }
 
-function isProviderTimestamp(value: string): boolean {
-  if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(value)) return false;
-  try {
-    parseOccurredAt(value);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 export interface ParsedOccurredAt {
   readonly milliseconds: number;
   readonly precisionMilliseconds: 1 | 10 | 100 | 1_000;
 }
 
 export function parseOccurredAtWithPrecision(value: string | null): ParsedOccurredAt {
-  if (value === null || value.trim().length === 0) {
-    throw new LedgerNormalizationError("INVALID_TIMESTAMP", "occurred time is missing");
-  }
-  const trimmed = value.trim();
-  const local = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?$/.exec(
-    trimmed,
-  );
-  const zoned = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?(Z|[+-]\d{2}:\d{2})$/.exec(
-    trimmed,
-  );
-  const parts = local ?? zoned;
-  if (!parts) {
+  const trimmed = value === null ? "" : value.trim();
+  if (!trimmed) throw new LedgerNormalizationError("INVALID_TIMESTAMP", "occurred time is missing");
+  const calendar = calendarSecond(trimmed.slice(0, 19));
+  const suffix = /^(?:\.(\d{1,3}))?(Z|[+-]\d{2}:\d{2})?$/.exec(trimmed.slice(19));
+  if (!Number.isFinite(calendar) || !suffix) {
     throw new LedgerNormalizationError("INVALID_TIMESTAMP", "occurred time is invalid");
   }
-  const [, yearText, monthText, dayText, hourText, minuteText, secondText, fractionText, offsetText] = parts;
-  const year = Number(yearText);
-  const month = Number(monthText);
-  const day = Number(dayText);
-  const hour = Number(hourText);
-  const minute = Number(minuteText);
-  const second = Number(secondText);
-  const fraction = Number((fractionText ?? "").padEnd(3, "0"));
-  const calendar = new Date(Date.UTC(year, month - 1, day, hour, minute, second, fraction));
-  if (
-    (local !== null && year < 2000) ||
-    month < 1 ||
-    month > 12 ||
-    hour > 23 ||
-    minute > 59 ||
-    second > 59 ||
-    calendar.getUTCFullYear() !== year ||
-    calendar.getUTCMonth() !== month - 1 ||
-    calendar.getUTCDate() !== day
-  ) {
+  const [, fractionText, offsetText] = suffix;
+  if (offsetText ? trimmed[10] !== "T" : calendar < Date.UTC(2000, 0, 1)) {
     throw new LedgerNormalizationError("INVALID_TIMESTAMP", "occurred time is invalid");
   }
 
@@ -774,8 +740,8 @@ export function parseOccurredAtWithPrecision(value: string | null): ParsedOccurr
     }
     offsetMinutes = (offsetText.startsWith("-") ? -1 : 1) * (offsetHour * 60 + offsetMinute);
   }
-  const milliseconds = calendar.getTime() - offsetMinutes * 60_000;
   const precisionMilliseconds = precisionFromFraction(fractionText);
+  const milliseconds = calendar + Number(fractionText ?? 0) * precisionMilliseconds - offsetMinutes * 60_000;
   if (
     !Number.isSafeInteger(milliseconds) ||
     milliseconds < 0 ||

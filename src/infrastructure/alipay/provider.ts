@@ -4,6 +4,7 @@ import {
   AlipayProviderError,
 } from "./errors.ts";
 import { normalizeV3Headers } from "./headers.ts";
+import { providerSecond } from "./time.ts";
 import {
   MAX_ACCOUNT_LOG_PAGE_SIZE,
   MAX_PROVIDER_RESPONSE_BYTES,
@@ -193,7 +194,7 @@ export function validatePageRequest(input: AccountLogPageRequest, defaultPageSiz
 
 function validateWindow(startTime: string, endTime: string): void {
   for (const [name, value] of [["startTime", startTime], ["endTime", endTime]] as const) {
-    if (!isProviderTimestamp(value)) {
+    if (!Number.isFinite(providerSecond(value))) {
       throw paginationError(`${name} must use YYYY-MM-DD HH:mm:ss and contain a real date`);
     }
   }
@@ -244,26 +245,6 @@ export function validateRawResponse(response: RawV3Response): RawV3Response {
     });
   }
   return Object.freeze({ status: response.status, headers, body: bytes });
-}
-
-function isProviderTimestamp(value: string): boolean {
-  const match = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})$/.exec(value);
-  if (!match) return false;
-  const [, yearText, monthText, dayText, hourText, minuteText, secondText] = match;
-  const year = Number(yearText);
-  const month = Number(monthText);
-  const day = Number(dayText);
-  const hour = Number(hourText);
-  const minute = Number(minuteText);
-  const second = Number(secondText);
-  if (month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59) return false;
-  const calendar = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
-  return calendar.getUTCFullYear() === year &&
-    calendar.getUTCMonth() === month - 1 &&
-    calendar.getUTCDate() === day &&
-    calendar.getUTCHours() === hour &&
-    calendar.getUTCMinutes() === minute &&
-    calendar.getUTCSeconds() === second;
 }
 
 function invalidShape(message: string, verified: VerifiedV3Response): AlipayProviderError {
