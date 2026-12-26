@@ -54,7 +54,16 @@ export interface CollectionSettings {
   readonly amountReuseCooldownSeconds: number;
 }
 
-export interface ProviderSettings {
+export interface ProviderTiming {
+  readonly timeoutMilliseconds: number;
+  readonly scanIntervalMilliseconds: number;
+  readonly activeScanIntervalMilliseconds: number;
+  readonly minimumScanIntervalMilliseconds?: number;
+  readonly safetyLagMilliseconds: number;
+  readonly maximumSuccessAgeMilliseconds: number;
+}
+
+export interface ProviderSettings extends ProviderTiming {
   readonly environment: ProviderEnvironment;
   readonly endpoint: typeof PRODUCTION_PROVIDER_ENDPOINT | typeof SANDBOX_PROVIDER_ENDPOINT;
   readonly appId: string;
@@ -64,12 +73,6 @@ export interface ProviderSettings {
   readonly publicKeyPem: string;
   readonly applicationKeyFingerprint: string;
   readonly platformKeyFingerprint: string;
-  readonly timeoutMilliseconds: number;
-  readonly scanIntervalMilliseconds: number;
-  readonly activeScanIntervalMilliseconds: number;
-  readonly minimumScanIntervalMilliseconds?: number;
-  readonly safetyLagMilliseconds: number;
-  readonly maximumSuccessAgeMilliseconds: number;
 }
 
 /** Historical settings remain readable; only production credentials may be used live. */
@@ -271,23 +274,22 @@ export function providerEndpoint(environment: ProviderEnvironment): ProviderSett
     : SANDBOX_PROVIDER_ENDPOINT;
 }
 
-export function parseProviderKeys(input: {
-  readonly environment: ProviderEnvironment;
-  readonly appId: string;
+type ProviderConfig = ProviderTiming & Pick<ProviderSettings, "environment" | "appId">;
+
+export function parseProviderKeys(input: ProviderConfig & {
   readonly privateKey: string;
   readonly publicKey: string;
-  readonly timeoutMilliseconds: number;
-  readonly scanIntervalMilliseconds: number;
-  readonly activeScanIntervalMilliseconds: number;
-  readonly minimumScanIntervalMilliseconds?: number;
-  readonly safetyLagMilliseconds: number;
-  readonly maximumSuccessAgeMilliseconds: number;
 }): ProviderSettings {
-  const applicationKey = parseProviderApplicationPrivateKey(input.privateKey);
-  const privateKeyPem = applicationKey.privateKeyPem;
-  const { publicKeyPem, publicKey } = parsePlatformPublicKey(input.publicKey);
-  const privateKey = applicationKey.privateKey;
-  const applicationKeyFingerprint = applicationKey.fingerprint;
+  const application = parseProviderApplicationPrivateKey(input.privateKey);
+  return providerFromKeys(input, application, parsePlatformPublicKey(input.publicKey));
+}
+
+export function providerFromKeys(
+  input: ProviderConfig,
+  application: ProviderApplicationKeyMaterial,
+  { publicKeyPem, publicKey }: ReturnType<typeof parsePlatformPublicKey>,
+): ProviderSettings {
+  const { privateKey, privateKeyPem, fingerprint: applicationKeyFingerprint } = application;
   const platformKeyFingerprint = publicKeyFingerprint(publicKey);
   if (applicationKeyFingerprint === platformKeyFingerprint) {
     throw new SettingsFieldError(
@@ -327,8 +329,7 @@ export function generateProviderApplicationKey(): Promise<ProviderApplicationKey
         }
         try {
           const privateKeyPem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
-          const publicKeyPem = publicKey.export({ type: "spki", format: "pem" }).toString();
-          resolve(providerApplicationKeyMaterial(privateKeyPem, publicKeyPem, privateKey));
+          resolve(providerApplicationKeyMaterial(privateKeyPem, privateKey, publicKey));
         } catch (conversionError) {
           reject(conversionError);
         }
@@ -351,9 +352,7 @@ export function parseProviderApplicationPrivateKey(value: string): ProviderAppli
       { cause: error },
     );
   }
-  const publicKey = createPublicKey(privateKey);
-  const publicKeyPem = publicKey.export({ type: "spki", format: "pem" }).toString();
-  return providerApplicationKeyMaterial(privateKeyPem, publicKeyPem, privateKey);
+  return providerApplicationKeyMaterial(privateKeyPem, privateKey, createPublicKey(privateKey));
 }
 
 export function parsePlatformPublicKey(value: string): { publicKeyPem: string; publicKey: KeyObject } {
@@ -436,18 +435,16 @@ export function publicKeyFingerprint(key: KeyObject): string {
 
 function providerApplicationKeyMaterial(
   privateKeyPem: string,
-  publicKeyPem: string,
-  parsedPrivateKey?: KeyObject,
+  privateKey: KeyObject,
+  publicKey: KeyObject,
 ): ProviderApplicationKeyMaterial {
-  const privateKey = parsedPrivateKey ?? parseRsaKey(privateKeyPem, "private");
-  const publicKey = createPublicKey(publicKeyPem);
-  if (publicKey.asymmetricKeyType !== "rsa") {
+  if (publicKey.type !== "public" || publicKey.asymmetricKeyType !== "rsa") {
     throw new RangeError("provider application public key must be an RSA public key");
   }
   return Object.freeze({
     privateKey,
     privateKeyPem,
-    publicKeyPem,
+    publicKeyPem: publicKey.export({ type: "spki", format: "pem" }).toString(),
     uploadPublicKey: publicKey.export({ type: "spki", format: "der" }).toString("base64"),
     fingerprint: publicKeyFingerprint(publicKey),
   });

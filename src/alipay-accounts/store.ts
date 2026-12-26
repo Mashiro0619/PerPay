@@ -7,9 +7,9 @@ import type { AppDatabase } from "../database/database.ts";
 import { appendAuditEvent } from "../database/identity-store.ts";
 import { statementFor } from "../database/statement.ts";
 import { normalizeProviderIdentity } from "../ledger/model.ts";
-import { RuntimeSecretCipher, type EncryptedSecret } from "../settings/crypto.ts";
+import { RuntimeSecretCipher, type AlipayCipherSecretName, type EncryptedSecret } from "../settings/crypto.ts";
 import {
-  parseProviderApplicationPrivateKey, parseProviderKeys, parsePlatformPublicKey,
+  parseProviderApplicationPrivateKey, providerFromKeys, parsePlatformPublicKey, type ProviderTiming,
   publicKeyFingerprint, providerEndpoint,
   isProductionProvider, PRODUCTION_PROVIDER_ENDPOINT,
   type ProviderApplicationKeyMaterial, type ProviderApplicationKeyChange, type ProviderSettings,
@@ -294,7 +294,8 @@ export class AlipayAccountStore {
       this.#assertUnique(db,id,input);
       const identityChanged=current.appId!==input.app_id||current.environment!==input.environment;
       if(identityChanged&&current.pendingApplicationKey) throw new SettingsError("provider_application_key_change_pending","请先启用或放弃待启用密钥，再切换应用。");
-      if(current.provider&&input.private_key&&!identityChanged&&parseProviderApplicationPrivateKey(input.private_key).fingerprint!==current.applicationKey?.fingerprint) {
+      const replacement = input.private_key ? parseProviderApplicationPrivateKey(input.private_key) : null;
+      if (current.provider && replacement && !identityChanged && replacement.fingerprint !== current.applicationKey?.fingerprint) {
         throw new SettingsError("provider_application_key_rotation_not_supported","请通过更换应用密钥流程更新正在使用的私钥。");
       }
       const now=Math.max(Date.now(),current.updatedAt);
@@ -303,7 +304,7 @@ export class AlipayAccountStore {
         input.name,Number(input.enabled),input.code_payload,input.environment,input.app_id,providerKey,now,id,
       );
       if(identityChanged&&providerKey)this.#appendGeneration(db,id,providerKey,now);
-      this.#saveCredentials(db,id,input,identityChanged?null:current,now);
+      this.#saveCredentials(db, id, input, current, now, replacement);
       if(identityChanged&&input.platform_public_key===undefined) db.prepare("DELETE FROM alipay_account_secrets WHERE account_id=? AND secret_name='public_key'").run(id);
       this.#snapshot(db,this.#row(db,id));
       record("alipay_account.updated", revision + 1, { name: input.name, enabled: input.enabled }, now);
@@ -398,7 +399,7 @@ export class AlipayAccountStore {
         context: { siteId: null, siteName: null }, details: { revision, connected: ok, reason: message } });
     });
   }
-  timing():Omit<Parameters<typeof parseProviderKeys>[0],"environment"|"appId"|"privateKey"|"publicKey"> {
+  timing(): ProviderTiming {
     return this.#database.read(db=>this.#timing(db));
   }
   #timing(db:DatabaseSync) {
@@ -446,12 +447,21 @@ export class AlipayAccountStore {
     if (cached && isDeepStrictEqual(cached.data, data)) return cached.snapshot;
 
     const revision = Number(row.revision);
-    const privateDecoded=privateRow?this.#decryptPrivateSecret(row.account_id,privateRow):null;
-    const publicPem=publicRow?this.#decryptPublicSecret(row.account_id,publicRow):null;
-    const applicationKey=privateDecoded?.key??null;
-    const provider=privateDecoded&&publicPem&&row.app_id&&row.provider_account_key?parseProviderKeys({
-      ...timing,environment:row.environment,appId:row.app_id,privateKey:privateDecoded.pem,publicKey:publicPem,
-    }):null;
+    const id = row.account_id;
+    const applicationKey = privateRow
+      ? parseProviderApplicationPrivateKey(this.#decrypt(`alipay:${id}:private_key`, privateRow))
+      : null;
+    if (privateRow && applicationKey?.fingerprint !== privateRow.secret_fingerprint) {
+      throw new Error("Alipay account key fingerprint is invalid");
+    }
+    const publicPem = publicRow ? this.#decrypt(`alipay:${id}:public_key`, publicRow) : null;
+    const platformKey = publicPem === null ? null : parsePlatformPublicKey(publicPem);
+    if (platformKey && publicKeyFingerprint(platformKey.publicKey) !== publicRow!.secret_fingerprint) {
+      throw new Error("Alipay account key fingerprint is invalid");
+    }
+    const provider = applicationKey && platformKey && row.app_id && row.provider_account_key
+      ? providerFromKeys({ ...timing, environment: row.environment, appId: row.app_id }, applicationKey, platformKey)
+      : null;
     const snapshot:AlipayAccountSnapshot={id:row.account_id,revision,name:row.name,enabled:Number(row.enabled)===1,codePayload:row.code_payload,
       environment:row.environment,appId:row.app_id,platformPublicKey:publicPem,providerAccountKey:row.provider_account_key,provider,
       configured:isProductionProvider(provider)&&row.code_payload!==null&&collectionCodeError(row.code_payload)===null,applicationKey,
@@ -463,30 +473,20 @@ export class AlipayAccountStore {
   #change(row:ChangeRow):ProviderApplicationKeyChange {
     let key:ProviderApplicationKeyMaterial|null=null;
     if(row.state==="PENDING") {
-      const plaintext=this.#cipher.decrypt(`alipay:${row.account_id}:key_change:${row.change_id}`,1,encrypted(row));
-      try{key=parseProviderApplicationPrivateKey(plaintext.toString("utf8"));}finally{plaintext.fill(0);}
+      key = parseProviderApplicationPrivateKey(this.#decrypt(`alipay:${row.account_id}:key_change:${row.change_id}`, row));
       if(key.fingerprint!==row.new_fingerprint)throw new Error("Alipay pending application key fingerprint is invalid");
     }
     return {changeId:row.change_id,requestedRevision:Number(row.requested_revision),baseFingerprint:row.base_fingerprint,newFingerprint:row.new_fingerprint,
       providerAccountKey:row.provider_account_key,appId:row.app_id,environment:row.environment,state:row.state,key,createdAt:Number(row.created_at),finishedRevision:row.finished_revision===null?null:Number(row.finished_revision)};
   }
-  #decryptPrivateSecret(id:string,row:SecretRow):{pem:string;key:ProviderApplicationKeyMaterial} {
-    const plaintext=this.#cipher.decrypt(`alipay:${id}:private_key`,Number(row.secret_version),encrypted(row));
+  #decrypt(name: AlipayCipherSecretName, row: SecretRow | ChangeRow): string {
+    const version = "secret_version" in row ? Number(row.secret_version) : 1;
+    const plaintext = this.#cipher.decrypt(name, version, encrypted(row));
     try {
-      const pem=plaintext.toString("utf8");
-      const key=parseProviderApplicationPrivateKey(pem);
-      if(key.fingerprint!==row.secret_fingerprint)throw new Error("Alipay account key fingerprint is invalid");
-      return {pem,key};
-    }finally{plaintext.fill(0);}
-  }
-  #decryptPublicSecret(id:string,row:SecretRow):string {
-    const plaintext=this.#cipher.decrypt(`alipay:${id}:public_key`,Number(row.secret_version),encrypted(row));
-    try {
-      const pem=plaintext.toString("utf8");
-      const fingerprint=publicKeyFingerprint(parsePlatformPublicKey(pem).publicKey);
-      if(fingerprint!==row.secret_fingerprint)throw new Error("Alipay account key fingerprint is invalid");
-      return pem;
-    }finally{plaintext.fill(0);}
+      return plaintext.toString("utf8");
+    } finally {
+      plaintext.fill(0);
+    }
   }
   #secret(db:DatabaseSync,id:string,purpose:"private_key"|"public_key",value:string,fingerprint:string,now:number):void {
     const current=db.prepare("SELECT secret_version FROM alipay_account_secrets WHERE account_id=? AND secret_name=?").get(id,purpose) as {secret_version:Int}|undefined;
@@ -498,19 +498,16 @@ export class AlipayAccountStore {
       id,purpose,version,cipher.cipherVersion,cipher.nonce,cipher.ciphertext,cipher.authenticationTag,fingerprint,now,
     );
   }
-  #saveCredentials(db:DatabaseSync,id:string,input:AccountWrite,current:AlipayAccountSnapshot|null,now:number):void {
-    if(input.private_key) {
-      const key=parseProviderApplicationPrivateKey(input.private_key);
-      this.#secret(db,id,"private_key",key.privateKeyPem,key.fingerprint,now);
-    }
+  #saveCredentials(
+    db: DatabaseSync, id: string, input: AccountWrite, current: AlipayAccountSnapshot | null, now: number,
+    replacement = input.private_key ? parseProviderApplicationPrivateKey(input.private_key) : null,
+  ): void {
+    if (replacement) this.#secret(db, id, "private_key", replacement.privateKeyPem, replacement.fingerprint, now);
     if(input.platform_public_key===null)db.prepare("DELETE FROM alipay_account_secrets WHERE account_id=? AND secret_name='public_key'").run(id);
     else if(input.platform_public_key!==undefined) {
       const key=parsePlatformPublicKey(input.platform_public_key);
       const fingerprint=publicKeyFingerprint(key.publicKey);
-      const privateRow=(db.prepare("SELECT * FROM alipay_account_secrets WHERE account_id=? AND secret_name='private_key'").get(id) as unknown as SecretRow|undefined)??null;
-      const privateFingerprint=input.private_key
-        ? parseProviderApplicationPrivateKey(input.private_key).fingerprint
-        : current?.applicationKey?.fingerprint ?? (privateRow ? this.#decryptPrivateSecret(id,privateRow).key.fingerprint : null);
+      const privateFingerprint = replacement?.fingerprint ?? current?.applicationKey?.fingerprint;
       if(privateFingerprint&&privateFingerprint===fingerprint)throw new SettingsFieldError("platform_public_key","这是应用公钥，请改填支付宝提供的支付宝公钥。","platform public key cannot be the application's public key");
       this.#secret(db,id,"public_key",key.publicKeyPem,fingerprint,now);
     }

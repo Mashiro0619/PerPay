@@ -1,5 +1,5 @@
 import {
-  generateProviderApplicationKey, parseProviderKeys, providerEndpoint, parsePlatformPublicKey, publicKeyFingerprint,
+  generateProviderApplicationKey, providerFromKeys, providerEndpoint, parsePlatformPublicKey, publicKeyFingerprint,
   regenerateProviderApplicationKeySchema, activateProviderApplicationKeySchema, applicationKeyChangeActionSchema,
   type RegenerateProviderApplicationKeyInput, type ActivateProviderApplicationKeyInput, type ApplicationKeyChangeActionInput,
   PRODUCTION_PROVIDER_REQUIRED_MESSAGE,
@@ -65,13 +65,14 @@ export class AlipayAccountService {
   regenerateApplicationKey(id:string,input:RegenerateProviderApplicationKeyInput,audit:SettingsAuditContext):Promise<AlipayAccountView>{
     return this.#exclusive(id,async()=>{
       const parsed=regenerateProviderApplicationKeySchema.parse(input);
-      assertProductionAlipayEnvironment(this.#store.snapshot(id).environment);
-      const existing=this.#store.keyChange(id,parsed.change_id);
+      const current = this.#store.snapshot(id);
+      assertProductionAlipayEnvironment(current.environment);
+      const existing = this.#keyChange(current, parsed.change_id);
       if(existing) {
         if(existing.requestedRevision!==parsed.revision||existing.baseFingerprint!==parsed.base_fingerprint)throw new SettingsError("provider_application_key_change_conflict","这次换钥操作与原请求不一致。");
         return this.get(id);
       }
-      this.#revision(this.#store.snapshot(id),parsed.revision);
+      this.#revision(current,parsed.revision);
       const key=await generateProviderApplicationKey();
       return this.#store.prepareKeyChange(id,parsed.revision,parsed.change_id,parsed.base_fingerprint,key,audit);
     });
@@ -81,7 +82,7 @@ export class AlipayAccountService {
       const parsed=activateProviderApplicationKeySchema.parse(input);
       const current=this.#store.snapshot(id);
       assertProductionAlipayEnvironment(current.environment);
-      const existing=this.#store.keyChange(id,parsed.change_id);
+      const existing = this.#keyChange(current, parsed.change_id);
       if(existing?.state==="ACTIVATED"&&existing.finishedRevision===current.revision&&existing.finishedRevision===parsed.revision+1) {
         if(current.provider?.platformKeyFingerprint!==publicKeyFingerprint(parsePlatformPublicKey(parsed.platform_public_key).publicKey)) {
           throw new SettingsError("provider_application_key_change_conflict","这次启用请求与已保存的支付宝公钥不一致。");
@@ -91,7 +92,11 @@ export class AlipayAccountService {
       this.#revision(current,parsed.revision);
       const pending=current.pendingApplicationKey;
       if(!pending?.key||pending.changeId!==parsed.change_id||!current.appId)throw new SettingsError("provider_application_key_change_conflict","没有找到这把待启用密钥，请刷新后重试。");
-      const provider=parseProviderKeys({...this.#store.timing(),environment:current.environment,appId:current.appId,privateKey:pending.key.privateKeyPem,publicKey:parsed.platform_public_key});
+      const provider = providerFromKeys(
+        { ...this.#store.timing(), environment: current.environment, appId: current.appId },
+        pending.key,
+        parsePlatformPublicKey(parsed.platform_public_key),
+      );
       options.signal?.throwIfAborted();
       await (this.#options.verifyProviderApplicationKey??verifyProviderApplicationKey)(provider,options);
       options.signal?.throwIfAborted();
@@ -101,8 +106,8 @@ export class AlipayAccountService {
   discardApplicationKey(id:string,input:ApplicationKeyChangeActionInput,audit:SettingsAuditContext):Promise<AlipayAccountView>{
     return this.#exclusive(id,async()=>{
       const parsed=applicationKeyChangeActionSchema.parse(input);
-      const existing=this.#store.keyChange(id,parsed.change_id);
       const current=this.#store.snapshot(id);
+      const existing = this.#keyChange(current, parsed.change_id);
       if(existing?.state==="DISCARDED"&&existing.finishedRevision===current.revision&&existing.finishedRevision===parsed.revision+1)return this.get(id);
       return this.#store.finishKeyChange(id,parsed.revision,parsed.change_id,null,audit);
     });
@@ -118,6 +123,10 @@ export class AlipayAccountService {
     const now=Date.now();
     this.#store.recordCheck(id,current.revision,ok,message,now);
     return {ok,checked_at:new Date(now).toISOString(),message};
+  }
+  #keyChange(account: AlipayAccountSnapshot, changeId: string) {
+    const pending = account.pendingApplicationKey;
+    return pending?.changeId === changeId ? pending : this.#store.keyChange(account.id, changeId);
   }
   #revision(account:AlipayAccountSnapshot,revision:number):void{
     if(account.revision!==revision)throw new AlipayAccountError("alipay_account_revision_conflict","账号设置已变化，请刷新后重试。");
