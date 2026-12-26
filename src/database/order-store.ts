@@ -81,6 +81,8 @@ export interface StoredOrderAggregate {
   readonly checkoutToken: string;
 }
 
+type OrderSnapshot = Omit<StoredOrderAggregate, "checkoutToken">;
+
 export interface StoredAdminOrder {
   readonly order: PaymentOrder;
   readonly webhookTarget: StoredWebhookTarget | null;
@@ -412,7 +414,7 @@ export class OrderStore {
         if (idempotent) break;
       }
       if (idempotent) {
-        if (idempotent.order.checkoutStatus === "OPEN" && idempotent.order.expiresAt <= now) {
+        if (checkoutDue(idempotent.order, now)) {
           const { orderId } = idempotent.order;
           expireOrder(connection, orderId, now);
           idempotent = readAggregateById(connection, apiClientId, orderId);
@@ -661,45 +663,45 @@ export class OrderStore {
   }
 
   orderById(apiClientId: string, orderId: string): StoredOrderAggregate | undefined {
-    const fast = this.#database.read((connection) => {
-      const now = this.#peekLogicalNow(connection);
-      const aggregate = readAggregateById(connection, apiClientId, orderId);
-      if (!aggregate) return { kind: "done", value: undefined } as const;
-      if (aggregate.order.checkoutStatus === "OPEN" && aggregate.order.expiresAt <= now) {
-        return { kind: "expire" } as const;
-      }
-      return { kind: "done", value: withCheckoutToken(connection, aggregate) } as const;
-    });
-    if (fast.kind === "done") return fast.value;
-    return this.#database.write((connection) => {
-      const now = this.#logicalNow(connection);
-      expireOrderByIdIfDue(connection, apiClientId, orderId, now);
-      const aggregate = readAggregateById(connection, apiClientId, orderId);
-      return aggregate ? withCheckoutToken(connection, aggregate) : undefined;
-    });
+    return this.#currentOrder(
+      (connection) => readAggregateById(connection, apiClientId, orderId),
+      withCheckoutToken,
+    );
   }
 
   orderByMerchantOrderNumber(
     apiClientId: string,
     merchantOrderNo: string,
   ): StoredOrderAggregate | undefined {
-    const fast = this.#database.read((connection) => {
+    return this.#currentOrder(
+      (connection) => readAggregateByMerchantOrderNumber(connection, apiClientId, merchantOrderNo),
+      withCheckoutToken,
+    );
+  }
+
+  #currentOrder<T extends StoredOrderAggregate | StoredAdminOrderDetail>(
+    lookup: (connection: DatabaseSync) => OrderSnapshot | undefined,
+    project: (connection: DatabaseSync, snapshot: OrderSnapshot, now: number) => T,
+  ): T | undefined {
+    // Only an overdue open checkout requires a write. Missing orders stay read-only.
+    const current = this.#database.read((connection) => {
       const now = this.#peekLogicalNow(connection);
-      const aggregate = readAggregateByMerchantOrderNumber(connection, apiClientId, merchantOrderNo);
-      if (!aggregate) return { kind: "done", value: undefined } as const;
-      if (aggregate.order.checkoutStatus === "OPEN" && aggregate.order.expiresAt <= now) {
-        return { kind: "expire" } as const;
-      }
-      return { kind: "done", value: withCheckoutToken(connection, aggregate) } as const;
+      const snapshot = lookup(connection);
+      if (!snapshot) return undefined;
+      return checkoutDue(snapshot.order, now) ? null : project(connection, snapshot, now);
     });
-    if (fast.kind === "done") return fast.value;
+    if (current !== null) return current;
+
     return this.#database.write((connection) => {
       const now = this.#logicalNow(connection);
-      const current = readAggregateByMerchantOrderNumber(connection, apiClientId, merchantOrderNo);
-      if (!current) return undefined;
-      expireOrderByIdIfDue(connection, apiClientId, current.order.orderId, now);
-      const aggregate = readAggregateById(connection, apiClientId, current.order.orderId);
-      return aggregate ? withCheckoutToken(connection, aggregate) : undefined;
+      let snapshot = lookup(connection);
+      if (!snapshot) return undefined;
+      if (checkoutDue(snapshot.order, now)) {
+        expireOrder(connection, snapshot.order.orderId, now);
+        snapshot = lookup(connection);
+        if (!snapshot) throw new Error("expired order aggregate cannot be read");
+      }
+      return project(connection, snapshot, now);
     });
   }
 
@@ -852,56 +854,20 @@ export class OrderStore {
   }
 
   adminOrderById(orderId: string): StoredAdminOrderDetail | undefined {
-    const fast = this.#database.read((connection) => {
-      const now = this.#peekLogicalNow(connection);
-      const aggregate = readAggregateByAdminId(connection, orderId);
-      if (!aggregate) return { kind: "done", value: undefined } as const;
-      if (aggregate.order.checkoutStatus === "OPEN" && aggregate.order.expiresAt <= now) {
-        return { kind: "expire" } as const;
-      }
-      return {
-        kind: "done",
-        value: mapStoredAdminOrderDetail(connection, aggregate, now),
-      } as const;
-    });
-    if (fast.kind === "done") return fast.value;
-    return this.#database.write((connection) => {
-      const now = this.#logicalNow(connection);
-      let aggregate = readAggregateByAdminId(connection, orderId);
-      if (!aggregate) return undefined;
-      expireOrderByIdIfDue(connection, aggregate.order.apiClientId, orderId, now);
-      aggregate = readAggregateByAdminId(connection, orderId);
-      if (!aggregate) throw new Error("administrator order aggregate cannot be read");
-      return mapStoredAdminOrderDetail(connection, aggregate, now);
-    });
+    return this.#currentOrder(
+      (connection) => readAggregateByAdminId(connection, orderId),
+      mapStoredAdminOrderDetail,
+    );
   }
 
   adminOrderByMerchantOrderNumber(
     apiClientId: string,
     merchantOrderNo: string,
   ): StoredAdminOrderDetail | undefined {
-    const fast = this.#database.read((connection) => {
-      const now = this.#peekLogicalNow(connection);
-      const aggregate = readAggregateByMerchantOrderNumber(connection, apiClientId, merchantOrderNo);
-      if (!aggregate) return { kind: "done", value: undefined } as const;
-      if (aggregate.order.checkoutStatus === "OPEN" && aggregate.order.expiresAt <= now) {
-        return { kind: "expire" } as const;
-      }
-      return {
-        kind: "done",
-        value: mapStoredAdminOrderDetail(connection, aggregate, now),
-      } as const;
-    });
-    if (fast.kind === "done") return fast.value;
-    return this.#database.write((connection) => {
-      const now = this.#logicalNow(connection);
-      let aggregate = readAggregateByMerchantOrderNumber(connection, apiClientId, merchantOrderNo);
-      if (!aggregate) return undefined;
-      expireOrderByIdIfDue(connection, apiClientId, aggregate.order.orderId, now);
-      aggregate = readAggregateByMerchantOrderNumber(connection, apiClientId, merchantOrderNo);
-      if (!aggregate) throw new Error("administrator merchant order aggregate cannot be read");
-      return mapStoredAdminOrderDetail(connection, aggregate, now);
-    });
+    return this.#currentOrder(
+      (connection) => readAggregateByMerchantOrderNumber(connection, apiClientId, merchantOrderNo),
+      mapStoredAdminOrderDetail,
+    );
   }
 
   closeOrder(apiClientId: string, identifier: string, byMerchantNo = false, nativeOnly = false): StoredOrderAggregate | undefined {
@@ -914,7 +880,7 @@ export class OrderStore {
       if (nativeOnly && aggregate.order.paymentStatus !== "UNPAID") return withCheckoutToken(connection, aggregate);
       const orderId = aggregate.order.orderId;
 
-      if (aggregate.order.checkoutStatus === "OPEN" && aggregate.order.expiresAt <= now) {
+      if (checkoutDue(aggregate.order, now)) {
         expireOrder(connection, aggregate.order.orderId, now);
         aggregate = readAggregateById(connection, apiClientId, orderId);
         if (!aggregate) throw new Error("expired order aggregate cannot be read");
@@ -1092,7 +1058,7 @@ export class OrderStore {
       const now = this.#logicalNow(connection);
       let aggregate = readAggregateByTokenDigest(connection, tokenDigest);
       if (!aggregate) return undefined;
-      if (aggregate.order.checkoutStatus === "OPEN" && aggregate.order.expiresAt <= now) {
+      if (checkoutDue(aggregate.order, now)) {
         expireOrder(connection, aggregate.order.orderId, now);
         aggregate = readAggregateByTokenDigest(connection, tokenDigest);
         if (!aggregate) throw new Error("expired checkout aggregate cannot be read");
@@ -1263,22 +1229,8 @@ function expireDueOrders(connection: DatabaseSync, now: number, limit: number): 
   for (const row of rows) expireOrder(connection, row.order_id, now);
 }
 
-function expireOrderByIdIfDue(
-  connection: DatabaseSync,
-  apiClientId: string,
-  orderId: string,
-  now: number,
-): void {
-  const row = connection
-    .prepare(
-      `SELECT expires_at
-         FROM payment_orders
-        WHERE order_id = ? AND api_client_id = ? AND checkout_status = 'OPEN'`,
-    )
-    .get(orderId, apiClientId) as { expires_at: bigint | number } | undefined;
-  if (row && toSafeInteger(row.expires_at, "order expiry") <= now) {
-    expireOrder(connection, orderId, now);
-  }
+function checkoutDue(order: PaymentOrder, now: number): boolean {
+  return order.checkoutStatus === "OPEN" && order.expiresAt <= now;
 }
 
 function expireOrder(connection: DatabaseSync, orderId: string, now: number): void {
@@ -1631,7 +1583,7 @@ function readAggregateById(
   connection: DatabaseSync,
   apiClientId: string,
   orderId: string,
-): Omit<StoredOrderAggregate, "checkoutToken"> | undefined {
+): OrderSnapshot | undefined {
   const row = connection
     .prepare(`${AGGREGATE_SELECT} WHERE orders.api_client_id = ? AND orders.order_id = ?`)
     .get(apiClientId, orderId) as AggregateRow | undefined;
@@ -1641,7 +1593,7 @@ function readAggregateById(
 function readAggregateByAdminId(
   connection: DatabaseSync,
   orderId: string,
-): Omit<StoredOrderAggregate, "checkoutToken"> | undefined {
+): OrderSnapshot | undefined {
   const row = connection
     .prepare(`${AGGREGATE_SELECT} WHERE orders.order_id = ?`)
     .get(orderId) as AggregateRow | undefined;
@@ -1652,7 +1604,7 @@ function readAggregateByMerchantOrderNumber(
   connection: DatabaseSync,
   apiClientId: string,
   merchantOrderNo: string,
-): Omit<StoredOrderAggregate, "checkoutToken"> | undefined {
+): OrderSnapshot | undefined {
   const row = connection
     .prepare(
       `${AGGREGATE_SELECT}
@@ -1666,7 +1618,7 @@ function readAggregateByIdempotencyDigest(
   connection: DatabaseSync,
   apiClientId: string,
   digest: string,
-): Omit<StoredOrderAggregate, "checkoutToken"> | undefined {
+): OrderSnapshot | undefined {
   const row = connection
     .prepare(
       `${AGGREGATE_SELECT}
@@ -1679,14 +1631,14 @@ function readAggregateByIdempotencyDigest(
 function readAggregateByTokenDigest(
   connection: DatabaseSync,
   digest: string,
-): Omit<StoredOrderAggregate, "checkoutToken"> | undefined {
+): OrderSnapshot | undefined {
   const row = connection
     .prepare(`${AGGREGATE_SELECT} WHERE checkout.token_digest = ?`)
     .get(digest) as AggregateRow | undefined;
   return row ? mapAggregate(row) : undefined;
 }
 
-function mapAggregate(row: AggregateRow): Omit<StoredOrderAggregate, "checkoutToken"> {
+function mapAggregate(row: AggregateRow): OrderSnapshot {
   const idempotencyDigestVersion = toSafeInteger(
     row.idempotency_key_digest_version,
     "idempotency key digest version",
@@ -1786,7 +1738,7 @@ function mapAggregate(row: AggregateRow): Omit<StoredOrderAggregate, "checkoutTo
 }
 
 function mapStoredAdminOrder(
-  aggregate: Omit<StoredOrderAggregate, "checkoutToken">,
+  aggregate: OrderSnapshot,
 ): StoredAdminOrder {
   return Object.freeze({
     order: aggregate.order,
@@ -1796,7 +1748,7 @@ function mapStoredAdminOrder(
 
 function mapStoredAdminOrderDetail(
   connection: DatabaseSync,
-  aggregate: Omit<StoredOrderAggregate, "checkoutToken">,
+  aggregate: OrderSnapshot,
   now: number,
 ): StoredAdminOrderDetail {
   return {
@@ -2017,7 +1969,7 @@ function validateReturnUrlInput(input: CreateStoredOrderInput): void {
 
 function withCheckoutToken(
   connection: DatabaseSync,
-  aggregate: Omit<StoredOrderAggregate, "checkoutToken">,
+  aggregate: OrderSnapshot,
 ): StoredOrderAggregate {
   const checkoutToken = deriveCheckoutToken(
     readCheckoutTokenKey(connection, aggregate.checkout.tokenKeyVersion),
@@ -2103,7 +2055,7 @@ function readOrRotateActiveCheckoutTokenKey(
 }
 
 function checkoutAvailable(
-  aggregate: Omit<StoredOrderAggregate, "checkoutToken">,
+  aggregate: OrderSnapshot,
   now: number,
 ): boolean {
   // A read-only link lookup may precede the expiration sweep.
@@ -2113,7 +2065,7 @@ function checkoutAvailable(
 }
 
 function isTerminalCheckoutObservable(
-  aggregate: Omit<StoredOrderAggregate, "checkoutToken">,
+  aggregate: OrderSnapshot,
   now: number,
 ): boolean {
   const closedAt = aggregate.order.closedAt;
