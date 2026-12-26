@@ -470,7 +470,7 @@ describe("administrator work item projection", () => {
     withFixture(({ database, connection }) => {
       connection.exec("CREATE TRIGGER test_fail_ignore BEFORE INSERT ON admin_work_item_states BEGIN SELECT RAISE(ABORT, 'injected failure'); END");
       assert.throws(() => ignoreAllAdminWorkItems(database, { operation_id: randomUUID(), type: "ALL" }, { actorId: "admin", now: 1000 }), /injected failure/);
-      for (const table of ["admin_work_item_states", "admin_work_item_operations", "admin_operation_log", "audit_events"]) {
+      for (const table of ["admin_work_item_states", "admin_work_item_operations", "admin_operation_log", "audit_events", "audit_event_context"]) {
         assert.equal(Number((connection.prepare("SELECT count(*) AS n FROM " + table).get() as { n: bigint }).n), 0);
       }
       assert.equal(adminWorkItemPage(database, { type: "ALL", cursor: null, limit: 200 }).items.length, 6);
@@ -947,6 +947,7 @@ function adminOperationSnapshot(connection: DatabaseSync) {
     members: connection.prepare("SELECT * FROM admin_work_item_operations ORDER BY operation_id, kind, item_id").all(),
     states: connection.prepare("SELECT * FROM admin_work_item_states ORDER BY kind, item_id").all(),
     audit: connection.prepare("SELECT * FROM audit_events ORDER BY sequence").all(),
+    contexts: connection.prepare("SELECT * FROM audit_event_context ORDER BY rowid").all(),
   };
 }
 
@@ -1028,11 +1029,6 @@ function createSchema(connection: DatabaseSync): void {
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL
     );
-    CREATE TABLE audit_events (
-      sequence INTEGER PRIMARY KEY, event_id TEXT, occurred_at INTEGER, actor_type TEXT, actor_id TEXT,
-      action TEXT, outcome TEXT, subject_type TEXT, subject_id TEXT, request_id TEXT, remote_address_hash TEXT,
-      details_json TEXT
-    );
   `);
   const template = new DatabaseSync(":memory:");
   try {
@@ -1040,7 +1036,7 @@ function createSchema(connection: DatabaseSync): void {
     const objects = template.prepare(`
       SELECT sql FROM sqlite_schema
        WHERE sql IS NOT NULL
-         AND tbl_name IN ('admin_operation_log', 'admin_work_item_operations', 'admin_work_item_states', 'admin_refund_marks', 'admin_refund_mark_events')
+         AND tbl_name IN ('audit_events', 'audit_event_context', 'admin_operation_log', 'admin_work_item_operations', 'admin_work_item_states', 'admin_refund_marks', 'admin_refund_mark_events')
        ORDER BY CASE type WHEN 'table' THEN 1 WHEN 'index' THEN 2 WHEN 'trigger' THEN 3 ELSE 4 END, name
     `).all() as Array<{ sql: string }>;
     for (const object of objects) connection.exec(`${object.sql};`);

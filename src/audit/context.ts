@@ -81,14 +81,24 @@ export function currentAuditContext(): AuditScope | undefined { return scopeStor
 export function runWithAuditContext<T>(context: AuditScope, operation: () => T): T {
   return scopeStorage.run(context, operation);
 }
-export function auditContextAvailable(connection: DatabaseSync): boolean {
-  if (connection.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'audit_event_context'").get() !== undefined) return true;
-  if (connection.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'schema_migrations'").get() &&
-    Number(connection.prepare("SELECT MAX(version) AS version FROM schema_migrations").get()?.version ?? 0) >= 39) {
-    throw new Error("audit context storage is unavailable");
-  }
-  return false;
+
+export function auditOrderSnapshot(connection: DatabaseSync, orderId: string) {
+  const row = connection.prepare(`
+    SELECT o.api_client_id, json_extract(s.configuration, '$.name') AS site_name,
+           o.requested_amount_cents, o.payable_amount_cents, o.checkout_status
+      FROM payment_orders o LEFT JOIN sites s ON s.client_id = o.api_client_id
+     WHERE o.order_id = ?`).get(orderId);
+  if (!row) return;
+  return {
+    context: { siteId: String(row.api_client_id), siteName: typeof row.site_name === "string" ? row.site_name : null },
+    details: {
+      requested_amount_cents: Number(row.requested_amount_cents),
+      payable_amount_cents: Number(row.payable_amount_cents),
+      checkout_status: row.checkout_status,
+    },
+  };
 }
+
 export function auditSiteContext(connection: DatabaseSync, siteId: string | null): Pick<AuditContextInput, "siteId" | "siteName"> {
   if (siteId === null) return { siteId: null, siteName: null };
   const available = connection.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sites'").get();

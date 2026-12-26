@@ -3,7 +3,7 @@ import { API_NONCE_PATTERN } from "../security/api-signature.ts";
 import type { DatabaseSync } from "node:sqlite";
 
 import type { AppDatabase } from "./database.ts";
-import { auditContextAvailable, currentAuditContext, serializeAuditContext, type AuditContextInput } from "../audit/context.ts";
+import { currentAuditContext, serializeAuditContext, type AuditContextInput } from "../audit/context.ts";
 
 const MAX_AUDIT_DETAILS_BYTES = 8 * 1024;
 
@@ -743,11 +743,16 @@ export function appendAuditEvent(
   validateAuditInput(input);
   const scope = currentAuditContext();
   const requestId = input.requestId ?? scope?.requestId ?? undefined;
-  const context = auditContextAvailable(connection) ? serializeAuditContext({
+  const context = serializeAuditContext({
     ...input.context,
     requestId: input.context?.requestId ?? requestId,
-  }) : null;
-  const detailsJson = serializeAuditDetails({ ...(input.details ?? {}), ...(context ? { context_fingerprint: context.fingerprint } : {}) });
+  });
+  const detailsJson = serializeAuditDetails({ ...input.details, context_fingerprint: context.fingerprint });
+  // All writable schemas require a context. Prepare it before inserting the event.
+  const insertContext = connection.prepare(`
+    INSERT INTO audit_event_context(event_id, activity_id, source_address, user_agent, site_id, site_name,
+                                    context_json, context_fingerprint)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
   const eventId = randomUUID();
   const result = connection
     .prepare(
@@ -771,12 +776,13 @@ export function appendAuditEvent(
       detailsJson,
     );
   if (Number(result.changes) !== 1) throw new Error("audit event was not appended");
-  if (context) {
-    connection.prepare(`INSERT INTO audit_event_context(event_id, activity_id, source_address, user_agent, site_id, site_name, context_json, context_fingerprint)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(eventId, context.value.activity_id, context.value.source_address, context.value.user_agent,
-        context.value.site_id, context.value.site_name, context.json, context.fingerprint);
-    scope?.coreEventIds.push(eventId);
-  }
+  const { value } = context;
+  const inserted = insertContext.run(
+    eventId, value.activity_id, value.source_address, value.user_agent, value.site_id, value.site_name,
+    context.json, context.fingerprint,
+  );
+  if (Number(inserted.changes) !== 1) throw new Error("audit context was not appended");
+  scope?.coreEventIds.push(eventId);
   const sequence = Number(result.lastInsertRowid);
   return { sequence, eventId };
 }

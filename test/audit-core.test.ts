@@ -209,6 +209,24 @@ describe("permanent audit context and transaction integrity", () => {
     });
   });
 
+  it("rejects a missing or silently skipped context without committing a partial audit event", async () => {
+    await withDatabase(database => {
+      const scope = createAuditContext();
+      const append = () => runWithAuditContext(scope, () => database.write(db => appendAuditEvent(db, {
+        occurredAt: Date.now(), actorType: "SYSTEM", action: "test.context", outcome: "SUCCESS",
+      })));
+      const count = () => database.read(db => db.prepare("SELECT COUNT(*) AS n FROM audit_events").get()!.n);
+      const before = count();
+      database.write(db => db.exec("CREATE TEMP TRIGGER skip_context BEFORE INSERT ON audit_event_context BEGIN SELECT RAISE(IGNORE); END"));
+      assert.throws(append, /audit context was not appended/);
+      assert.equal(count(), before);
+      database.write(db => db.exec("DROP TRIGGER skip_context; DROP TABLE audit_event_context"));
+      assert.throws(append, /audit_event_context/);
+      assert.equal(count(), before);
+      assert.deepEqual(scope.coreEventIds, []);
+    });
+  });
+
   it("audits real order creation, closure and expiry once without changing idempotency fingerprints", async () => {
     await withHttpFixture(async fixture => {
       let now = Date.now();

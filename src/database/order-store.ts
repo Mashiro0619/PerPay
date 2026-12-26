@@ -50,7 +50,7 @@ import {
 } from "../notifications/model.ts";
 import type { AppDatabase } from "./database.ts";
 import { appendAuditEvent, IdentityTransaction } from "./identity-store.ts";
-import { auditContextAvailable, auditSiteContext, currentAuditContext } from "../audit/context.ts";
+import { auditOrderSnapshot, currentAuditContext } from "../audit/context.ts";
 
 export { OrderClockError } from "./order-clock.ts";
 
@@ -1301,37 +1301,34 @@ function insertOrderEvent(
       orderEventDetailsFingerprint(detailsJson),
     );
   assertChangedOnce(result.changes, "order event insert");
-  if (auditContextAvailable(connection)) {
-    const order = connection.prepare("SELECT api_client_id, requested_amount_cents, payable_amount_cents, checkout_status FROM payment_orders WHERE order_id = ?").get(input.orderId)!;
-    const scope = currentAuditContext();
-    const automatic = input.type === "CHECKOUT_EXPIRED";
-    appendAuditEvent(connection, {
-      occurredAt: input.occurredAt,
-      actorType: input.audit?.actorType ?? (automatic ? "SYSTEM" : scope?.actorType ?? "SYSTEM"),
-      actorId: input.audit?.actorId ?? (automatic ? undefined : scope?.actorId ?? undefined),
-      requestId: input.audit?.requestId,
-      remoteAddressHash: input.audit?.remoteAddressHash,
-      action: input.type === "CREATED" ? "orders.created" : input.type === "CHECKOUT_CLOSED" ? "orders.checkout_closed" : "orders.checkout_expired",
-      outcome: "SUCCESS", subjectType: "order", subjectId: input.orderId,
-      context: {
-        ...auditSiteContext(connection, String(order.api_client_id)),
-        ...(automatic ? { sourceAddress: null, userAgent: null } : {}),
-      },
-      details: {
-        order_id: input.orderId,
-        order_version: input.sequence,
-        requested_amount_cents: Number(order.requested_amount_cents),
-        payable_amount_cents: Number(order.payable_amount_cents),
-        checkout_status: order.checkout_status,
-        ...(input.audit
-          ? {
-              operation_id: input.audit.operationId,
-              ...(input.audit.reason !== null ? { reason: input.audit.reason } : {}),
-            }
-          : {}),
-      },
-    });
-  }
+  const order = auditOrderSnapshot(connection, input.orderId);
+  if (!order) throw new Error("order audit snapshot is missing");
+  const scope = currentAuditContext();
+  const automatic = input.type === "CHECKOUT_EXPIRED";
+  appendAuditEvent(connection, {
+    occurredAt: input.occurredAt,
+    actorType: input.audit?.actorType ?? (automatic ? "SYSTEM" : scope?.actorType ?? "SYSTEM"),
+    actorId: input.audit?.actorId ?? (automatic ? undefined : scope?.actorId ?? undefined),
+    requestId: input.audit?.requestId,
+    remoteAddressHash: input.audit?.remoteAddressHash,
+    action: input.type === "CREATED" ? "orders.created" : input.type === "CHECKOUT_CLOSED" ? "orders.checkout_closed" : "orders.checkout_expired",
+    outcome: "SUCCESS", subjectType: "order", subjectId: input.orderId,
+    context: {
+      ...order.context,
+      ...(automatic ? { sourceAddress: null, userAgent: null } : {}),
+    },
+    details: {
+      order_id: input.orderId,
+      order_version: input.sequence,
+      ...order.details,
+      ...(input.audit
+        ? {
+            operation_id: input.audit.operationId,
+            ...(input.audit.reason !== null ? { reason: input.audit.reason } : {}),
+          }
+        : {}),
+    },
+  });
 }
 
 type AggregateRow = {
