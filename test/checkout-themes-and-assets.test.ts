@@ -595,6 +595,11 @@ describe("CheckoutThemeStore lifecycle, syncing, and site->theme asset fallback"
       const resolvedVersions = store.resolveSiteAssetVersions(site.clientId, theme.theme_id);
       assert.equal(resolvedVersions.banner_version, uploadedBanner.version);
       assert.ok(themeSupportQr.version);
+      const listed = store.list().find((item) => item.theme_id === theme.theme_id);
+      assert.deepEqual(listed, store.get(theme.theme_id));
+      assert.equal(listed?.bound_site_count, 1);
+      assert.equal(listed?.assets.banner_version, uploadedBanner.version);
+      assert.equal(listed?.assets.support_qr_version, themeSupportQr.version);
       assert.equal(resolvedVersions.support_qr_version, null);
       assert.equal(store.resolveSiteAsset(site.clientId, theme.theme_id, "support_qr"), null);
       assert.equal(store.resolveSiteAsset(site.clientId, theme.theme_id, "banner")?.owner_type, "theme");

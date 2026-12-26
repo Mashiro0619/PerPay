@@ -56,7 +56,7 @@ export class CheckoutThemeError extends Error {
   }
 }
 
-interface ThemeRow {
+interface ThemeRow extends CheckoutAssetVersions {
   theme_id: string;
   name: string;
   description: string | null;
@@ -64,7 +64,7 @@ interface ThemeRow {
   theme_config: string;
   created_at: number | bigint;
   updated_at: number | bigint;
-  bound_site_count?: number | bigint;
+  bound_site_count: number | bigint;
 }
 
 interface AssetMetaRow {
@@ -84,47 +84,28 @@ interface AssetFullRow extends AssetMetaRow {
   content: Uint8Array;
 }
 
-function hasThemesTable(connection: DatabaseSync): boolean {
-  return Boolean(
-    connection
-      .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'checkout_themes'")
-      .get(),
-  );
-}
-
-function hasAssetsTable(connection: DatabaseSync): boolean {
-  return Boolean(
-    connection
-      .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'checkout_assets'")
-      .get(),
-  );
-}
-
 function readAssetVersionsMap(
   connection: DatabaseSync,
   ownerType: CheckoutAssetOwnerType,
   ownerId: string,
+  inheritedTheme?: string | null,
 ): CheckoutAssetVersions {
-  if (!hasAssetsTable(connection)) return EMPTY_CHECKOUT_ASSET_VERSIONS;
-  const rows = connection
-    .prepare(
-      "SELECT asset_kind, sha256 FROM checkout_assets WHERE owner_type = ? AND owner_id = ?",
-    )
-    .all(ownerType, ownerId) as Array<{ asset_kind: CheckoutAssetKind; sha256: string }>;
-  let banner: string | null = null;
-  let background: string | null = null;
-  let supportQr: string | null = null;
+  const rows = connection.prepare(
+    `SELECT owner_type, asset_kind, substr(sha256, 1, 12) AS version
+       FROM checkout_assets
+      WHERE (owner_type = ? AND owner_id = ?)
+         OR (owner_type = 'theme' AND owner_id = ? AND asset_kind != 'support_qr')`,
+  ).all(ownerType, ownerId, inheritedTheme || null) as Array<{
+    owner_type: CheckoutAssetOwnerType;
+    asset_kind: CheckoutAssetKind;
+    version: string;
+  }>;
+  const versions = { ...EMPTY_CHECKOUT_ASSET_VERSIONS };
   for (const row of rows) {
-    const version = row.sha256.slice(0, 12);
-    if (row.asset_kind === "banner") banner = version;
-    else if (row.asset_kind === "background") background = version;
-    else if (row.asset_kind === "support_qr") supportQr = version;
+    const key = `${row.asset_kind}_version` as const;
+    if (row.owner_type === ownerType || !versions[key]) versions[key] = row.version;
   }
-  return {
-    banner_version: banner,
-    background_version: background,
-    support_qr_version: supportQr,
-  };
+  return versions;
 }
 
 function assertAssetVersion(
@@ -158,10 +139,7 @@ function mapAssetMeta(row: AssetMetaRow): CheckoutAssetMetadata {
   };
 }
 
-function mapTheme(
-  connection: DatabaseSync,
-  row: ThemeRow,
-): CheckoutThemeSnapshot {
+function mapTheme(row: ThemeRow): CheckoutThemeSnapshot {
   const parsedConfig = checkoutThemeConfigSchema.parse(
     JSON.parse(row.theme_config),
   ) as CheckoutThemeConfig;
@@ -171,24 +149,36 @@ function mapTheme(
     description: row.description,
     revision: Number(row.revision),
     theme_config: parsedConfig,
-    assets: readAssetVersionsMap(connection, "theme", row.theme_id),
-    bound_site_count: Number(row.bound_site_count ?? 0),
+    assets: {
+      banner_version: row.banner_version,
+      background_version: row.background_version,
+      support_qr_version: row.support_qr_version,
+    },
+    bound_site_count: Number(row.bound_site_count),
     created_at: Number(row.created_at),
     updated_at: Number(row.updated_at),
   };
 }
 
+const THEME_COLUMNS = `
+  theme.*,
+  substr(MAX(asset.sha256) FILTER (WHERE asset.asset_kind = 'banner'), 1, 12) AS banner_version,
+  substr(MAX(asset.sha256) FILTER (WHERE asset.asset_kind = 'background'), 1, 12) AS background_version,
+  substr(MAX(asset.sha256) FILTER (WHERE asset.asset_kind = 'support_qr'), 1, 12) AS support_qr_version`;
+const THEME_FROM = `
+  FROM checkout_themes AS theme
+  LEFT JOIN checkout_assets AS asset ON asset.owner_type = 'theme' AND asset.owner_id = theme.theme_id`;
+const SITE_THEME = "json_extract(configuration, '$.policy.display.checkout_theme_id')";
+
 function readThemeRow(connection: DatabaseSync, themeId: string): ThemeRow | undefined {
-  return connection
-    .prepare(
-      `SELECT theme.*,
-        (SELECT COUNT(*) FROM sites AS site
-          WHERE site.deleted_at IS NULL
-            AND json_extract(site.configuration, '$.policy.display.checkout_theme_id') = theme.theme_id) AS bound_site_count
-       FROM checkout_themes AS theme
-       WHERE theme.theme_id = ?`,
-    )
-    .get(themeId) as unknown as ThemeRow | undefined;
+  return connection.prepare(
+    `SELECT ${THEME_COLUMNS},
+            (SELECT COUNT(*) FROM sites
+              WHERE deleted_at IS NULL AND ${SITE_THEME} = theme.theme_id) AS bound_site_count
+       ${THEME_FROM}
+      WHERE theme.theme_id = ?
+      GROUP BY theme.theme_id`,
+  ).get(themeId) as ThemeRow | undefined;
 }
 
 function assertOwnerExists(
@@ -328,27 +318,27 @@ export class CheckoutThemeStore {
 
   list(): readonly CheckoutThemeSnapshot[] {
     return this.#database.read((connection) => {
-      if (!hasThemesTable(connection)) return [];
-      const rows = connection
-        .prepare(
-          `SELECT theme.*,
-            (SELECT COUNT(*) FROM sites AS site
-              WHERE site.deleted_at IS NULL
-                AND json_extract(site.configuration, '$.policy.display.checkout_theme_id') = theme.theme_id) AS bound_site_count
-           FROM checkout_themes AS theme
-           ORDER BY theme.updated_at DESC, theme.theme_id ASC`,
-        )
-        .all() as unknown as ThemeRow[];
-      return rows.map((row) => mapTheme(connection, row));
+      // Group active sites once for the entire library, without loading image content.
+      const rows = connection.prepare(
+        `WITH bindings AS (
+           SELECT ${SITE_THEME} AS theme_id, COUNT(*) AS total
+             FROM sites WHERE deleted_at IS NULL GROUP BY theme_id
+         )
+         SELECT ${THEME_COLUMNS}, COALESCE(bindings.total, 0) AS bound_site_count
+           ${THEME_FROM}
+           LEFT JOIN bindings ON bindings.theme_id = theme.theme_id
+          GROUP BY theme.theme_id
+          ORDER BY theme.updated_at DESC, theme.theme_id ASC`,
+      ).all() as unknown as ThemeRow[];
+      return rows.map(mapTheme);
     });
   }
 
   get(themeId: string): CheckoutThemeSnapshot | null {
     checkoutThemeIdSchema.parse(themeId);
     return this.#database.read((connection) => {
-      if (!hasThemesTable(connection)) return null;
       const row = readThemeRow(connection, themeId);
-      return row ? mapTheme(connection, row) : null;
+      return row ? mapTheme(row) : null;
     });
   }
 
@@ -392,7 +382,7 @@ export class CheckoutThemeStore {
           now,
         );
 
-      if (parsed.clone_assets_from && hasAssetsTable(connection)) {
+      if (parsed.clone_assets_from) {
         const source = parsed.clone_assets_from;
         let inheritedId = source.inherit_theme_id;
         if (inheritedId === undefined && source.owner_type === "site") {
@@ -437,7 +427,7 @@ export class CheckoutThemeStore {
 
       const created = readThemeRow(connection, themeId);
       if (!created) throw new Error("created checkout theme missing");
-      return mapTheme(connection, created);
+      return mapTheme(created);
     });
   }
 
@@ -517,7 +507,7 @@ export class CheckoutThemeStore {
       const next = readThemeRow(connection, themeId);
       if (!next) throw new Error("updated checkout theme missing");
       return {
-        theme: mapTheme(connection, next),
+        theme: mapTheme(next),
         synced_site_count: 0,
       };
     });
@@ -580,7 +570,7 @@ export class CheckoutThemeStore {
       const next = readThemeRow(connection, themeId);
       if (!next) throw new Error("checkout theme missing after sync");
       return {
-        theme: mapTheme(connection, next),
+        theme: mapTheme(next),
         synced_site_count: syncedSiteCount,
       };
     });
@@ -690,11 +680,9 @@ export class CheckoutThemeStore {
         }
       }
 
-      if (hasAssetsTable(connection)) {
-        connection
-          .prepare("DELETE FROM checkout_assets WHERE owner_type = 'theme' AND owner_id = ?")
-          .run(themeId);
-      }
+      connection
+        .prepare("DELETE FROM checkout_assets WHERE owner_type = 'theme' AND owner_id = ?")
+        .run(themeId);
       connection
         .prepare("DELETE FROM checkout_themes WHERE theme_id = ? AND revision = ?")
         .run(themeId, parsed.revision);
@@ -754,18 +742,9 @@ export class CheckoutThemeStore {
     clientId: string,
     themeId: string | null | undefined,
   ): CheckoutAssetVersions {
-    return this.#database.read((connection) => {
-      if (!hasAssetsTable(connection)) return EMPTY_CHECKOUT_ASSET_VERSIONS;
-      const siteVersions = readAssetVersionsMap(connection, "site", clientId);
-      if (!themeId) return siteVersions;
-      const themeVersions = readAssetVersionsMap(connection, "theme", themeId);
-      return {
-        banner_version: siteVersions.banner_version ?? themeVersions.banner_version,
-        background_version:
-          siteVersions.background_version ?? themeVersions.background_version,
-        support_qr_version: siteVersions.support_qr_version,
-      };
-    });
+    return this.#database.read((connection) =>
+      readAssetVersionsMap(connection, "site", clientId, themeId),
+    );
   }
 
   getAsset(
@@ -777,7 +756,6 @@ export class CheckoutThemeStore {
     checkoutAssetOwnerIdSchema.parse(ownerId);
     checkoutAssetKindSchema.parse(kind);
     return this.#database.read((connection) => {
-      if (!hasAssetsTable(connection)) return null;
       const row = connection
         .prepare(
           `SELECT asset_id, owner_type, owner_id, asset_kind, mime_type, width, height, byte_size, sha256, content, updated_at
