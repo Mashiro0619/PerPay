@@ -1,17 +1,48 @@
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { archiveIdentityDigest } from "../database/archived-keys.ts";
+import { statementFor } from "../database/statement.ts";
 import { collectionCodeId } from "../shared/collection-code.ts";
 
-const archiveDigestConnections = new WeakSet<DatabaseSync>();
+const schemaVersion = statementFor("PRAGMA schema_version");
+const schemas = new WeakMap<DatabaseSync, ReturnType<typeof inspectSchema>>();
 
-function ensureArchiveDigestFunction(connection: DatabaseSync): void {
-  if (archiveDigestConnections.has(connection)) return;
-  connection.function(
-    "perpay_archive_identity_digest",
-    { deterministic: true, directOnly: true },
-    (value) => archiveIdentityDigest(value as string),
-  );
-  archiveDigestConnections.add(connection);
+function installIdentityFunctions(db: DatabaseSync) {
+  const members = new Map<string, { group: string; keys: string }>();
+  db.function("perpay_source_group", { directOnly: true }, key => members.get(String(key))?.group ?? key);
+  db.function("perpay_source_keys", { directOnly: true }, key => members.get(String(key))?.keys ?? JSON.stringify([key]));
+  db.function("perpay_archive_identity_digest", { deterministic: true, directOnly: true },
+    value => archiveIdentityDigest(value as string));
+  return members;
+}
+
+// Backup integrity checks and older standalone ledgers can lack some evidence.
+function inspectSchema(db: DatabaseSync, version: number, members?: ReturnType<typeof installIdentityFunctions>) {
+  const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all().map(row => row.name));
+  const columns = (table: "ledger_entries" | "ledger_conflicts") =>
+    new Set(db.prepare(`PRAGMA table_info(${table})`).all().map(row => row.name));
+  const conflicts = columns("ledger_conflicts");
+  const generations = tables.has("alipay_account_generations");
+  const linked = generations && tables.has("collection_profile_provider_accounts");
+  const archives = tables.has("archived_ledger_keys");
+  if (linked || archives) members ??= installIdentityFunctions(db);
+  return {
+    version,
+    members,
+    sources: linked && members ? { members, revision: "", rebound: false } : null,
+    generations,
+    archives,
+    entries: columns("ledger_entries"),
+    keyedConflicts: conflicts.has("provider_account_key") && conflicts.has("external_event_id"),
+  };
+}
+
+function identitySchema(db: DatabaseSync) {
+  const version = Number(schemaVersion(db).get()!.schema_version);
+  const previous = schemas.get(db);
+  if (previous?.version === version) return previous;
+  const schema = inspectSchema(db, version, previous?.members);
+  schemas.set(db, schema);
+  return schema;
 }
 
 // The set of sources allowed to fund an order stays within its local account.
@@ -20,11 +51,7 @@ export function accountGenerationKeysSql(
   connection: DatabaseSync,
   entryAlias: "entry" | "l" | "ledger_entries" | "profile_provider",
 ): string {
-  const hasAccounts =
-    connection
-      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'alipay_account_generations'")
-      .get() !== undefined;
-  return hasAccounts
+  return identitySchema(connection).generations
     ? `
     SELECT ${entryAlias}.provider_account_key
     UNION
@@ -39,38 +66,23 @@ export function accountGenerationKeysSql(
     : `SELECT ${entryAlias}.provider_account_key`;
 }
 
-interface PaymentSources {
-  revision: string;
-  readonly groups: Map<string, string>;
-  readonly members: Map<string, string>;
-  rebound: boolean;
-}
-
-const sourceIndexes = new WeakMap<DatabaseSync, PaymentSources>();
+const sourceRevision = statementFor(`
+  SELECT json_array(
+    (SELECT provider_account_key FROM alipay_account_generations ORDER BY rowid DESC LIMIT 1),
+    (SELECT profile_id FROM collection_profile_provider_accounts ORDER BY rowid DESC LIMIT 1)
+  ) AS revision
+`);
 
 // A provider key is local to one configuration. Build equivalence classes from
 // immutable bindings and the codes actually used for orders, never from a buyer,
 // an amount or the current (editable) account name. The external event ID is
 // still required for every comparison. This does not grant access to other sites.
-function paymentSources(db: DatabaseSync): PaymentSources | null {
-  if (!db.prepare(`SELECT 1 FROM sqlite_schema WHERE name = 'alipay_account_generations'
-    AND EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'collection_profile_provider_accounts')`).get()) return null;
-  let index = sourceIndexes.get(db);
-  if (!index) {
-    const groups = new Map<string, string>();
-    const members = new Map<string, string>();
-    index = { revision: "", groups, members, rebound: false };
-    sourceIndexes.set(db, index);
-    db.function("perpay_source_group", { directOnly: true }, key => groups.get(String(key)) ?? key);
-    db.function("perpay_source_keys", { directOnly: true }, key => members.get(String(key)) ?? JSON.stringify([key]));
-  }
-
+function paymentSources(db: DatabaseSync, schema = identitySchema(db)) {
+  const index = schema.sources;
+  if (!index) return null;
   // Both tables are append-only. Check the last immutable IDs, including after
   // a transaction rollback, instead of loading the configuration per receipt.
-  const { revision } = db.prepare(`SELECT json_array(
-    (SELECT provider_account_key FROM alipay_account_generations ORDER BY rowid DESC LIMIT 1),
-    (SELECT profile_id FROM collection_profile_provider_accounts ORDER BY rowid DESC LIMIT 1)
-  ) AS revision`).get() as { revision: string };
+  const revision = String(sourceRevision(db).get()!.revision);
   if (index.revision === revision) return index;
   const rows = db.prepare(`SELECT g.provider_account_key AS key, g.account_id AS account,
       b.provider_endpoint AS endpoint, b.external_account_id AS app, p.code_payload AS code
@@ -93,29 +105,32 @@ function paymentSources(db: DatabaseSync): PaymentSources | null {
     for (const id of identifiers) {
       const alias = `${endpoint}/${id}`;
       const previous = aliases.get(alias);
-      if (!previous) aliases.set(alias, key);
-      else if (root(key) !== root(previous)) parent.set(root(key), root(previous));
+      if (!previous) {
+        aliases.set(alias, key);
+      } else {
+        const current = root(key);
+        const first = root(previous);
+        if (current !== first) parent.set(current, first);
+      }
     }
   }
-  const sets = new Map<string, Set<string>>();
-  const accounts = new Map<string, string>();
+  const groups = new Map<string, { account: string; keys: Set<string> }>();
   index.rebound = false;
-  index.groups.clear();
   index.members.clear();
   for (const { key, account } of rows) {
     const group = root(key);
-    if (accounts.has(group) && accounts.get(group) !== account) index.rebound = true;
-    accounts.set(group, account);
-    if (!sets.has(group)) sets.set(group, new Set());
-    sets.get(group)!.add(key);
-  }
-  for (const [group, keys] of sets) {
-    if (keys.size === 1) continue;
-    const json = JSON.stringify([...keys]);
-    for (const key of keys) {
-      index.groups.set(key, group);
-      index.members.set(key, json);
+    const set = groups.get(group);
+    if (!set) {
+      groups.set(group, { account, keys: new Set([key]) });
+    } else {
+      if (set.account !== account) index.rebound = true;
+      set.keys.add(key);
     }
+  }
+  for (const [group, { keys }] of groups) {
+    if (keys.size === 1) continue;
+    const source = { group, keys: JSON.stringify([...keys]) };
+    for (const key of keys) index.members.set(key, source);
   }
   index.revision = revision;
   return index;
@@ -129,8 +144,8 @@ export function paymentGroupSql(db: DatabaseSync): string {
 }
 
 export function siblingProviderAccountKeys(db: DatabaseSync, key: string): readonly string[] {
-  const members = paymentSources(db)?.members.get(key);
-  return members ? JSON.parse(members) as string[] : [key];
+  const source = paymentSources(db)?.members.get(key);
+  return source ? JSON.parse(source.keys) as string[] : [key];
 }
 
 export function siblingProviderAccountKeysSql(
@@ -142,6 +157,22 @@ export function siblingProviderAccountKeysSql(
   return index.members.size
     ? `SELECT value FROM json_each(perpay_source_keys(${alias}.provider_account_key))`
     : `SELECT ${alias}.provider_account_key`;
+}
+
+function withArchive(
+  db: DatabaseSync,
+  entry: "entry" | "l" | "ledger_entries",
+  sources: string,
+  live: string,
+  condition: string,
+): string {
+  if (!identitySchema(db).archives) return live;
+  return `(${live} OR EXISTS (
+    SELECT 1 FROM archived_ledger_keys AS archived
+     WHERE archived.provider_account_key IN (${sources})
+       AND archived.external_event_digest = perpay_archive_identity_digest(${entry}.external_event_id)
+       AND ${condition}
+  ))`;
 }
 
 /**
@@ -168,18 +199,7 @@ export function settledPaymentIdentitySql(
        ${purpose === "automatic" ? "" : "AND identity_match.status = 'SETTLED'"}
        ${purpose === "integrity" ? "AND identity_match.payment_match_id != payment_match.payment_match_id" : ""}
   )`;
-  const hasArchives =
-    connection
-      .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'archived_ledger_keys'")
-      .get() !== undefined;
-  if (!hasArchives) return online;
-  ensureArchiveDigestFunction(connection);
-  return `(${online} OR EXISTS (
-    SELECT 1 FROM archived_ledger_keys AS archived_identity
-     WHERE archived_identity.provider_account_key IN (${sources})
-       AND archived_identity.external_event_digest = perpay_archive_identity_digest(${entryAlias}.external_event_id)
-       AND archived_identity.payment_settled = 1
-  ))`;
+  return withArchive(connection, entryAlias, sources, online, "archived.payment_settled = 1");
 }
 
 /**
@@ -194,117 +214,83 @@ export function openLedgerConflictIdentitySql(
   entryAlias: "entry" | "l" | "ledger_entries",
 ): string {
   const sources = siblingProviderAccountKeysSql(connection, entryAlias);
-  const columns = connection.prepare("PRAGMA table_info(ledger_entries)").all();
-  const siblingDisagreement = columns.some(column => column.name === "semantic_fingerprint")
-    ? `sibling_entry.semantic_fingerprint != ${entryAlias}.semantic_fingerprint
-           OR sibling_entry.amount_cents != ${entryAlias}.amount_cents
-           OR sibling_entry.direction != ${entryAlias}.direction
-           OR sibling_entry.currency != ${entryAlias}.currency`
-    : `sibling_entry.amount_cents != ${entryAlias}.amount_cents
-           OR sibling_entry.direction != ${entryAlias}.direction
-           OR sibling_entry.currency != ${entryAlias}.currency`;
+  const { entries, keyedConflicts } = identitySchema(connection);
+  const fields = ["amount_cents", "direction", "currency"];
+  if (entries.has("semantic_fingerprint")) fields.unshift("semantic_fingerprint");
+  const siblingDisagreement = fields
+    .map(field => `sibling_entry.${field} != ${entryAlias}.${field}`)
+    .join(" OR ");
   // Older builds normalized signed amounts to absolute cents. An isolated
   // rescan may be acknowledged, but the original negative credit stays invalid.
-  const negativeCredit = columns.some(column => column.name === "raw_event_id")
+  const negativeCredit = entries.has("raw_event_id")
     ? `OR (sibling_entry.direction = 'CREDIT' AND EXISTS (
         SELECT 1 FROM provider_raw_events AS raw
          WHERE raw.raw_event_id = sibling_entry.raw_event_id AND instr(raw.amount_text, '-') > 0
       ))`
     : "";
-  const conflictColumns = new Set(
-    (connection.prepare("PRAGMA table_info(ledger_conflicts)").all() as Array<{ name: string }>).map(
-      (column) => column.name,
-    ),
-  );
-  const keyedConflictCheck =
-    conflictColumns.has("provider_account_key") && conflictColumns.has("external_event_id")
-      ? `OR EXISTS (
-          SELECT 1
-            FROM ledger_conflicts AS keyed_conflict
-           WHERE keyed_conflict.provider_account_key IN (${sources})
-             AND keyed_conflict.external_event_id = ${entryAlias}.external_event_id
-             AND keyed_conflict.status = 'OPEN'
-        )`
-      : "";
-  const liveConflict = `(
-    EXISTS (
-      SELECT 1
-        FROM ledger_conflicts AS direct_conflict
-       WHERE direct_conflict.existing_ledger_entry_id = ${entryAlias}.ledger_entry_id
-         AND direct_conflict.status = 'OPEN'
-    )
-    OR (
-      ${entryAlias}.external_event_id != ''
-      AND (
-        EXISTS (
-          SELECT 1
-            FROM ledger_entries AS conflict_entry
-            JOIN ledger_conflicts AS conflict
-              ON conflict.existing_ledger_entry_id = conflict_entry.ledger_entry_id
-           WHERE conflict_entry.provider_account_key IN (${sources})
-             AND conflict_entry.external_event_id = ${entryAlias}.external_event_id
-             AND conflict.status = 'OPEN'
-        )
-        ${keyedConflictCheck}
-        OR EXISTS (
-          SELECT 1
-            FROM ledger_entries AS sibling_entry
-           WHERE sibling_entry.provider_account_key IN (${sources})
-             AND sibling_entry.external_event_id = ${entryAlias}.external_event_id
-             AND (
-               (sibling_entry.ledger_entry_id != ${entryAlias}.ledger_entry_id AND (${siblingDisagreement}))
-               ${negativeCredit}
-             )
-        )
-      )
-    )
+  const open = (entry: string) => `EXISTS (
+    SELECT 1 FROM ledger_conflicts
+     WHERE existing_ledger_entry_id = ${entry}.ledger_entry_id AND status = 'OPEN'
   )`;
-  const hasArchives =
-    connection
-      .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'archived_ledger_keys'")
-      .get() !== undefined;
-  if (!hasArchives) return liveConflict;
-  ensureArchiveDigestFunction(connection);
-  return `(${liveConflict} OR EXISTS (
-    SELECT 1
-      FROM archived_ledger_keys AS archived_conflict
-     WHERE archived_conflict.provider_account_key IN (${sources})
-       AND archived_conflict.external_event_digest = perpay_archive_identity_digest(${entryAlias}.external_event_id)
-       AND archived_conflict.semantic_fingerprint != ${entryAlias}.semantic_fingerprint
+  const keyedConflictCheck = keyedConflicts
+    ? `OR EXISTS (
+        SELECT 1 FROM ledger_conflicts AS keyed_conflict
+         WHERE keyed_conflict.provider_account_key IN (${sources})
+           AND keyed_conflict.external_event_id = ${entryAlias}.external_event_id
+           AND keyed_conflict.status = 'OPEN'
+      )`
+    : "";
+  const liveConflict = `(${open(entryAlias)} OR (
+    ${entryAlias}.external_event_id != '' AND (
+      EXISTS (
+        SELECT 1 FROM ledger_entries AS sibling_entry
+         WHERE sibling_entry.provider_account_key IN (${sources})
+           AND sibling_entry.external_event_id = ${entryAlias}.external_event_id
+           AND (
+             ${open("sibling_entry")}
+             OR (sibling_entry.ledger_entry_id != ${entryAlias}.ledger_entry_id AND (${siblingDisagreement}))
+             ${negativeCredit}
+           )
+      )
+      ${keyedConflictCheck}
+    )
   ))`;
+  return withArchive(connection, entryAlias, sources, liveConflict,
+    `archived.semantic_fingerprint != ${entryAlias}.semantic_fingerprint`);
 }
 
-type IdentityCheck = "manual" | "automatic" | "conflict";
-const checks = new WeakMap<DatabaseSync, {
-  readonly schema: number;
-  readonly grouped: boolean;
-  readonly statements: Partial<Record<IdentityCheck, StatementSync>>;
-}>();
-
-// The queries are large. Reuse their plans, never their results. Refresh the
-// source functions even when the SQL still has the same shape after a rebind.
-function identityCheck(db: DatabaseSync, check: IdentityCheck, entryId: string): boolean {
-  const schema = Number(db.prepare("PRAGMA schema_version").get()!.schema_version);
-  const grouped = Boolean(paymentSources(db)?.members.size);
-  let cache = checks.get(db);
-  if (!cache || cache.schema !== schema || cache.grouped !== grouped) {
-    cache = { schema, grouped, statements: {} };
-    checks.set(db, cache);
-  }
-  const statement = cache.statements[check] ??= db.prepare(
-    `SELECT 1 FROM ledger_entries AS entry WHERE entry.ledger_entry_id = ? AND ${
-      check === "conflict" ? openLedgerConflictIdentitySql(db, "entry") : settledPaymentIdentitySql(db, "entry", check)
-    }`,
-  );
-  return statement.get(entryId) !== undefined;
+// Reuse a plan only while its tables and source grouping have the same shape.
+// The registered functions must see new bindings and rolled-back links on every call.
+export function identityStatement(build: (db: DatabaseSync) => string) {
+  const plans = new WeakMap<ReturnType<typeof inspectSchema>, { grouped: boolean; statement: StatementSync }>();
+  return (db: DatabaseSync): StatementSync => {
+    const schema = identitySchema(db);
+    const grouped = Boolean(paymentSources(db, schema)?.members.size);
+    const cached = plans.get(schema);
+    if (cached?.grouped === grouped) return cached.statement;
+    const statement = db.prepare(build(db));
+    plans.set(schema, { grouped, statement });
+    return statement;
+  };
 }
+
+export function identityEntryCheck(condition: (db: DatabaseSync) => string) {
+  const query = identityStatement(db =>
+    `SELECT 1 FROM ledger_entries AS entry WHERE entry.ledger_entry_id = ? AND ${condition(db)}`);
+  return (db: DatabaseSync, entryId: string) => query(db).get(entryId) !== undefined;
+}
+
+const settled = {
+  manual: identityEntryCheck(db => settledPaymentIdentitySql(db, "entry")),
+  automatic: identityEntryCheck(db => settledPaymentIdentitySql(db, "entry", "automatic")),
+};
 
 export function hasSettledPaymentIdentity(
   connection: DatabaseSync,
   ledgerEntryId: string,
   purpose: "manual" | "automatic" = "manual",
 ): boolean {
-  return identityCheck(connection, purpose, ledgerEntryId);
+  return settled[purpose](connection, ledgerEntryId);
 }
 
 export interface PaymentHistory {
@@ -312,21 +298,23 @@ export interface PaymentHistory {
   previousRefundOrderIds: string[];
 }
 
+const historyRows = identityStatement(db => `
+  SELECT entry.ledger_entry_id AS id, m.order_id, mark.marked
+    FROM ledger_entries entry
+    JOIN ledger_entries copy ON copy.external_event_id = entry.external_event_id
+     AND copy.provider_account_key IN (${siblingProviderAccountKeysSql(db, "entry")})
+    JOIN payment_matches m ON m.ledger_entry_id = copy.ledger_entry_id
+    LEFT JOIN admin_refund_marks current ON current.order_id = m.order_id
+    LEFT JOIN admin_refund_mark_events mark ON mark.order_id = current.order_id AND mark.version = current.version
+   WHERE entry.ledger_entry_id IN (SELECT value FROM json_each(?))`);
+
 // Read the review context for a page in one query, including reversals that
 // were recorded against a different source copy of the same receipt.
 export function readPaymentHistories(db: DatabaseSync, ids: readonly string[]): Map<string, PaymentHistory> {
   const histories = new Map<string, PaymentHistory>();
   if (!ids.length) return histories;
   for (const id of ids) histories.set(id, { ledgerMatchCount: 0, previousRefundOrderIds: [] });
-  const rows = db.prepare(`
-    SELECT entry.ledger_entry_id AS id, m.order_id, mark.marked
-      FROM ledger_entries entry
-      JOIN ledger_entries copy ON copy.external_event_id = entry.external_event_id
-       AND copy.provider_account_key IN (${siblingProviderAccountKeysSql(db, "entry")})
-      JOIN payment_matches m ON m.ledger_entry_id = copy.ledger_entry_id
-      LEFT JOIN admin_refund_marks current ON current.order_id = m.order_id
-      LEFT JOIN admin_refund_mark_events mark ON mark.order_id = current.order_id AND mark.version = current.version
-     WHERE entry.ledger_entry_id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(ids));
+  const rows = historyRows(db).all(JSON.stringify(ids));
   for (const row of rows) {
     const history = histories.get(String(row.id))!;
     history.ledgerMatchCount++;
@@ -342,9 +330,4 @@ export function readPaymentHistory(db: DatabaseSync, id: string): PaymentHistory
   return readPaymentHistories(db, [id]).get(id)!;
 }
 
-export function hasOpenLedgerConflictIdentity(
-  connection: DatabaseSync,
-  ledgerEntryId: string,
-): boolean {
-  return identityCheck(connection, "conflict", ledgerEntryId);
-}
+export const hasOpenLedgerConflictIdentity = identityEntryCheck(db => openLedgerConflictIdentitySql(db, "entry"));

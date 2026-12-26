@@ -186,6 +186,19 @@ it("keeps distinct accounts, environments and unmapped historical sources isolat
         ('other-provider','https://openapi.alipay.com'),('sandbox-provider','https://openapi-sandbox.dl.alipaydev.com');`);
     assert.equal(hasSettledPaymentIdentity(db, "new"), true);
     for (const id of ["other-account", "sandbox", "unmapped"]) assert.equal(hasSettledPaymentIdentity(db, id), false, id);
+    db.exec(`ALTER TABLE provider_account_bindings ADD COLUMN external_account_id TEXT;
+      UPDATE provider_account_bindings SET external_account_id = provider_account_key;
+      CREATE TABLE collection_profiles(profile_id TEXT PRIMARY KEY, code_payload TEXT);
+      CREATE TABLE collection_profile_provider_accounts(profile_id TEXT PRIMARY KEY, provider_account_key TEXT);
+      INSERT INTO collection_profiles VALUES ('first','https://qr.alipay.com/common'),('second','http://qr.alipay.com/common?ref=1');
+      INSERT INTO collection_profile_provider_accounts VALUES ('first','old-provider');`);
+    assert.equal(hasSettledPaymentIdentity(db, "other-account"), false);
+    db.exec("SAVEPOINT bind_code; INSERT INTO collection_profile_provider_accounts VALUES ('second','other-provider')");
+    assert.equal(hasSettledPaymentIdentity(db, "other-account"), true);
+    db.exec("ROLLBACK TO bind_code; RELEASE bind_code");
+    assert.equal(hasSettledPaymentIdentity(db, "other-account"), false);
+    assert.equal(hasSettledPaymentIdentity(db, "new"), true);
+
     db.exec("UPDATE payment_matches SET status='REVERSED'");
     assert.equal(hasSettledPaymentIdentity(db, "new"), false);
   } finally { db.close(); }

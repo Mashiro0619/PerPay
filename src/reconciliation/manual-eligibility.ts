@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { MAX_RECEIVED_AMOUNT_CENTS } from "../shared/order-amount.ts";
-import { accountGenerationKeysSql, openLedgerConflictIdentitySql, settledPaymentIdentitySql } from "./payment-identity.ts";
+import { accountGenerationKeysSql, identityEntryCheck, openLedgerConflictIdentitySql, settledPaymentIdentitySql } from "./payment-identity.ts";
 
 /** One receipt rule for detail actions, both candidate directions and the final write. */
 export function manualLedgerEligibilitySql(db: DatabaseSync, entry: "entry" | "l"): string {
@@ -11,10 +11,7 @@ export function manualLedgerEligibilitySql(db: DatabaseSync, entry: "entry" | "l
     AND NOT ${openLedgerConflictIdentitySql(db, entry)})`;
 }
 
-export function manualLedgerBlocked(db: DatabaseSync, ledgerEntryId: string): boolean {
-  return db.prepare(`SELECT 1 FROM ledger_entries AS entry
-    WHERE entry.ledger_entry_id = ? AND NOT ${manualLedgerEligibilitySql(db, "entry")}`).get(ledgerEntryId) !== undefined;
-}
+export const manualLedgerBlocked = identityEntryCheck(db => `NOT ${manualLedgerEligibilitySql(db, "entry")}`);
 
 /** Manual review may cross application generations of the same account and gateway. */
 export function manualProviderAccountEligibilitySql(
