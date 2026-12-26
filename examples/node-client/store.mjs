@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
-import { DemoError, UUID, eventReceipt, validateSnapshot, validateSiteId } from './perpay.mjs';
+import { DemoError, UUID, eventReceipt, validatePage, validateSnapshot, validateSiteId } from './perpay.mjs';
 
 const recoveryWarning = '恢复后未找到原收款确认，请人工核对。';
 const reviewWarning = '请手动查单，核实前请勿发货或重复付款。';
@@ -239,9 +239,9 @@ export class DemoStore {
     });
   }
   receivePage({ data, page }, expectedCursor, anchor = null) {
-    if (this.protocol !== 'native' || !Array.isArray(data) || !page?.next_cursor || typeof page.has_more !== 'boolean') {
-      throw new DemoError(502, '补拉结果不完整。');
-    }
+    if (this.protocol !== 'native') throw new DemoError(502, '只有原生订单支持补拉。');
+    validatePage(data, page, true);
+    if (page.has_more && page.next_cursor === expectedCursor) throw new DemoError(502, '补拉进度未前进，请核对服务端响应。');
     return this.transaction(() => {
       if (this.cursor() !== expectedCursor) throw new DemoError(409, '另一轮补拉已完成，请重试。');
       const recovery = this.recovery();

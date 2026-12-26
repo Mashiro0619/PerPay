@@ -69,6 +69,15 @@ export async function responseBytes(response, maximum = 256 * 1024) {
   }
   return Buffer.concat(chunks);
 }
+export function validatePage(items, page, events) {
+  const { has_more: more, next_cursor: cursor } = page ?? {};
+  const validCursor = typeof cursor === 'string' && /^[A-Za-z0-9_-]{1,512}$/.test(cursor);
+  // The last order page ends the list. An event page always has a resume point.
+  if (!Array.isArray(items) || typeof more !== 'boolean' || (more && !items.length) ||
+      (events || more ? !validCursor : cursor !== null)) {
+    throw new DemoError(502, 'PerPay 返回的分页信息无效。');
+  }
+}
 export class PerPayClient {
   constructor({ url, secret, clientId, keyId, siteId, fetchImpl = fetch, timeout = 10000 }) {
     this.clientId = validateClientId(clientId);
@@ -105,14 +114,16 @@ export class PerPayClient {
           fields: payload?.error?.fields,
         });
       }
-      if (!payload?.data || typeof payload.data !== 'object') throw new DemoError(502, 'PerPay 返回的数据格式不正确。');
+      const resource = target.split('?', 1)[0];
+      const events = resource === '/api/v2/events';
+      const list = events || (method === 'GET' && resource === '/api/v2/orders');
+      if (!payload?.data || typeof payload.data !== 'object' || Array.isArray(payload.data) !== list) {
+        throw new DemoError(502, 'PerPay 返回的数据格式不正确。');
+      }
       const items = Array.isArray(payload.data) ? payload.data : [payload.data];
       if (items.some(item => item?.site_id !== this.siteId)) throw new DemoError(502, 'PerPay 返回了其他网站的数据。');
-      if (Array.isArray(payload.data)) {
-        if (typeof payload.page?.has_more !== 'boolean' ||
-            ((payload.page.has_more || target.startsWith('/api/v2/events')) && !payload.page.next_cursor)) {
-          throw new DemoError(502, 'PerPay 返回的分页信息无效。');
-        }
+      if (list) {
+        validatePage(items, payload.page, events);
         return { data: payload.data, page: payload.page };
       }
       return payload.data;
