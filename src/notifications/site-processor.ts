@@ -19,6 +19,15 @@ export interface SiteRetryWebhookInput {
   readonly recordAudit?: boolean | undefined;
 }
 
+export interface PreparedWebhookRetry {
+  readonly delivery: WebhookDelivery;
+  readonly siteId: string;
+  readonly execute: (signal?: AbortSignal) => Promise<WebhookProcessResult>;
+}
+
+type DeferredRetry = Omit<PreparedWebhookRetry, "execute"> & { readonly execute: null };
+type ClaimRetry = WebhookStore["claimDeliveryForRetry"];
+
 export interface WebhookDiagnosticInput {
   siteId: string;
   revision: number;
@@ -147,14 +156,13 @@ export class SiteWebhookProcessor {
     });
   }
 
+  retryDelivery(input: SiteRetryWebhookInput, claimRetry?: ClaimRetry): PreparedWebhookRetry;
+  retryDelivery(input: SiteRetryWebhookInput, claimRetry: ClaimRetry, reserved: ReadonlySet<string>): PreparedWebhookRetry | DeferredRetry;
   retryDelivery(
     input: SiteRetryWebhookInput,
-    claimRetry: WebhookStore["claimDeliveryForRetry"] = candidate => this.#webhooks.claimDeliveryForRetry(candidate),
-  ): {
-    readonly delivery: WebhookDelivery;
-    readonly siteId: string;
-    readonly execute: (signal?: AbortSignal) => Promise<WebhookProcessResult>;
-  } {
+    claimRetry: ClaimRetry = candidate => this.#webhooks.claimDeliveryForRetry(candidate),
+    reserved?: ReadonlySet<string>,
+  ): PreparedWebhookRetry | DeferredRetry {
     const now = this.#clock();
     const detail = this.#webhooks.delivery(input.deliveryId);
     if (!detail || (input.expectedClientId && detail.target.apiClientId !== input.expectedClientId)) {
@@ -190,9 +198,11 @@ export class SiteWebhookProcessor {
       secretFingerprint,
       ...(epayCredentials ? { epayCredentials } : {}),
     };
-    if (!site || !origin) {
-      this.#webhooks.inspectRetryEligibility(claimInput);
-      throw new WebhookStoreError("webhook_disabled", "通知功能未启用");
+    // Inspect a deferred item now, then reload its credentials and claim it when a slot opens.
+    if (!site || !origin || (reserved && !this.canDispatch(clientId, reserved))) {
+      const delivery = this.#webhooks.inspectRetryEligibility(claimInput);
+      if (!site || !origin) throw new WebhookStoreError("webhook_disabled", "通知功能未启用");
+      return { delivery, siteId: clientId, execute: null };
     }
     const service = this.#serviceForSite(site, origin, secret, epayCredentials);
     if (!this.canDispatch(clientId)) throw new WebhookStoreError("webhook_unavailable", "通知正在发送，请稍后重试");
@@ -202,47 +212,6 @@ export class SiteWebhookProcessor {
       siteId: clientId,
       execute: (signal?: AbortSignal) => this.#dispatch(clientId, () => service.deliverClaimed(claimed, signal)),
     };
-  }
-
-  inspectRetryEligibility(input: SiteRetryWebhookInput): {
-    readonly delivery: WebhookDelivery;
-    readonly siteId: string;
-  } {
-    const now = this.#clock();
-    const detail = this.#webhooks.delivery(input.deliveryId);
-    if (!detail || (input.expectedClientId && detail.target.apiClientId !== input.expectedClientId)) {
-      this.#webhooks.inspectRetryEligibility({
-        ...input,
-        activeAllowedOrigin: null,
-        now,
-        maximumAttempts: 1,
-      });
-      throw new Error("unreachable");
-    }
-    const clientId = detail.target.apiClientId;
-    const site = this.#sites.get(clientId);
-    const origin = site?.configuration.notifications_enabled
-      ? site.configuration.notification_origin
-      : null;
-    const secret = site ? this.#sites.notificationSecret(clientId) : null;
-    const epayCredentials = site ? this.#epay?.credentialsForSite(clientId) : undefined;
-    const policy = site?.configuration.policy.notification_delivery;
-    const secretFingerprint = secret
-      ? webhookSigningKeyFingerprint(secret)
-      : "";
-    const delivery = this.#webhooks.inspectRetryEligibility({
-      ...input,
-      activeAllowedOrigin: origin,
-      now,
-      maximumAttempts: policy?.maximum_attempts ?? 1,
-      ...(site ? { siteRevision: site.revision } : {}),
-      secretFingerprint,
-      ...(epayCredentials ? { epayCredentials } : {}),
-    });
-    if (!site || !origin) {
-      throw new WebhookStoreError("webhook_disabled", "通知功能未启用");
-    }
-    return { delivery, siteId: clientId };
   }
 
   #serviceForSite(

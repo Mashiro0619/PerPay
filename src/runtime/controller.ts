@@ -1,5 +1,7 @@
 import type { EpayStore } from "../epay/store.ts";
-import { SiteWebhookProcessor, type SiteRetryWebhookInput, type WebhookDiagnosticInput } from "../notifications/site-processor.ts";
+import {
+  SiteWebhookProcessor, type PreparedWebhookRetry, type SiteRetryWebhookInput, type WebhookDiagnosticInput,
+} from "../notifications/site-processor.ts";
 import type { AlipayAccountSnapshot } from "../alipay-accounts/model.ts";
 import type { SiteStore } from "../sites/store.ts";
 import { CheckoutVerifier } from "./checkout-verification.ts";
@@ -88,10 +90,21 @@ function workerHealth(worker: ReconciliationWorker | null): RevisionedReconcilia
 
 const MAX_QUEUED_MANUAL_WEBHOOK_RETRIES = 200;
 
-interface PreparedManualWebhookRetry {
-  readonly delivery: WebhookDelivery;
-  readonly siteId: string;
-  readonly execute: () => Promise<unknown>;
+type QueuedRetry = SiteRetryWebhookInput & { siteId: string };
+
+interface WebhookWorker {
+  readonly scheduler: WebhookScheduler;
+  readonly service: SiteWebhookProcessor;
+  readonly abort: AbortController;
+  readonly tasks: Set<Promise<unknown>>;
+  readonly inFlight: Set<string>;
+  readonly queue: Map<string, QueuedRetry>;
+}
+
+function assertNotRetrying(worker: WebhookWorker, deliveryId: string) {
+  if (worker.inFlight.has(deliveryId) || worker.queue.has(deliveryId)) {
+    throw new WebhookStoreError("webhook_delivery_state_conflict", "该通知已在重试队列中");
+  }
 }
 
 export interface SiteBatchRetryWebhookInput {
@@ -112,14 +125,7 @@ export class RuntimeController {
   readonly #accountTransitions = new Set<string>();
   readonly #pausedAccountHealth = new Map<string, RevisionedLedgerHealth>();
   #reconciliationWorker: ReconciliationWorker | null = null;
-  #webhookScheduler: WebhookScheduler | null = null;
-  #webhookService: SiteWebhookProcessor | null = null;
-  #webhookRetryAbort: AbortController | null = null;
-  readonly #webhookRetries = new Set<Promise<unknown>>();
-  readonly #webhookTests = new Set<Promise<unknown>>();
-  readonly #inFlightWebhookRetryIds = new Set<string>();
-  readonly #queuedWebhookRetryIds = new Set<string>();
-  readonly #webhookRetryQueue: Array<SiteRetryWebhookInput & { siteId: string }> = [];
+  #webhook: WebhookWorker | null = null;
   #snapshot: InstanceRuntimeSettingsSnapshot | null = null;
   #pausedReconciliationHealth: RevisionedReconciliationHealth | null = null;
   #started = false;
@@ -305,7 +311,7 @@ export class RuntimeController {
   }
 
   webhookHealth(): WebhookSchedulerHealth {
-    if (this.#webhookScheduler) return this.#webhookScheduler.health();
+    if (this.#webhook) return this.#webhook.scheduler.health();
     const counts = this.#services.webhooks.counts();
     return Object.freeze({
       ...disabledWebhookHealth,
@@ -336,96 +342,71 @@ export class RuntimeController {
   }
 
   async triggerWebhook(reason: string): Promise<void> {
-    await this.#webhookScheduler?.trigger(reason);
+    await this.#webhook?.scheduler.trigger(reason);
+  }
+
+  #activeWebhook(): WebhookWorker {
+    if (this.#stopped || this.#transitioning || !this.#webhook) {
+      throw new WebhookStoreError("webhook_unavailable", "通知投递服务未运行");
+    }
+    return this.#webhook;
   }
 
   async testSiteWebhook(input: WebhookDiagnosticInput) {
-    if (this.#stopped || this.#transitioning || !this.#webhookService || !this.#webhookRetryAbort) {
-      throw new WebhookStoreError("webhook_unavailable", "通知投递服务未运行");
-    }
-    const test = this.#webhookService.testWebhook({
-      ...input, signal: AbortSignal.any([input.signal, this.#webhookRetryAbort.signal]),
-    });
-    this.#webhookTests.add(test);
-    try {
-      return await test;
-    } finally {
-      this.#webhookTests.delete(test);
-    }
+    const { service, abort, tasks } = this.#activeWebhook();
+    const test = service.testWebhook({ ...input, signal: AbortSignal.any([input.signal, abort.signal]) });
+    tasks.add(test);
+    try { return await test; }
+    finally { tasks.delete(test); }
   }
 
   retryWebhookDelivery(input: SiteRetryWebhookInput): WebhookDelivery {
-    if (this.#stopped || this.#transitioning || !this.#webhookService || !this.#webhookRetryAbort) {
-      throw new WebhookStoreError("webhook_unavailable", "通知投递服务未运行");
-    }
-    if (this.#inFlightWebhookRetryIds.has(input.deliveryId) || this.#queuedWebhookRetryIds.has(input.deliveryId)) {
-      throw new WebhookStoreError("webhook_delivery_state_conflict", "该通知已在重试队列中");
-    }
-    return this.#startManualWebhookRetry(input);
+    const worker = this.#activeWebhook();
+    assertNotRetrying(worker, input.deliveryId);
+    const retry = worker.service.retryDelivery(input);
+    this.#launchManualWebhookRetry(worker, retry);
+    return retry.delivery;
   }
 
   retryWebhookDeliveriesBatch(input: SiteBatchRetryWebhookInput): WebhookBatchRetryResult {
-    if (this.#stopped || this.#transitioning || !this.#webhookService || !this.#webhookRetryAbort) {
-      throw new WebhookStoreError("webhook_unavailable", "通知投递服务未运行");
-    }
+    const worker = this.#activeWebhook();
     const { deliveryIds, ...context } = input;
-    const preparedRetries: PreparedManualWebhookRetry[] = [];
-    const queuedRetries: Array<SiteRetryWebhookInput & { siteId: string }> = [];
+    const prepared: PreparedWebhookRetry[] = [];
+    const queued: QueuedRetry[] = [];
     const reserved = new Set<string>();
-    const service = this.#webhookService;
 
     const result = this.#services.webhooks.acceptBatchRetry({ ...context, now: safeNow(this.#clock()) }, claim => {
       const items: WebhookBatchRetryItemResult[] = [];
       const siteIds = new Set<string>();
       for (const deliveryId of new Set(deliveryIds)) {
-        if (this.#inFlightWebhookRetryIds.has(deliveryId) || this.#queuedWebhookRetryIds.has(deliveryId)) {
-          items.push({
-            deliveryId,
-            outcome: "skipped",
-            delivery: null,
-            code: "webhook_delivery_state_conflict",
-            message: "该通知已在重试队列中",
-          });
-          continue;
-        }
-
-        const itemInput: SiteRetryWebhookInput = { ...context, deliveryId, recordAudit: false };
         try {
-          const inspected = service.inspectRetryEligibility(itemInput);
-          const siteId = inspected.siteId;
-          const startImmediately = service.canDispatch(siteId, reserved);
-          if (!startImmediately && this.#webhookRetryQueue.length + queuedRetries.length >= MAX_QUEUED_MANUAL_WEBHOOK_RETRIES) {
-            throw new WebhookStoreError("webhook_unavailable", "批量重试队列已满，请稍后再试");
-          }
-          const prepared = startImmediately ? this.#prepareManualWebhookRetry(itemInput, claim) : null;
-          if (prepared) {
-            reserved.add(siteId);
-            preparedRetries.push(prepared);
+          assertNotRetrying(worker, deliveryId);
+          const request = { ...context, deliveryId, recordAudit: false };
+          const retry = worker.service.retryDelivery(request, claim, reserved);
+          if (retry.execute) {
+            reserved.add(retry.siteId);
+            prepared.push(retry);
           } else {
-            queuedRetries.push({ ...itemInput, siteId });
+            if (worker.queue.size + queued.length >= MAX_QUEUED_MANUAL_WEBHOOK_RETRIES) {
+              throw new WebhookStoreError("webhook_unavailable", "批量重试队列已满，请稍后再试");
+            }
+            queued.push({ ...request, siteId: retry.siteId });
           }
-          siteIds.add(siteId);
-          const delivery = prepared?.delivery ?? inspected.delivery;
+          siteIds.add(retry.siteId);
           items.push({
             deliveryId,
-            outcome: startImmediately ? "started" : "queued",
-            delivery,
+            outcome: retry.execute ? "started" : "queued",
+            delivery: retry.delivery,
             code: null,
             message: null,
           });
         } catch (error) {
           if (!(error instanceof WebhookStoreError || error instanceof AdminOperationError)) throw error;
-          items.push({
-            deliveryId,
-            outcome: "skipped",
-            delivery: null,
-            code: error.code,
-            message: error.message,
-          });
+          items.push({ deliveryId, outcome: "skipped", delivery: null, code: error.code, message: error.message });
         }
       }
-      const startedCount = preparedRetries.length;
-      const queuedCount = queuedRetries.length;
+      const startedCount = prepared.length;
+      const queuedCount = queued.length;
       const acceptedCount = startedCount + queuedCount;
       return {
         result: { acceptedCount, startedCount, queuedCount, skippedCount: items.length - acceptedCount, items },
@@ -433,71 +414,40 @@ export class RuntimeController {
       };
     });
 
-    // Publish the in-memory queue and launch delivery only after the claims and audit commit.
-    for (const queued of queuedRetries) {
-      this.#webhookRetryQueue.push(queued);
-      this.#queuedWebhookRetryIds.add(queued.deliveryId);
-    }
-    for (const prepared of preparedRetries) this.#launchManualWebhookRetry(prepared);
+    // Publish only after the transaction commits. Queued requests retain no credentials.
+    for (const request of queued) worker.queue.set(request.deliveryId, request);
+    for (const retry of prepared) this.#launchManualWebhookRetry(worker, retry);
     this.#drainManualWebhookRetryQueue();
     return result;
   }
 
-  #startManualWebhookRetry(input: SiteRetryWebhookInput): WebhookDelivery {
-    const prepared = this.#prepareManualWebhookRetry(input);
-
-    this.#launchManualWebhookRetry(prepared);
-    return prepared.delivery;
-  }
-
-  #prepareManualWebhookRetry(
-    input: SiteRetryWebhookInput,
-    claim: WebhookStore["claimDeliveryForRetry"] = candidate => this.#services.webhooks.claimDeliveryForRetry(candidate),
-  ): PreparedManualWebhookRetry {
-    if (this.#stopped || this.#transitioning || !this.#webhookService || !this.#webhookRetryAbort) {
-      throw new WebhookStoreError("webhook_unavailable", "通知投递服务未运行");
-    }
-    const signal = this.#webhookRetryAbort.signal;
-    const { delivery, siteId, execute } = this.#webhookService.retryDelivery(input, claim);
-    return { delivery, siteId, execute: () => execute(signal) };
-  }
-
-  #launchManualWebhookRetry(retry: PreparedManualWebhookRetry): void {
-    const deliveryId = retry.delivery.deliveryId;
-    this.#inFlightWebhookRetryIds.add(deliveryId);
-    const task = retry.execute()
+  #launchManualWebhookRetry(worker: WebhookWorker, retry: PreparedWebhookRetry): void {
+    const { deliveryId } = retry.delivery;
+    worker.inFlight.add(deliveryId);
+    const task = retry.execute(worker.abort.signal)
       .catch((error: unknown) => {
         this.#logError("webhook_manual_retry_failed", error, { delivery_id: deliveryId });
       })
       .finally(() => {
-        this.#webhookRetries.delete(task);
-        this.#inFlightWebhookRetryIds.delete(deliveryId);
+        worker.tasks.delete(task);
+        worker.inFlight.delete(deliveryId);
         this.#drainManualWebhookRetryQueue();
       });
-    this.#webhookRetries.add(task);
+    worker.tasks.add(task);
   }
 
-
   #drainManualWebhookRetryQueue(): void {
-    while (
-      !this.#stopped &&
-      !this.#transitioning &&
-      this.#webhookService !== null &&
-      this.#webhookRetryAbort !== null &&
-      this.#webhookRetryQueue.length > 0
-    ) {
-      const service = this.#webhookService;
-      const index = this.#webhookRetryQueue.findIndex(item => service.canDispatch(item.siteId));
-      if (index < 0) break;
-      const [next] = this.#webhookRetryQueue.splice(index, 1);
-      if (!next) break;
-      this.#queuedWebhookRetryIds.delete(next.deliveryId);
-      if (this.#inFlightWebhookRetryIds.has(next.deliveryId)) continue;
+    const worker = this.#webhook;
+    if (!worker) return;
+    for (const [deliveryId, request] of worker.queue) {
+      if (this.#stopped || this.#transitioning) return;
+      if (!worker.service.canDispatch(request.siteId)) continue;
+      worker.queue.delete(deliveryId);
       try {
-        this.#startManualWebhookRetry(next);
+        this.retryWebhookDelivery(request);
       } catch (error) {
         if (error instanceof WebhookStoreError || error instanceof AdminOperationError) continue;
-        this.#logError("webhook_manual_retry_failed", error, { delivery_id: next.deliveryId });
+        this.#logError("webhook_manual_retry_failed", error, { delivery_id: deliveryId });
       }
     }
   }
@@ -610,7 +560,7 @@ export class RuntimeController {
         scheduler.start();
       }
       if (!previous) await this.#stopWebhookScheduler();
-      if (!this.#webhookScheduler) await this.#installWebhookScheduler();
+      if (!this.#webhook) await this.#installWebhookScheduler();
       // Paused snapshots belong to the stopped workers; resumed guards must read
       // the new workers' actual scan and reconciliation progress.
       this.#pausedReconciliationHealth = null;
@@ -674,36 +624,12 @@ export class RuntimeController {
   }
 
   async #stopWebhookScheduler(): Promise<void> {
-    const webhook = this.#webhookScheduler;
-    const abort = this.#webhookRetryAbort;
-    const retries = [...this.#webhookRetries, ...this.#webhookTests];
-    this.#webhookScheduler = null;
-    this.#webhookService = null;
-    this.#webhookRetryAbort = null;
-    this.#webhookRetryQueue.length = 0;
-    this.#queuedWebhookRetryIds.clear();
-    abort?.abort();
-    await Promise.allSettled([webhook?.stop() ?? Promise.resolve(), ...retries]);
-    this.#inFlightWebhookRetryIds.clear();
-  }
-
-  async #installWebhookScheduler(): Promise<void> {
-    if (!this.#started || this.#stopped) return;
-    const { scheduler: webhook, service } = this.#createWebhookScheduler();
-    this.#webhookScheduler = webhook;
-    this.#webhookService = service;
-    this.#webhookRetryAbort = new AbortController();
-    try {
-      void webhook.start().catch((error: unknown) => {
-        this.#logError("webhook_scheduler_startup_failed", error);
-      });
-    } catch (error) {
-      this.#webhookScheduler = null;
-      this.#webhookService = null;
-      this.#webhookRetryAbort = null;
-      await webhook.stop().catch(() => undefined);
-      throw error;
-    }
+    const worker = this.#webhook;
+    if (!worker) return;
+    this.#webhook = null;
+    worker.queue.clear();
+    worker.abort.abort();
+    await Promise.allSettled([worker.scheduler.stop(), ...worker.tasks]);
   }
 
   #createLedgerScheduler(account: AlipayAccountSnapshot): LedgerIngestScheduler {
@@ -835,10 +761,8 @@ export class RuntimeController {
     });
   }
 
-  #createWebhookScheduler(): {
-    readonly scheduler: WebhookScheduler;
-    readonly service: SiteWebhookProcessor;
-  } {
+  async #installWebhookScheduler(): Promise<void> {
+    if (!this.#started || this.#stopped) return;
     const service = new SiteWebhookProcessor({
       onAvailable: () => this.#drainManualWebhookRetryQueue(),
       sites: this.#services.sites,
@@ -869,7 +793,17 @@ export class RuntimeController {
       },
       onUnexpectedError: (error) => this.#logError("webhook_scheduler_failed", error),
     });
-    return { scheduler, service };
+    this.#webhook = {
+      service, scheduler, abort: new AbortController(),
+      tasks: new Set(), inFlight: new Set(), queue: new Map(),
+    };
+    try {
+      void scheduler.start().catch(error => this.#logError("webhook_scheduler_startup_failed", error));
+    } catch (error) {
+      this.#webhook = null;
+      await scheduler.stop().catch(() => undefined);
+      throw error;
+    }
   }
 
   #logError(event: string, error: unknown, details: Readonly<Record<string, unknown>> = {}): void {
