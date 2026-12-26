@@ -21,7 +21,6 @@ import {
 import { cn } from "cn";
 import {
   ApiError,
-  refreshOperationalData,
   type AdminOrderDetail,
   type OrderWebhookDeliveryDetail,
 } from "@/api/client";
@@ -73,6 +72,7 @@ import {
   preciseDateTime,
   signedMoneyDelta,
 } from "@/lib/format";
+import { runDetailAction, useReminderAction } from "@/lib/detail-actions";
 import { useOperationKey } from "@/lib/idempotency";
 import {
   CHECKOUT_STATUS_META,
@@ -95,10 +95,8 @@ import {
   closeOrder,
   fetchOrderDeliveries,
   fetchOrderDetail,
-  ignoreAllWorkItems,
   orderCheckoutRedirectUrl,
   redeliverWebhook,
-  restoreWorkItem,
   retryWebhook,
   setOrderRefundMark,
   submitReverseMatch,
@@ -174,7 +172,11 @@ export function OrderDetailView({
   const [redeliverId, setRedeliverId] = useState<string | null>(null);
   const [redelivering, setRedelivering] = useState(false);
   const [retryingId, setRetryingId] = useState<string | null>(null);
-  const [reminderBusyId, setReminderBusyId] = useState<string | null>(null);
+  const [reminderBusyId, changeReminder] = useReminderAction(getOpKey, siteId, "FINANCIAL_EXCEPTION", {
+    ignored: "已忽略此异常提醒",
+    restored: "已恢复异常提醒",
+    failure: "更新提醒状态失败",
+  });
   const [jsonOpen, setJsonOpen] = useState(false);
   const [noteExpanded, setNoteExpanded] = useState(false);
 
@@ -365,11 +367,10 @@ export function OrderDetailView({
     },
   ] as const;
 
-  const handleClose = async (reason: string) => {
+  const handleClose = (reason: string) => {
     if (staleOrder) return;
     const targetOrderId = order.order_id;
-    setClosing(true);
-    try {
+    return runDetailAction(setClosing, "关闭失败", async () => {
       const opId = getOpKey({ kind: "close", orderId: targetOrderId, reason });
       await closeOrder(siteId, targetOrderId, {
         operation_id: opId,
@@ -378,22 +379,12 @@ export function OrderDetailView({
       toast.add({ title: "收银台已关闭", type: "success" });
       setCloseOpen(false);
       getOpKey.reset();
-      await refreshOperationalData();
-    } catch (err) {
-      toast.add({
-        title: "关闭失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setClosing(false);
-    }
+    });
   };
 
-  const handleReverse = async (reason: string) => {
+  const handleReverse = (reason: string) => {
     if (staleOrder || !reverseMatchId) return;
-    setReversing(true);
-    try {
+    return runDetailAction(setReversing, "撤销失败", async () => {
       const opId = getOpKey({ kind: "reverse", reverseMatchId, reason });
       await submitReverseMatch(siteId, reverseMatchId, {
         financial_operation_id: opId,
@@ -402,16 +393,7 @@ export function OrderDetailView({
       toast.add({ title: "已撤销收款关联", type: "success" });
       setReverseMatchId(null);
       getOpKey.reset();
-      await refreshOperationalData();
-    } catch (err) {
-      toast.add({
-        title: "撤销失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setReversing(false);
-    }
+    });
   };
 
   const openRefundDialog = () => {
@@ -423,11 +405,11 @@ export function OrderDetailView({
       match: refundMatch,
     });
     // Opening from "标记已退款" on an unmarked order defaults the switch ON so saving actually marks it.
-    setRefundMarked(order.refund_mark.marked || true);
+    setRefundMarked(true);
     setRefundNote(order.refund_mark.note ?? "");
   };
 
-  const handleSaveRefundMark = async () => {
+  const handleSaveRefundMark = () => {
     if (staleOrder || !refundTarget || refundChanged) return;
     const payload = {
       version: refundTarget.markVersion,
@@ -436,8 +418,7 @@ export function OrderDetailView({
       marked: refundMarked,
       ...(refundNote.trim() ? { note: refundNote.trim() } : {}),
     };
-    setRefundSaving(true);
-    try {
+    return runDetailAction(setRefundSaving, "更新退款标记失败", async () => {
       await setOrderRefundMark(siteId, refundTarget.orderId, {
         operation_id: getOpKey({ kind: "refund-mark", orderId: refundTarget.orderId, ...payload }),
         ...payload,
@@ -445,61 +426,33 @@ export function OrderDetailView({
       toast.add({ title: refundMarked ? "已标记为已退款" : "已取消退款标记", type: "success" });
       setRefundTarget(null);
       getOpKey.reset();
-      await refreshOperationalData();
-    } catch (err) {
-      if (err instanceof ApiError && err.code === "refund_mark_version_conflict") {
+    }, (error) => {
+      if (error instanceof ApiError && error.code === "refund_mark_version_conflict") {
         void detailQuery.refetch();
       }
-      toast.add({
-        title: "更新退款标记失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setRefundSaving(false);
-    }
+    });
   };
 
-  const handleRetry = async (deliveryId: string) => {
+  const handleRetry = (deliveryId: string) => {
     if (staleDeliveries) return;
-    setRetryingId(deliveryId);
-    try {
+    return runDetailAction((busy) => setRetryingId(busy ? deliveryId : null), "重试失败", async () => {
       await retryWebhook(siteId, deliveryId);
       toast.add({ title: "已安排立即重试通知", type: "success" });
-      await refreshOperationalData();
-    } catch (err) {
-      toast.add({
-        title: "重试失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setRetryingId(null);
-    }
+    });
   };
 
   const redeliveryTarget = deliveries.find((item) => item.delivery.delivery_id === redeliverId);
   const canConfirmRedelivery = !staleDeliveries && !!redeliveryTarget &&
     canRedeliverWebhook(redeliveryTarget, redeliveryTarget.delivery.status);
-  const handleRedeliver = async (reason: string) => {
+  const handleRedeliver = (reason: string) => {
     if (!canConfirmRedelivery || !redeliverId) return;
-    setRedelivering(true);
-    try {
+    return runDetailAction(setRedelivering, "补发失败", async () => {
       const opId = getOpKey({ kind: "redeliver", redeliverId, reason });
       await redeliverWebhook(siteId, redeliverId, { redelivery_id: opId, reason });
       toast.add({ title: "已创建补发通知任务", type: "success" });
       setRedeliverId(null);
       getOpKey.reset();
-      await refreshOperationalData();
-    } catch (err) {
-      toast.add({
-        title: "补发失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setRedelivering(false);
-    }
+    });
   };
 
   const highlightManualSettle =
@@ -695,33 +648,8 @@ export function OrderDetailView({
     );
   };
 
-  const handleToggleExceptionReminder = async (exceptionId: string, currentlyIgnored: boolean) => {
-    if (staleOrder) return;
-    setReminderBusyId(exceptionId);
-    try {
-      const opId = getOpKey({ exceptionId, ignore: !currentlyIgnored });
-      if (currentlyIgnored) {
-        await restoreWorkItem(siteId, "FINANCIAL_EXCEPTION", exceptionId, opId);
-        toast.add({ title: "已恢复异常提醒", type: "success" });
-      } else {
-        await ignoreAllWorkItems(siteId, {
-          operation_id: opId,
-          type: "FINANCIAL_EXCEPTION",
-          resource_id: exceptionId,
-        });
-        toast.add({ title: "已忽略此异常提醒", type: "success" });
-      }
-      getOpKey.reset();
-      await refreshOperationalData();
-    } catch (err) {
-      toast.add({
-        title: "更新提醒状态失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setReminderBusyId(null);
-    }
+  const handleToggleExceptionReminder = (exceptionId: string, ignored: boolean) => {
+    if (!staleOrder) return changeReminder(exceptionId, ignored);
   };
 
   const disputeGuidance = (() => {

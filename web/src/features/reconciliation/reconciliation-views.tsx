@@ -13,7 +13,7 @@ import {
   ShieldCheckIcon,
 } from "lucide-react";
 import { cn } from "cn";
-import { api, refreshOperationalData, result } from "@/api/client";
+import { api, result } from "@/api/client";
 import { MAX_RECEIVED_AMOUNT_CENTS } from "../../../../src/shared/order-amount";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { CopyText } from "@/components/copy-text";
@@ -47,6 +47,7 @@ import {
   signedMoneyDelta,
 } from "@/lib/format";
 import { buildConflictComparison, type ConflictComparisonRow } from "@/lib/conflict-comparison";
+import { runDetailAction, useReminderAction } from "@/lib/detail-actions";
 import { useOperationKey } from "@/lib/idempotency";
 import {
   auditFieldLabel,
@@ -75,9 +76,6 @@ import {
   fetchPaymentMatch,
   fetchReconciliationLedger,
   fetchReconciliationLedgerCandidates,
-  ignoreAllWorkItems,
-  ignoreSelectedWorkItems,
-  restoreWorkItem,
   submitReverseMatch,
 } from "@/lib/site-api";
 
@@ -234,7 +232,8 @@ export function ExceptionDetailView({
   const getOpKey = useOperationKey();
   const [manualExceptionId, setManualExceptionId] = useState<string | null>(null);
   const [jsonOpen, setJsonOpen] = useState(false);
-  const [toggling, setToggling] = useState(false);
+  const [reminderBusyId, changeReminder] = useReminderAction(getOpKey, siteId, "FINANCIAL_EXCEPTION");
+  const toggling = reminderBusyId !== null;
 
   const query = useQuery({
     queryKey: ["exception-detail", siteId ?? "all", exceptionId],
@@ -356,34 +355,6 @@ export function ExceptionDetailView({
       : (EXCEPTION_REASON_LABEL[detailReason] ?? detailReason)
     : null;
 
-  const toggleReminder = async () => {
-    setToggling(true);
-    try {
-      const opId = getOpKey({ exceptionId, ignore: !ex.reminder_ignored });
-      if (ex.reminder_ignored) {
-        await restoreWorkItem(siteId, "FINANCIAL_EXCEPTION", exceptionId, opId);
-        toast.add({ title: "已恢复待处理提醒", type: "success" });
-      } else {
-        await ignoreAllWorkItems(siteId, {
-          operation_id: opId,
-          type: "FINANCIAL_EXCEPTION",
-          resource_id: exceptionId,
-        });
-        toast.add({ title: "已忽略此提醒", type: "success" });
-      }
-      getOpKey.reset();
-      await refreshOperationalData();
-    } catch (err) {
-      toast.add({
-        title: "操作失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setToggling(false);
-    }
-  };
-
   return (
     <div className="@container flex flex-col gap-5">
       <div className="flex flex-col gap-3 border-b border-border/75 pb-4">
@@ -432,7 +403,7 @@ export function ExceptionDetailView({
                 variant="outline"
                 size="sm"
                 disabled={toggling}
-                onClick={() => void toggleReminder()}
+                onClick={() => void changeReminder(exceptionId, ex.reminder_ignored)}
               >
                 {toggling ? (
                   <Spinner data-icon="inline-start" aria-hidden="true" />
@@ -871,7 +842,8 @@ export function ConflictDetailView({
   if (resolveAction) lastResolveActionRef.current = resolveAction;
   const dialogResolveAction = resolveAction ?? lastResolveActionRef.current;
   const [resolving, setResolving] = useState(false);
-  const [toggling, setToggling] = useState(false);
+  const [reminderBusyId, changeReminder] = useReminderAction(getOpKey, null, "LEDGER_CONFLICT");
+  const toggling = reminderBusyId !== null;
   const [jsonOpen, setJsonOpen] = useState(false);
 
   const query = useQuery({
@@ -929,10 +901,9 @@ export function ConflictDetailView({
     incoming?.amount_text,
   );
 
-  const handleResolve = async (reason: string) => {
+  const handleResolve = (reason: string) => {
     if (!resolveAction) return;
-    setResolving(true);
-    try {
+    return runDetailAction(setResolving, "处理失败", async () => {
       const opId = getOpKey({ conflictId, action: resolveAction, reason });
       await result(
         api.resolveLedgerConflict({
@@ -943,43 +914,7 @@ export function ConflictDetailView({
       toast.add({ title: "账本冲突已处理", type: "success" });
       setResolveAction(null);
       getOpKey.reset();
-      await refreshOperationalData();
-    } catch (err) {
-      toast.add({
-        title: "处理失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setResolving(false);
-    }
-  };
-
-  const toggleReminder = async () => {
-    setToggling(true);
-    try {
-      const opId = getOpKey({ conflictId, ignore: !conflict.reminder_ignored });
-      if (conflict.reminder_ignored) {
-        await restoreWorkItem(null, "LEDGER_CONFLICT", conflictId, opId);
-        toast.add({ title: "已恢复待处理提醒", type: "success" });
-      } else {
-        await ignoreSelectedWorkItems(null, {
-          operation_id: opId,
-          items: [{ type: "LEDGER_CONFLICT", resource_id: conflictId }],
-        });
-        toast.add({ title: "已忽略此提醒", type: "success" });
-      }
-      getOpKey.reset();
-      await refreshOperationalData();
-    } catch (err) {
-      toast.add({
-        title: "操作失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setToggling(false);
-    }
+    });
   };
 
   const comparisonRows = buildConflictComparison(detail);
@@ -1310,7 +1245,7 @@ export function ConflictDetailView({
               variant="outline"
               size="sm"
               disabled={toggling}
-              onClick={() => void toggleReminder()}
+              onClick={() => void changeReminder(conflictId, conflict.reminder_ignored)}
             >
               {toggling ? (
                 <Spinner data-icon="inline-start" aria-hidden="true" />
@@ -1468,26 +1403,16 @@ export function MatchDetailView({
       )
     : `/ledger/${encodeURIComponent(m.ledger_entry_id)}`;
 
-  const handleReverse = async (reason: string) => {
+  const handleReverse = (reason: string) => {
     if (staleMatch) return;
     const targetMatchId = m.payment_match_id;
-    setReversing(true);
-    try {
+    return runDetailAction(setReversing, "撤销失败", async () => {
       const opId = getOpKey({ paymentMatchId: targetMatchId, reason });
       await submitReverseMatch(siteId, targetMatchId, { financial_operation_id: opId, reason });
       toast.add({ title: "已撤销收款关联", type: "success" });
       setReverseOpen(false);
       getOpKey.reset();
-      await refreshOperationalData();
-    } catch (err) {
-      toast.add({
-        title: "撤销失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setReversing(false);
-    }
+    });
   };
 
   const amountDelta = m.ledger_entry.amount_cents - m.order.payable_amount_cents;

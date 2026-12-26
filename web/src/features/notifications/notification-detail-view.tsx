@@ -10,7 +10,7 @@ import {
   SendIcon,
 } from "lucide-react";
 import { cn } from "cn";
-import { refreshOperationalData, type WebhookAttempt } from "@/api/client";
+import { type WebhookAttempt } from "@/api/client";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { CopyText } from "@/components/copy-text";
 import {
@@ -44,6 +44,7 @@ import { toast } from "@/components/ui/toast";
 import { useAuth } from "@/context/auth";
 import { useWorkspace } from "@/context/workspace";
 import { preciseDateTime, shortId } from "@/lib/format";
+import { runDetailAction, useReminderAction } from "@/lib/detail-actions";
 import { useOperationKey } from "@/lib/idempotency";
 import {
   formatBytes,
@@ -58,9 +59,7 @@ import { canRedeliverWebhook } from "@/lib/webhook-actions";
 import {
   fetchWebhookAttempts,
   fetchWebhookDelivery,
-  ignoreSelectedWorkItems,
   redeliverWebhook,
-  restoreWorkItem,
   retryWebhook,
 } from "@/lib/site-api";
 
@@ -84,7 +83,8 @@ export function NotificationDetailView({
   const { siteName, sites } = useWorkspace();
   const getOpKey = useOperationKey();
   const [retrying, setRetrying] = useState(false);
-  const [toggling, setToggling] = useState(false);
+  const [reminderBusyId, changeReminder] = useReminderAction(getOpKey, siteId, "NOTIFICATION_FAILURE");
+  const toggling = reminderBusyId !== null;
   const [redeliverOpen, setRedeliverOpen] = useState(false);
   const [redelivering, setRedelivering] = useState(false);
   const isMobile = useIsMobile();
@@ -194,74 +194,29 @@ export function NotificationDetailView({
       ? "下次重试"
       : "计划发送";
 
-  const handleRetry = async () => {
+  const handleRetry = () => {
     if (staleDelivery) return;
     const targetDeliveryId = delivery.delivery_id;
-    setRetrying(true);
-    try {
+    return runDetailAction(setRetrying, "重试失败", async () => {
       await retryWebhook(siteId, targetDeliveryId);
       toast.add({ title: "已安排立即重试", type: "success" });
-      await refreshOperationalData();
-    } catch (err) {
-      toast.add({
-        title: "重试失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setRetrying(false);
-    }
+    });
   };
 
-  const handleRedeliver = async (reason: string) => {
+  const handleRedeliver = (reason: string) => {
     if (!canRedeliver) return;
     const targetDeliveryId = delivery.delivery_id;
-    setRedelivering(true);
-    try {
+    return runDetailAction(setRedelivering, "补发失败", async () => {
       const opId = getOpKey({ deliveryId: targetDeliveryId, reason });
       await redeliverWebhook(siteId, targetDeliveryId, { redelivery_id: opId, reason });
       setRedeliverOpen(false);
       getOpKey.reset();
       toast.add({ title: "已安排补发", type: "success" });
-      await refreshOperationalData();
-    } catch (err) {
-      toast.add({
-        title: "补发失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setRedelivering(false);
-    }
+    });
   };
 
-  const toggleReminder = async () => {
-    if (staleDelivery) return;
-    const targetDeliveryId = delivery.delivery_id;
-    setToggling(true);
-    try {
-      const opId = getOpKey({ deliveryId: targetDeliveryId, ignore: !reminderIgnored });
-      if (reminderIgnored) {
-        await restoreWorkItem(siteId, "NOTIFICATION_FAILURE", targetDeliveryId, opId);
-        toast.add({ title: "已恢复待处理提醒", type: "success" });
-      } else {
-        await ignoreSelectedWorkItems(siteId, {
-          operation_id: opId,
-          items: [{ type: "NOTIFICATION_FAILURE", resource_id: targetDeliveryId }],
-        });
-        toast.add({ title: "已忽略此提醒", type: "success" });
-      }
-      getOpKey.reset();
-      await refreshOperationalData();
-    } catch (err) {
-      toast.add({
-        title: "操作失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setToggling(false);
-    }
+  const toggleReminder = () => {
+    if (!staleDelivery) return changeReminder(delivery.delivery_id, reminderIgnored);
   };
 
   const payloadText = JSON.stringify(event.payload, null, 2);
