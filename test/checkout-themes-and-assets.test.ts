@@ -427,6 +427,22 @@ describe("checkout custom color calibration & theme JSON", () => {
 });
 
 describe("checkout asset binary validation", () => {
+  it("checks the full PNG stream within the supplied byte range and applies each asset's limits", () => {
+    const png = makePng(320, 80);
+    const framed = Buffer.concat([Buffer.of(1, 2), png, Buffer.of(3)]);
+    const banner = framed.subarray(2, -1);
+    assert.deepEqual(verifyCheckoutAssetBytes(banner, "banner")?.bytes, banner);
+    assert.equal(verifyCheckoutAssetBytes(banner, "background"), null);
+
+    // A second zlib stream has a valid chunk CRC but must not be ignored by the decoder.
+    const extraStream = Buffer.concat([
+      banner.subarray(0, -12),
+      pngChunk("IDAT", deflateSync(Buffer.of(0))),
+      banner.subarray(-12),
+    ]);
+    assert.equal(verifyCheckoutAssetBytes(extraStream, "banner"), null);
+  });
+
   it("accepts static PNG and static WebP (VP8L / VP8X) and rejects animated WebP & malformed binaries", () => {
     const validBannerPng = makePng(640, 240);
     const verifiedPng = verifyCheckoutAssetBytes(validBannerPng, "banner");
