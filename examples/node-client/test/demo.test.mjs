@@ -274,6 +274,94 @@ describe('standalone PerPay caller demo', () => {
     assert.equal((await notify()).status, 200);
     assert.equal(state(), 'PENDING');
   });
+  it('pauses only the affected order on a contradictory lookup, signed callback or event page', () => {
+    for (const source of ['api', 'webhook', 'sync', 'price']) {
+      const store = new DemoStore(':memory:', origin, config.siteId);
+      try {
+        store.prepare(payload());
+        store.prepare({ ...payload(), merchant_order_no: 'other' });
+        const confirmed = snapshot(2, 'CONFIRMED');
+        store.apply(confirmed, 'api');
+        const wrong = webhook({ extra: { received_amount_cents: 1 } });
+        const other = webhook({ extra: { merchant_order_no: 'other', order_id: randomUUID() } }).event;
+        const receipt = verifyWebhook(wrong.headers, wrong.bytes, secret, config.siteId);
+        const run = () => source === 'price' ? store.apply({ ...confirmed, requested_amount_cents: 2 }, 'api')
+          : source === 'api' ? store.apply(receipt.snapshot, 'api')
+          : source === 'webhook' ? store.receive(receipt)
+          : store.receivePage({ data: [other, wrong.event], page: { has_more: false, next_cursor: 'end' } }, null);
+        assert.throws(run, { status: 409 });
+        assert.equal(store.get(no).snapshot.received_amount_cents, 2);
+        assert.equal(store.get(no).job_state, 'HELD');
+        assert.equal(store.get(no).review_version, 2);
+        assert.equal(store.get('other').snapshot, null);
+        assert.equal(store.events().length, 0);
+        assert.equal(store.cursor(), null);
+        assert.equal(store.apply(snapshot(), 'api'), 'ignored_older_version');
+        assert.equal(store.get(no).job_state, 'HELD');
+        assert.equal(store.apply(confirmed, 'api'), 'same_version');
+        assert.equal(store.get(no).job_state, 'PENDING');
+      } finally { store.close(); }
+    }
+  });
+  it('holds unfamiliar settlement or refund states across upgrades and accepts added display fields', () => {
+    for (const extra of [{ refund_status: 'UNDER_REVIEW' }, { payment_basis: 'FUTURE_BASIS' }]) {
+      const store = new DemoStore(':memory:', origin, config.siteId);
+      try {
+        store.prepare(payload());
+        store.prepare({ ...payload(), merchant_order_no: 'other' });
+        const paid = webhook().event;
+        const change = webhook({ version: 3, extra }).event;
+        const other = webhook({ extra: { merchant_order_no: 'other', order_id: randomUUID() } }).event;
+        const page = (data, next_cursor) => ({ data, page: { has_more: false, next_cursor } });
+        store.receivePage(page([paid], 'first'), null);
+        const result = store.receivePage(page([{ ...paid, display_label: 'paid' }, change, other], 'end'), 'first');
+        assert.equal(result.review, 1);
+        assert.equal(store.cursor(), 'end');
+        assert.equal(store.get(no).job_state, 'HELD');
+        assert.equal(store.get('other').job_state, 'PENDING');
+        assert.equal(store.events().length, 3);
+        store.apply(snapshot(3, 'CONFIRMED'), 'api');
+        assert.equal(store.get(no).job_state, 'PENDING');
+      } finally { store.close(); }
+    }
+  });
+  it('requires a new lookup after a future payment basis or refund status is returned', async t => {
+    const current = snapshot(3, 'CONFIRMED');
+    const replies = [{ ...current, refund_status: 'NEW_REFUND' }, { ...current, payment_basis: 'NEW_BASIS' }, current];
+    const { store, base, headers } = await serverFixture(t, { client: { getOrder: async () => replies.shift() } });
+    const refresh = () => fetch(base + '/demo/orders/' + no + '/refresh', { method: 'POST', headers, body: '{}' });
+    store.prepare(payload());
+    store.apply(snapshot(2, 'CONFIRMED'), 'api');
+    for (let i = 0; i < 2; i++) {
+      assert.equal((await (await refresh()).json()).disposition, 'needs_review');
+      assert.equal(store.get(no).job_state, 'HELD');
+    }
+    assert.equal((await refresh()).status, 200);
+    assert.equal(store.get(no).job_state, 'PENDING');
+  });
+  it('checks payment basis on replay without invalidating historical receipts or display additions', () => {
+    const store = new DemoStore(':memory:', origin, config.siteId);
+    try {
+      store.prepare(payload());
+      const eventId = randomUUID();
+      const send = extra => {
+        const signed = webhook({ eventId, extra });
+        return store.receive(verifyWebhook(signed.headers, signed.bytes, secret, config.siteId));
+      };
+      assert.equal(send({ payment_basis: 'MANUAL' }), 'updated');
+      assert.equal(send({ payment_basis: 'MANUAL', display_hint: 'new' }), 'duplicate');
+      assert.equal(store.get(no).job_state, 'PENDING');
+      for (const basis of ['FUTURE_BASIS', 'INFERRED']) {
+        assert.throws(() => send({ payment_basis: basis }), { status: 409 });
+        assert.equal(store.get(no).job_state, 'HELD');
+        assert.throws(() => store.apply({ ...snapshot(2, 'CONFIRMED'), payment_basis: 'INFERRED' }, 'api'), { status: 409 });
+        assert.equal(store.get(no).job_state, 'HELD');
+        store.apply({ ...snapshot(2, 'CONFIRMED'), payment_basis: 'MANUAL' }, 'api');
+        assert.equal(store.get(no).job_state, 'PENDING');
+      }
+      assert.equal(store.events().length, 1);
+    } finally { store.close(); }
+  });
   it('rejects incompatible pages before a cursor can be persisted', async () => {
     const list = (body) => new PerPayClient({ ...config, fetchImpl: async () => Response.json(body) });
     for (const page of [
@@ -316,6 +404,9 @@ describe('standalone PerPay caller demo', () => {
       assert.equal(store.receive(verified), 'updated'); assert.equal(store.receive(verified), 'duplicate');
       assert.equal(store.receive({ ...verified, digest: '0'.repeat(64) }), 'duplicate');
       assert.throws(() => store.receive({ ...verified, event: { ...verified.event, payable_amount_cents: 4 } }));
+      assert.equal(store.get(no).job_state, 'HELD');
+      store.apply(snapshot(2, 'CONFIRMED'), 'api');
+      assert.equal(store.get(no).job_state, 'PENDING');
       const newer = webhook({ version: 3, status: 'DISPUTED' }); store.receive(verifyWebhook(newer.headers, newer.bytes, secret, config.siteId));
       const older = webhook({ version: 2 }); assert.equal(store.receive(verifyWebhook(older.headers, older.bytes, secret, config.siteId)), 'ignored_older_version');
       assert.equal(store.get(no).snapshot.payment_status, 'DISPUTED'); assert.equal(store.events().length, 3);

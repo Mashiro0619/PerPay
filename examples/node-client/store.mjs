@@ -9,13 +9,21 @@ const recoveryWarning = '恢复后未找到原收款确认，请人工核对。'
 const reviewWarning = '请手动查单，核实前请勿发货或重复付款。';
 const fulfilledDisputeWarning = '已发货后收款被撤销，请核对发货记录和实际到账。';
 
+class PaymentConflict extends DemoError {
+  constructor(fact, message) {
+    super(409, message);
+    this.fact = fact;
+  }
+}
+
 function checkSameVersion(previous, snapshot) {
   if (previous?.version === snapshot.version && (
     snapshot.payment_status !== previous.payment_status || snapshot.refund_status !== previous.refund_status ||
+    (previous.payment_basis !== undefined && snapshot.payment_basis !== previous.payment_basis) ||
     snapshot.payable_amount_cents !== previous.payable_amount_cents ||
     snapshot.received_amount_cents !== previous.received_amount_cents ||
     (previous.confirmed_by_operation_id !== undefined && snapshot.confirmed_by_operation_id !== previous.confirmed_by_operation_id)
-  )) throw new DemoError(409, '同一订单版本出现不一致的状态，未更新本地记录。');
+  )) throw new PaymentConflict({ ...snapshot, order_version: snapshot.version }, '同一订单版本出现不一致的状态，请查单核对。');
 }
 
 // Checkout expiry increments the order version without replacing the payment.
@@ -74,8 +82,23 @@ export class DemoStore {
   }
   transaction(action) {
     this.db.exec('BEGIN IMMEDIATE');
-    try { const result = action(); this.db.exec('COMMIT'); return result; }
-    catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    try {
+      if (this.protocol === 'native') this.db.exec('SAVEPOINT changes');
+      const result = action();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      if (this.protocol === 'native' && error instanceof PaymentConflict) {
+        // Reject the whole page, including its cursor, but keep the affected
+        // task on hold before another worker can claim it.
+        this.db.exec('ROLLBACK TO changes');
+        this.reviewInsideTransaction(error.fact);
+        this.db.exec('COMMIT');
+      }
+      throw error;
+    } finally {
+      if (this.db.isTransaction) this.db.exec('ROLLBACK');
+    }
   }
   get(no) {
     const row = this.db.prepare(`SELECT o.*, r.order_id AS review_id, r.order_version AS review_version,
@@ -143,9 +166,17 @@ export class DemoStore {
     if (this.protocol === 'native' && snapshot.site_id !== this.siteId) throw new DemoError(409, '订单网站与本地数据目录不一致。');
     const row = this.get(snapshot.merchant_order_no);
     if (!row) return 'ignored_unknown_order';
-    if (row.request.amount_cents !== snapshot.requested_amount_cents || (row.order_id && row.order_id !== snapshot.order_id) ||
-        (row.review_id && row.review_id !== snapshot.order_id)) throw new DemoError(409, '订单 ID 或金额与本地业务订单不一致，未更新状态。');
+    if ((row.order_id && row.order_id !== snapshot.order_id) || (row.review_id && row.review_id !== snapshot.order_id)) {
+      throw new DemoError(409, '订单 ID 与本地业务订单不一致，未更新状态。');
+    }
     const previous = row.snapshot;
+    if (row.request.amount_cents !== snapshot.requested_amount_cents) {
+      const message = '订单原价与本地业务订单不一致，未更新状态。';
+      if (this.protocol === 'native' && previous && previous.version === snapshot.version) {
+        throw new PaymentConflict({ ...previous, order_version: previous.version }, message);
+      }
+      throw new DemoError(409, message);
+    }
     if (this.protocol !== 'native') {
       // A notification may have committed while this lookup was in flight.
       if (expectedVersion !== undefined && (previous?.version ?? 0) !== expectedVersion) return 'ignored_older_version';
@@ -315,10 +346,17 @@ export class DemoStore {
         event.currency, event.requested_amount_cents, event.payable_amount_cents, event.received_amount_cents,
         event.payment_status, event.refund_status]);
       if (existing) {
-        const prior = this.db.prepare('SELECT facts_json FROM event_facts WHERE event_id=?').get(event.event_id);
-        if (prior ? prior.facts_json !== facts : existing.merchant_order_no !== event.merchant_order_no ||
-            existing.order_version !== event.order_version || existing.event_type !== event.event_type) {
-          throw new DemoError(409, '同一事件号的业务信息不一致，请查单核对。');
+        const prior = this.db.prepare('SELECT facts_json, event_json FROM event_facts WHERE event_id=?').get(event.event_id);
+        // Keep the persisted facts array readable by earlier clients. The full
+        // receipt already contains the basis, including for pre-upgrade events.
+        const saved = prior && JSON.parse(prior.event_json);
+        const conflict = prior
+          ? prior.facts_json !== facts || saved.payment_basis !== event.payment_basis || saved.payment_channel !== event.payment_channel
+          : existing.merchant_order_no !== event.merchant_order_no || existing.order_version !== event.order_version || existing.event_type !== event.event_type;
+        if (conflict) {
+          const message = '同一事件号的业务信息不一致，请查单核对。';
+          if (prior) throw new PaymentConflict(saved, message);
+          throw new DemoError(409, message);
         }
         if (snapshot && prior) this.recordPaymentEvidence(snapshot, source);
         return 'duplicate';
