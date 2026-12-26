@@ -44,6 +44,7 @@ import {
   outboxPayloadFingerprint,
   type CandidateFingerprintInput,
   type FinancialException,
+  type FinancialExceptionFingerprintInput,
   type FinancialExceptionType,
   type FinancialOperation,
   type FinancialOperationFingerprintInput,
@@ -1645,97 +1646,71 @@ const findOpenExceptionForLedgerEntry = readByKey(`
    ORDER BY created_at DESC, exception_id DESC LIMIT 1
 `, mapException);
 
+const exceptionByFingerprint = statementFor(`
+  ${EXCEPTION_COLUMNS} WHERE exception_fingerprint = ?
+`);
+const latestClassification = statementFor(`
+  SELECT exception_id, COUNT(*) OVER () AS total FROM financial_exceptions
+   WHERE provider_account_key = ? AND exception_type = ?
+     AND ledger_entry_id IS ? AND order_id IS ? AND candidate_id IS ?
+   ORDER BY created_at DESC, exception_id DESC LIMIT 1
+`);
+const addException = statementFor(`
+  INSERT INTO financial_exceptions(
+    exception_id, provider_account_key, exception_type, ledger_entry_id,
+    order_id, candidate_id, context_key, details_json, details_fingerprint,
+    exception_fingerprint, status, resolution_operation_id,
+    resolution_json, resolution_fingerprint, created_at, resolved_at
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', NULL, NULL, NULL, ?, NULL)
+`);
+
 function ensureException(
   connection: DatabaseSync,
-  input: {
-    readonly providerAccountKey: string;
-    readonly exceptionType: FinancialExceptionType;
-    readonly ledgerEntryId: string | null;
-    readonly orderId: string | null;
-    readonly candidateId: string | null;
-    readonly contextKey: string;
+  input: FinancialExceptionFingerprintInput & {
     readonly details: Readonly<Record<string, unknown>>;
     readonly now: number;
   },
 ): FinancialException {
-  // Exception facts are immutable. When a classification returns after an
-  // earlier occurrence was resolved, derive a new bounded context key so the
-  // current occurrence can be represented without reopening history.
-  let candidateInput = input;
-  for (let attempt = 0; attempt < 64; attempt += 1) {
-    const fingerprint = financialExceptionFingerprint(candidateInput);
-    const existing = connection
-      .prepare(`${EXCEPTION_COLUMNS} WHERE exception_fingerprint = ?`)
-      .get(fingerprint) as unknown as ExceptionRow | undefined;
-    if (existing?.status === "OPEN") return mapException(existing);
-    if (!existing) {
-      const exceptionId = randomUUID();
-      const detailsJson = JSON.stringify(candidateInput.details);
-      assertChangedOnce(
-        connection
-          .prepare(
-            `INSERT INTO financial_exceptions(
-               exception_id, provider_account_key, exception_type, ledger_entry_id,
-               order_id, candidate_id, context_key, details_json, details_fingerprint,
-               exception_fingerprint, status, resolution_operation_id,
-               resolution_json, resolution_fingerprint, created_at, resolved_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', NULL, NULL, NULL, ?, NULL)`,
-          )
-          .run(
-            exceptionId,
-            candidateInput.providerAccountKey,
-            candidateInput.exceptionType,
-            candidateInput.ledgerEntryId,
-            candidateInput.orderId,
-            candidateInput.candidateId,
-            candidateInput.contextKey,
-            detailsJson,
-            financialExceptionDetailsFingerprint(detailsJson),
-            fingerprint,
-            candidateInput.now,
-          ).changes,
-        "financial exception insert",
-      );
-      return readException(connection, exceptionId) ?? invalidState("inserted exception cannot be read");
-    }
+  const lookup = exceptionByFingerprint(connection);
+  let contextKey = input.contextKey;
+  let fingerprint = financialExceptionFingerprint(input);
+  let existing = lookup.get(fingerprint) as ExceptionRow | undefined;
 
-    const history = readExceptionClassificationHistory(connection, input);
-    const latest = history[0] ?? existing;
-    candidateInput = {
-      ...input,
-      contextKey: `reclassified:${history.length + 1}:${latest.exception_id}`,
-    };
-  }
-  throw new Error("financial exception classification history is exhausted");
-}
-
-function readExceptionClassificationHistory(
-  connection: DatabaseSync,
-  input: {
-    readonly providerAccountKey: string;
-    readonly exceptionType: FinancialExceptionType;
-    readonly ledgerEntryId: string | null;
-    readonly orderId: string | null;
-    readonly candidateId: string | null;
-  },
-): ExceptionRow[] {
-  return connection
-    .prepare(
-      `${EXCEPTION_COLUMNS}
-        WHERE provider_account_key = ?
-          AND exception_type = ?
-          AND ledger_entry_id IS ?
-          AND order_id IS ?
-          AND candidate_id IS ?
-        ORDER BY created_at DESC, exception_id DESC`,
-    )
-    .all(
+  // A resolved occurrence stays immutable. Its successor is fixed by the
+  // history in this write transaction, so retrying cannot produce another key.
+  if (existing && existing.status !== "OPEN") {
+    const latest = latestClassification(connection).get(
       input.providerAccountKey,
       input.exceptionType,
       input.ledgerEntryId,
       input.orderId,
       input.candidateId,
-    ) as unknown as ExceptionRow[];
+    ) as { exception_id: string; total: bigint | number } | undefined;
+    const count = toSafeInteger(latest?.total ?? 0, "exception classification count");
+    contextKey = `reclassified:${count + 1}:${latest?.exception_id ?? existing.exception_id}`;
+    fingerprint = financialExceptionFingerprint({ ...input, contextKey });
+    existing = lookup.get(fingerprint) as ExceptionRow | undefined;
+  }
+  if (existing?.status === "OPEN") return mapException(existing);
+  if (existing) throw new Error("financial exception classification history is exhausted");
+
+  const exceptionId = randomUUID();
+  const detailsJson = JSON.stringify(input.details);
+  const inserted = addException(connection).run(
+    exceptionId,
+    input.providerAccountKey,
+    input.exceptionType,
+    input.ledgerEntryId,
+    input.orderId,
+    input.candidateId,
+    contextKey,
+    detailsJson,
+    financialExceptionDetailsFingerprint(detailsJson),
+    fingerprint,
+    input.now,
+  );
+  assertChangedOnce(inserted.changes, "financial exception insert");
+  return readException(connection, exceptionId) ?? invalidState("inserted exception cannot be read");
 }
 
 const reversedSettlement = `exception_type = 'RECONCILIATION_CONFLICT'
