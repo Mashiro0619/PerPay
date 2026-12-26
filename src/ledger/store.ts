@@ -2891,7 +2891,7 @@ function recordIngestScheduleFailure(
     Math.max(baseDelay, exponentialDelay, retryAfterDelay),
   );
   const cooldownUntil = Math.min(Number.MAX_SAFE_INTEGER, now + delay);
-  connection.prepare(
+  const result = connection.prepare(
     `INSERT INTO ledger_ingest_schedule_state(
        provider_account_key, consecutive_failures, cooldown_until,
        last_error_code, retryable, updated_at
@@ -2911,7 +2911,9 @@ function recordIngestScheduleFailure(
     now,
   );
   const state = readIngestScheduleState(connection, input.providerAccountKey);
-  if (!state) throw new Error("ledger ingest schedule state was not persisted");
+  if (Number(result.changes) !== 1 || !state) {
+    throw new Error("ledger ingest schedule state was not persisted");
+  }
   return state;
 }
 

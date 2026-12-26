@@ -621,6 +621,33 @@ describe("LedgerStore segment ingestion", () => {
     });
   });
 
+  it("rolls back an error and cursor yield when an existing cooldown silently skips its update", async () => {
+    await withLedgerStore(async ({ database, store }) => {
+      const { ingestRunId } = store.startIngestRun({ ...WINDOW, pageSize: 1, now: STARTED_AT });
+      const fail = () => store.recordIngestError({
+        ingestRunId,
+        errorKind: "transport",
+        errorCode: "timeout",
+        retryable: true,
+        preserveRun: true,
+        retrySchedule: { intervalMilliseconds: 5_000 },
+        now: STARTED_AT + 1_000,
+      });
+      fail();
+      const before = store.getCursor();
+      database.write(db => db.exec(`
+        CREATE TEMP TRIGGER skip_cooldown BEFORE UPDATE ON main.ledger_ingest_schedule_state
+        BEGIN SELECT RAISE(IGNORE); END;
+      `));
+      assert.throws(fail, /ledger ingest schedule state was not persisted/);
+      assert.deepEqual(store.getCursor(), before);
+      assert.equal(database.read(db => db.prepare("SELECT 1 FROM ingest_errors").all().length), 1);
+      database.write(db => db.exec("DROP TRIGGER temp.skip_cooldown"));
+      assert.equal(fail().status, "RUNNING");
+      assert.equal(store.getIngestScheduleState()?.consecutiveFailures, 2);
+    });
+  });
+
   it("rolls back the leaf, cursor, run, and compensation state when final completion aborts", async () => {
     await withLedgerStore(async ({ database, store }) => {
       const run = store.startIngestRun({ ...WINDOW, pageSize: 1, now: STARTED_AT });
