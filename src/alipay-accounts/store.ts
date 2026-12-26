@@ -52,11 +52,6 @@ interface SnapshotData {
   readonly pendingRow: ChangeRow | null;
 }
 
-interface PrefetchedViewData {
-  readonly sitesByAccount: ReadonlyMap<string, Array<{ client_id: string; name: string }>>;
-  readonly checksByAccount: ReadonlyMap<string, { revision: number; ok: boolean; checked_at: number; message: string }>;
-  readonly accountsWithHistory: ReadonlySet<string>;
-}
 interface ChangeRow {
   change_id:string;account_id:string;requested_revision:Int;base_fingerprint:string;new_fingerprint:string;
   provider_account_key:string|null;app_id:string|null;environment:"PRODUCTION"|"SANDBOX"|null;
@@ -89,6 +84,57 @@ const accountTiming = statementFor(`
          provider_safety_lag_milliseconds, provider_maximum_success_age_milliseconds
     FROM runtime_configuration WHERE singleton_key=1
 `);
+
+interface UsageRow {
+  account_id: string;
+  has_history: Int;
+  revision: Int | null;
+  ok: Int | null;
+  checked_at: Int | null;
+  message: string | null;
+}
+
+interface AccountUsage {
+  readonly sites: AlipayAccountView["sites"];
+  readonly deletable: boolean;
+  readonly check: UsageRow;
+}
+
+// An earlier application generation can still own live or archived payment evidence.
+const usageQuery = `
+  SELECT account.account_id, checks.revision, checks.ok, checks.checked_at, checks.message,
+         EXISTS (SELECT 1 FROM payment_orders WHERE alipay_account_id=account.account_id)
+         OR EXISTS (
+           SELECT 1 FROM alipay_account_generations AS gen
+            WHERE gen.account_id=account.account_id AND (
+              EXISTS (SELECT 1 FROM ledger_entries WHERE provider_account_key=gen.provider_account_key)
+              OR EXISTS (SELECT 1 FROM archived_ledger_keys WHERE provider_account_key=gen.provider_account_key)
+            )
+         ) AS has_history
+    FROM alipay_accounts AS account
+    LEFT JOIN alipay_account_checks AS checks USING (account_id)
+   WHERE account.deleted_at IS NULL`;
+const usageForAll = statementFor(usageQuery);
+const usageForOne = statementFor(usageQuery + " AND account.account_id=?");
+const siteLinks = statementFor(`
+  SELECT DISTINCT json_extract(link.value,'$.account_id') AS account_id,
+         site.client_id, json_extract(site.configuration,'$.name') AS name, site.created_at
+    FROM sites AS site, json_each(site.configuration,'$.collection.accounts') AS link
+   WHERE site.deleted_at IS NULL AND (? IS NULL OR json_extract(link.value,'$.account_id')=?)
+   ORDER BY site.created_at, site.client_id
+`);
+
+function accountUsage(db: DatabaseSync, id: string | null = null): Map<string, AccountUsage> {
+  const links = siteLinks(db).all(id, id) as Array<{ account_id: string; client_id: string; name: string }>;
+  const byAccount = Map.groupBy(links, link => link.account_id);
+  const rows = (id === null ? usageForAll(db).all() : usageForOne(db).all(id)) as unknown as UsageRow[];
+  const usage = new Map<string, AccountUsage>();
+  for (const row of rows) {
+    const sites = (byAccount.get(row.account_id) ?? []).map(({ client_id, name }) => ({ client_id, name }));
+    usage.set(row.account_id, { sites, deletable: !sites.length && !row.has_history, check: row });
+  }
+  return usage;
+}
 
 export class AlipayAccountStore {
   readonly #database:AppDatabase;
@@ -144,8 +190,8 @@ export class AlipayAccountStore {
     return this.#database.read(db => {
       const accounts = this.#snapshots(db);
       if (!accounts.length) return [];
-      const metadata = this.#bulkViewMetadata(db);
-      return accounts.map(account => this.#view(db, account, metadata));
+      const usage = accountUsage(db);
+      return accounts.map(account => this.#view(account, usage.get(account.id)!));
     });
   }
   generationViews():Array<{provider_account_key:string;app_id:string;environment:"PRODUCTION"|"SANDBOX";activated_at:string;active:boolean}> {
@@ -159,23 +205,15 @@ export class AlipayAccountStore {
         activated_at:new Date(Number(row.created_at)).toISOString(),active:row.current_key===row.provider_account_key&&row.provider_endpoint===PRODUCTION_PROVIDER_ENDPOINT}));
     });
   }
-  view(id:string):AlipayAccountView {
-    return this.#database.read(db=>this.#view(db,this.#snapshot(db,this.#row(db,id))));
+  view(id: string): AlipayAccountView {
+    return this.#database.read(db => {
+      const account = this.#snapshot(db, this.#row(db, id));
+      return this.#view(account, accountUsage(db, id).get(id)!);
+    });
   }
-  #view(db:DatabaseSync,account:AlipayAccountSnapshot,prefetched?:PrefetchedViewData):AlipayAccountView {
-    const id=account.id;
-    const pending=account.pendingApplicationKey;
-    const sites=prefetched ? (prefetched.sitesByAccount.get(id) ?? []) : this.#sites(db,id);
-    const check=prefetched
-      ? (() => {
-          const entry = prefetched.checksByAccount.get(id);
-          return entry && entry.revision === account.revision ? entry : undefined;
-        })()
-      : (() => {
-          const row = db.prepare("SELECT ok,checked_at,message FROM alipay_account_checks WHERE account_id=? AND revision=?").get(id,account.revision) as {ok:Int;checked_at:Int;message:string}|undefined;
-          return row ? { ok: Number(row.ok) === 1, checked_at: Number(row.checked_at), message: row.message } : undefined;
-        })();
-    const hasHistory = prefetched ? prefetched.accountsWithHistory.has(id) : this.#hasHistory(db,id);
+  #view(account: AlipayAccountSnapshot, usage: AccountUsage): AlipayAccountView {
+    const { id, pendingApplicationKey: pending } = account;
+    const { sites, deletable, check } = usage;
     return {
       id,revision:account.revision,name:account.name,enabled:account.enabled,code_payload:account.codePayload,
       environment:account.environment,app_id:account.appId,platform_public_key:account.platformPublicKey,
@@ -183,8 +221,13 @@ export class AlipayAccountStore {
       application_public_key:account.applicationKey?.uploadPublicKey??null,application_key_fingerprint:account.applicationKey?.fingerprint??null,
       pending_application_key:pending?.key?{change_id:pending.changeId,public_key:pending.key.uploadPublicKey,fingerprint:pending.newFingerprint,
         app_id:pending.appId!,environment:pending.environment!,created_at:new Date(pending.createdAt).toISOString()}:null,
-      sites,deletable:sites.length===0&&!hasHistory,
-      last_check:check?{ok:check.ok,checked_at:new Date(check.checked_at).toISOString(),message:check.message}:null,
+      sites,
+      deletable,
+      last_check: check.revision !== null && Number(check.revision) === account.revision ? {
+        ok: Number(check.ok) === 1,
+        checked_at: new Date(Number(check.checked_at)).toISOString(),
+        message: check.message!,
+      } : null,
       created_at:new Date(account.createdAt).toISOString(),updated_at:new Date(account.updatedAt).toISOString(),
     };
   }
@@ -246,7 +289,9 @@ export class AlipayAccountStore {
   remove(id:string,revision:number,audit:SettingsAuditContext):void {
     this.#write(id, db=>{
       const current=this.#revision(db,id,revision);
-      if(this.#sites(db,id).length||this.#hasHistory(db,id)) throw new AlipayAccountError("alipay_account_in_use","这个账号仍被网站或收款记录使用，不能删除。可以暂停接收新订单。");
+      if (!accountUsage(db, id).get(id)?.deletable) {
+        throw new AlipayAccountError("alipay_account_in_use","这个账号仍被网站或收款记录使用，不能删除。可以暂停接收新订单。");
+      }
       const now=Math.max(Date.now(),Number(current.updated_at));
       db.prepare("DELETE FROM alipay_account_checks WHERE account_id=?").run(id);
       db.prepare(`UPDATE alipay_application_key_changes SET state='DISCARDED',cipher_version=NULL,nonce=NULL,ciphertext=NULL,
@@ -355,59 +400,6 @@ export class AlipayAccountStore {
     );
   }
 
-  #bulkViewMetadata(db:DatabaseSync): PrefetchedViewData {
-    const sitesByAccount = new Map<string, Array<{ client_id: string; name: string }>>();
-    const siteRows = db.prepare(
-      `SELECT DISTINCT json_extract(account.value,'$.account_id') AS account_id,
-              site.client_id, json_extract(site.configuration,'$.name') AS name, site.created_at
-         FROM sites AS site, json_each(site.configuration,'$.collection.accounts') AS account
-        WHERE site.deleted_at IS NULL
-        ORDER BY site.created_at, site.client_id`,
-    ).all() as Array<{ account_id: string; client_id: string; name: string }>;
-    for (const row of siteRows) {
-      if (typeof row.account_id !== "string") continue;
-      let list = sitesByAccount.get(row.account_id);
-      if (!list) {
-        list = [];
-        sitesByAccount.set(row.account_id, list);
-      }
-      list.push({ client_id: row.client_id, name: row.name });
-    }
-    const checksByAccount = new Map<string, { revision: number; ok: boolean; checked_at: number; message: string }>();
-    const checkRows = db.prepare(
-      "SELECT account_id, revision, ok, checked_at, message FROM alipay_account_checks",
-    ).all() as Array<{ account_id: string; revision: Int; ok: Int; checked_at: Int; message: string }>;
-    for (const row of checkRows) {
-      checksByAccount.set(row.account_id, {
-        revision: Number(row.revision),
-        ok: Number(row.ok) === 1,
-        checked_at: Number(row.checked_at),
-        message: row.message,
-      });
-    }
-    const accountsWithHistory = new Set<string>();
-    const hasArchivedLedger = db
-      .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'archived_ledger_keys'")
-      .get() !== undefined;
-    const historyRows = db.prepare(
-      `SELECT DISTINCT alipay_account_id AS account_id FROM payment_orders WHERE alipay_account_id IS NOT NULL
-       UNION
-       SELECT DISTINCT generation.account_id AS account_id
-         FROM ledger_entries AS entry
-         JOIN alipay_account_generations AS generation USING(provider_account_key)` +
-      (hasArchivedLedger
-        ? `
-       UNION
-       SELECT DISTINCT generation.account_id AS account_id
-         FROM archived_ledger_keys AS archived
-         JOIN alipay_account_generations AS generation USING(provider_account_key)`
-        : ""),
-    ).all() as Array<{ account_id: string }>;
-    for (const row of historyRows) {
-      if (typeof row.account_id === "string") accountsWithHistory.add(row.account_id);
-    }
-    return { sitesByAccount, checksByAccount, accountsWithHistory };
-  }
   #snapshot(
     db: DatabaseSync,
     row: AccountRow,
@@ -517,23 +509,6 @@ export class AlipayAccountStore {
       .all(input.environment, id) as Array<{ name: string; code_payload: string }>;
     const duplicate = accounts.find(account => collectionCodeId(account.code_payload) === codeId);
     if (duplicate) throw new SettingsFieldError("code_payload", `这个收款码已用于“${duplicate.name}”。更换应用请在该账号中操作。`);
-  }
-  #sites(db:DatabaseSync,id:string):Array<{client_id:string;name:string}> {
-    return db.prepare(`SELECT site.client_id,json_extract(site.configuration,'$.name') AS name FROM sites AS site
-      WHERE site.deleted_at IS NULL AND EXISTS(SELECT 1 FROM json_each(site.configuration,'$.collection.accounts') AS account WHERE json_extract(account.value,'$.account_id')=?)
-      ORDER BY site.created_at,site.client_id`).all(id) as Array<{client_id:string;name:string}>;
-  }
-  #hasHistory(db:DatabaseSync,id:string):boolean {
-    const hasArchivedLedger = db
-      .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'archived_ledger_keys'")
-      .get() !== undefined;
-    if (hasArchivedLedger) {
-      return Boolean(db.prepare(`SELECT 1 FROM payment_orders WHERE alipay_account_id=? UNION ALL
-        SELECT 1 FROM ledger_entries AS entry JOIN alipay_account_generations AS generation USING(provider_account_key) WHERE generation.account_id=? UNION ALL
-        SELECT 1 FROM archived_ledger_keys AS archived JOIN alipay_account_generations AS generation USING(provider_account_key) WHERE generation.account_id=? LIMIT 1`).get(id,id,id));
-    }
-    return Boolean(db.prepare(`SELECT 1 FROM payment_orders WHERE alipay_account_id=? UNION ALL
-      SELECT 1 FROM ledger_entries AS entry JOIN alipay_account_generations AS generation USING(provider_account_key) WHERE generation.account_id=? LIMIT 1`).get(id,id));
   }
   #audit(db:DatabaseSync,id:string,audit:SettingsAuditContext,action:string,revision:number,details:Record<string,unknown>,now:number):void {
     const snapshot = accountAuditSnapshots.getStore();
