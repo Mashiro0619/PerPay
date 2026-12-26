@@ -58,6 +58,7 @@ import {
   type LedgerEntry,
   type LedgerIngestScheduleState,
   type LedgerListFilter,
+  type LedgerWindow,
   type PageNormalizationResult,
   type ProviderIdentityBinding,
   type ProviderIdentityActivation,
@@ -479,16 +480,7 @@ export class LedgerStore {
           effectiveScanKind,
         );
       assertChangedOnce(inserted.changes, "ingest run insert");
-      const rootSegmentId = randomUUID();
-      const rootInserted = connection
-        .prepare(
-          `INSERT INTO ingest_segments(
-             ingest_segment_id, ingest_run_id, parent_segment_id,
-             window_start, window_end, depth, state, created_at
-           ) VALUES (?, ?, NULL, ?, ?, 0, 'PENDING', ?)`,
-        )
-        .run(rootSegmentId, ingestRunId, input.start, input.end, now);
-      assertChangedOnce(rootInserted.changes, "ingest root segment insert");
+      insertSegment(connection, ingestRunId, input, now);
       return requireRun(connection, ingestRunId);
     });
   }
@@ -579,17 +571,15 @@ export class LedgerStore {
           return { kind: "density_exceeded", observation, ...state(), children: [], normalized: [] };
         }
 
-        const splitResult = connection
-          .prepare(
-            `UPDATE ingest_segments
-                SET state = 'SPLIT', split_at = ?, completed_at = ?
-              WHERE ingest_segment_id = ? AND state = 'PENDING'`,
-          )
-          .run(split.splitAt, prepared.now, segment.ingestSegmentId);
+        const splitResult = splitPendingSegment(connection).run(split.splitAt, prepared.now, segment.ingestSegmentId);
         assertChangedOnce(splitResult.changes, "ingest segment split");
         clearIngestScheduleState(connection, run.providerAccountKey);
-        const left = insertChildSegment(connection, segment, split.left.start, split.left.end, prepared.now);
-        const right = insertChildSegment(connection, segment, split.right.start, split.right.end, prepared.now);
+        const child = (window: LedgerWindow) => {
+          const id = insertSegment(connection, run.ingestRunId, window, prepared.now, segment);
+          return requireSegment(connection, id);
+        };
+        const left = child(split.left);
+        const right = child(split.right);
         return { kind: "split", observation, ...state(), children: [left, right], normalized: [] };
       }
 
@@ -619,13 +609,11 @@ export class LedgerStore {
         }
       }
       updateRunProgress(connection, run.ingestRunId, input.page.details.length);
-      const completed = connection
-        .prepare(
-          `UPDATE ingest_segments
-              SET state = 'COMPLETE', accepted_raw_page_id = ?, completed_at = ?
-            WHERE ingest_segment_id = ? AND state = 'PENDING'`,
-        )
-        .run(retained.page.rawPageId, prepared.now, segment.ingestSegmentId);
+      const completed = finishPendingSegment(connection).run(
+        retained.page.rawPageId,
+        prepared.now,
+        segment.ingestSegmentId,
+      );
       assertChangedOnce(completed.changes, "ingest segment completion");
 
       const rootCompleted = !hasPendingSegments(connection, run.ingestRunId);
@@ -668,17 +656,7 @@ export class LedgerStore {
       if (status === "COMPLETED" && !cursor.complete) {
         throw new Error("an incomplete ledger cursor cannot complete its ingest run");
       }
-      const updated = connection
-        .prepare(
-          `UPDATE ingest_runs
-              SET status = ?, completed_at = ?
-            WHERE ingest_run_id = ? AND status = 'RUNNING'`,
-        )
-        .run(status, now, run.ingestRunId);
-      assertChangedOnce(updated.changes, "ingest run completion");
-      if (status === "COMPLETED") {
-        advanceCompensationState(connection, run.providerAccountKey, run.scanKind, now);
-      }
+      finishRun(connection, run, now, status, "ingest run completion");
       return requireRun(connection, run.ingestRunId);
     });
   }
@@ -2261,6 +2239,11 @@ function clampIngestWriteTime(
   );
 }
 
+const addRawPage = statementFor(`
+  INSERT INTO provider_raw_pages (${RAW_PAGE_COLUMNS})
+  VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+`);
+
 function retainSegmentPage(
   connection: DatabaseSync,
   run: IngestRun,
@@ -2298,31 +2281,21 @@ function retainSegmentPage(
   let retainedPage = existingExact;
   if (retainedPage === null) {
     const rawPageId = randomUUID();
-    const inserted = connection
-      .prepare(
-        `INSERT INTO provider_raw_pages(
-           raw_page_id, ingest_run_id, provider_account_key, window_start,
-           window_end, page_no, page_size, total_size, has_more,
-           request_fingerprint, response_fingerprint, http_status,
-           trace_id, signature_verified, received_at
-         ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        rawPageId,
-        run.ingestRunId,
-        run.providerAccountKey,
-        segment.windowStart,
-        segment.windowEnd,
-        page.pageSize,
-        page.totalSize,
-        page.hasMore ? 1 : 0,
-        requestHash,
-        prepared.responseHash,
-        prepared.evidence.httpStatus,
-        prepared.evidence.traceId,
-        1,
-        prepared.now,
-      );
+    const inserted = addRawPage(connection).run(
+      rawPageId,
+      run.ingestRunId,
+      run.providerAccountKey,
+      segment.windowStart,
+      segment.windowEnd,
+      page.pageSize,
+      page.totalSize,
+      page.hasMore ? 1 : 0,
+      requestHash,
+      prepared.responseHash,
+      prepared.evidence.httpStatus,
+      prepared.evidence.traceId,
+      prepared.now,
+    );
     assertChangedOnce(inserted.changes, "provider raw segment page insert");
     retainedPage = requireRawPage(connection, rawPageId);
   }
@@ -2390,6 +2363,14 @@ function retainSegmentPage(
   return { observation, page: retainedPage, shouldNormalize, previousVariantRawPageId };
 }
 
+const addObservation = statementFor(`
+  INSERT INTO ingest_run_page_observations(
+    ingest_run_id, ingest_segment_id, raw_page_id, observation_attempt, observation_kind,
+    http_status, headers_json, trace_id, signature_verified, observed_at,
+    disposition, observation_sequence, transition_enforced
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+`);
+
 function insertPageObservation(
   connection: DatabaseSync,
   ingestRunId: string,
@@ -2405,28 +2386,20 @@ function insertPageObservation(
   };
   const sequence = nextObservationNumber(counters.sequence, "sequence");
   const attempt = nextObservationNumber(counters.attempt, "attempt");
-  const inserted = connection
-    .prepare(
-      `INSERT INTO ingest_run_page_observations(
-         ingest_run_id, ingest_segment_id, raw_page_id, observation_attempt, observation_kind,
-         http_status, headers_json, trace_id, signature_verified, observed_at,
-         disposition, observation_sequence, transition_enforced
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
-    )
-    .run(
-      ingestRunId,
-      ingestSegmentId,
-      rawPageId,
-      attempt,
-      observationKind,
-      prepared.evidence.httpStatus,
-      prepared.headersJson,
-      prepared.evidence.traceId,
-      prepared.evidence.signatureVerified ? 1 : 0,
-      prepared.now,
-      disposition,
-      sequence,
-    );
+  const inserted = addObservation(connection).run(
+    ingestRunId,
+    ingestSegmentId,
+    rawPageId,
+    attempt,
+    observationKind,
+    prepared.evidence.httpStatus,
+    prepared.headersJson,
+    prepared.evidence.traceId,
+    prepared.evidence.signatureVerified ? 1 : 0,
+    prepared.now,
+    disposition,
+    sequence,
+  );
   assertChangedOnce(inserted.changes, "ingest page observation insert");
 }
 
@@ -2444,32 +2417,39 @@ function nextObservationNumber(value: number | bigint, field: "attempt" | "seque
   return latest + 1;
 }
 
-function insertChildSegment(
+const addSegment = statementFor(`
+  INSERT INTO ingest_segments(
+    ingest_segment_id, ingest_run_id, parent_segment_id, window_start, window_end, depth, state, created_at
+  ) VALUES (?, ?, ?, ?, ?, ?, 'PENDING', ?)
+`);
+const splitPendingSegment = statementFor(`
+  UPDATE ingest_segments SET state = 'SPLIT', split_at = ?, completed_at = ?
+   WHERE ingest_segment_id = ? AND state = 'PENDING'
+`);
+const finishPendingSegment = statementFor(`
+  UPDATE ingest_segments SET state = 'COMPLETE', accepted_raw_page_id = ?, completed_at = ?
+   WHERE ingest_segment_id = ? AND state = 'PENDING'
+`);
+
+function insertSegment(
   connection: DatabaseSync,
-  parent: IngestSegment,
-  windowStart: string,
-  windowEnd: string,
+  ingestRunId: string,
+  window: LedgerWindow,
   now: number,
-): IngestSegment {
-  const ingestSegmentId = randomUUID();
-  const inserted = connection
-    .prepare(
-      `INSERT INTO ingest_segments(
-         ingest_segment_id, ingest_run_id, parent_segment_id,
-         window_start, window_end, depth, state, created_at
-       ) VALUES (?, ?, ?, ?, ?, ?, 'PENDING', ?)`,
-    )
-    .run(
-      ingestSegmentId,
-      parent.ingestRunId,
-      parent.ingestSegmentId,
-      windowStart,
-      windowEnd,
-      parent.depth + 1,
-      now,
-    );
-  assertChangedOnce(inserted.changes, "ingest child segment insert");
-  return requireSegment(connection, ingestSegmentId);
+  parent?: IngestSegment,
+): string {
+  const id = randomUUID();
+  const inserted = addSegment(connection).run(
+    id,
+    ingestRunId,
+    parent?.ingestSegmentId ?? null,
+    window.start,
+    window.end,
+    parent ? parent.depth + 1 : 0,
+    now,
+  );
+  assertChangedOnce(inserted.changes, parent ? "ingest child segment insert" : "ingest root segment insert");
+  return id;
 }
 
 const pendingSegment = statementFor(`
@@ -2564,19 +2544,18 @@ function failPagination(
   }
 }
 
+const progress = statementFor(`
+  UPDATE ingest_runs
+     SET pages_received = pages_received + 1, details_received = details_received + ?
+   WHERE ingest_run_id = ? AND status = 'RUNNING'
+`);
+
 function updateRunProgress(
   connection: DatabaseSync,
   ingestRunId: string,
   detailCount: number,
 ): void {
-  const runUpdate = connection
-    .prepare(
-      `UPDATE ingest_runs
-          SET pages_received = pages_received + 1,
-              details_received = details_received + ?
-        WHERE ingest_run_id = ? AND status = 'RUNNING'`,
-    )
-    .run(detailCount, ingestRunId);
+  const runUpdate = progress(connection).run(detailCount, ingestRunId);
   assertChangedOnce(runUpdate.changes, "ingest run progress update");
 }
 
@@ -2651,18 +2630,25 @@ function completeSegmentRun(
       cursor.version,
     );
   assertChangedOnce(updated.changes, "ledger cursor root completion");
-  const completed = connection
-    .prepare(
-      `UPDATE ingest_runs
-          SET status = 'COMPLETED', completed_at = ?
-        WHERE ingest_run_id = ? AND status = 'RUNNING'`,
-    )
-    .run(now, run.ingestRunId);
-  assertChangedOnce(completed.changes, "ingest segment run completion");
-  // The compensation due state is part of the same write transaction as the
-  // cursor and run transition. A crash cannot publish a completed run while
-  // losing (or advancing) its durable sweep watermark.
-  advanceCompensationState(connection, run.providerAccountKey, run.scanKind, now);
+  finishRun(connection, run, now, "COMPLETED", "ingest segment run completion");
+}
+
+function finishRun(
+  connection: DatabaseSync,
+  run: IngestRun,
+  now: number,
+  status: "COMPLETED" | "PARTIAL",
+  label: string,
+): void {
+  const completed = connection.prepare(
+    `UPDATE ingest_runs SET status = ?, completed_at = ?
+      WHERE ingest_run_id = ? AND status = 'RUNNING'`,
+  ).run(status, now, run.ingestRunId);
+  assertChangedOnce(completed.changes, label);
+  // Advance sweep deadlines in the same transaction as the cursor and run.
+  if (status === "COMPLETED") {
+    advanceCompensationState(connection, run.providerAccountKey, run.scanKind, now);
+  }
 }
 
 const readCompensationState = readByKey(`
@@ -2697,10 +2683,10 @@ function mapIngestScheduleState(row: IngestScheduleStateRow): LedgerIngestSchedu
   };
 }
 
+const clearCooldown = statementFor("DELETE FROM ledger_ingest_schedule_state WHERE provider_account_key = ?");
+
 function clearIngestScheduleState(connection: DatabaseSync, providerAccountKey: string): void {
-  connection.prepare(
-    "DELETE FROM ledger_ingest_schedule_state WHERE provider_account_key = ?",
-  ).run(providerAccountKey);
+  clearCooldown(connection).run(providerAccountKey);
 }
 
 const insertIngestError = statementFor(`
@@ -2792,47 +2778,29 @@ function advanceCompensationState(
   now: number,
 ): void {
   const existing = readCompensationState(connection, providerAccountKey);
+  // A longer sweep covers the shorter ones. Normal scans leave existing
+  // deadlines alone, even when a catch-up has taken them past their due time.
+  const daily = scanKind === "COMPENSATION_1D";
+  const hourly = daily || scanKind === "COMPENSATION_1H";
+  const short = hourly || scanKind === "COMPENSATION_10M";
+  const next10mAt = !existing || short
+    ? nextCompensationDueAt(now, COMPENSATION_10M_INTERVAL_MILLISECONDS)
+    : existing.next10mAt;
+  const next1hAt = !existing || hourly
+    ? nextCompensationDueAt(now, COMPENSATION_1H_INTERVAL_MILLISECONDS)
+    : existing.next1hAt;
+  const next1dAt = !existing || daily
+    ? nextCompensationDueAt(now, COMPENSATION_1D_INTERVAL_MILLISECONDS)
+    : existing.next1dAt;
+
   if (existing === null) {
     const inserted = connection.prepare(
       `INSERT INTO ledger_compensation_state(
          provider_account_key, next_10m_at, next_1h_at, next_1d_at, updated_at
        ) VALUES (?, ?, ?, ?, ?)`,
-    ).run(
-      providerAccountKey,
-      nextCompensationDueAt(now, COMPENSATION_10M_INTERVAL_MILLISECONDS),
-      nextCompensationDueAt(now, COMPENSATION_1H_INTERVAL_MILLISECONDS),
-      nextCompensationDueAt(now, COMPENSATION_1D_INTERVAL_MILLISECONDS),
-      now,
-    );
+    ).run(providerAccountKey, next10mAt, next1hAt, next1dAt, now);
     assertChangedOnce(inserted.changes, "ledger compensation state insert");
     return;
-  }
-
-  let next10mAt = existing.next10mAt;
-  let next1hAt = existing.next1hAt;
-  let next1dAt = existing.next1dAt;
-  switch (scanKind) {
-    case "COMPENSATION_10M":
-      next10mAt = nextCompensationDueAt(now, COMPENSATION_10M_INTERVAL_MILLISECONDS);
-      break;
-    case "COMPENSATION_1H":
-      // The hourly sweep contains the entire ten-minute sweep window, so one
-      // successful transaction proves both layers for their next intervals.
-      next1hAt = nextCompensationDueAt(now, COMPENSATION_1H_INTERVAL_MILLISECONDS);
-      next10mAt = nextCompensationDueAt(now, COMPENSATION_10M_INTERVAL_MILLISECONDS);
-      break;
-    case "COMPENSATION_1D":
-      // The daily sweep contains both shorter windows. Consume all three
-      // deadlines atomically, otherwise the scheduler would immediately run
-      // redundant 6-hour and 10-minute sweeps after a 7-day pass.
-      next1dAt = nextCompensationDueAt(now, COMPENSATION_1D_INTERVAL_MILLISECONDS);
-      next1hAt = nextCompensationDueAt(now, COMPENSATION_1H_INTERVAL_MILLISECONDS);
-      next10mAt = nextCompensationDueAt(now, COMPENSATION_10M_INTERVAL_MILLISECONDS);
-      break;
-    case "NORMAL":
-      // Normal scans do not consume compensation due times. In particular,
-      // a long catch-up must leave overdue sweeps due immediately afterwards.
-      break;
   }
   const updated = connection.prepare(
     `UPDATE ledger_compensation_state
