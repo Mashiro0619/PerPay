@@ -2,7 +2,7 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { AlertCircleIcon } from "lucide-react";
 import { cn } from "cn";
-import { accountCollectionStatus } from "@/lib/labels";
+import { accountCollectionStatus, COLLECTION_MODE_LABEL } from "@/lib/labels";
 import type { AlipayAccount, SiteCollection, SitePolicy } from "@/api/client";
 import { Disclosure } from "@/components/disclosure";
 import { StatusDot } from "@/components/status-badge";
@@ -16,7 +16,21 @@ import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { amountCandidates } from "../../../../src/shared/amount-allocation";
 import { money, shortId } from "@/lib/format";
-import { COLLECTION_MODE_LABEL } from "@/lib/labels";
+
+function useNumberText(value: number | null | undefined) {
+  const [text, setText] = useState(() => String(value ?? ""));
+  const focused = useRef(false);
+
+  useEffect(() => {
+    if (!focused.current) setText(String(value ?? ""));
+  }, [value]);
+
+  return { text, setText, focused };
+}
+
+function clamp(value: number, min: number, max: number) {
+  return Math.max(min, Math.min(value, max));
+}
 
 /** Controlled integer input that permits temporary empty text during backspace without snapping to 0/1. */
 export function IntegerInput({
@@ -42,20 +56,7 @@ export function IntegerInput({
   className?: string;
   onCommit: (next: number) => void;
 }) {
-  const [text, setText] = useState(String(value));
-  const focusedRef = useRef(false);
-
-  useEffect(() => {
-    if (focusedRef.current) return;
-    setText(String(value));
-  }, [value]);
-
-  const clampValue = (n: number): number => {
-    let next = Math.round(n);
-    if (min !== undefined && next < min) next = min;
-    if (max !== undefined && next > max) next = max;
-    return next;
-  };
+  const { text, setText, focused } = useNumberText(value);
 
   return (
     <Input
@@ -68,7 +69,7 @@ export function IntegerInput({
       aria-label={ariaLabel ?? ariaLabelProp}
       className={className}
       onFocus={() => {
-        focusedRef.current = true;
+        focused.current = true;
       }}
       onChange={(e) => {
         const raw = e.target.value;
@@ -80,24 +81,98 @@ export function IntegerInput({
         }
       }}
       onBlur={() => {
-        focusedRef.current = false;
-        const trimmed = text.trim();
-        const parsed = Number(trimmed);
-        if (trimmed === "" || !Number.isFinite(parsed)) {
-          setText(String(fallback));
-          if (value !== fallback) onCommit(fallback);
-        } else {
-          const clamped = clampValue(parsed);
-          setText(String(clamped));
-          if (clamped !== value) onCommit(clamped);
-        }
+        focused.current = false;
+        const parsed = Number(text);
+        const next = !text.trim() || !Number.isFinite(parsed)
+          ? fallback
+          : clamp(Math.round(parsed), min ?? -Infinity, max ?? Infinity);
+        setText(String(next));
+        if (value !== next) onCommit(next);
       }}
     />
   );
 }
 
-const TTL_MINUTE_PRESETS = [5, 15, 30] as const;
-const COOLDOWN_MINUTE_PRESETS = [5, 15, 30] as const;
+const MINUTE_FIELDS = [
+  {
+    key: "order_ttl_seconds",
+    id: "op-ttl",
+    label: "订单有效期（分钟）",
+    max: 30,
+    description: "1–30 分钟。到期后收银台停止展示付款码。",
+  },
+  {
+    key: "amount_reuse_cooldown_seconds",
+    id: "op-cooldown",
+    label: "同一金额的复用间隔（分钟）",
+    max: 60,
+    description: "1–60 分钟。等待期间，该账号不会把同一应付金额分给新订单。",
+  },
+] as const;
+
+const RETRY_FIELDS = [
+  {
+    key: "timeout_milliseconds",
+    id: "np-timeout",
+    max: 30,
+    label: "单次请求超时（秒）",
+    hint: "1–30 秒。",
+  },
+  {
+    key: "maximum_attempts",
+    id: "np-attempts",
+    max: 100,
+    label: "最大尝试次数",
+    hint: "1–100 次，含首次发送。达到上限后停止自动重试。",
+  },
+  {
+    key: "retry_base_seconds",
+    id: "np-base",
+    max: 3600,
+    label: "初始重试间隔（秒）",
+    hint: "1–3600 秒。之后逐步延长。",
+  },
+  {
+    key: "retry_maximum_seconds",
+    id: "np-max",
+    max: 86400,
+    label: "最大重试间隔（秒）",
+    hint: "1–86400 秒，不能短于初始间隔。",
+  },
+] as const;
+
+function Presets({
+  value, choices, unit, disabled, onSelect,
+}: {
+  value: number;
+  choices: readonly number[];
+  unit: string;
+  disabled: boolean;
+  onSelect: (next: number) => void;
+}) {
+  return (
+    <div className="flex flex-wrap gap-1.5 pt-1">
+      {choices.map((choice) => (
+        <Button
+          key={choice}
+          type="button"
+          size="xs"
+          variant="outline"
+          aria-pressed={value === choice}
+          disabled={disabled}
+          className={cn(
+            "tabular-nums",
+            value === choice && "border-foreground bg-accent font-medium text-accent-foreground",
+          )}
+          onClick={() => onSelect(choice)}
+        >
+          {choice} {unit}
+        </Button>
+      ))}
+    </div>
+  );
+}
+
 const AMOUNT_OFFSET_MODE_OPTIONS = [
   { value: "INCREASE", label: "加价" },
   { value: "DECREASE", label: "减价" },
@@ -134,115 +209,39 @@ export function OrderPolicyCard({
     : (mode === "DECREASE" ? "−" : mode === "BIDIRECTIONAL" ? "±" : "+") +
       money(value.amount_offset_maximum_cents);
   const exampleCandidates = amountCandidates(8000, mode, value.amount_offset_maximum_cents, allowZero).slice(0, 4);
-  const ttlMinutes = Math.max(1, Math.min(30, Math.round(value.order_ttl_seconds / 60)));
-  const cooldownMinutes = Math.max(
-    1,
-    Math.min(60, Math.round(value.amount_reuse_cooldown_seconds / 60)),
-  );
-  const [pendingText, setPendingText] = useState(
-    value.pending_order_limit === null || value.pending_order_limit === undefined
-      ? ""
-      : String(value.pending_order_limit),
-  );
-  const pendingFocusedRef = useRef(false);
-
-  useEffect(() => {
-    if (pendingFocusedRef.current) return;
-    setPendingText(
-      value.pending_order_limit === null || value.pending_order_limit === undefined
-        ? ""
-        : String(value.pending_order_limit),
-    );
-  }, [value.pending_order_limit]);
+  const { text: pendingText, setText: setPendingText, focused: pendingFocused } =
+    useNumberText(value.pending_order_limit);
 
   return (
     <FieldGroup>
       <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
-        <Field>
-          <FieldLabel htmlFor="op-ttl">订单有效期（分钟）</FieldLabel>
-          <IntegerInput
-            id="op-ttl"
-            min={1}
-            max={30}
-            value={ttlMinutes}
-            fallback={ttlMinutes}
-            disabled={disabled}
-            className="tabular-nums"
-            onCommit={(m) =>
-              onChange({
-                ...value,
-                order_ttl_seconds: Math.max(60, Math.min(1800, m * 60)),
-              })
-            }
-          />
-          <div className="flex flex-wrap gap-1.5 pt-1">
-            {TTL_MINUTE_PRESETS.map((m) => {
-              const active = value.order_ttl_seconds === m * 60;
-              return (
-                <Button
-                  key={m}
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  aria-pressed={active}
-                  disabled={disabled}
-                  className={cn(
-                    "tabular-nums",
-                    active && "border-foreground bg-accent font-medium text-accent-foreground",
-                  )}
-                  onClick={() => onChange({ ...value, order_ttl_seconds: m * 60 })}
-                >
-                  {m} 分钟
-                </Button>
-              );
-            })}
-          </div>
-          <FieldDescription>1–30 分钟。到期后收银台停止展示付款码。</FieldDescription>
-        </Field>
-
-        <Field>
-          <FieldLabel htmlFor="op-cooldown">同一金额的复用间隔（分钟）</FieldLabel>
-          <IntegerInput
-            id="op-cooldown"
-            min={1}
-            max={60}
-            value={cooldownMinutes}
-            fallback={cooldownMinutes}
-            disabled={disabled}
-            className="tabular-nums"
-            onCommit={(m) =>
-              onChange({
-                ...value,
-                amount_reuse_cooldown_seconds: Math.max(60, Math.min(3600, m * 60)),
-              })
-            }
-          />
-          <div className="flex flex-wrap gap-1.5 pt-1">
-            {COOLDOWN_MINUTE_PRESETS.map((m) => {
-              const active = value.amount_reuse_cooldown_seconds === m * 60;
-              return (
-                <Button
-                  key={m}
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  aria-pressed={active}
-                  disabled={disabled}
-                  className={cn(
-                    "tabular-nums",
-                    active && "border-foreground bg-accent font-medium text-accent-foreground",
-                  )}
-                  onClick={() =>
-                    onChange({ ...value, amount_reuse_cooldown_seconds: m * 60 })
-                  }
-                >
-                  {m} 分钟
-                </Button>
-              );
-            })}
-          </div>
-          <FieldDescription>1–60 分钟。等待期间，该账号不会把同一应付金额分给新订单。</FieldDescription>
-        </Field>
+        {MINUTE_FIELDS.map(({ key, id, label, max, description }) => {
+          const minutes = clamp(Math.round(value[key] / 60), 1, max);
+          const setMinutes = (next: number) => onChange({ ...value, [key]: clamp(next, 1, max) * 60 });
+          return (
+            <Field key={key}>
+              <FieldLabel htmlFor={id}>{label}</FieldLabel>
+              <IntegerInput
+                id={id}
+                min={1}
+                max={max}
+                value={minutes}
+                fallback={minutes}
+                disabled={disabled}
+                className="tabular-nums"
+                onCommit={setMinutes}
+              />
+              <Presets
+                value={value[key] / 60}
+                choices={[5, 15, 30]}
+                unit="分钟"
+                disabled={disabled}
+                onSelect={setMinutes}
+              />
+              <FieldDescription>{description}</FieldDescription>
+            </Field>
+          );
+        })}
 
         <Field>
           <FieldLabel htmlFor="op-pending-limit">待付款订单数上限（可选）</FieldLabel>
@@ -256,42 +255,25 @@ export function OrderPolicyCard({
             placeholder="不限制"
             className="tabular-nums"
             onFocus={() => {
-              pendingFocusedRef.current = true;
+              pendingFocused.current = true;
             }}
             onChange={(e) => {
               const raw = e.target.value;
               setPendingText(raw);
-              const trimmed = raw.trim();
-              if (!trimmed) {
-                onChange({ ...value, pending_order_limit: null });
-                return;
-              }
-              const parsed = Number(trimmed);
-              if (Number.isInteger(parsed) && parsed >= 1) {
+              const parsed = Number(raw);
+              if (!raw.trim()) onChange({ ...value, pending_order_limit: null });
+              else if (Number.isInteger(parsed) && parsed >= 1) {
                 onChange({ ...value, pending_order_limit: parsed });
               }
             }}
             onBlur={() => {
-              pendingFocusedRef.current = false;
-              const trimmed = pendingText.trim();
-              if (!trimmed) {
-                setPendingText("");
-                if (value.pending_order_limit !== null) {
-                  onChange({ ...value, pending_order_limit: null });
-                }
-                return;
-              }
-              const parsed = Number(trimmed);
-              if (!Number.isFinite(parsed) || parsed < 1) {
-                const next = value.pending_order_limit;
-                setPendingText(next === null || next === undefined ? "" : String(next));
-              } else {
-                const clamped = Math.max(1, Math.round(parsed));
-                setPendingText(String(clamped));
-                if (clamped !== value.pending_order_limit) {
-                  onChange({ ...value, pending_order_limit: clamped });
-                }
-              }
+              pendingFocused.current = false;
+              const parsed = Number(pendingText);
+              const next = !pendingText.trim()
+                ? null
+                : Number.isFinite(parsed) && parsed >= 1 ? Math.round(parsed) : value.pending_order_limit;
+              setPendingText(String(next ?? ""));
+              if (next !== value.pending_order_limit) onChange({ ...value, pending_order_limit: next });
             }}
           />
         </Field>
@@ -352,28 +334,13 @@ export function OrderPolicyCard({
                 })
               }
             />
-            <div className="flex flex-wrap gap-1.5 pt-1">
-              {OFFSET_CENT_PRESETS.map((cents) => {
-                const active = value.amount_offset_maximum_cents === cents;
-                return (
-                  <Button
-                    key={cents}
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    aria-pressed={active}
-                    disabled={disabled}
-                    className={cn(
-                      "tabular-nums",
-                      active && "border-foreground bg-accent font-medium text-accent-foreground",
-                    )}
-                    onClick={() => onChange({ ...value, amount_offset_maximum_cents: cents })}
-                  >
-                    {cents} 分
-                  </Button>
-                );
-              })}
-            </div>
+            <Presets
+              value={value.amount_offset_maximum_cents}
+              choices={OFFSET_CENT_PRESETS}
+              unit="分"
+              disabled={disabled}
+              onSelect={(cents) => onChange({ ...value, amount_offset_maximum_cents: cents })}
+            />
             {allowZero && !onlyOriginalPrice && <FieldDescription>设为 0 时只按原价收款。</FieldDescription>}
           </Field>
         </div>
@@ -450,74 +417,26 @@ export function NotificationPolicyCard({
       defaultOpen={defaultOpen}
     >
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <Field>
-          <FieldLabel htmlFor="np-timeout">单次请求超时（秒）</FieldLabel>
-          <IntegerInput
-            id="np-timeout"
-            min={1}
-            max={30}
-            value={timeoutSec}
-            fallback={timeoutSec}
-            disabled={disabled}
-            className="tabular-nums"
-            onCommit={(s) =>
-              onChange({
-                ...value,
-                timeout_milliseconds: Math.max(1000, Math.min(30000, s * 1000)),
-              })
-            }
-          />
-          <FieldDescription>1–30 秒。</FieldDescription>
-        </Field>
-
-        <Field>
-          <FieldLabel htmlFor="np-attempts">最大尝试次数</FieldLabel>
-          <IntegerInput
-            id="np-attempts"
-            min={1}
-            max={100}
-            value={value.maximum_attempts}
-            fallback={value.maximum_attempts}
-            disabled={disabled}
-            className="tabular-nums"
-            onCommit={(n) => onChange({ ...value, maximum_attempts: Math.max(1, Math.min(100, n)) })}
-          />
-          <FieldDescription>1–100 次，含首次发送。达到上限后停止自动重试。</FieldDescription>
-        </Field>
-
-        <Field>
-          <FieldLabel htmlFor="np-base">初始重试间隔（秒）</FieldLabel>
-          <IntegerInput
-            id="np-base"
-            min={1}
-            max={3600}
-            value={value.retry_base_seconds}
-            fallback={value.retry_base_seconds}
-            disabled={disabled}
-            className="tabular-nums"
-            onCommit={(n) =>
-              onChange({ ...value, retry_base_seconds: Math.max(1, Math.min(3600, n)) })
-            }
-          />
-          <FieldDescription>1–3600 秒。之后逐步延长。</FieldDescription>
-        </Field>
-
-        <Field>
-          <FieldLabel htmlFor="np-max">最大重试间隔（秒）</FieldLabel>
-          <IntegerInput
-            id="np-max"
-            min={1}
-            max={86400}
-            value={value.retry_maximum_seconds}
-            fallback={value.retry_maximum_seconds}
-            disabled={disabled}
-            className="tabular-nums"
-            onCommit={(n) =>
-              onChange({ ...value, retry_maximum_seconds: Math.max(1, Math.min(86400, n)) })
-            }
-          />
-          <FieldDescription>1–86400 秒，不能短于初始间隔。</FieldDescription>
-        </Field>
+        {RETRY_FIELDS.map(({ key, id, label, max, hint }) => {
+          const timeout = key === "timeout_milliseconds";
+          const current = timeout ? timeoutSec : value[key];
+          return (
+            <Field key={key}>
+              <FieldLabel htmlFor={id}>{label}</FieldLabel>
+              <IntegerInput
+                id={id}
+                min={1}
+                max={max}
+                value={current}
+                fallback={current}
+                disabled={disabled}
+                className="tabular-nums"
+                onCommit={(n) => onChange({ ...value, [key]: clamp(n, 1, max) * (timeout ? 1000 : 1) })}
+              />
+              <FieldDescription>{hint}</FieldDescription>
+            </Field>
+          );
+        })}
       </div>
       {value.retry_maximum_seconds < value.retry_base_seconds && (
         <p className="mt-3 flex items-center gap-1.5 text-xs text-warning-foreground">
@@ -567,17 +486,10 @@ export function CollectionRoutingCard({
       onChange({ mode: "FIXED", accounts: [{ account_id: accountId, weight: 1 }] });
       return;
     }
-    if (selectedMap.has(accountId)) {
-      onChange({
-        ...value,
-        accounts: value.accounts.filter((a) => a.account_id !== accountId),
-      });
-    } else {
-      onChange({
-        ...value,
-        accounts: [...value.accounts, { account_id: accountId, weight: 1 }],
-      });
-    }
+    const accounts = selectedMap.has(accountId)
+      ? value.accounts.filter((a) => a.account_id !== accountId)
+      : [...value.accounts, { account_id: accountId, weight: 1 }];
+    onChange({ ...value, accounts });
   };
 
   const setWeight = (accountId: string, weight: number) => {
@@ -593,6 +505,72 @@ export function CollectionRoutingCard({
   };
 
   const canBalance = accounts.length >= 2;
+
+  const accountRows = accounts.map((acc) => {
+    const fixed = value.mode === "FIXED";
+    const checked = selectedMap.has(acc.id);
+    const weight = selectedMap.get(acc.id) ?? 1;
+    const share = totalWeight > 0 ? (Math.max(1, weight) / totalWeight) * 100 : null;
+    const status = <StatusDot {...accountCollectionStatus(acc)} className="text-xs" />;
+    return (
+      <div
+        key={acc.id}
+        className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-muted/35"
+      >
+        <div className="flex min-w-0 items-center gap-3">
+          {fixed ? (
+            <RadioGroupItem id={`route-${acc.id}`} value={acc.id} disabled={disabled} />
+          ) : (
+            <Checkbox
+              id={`route-${acc.id}`}
+              checked={checked}
+              disabled={disabled}
+              onCheckedChange={() => toggleAccount(acc.id)}
+            />
+          )}
+          <div className="flex min-w-0 flex-col">
+            <FieldLabel
+              htmlFor={`route-${acc.id}`}
+              className="cursor-pointer truncate text-sm font-medium"
+            >
+              {acc.name}
+            </FieldLabel>
+            <span
+              title={acc.app_id ?? acc.id}
+              className="truncate font-mono text-xs text-muted-foreground"
+            >
+              {acc.app_id ?? shortId(acc.id)}
+            </span>
+          </div>
+        </div>
+        {fixed ? status : (
+          <div className="flex items-center gap-3">
+            {status}
+            {value.mode === "WEIGHTED" && checked && (
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs text-muted-foreground">权重</span>
+                <IntegerInput
+                  min={1}
+                  max={1_000_000}
+                  value={weight}
+                  fallback={weight}
+                  disabled={disabled}
+                  ariaLabel={`${acc.name} 权重`}
+                  className="h-7 w-20 text-xs tabular-nums"
+                  onCommit={(n) => setWeight(acc.id, n)}
+                />
+                {share !== null && (
+                  <span className="min-w-10 text-right font-mono text-[11px] text-muted-foreground tabular-nums">
+                    {share > 0 && share < 1 ? "<1%" : `${Math.round(share)}%`}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  });
 
   return (
     <div className="flex flex-col gap-4">
@@ -656,93 +634,11 @@ export function CollectionRoutingCard({
           aria-label="选择固定收款账号"
           className="gap-0 divide-y divide-border/70 overflow-hidden rounded-lg border bg-card"
         >
-          {accounts.map((acc) => (
-            <div
-              key={acc.id}
-              className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-muted/35"
-            >
-              <div className="flex min-w-0 items-center gap-3">
-                <RadioGroupItem id={`route-${acc.id}`} value={acc.id} disabled={disabled} />
-                <div className="flex min-w-0 flex-col">
-                  <FieldLabel
-                    htmlFor={`route-${acc.id}`}
-                    className="cursor-pointer truncate text-sm font-medium"
-                  >
-                    {acc.name}
-                  </FieldLabel>
-                  <span
-                    title={acc.app_id ?? acc.id}
-                    className="truncate font-mono text-xs text-muted-foreground"
-                  >
-                    {acc.app_id ?? shortId(acc.id)}
-                  </span>
-                </div>
-              </div>
-              <StatusDot {...accountCollectionStatus(acc)} className="text-xs" />
-            </div>
-          ))}
+          {accountRows}
         </RadioGroup>
       ) : (
         <div className="divide-y divide-border/70 overflow-hidden rounded-lg border bg-card">
-          {accounts.map((acc) => {
-            const checked = selectedMap.has(acc.id);
-            const weight = selectedMap.get(acc.id) ?? 1;
-            return (
-              <div
-                key={acc.id}
-                className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-muted/35"
-              >
-                <div className="flex min-w-0 items-center gap-3">
-                  <Checkbox
-                    id={`route-${acc.id}`}
-                    checked={checked}
-                    disabled={disabled}
-                    onCheckedChange={() => toggleAccount(acc.id)}
-                  />
-                  <div className="flex min-w-0 flex-col">
-                    <FieldLabel
-                      htmlFor={`route-${acc.id}`}
-                      className="cursor-pointer truncate text-sm font-medium"
-                    >
-                      {acc.name}
-                    </FieldLabel>
-                    <span
-                      title={acc.app_id ?? acc.id}
-                      className="truncate font-mono text-xs text-muted-foreground"
-                    >
-                      {acc.app_id ?? shortId(acc.id)}
-                    </span>
-                  </div>
-                </div>
-                <div className="flex items-center gap-3">
-                  <StatusDot {...accountCollectionStatus(acc)} className="text-xs" />
-                  {value.mode === "WEIGHTED" && checked && (
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-xs text-muted-foreground">权重</span>
-                      <IntegerInput
-                        min={1}
-                        max={1_000_000}
-                        value={weight}
-                        fallback={weight}
-                        disabled={disabled}
-                        ariaLabel={`${acc.name} 权重`}
-                        className="h-7 w-20 text-xs tabular-nums"
-                        onCommit={(n) => setWeight(acc.id, n)}
-                      />
-                      {totalWeight > 0 && (
-                        <span className="min-w-10 text-right font-mono text-[11px] text-muted-foreground tabular-nums">
-                          {(() => {
-                            const pct = (Math.max(1, weight) / totalWeight) * 100;
-                            return pct > 0 && pct < 1 ? "<1%" : `${Math.round(pct)}%`;
-                          })()}
-                        </span>
-                      )}
-                    </div>
-                  )}
-                </div>
-              </div>
-            );
-          })}
+          {accountRows}
         </div>
       )}
     </div>
