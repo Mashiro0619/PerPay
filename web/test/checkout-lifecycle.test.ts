@@ -7,6 +7,7 @@ import {
   retryDelay,
 } from "../src/checkout/controller";
 import { CheckoutApp } from "../src/checkout/CheckoutApp";
+import { resolveCheckoutDisplay } from "../../src/shared/checkout-display";
 import * as alipayLaunch from "../src/checkout/alipay-launch";
 import {
   checkoutMoney,
@@ -1360,6 +1361,39 @@ it("refreshes website branding and clears a removed help link without changing p
   expect(document.querySelector('a[href="https://shop.example.com/help"]')).toBeNull();
   expect(screen.getAllByText("¥10.01").length).toBeGreaterThan(0);
 });
+it("checks optional display fields before applying the renderer's legacy defaults", () => {
+  const order = initial().checkout!;
+  const display = { name: "站点", help_url: null, show_product_name: true };
+  const parse = (extra: object) =>
+    parseCheckoutPayload({ data: { ...order, display: { ...display, ...extra } } }).display!;
+
+  for (const invalid of [
+    { show_countdown: 0 },
+    { brand_color: "red" },
+    { payment_blocks: ["qr", "qr"] },
+    { bg_blur: 25 },
+    { custom_css: false },
+  ]) {
+    expect(() => parse(invalid)).toThrow("checkout display response is invalid");
+  }
+  const legacy = parse({
+    brand_color: " #ABcdEF ",
+    show_payment_instructions: false,
+    payment_instructions: "旧文案",
+    payment_blocks: ["qr"],
+    checkout_logo_png_base64: "private",
+  });
+  expect(legacy).not.toHaveProperty("checkout_logo_png_base64");
+  expect(legacy).not.toHaveProperty("has_custom_help_label");
+  expect(legacy.payment_blocks).toEqual(["qr", "header", "amount", "instructions", "actions"]);
+  expect(legacy).toMatchObject({ brand_color: "#abcdef", show_payment_instructions: false });
+  expect(resolveCheckoutDisplay(legacy)).toMatchObject({
+    show_payment_instructions: true,
+    payment_instructions: null,
+    has_custom_help_label: false,
+  });
+});
+
 it("rejects malformed dynamic display data and never accepts unsafe help navigation", () => {
   const order = initial().checkout!;
   expect(() => parseCheckoutPayload({ data: { ...order, display: { name: "站点", help_url: null, show_product_name: "false" } } })).toThrow();
