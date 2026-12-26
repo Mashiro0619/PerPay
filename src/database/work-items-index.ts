@@ -1,44 +1,36 @@
 import type { DatabaseSync, StatementSync } from "node:sqlite";
-import { setImmediate } from "node:timers/promises";
+import { indexSavepoint, prepareRowidScan, warmIndex } from "./index-build.ts";
 
 import type { AppDatabase } from "./database.ts";
 import { actionableNotificationFailureCoreSql } from "../notifications/failure-state.ts";
 import { SANDBOX_PROVIDER_ENDPOINT } from "../settings/model.ts";
 
-const ROWID_CHUNK_SIZE = 512n;
 const DELIVERY_SLICE_LIMIT = 128;
 const DELIVERY_STATUSES = ["DEAD_LETTER", "LEASED", "RETRY_WAIT"] as const;
 
-type BuildPhase = "fe" | "lc" | "nf" | "priority_idx" | "count_idx" | "ready";
-
 interface DeliveryCursor {
-  readonly nextAttemptAt: bigint;
-  readonly createdAt: bigint;
-  readonly deliveryId: string;
+  readonly next_attempt_at: bigint;
+  readonly created_at: bigint;
+  readonly delivery_id: string;
 }
 
 interface WorkItemsIndexState {
-  phase: BuildPhase;
-  feLast: bigint;
-  feMax: bigint;
-  lcLast: bigint;
-  lcMax: bigint;
+  phase: "rows" | "nf" | "priority_idx" | "count_idx" | "ready";
+  readonly pending: Array<{ scan: ReturnType<typeof prepareRowidScan>; maximum: bigint; last: bigint }>;
   nfStatusIndex: number;
   nfCursor: DeliveryCursor | null;
   hasActionableIndex: boolean;
   hasCreatedIndex: boolean;
-  readonly appendFe: StatementSync;
-  readonly appendLc: StatementSync;
   readonly fetchNfFirst: StatementSync;
   readonly fetchNfNext: StatementSync;
-  readonly appendNfOne: StatementSync;
+  readonly appendDeliveries: StatementSync;
 }
 
 const supportCache = new WeakMap<DatabaseSync, boolean>();
 const indexStates = new WeakMap<DatabaseSync, WorkItemsIndexState>();
 
 /**
- * True on real multi-site application databases (v51-v54) that have the full
+ * True on multi-site application databases that have the full
  * notification/site/account schema and delivery status index; false on minimal
  * unit-test fixtures that omit sites or target origin columns.
  */
@@ -90,6 +82,131 @@ export function activeWorkItemLivePredicate(rowAlias: string, siteAlias: string)
   ))`;
 }
 
+function exceptionSource(bounded: boolean) {
+  return `
+      SELECT 'FINANCIAL_EXCEPTION' AS kind,
+             exception.exception_id AS item_id,
+             exception.provider_account_key,
+             exception.status,
+             exception.exception_type AS category,
+             exception.order_id,
+             exception.ledger_entry_id,
+             exception.candidate_id,
+             NULL AS external_event_id,
+             NULL AS attempt_count,
+             NULL AS next_attempt_at,
+             NULL AS last_error_code,
+             NULL AS dead_lettered_at,
+             exception.created_at,
+             exception.created_at AS actionable_at,
+             NULL AS updated_at,
+             1 AS priority,
+             (SELECT orders.api_client_id FROM main.payment_orders AS orders WHERE orders.order_id = exception.order_id) AS site_id,
+             NULL AS target_site_id,
+             NULL AS allowed_origin,
+             NULL AS target_profile_id
+        FROM main.financial_exceptions AS exception ${bounded ? "NOT INDEXED" : ""}
+       WHERE ${bounded ? "exception.rowid > ? AND exception.rowid <= ? AND" : ""} exception.status = 'OPEN'
+         AND exception.exception_type NOT IN ('UNMATCHED_DEBIT', 'UNLINKED_REFUND')
+         AND NOT EXISTS (
+           SELECT 1 FROM main.admin_work_item_states AS state
+            WHERE state.kind = 'FINANCIAL_EXCEPTION'
+              AND state.item_id = exception.exception_id
+              AND state.ignored = 1
+         )`;
+}
+
+function conflictSource(bounded: boolean) {
+  return `
+      SELECT 'LEDGER_CONFLICT' AS kind,
+             conflict.conflict_id AS item_id,
+             conflict.provider_account_key,
+             conflict.status,
+             conflict.conflict_type AS category,
+             NULL AS order_id,
+             conflict.existing_ledger_entry_id AS ledger_entry_id,
+             NULL AS candidate_id,
+             conflict.external_event_id,
+             NULL AS attempt_count,
+             NULL AS next_attempt_at,
+             NULL AS last_error_code,
+             NULL AS dead_lettered_at,
+             conflict.created_at,
+             conflict.created_at AS actionable_at,
+             NULL AS updated_at,
+             1 AS priority,
+             NULL AS site_id,
+             NULL AS target_site_id,
+             NULL AS allowed_origin,
+             NULL AS target_profile_id
+        FROM main.ledger_conflicts AS conflict ${bounded ? "NOT INDEXED" : ""}
+       WHERE ${bounded ? "conflict.rowid > ? AND conflict.rowid <= ? AND" : ""} conflict.status = 'OPEN'
+         AND NOT EXISTS (
+           SELECT 1 FROM main.admin_work_item_states AS state
+            WHERE state.kind = 'LEDGER_CONFLICT'
+              AND state.item_id = conflict.conflict_id
+              AND state.ignored = 1
+         )`;
+}
+
+function issueTriggers(source: "fe" | "lc") {
+  const [kind, table, id] = source === "fe"
+    ? ["FINANCIAL_EXCEPTION", "financial_exceptions", "exception_id"]
+    : ["LEDGER_CONFLICT", "ledger_conflicts", "conflict_id"];
+  const refresh = `INSERT OR REPLACE INTO active_work_items
+    SELECT * FROM active_${source}_source WHERE item_id = NEW.${id};`;
+  return `
+    CREATE TEMP TRIGGER active_wi_${source}_insert AFTER INSERT ON main.${table}
+      WHEN NEW.status = 'OPEN' BEGIN
+        ${refresh}
+      END;
+    CREATE TEMP TRIGGER active_wi_${source}_update AFTER UPDATE ON main.${table} BEGIN
+      DELETE FROM active_work_items WHERE kind = '${kind}' AND item_id = NEW.${id};
+      ${refresh}
+    END;
+    CREATE TEMP TRIGGER active_wi_${source}_delete AFTER DELETE ON main.${table} BEGIN
+      DELETE FROM active_work_items WHERE kind = '${kind}' AND item_id = OLD.${id};
+    END;`;
+}
+
+function refreshMatch(row: "NEW" | "OLD") {
+  return `
+      DELETE FROM active_work_items
+       WHERE kind = 'NOTIFICATION_FAILURE'
+         AND item_id IN (
+           SELECT d.delivery_id
+             FROM main.outbox_events AS e
+             CROSS JOIN main.webhook_deliveries AS d ON d.outbox_event_id = e.outbox_event_id
+            WHERE e.financial_operation_id = ${row}.created_by_operation_id
+         );
+      INSERT OR REPLACE INTO active_work_items
+        SELECT src.*
+          FROM main.outbox_events AS e
+          CROSS JOIN main.webhook_deliveries AS d ON d.outbox_event_id = e.outbox_event_id
+          CROSS JOIN active_nf_source AS src ON src.item_id = d.delivery_id
+         WHERE e.financial_operation_id = ${row}.created_by_operation_id
+           AND d.status IN ('RETRY_WAIT', 'DEAD_LETTER', 'LEASED');`;
+}
+
+const refreshProfile = `
+      INSERT OR REPLACE INTO active_work_items
+        SELECT src.*
+          FROM active_work_items AS existing
+          CROSS JOIN main.payment_orders AS o ON o.order_id = existing.order_id
+          CROSS JOIN active_nf_source AS src ON src.item_id = existing.item_id
+         WHERE existing.kind = 'NOTIFICATION_FAILURE'
+           AND existing.order_id IS NOT NULL
+           AND o.collection_profile_id = NEW.profile_id;`;
+
+const refreshState = `
+      DELETE FROM active_work_items WHERE kind = NEW.kind AND item_id = NEW.item_id;
+      INSERT OR REPLACE INTO active_work_items
+        SELECT * FROM active_fe_source WHERE NEW.ignored = 0 AND NEW.kind = 'FINANCIAL_EXCEPTION' AND item_id = NEW.item_id;
+      INSERT OR REPLACE INTO active_work_items
+        SELECT * FROM active_lc_source WHERE NEW.ignored = 0 AND NEW.kind = 'LEDGER_CONFLICT' AND item_id = NEW.item_id;
+      INSERT OR REPLACE INTO active_work_items
+        SELECT * FROM active_nf_source WHERE NEW.ignored = 0 AND NEW.kind = 'NOTIFICATION_FAILURE' AND item_id = NEW.item_id;`;
+
 function createSchemaAndTriggersSql(): string {
   const coreSql = actionableNotificationFailureCoreSql();
   const deliveryGuard = `(
@@ -126,69 +243,8 @@ function createSchemaAndTriggersSql(): string {
     CREATE INDEX temp.active_work_items_order_idx
       ON active_work_items(order_id) WHERE order_id IS NOT NULL;
 
-    CREATE TEMP VIEW active_fe_source AS
-      SELECT 'FINANCIAL_EXCEPTION' AS kind,
-             exception.exception_id AS item_id,
-             exception.provider_account_key,
-             exception.status,
-             exception.exception_type AS category,
-             exception.order_id,
-             exception.ledger_entry_id,
-             exception.candidate_id,
-             NULL AS external_event_id,
-             NULL AS attempt_count,
-             NULL AS next_attempt_at,
-             NULL AS last_error_code,
-             NULL AS dead_lettered_at,
-             exception.created_at,
-             exception.created_at AS actionable_at,
-             NULL AS updated_at,
-             1 AS priority,
-             (SELECT orders.api_client_id FROM main.payment_orders AS orders WHERE orders.order_id = exception.order_id) AS site_id,
-             NULL AS target_site_id,
-             NULL AS allowed_origin,
-             NULL AS target_profile_id
-        FROM main.financial_exceptions AS exception
-       WHERE exception.status = 'OPEN'
-         AND exception.exception_type NOT IN ('UNMATCHED_DEBIT', 'UNLINKED_REFUND')
-         AND NOT EXISTS (
-           SELECT 1 FROM main.admin_work_item_states AS state
-            WHERE state.kind = 'FINANCIAL_EXCEPTION'
-              AND state.item_id = exception.exception_id
-              AND state.ignored = 1
-         );
-
-    CREATE TEMP VIEW active_lc_source AS
-      SELECT 'LEDGER_CONFLICT' AS kind,
-             conflict.conflict_id AS item_id,
-             conflict.provider_account_key,
-             conflict.status,
-             conflict.conflict_type AS category,
-             NULL AS order_id,
-             conflict.existing_ledger_entry_id AS ledger_entry_id,
-             NULL AS candidate_id,
-             conflict.external_event_id,
-             NULL AS attempt_count,
-             NULL AS next_attempt_at,
-             NULL AS last_error_code,
-             NULL AS dead_lettered_at,
-             conflict.created_at,
-             conflict.created_at AS actionable_at,
-             NULL AS updated_at,
-             1 AS priority,
-             NULL AS site_id,
-             NULL AS target_site_id,
-             NULL AS allowed_origin,
-             NULL AS target_profile_id
-        FROM main.ledger_conflicts AS conflict
-       WHERE conflict.status = 'OPEN'
-         AND NOT EXISTS (
-           SELECT 1 FROM main.admin_work_item_states AS state
-            WHERE state.kind = 'LEDGER_CONFLICT'
-              AND state.item_id = conflict.conflict_id
-              AND state.ignored = 1
-         );
-
+    CREATE TEMP VIEW active_fe_source AS ${exceptionSource(false)};
+    CREATE TEMP VIEW active_lc_source AS ${conflictSource(false)};
     CREATE TEMP VIEW active_nf_source AS
       SELECT 'NOTIFICATION_FAILURE' AS kind,
              delivery.delivery_id AS item_id,
@@ -232,33 +288,8 @@ function createSchemaAndTriggersSql(): string {
               AND state.ignored = 1
          );
 
-    CREATE TEMP TRIGGER active_wi_fe_insert AFTER INSERT ON main.financial_exceptions
-      WHEN NEW.status = 'OPEN' BEGIN
-        INSERT OR REPLACE INTO active_work_items
-          SELECT * FROM active_fe_source WHERE item_id = NEW.exception_id;
-      END;
-    CREATE TEMP TRIGGER active_wi_fe_update AFTER UPDATE ON main.financial_exceptions BEGIN
-      DELETE FROM active_work_items WHERE kind = 'FINANCIAL_EXCEPTION' AND item_id = NEW.exception_id;
-      INSERT OR REPLACE INTO active_work_items
-        SELECT * FROM active_fe_source WHERE item_id = NEW.exception_id;
-    END;
-    CREATE TEMP TRIGGER active_wi_fe_delete AFTER DELETE ON main.financial_exceptions BEGIN
-      DELETE FROM active_work_items WHERE kind = 'FINANCIAL_EXCEPTION' AND item_id = OLD.exception_id;
-    END;
-
-    CREATE TEMP TRIGGER active_wi_lc_insert AFTER INSERT ON main.ledger_conflicts
-      WHEN NEW.status = 'OPEN' BEGIN
-        INSERT OR REPLACE INTO active_work_items
-          SELECT * FROM active_lc_source WHERE item_id = NEW.conflict_id;
-      END;
-    CREATE TEMP TRIGGER active_wi_lc_update AFTER UPDATE ON main.ledger_conflicts BEGIN
-      DELETE FROM active_work_items WHERE kind = 'LEDGER_CONFLICT' AND item_id = NEW.conflict_id;
-      INSERT OR REPLACE INTO active_work_items
-        SELECT * FROM active_lc_source WHERE item_id = NEW.conflict_id;
-    END;
-    CREATE TEMP TRIGGER active_wi_lc_delete AFTER DELETE ON main.ledger_conflicts BEGIN
-      DELETE FROM active_work_items WHERE kind = 'LEDGER_CONFLICT' AND item_id = OLD.conflict_id;
-    END;
+    ${issueTriggers("fe")}
+    ${issueTriggers("lc")}
 
     CREATE TEMP TRIGGER active_wi_nf_predecessor AFTER INSERT ON main.webhook_deliveries
       WHEN NEW.predecessor_delivery_id IS NOT NULL BEGIN
@@ -285,22 +316,10 @@ function createSchemaAndTriggersSql(): string {
     END;
 
     CREATE TEMP TRIGGER active_wi_state_insert AFTER INSERT ON main.admin_work_item_states BEGIN
-      DELETE FROM active_work_items WHERE kind = NEW.kind AND item_id = NEW.item_id;
-      INSERT OR REPLACE INTO active_work_items
-        SELECT * FROM active_fe_source WHERE NEW.ignored = 0 AND NEW.kind = 'FINANCIAL_EXCEPTION' AND item_id = NEW.item_id;
-      INSERT OR REPLACE INTO active_work_items
-        SELECT * FROM active_lc_source WHERE NEW.ignored = 0 AND NEW.kind = 'LEDGER_CONFLICT' AND item_id = NEW.item_id;
-      INSERT OR REPLACE INTO active_work_items
-        SELECT * FROM active_nf_source WHERE NEW.ignored = 0 AND NEW.kind = 'NOTIFICATION_FAILURE' AND item_id = NEW.item_id;
+      ${refreshState}
     END;
     CREATE TEMP TRIGGER active_wi_state_update AFTER UPDATE OF ignored ON main.admin_work_item_states BEGIN
-      DELETE FROM active_work_items WHERE kind = NEW.kind AND item_id = NEW.item_id;
-      INSERT OR REPLACE INTO active_work_items
-        SELECT * FROM active_fe_source WHERE NEW.ignored = 0 AND NEW.kind = 'FINANCIAL_EXCEPTION' AND item_id = NEW.item_id;
-      INSERT OR REPLACE INTO active_work_items
-        SELECT * FROM active_lc_source WHERE NEW.ignored = 0 AND NEW.kind = 'LEDGER_CONFLICT' AND item_id = NEW.item_id;
-      INSERT OR REPLACE INTO active_work_items
-        SELECT * FROM active_nf_source WHERE NEW.ignored = 0 AND NEW.kind = 'NOTIFICATION_FAILURE' AND item_id = NEW.item_id;
+      ${refreshState}
     END;
     CREATE TEMP TRIGGER active_wi_state_delete AFTER DELETE ON main.admin_work_item_states BEGIN
       INSERT OR REPLACE INTO active_work_items
@@ -332,234 +351,92 @@ function createSchemaAndTriggersSql(): string {
       END;
 
     CREATE TEMP TRIGGER active_wi_match_insert AFTER INSERT ON main.payment_matches BEGIN
-      DELETE FROM active_work_items
-       WHERE kind = 'NOTIFICATION_FAILURE'
-         AND item_id IN (
-           SELECT d.delivery_id
-             FROM main.outbox_events AS e
-             CROSS JOIN main.webhook_deliveries AS d ON d.outbox_event_id = e.outbox_event_id
-            WHERE e.financial_operation_id = NEW.created_by_operation_id
-         );
-      INSERT OR REPLACE INTO active_work_items
-        SELECT src.*
-          FROM main.outbox_events AS e
-          CROSS JOIN main.webhook_deliveries AS d ON d.outbox_event_id = e.outbox_event_id
-          CROSS JOIN active_nf_source AS src ON src.item_id = d.delivery_id
-         WHERE e.financial_operation_id = NEW.created_by_operation_id
-           AND d.status IN ('RETRY_WAIT', 'DEAD_LETTER', 'LEASED');
+      ${refreshMatch("NEW")}
     END;
     CREATE TEMP TRIGGER active_wi_match_update AFTER UPDATE OF status ON main.payment_matches BEGIN
-      DELETE FROM active_work_items
-       WHERE kind = 'NOTIFICATION_FAILURE'
-         AND item_id IN (
-           SELECT d.delivery_id
-             FROM main.outbox_events AS e
-             CROSS JOIN main.webhook_deliveries AS d ON d.outbox_event_id = e.outbox_event_id
-            WHERE e.financial_operation_id = NEW.created_by_operation_id
-         );
-      INSERT OR REPLACE INTO active_work_items
-        SELECT src.*
-          FROM main.outbox_events AS e
-          CROSS JOIN main.webhook_deliveries AS d ON d.outbox_event_id = e.outbox_event_id
-          CROSS JOIN active_nf_source AS src ON src.item_id = d.delivery_id
-         WHERE e.financial_operation_id = NEW.created_by_operation_id
-           AND d.status IN ('RETRY_WAIT', 'DEAD_LETTER', 'LEASED');
+      ${refreshMatch("NEW")}
     END;
     CREATE TEMP TRIGGER active_wi_match_delete AFTER DELETE ON main.payment_matches BEGIN
-      DELETE FROM active_work_items
-       WHERE kind = 'NOTIFICATION_FAILURE'
-         AND item_id IN (
-           SELECT d.delivery_id
-             FROM main.outbox_events AS e
-             CROSS JOIN main.webhook_deliveries AS d ON d.outbox_event_id = e.outbox_event_id
-            WHERE e.financial_operation_id = OLD.created_by_operation_id
-         );
-      INSERT OR REPLACE INTO active_work_items
-        SELECT src.*
-          FROM main.outbox_events AS e
-          CROSS JOIN main.webhook_deliveries AS d ON d.outbox_event_id = e.outbox_event_id
-          CROSS JOIN active_nf_source AS src ON src.item_id = d.delivery_id
-         WHERE e.financial_operation_id = OLD.created_by_operation_id
-           AND d.status IN ('RETRY_WAIT', 'DEAD_LETTER', 'LEASED');
+      ${refreshMatch("OLD")}
     END;
 
     CREATE TEMP TRIGGER active_wi_profile_account_insert AFTER INSERT ON main.collection_profile_provider_accounts BEGIN
-      INSERT OR REPLACE INTO active_work_items
-        SELECT src.*
-          FROM active_work_items AS existing
-          CROSS JOIN main.payment_orders AS o ON o.order_id = existing.order_id
-          CROSS JOIN active_nf_source AS src ON src.item_id = existing.item_id
-         WHERE existing.kind = 'NOTIFICATION_FAILURE'
-           AND existing.order_id IS NOT NULL
-           AND o.collection_profile_id = NEW.profile_id;
+      ${refreshProfile}
     END;
     CREATE TEMP TRIGGER active_wi_profile_account_update AFTER UPDATE ON main.collection_profile_provider_accounts BEGIN
-      INSERT OR REPLACE INTO active_work_items
-        SELECT src.*
-          FROM active_work_items AS existing
-          CROSS JOIN main.payment_orders AS o ON o.order_id = existing.order_id
-          CROSS JOIN active_nf_source AS src ON src.item_id = existing.item_id
-         WHERE existing.kind = 'NOTIFICATION_FAILURE'
-           AND existing.order_id IS NOT NULL
-           AND o.collection_profile_id = NEW.profile_id;
+      ${refreshProfile}
     END;
   `;
 }
 
-function getOrInitializeState(connection: DatabaseSync): WorkItemsIndexState {
-  let state = indexStates.get(connection);
-  if (state) return state;
-  connection.exec("SAVEPOINT initialize_work_items");
-  try {
+function deliverySlice(connection: DatabaseSync, afterCursor: boolean) {
+  const query = connection.prepare(`
+    SELECT delivery_id, next_attempt_at, created_at FROM main.webhook_deliveries
+     WHERE status = ? ${afterCursor ? "AND (next_attempt_at, created_at, delivery_id) > (?, ?, ?)" : ""}
+     ORDER BY next_attempt_at ASC, created_at ASC, delivery_id ASC
+     LIMIT ${DELIVERY_SLICE_LIMIT}
+  `);
+  query.setReadBigInts(true);
+  return query;
+}
+
+function initialize(connection: DatabaseSync): WorkItemsIndexState {
+  const state = indexSavepoint<WorkItemsIndexState>(connection, () => {
     connection.exec(createSchemaAndTriggersSql());
-    const feMaxStmt = connection.prepare("SELECT COALESCE(MAX(rowid), 0) AS last FROM main.financial_exceptions");
-    feMaxStmt.setReadBigInts(true);
-    const lcMaxStmt = connection.prepare("SELECT COALESCE(MAX(rowid), 0) AS last FROM main.ledger_conflicts");
-    lcMaxStmt.setReadBigInts(true);
-    const feMax = feMaxStmt.get()!.last as bigint;
-    const lcMax = lcMaxStmt.get()!.last as bigint;
-    const appendFe = connection.prepare(`
-      INSERT OR REPLACE INTO active_work_items
-      SELECT 'FINANCIAL_EXCEPTION', exception.exception_id, exception.provider_account_key,
-             exception.status, exception.exception_type, exception.order_id,
-             exception.ledger_entry_id, exception.candidate_id, NULL, NULL, NULL, NULL, NULL,
-             exception.created_at, exception.created_at, NULL, 1,
-             orders.api_client_id, NULL, NULL, NULL
-        FROM main.financial_exceptions AS exception NOT INDEXED
-        LEFT JOIN main.payment_orders AS orders ON orders.order_id = exception.order_id
-       WHERE exception.rowid > ? AND exception.rowid <= ?
-         AND exception.status = 'OPEN'
-         AND exception.exception_type NOT IN ('UNMATCHED_DEBIT', 'UNLINKED_REFUND')
-         AND NOT EXISTS (
-           SELECT 1 FROM main.admin_work_item_states AS state
-            WHERE state.kind = 'FINANCIAL_EXCEPTION'
-              AND state.item_id = exception.exception_id
-              AND state.ignored = 1
-         )
-    `);
-    const appendLc = connection.prepare(`
-      INSERT OR REPLACE INTO active_work_items
-      SELECT 'LEDGER_CONFLICT', conflict.conflict_id, conflict.provider_account_key,
-             conflict.status, conflict.conflict_type, NULL,
-             conflict.existing_ledger_entry_id, NULL, conflict.external_event_id,
-             NULL, NULL, NULL, NULL, conflict.created_at, conflict.created_at, NULL, 1,
-             NULL, NULL, NULL, NULL
-        FROM main.ledger_conflicts AS conflict NOT INDEXED
-       WHERE conflict.rowid > ? AND conflict.rowid <= ?
-         AND conflict.status = 'OPEN'
-         AND NOT EXISTS (
-           SELECT 1 FROM main.admin_work_item_states AS state
-            WHERE state.kind = 'LEDGER_CONFLICT'
-              AND state.item_id = conflict.conflict_id
-              AND state.ignored = 1
-         )
-    `);
-    const fetchNfFirst = connection.prepare(`
-      SELECT delivery_id, next_attempt_at, created_at
-        FROM main.webhook_deliveries
-       WHERE status = ?
-       ORDER BY next_attempt_at ASC, created_at ASC, delivery_id ASC
-       LIMIT ${DELIVERY_SLICE_LIMIT}
-    `);
-    fetchNfFirst.setReadBigInts(true);
-    const fetchNfNext = connection.prepare(`
-      SELECT delivery_id, next_attempt_at, created_at
-        FROM main.webhook_deliveries
-       WHERE status = ?
-         AND (next_attempt_at, created_at, delivery_id) > (?, ?, ?)
-       ORDER BY next_attempt_at ASC, created_at ASC, delivery_id ASC
-       LIMIT ${DELIVERY_SLICE_LIMIT}
-    `);
-    fetchNfNext.setReadBigInts(true);
-    const appendNfOne = connection.prepare(`
-      INSERT OR REPLACE INTO active_work_items
-      SELECT *
-        FROM active_nf_source
-       WHERE item_id = ?
-    `);
-    state = {
-      phase: feMax > 0n ? "fe" : lcMax > 0n ? "lc" : "nf",
-      feLast: 0n,
-      feMax,
-      lcLast: 0n,
-      lcMax,
+    // Triggers are already installed. Only the initial rowid range needs backfilling.
+    const insert = "INSERT OR REPLACE INTO active_work_items ";
+    const pending = [
+      prepareRowidScan(connection, "financial_exceptions", insert + exceptionSource(true)),
+      prepareRowidScan(connection, "ledger_conflicts", insert + conflictSource(true)),
+    ].map(scan => ({ scan, maximum: scan.maximum(), last: 0n })).filter(row => row.maximum > 0n);
+    return {
+      phase: pending.length ? "rows" : "nf",
+      pending,
       nfStatusIndex: 0,
       nfCursor: null,
       hasActionableIndex: false,
       hasCreatedIndex: false,
-      appendFe,
-      appendLc,
-      fetchNfFirst,
-      fetchNfNext,
-      appendNfOne,
+      fetchNfFirst: deliverySlice(connection, false),
+      fetchNfNext: deliverySlice(connection, true),
+      // Drive lookups from this slice. An IN subquery can rescan every failed delivery for each page.
+      appendDeliveries: connection.prepare(`
+        INSERT OR REPLACE INTO active_work_items
+        SELECT item.* FROM json_each(?) AS batch
+        CROSS JOIN active_nf_source AS item ON item.item_id = CAST(batch.value AS TEXT)
+      `),
     };
-    connection.exec("RELEASE initialize_work_items");
-  } catch (error) {
-    if (connection.isTransaction) connection.exec("ROLLBACK TO initialize_work_items; RELEASE initialize_work_items");
-    throw error;
-  }
+  });
   indexStates.set(connection, state);
   return state;
 }
 
 function advanceOneStep(connection: DatabaseSync, state: WorkItemsIndexState): boolean {
   if (state.phase === "ready") return false;
-  if (state.phase === "fe") {
-    const end = state.feLast + ROWID_CHUNK_SIZE < state.feMax ? state.feLast + ROWID_CHUNK_SIZE : state.feMax;
-    state.appendFe.run(state.feLast, end);
-    state.feLast = end;
-    if (state.feLast >= state.feMax) {
-      state.phase = state.lcMax > 0n ? "lc" : "nf";
-    }
-    return true;
-  }
-  if (state.phase === "lc") {
-    const end = state.lcLast + ROWID_CHUNK_SIZE < state.lcMax ? state.lcLast + ROWID_CHUNK_SIZE : state.lcMax;
-    state.appendLc.run(state.lcLast, end);
-    state.lcLast = end;
-    if (state.lcLast >= state.lcMax) {
-      state.phase = "nf";
-    }
+  if (state.phase === "rows") {
+    const batch = state.pending[0]!;
+    batch.last = batch.scan.append(batch.last, batch.maximum);
+    if (batch.last >= batch.maximum) state.pending.shift();
+    if (!state.pending.length) state.phase = "nf";
     return true;
   }
   if (state.phase === "nf") {
     while (state.nfStatusIndex < DELIVERY_STATUSES.length) {
       const status = DELIVERY_STATUSES[state.nfStatusIndex]!;
-      const rows = (state.nfCursor
-        ? state.fetchNfNext.all(status, state.nfCursor.nextAttemptAt, state.nfCursor.createdAt, state.nfCursor.deliveryId)
-        : state.fetchNfFirst.all(status)) as Array<{
-          delivery_id: string;
-          next_attempt_at: bigint;
-          created_at: bigint;
-        }>;
-      if (rows.length > 0) {
-        connection.exec("SAVEPOINT work_items_nf_slice");
-        try {
-          for (const row of rows) {
-            state.appendNfOne.run(row.delivery_id);
-          }
-          connection.exec("RELEASE work_items_nf_slice");
-        } catch (error) {
-          if (connection.isTransaction) {
-            connection.exec("ROLLBACK TO work_items_nf_slice; RELEASE work_items_nf_slice");
-          }
-          throw error;
-        }
+      const cursor = state.nfCursor;
+      const rows = (cursor
+        ? state.fetchNfNext.all(status, cursor.next_attempt_at, cursor.created_at, cursor.delivery_id)
+        : state.fetchNfFirst.all(status)) as unknown as DeliveryCursor[];
+      if (rows.length) {
+        const ids = rows.map(row => row.delivery_id);
+        indexSavepoint(connection, () => state.appendDeliveries.run(JSON.stringify(ids)));
       }
-      if (rows.length < DELIVERY_SLICE_LIMIT) {
-        state.nfStatusIndex += 1;
-        state.nfCursor = null;
-        if (rows.length > 0) return true;
-        // 0 rows for this status: immediately check next status without wasting a yield.
-        continue;
+      if (rows.length === DELIVERY_SLICE_LIMIT) {
+        state.nfCursor = rows.at(-1)!;
+        return true;
       }
-      const last = rows.at(-1)!;
-      state.nfCursor = {
-        nextAttemptAt: last.next_attempt_at,
-        createdAt: last.created_at,
-        deliveryId: last.delivery_id,
-      };
-      return true;
+      state.nfStatusIndex++;
+      state.nfCursor = null;
+      if (rows.length) return true;
     }
     state.phase = "priority_idx";
     return true;
@@ -591,7 +468,7 @@ export function indexWorkItems(connection: DatabaseSync, onePage = false): boole
   const existing = indexStates.get(connection);
   if (existing?.phase === "ready") return false;
   if (connection.isTransaction || !supportsWorkItemsIndex(connection)) return false;
-  const state = existing ?? getOrInitializeState(connection);
+  const state = existing ?? initialize(connection);
   if (onePage) {
     return advanceOneStep(connection, state);
   }
@@ -606,10 +483,7 @@ export function indexWorkItems(connection: DatabaseSync, onePage = false): boole
  * Safe to call inside a transaction if already warm; skips initialization if called cold inside a transaction.
  */
 export function ensureWorkItemsIndex(connection: DatabaseSync): boolean {
-  const existing = indexStates.get(connection);
-  if (existing?.phase === "ready") return true;
-  if (connection.isTransaction || !supportsWorkItemsIndex(connection)) return false;
-  indexWorkItems(connection, false);
+  indexWorkItems(connection);
   return indexStates.get(connection)?.phase === "ready";
 }
 
@@ -636,8 +510,6 @@ export function ensureWorkItemsSortIndex(
 }
 
 /** Warm active_work_items in short event-loop-yielding slices before an HTTP read. */
-export async function warmWorkItemsIndex(database: AppDatabase): Promise<void> {
-  while (database.read((connection) => indexWorkItems(connection, true))) {
-    await setImmediate();
-  }
+export function warmWorkItemsIndex(database: AppDatabase): Promise<void> {
+  return warmIndex(database, indexWorkItems);
 }

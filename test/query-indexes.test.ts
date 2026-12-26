@@ -175,7 +175,7 @@ describe("incremental confirmed-totals and active-work-items indexes", () => {
     }
   });
 
-  it("synchronizes active_work_items through delivery failures, redeliveries, ignores, restores, revocations, origin edits, and rollbacks", async () => {
+  it("synchronizes active_work_items through delivery failures, redeliveries, ignores, restores, revocations, origin edits, and rollbacks", async (t) => {
     const f = await createSitePaymentFixture();
     try {
       const alpha = f.createSite("Work Alpha");
@@ -205,7 +205,17 @@ describe("incremental confirmed-totals and active-work-items indexes", () => {
       const webhooks = new WebhookStore(f.database);
 
       // Warm index before mutations so triggers must track every transition.
+      const connection = f.database.read(db => db);
+      const prepare = t.mock.method(connection, "prepare");
       await warmWorkItemsIndex(f.database);
+      const append = prepare.mock.calls.map(call => call.arguments[0]).find(sql =>
+        sql.includes("INSERT OR REPLACE INTO active_work_items") && sql.includes("active_nf_source"),
+      );
+      prepare.mock.restore();
+      assert.ok(append);
+      const plan = connection.prepare("EXPLAIN QUERY PLAN " + append).all(JSON.stringify([randomUUID()]));
+      assert.ok(plan.some(row => /SEARCH delivery .*delivery_id=/.test(String(row.detail))),
+        "loading a notification slice must not scan the full delivery status index");
       assert.equal(f.database.read((db) => ensureWorkItemsIndex(db)), true);
 
       const assertMatchesRawCte = (label: string) => {
