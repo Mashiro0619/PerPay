@@ -6,22 +6,22 @@ import {
   type IncomingHttpHeaders,
   type IncomingMessage,
 } from "node:http";
-import { request as httpsRequest, type RequestOptions } from "node:https";
 import { BlockList, isIP } from "node:net";
-import { performance } from "node:perf_hooks";
 
 import {
   isPublicWebhookAddress,
   isValidWebhookDnsHostname,
   runWithDeadline,
 } from "../infrastructure/network/public-address.ts";
+import type { HostnameResolutionAddress } from "../infrastructure/network/cancellable-dns.ts";
 import {
-  startHostnameResolution,
-  type StartHostnameResolution,
-} from "../infrastructure/network/cancellable-dns.ts";
+  pinnedHttpsOptions,
+  transportDependencies,
+  type ResolvedAddress,
+  type TransportDependencies,
+} from "../infrastructure/network/pinned-https.ts";
 import { MAX_WEBHOOK_REQUEST_BYTES, MAX_WEBHOOK_RESPONSE_BYTES } from "./model.ts";
 
-const MAX_HEADER_BYTES = 16 * 1024;
 const MAX_DNS_RECORDS = 256;
 const MAX_DIAL_ADDRESSES = 16;
 const MAX_CONCURRENT_DNS_RESOLUTIONS = 4;
@@ -117,53 +117,11 @@ export interface WebhookTransport {
   }): Promise<WebhookTransportResponse>;
 }
 
-interface ResolverAddress {
-  readonly address: string;
-  readonly family: number;
-}
-
-interface ResolvedAddress {
-  readonly address: string;
-  readonly family: 4 | 6;
-}
-
-interface RequestOptionsWithLookup extends RequestOptions {
-  readonly autoSelectFamily: true;
-  readonly agent: false;
-}
-
-type RequestFactory = (
-  options: RequestOptionsWithLookup,
-  onResponse: (response: IncomingMessage) => void,
-) => ClientRequest;
-
-interface Dependencies {
-  readonly startHostnameResolution: StartHostnameResolution;
-  readonly request: RequestFactory;
-  readonly now: () => number;
-  readonly scheduleTimeout: (callback: () => void, delay: number) => NodeJS.Timeout;
-  readonly cancelTimeout: (timer: NodeJS.Timeout) => void;
-}
-
-const defaultDependencies: Dependencies = Object.freeze({
-  startHostnameResolution,
-  request: httpsRequest,
-  now: () => performance.now(),
-  scheduleTimeout: (callback: () => void, delay: number) => setTimeout(callback, delay),
-  cancelTimeout: (timer: NodeJS.Timeout) => clearTimeout(timer),
-});
-
-export interface WebhookTransportTestDependencies {
-  readonly startHostnameResolution?: StartHostnameResolution;
-  readonly request?: RequestFactory;
-  readonly now?: () => number;
-  readonly scheduleTimeout?: (callback: () => void, delay: number) => NodeJS.Timeout;
-  readonly cancelTimeout?: (timer: NodeJS.Timeout) => void;
-}
+export type WebhookTransportTestDependencies = Partial<TransportDependencies>;
 
 export class NodeWebhookTransport implements WebhookTransport {
   readonly #allowedOrigin: URL;
-  readonly #dependencies: Dependencies;
+  readonly #dependencies: TransportDependencies;
   readonly #dnsGate: DnsResolutionGate;
 
   constructor(
@@ -203,14 +161,7 @@ export class NodeWebhookTransport implements WebhookTransport {
     this.#dnsGate = hasCustomDependencies
       ? new DnsResolutionGate(MAX_CONCURRENT_DNS_RESOLUTIONS)
       : sharedProductionDnsGate;
-    this.#dependencies = Object.freeze({
-      startHostnameResolution: testingDependencies.startHostnameResolution ??
-        defaultDependencies.startHostnameResolution,
-      request: testingDependencies.request ?? defaultDependencies.request,
-      now: testingDependencies.now ?? defaultDependencies.now,
-      scheduleTimeout: testingDependencies.scheduleTimeout ?? defaultDependencies.scheduleTimeout,
-      cancelTimeout: testingDependencies.cancelTimeout ?? defaultDependencies.cancelTimeout,
-    });
+    this.#dependencies = transportDependencies(testingDependencies);
   }
 
   async post(input: {
@@ -326,7 +277,7 @@ export class NodeWebhookTransport implements WebhookTransport {
     deadline: number,
     signal: AbortSignal | undefined,
   ): Promise<readonly ResolvedAddress[]> {
-    let records: readonly ResolverAddress[];
+    let records: readonly HostnameResolutionAddress[];
     try {
       records = await this.#dnsGate.run(
         () => this.#dependencies.startHostnameResolution(hostname),
@@ -434,7 +385,7 @@ function requestPinnedAddresses(input: {
   readonly headers: Readonly<Record<string, string>>;
   readonly deadline: number;
   readonly signal?: AbortSignal | undefined;
-  readonly dependencies: Dependencies;
+  readonly dependencies: TransportDependencies;
 }): Promise<WebhookTransportResponse> {
   return new Promise<WebhookTransportResponse>((resolve, reject) => {
     let settled = false;
@@ -487,7 +438,6 @@ function requestPinnedAddresses(input: {
     );
     deadlineTimer.unref();
 
-    const endpointHost = input.endpoint.hostname;
     try {
       const headers: Record<string, string> = {
         ...normalizeExtensionHeaders(input.headers, input.addressesFingerprint),
@@ -504,34 +454,12 @@ function requestPinnedAddresses(input: {
       };
       request = input.dependencies.request(
         {
-          protocol: "https:",
-          hostname: endpointHost,
-          port: input.endpoint.port || 443,
+          ...pinnedHttpsOptions(input.endpoint, input.addresses),
           path: `${input.endpoint.pathname}${input.endpoint.search}`,
           method: input.method,
           headers,
-          servername: endpointHost,
           rejectUnauthorized: true,
           minVersion: "TLSv1.2",
-          maxHeaderSize: MAX_HEADER_BYTES,
-          autoSelectFamily: true,
-          agent: false,
-          lookup: (hostname, options, callback) => {
-            if (hostname !== endpointHost) {
-              callback(new Error("webhook request hostname changed"), "", 4);
-              return;
-            }
-            if (options.all) {
-              callback(null, input.addresses.map((address) => ({ ...address })));
-            } else {
-              const first = input.addresses[0];
-              if (!first) {
-                callback(new Error("webhook address set is empty"), "", 4);
-              } else {
-                callback(null, first.address, first.family);
-              }
-            }
-          },
         },
         (incoming) => {
           if (settled) {
@@ -810,7 +738,7 @@ class DnsResolutionGate {
     operation: () => CancellableOperation<T>,
     deadline: number,
     signal: AbortSignal | undefined,
-    dependencies: Dependencies,
+    dependencies: TransportDependencies,
   ): Promise<T> {
     await this.#acquire(deadline, signal, dependencies);
     let resolution: CancellableOperation<T>;
@@ -836,7 +764,7 @@ class DnsResolutionGate {
   #acquire(
     deadline: number,
     signal: AbortSignal | undefined,
-    dependencies: Dependencies,
+    dependencies: TransportDependencies,
   ): Promise<void> {
     if (signal?.aborted) return Promise.reject(cancelledBeforeSendError());
     if (deadline - dependencies.now() < 1) return Promise.reject(timeoutError());
@@ -900,7 +828,7 @@ async function withDeadline<T>(
   operation: Promise<T>,
   deadline: number,
   signal: AbortSignal | undefined,
-  dependencies: Dependencies,
+  dependencies: TransportDependencies,
   cancelOperation?: (() => void) | undefined,
 ): Promise<T> {
   return runWithDeadline(operation, deadline, signal, dependencies, {

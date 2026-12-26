@@ -86,6 +86,7 @@ describe("Node V3 transport network behavior", () => {
       "openapi.alipay.com",
     );
     const pinned = await invokeAllLookup(harness.options?.lookup);
+    await assert.rejects(invokeAllLookup(harness.options?.lookup, "different.example.test"));
     assert.deepEqual(pinned, publicAddresses);
 
     const response = new FakeIncomingResponse();
@@ -712,13 +713,14 @@ function resolutionTask(
 
 function invokeAllLookup(
   lookupFunction: RequestOptions["lookup"] | undefined,
+  hostname = "openapi.alipay.com",
 ): Promise<readonly ResolverAddress[]> {
   if (typeof lookupFunction !== "function") {
     throw new Error("HTTPS lookup hook was not configured");
   }
   return new Promise((resolve, reject) => {
     Reflect.apply(lookupFunction, undefined, [
-      "openapi.alipay.com",
+      hostname,
       { all: true },
       (error: Error | null, addresses: readonly ResolverAddress[]) => {
         if (error) reject(error);

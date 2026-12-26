@@ -1,8 +1,7 @@
 import { BlockList, isIP } from "node:net";
 
-export const blockedIpv4Addresses = createBlockedIpv4AddressList();
-const blockedIpv6Addresses = createBlockedIpv6AddressList();
-export const globallyRoutedIpv6Addresses = new BlockList();
+const blockedIpv4Addresses = createBlockedIpv4AddressList();
+const globallyRoutedIpv6Addresses = new BlockList();
 globallyRoutedIpv6Addresses.addSubnet("2000::", 3, "ipv6");
 
 export function runWithDeadline<T>(
@@ -90,12 +89,28 @@ export function isValidWebhookDnsHostname(hostname: string): boolean {
  * routable. The policy intentionally rejects the complete IANA 2001::/23
  * special-purpose block instead of maintaining narrow anycast exceptions.
  */
-export function isPublicWebhookAddress(address: string, family: number): boolean {
-  if (isIP(address) !== family) return false;
-  if (family === 4) return !blockedIpv4Addresses.check(address, "ipv4");
-  if (family !== 6) return false;
-  return globallyRoutedIpv6Addresses.check(address, "ipv6") &&
-    !blockedIpv6Addresses.check(address, "ipv6");
+export const isPublicWebhookAddress = publicAddressPolicy([["2001::", 23]]);
+
+export const isPublicProviderAddress = publicAddressPolicy([
+  ["2001::", 32],
+  ["2001:2::", 48],
+  ["2001:10::", 28],
+  ["2001:20::", 28],
+]);
+
+function publicAddressPolicy(specialRanges: readonly [string, number][]) {
+  const blocked = new BlockList();
+  blocked.addSubnet("2001:db8::", 32, "ipv6");
+  blocked.addSubnet("2002::", 16, "ipv6");
+  blocked.addSubnet("3fff::", 20, "ipv6");
+  for (const [network, prefix] of specialRanges) blocked.addSubnet(network, prefix, "ipv6");
+
+  return (address: string, family: number): boolean => {
+    if (isIP(address) !== family) return false;
+    if (family === 4) return !blockedIpv4Addresses.check(address, "ipv4");
+    return family === 6 &&
+      globallyRoutedIpv6Addresses.check(address, "ipv6") && !blocked.check(address, "ipv6");
+  };
 }
 
 function createBlockedIpv4AddressList(): BlockList {
@@ -118,19 +133,6 @@ function createBlockedIpv4AddressList(): BlockList {
     ["240.0.0.0", 4],
   ] as const) {
     blocked.addSubnet(network, prefix, "ipv4");
-  }
-  return blocked;
-}
-
-function createBlockedIpv6AddressList(): BlockList {
-  const blocked = new BlockList();
-  for (const [network, prefix] of [
-    ["2001::", 23],
-    ["2001:db8::", 32],
-    ["2002::", 16],
-    ["3fff::", 20],
-  ] as const) {
-    blocked.addSubnet(network, prefix, "ipv6");
   }
   return blocked;
 }

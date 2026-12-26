@@ -1,20 +1,15 @@
 import type { ClientRequest, IncomingMessage } from "node:http";
-import { request as httpsRequest, type RequestOptions } from "node:https";
-import { BlockList, isIP } from "node:net";
-import { performance } from "node:perf_hooks";
 
 import { AlipayProviderError } from "./errors.ts";
 import { normalizeV3Headers } from "./headers.ts";
+import type { HostnameResolution, StartHostnameResolution } from "../network/cancellable-dns.ts";
 import {
-  startHostnameResolution,
-  type HostnameResolution,
-  type StartHostnameResolution,
-} from "../network/cancellable-dns.ts";
-import {
-  blockedIpv4Addresses,
-  globallyRoutedIpv6Addresses,
-  runWithDeadline,
-} from "../network/public-address.ts";
+  pinnedHttpsOptions,
+  transportDependencies,
+  type ResolvedAddress,
+  type TransportDependencies,
+} from "../network/pinned-https.ts";
+import { isPublicProviderAddress as isPublicAddress, runWithDeadline } from "../network/public-address.ts";
 import {
   MAX_PROVIDER_RESPONSE_BYTES,
   type RawV3Response,
@@ -42,36 +37,12 @@ const FORBIDDEN_REQUEST_HEADERS = new Set([
   "upgrade",
 ]);
 const MAX_REQUEST_BODY_BYTES = 2 * 1024 * 1024;
-const blockedIpv6Addresses = createBlockedProviderIpv6AddressList();
 const pendingAddressLookups = new WeakMap<
   StartHostnameResolution,
   Map<string, PendingAddressLookup>
 >();
 
-interface AutoSelectingRequestOptions extends RequestOptions {
-  readonly autoSelectFamily: true;
-  readonly agent: false;
-}
-type HttpsRequestFactory = (
-  options: AutoSelectingRequestOptions,
-  onResponse: (response: IncomingMessage) => void,
-) => ClientRequest;
-
-interface NodeV3TransportDependencies {
-  readonly startHostnameResolution: StartHostnameResolution;
-  readonly request: HttpsRequestFactory;
-  readonly now: () => number;
-  readonly scheduleTimeout: (callback: () => void, delay: number) => NodeJS.Timeout;
-  readonly cancelTimeout: (timer: NodeJS.Timeout) => void;
-}
-
-const defaultDependencies: NodeV3TransportDependencies = Object.freeze({
-  startHostnameResolution,
-  request: httpsRequest,
-  now: () => performance.now(),
-  scheduleTimeout: (callback: () => void, delay: number) => setTimeout(callback, delay),
-  cancelTimeout: (timer: NodeJS.Timeout) => clearTimeout(timer),
-});
+export { isPublicAddress };
 
 export interface NodeV3TransportOptions {
   /** Only the official production gateway is accepted. */
@@ -80,13 +51,7 @@ export interface NodeV3TransportOptions {
 }
 
 /** @internal Test-only dependency seam. Production callers must omit this argument. */
-export interface NodeV3TransportTestDependencies {
-  readonly startHostnameResolution?: StartHostnameResolution;
-  readonly request?: HttpsRequestFactory;
-  readonly now?: () => number;
-  readonly scheduleTimeout?: (callback: () => void, delay: number) => NodeJS.Timeout;
-  readonly cancelTimeout?: (timer: NodeJS.Timeout) => void;
-}
+export type NodeV3TransportTestDependencies = Partial<TransportDependencies>;
 
 /**
  * HTTPS transport with a resolved-address binding.
@@ -99,7 +64,7 @@ export interface NodeV3TransportTestDependencies {
 export class NodeV3Transport implements V3Transport {
   readonly #endpoint: URL;
   readonly #userAgent: string;
-  readonly #dependencies: NodeV3TransportDependencies;
+  readonly #dependencies: TransportDependencies;
 
   constructor(
     options: NodeV3TransportOptions = {},
@@ -122,14 +87,7 @@ export class NodeV3Transport implements V3Transport {
         cause,
       });
     }
-    this.#dependencies = Object.freeze({
-      startHostnameResolution: testingDependencies.startHostnameResolution ??
-        defaultDependencies.startHostnameResolution,
-      request: testingDependencies.request ?? defaultDependencies.request,
-      now: testingDependencies.now ?? defaultDependencies.now,
-      scheduleTimeout: testingDependencies.scheduleTimeout ?? defaultDependencies.scheduleTimeout,
-      cancelTimeout: testingDependencies.cancelTimeout ?? defaultDependencies.cancelTimeout,
-    });
+    this.#dependencies = transportDependencies(testingDependencies);
   }
 
   async request(request: SignedV3Request, options: V3TransportOptions): Promise<RawV3Response> {
@@ -176,11 +134,6 @@ interface PreparedRequest {
   readonly headers: Readonly<Record<string, string>>;
 }
 
-interface ResolvedAddress {
-  readonly address: string;
-  readonly family: 4 | 6;
-}
-
 interface PendingAddressLookup {
   readonly resolution: HostnameResolution;
   readonly result: Promise<readonly ResolvedAddress[]>;
@@ -194,7 +147,7 @@ function requestAddresses(
   prepared: PreparedRequest,
   deadline: number,
   callerSignal: AbortSignal | undefined,
-  dependencies: NodeV3TransportDependencies,
+  dependencies: TransportDependencies,
 ): Promise<RawV3Response> {
   return new Promise<RawV3Response>((resolveResponse, reject) => {
     let settled = false;
@@ -307,28 +260,10 @@ function requestAddresses(
     try {
       requestHandle = dependencies.request(
         {
-          protocol: "https:",
-          hostname: endpoint.hostname,
-          port: endpoint.port || 443,
+          ...pinnedHttpsOptions(endpoint, addresses),
           path: prepared.path,
           method: prepared.method,
           headers: prepared.headers,
-          servername: endpoint.hostname,
-          maxHeaderSize: 16 * 1024,
-          autoSelectFamily: true,
-          agent: false,
-          lookup: (_hostname, lookupOptions, callback) => {
-            if (lookupOptions.all) {
-              callback(null, addresses.map(({ address, family }) => ({ address, family })));
-            } else {
-              const selected = addresses[0];
-              if (!selected) {
-                callback(new Error("provider gateway has no usable public address"), "", 4);
-                return;
-              }
-              callback(null, selected.address, selected.family);
-            }
-          },
         },
         (response) => {
           if (settled) {
@@ -466,7 +401,7 @@ async function resolvePublicAddresses(
   hostname: string,
   deadline: number,
   signal: AbortSignal | undefined,
-  dependencies: NodeV3TransportDependencies,
+  dependencies: TransportDependencies,
 ): Promise<readonly ResolvedAddress[]> {
   let resolverLookups = pendingAddressLookups.get(dependencies.startHostnameResolution);
   if (!resolverLookups) {
@@ -505,7 +440,10 @@ async function resolvePublicAddresses(
   }
   pending.waiters += 1;
   try {
-    return await withDeadline(pending.result, deadline, signal, dependencies);
+    return await runWithDeadline(pending.result, deadline, signal, dependencies, {
+      onTimeout: timeoutError,
+      onAbort: abortError,
+    });
   } finally {
     pending.waiters -= 1;
     if (pending.waiters === 0 && !pending.settled) {
@@ -513,42 +451,6 @@ async function resolvePublicAddresses(
       if (resolverLookups.get(hostname) === pending) resolverLookups.delete(hostname);
     }
   }
-}
-
-function withDeadline<T>(
-  operation: Promise<T>,
-  deadline: number,
-  signal: AbortSignal | undefined,
-  dependencies: NodeV3TransportDependencies,
-): Promise<T> {
-  return runWithDeadline(operation, deadline, signal, dependencies, {
-    onTimeout: timeoutError,
-    onAbort: abortError,
-  });
-}
-
-export function isPublicAddress(address: string, family: number): boolean {
-  if (isIP(address) !== family) return false;
-  if (family === 4) return !blockedIpv4Addresses.check(address, "ipv4");
-  if (family !== 6) return false;
-  return globallyRoutedIpv6Addresses.check(address, "ipv6") &&
-    !blockedIpv6Addresses.check(address, "ipv6");
-}
-
-function createBlockedProviderIpv6AddressList(): BlockList {
-  const blocked = new BlockList();
-  for (const [network, prefix] of [
-    ["2001::", 32],
-    ["2001:2::", 48],
-    ["2001:10::", 28],
-    ["2001:20::", 28],
-    ["2001:db8::", 32],
-    ["2002::", 16],
-    ["3fff::", 20],
-  ] as const) {
-    blocked.addSubnet(network, prefix, "ipv6");
-  }
-  return blocked;
 }
 
 function abortError(): Error {
