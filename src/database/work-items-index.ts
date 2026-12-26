@@ -1,5 +1,5 @@
 import type { DatabaseSync, StatementSync } from "node:sqlite";
-import { indexSavepoint, prepareRowidScan, warmIndex } from "./index-build.ts";
+import { indexRequirement, indexSavepoint, prepareRowidScan, warmIndex } from "./index-build.ts";
 
 import type { AppDatabase } from "./database.ts";
 import { actionableNotificationFailureCoreSql } from "../notifications/failure-state.ts";
@@ -26,38 +26,24 @@ interface WorkItemsIndexState {
   readonly appendDeliveries: StatementSync;
 }
 
-const supportCache = new WeakMap<DatabaseSync, boolean>();
 const indexStates = new WeakMap<DatabaseSync, WorkItemsIndexState>();
 
-/**
- * True on multi-site application databases that have the full
- * notification/site/account schema and delivery status index; false on minimal
- * unit-test fixtures that omit sites or target origin columns.
- */
-export function supportsWorkItemsIndex(connection: DatabaseSync): boolean {
-  const cached = supportCache.get(connection);
-  if (cached !== undefined) return cached;
-  const row = connection.prepare(`
-    SELECT (
-      EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sites')
-      AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'provider_account_bindings')
-      AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'admin_work_item_states')
-      AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = 'webhook_deliveries_due_idx')
-      AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = 'financial_operations_order_idx')
-      AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = 'outbox_events_valid_insert')
-      AND EXISTS(SELECT 1 FROM pragma_table_info('webhook_targets') WHERE name = 'allowed_origin')
-      AND EXISTS(SELECT 1 FROM pragma_table_info('webhook_targets') WHERE name = 'api_client_id')
-      AND EXISTS(SELECT 1 FROM pragma_table_info('payment_orders') WHERE name = 'api_client_id')
-    ) AS supported
-  `).get() as { supported?: number | bigint } | undefined;
-  const supported = Number(row?.supported ?? 0) === 1;
-  if (supported) supportCache.set(connection, true);
-  return supported;
-}
+export const targetOriginRequirement = indexRequirement(`
+  EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sites')
+  AND EXISTS(SELECT 1 FROM pragma_table_info('webhook_targets') WHERE name = 'allowed_origin')
+  AND EXISTS(SELECT 1 FROM pragma_table_info('webhook_targets') WHERE name = 'api_client_id')
+`);
 
-export function recordWorkItemsIndexSupport(connection: DatabaseSync, supported: boolean): void {
-  if (supported) supportCache.set(connection, true);
-}
+/** The incremental index also needs the source tables, sort indexes and outbox guards. */
+export const workItemsRequirement = indexRequirement(`
+  ${targetOriginRequirement.sql}
+  AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'provider_account_bindings')
+  AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'admin_work_item_states')
+  AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = 'webhook_deliveries_due_idx')
+  AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = 'financial_operations_order_idx')
+  AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = 'outbox_events_valid_insert')
+  AND EXISTS(SELECT 1 FROM pragma_table_info('payment_orders') WHERE name = 'api_client_id')
+`);
 
 /** Shared SQL CTEs for dynamic site-origin and sandbox filtering on active_work_items. */
 export const ACTIVE_WORK_ITEMS_RUNTIME_CTES = `
@@ -467,7 +453,7 @@ function advanceOneStep(connection: DatabaseSync, state: WorkItemsIndexState): b
 export function indexWorkItems(connection: DatabaseSync, onePage = false): boolean {
   const existing = indexStates.get(connection);
   if (existing?.phase === "ready") return false;
-  if (connection.isTransaction || !supportsWorkItemsIndex(connection)) return false;
+  if (connection.isTransaction || !workItemsRequirement.supports(connection)) return false;
   const state = existing ?? initialize(connection);
   if (onePage) {
     return advanceOneStep(connection, state);

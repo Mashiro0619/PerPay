@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { indexSavepoint, prepareRowidScan, warmIndex } from "./index-build.ts";
+import { indexRequirement, indexSavepoint, prepareRowidScan, warmIndex } from "./index-build.ts";
 import type { AppDatabase } from "./database.ts";
 
 const DAY_MILLISECONDS = 86_400_000;
@@ -10,7 +10,6 @@ interface ConfirmedTotalsIndexState {
   readonly scan: ReturnType<typeof prepareRowidScan>;
 }
 
-const supportCache = new WeakMap<DatabaseSync, boolean>();
 const indexStates = new WeakMap<DatabaseSync, ConfirmedTotalsIndexState>();
 
 /**
@@ -18,29 +17,12 @@ const indexStates = new WeakMap<DatabaseSync, ConfirmedTotalsIndexState>();
  * payment_orders.api_client_id (true for migrated application databases, false for
  * minimal unit-test fixtures that omit production triggers).
  */
-export function supportsConfirmedTotalsIndex(connection: DatabaseSync): boolean {
-  const cached = supportCache.get(connection);
-  if (cached !== undefined) return cached;
-  const row = connection.prepare(`
-    SELECT (
-      EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = 'outbox_events_no_update')
-      AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = 'outbox_events_no_delete')
-      AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = 'payment_orders_snapshot_immutable')
-      AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = 'payment_orders_no_delete')
-    ) AS supported
-  `).get() as { supported?: number | bigint } | undefined;
-  const supported = Number(row?.supported ?? 0) === 1;
-  if (supported) supportCache.set(connection, true);
-  return supported;
-}
-
-/**
- * Record an already-evaluated capability result from a caller's combined sqlite_schema check
- * so minimal-schema tests do not incur extra schema probes.
- */
-export function recordConfirmedTotalsIndexSupport(connection: DatabaseSync, supported: boolean): void {
-  if (supported) supportCache.set(connection, true);
-}
+export const confirmedTotalsRequirement = indexRequirement(`
+  EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = 'outbox_events_no_update')
+  AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = 'outbox_events_no_delete')
+  AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = 'payment_orders_snapshot_immutable')
+  AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = 'payment_orders_no_delete')
+`);
 
 /**
  * Convert an exact Beijing-midnight [start, end) millisecond range into [startDay, endDay)
@@ -105,7 +87,7 @@ function getOrInitializeState(connection: DatabaseSync): ConfirmedTotalsIndexSta
  * When `onePage` is true, indexes at most one chunk and returns whether more rows remain.
  */
 export function indexConfirmedTotals(connection: DatabaseSync, onePage = false): boolean {
-  if (connection.isTransaction || !supportsConfirmedTotalsIndex(connection)) return false;
+  if (connection.isTransaction || !confirmedTotalsRequirement.supports(connection)) return false;
   const state = getOrInitializeState(connection);
   const last = state.scan.maximum();
   while (state.last < last) {
@@ -117,7 +99,7 @@ export function indexConfirmedTotals(connection: DatabaseSync, onePage = false):
 
 /** Ensure confirmed_daily_totals is caught up and usable for the current read. */
 export function ensureConfirmedTotalsIndex(connection: DatabaseSync): boolean {
-  if (connection.isTransaction || !supportsConfirmedTotalsIndex(connection)) return false;
+  if (connection.isTransaction || !confirmedTotalsRequirement.supports(connection)) return false;
   indexConfirmedTotals(connection, false);
   return true;
 }

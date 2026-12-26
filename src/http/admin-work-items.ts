@@ -23,6 +23,7 @@ import {
   activeWorkItemLivePredicate,
   ensureWorkItemsIndex,
   ensureWorkItemsSortIndex,
+  targetOriginRequirement,
   warmWorkItemsIndex,
 } from "../database/work-items-index.ts";
 import {
@@ -183,28 +184,9 @@ interface WorkItemRow {
   readonly sort_at: number | bigint;
 }
 
-// One projection drives tabs, home-page reminders, status counts, bulk selection and restore checks.
-const targetOriginSchemaCache = new WeakMap<DatabaseSync, boolean>();
-
-function hasTargetOriginSchema(connection: DatabaseSync): boolean {
-  if (targetOriginSchemaCache.get(connection) === true) return true;
-  const row = connection
-    .prepare(
-      `SELECT (
-         EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sites')
-         AND EXISTS(SELECT 1 FROM pragma_table_info('webhook_targets') WHERE name = 'allowed_origin')
-         AND EXISTS(SELECT 1 FROM pragma_table_info('webhook_targets') WHERE name = 'api_client_id')
-       ) AS present`,
-    )
-    .get() as { present?: number | bigint } | undefined;
-  const present = Number(row?.present ?? 0) === 1;
-  if (present) targetOriginSchemaCache.set(connection, true);
-  return present;
-}
-
 const deliveryTime = "CASE WHEN delivery.status = 'DEAD_LETTER' THEN COALESCE(delivery.dead_lettered_at, delivery.updated_at) ELSE delivery.updated_at END";
 
-// It includes ended records so ignored history survives the underlying resolution.
+// One projection drives tabs, reminders, bulk selection and restore. Ended records retain ignored history.
 export function workItemsCte(
   includeInactiveOrigin = false,
   activeOnly = false,
@@ -289,7 +271,7 @@ function workItemsCteFor(
   activeOnly = false,
   ignoredOnly = false,
 ): string {
-  return workItemsCte(hasTargetOriginSchema(connection), activeOnly, ignoredOnly);
+  return workItemsCte(targetOriginRequirement.supports(connection), activeOnly, ignoredOnly);
 }
 
 const ACTIVE_WORK_ITEMS = "ignored = 0 AND actionable = 1";
@@ -519,7 +501,7 @@ function readWorkItemPage(
         ${filter ? "AND " + filter : ""}
         ${siteFilter ? `AND order_id IN (SELECT order_id FROM payment_orders WHERE ${siteFilter.where})` : ""}
       ORDER BY ${seek.orderBy} LIMIT ?`;
-    const scope = hasTargetOriginSchema(connection);
+    const scope = targetOriginRequirement.supports(connection);
     const sql = workItemsCte(scope, active, !active, keyword) + listing(remainingSearch);
     const filters = [
       input.type,

@@ -2,14 +2,15 @@ import type { AppDatabase } from "../database/database.ts";
 import {
   confirmedTotalsDayRange,
   ensureConfirmedTotalsIndex,
-  recordConfirmedTotalsIndexSupport,
+  confirmedTotalsRequirement,
   warmConfirmedTotalsIndex,
 } from "../database/confirmed-totals-index.ts";
 import {
   ACTIVE_WORK_ITEMS_RUNTIME_CTES,
   activeWorkItemLivePredicate,
   ensureWorkItemsIndex,
-  recordWorkItemsIndexSupport,
+  targetOriginRequirement,
+  workItemsRequirement,
   warmWorkItemsIndex,
 } from "../database/work-items-index.ts";
 import { siteConfigurationSchema } from "../sites/model.ts";
@@ -24,53 +25,54 @@ const CONFIRMATION_TOTALS_SQL = `
        AND e.created_at >= ? AND e.created_at < ?
 `;
 
-const ACTIVE_SITE_CONFIRMATION_TOTALS_SQL = `
-    ${CONFIRMATION_TOTALS_SQL}
-      AND o.api_client_id IN (SELECT client_id FROM sites WHERE deleted_at IS NULL)
-    GROUP BY o.api_client_id
-`;
-
 const INDEXED_CONFIRMATION_TOTALS_SQL = `
     SELECT api_client_id, SUM(confirmed_count) AS n, SUM(confirmed_amount_cents) AS amount
       FROM confirmed_daily_totals
      WHERE day_index >= ? AND day_index < ?
 `;
 
-const INDEXED_ACTIVE_SITE_CONFIRMATION_TOTALS_SQL = `
-    ${INDEXED_CONFIRMATION_TOTALS_SQL}
-       AND api_client_id IN (SELECT client_id FROM sites WHERE deleted_at IS NULL)
-     GROUP BY api_client_id
-`;
+const PAGE_SITE_IDS = "SELECT value FROM json_each(?)";
 
-const INDEXED_WORK_TOTALS_CTE = `
-    ${ACTIVE_WORK_ITEMS_RUNTIME_CTES},
-    indexed_work_grouped AS (
-      SELECT site_id, kind, target_site_id, allowed_origin, target_profile_id, COUNT(*) AS n
-        FROM active_work_items
-       WHERE site_id IS NOT NULL
-       GROUP BY site_id, kind, target_site_id, allowed_origin, target_profile_id
-    ),
-    work_totals AS (
-      SELECT g.site_id AS api_client_id, SUM(g.n) AS n
-        FROM indexed_work_grouped AS g
-        LEFT JOIN active_wi_site_origins AS s
-          ON g.kind = 'NOTIFICATION_FAILURE' AND s.client_id = g.target_site_id
-       WHERE ${activeWorkItemLivePredicate("g", "s")}
-       GROUP BY g.site_id
-    )
-`;
+function confirmationTotals(indexed: boolean, pageOnly = false) {
+    const source = indexed ? INDEXED_CONFIRMATION_TOTALS_SQL : CONFIRMATION_TOTALS_SQL;
+    const id = indexed ? "api_client_id" : "o.api_client_id";
+    const scope = pageOnly ? PAGE_SITE_IDS : "SELECT client_id FROM sites WHERE deleted_at IS NULL";
+    return `${source} AND ${id} IN (${scope}) GROUP BY ${id}`;
+}
+
+function workTotals(indexed: boolean, hasTargetOrigin: boolean, pageOnly: boolean) {
+    const source = indexed ? `
+        ${ACTIVE_WORK_ITEMS_RUNTIME_CTES}, indexed_work_grouped AS (
+            SELECT site_id, kind, target_site_id, allowed_origin, target_profile_id, COUNT(*) AS n
+              FROM active_work_items
+             WHERE site_id ${pageOnly ? `IN (${PAGE_SITE_IDS})` : "IS NOT NULL"}
+             GROUP BY site_id, kind, target_site_id, allowed_origin, target_profile_id
+        )` : workItemsCte(hasTargetOrigin, true);
+    const counts = indexed ? `
+        SELECT g.site_id AS api_client_id, SUM(g.n) AS n
+          FROM indexed_work_grouped AS g
+          LEFT JOIN active_wi_site_origins AS s
+            ON g.kind = 'NOTIFICATION_FAILURE' AND s.client_id = g.target_site_id
+         WHERE ${activeWorkItemLivePredicate("g", "s")}
+         GROUP BY g.site_id` : `
+        SELECT o.api_client_id, count(*) AS n
+          FROM work_items w JOIN payment_orders o ON o.order_id = w.order_id
+         WHERE w.ignored = 0 AND w.actionable = 1
+           ${pageOnly ? `AND o.api_client_id IN (${PAGE_SITE_IDS})` : ""}
+         GROUP BY o.api_client_id`;
+    return pageOnly ? `${source} ${counts}` : `${source}, work_totals AS (${counts})`;
+}
 
 export async function warmSiteOverviewIndexes(database: AppDatabase): Promise<void> {
   await warmConfirmedTotalsIndex(database);
   await warmWorkItemsIndex(database);
 }
 
-const COMBINED_TOTALS_ARM_SQL = `
-    SELECT 1 AS is_total, NULL, NULL, NULL, NULL, NULL, NULL,
-           count(*) AS total_sites,
-           count(*) FILTER (WHERE json_extract(configuration, '$.accepting_orders') = 1) AS accepting_sites,
-           (SELECT coalesce(sum(amount), 0) FROM confirmed_totals) AS total_amount
-      FROM sites WHERE deleted_at IS NULL
+const OVERVIEW_TOTALS = `
+    count(*) AS total_sites,
+    count(*) FILTER (WHERE json_extract(configuration, '$.accepting_orders') = 1) AS accepting_sites,
+    (SELECT coalesce(sum(amount), 0) FROM confirmed_totals) AS total_amount
+    FROM sites WHERE deleted_at IS NULL
 `;
 
 const SORT_FIELDS = ["client_id", "amount", "work_items"] as const;
@@ -107,47 +109,19 @@ export function siteOverview(database: AppDatabase, values: URLSearchParams, now
         const schema = db.prepare(`
             SELECT
               EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='site_api_client_ids') AS has_public_ids,
-              (
-                EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='sites')
-                AND EXISTS(SELECT 1 FROM pragma_table_info('webhook_targets') WHERE name='allowed_origin')
-                AND EXISTS(SELECT 1 FROM pragma_table_info('webhook_targets') WHERE name='api_client_id')
-              ) AS has_target_origin,
-              (
-                EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='outbox_events_no_update')
-                AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='outbox_events_no_delete')
-                AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='payment_orders_snapshot_immutable')
-                AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='payment_orders_no_delete')
-              ) AS has_confirmed_index,
-              (
-                EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='sites')
-                AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='provider_account_bindings')
-                AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='admin_work_item_states')
-                AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='index' AND name='webhook_deliveries_due_idx')
-                AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='index' AND name='financial_operations_order_idx')
-                AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='outbox_events_valid_insert')
-                AND EXISTS(SELECT 1 FROM pragma_table_info('webhook_targets') WHERE name='allowed_origin')
-                AND EXISTS(SELECT 1 FROM pragma_table_info('webhook_targets') WHERE name='api_client_id')
-                AND EXISTS(SELECT 1 FROM pragma_table_info('payment_orders') WHERE name='api_client_id')
-              ) AS has_work_items_index
-        `).get() as {
-            has_public_ids?: number | bigint;
-            has_target_origin?: number | bigint;
-            has_confirmed_index?: number | bigint;
-            has_work_items_index?: number | bigint;
-        } | undefined;
+              (${targetOriginRequirement.sql}) AS has_target_origin,
+              (${confirmedTotalsRequirement.sql}) AS has_confirmed_index,
+              (${workItemsRequirement.sql}) AS has_work_items_index
+        `).get();
         const hasPublicIds = Number(schema?.has_public_ids ?? 0) === 1;
-        const hasConfirmedIndex = Number(schema?.has_confirmed_index ?? 0) === 1;
-        const hasWorkItemsIndex = Number(schema?.has_work_items_index ?? 0) === 1;
-        recordConfirmedTotalsIndexSupport(db, hasConfirmedIndex);
-        recordWorkItemsIndexSupport(db, hasWorkItemsIndex);
+        const hasConfirmedIndex = confirmedTotalsRequirement.supports(db, Number(schema?.has_confirmed_index) === 1);
+        const hasWorkItemsIndex = workItemsRequirement.supports(db, Number(schema?.has_work_items_index) === 1);
         const useConfirmedIndex = hasConfirmedIndex && dayRange !== null && ensureConfirmedTotalsIndex(db);
         const useWorkItemsIndex = hasWorkItemsIndex && ensureWorkItemsIndex(db);
         const confirmedFrom = useConfirmedIndex ? dayRange!.startDay : start;
         const confirmedTo = useConfirmedIndex ? dayRange!.endDay : end;
-        const activeConfirmedSql = useConfirmedIndex
-            ? INDEXED_ACTIVE_SITE_CONFIRMATION_TOTALS_SQL
-            : ACTIVE_SITE_CONFIRMATION_TOTALS_SQL;
-        const workItemsSql = workItemsCte(Number(schema?.has_target_origin ?? 0) === 1, true);
+        const activeConfirmedSql = confirmationTotals(useConfirmedIndex);
+        const hasTargetOrigin = Number(schema?.has_target_origin ?? 0) === 1;
         const publicId = hasPublicIds ? "identity.api_client_id" : "site.client_id";
         const publicJoin = hasPublicIds ? "JOIN site_api_client_ids AS identity ON identity.client_id=site.client_id AND identity.is_current=1" : "";
         const searchPredicate = `(? IS NULL OR json_extract(site.configuration,'$.accepting_orders') = ?)
@@ -168,89 +142,43 @@ export function siteOverview(database: AppDatabase, values: URLSearchParams, now
         type CombinedRow = SiteOverviewRow & SiteOverviewTotals & { is_total: number | bigint };
         let rows: SiteOverviewRow[];
         let totals: SiteOverviewTotals | undefined;
-        if (sortBy === "amount") {
-            const acceptingExpr = "CASE WHEN json_extract(site.configuration,'$.accepting_orders') = 1 THEN 1 ELSE 0 END";
-            const cursorAmount = position ? Number(position.value) : null;
-            const cursorAccepting = position ? Number(position.keys[0]) : null;
-            const cursorClientId = position ? position.keys[1]! : null;
+        if (sortBy !== "client_id") {
+            const byWork = sortBy === "work_items";
+            const prefix = byWork ? workTotals(useWorkItemsIndex, hasTargetOrigin, false) + "," : "WITH";
+            const rank = byWork
+                ? "coalesce(wt.n, 0) AS work_count"
+                : "CASE WHEN json_extract(site.configuration,'$.accepting_orders') = 1 THEN 1 ELSE 0 END AS accepting_order";
+            const first = byWork ? "work_count" : "confirmed_amount";
+            const second = byWork ? "confirmed_amount" : "accepting_order";
+            const order = `${first} DESC, ${second} DESC, client_id ASC`;
+            const primary = position ? Number(position.value) : null;
+            const secondary = position ? Number(position.keys[0]) : null;
             const combined = db.prepare(`
-                WITH confirmed_totals AS MATERIALIZED (
-                    ${activeConfirmedSql}
-                ),
-                page_rows AS (
+                ${prefix} confirmed_totals AS MATERIALIZED (${activeConfirmedSql}),
+                ranked AS (
                     SELECT site.client_id, ${publicId} AS api_client_id, site.configuration,
                            coalesce(ct.n, 0) AS confirmed_count, coalesce(ct.amount, 0) AS confirmed_amount,
-                           (${acceptingExpr}) AS accepting_order
+                           ${rank}
                       FROM sites AS site
                       ${publicJoin}
+                      ${byWork ? "LEFT JOIN work_totals AS wt ON wt.api_client_id = site.client_id" : ""}
                       LEFT JOIN confirmed_totals AS ct ON ct.api_client_id = site.client_id
-                     WHERE site.deleted_at IS NULL
-                       AND (? IS NULL
-                            OR coalesce(ct.amount, 0) < ?
-                            OR (coalesce(ct.amount, 0) = ? AND (${acceptingExpr}) < ?)
-                            OR (coalesce(ct.amount, 0) = ? AND (${acceptingExpr}) = ? AND site.client_id > ?))
-                       AND ${searchPredicate}
-                     ORDER BY coalesce(ct.amount, 0) DESC, (${acceptingExpr}) DESC, site.client_id ASC
-                     LIMIT ?
+                     WHERE site.deleted_at IS NULL AND ${searchPredicate}
+                ), page_rows AS (
+                    SELECT * FROM ranked
+                     WHERE ? IS NULL OR (${first}, ${second}) < (?, ?)
+                        OR (${first} = ? AND ${second} = ? AND client_id > ?)
+                     ORDER BY ${order} LIMIT ?
                 )
-                SELECT 0 AS is_total, client_id, api_client_id, configuration, confirmed_count, confirmed_amount, accepting_order,
+                SELECT 0 AS is_total, page_rows.*,
                        NULL AS total_sites, NULL AS accepting_sites, NULL AS total_amount
                   FROM page_rows
                 UNION ALL
-                ${COMBINED_TOTALS_ARM_SQL}
-                ORDER BY is_total ASC, confirmed_amount DESC, accepting_order DESC, client_id ASC
+                SELECT 1, NULL, NULL, NULL, NULL, NULL, NULL, ${OVERVIEW_TOTALS}
+                ORDER BY is_total ASC, ${order}
             `).all(
-                confirmedFrom, confirmedTo,
-                cursorAmount, cursorAmount, cursorAmount, cursorAccepting, cursorAmount, cursorAccepting, cursorClientId,
-                accepting, accepting, q, q, q, limit + 1,
-            ) as unknown as CombinedRow[];
-            totals = combined.find(row => Number(row.is_total) === 1);
-            rows = combined.filter(row => Number(row.is_total) === 0);
-        } else if (sortBy === "work_items") {
-            const cursorWork = position ? Number(position.value) : null;
-            const cursorAmount = position ? Number(position.keys[0]) : null;
-            const cursorClientId = position ? position.keys[1]! : null;
-            const workTotalsPrefix = useWorkItemsIndex
-                ? INDEXED_WORK_TOTALS_CTE
-                : `${workItemsSql},
-                work_totals AS (
-                    SELECT o.api_client_id, count(*) AS n
-                      FROM work_items w JOIN payment_orders o ON o.order_id = w.order_id
-                     WHERE w.ignored = 0 AND w.actionable = 1
-                     GROUP BY o.api_client_id
-                )`;
-            const combined = db.prepare(`
-                ${workTotalsPrefix},
-                confirmed_totals AS MATERIALIZED (
-                    ${activeConfirmedSql}
-                ),
-                page_rows AS (
-                    SELECT site.client_id, ${publicId} AS api_client_id, site.configuration,
-                           coalesce(ct.n, 0) AS confirmed_count, coalesce(ct.amount, 0) AS confirmed_amount,
-                           coalesce(wt.n, 0) AS work_count
-                      FROM sites AS site
-                      ${publicJoin}
-                      LEFT JOIN work_totals AS wt ON wt.api_client_id = site.client_id
-                      LEFT JOIN confirmed_totals AS ct ON ct.api_client_id = site.client_id
-                     WHERE site.deleted_at IS NULL
-                       AND (? IS NULL
-                            OR coalesce(wt.n, 0) < ?
-                            OR (coalesce(wt.n, 0) = ? AND coalesce(ct.amount, 0) < ?)
-                            OR (coalesce(wt.n, 0) = ? AND coalesce(ct.amount, 0) = ? AND site.client_id > ?))
-                       AND ${searchPredicate}
-                     ORDER BY coalesce(wt.n, 0) DESC, coalesce(ct.amount, 0) DESC, site.client_id ASC
-                     LIMIT ?
-                )
-                SELECT 0 AS is_total, client_id, api_client_id, configuration, confirmed_count, confirmed_amount, work_count,
-                       NULL AS total_sites, NULL AS accepting_sites, NULL AS total_amount
-                  FROM page_rows
-                UNION ALL
-                ${COMBINED_TOTALS_ARM_SQL}
-                ORDER BY is_total ASC, work_count DESC, confirmed_amount DESC, client_id ASC
-            `).all(
-                confirmedFrom, confirmedTo,
-                cursorWork, cursorWork, cursorWork, cursorAmount, cursorWork, cursorAmount, cursorClientId,
-                accepting, accepting, q, q, q, limit + 1,
+                confirmedFrom, confirmedTo, accepting, accepting, q, q, q,
+                primary, primary, secondary, primary, secondary, position?.keys[1] ?? null, limit + 1,
             ) as unknown as CombinedRow[];
             totals = combined.find(row => Number(row.is_total) === 1);
             rows = combined.filter(row => Number(row.is_total) === 0);
@@ -278,37 +206,14 @@ export function siteOverview(database: AppDatabase, values: URLSearchParams, now
                  GROUP BY selected.value
             `).all(ids, now);
         const confirmed = sortBy === "client_id" && selected.length > 0
-            ? (useConfirmedIndex
-                ? db.prepare(INDEXED_CONFIRMATION_TOTALS_SQL + " AND api_client_id IN (SELECT value FROM json_each(?)) GROUP BY api_client_id").all(confirmedFrom, confirmedTo, ids)
-                : db.prepare(CONFIRMATION_TOTALS_SQL + " AND o.api_client_id IN (SELECT value FROM json_each(?)) GROUP BY o.api_client_id").all(confirmedFrom, confirmedTo, ids))
+            ? db.prepare(confirmationTotals(useConfirmedIndex, true)).all(confirmedFrom, confirmedTo, ids)
             : [];
         const work = sortBy === "work_items" || selected.length === 0
             ? []
-            : (useWorkItemsIndex
-                ? db.prepare(`
-                    ${ACTIVE_WORK_ITEMS_RUNTIME_CTES},
-                    grouped AS (
-                      SELECT site_id, kind, target_site_id, allowed_origin, target_profile_id, COUNT(*) AS n
-                        FROM active_work_items
-                       WHERE site_id IN (SELECT value FROM json_each(?))
-                       GROUP BY site_id, kind, target_site_id, allowed_origin, target_profile_id
-                    )
-                    SELECT g.site_id AS api_client_id, SUM(g.n) AS n
-                      FROM grouped AS g
-                      LEFT JOIN active_wi_site_origins AS s
-                        ON g.kind = 'NOTIFICATION_FAILURE' AND s.client_id = g.target_site_id
-                     WHERE ${activeWorkItemLivePredicate("g", "s")}
-                     GROUP BY g.site_id
-                `).all(ids)
-                : db.prepare(workItemsSql + " SELECT o.api_client_id, count(*) AS n FROM work_items w JOIN payment_orders o ON o.order_id = w.order_id WHERE w.ignored = 0 AND w.actionable = 1 AND o.api_client_id IN (SELECT value FROM json_each(?)) GROUP BY o.api_client_id").all(ids));
+            : db.prepare(workTotals(useWorkItemsIndex, hasTargetOrigin, true)).all(ids);
         totals ??= db.prepare(`
-            SELECT
-                count(*) AS total_sites,
-                count(*) FILTER (WHERE json_extract(configuration, '$.accepting_orders') = 1) AS accepting_sites,
-                (SELECT coalesce(sum(amount), 0) FROM (
-                ${activeConfirmedSql}
-                )) AS total_amount
-              FROM sites WHERE deleted_at IS NULL
+            WITH confirmed_totals AS (${activeConfirmedSql})
+            SELECT ${OVERVIEW_TOTALS}
         `).get(confirmedFrom, confirmedTo) as SiteOverviewTotals | undefined;
         const byId = (values: typeof pending) => new Map(values.map(row => [String(row.api_client_id), row]));
         const p = byId(pending), c = byId(confirmed), w = byId(work);

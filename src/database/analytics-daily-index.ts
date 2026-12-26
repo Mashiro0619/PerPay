@@ -1,5 +1,5 @@
 import type { DatabaseSync, StatementSync } from "node:sqlite";
-import { indexSavepoint, prepareRowidScan, warmIndex } from "./index-build.ts";
+import { indexRequirement, indexSavepoint, prepareRowidScan, warmIndex } from "./index-build.ts";
 import type { AppDatabase } from "./database.ts";
 
 const DAY_MILLISECONDS = 86_400_000;
@@ -12,7 +12,6 @@ interface AnalyticsDailyIndexState {
   readonly updateCursor: StatementSync;
 }
 
-const supportCache = new WeakMap<DatabaseSync, boolean>();
 const indexStates = new WeakMap<DatabaseSync, AnalyticsDailyIndexState>();
 
 /**
@@ -20,23 +19,14 @@ const indexStates = new WeakMap<DatabaseSync, AnalyticsDailyIndexState>();
  * payment_orders.(created_at, api_client_id) and webhook_deliveries.(created_at, target_id)
  * never mutate and rows are never deleted.
  */
-export function supportsAnalyticsDailyIndex(connection: DatabaseSync): boolean {
-  const cached = supportCache.get(connection);
-  if (cached !== undefined) return cached;
-  const row = connection.prepare(`
-    SELECT (
-      EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = 'payment_orders_no_delete')
-      AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = 'payment_orders_snapshot_immutable')
-      AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = 'webhook_deliveries_no_delete')
-      AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = 'webhook_deliveries_valid_update')
-      AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = 'webhook_targets_no_update')
-      AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = 'webhook_targets_no_delete')
-    ) AS supported
-  `).get() as { supported?: number | bigint } | undefined;
-  const supported = Number(row?.supported ?? 0) === 1;
-  if (supported) supportCache.set(connection, true);
-  return supported;
-}
+const analyticsRequirement = indexRequirement(`
+  EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = 'payment_orders_no_delete')
+  AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = 'payment_orders_snapshot_immutable')
+  AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = 'webhook_deliveries_no_delete')
+  AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = 'webhook_deliveries_valid_update')
+  AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = 'webhook_targets_no_update')
+  AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = 'webhook_targets_no_delete')
+`);
 
 function createSchemaAndTriggersSql(): string {
   const dayExpr = (column: string) => `(${column} + ${CHINA_OFFSET_MILLISECONDS}) / ${DAY_MILLISECONDS}`;
@@ -225,7 +215,7 @@ function advanceOneStep(connection: DatabaseSync, state: AnalyticsDailyIndexStat
 export function indexAnalyticsDaily(connection: DatabaseSync, onePage = false): boolean {
   const existing = indexStates.get(connection);
   if (existing?.pending.length === 0) return false;
-  if (connection.isTransaction || !supportsAnalyticsDailyIndex(connection)) return false;
+  if (connection.isTransaction || !analyticsRequirement.supports(connection)) return false;
   const state = existing ?? initialize(connection);
   if (onePage) return advanceOneStep(connection, state);
   while (advanceOneStep(connection, state)) {

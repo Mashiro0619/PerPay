@@ -41,3 +41,17 @@ export async function warmIndex(
 ): Promise<void> {
   while (database.read(connection => advance(connection, true))) await setImmediate();
 }
+
+/** A confirmed capability lasts for the connection. Retry missing features after initialization. */
+export function indexRequirement(sql: string) {
+  const verified = new WeakSet<DatabaseSync>();
+  return {
+    sql,
+    supports(connection: DatabaseSync, observed?: boolean): boolean {
+      if (observed === undefined && verified.has(connection)) return true;
+      const available = observed ?? Number(connection.prepare(`SELECT (${sql}) AS supported`).get()?.supported) === 1;
+      if (available) verified.add(connection);
+      return available;
+    },
+  };
+}
