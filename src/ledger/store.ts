@@ -573,7 +573,7 @@ export class LedgerStore {
       });
       const { observation } = retained;
       if (observation === "variant") {
-        failPaginationVariant(connection, run, segment, retained, prepared.now, retryIntervalMilliseconds);
+        failPagination(connection, run, segment, retained, prepared.now, retryIntervalMilliseconds);
         return { kind: "variant", observation, ...state(), children: [], normalized: [] };
       }
 
@@ -581,7 +581,7 @@ export class LedgerStore {
         updateRunProgress(connection, run.ingestRunId, 0);
         const split = splitLedgerWindow({ start: segment.windowStart, end: segment.windowEnd });
         if (split === null) {
-          failDensityExceeded(connection, run, segment, retained.page, prepared.now, retryIntervalMilliseconds);
+          failPagination(connection, run, segment, retained, prepared.now, retryIntervalMilliseconds);
           return { kind: "density_exceeded", observation, ...state(), children: [], normalized: [] };
         }
 
@@ -710,80 +710,29 @@ export class LedgerStore {
       if (run.status !== "RUNNING") throw new Error("ingest run is already terminal");
       const cursor = requireCursor(connection, run.providerAccountKey, scanLaneForKind(run.scanKind));
       const now = clampIngestWriteTime(connection, run, cursor, requestedNow);
-      const inserted = connection
-        .prepare(
-          `INSERT INTO ingest_errors(
-             ingest_error_id, ingest_run_id, provider_account_key, page_no,
-             error_kind, error_code, retryable, http_status,
-             response_fingerprint, trace_id, signature_verified,
-             details_json, occurred_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
-          randomUUID(),
-          run.ingestRunId,
-          run.providerAccountKey,
-          input.pageNo ?? null,
-          input.errorKind,
-          input.errorCode,
-          input.retryable ? 1 : 0,
-          errorEvidence?.httpStatus ?? null,
-          errorEvidence?.responseFingerprint ?? null,
-          errorEvidence?.traceId ?? null,
-          errorEvidence?.signatureVerified === null || errorEvidence === null
-            ? null
-            : errorEvidence.signatureVerified ? 1 : 0,
-          detailsJson,
-          now,
-        );
-      assertChangedOnce(inserted.changes, "ingest error insert");
-      if (retryIntervalMilliseconds !== null) {
-        recordIngestScheduleFailure(connection, {
-          providerAccountKey: run.providerAccountKey,
-          errorCode: input.errorCode,
-          retryable: input.retryable,
-          intervalMilliseconds: retryIntervalMilliseconds,
-          retryAfterSeconds,
-          now,
-        });
-      }
+      writeIngestError(connection, run, now, {
+        errorKind: input.errorKind,
+        errorCode: input.errorCode,
+        retryable: input.retryable,
+        pageNo: input.pageNo ?? null,
+        evidence: errorEvidence,
+        detailsJson,
+        intervalMilliseconds: retryIntervalMilliseconds,
+        retryAfterSeconds,
+      }, "ingest");
+
       if (preserveRun) {
-        const yielded = connection.prepare(
-          `UPDATE ledger_cursors
-              SET updated_at = ?, version = version + 1
-            WHERE provider_account_key = ? AND scan_lane = ? AND version = ?`,
-        ).run(
-          Math.max(now, cursor.updatedAt),
-          cursor.providerAccountKey,
-          cursor.scanLane,
-          cursor.version,
-        );
-        assertChangedOnce(yielded.changes, "ledger cursor yield after retryable ingest error");
+        yieldCursor(connection, cursor, now, "retry");
         return requireRun(connection, run.ingestRunId);
       }
-
-      const failed = connection
-        .prepare(
-          `UPDATE ingest_runs
-              SET status = 'FAILED', completed_at = ?, failure_code = ?
-            WHERE ingest_run_id = ? AND status = 'RUNNING'`,
-        )
-        .run(now, input.errorCode, run.ingestRunId);
-      assertChangedOnce(failed.changes, "ingest run failure");
+      failRun(connection, run, now, input.errorCode, "ingest run failure");
       if (!cursor.complete) {
-        const rewound = connection
-          .prepare(
-            `UPDATE ledger_cursors
-                SET next_page_no = 1, expected_total_size = NULL,
-                    updated_at = ?, version = version + 1
-              WHERE provider_account_key = ? AND scan_lane = ? AND version = ?`,
-          )
-          .run(
-            Math.max(now, cursor.updatedAt),
-            cursor.providerAccountKey,
-            cursor.scanLane,
-            cursor.version,
-          );
+        const rewound = connection.prepare(
+          `UPDATE ledger_cursors
+              SET next_page_no = 1, expected_total_size = NULL,
+                  updated_at = ?, version = version + 1
+            WHERE provider_account_key = ? AND scan_lane = ? AND version = ?`,
+        ).run(now, cursor.providerAccountKey, cursor.scanLane, cursor.version);
         assertChangedOnce(rewound.changes, "ledger cursor rewind after ingest failure");
       }
       return requireRun(connection, run.ingestRunId);
@@ -811,12 +760,7 @@ export class LedgerStore {
       const lane = scanLaneForKind(run.scanKind);
       const cursor = requireCursor(connection, run.providerAccountKey, lane);
       const now = clampIngestWriteTime(connection, run, cursor, requestedNow);
-      const updated = connection.prepare(
-        `UPDATE ledger_cursors
-            SET updated_at = ?, version = version + 1
-          WHERE provider_account_key = ? AND scan_lane = ? AND version = ?`,
-      ).run(now, run.providerAccountKey, lane, cursor.version);
-      assertChangedOnce(updated.changes, "ledger cursor batch yield");
+      yieldCursor(connection, cursor, now, "batch");
       return requireRun(connection, ingestRunId);
     });
   }
@@ -2597,113 +2541,88 @@ function hasPendingSegments(connection: DatabaseSync, ingestRunId: string): bool
   return Number(row.pending) === 1;
 }
 
-function failPaginationVariant(
+function yieldCursor(
+  connection: DatabaseSync,
+  cursor: LedgerCursor,
+  now: number,
+  reason: "batch" | "retry" | "variant",
+): void {
+  const variant = reason === "variant";
+  const updated = connection.prepare(
+    `UPDATE ledger_cursors SET updated_at = ?, version = version + 1
+      WHERE provider_account_key = ? AND scan_lane = ? AND version = ?${variant ? " AND complete = 0" : ""}`,
+  ).run(Math.max(now, cursor.updatedAt), cursor.providerAccountKey, cursor.scanLane, cursor.version);
+  const labels = {
+    batch: "ledger cursor batch yield",
+    retry: "ledger cursor yield after retryable ingest error",
+    variant: "ledger cursor yield after pagination variant",
+  };
+  assertChangedOnce(updated.changes, labels[reason]);
+}
+
+function failRun(
+  connection: DatabaseSync,
+  run: IngestRun,
+  now: number,
+  errorCode: string,
+  label: string,
+): void {
+  const failed = connection.prepare(
+    `UPDATE ingest_runs SET status = 'FAILED', completed_at = ?, failure_code = ?
+      WHERE ingest_run_id = ? AND status = 'RUNNING'`,
+  ).run(now, errorCode, run.ingestRunId);
+  assertChangedOnce(failed.changes, label);
+}
+
+function failPagination(
   connection: DatabaseSync,
   run: IngestRun,
   segment: IngestSegment,
   retained: RetainedSegmentPage,
   now: number,
-  retryIntervalMilliseconds: number,
+  intervalMilliseconds: number,
 ): void {
-  if (retained.observation !== "variant" || retained.previousVariantRawPageId === null) {
+  const { page, previousVariantRawPageId } = retained;
+  const variant = retained.observation === "variant";
+  if (variant && previousVariantRawPageId === null) {
     throw new Error("pagination variant failure requires conflicting page evidence");
   }
-  const errorInserted = connection
-    .prepare(
-      `INSERT INTO ingest_errors(
-         ingest_error_id, ingest_run_id, provider_account_key, page_no,
-         error_kind, error_code, retryable, details_json, occurred_at
-       ) VALUES (?, ?, ?, 1, 'pagination', 'pagination_variant', 1, ?, ?)`,
-    )
-    .run(
-      randomUUID(),
-      run.ingestRunId,
-      run.providerAccountKey,
-      serializeDetails({
-        ingest_segment_id: segment.ingestSegmentId,
-        window_start: segment.windowStart,
-        window_end: segment.windowEnd,
-        request_fingerprint: retained.page.requestFingerprint,
-        existing_raw_page_id: retained.previousVariantRawPageId,
-        incoming_raw_page_id: retained.page.rawPageId,
-        incoming_response_fingerprint: retained.page.responseFingerprint,
-      }),
-      now,
-    );
-  assertChangedOnce(errorInserted.changes, "pagination variant error insert");
-  recordIngestScheduleFailure(connection, {
-    providerAccountKey: run.providerAccountKey,
-    errorCode: "pagination_variant",
-    retryable: true,
-    intervalMilliseconds: Math.min(
-      retryIntervalMilliseconds,
-      PAGINATION_VARIANT_RETRY_MAXIMUM_MILLISECONDS,
-    ),
-    retryAfterSeconds: null,
-    now,
-  });
-  const cursor = requireCursor(connection, run.providerAccountKey, scanLaneForKind(run.scanKind));
-  const yielded = connection
-    .prepare(
-      `UPDATE ledger_cursors
-          SET updated_at = ?, version = version + 1
-        WHERE provider_account_key = ? AND scan_lane = ? AND version = ? AND complete = 0`,
-    )
-    .run(
-      Math.max(now, cursor.updatedAt),
-      cursor.providerAccountKey,
-      cursor.scanLane,
-      cursor.version,
-    );
-  assertChangedOnce(yielded.changes, "ledger cursor yield after pagination variant");
-}
+  const errorCode = variant ? "pagination_variant" : "pagination_density_exceeded";
+  const details = variant ? {
+    ingest_segment_id: segment.ingestSegmentId,
+    window_start: segment.windowStart,
+    window_end: segment.windowEnd,
+    request_fingerprint: page.requestFingerprint,
+    existing_raw_page_id: previousVariantRawPageId,
+    incoming_raw_page_id: page.rawPageId,
+    incoming_response_fingerprint: page.responseFingerprint,
+  } : {
+    ingest_segment_id: segment.ingestSegmentId,
+    raw_page_id: page.rawPageId,
+    window_start: segment.windowStart,
+    window_end: segment.windowEnd,
+    total_size: page.totalSize,
+    page_size: page.pageSize,
+  };
+  writeIngestError(connection, run, now, {
+    errorKind: "pagination",
+    errorCode,
+    pageNo: 1,
+    retryable: variant,
+    detailsJson: serializeDetails(details),
+    intervalMilliseconds: variant
+      ? Math.min(intervalMilliseconds, PAGINATION_VARIANT_RETRY_MAXIMUM_MILLISECONDS)
+      : intervalMilliseconds,
+  }, variant ? "pagination variant" : "pagination density");
 
-function failDensityExceeded(
-  connection: DatabaseSync,
-  run: IngestRun,
-  segment: IngestSegment,
-  page: RawPageRecord,
-  now: number,
-  retryIntervalMilliseconds: number,
-): void {
-  const errorInserted = connection
-    .prepare(
-      `INSERT INTO ingest_errors(
-         ingest_error_id, ingest_run_id, provider_account_key, page_no,
-         error_kind, error_code, retryable, details_json, occurred_at
-       ) VALUES (?, ?, ?, 1, 'pagination', 'pagination_density_exceeded', 0, ?, ?)`,
-    )
-    .run(
-      randomUUID(),
-      run.ingestRunId,
-      run.providerAccountKey,
-      serializeDetails({
-        ingest_segment_id: segment.ingestSegmentId,
-        raw_page_id: page.rawPageId,
-        window_start: segment.windowStart,
-        window_end: segment.windowEnd,
-        total_size: page.totalSize,
-        page_size: page.pageSize,
-      }),
-      now,
-    );
-  assertChangedOnce(errorInserted.changes, "pagination density error insert");
-  recordIngestScheduleFailure(connection, {
-    providerAccountKey: run.providerAccountKey,
-    errorCode: "pagination_density_exceeded",
-    retryable: false,
-    intervalMilliseconds: retryIntervalMilliseconds,
-    retryAfterSeconds: null,
-    now,
-  });
-  const failed = connection
-    .prepare(
-      `UPDATE ingest_runs
-          SET status = 'FAILED', completed_at = ?, failure_code = 'pagination_density_exceeded'
-        WHERE ingest_run_id = ? AND status = 'RUNNING'`,
-    )
-    .run(now, run.ingestRunId);
-  assertChangedOnce(failed.changes, "pagination density run failure");
+  // A changed page needs another signed observation. An unsplittable window
+  // ends this run without advancing or rewinding the root cursor.
+  if (variant) {
+    const cursor = requireCursor(connection, run.providerAccountKey, scanLaneForKind(run.scanKind));
+    yieldCursor(connection, cursor, now, "variant");
+  } else {
+    failRun(connection, run, now, errorCode, "pagination density run failure");
+  }
 }
 
 function updateRunProgress(
@@ -2857,64 +2776,86 @@ function clearIngestScheduleState(connection: DatabaseSync, providerAccountKey: 
   ).run(providerAccountKey);
 }
 
-function recordIngestScheduleFailure(
+const insertIngestError = statementFor(`
+  INSERT INTO ingest_errors(
+    ingest_error_id, ingest_run_id, provider_account_key, page_no,
+    error_kind, error_code, retryable, http_status,
+    response_fingerprint, trace_id, signature_verified,
+    details_json, occurred_at
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`);
+
+const setIngestCooldown = statementFor(`
+  INSERT INTO ledger_ingest_schedule_state(
+    provider_account_key, consecutive_failures, cooldown_until,
+    last_error_code, retryable, updated_at
+  ) VALUES (?, ?, ?, ?, ?, ?)
+  ON CONFLICT(provider_account_key) DO UPDATE SET
+    consecutive_failures = excluded.consecutive_failures,
+    cooldown_until = excluded.cooldown_until,
+    last_error_code = excluded.last_error_code,
+    retryable = excluded.retryable,
+    updated_at = excluded.updated_at
+`);
+
+function writeIngestError(
   connection: DatabaseSync,
-  input: {
-    readonly providerAccountKey: string;
+  run: IngestRun,
+  occurredAt: number,
+  error: {
+    readonly pageNo: number | null;
+    readonly errorKind: string;
     readonly errorCode: string;
     readonly retryable: boolean;
-    readonly intervalMilliseconds: number;
-    readonly retryAfterSeconds: number | null;
-    readonly now: number;
+    readonly detailsJson: string;
+    readonly evidence?: PreparedErrorEvidence | null;
+    readonly intervalMilliseconds: number | null;
+    readonly retryAfterSeconds?: number | null;
   },
-): LedgerIngestScheduleState {
-  const existing = readIngestScheduleState(connection, input.providerAccountKey);
-  const now = Math.max(input.now, existing?.updatedAt ?? 0);
-  const consecutiveFailures = Math.min(
-    Number.MAX_SAFE_INTEGER,
-    (existing?.consecutiveFailures ?? 0) + 1,
+  label: string,
+): void {
+  const { providerAccountKey } = run;
+  const { evidence, errorCode, intervalMilliseconds, retryable } = error;
+  const inserted = insertIngestError(connection).run(
+    randomUUID(),
+    run.ingestRunId,
+    providerAccountKey,
+    error.pageNo,
+    error.errorKind,
+    errorCode,
+    retryable ? 1 : 0,
+    evidence?.httpStatus ?? null,
+    evidence?.responseFingerprint ?? null,
+    evidence?.traceId ?? null,
+    !evidence || evidence.signatureVerified === null ? null : evidence.signatureVerified ? 1 : 0,
+    error.detailsJson,
+    occurredAt,
   );
-  const baseDelay = input.retryable
-    ? input.intervalMilliseconds
+  assertChangedOnce(inserted.changes, `${label} error insert`);
+  if (intervalMilliseconds === null) return;
+
+  const existing = readIngestScheduleState(connection, providerAccountKey);
+  const now = Math.max(occurredAt, existing?.updatedAt ?? 0);
+  const failures = Math.min(Number.MAX_SAFE_INTEGER, (existing?.consecutiveFailures ?? 0) + 1);
+  const backoff = retryable
+    ? intervalMilliseconds * 2 ** Math.min(30, failures - 1)
     : NON_RETRYABLE_COOLDOWN_MILLISECONDS;
-  const exponentialDelay = input.retryable
-    ? Math.min(
-        MAXIMUM_RETRY_DELAY_MILLISECONDS,
-        baseDelay * 2 ** Math.min(30, consecutiveFailures - 1),
-      )
-    : baseDelay;
-  const retryAfterDelay = input.retryAfterSeconds === null
-    ? 0
-    : input.retryAfterSeconds * 1_000;
   const delay = Math.min(
     MAXIMUM_RETRY_DELAY_MILLISECONDS,
-    Math.max(baseDelay, exponentialDelay, retryAfterDelay),
+    Math.max(backoff, (error.retryAfterSeconds ?? 0) * 1_000),
   );
-  const cooldownUntil = Math.min(Number.MAX_SAFE_INTEGER, now + delay);
-  const result = connection.prepare(
-    `INSERT INTO ledger_ingest_schedule_state(
-       provider_account_key, consecutive_failures, cooldown_until,
-       last_error_code, retryable, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?)
-     ON CONFLICT(provider_account_key) DO UPDATE SET
-       consecutive_failures = excluded.consecutive_failures,
-       cooldown_until = excluded.cooldown_until,
-       last_error_code = excluded.last_error_code,
-       retryable = excluded.retryable,
-       updated_at = excluded.updated_at`,
-  ).run(
-    input.providerAccountKey,
-    consecutiveFailures,
-    cooldownUntil,
-    input.errorCode,
-    input.retryable ? 1 : 0,
+  const result = setIngestCooldown(connection).run(
+    providerAccountKey,
+    failures,
+    Math.min(Number.MAX_SAFE_INTEGER, now + delay),
+    errorCode,
+    retryable ? 1 : 0,
     now,
   );
-  const state = readIngestScheduleState(connection, input.providerAccountKey);
+  const state = readIngestScheduleState(connection, providerAccountKey);
   if (Number(result.changes) !== 1 || !state) {
     throw new Error("ledger ingest schedule state was not persisted");
   }
-  return state;
 }
 
 function advanceCompensationState(
