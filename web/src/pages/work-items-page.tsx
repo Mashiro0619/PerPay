@@ -20,7 +20,8 @@ import {
   type AdminWorkItemTypeFilter,
 } from "@/api/client";
 import { ConfirmDialog } from "@/components/confirm-dialog";
-import { ErrorPaginationBar } from "@/components/data-table";
+import { cursorPagination, ErrorPaginationBar } from "@/components/data-table";
+import { useSiteFilter } from "@/components/list-controls";
 import { DetailLinks, useDetailSelection, useRelatedDetails } from "@/components/detail-navigation";
 import { DetailSheet } from "@/components/detail-sheet";
 import { ErrorState } from "@/components/error-state";
@@ -82,12 +83,7 @@ import {
   ignoreSelectedWorkItems,
   restoreWorkItem,
 } from "@/lib/site-api";
-import {
-  apiSiteBodyScope,
-  apiSiteQueryParam,
-  parseMultiSiteParam,
-  serializeMultiSiteParam,
-} from "@/lib/site-filter";
+import { apiSiteBodyScope, serializeMultiSiteParam } from "@/lib/site-filter";
 
 type WorkItemVisibility = "ACTIVE" | "IGNORED";
 type WorkItemSortKey = "priority" | "actionable_at" | "created_at";
@@ -263,15 +259,13 @@ export function WorkItemsPage() {
     cancelPendingSearch,
   } = useListSearchParams(WORK_ITEM_PARAM_DEFAULTS);
   const { demoReadOnly } = useAuth();
-  const { siteId, sites, siteName, workItemsSummary, status } = useWorkspace();
+  const { siteId, siteName, workItemsSummary, status } = useWorkspace();
   const getOpKey = useOperationKey();
   const restoreKeys = useRef(new Map<string, { ignoredAt: string | null; id: string }>());
 
   const visibility = parseVisibility(searchParams.get("visibility"));
   const typeFilter = parseTypeFilter(searchParams.get("type"));
-  const rawSiteParam = !siteId ? searchParams.get("site") : null;
-  const siteFilters = useMemo(() => parseMultiSiteParam(rawSiteParam), [rawSiteParam]);
-  const siteFilterParam = apiSiteQueryParam(siteFilters);
+  const { values: siteFilters, queryParam: siteFilterParam, options: siteOptions } = useSiteFilter(searchParams);
   const q = searchParams.get("q") ?? "";
   const sortBy = parseSort(searchParams.get("sort"));
 
@@ -303,28 +297,24 @@ export function WorkItemsPage() {
 
   const currentCursor = paging.cursor;
 
-  const patchParams = (updates: Record<string, string | undefined>) => {
-    patchSearchParams(updates);
-    paging.reset();
+  function clearSelection() {
     setSelected(new Set());
     setIgnoreAllOpen(false);
     lastSplitIndexRef.current = 0;
     lastMobileIndexRef.current = 0;
+  }
+
+  const patchParams = (updates: Record<string, string | undefined>) => {
+    patchSearchParams(updates);
+    paging.reset();
+    clearSelection();
   };
 
   useEffect(() => {
-    if (prevOwnerRef.current !== cursorOwner) {
-      prevOwnerRef.current = cursorOwner;
-      setSelected(new Set());
-      setIgnoreAllOpen(false);
-      lastSplitIndexRef.current = 0;
-      lastMobileIndexRef.current = 0;
-    }
+    if (prevOwnerRef.current === cursorOwner) return;
+    prevOwnerRef.current = cursorOwner;
+    clearSelection();
   }, [cursorOwner]);
-
-  useEffect(() => {
-    setIgnoreAllOpen(false);
-  }, [siteId]);
 
   // Promote an open mobile DetailSheet into the desktop split pane when widening viewport.
   useEffect(() => {
@@ -395,19 +385,22 @@ export function WorkItemsPage() {
   useEffect(() => {
     if (isPlaceholder || selected.size === 0) return;
     const present = new Set(rows.map(itemKey));
-    let stale = false;
-    for (const key of selected) {
-      if (!present.has(key)) {
-        stale = true;
-        break;
-      }
-    }
-    if (stale) {
-      setSelected(new Set([...selected].filter((k) => present.has(k))));
-    }
+    const current = [...selected].filter((key) => present.has(key));
+    if (current.length !== selected.size) setSelected(new Set(current));
   }, [isPlaceholder, rows, selected]);
 
-  // Smart auto-advance: resolving/ignoring item #N selects next item (#N, or last item) instead of jumping to #0.
+  // Keep a removed row's place, so the next item is available in the same render.
+  function selection(key: string | null, fallback: number) {
+    const found = key ? rows.findIndex((row) => itemKey(row) === key) : -1;
+    const index = found >= 0 ? found : Math.min(fallback, rows.length - 1);
+    return { found, index, item: rows[index] ?? null };
+  }
+
+  const split = selection(splitKey, isDesktopSplit ? lastSplitIndexRef.current : -1);
+  const mobile = selection(mobileSheetKey, mobileSheetKey ? lastMobileIndexRef.current : -1);
+  const { index: splitIndex, item: splitItem } = split;
+  const { index: mobileIndex, item: mobileItem } = mobile;
+
   useEffect(() => {
     if (isPlaceholder || query.isPending || relatedOpen) return;
     if (rows.length === 0) {
@@ -416,29 +409,33 @@ export function WorkItemsPage() {
       return;
     }
     if (isDesktopSplit) {
-      const idx = splitKey ? rows.findIndex((r) => itemKey(r) === splitKey) : -1;
-      if (idx >= 0) {
-        lastSplitIndexRef.current = idx;
-      } else {
-        const targetIdx = splitKey
-          ? Math.min(lastSplitIndexRef.current, rows.length - 1)
-          : 0;
+      const index = split.found >= 0 ? split.found
+        : splitKey ? Math.min(lastSplitIndexRef.current, rows.length - 1) : 0;
+      lastSplitIndexRef.current = index;
+      if (split.found < 0) {
         if (splitKey) shouldScrollActiveRef.current = true;
-        setSplitKey(itemKey(rows[targetIdx]!));
-        lastSplitIndexRef.current = targetIdx;
+        setSplitKey(itemKey(rows[index]!));
       }
     }
     if (mobileSheetKey) {
-      const mIdx = rows.findIndex((r) => itemKey(r) === mobileSheetKey);
-      if (mIdx >= 0) {
-        lastMobileIndexRef.current = mIdx;
-      } else {
-        const targetIdx = Math.min(lastMobileIndexRef.current, rows.length - 1);
-        setMobileSheetKey(itemKey(rows[targetIdx]!));
-        lastMobileIndexRef.current = targetIdx;
-      }
+      const index = mobile.found >= 0 ? mobile.found : Math.min(lastMobileIndexRef.current, rows.length - 1);
+      lastMobileIndexRef.current = index;
+      if (mobile.found < 0) setMobileSheetKey(itemKey(rows[index]!));
     }
-  }, [isPlaceholder, query.isPending, relatedOpen, rows, splitKey, mobileSheetKey, isDesktopSplit]);
+  }, [isPlaceholder, query.isPending, relatedOpen, rows, splitKey, mobileSheetKey, isDesktopSplit, split.found, mobile.found]);
+
+  function stepSplit(index: number) {
+    if (isPlaceholder || !rows[index]) return;
+    shouldScrollActiveRef.current = true;
+    lastSplitIndexRef.current = index;
+    setSplitKey(itemKey(rows[index]));
+  }
+
+  function stepMobile(index: number) {
+    if (isPlaceholder || !rows[index]) return;
+    lastMobileIndexRef.current = index;
+    setMobileSheetKey(itemKey(rows[index]));
+  }
 
   // Reset right inspector scroll & scroll active row into view on keyboard step or auto-advance.
   useEffect(() => {
@@ -464,51 +461,21 @@ export function WorkItemsPage() {
     }
   }, [splitKey]);
 
-  // Synchronously resolve active split / mobile items without dropping to null for 1 frame
-  // during filter refetches or right after ignoring/restoring a row (prevents blank inspector
-  // flash on desktop and DetailSheet close-reopen snap on mobile).
-  const rawSplitIndex = splitKey ? rows.findIndex((r) => itemKey(r) === splitKey) : -1;
-  const fallbackSplitIndex =
-    isDesktopSplit && rows.length > 0
-      ? Math.min(lastSplitIndexRef.current, rows.length - 1)
-      : -1;
-  const splitIndex = rawSplitIndex >= 0 ? rawSplitIndex : fallbackSplitIndex;
-  const splitItem = splitIndex >= 0 ? rows[splitIndex] : null;
-
-  const rawMobileIndex = mobileSheetKey ? rows.findIndex((r) => itemKey(r) === mobileSheetKey) : -1;
-  const fallbackMobileIndex =
-    mobileSheetKey && rows.length > 0
-      ? Math.min(lastMobileIndexRef.current, rows.length - 1)
-      : -1;
-  const mobileIndex = rawMobileIndex >= 0 ? rawMobileIndex : fallbackMobileIndex;
-  const mobileItem = mobileIndex >= 0 ? rows[mobileIndex] : null;
   const detailItem = mobileItem ?? (isDesktopSplit ? splitItem : null);
   const detailPath = detailItem && !isPlaceholder ? workItemDetailPath(detailItem, siteId) : undefined;
-
-  const siteOptions = useMemo(() => {
-    const opts = sites.map((s) => ({ value: s.client_id, label: s.configuration.name }));
-    const seen = new Set(opts.map((o) => o.value));
-    for (const id of siteFilters) {
-      if (!seen.has(id)) {
-        seen.add(id);
-        opts.push({ value: id, label: siteName(id) });
-      }
-    }
-    return opts;
-  }, [sites, siteFilters, siteName]);
 
   const isSelectableRow = (row: AdminWorkItem) =>
     visibility === "ACTIVE" || !row.ended;
   const selectableRows = useMemo(
-    () => (demoReadOnly ? [] : rows.filter((r) => visibility === "ACTIVE" || !r.ended)),
+    () => (demoReadOnly ? [] : rows.filter(isSelectableRow)),
     [demoReadOnly, rows, visibility],
   );
-  const canSelect = !demoReadOnly && selectableRows.length > 0;
+  const canSelect = selectableRows.length > 0;
   const selectedRows = useMemo(
     () => selectableRows.filter((r) => selected.has(itemKey(r))),
     [selectableRows, selected],
   );
-  const allSelected = canSelect && selectableRows.length > 0 && selectedRows.length === selectableRows.length;
+  const allSelected = canSelect && selectedRows.length === selectableRows.length;
   const someSelected = canSelect && selectedRows.length > 0 && !allSelected;
 
   const toggleAll = () => {
@@ -527,30 +494,15 @@ export function WorkItemsPage() {
     });
   };
 
-  const handleIgnoreSingle = async (item: AdminWorkItem) => {
+  const runAction = async (key: string, failure: string, perform: () => Promise<void>) => {
     if (demoReadOnly || busy || isPlaceholder) return;
-    setBusyKey(itemKey(item));
+    setBusyKey(key);
     try {
-      const items = [{ type: item.type, resource_id: item.resource_id }];
-      const opId = getOpKey({
-        kind: "ignore-single",
-        siteId: siteId ?? null,
-        siteFilter: !siteId ? (siteFilterParam ?? null) : null,
-        type: item.type,
-        id: item.resource_id,
-      });
-      await ignoreSelectedWorkItems(siteId, {
-        operation_id: opId,
-        ...(!siteId ? apiSiteBodyScope(siteFilters) : {}),
-        items,
-      });
-      toast.add({ title: "已忽略并切到下一条", type: "success" });
-      getOpKey.reset();
-      await refreshOperationalData();
-    } catch (err) {
+      await perform();
+    } catch (error) {
       toast.add({
-        title: "忽略失败",
-        description: err instanceof Error ? err.message : undefined,
+        title: failure,
+        description: error instanceof Error ? error.message : undefined,
         type: "error",
       });
     } finally {
@@ -558,45 +510,36 @@ export function WorkItemsPage() {
     }
   };
 
-  const handleIgnoreSelected = async () => {
-    if (demoReadOnly || busy || isPlaceholder) return;
-    const items = selectedRows
-      .map((r) => ({ type: r.type, resource_id: r.resource_id }))
-      .sort((a, b) => `${a.type}:${a.resource_id}`.localeCompare(`${b.type}:${b.resource_id}`));
-    if (items.length === 0) return;
-
-    setBusyKey("batch-selected");
-    try {
+  const handleIgnore = (item?: AdminWorkItem) => {
+    const targets = item ? [item] : selectedRows;
+    if (targets.length === 0) return;
+    const key = item ? itemKey(item) : "batch-selected";
+    return runAction(key, item ? "忽略失败" : "批量忽略失败", async () => {
+      const items = targets.map(({ type, resource_id }) => ({ type, resource_id }))
+        .sort((a, b) => itemKey(a).localeCompare(itemKey(b)));
       const opId = getOpKey({
-        kind: "ignore-selected",
+        kind: item ? "ignore-single" : "ignore-selected",
         siteId: siteId ?? null,
         siteFilter: !siteId ? (siteFilterParam ?? null) : null,
-        items,
+        ...(item ? { type: item.type, id: item.resource_id } : { items }),
       });
-      const res = await ignoreSelectedWorkItems(siteId, {
+      const { data } = await ignoreSelectedWorkItems(siteId, {
         operation_id: opId,
         ...(!siteId ? apiSiteBodyScope(siteFilters) : {}),
         items,
       });
-      toast.add({ title: `已忽略 ${res.data.ignored_count} 条事项`, type: "success" });
-      getOpKey.reset();
-      setSelected(new Set());
-      await refreshOperationalData();
-    } catch (err) {
       toast.add({
-        title: "批量忽略失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
+        title: item ? "已忽略并切到下一条" : `已忽略 ${data.ignored_count} 条事项`,
+        type: "success",
       });
-    } finally {
-      setBusyKey(null);
-    }
+      getOpKey.reset();
+      if (!item) setSelected(new Set());
+      await refreshOperationalData();
+    });
   };
 
-  const handleIgnoreAll = async () => {
-    if (demoReadOnly || busy || isPlaceholder) return;
-    setBusyKey("batch-all");
-    try {
+  const handleIgnoreAll = () =>
+    runAction("batch-all", "忽略失败", async () => {
       const opId = getOpKey({
         kind: "ignore-all",
         siteId: siteId ?? null,
@@ -615,24 +558,12 @@ export function WorkItemsPage() {
       setIgnoreAllOpen(false);
       setSelected(new Set());
       await refreshOperationalData();
-    } catch (err) {
-      toast.add({
-        title: "忽略失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setBusyKey(null);
-    }
-  };
+    });
 
-  const handleRestoreSelected = async () => {
-    if (demoReadOnly || busy || isPlaceholder) return;
+  const handleRestoreSelected = () => {
     const targets = selectedRows.filter((r) => !r.ended);
-    if (targets.length === 0) return;
-
-    setBusyKey("batch-restore");
-    try {
+    if (!targets.length) return;
+    return runAction("batch-restore", "批量恢复失败", async () => {
       const settled = await settleBatch(targets, async (item) => {
         const key = itemKey(item);
         const previous = restoreKeys.current.get(key);
@@ -665,21 +596,11 @@ export function WorkItemsPage() {
       });
       setSelected((prev) => new Set([...prev].filter((key) => !completed.has(key))));
       await refreshOperationalData();
-    } catch (err) {
-      toast.add({
-        title: "批量恢复失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setBusyKey(null);
-    }
+    });
   };
 
-  const handleRestore = async (item: AdminWorkItem) => {
-    if (demoReadOnly || busy || isPlaceholder) return;
-    setBusyKey(itemKey(item));
-    try {
+  const handleRestore = (item: AdminWorkItem) =>
+    runAction(itemKey(item), "恢复失败", async () => {
       const opId = getOpKey({
         kind: "restore",
         siteId: siteId ?? null,
@@ -691,19 +612,11 @@ export function WorkItemsPage() {
       toast.add(data.restored ? { title: "已恢复提醒", type: "success" } : { title: "提醒已在待处理中", type: "info" });
       getOpKey.reset();
       await refreshOperationalData();
-    } catch (err) {
-      toast.add({
-        title: "恢复失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setBusyKey(null);
-    }
-  };
+    });
 
-  const actionsRef = useRef({ handleIgnoreSingle, handleRestore, toggleOne });
-  actionsRef.current = { handleIgnoreSingle, handleRestore, toggleOne };
+  const toggleReminder = visibility === "ACTIVE" ? handleIgnore : handleRestore;
+  const actionsRef = useRef({ toggleReminder, toggleOne });
+  actionsRef.current = { toggleReminder, toggleOne };
 
   // Keyboard triage workbench for desktop split inbox: J/K (or ↑/↓), X select, I ignore/restore, O open full page.
   useEffect(() => {
@@ -719,26 +632,19 @@ export function WorkItemsPage() {
       if (key === "j" || (event.key === "ArrowDown" && !inInspector)) {
         if (splitIndex < rows.length - 1) {
           event.preventDefault();
-          shouldScrollActiveRef.current = true;
-          const next = splitIndex < 0 ? 0 : splitIndex + 1;
-          lastSplitIndexRef.current = next;
-          setSplitKey(itemKey(rows[next]!));
+          stepSplit(splitIndex + 1);
         }
       } else if (key === "k" || (event.key === "ArrowUp" && !inInspector)) {
         if (splitIndex > 0) {
           event.preventDefault();
-          shouldScrollActiveRef.current = true;
-          const prev = splitIndex - 1;
-          lastSplitIndexRef.current = prev;
-          setSplitKey(itemKey(rows[prev]!));
+          stepSplit(splitIndex - 1);
         }
       } else if (key === "x" && canSelect && splitItem && isSelectableRow(splitItem)) {
         event.preventDefault();
         actionsRef.current.toggleOne(itemKey(splitItem));
       } else if (key === "i" && !demoReadOnly && splitItem && !splitItem.ended) {
         event.preventDefault();
-        if (visibility === "ACTIVE") void actionsRef.current.handleIgnoreSingle(splitItem);
-        else void actionsRef.current.handleRestore(splitItem);
+        void actionsRef.current.toggleReminder(splitItem);
       } else if (key === "o" && splitItem) {
         event.preventDefault();
         void navigate(workItemDetailPath(splitItem, siteId), {
@@ -814,8 +720,42 @@ export function WorkItemsPage() {
   const dirty = (!siteId && siteFilters.length > 0) || q !== "";
   const showSiteFilter = !siteId && (siteOptions.length > 1 || siteFilters.length > 0);
   const mobileMenuCount = (!siteId ? siteFilters.length : 0) + (sortBy !== "priority" ? 1 : 0);
-  const hasPrev = paging.hasPrev;
-  const hasNext = Boolean(nextCursor);
+  const queue = rows.map((row) => {
+    const key = itemKey(row);
+    const enabled = canSelect && isSelectableRow(row);
+    const time = visibility === "IGNORED" ? row.ignored_at : row.actionable_at;
+    return {
+      row,
+      key,
+      enabled,
+      checked: enabled && selected.has(key),
+      summary: itemSummary(row),
+      refText: itemRefText(row),
+      scopeLabel: itemScopeCaption(row, siteId, siteName),
+      timestamp: preciseDateTime(time),
+      timeLabel: compactDateTime(time),
+    };
+  });
+
+  function selectionBox({ key, enabled, checked, summary, refText }: (typeof queue)[number]) {
+    return (
+      <Checkbox
+        checked={checked}
+        disabled={busy || isPlaceholder || !enabled}
+        onCheckedChange={() => enabled && toggleOne(key)}
+        aria-label={`选择 ${summary.title} ${refText}`}
+      />
+    );
+  }
+
+  const pagination = cursorPagination(paging, nextCursor, query.isFetching, () => {
+    setSelected(new Set());
+    setSplitKey(null);
+  });
+  const mobilePaging = cursorPagination(paging, nextCursor, query.isFetching, () => setSelected(new Set()));
+  const { hasPrev, hasNext } = pagination;
+  const ignoring = visibility === "ACTIVE";
+  const ActionIcon = busy ? Spinner : ignoring ? EyeOffIcon : EyeIcon;
 
   return (
     <PageShell width="xl">
@@ -1043,21 +983,7 @@ export function WorkItemsPage() {
       )}
 
       {query.error && rows.length === 0 ? (
-        <ErrorPaginationBar
-          hasPrev={paging.hasPrev}
-          pageNumber={paging.pageIndex}
-          loading={query.isFetching}
-          onPrev={() => {
-            setSelected(new Set());
-            setSplitKey(null);
-            paging.goPrev();
-          }}
-          onFirst={() => {
-            setSelected(new Set());
-            setSplitKey(null);
-            paging.reset();
-          }}
-        />
+        <ErrorPaginationBar {...pagination} />
       ) : (
         <>
           {!query.isPending && rows.length === 0 ? (
@@ -1096,11 +1022,7 @@ export function WorkItemsPage() {
                     type="button"
                     variant="outline"
                     size="sm"
-                    onClick={() => {
-                      setSelected(new Set());
-                      setSplitKey(null);
-                      paging.goPrev();
-                    }}
+                    onClick={pagination.onPrev}
                   >
                     <ChevronLeftIcon data-icon="inline-start" aria-hidden="true" />
                     返回上一页
@@ -1110,11 +1032,7 @@ export function WorkItemsPage() {
                       type="button"
                       variant="ghost"
                       size="sm"
-                      onClick={() => {
-                        setSelected(new Set());
-                        setSplitKey(null);
-                        paging.reset();
-                      }}
+                      onClick={pagination.onFirst}
                     >
                       回到第一页
                     </Button>
@@ -1180,15 +1098,9 @@ export function WorkItemsPage() {
                             <Skeleton className="h-3 w-52" />
                           </div>
                         ))
-                      : rows.map((row, idx) => {
-                          const key = itemKey(row);
+                      : queue.map((entry, idx) => {
+                          const { row, key, summary, refText, scopeLabel } = entry;
                           const active = splitKey === key;
-                          const rowSelectable = canSelect && isSelectableRow(row);
-                          const checked = rowSelectable && selected.has(key);
-                          const summary = itemSummary(row);
-                          const refText = itemRefText(row);
-                          const scopeLabel = itemScopeCaption(row, siteId, siteName);
-                          const ts = visibility === "IGNORED" ? row.ignored_at : row.actionable_at;
                           const secondaryLeft = [summary.diag, scopeLabel]
                             .filter(Boolean)
                             .join(" · ");
@@ -1205,12 +1117,7 @@ export function WorkItemsPage() {
                             >
                               {canSelect && (
                                 <div className="flex shrink-0 items-start pt-2.5 pr-2 pl-3">
-                                  <Checkbox
-                                    checked={checked}
-                                    disabled={busy || isPlaceholder || !rowSelectable}
-                                    onCheckedChange={() => rowSelectable && toggleOne(key)}
-                                    aria-label={`选择 ${summary.title} ${refText}`}
-                                  />
+                                  {selectionBox(entry)}
                                 </div>
                               )}
                               <Button
@@ -1256,8 +1163,8 @@ export function WorkItemsPage() {
                                 </span>
                                 <span className="flex items-center justify-between gap-2 pl-3 text-xs text-muted-foreground tabular-nums">
                                   <CompactId value={refText} className="text-[11.5px]" />
-                                  <span title={preciseDateTime(ts)} className="shrink-0 text-[11px]">
-                                    {compactDateTime(ts)}
+                                  <span title={entry.timestamp} className="shrink-0 text-[11px]">
+                                    {entry.timeLabel}
                                   </span>
                                 </span>
                                 {secondaryLeft && (
@@ -1281,11 +1188,7 @@ export function WorkItemsPage() {
                           size="icon-xs"
                           aria-label="上一页"
                           disabled={!hasPrev || query.isFetching}
-                          onClick={() => {
-                            setSelected(new Set());
-                            setSplitKey(null);
-                            paging.goPrev();
-                          }}
+                          onClick={pagination.onPrev}
                         >
                           <ChevronLeftIcon aria-hidden="true" />
                         </Button>
@@ -1295,12 +1198,7 @@ export function WorkItemsPage() {
                           size="icon-xs"
                           aria-label="下一页"
                           disabled={!hasNext || query.isFetching}
-                          onClick={() => {
-                            if (!nextCursor) return;
-                            setSelected(new Set());
-                            setSplitKey(null);
-                            paging.goNext(nextCursor);
-                          }}
+                          onClick={pagination.onNext}
                         >
                           <ChevronRightIcon aria-hidden="true" />
                         </Button>
@@ -1328,58 +1226,31 @@ export function WorkItemsPage() {
                               {splitIndex + 1} / {rows.length}
                             </span>
                           )}
-                          <Tooltip>
-                            <TooltipTrigger
-                              render={
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="icon-xs"
-                                  aria-label="上一条"
-                                  disabled={isPlaceholder || splitIndex <= 0}
-                                  onClick={() => {
-                                    if (!isPlaceholder && splitIndex > 0) {
-                                      shouldScrollActiveRef.current = true;
-                                      lastSplitIndexRef.current = splitIndex - 1;
-                                      setSplitKey(itemKey(rows[splitIndex - 1]!));
-                                    }
-                                  }}
-                                />
-                              }
-                            >
-                              <ChevronUpIcon aria-hidden="true" />
-                            </TooltipTrigger>
-                            <TooltipContent className="inline-flex items-center gap-1.5">
-                              <span>上一条</span>
-                              <Kbd>K</Kbd>
-                            </TooltipContent>
-                          </Tooltip>
-                          <Tooltip>
-                            <TooltipTrigger
-                              render={
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="icon-xs"
-                                  aria-label="下一条"
-                                  disabled={isPlaceholder || splitIndex < 0 || splitIndex >= rows.length - 1}
-                                  onClick={() => {
-                                    if (!isPlaceholder && splitIndex >= 0 && splitIndex < rows.length - 1) {
-                                      shouldScrollActiveRef.current = true;
-                                      lastSplitIndexRef.current = splitIndex + 1;
-                                      setSplitKey(itemKey(rows[splitIndex + 1]!));
-                                    }
-                                  }}
-                                />
-                              }
-                            >
-                              <ChevronDownIcon aria-hidden="true" />
-                            </TooltipTrigger>
-                            <TooltipContent className="inline-flex items-center gap-1.5">
-                              <span>下一条</span>
-                              <Kbd>J</Kbd>
-                            </TooltipContent>
-                          </Tooltip>
+                          {[
+                            { label: "上一条", key: "K", Icon: ChevronUpIcon, index: splitIndex - 1 },
+                            { label: "下一条", key: "J", Icon: ChevronDownIcon, index: splitIndex + 1 },
+                          ].map(({ label, key, Icon, index }) => (
+                            <Tooltip key={key}>
+                              <TooltipTrigger
+                                render={
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon-xs"
+                                    aria-label={label}
+                                    disabled={isPlaceholder || !rows[index]}
+                                    onClick={() => stepSplit(index)}
+                                  />
+                                }
+                              >
+                                <Icon aria-hidden="true" />
+                              </TooltipTrigger>
+                              <TooltipContent className="inline-flex items-center gap-1.5">
+                                <span>{label}</span>
+                                <Kbd>{key}</Kbd>
+                              </TooltipContent>
+                            </Tooltip>
+                          ))}
                           {!demoReadOnly && visibility === "ACTIVE" && !splitItem.ended && (
                             <Tooltip>
                               <TooltipTrigger
@@ -1389,7 +1260,7 @@ export function WorkItemsPage() {
                                     variant="ghost"
                                     size="xs"
                                     disabled={busy || isPlaceholder}
-                                    onClick={() => void handleIgnoreSingle(splitItem)}
+                                    onClick={() => void handleIgnore(splitItem)}
                                     className="text-muted-foreground hover:text-foreground"
                                   />
                                 }
@@ -1507,15 +1378,9 @@ export function WorkItemsPage() {
                         <Skeleton className="h-3.5 w-48" />
                       </div>
                     ))
-                  : rows.map((row, idx) => {
-                      const key = itemKey(row);
-                      const rowSelectable = canSelect && isSelectableRow(row);
-                      const checked = rowSelectable && selected.has(key);
-                      const s = itemSummary(row);
-                      const refText = itemRefText(row);
-                      const scopeLabel = itemScopeCaption(row, siteId, siteName);
+                  : queue.map((entry, idx) => {
+                      const { row, key, summary: s, refText, scopeLabel, checked } = entry;
                       const amountCents = row.order_summary?.payable_amount_cents ?? null;
-                      const ts = visibility === "IGNORED" ? row.ignored_at : row.actionable_at;
                       const canRestoreRow =
                         !isPlaceholder && !demoReadOnly && visibility === "IGNORED" && !row.ended;
                       return (
@@ -1530,12 +1395,7 @@ export function WorkItemsPage() {
                           <div className="flex items-stretch">
                             {canSelect && (
                               <div className="flex w-9 shrink-0 items-start justify-center pt-3.5">
-                                <Checkbox
-                                  checked={checked}
-                                  disabled={busy || isPlaceholder || !rowSelectable}
-                                  onCheckedChange={() => rowSelectable && toggleOne(key)}
-                                  aria-label={`选择 ${s.title} ${refText}`}
-                                />
+                              {selectionBox(entry)}
                               </div>
                             )}
                             <Button
@@ -1545,8 +1405,7 @@ export function WorkItemsPage() {
                               onClick={() => {
                                 if (isPlaceholder) return;
                                 cancelPendingSearch();
-                                lastMobileIndexRef.current = idx;
-                                setMobileSheetKey(key);
+                              stepMobile(idx);
                               }}
                               className={cn(
                                 "grid h-auto min-w-0 flex-1 grid-cols-1 items-center gap-x-2 gap-y-1 rounded-none border-0 py-3 pr-3 text-left text-xs font-normal whitespace-normal text-muted-foreground tabular-nums hover:bg-muted/35 active:bg-muted/50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring @min-[36rem]/main:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)_auto] @min-[36rem]/main:gap-x-5",
@@ -1567,10 +1426,10 @@ export function WorkItemsPage() {
                               <span className="col-span-full row-start-2 flex min-w-0 items-center justify-between gap-2 @min-[36rem]/main:contents">
                                 <CompactId value={refText} className="col-start-1 row-start-2" />
                                 <span
-                                  title={preciseDateTime(ts)}
+                                  title={entry.timestamp}
                                   className="col-start-3 row-start-2 shrink-0 text-right text-[11px] @min-[36rem]/main:text-xs"
                                 >
-                                  {visibility === "IGNORED" && "忽略于 "}{compactDateTime(ts)}
+                                  {visibility === "IGNORED" && "忽略于 "}{entry.timeLabel}
                                 </span>
                               </span>
                               {(scopeLabel || s.diag || row.ended) && (
@@ -1613,10 +1472,7 @@ export function WorkItemsPage() {
                         variant="outline"
                         size="sm"
                         disabled={!hasPrev || query.isFetching}
-                        onClick={() => {
-                          setSelected(new Set());
-                          paging.goPrev();
-                        }}
+                        onClick={mobilePaging.onPrev}
                       >
                         <ChevronLeftIcon data-icon="inline-start" aria-hidden="true" />
                         上一页
@@ -1626,11 +1482,7 @@ export function WorkItemsPage() {
                         variant="outline"
                         size="sm"
                         disabled={!hasNext || query.isFetching}
-                        onClick={() => {
-                          if (!nextCursor) return;
-                          setSelected(new Set());
-                          paging.goNext(nextCursor);
-                        }}
+                        onClick={mobilePaging.onNext}
                       >
                         下一页
                         <ChevronRightIcon data-icon="inline-end" aria-hidden="true" />
@@ -1649,35 +1501,15 @@ export function WorkItemsPage() {
         onClear={() => setSelected(new Set())}
         disabled={busy || isPlaceholder}
       >
-        {visibility === "ACTIVE" ? (
-          <Button
-            type="button"
-            size="sm"
-            disabled={busy || isPlaceholder || selectedRows.length === 0}
-            onClick={() => void handleIgnoreSelected()}
-          >
-            {busy ? (
-              <Spinner data-icon="inline-start" aria-hidden="true" />
-            ) : (
-              <EyeOffIcon data-icon="inline-start" aria-hidden="true" />
-            )}
-            忽略已选
-          </Button>
-        ) : (
-          <Button
-            type="button"
-            size="sm"
-            disabled={busy || isPlaceholder || selectedRows.length === 0}
-            onClick={() => void handleRestoreSelected()}
-          >
-            {busy ? (
-              <Spinner data-icon="inline-start" aria-hidden="true" />
-            ) : (
-              <EyeIcon data-icon="inline-start" aria-hidden="true" />
-            )}
-            恢复已选
-          </Button>
-        )}
+        <Button
+          type="button"
+          size="sm"
+          disabled={busy || isPlaceholder || selectedRows.length === 0}
+          onClick={() => void (ignoring ? handleIgnore() : handleRestoreSelected())}
+        >
+          <ActionIcon data-icon="inline-start" aria-hidden="true" />
+          {ignoring ? "忽略已选" : "恢复已选"}
+        </Button>
       </SelectionBar>
 
       <ConfirmDialog
@@ -1705,51 +1537,20 @@ export function WorkItemsPage() {
         fullPageState={{ from: "work-items" }}
         hasPrev={!isPlaceholder && mobileIndex > 0}
         hasNext={!isPlaceholder && mobileIndex >= 0 && mobileIndex < rows.length - 1}
-        onPrev={() => {
-          if (!isPlaceholder && mobileIndex > 0) {
-            lastMobileIndexRef.current = mobileIndex - 1;
-            setMobileSheetKey(itemKey(rows[mobileIndex - 1]!));
-          }
-        }}
-        onNext={() => {
-          if (!isPlaceholder && mobileIndex >= 0 && mobileIndex < rows.length - 1) {
-            lastMobileIndexRef.current = mobileIndex + 1;
-            setMobileSheetKey(itemKey(rows[mobileIndex + 1]!));
-          }
-        }}
+        onPrev={() => stepMobile(mobileIndex - 1)}
+        onNext={() => mobileIndex >= 0 && stepMobile(mobileIndex + 1)}
         footer={
           !demoReadOnly && mobileItem && !mobileItem.ended ? (
-            visibility === "ACTIVE" ? (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={busy || isPlaceholder}
-                onClick={() => void handleIgnoreSingle(mobileItem)}
-              >
-                {busy ? (
-                  <Spinner data-icon="inline-start" aria-hidden="true" />
-                ) : (
-                  <EyeOffIcon data-icon="inline-start" aria-hidden="true" />
-                )}
-                忽略提醒
-              </Button>
-            ) : (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={busy || isPlaceholder}
-                onClick={() => void handleRestore(mobileItem)}
-              >
-                {busy ? (
-                  <Spinner data-icon="inline-start" aria-hidden="true" />
-                ) : (
-                  <EyeIcon data-icon="inline-start" aria-hidden="true" />
-                )}
-                恢复提醒
-              </Button>
-            )
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={busy || isPlaceholder}
+              onClick={() => void toggleReminder(mobileItem)}
+            >
+              <ActionIcon data-icon="inline-start" aria-hidden="true" />
+              {ignoring ? "忽略提醒" : "恢复提醒"}
+            </Button>
           ) : undefined
         }
       >
