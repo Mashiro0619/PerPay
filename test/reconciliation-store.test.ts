@@ -533,6 +533,27 @@ describe("automatic reconciliation settlement", () => {
         assert.equal(readCount(connection, "outbox_events"), 0);
       });
       assert.equal(database.integrityCheck().ok, true);
+
+      const claim = {
+        financialOperationId: randomUUID(),
+        orderId: second.order.orderId,
+        ledgerEntryId: entry.ledgerEntryId,
+        actorId: "admin",
+        now: BASE_TIME + 3_000,
+      };
+      const settled = reconciliation.settleManually(claim);
+      assert.equal(settled.paymentMatch.candidateId, null);
+      const decisions = result.candidateIds.map((id) => {
+        const candidate = reconciliation.candidate(id);
+        assert.equal(candidate?.status, "SUPERSEDED");
+        assert.ok(candidate.decidedByOperationId);
+        assert.notEqual(candidate.decidedByOperationId, claim.financialOperationId);
+        return candidate.decidedByOperationId;
+      });
+      assert.equal(new Set(decisions).size, 2);
+      assert.equal(reconciliation.settleManually(claim).replayed, true);
+      assert.equal(database.read((db) => readCount(db, "financial_operations")), 3);
+      assert.equal(database.integrityCheck().ok, true);
     });
   });
 

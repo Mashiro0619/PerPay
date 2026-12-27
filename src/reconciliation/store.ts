@@ -1451,18 +1451,21 @@ function duplicatePaymentClassification(
   };
 }
 
+const addCandidate = statementFor(`
+  INSERT INTO match_candidates(
+    candidate_id, ledger_entry_id, order_id, slot_id, evidence_type,
+    rule_version, evidence_json, candidate_fingerprint, status,
+    decided_by_operation_id, created_at, updated_at, decided_at
+  ) VALUES (?, ?, ?, ?, 'AMOUNT_INFERRED', ?, ?, ?, 'ELIGIBLE', NULL, ?, ?, NULL)
+`);
+
 function ensureCandidate(
   connection: DatabaseSync,
   entry: LedgerEntryRow,
   fact: CandidateFactRow,
   now: number,
 ): MatchCandidate {
-  const existing = readCandidateByTuple(
-    connection,
-    entry.ledger_entry_id,
-    fact.order_id,
-    fact.slot_id,
-  );
+  const existing = readCandidateByTuple(connection, entry.ledger_entry_id, fact);
   if (existing) return existing;
   const fingerprintInput: CandidateFingerprintInput = {
     providerAccountKey: entry.provider_account_key,
@@ -1483,29 +1486,18 @@ function ensureCandidate(
   };
   const evidence = candidateEvidence(fingerprintInput);
   const candidateId = randomUUID();
-  assertChangedOnce(
-    connection
-      .prepare(
-        `INSERT INTO match_candidates(
-           candidate_id, ledger_entry_id, order_id, slot_id, evidence_type,
-           rule_version, evidence_json, candidate_fingerprint, status,
-           decided_by_operation_id,
-           created_at, updated_at, decided_at
-         ) VALUES (?, ?, ?, ?, 'AMOUNT_INFERRED', ?, ?, ?, 'ELIGIBLE', NULL, ?, ?, NULL)`,
-      )
-      .run(
-        candidateId,
-        entry.ledger_entry_id,
-        fact.order_id,
-        fact.slot_id,
-        RECONCILIATION_RULE_VERSION,
-        JSON.stringify(evidence),
-        candidateFingerprint(fingerprintInput),
-        now,
-        now,
-      ).changes,
-    "match candidate insert",
+  const inserted = addCandidate(connection).run(
+    candidateId,
+    entry.ledger_entry_id,
+    fact.order_id,
+    fact.slot_id,
+    RECONCILIATION_RULE_VERSION,
+    JSON.stringify(evidence),
+    candidateFingerprint(fingerprintInput),
+    now,
+    now,
   );
+  assertChangedOnce(inserted.changes, "match candidate insert");
   return readCandidate(connection, candidateId) ?? invalidState("inserted candidate cannot be read");
 }
 
@@ -1522,12 +1514,7 @@ function autoSettleCandidate(
     );
   }
   const currentFacts = readCandidateFacts(connection, entry)
-    .map((fact) => readCandidateByTuple(
-      connection,
-      entry.ledger_entry_id,
-      fact.order_id,
-      fact.slot_id,
-    ))
+    .map((fact) => readCandidateByTuple(connection, entry.ledger_entry_id, fact))
     .filter((item) => item === null || item.status === "ELIGIBLE");
   if (currentFacts.length !== 1 || currentFacts[0]?.candidateId !== candidate.candidateId) {
     throw new ReconciliationError("candidate_set_changed", "candidate set is no longer unique");
@@ -1544,6 +1531,7 @@ function autoSettleCandidate(
     throw new ReconciliationError("match_state_conflict", "automatic settlement facts have changed");
   }
 
+  let paymentMatchId: string;
   const operationKey = `auto-settlement:${candidate.candidateFingerprint}`;
   const existingOperation = readOperationByKey(connection, operationKey);
   if (existingOperation) {
@@ -1561,42 +1549,12 @@ function autoSettleCandidate(
     if (!existingMatch || existingMatch.status !== "SETTLED" || existingMatch.candidateId !== candidate.candidateId) {
       throw new ReconciliationError("match_state_conflict", "automatic settlement operation result is incomplete");
     }
-    return {
-      kind: "auto_settled",
-      ledgerEntryId: entry.ledger_entry_id,
-      candidateId: candidate.candidateId,
-      paymentMatchId: existingMatch.paymentMatchId,
-      orderId: candidate.orderId,
-    };
+    paymentMatchId = existingMatch.paymentMatchId;
+  } else {
+    paymentMatchId = randomUUID();
+    const operation = decideCandidate(connection, candidate, now, { operationKey, paymentMatchId });
+    settleCredit(connection, order, entry, operation, paymentMatchId, candidate);
   }
-
-  const paymentMatchId = randomUUID();
-  const operation = insertFinancialOperation(connection, {
-    financialOperationId: randomUUID(),
-    operationKey,
-    operationType: "AUTO_SETTLEMENT",
-    actorType: "SYSTEM",
-    actorId: null,
-    orderId: candidate.orderId,
-    ledgerEntryId: entry.ledger_entry_id,
-    candidateId: candidate.candidateId,
-    paymentMatchId,
-    reversesOperationId: null,
-    reason: null,
-    now,
-  });
-  assertChangedOnce(
-    connection
-      .prepare(
-        `UPDATE match_candidates
-            SET status = 'SELECTED', decided_by_operation_id = ?,
-                updated_at = ?, decided_at = ?
-          WHERE candidate_id = ? AND status = 'ELIGIBLE'`,
-      )
-      .run(operation.financialOperationId, now, now, candidate.candidateId).changes,
-    "automatic candidate selection",
-  );
-  settleCredit(connection, order, entry, operation, paymentMatchId, candidate);
   return {
     kind: "auto_settled",
     ledgerEntryId: entry.ledger_entry_id,
@@ -1606,43 +1564,55 @@ function autoSettleCandidate(
   };
 }
 
+const pendingCandidates = statementFor(`
+  ${CANDIDATE_COLUMNS} WHERE ledger_entry_id = ? AND status = 'ELIGIBLE'
+`);
+const finishCandidate = statementFor(`
+  UPDATE match_candidates
+     SET status = ?, decided_by_operation_id = ?, updated_at = ?, decided_at = ?
+   WHERE candidate_id = ? AND status = 'ELIGIBLE'
+`);
+
+function decideCandidate(
+  connection: DatabaseSync,
+  candidate: MatchCandidate,
+  now: number,
+  selection: { operationKey: string; paymentMatchId: string } | null,
+): FinancialOperation {
+  const operation = insertFinancialOperation(connection, {
+    financialOperationId: randomUUID(),
+    operationKey: selection?.operationKey ?? `supersede:${candidate.candidateId}`,
+    operationType: selection ? "AUTO_SETTLEMENT" : "SUPERSEDE_CANDIDATE",
+    actorType: "SYSTEM",
+    actorId: null,
+    orderId: candidate.orderId,
+    ledgerEntryId: candidate.ledgerEntryId,
+    candidateId: candidate.candidateId,
+    paymentMatchId: selection?.paymentMatchId ?? null,
+    reversesOperationId: null,
+    reason: null,
+    now,
+  });
+  const result = finishCandidate(connection).run(
+    selection ? "SELECTED" : "SUPERSEDED",
+    operation.financialOperationId,
+    now,
+    now,
+    candidate.candidateId,
+  );
+  assertChangedOnce(result.changes, selection ? "automatic candidate selection" : "candidate supersede");
+  return operation;
+}
+
 function supersedeStaleEligibleCandidates(
   connection: DatabaseSync,
   entry: LedgerEntryRow,
   activeCandidateIds: ReadonlySet<string>,
   now: number,
 ): void {
-  const stale = (connection
-    .prepare(`${CANDIDATE_COLUMNS} WHERE ledger_entry_id = ? AND status = 'ELIGIBLE'`)
-    .all(entry.ledger_entry_id) as unknown as CandidateRow[])
-    .map(mapCandidate)
-    .filter((candidate) => !activeCandidateIds.has(candidate.candidateId));
-  for (const candidate of stale) {
-    const operation = insertFinancialOperation(connection, {
-      financialOperationId: randomUUID(),
-      operationKey: `supersede:${candidate.candidateId}`,
-      operationType: "SUPERSEDE_CANDIDATE",
-      actorType: "SYSTEM",
-      actorId: null,
-      orderId: candidate.orderId,
-      ledgerEntryId: candidate.ledgerEntryId,
-      candidateId: candidate.candidateId,
-      paymentMatchId: null,
-      reversesOperationId: null,
-      reason: null,
-      now,
-    });
-    assertChangedOnce(
-      connection
-        .prepare(
-          `UPDATE match_candidates
-              SET status = 'SUPERSEDED', decided_by_operation_id = ?,
-                  updated_at = ?, decided_at = ?
-            WHERE candidate_id = ? AND status = 'ELIGIBLE'`,
-        )
-        .run(operation.financialOperationId, now, now, candidate.candidateId).changes,
-      "candidate supersede",
-    );
+  const rows = pendingCandidates(connection).all(entry.ledger_entry_id) as unknown as CandidateRow[];
+  for (const candidate of rows.map(mapCandidate)) {
+    if (!activeCandidateIds.has(candidate.candidateId)) decideCandidate(connection, candidate, now, null);
   }
 }
 
@@ -1878,11 +1848,10 @@ const candidateForSlot = statementFor(`
 function readCandidateByTuple(
   connection: DatabaseSync,
   ledgerEntryId: string,
-  orderId: string,
-  slotId: string,
+  fact: CandidateFactRow,
 ): MatchCandidate | null {
   const row = candidateForSlot(connection)
-    .get(ledgerEntryId, orderId, slotId, RECONCILIATION_RULE_VERSION) as CandidateRow | undefined;
+    .get(ledgerEntryId, fact.order_id, fact.slot_id, RECONCILIATION_RULE_VERSION) as CandidateRow | undefined;
   return row ? mapCandidate(row) : null;
 }
 
