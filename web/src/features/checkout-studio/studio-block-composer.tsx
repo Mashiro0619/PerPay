@@ -16,7 +16,7 @@ export interface BlockComposerItem<T extends string> {
   readonly onToggleVisible?: () => void;
 }
 
-function moveBlock<T>(items: readonly T[], from: number, to: number): T[] {
+export function moveBlock<T>(items: readonly T[], from: number, to: number): T[] {
   const next = [...items];
   if (from === to || from < 0 || from >= next.length || to < 0 || to >= next.length) return next;
   next.splice(from, 1);

@@ -109,14 +109,6 @@ import {
   CHECKOUT_NOTICE_TONES,
   CHECKOUT_PAY_HEADING_MAX_LENGTH,
   CHECKOUT_PAYMENT_BLOCK_LABELS,
-  CHECKOUT_QR_CENTER_BADGE_LABELS,
-  CHECKOUT_QR_CENTER_BADGES,
-  CHECKOUT_QR_DOT_STYLE_LABELS,
-  CHECKOUT_QR_DOT_STYLES,
-  CHECKOUT_QR_FRAME_STYLE_LABELS,
-  CHECKOUT_QR_FRAME_STYLES,
-  CHECKOUT_QR_SIZE_LABELS,
-  CHECKOUT_QR_SIZES,
   CHECKOUT_QUERY_BUTTON_LABEL_MAX_LENGTH,
   CHECKOUT_STYLE_PRESETS,
   CHECKOUT_SUBTITLE_MAX_LENGTH,
@@ -132,7 +124,6 @@ import {
   DEFAULT_CHECKOUT_SUMMARY_BLOCKS,
   DEFAULT_SITE_CHECKOUT_DISPLAY_EXTRAS,
   normalizeCheckoutHexColor,
-  type CheckoutButtonStyle,
   type CheckoutConfirmedGuide,
   type CheckoutCornerStyle,
   type CheckoutFaqItem,
@@ -172,9 +163,8 @@ import {
 import { normalizeSiteDisplay } from "./normalize-display";
 import { StudioBlockComposer } from "./studio-block-composer";
 import { StudioCanvasDock } from "./studio-canvas-dock";
+import { BUTTON_STYLE_SHORT_LABELS, qrChoices, studioTargets, type StudioRailTab } from "./studio-targets";
 import { LayoutWireframe, PresetThumbnail } from "./studio-templates";
-
-type StudioRailTab = "templates" | "layout" | "style" | "assets" | "content" | "code";
 
 const RAIL_TABS: ReadonlyArray<{
   readonly id: StudioRailTab;
@@ -200,26 +190,6 @@ const PREVIEW_STATES: ReadonlyArray<{
   { value: "CLOSED", label: "已关闭" },
 ];
 
-const TARGET_ROUTE_MAP: Readonly<
-  Record<CheckoutStudioTarget, { readonly tab: StudioRailTab; readonly section: string }>
-> = {
-  brand: { tab: "content", section: "brand" },
-  banner: { tab: "assets", section: "assets" },
-  notice: { tab: "content", section: "notice" },
-  order_meta: { tab: "content", section: "order_meta" },
-  breakdown: { tab: "content", section: "order_meta" },
-  highlights: { tab: "content", section: "highlights" },
-  trust_badges: { tab: "content", section: "trust_badges" },
-  faq: { tab: "content", section: "faq" },
-  pay_header: { tab: "content", section: "payment_copy" },
-  amount: { tab: "style", section: "style_tokens" },
-  qr: { tab: "style", section: "qr" },
-  instructions: { tab: "content", section: "payment_copy" },
-  actions: { tab: "content", section: "payment_copy" },
-  confirmed_guide: { tab: "content", section: "terminal" },
-  footer: { tab: "content", section: "brand" },
-};
-
 const DESIGNER_HEX_SWATCHES: ReadonlyArray<{ readonly hex: string; readonly label: string }> = [
   { hex: "#1677ff", label: "支付宝蓝" },
   { hex: "#2563eb", label: "皇家蓝" },
@@ -235,18 +205,6 @@ const DESIGNER_HEX_SWATCHES: ReadonlyArray<{ readonly hex: string; readonly labe
 
 const MAX_HISTORY = 40;
 const HISTORY_COALESCE_MS = 600;
-
-const INLINE_DOCK_TARGETS = new Set<CheckoutStudioTarget>([
-  "brand",
-  "banner",
-  "notice",
-  "pay_header",
-  "amount",
-  "qr",
-  "instructions",
-  "actions",
-  "footer",
-]);
 
 function isHexInputInvalid(raw: string): boolean {
   const trimmed = raw.trim();
@@ -332,13 +290,6 @@ const FONT_STYLE_SHORT_LABELS: Readonly<Record<CheckoutFontStyle, string>> = {
   sans: "无衬线",
   serif: "衬线",
   mono: "等宽",
-};
-
-const BUTTON_STYLE_SHORT_LABELS: Readonly<Record<CheckoutButtonStyle, string>> = {
-  solid: "实色",
-  gradient: "渐变",
-  soft: "柔色",
-  outline: "描边",
 };
 
 const PREVIEW_LOCALE_SHORT_LABELS: Readonly<Record<ResolvedCheckoutLocale, string>> = {
@@ -1107,7 +1058,7 @@ export function CheckoutStudio({
   );
 
   const revealSection = useCallback((target: CheckoutStudioTarget) => {
-    const route = TARGET_ROUTE_MAP[target];
+    const route = studioTargets[target];
     setTab(route.tab);
     setHighlightedSection(route.section);
     if (scrollTimerRef.current !== null) window.clearTimeout(scrollTimerRef.current);
@@ -1140,7 +1091,8 @@ export function CheckoutStudio({
   const handleEditTarget = useCallback(
     (target: CheckoutStudioTarget) => {
       setActiveTarget(target);
-      if (INLINE_DOCK_TARGETS.has(target)) {
+      const { inputs, choices } = studioTargets[target];
+      if (inputs || choices) {
         setDockAutoFocus((count) => count + 1);
       } else {
         jumpToTargetInspector(target);
@@ -2104,42 +2056,17 @@ export function CheckoutStudio({
                     <section className={sectionCls("qr")} data-inspector-section="qr">
                       <h3 className="text-xs font-semibold text-foreground">付款二维码</h3>
                       <div className="flex flex-col gap-2">
-                        <InlineChoiceRow
-                          label="码点样式"
-                          options={CHECKOUT_QR_DOT_STYLES}
-                          labels={CHECKOUT_QR_DOT_STYLE_LABELS}
-                          value={display.checkout_qr_dot_style}
-                          disabled={disabled}
-                          onChange={(checkout_qr_dot_style) => patch({ checkout_qr_dot_style })}
-                        />
-                        <InlineChoiceRow
-                          label="中心图标"
-                          options={CHECKOUT_QR_CENTER_BADGES}
-                          labels={CHECKOUT_QR_CENTER_BADGE_LABELS}
-                          value={display.checkout_qr_center_badge}
-                          disabled={disabled}
-                          onChange={(checkout_qr_center_badge) =>
-                            patch({ checkout_qr_center_badge })
-                          }
-                        />
-                        <InlineChoiceRow
-                          label="外框"
-                          options={CHECKOUT_QR_FRAME_STYLES}
-                          labels={CHECKOUT_QR_FRAME_STYLE_LABELS}
-                          value={display.checkout_qr_frame_style}
-                          disabled={disabled}
-                          onChange={(checkout_qr_frame_style) =>
-                            patch({ checkout_qr_frame_style })
-                          }
-                        />
-                        <InlineChoiceRow
-                          label="尺寸"
-                          options={CHECKOUT_QR_SIZES}
-                          labels={CHECKOUT_QR_SIZE_LABELS}
-                          value={display.checkout_qr_size}
-                          disabled={disabled}
-                          onChange={(checkout_qr_size) => patch({ checkout_qr_size })}
-                        />
+                        {qrChoices.map(({ field, inspectorLabel, options, labels }) => (
+                          <InlineChoiceRow
+                            key={field}
+                            label={inspectorLabel}
+                            options={options}
+                            labels={labels}
+                            value={display[field]}
+                            disabled={disabled}
+                            onChange={(value) => patch({ [field]: value })}
+                          />
+                        ))}
                         {/* QR Foreground Color */}
                         <HexColorField
                           {...colorFieldProps("checkout_qr_fg_color")}

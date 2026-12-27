@@ -11,92 +11,17 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import {
-  CHECKOUT_BANNER_ALIGN_LABELS,
-  CHECKOUT_BANNER_ALIGNS,
-  CHECKOUT_BANNER_HEIGHTS,
-  CHECKOUT_BUTTON_STYLES,
-  CHECKOUT_FOOTER_TEXT_MAX_LENGTH,
-  CHECKOUT_NOTICE_TONES,
-  CHECKOUT_PAY_HEADING_MAX_LENGTH,
-  CHECKOUT_QR_CENTER_BADGES,
-  CHECKOUT_QR_CENTER_BADGE_LABELS,
-  CHECKOUT_QR_DOT_STYLES,
-  CHECKOUT_QR_DOT_STYLE_LABELS,
-  CHECKOUT_QR_FRAME_STYLES,
-  CHECKOUT_QR_FRAME_STYLE_LABELS,
-  CHECKOUT_QR_SIZES,
-  CHECKOUT_QR_SIZE_LABELS,
-  CHECKOUT_QUERY_BUTTON_LABEL_MAX_LENGTH,
-  CHECKOUT_SUBTITLE_MAX_LENGTH,
-  CHECKOUT_TEXT_MAX_LENGTH,
-  type CheckoutPaymentBlock,
-  type CheckoutSummaryBlock,
-  type SiteCheckoutDisplay,
-} from "../../../../src/shared/checkout-display";
-import { cn } from "cn";
+import type { SiteCheckoutDisplay } from "../../../../src/shared/checkout-display";
 import type { CheckoutStudioTarget } from "../../checkout/studio-preview-protocol";
-
-const DOCK_TARGET_TITLES: Readonly<Record<CheckoutStudioTarget, string>> = {
-  brand: "品牌标识",
-  banner: "顶部横幅",
-  notice: "顶部公告",
-  order_meta: "商品与订单号",
-  breakdown: "金额明细",
-  highlights: "权益与购买须知",
-  trust_badges: "信任标签",
-  faq: "常见问题",
-  pay_header: "付款主标题",
-  amount: "应付金额区",
-  qr: "付款二维码",
-  instructions: "扫码指引",
-  actions: "底部操作按钮",
-  confirmed_guide: "付款成功引导卡",
-  footer: "页脚与客服链接",
-};
-
-const SUMMARY_TARGET_TO_BLOCK: Partial<Record<CheckoutStudioTarget, CheckoutSummaryBlock>> = {
-  notice: "notice",
-  order_meta: "order_meta",
-  breakdown: "breakdown",
-  highlights: "highlights",
-  trust_badges: "trust_badges",
-  faq: "faq",
-};
-
-const PAYMENT_TARGET_TO_BLOCK: Partial<Record<CheckoutStudioTarget, CheckoutPaymentBlock>> = {
-  pay_header: "header",
-  amount: "amount",
-  qr: "qr",
-  instructions: "instructions",
-  actions: "actions",
-};
-
-function moveInList<T>(list: readonly T[], index: number, delta: -1 | 1): T[] {
-  const next = [...list];
-  const target = index + delta;
-  if (target < 0 || target >= next.length) return next;
-  const [item] = next.splice(index, 1);
-  next.splice(target, 0, item!);
-  return next;
-}
+import { moveBlock } from "./studio-block-composer";
+import { studioTargets } from "./studio-targets";
+import { cn } from "cn";
 
 type Point = { x: number; y: number };
 type DockDefaultSide = "top" | "bottom";
 
-const BOTTOM_DEFAULT_TARGETS = new Set<CheckoutStudioTarget>([
-  "instructions",
-  "actions",
-  "order_meta",
-  "breakdown",
-  "highlights",
-  "trust_badges",
-  "faq",
-  "footer",
-]);
-
-function overlapLength(aTop: number, aBottom: number, bTop: number, bBottom: number): number {
-  return Math.max(0, Math.min(aBottom, bBottom) - Math.max(aTop, bTop));
+function clampDock(value: number, space: number) {
+  return Math.max(8, Math.min(space - 8, value));
 }
 
 function measureTargetRectInStage(
@@ -107,11 +32,10 @@ function measureTargetRectInStage(
   const stageRect = stage.getBoundingClientRect();
   if (stageRect.height <= 0) return null;
 
-  const pickVisible = (root: ParentNode): HTMLElement | null => {
-    const nodes = root.querySelectorAll<HTMLElement>(selector);
-    for (const node of nodes) {
+  const pickVisibleRect = (root: ParentNode): DOMRect | null => {
+    for (const node of root.querySelectorAll<HTMLElement>(selector)) {
       const rect = node.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) return node;
+      if (rect.width > 0 && rect.height > 0) return rect;
     }
     return null;
   };
@@ -120,14 +44,15 @@ function measureTargetRectInStage(
   if (iframe) {
     try {
       const doc = iframe.contentDocument;
-      const el = doc ? pickVisible(doc) : null;
-      if (el) {
-        const elRect = el.getBoundingClientRect();
+      const elRect = doc ? pickVisibleRect(doc) : null;
+      if (elRect) {
         const iframeRect = iframe.getBoundingClientRect();
-        const scaleY = iframe.offsetHeight > 0 ? iframeRect.height / iframe.offsetHeight : 1;
+        const height = iframe.offsetHeight;
+        const scaleY = height > 0 ? iframeRect.height / height : 1;
+        const offsetTop = iframeRect.top - stageRect.top;
         return {
-          top: iframeRect.top - stageRect.top + elRect.top * scaleY,
-          bottom: iframeRect.top - stageRect.top + elRect.bottom * scaleY,
+          top: offsetTop + elRect.top * scaleY,
+          bottom: offsetTop + elRect.bottom * scaleY,
         };
       }
     } catch {
@@ -135,16 +60,10 @@ function measureTargetRectInStage(
     }
   }
 
-  const inlineEl = pickVisible(stage);
-  if (inlineEl) {
-    const elRect = inlineEl.getBoundingClientRect();
-    return {
-      top: elRect.top - stageRect.top,
-      bottom: elRect.bottom - stageRect.top,
-    };
-  }
-
-  return null;
+  const inlineRect = pickVisibleRect(stage);
+  return inlineRect
+    ? { top: inlineRect.top - stageRect.top, bottom: inlineRect.bottom - stageRect.top }
+    : null;
 }
 
 function resolveDefaultDockSide(
@@ -154,37 +73,21 @@ function resolveDefaultDockSide(
 ): DockDefaultSide {
   if (!target) return "bottom";
   const stageHeight = stage.clientHeight;
+  const rect = stageHeight > 0 ? measureTargetRectInStage(stage, target) : null;
+  if (!rect) return studioTargets[target].preferTop ? "top" : "bottom";
+
   const dockHeight = dock.offsetHeight;
-  if (stageHeight <= 0) {
-    return BOTTOM_DEFAULT_TARGETS.has(target) ? "top" : "bottom";
-  }
-
-  const rect = measureTargetRectInStage(stage, target);
-  if (!rect) {
-    return BOTTOM_DEFAULT_TARGETS.has(target) ? "top" : "bottom";
-  }
-
   const spaceY = Math.max(0, stageHeight - dockHeight);
-  const topDockTop = Math.max(8, Math.min(spaceY - 8, 12));
-  const bottomDockTop = Math.max(8, Math.min(spaceY - 8, spaceY - 12));
-  const topOverlap = overlapLength(rect.top, rect.bottom, topDockTop, topDockTop + dockHeight);
-  const bottomOverlap = overlapLength(
-    rect.top,
-    rect.bottom,
-    bottomDockTop,
-    bottomDockTop + dockHeight,
-  );
-
-  if (bottomOverlap > 0 && topOverlap < bottomOverlap) {
-    return "top";
-  }
+  const overlapAt = (y: number) => {
+    const top = clampDock(y, spaceY);
+    return Math.max(0, Math.min(rect.bottom, top + dockHeight) - Math.max(rect.top, top));
+  };
+  const topOverlap = overlapAt(12);
+  const bottomOverlap = overlapAt(spaceY - 12);
+  if (topOverlap < bottomOverlap) return "top";
   const targetCenterY = (rect.top + rect.bottom) / 2;
-  if (rect.top >= stageHeight * 0.55 && topOverlap === 0) {
-    return "top";
-  }
-  if (targetCenterY >= stageHeight * 0.65 && topOverlap < bottomOverlap + 1) {
-    return "top";
-  }
+  if (rect.top >= stageHeight * 0.55 && topOverlap === 0) return "top";
+  if (targetCenterY >= stageHeight * 0.65 && topOverlap < bottomOverlap + 1) return "top";
   return "bottom";
 }
 
@@ -198,45 +101,37 @@ function useDockPosition(target: CheckoutStudioTarget | null) {
   const position = useRef<Point>({ x: 0, y: 0 });
   const drag = useRef<{ id: number; dx: number; dy: number } | null>(null);
 
-  function place(point: Point | null, side: DockDefaultSide = defaultSide.current) {
+  function place(point: Point | null, chooseSide = false) {
     const dock = dockRef.current;
     const stage = dock?.parentElement;
-    if (!dock || !stage || !stage.clientWidth || !stage.clientHeight) return;
-    const spaceX = stage.clientWidth - dock.offsetWidth;
-    const spaceY = stage.clientHeight - dock.offsetHeight;
-    const defaultY = side === "top" ? 12 : spaceY - 12;
-    const x = Math.round(Math.max(8, Math.min(spaceX - 8, point?.x ?? spaceX / 2)));
-    const y = Math.round(Math.max(8, Math.min(spaceY - 8, point?.y ?? defaultY)));
+    if (!dock || !stage) return;
+    if (!point && chooseSide) defaultSide.current = resolveDefaultDockSide(stage, dock, target);
+    const { clientWidth, clientHeight } = stage;
+    if (!clientWidth || !clientHeight) return;
+    const spaceX = clientWidth - dock.offsetWidth;
+    const spaceY = clientHeight - dock.offsetHeight;
+    const defaultY = defaultSide.current === "top" ? 12 : spaceY - 12;
+    const x = Math.round(clampDock(point?.x ?? spaceX / 2, spaceX));
+    const y = Math.round(clampDock(point?.y ?? defaultY, spaceY));
     position.current = { x, y };
     dock.style.transform = `translate3d(${x}px, ${y}px, 0)`;
-    dock.dataset.dockSide = point ? "custom" : side;
+    dock.dataset.dockSide = point ? "custom" : defaultSide.current;
   }
 
   useLayoutEffect(() => {
     const dock = dockRef.current;
     const stage = dock?.parentElement;
     if (!dock || !stage) return;
-    if (!preferred.current) {
-      defaultSide.current = resolveDefaultDockSide(stage, dock, target);
-    }
-    const sync = () => place(preferred.current, defaultSide.current);
-    sync();
+    place(preferred.current, true);
     if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(sync);
+    const observer = new ResizeObserver(() => place(preferred.current));
     observer.observe(stage);
     observer.observe(dock);
     return () => observer.disconnect();
   }, [target]);
 
   const move = (point: Point | null) => {
-    if (!point) {
-      const dock = dockRef.current;
-      const stage = dock?.parentElement;
-      if (dock && stage) {
-        defaultSide.current = resolveDefaultDockSide(stage, dock, target);
-      }
-    }
-    place(point, defaultSide.current);
+    place(point, true);
     preferred.current = point ? position.current : null;
   };
 
@@ -282,48 +177,6 @@ function useDockPosition(target: CheckoutStudioTarget | null) {
   return { dockRef, handleProps };
 }
 
-function DockChoices<T extends string>({
-  label,
-  items,
-  labels,
-  value,
-  disabled,
-  onChange,
-}: {
-  label: string;
-  items: readonly T[];
-  labels: Record<T, string>;
-  value: T;
-  disabled: boolean;
-  onChange: (next: T) => void;
-}) {
-  return (
-    <ToggleGroup
-      size="sm"
-      spacing={1}
-      aria-label={label}
-      disabled={disabled}
-      value={[value]}
-      onValueChange={([next]) => {
-        const selected = items.find((item) => item === next);
-        if (selected) onChange(selected);
-      }}
-      className="shrink-0 bg-muted/70 p-0.5"
-    >
-      {items.map((item) => (
-        <ToggleGroupItem
-          key={item}
-          value={item}
-          title={`${label} · ${labels[item]}`}
-          className="min-w-7 px-1.5 text-xs data-pressed:bg-background data-pressed:text-foreground data-pressed:shadow-xs"
-        >
-          {labels[item]}
-        </ToggleGroupItem>
-      ))}
-    </ToggleGroup>
-  );
-}
-
 export function StudioCanvasDock({
   target,
   autoFocusTrigger,
@@ -362,37 +215,20 @@ export function StudioCanvasDock({
 
   if (!target) return null;
 
-  const summaryBlock = SUMMARY_TARGET_TO_BLOCK[target];
-  const paymentBlock = PAYMENT_TARGET_TO_BLOCK[target];
-  const summaryIndex = summaryBlock
-    ? display.checkout_summary_blocks.indexOf(summaryBlock)
-    : -1;
-  const paymentIndex = paymentBlock
-    ? display.checkout_payment_blocks.indexOf(paymentBlock)
-    : -1;
-
-  const canMoveUp = summaryIndex > 0 || paymentIndex > 0;
-  const canMoveDown =
-    (summaryIndex >= 0 && summaryIndex < display.checkout_summary_blocks.length - 1) ||
-    (paymentIndex >= 0 && paymentIndex < display.checkout_payment_blocks.length - 1);
+  const { title, inputs, choices } = studioTargets[target];
+  const summary = display.checkout_summary_blocks;
+  const payment = display.checkout_payment_blocks;
+  const summaryIndex = summary.findIndex((block) => block === target);
+  const paymentBlock = target === "pay_header" ? "header" : target;
+  const inSummary = summaryIndex >= 0;
+  const index = inSummary ? summaryIndex : payment.findIndex((block) => block === paymentBlock);
+  const blockCount = inSummary ? summary.length : payment.length;
 
   const handleMove = (delta: -1 | 1) => {
-    if (summaryIndex >= 0) {
-      onPatch({
-        checkout_summary_blocks: moveInList(
-          display.checkout_summary_blocks,
-          summaryIndex,
-          delta,
-        ),
-      });
-    } else if (paymentIndex >= 0) {
-      onPatch({
-        checkout_payment_blocks: moveInList(
-          display.checkout_payment_blocks,
-          paymentIndex,
-          delta,
-        ),
-      });
+    if (inSummary) {
+      onPatch({ checkout_summary_blocks: moveBlock(summary, index, index + delta) });
+    } else {
+      onPatch({ checkout_payment_blocks: moveBlock(payment, index, index + delta) });
     }
   };
 
@@ -412,7 +248,7 @@ export function StudioCanvasDock({
     <div
       ref={dockRef}
       role="region"
-      aria-label={`画布快捷编辑：${DOCK_TARGET_TITLES[target]}`}
+      aria-label={`画布快捷编辑：${title}`}
       data-studio-canvas-dock
       className="admin-surface-elevated admin-float-enter absolute top-0 left-0 z-20 grid max-h-[calc(100%-1rem)] w-max max-w-[calc(100%-1rem)] grid-cols-[minmax(0,1fr)_auto] grid-rows-[auto_minmax(0,1fr)] items-center gap-x-2 rounded-2xl border bg-popover p-1.5 text-popover-foreground @[52rem]/canvas:grid-cols-[auto_minmax(0,1fr)_auto] @[52rem]/canvas:grid-rows-[auto]"
     >
@@ -430,14 +266,14 @@ export function StudioCanvasDock({
         >
           <GripVerticalIcon aria-hidden="true" />
         </Button>
-        <span className="truncate text-xs font-semibold">{DOCK_TARGET_TITLES[target]}</span>
-        {(summaryIndex >= 0 || paymentIndex >= 0) && !disabled && (
+        <span className="truncate text-xs font-semibold">{title}</span>
+        {index >= 0 && !disabled && (
           <div className="flex items-center">
             <Button
               type="button"
               variant="ghost"
               size="icon-sm"
-              disabled={!canMoveUp}
+              disabled={index === 0}
               aria-label="上移当前区块"
               title="上移当前区块"
               onClick={() => handleMove(-1)}
@@ -448,7 +284,7 @@ export function StudioCanvasDock({
               type="button"
               variant="ghost"
               size="icon-sm"
-              disabled={!canMoveDown}
+              disabled={index === blockCount - 1}
               aria-label="下移当前区块"
               title="下移当前区块"
               onClick={() => handleMove(1)}
@@ -463,193 +299,50 @@ export function StudioCanvasDock({
         "col-span-full row-start-2 mt-1 flex min-h-0 min-w-0 flex-wrap items-center justify-center gap-1.5 overflow-auto overscroll-contain border-t pt-1.5 empty:hidden @[52rem]/canvas:col-span-1 @[52rem]/canvas:col-start-2 @[52rem]/canvas:row-start-1 @[52rem]/canvas:mt-0 @[52rem]/canvas:border-none @[52rem]/canvas:pt-0",
         target === "qr" && !qrExpanded && "[@media(max-height:640px)_and_(max-width:767px)]:hidden",
       )}>
-        {target === "brand" && (
-          <>
-            <Input
-              ref={inlineInputRef}
-              aria-label="快捷修改收银台品牌名"
-              value={display.checkout_name}
-              disabled={disabled}
-              maxLength={40}
-              placeholder="收银台品牌名"
-              className="h-8 w-36 grow text-xs"
-              onKeyDown={handleInlineKeyDown}
-              onChange={(e) => onPatch({ checkout_name: e.target.value })}
-            />
-            <Input
-              aria-label="快捷修改品牌副标题"
-              value={display.checkout_subtitle ?? ""}
-              disabled={disabled}
-              maxLength={CHECKOUT_SUBTITLE_MAX_LENGTH}
-              placeholder="副标题（可选）"
-              className="h-8 w-40 grow text-xs"
-              onKeyDown={handleInlineKeyDown}
-              onChange={(e) => onPatch({ checkout_subtitle: e.target.value || null })}
-            />
-          </>
-        )}
-
-        {target === "pay_header" && (
-          <Input
-            ref={inlineInputRef}
-            aria-label="快捷修改付款主标题"
-            value={display.checkout_pay_heading ?? ""}
-            disabled={disabled}
-            maxLength={CHECKOUT_PAY_HEADING_MAX_LENGTH}
-            placeholder="支付宝付款"
-            className="h-8 w-44 grow text-xs"
-            onKeyDown={handleInlineKeyDown}
-            onChange={(e) => onPatch({ checkout_pay_heading: e.target.value || null })}
-          />
-        )}
-
-        {target === "notice" && (
-          <>
-            <Input
-              ref={inlineInputRef}
-              aria-label="快捷修改公告文案"
-              value={display.checkout_notice ?? ""}
-              disabled={disabled}
-              maxLength={CHECKOUT_TEXT_MAX_LENGTH}
-              placeholder="填写公告"
-              className="h-8 w-48 grow text-xs"
-              onKeyDown={handleInlineKeyDown}
-              onChange={(e) => onPatch({ checkout_notice: e.target.value || null })}
-            />
-            <DockChoices
-              label="公告类型"
-              items={CHECKOUT_NOTICE_TONES}
-              labels={{ info: "提示", warning: "提醒", danger: "警告", success: "优惠" }}
-              value={display.checkout_notice_tone}
-              disabled={disabled}
-              onChange={(value) => onPatch({ checkout_notice_tone: value })}
-            />
-          </>
-        )}
-
-        {target === "instructions" && !display.checkout_show_payment_instructions && (
+        {target === "instructions" && !display.checkout_show_payment_instructions ? (
           <Badge variant="secondary">自定义指引已隐藏，可在「内容」中开启</Badge>
-        )}
-        {target === "instructions" && display.checkout_show_payment_instructions && (
+        ) : inputs?.map(({ field, label, maxLength, placeholder, width }, i) => (
           <Input
-            ref={inlineInputRef}
-            aria-label="快捷修改扫码指引"
-            value={display.checkout_payment_instructions ?? ""}
+            key={field}
+            ref={i === 0 ? inlineInputRef : undefined}
+            aria-label={label}
+            value={display[field] ?? ""}
             disabled={disabled}
-            maxLength={CHECKOUT_TEXT_MAX_LENGTH}
-            placeholder="可使用 {amount} 插入金额"
-            className="h-8 w-56 grow text-xs"
+            maxLength={maxLength}
+            placeholder={placeholder}
+            className={cn("h-8 grow text-xs", width)}
             onKeyDown={handleInlineKeyDown}
-            onChange={(e) => onPatch({ checkout_payment_instructions: e.target.value || null })}
+            onChange={(event) => {
+              const text = event.target.value;
+              onPatch({ [field]: field === "checkout_name" ? text : text || null });
+            }}
           />
-        )}
-
-        {target === "actions" && (
-          <>
-            <Input
-              ref={inlineInputRef}
-              aria-label="快捷修改查询按钮文案"
-              value={display.checkout_query_button_label ?? ""}
-              disabled={disabled}
-              maxLength={CHECKOUT_QUERY_BUTTON_LABEL_MAX_LENGTH}
-              placeholder="我已付款，查询状态"
-              className="h-8 w-40 grow text-xs"
-              onKeyDown={handleInlineKeyDown}
-              onChange={(e) => onPatch({ checkout_query_button_label: e.target.value || null })}
-            />
-            <DockChoices
-              label="按钮样式"
-              items={CHECKOUT_BUTTON_STYLES}
-              labels={{ solid: "实色", gradient: "渐变", soft: "柔色", outline: "描边" }}
-              value={display.checkout_button_style}
-              disabled={disabled}
-              onChange={(value) => onPatch({ checkout_button_style: value })}
-            />
-          </>
-        )}
-
-        {target === "footer" && (
-          <Input
-            ref={inlineInputRef}
-            aria-label="快捷修改页脚文字"
-            value={display.checkout_footer_text ?? ""}
+        ))}
+        {choices?.map(({ field, label, options, labels }) => (
+          <ToggleGroup
+            key={field}
+            size="sm"
+            spacing={1}
+            aria-label={label}
             disabled={disabled}
-            maxLength={CHECKOUT_FOOTER_TEXT_MAX_LENGTH}
-            placeholder="填写页脚文字"
-            className="h-8 w-52 grow text-xs"
-            onKeyDown={handleInlineKeyDown}
-            onChange={(e) => onPatch({ checkout_footer_text: e.target.value || null })}
-          />
-        )}
-
-        {target === "amount" && (
-          <DockChoices
-            label="金额字号"
-            items={["standard", "hero"] as const}
-            labels={{ standard: "常规字号", hero: "大号字体" }}
-            value={display.checkout_amount_emphasis}
-            disabled={disabled}
-            onChange={(value) => onPatch({ checkout_amount_emphasis: value })}
-          />
-        )}
-
-        {target === "banner" && (
-          <>
-            <DockChoices
-              label="横幅高度"
-              items={CHECKOUT_BANNER_HEIGHTS}
-              labels={{ sm: "紧凑", md: "标准", lg: "加高" }}
-              value={display.checkout_banner_height}
-              disabled={disabled}
-              onChange={(value) => onPatch({ checkout_banner_height: value })}
-            />
-            <DockChoices
-              label="横幅对齐"
-              items={CHECKOUT_BANNER_ALIGNS}
-              labels={CHECKOUT_BANNER_ALIGN_LABELS}
-              value={display.checkout_banner_align}
-              disabled={disabled}
-              onChange={(value) => onPatch({ checkout_banner_align: value })}
-            />
-          </>
-        )}
-
-        {target === "qr" && (
-          <>
-            <DockChoices
-              label="码点"
-              items={CHECKOUT_QR_DOT_STYLES}
-              labels={CHECKOUT_QR_DOT_STYLE_LABELS}
-              value={display.checkout_qr_dot_style}
-              disabled={disabled}
-              onChange={(value) => onPatch({ checkout_qr_dot_style: value })}
-            />
-            <DockChoices
-              label="中心图标"
-              items={CHECKOUT_QR_CENTER_BADGES}
-              labels={CHECKOUT_QR_CENTER_BADGE_LABELS}
-              value={display.checkout_qr_center_badge}
-              disabled={disabled}
-              onChange={(value) => onPatch({ checkout_qr_center_badge: value })}
-            />
-            <DockChoices
-              label="边框"
-              items={CHECKOUT_QR_FRAME_STYLES}
-              labels={CHECKOUT_QR_FRAME_STYLE_LABELS}
-              value={display.checkout_qr_frame_style}
-              disabled={disabled}
-              onChange={(value) => onPatch({ checkout_qr_frame_style: value })}
-            />
-            <DockChoices
-              label="二维码尺寸"
-              items={CHECKOUT_QR_SIZES}
-              labels={CHECKOUT_QR_SIZE_LABELS}
-              value={display.checkout_qr_size}
-              disabled={disabled}
-              onChange={(value) => onPatch({ checkout_qr_size: value })}
-            />
-          </>
-        )}
+            value={[display[field]]}
+            onValueChange={([next]) => {
+              if (next && options.includes(next)) onPatch({ [field]: next });
+            }}
+            className="shrink-0 bg-muted/70 p-0.5"
+          >
+            {options.map((option) => (
+              <ToggleGroupItem
+                key={option}
+                value={option}
+                title={`${label} · ${labels[option]}`}
+                className="min-w-7 px-1.5 text-xs data-pressed:bg-background data-pressed:text-foreground data-pressed:shadow-xs"
+              >
+                {labels[option]}
+              </ToggleGroupItem>
+            ))}
+          </ToggleGroup>
+        ))}
       </div>
 
       <div className="col-start-2 row-start-1 flex items-center gap-0.5 @[52rem]/canvas:col-start-3">
