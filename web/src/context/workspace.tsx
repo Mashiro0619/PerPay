@@ -4,7 +4,6 @@ import {
   useContext,
   useEffect,
   useMemo,
-  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -30,6 +29,12 @@ export const accountsKey = ["alipay-accounts"] as const;
 export const workItemsSummaryKey = (siteId: string | null) =>
   ["work-items-summary", siteId ?? "all"] as const;
 
+interface TestPaymentDialogState {
+  readonly open: boolean;
+  readonly siteId: string | null;
+  readonly key: number;
+}
+
 interface WorkspaceContextValue {
   readonly siteId: string | null;
   readonly activeSite: Site | null;
@@ -50,10 +55,9 @@ interface WorkspaceContextValue {
   readonly workItemsLoading: boolean;
   readonly commandOpen: boolean;
   readonly setCommandOpen: (open: boolean) => void;
-  readonly testPaymentOpen: boolean;
+  readonly testPayment: TestPaymentDialogState;
   readonly openTestPayment: (defaultSiteId?: string | null) => void;
   readonly closeTestPayment: () => void;
-  readonly testPaymentSiteId: string | null;
   readonly siteName: (clientId: string | null | undefined) => string;
 }
 
@@ -66,10 +70,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const siteId = useMemo(() => extractSiteScope(location.pathname), [location.pathname]);
 
   const [commandOpen, setCommandOpen] = useState(false);
-  const commandOpenRef = useRef(commandOpen);
-  commandOpenRef.current = commandOpen;
-  const [testPaymentOpen, setTestPaymentOpen] = useState(false);
-  const [testPaymentSiteId, setTestPaymentSiteId] = useState<string | null>(null);
+  const [testPayment, setTestPayment] = useState<TestPaymentDialogState>({ open: false, siteId: null, key: 0 });
 
   useEffect(() => {
     if (!enabled) return;
@@ -81,7 +82,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         !event.isComposing &&
         event.key.toLowerCase() === "k"
       ) {
-        if (commandOpenRef.current) {
+        if (commandOpen) {
           event.preventDefault();
           setCommandOpen(false);
           return;
@@ -100,7 +101,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     };
     window.addEventListener("keydown", handleKey);
     return () => window.removeEventListener("keydown", handleKey);
-  }, [enabled]);
+  }, [enabled, commandOpen]);
 
   const sitesQuery = useQuery({
     queryKey: sitesKey,
@@ -183,13 +184,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const openTestPayment = useCallback(
     (defaultSiteId?: string | null) => {
-      setTestPaymentSiteId(defaultSiteId ?? siteId ?? sites[0]?.client_id ?? null);
-      setTestPaymentOpen(true);
+      const id = defaultSiteId ?? siteId ?? sites[0]?.client_id ?? null;
+      setTestPayment(({ key }) => ({ open: true, siteId: id, key: key + 1 }));
     },
     [siteId, sites],
   );
 
-  const closeTestPayment = useCallback(() => setTestPaymentOpen(false), []);
+  const closeTestPayment = useCallback(() => {
+    setTestPayment((current) => ({ ...current, open: false }));
+  }, []);
 
   const workQuery = siteId ? workItemsSummaryQuery : statusQuery;
   const workItemCount = workQuery.isError ? undefined : siteId
@@ -216,10 +219,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       workItemsLoading: workQuery.isPending,
       commandOpen,
       setCommandOpen,
-      testPaymentOpen,
+      testPayment,
       openTestPayment,
       closeTestPayment,
-      testPaymentSiteId,
       siteName,
     }),
     [
@@ -243,10 +245,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       workQuery.refetch,
       workQuery.isPending,
       commandOpen,
-      testPaymentOpen,
+      testPayment,
       openTestPayment,
       closeTestPayment,
-      testPaymentSiteId,
       siteName,
     ],
   );

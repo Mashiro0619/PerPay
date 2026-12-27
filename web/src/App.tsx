@@ -187,23 +187,23 @@ function AdminLayout() {
   }
 
   return (
-    <DraftProvider>
-      <PageScrollReset />
-      <AppShell>
-        <Suspense fallback={<RouteFallback />}>
-          <Outlet />
-        </Suspense>
-      </AppShell>
-    </DraftProvider>
+    <WorkspaceProvider>
+      <DraftProvider>
+        <PageScrollReset />
+        <AppShell>
+          <Suspense fallback={<RouteFallback />}>
+            <Outlet />
+          </Suspense>
+        </AppShell>
+      </DraftProvider>
+    </WorkspaceProvider>
   );
 }
 
 function AdminRoot() {
   return (
     <AuthProvider>
-      <WorkspaceProvider>
-        <AdminLayout />
-      </WorkspaceProvider>
+      <AdminLayout />
     </AuthProvider>
   );
 }

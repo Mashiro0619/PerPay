@@ -482,21 +482,12 @@ export function TestPaymentForm({
 }
 
 export function TestPaymentDialog() {
-  const { testPaymentOpen, closeTestPayment, testPaymentSiteId } = useWorkspace();
+  const { testPayment, closeTestPayment } = useWorkspace();
   const [submitting, setSubmitting] = useState(false);
-  const [sessionKey, setSessionKey] = useState(0);
-  const prevOpenRef = useRef(testPaymentOpen);
-
-  useEffect(() => {
-    if (testPaymentOpen && !prevOpenRef.current) {
-      setSessionKey((k) => k + 1);
-    }
-    prevOpenRef.current = testPaymentOpen;
-  }, [testPaymentOpen]);
 
   return (
     <Dialog
-      open={testPaymentOpen}
+      open={testPayment.open}
       onOpenChange={(open) => {
         if (!open && !submitting) closeTestPayment();
       }}
@@ -507,8 +498,8 @@ export function TestPaymentDialog() {
           <DialogDescription><TestPaymentDescription /></DialogDescription>
         </DialogHeader>
         <TestPaymentForm
-          key={`${sessionKey}-${testPaymentSiteId ?? ""}`}
-          defaultSiteId={testPaymentSiteId}
+          key={testPayment.key}
+          defaultSiteId={testPayment.siteId}
           onDone={closeTestPayment}
           onSubmittingChange={setSubmitting}
           inDialog
