@@ -1,3 +1,4 @@
+import { StrictMode } from "react";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -23,6 +24,30 @@ afterEach(() => {
 });
 
 describe("admin auth & first-run setup flows", () => {
+  it("releases all router listeners after StrictMode replay and basename changes", async () => {
+    setMeta("perpay-initialized", "false");
+    window.history.replaceState({}, "", "/admin/login");
+    const added = vi.spyOn(window, "addEventListener");
+    const removed = vi.spyOn(window, "removeEventListener");
+    const root = (basename: string) => (
+      <StrictMode>
+        <QueryClientProvider client={queryClient}>
+          <App basename={basename} />
+        </QueryClientProvider>
+      </StrictMode>
+    );
+    const view = render(root("/admin"));
+    expect(await screen.findByRole("heading", { name: "初始化管理员" })).toBeInTheDocument();
+    view.rerender(root("/"));
+    view.unmount();
+
+    const listeners = added.mock.calls.filter(([type]) => type === "popstate");
+    expect(listeners.length).toBeGreaterThan(0);
+    for (const [, listener] of listeners) {
+      expect(removed.mock.calls.some(([type, fn]) => type === "popstate" && fn === listener)).toBe(true);
+    }
+  });
+
   it("shows the configured system name on the private login surface", async () => {
     setMeta("perpay-system-name", "小满商店");
     setMeta("perpay-initialized", "true");

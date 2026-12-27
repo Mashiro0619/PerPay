@@ -11,7 +11,7 @@ export function scopedPath(path: string, clientId: string | null | undefined): s
   return `${siteBasePath(clientId)}${normalized}`;
 }
 
-const RESERVED_SITE_SEGMENTS = new Set(["new", "defaults", "settings"]);
+export const RESERVED_SITE_SEGMENTS: ReadonlySet<string> = new Set(["new", "defaults", "settings"]);
 
 /** Extract current site scope `clientId` when browsing `/sites/:clientId/**` (excluding reserved segments). */
 export function extractSiteScope(pathname: string): string | null {
@@ -27,35 +27,28 @@ export function extractSiteScope(pathname: string): string | null {
   return raw;
 }
 
-/** Strip leading `/sites/:clientId` prefix when inside a site scope, returning the inner pathname (`/` for site root). */
+/** Decode the site once and retain the original escaped path for links. */
+export function splitSiteScope(pathname: string) {
+  const siteId = extractSiteScope(pathname);
+  const sub = siteId ? /^\/sites\/[^/]+(.*)$/.exec(pathname)?.[1] : pathname;
+  return { siteId, sub: sub || "/" };
+}
+
 export function stripSiteScope(pathname: string): string {
-  const currentSite = extractSiteScope(pathname);
-  if (!currentSite) return pathname || "/";
-  const match = /^\/sites\/[^/]+(.*)$/.exec(pathname);
-  const rest = match?.[1] ?? "";
-  return rest.length > 0 ? rest : "/";
+  return splitSiteScope(pathname).sub;
 }
 
 /** Map current pathname to the matching route when switching between global and a specific site. */
 export function switchScopePath(pathname: string, nextClientId: string | null): string {
-  const fromSite = extractSiteScope(pathname);
-  const sub = stripSiteScope(pathname);
-
-  if (nextClientId === null) {
-    if (sub === "/" || sub === "") return "/";
-    if (sub.startsWith("/orders")) return "/orders";
-    if (sub.startsWith("/work-items")) return "/work-items";
-    if (sub.startsWith("/notifications")) return "/notifications";
-    if (sub.startsWith("/reconciliation")) return "/work-items";
-    if (sub.startsWith("/settings")) return "/sites";
-    return "/";
-  }
-
+  const { siteId: fromSite, sub } = splitSiteScope(pathname);
   const base = siteBasePath(nextClientId);
-  if (sub === "/" || sub === "" || sub === "/sites") return base;
-  if (sub.startsWith("/orders")) return `${base}/orders`;
-  if (sub.startsWith("/work-items")) return `${base}/work-items`;
-  if (sub.startsWith("/notifications")) return `${base}/notifications`;
+  for (const list of ["/orders", "/work-items", "/notifications"]) {
+    if (sub.startsWith(list)) return base + list;
+  }
+  if (nextClientId === null) {
+    if (sub.startsWith("/reconciliation")) return "/work-items";
+    return sub.startsWith("/settings") ? "/sites" : "/";
+  }
   if (fromSite && sub.startsWith("/settings")) {
     if (sub === "/settings/checkout" || sub === "/settings/display") {
       return `${base}/settings/checkout`;
@@ -72,6 +65,29 @@ export function switchScopePath(pathname: string, nextClientId: string | null): 
   }
   return base;
 }
+
+function detailRoute<K extends string>(
+  kind: K,
+  title: string,
+  base: string,
+  parameter: string,
+  scope: "global" | "both",
+) {
+  return { kind, title, path: `${base}/:${parameter}`, parameter, scope };
+}
+
+// The standalone router and related-detail drawers accept the same site scopes.
+export const detailRoutes = [
+  detailRoute("order", "订单详情", "/orders", "orderId", "both"),
+  detailRoute("delivery", "通知详情", "/notifications", "deliveryId", "both"),
+  detailRoute("ledger", "流水详情", "/ledger", "ledgerEntryId", "global"),
+  detailRoute("evidence", "流水详情", "/reconciliation/ledger", "ledgerEntryId", "both"),
+  detailRoute("match", "匹配详情", "/reconciliation/matches", "paymentMatchId", "both"),
+  detailRoute("candidate", "自动匹配候选项", "/reconciliation/candidates", "candidateId", "both"),
+  detailRoute("exception", "账务异常", "/reconciliation/exceptions", "exceptionId", "both"),
+  detailRoute("conflict", "账本冲突", "/reconciliation/conflicts", "conflictId", "global"),
+  detailRoute("audit", "审计详情", "/audit/:source", "eventId", "global"),
+];
 
 export function workItemDetailPath(
   item: Pick<AdminWorkItem, "type" | "resource_id">,

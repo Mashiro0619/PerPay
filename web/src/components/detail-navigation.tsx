@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useLayoutEffect, useRef, type ComponentProps } from "react";
 import { Link, matchRoutes, parsePath, useLocation, useNavigate } from "react-router";
-import { extractSiteScope, stripSiteScope } from "@/lib/scope";
+import { detailRoutes, splitSiteScope } from "@/lib/scope";
 
 // Keep the list URL, filters and mounted page. History only stores record keys and
 // links. Each new record adds one entry, so an existing one is a history jump.
@@ -84,27 +84,16 @@ export function useListDetailSheet<T, K = string>({
   };
 }
 
-const routes = [
-  { path: "/orders/:id", kind: "order", title: "订单详情" },
-  { path: "/notifications/:id", kind: "delivery", title: "通知详情" },
-  { path: "/ledger/:id", kind: "ledger", title: "流水详情" },
-  { path: "/reconciliation/ledger/:id", kind: "evidence", title: "流水详情" },
-  { path: "/reconciliation/matches/:id", kind: "match", title: "匹配详情" },
-  { path: "/reconciliation/candidates/:id", kind: "candidate", title: "自动匹配候选项" },
-  { path: "/reconciliation/exceptions/:id", kind: "exception", title: "账务异常" },
-  { path: "/reconciliation/conflicts/:id", kind: "conflict", title: "账本冲突" },
-  { path: "/audit/:source/:id", kind: "audit", title: "审计详情" },
-] as const;
-
 export function resolveDetail(to: string) {
   const { pathname, search } = parsePath(to);
   if (!pathname) return null;
-  const siteId = extractSiteScope(pathname);
-  const match = matchRoutes([...routes], stripSiteScope(pathname))?.[0];
-  if (!match?.params.id) return null;
-  const { kind, title } = match.route;
-  if (siteId && (kind === "ledger" || kind === "conflict" || kind === "audit")) return null;
-  const { id, source } = match.params;
+  const { siteId, sub } = splitSiteScope(pathname);
+  const match = matchRoutes(detailRoutes, sub)?.[0];
+  if (!match || (siteId && match.route.scope === "global")) return null;
+  const { kind, title, parameter } = match.route;
+  const { source } = match.params;
+  const id = match.params[parameter];
+  if (!id) return null;
   if (kind === "audit" && source !== "core" && source !== "activity") return null;
   const orderId = new URLSearchParams(search).get("order_id") ?? undefined;
   return { kind, title, id, siteId, orderId, source, to };

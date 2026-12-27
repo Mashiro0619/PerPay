@@ -1,4 +1,14 @@
-import { Component, lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  Component,
+  lazy,
+  Suspense,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ComponentType,
+  type ReactNode,
+} from "react";
 import {
   createBrowserRouter,
   Navigate,
@@ -19,83 +29,45 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { AuthProvider, useAuth } from "@/context/auth";
 import { DraftProvider } from "@/context/drafts";
 import { WorkspaceProvider, useWorkspace } from "@/context/workspace";
+import { detailRoutes, RESERVED_SITE_SEGMENTS } from "@/lib/scope";
 import { AuthPage } from "@/pages/auth-page";
 
-const OverviewPage = lazy(() =>
-  import("@/pages/overview-page").then((m) => ({ default: m.OverviewPage })),
-);
-const WorkItemsPage = lazy(() =>
-  import("@/pages/work-items-page").then((m) => ({ default: m.WorkItemsPage })),
-);
-const OrdersPage = lazy(() =>
-  import("@/pages/orders-page").then((m) => ({ default: m.OrdersPage })),
-);
-const NotificationsPage = lazy(() =>
-  import("@/pages/notifications-page").then((m) => ({ default: m.NotificationsPage })),
-);
-const LedgerPage = lazy(() =>
-  import("@/pages/ledger-page").then((m) => ({ default: m.LedgerPage })),
-);
-const ReconciliationPage = lazy(() =>
-  import("@/pages/reconciliation-page").then((m) => ({ default: m.ReconciliationPage })),
-);
-const OrderDetailPage = lazy(() =>
-  import("@/pages/operation-detail-pages").then((m) => ({ default: m.OrderDetailPage })),
-);
-const NotificationDetailPage = lazy(() =>
-  import("@/pages/operation-detail-pages").then((m) => ({ default: m.NotificationDetailPage })),
-);
-const LedgerDetailPage = lazy(() =>
-  import("@/pages/operation-detail-pages").then((m) => ({ default: m.LedgerDetailPage })),
-);
-const ExceptionDetailPage = lazy(() =>
-  import("@/pages/operation-detail-pages").then((m) => ({ default: m.ExceptionDetailPage })),
-);
-const ConflictDetailPage = lazy(() =>
-  import("@/pages/operation-detail-pages").then((m) => ({ default: m.ConflictDetailPage })),
-);
-const MatchDetailPage = lazy(() =>
-  import("@/pages/operation-detail-pages").then((m) => ({ default: m.MatchDetailPage })),
-);
-const CandidateDetailPage = lazy(() =>
-  import("@/pages/operation-detail-pages").then((m) => ({ default: m.CandidateDetailPage })),
-);
-const ReconciliationLedgerPage = lazy(() =>
-  import("@/pages/operation-detail-pages").then((m) => ({ default: m.ReconciliationLedgerPage })),
-);
-const SitesPage = lazy(() =>
-  import("@/pages/sites-page").then((m) => ({ default: m.SitesPage })),
-);
-const SiteCreatePage = lazy(() =>
-  import("@/pages/site-create-page").then((m) => ({ default: m.SiteCreatePage })),
-);
-const SiteSettingsPage = lazy(() =>
-  import("@/pages/site-settings-page").then((m) => ({ default: m.SiteSettingsPage })),
-);
-const AccountsPage = lazy(() =>
-  import("@/pages/accounts-page").then((m) => ({ default: m.AccountsPage })),
-);
-const AccountDetailPage = lazy(() =>
-  import("@/pages/account-detail-page").then((m) => ({ default: m.AccountDetailPage })),
-);
-const AuditPage = lazy(() =>
-  import("@/pages/audit-page").then((m) => ({ default: m.AuditPage })),
-);
-const AuditDetailPage = lazy(() =>
-  import("@/pages/audit-page").then((m) => ({ default: m.AuditDetailPage })),
-);
-const SystemPage = lazy(() =>
-  import("@/pages/system-page").then((m) => ({ default: m.SystemPage })),
-);
-const SettingsPage = lazy(() =>
-  import("@/pages/settings-page").then((m) => ({ default: m.SettingsPage })),
-);
-const TestPaymentPage = lazy(() =>
-  import("@/pages/misc-pages").then((m) => ({ default: m.TestPaymentPage })),
-);
-const NotFoundPage = lazy(() =>
-  import("@/pages/misc-pages").then((m) => ({ default: m.NotFoundPage })),
-);
+function lazyPage<TModule, TProps>(
+  load: () => Promise<TModule>,
+  select: (mod: TModule) => ComponentType<TProps>,
+) {
+  return lazy(() => load().then((mod) => ({ default: select(mod) })));
+}
+
+const loadOperationDetailPages = () => import("@/pages/operation-detail-pages");
+const loadAuditPages = () => import("@/pages/audit-page");
+const loadMiscPages = () => import("@/pages/misc-pages");
+
+const OverviewPage = lazyPage(() => import("@/pages/overview-page"), (m) => m.OverviewPage);
+const WorkItemsPage = lazyPage(() => import("@/pages/work-items-page"), (m) => m.WorkItemsPage);
+const OrdersPage = lazyPage(() => import("@/pages/orders-page"), (m) => m.OrdersPage);
+const NotificationsPage = lazyPage(() => import("@/pages/notifications-page"), (m) => m.NotificationsPage);
+const LedgerPage = lazyPage(() => import("@/pages/ledger-page"), (m) => m.LedgerPage);
+const ReconciliationPage = lazyPage(() => import("@/pages/reconciliation-page"), (m) => m.ReconciliationPage);
+const OrderDetailPage = lazyPage(loadOperationDetailPages, (m) => m.OrderDetailPage);
+const NotificationDetailPage = lazyPage(loadOperationDetailPages, (m) => m.NotificationDetailPage);
+const LedgerDetailPage = lazyPage(loadOperationDetailPages, (m) => m.LedgerDetailPage);
+const ExceptionDetailPage = lazyPage(loadOperationDetailPages, (m) => m.ExceptionDetailPage);
+const ConflictDetailPage = lazyPage(loadOperationDetailPages, (m) => m.ConflictDetailPage);
+const MatchDetailPage = lazyPage(loadOperationDetailPages, (m) => m.MatchDetailPage);
+const CandidateDetailPage = lazyPage(loadOperationDetailPages, (m) => m.CandidateDetailPage);
+const ReconciliationLedgerPage = lazyPage(loadOperationDetailPages, (m) => m.ReconciliationLedgerPage);
+const SitesPage = lazyPage(() => import("@/pages/sites-page"), (m) => m.SitesPage);
+const SiteCreatePage = lazyPage(() => import("@/pages/site-create-page"), (m) => m.SiteCreatePage);
+const SiteSettingsPage = lazyPage(() => import("@/pages/site-settings-page"), (m) => m.SiteSettingsPage);
+const AccountsPage = lazyPage(() => import("@/pages/accounts-page"), (m) => m.AccountsPage);
+const AccountDetailPage = lazyPage(() => import("@/pages/account-detail-page"), (m) => m.AccountDetailPage);
+const AuditPage = lazyPage(loadAuditPages, (m) => m.AuditPage);
+const AuditDetailPage = lazyPage(loadAuditPages, (m) => m.AuditDetailPage);
+const SystemPage = lazyPage(() => import("@/pages/system-page"), (m) => m.SystemPage);
+const SettingsPage = lazyPage(() => import("@/pages/settings-page"), (m) => m.SettingsPage);
+const TestPaymentPage = lazyPage(loadMiscPages, (m) => m.TestPaymentPage);
+const NotFoundPage = lazyPage(loadMiscPages, (m) => m.NotFoundPage);
 
 function RouteFallback() {
   return (
@@ -132,6 +104,30 @@ function DocumentTitleSync() {
   return null;
 }
 
+function RenderFailure({ error, onRetry }: { error: Error; onRetry?: () => void }) {
+  return (
+    <div className="flex min-h-dvh items-center justify-center bg-background p-6">
+      <div className="flex w-full max-w-md flex-col gap-4">
+        <ErrorState
+          title="页面渲染异常"
+          error={error}
+          onRetry={onRetry}
+        />
+        <div className="flex justify-end">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => window.location.reload()}
+          >
+            刷新页面
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 class AdminErrorBoundary extends Component<
   { children: ReactNode },
   { error: Error | null }
@@ -143,45 +139,18 @@ class AdminErrorBoundary extends Component<
   }
 
   override render() {
-    if (this.state.error) {
-      return (
-        <div className="flex min-h-dvh items-center justify-center bg-background p-6">
-          <div className="flex w-full max-w-md flex-col gap-4">
-            <ErrorState
-              title="页面渲染异常"
-              error={this.state.error}
-              onRetry={() => this.setState({ error: null })}
-            />
-            <div className="flex justify-end">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => window.location.reload()}
-              >
-                刷新页面
-              </Button>
-            </div>
-          </div>
-        </div>
-      );
-    }
-    return this.props.children;
+    if (!this.state.error) return this.props.children;
+    return <RenderFailure error={this.state.error} onRetry={() => this.setState({ error: null })} />;
   }
 }
 
 function SiteScopeGuard({ children }: { children: ReactNode }) {
   const { clientId } = useParams();
   const { sites, sitesLoaded, sitesHasMore } = useWorkspace();
-  if (!clientId) {
-    return <>{children}</>;
-  }
-  if (clientId === "settings" || clientId === "new" || clientId === "defaults") {
-    return <NotFoundPage />;
-  }
-  if (sitesLoaded && !sitesHasMore && !sites.some((s) => s.client_id === clientId)) {
-    return <NotFoundPage />;
-  }
+  if (clientId && (
+    RESERVED_SITE_SEGMENTS.has(clientId) ||
+    (sitesLoaded && !sitesHasMore && !sites.some((site) => site.client_id === clientId))
+  )) return <NotFoundPage />;
   return <>{children}</>;
 }
 
@@ -241,27 +210,36 @@ function AdminRoot() {
 
 function RouteErrorBoundary() {
   const error = useRouteError();
-  return (
-    <div className="flex min-h-dvh items-center justify-center bg-background p-6">
-      <div className="flex w-full max-w-md flex-col gap-4">
-        <ErrorState
-          title="页面渲染异常"
-          error={error instanceof Error ? error : new Error(typeof error === "string" ? error : "页面加载失败，请刷新重试。")}
-        />
-        <div className="flex justify-end">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => window.location.reload()}
-          >
-            刷新页面
-          </Button>
-        </div>
-      </div>
-    </div>
-  );
+  const failure = error instanceof Error ? error
+    : new Error(typeof error === "string" ? error : "页面加载失败，请刷新重试。");
+  return <RenderFailure error={failure} />;
 }
+
+const detailPages = {
+  order: <OrderDetailPage />,
+  delivery: <NotificationDetailPage />,
+  ledger: <LedgerDetailPage />,
+  evidence: <ReconciliationLedgerPage />,
+  exception: <ExceptionDetailPage />,
+  conflict: <ConflictDetailPage />,
+  candidate: <CandidateDetailPage />,
+  match: <MatchDetailPage />,
+  audit: <AuditDetailPage />,
+};
+
+function guardedRoute(path: string, page: ReactNode) {
+  return { path, element: <SiteScopeGuard>{page}</SiteScopeGuard> };
+}
+
+// Keep the same guard and page mounted when changing the list's scope.
+const workspacePages = [
+  guardedRoute("/", <OverviewPage />),
+  guardedRoute("/work-items", <WorkItemsPage />),
+  guardedRoute("/orders", <OrdersPage />),
+  guardedRoute("/notifications", <NotificationsPage />),
+];
+
+const sitePath = "/sites/:clientId";
 
 function createAdminRouter(basename: string) {
   return createBrowserRouter(
@@ -273,156 +251,29 @@ function createAdminRouter(basename: string) {
           { path: "/login", element: <Navigate to="/" replace /> },
           { path: "/setup", element: <Navigate to="/" replace /> },
 
-          {
-            path: "/",
-            element: (
-              <SiteScopeGuard>
-                <OverviewPage />
-              </SiteScopeGuard>
-            ),
-          },
-          {
-            path: "/work-items",
-            element: (
-              <SiteScopeGuard>
-                <WorkItemsPage />
-              </SiteScopeGuard>
-            ),
-          },
-          {
-            path: "/orders",
-            element: (
-              <SiteScopeGuard>
-                <OrdersPage />
-              </SiteScopeGuard>
-            ),
-          },
-          { path: "/orders/:orderId", element: <OrderDetailPage /> },
-          {
-            path: "/notifications",
-            element: (
-              <SiteScopeGuard>
-                <NotificationsPage />
-              </SiteScopeGuard>
-            ),
-          },
-          { path: "/notifications/:deliveryId", element: <NotificationDetailPage /> },
+          ...workspacePages,
+          ...detailRoutes.map(({ kind, path }) => ({ path, element: detailPages[kind] })),
           { path: "/ledger", element: <LedgerPage /> },
-          { path: "/ledger/:ledgerEntryId", element: <LedgerDetailPage /> },
-
           { path: "/reconciliation", element: <ReconciliationPage /> },
-          { path: "/reconciliation/exceptions/:exceptionId", element: <ExceptionDetailPage /> },
-          { path: "/reconciliation/conflicts/:conflictId", element: <ConflictDetailPage /> },
-          { path: "/reconciliation/matches/:paymentMatchId", element: <MatchDetailPage /> },
-          { path: "/reconciliation/candidates/:candidateId", element: <CandidateDetailPage /> },
-          { path: "/reconciliation/ledger/:ledgerEntryId", element: <ReconciliationLedgerPage /> },
 
           { path: "/sites", element: <SitesPage /> },
           { path: "/sites/new", element: <SiteCreatePage /> },
           { path: "/sites/defaults", element: <Navigate to="/settings/site-defaults" replace /> },
           { path: "/sites/settings/*", element: <NotFoundPage /> },
-          {
-            path: "/sites/:clientId",
-            element: (
-              <SiteScopeGuard>
-                <OverviewPage />
-              </SiteScopeGuard>
-            ),
-          },
-          {
-            path: "/sites/:clientId/work-items",
-            element: (
-              <SiteScopeGuard>
-                <WorkItemsPage />
-              </SiteScopeGuard>
-            ),
-          },
-          {
-            path: "/sites/:clientId/orders",
-            element: (
-              <SiteScopeGuard>
-                <OrdersPage />
-              </SiteScopeGuard>
-            ),
-          },
-          {
-            path: "/sites/:clientId/orders/:orderId",
-            element: (
-              <SiteScopeGuard>
-                <OrderDetailPage />
-              </SiteScopeGuard>
-            ),
-          },
-          {
-            path: "/sites/:clientId/notifications",
-            element: (
-              <SiteScopeGuard>
-                <NotificationsPage />
-              </SiteScopeGuard>
-            ),
-          },
-          {
-            path: "/sites/:clientId/notifications/:deliveryId",
-            element: (
-              <SiteScopeGuard>
-                <NotificationDetailPage />
-              </SiteScopeGuard>
-            ),
-          },
-          {
-            path: "/sites/:clientId/reconciliation/exceptions/:exceptionId",
-            element: (
-              <SiteScopeGuard>
-                <ExceptionDetailPage />
-              </SiteScopeGuard>
-            ),
-          },
-          {
-            path: "/sites/:clientId/reconciliation/matches/:paymentMatchId",
-            element: (
-              <SiteScopeGuard>
-                <MatchDetailPage />
-              </SiteScopeGuard>
-            ),
-          },
-          {
-            path: "/sites/:clientId/reconciliation/candidates/:candidateId",
-            element: (
-              <SiteScopeGuard>
-                <CandidateDetailPage />
-              </SiteScopeGuard>
-            ),
-          },
-          {
-            path: "/sites/:clientId/reconciliation/ledger/:ledgerEntryId",
-            element: (
-              <SiteScopeGuard>
-                <ReconciliationLedgerPage />
-              </SiteScopeGuard>
-            ),
-          },
-          {
-            path: "/sites/:clientId/settings",
-            element: (
-              <SiteScopeGuard>
-                <SiteSettingsPage />
-              </SiteScopeGuard>
-            ),
-          },
-          {
-            path: "/sites/:clientId/settings/:section",
-            element: (
-              <SiteScopeGuard>
-                <SiteSettingsPage />
-              </SiteScopeGuard>
-            ),
-          },
+          ...workspacePages.map(({ path, element }) => ({
+            path: path === "/" ? sitePath : sitePath + path,
+            element,
+          })),
+          ...detailRoutes
+            .filter(({ scope }) => scope === "both")
+            .map(({ path, kind }) => guardedRoute(sitePath + path, detailPages[kind])),
+          guardedRoute(sitePath + "/settings", <SiteSettingsPage />),
+          guardedRoute(sitePath + "/settings/:section", <SiteSettingsPage />),
 
           { path: "/accounts", element: <AccountsPage /> },
           { path: "/accounts/:accountId", element: <AccountDetailPage /> },
 
           { path: "/audit", element: <AuditPage /> },
-          { path: "/audit/:source/:eventId", element: <AuditDetailPage /> },
           { path: "/system", element: <SystemPage /> },
 
           { path: "/settings", element: <SettingsPage /> },
@@ -445,30 +296,21 @@ function createAdminRouter(basename: string) {
 export function App({ basename }: { basename?: string } = {}) {
   const resolvedBase =
     basename ?? (import.meta.env.BASE_URL?.replace(/\/+$/, "") || "/admin");
-  const [routerEntry, setRouterEntry] = useState(() => ({
-    basename: resolvedBase,
-    router: createAdminRouter(resolvedBase),
-  }));
-  const disposedRouterRef = useRef<ReturnType<typeof createAdminRouter> | null>(null);
+  const [router, setRouter] = useState<ReturnType<typeof createAdminRouter> | null>(null);
 
-  useEffect(() => {
-    const current = routerEntry.router;
-    if (routerEntry.basename !== resolvedBase || disposedRouterRef.current === current) {
-      setRouterEntry({ basename: resolvedBase, router: createAdminRouter(resolvedBase) });
-      return;
-    }
-    return () => {
-      disposedRouterRef.current = current;
-      current.dispose();
-    };
-  }, [resolvedBase, routerEntry]);
+  // Creating the router subscribes to history. Only committed renders own a subscription.
+  useLayoutEffect(() => {
+    const current = createAdminRouter(resolvedBase);
+    setRouter(current);
+    return () => current.dispose();
+  }, [resolvedBase]);
 
   return (
     <TooltipProvider>
       <Toaster>
         <DocumentTitleSync />
         <AdminErrorBoundary>
-          <RouterProvider router={routerEntry.router} />
+          {router && <RouterProvider router={router} />}
         </AdminErrorBoundary>
       </Toaster>
     </TooltipProvider>
