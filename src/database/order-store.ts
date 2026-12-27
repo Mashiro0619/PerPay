@@ -9,7 +9,7 @@ import { insertEpayOrder, readEpayOrder } from "../epay/store.ts";
 import type { EpayOrderCreation } from "../epay/order.ts";
 import { assertSiteCanCreate, SiteError } from "../sites/store.ts";
 import { normalizeListQuery, isDefaultQuery, ORDER_SORT_FIELDS, type ListQuery, type OrderSort } from "../shared/list-query.ts";
-import { assertChangedOnce } from "./statement.ts";
+import { assertChangedOnce, statementFor } from "./statement.ts";
 import { listKeyset, listSearch, listCreatedDates } from "./list-query.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
@@ -1231,30 +1231,22 @@ function checkoutDue(order: PaymentOrder, now: number): boolean {
   return order.checkoutStatus === "OPEN" && order.expiresAt <= now;
 }
 
+const openCheckout = statementFor(`
+  SELECT version, expires_at FROM payment_orders WHERE order_id = ? AND checkout_status = 'OPEN'
+`);
+const expireCheckout = statementFor(`
+  UPDATE payment_orders
+     SET checkout_status = 'EXPIRED', closed_at = ?, updated_at = ?, version = version + 1
+   WHERE order_id = ? AND checkout_status = 'OPEN' AND expires_at <= ?
+`);
+
 function expireOrder(connection: DatabaseSync, orderId: string, now: number): void {
-  const row = connection
-    .prepare(
-      `SELECT version, expires_at
-         FROM payment_orders
-        WHERE order_id = ? AND checkout_status = 'OPEN'`,
-    )
-    .get(orderId) as
+  const row = openCheckout(connection).get(orderId) as
     | { version: bigint | number; expires_at: bigint | number }
     | undefined;
   if (!row || toSafeInteger(row.expires_at, "order expiry") > now) return;
   const sequence = toSafeInteger(row.version, "order version") + 1;
-  const result = connection
-    .prepare(
-      `UPDATE payment_orders
-          SET checkout_status = 'EXPIRED',
-              closed_at = ?,
-              updated_at = ?,
-              version = version + 1
-        WHERE order_id = ?
-          AND checkout_status = 'OPEN'
-          AND expires_at <= ?`,
-    )
-    .run(now, now, orderId, now);
+  const result = expireCheckout(connection).run(now, now, orderId, now);
   assertChangedOnce(result.changes, "checkout expiry");
   insertOrderEvent(connection, {
     orderId,
@@ -1264,6 +1256,12 @@ function expireOrder(connection: DatabaseSync, orderId: string, now: number): vo
     details: { reason: "ttl_elapsed" },
   });
 }
+
+const addOrderEvent = statementFor(`
+  INSERT INTO order_events(
+    event_id, order_id, sequence, event_type, occurred_at, details_json, details_fingerprint
+  ) VALUES (?, ?, ?, ?, ?, ?, ?)
+`);
 
 function insertOrderEvent(
   connection: DatabaseSync,
@@ -1284,22 +1282,15 @@ function insertOrderEvent(
   },
 ): void {
   const detailsJson = JSON.stringify(input.details);
-  const result = connection
-    .prepare(
-      `INSERT INTO order_events(
-         event_id, order_id, sequence, event_type, occurred_at,
-         details_json, details_fingerprint
-       ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .run(
-      randomUUID(),
-      input.orderId,
-      input.sequence,
-      input.type,
-      input.occurredAt,
-      detailsJson,
-      orderEventDetailsFingerprint(detailsJson),
-    );
+  const result = addOrderEvent(connection).run(
+    randomUUID(),
+    input.orderId,
+    input.sequence,
+    input.type,
+    input.occurredAt,
+    detailsJson,
+    orderEventDetailsFingerprint(detailsJson),
+  );
   assertChangedOnce(result.changes, "order event insert");
   const order = auditOrderSnapshot(connection, input.orderId);
   if (!order) throw new Error("order audit snapshot is missing");
@@ -1574,64 +1565,25 @@ function buildStoredAdminOrderPage(
   });
 }
 
-function readAggregateById(
-  connection: DatabaseSync,
-  apiClientId: string,
-  orderId: string,
-): OrderSnapshot | undefined {
-  const row = connection
-    .prepare(`${AGGREGATE_SELECT} WHERE orders.api_client_id = ? AND orders.order_id = ?`)
-    .get(apiClientId, orderId) as AggregateRow | undefined;
-  return row ? mapAggregate(row) : undefined;
+function orderLookup<Keys extends [string] | [string, string]>(where: string) {
+  const select = statementFor(`${AGGREGATE_SELECT} WHERE ${where}`);
+  return (connection: DatabaseSync, ...keys: Keys): OrderSnapshot | undefined => {
+    const row = select(connection).get(...keys) as AggregateRow | undefined;
+    return row ? mapAggregate(row) : undefined;
+  };
 }
 
-function readAggregateByAdminId(
-  connection: DatabaseSync,
-  orderId: string,
-): OrderSnapshot | undefined {
-  const row = connection
-    .prepare(`${AGGREGATE_SELECT} WHERE orders.order_id = ?`)
-    .get(orderId) as AggregateRow | undefined;
-  return row ? mapAggregate(row) : undefined;
-}
-
-function readAggregateByMerchantOrderNumber(
-  connection: DatabaseSync,
-  apiClientId: string,
-  merchantOrderNo: string,
-): OrderSnapshot | undefined {
-  const row = connection
-    .prepare(
-      `${AGGREGATE_SELECT}
-       WHERE orders.api_client_id = ? AND orders.merchant_order_no = ?`,
-    )
-    .get(apiClientId, merchantOrderNo) as AggregateRow | undefined;
-  return row ? mapAggregate(row) : undefined;
-}
-
-function readAggregateByIdempotencyDigest(
-  connection: DatabaseSync,
-  apiClientId: string,
-  digest: string,
-): OrderSnapshot | undefined {
-  const row = connection
-    .prepare(
-      `${AGGREGATE_SELECT}
-       WHERE orders.api_client_id = ? AND orders.idempotency_key_digest = ?`,
-    )
-    .get(apiClientId, digest) as AggregateRow | undefined;
-  return row ? mapAggregate(row) : undefined;
-}
-
-function readAggregateByTokenDigest(
-  connection: DatabaseSync,
-  digest: string,
-): OrderSnapshot | undefined {
-  const row = connection
-    .prepare(`${AGGREGATE_SELECT} WHERE checkout.token_digest = ?`)
-    .get(digest) as AggregateRow | undefined;
-  return row ? mapAggregate(row) : undefined;
-}
+const readAggregateById = orderLookup<[siteId: string, orderId: string]>(
+  "orders.api_client_id = ? AND orders.order_id = ?",
+);
+const readAggregateByMerchantOrderNumber = orderLookup<[siteId: string, merchantOrderNo: string]>(
+  "orders.api_client_id = ? AND orders.merchant_order_no = ?",
+);
+const readAggregateByIdempotencyDigest = orderLookup<[siteId: string, digest: string]>(
+  "orders.api_client_id = ? AND orders.idempotency_key_digest = ?",
+);
+const readAggregateByAdminId = orderLookup<[orderId: string]>("orders.order_id = ?");
+const readAggregateByTokenDigest = orderLookup<[digest: string]>("checkout.token_digest = ?");
 
 function mapAggregate(row: AggregateRow): OrderSnapshot {
   const idempotencyDigestVersion = toSafeInteger(
@@ -1985,10 +1937,10 @@ interface CheckoutTokenKey {
   readonly activatedAt: number;
 }
 
+const checkoutKeyByVersion = statementFor("SELECT key_material FROM checkout_token_keys WHERE key_version = ?");
+
 function readCheckoutTokenKey(connection: DatabaseSync, version: number): Buffer {
-  const row = connection
-    .prepare("SELECT key_material FROM checkout_token_keys WHERE key_version = ?")
-    .get(version) as { key_material: Uint8Array } | undefined;
+  const row = checkoutKeyByVersion(connection).get(version) as { key_material: Uint8Array } | undefined;
   if (!row || !(row.key_material instanceof Uint8Array) || row.key_material.byteLength !== 32) {
     throw new Error(`checkout token key version ${version} is missing or invalid`);
   }
