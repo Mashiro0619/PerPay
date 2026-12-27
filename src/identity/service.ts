@@ -114,6 +114,17 @@ export interface ApiAuditInput {
   readonly details?: Readonly<Record<string, unknown>> | undefined;
 }
 
+function sessionAudit(session: AdminSession, context: IdentityContext, now: number) {
+  return {
+    occurredAt: now,
+    actorType: "ADMIN",
+    actorId: session.username,
+    outcome: "SUCCESS",
+    context,
+    requestId: context.requestId,
+  } as const;
+}
+
 export class IdentityService {
   readonly #store: IdentityStore;
   readonly #clock: () => number;
@@ -121,15 +132,9 @@ export class IdentityService {
   #passwordJobs = 0;
   #anonymousJobs = 0;
 
-  constructor(
-    database: AppDatabase,
-    clockOrLegacyConfig: (() => number) | unknown = Date.now,
-    legacyClock?: (() => number) | undefined,
-  ) {
+  constructor(database: AppDatabase, clock: () => number = Date.now) {
     this.#store = new IdentityStore(database);
-    this.#clock = typeof clockOrLegacyConfig === "function"
-      ? clockOrLegacyConfig as () => number
-      : legacyClock ?? Date.now;
+    this.#clock = clock;
   }
 
   get store(): IdentityStore {
@@ -296,21 +301,15 @@ export class IdentityService {
 
   logout(session: AuthenticatedSession, context: IdentityContext = {}): void {
     const now = this.#clock();
-    this.#store.transaction((transaction) => {
-      const revoked = transaction.revokeSession(session.session.sessionId, "logout", now);
-      if (revoked) {
-        transaction.appendAudit({
-          occurredAt: now,
-          actorType: "ADMIN",
-          actorId: session.session.username,
-          action: "admin.logout",
-          context,
-          outcome: "SUCCESS",
-          subjectType: "admin_session",
-          subjectId: session.session.sessionId,
-          requestId: context.requestId,
-        });
-      }
+    if (!matchingDigest(session)) return;
+    this.#store.transaction(tx => {
+      if (!tx.logout(session.session, now)) return;
+      tx.appendAudit({
+        ...sessionAudit(session.session, context, now),
+        action: "admin.logout",
+        subjectType: "admin_session",
+        subjectId: session.session.sessionId,
+      });
     });
   }
 
@@ -340,15 +339,10 @@ export class IdentityService {
       const current = this.#requireCurrentSession(transaction, session, now);
       if (!transaction.revokeActiveSession(targetSessionId, now)) return;
       transaction.appendAudit({
-        occurredAt: now,
-        actorType: "ADMIN",
-        actorId: current.username,
+        ...sessionAudit(current, context, now),
         action: "admin.session_revoked",
-        context,
-        outcome: "SUCCESS",
         subjectType: "admin_session",
         subjectId: targetSessionId,
-        requestId: context.requestId,
         remoteAddressHash: this.sourceHash(context.sourceAddress),
       });
     });
@@ -360,14 +354,9 @@ export class IdentityService {
       const current = this.#requireCurrentSession(transaction, session, now);
       const count = transaction.revokeOtherSessions(current.sessionId, now);
       transaction.appendAudit({
-        occurredAt: now,
-        actorType: "ADMIN",
-        actorId: current.username,
+        ...sessionAudit(current, context, now),
         action: "admin.sessions_revoke_others",
-        context,
-        outcome: "SUCCESS",
         subjectType: "admin_sessions",
-        requestId: context.requestId,
         remoteAddressHash: this.sourceHash(context.sourceAddress),
         details: { revoked_count: count },
       });
@@ -378,24 +367,12 @@ export class IdentityService {
   revokeAllSessions(session: AuthenticatedSession, context: IdentityContext = {}): number {
     const now = this.#clock();
     return this.#store.transaction((transaction) => {
-      const count = transaction.revokeAllSessions({
-        reason: "admin_requested",
-        now,
-        sessionId: session.session.sessionId,
-        tokenDigest: session.session.tokenDigest,
-      });
-      if (count === undefined) {
-        throw new IdentityError("session_invalid", "会话不存在或已过期");
-      }
+      const current = this.#requireCurrentSession(transaction, session, now);
+      const count = transaction.revokeAllSessions(current, now);
       transaction.appendAudit({
-        occurredAt: now,
-        actorType: "ADMIN",
-        actorId: session.session.username,
+        ...sessionAudit(current, context, now),
         action: "admin.sessions_revoke_all",
-        context,
-        outcome: "SUCCESS",
         subjectType: "admin_sessions",
-        requestId: context.requestId,
         details: { revoked_count: count },
       });
       return count;
@@ -552,8 +529,8 @@ export class IdentityService {
     now: number,
     transaction?: IdentityReadTransaction,
   ): AdminSession | undefined {
-    const digest = sessionTokenDigest(session.token);
-    if (!digest || digest !== session.session.tokenDigest) return undefined;
+    const digest = matchingDigest(session);
+    if (!digest) return undefined;
     const read = (tx: IdentityReadTransaction) => tx.activeSession(digest, now);
     const current = transaction ? read(transaction) : this.#store.read(read);
     return current?.sessionId === session.session.sessionId ? current : undefined;
@@ -656,6 +633,11 @@ function identityAlreadyInitialized(): IdentityError {
     "identity_already_initialized",
     "administrator setup has already been completed",
   );
+}
+
+function matchingDigest(session: AuthenticatedSession): string | undefined {
+  const digest = sessionTokenDigest(session.token);
+  return digest === session.session.tokenDigest ? digest : undefined;
 }
 
 function sessionTokenDigest(token: string): string | undefined {

@@ -210,9 +210,9 @@ describe("database recovery boundaries", () => {
             restored,
             () => restoredSettings.instanceSnapshot(),
             undefined,
-            restoredSettings.siteStore()!,
+            restoredSettings.siteStore(),
             "default",
-            { accounts: () => restoredSettings.accountService()!.store().snapshots() },
+            { accounts: () => restoredSettings.accountService().store().snapshots() },
           );
           restoredOrders.initialize();
           const restoredOrder = restoredOrders.getByMerchantOrderNumber("recovery-1");
@@ -335,16 +335,16 @@ async function withOrderDatabase(
       database.close();
     };
     try {
-      const identity = new IdentityService(database, config);
+      const identity = new IdentityService(database);
       await identity.initialize();
       const settings = configureRuntimeSettings(database, config);
       const orders = new OrderService(
         database,
         () => settings.instanceSnapshot(),
         undefined,
-        settings.siteStore() ?? undefined,
+        settings.siteStore(),
         "default",
-        { accounts: () => settings.accountService()!.store().snapshots() },
+        { accounts: () => settings.accountService().store().snapshots() },
       );
       orders.initialize();
       const created = orders.create(
@@ -434,9 +434,9 @@ function configureRuntimeSettings(
       .toString(),
   }, audit);
   seedFixedSite(database, "default", Date.now(), config.masterKey);
-  store.siteStore()!.rotateSecret("default", "api_secret", 0, audit);
-  const site = store.siteStore()!.get("default")!;
-  store.siteStore()!.update("default", {
+  store.siteStore().rotateSecret("default", "api_secret", 0, audit);
+  const site = store.siteStore().get("default")!;
+  store.siteStore().update("default", {
     revision: site.revision,
     configuration: {
       ...site.configuration,

@@ -132,15 +132,24 @@ const touchActive = statementFor(`
          idle_expires_at = min(s.absolute_expires_at, max(s.idle_expires_at, $expires))
    WHERE s.token_digest = $digest AND ${activeSessionPredicate}
 `);
-const revokeActive = `
-  UPDATE admin_sessions AS s
-     SET revoked_at = $now, revoke_reason = 'admin_requested'
-   WHERE ${activeSessionPredicate}`;
-const revokeOne = statementFor(`${revokeActive} AND s.session_id = $id`);
-const revokeOthers = statementFor(`${revokeActive} AND s.session_id != $id`);
-const revokeAll = statementFor(`
-  UPDATE admin_sessions SET revoked_at = ?, revoke_reason = ? WHERE revoked_at IS NULL
-`);
+// A matched row skipped by a trigger is not an idempotent repeat. Recheck
+// the same scope before acknowledging even a nonzero batch update.
+function sessionRevocation(predicate: string) {
+  const revoke = statementFor(`
+    UPDATE admin_sessions AS s SET revoked_at = $at, revoke_reason = $reason WHERE ${predicate}
+  `);
+  const pending = statementFor(`SELECT 1 FROM admin_sessions AS s WHERE ${predicate} LIMIT 1`);
+  return (db: DatabaseSync, now: number, reason: string, scope: Record<string, string | number> = {}) => {
+    const result = revoke(db).run({ $at: now, $reason: reason, ...scope });
+    if (pending(db).get(scope)) throw new Error("session revocation is incomplete");
+    return Number(result.changes);
+  };
+}
+
+const logout = sessionRevocation("s.revoked_at IS NULL AND s.session_id = $id AND s.token_digest = $digest");
+const revokeOne = sessionRevocation(`${activeSessionPredicate} AND s.session_id = $id`);
+const revokeOthers = sessionRevocation(`${activeSessionPredicate} AND s.session_id != $id`);
+const revokeAll = sessionRevocation("s.revoked_at IS NULL");
 
 interface ClientRow {
   client_id: string;
@@ -368,7 +377,7 @@ export class IdentityTransaction extends IdentityReadTransaction {
       )
       .run(input.passwordHash, nextGeneration, input.now, input.now);
     if (Number(updated.changes) !== 1) throw new Error("administrator password was not updated");
-    revokeAll(this.connection).run(input.now, "password_changed");
+    revokeAll(this.connection, input.now, "password_changed");
     return nextGeneration;
   }
 
@@ -409,43 +418,25 @@ export class IdentityTransaction extends IdentityReadTransaction {
     touchActive(this.connection).run({ $digest: tokenDigest, $now: now, $expires: now + SESSION_IDLE_TTL_MS });
   }
 
-  revokeSession(sessionId: string, reason: string, now: number): boolean {
-    const result = this.connection
-      .prepare(
-        `UPDATE admin_sessions
-            SET revoked_at = ?, revoke_reason = ?
-          WHERE session_id = ? AND revoked_at IS NULL`,
-      )
-      .run(now, reason, sessionId);
-    return Number(result.changes) === 1;
+  logout(session: AdminSession, now: number): boolean {
+    return logout(this.connection, now, "logout", { $id: session.sessionId, $digest: session.tokenDigest }) === 1;
   }
 
   revokeActiveSession(sessionId: string, now: number): boolean {
-    return Number(revokeOne(this.connection).run({ $id: sessionId, $now: now }).changes) === 1;
+    return revokeOne(this.connection, now, "admin_requested", { $id: sessionId, $now: now }) === 1;
   }
 
   revokeOtherSessions(currentSessionId: string, now: number): number {
-    return Number(revokeOthers(this.connection).run({ $id: currentSessionId, $now: now }).changes);
+    return revokeOthers(this.connection, now, "admin_requested", { $id: currentSessionId, $now: now });
   }
 
-  revokeAllSessions(input: {
-    readonly reason: string;
-    readonly now: number;
-    readonly sessionId: string;
-    readonly tokenDigest: string;
-  }): number | undefined {
-    const session = this.activeSession(input.tokenDigest, input.now);
-    if (!session || session.sessionId !== input.sessionId) {
-      return undefined;
-    }
-    const nextGeneration = session.generation + 1;
-    const { changes } = this.connection
-      .prepare(
-        "UPDATE admin_identity SET session_generation = ?, updated_at = ? WHERE singleton_key = 1",
-      )
-      .run(nextGeneration, input.now);
-    assertChangedOnce(changes, "session generation");
-    return Number(revokeAll(this.connection).run(input.now, input.reason).changes);
+  revokeAllSessions(current: AdminSession, now: number): number {
+    const result = this.connection.prepare(`
+      UPDATE admin_identity SET session_generation = session_generation + 1, updated_at = ?
+      WHERE singleton_key = 1 AND session_generation = ?
+    `).run(now, current.generation);
+    assertChangedOnce(result.changes, "session generation");
+    return revokeAll(this.connection, now, "admin_requested");
   }
 
   recordAuthFailure(sourceHash: string, now: number): AuthLimit {
