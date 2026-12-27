@@ -273,6 +273,20 @@ describe("checkout payment layout", () => {
       );
       expect(badges).toHaveLength(0);
       expect(container.querySelector("[data-status-heading]")).toHaveTextContent(checkoutCopy[status].heading);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30000);
+        finish(new Response("", { status: 503 }));
+      });
+      expect(container.querySelector("[data-status-heading]")).toHaveTextContent(checkoutCopy.UNAVAILABLE.heading);
+      expect(container.querySelector("[data-qr-image]")).toBeNull();
+      const amount = container.querySelector("[data-payable-amount]");
+      if (status === "CONFIRMED") {
+        expect(amount).toHaveTextContent("¥10.01");
+        expect(container.querySelector("[data-amount-label]")).toHaveTextContent("实付金额");
+      } else {
+        expect(amount).toBeNull();
+      }
     },
   );
 });
@@ -1285,6 +1299,18 @@ describe("manual verification versus background refresh", () => {
     expect(dialog.querySelector("[data-qr-dialog-image]")).toBeNull();
     await act(async () => { pending.finish(response()); });
     expect(dialog.querySelector("[data-qr-dialog-image]")).toBeInTheDocument();
+  });
+  it("keeps the payment warning visible if a manual check fails", async () => {
+    const { finish } = pendingFetch();
+    const { container } = render(createElement(CheckoutApp, { initial: initial() }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "我已付款，查询状态" }));
+      finish(new Response("", { status: 500 }));
+    });
+    expect(container.querySelector("[data-qr-image]")).toBeNull();
+    const feedback = screen.getByText(/本次查询未完成.*请勿重复付款/);
+    expect(feedback).toBeVisible();
+    expect(feedback).toHaveAttribute("role", "status");
   });
   it("shows verification progress immediately and keeps the result above the actions", async () => {
     const pending = pendingFetch();

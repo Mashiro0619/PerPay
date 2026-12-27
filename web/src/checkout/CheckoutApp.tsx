@@ -86,6 +86,7 @@ import { Spinner } from "../components/ui/spinner";
 import { ThemeControl } from "../theme";
 import {
   checkoutMoney,
+  checkoutState,
   merchantReturnUrl,
   type CheckoutInitial,
 } from "../../../src/shared/checkout-view";
@@ -353,6 +354,7 @@ export function CheckoutApp({
     (!!initial.qrUrl || isPreviewLoadingQr);
   const reviewing = openPayment && state.reviewing;
   const paymentPaused = openPayment && (state.unavailable || !state.qrAvailable);
+  const showReviewPanel = reviewing && !paymentPaused;
   const canPay = openPayment && !reviewing && !paymentPaused;
   const showQrBlock = canPay || (paymentPaused && expanded);
   const directLaunchUrl = order?.payment_instructions?.collection_code_payload
@@ -523,32 +525,20 @@ export function CheckoutApp({
     document.title = messages.pageTitle(subject, systemName);
   }, [isPreview, state.visual, order, showMerchantOrderNo, copy.heading, systemName, messages]);
 
-  const paidAmount = state.visual === "CONFIRMED" ? order?.payment.received_amount_cents : null;
-  const isDemotedAmountState = Boolean(
-    order &&
-      !openPayment &&
-      !awaitingStartup &&
-      (state.visual === "DISPUTED" ||
-        state.visual === "EXPIRED" ||
-        state.visual === "CLOSED"),
-  );
-  const cents =
-    (!isDemotedAmountState ? order?.payment_instructions?.payable_amount_cents : null) ??
-    paidAmount ??
-    order?.requested_amount_cents ??
-    0;
+  // A 503 replaces the heading, not the last verified order or its amount.
+  const orderState = order && checkoutState(order);
+  const showHeroAmount = orderState === "UNPAID" || orderState === "CONFIRMED";
+  const payable = orderState === "UNPAID" ? order?.payment_instructions : null;
+  const paidAmount = orderState === "CONFIRMED" ? order?.payment.received_amount_cents : null;
+  const cents = payable?.payable_amount_cents ?? paidAmount ?? order?.requested_amount_cents ?? 0;
   const formattedAmount = checkoutMoney(cents);
   const amountIntegerDigits = Math.floor(cents / 100).toString().length;
-  const amountLabel =
-    !isDemotedAmountState && order?.payment_instructions
-      ? messages.amountLabels.payable
-      : paidAmount != null
-        ? messages.amountLabels.paid
-        : messages.amountLabels.order;
-  const adjustmentCents = order?.payment_instructions
-    ? order.payment_instructions.payable_amount_cents -
-      order.requested_amount_cents
-    : 0;
+  const amountLabel = payable
+    ? messages.amountLabels.payable
+    : paidAmount != null
+      ? messages.amountLabels.paid
+      : messages.amountLabels.order;
+  const adjustmentCents = payable && order ? cents - order.requested_amount_cents : 0;
   const formattedAdjustment = adjustmentCents === 0
     ? ""
     : (adjustmentCents < 0 ? "-" : "") + checkoutMoney(Math.abs(adjustmentCents));
@@ -658,7 +648,8 @@ export function CheckoutApp({
           ? "warning"
           : "neutral";
 
-  const terminalIcon = order && !openPayment && !awaitingStartup ? (
+  const isTerminalOrder = Boolean(order && !openPayment && !awaitingStartup);
+  const terminalIcon = isTerminalOrder ? (
     <div className="checkout-state-icon" data-tone={stateTone} aria-hidden="true">
       {state.visual === "CONFIRMED" ? (
         <CheckCircle2 />
@@ -828,7 +819,6 @@ export function CheckoutApp({
   }
 
   const hasActions = Boolean(canLaunchAlipay || showMobileSave || retryAllowed || returnUrl);
-  const isTerminalOrder = Boolean(order && !openPayment && !awaitingStartup);
   const terminalNoteText = isTerminalOrder
     ? state.suspended
       ? messages.suspendedDetail
@@ -912,7 +902,7 @@ export function CheckoutApp({
             : "md:mx-auto md:max-w-[16rem]",
       )}
     >
-      {reviewing && !paymentPaused && (
+      {showReviewPanel && (
         <p className="checkout-review-feedback" role="status" data-checkout-action-feedback>
           {state.feedback || messages.controller.syncing}
         </p>
@@ -1090,7 +1080,7 @@ export function CheckoutApp({
                 {messages.actions.reloadPage}
               </a>
             ))}
-          {reviewing && !paymentPaused && (
+          {showReviewPanel && (
             <Button
               type="button"
               variant="outline"
@@ -1107,7 +1097,7 @@ export function CheckoutApp({
     </div>
   );
 
-  const feedback = !reviewing && (
+  const feedback = !showReviewPanel && (
     <p
       className={cn(
         "checkout-action-feedback text-center text-sm text-muted-foreground",
@@ -1244,7 +1234,7 @@ export function CheckoutApp({
               </div>
             </div>
           )}
-          {display.banner_align === "left" && !showBrand && order && !isDemotedAmountState && (
+          {display.banner_align === "left" && !showBrand && showHeroAmount && (
             <div className="checkout-banner-meta">
               <span className="checkout-banner-pill tabular-nums">{formattedAmount}</span>
               {canPay && showCountdown && (
@@ -1435,7 +1425,7 @@ export function CheckoutApp({
   }
 
   function renderAmountBlock(): ReactNode {
-    if (!order || isDemotedAmountState) return null;
+    if (!order || !showHeroAmount) return null;
     return (
       <div className="checkout-amount-block" {...studioTargetProps("amount")}>
         {openPayment && hasOrderMeta && (
@@ -1697,7 +1687,6 @@ export function CheckoutApp({
     );
   }
 
-  const showHeroAmount = Boolean(order && !isDemotedAmountState);
   const showConfirmedGuide = Boolean(state.visual === "CONFIRMED" && display.confirmed_guide);
   const hasPaymentContent = Boolean(
     showHeroAmount || showConfirmedGuide || showQrBlock,
@@ -2195,7 +2184,7 @@ export function CheckoutApp({
                         </div>
                       </div>
                     )}
-                    {!canPay && !isDemotedAmountState && (
+                    {!canPay && showHeroAmount && (
                       <div className="checkout-showcase-amount-hero">
                         <span className="checkout-showcase-amount-label">{amountLabel}</span>
                         <span className="checkout-showcase-amount-value tabular-nums">
