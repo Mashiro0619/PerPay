@@ -25,7 +25,7 @@ function copyWithExecCommand(amountText: string): boolean {
   }
 }
 
-export async function copyCheckoutAmount(amountText: string): Promise<boolean> {
+export async function copyCheckoutAmount(amountText: string, current: () => boolean): Promise<boolean> {
   try {
     if (navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(amountText);
@@ -34,7 +34,7 @@ export async function copyCheckoutAmount(amountText: string): Promise<boolean> {
   } catch {
     // Fall back to execCommand when async Clipboard API rejects (e.g. lost focus during app switch).
   }
-  return copyWithExecCommand(amountText);
+  return current() && copyWithExecCommand(amountText);
 }
 
 export function navigateToAlipayScheme(url: string): void {

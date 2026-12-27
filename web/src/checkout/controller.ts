@@ -395,6 +395,11 @@ export function createCheckoutController(initial: CheckoutInitial) {
       await (pending?.done ?? refresh());
       return state;
     },
+    currentPayment() {
+      return !state.reviewing && !unavailable() && canCheckNow()
+        ? state.order?.payment_instructions
+        : null;
+    },
     canAutoReturn() {
       return !pending && state.initialized && !unavailable() &&
         !state.revalidatingAfterRestore && state.visual === "CONFIRMED" && !state.message;

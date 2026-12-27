@@ -225,8 +225,12 @@ export function CheckoutApp({
       !isPreview && typeof navigator !== "undefined" && isAlipaySchemeBlockedBrowser(navigator.userAgent),
     ),
     [launchHint, setLaunchHint] = useState(""),
-    [copyToast, setCopyToast] = useState(""),
-    [copiedField, setCopiedField] = useState<"amount" | "orderNo" | null>(null),
+    [copyResult, setCopyResult] = useState<{
+      field: "amount" | "orderNo";
+      copied: boolean;
+      value: string;
+      message: string;
+    } | null>(null),
     [autoReturnLeft, setAutoReturnLeft] = useState<number | null>(null),
     [autoReturnCancelled, setAutoReturnCancelled] = useState(false),
     [manualLocale, setManualLocale] = useState<ResolvedCheckoutLocale | null>(null);
@@ -237,9 +241,8 @@ export function CheckoutApp({
     returnLink = useRef<HTMLAnchorElement>(null),
     heading = useRef<HTMLHeadingElement>(null),
     wasExpanded = useRef(false),
-    mounted = useRef(true),
     launchToken = useRef(0),
-    copyToastTimer = useRef<number | null>(null);
+    copyToken = useRef(0);
 
   function openQrDialog(trigger: HTMLButtonElement | null) {
     if (isPreview && previewInteractive) return;
@@ -430,29 +433,31 @@ export function CheckoutApp({
     };
   }
 
-  function showCopyToast(message: string, field: "amount" | "orderNo" | null = null) {
-    if (!mounted.current || isPreview) return;
-    download.clearMessage();
-    setCopyToast(message);
-    setCopiedField(field);
-    if (copyToastTimer.current !== null) window.clearTimeout(copyToastTimer.current);
-    copyToastTimer.current = window.setTimeout(() => {
-      copyToastTimer.current = null;
-      if (mounted.current) {
-        setCopyToast("");
-        setCopiedField(null);
-      }
-    }, 2400);
+  async function copyField(field: "amount" | "orderNo" | "launch", amount = cents) {
+    if (isPreview) return false;
+    const token = ++copyToken.current;
+    const value = field === "orderNo" ? order?.merchant_order_no : (amount / 100).toFixed(2);
+    const launch = launchToken.current;
+    const current = () => {
+      if (token !== copyToken.current || document.hidden) return false;
+      if (field === "orderNo") return controller.getSnapshot().order?.merchant_order_no === value;
+      return launch === launchToken.current && controller.currentPayment()?.payable_amount_cents === amount;
+    };
+    if (!value || !current()) return false;
+    const copied = await copyCheckoutAmount(value, current);
+    if (!current()) return false;
+    if (field !== "launch") {
+      download.clearMessage();
+      const message = field === "amount" ? messages.copyAmountSuccess(formattedAmount) : messages.copyOrderNoSuccess;
+      setCopyResult({ field, copied, value, message: copied ? message : messages.copyUnsupported });
+    }
+    return copied;
   }
-  async function handleCopyValue(
-    value: string,
-    successMessage: string,
-    field: "amount" | "orderNo",
-  ) {
-    if (isPreview) return;
-    const copied = await copyCheckoutAmount(value);
-    showCopyToast(copied ? successMessage : messages.copyUnsupported, copied ? field : null);
-  }
+
+  useEffect(() => () => {
+    copyToken.current++;
+    launchToken.current++;
+  }, []);
 
   useEffect(() => {
     if (!canPay) {
@@ -469,26 +474,16 @@ export function CheckoutApp({
     wasExpanded.current = showQrBlock && expanded;
   }, [canPay, expanded, paymentPaused, qrFailed, showQrBlock]);
   useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-      launchToken.current += 1;
-      if (copyToastTimer.current !== null) {
-        window.clearTimeout(copyToastTimer.current);
-        copyToastTimer.current = null;
-      }
-    };
-  }, []);
-  useEffect(() => {
     if (state.feedback) {
       setLaunchHint("");
-      setCopyToast("");
+      copyToken.current++;
+      setCopyResult(null);
       download.clearMessage();
     }
   }, [state.feedback, download.clearMessage]);
   useEffect(() => {
     if (!launchHint) return;
-    setCopyToast("");
+    setCopyResult(null);
     download.clearMessage();
     const timer = window.setTimeout(() => {
       setLaunchHint("");
@@ -508,7 +503,10 @@ export function CheckoutApp({
     setQrRetry(0);
   }, [initial.qrUrl]);
   useEffect(() => {
-    if (download.message) setCopyToast("");
+    if (download.message) {
+      copyToken.current++;
+      setCopyResult(null);
+    }
   }, [download.message]);
   useEffect(() => {
     document.documentElement.lang = locale;
@@ -702,93 +700,80 @@ export function CheckoutApp({
     </div>
   );
 
-  const exactPayableText = (cents / 100).toFixed(2);
-  function beginAlipayLaunch(event?: MouseEvent<HTMLAnchorElement>) {
-    setLaunchAttempted(true);
-    const token = ++launchToken.current;
-    if (isAlipaySchemeBlockedBrowser(navigator.userAgent)) {
-      event?.preventDefault();
-      void copyCheckoutAmount(exactPayableText);
-      setLaunchHint(messages.alipayLaunch.wechatBlocked);
-      return null;
-    }
-    // Start copying inside the click, even when the URL needs a fresh status.
-    return { token, copyPromise: copyCheckoutAmount(exactPayableText) };
-  }
-
-  function handleDirectAlipayLaunch(event: MouseEvent<HTMLAnchorElement>) {
-    if (isPreview || state.unavailable) {
-      event.preventDefault();
+  const copyValue = copyResult?.field === "orderNo"
+    ? order?.merchant_order_no
+    : canPay ? (cents / 100).toFixed(2) : null;
+  const displayedCopy = copyResult?.value === copyValue ? copyResult : null;
+  const copiedField = displayedCopy?.copied ? displayedCopy.field : null;
+  const toast = expanded ? "" : displayedCopy?.message ?? download.message;
+  useEffect(() => {
+    if (!copyResult) return;
+    if (!displayedCopy) {
+      setCopyResult(null);
       return;
     }
-    setLaunchingAlipay(false);
-    const launch = beginAlipayLaunch(event);
-    if (!launch) return;
-    setLaunchHint(messages.alipayLaunch.launching(formattedAmount));
-    void launch.copyPromise.then((copied) => {
-      if (copied && launchToken.current === launch.token) {
-        setLaunchHint(messages.alipayLaunch.launchingCopied(formattedAmount));
-      }
-    });
-  }
+    const timer = window.setTimeout(() => setCopyResult(null), 2400);
+    return () => window.clearTimeout(timer);
+  }, [copyResult, displayedCopy]);
 
-  async function handleDeferredAlipayLaunch() {
-    if (isPreview || launchingAlipay || !canLaunchAlipay || state.unavailable || !initial.apiUrl) return;
-    const launch = beginAlipayLaunch();
-    if (!launch) return;
-    const { token, copyPromise } = launch;
+  async function launchAlipay(event?: MouseEvent<HTMLAnchorElement>) {
+    const payment = !isPreview && canLaunchAlipay && controller.currentPayment();
+    if (
+      !payment ||
+      payment.payable_amount_cents !== cents ||
+      payment.collection_code_payload !== payable?.collection_code_payload
+    ) {
+      event?.preventDefault();
+      return;
+    }
+    if (!event && launchingAlipay) return;
+    const token = ++launchToken.current;
+    setLaunchAttempted(true);
+    // Both paths need the clipboard request inside the user gesture.
+    const copying = copyField("launch");
+    const hint = messages.alipayLaunch;
+    if (isAlipaySchemeBlockedBrowser(navigator.userAgent)) {
+      event?.preventDefault();
+      setLaunchHint(hint.wechatBlocked);
+      return;
+    }
+    if (event) {
+      // The browser follows the validated link directly.
+      setLaunchingAlipay(false);
+      setLaunchHint(hint.launching(formattedAmount));
+      if (await copying && launchToken.current === token) {
+        setLaunchHint(hint.launchingCopied(formattedAmount));
+      }
+      return;
+    }
+
     setLaunchingAlipay(true);
     try {
-      const latestSnapshot = await controller.ensureLatest();
+      await controller.ensureLatest();
       if (launchToken.current !== token) return;
-      const latest = latestSnapshot.order;
+      const latest = controller.currentPayment();
+      if (!latest) return;
+      const payload = latest.collection_code_payload;
+      const url = payload && alipayQrLaunchUrl(payload);
+      if (!url) {
+        setLaunchHint(hint.unsupported);
+        return;
+      }
+      const amount = latest.payable_amount_cents;
+      const copied = await (amount === cents ? copying : copyField("launch", amount));
+      // A slow clipboard may span another poll, a pause or local expiry.
+      const current = controller.currentPayment();
       if (
-        latestSnapshot.visual !== "UNPAID" ||
-        latestSnapshot.suspended ||
-        latestSnapshot.unavailable ||
-        !latestSnapshot.qrAvailable ||
-        !latest ||
-        latest.checkout.status !== "OPEN" ||
-        latest.payment.status !== "UNPAID"
-      ) {
-        setLaunchHint("");
-        return;
-      }
-      const instructions = latest.payment_instructions;
-      const payload = instructions?.collection_code_payload;
-      const url = payload ? alipayQrLaunchUrl(payload) : null;
-      if (!url || !instructions) {
-        const refreshFailed =
-          Boolean(latestSnapshot.message) || latestSnapshot.retryAt > Date.now();
-        setLaunchHint(
-          refreshFailed
-            ? messages.alipayLaunch.unavailable
-            : messages.alipayLaunch.unsupported,
-        );
-        return;
-      }
-      const latestCents = instructions.payable_amount_cents;
-      const latestExact = (latestCents / 100).toFixed(2);
-      const copied =
-        latestExact === exactPayableText
-          ? await copyPromise
-          : await copyCheckoutAmount(latestExact);
-      if (launchToken.current !== token) return;
-      const latestFormatted = checkoutMoney(latestCents);
-      setLaunchHint(
-        copied
-          ? messages.alipayLaunch.launchingCopied(latestFormatted)
-          : messages.alipayLaunch.launching(latestFormatted),
-      );
+        launchToken.current !== token ||
+        current?.payable_amount_cents !== amount ||
+        current.collection_code_payload !== payload
+      ) return;
+      const formatted = checkoutMoney(amount);
+      setLaunchHint(copied ? hint.launchingCopied(formatted) : hint.launching(formatted));
       navigateToAlipayScheme(url);
     } catch {
-      if (launchToken.current === token) {
-        const current = controller.getSnapshot();
-        if (current.visual === "UNPAID" && !current.suspended && !current.unavailable && current.qrAvailable) {
-          setLaunchHint(messages.alipayLaunch.unavailable);
-        } else {
-          setLaunchHint("");
-        }
+      if (launchToken.current === token && controller.currentPayment()) {
+        setLaunchHint(hint.unavailable);
       }
     } finally {
       if (launchToken.current === token) setLaunchingAlipay(false);
@@ -955,7 +940,7 @@ export function CheckoutApp({
                         "checkout-query-action checkout-primary-btn checkout-alipay-launch h-auto min-h-9 w-full rounded-lg py-1.5 text-sm font-medium",
                     })}
                     data-alipay-launch
-                    onClick={handleDirectAlipayLaunch}
+                    onClick={(event) => void launchAlipay(event)}
                   >
                     <ExternalLink aria-hidden="true" data-icon="inline-start" />
                     {messages.actions.openAlipay}
@@ -968,7 +953,7 @@ export function CheckoutApp({
                     disabled={launchingAlipay || state.unavailable}
                     aria-busy={launchingAlipay || undefined}
                     data-alipay-launch
-                    onClick={() => void handleDeferredAlipayLaunch()}
+                    onClick={() => void launchAlipay()}
                   >
                     {launchingAlipay ? (
                       <Spinner aria-hidden="true" data-icon="inline-start" />
@@ -1431,13 +1416,7 @@ export function CheckoutApp({
               data-checkout-money-digits={amountIntegerDigits}
               aria-label={messages.copyAmountAria(formattedAmount)}
               title={messages.copyAmountTitle}
-              onClick={() =>
-                void handleCopyValue(
-                  exactPayableText,
-                  messages.copyAmountSuccess(formattedAmount),
-                  "amount",
-                )
-              }
+              onClick={() => void copyField("amount")}
             >
               <span aria-hidden="true" className="w-[0.56em] shrink-0" />
               {renderCheckoutAmount(formattedAmount)}
@@ -1815,13 +1794,7 @@ export function CheckoutApp({
                   data-merchant-order-no
                   aria-label={messages.copyOrderNoAria(order.merchant_order_no)}
                   title={messages.copyOrderNoTitle}
-                  onClick={() =>
-                    void handleCopyValue(
-                      order.merchant_order_no,
-                      messages.copyOrderNoSuccess,
-                      "orderNo",
-                    )
-                  }
+                  onClick={() => void copyField("orderNo")}
                 >
                   <span className="min-w-0 font-mono text-balance">{order.merchant_order_no}</span>
                   {copiedField === "orderNo" ? (
@@ -2290,15 +2263,15 @@ export function CheckoutApp({
       </main>
       <p
         role="status"
-        data-qr-toast={(!expanded && Boolean(copyToast || download.message)) || undefined}
+        data-qr-toast={Boolean(toast) || undefined}
         data-qr-toast-live
         className={
-          !expanded && (copyToast || download.message)
+          toast
             ? "checkout-qr-toast rounded-full border border-border bg-popover px-3.5 py-2 text-center text-xs font-medium text-popover-foreground shadow-lg"
             : "sr-only"
         }
       >
-        {!expanded ? copyToast || download.message : ""}
+        {toast}
       </p>
     </div>
   );

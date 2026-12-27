@@ -1557,6 +1557,48 @@ describe("mobile one-click Alipay launch", () => {
     }
   });
 
+  it("blocks a direct launch after expiry between clock ticks", () => {
+    const value = initial();
+    value.checkout!.payment_instructions!.collection_code_payload = "https://qr.alipay.com/fkx12345";
+    render(createElement(CheckoutApp, { initial: value }));
+    const link = screen.getByRole("link", { name: "打开支付宝" });
+    vi.setSystemTime(epoch + 60000);
+    expect(fireEvent.click(link)).toBe(false);
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("checks the payment code after a slow clipboard write (changed=%s)", async (changed) => {
+    const navigate = vi.spyOn(alipayLaunch, "navigateToAlipayScheme").mockImplementation(() => {});
+    let finishCopy!: () => void;
+    const writeText = () => new Promise<void>((resolve) => { finishCopy = resolve; });
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const order = initial().checkout!;
+    const pending = pendingFetch();
+    try {
+      render(createElement(CheckoutApp, { initial: initial({ alipayLaunchAvailable: true }) }));
+      fireEvent.click(screen.getByRole("button", { name: "打开支付宝" }));
+      await act(async () => {
+        order.payment_instructions!.collection_code_payload = "https://qr.alipay.com/fkx12345";
+        pending.finish(response(order));
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2500);
+        if (changed) order.payment_instructions!.collection_code_payload = "https://qr.alipay.com/fkx67890";
+        pending.finish(response(order));
+      });
+      expect(navigate).not.toHaveBeenCalled();
+      await act(async () => finishCopy());
+      if (changed) {
+        expect(navigate).not.toHaveBeenCalled();
+      } else {
+        expect(navigate).toHaveBeenCalledOnce();
+        expect(navigate).toHaveBeenCalledWith(expect.stringContaining("fkx12345"));
+      }
+    } finally {
+      navigate.mockRestore();
+    }
+  });
+
   it("omits the Alipay launch control when alipayLaunchAvailable is false or after order confirmation", () => {
     render(createElement(CheckoutApp, { initial: initial({ alipayLaunchAvailable: false }) }));
     expect(screen.queryByRole("button", { name: "打开支付宝" })).not.toBeInTheDocument();
@@ -1689,6 +1731,21 @@ describe("checkout zero-noise UX upgrades", () => {
       await vi.advanceTimersByTimeAsync(2500);
     });
     expect(container.querySelector("[data-qr-toast]")).toBeNull();
+  });
+
+  it("keeps the latest copy result when an older clipboard operation finishes late", async () => {
+    let finishFirst!: () => void;
+    const writeText = vi.fn(async () => {}).mockImplementationOnce(
+      () => new Promise<void>((resolve) => { finishFirst = resolve; }),
+    );
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const { container } = render(createElement(CheckoutApp, { initial: initial() }));
+    fireEvent.click(container.querySelector("[data-payable-amount]")!);
+    await act(async () => {
+      fireEvent.click(container.querySelector("[data-merchant-order-no]")!);
+    });
+    await act(async () => finishFirst());
+    expect(container.querySelector("[data-qr-toast]")).toHaveTextContent("已复制商家订单号");
   });
 
   it("switches countdown badge to urgent warning under 60 seconds without replacing the badge node", async () => {
