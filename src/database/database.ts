@@ -40,6 +40,7 @@ import { epayRequestFingerprint, EMPTY_WEBHOOK_BODY_FINGERPRINT } from "../notif
 import type { WebhookTargetFormat } from "../notifications/model.ts";
 import { countAlipayAccountDomainViolations } from "../alipay-accounts/integrity.ts";
 import {
+  type LedgerConflictType,
   conflictFingerprint,
   ledgerConflictOperationEvidence,
   ledgerConflictOperationFingerprint,
@@ -1259,6 +1260,54 @@ function countOrderDomainViolations(connection: DatabaseSync): number {
   return violations;
 }
 
+// Resolve both directions of the relationship. Every rejected observation
+// needs a matching conflict, and each conflict must have authentic evidence.
+// json_each counts duplicate keys that parsing the object in JS would hide.
+//
+// Restrict the window to affected requests. Take the immediately preceding
+// observation even if the request alternates between two pages repeatedly.
+const PAGE_VARIANTS = `variants AS MATERIALIZED (
+  SELECT conflict.conflict_id, conflict.raw_page_id, conflict.provider_account_key,
+         page.ingest_run_id, page.request_fingerprint,
+         prior.raw_page_id AS existing_raw_page_id,
+         json_extract(conflict.details_json, '$.ingest_segment_id') AS ingest_segment_id,
+         json_extract(conflict.details_json, '$.previous_observation_sequence') AS previous_sequence
+    FROM ledger_conflicts AS conflict
+    JOIN provider_raw_pages AS page ON page.raw_page_id = conflict.raw_page_id
+     AND page.provider_account_key = conflict.provider_account_key
+     AND page.response_fingerprint = conflict.incoming_semantic_fingerprint
+    JOIN provider_raw_pages AS prior
+      ON prior.raw_page_id = json_extract(conflict.details_json, '$.existing_raw_page_id')
+     AND prior.provider_account_key = page.provider_account_key
+     AND prior.request_fingerprint = page.request_fingerprint
+     AND prior.response_fingerprint = conflict.existing_semantic_fingerprint
+   WHERE conflict.conflict_type = 'RAW_PAGE_VARIANT'
+     AND json_type(conflict.details_json, '$.request_fingerprint') = 'text'
+     AND json_extract(conflict.details_json, '$.request_fingerprint') = page.request_fingerprint
+     AND json_type(conflict.details_json, '$.ingest_segment_id') = 'text'
+     AND json_type(conflict.details_json, '$.existing_raw_page_id') = 'text'
+     AND json_type(conflict.details_json, '$.incoming_raw_page_id') = 'text'
+     AND json_extract(conflict.details_json, '$.incoming_raw_page_id') = page.raw_page_id
+     AND (SELECT COUNT(*) FROM json_each(conflict.details_json)) =
+         CASE WHEN json_type(conflict.details_json, '$.previous_observation_sequence') IS NULL THEN 4
+              WHEN json_type(conflict.details_json, '$.previous_observation_sequence') = 'integer' THEN 5 END
+), history AS MATERIALIZED (
+  SELECT observation.observation_sequence, observation.ingest_segment_id,
+         observation.ingest_run_id, observation.raw_page_id,
+         observation.disposition, observation.transition_enforced,
+         LAG(observation.observation_sequence) OVER request AS previous_sequence,
+         LAG(page.raw_page_id) OVER request AS previous_page_id
+    FROM ingest_run_page_observations AS observation
+    JOIN provider_raw_pages AS page ON page.raw_page_id = observation.raw_page_id
+   WHERE (page.provider_account_key, page.request_fingerprint) IN (
+           SELECT provider_account_key, request_fingerprint FROM variants
+         )
+  WINDOW request AS (
+    PARTITION BY page.provider_account_key, page.request_fingerprint
+    ORDER BY observation.observation_sequence
+  )
+)`;
+
 function countLedgerDomainViolations(connection: DatabaseSync): number {
   if (
     !tableExists(connection, "ingest_runs") ||
@@ -1273,8 +1322,10 @@ function countLedgerDomainViolations(connection: DatabaseSync): number {
   ) {
     return 0;
   }
-  const row = connection.prepare(
-    `SELECT COUNT(*) AS violations
+  return readViolationCount(
+    connection,
+    `WITH ${PAGE_VARIANTS}
+     SELECT COUNT(*) AS violations
        FROM (
          SELECT page.raw_page_id AS subject
            FROM provider_raw_pages AS page
@@ -1319,48 +1370,14 @@ function countLedgerDomainViolations(connection: DatabaseSync): number {
               OR (observation.disposition = 'REJECTED_VARIANT' AND (
                     NOT EXISTS (
                       SELECT 1
-                        FROM ledger_conflicts AS variant_conflict
-                        JOIN provider_raw_pages AS previous_page
-                          ON previous_page.raw_page_id =
-                             json_extract(
-                               variant_conflict.details_json,
-                               '$.existing_raw_page_id'
-                             )
-                        JOIN ingest_run_page_observations AS previous_observation
-                          ON previous_observation.raw_page_id = previous_page.raw_page_id
-                         AND previous_observation.observation_sequence =
-                             json_extract(
-                               variant_conflict.details_json,
-                               '$.previous_observation_sequence'
-                             )
-                       WHERE variant_conflict.provider_account_key = run.provider_account_key
-                         AND variant_conflict.raw_page_id = page.raw_page_id
-                         AND variant_conflict.conflict_type = 'RAW_PAGE_VARIANT'
-                         AND variant_conflict.incoming_semantic_fingerprint = page.response_fingerprint
-                         AND variant_conflict.existing_semantic_fingerprint =
-                             previous_page.response_fingerprint
-                         AND previous_page.provider_account_key = page.provider_account_key
-                         AND previous_page.request_fingerprint = page.request_fingerprint
-                         AND previous_observation.observation_sequence = (
-                           SELECT MAX(earlier_observation.observation_sequence)
-                             FROM ingest_run_page_observations AS earlier_observation
-                             JOIN provider_raw_pages AS earlier_page
-                               ON earlier_page.raw_page_id = earlier_observation.raw_page_id
-                            WHERE earlier_page.provider_account_key = page.provider_account_key
-                              AND earlier_page.request_fingerprint = page.request_fingerprint
-                              AND earlier_observation.observation_sequence <
-                                  observation.observation_sequence
-                         )
-                         AND (SELECT COUNT(*)
-                                FROM json_each(variant_conflict.details_json)) = 5
-                         AND json_type(variant_conflict.details_json, '$.request_fingerprint') = 'text'
-                         AND json_extract(variant_conflict.details_json, '$.request_fingerprint') = page.request_fingerprint
-                         AND json_type(variant_conflict.details_json, '$.ingest_segment_id') = 'text'
-                         AND json_extract(variant_conflict.details_json, '$.ingest_segment_id') = segment.ingest_segment_id
-                         AND json_type(variant_conflict.details_json, '$.previous_observation_sequence') = 'integer'
-                         AND json_type(variant_conflict.details_json, '$.existing_raw_page_id') = 'text'
-                         AND json_type(variant_conflict.details_json, '$.incoming_raw_page_id') = 'text'
-                         AND json_extract(variant_conflict.details_json, '$.incoming_raw_page_id') = page.raw_page_id
+                        FROM history AS current
+                        JOIN variants AS variant
+                          ON variant.raw_page_id = current.raw_page_id
+                         AND variant.ingest_segment_id = current.ingest_segment_id
+                         AND variant.previous_sequence = current.previous_sequence
+                         AND variant.existing_raw_page_id = current.previous_page_id
+                       WHERE current.observation_sequence = observation.observation_sequence
+                         AND variant.provider_account_key = run.provider_account_key
                     ) OR
                     NOT EXISTS (
                       SELECT 1
@@ -1414,11 +1431,9 @@ function countLedgerDomainViolations(connection: DatabaseSync): number {
            ) AS ordered
           WHERE ordered.transition_enforced NOT IN (0, 1)
              OR (ordered.transition_enforced = 0 AND ordered.disposition != 'PROCESSED')
-             OR (ordered.transition_enforced = 0 AND EXISTS (
-                   SELECT 1
-                     FROM ingest_run_page_observations AS earlier
-                    WHERE earlier.transition_enforced = 1
-                      AND earlier.observation_sequence < ordered.observation_sequence
+             OR (ordered.transition_enforced = 0 AND ordered.observation_sequence > (
+                   SELECT MIN(observation_sequence) FROM ingest_run_page_observations
+                    WHERE transition_enforced = 1
                 ))
              OR (ordered.transition_enforced = 1 AND (
                    (ordered.previous_response_fingerprint IS NULL AND
@@ -1672,12 +1687,8 @@ function countLedgerDomainViolations(connection: DatabaseSync): number {
                 length(state.last_error_code) NOT BETWEEN 1 AND 128 OR
                 instr(state.last_error_code, char(0)) != 0
        )`,
-  ).get() as { violations: bigint | number };
-  const violations = Number(row.violations);
-  if (!Number.isSafeInteger(violations) || violations < 0) {
-    throw new Error("ledger domain integrity violation count is invalid");
-  }
-  return violations;
+    "ledger",
+  );
 }
 
 function reconfirmedOrderResolutionSql(exception: "exception", operation: "resolution"): string {
@@ -2641,6 +2652,147 @@ function countOrderCryptographicDomainViolations(connection: DatabaseSync): numb
   return violations;
 }
 
+function countPageVariantViolations(connection: DatabaseSync): number {
+  let violations = 0;
+  // Keep all conflicts on the left. A missing page, segment, or observation
+  // must produce a finding even if no evidence can be reconstructed.
+  const variants = connection.prepare(`
+    WITH ${PAGE_VARIANTS}
+    SELECT conflict.conflict_fingerprint, conflict.existing_semantic_fingerprint,
+           conflict.incoming_semantic_fingerprint, variant.request_fingerprint,
+           variant.ingest_segment_id, variant.existing_raw_page_id, variant.raw_page_id,
+           variant.previous_sequence, current.observation_sequence,
+           current.previous_page_id, current.transition_enforced, current.disposition,
+           current.ingest_run_id AS observation_run_id,
+           variant.ingest_run_id AS page_run_id, segment.ingest_run_id AS segment_run_id
+      FROM ledger_conflicts AS conflict
+      LEFT JOIN variants AS variant ON variant.conflict_id = conflict.conflict_id
+      LEFT JOIN ingest_segments AS segment ON segment.ingest_segment_id = variant.ingest_segment_id
+      LEFT JOIN history AS current
+        ON current.raw_page_id = variant.raw_page_id
+       AND current.ingest_segment_id = segment.ingest_segment_id
+       AND (variant.previous_sequence IS NULL OR (
+             current.disposition = 'REJECTED_VARIANT' AND
+             current.previous_sequence = variant.previous_sequence
+           ))
+     WHERE conflict.conflict_type = 'RAW_PAGE_VARIANT'`);
+  for (const row of variants.iterate() as Iterable<{
+    conflict_fingerprint: string;
+    existing_semantic_fingerprint: string | null;
+    incoming_semantic_fingerprint: string | null;
+    request_fingerprint: string | null;
+    ingest_segment_id: string | null;
+    existing_raw_page_id: string | null;
+    raw_page_id: string | null;
+    previous_sequence: bigint | number | null;
+    observation_sequence: bigint | number | null;
+    previous_page_id: string | null;
+    transition_enforced: bigint | number | null;
+    disposition: string | null;
+    observation_run_id: string | null;
+    page_run_id: string | null;
+    segment_run_id: string | null;
+  }>) {
+    const previous = row.existing_semantic_fingerprint;
+    const incoming = row.incoming_semantic_fingerprint;
+    if (
+      row.raw_page_id === null || row.request_fingerprint === null || row.ingest_segment_id === null ||
+      row.existing_raw_page_id === null || row.existing_raw_page_id === row.raw_page_id ||
+      previous === null || incoming === null || previous === incoming ||
+      row.observation_sequence === null || row.observation_run_id !== row.segment_run_id
+    ) {
+      violations++;
+      continue;
+    }
+    if (row.previous_sequence === null) {
+      // Legacy four-field evidence predates enforced observation transitions.
+      if (row.segment_run_id !== row.page_run_id || row.disposition !== "PROCESSED" ||
+          Number(row.transition_enforced) !== 0 ||
+          conflictFingerprint(["RAW_PAGE_VARIANT", row.request_fingerprint, previous, incoming]) !== row.conflict_fingerprint) {
+        violations++;
+      }
+      continue;
+    }
+    const previousObservationSequence = Number(row.previous_sequence);
+    const sequence = Number(row.observation_sequence);
+    if (
+      !Number.isSafeInteger(previousObservationSequence) || previousObservationSequence < 1 ||
+      !Number.isSafeInteger(sequence) || sequence <= previousObservationSequence ||
+      row.previous_page_id !== row.existing_raw_page_id || Number(row.transition_enforced) !== 1 ||
+      pageVariantConflictFingerprint({
+        requestFingerprint: row.request_fingerprint,
+        ingestSegmentId: row.ingest_segment_id,
+        previousObservationSequence,
+        existingRawPageId: row.existing_raw_page_id,
+        existingResponseFingerprint: previous,
+        incomingRawPageId: row.raw_page_id,
+        incomingResponseFingerprint: incoming,
+      }) !== row.conflict_fingerprint
+    ) violations++;
+  }
+  return violations;
+}
+
+function countEventConflictViolations(connection: DatabaseSync): number {
+  const events = connection.prepare(`
+    SELECT conflict.conflict_type, conflict.raw_page_id, conflict.raw_event_id,
+           conflict.external_event_id, conflict.existing_semantic_fingerprint,
+           conflict.incoming_semantic_fingerprint, conflict.conflict_fingerprint,
+           raw.payload_fingerprint, raw.ordinal,
+           json_type(conflict.details_json, '$.existing_occurred_at_precision_milliseconds') AS existing_type,
+           json_extract(conflict.details_json, '$.existing_occurred_at_precision_milliseconds') AS existing_precision,
+           json_type(conflict.details_json, '$.incoming_occurred_at_precision_milliseconds') AS incoming_type,
+           json_extract(conflict.details_json, '$.incoming_occurred_at_precision_milliseconds') AS incoming_precision
+      FROM ledger_conflicts AS conflict
+      LEFT JOIN provider_raw_events AS raw ON raw.raw_event_id = conflict.raw_event_id
+     WHERE conflict.conflict_type != 'RAW_PAGE_VARIANT'`);
+  let violations = 0;
+  for (const row of events.iterate() as Iterable<{
+    conflict_type: LedgerConflictType;
+    raw_page_id: string | null;
+    raw_event_id: string | null;
+    external_event_id: string | null;
+    existing_semantic_fingerprint: string | null;
+    incoming_semantic_fingerprint: string | null;
+    conflict_fingerprint: string;
+    payload_fingerprint: string | null;
+    ordinal: bigint | number | null;
+    existing_type: string | null;
+    incoming_type: string | null;
+    existing_precision: unknown;
+    incoming_precision: unknown;
+  }>) {
+    if (row.conflict_type !== "DUPLICATE_EXTERNAL_ID") {
+      const ordinal = Number(row.ordinal);
+      if (row.raw_page_id === null || row.raw_event_id === null || row.payload_fingerprint === null ||
+          !Number.isSafeInteger(ordinal) || ordinal < 0 ||
+          conflictFingerprint([row.conflict_type, row.payload_fingerprint, row.raw_page_id, ordinal]) !== row.conflict_fingerprint) {
+        violations++;
+      }
+      continue;
+    }
+    const previous = row.existing_semantic_fingerprint;
+    const incoming = row.incoming_semantic_fingerprint;
+    if (row.external_event_id === null || previous === null || incoming === null) {
+      violations++;
+      continue;
+    }
+    const parts: (string | number)[] = [row.conflict_type, row.external_event_id, previous, incoming];
+    if (row.existing_type !== null || row.incoming_type !== null) {
+      const existingPrecision = Number(row.existing_precision);
+      const incomingPrecision = Number(row.incoming_precision);
+      if (row.existing_type !== "integer" || row.incoming_type !== "integer" ||
+          !isTimestampPrecision(existingPrecision) || !isTimestampPrecision(incomingPrecision)) {
+        violations++;
+        continue;
+      }
+      parts.push(existingPrecision, incomingPrecision);
+    }
+    if (conflictFingerprint(parts) !== row.conflict_fingerprint) violations++;
+  }
+  return violations;
+}
+
 function countLedgerCryptographicDomainViolations(connection: DatabaseSync): number {
   let violations = 0;
   if (tableExists(connection, "provider_account_bindings")) {
@@ -2715,300 +2867,7 @@ function countLedgerCryptographicDomainViolations(connection: DatabaseSync): num
       violations += 1;
     }
   }
-  for (const row of connection
-    .prepare(
-      `SELECT conflict.conflict_type, conflict.provider_account_key,
-              conflict.raw_page_id, conflict.raw_event_id,
-              conflict.external_event_id, conflict.existing_semantic_fingerprint,
-              conflict.incoming_semantic_fingerprint, conflict.conflict_fingerprint,
-              page.request_fingerprint AS incoming_request_fingerprint,
-              page.response_fingerprint AS incoming_response_fingerprint,
-              page.provider_account_key AS incoming_provider_account_key,
-              page.ingest_run_id AS incoming_ingest_run_id,
-              raw.payload_fingerprint, raw.ordinal,
-              (SELECT COUNT(*) FROM json_each(conflict.details_json)) AS details_count,
-              json_type(conflict.details_json, '$.request_fingerprint')
-                AS detail_request_fingerprint_type,
-              json_extract(conflict.details_json, '$.request_fingerprint')
-                AS detail_request_fingerprint,
-              json_type(conflict.details_json, '$.ingest_segment_id')
-                AS detail_ingest_segment_id_type,
-              json_extract(conflict.details_json, '$.ingest_segment_id')
-                AS detail_ingest_segment_id,
-              json_type(
-                conflict.details_json,
-                '$.previous_observation_sequence'
-              ) AS detail_previous_observation_sequence_type,
-              json_extract(
-                conflict.details_json,
-                '$.previous_observation_sequence'
-              ) AS detail_previous_observation_sequence,
-              json_type(conflict.details_json, '$.existing_raw_page_id')
-                AS detail_existing_raw_page_id_type,
-              json_extract(conflict.details_json, '$.existing_raw_page_id')
-                AS detail_existing_raw_page_id,
-              json_type(conflict.details_json, '$.incoming_raw_page_id')
-                AS detail_incoming_raw_page_id_type,
-              json_extract(conflict.details_json, '$.incoming_raw_page_id')
-                AS detail_incoming_raw_page_id,
-              json_type(
-                conflict.details_json,
-                '$.existing_occurred_at_precision_milliseconds'
-              ) AS detail_existing_precision_type,
-              json_extract(
-                conflict.details_json,
-                '$.existing_occurred_at_precision_milliseconds'
-              ) AS detail_existing_precision,
-              json_type(
-                conflict.details_json,
-                '$.incoming_occurred_at_precision_milliseconds'
-              ) AS detail_incoming_precision_type,
-              json_extract(
-                conflict.details_json,
-                '$.incoming_occurred_at_precision_milliseconds'
-              ) AS detail_incoming_precision,
-              detail_segment.ingest_run_id AS detail_segment_run_id,
-              existing_page.provider_account_key AS existing_provider_account_key,
-              existing_page.request_fingerprint AS existing_request_fingerprint,
-              existing_page.response_fingerprint AS existing_response_fingerprint,
-              previous_observation.raw_page_id AS previous_observation_raw_page_id,
-              incoming_observation.raw_page_id AS incoming_observation_raw_page_id,
-              incoming_observation.ingest_run_id AS incoming_observation_run_id,
-              incoming_observation.observation_sequence AS incoming_observation_sequence,
-              incoming_observation.disposition AS incoming_observation_disposition,
-              incoming_observation.transition_enforced AS incoming_transition_enforced,
-              (
-                SELECT MAX(earlier_observation.observation_sequence)
-                  FROM ingest_run_page_observations AS earlier_observation
-                  JOIN provider_raw_pages AS earlier_page
-                    ON earlier_page.raw_page_id = earlier_observation.raw_page_id
-                 WHERE earlier_page.provider_account_key = page.provider_account_key
-                   AND earlier_page.request_fingerprint = page.request_fingerprint
-                   AND earlier_observation.observation_sequence <
-                       incoming_observation.observation_sequence
-              ) AS expected_previous_observation_sequence
-         FROM ledger_conflicts AS conflict
-         LEFT JOIN provider_raw_pages AS page ON page.raw_page_id = conflict.raw_page_id
-         LEFT JOIN provider_raw_events AS raw ON raw.raw_event_id = conflict.raw_event_id
-         LEFT JOIN ingest_segments AS detail_segment
-           ON detail_segment.ingest_segment_id =
-              json_extract(conflict.details_json, '$.ingest_segment_id')
-         LEFT JOIN provider_raw_pages AS existing_page
-           ON existing_page.raw_page_id =
-              json_extract(conflict.details_json, '$.existing_raw_page_id')
-         LEFT JOIN ingest_run_page_observations AS incoming_observation
-            ON incoming_observation.raw_page_id = page.raw_page_id
-           AND incoming_observation.ingest_segment_id = detail_segment.ingest_segment_id
-           AND (
-             json_type(conflict.details_json, '$.previous_observation_sequence') IS NULL OR
-             (
-               incoming_observation.disposition = 'REJECTED_VARIANT' AND
-               (
-                 SELECT MAX(earlier_observation.observation_sequence)
-                   FROM ingest_run_page_observations AS earlier_observation
-                   JOIN provider_raw_pages AS earlier_page
-                     ON earlier_page.raw_page_id = earlier_observation.raw_page_id
-                  WHERE earlier_page.provider_account_key = page.provider_account_key
-                    AND earlier_page.request_fingerprint = page.request_fingerprint
-                    AND earlier_observation.observation_sequence <
-                        incoming_observation.observation_sequence
-               ) = json_extract(conflict.details_json, '$.previous_observation_sequence')
-             )
-           )
-         LEFT JOIN ingest_run_page_observations AS previous_observation
-           ON previous_observation.observation_sequence =
-              json_extract(conflict.details_json, '$.previous_observation_sequence')`,
-    )
-    .iterate() as Iterable<{
-      conflict_type:
-        | "RAW_PAGE_VARIANT"
-        | "DUPLICATE_EXTERNAL_ID"
-        | "MISSING_EXTERNAL_ID"
-        | "INVALID_AMOUNT"
-        | "INVALID_TIMESTAMP"
-        | "INVALID_DIRECTION"
-        | "INVALID_SHAPE";
-      provider_account_key: string;
-      raw_page_id: string | null;
-      raw_event_id: string | null;
-      external_event_id: string | null;
-      existing_semantic_fingerprint: string | null;
-      incoming_semantic_fingerprint: string | null;
-      conflict_fingerprint: string;
-      incoming_request_fingerprint: string | null;
-      incoming_response_fingerprint: string | null;
-      incoming_provider_account_key: string | null;
-      incoming_ingest_run_id: string | null;
-      payload_fingerprint: string | null;
-      ordinal: bigint | number | null;
-      details_count: bigint | number;
-      detail_request_fingerprint_type: string | null;
-      detail_request_fingerprint: string | null;
-      detail_ingest_segment_id_type: string | null;
-      detail_ingest_segment_id: string | null;
-      detail_previous_observation_sequence_type: string | null;
-      detail_previous_observation_sequence: bigint | number | null;
-      detail_existing_raw_page_id_type: string | null;
-      detail_existing_raw_page_id: string | null;
-      detail_incoming_raw_page_id_type: string | null;
-      detail_incoming_raw_page_id: string | null;
-      detail_existing_precision_type: string | null;
-      detail_existing_precision: bigint | number | null;
-      detail_incoming_precision_type: string | null;
-      detail_incoming_precision: bigint | number | null;
-      detail_segment_run_id: string | null;
-      existing_provider_account_key: string | null;
-      existing_request_fingerprint: string | null;
-      existing_response_fingerprint: string | null;
-      previous_observation_raw_page_id: string | null;
-      incoming_observation_raw_page_id: string | null;
-      incoming_observation_run_id: string | null;
-      incoming_observation_sequence: bigint | number | null;
-      incoming_observation_disposition: string | null;
-      incoming_transition_enforced: bigint | number | null;
-      expected_previous_observation_sequence: bigint | number | null;
-    }>) {
-      try {
-        let parts: readonly unknown[];
-        if (row.conflict_type === "RAW_PAGE_VARIANT") {
-          const detailsCount = Number(row.details_count);
-          if (
-            !Number.isSafeInteger(detailsCount) ||
-            row.raw_page_id === null ||
-            row.incoming_observation_raw_page_id === null ||
-            row.detail_request_fingerprint_type !== "text" ||
-            row.detail_ingest_segment_id_type !== "text" ||
-            row.detail_existing_raw_page_id_type !== "text" ||
-            row.detail_incoming_raw_page_id_type !== "text" ||
-            row.detail_request_fingerprint === null ||
-            row.detail_ingest_segment_id === null ||
-            row.detail_existing_raw_page_id === null ||
-            row.detail_incoming_raw_page_id === null ||
-            row.detail_existing_raw_page_id === row.detail_incoming_raw_page_id ||
-            row.detail_incoming_raw_page_id !== row.raw_page_id ||
-            row.incoming_request_fingerprint !== row.detail_request_fingerprint ||
-            row.existing_request_fingerprint !== row.detail_request_fingerprint ||
-            row.incoming_provider_account_key !== row.provider_account_key ||
-            row.existing_provider_account_key !== row.provider_account_key ||
-            row.existing_semantic_fingerprint === null ||
-            row.incoming_semantic_fingerprint === null ||
-            row.existing_response_fingerprint !== row.existing_semantic_fingerprint ||
-            row.incoming_response_fingerprint !== row.incoming_semantic_fingerprint ||
-            row.existing_semantic_fingerprint === row.incoming_semantic_fingerprint
-          ) {
-            throw new Error("raw page variant conflict evidence is incomplete");
-          }
-          if (row.detail_previous_observation_sequence_type === null) {
-            if (
-              detailsCount !== 4 ||
-              row.detail_segment_run_id !== row.incoming_ingest_run_id ||
-              row.incoming_observation_run_id !== row.detail_segment_run_id ||
-              row.incoming_observation_disposition !== "PROCESSED" ||
-              Number(row.incoming_transition_enforced) !== 0
-            ) {
-              throw new Error("legacy raw page variant evidence is invalid");
-            }
-            parts = [
-              row.conflict_type,
-              row.detail_request_fingerprint,
-              row.existing_semantic_fingerprint,
-              row.incoming_semantic_fingerprint,
-            ];
-          } else {
-            const previousObservationSequence = Number(
-              row.detail_previous_observation_sequence,
-            );
-            const incomingObservationSequence = Number(row.incoming_observation_sequence);
-            if (
-              detailsCount !== 5 ||
-              row.detail_previous_observation_sequence_type !== "integer" ||
-              !Number.isSafeInteger(previousObservationSequence) ||
-              previousObservationSequence < 1 ||
-              !Number.isSafeInteger(incomingObservationSequence) ||
-              incomingObservationSequence <= previousObservationSequence ||
-              Number(row.expected_previous_observation_sequence) !==
-                previousObservationSequence ||
-              row.incoming_observation_run_id !== row.detail_segment_run_id ||
-              row.previous_observation_raw_page_id !== row.detail_existing_raw_page_id ||
-              row.incoming_observation_disposition !== "REJECTED_VARIANT" ||
-              Number(row.incoming_transition_enforced) !== 1
-            ) {
-              throw new Error("raw page variant sequence evidence is invalid");
-            }
-            if (pageVariantConflictFingerprint({
-              requestFingerprint: row.detail_request_fingerprint,
-              ingestSegmentId: row.detail_ingest_segment_id,
-              previousObservationSequence,
-              existingRawPageId: row.detail_existing_raw_page_id,
-              existingResponseFingerprint: row.existing_semantic_fingerprint,
-              incomingRawPageId: row.detail_incoming_raw_page_id,
-              incomingResponseFingerprint: row.incoming_semantic_fingerprint,
-            }) !== row.conflict_fingerprint) {
-              violations += 1;
-            }
-            continue;
-          }
-        } else if (row.conflict_type === "DUPLICATE_EXTERNAL_ID") {
-          if (
-            row.external_event_id === null ||
-            row.existing_semantic_fingerprint === null ||
-            row.incoming_semantic_fingerprint === null
-          ) {
-            throw new Error("duplicate external ID conflict evidence is incomplete");
-          }
-          if (
-            row.detail_existing_precision_type === null &&
-            row.detail_incoming_precision_type === null
-          ) {
-            parts = [
-              row.conflict_type,
-              row.external_event_id,
-              row.existing_semantic_fingerprint,
-              row.incoming_semantic_fingerprint,
-            ];
-          } else {
-            const existingPrecision = Number(row.detail_existing_precision);
-            const incomingPrecision = Number(row.detail_incoming_precision);
-            if (
-              row.detail_existing_precision_type !== "integer" ||
-              row.detail_incoming_precision_type !== "integer" ||
-              ![1, 10, 100, 1_000].includes(existingPrecision) ||
-              ![1, 10, 100, 1_000].includes(incomingPrecision)
-            ) {
-              throw new Error("duplicate external ID precision evidence is invalid");
-            }
-            parts = [
-              row.conflict_type,
-              row.external_event_id,
-              row.existing_semantic_fingerprint,
-              row.incoming_semantic_fingerprint,
-              existingPrecision,
-              incomingPrecision,
-            ];
-          }
-        } else {
-          const ordinal = Number(row.ordinal);
-          if (
-            row.raw_page_id === null ||
-            row.raw_event_id === null ||
-            row.payload_fingerprint === null ||
-            !Number.isSafeInteger(ordinal) ||
-            ordinal < 0
-          ) {
-            throw new Error("normalization conflict evidence is incomplete");
-          }
-          parts = [
-            row.conflict_type,
-            row.payload_fingerprint,
-            row.raw_page_id,
-            ordinal,
-          ];
-        }
-        if (conflictFingerprint(parts) !== row.conflict_fingerprint) violations += 1;
-    } catch {
-      violations += 1;
-    }
-  }
+  violations += countPageVariantViolations(connection) + countEventConflictViolations(connection);
   for (const row of connection.prepare(
     `SELECT operation.conflict_operation_id, operation.operation_key,
             operation.conflict_id, operation.request_fingerprint,
@@ -3031,15 +2890,7 @@ function countLedgerCryptographicDomainViolations(connection: DatabaseSync): num
     actor_id: string | null;
     reason: string;
     created_at: bigint | number;
-    conflict_type:
-      | "RAW_PAGE_VARIANT"
-      | "DUPLICATE_EXTERNAL_ID"
-      | "MISSING_EXTERNAL_ID"
-      | "INVALID_AMOUNT"
-      | "INVALID_TIMESTAMP"
-      | "INVALID_DIRECTION"
-      | "INVALID_SHAPE"
-      | null;
+    conflict_type: LedgerConflictType | null;
     status: "OPEN" | "RESOLVED" | "IGNORED" | null;
     resolution_json: string | null;
     resolution_operation_id: string | null;
@@ -3055,7 +2906,6 @@ function countLedgerCryptographicDomainViolations(connection: DatabaseSync): num
         reason: row.reason,
       });
       const requestJson = JSON.stringify(ledgerConflictOperationEvidence(request));
-      JSON.parse(row.request_json);
       const fingerprint = ledgerConflictOperationFingerprint(request);
       const operationKey = row.actor_type === "SYSTEM"
         ? `system:confirm_variant:${row.conflict_id}`
@@ -3146,7 +2996,7 @@ function countLedgerCryptographicDomainViolations(connection: DatabaseSync): num
     if (
       !Number.isSafeInteger(occurredAt) ||
       occurredAt < 0 ||
-      ![1, 10, 100, 1_000].includes(occurredAtPrecisionMilliseconds) ||
+      !isTimestampPrecision(occurredAtPrecisionMilliseconds) ||
       !Number.isSafeInteger(occurredAt + occurredAtPrecisionMilliseconds) ||
       !Number.isSafeInteger(amountCents) ||
       amountCents < 1
@@ -3164,7 +3014,7 @@ function countLedgerCryptographicDomainViolations(connection: DatabaseSync): num
     const expected = semanticFingerprint({
       externalEventId: row.external_event_id,
       occurredAt,
-      occurredAtPrecisionMilliseconds: occurredAtPrecisionMilliseconds as 1 | 10 | 100 | 1_000,
+      occurredAtPrecisionMilliseconds,
       amountCents,
       direction: row.direction,
       currency: row.currency,
@@ -3568,12 +3418,16 @@ function nullableIntegritySafeInteger(value: unknown, label: string): number | n
   return value === null ? null : integritySafeInteger(value, label);
 }
 
+function isTimestampPrecision(value: number): value is 1 | 10 | 100 | 1_000 {
+  return value === 1 || value === 10 || value === 100 || value === 1_000;
+}
+
 function integrityTimestampPrecision(
   value: unknown,
   label: string,
 ): 1 | 10 | 100 | 1_000 {
   const precision = integritySafeInteger(value, label);
-  if (precision !== 1 && precision !== 10 && precision !== 100 && precision !== 1_000) {
+  if (!isTimestampPrecision(precision)) {
     throw new Error(`${label} is invalid`);
   }
   return precision;

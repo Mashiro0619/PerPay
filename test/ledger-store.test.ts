@@ -9,6 +9,7 @@ import { describe, it } from "node:test";
 import { AppDatabase } from "../src/database/database.ts";
 import type { AccountLogDetail } from "../src/infrastructure/alipay/types.ts";
 import {
+  conflictFingerprint,
   pageVariantConflictFingerprint,
   payloadFingerprint,
   requestFingerprint,
@@ -1325,6 +1326,52 @@ describe("LedgerStore segment ingestion", () => {
       assert.equal(integrity.schema, "ok");
       assert.equal(integrity.foreignKeyViolations, 0);
       assert.ok(integrity.domainViolations >= 2);
+      assert.equal(integrity.ok, false);
+    });
+  });
+
+  it("accepts four-field legacy page variants but rejects duplicate evidence keys", async () => {
+    await withLedgerStore(async ({ database, store }) => {
+      for (const [index, body] of ['{"v":1}', '{"v":2}', '{"v":2}'].entries()) {
+        const now = STARTED_AT + index * 2_000;
+        const run = store.startIngestRun({ ...WINDOW, pageSize: 1, now });
+        recordOnlyLeaf(store, run.ingestRunId, page(1, 0, false, []), body, now + 1_000);
+      }
+      const [variant] = store.conflictPage("primary", "ALL", null, 1).conflicts;
+      assert.ok(variant);
+      const fingerprint = conflictFingerprint([
+        "RAW_PAGE_VARIANT", variant.details.request_fingerprint,
+        variant.existingSemanticFingerprint, variant.incomingSemanticFingerprint,
+      ]);
+      // Older databases retained only the processed observation and had no sequence in the evidence.
+      database.write((connection) => {
+        const triggers = connection.prepare(`SELECT name, sql FROM sqlite_schema WHERE name IN (
+          'ingest_run_page_observations_no_delete', 'ingest_run_page_observations_no_update',
+          'ledger_conflicts_evidence_immutable'
+        )`).all();
+        for (const trigger of triggers) connection.exec(`DROP TRIGGER ${trigger.name}`);
+        connection.exec(`DELETE FROM ingest_run_page_observations WHERE disposition = 'REJECTED_VARIANT';
+          UPDATE ingest_run_page_observations SET transition_enforced = 0, observation_attempt = 1`);
+        connection.prepare(`UPDATE ledger_conflicts
+          SET details_json = json_remove(details_json, '$.previous_observation_sequence'),
+              conflict_fingerprint = ?`).run(fingerprint);
+        for (const trigger of triggers) connection.exec(String(trigger.sql));
+      });
+      assert.equal(database.integrityCheck().ok, true);
+      database.write((connection) => {
+        const trigger = connection.prepare(
+          "SELECT sql FROM sqlite_schema WHERE name = 'ledger_conflicts_evidence_immutable'",
+        ).get();
+        assert.ok(trigger);
+        connection.exec("DROP TRIGGER ledger_conflicts_evidence_immutable");
+        connection.exec(`UPDATE ledger_conflicts SET details_json =
+          '{"request_fingerprint":' || json_quote(json_extract(details_json, '$.request_fingerprint'))
+          || ',' || substr(details_json, 2)`);
+        connection.exec(String(trigger.sql));
+      });
+      const integrity = database.integrityCheck();
+      assert.equal(integrity.schema, "ok");
+      assert.equal(integrity.domainViolations, 1);
       assert.equal(integrity.ok, false);
     });
   });
