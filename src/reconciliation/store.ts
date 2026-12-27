@@ -1,3 +1,4 @@
+import { encodeEvidence } from "../infrastructure/evidence.ts";
 import { assertSiteOrder, assertSiteLedger } from "../sites/admin-scope.ts";
 import { readManualCandidates, type ManualCandidateQuery, type ManualCandidatePage } from "./manual-candidates.ts";
 import {
@@ -40,7 +41,6 @@ import {
   MAX_LATE_PAYMENT_ATTRIBUTION_MILLISECONDS,
   RECONCILIATION_RULE_VERSION,
   candidateEvidence,
-  candidateFingerprint,
   financialExceptionDetailsFingerprint,
   financialOperationEvidence,
   financialExceptionFingerprint,
@@ -1484,7 +1484,7 @@ function ensureCandidate(
     slotOccupiedFrom: toSafeInteger(fact.occupied_from, "slot occupied time"),
     slotReleasedAt: nullableSafeInteger(fact.released_at, "slot release time"),
   };
-  const evidence = candidateEvidence(fingerprintInput);
+  const evidence = encodeEvidence(candidateEvidence(fingerprintInput));
   const candidateId = randomUUID();
   const inserted = addCandidate(connection).run(
     candidateId,
@@ -1492,8 +1492,8 @@ function ensureCandidate(
     fact.order_id,
     fact.slot_id,
     RECONCILIATION_RULE_VERSION,
-    JSON.stringify(evidence),
-    candidateFingerprint(fingerprintInput),
+    evidence.json,
+    evidence.fingerprint,
     now,
     now,
   );
@@ -1784,11 +1784,12 @@ const readOperationByKey = readByKey(`${OPERATION_COLUMNS} WHERE operation_key =
 const auditAmount = statementFor("SELECT amount_cents FROM ledger_entries WHERE ledger_entry_id = ?");
 
 function insertFinancialOperation(connection: DatabaseSync, input: OperationRequest): FinancialOperation {
+  const request = encodeEvidence(financialOperationEvidence(input));
   const inserted = addOperation(connection).run(
     input.financialOperationId,
     input.operationKey,
-    financialOperationFingerprint(input),
-    JSON.stringify(financialOperationEvidence(input)),
+    request.fingerprint,
+    request.json,
     input.operationType,
     input.actorType,
     input.actorId,

@@ -1,3 +1,4 @@
+import { encodeEvidence } from "../infrastructure/evidence.ts";
 import { normalizeListQuery, CONFLICT_SORT_FIELDS, type ConflictSort, type ListQuery } from "../shared/list-query.ts";
 import { listKeyset, listSearch } from "../database/list-query.ts";
 import { randomUUID } from "node:crypto";
@@ -898,16 +899,10 @@ export class LedgerStore {
       actorId: input.actorId,
       reason: input.reason,
     });
-    const fingerprint = ledgerConflictOperationFingerprint(request);
     return this.#database.write((connection) => {
       const replay = readConflictOperation(connection, input.conflictOperationId);
       if (replay !== null) {
-        assertConflictOperationReplay(
-          replay,
-          `admin:${input.conflictOperationId}`,
-          request,
-          fingerprint,
-        );
+        assertConflictOperationReplay(replay, `admin:${input.conflictOperationId}`, request);
         return Object.freeze({
           operation: replay,
           conflict: requireConflict(connection, replay.conflictId),
@@ -1928,8 +1923,8 @@ function insertConflictOperation(
     readonly now: number;
   },
 ): LedgerConflictOperation {
-  const requestJson = JSON.stringify(ledgerConflictOperationEvidence(input.request));
-  if (Buffer.byteLength(requestJson, "utf8") > 8192) {
+  const { json, fingerprint } = encodeEvidence(ledgerConflictOperationEvidence(input.request));
+  if (Buffer.byteLength(json, "utf8") > 8192) {
     throw new RangeError("ledger conflict operation request exceeds the persistence limit");
   }
   const inserted = connection
@@ -1943,8 +1938,8 @@ function insertConflictOperation(
       input.conflictOperationId,
       input.operationKey,
       input.request.conflictId,
-      ledgerConflictOperationFingerprint(input.request),
-      requestJson,
+      fingerprint,
+      json,
       input.request.action,
       input.request.actorType,
       input.request.actorId,
@@ -1960,11 +1955,10 @@ function assertConflictOperationReplay(
   existing: LedgerConflictOperation,
   operationKey: string,
   request: LedgerConflictOperationRequest,
-  requestFingerprint: string,
 ): void {
   if (
     existing.operationKey !== operationKey ||
-    existing.requestFingerprint !== requestFingerprint ||
+    existing.requestFingerprint !== ledgerConflictOperationFingerprint(request) ||
     existing.conflictId !== request.conflictId ||
     existing.action !== request.action ||
     existing.actorType !== request.actorType ||

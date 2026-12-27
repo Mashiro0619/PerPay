@@ -1,3 +1,4 @@
+import { encodeEvidence } from "../infrastructure/evidence.ts";
 import { createHash } from "node:crypto";
 
 import { z } from "zod";
@@ -185,7 +186,7 @@ export function candidateEvidence(input: CandidateFingerprintInput): Readonly<Re
 }
 
 export function candidateFingerprint(input: CandidateFingerprintInput): string {
-  return sha256Json(candidateEvidence(input));
+  return encodeEvidence(candidateEvidence(input)).fingerprint;
 }
 
 export interface FinancialOperationFingerprintInput {
@@ -252,7 +253,7 @@ export function financialOperationEvidence(
 }
 
 export function financialOperationFingerprint(input: FinancialOperationFingerprintInput): string {
-  return sha256Json(financialOperationEvidence(input));
+  return encodeEvidence(financialOperationEvidence(input)).fingerprint;
 }
 
 export interface FinancialExceptionFingerprintInput {
@@ -265,7 +266,7 @@ export interface FinancialExceptionFingerprintInput {
 }
 
 export function financialExceptionFingerprint(input: FinancialExceptionFingerprintInput): string {
-  return sha256Json({
+  return encodeEvidence({
     schema: "perpay:financial-exception:v1",
     rule_version: RECONCILIATION_RULE_VERSION,
     provider_account_key: input.providerAccountKey,
@@ -274,7 +275,7 @@ export function financialExceptionFingerprint(input: FinancialExceptionFingerpri
     order_id: input.orderId,
     candidate_id: input.candidateId,
     context_key: input.contextKey,
-  });
+  }).fingerprint;
 }
 
 export function financialExceptionDetailsFingerprint(detailsJson: string): string {
@@ -287,10 +288,6 @@ export function financialExceptionResolutionFingerprint(resolutionJson: string):
 
 export function outboxPayloadFingerprint(payloadJson: string): string {
   return createHash("sha256").update(payloadJson, "utf8").digest("hex");
-}
-
-function sha256Json(value: Readonly<Record<string, unknown>>): string {
-  return createHash("sha256").update(JSON.stringify(value), "utf8").digest("hex");
 }
 
 function fingerprintFinancialExceptionJson(

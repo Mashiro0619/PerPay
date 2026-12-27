@@ -1,3 +1,4 @@
+import { encodeEvidence } from "../infrastructure/evidence.ts";
 import type { ListPosition } from "../shared/list-query.ts";
 import { createHash } from "node:crypto";
 
@@ -595,9 +596,8 @@ export function ledgerConflictOperationRequest(
 }
 
 export function ledgerConflictOperationEvidence(
-  input: LedgerConflictOperationRequest,
+  request: LedgerConflictOperationRequest,
 ): Readonly<Record<string, unknown>> {
-  const request = ledgerConflictOperationRequest(input);
   return Object.freeze({
     schema: "perpay:ledger-conflict-operation:v1",
     conflict_id: request.conflictId,
@@ -611,7 +611,7 @@ export function ledgerConflictOperationEvidence(
 export function ledgerConflictOperationFingerprint(
   input: LedgerConflictOperationRequest,
 ): string {
-  return sha256(JSON.stringify(ledgerConflictOperationEvidence(input)));
+  return encodeEvidence(ledgerConflictOperationEvidence(input)).fingerprint;
 }
 
 export interface PageVariantConflictEvidence {

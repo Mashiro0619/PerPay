@@ -1,3 +1,4 @@
+import { encodeEvidence } from "../infrastructure/evidence.ts";
 import { HealthProbeCache } from "../infrastructure/health-probe-cache.ts";
 import { prepareWebhookBodyV2 } from "../orders/native.ts";
 import { webhookBodyFingerprint } from "../notifications/model.ts";
@@ -43,8 +44,6 @@ import {
   type LedgerConflictType,
   conflictFingerprint,
   ledgerConflictOperationEvidence,
-  ledgerConflictOperationFingerprint,
-  ledgerConflictOperationRequest,
   normalizeProviderIdentity,
   pageVariantConflictFingerprint,
   parseOccurredAtWithPrecision,
@@ -73,18 +72,15 @@ import {
 } from "../notifications/model.ts";
 import {
   candidateEvidence,
-  candidateFingerprint,
   RECONCILIATION_RULE_VERSION,
   financialExceptionDetailsFingerprint,
   financialExceptionFingerprint,
   financialExceptionResolutionFingerprint,
   financialOperationEvidence,
-  financialOperationFingerprint,
   manualSettlementEvidence,
   outboxPayloadFingerprint,
   refundRecordEvidence,
   type FinancialExceptionType,
-  type FinancialOperationFingerprintInput,
   type FinancialOperationType,
 } from "../reconciliation/model.ts";
 import { APP_VERSION, DATABASE_COMPATIBILITY } from "../version.ts";
@@ -2898,15 +2894,13 @@ function countLedgerCryptographicDomainViolations(connection: DatabaseSync): num
     resolved_at: bigint | number | null;
   }>) {
     try {
-      const request = ledgerConflictOperationRequest({
+      const request = encodeEvidence(ledgerConflictOperationEvidence({
         conflictId: row.conflict_id,
         action: row.action,
         actorType: row.actor_type,
         actorId: row.actor_id,
         reason: row.reason,
-      });
-      const requestJson = JSON.stringify(ledgerConflictOperationEvidence(request));
-      const fingerprint = ledgerConflictOperationFingerprint(request);
+      }));
       const operationKey = row.actor_type === "SYSTEM"
         ? `system:confirm_variant:${row.conflict_id}`
         : `admin:${row.conflict_operation_id}`;
@@ -2923,13 +2917,13 @@ function countLedgerCryptographicDomainViolations(connection: DatabaseSync): num
           row.action === "ACKNOWLEDGE_ISOLATED" && row.actor_type === "ADMIN" &&
           row.actor_id !== null && row.status === "IGNORED");
       if (
-        row.request_json !== requestJson ||
-        row.request_fingerprint !== fingerprint ||
+        row.request_json !== request.json ||
+        row.request_fingerprint !== request.fingerprint ||
         row.operation_key !== operationKey ||
         !actionMatchesConflict ||
-        row.resolution_json !== requestJson ||
+        row.resolution_json !== request.json ||
         row.resolution_operation_id !== row.conflict_operation_id ||
-        row.resolution_fingerprint !== fingerprint ||
+        row.resolution_fingerprint !== request.fingerprint ||
         row.resolved_at === null ||
         Number(row.resolved_at) !== Number(row.created_at)
       ) {
@@ -3040,237 +3034,77 @@ function countReconciliationCryptographicDomainViolations(connection: DatabaseSy
   }
 
   let violations = 0;
-  for (const row of connection
-    .prepare(
-      `SELECT candidate.candidate_id, candidate.ledger_entry_id,
-              candidate.order_id, candidate.slot_id, candidate.rule_version,
-              candidate.evidence_json, candidate.candidate_fingerprint,
-              entry.provider_account_key, entry.semantic_fingerprint,
-              entry.occurred_at, entry.occurred_at_precision_ms, entry.amount_cents,
-              orders.collection_profile_id,
-              slot.generation, slot.occupied_from, slot.released_at
-         FROM match_candidates AS candidate
-         LEFT JOIN ledger_entries AS entry
-           ON entry.ledger_entry_id = candidate.ledger_entry_id
-         LEFT JOIN payment_orders AS orders
-           ON orders.order_id = candidate.order_id
-         LEFT JOIN amount_slots AS slot ON slot.slot_id = candidate.slot_id`,
-    )
-    .iterate() as Iterable<{
-      candidate_id: string;
-      ledger_entry_id: string;
-      order_id: string;
-      slot_id: string;
-      rule_version: bigint | number;
-      evidence_json: string;
-      candidate_fingerprint: string;
-      provider_account_key: string | null;
-      semantic_fingerprint: string | null;
-      occurred_at: bigint | number | null;
-      occurred_at_precision_ms: bigint | number | null;
-      amount_cents: bigint | number | null;
-      collection_profile_id: string | null;
-      generation: bigint | number | null;
-      occupied_from: bigint | number | null;
-      released_at: bigint | number | null;
-    }>) {
+  const candidates = connection.prepare(`
+    SELECT candidate.ledger_entry_id, candidate.order_id, candidate.slot_id, candidate.rule_version,
+           candidate.evidence_json, candidate.candidate_fingerprint,
+           entry.provider_account_key, entry.semantic_fingerprint,
+           entry.occurred_at, entry.occurred_at_precision_ms, entry.amount_cents,
+           orders.collection_profile_id, slot.generation, slot.occupied_from, slot.released_at
+      FROM match_candidates AS candidate
+      LEFT JOIN ledger_entries AS entry ON entry.ledger_entry_id = candidate.ledger_entry_id
+      LEFT JOIN payment_orders AS orders ON orders.order_id = candidate.order_id
+      LEFT JOIN amount_slots AS slot ON slot.slot_id = candidate.slot_id`);
+  for (const row of candidates.iterate()) {
     try {
       const evidence = parseIntegrityJsonObject(row.evidence_json);
-      const evidenceReleasedAt = nullableIntegritySafeInteger(
-        evidence.slot_released_at,
-        "candidate evidence release time",
-      );
-      const currentReleasedAt = nullableIntegritySafeInteger(
-        row.released_at,
-        "candidate slot release time",
-      );
-      if (
-        (currentReleasedAt === null && evidenceReleasedAt !== null) ||
-        (currentReleasedAt !== null && evidenceReleasedAt !== null && evidenceReleasedAt !== currentReleasedAt)
-      ) {
-        throw new Error("candidate release snapshot is invalid");
+      // A candidate may predate the release, but cannot name a different release.
+      const released = nullableIntegritySafeInteger(evidence.slot_released_at, "candidate evidence release time");
+      const current = nullableIntegritySafeInteger(row.released_at, "candidate slot release time");
+      if (released !== null && released !== current) {
+        violations++;
+        continue;
       }
-      const input = {
-        providerAccountKey: requireIntegrityString(row.provider_account_key, "candidate provider account"),
-        ledgerEntryId: row.ledger_entry_id,
-        ledgerSemanticFingerprint: requireIntegrityString(
-          row.semantic_fingerprint,
-          "candidate ledger fingerprint",
-        ),
+      const precision = integritySafeInteger(row.occurred_at_precision_ms, "candidate occurrence precision");
+      if (!isTimestampPrecision(precision)) {
+        violations++;
+        continue;
+      }
+      const expected = encodeEvidence(candidateEvidence({
+        providerAccountKey: requireIntegrityString(row.provider_account_key),
+        ledgerEntryId: requireIntegrityString(row.ledger_entry_id),
+        ledgerSemanticFingerprint: requireIntegrityString(row.semantic_fingerprint),
         occurredAt: integritySafeInteger(row.occurred_at, "candidate occurrence"),
-        occurredAtPrecisionMilliseconds: integrityTimestampPrecision(
-          row.occurred_at_precision_ms,
-          "candidate occurrence precision",
-        ),
+        occurredAtPrecisionMilliseconds: precision,
         amountCents: integritySafeInteger(row.amount_cents, "candidate amount"),
-        orderId: row.order_id,
-        collectionProfileId: requireIntegrityString(
-          row.collection_profile_id,
-          "candidate collection profile",
-        ),
-        slotId: row.slot_id,
+        orderId: requireIntegrityString(row.order_id),
+        collectionProfileId: requireIntegrityString(row.collection_profile_id),
+        slotId: requireIntegrityString(row.slot_id),
         slotGeneration: integritySafeInteger(row.generation, "candidate slot generation"),
         slotOccupiedFrom: integritySafeInteger(row.occupied_from, "candidate slot occupation"),
-        slotReleasedAt: evidenceReleasedAt,
-      };
-      const expectedJson = JSON.stringify(candidateEvidence(input));
-      if (
-        Number(row.rule_version) !== RECONCILIATION_RULE_VERSION ||
-        row.evidence_json !== expectedJson ||
-        row.candidate_fingerprint !== candidateFingerprint(input)
-      ) {
-        violations += 1;
+        slotReleasedAt: released,
+      }));
+      if (Number(row.rule_version) !== RECONCILIATION_RULE_VERSION ||
+          row.evidence_json !== expected.json || row.candidate_fingerprint !== expected.fingerprint) {
+        violations++;
       }
     } catch {
-      violations += 1;
+      violations++;
     }
   }
 
-  for (const row of connection
-    .prepare(
-      `SELECT details_json, details_fingerprint,
-              resolution_json, resolution_fingerprint
-         FROM financial_exceptions`,
-    )
-    .iterate() as Iterable<{
-      details_json: string;
-      details_fingerprint: string | null;
-      resolution_json: string | null;
-      resolution_fingerprint: string | null;
-    }>) {
-    if (
-      row.details_fingerprint === null ||
-      row.details_fingerprint !== financialExceptionDetailsFingerprint(row.details_json)
-    ) violations += 1;
-    if (
-      (row.resolution_json === null) !== (row.resolution_fingerprint === null) ||
-      (
-        row.resolution_json !== null &&
-        row.resolution_fingerprint !==
-          financialExceptionResolutionFingerprint(row.resolution_json)
-      )
-    ) violations += 1;
-  }
-
-  for (const row of connection
-    .prepare(
-      `SELECT payment_match.evidence_json, operation.financial_operation_id,
-              operation.actor_id, operation.reason
-         FROM payment_matches AS payment_match
-         LEFT JOIN financial_operations AS operation
-           ON operation.financial_operation_id = payment_match.created_by_operation_id
-        WHERE payment_match.evidence_type = 'MANUAL'`,
-    )
-    .iterate() as Iterable<{
-      evidence_json: string;
-      financial_operation_id: string | null;
-      actor_id: string | null;
-      reason: string | null;
-    }>) {
-    try {
-      const expected = JSON.stringify(manualSettlementEvidence({
-        financialOperationId: requireIntegrityString(
-          row.financial_operation_id,
-          "manual settlement operation",
-        ),
-        actorId: requireIntegrityString(row.actor_id, "manual settlement actor"),
-        reason: nullableIntegrityString(row.reason, "manual settlement reason"),
-      }));
-      if (row.evidence_json !== expected) violations += 1;
-    } catch {
-      violations += 1;
+  const exceptions = connection.prepare(`
+    SELECT provider_account_key, exception_type, ledger_entry_id, order_id, candidate_id,
+           context_key, exception_fingerprint, details_json, details_fingerprint,
+           resolution_json, resolution_fingerprint
+      FROM financial_exceptions`);
+  for (const row of exceptions.iterate() as Iterable<{
+    provider_account_key: string;
+    exception_type: FinancialExceptionType;
+    ledger_entry_id: string | null;
+    order_id: string | null;
+    candidate_id: string | null;
+    context_key: string;
+    exception_fingerprint: string;
+    details_json: string;
+    details_fingerprint: string | null;
+    resolution_json: string | null;
+    resolution_fingerprint: string | null;
+  }>) {
+    if (row.details_fingerprint === null || row.details_fingerprint !== financialExceptionDetailsFingerprint(row.details_json)) {
+      violations++;
     }
-  }
-
-  for (const row of connection
-    .prepare(
-      `SELECT refund.evidence_json, operation.financial_operation_id,
-              operation.actor_id, operation.reason
-         FROM refund_records AS refund
-         LEFT JOIN financial_operations AS operation
-           ON operation.financial_operation_id = refund.financial_operation_id`,
-    )
-    .iterate() as Iterable<{
-      evidence_json: string;
-      financial_operation_id: string | null;
-      actor_id: string | null;
-      reason: string | null;
-    }>) {
-    try {
-      const expected = JSON.stringify(refundRecordEvidence({
-        financialOperationId: requireIntegrityString(row.financial_operation_id, "refund operation"),
-        actorId: requireIntegrityString(row.actor_id, "refund actor"),
-        reason: requireIntegrityString(row.reason, "refund reason"),
-      }));
-      if (row.evidence_json !== expected) violations += 1;
-    } catch {
-      violations += 1;
-    }
-  }
-
-  for (const row of connection
-    .prepare(
-      `SELECT financial_operation_id, request_fingerprint, request_json,
-              operation_type, actor_type, actor_id, order_id, ledger_entry_id,
-              reverses_operation_id, reason
-         FROM financial_operations`,
-    )
-    .iterate() as Iterable<{
-      financial_operation_id: string;
-      request_fingerprint: string;
-      request_json: string;
-      operation_type: FinancialOperationType;
-      actor_type: "SYSTEM" | "ADMIN";
-      actor_id: string | null;
-      order_id: string | null;
-      ledger_entry_id: string | null;
-      reverses_operation_id: string | null;
-      reason: string | null;
-    }>) {
-    try {
-      const evidence = parseIntegrityJsonObject(row.request_json);
-      const candidateId = nullableIntegrityString(evidence.candidate_id, "operation candidate ID");
-      const paymentMatchId = nullableIntegrityString(
-        evidence.payment_match_id,
-        "operation payment match ID",
-      );
-      const input: FinancialOperationFingerprintInput = {
-        operationType: row.operation_type,
-        actorType: row.actor_type,
-        actorId: row.actor_id,
-        orderId: row.order_id,
-        ledgerEntryId: row.ledger_entry_id,
-        candidateId,
-        paymentMatchId,
-        reversesOperationId: row.reverses_operation_id,
-        reason: row.reason,
-      };
-      if (
-        row.request_json !== JSON.stringify(financialOperationEvidence(input)) ||
-        row.request_fingerprint !== financialOperationFingerprint(input)
-      ) {
-        violations += 1;
-      }
-    } catch {
-      violations += 1;
-    }
-  }
-
-  for (const row of connection
-    .prepare(
-      `SELECT provider_account_key, exception_type, ledger_entry_id,
-              order_id, candidate_id, context_key, exception_fingerprint
-         FROM financial_exceptions`,
-    )
-    .iterate() as Iterable<{
-      provider_account_key: string;
-      exception_type: FinancialExceptionType;
-      ledger_entry_id: string | null;
-      order_id: string | null;
-      candidate_id: string | null;
-      context_key: string;
-      exception_fingerprint: string;
-    }>) {
+    const resolution = row.resolution_json === null ? null : financialExceptionResolutionFingerprint(row.resolution_json);
+    if (row.resolution_fingerprint !== resolution) violations++;
     if (row.exception_fingerprint !== financialExceptionFingerprint({
       providerAccountKey: row.provider_account_key,
       exceptionType: row.exception_type,
@@ -3278,8 +3112,67 @@ function countReconciliationCryptographicDomainViolations(connection: DatabaseSy
       orderId: row.order_id,
       candidateId: row.candidate_id,
       contextKey: row.context_key,
-    })) {
-      violations += 1;
+    })) violations++;
+  }
+
+  const records = connection.prepare(`
+    SELECT record.kind, record.evidence_json, operation.financial_operation_id,
+           operation.actor_id, operation.reason
+      FROM (
+        SELECT 'MANUAL' AS kind, evidence_json, created_by_operation_id AS operation_id
+          FROM payment_matches WHERE evidence_type = 'MANUAL'
+        UNION ALL
+        SELECT 'REFUND', evidence_json, financial_operation_id FROM refund_records
+      ) AS record
+      LEFT JOIN financial_operations AS operation ON operation.financial_operation_id = record.operation_id`);
+  for (const row of records.iterate()) {
+    try {
+      const operation = {
+        financialOperationId: requireIntegrityString(row.financial_operation_id),
+        actorId: requireIntegrityString(row.actor_id),
+      };
+      const expected = row.kind === "MANUAL"
+        ? manualSettlementEvidence({ ...operation, reason: nullableIntegrityString(row.reason) })
+        : refundRecordEvidence({ ...operation, reason: requireIntegrityString(row.reason) });
+      if (row.evidence_json !== JSON.stringify(expected)) violations++;
+    } catch {
+      violations++;
+    }
+  }
+
+  const operations = connection.prepare(`
+    SELECT request_fingerprint, request_json, operation_type, actor_type, actor_id,
+           order_id, ledger_entry_id, reverses_operation_id, reason
+      FROM financial_operations`);
+  for (const row of operations.iterate() as Iterable<{
+    request_fingerprint: string;
+    request_json: string;
+    operation_type: FinancialOperationType;
+    actor_type: "SYSTEM" | "ADMIN";
+    actor_id: string | null;
+    order_id: string | null;
+    ledger_entry_id: string | null;
+    reverses_operation_id: string | null;
+    reason: string | null;
+  }>) {
+    try {
+      const evidence = parseIntegrityJsonObject(row.request_json);
+      const expected = encodeEvidence(financialOperationEvidence({
+        operationType: row.operation_type,
+        actorType: row.actor_type,
+        actorId: row.actor_id,
+        orderId: row.order_id,
+        ledgerEntryId: row.ledger_entry_id,
+        candidateId: nullableIntegrityString(evidence.candidate_id),
+        paymentMatchId: nullableIntegrityString(evidence.payment_match_id),
+        reversesOperationId: row.reverses_operation_id,
+        reason: row.reason,
+      }));
+      if (row.request_json !== expected.json || row.request_fingerprint !== expected.fingerprint) {
+        violations++;
+      }
+    } catch {
+      violations++;
     }
   }
 
@@ -3397,8 +3290,8 @@ function countWebhookCryptographicDomainViolations(connection: DatabaseSync): nu
   return violations;
 }
 
-function parseIntegrityJsonObject(value: string): Readonly<Record<string, unknown>> {
-  const parsed: unknown = JSON.parse(value);
+function parseIntegrityJsonObject(value: unknown): Readonly<Record<string, unknown>> {
+  const parsed: unknown = JSON.parse(requireIntegrityString(value));
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error("integrity evidence is not an object");
   }
@@ -3422,24 +3315,13 @@ function isTimestampPrecision(value: number): value is 1 | 10 | 100 | 1_000 {
   return value === 1 || value === 10 || value === 100 || value === 1_000;
 }
 
-function integrityTimestampPrecision(
-  value: unknown,
-  label: string,
-): 1 | 10 | 100 | 1_000 {
-  const precision = integritySafeInteger(value, label);
-  if (!isTimestampPrecision(precision)) {
-    throw new Error(`${label} is invalid`);
-  }
-  return precision;
-}
-
-function requireIntegrityString(value: unknown, label: string): string {
-  if (typeof value !== "string" || value.length === 0) throw new Error(`${label} is invalid`);
+function requireIntegrityString(value: unknown): string {
+  if (typeof value !== "string" || value.length === 0) throw new Error("invalid evidence string");
   return value;
 }
 
-function nullableIntegrityString(value: unknown, label: string): string | null {
-  return value === null ? null : requireIntegrityString(value, label);
+function nullableIntegrityString(value: unknown): string | null {
+  return value === null ? null : requireIntegrityString(value);
 }
 
 interface CheckoutTokenKeyRow {
