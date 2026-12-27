@@ -17,3 +17,8 @@ export function openIntegrityDatabase(path: string, options: DatabaseSyncOptions
     throw error;
   }
 }
+
+export function tableExists(database: DatabaseSync, name: string): boolean {
+  const row = database.prepare("SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = ?").get(name);
+  return Number(row?.present) === 1;
+}

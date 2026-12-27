@@ -22,8 +22,7 @@ import {
   restoreOperationalBackup,
   type RestoreOperationalBackupResult,
 } from "../database/maintenance.ts";
-import { assertDatabaseIntegrity } from "../database/database.ts";
-import { openIntegrityDatabase } from "../database/connection.ts";
+import { inspectStoredBackup, LegacyBackupError } from "./inspection.ts";
 import {
   ensurePrivateDirectory,
   hardenExistingPrivateDirectory,
@@ -39,9 +38,7 @@ import {
 export { LOCAL_BACKUP_NAME_PATTERN, parseBackupFilenameTimestamp, RESTORE_SAFETY_BACKUP_SUFFIX };
 
 const UNINITIALIZED_BACKUP = "selected backup has no administrator";
-class LegacyBackupError extends Error {}
 const MAXIMUM_BACKUPS = 4_096;
-const SQLITE_TIMEOUT_MILLISECONDS = 5_000;
 const TEMPORARY_BACKUP_PATTERN = new RegExp(
   `^\\.(?:backup|creating)-${BACKUP_UUID_PATTERN}\\.tmp(?:-(?:wal|shm)|-journal)?$`,
   "u",
@@ -522,72 +519,7 @@ function inspectLocalBackupWithIdentity(
   assertNoSqliteSidecars(path);
   const identity = inspectOrdinaryFile(path, "backup");
   const sha256 = sha256File(path);
-  const database = openIntegrityDatabase(path, {
-    readOnly: true,
-    enableForeignKeyConstraints: true,
-    timeout: SQLITE_TIMEOUT_MILLISECONDS,
-    readBigInts: true,
-    defensive: true,
-  });
-  let schemaVersion: number;
-  let instanceId: string;
-  let initialized: boolean;
-  try {
-    const journal = database.prepare("PRAGMA journal_mode").get() as
-      | { journal_mode: string }
-      | undefined;
-    if (journal?.journal_mode.toLowerCase() !== "delete") {
-      throw new Error("backup must use self-contained DELETE journal mode");
-    }
-    const quick = database.prepare("PRAGMA quick_check").get() as { quick_check: string } | undefined;
-    if (
-      quick?.quick_check === "ok" &&
-      database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'").get() !== undefined
-    ) {
-      const quickSchema = database.prepare("SELECT max(version) AS version FROM schema_migrations").get() as
-        | { version: bigint | number | null }
-        | undefined;
-      const version = Number(quickSchema?.version ?? Number.NaN);
-      if (Number.isSafeInteger(version) && version >= 1 && version < DATABASE_COMPATIBILITY.minimum) {
-        throw new LegacyBackupError(
-          `backup schema ${version} is outside application compatibility ` +
-          `${DATABASE_COMPATIBILITY.minimum}-${DATABASE_COMPATIBILITY.maximum}`,
-        );
-      }
-    }
-    assertDatabaseIntegrity(database, "backup failed application integrity checks", {
-      allowRecoverableAdminAccess: true,
-    });
-    const schema = database.prepare("SELECT max(version) AS version FROM schema_migrations").get() as
-      | { version: bigint | number | null }
-      | undefined;
-    schemaVersion = Number(schema?.version ?? Number.NaN);
-    if (
-      schemaVersion < DATABASE_COMPATIBILITY.minimum ||
-      schemaVersion > DATABASE_COMPATIBILITY.maximum
-    ) {
-      throw new Error(
-        `backup schema ${schemaVersion} is outside application compatibility ` +
-        `${DATABASE_COMPATIBILITY.minimum}-${DATABASE_COMPATIBILITY.maximum}`,
-      );
-    }
-    const instance = database
-      .prepare("SELECT value FROM system_metadata WHERE key = 'instance_id'")
-      .get() as { value: string } | undefined;
-    instanceId = instance?.value ?? "";
-    if (!INSTANCE_ID_PATTERN.test(instanceId)) {
-      throw new Error("backup application instance ID is invalid");
-    }
-    initialized = database.prepare("SELECT 1 FROM admin_identity WHERE singleton_key = 1").get() !== undefined;
-    const lease = database.prepare("SELECT COUNT(*) AS count FROM app_lease").get() as
-      | { count: bigint | number }
-      | undefined;
-    if (Number(lease?.count ?? -1) !== 0) {
-      throw new Error("backup contains an application lease");
-    }
-  } finally {
-    database.close();
-  }
+  const { schemaVersion, instanceId, initialized } = inspectStoredBackup(path);
   assertNoSqliteSidecars(path);
   assertFileIdentity(path, identity, "backup");
   const sizeBytes = Number(identity.size);

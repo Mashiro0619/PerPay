@@ -98,7 +98,7 @@ import {
   inspectStorageHeadroom,
 } from "../infrastructure/storage/capacity.ts";
 import { StartupLeaseHeartbeat } from "./startup-lease-heartbeat.ts";
-import { configureTemporaryStorage, openIntegrityDatabase } from "./connection.ts";
+import { configureTemporaryStorage, openIntegrityDatabase, tableExists } from "./connection.ts";
 
 const SQLITE_TIMEOUT_MS = 5_000;
 const LEASE_TTL_MS = 30_000;
@@ -841,11 +841,6 @@ function assertNoUnpublishedRestoreEvidence(directory: string, databaseName: str
       );
     }
   }
-}
-
-function tableExists(connection: DatabaseSync, tableName: string): boolean {
-  const row = connection.prepare("SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = ?").get(tableName) as { present: number } | undefined;
-  return row !== undefined && Number(row.present) === 1;
 }
 
 function readAppliedMigrations(connection: DatabaseSync, includeChecksum: boolean): AppliedMigration[] {
