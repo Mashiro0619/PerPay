@@ -142,6 +142,37 @@ const revokeAll = statementFor(`
   UPDATE admin_sessions SET revoked_at = ?, revoke_reason = ? WHERE revoked_at IS NULL
 `);
 
+interface ClientRow {
+  client_id: string;
+  created_at: number | bigint;
+  enabled: number | bigint;
+  key_version: number | bigint | null;
+  secret_fingerprint: string | null;
+}
+
+const clientIdsTable = statementFor("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'site_api_client_ids'");
+const currentClientId = statementFor(`
+  SELECT 1 FROM site_api_client_ids AS identity
+    JOIN sites AS site ON site.client_id = identity.client_id
+   WHERE identity.api_client_id = ? AND identity.client_id = ?
+     AND identity.retired_at IS NULL AND site.deleted_at IS NULL
+`);
+const clientOwner = statementFor("SELECT client_id FROM api_client_config WHERE client_id = ?");
+const clientConfig = statementFor(`
+  SELECT client_id, enabled, key_version, secret_fingerprint, created_at
+    FROM api_client_config WHERE client_id = ?
+`);
+
+function configuredKey(row: ClientRow | undefined): ApiClientKey | undefined {
+  if (!row || row.key_version === null || row.secret_fingerprint === null) return undefined;
+  return {
+    clientId: row.client_id,
+    keyVersion: Number(row.key_version),
+    secretFingerprint: row.secret_fingerprint,
+    enabled: Number(row.enabled) === 1,
+  };
+}
+
 export class IdentityReadTransaction {
   protected readonly connection: DatabaseSync;
 
@@ -150,16 +181,8 @@ export class IdentityReadTransaction {
   }
 
   isCurrentSiteApiClientId(clientId: string, apiClientId: string): boolean {
-    const mapped = this.connection.prepare(
-      "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'site_api_client_ids'",
-    ).get();
-    if (!mapped) return clientId === apiClientId;
-    return this.connection.prepare(`
-      SELECT 1 FROM site_api_client_ids AS identity
-        JOIN sites AS site ON site.client_id = identity.client_id
-       WHERE identity.api_client_id = ? AND identity.client_id = ?
-         AND identity.retired_at IS NULL AND site.deleted_at IS NULL
-    `).get(apiClientId, clientId) !== undefined;
+    if (!clientIdsTable(this.connection).get()) return clientId === apiClientId;
+    return currentClientId(this.connection).get(apiClientId, clientId) !== undefined;
   }
 
   adminIdentity(): AdminIdentity | undefined {
@@ -210,27 +233,7 @@ export class IdentityReadTransaction {
   }
 
   activeApiClient(clientId: string): ApiClientKey | undefined {
-    const row = this.connection
-      .prepare(
-        `SELECT client_id, enabled, key_version, secret_fingerprint
-           FROM api_client_config
-          WHERE client_id = ? AND key_version IS NOT NULL`,
-      )
-      .get(clientId) as
-      | {
-          client_id: string;
-          enabled: number | bigint;
-          key_version: number | bigint;
-          secret_fingerprint: string;
-        }
-      | undefined;
-    if (!row) return undefined;
-    return {
-      clientId: row.client_id,
-      keyVersion: Number(row.key_version),
-      secretFingerprint: row.secret_fingerprint,
-      enabled: Number(row.enabled) === 1,
-    };
+    return configuredKey(clientConfig(this.connection).get(clientId) as ClientRow | undefined);
   }
 
   authLimit(sourceHash: string): AuthLimit | undefined {
@@ -262,6 +265,22 @@ export class IdentityReadTransaction {
     }));
   }
 }
+
+const previousApiKey = statementFor(`
+  SELECT 1 FROM site_secret_grace
+   WHERE client_id = ? AND secret_name = 'api_secret'
+     AND key_version = ? AND secret_fingerprint = ? AND expires_at > ?
+`);
+const pruneNonces = statementFor(`
+  DELETE FROM api_nonces
+   WHERE rowid IN (SELECT rowid FROM api_nonces WHERE expires_at <= ? LIMIT 256)
+`);
+const insertNonce = statementFor(`
+  INSERT INTO api_nonces(
+    client_id, key_version, nonce, request_timestamp_seconds, expires_at, created_at
+  ) VALUES (?, ?, ?, ?, ?, ?)
+  ON CONFLICT(client_id, nonce) DO NOTHING
+`);
 
 export class IdentityTransaction extends IdentityReadTransaction {
   /** GCRA budget, persisted so a restart cannot restore the anonymous burst. */
@@ -499,147 +518,66 @@ export class IdentityTransaction extends IdentityReadTransaction {
   // Orders need an owner even before the administrator issues an API credential.
   // This record is disabled and has neither a secret nor a key-history entry.
   ensureApiClientIdentity(clientId: string, now: number): void {
-    if (this.connection.prepare("SELECT 1 FROM api_client_config WHERE client_id = ?").get(clientId)) return;
-    this.connection.prepare(
-      `INSERT INTO api_client_config(
-         client_id, secret_fingerprint, key_version,
-         enabled, created_at, updated_at
-        ) VALUES (?, NULL, NULL, 0, ?, ?)
-       ON CONFLICT(client_id) DO NOTHING`,
-    ).run(clientId, now, now);
-    const row = this.connection.prepare(
-      "SELECT client_id FROM api_client_config WHERE client_id = ?",
-    ).get(clientId) as { client_id: string };
-    if (row.client_id !== clientId) {
+    const lookup = clientOwner(this.connection);
+    if (lookup.get(clientId)) return;
+    this.connection.prepare(`
+      INSERT INTO api_client_config(
+        client_id, secret_fingerprint, key_version, enabled, created_at, updated_at
+      ) VALUES (?, NULL, NULL, 0, ?, ?)
+      ON CONFLICT(client_id) DO NOTHING
+    `).run(clientId, now, now);
+    if (lookup.get(clientId)?.client_id !== clientId) {
       throw new Error("configured API client ID does not match the initialized client");
     }
   }
 
   syncApiClient(clientId: string, fingerprint: string, now: number): ApiClientKey {
-    const row = this.connection
-      .prepare(
-        `SELECT client_id, enabled, key_version, secret_fingerprint, created_at
-           FROM api_client_config
-          WHERE client_id = ?`,
-      )
-      .get(clientId) as
-      | {
-          client_id: string;
-          created_at: number | bigint;
-          enabled: number | bigint;
-          key_version: number | bigint | null;
-          secret_fingerprint: string | null;
-        }
-      | undefined;
+    const db = this.connection;
+    const row = clientConfig(db).get(clientId) as ClientRow | undefined;
     if (row && row.client_id !== clientId) {
       throw new Error("configured API client ID does not match the initialized client");
     }
-    const existing = row && row.key_version !== null && row.secret_fingerprint !== null
-      ? {
-          clientId: row.client_id,
-          keyVersion: Number(row.key_version),
-          secretFingerprint: row.secret_fingerprint,
-          enabled: Number(row.enabled) === 1,
-        }
-      : undefined;
-    if (!existing) {
-      const activatedAt = Math.max(now, Number(row?.created_at ?? now));
-      this.ensureApiClientIdentity(clientId, activatedAt);
-      this.connection
-        .prepare(
-          `INSERT INTO api_client_keys(
-             client_id, key_version, secret_fingerprint, activated_at, retired_at
-           ) VALUES (?, 1, ?, ?, NULL)`,
-        )
-        .run(clientId, fingerprint, activatedAt);
-      this.connection.prepare(
-        `UPDATE api_client_config
-            SET secret_fingerprint = ?, key_version = 1, enabled = 1, updated_at = ?
-          WHERE client_id = ?`,
-      ).run(fingerprint, activatedAt, clientId);
-      return { clientId, keyVersion: 1, secretFingerprint: fingerprint, enabled: true };
-    }
-
-    if (existing.secretFingerprint === fingerprint) {
-      const active = this.connection
-        .prepare(
-          `SELECT 1
-             FROM api_client_keys
-            WHERE client_id = ? AND key_version = ?
-              AND secret_fingerprint = ? AND retired_at IS NULL`,
-        )
-        .get(clientId, existing.keyVersion, fingerprint);
+    if (!row) this.ensureApiClientIdentity(clientId, now);
+    const existing = configuredKey(row);
+    let activatedAt = Math.max(now, Number(row?.created_at ?? now));
+    if (existing) {
+      const rotating = existing.secretFingerprint !== fingerprint;
+      if (rotating && db.prepare("SELECT 1 FROM api_client_keys WHERE secret_fingerprint = ?").get(fingerprint)) {
+        throw new Error("configured API secret was previously retired and cannot be reused");
+      }
+      const active = db.prepare(`
+        SELECT activated_at FROM api_client_keys
+         WHERE client_id = ? AND key_version = ? AND secret_fingerprint = ? AND retired_at IS NULL
+      `).get(clientId, existing.keyVersion, existing.secretFingerprint);
       if (!active) throw new Error("active API client key history is inconsistent");
-      this.connection
-        .prepare("UPDATE api_client_config SET enabled = 1, updated_at = ? WHERE client_id = ?")
-        .run(now, clientId);
-      return { ...existing, enabled: true };
+      if (!rotating) {
+        const { changes } = db.prepare("UPDATE api_client_config SET enabled = 1, updated_at = ? WHERE client_id = ?")
+          .run(now, clientId);
+        assertChangedOnce(changes, "API client activation");
+        return { ...existing, enabled: true };
+      }
+      activatedAt = Math.max(now, Number(active.activated_at));
+      const retired = db.prepare(`
+        UPDATE api_client_keys SET retired_at = ?
+         WHERE client_id = ? AND key_version = ? AND retired_at IS NULL
+      `).run(activatedAt, clientId, existing.keyVersion);
+      if (Number(retired.changes) !== 1) throw new Error("active API client key could not be retired");
     }
 
-    const historical = this.connection
-      .prepare("SELECT key_version FROM api_client_keys WHERE secret_fingerprint = ?")
-      .get(fingerprint) as { key_version: bigint | number } | undefined;
-    if (historical) {
-      throw new Error("configured API secret was previously retired and cannot be reused");
-    }
-    const active = this.connection
-      .prepare(
-        `SELECT activated_at
-           FROM api_client_keys
-          WHERE client_id = ? AND key_version = ?
-            AND secret_fingerprint = ? AND retired_at IS NULL`,
-      )
-      .get(clientId, existing.keyVersion, existing.secretFingerprint) as
-      | { activated_at: bigint | number }
-      | undefined;
-    if (!active) throw new Error("active API client key history is inconsistent");
-    const activatedAt = Math.max(now, Number(active.activated_at));
-    const retired = this.connection
-      .prepare(
-        `UPDATE api_client_keys
-            SET retired_at = ?
-          WHERE client_id = ? AND key_version = ? AND retired_at IS NULL`,
-      )
-      .run(activatedAt, clientId, existing.keyVersion);
-    if (Number(retired.changes) !== 1) {
-      throw new Error("active API client key could not be retired");
-    }
-    const keyVersion = existing.keyVersion + 1;
-    this.connection
-      .prepare(
-        `INSERT INTO api_client_keys(
-           client_id, key_version, secret_fingerprint, activated_at, retired_at
-         ) VALUES (?, ?, ?, ?, NULL)`,
-      )
-      .run(clientId, keyVersion, fingerprint, activatedAt);
-    this.connection
-      .prepare(
-        `UPDATE api_client_config
-            SET secret_fingerprint = ?, key_version = ?, enabled = 1, updated_at = ?
-          WHERE client_id = ?`,
-      )
-      .run(fingerprint, keyVersion, activatedAt, clientId);
+    const keyVersion = (existing?.keyVersion ?? 0) + 1;
+    const inserted = db.prepare(`
+      INSERT INTO api_client_keys(
+        client_id, key_version, secret_fingerprint, activated_at, retired_at
+      ) VALUES (?, ?, ?, ?, NULL)
+    `).run(clientId, keyVersion, fingerprint, activatedAt);
+    assertChangedOnce(inserted.changes, "API key activation");
+    const updated = db.prepare(`
+      UPDATE api_client_config
+         SET secret_fingerprint = ?, key_version = ?, enabled = 1, updated_at = ?
+       WHERE client_id = ?
+    `).run(fingerprint, keyVersion, activatedAt, clientId);
+    assertChangedOnce(updated.changes, "API client key assignment");
     return { clientId, keyVersion, secretFingerprint: fingerprint, enabled: true };
-  }
-
-  consumeApiNonce(
-    clientId: string,
-    nonce: string,
-    requestTimestamp: number,
-    expectedKeyVersion: number,
-    expectedSecretFingerprint: string,
-    now: number,
-  ): boolean {
-    return (
-      this.consumeApiNonceWithStatus(
-        clientId,
-        nonce,
-        requestTimestamp,
-        expectedKeyVersion,
-        expectedSecretFingerprint,
-        now,
-      ) === "accepted"
-    );
   }
 
   consumeApiNonceWithStatus(
@@ -671,34 +609,19 @@ export class IdentityTransaction extends IdentityReadTransaction {
     ) {
       // A request read under the previous key may finish during rotation. Re-check
       // key identity and expiry while holding the same write lock as nonce insertion.
-      if (!this.connection.prepare(
-        `SELECT 1 FROM site_secret_grace WHERE client_id=? AND secret_name='api_secret'
-          AND key_version=? AND secret_fingerprint=? AND expires_at > ?`,
-      ).get(clientId, expectedKeyVersion, expectedSecretFingerprint, now)) return "credential_mismatch";
+      const previous = previousApiKey(this.connection)
+        .get(clientId, expectedKeyVersion, expectedSecretFingerprint, now);
+      if (!previous) return "credential_mismatch";
     }
-    this.connection
-      .prepare(
-        `DELETE FROM api_nonces
-          WHERE rowid IN (
-            SELECT rowid FROM api_nonces WHERE expires_at <= ? LIMIT 256
-          )`,
-      )
-      .run(now);
-    const result = this.connection
-      .prepare(
-        `INSERT INTO api_nonces(
-           client_id, key_version, nonce, request_timestamp_seconds, expires_at, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(client_id, nonce) DO NOTHING`,
-      )
-      .run(
-        clientId,
-        expectedKeyVersion,
-        nonce,
-        requestTimestamp,
-        (requestTimestamp * 1000) + API_SIGNATURE_SKEW_MS + 1000,
-        now,
-      );
+    pruneNonces(this.connection).run(now);
+    const result = insertNonce(this.connection).run(
+      clientId,
+      expectedKeyVersion,
+      nonce,
+      requestTimestamp,
+      (requestTimestamp * 1000) + API_SIGNATURE_SKEW_MS + 1000,
+      now,
+    );
     return Number(result.changes) === 1 ? "accepted" : "replayed";
   }
 

@@ -462,26 +462,8 @@ export class IdentityService {
     };
   }
 
-  consumeApiNonce(
-    clientId: string,
-    nonce: string,
-    timestampSeconds: number,
-    expectedKeyVersion: number,
-    expectedSecretFingerprint: string,
-    verifiedAt = this.#clock(),
-    expectedApiClientId?: string,
-  ): boolean {
-    return (
-      this.consumeApiNonceWithStatus(
-        clientId,
-        nonce,
-        timestampSeconds,
-        expectedKeyVersion,
-        expectedSecretFingerprint,
-        verifiedAt,
-        expectedApiClientId,
-      ) === "accepted"
-    );
+  consumeApiNonce(...input: Parameters<IdentityService["consumeApiNonceWithStatus"]>): boolean {
+    return this.consumeApiNonceWithStatus(...input) === "accepted";
   }
 
   consumeApiNonceWithStatus(
