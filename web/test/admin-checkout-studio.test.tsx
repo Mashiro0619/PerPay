@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, queryClient, type SitePolicy } from "../src/api/client";
@@ -17,6 +17,7 @@ import {
 } from "../../src/shared/checkout-display";
 
 vi.mock("../src/context/workspace", () => ({
+  sitesKey: ["sites"],
   useWorkspace: () => ({
     sites: [],
   }),
@@ -81,6 +82,56 @@ describe("CheckoutStudio 1:1 workbench", () => {
     } as never);
     await userEvent.click(screen.getByRole("button", { name: "重试" }));
     expect(await screen.findByText("暂无主题")).toBeVisible();
+  });
+
+  function mockTheme() {
+    const theme = {
+      theme_id: "sample", name: "测试主题", revision: 1, bound_site_count: 1,
+      theme_config: {}, assets: {},
+    };
+    vi.mocked(api.listCheckoutThemes).mockResolvedValue({
+      data: { data: [theme] },
+      response: Response.json({ data: [theme] }),
+    } as never);
+    return theme;
+  }
+
+  it("keeps the current confirmation when a dismissed update finishes", async () => {
+    const theme = mockTheme();
+    const pending = Promise.withResolvers<never>();
+    const update = vi.spyOn(api, "updateCheckoutTheme").mockReturnValue(pending.promise);
+    render(<StudioHarness />);
+    await userEvent.click(screen.getByRole("button", { name: "主题库" }));
+    await userEvent.click(await screen.findByRole("button", { name: "用当前草稿更新" }));
+    await userEvent.click(await screen.findByRole("button", { name: "确认更新" }));
+    expect(update).toHaveBeenCalledOnce();
+    const dialog = screen.getByRole("dialog", { name: "更新主题「测试主题」" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "关闭对话框" }));
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    await userEvent.click(await screen.findByRole("button", { name: "删除主题 测试主题" }));
+    const next = await screen.findByRole("button", { name: "确认删除" });
+    expect(next).toBeDisabled();
+
+    const data = { theme };
+    await act(async () => pending.resolve({ data: { data }, response: Response.json({ data }) } as never));
+    await waitFor(() => expect(next).toBeEnabled());
+    expect(screen.getByRole("alertdialog")).toHaveAttribute("data-open");
+  });
+
+  it("does not reopen a synchronization prompt after closing the theme library", async () => {
+    mockTheme();
+    const pending = Promise.withResolvers<never>();
+    const preview = vi.spyOn(api, "previewCheckoutThemeSync").mockReturnValue(pending.promise);
+    render(<StudioHarness />);
+    await userEvent.click(screen.getByRole("button", { name: "主题库" }));
+    await userEvent.click(await screen.findByRole("button", { name: "同步绑定站" }));
+    expect(preview).toHaveBeenCalledOnce();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByText("收银台主题库")).not.toBeInTheDocument());
+
+    const data = { revision: 1, sites: [], preview_token: "test-preview" };
+    await act(async () => pending.resolve({ data: { data }, response: Response.json({ data }) } as never));
+    expect(screen.queryByText("同步主题「测试主题」")).not.toBeInTheDocument();
   });
 
   it("previews the first available price under the site's current adjustment policy", () => {

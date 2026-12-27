@@ -70,6 +70,20 @@ function ThemeColorDot({ hex, accent }: { hex: string | null | undefined; accent
   );
 }
 
+type CreateThemeDraft = { name: string; description: string; cloneAssets: boolean };
+type ThemeDialog =
+  | { kind: "overwrite" | "delete" | "preview"; theme: CheckoutThemeSnapshot }
+  | { kind: "sync"; theme: CheckoutThemeSnapshot; data: CheckoutThemeSyncPreviewEnvelope["data"] };
+
+function refreshThemes() {
+  return Promise.all([
+    queryClient.invalidateQueries({ queryKey: checkoutThemesQuery.queryKey }),
+    queryClient.invalidateQueries({ queryKey: sitesKey }),
+    queryClient.invalidateQueries({ queryKey: ["site"] }),
+    queryClient.invalidateQueries({ queryKey: ["checkout-assets"] }),
+  ]);
+}
+
 export function CheckoutThemeLibraryDialog({
   open,
   onOpenChange,
@@ -91,241 +105,178 @@ export function CheckoutThemeLibraryDialog({
   const themesQuery = useQuery({ ...checkoutThemesQuery, enabled: open });
   const themes = themesQuery.data?.data ?? [];
 
-  const [createOpen, setCreateOpen] = useState(false);
-  const [newName, setNewName] = useState("");
-  const [newDescription, setNewDescription] = useState("");
-  const [cloneAssets, setCloneAssets] = useState(false);
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const [overwriteTheme, setOverwriteTheme] = useState<CheckoutThemeSnapshot | null>(null);
-  const [syncPreview, setSyncPreview] = useState<{
-    theme: CheckoutThemeSnapshot;
-    data: CheckoutThemeSyncPreviewEnvelope["data"];
-  } | null>(null);
+  const [draft, setDraft] = useState<CreateThemeDraft | null>(null);
+  const [dialog, setDialog] = useState<ThemeDialog | null>(null);
+  const [pending, setPending] = useState<string[]>([]);
+  const busy = pending.length > 0;
+  const creating = pending.includes("create");
+  const overwriteTheme = dialog?.kind === "overwrite" ? dialog.theme : null;
+  const syncPreview = dialog?.kind === "sync" ? dialog : null;
   const changedSites = syncPreview?.data.sites.filter((site) => site.changed_fields.length) ?? [];
-  const [deleteTarget, setDeleteTarget] = useState<CheckoutThemeSnapshot | null>(null);
+  const deleteTarget = dialog?.kind === "delete" ? dialog.theme : null;
   const lastDeleteTargetRef = useRef<CheckoutThemeSnapshot | null>(null);
   if (deleteTarget) lastDeleteTargetRef.current = deleteTarget;
   const visibleDeleteTarget = deleteTarget ?? lastDeleteTargetRef.current;
-
   const boundThemeId = currentDisplay?.checkout_theme_id ?? null;
 
-  const invalidateAll = () =>
-    Promise.all([
-      queryClient.invalidateQueries({ queryKey: checkoutThemesQuery.queryKey }),
-      queryClient.invalidateQueries({ queryKey: sitesKey }),
-      queryClient.invalidateQueries({ queryKey: ["site"] }),
-      queryClient.invalidateQueries({ queryKey: ["checkout-assets"] }),
-    ]);
+  function closeDialog() {
+    setDialog((current) => current === dialog ? null : current);
+  }
 
-  const handleCreate = async () => {
-    if (!currentDisplay) return;
-    const trimmed = newName.trim();
-    if (!trimmed) {
+  function setOpen(next: boolean) {
+    if (!next) setDialog(null);
+    onOpenChange(next);
+  }
+
+  function applyTheme(theme: CheckoutThemeSnapshot) {
+    if (!currentDisplay || !onApplyTheme) return;
+    const next = applyCheckoutThemeConfigToDisplay(
+      currentDisplay,
+      theme.theme_config as Partial<CheckoutThemeConfig>,
+      theme.theme_id,
+    );
+    onApplyTheme(next, theme);
+  }
+
+  async function run(id: string, errorTitle: string, action: () => Promise<void>) {
+    if (pending.includes(id)) return;
+    setPending((prev) => [...prev, id]);
+    try {
+      await action();
+    } catch (err) {
+      toast.add({
+        title: errorTitle,
+        description: err instanceof Error ? err.message : undefined,
+        type: "error",
+      });
+    } finally {
+      setPending((prev) => prev.filter((item) => item !== id));
+    }
+  }
+
+  function handleCreate() {
+    if (!currentDisplay || !draft) return;
+    const name = draft.name.trim();
+    if (!name) {
       toast.add({ title: "请输入主题名称", type: "warning" });
       return;
     }
-    setBusyId("create");
-    try {
-      const themeConfig = extractCheckoutThemeConfig(currentDisplay);
-      const res = await result(
-        api.createCheckoutTheme({
-          body: {
-            name: trimmed,
-            description: newDescription.trim() || null,
-            theme_config: themeConfig as unknown as Record<string, unknown>,
-            ...(cloneAssets && currentAssetOwner
-              ? {
-                  clone_assets_from: {
-                    owner_type: currentAssetOwner.ownerType,
-                    owner_id: currentAssetOwner.ownerId,
-                    inherit_theme_id: currentDisplay.checkout_theme_id,
-                  },
-                }
-              : {}),
-          },
-        }),
-      );
-      await invalidateAll();
+    return run("create", "保存主题失败", async () => {
+      const { data } = await result(api.createCheckoutTheme({
+        body: {
+          name,
+          description: draft.description.trim() || null,
+          theme_config: extractCheckoutThemeConfig(currentDisplay),
+          clone_assets_from: draft.cloneAssets && currentAssetOwner ? {
+            owner_type: currentAssetOwner.ownerType,
+            owner_id: currentAssetOwner.ownerId,
+            inherit_theme_id: currentDisplay.checkout_theme_id,
+          } : undefined,
+        },
+      }));
+      await refreshThemes();
       toast.add({
-        title: `已保存主题「${res.data.name}」`,
+        title: `已保存主题「${data.name}」`,
         description: onApplyTheme ? "已载入草稿，保存收银台后生效。" : undefined,
         type: "success",
       });
-      if (onApplyTheme) {
-        onApplyTheme(
-          applyCheckoutThemeConfigToDisplay(
-            currentDisplay,
-            res.data.theme_config as Partial<CheckoutThemeConfig>,
-            res.data.theme_id,
-          ),
-          res.data,
-        );
-      }
-      setNewName("");
-      setNewDescription("");
-      setCreateOpen(false);
-    } catch (err) {
-      toast.add({
-        title: "保存主题失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setBusyId(null);
-    }
-  };
+      applyTheme(data);
+      setDraft(null);
+    });
+  }
 
-  const handleOverwrite = async () => {
+  function handleOverwrite() {
     if (!overwriteTheme || !currentDisplay) return;
-    setBusyId(overwriteTheme.theme_id);
-    try {
-      const themeConfig = extractCheckoutThemeConfig(currentDisplay);
-      const res = await result(
-        api.updateCheckoutTheme({
-          path: { themeId: overwriteTheme.theme_id },
-          body: {
-            revision: overwriteTheme.revision,
-            name: overwriteTheme.name,
-            description: overwriteTheme.description,
-            theme_config: themeConfig as unknown as Record<string, unknown>,
-          },
-        }),
-      );
-      await invalidateAll();
+    const { theme_id, name, description, revision } = overwriteTheme;
+    return run(theme_id, "更新主题失败", async () => {
+      const { data } = await result(api.updateCheckoutTheme({
+        path: { themeId: theme_id },
+        body: { revision, name, description, theme_config: extractCheckoutThemeConfig(currentDisplay) },
+      }));
+      await refreshThemes();
       toast.add({
-        title: `已更新主题「${res.data.theme.name}」`,
+        title: `已更新主题「${data.theme.name}」`,
         description: "已保留图片。选择「同步绑定站」后可核对并发布。",
         type: "success",
       });
-      setOverwriteTheme(null);
-    } catch (err) {
-      toast.add({
-        title: "更新主题失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setBusyId(null);
-    }
-  };
+      closeDialog();
+    });
+  }
 
-  const previewSync = async (theme: CheckoutThemeSnapshot) => {
-    setBusyId(`sync-${theme.theme_id}`);
-    try {
+  function previewSync(theme: CheckoutThemeSnapshot) {
+    const request = { kind: "preview", theme } as const;
+    setDialog(request);
+    return run(`sync-${theme.theme_id}`, "无法读取同步清单", async () => {
       const { data } = await result(api.previewCheckoutThemeSync({ path: { themeId: theme.theme_id } }));
       if (data.revision !== theme.revision) {
-        await invalidateAll();
+        await refreshThemes();
         toast.add({ title: "主题已更新，请核对最新外观后再同步", type: "warning" });
         return;
       }
-      setSyncPreview({ theme, data });
-    } catch (err) {
-      toast.add({
-        title: "无法读取同步清单",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setBusyId(null);
-    }
-  };
+      // Closing the library or choosing another action supersedes this preview.
+      setDialog((current) => current === request ? { kind: "sync", theme, data } : current);
+    });
+  }
 
-  const handleSync = async () => {
+  function handleSync() {
     if (!syncPreview || !changedSites.length) return;
     const { theme, data } = syncPreview;
-    setBusyId(`sync-${theme.theme_id}`);
-    try {
-      const res = await result(
-        api.syncCheckoutTheme({
-          path: { themeId: theme.theme_id },
-          body: { revision: data.revision, preview_token: data.preview_token },
-        }),
-      );
-      setSyncPreview(null);
-      await invalidateAll();
+    return run(`sync-${theme.theme_id}`, "同步失败，请重新核对清单", async () => {
+      const res = await result(api.syncCheckoutTheme({
+        path: { themeId: theme.theme_id },
+        body: { revision: data.revision, preview_token: data.preview_token },
+      })).finally(async () => {
+        closeDialog();
+        await refreshThemes();
+      });
       toast.add({
         title: `已同步主题「${theme.name}」`,
         description: `已更新 ${res.data.synced_site_count} 个网站的外观。`,
         type: "success",
       });
-    } catch (err) {
-      setSyncPreview(null);
-      await invalidateAll();
-      toast.add({
-        title: "同步失败，请重新核对清单",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setBusyId(null);
-    }
-  };
+    });
+  }
 
-  const handleDuplicate = async (theme: CheckoutThemeSnapshot) => {
-    setBusyId(`dup-${theme.theme_id}`);
-    try {
-      const copyName = `${theme.name} 副本`.slice(0, 40);
-      await result(
-        api.createCheckoutTheme({
-          body: {
-            name: copyName,
-            description: theme.description,
-            theme_config: theme.theme_config as unknown as Record<string, unknown>,
-            clone_assets_from: { owner_type: "theme", owner_id: theme.theme_id },
-          },
-        }),
-      );
-      await invalidateAll();
-      toast.add({ title: `已复制为「${copyName}」`, type: "success" });
-    } catch (err) {
-      toast.add({
-        title: "复制主题失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setBusyId(null);
-    }
-  };
+  function handleDuplicate(theme: CheckoutThemeSnapshot) {
+    return run(`dup-${theme.theme_id}`, "复制主题失败", async () => {
+      const name = `${theme.name} 副本`.slice(0, 40);
+      await result(api.createCheckoutTheme({
+        body: {
+          name,
+          description: theme.description,
+          theme_config: theme.theme_config,
+          clone_assets_from: { owner_type: "theme", owner_id: theme.theme_id },
+        },
+      }));
+      await refreshThemes();
+      toast.add({ title: `已复制为「${name}」`, type: "success" });
+    });
+  }
 
-  const handleDelete = async () => {
+  function handleDelete() {
     if (!deleteTarget) return;
-    setBusyId(`del-${deleteTarget.theme_id}`);
-    try {
-      const res = await result(
-        api.deleteCheckoutTheme({
-          path: { themeId: deleteTarget.theme_id },
-          body: { revision: deleteTarget.revision },
-        }),
-      );
-      await Promise.all([
-        invalidateAll(),
-        queryClient.invalidateQueries({ queryKey: ["site-defaults"] }),
-      ]);
-      onUnboundTheme?.(deleteTarget.theme_id);
+    const { theme_id, name, revision } = deleteTarget;
+    return run(`del-${theme_id}`, "删除主题失败", async () => {
+      const { data } = await result(api.deleteCheckoutTheme({
+        path: { themeId: theme_id },
+        body: { revision },
+      }));
+      await Promise.all([refreshThemes(), queryClient.invalidateQueries({ queryKey: ["site-defaults"] })]);
+      onUnboundTheme?.(theme_id);
       toast.add({
-        title: `已删除主题「${deleteTarget.name}」`,
-        description:
-          res.data.unbound_site_count > 0
-            ? `${res.data.unbound_site_count} 个网站已解绑，保留各自样式。`
-            : undefined,
+        title: `已删除主题「${name}」`,
+        description: data.unbound_site_count > 0
+          ? `${data.unbound_site_count} 个网站已解绑，保留各自样式。`
+          : undefined,
         type: "success",
       });
-      setDeleteTarget(null);
-    } catch (err) {
-      toast.add({
-        title: "删除主题失败",
-        description: err instanceof Error ? err.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setBusyId(null);
-    }
-  };
+      closeDialog();
+    });
+  }
 
   return (
     <>
-      <Dialog open={open} onOpenChange={onOpenChange}>
+      <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="flex max-h-[85vh] flex-col sm:max-w-2xl">
           <DialogHeader className="pr-8">
             <DialogTitle className="flex items-center gap-2">
@@ -339,7 +290,7 @@ export function CheckoutThemeLibraryDialog({
 
           {currentDisplay && !disabled && (
             <div className="flex flex-col gap-2 rounded-lg border border-border bg-muted/30 p-3">
-              {!createOpen ? (
+              {!draft ? (
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="min-w-0">
                     <p className="text-xs text-muted-foreground">
@@ -349,12 +300,7 @@ export function CheckoutThemeLibraryDialog({
                   <Button
                     type="button"
                     size="sm"
-                    onClick={() => {
-                      setNewName("");
-                      setNewDescription("");
-                      setCloneAssets(false);
-                      setCreateOpen(true);
-                    }}
+                    onClick={() => setDraft({ name: "", description: "", cloneAssets: false })}
                   >
                     <PlusIcon data-icon="inline-start" aria-hidden="true" />
                     保存为新主题
@@ -369,11 +315,11 @@ export function CheckoutThemeLibraryDialog({
                       </FieldLabel>
                       <Input
                         id={`${idPrefix}-name`}
-                        value={newName}
+                        value={draft.name}
                         maxLength={40}
                         placeholder="例如：主站极简深蓝"
                         className="h-8 text-xs"
-                        onChange={(e) => setNewName(e.target.value)}
+                        onChange={(e) => setDraft({ ...draft, name: e.target.value })}
                       />
                     </Field>
                     <Field>
@@ -382,11 +328,11 @@ export function CheckoutThemeLibraryDialog({
                       </FieldLabel>
                       <Input
                         id={`${idPrefix}-desc`}
-                        value={newDescription}
+                        value={draft.description}
                         maxLength={120}
                         placeholder="适合发卡站 / 会员订阅页"
                         className="h-8 text-xs"
-                        onChange={(e) => setNewDescription(e.target.value)}
+                        onChange={(e) => setDraft({ ...draft, description: e.target.value })}
                       />
                     </Field>
                   </div>
@@ -394,8 +340,8 @@ export function CheckoutThemeLibraryDialog({
                     <Field orientation="horizontal" className="items-center gap-2">
                       <Checkbox
                         id={`${idPrefix}-clone-assets`}
-                        checked={cloneAssets}
-                        onCheckedChange={(c) => setCloneAssets(Boolean(c))}
+                        checked={draft.cloneAssets}
+                        onCheckedChange={(c) => setDraft({ ...draft, cloneAssets: Boolean(c) })}
                       />
                       <FieldLabel
                         htmlFor={`${idPrefix}-clone-assets`}
@@ -410,19 +356,19 @@ export function CheckoutThemeLibraryDialog({
                       type="button"
                       variant="outline"
                       size="xs"
-                      disabled={busyId === "create"}
-                      onClick={() => setCreateOpen(false)}
+                      disabled={creating}
+                      onClick={() => setDraft(null)}
                     >
                       取消
                     </Button>
                     <Button
                       type="button"
                       size="xs"
-                      disabled={busyId === "create" || !newName.trim()}
+                      disabled={creating || !draft.name.trim()}
                       onClick={() => void handleCreate()}
                     >
                       <SaveIcon data-icon="inline-start" aria-hidden="true" />
-                      <ButtonBusyContent pending={busyId === "create"}>确认保存</ButtonBusyContent>
+                      <ButtonBusyContent pending={creating}>确认保存</ButtonBusyContent>
                     </Button>
                   </div>
                 </div>
@@ -525,18 +471,13 @@ export function CheckoutThemeLibraryDialog({
                               variant={isBound ? "outline" : "default"}
                               disabled={disabled}
                               onClick={() => {
-                                const next = applyCheckoutThemeConfigToDisplay(
-                                  currentDisplay,
-                                  theme.theme_config as Partial<CheckoutThemeConfig>,
-                                  theme.theme_id,
-                                );
-                                onApplyTheme(next, theme);
+                                applyTheme(theme);
                                 toast.add({
                                   title: `已将「${theme.name}」载入草稿`,
                                   description: "保存收银台后生效。",
                                   type: "success",
                                 });
-                                onOpenChange(false);
+                                setOpen(false);
                               }}
                             >
                               {isBound ? "重新载入" : "套用并绑定"}
@@ -547,9 +488,7 @@ export function CheckoutThemeLibraryDialog({
                               type="button"
                               size="xs"
                               variant="outline"
-                              onClick={() => {
-                                setOverwriteTheme(theme);
-                              }}
+                              onClick={() => setDialog({ kind: "overwrite", theme })}
                             >
                               用当前草稿更新
                             </Button>
@@ -559,11 +498,11 @@ export function CheckoutThemeLibraryDialog({
                               type="button"
                               size="xs"
                               variant="outline"
-                              disabled={busyId !== null}
+                              disabled={busy}
                               onClick={() => void previewSync(theme)}
                             >
                               <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />
-                              <ButtonBusyContent pending={busyId === `sync-${theme.theme_id}`}>
+                              <ButtonBusyContent pending={pending.includes(`sync-${theme.theme_id}`)}>
                                 同步绑定站
                               </ButtonBusyContent>
                             </Button>
@@ -575,7 +514,7 @@ export function CheckoutThemeLibraryDialog({
                                 size="icon-xs"
                                 variant="ghost"
                                 aria-label={`复制主题 ${theme.name}`}
-                                disabled={busyId === `dup-${theme.theme_id}`}
+                                disabled={pending.includes(`dup-${theme.theme_id}`)}
                                 onClick={() => void handleDuplicate(theme)}
                               >
                                 <CopyIcon className="size-3.5" aria-hidden="true" />
@@ -585,8 +524,8 @@ export function CheckoutThemeLibraryDialog({
                                 size="icon-xs"
                                 variant="ghost"
                                 aria-label={`删除主题 ${theme.name}`}
-                                disabled={busyId === `del-${theme.theme_id}`}
-                                onClick={() => setDeleteTarget(theme)}
+                                disabled={pending.includes(`del-${theme.theme_id}`)}
+                                onClick={() => setDialog({ kind: "delete", theme })}
                               >
                                 <Trash2Icon className="size-3.5 text-muted-foreground" aria-hidden="true" />
                               </Button>
@@ -602,7 +541,7 @@ export function CheckoutThemeLibraryDialog({
           </div>
 
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+            <Button type="button" variant="outline" onClick={() => setOpen(false)}>
               关闭
             </Button>
           </DialogFooter>
@@ -611,7 +550,7 @@ export function CheckoutThemeLibraryDialog({
 
       <Dialog
         open={overwriteTheme !== null}
-        onOpenChange={(o) => !o && setOverwriteTheme(null)}
+        onOpenChange={(o) => !o && closeDialog()}
       >
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
@@ -624,17 +563,17 @@ export function CheckoutThemeLibraryDialog({
             <Button
               type="button"
               variant="outline"
-              disabled={busyId !== null}
-              onClick={() => setOverwriteTheme(null)}
+              disabled={busy}
+              onClick={closeDialog}
             >
               取消
             </Button>
             <Button
               type="button"
-              disabled={busyId !== null}
+              disabled={busy}
               onClick={() => void handleOverwrite()}
             >
-              <ButtonBusyContent pending={busyId !== null}>确认更新</ButtonBusyContent>
+              <ButtonBusyContent pending={busy}>确认更新</ButtonBusyContent>
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -643,7 +582,7 @@ export function CheckoutThemeLibraryDialog({
       <Dialog
         open={syncPreview !== null}
         onOpenChange={(open) => {
-          if (!open && !busyId) setSyncPreview(null);
+          if (!open && !busy) closeDialog();
         }}
       >
         <DialogContent className="flex max-h-[85dvh] flex-col sm:max-w-lg">
@@ -671,12 +610,12 @@ export function CheckoutThemeLibraryDialog({
             <p className="text-sm text-muted-foreground">没有需要更新的网站。</p>
           )}
           <DialogFooter>
-            <Button type="button" variant="outline" disabled={!!busyId} onClick={() => setSyncPreview(null)}>
+            <Button type="button" variant="outline" disabled={busy} onClick={closeDialog}>
               {changedSites.length ? "取消" : "关闭"}
             </Button>
             {changedSites.length > 0 && (
-              <Button type="button" disabled={!!busyId} onClick={() => void handleSync()}>
-                <ButtonBusyContent pending={!!busyId}>
+              <Button type="button" disabled={busy} onClick={() => void handleSync()}>
+                <ButtonBusyContent pending={busy}>
                   确认同步到 {changedSites.length} 个网站
                 </ButtonBusyContent>
               </Button>
@@ -687,7 +626,7 @@ export function CheckoutThemeLibraryDialog({
 
       <ConfirmDialog
         open={deleteTarget !== null}
-        onOpenChange={(o) => !o && setDeleteTarget(null)}
+        onOpenChange={(o) => !o && closeDialog()}
         title={`删除主题「${visibleDeleteTarget?.name ?? ""}」`}
         description={
           visibleDeleteTarget && visibleDeleteTarget.bound_site_count > 0
@@ -696,7 +635,7 @@ export function CheckoutThemeLibraryDialog({
         }
         confirmLabel="确认删除"
         destructive
-        pending={busyId !== null}
+        pending={busy}
         onConfirm={() => void handleDelete()}
       />
     </>
