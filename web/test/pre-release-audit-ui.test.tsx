@@ -640,6 +640,38 @@ describe("pre-release audit UI regressions", () => {
     expect(createSpy.mock.calls[0]![1]).toBe("site_101");
   });
 
+  it("rejects another order's confirmation while refreshing a test payment", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    vi.spyOn(siteApi, "createTestPayment").mockResolvedValue({
+      data: {
+        ...baseOrder,
+        return_url: null,
+        checkout: { ...baseOrder.checkout, token: "test", state_url: "/test", checkout_url: "/checkout/test" },
+        alipay_account_id: "acc_1",
+        alipay_account_name: "测试账号",
+      },
+    });
+    vi.spyOn(siteApi, "fetchOrderDetail").mockResolvedValue({
+      data: {
+        ...baseOrder,
+        order_id: "other",
+        merchant_order_no: "another-order",
+        payment: { status: "CONFIRMED", basis: "INFERRED", received_amount_cents: 101 },
+        received_amount_cents: 101,
+      },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter><TestPaymentForm defaultSiteId="site_1" /></MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "创建测试订单" }));
+    expect(await screen.findByText("暂时无法获取最新状态")).toBeVisible();
+    expect(screen.queryByText("收款已自动确认")).not.toBeInTheDocument();
+    expect(screen.queryByText("another-order")).not.toBeInTheDocument();
+    expect(screen.queryByText("打开收银台")).not.toBeInTheDocument();
+  });
+
   it.each([
     ["MANUAL", "已人工确认收款"],
     ["INFERRED", "收款已自动确认"],
