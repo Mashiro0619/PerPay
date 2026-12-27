@@ -99,6 +99,33 @@ describe("scoped administrator credentials", () => {
     } finally { f.close(); }
   });
 
+  it("never reports a suppressed revocation or usage update as successful", async () => {
+    const f = await fixture();
+    try {
+      const tokens = new AdminTokens(f.database, f.now);
+      const { headers, record } = await f.issue(["read"]);
+      const admin = { actorId: "admin" };
+      f.database.write(db => db.exec(`
+        CREATE TEMP TRIGGER suppress_token_change BEFORE UPDATE ON main.admin_api_tokens
+        BEGIN SELECT RAISE(IGNORE); END;
+      `));
+      assert.throws(() => tokens.revoke(record.token_id, admin), /revocation/);
+      assert.equal(tokens.active(record.token_id), true);
+      assert.throws(() => tokens.authenticate(headers.authorization, "a".repeat(64)), /usage/);
+      assert.equal(tokens.list()[0]?.last_used_at, null);
+      f.database.write(db => db.exec("DROP TRIGGER temp.suppress_token_change"));
+      assert.ok(tokens.authenticate(headers.authorization, "a".repeat(64)));
+      assert.equal(tokens.revoke(record.token_id, admin), true);
+      assert.equal(tokens.revoke(record.token_id, admin), true);
+      assert.equal(tokens.revoke(randomUUID(), admin), false);
+      assert.equal(tokens.active(record.token_id), false);
+      const count = f.database.read(db => db.prepare(
+        "SELECT COUNT(*) AS total FROM audit_events WHERE action = 'admin_token.revoked'",
+      ).get()?.total);
+      assert.equal(Number(count), 1);
+    } finally { f.close(); }
+  });
+
   it("keeps all three scopes independent and attributes changes to the token ID", async () => {
     const f = await fixture();
     try {

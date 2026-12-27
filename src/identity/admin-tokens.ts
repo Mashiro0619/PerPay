@@ -2,6 +2,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { AppDatabase } from "../database/database.ts";
+import { assertChangedOnce, statementFor } from "../database/statement.ts";
 import { appendAuditEvent } from "../database/identity-store.ts";
 import type { SettingsAuditContext } from "../settings/store.ts";
 
@@ -82,6 +83,15 @@ export const createAdminTokenSchema = z.object({
 }).strict();
 
 const tokenDigest = (raw: string) => createHash("sha256").update(raw).digest("hex");
+const activeWindow = "revoked_at IS NULL AND created_at <= ? AND expires_at > ?";
+const findToken = statementFor(`
+  SELECT token_id, scopes, last_used_at, last_ip_hash FROM admin_api_tokens
+  WHERE token_hash = ? AND ${activeWindow}`);
+const activeToken = statementFor(`SELECT 1 FROM admin_api_tokens WHERE token_id = ? AND ${activeWindow}`);
+const recordUse = statementFor(`
+  UPDATE admin_api_tokens SET last_used_at = ?, last_ip_hash = ?
+  WHERE token_id = ? AND ${activeWindow}`);
+
 const fields = "token_id,name,prefix,scopes,created_by,created_at,expires_at,revoked_at,last_used_at";
 type Row = {
   token_id: string;
@@ -128,7 +138,8 @@ export class AdminTokens {
         (token_id,token_hash,name,prefix,scopes,created_by,created_at,expires_at)
         VALUES (?,?,?,?,?,?,?,?) RETURNING ${fields}`)
         .get(id, tokenDigest(token), input.name, token.slice(0, 15), JSON.stringify(input.scopes),
-          audit.actorId, now, input.expires_at) as unknown as Row;
+          audit.actorId, now, input.expires_at) as Row | undefined;
+      if (!row) throw new Error("administrator token was not created");
       appendAuditEvent(db, { ...audit, actorType: "ADMIN", action: "admin_token.created", outcome: "SUCCESS",
         occurredAt: now, subjectType: "admin_token", subjectId: id,
         details: { scopes: input.scopes, expires_at: input.expires_at } });
@@ -141,7 +152,12 @@ export class AdminTokens {
     return this.#db.write(db => {
       const result = db.prepare("UPDATE admin_api_tokens SET revoked_at=max(created_at,?) WHERE token_id=? AND revoked_at IS NULL")
         .run(now, id);
-      if (!Number(result.changes)) return !!db.prepare("SELECT 1 FROM admin_api_tokens WHERE token_id=?").get(id);
+      if (Number(result.changes) === 0) {
+        const prior = db.prepare("SELECT revoked_at FROM admin_api_tokens WHERE token_id=?").get(id);
+        if (!prior) return false;
+        if (prior.revoked_at === null) throw new Error("administrator token revocation was not recorded");
+        return true;
+      }
       appendAuditEvent(db, { ...audit, actorType: "ADMIN", action: "admin_token.revoked", outcome: "SUCCESS",
         occurredAt: now, subjectType: "admin_token", subjectId: id, details: {} });
       return true;
@@ -152,22 +168,21 @@ export class AdminTokens {
     const match = /^Bearer (pp_adm_[A-Za-z0-9_-]{43})$/i.exec(header);
     if (!match) return null;
     const now = this.#clock();
-    const row = this.#db.read(db => db.prepare(`SELECT token_id, scopes, last_used_at, last_ip_hash FROM admin_api_tokens
-      WHERE token_hash=? AND revoked_at IS NULL AND created_at <= ? AND expires_at > ?`)
-      .get(tokenDigest(match[1]!), now, now));
+    const row = this.#db.read(db => findToken(db).get(tokenDigest(match[1]!), now, now));
     if (!row) return null;
+    const tokenId = String(row.token_id);
     if (row.last_ip_hash !== ipHash || row.last_used_at == null || Number(row.last_used_at) + 60_000 <= now) {
-      this.#db.write(db => db.prepare("UPDATE admin_api_tokens SET last_used_at=?,last_ip_hash=? WHERE token_id=?")
-        .run(now, ipHash, String(row.token_id)));
+      this.#db.write(db => {
+        const result = recordUse(db).run(now, ipHash, tokenId, now, now);
+        assertChangedOnce(result.changes, "administrator token usage");
+      });
     }
-    return { tokenId: String(row.token_id), actorId: "token:" + String(row.token_id),
-      scopes: JSON.parse(String(row.scopes)) as AdminScope[] };
+    return { tokenId, actorId: "token:" + tokenId, scopes: JSON.parse(String(row.scopes)) as AdminScope[] };
   }
 
   // Recheck directly before a mutation after an asynchronous body read.
   active(id: string): boolean {
     const now = this.#clock();
-    return this.#db.read(db => Boolean(db.prepare(`SELECT 1 FROM admin_api_tokens
-      WHERE token_id=? AND revoked_at IS NULL AND created_at <= ? AND expires_at > ?`).get(id, now, now)));
+    return this.#db.read(db => activeToken(db).get(id, now, now) !== undefined);
   }
 }
