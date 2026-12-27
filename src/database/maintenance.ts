@@ -25,7 +25,7 @@ import {
 } from "../infrastructure/storage/fs.ts";
 
 import {
-  assertBackupMasterKey, hasLiveLease, inspectQuarantine, inspectRestoreImage, inspectRestoreSource,
+  assertBackupMasterKey, inspectQuarantine, inspectRestoreImage, inspectRestoreSource,
 } from "../backup/inspection.ts";
 export { verifyBackupRestoreReadiness } from "../backup/inspection.ts";
 
@@ -35,6 +35,7 @@ import {
 } from "./database.ts";
 import { assertChangedOnce } from "./statement.ts";
 import { openIntegrityDatabase, tableExists } from "./connection.ts";
+import { acquireLease, hasLiveLease, maintenanceLeaseToken, readLease, releaseLease } from "./lease.ts";
 import { inspectDatabaseStorage, readDatabaseStoragePages, type DatabaseStoragePages } from "./storage.ts";
 import { BACKUP_WRITE_RESERVE_BYTES, inspectStorageHeadroom, StorageCapacityError } from "../infrastructure/storage/capacity.ts";
 import {
@@ -243,14 +244,6 @@ export function listMigrationBackups(dataDirectory: string): readonly MigrationB
 
 /** Reclaims unused pages in place after the application has stopped. */
 export function compactDatabase(options: CompactDatabaseOptions): CompactDatabaseResult {
-  return runStoppedDatabaseMaintenance(options, "compact-database");
-}
-
-function runStoppedDatabaseMaintenance(
-  options: CompactDatabaseOptions,
-  command: "compact-database",
-  operation?: (connection: DatabaseSync, dataDirectory: string, now: number, instanceId: string) => void,
-): CompactDatabaseResult {
   if (!options.confirmStoppedServices) throw new Error("database compaction requires confirmation that app and backup services are stopped");
   const now = inspectMaintenanceNow(options.now);
   const directory = inspectDataDirectory(options.dataDirectory, true);
@@ -271,7 +264,7 @@ function runStoppedDatabaseMaintenance(
   }
   const headroom = inspectStorageHeadroom(directory, BigInt(before.totalBytes) * 2n + BACKUP_WRITE_RESERVE_BYTES);
   if (!headroom.sufficient) throw new StorageCapacityError(headroom.availableBytes, headroom.requiredBytes);
-  const lock = acquireDatabaseMaintenanceLock(target, command, now);
+  const lock = acquireDatabaseMaintenanceLock(target, "compact-database", now);
   let claimed = false, retainLock = false;
   try {
     assertFilePathIdentity(target, identity, "application database", false, "compaction was being prepared");
@@ -289,7 +282,6 @@ function runStoppedDatabaseMaintenance(
         throw new Error("SQLite cannot place compaction temporary files in the data directory");
       }
       assertDatabaseIntegrity(database, "database failed integrity checks before compaction");
-      operation?.(database, directory, now, instanceId);
       database.exec("VACUUM");
       assertDatabaseIntegrity(database, "database failed integrity checks after compaction");
       deleteMaintenanceLease(database, lock.token);
@@ -714,9 +706,7 @@ export function clearStaleMaintenanceLock(
     });
     try {
       if (tableExists(database, "app_lease")) {
-        const lease = database
-          .prepare("SELECT owner_token, expires_at FROM app_lease WHERE lease_key = 1")
-          .get() as { owner_token: string; expires_at: bigint | number } | undefined;
+        const lease = readLease(database);
         if (lease !== undefined) {
           const expectedMaintenanceToken = maintenanceLeaseToken(record.token);
           if (lease.owner_token === expectedMaintenanceToken) {
@@ -1678,39 +1668,8 @@ function claimAndQuiesceApplicationDatabase(path: string, now: number, token: st
   let claimed = false;
   try {
     if (tableExists(database, "app_lease")) {
-      database.exec("BEGIN IMMEDIATE");
-      try {
-        if (hasLiveLease(database, now)) {
-          throw new Error(`application database is still owned; stop the app service before ${operation}`);
-        }
-        const maintenanceToken = maintenanceLeaseToken(token);
-        const expiresAt = now + 24 * 60 * 60 * 1_000;
-        if (!Number.isSafeInteger(expiresAt)) {
-          throw new RangeError("maintenance lease expiration is outside the safe integer range");
-        }
-        const existing = database
-          .prepare("SELECT 1 AS present FROM app_lease WHERE lease_key = 1")
-          .get();
-        if (existing === undefined) {
-          database.prepare(
-            `INSERT INTO app_lease(
-               lease_key, owner_token, owner_pid, owner_host, acquired_at, expires_at
-             ) VALUES (1, ?, ?, 'maintenance', ?, ?)`,
-          ).run(maintenanceToken, process.pid, now, expiresAt);
-        } else {
-          database.prepare(
-            `UPDATE app_lease
-                SET owner_token = ?, owner_pid = ?, owner_host = 'maintenance',
-                    acquired_at = ?, expires_at = ?
-              WHERE lease_key = 1`,
-          ).run(maintenanceToken, process.pid, now, expiresAt);
-        }
-        database.exec("COMMIT");
-        claimed = true;
-      } catch (error) {
-        if (database.isTransaction) database.exec("ROLLBACK");
-        throw error;
-      }
+      acquireLease(database, maintenanceLeaseToken(token), { now, operation });
+      claimed = true;
     }
 
     const checkpoint = database.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get() as
@@ -1754,23 +1713,7 @@ function releaseMaintenanceLease(path: string, token: string): void {
 
 function deleteMaintenanceLease(database: DatabaseSync, token: string): void {
   if (!tableExists(database, "app_lease")) return;
-  database.exec("BEGIN IMMEDIATE");
-  try {
-    const result = database.prepare(
-      "DELETE FROM app_lease WHERE lease_key = 1 AND owner_token = ?",
-    ).run(maintenanceLeaseToken(token));
-    if (Number(result.changes) !== 1) {
-      throw new Error("database maintenance lease ownership changed before it was released");
-    }
-    database.exec("COMMIT");
-  } catch (error) {
-    if (database.isTransaction) database.exec("ROLLBACK");
-    throw error;
-  }
-}
-
-function maintenanceLeaseToken(lockToken: string): string {
-  return `maintenance:${lockToken}`;
+  releaseLease(database, maintenanceLeaseToken(token), true);
 }
 
 function assertNoLiveApplicationLease(path: string, now: number): void {

@@ -2,7 +2,8 @@ import { lstatSync, type BigIntStats } from "node:fs";
 import { join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
-import { openIntegrityDatabase } from "../database/connection.ts";
+import { openIntegrityDatabase, tableExists } from "../database/connection.ts";
+import { readLease } from "../database/lease.ts";
 import { inspectDatabaseIntegrity } from "../database/database.ts";
 import { ADMIN_USERNAME, IdentityReadTransaction } from "../database/identity-store.ts";
 import { acquireDatabaseMaintenanceLock } from "../database/maintenance-lock.ts";
@@ -89,13 +90,8 @@ export function assertRecoverable(
   database: DatabaseSync,
   options: { readonly allowRecoverableAdminAccess?: boolean | undefined } = {},
 ): void {
-  const hasLease = database
-    .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'app_lease'")
-    .get();
-  if (!hasLease) throw new AdminRecoveryError("数据库不是可恢复的 PerPay 实例，未作修改。");
-  const lease = database
-    .prepare("SELECT owner_token, expires_at FROM app_lease WHERE lease_key = 1")
-    .get() as { owner_token: string; expires_at: bigint } | undefined;
+  if (!tableExists(database, "app_lease")) throw new AdminRecoveryError("数据库不是可恢复的 PerPay 实例，未作修改。");
+  const lease = readLease(database);
   if (lease && Number(lease.expires_at) > Date.now()) {
     if (lease.owner_token.startsWith("maintenance:")) {
       throw new AdminRecoveryError(

@@ -99,14 +99,14 @@ import {
 } from "../infrastructure/storage/capacity.ts";
 import { StartupLeaseHeartbeat } from "./startup-lease-heartbeat.ts";
 import { configureTemporaryStorage, openIntegrityDatabase, tableExists } from "./connection.ts";
+import {
+  acquireLease, ensureLeaseTable, readLease, releaseLease, renewLease,
+  LEASE_KEY, LEASE_TTL_MS, LeaseOwnershipChanged,
+} from "./lease.ts";
 
 const SQLITE_TIMEOUT_MS = 5_000;
-const LEASE_TTL_MS = 30_000;
 const LEASE_HEARTBEAT_MS = 10_000;
 const LEASE_BUSY_RETRY_MS = [1_000, 2_000, 4_000] as const;
-const LEASE_KEY = 1;
-
-class LeaseOwnershipChanged extends Error {}
 
 /** The caller must not access business data until ownership is confirmed. */
 export class DatabaseLeaseUnavailable extends Error {}
@@ -157,11 +157,6 @@ interface AppliedMigration {
   readonly version: number;
   readonly name: string;
   readonly checksum: string | null;
-}
-
-interface LeaseRow {
-  readonly owner_token: string;
-  readonly expires_at: bigint | number;
 }
 
 export class AppDatabase {
@@ -292,9 +287,7 @@ export class AppDatabase {
       if (row === undefined || Number(row.probe) !== 1) {
         return { ok: false, result: "probe_failed" };
       }
-      const lease = this.#connection
-        .prepare("SELECT owner_token, expires_at FROM app_lease WHERE lease_key = ?")
-        .get(LEASE_KEY) as LeaseRow | undefined;
+      const lease = readLease(this.#connection);
       if (!lease || lease.owner_token !== this.#leaseToken || Number(lease.expires_at) <= Date.now()) {
         return { ok: false, result: "database_lease_lost" };
       }
@@ -428,9 +421,7 @@ export class AppDatabase {
   }
 
   #ownedExpiry(): number {
-    const lease = this.#connection
-      .prepare("SELECT owner_token, expires_at FROM app_lease WHERE lease_key = ?")
-      .get(LEASE_KEY) as LeaseRow | undefined;
+    const lease = readLease(this.#connection);
     if (!lease || lease.owner_token !== this.#leaseToken) {
       throw new LeaseOwnershipChanged(lease ? "owner_changed" : "lease_missing");
     }
@@ -574,69 +565,6 @@ function assertPragmaNumber(connection: DatabaseSync, name: string, expected: nu
   if (value === undefined || Number(value) !== expected) {
     throw new Error(`SQLite ${name} assertion failed: expected ${expected}, got ${String(value)}`);
   }
-}
-
-function ensureLeaseTable(connection: DatabaseSync): void {
-  connection.exec(`
-    CREATE TABLE IF NOT EXISTS app_lease (
-      lease_key INTEGER PRIMARY KEY CHECK (lease_key = 1),
-      owner_token TEXT NOT NULL,
-      owner_pid INTEGER NOT NULL,
-      owner_host TEXT NOT NULL,
-      acquired_at INTEGER NOT NULL,
-      expires_at INTEGER NOT NULL
-    ) STRICT;
-  `);
-}
-
-function acquireLease(connection: DatabaseSync, token: string): void {
-  connection.exec("BEGIN IMMEDIATE");
-  try {
-    const row = connection.prepare("SELECT owner_token, expires_at FROM app_lease WHERE lease_key = ?").get(LEASE_KEY) as
-      | LeaseRow
-      | undefined;
-    const now = Date.now();
-    if (row && row.owner_token !== token && Number(row.expires_at) > now) {
-      throw new Error("another process already owns the database lease");
-    }
-    const values = [token, process.pid, process.platform, now, now + LEASE_TTL_MS, LEASE_KEY] as const;
-    if (row) {
-      connection
-        .prepare("UPDATE app_lease SET owner_token = ?, owner_pid = ?, owner_host = ?, acquired_at = ?, expires_at = ? WHERE lease_key = ?")
-        .run(...values);
-    } else {
-      connection
-        .prepare("INSERT INTO app_lease(lease_key, owner_token, owner_pid, owner_host, acquired_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)")
-        .run(LEASE_KEY, ...values.slice(0, 5));
-    }
-    connection.exec("COMMIT");
-  } catch (error) {
-    if (connection.isTransaction) connection.exec("ROLLBACK");
-    throw error;
-  }
-}
-
-function releaseLease(connection: DatabaseSync, token: string): void {
-  if (!connection.isOpen) return;
-  connection.exec("BEGIN IMMEDIATE");
-  try {
-    connection.prepare("DELETE FROM app_lease WHERE lease_key = ? AND owner_token = ?").run(LEASE_KEY, token);
-    connection.exec("COMMIT");
-  } catch (error) {
-    if (connection.isTransaction) connection.exec("ROLLBACK");
-    throw error;
-  }
-}
-
-function renewLease(connection: DatabaseSync, token: string): number {
-  const expiresAt = Date.now() + LEASE_TTL_MS;
-  const result = connection
-    .prepare("UPDATE app_lease SET expires_at = ? WHERE lease_key = ? AND owner_token = ?")
-    .run(expiresAt, LEASE_KEY, token);
-  if (Number(result.changes) !== 1) {
-    throw new LeaseOwnershipChanged("owner_changed");
-  }
-  return expiresAt;
 }
 
 interface ExpectedMigrationEntry {

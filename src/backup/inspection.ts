@@ -3,20 +3,13 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { verifyAlipayAccountSecrets } from "../alipay-accounts/integrity.ts";
 import { openIntegrityDatabase, tableExists } from "../database/connection.ts";
+import { hasLiveLease } from "../database/lease.ts";
 import { assertDatabaseIntegrity, DatabaseIntegrityCheckError } from "../database/database.ts";
 import { RuntimeSecretCipher, type EncryptedSecret } from "../settings/crypto.ts";
 import { DATABASE_COMPATIBILITY } from "../version.ts";
 import { INSTANCE_ID_PATTERN } from "./files.ts";
 
 export class LegacyBackupError extends Error {}
-
-export function hasLiveLease(database: DatabaseSync, now: number): boolean {
-  if (!tableExists(database, "app_lease")) return false;
-  const row = database
-    .prepare("SELECT expires_at FROM app_lease WHERE lease_key = 1")
-    .get() as { expires_at: bigint | number } | undefined;
-  return row !== undefined && Number(row.expires_at) > now;
-}
 
 /** Verify the deployment key before any restore operation claims the live database. */
 export function assertBackupMasterKey(

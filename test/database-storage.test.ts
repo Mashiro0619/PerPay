@@ -111,6 +111,27 @@ describe("database storage maintenance", () => {
     assert.deepEqual(readFileSync(f.config.databasePath), bytes);
   });
 
+  it("does not compact or strand the maintenance lock if SQLite ignores the lease claim", async context => {
+    const f = await fixture(context, true);
+    f.database.close();
+    const exec = DatabaseSync.prototype.exec;
+    let vacuum = false;
+    context.mock.method(DatabaseSync.prototype, "exec", function(this: DatabaseSync, sql: string) {
+      if (sql === "BEGIN IMMEDIATE") {
+        exec.call(this, `CREATE TEMP TRIGGER IF NOT EXISTS ignore_claim BEFORE INSERT ON main.app_lease
+          WHEN NEW.owner_host = 'maintenance' BEGIN SELECT RAISE(IGNORE); END`);
+      }
+      if (sql === "VACUUM") vacuum = true;
+      return exec.call(this, sql);
+    });
+    assert.throws(() => compactDatabase({
+      dataDirectory: f.config.dataDir, masterKey: f.config.masterKey, confirmStoppedServices: true,
+    }), /lease acquisition changed 0 rows/);
+    assert.equal(vacuum, false);
+    assert.equal(existsSync(databaseMaintenanceLockPath(f.config.databasePath)), false);
+    assert.deepEqual(readSnapshot(f.config.databasePath, f.created.orderId), f.snapshot);
+  });
+
   it("preserves the database and restores the process temporary directory when VACUUM fails", async context => {
     const f = await fixture(context, true);
     f.database.close();
