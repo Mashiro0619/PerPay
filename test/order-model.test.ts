@@ -59,6 +59,7 @@ describe("create order request model", () => {
         createOrderRequestSchema.safeParse({
           idempotency_key: "merchant-number-test",
           merchant_order_no: merchantOrderNumber,
+          product_name: "商品",
           amount_cents: 1,
         }).success,
         false,
@@ -80,6 +81,7 @@ describe("create order request model", () => {
         createOrderRequestSchema.safeParse({
           idempotency_key: "amount-test",
           merchant_order_no: "amount-boundary",
+          product_name: "商品",
           amount_cents: amount,
         }).success,
         false,
@@ -128,6 +130,7 @@ describe("create order request model", () => {
         createOrderRequestSchema.safeParse({
           idempotency_key: idempotencyKey,
           merchant_order_no: "idempotency-invalid",
+          product_name: "商品",
           amount_cents: 1,
         }).success,
         false,
@@ -140,6 +143,7 @@ describe("create order request model", () => {
       createOrderRequestSchema.safeParse({
         idempotency_key: "strict-fields",
         merchant_order_no: "strict-request",
+        product_name: "商品",
         amount_cents: 1,
         callback_url: "https://merchant.invalid/callback",
       }).success,
@@ -157,6 +161,34 @@ describe("create order request model", () => {
         false,
       );
     }
+  });
+
+  it("counts Unicode characters after trimming but rejects controls and malformed input first", () => {
+    const item = {
+      idempotency_key: "mixed-text",
+      merchant_order_no: "mixed-text",
+      amount_cents: 1,
+      product_name: "中😀".repeat(100),
+      note: "😀".repeat(500),
+    };
+    assert.deepEqual(createOrderRequestSchema.parse({ ...item, note: " " + item.note }), item);
+    const rejected = createOrderRequestSchema.safeParse({
+      ...item,
+      product_name: item.product_name + "a",
+      note: item.note + "a",
+      notify_url: "\uD800\n",
+      return_url: "😀".repeat(1025),
+    });
+    assert.deepEqual(rejected.error?.issues.map(({ path, message }) => [path[0], message]), [
+      ["product_name", "must contain at most 200 Unicode characters"],
+      ["note", "must contain at most 500 Unicode characters"],
+      ["note", "must contain at most 2000 UTF-8 bytes"],
+      ["notify_url", "must not contain leading or trailing whitespace"],
+      ["notify_url", "must contain only valid Unicode characters"],
+      ["notify_url", "must not contain control characters"],
+      ["return_url", "must contain at most 4096 UTF-8 bytes"],
+    ]);
+    assert.equal(createOrderRequestSchema.safeParse({ ...item, note: "\t" }).success, false);
   });
 
   it("requires a product name and normalizes optional notes", () => {

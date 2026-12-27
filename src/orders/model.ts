@@ -1,3 +1,5 @@
+import { byteLimit, characterLimit, noControlCharacters, noOuterWhitespace, wellFormedText } from "../infrastructure/text-checks.ts";
+import { withinCodePointLimit } from "../shared/text.ts";
 import { MAX_PAYABLE_AMOUNT_CENTS } from "../shared/amount-allocation.ts";
 import type { OrderOrigin } from "../shared/order-origin.ts";
 import type { ListPosition } from "../shared/list-query.ts";
@@ -41,113 +43,38 @@ export function orderEventDetailsFingerprint(detailsJson: string): string {
     .digest("hex");
 }
 
-const merchantOrderNumberFirstCharacterPattern = /^[A-Za-z0-9]/;
-const merchantOrderNumberInvalidCharacterPattern = /[^A-Za-z0-9._-]/;
-const controlCharacterPattern = /\p{Cc}/u;
+const exactText = z.string().min(1).refine(...noOuterWhitespace);
+const idempotencyKeySchema = exactText
+  .refine(...noControlCharacters)
+  .refine(...wellFormedText)
+  .refine(...byteLimit(MAX_IDEMPOTENCY_KEY_BYTES));
 
-const idempotencyKeySchema = z
-  .string()
-  .min(1)
-  .refine((value) => value === value.trim(), {
-    message: "must not contain leading or trailing whitespace",
-  })
-  .refine((value) => !controlCharacterPattern.test(value), {
-    message: "must not contain control characters",
-  })
-  .refine((value) => hasOnlyUnicodeScalarValues(value), {
-    message: "must contain only valid Unicode characters",
-  })
-  .refine((value) => Buffer.byteLength(value, "utf8") <= MAX_IDEMPOTENCY_KEY_BYTES, {
-    message: `must contain at most ${MAX_IDEMPOTENCY_KEY_BYTES} UTF-8 bytes`,
-  });
+const orderUrl = exactText.refine(...wellFormedText).refine(...noControlCharacters);
 
-const orderProductNameSchema = z
-  .string()
-  .refine((value) => hasOnlyUnicodeScalarValues(value), {
-    message: "must contain only valid Unicode characters",
-  })
-  .refine((value) => !controlCharacterPattern.test(value), {
-    message: "must not contain control characters",
-  })
-  .transform((value) => value.trim())
-  .refine((value) => unicodeCharacterCount(value) >= 1, {
-    message: "must contain at least 1 Unicode character",
-  })
-  .refine((value) => unicodeCharacterCount(value) <= MAX_ORDER_PRODUCT_NAME_CHARACTERS, {
-    message: `must contain at most ${MAX_ORDER_PRODUCT_NAME_CHARACTERS} Unicode characters`,
-  })
-  .refine((value) => Buffer.byteLength(value, "utf8") <= MAX_ORDER_PRODUCT_NAME_BYTES, {
-    message: `must contain at most ${MAX_ORDER_PRODUCT_NAME_BYTES} UTF-8 bytes`,
-  });
+// Reject control characters before trimming, including tabs and newlines.
+const displayText = z.string()
+  .refine(...wellFormedText)
+  .refine(...noControlCharacters)
+  .transform((value) => value.trim());
 
-const orderNoteSchema = z
-  .string()
-  .refine((value) => hasOnlyUnicodeScalarValues(value), {
-    message: "must contain only valid Unicode characters",
-  })
-  .refine((value) => !controlCharacterPattern.test(value), {
-    message: "must not contain control characters",
-  })
-  .transform((value) => {
-    const trimmed = value.trim();
-    return trimmed === "" ? null : trimmed;
-  })
-  .refine((value) => value === null || unicodeCharacterCount(value) <= MAX_ORDER_NOTE_CHARACTERS, {
-    message: `must contain at most ${MAX_ORDER_NOTE_CHARACTERS} Unicode characters`,
-  })
-  .refine((value) => value === null || Buffer.byteLength(value, "utf8") <= MAX_ORDER_NOTE_BYTES, {
-    message: `must contain at most ${MAX_ORDER_NOTE_BYTES} UTF-8 bytes`,
-  });
+const orderProductNameSchema = displayText
+  .refine((value) => value.length > 0, "must contain at least 1 Unicode character")
+  .refine(...characterLimit(MAX_ORDER_PRODUCT_NAME_CHARACTERS))
+  .refine(...byteLimit(MAX_ORDER_PRODUCT_NAME_BYTES));
 
-const notifyUrlSchema = z
-  .string()
-  .min(1)
-  .refine((value) => value === value.trim(), {
-    message: "must not contain leading or trailing whitespace",
-  })
-  .refine((value) => hasOnlyUnicodeScalarValues(value), {
-    message: "must contain only valid Unicode characters",
-  })
-  .refine((value) => !controlCharacterPattern.test(value), {
-    message: "must not contain control characters",
-  })
-  .refine((value) => Buffer.byteLength(value, "utf8") <= MAX_NOTIFY_URL_BYTES, {
-    message: `must contain at most ${MAX_NOTIFY_URL_BYTES} UTF-8 bytes`,
-  });
+const orderNoteSchema = displayText
+  .refine(...characterLimit(MAX_ORDER_NOTE_CHARACTERS))
+  .refine(...byteLimit(MAX_ORDER_NOTE_BYTES))
+  .transform((value) => value || null);
 
-const returnUrlSchema = z
-  .string()
-  .min(1)
-  .refine((value) => value === value.trim(), {
-    message: "must not contain leading or trailing whitespace",
-  })
-  .refine((value) => hasOnlyUnicodeScalarValues(value), {
-    message: "must contain only valid Unicode characters",
-  })
-  .refine((value) => !controlCharacterPattern.test(value), {
-    message: "must not contain control characters",
-  })
-  .refine((value) => Buffer.byteLength(value, "utf8") <= MAX_RETURN_URL_BYTES, {
-    message: `must contain at most ${MAX_RETURN_URL_BYTES} UTF-8 bytes`,
-  });
-
-export const merchantOrderNumberSchema = z
-  .string()
-  .min(1)
-  .max(64)
-  .refine(
-    (value) =>
-      merchantOrderNumberFirstCharacterPattern.test(value) &&
-      !merchantOrderNumberInvalidCharacterPattern.test(value),
-    {
-      message:
-        "must start with an ASCII letter or digit and contain only A-Z, a-z, 0-9, ., _, or -",
-    },
-  );
+export const merchantOrderNumberSchema = z.string().min(1).max(64).refine(
+  (value) => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(value),
+  "must start with an ASCII letter or digit and contain only A-Z, a-z, 0-9, ., _, or -",
+);
 
 export const merchantMetadataSchema = z.record(
   z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/),
-  z.string().refine(value => hasOnlyUnicodeScalarValues(value) && unicodeCharacterCount(value) <= 256),
+  z.string().refine(value => value.isWellFormed() && withinCodePointLimit(value, 256)),
 ).refine(value => Object.keys(value).length <= 20 && Buffer.byteLength(JSON.stringify(value)) <= 4096,
   "附加信息最多 20 项，合计不超过 4096 字节。");
 
@@ -158,8 +85,8 @@ export const createOrderRequestSchema = z
     amount_cents: z.number().int().min(1).max(MAX_REQUESTED_AMOUNT_CENTS),
     product_name: orderProductNameSchema,
     note: orderNoteSchema.nullable().optional(),
-    notify_url: notifyUrlSchema.optional(),
-    return_url: returnUrlSchema.optional(),
+    notify_url: orderUrl.refine(...byteLimit(MAX_NOTIFY_URL_BYTES)).optional(),
+    return_url: orderUrl.refine(...byteLimit(MAX_RETURN_URL_BYTES)).optional(),
     channel: z.literal(ALIPAY_CHANNEL).optional(),
     expires_in_seconds: z.number().int().min(60).max(1800).optional(),
     metadata: merchantMetadataSchema.optional(),
@@ -382,16 +309,4 @@ export function fingerprintOrderNote(note: string | null): string {
     .update(`perpay:order-note:v${ORDER_NOTE_FINGERPRINT_VERSION}\0`, "utf8")
     .update(note ?? "", "utf8")
     .digest("hex");
-}
-
-function unicodeCharacterCount(value: string): number {
-  return Array.from(value).length;
-}
-
-function hasOnlyUnicodeScalarValues(value: string): boolean {
-  for (const character of value) {
-    const codePoint = character.codePointAt(0);
-    if (codePoint !== undefined && codePoint >= 0xd800 && codePoint <= 0xdfff) return false;
-  }
-  return true;
 }

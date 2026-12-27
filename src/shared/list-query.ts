@@ -1,3 +1,4 @@
+import { withinCodePointLimit } from "./text.ts";
 import { createdDateRange, CreatedDateError } from "./created-dates.ts";
 export type SortOrder = "asc" | "desc";
 export interface ListQuery<Sort extends string = string> {
@@ -26,8 +27,7 @@ export type DeliverySort = (typeof DELIVERY_SORT_FIELDS)[number];
 export class ListQueryError extends Error {}
 export function normalizeKeyword(value: string): string {
   const q = value.trim();
-  // At most two UTF-16 code units per Unicode scalar.
-  if (q.length > 200 || !q.isWellFormed() || q.includes("\0") || (q.length > 100 && Array.from(q).length > 100)) {
+  if (!withinCodePointLimit(q, 100) || !q.isWellFormed() || q.includes("\0")) {
     throw new ListQueryError("关键词须为不超过 100 个字符的普通文本");
   }
   return q;

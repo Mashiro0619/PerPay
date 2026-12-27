@@ -8,6 +8,7 @@ import {
 
 import { z } from "zod";
 
+import { characterLimit, noControlCharacters, noOuterWhitespace, wellFormedText } from "../infrastructure/text-checks.ts";
 import { parseStrictJson } from "../http/strict-json.ts";
 import { normalizeMerchantUrl } from "../infrastructure/network/merchant-url.ts";
 import { MAX_NOTIFY_URL_BYTES } from "../orders/model.ts";
@@ -21,7 +22,6 @@ export const MAX_WEBHOOK_BATCH_ITEMS = 50;
 
 const uuidV4Pattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-const controlCharacterPattern = /\p{Cc}/u;
 
 export type WebhookTargetFormat = "NATIVE_JSON_V2" | "EPAY_V1" | "EPAY_V2";
 export type WebhookDeliveryStatus =
@@ -105,46 +105,37 @@ export interface WebhookAttempt {
   readonly finishedAt: number | null;
 }
 
-const webhookReasonSchema = z
-  .string()
-  .refine((value) => value === value.trim(), {
-    message: "must not contain leading or trailing whitespace",
-  })
-  .refine((value) => Array.from(value).length >= 1, {
-    message: "must contain at least one Unicode character",
-  })
-  .refine((value) => Array.from(value).length <= MAX_WEBHOOK_REASON_CHARACTERS, {
-    message: `must contain at most ${MAX_WEBHOOK_REASON_CHARACTERS} Unicode characters`,
-  })
-  .refine((value) => !controlCharacterPattern.test(value), {
-    message: "must not contain control characters",
-  })
-  .refine((value) => hasOnlyUnicodeScalarValues(value), {
-    message: "must contain only valid Unicode characters",
-  });
+const reasonChecks = [
+  noOuterWhitespace,
+  [(value: string) => value.length > 0, "must contain at least one Unicode character"],
+  characterLimit(MAX_WEBHOOK_REASON_CHARACTERS),
+  noControlCharacters,
+  wellFormedText,
+] as const;
 
-export const webhookReplayRequestSchema = z
-  .object({
-    redelivery_id: z.string().regex(uuidV4Pattern),
-    reason: webhookReasonSchema,
-  })
-  .strict();
+const webhookReasonSchema = reasonChecks.reduce(
+  (schema, [test, message]) => schema.refine(test, message),
+  z.string(),
+);
+const operationId = z.string().regex(uuidV4Pattern);
+const deliveryIds = z.array(operationId).min(1).max(MAX_WEBHOOK_BATCH_ITEMS);
 
-export const webhookRetryRequestSchema = z.object({}).strict();
+export const webhookReplayRequestSchema = z.strictObject({
+  redelivery_id: operationId,
+  reason: webhookReasonSchema,
+});
 
-export const webhookBatchRetryRequestSchema = z
-  .object({
-    delivery_ids: z.array(z.string().regex(uuidV4Pattern)).min(1).max(MAX_WEBHOOK_BATCH_ITEMS),
-  })
-  .strict();
+export const webhookRetryRequestSchema = z.strictObject({});
 
-export const webhookBatchRedeliverRequestSchema = z
-  .object({
-    operation_id: z.string().regex(uuidV4Pattern),
-    reason: webhookReasonSchema,
-    delivery_ids: z.array(z.string().regex(uuidV4Pattern)).min(1).max(MAX_WEBHOOK_BATCH_ITEMS),
-  })
-  .strict();
+export const webhookBatchRetryRequestSchema = z.strictObject({
+  delivery_ids: deliveryIds,
+});
+
+export const webhookBatchRedeliverRequestSchema = z.strictObject({
+  operation_id: operationId,
+  reason: webhookReasonSchema,
+  delivery_ids: deliveryIds,
+});
 
 export interface WebhookBatchRetryItemResult {
   readonly deliveryId: string;
@@ -192,12 +183,7 @@ export function deriveBatchRedeliveryId(operationId: string, deliveryId: string)
 }
 
 export function isValidWebhookReason(value: string): boolean {
-  const characters = Array.from(value).length;
-  return value === value.trim() &&
-    characters >= 1 &&
-    characters <= MAX_WEBHOOK_REASON_CHARACTERS &&
-    !controlCharacterPattern.test(value) &&
-    hasOnlyUnicodeScalarValues(value);
+  return reasonChecks.every(([test]) => test(value));
 }
 
 export function prepareWebhookTarget(
@@ -534,8 +520,4 @@ function fingerprintTuple(value: readonly unknown[]): string {
 
 function assertUuid(value: string, label: string): void {
   if (!uuidV4Pattern.test(value)) throw new RangeError(`${label} is invalid`);
-}
-
-function hasOnlyUnicodeScalarValues(value: string): boolean {
-  return value.isWellFormed();
 }

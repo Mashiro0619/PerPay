@@ -7,12 +7,27 @@ import {
   isValidWebhookReason,
   prepareWebhookTarget,
   WebhookTargetError,
+  webhookBatchRedeliverRequestSchema,
   webhookBodyFingerprint,
+  webhookReplayRequestSchema,
   webhookRetryDelayMilliseconds,
   webhookSignature,
 } from "../src/notifications/model.ts";
 
 describe("webhook protocol model", () => {
+  it("applies the same reason rules to single replay, batch redelivery and the store", () => {
+    const id = randomUUID();
+    for (const reason of ["凭证 😀", "", " a", "a ", "a\nb", "\ud800", "😀".repeat(500), "😀".repeat(501)]) {
+      const expected = isValidWebhookReason(reason);
+      assert.equal(webhookReplayRequestSchema.safeParse({ redelivery_id: id, reason }).success, expected);
+      assert.equal(webhookBatchRedeliverRequestSchema.safeParse({
+        operation_id: id,
+        delivery_ids: [id],
+        reason,
+      }).success, expected);
+    }
+  });
+
   it("normalizes one allowed HTTPS target and binds the complete URL", () => {
     const target = prepareWebhookTarget(
       "https://hooks.example.test/payments/receive?tenant=a%26b&mode=1",
