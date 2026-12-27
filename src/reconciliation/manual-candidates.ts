@@ -1,7 +1,7 @@
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { listSearch } from "../database/list-query.ts";
 import { siteClientIdSchema } from "../sites/model.ts";
-import { accountGenerationKeysSql, readPaymentHistories } from "./payment-identity.ts";
+import { accountGenerationKeysSql, identityStatement, readPaymentHistories } from "./payment-identity.ts";
 import { otherSiteLedgerEvidenceSql } from "../sites/admin-scope.ts";
 import { manualLedgerEligibilitySql, manualOrderEligibilitySql } from "./manual-eligibility.ts";
 import {
@@ -45,6 +45,7 @@ interface CandidateRow {
   overlaps: number | bigint;
   distance: number | bigint;
 }
+
 const uuid =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 function numericKey(value: string | undefined): number {
@@ -56,6 +57,7 @@ function numericKey(value: string | undefined): number {
     throw new ListQueryError("可能匹配的记录分页游标无效");
   return Number(value);
 }
+
 function keywordAmount(q: string): number | null {
   if (!/^\d+(?:\.\d{1,2})?$/.test(q)) return null;
   const [whole, fraction = ""] = q.split(".");
@@ -64,6 +66,42 @@ function keywordAmount(q: string): number | null {
     ? cents
     : null;
 }
+
+// Resolve the fixed side first, so the page can use one account's time index.
+// Only dense same-price histories need a bounded probe in descending time order.
+const receiptContext = identityStatement(db => `
+  SELECT (SELECT json_group_array(provider_account_key) FROM (${accountGenerationKeysSql(db, "entry")})) AS providers,
+         ${manualLedgerEligibilitySql(db, "entry")} AS eligible,
+         CASE WHEN $probe > 0 AND EXISTS (
+           SELECT 1 FROM payment_orders WHERE payable_amount_cents = entry.amount_cents LIMIT 1 OFFSET $probe
+         ) THEN entry.occurred_at + entry.occurred_at_precision_ms END AS receipt_end
+    FROM ledger_entries entry WHERE entry.ledger_entry_id = ?
+`);
+
+const orderContext = identityStatement(db => `
+  SELECT (SELECT json_group_array(provider_account_key) FROM (
+    ${accountGenerationKeysSql(db, "profile_provider")}
+  )) AS providers
+    FROM payment_orders o JOIN collection_profile_provider_accounts profile_provider
+      ON profile_provider.profile_id = o.collection_profile_id
+   WHERE o.order_id = ?
+`);
+
+const start = "max(o.eligible_from, s.occupied_from)";
+const end = "min(o.expires_at, coalesce(s.released_at, o.expires_at))";
+const receiptEnd = "(l.occurred_at + l.occurred_at_precision_ms)";
+const validWindow = `${start} < ${end}`;
+const overlaps = `${validWindow} AND ${receiptEnd} > ${start} AND l.occurred_at < ${end}`;
+
+// Touching intervals have zero distance but do not overlap. Missing or empty
+// slots use the distance to order creation in the unfiltered view.
+const comparison = `
+  (o.payable_amount_cents = l.amount_cents) AS amount_match,
+  CASE WHEN ${overlaps} THEN 1 ELSE 0 END AS overlaps,
+  CASE WHEN ${validWindow}
+       THEN max(0, ${start} - ${receiptEnd}, l.occurred_at - ${end})
+       ELSE abs(l.occurred_at - o.created_at) END AS distance`;
+
 /** Read-only discovery, not automatic matching. Eligibility is rechecked by settleManually's transaction. */
 export function readManualCandidates(
   connection: DatabaseSync,
@@ -71,45 +109,30 @@ export function readManualCandidates(
   query: ManualCandidateQuery,
 ) {
   const q = normalizeKeyword(query.q);
+  const recommended = query.view === "recommended";
+  const orders = kind === "orders";
+  const { contextId, siteClientId } = query;
+  const paired = contextId !== null;
   if (
     !Number.isInteger(query.limit) ||
     query.limit < 1 ||
     query.limit > 100 ||
     !["recommended", "all"].includes(query.view) ||
-    (query.contextId !== null && !uuid.test(query.contextId)) ||
-    (query.contextId === null &&
-      (kind === "ledger-entries" || query.view === "recommended"))
+    (paired ? !uuid.test(contextId) : !orders || recommended) ||
+    (siteClientId !== undefined && (orders || !siteClientIdSchema.safeParse(siteClientId).success))
   ) {
     throw new ListQueryError("人工关联可能匹配的记录查询无效");
   }
-  const orders = kind === "orders";
-  const siteClientId = query.siteClientId;
-  if (siteClientId !== undefined && (!siteClientIdSchema.safeParse(siteClientId).success || orders)) {
-    throw new ListQueryError("人工关联可能匹配的记录查询无效");
-  }
-  const paired = query.contextId !== null;
-  let receiptEnd: SQLInputValue = null;
+  let probeEnd: SQLInputValue = null;
   const probeSize = Math.max(64, query.limit + 1);
   let providers: string[] = [];
   if (paired) {
-    // Resolve the fixed side once. A single source can seek in the time index
-    // without grouping, and a fixed receipt only needs one eligibility check.
-    const keys = accountGenerationKeysSql(connection, orders ? "entry" : "profile_provider");
-    const context = connection.prepare(orders ? `
-      SELECT (SELECT json_group_array(provider_account_key) FROM (${keys})) AS providers,
-             ${manualLedgerEligibilitySql(connection, "entry")} AS eligible,
-             ${query.view === "recommended" ? `CASE WHEN EXISTS (
-               SELECT 1 FROM payment_orders WHERE payable_amount_cents = entry.amount_cents
-               LIMIT 1 OFFSET ${probeSize}
-             ) THEN entry.occurred_at + entry.occurred_at_precision_ms END` : "NULL"} AS receipt_end
-        FROM ledger_entries entry WHERE entry.ledger_entry_id = ?` : `
-      SELECT (SELECT json_group_array(provider_account_key) FROM (${keys})) AS providers
-        FROM payment_orders o JOIN collection_profile_provider_accounts profile_provider
-          ON profile_provider.profile_id = o.collection_profile_id
-       WHERE o.order_id = ?`).get(query.contextId);
+    const context = orders
+      ? receiptContext(connection).get({ $probe: recommended ? probeSize : 0 }, contextId)
+      : orderContext(connection).get(contextId);
     if (!context) return null;
     if (orders && !context.eligible) return { selections: [], nextPosition: null };
-    if (orders) receiptEnd = context.receipt_end!;
+    if (orders) probeEnd = context.receipt_end!;
     providers = JSON.parse(String(context.providers)) as string[];
   }
   // A fixed order limits candidates to one receiving account and gateway.
@@ -123,12 +146,10 @@ export function readManualCandidates(
   const parameters: SQLInputValue[] = [];
   let joins = "";
   if (paired) {
-    joins =
-      " JOIN ledger_entries l ON " +
-      (orders ? "l.ledger_entry_id = ?" : "o.order_id = ?") +
-      // Each order has at most one slot. Its covered fields define the payment window.
-      " LEFT JOIN amount_slots s INDEXED BY amount_slots_order_interval_idx ON s.order_id = o.order_id";
-    parameters.push(query.contextId!);
+    joins = `
+      JOIN ledger_entries l ON ${orders ? "l.ledger_entry_id" : "o.order_id"} = ?
+      LEFT JOIN amount_slots s INDEXED BY amount_slots_order_interval_idx ON s.order_id = o.order_id`;
+    parameters.push(contextId);
     if (orders) {
       predicates.push(`o.collection_profile_id IN (
         SELECT profile_id FROM collection_profile_provider_accounts
@@ -139,11 +160,14 @@ export function readManualCandidates(
       parameters.push(groupCopies ? JSON.stringify(providers) : providers[0]!);
       predicates.push(manualLedgerEligibilitySql(connection, "l"));
     }
-    if (query.view === "recommended") {
-      // Use the indexed range first. The exact interval check below also
-      // handles lower precision and slots released before expiry.
-      predicates.push("l.amount_cents = o.payable_amount_cents",
-        "l.occurred_at > o.eligible_from - 1000", "l.occurred_at < o.expires_at");
+    if (recommended) {
+      // Seek by the coarser time range before checking the exact interval.
+      predicates.push(
+        "l.amount_cents = o.payable_amount_cents",
+        "l.occurred_at > o.eligible_from - 1000",
+        "l.occurred_at < o.expires_at",
+        overlaps,
+      );
     }
     predicates.push("l.currency = o.currency");
     if (siteClientId !== undefined) {
@@ -169,49 +193,15 @@ export function readManualCandidates(
   );
   if (search.where) {
     const amount = keywordAmount(q);
-    predicates.push(
-      "(" +
-        search.where +
-        (amount === null
-          ? ""
-          : " OR " +
-            (orders ? "o.payable_amount_cents" : "l.amount_cents") +
-            " = ?") +
-        ")",
-    );
+    const cents = orders ? "o.payable_amount_cents" : "l.amount_cents";
+    predicates.push(amount === null ? search.where : `(${search.where} OR ${cents} = ?)`);
     parameters.push(...search.parameters);
     if (amount !== null) parameters.push(amount);
   }
-  // Exactly the order/slot intersection used by automatic amount inference, including timestamp precision.
-  const start = "max(o.eligible_from, s.occupied_from)";
-  const end = "min(o.expires_at, coalesce(s.released_at, o.expires_at))";
-  const validWindow = start + " < " + end;
-  const overlap =
-    "l.occurred_at + l.occurred_at_precision_ms > " +
-    start +
-    " AND l.occurred_at < " +
-    end;
-  if (query.view === "recommended") predicates.push(validWindow, overlap);
-  const overlaps = paired
-    ? "CASE WHEN " +
-      validWindow +
-      " AND " +
-      overlap +
-      " THEN 1 ELSE 0 END"
-    : "0";
-  const distance = paired
-    ? "CASE WHEN " +
-      validWindow +
-      " THEN CASE WHEN " +
-      overlap +
-      " THEN 0 WHEN l.occurred_at + l.occurred_at_precision_ms <= " +
-      start +
-      " THEN " +
-      start +
-      " - (l.occurred_at + l.occurred_at_precision_ms) ELSE l.occurred_at - " +
-      end +
-      " END ELSE abs(l.occurred_at - o.created_at) END"
-    : "0";
+  const facts = !paired
+    ? "0 AS amount_match, 0 AS overlaps, 0 AS distance"
+    : recommended ? "1 AS amount_match, 1 AS overlaps, 0 AS distance" : comparison;
+
   // Every recommendation now overlaps the payment window. Both views page by
   // time and ID, retaining the two zero fields in the existing opaque cursor.
   const cursorParameters: SQLInputValue[] = [];
@@ -232,46 +222,34 @@ export function readManualCandidates(
     cursorParameters.push(recordTime, keys[2]!);
   }
   parameters.push(...cursorParameters, query.limit + 1);
-  const select = (source: string, args: SQLInputValue[]) => connection
-    .prepare(
-      "SELECT " +
-        id +
-        " AS id, o.version AS order_version, o.payment_status, " +
-        time +
-        " AS record_time, " +
-        (paired ? "(o.payable_amount_cents = l.amount_cents)" : "0") +
-        " AS amount_match, " +
-        overlaps +
-        " AS overlaps, " +
-        distance +
-        " AS distance FROM " +
-        source + " o" + joins +
-        " WHERE " +
-        predicates.join(" AND ") +
-        grouping +
-        " ORDER BY record_time DESC, id DESC LIMIT ?",
-    )
-    .all(...args) as unknown as CandidateRow[];
+  const select = (source: string, args: SQLInputValue[]) => connection.prepare(`
+    SELECT ${id} AS id, o.version AS order_version, o.payment_status, ${time} AS record_time,
+           ${facts}
+      FROM ${source} o ${joins}
+     WHERE ${predicates.join(" AND ")}${grouping}
+     ORDER BY record_time DESC, id DESC LIMIT ?
+  `).all(...args) as unknown as CandidateRow[];
   // created_at = eligible_from. No later order can overlap this receipt.
   // Probe a bounded prefix in cursor order before sorting a large same-price history.
   let rows: CandidateRow[] = [];
-  if (receiptEnd !== null && query.view === "recommended") {
+  if (probeEnd !== null && recommended) {
     const recent = `(SELECT * FROM payment_orders WHERE created_at < ?
       ${query.position ? "AND (created_at, order_id) < (?, ?)" : ""}
       ORDER BY created_at DESC, order_id DESC LIMIT ?)`;
-    rows = select(recent, [receiptEnd, ...cursorParameters, probeSize, ...parameters]);
+    rows = select(recent, [probeEnd, ...cursorParameters, probeSize, ...parameters]);
   }
   // Only a full page plus its lookahead proves that older rows cannot affect this page.
   if (rows.length <= query.limit) rows = select("payment_orders", parameters);
   const selected = rows.slice(0, query.limit);
   const last = selected.at(-1);
-  const histories = readPaymentHistories(connection, !paired ? [] : orders ? [query.contextId!] : selected.map(row => row.id));
+  const historyIds = !paired ? [] : orders ? [contextId] : selected.map(row => row.id);
+  const histories = readPaymentHistories(connection, historyIds);
   return {
     selections: selected.map((row) => ({
       id: row.id,
       recommendation: paired
         ? {
-            ...histories.get(orders ? query.contextId! : row.id)!,
+            ...histories.get(orders ? contextId : row.id)!,
             orderVersion: Number(row.order_version),
             orderPaymentStatus: row.payment_status,
             amountMatch: Boolean(row.amount_match),
