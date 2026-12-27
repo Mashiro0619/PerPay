@@ -5,8 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 
+import { createSitePaymentFixture } from "./site-payment-fixture.ts";
 import { loadConfig } from "../src/config.ts";
-import { AppDatabase } from "../src/database/database.ts";
+import { AppDatabase, type DatabaseReadOperation } from "../src/database/database.ts";
 import { auditContextFingerprint, type StoredAuditContext } from "../src/audit/context.ts";
 import { createApp } from "../src/http/app.ts";
 import type { AlipayAccountView } from "../src/alipay-accounts/model.ts";
@@ -199,6 +200,30 @@ describe("backup settings HTTP contract", () => {
 });
 
 describe("adaptive scan settings HTTP contract", () => {
+  it("returns one revision even if another policy commits just after the settings read", async t => {
+    const f = await createSitePaymentFixture();
+    try {
+      const before = f.settings.instanceView();
+      const read = f.database.read.bind(f.database);
+      const hook = t.mock.method(f.database, "read", <T>(operation: DatabaseReadOperation<T>) => {
+        const result = read(operation);
+        hook.mock.restore();
+        f.settingsStore.saveCollectionPolicy({
+          ...before.collection_policy,
+          timeout_milliseconds: before.collection_policy.timeout_milliseconds + 1,
+        }, { actorId: "admin" });
+        return result;
+      });
+      assert.deepEqual(f.settings.instanceView(), before);
+      const after = f.settings.instanceView();
+      assert.equal(after.revision, before.revision + 1);
+      assert.equal(after.collection_policy.revision, after.revision);
+      assert.equal(after.collection_policy.timeout_milliseconds, before.collection_policy.timeout_milliseconds + 1);
+    } finally {
+      f.close();
+    }
+  });
+
   it("round-trips isolated collection intervals and rejects incomplete mixed-era requests", async () => {
     const directory = mkdtempSync(join(tmpdir(), "perpay-http-adaptive-settings-"));
     const { config, database, identity, settings, orders } = await createConfiguredHttpServices({

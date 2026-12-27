@@ -3,6 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { AlipayAccountStore } from "../alipay-accounts/store.ts";
 import { auditChanges } from "../audit/context.ts";
 import type { AppDatabase } from "../database/database.ts";
+import { statementFor } from "../database/statement.ts";
 import { IdentityTransaction } from "../database/identity-store.ts";
 import type { EpayStore } from "../epay/store.ts";
 import { collectionCodeError } from "../shared/collection-code.ts";
@@ -22,14 +23,18 @@ import {
   type RuntimeSettingsStatus,
 } from "./model.ts";
 
-const SETTINGS_AUDIT_FIELDS = [
-  "admin_access",
+const COLLECTION_FIELDS = [
   "provider_timeout_milliseconds",
   "provider_scan_interval_milliseconds",
   "provider_minimum_scan_interval_milliseconds",
   "provider_active_scan_interval_milliseconds",
   "provider_safety_lag_milliseconds",
   "provider_maximum_success_age_milliseconds",
+] as const;
+
+const SETTINGS_AUDIT_FIELDS = [
+  "admin_access",
+  ...COLLECTION_FIELDS,
   "checkout_key_rotation_days",
   "checkout_terminal_observation_seconds",
   "backup_interval_seconds",
@@ -39,19 +44,11 @@ const SETTINGS_AUDIT_FIELDS = [
   "dashboard_chart_type",
 ] as const;
 
-function settingsAuditView(connection: DatabaseSync) {
-  const row = connection.prepare(
-    `SELECT revision, ${SETTINGS_AUDIT_FIELDS.join(", ")} FROM runtime_configuration WHERE singleton_key = 1`,
-  ).get() as (Record<string, unknown> & { revision: number | bigint }) | undefined;
-  if (!row) throw new Error("runtime configuration singleton is missing");
-  if (typeof row.admin_access === "string") row.admin_access = JSON.parse(row.admin_access);
-  return row;
-}
+type PolicyRow = Record<"revision" | typeof COLLECTION_FIELDS[number], number | bigint>;
 
-interface ConfigurationRow {
+interface ConfigurationRow extends PolicyRow {
   readonly admin_access: string;
   readonly provider_account_key: string | null;
-  readonly revision: bigint | number;
   readonly payment_revision: bigint | number;
   readonly checkout_key_rotation_days: bigint | number;
   readonly checkout_terminal_observation_seconds: bigint | number;
@@ -61,6 +58,48 @@ interface ConfigurationRow {
   readonly checkout_not_found_detail: string | null;
   readonly dashboard_chart_type: DashboardChartType | "LINE";
   readonly updated_at: bigint | number;
+}
+
+type DisplayRow = Pick<ConfigurationRow, "system_name" | "checkout_not_found_detail" | "dashboard_chart_type">;
+
+function singleton<Row>(columns: string) {
+  const query = statementFor(`SELECT ${columns} FROM runtime_configuration WHERE singleton_key = 1`);
+  return (connection: DatabaseSync) => {
+    const row = query(connection).get() as Row | undefined;
+    if (!row) throw new Error("runtime configuration singleton is missing");
+    return row;
+  };
+}
+
+const readDisplay = singleton<DisplayRow>("system_name, checkout_not_found_detail, dashboard_chart_type");
+const readPolicy = singleton<PolicyRow>(`revision, ${COLLECTION_FIELDS.join(", ")}`);
+const readAudit = singleton<Record<string, unknown> & { revision: number | bigint }>(
+  `revision, ${SETTINGS_AUDIT_FIELDS.join(", ")}`,
+);
+const readConfiguration = singleton<ConfigurationRow>(`
+  revision, payment_revision, updated_at, ${SETTINGS_AUDIT_FIELDS.join(", ")},
+  (SELECT provider_account_key FROM alipay_accounts
+    WHERE deleted_at IS NULL AND enabled = 1 AND environment = 'PRODUCTION'
+      AND provider_account_key IS NOT NULL
+    ORDER BY created_at ASC, account_id ASC LIMIT 1) AS provider_account_key
+`);
+
+function settingsAuditView(connection: DatabaseSync) {
+  const row = readAudit(connection);
+  if (typeof row.admin_access === "string") row.admin_access = JSON.parse(row.admin_access);
+  return row;
+}
+
+function collectionPolicy(row: PolicyRow) {
+  return collectionPolicyInputSchema.parse({
+    revision: Number(row.revision),
+    timeout_milliseconds: Number(row.provider_timeout_milliseconds),
+    scan_interval_seconds: Number(row.provider_scan_interval_milliseconds) / 1000,
+    active_scan_interval_seconds: Number(row.provider_active_scan_interval_milliseconds) / 1000,
+    minimum_scan_interval_seconds: Number(row.provider_minimum_scan_interval_milliseconds) / 1000,
+    safety_lag_seconds: Number(row.provider_safety_lag_milliseconds) / 1000,
+    maximum_success_age_seconds: Number(row.provider_maximum_success_age_milliseconds) / 1000,
+  });
 }
 
 export interface SettingsAuditContext {
@@ -121,13 +160,7 @@ export class RuntimeSettingsStore {
 
   /** Reads public presentation flags without loading or decrypting runtime secrets. */
   display(): DisplaySettings {
-    return this.#database.read((connection) => {
-      const row = connection
-        .prepare("SELECT system_name, checkout_not_found_detail, dashboard_chart_type FROM runtime_configuration WHERE singleton_key = 1")
-        .get() as Pick<ConfigurationRow, "system_name" | "checkout_not_found_detail" | "dashboard_chart_type"> | undefined;
-      if (!row) throw new Error("runtime configuration singleton is missing");
-      return displaySettings(row);
-    });
+    return this.#database.read(connection => displaySettings(readDisplay(connection)));
   }
 
   adminAccess(): AdminAccess {
@@ -176,24 +209,7 @@ export class RuntimeSettingsStore {
   }
 
   collectionPolicy(): CollectionPolicyInput {
-    return this.#database.read((connection) => {
-      const row = connection.prepare(
-        `SELECT revision, provider_timeout_milliseconds, provider_scan_interval_milliseconds,
-                provider_active_scan_interval_milliseconds, provider_minimum_scan_interval_milliseconds,
-                provider_safety_lag_milliseconds, provider_maximum_success_age_milliseconds
-           FROM runtime_configuration WHERE singleton_key = 1`,
-      ).get() as Record<string, number | bigint> | undefined;
-      if (!row) throw new Error("runtime configuration singleton is missing");
-      return collectionPolicyInputSchema.parse({
-        revision: Number(row.revision),
-        timeout_milliseconds: Number(row.provider_timeout_milliseconds),
-        scan_interval_seconds: Number(row.provider_scan_interval_milliseconds) / 1000,
-        active_scan_interval_seconds: Number(row.provider_active_scan_interval_milliseconds) / 1000,
-        minimum_scan_interval_seconds: Number(row.provider_minimum_scan_interval_milliseconds) / 1000,
-        safety_lag_seconds: Number(row.provider_safety_lag_milliseconds) / 1000,
-        maximum_success_age_seconds: Number(row.provider_maximum_success_age_milliseconds) / 1000,
-      });
-    });
+    return this.#database.read(connection => collectionPolicy(readPolicy(connection)));
   }
 
   saveCollectionPolicy(
@@ -217,7 +233,7 @@ export class RuntimeSettingsStore {
         },
         paymentRevisionChanged: true,
       });
-      return this.#instanceSnapshot(connection);
+      return instanceSnapshot(readConfiguration(connection));
     });
   }
 
@@ -239,7 +255,7 @@ export class RuntimeSettingsStore {
         details: values,
         paymentRevisionChanged: false,
       });
-      return this.#instanceSnapshot(connection);
+      return instanceSnapshot(readConfiguration(connection));
     });
   }
 
@@ -257,7 +273,7 @@ export class RuntimeSettingsStore {
         values: { backup_interval_seconds: interval_seconds, backup_keep_count: keep_count },
         details: { interval_seconds, keep_count },
       });
-      return this.#instanceSnapshot(connection);
+      return instanceSnapshot(readConfiguration(connection));
     });
   }
 
@@ -283,49 +299,43 @@ export class RuntimeSettingsStore {
 
   /** Reads instance-level settings without decrypting any legacy runtime_secrets RSA keys. */
   instanceSnapshot(): InstanceRuntimeSettingsSnapshot {
-    return this.#database.read((connection) => this.#instanceSnapshot(connection));
+    return this.#database.read(connection => instanceSnapshot(readConfiguration(connection)));
   }
 
-  #instanceSnapshot(connection: DatabaseSync): InstanceRuntimeSettingsSnapshot {
-    const row = connection.prepare(
-      `SELECT revision, payment_revision, checkout_key_rotation_days,
-              checkout_terminal_observation_seconds, backup_interval_seconds,
-              backup_keep_count, system_name, checkout_not_found_detail,
-              dashboard_chart_type, updated_at, admin_access,
-              (SELECT provider_account_key FROM alipay_accounts
-                WHERE deleted_at IS NULL AND enabled = 1 AND environment = 'PRODUCTION'
-                  AND provider_account_key IS NOT NULL
-                ORDER BY created_at ASC, account_id ASC LIMIT 1) AS provider_account_key
-         FROM runtime_configuration WHERE singleton_key = 1`,
-    ).get() as ConfigurationRow | undefined;
-    if (!row) throw new Error("runtime configuration singleton is missing");
-    return {
-      adminAccess: parseStoredAdminAccess(row.admin_access),
-      revision: safeInteger(row.revision, "runtime configuration revision"),
-      paymentRevision: safeInteger(row.payment_revision, "payment configuration revision"),
-      updatedAt: safeInteger(row.updated_at, "runtime configuration updated time"),
-      collection: null,
-      provider: null,
-      advanced: {
-        checkoutKeyRotationDays: safeInteger(row.checkout_key_rotation_days, "checkout key rotation days"),
-        checkoutTerminalObservationSeconds: safeInteger(
-          row.checkout_terminal_observation_seconds,
-          "checkout terminal observation seconds",
-        ),
-      },
-      backup: {
-        intervalSeconds: safeInteger(row.backup_interval_seconds, "backup interval"),
-        keepCount: safeInteger(row.backup_keep_count, "backup keep count"),
-      },
-      display: displaySettings(row),
-      activeProviderAccountKey: row.provider_account_key,
-    };
+  // The policy revision must belong to the same read as the rest of the settings.
+  instanceSettings() {
+    return this.#database.read(connection => {
+      const row = readConfiguration(connection);
+      return { snapshot: instanceSnapshot(row), policy: collectionPolicy(row) };
+    });
   }
 }
 
-function displaySettings(
-  row: Pick<ConfigurationRow, "system_name" | "checkout_not_found_detail" | "dashboard_chart_type">,
-): DisplaySettings {
+function instanceSnapshot(row: ConfigurationRow): InstanceRuntimeSettingsSnapshot {
+  return {
+    adminAccess: parseStoredAdminAccess(row.admin_access),
+    revision: safeInteger(row.revision, "runtime configuration revision"),
+    paymentRevision: safeInteger(row.payment_revision, "payment configuration revision"),
+    updatedAt: safeInteger(row.updated_at, "runtime configuration updated time"),
+    collection: null,
+    provider: null,
+    advanced: {
+      checkoutKeyRotationDays: safeInteger(row.checkout_key_rotation_days, "checkout key rotation days"),
+      checkoutTerminalObservationSeconds: safeInteger(
+        row.checkout_terminal_observation_seconds,
+        "checkout terminal observation seconds",
+      ),
+    },
+    backup: {
+      intervalSeconds: safeInteger(row.backup_interval_seconds, "backup interval"),
+      keepCount: safeInteger(row.backup_keep_count, "backup keep count"),
+    },
+    display: displaySettings(row),
+    activeProviderAccountKey: row.provider_account_key,
+  };
+}
+
+function displaySettings(row: DisplayRow): DisplaySettings {
   const chart = row.dashboard_chart_type;
   return {
     systemName: row.system_name,

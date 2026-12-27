@@ -13,7 +13,6 @@ import {
   instanceDisplayInputSchema,
   type AdvancedSettingsInput,
   type BackupSettingsInput,
-  type DashboardChartType,
   type InstanceDisplayInput,
   type InstanceRuntimeSettingsSnapshot,
 } from "./model.ts";
@@ -26,26 +25,7 @@ import {
 import { SettingsFieldError } from "./validation.ts";
 
 /** Public instance settings: only active singleton configuration, without legacy single-account secrets. */
-export interface InstanceSettingsView {
-  readonly revision: number;
-  readonly payment_revision: number;
-  readonly updated_at: string;
-  readonly admin_access: AdminAccess;
-  readonly collection_policy: CollectionPolicyInput;
-  readonly advanced: {
-    readonly checkout_key_rotation_days: number;
-    readonly checkout_terminal_observation_seconds: number;
-  };
-  readonly backup: {
-    readonly interval_seconds: number;
-    readonly keep_count: number;
-  };
-  readonly display: {
-    readonly system_name: string;
-    readonly checkout_not_found_detail: string | null;
-    readonly dashboard_chart_type: DashboardChartType;
-  };
-}
+export type InstanceSettingsView = ReturnType<RuntimeSettingsService["instanceView"]>;
 
 export type SettingsApplied = (snapshot: InstanceRuntimeSettingsSnapshot) => void | Promise<void>;
 export type PaymentMutationStarted = () => void | Promise<void>;
@@ -90,18 +70,14 @@ export class RuntimeSettingsService {
     return this.#store.status();
   }
 
-  publicView(): InstanceSettingsView {
-    return this.instanceView();
-  }
-
-  instanceView(): InstanceSettingsView {
-    const snapshot = this.instanceSnapshot();
+  instanceView() {
+    const { snapshot, policy } = this.#store.instanceSettings();
     return {
       revision: snapshot.revision,
       payment_revision: snapshot.paymentRevision,
       updated_at: new Date(snapshot.updatedAt).toISOString(),
       admin_access: snapshot.adminAccess,
-      collection_policy: this.collectionPolicy(),
+      collection_policy: policy,
       advanced: {
         checkout_key_rotation_days: snapshot.advanced.checkoutKeyRotationDays,
         checkout_terminal_observation_seconds: snapshot.advanced.checkoutTerminalObservationSeconds,
@@ -115,7 +91,7 @@ export class RuntimeSettingsService {
         checkout_not_found_detail: snapshot.display.checkoutNotFoundDetail,
         dashboard_chart_type: snapshot.display.dashboardChartType,
       },
-    };
+    } as const;
   }
 
   siteStore() {
@@ -138,7 +114,7 @@ export class RuntimeSettingsService {
     input: CollectionPolicyInput,
     audit: SettingsAuditContext,
   ): Promise<InstanceSettingsView> {
-    return this.#exclusive(async () => {
+    return this.#save(async () => {
       const parsed = collectionPolicyInputSchema.parse(input);
       const current = this.#store.instanceSnapshot();
       if (current.revision !== parsed.revision) {
@@ -147,17 +123,15 @@ export class RuntimeSettingsService {
           `settings changed concurrently: expected revision ${parsed.revision}, current revision ${current.revision}`,
         );
       }
-      let committed = false;
+      let snapshot: InstanceRuntimeSettingsSnapshot;
       try {
         await this.#onPaymentMutationStarted();
-        const snapshot = this.#store.saveCollectionPolicy(parsed, audit);
-        committed = true;
-        await this.#applyCommitted(snapshot);
-        return this.instanceView();
+        snapshot = this.#store.saveCollectionPolicy(parsed, audit);
       } catch (error) {
-        if (!committed) await this.#restoreCurrentRuntime(error);
+        await this.#restoreCurrentRuntime(error);
         throw error;
       }
+      await this.#applyCommitted(snapshot);
     });
   }
 
@@ -165,9 +139,8 @@ export class RuntimeSettingsService {
     input: InstanceDisplayInput,
     audit: SettingsAuditContext,
   ): Promise<InstanceSettingsView> {
-    return this.#exclusive(async () => {
+    return this.#save(() => {
       this.#store.saveInstanceDisplay(instanceDisplayInputSchema.parse(input), audit);
-      return this.instanceView();
     });
   }
 
@@ -175,9 +148,8 @@ export class RuntimeSettingsService {
     input: AdvancedSettingsInput,
     audit: SettingsAuditContext,
   ): Promise<InstanceSettingsView> {
-    return this.#exclusive(async () => {
+    return this.#save(() => {
       this.#store.saveAdvanced(advancedSettingsInputSchema.parse(input), audit);
-      return this.instanceView();
     });
   }
 
@@ -185,9 +157,8 @@ export class RuntimeSettingsService {
     input: BackupSettingsInput,
     audit: SettingsAuditContext,
   ): Promise<InstanceSettingsView> {
-    return this.#exclusive(async () => {
+    return this.#save(() => {
       this.#store.saveBackup(backupSettingsInputSchema.parse(input), audit);
-      return this.instanceView();
     });
   }
 
@@ -200,7 +171,7 @@ export class RuntimeSettingsService {
     source: string,
     audit: SettingsAuditContext,
   ): Promise<InstanceSettingsView> {
-    return this.#exclusive(async () => {
+    return this.#save(() => {
       const parsed = adminAccessInputSchema.parse(input);
       if (parsed.enabled && !createAdminAccessPolicy(parsed.cidrs).isTrusted(source)) {
         throw new SettingsFieldError(
@@ -209,7 +180,6 @@ export class RuntimeSettingsService {
         );
       }
       this.#store.saveAdminAccess(parsed, audit);
-      return this.instanceView();
     });
   }
 
@@ -239,17 +209,14 @@ export class RuntimeSettingsService {
     }
   }
 
-  async #exclusive<T>(operation: () => Promise<T>): Promise<T> {
-    const prior = this.#mutation;
-    let release!: () => void;
-    this.#mutation = new Promise<void>((resolve) => {
-      release = resolve;
+  #save(write: () => void | Promise<void>): Promise<InstanceSettingsView> {
+    const result = this.#mutation.then(async () => {
+      const applying = write();
+      if (applying) await applying;
+      return this.instanceView();
     });
-    await prior;
-    try {
-      return await operation();
-    } finally {
-      release();
-    }
+    // A failed mutation rejects its own caller without blocking the next one.
+    this.#mutation = result.then(() => undefined, () => undefined);
+    return result;
   }
 }

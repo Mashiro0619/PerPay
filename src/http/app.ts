@@ -1612,7 +1612,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     return dependencies.settings;
   }
 
-  app.get("/api/admin/v1/settings", adminSession, context => context.json({ data: runtimeSettings().publicView() }));
+  app.get("/api/admin/v1/settings", adminSession, context => context.json({ data: runtimeSettings().instanceView() }));
 
   app.get("/api/admin/v1/settings/collection-policy", adminSession, context =>
     context.json({ data: runtimeSettings().collectionPolicy() }));
@@ -1626,7 +1626,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   });
 
   app.get("/api/admin/v1/settings/admin-access", adminSession, context => {
-    const settings = runtimeSettings().publicView();
+    const settings = runtimeSettings().instanceView();
     const source = remoteAddress(context, dependencies.config.trustedProxy);
     return context.json({ data: {
       revision: settings.revision,
@@ -3119,7 +3119,7 @@ async function adminSystemStatus(dependencies: AppDependencies) {
     },
     webhook: serializeWebhookHealth(webhook, webhookStatusCounts),
     work_items: operations.workItems,
-    ...(dependencies.settings ? { backup_policy: dependencies.settings.publicView().backup } : {}),
+    ...(dependencies.settings ? { backup_policy: dependencies.settings.instanceView().backup } : {}),
     ...(dependencies.alipayAccounts ? {
       alipay_accounts: dependencies.alipayAccounts.list().map(account => serializeAlipayAccount(account, dependencies, accountHealthById)),
     } : {}),
