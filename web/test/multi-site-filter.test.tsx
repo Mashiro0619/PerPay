@@ -2,7 +2,7 @@ import { useState } from "react";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { MultiFacetedFilter, type FacetOption } from "../src/components/faceted-filter";
+import { FacetedFilter, MultiFacetedFilter, type FacetOption } from "../src/components/faceted-filter";
 import {
   apiSiteBodyScope,
   apiSiteQueryParam,
@@ -36,6 +36,27 @@ describe("site-filter helpers", () => {
     expect(apiSiteBodyScope(["site_c", "site_a", "site_c"])).toEqual({
       api_client_ids: ["site_a", "site_c"],
     });
+  });
+});
+
+describe("FacetedFilter", () => {
+  it("excludes the all option from search and closes when selecting the same value to clear", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    const props = { label: "网站", value: "site_b", allValue: "ALL", onChange };
+    const options = [{ value: "ALL", label: "全部网站" }, ...OPTIONS];
+    const { rerender } = render(<FacetedFilter {...props} options={options} />);
+    await user.click(screen.getByRole("button", { name: /示例网站 B/ }));
+    expect(screen.queryByPlaceholderText("搜索网站…")).not.toBeInTheDocument();
+    expect(screen.queryByText("全部网站")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("option", { name: "示例网站 B" }));
+    expect(onChange).toHaveBeenLastCalledWith("ALL");
+    expect(screen.getByRole("button", { name: /示例网站 B/ })).toHaveAttribute("aria-expanded", "false");
+
+    rerender(<FacetedFilter {...props} options={[...options, { value: "site_g", label: "示例网站 G" }]} />);
+    await user.click(screen.getByRole("button", { name: /示例网站 B/ }));
+    await user.type(await screen.findByPlaceholderText("搜索网站…"), "site_g{Enter}");
+    expect(onChange).toHaveBeenLastCalledWith("site_g");
   });
 });
 
