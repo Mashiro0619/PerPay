@@ -87,119 +87,88 @@ export function hslToRgb({ h, s, l }: HslColor): RgbColor {
   const c = (1 - Math.abs(2 * ln - 1)) * sn;
   const x = c * (1 - Math.abs(((hn / 60) % 2) - 1));
   const m = ln - c / 2;
-  let rp = 0;
-  let gp = 0;
-  let bp = 0;
-  if (hn < 60) {
-    rp = c;
-    gp = x;
-  } else if (hn < 120) {
-    rp = x;
-    gp = c;
-  } else if (hn < 180) {
-    gp = c;
-    bp = x;
-  } else if (hn < 240) {
-    gp = x;
-    bp = c;
-  } else if (hn < 300) {
-    rp = x;
-    bp = c;
-  } else {
-    rp = c;
-    bp = x;
-  }
-  return {
-    r: clampByte((rp + m) * 255),
-    g: clampByte((gp + m) * 255),
-    b: clampByte((bp + m) * 255),
-  };
+  const high = clampByte((c + m) * 255);
+  const middle = clampByte((x + m) * 255);
+  const low = clampByte(m * 255);
+  if (hn < 60) return { r: high, g: middle, b: low };
+  if (hn < 120) return { r: middle, g: high, b: low };
+  if (hn < 180) return { r: low, g: high, b: middle };
+  if (hn < 240) return { r: low, g: middle, b: high };
+  if (hn < 300) return { r: middle, g: low, b: high };
+  return { r: high, g: low, b: middle };
 }
 
+// All calibrated colors use byte channels. Keep the same sRGB curve for every
+// candidate without converting intermediate RGB triples to hex and back.
 function srgbChannelToLinear(channel: number): number {
   const s = channel / 255;
   return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
 }
 
+const LINEAR = Array.from({ length: 256 }, (_, channel) => srgbChannelToLinear(channel));
+
+function linearChannel(value: number): number {
+  return LINEAR[value] ?? srgbChannelToLinear(value);
+}
+
+function luminance({ r, g, b }: RgbColor): number {
+  return 0.2126 * linearChannel(r) + 0.7152 * linearChannel(g) + 0.0722 * linearChannel(b);
+}
+
 export function relativeLuminance(hex: string): number {
-  const { r, g, b } = hexToRgb(hex);
-  return (
-    0.2126 * srgbChannelToLinear(r) +
-    0.7152 * srgbChannelToLinear(g) +
-    0.0722 * srgbChannelToLinear(b)
-  );
+  return luminance(hexToRgb(hex));
+}
+
+function contrast(a: number, b: number): number {
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
 }
 
 export function contrastRatio(hexA: string, hexB: string): number {
-  const lumA = relativeLuminance(hexA);
-  const lumB = relativeLuminance(hexB);
-  const lighter = Math.max(lumA, lumB);
-  const darker = Math.min(lumA, lumB);
-  return (lighter + 0.05) / (darker + 0.05);
+  return contrast(relativeLuminance(hexA), relativeLuminance(hexB));
 }
 
-export function pickReadableForeground(backgroundHex: string): "#ffffff" | "#111111" {
-  const whiteContrast = contrastRatio(backgroundHex, "#ffffff");
-  const darkContrast = contrastRatio(backgroundHex, "#111111");
-  return whiteContrast >= darkContrast ? "#ffffff" : "#111111";
+type Foreground = "#ffffff" | "#111111";
+const surfaceLuminance = {
+  "#ffffff": relativeLuminance("#ffffff"),
+  "#111111": relativeLuminance("#111111"),
+  "#121214": relativeLuminance("#121214"),
+};
+
+export function pickReadableForeground(backgroundHex: string): Foreground {
+  const bg = relativeLuminance(backgroundHex);
+  return contrast(bg, surfaceLuminance["#ffffff"]) >= contrast(bg, surfaceLuminance["#111111"])
+    ? "#ffffff"
+    : "#111111";
 }
 
-function adjustLightnessForContrast(
-  baseHex: string,
-  targetBgHex: string,
-  minRatio: number,
-  direction: "darken" | "lighten",
-): string {
-  if (contrastRatio(baseHex, targetBgHex) >= minRatio) {
-    return baseHex;
-  }
-  const hsl = rgbToHsl(hexToRgb(baseHex));
-  let bestHex = baseHex;
-  let bestRatio = contrastRatio(baseHex, targetBgHex);
+function adjustLightnessForContrast(baseHex: string, target: keyof typeof surfaceLuminance, minRatio = 4.5): string {
+  const background = surfaceLuminance[target];
+  let best = hexToRgb(baseHex);
+  let bestRatio = contrast(luminance(best), background);
+  if (bestRatio >= minRatio) return baseHex;
+  const { h, s, l } = rgbToHsl(best);
+  // Use the original 2% steps so a saved theme keeps its exact channel values.
   for (let step = 1; step <= 50; step += 1) {
     const delta = step * 0.02;
-    const nextL =
-      direction === "darken"
-        ? Math.max(0.04, hsl.l - delta)
-        : Math.min(0.95, hsl.l + delta);
-    const candidate = rgbToHex(hslToRgb({ h: hsl.h, s: hsl.s, l: nextL }));
-    const ratio = contrastRatio(candidate, targetBgHex);
+    const next = target === "#ffffff" ? Math.max(0.04, l - delta) : Math.min(0.95, l + delta);
+    const candidate = hslToRgb({ h, s, l: next });
+    const ratio = contrast(luminance(candidate), background);
     if (ratio > bestRatio) {
       bestRatio = ratio;
-      bestHex = candidate;
+      best = candidate;
     }
-    if (ratio >= minRatio) {
-      return candidate;
-    }
+    if (ratio >= minRatio) break;
   }
-  return bestHex;
-}
-
-function calibrateForForeground(
-  colorHex: string,
-  foregroundHex: "#ffffff" | "#111111",
-  minRatio = 4.5,
-): string {
-  if (contrastRatio(colorHex, foregroundHex) >= minRatio) return colorHex;
-  const direction = foregroundHex === "#ffffff" ? "darken" : "lighten";
-  const adjusted = adjustLightnessForContrast(colorHex, foregroundHex, minRatio, direction);
-  return adjusted;
-}
-
-function rgbaFromHex(hex: string, alpha: number): string {
-  const { r, g, b } = hexToRgb(hex);
-  const safeAlpha = Math.max(0, Math.min(1, Math.round(alpha * 1000) / 1000));
-  return `rgba(${r}, ${g}, ${b}, ${safeAlpha})`;
+  return rgbToHex(best);
 }
 
 function deriveGradientEnd(
   hex: string,
   mode: "light" | "dark",
-  foregroundHex: "#ffffff" | "#111111",
+  foregroundHex: Foreground,
 ): string {
   const hsl = rgbToHsl(hexToRgb(hex));
-  // Keep analogous shift subtle (+12 deg max, or -14 deg toward cyan for blues 205..235)
-  // so Alipay blue (#1677ff) becomes a rich oceanic royal blue instead of jarring purple.
+  // Shift blue toward cyan to keep the gradient close to the Alipay brand hue.
   const hueShift = hsl.h >= 200 && hsl.h <= 232 ? -14 : 14;
   const shiftedHue = (hsl.h + hueShift + 360) % 360;
   const shiftedLightness =
@@ -210,24 +179,20 @@ function deriveGradientEnd(
         : Math.max(0.32, Math.min(0.8, hsl.l + 0.08));
   const shiftedSat = hsl.s < 0.08 ? hsl.s : Math.min(0.92, Math.max(0.35, hsl.s + 0.06));
   const raw = rgbToHex(hslToRgb({ h: shiftedHue, s: shiftedSat, l: shiftedLightness }));
-  return calibrateForForeground(raw, foregroundHex, 4.5);
+  return adjustLightnessForContrast(raw, foregroundHex);
 }
 
-/**
- * Calibrates any custom QR foreground color so its contrast ratio against pure white (#ffffff)
- * is at least 8.0:1, guaranteeing reliable scan readability across all Alipay & camera scanners.
- */
+/** Calibrate QR foregrounds for a contrast ratio of at least 8:1 on white. */
 export function calibrateQrForegroundColor(rawHex: string): string {
   const normalized = normalizeCheckoutHexColor(rawHex);
   if (!normalized) return "#2f2f2c";
-  if (contrastRatio(normalized, "#ffffff") >= 8.0) return normalized;
-  const darkened = adjustLightnessForContrast(normalized, "#ffffff", 8.0, "darken");
+  const darkened = adjustLightnessForContrast(normalized, "#ffffff", 8);
   return contrastRatio(darkened, "#ffffff") >= 8.0 ? darkened : "#2f2f2c";
 }
 
 export interface DerivedBrandPaletteMode {
   readonly primary: string;
-  readonly primaryForeground: "#ffffff" | "#111111";
+  readonly primaryForeground: Foreground;
   readonly primaryContrast: number;
   readonly accentText: string;
   readonly accentSoft: string;
@@ -251,86 +216,43 @@ export function deriveBrandColorPalette(rawHex: string): DerivedBrandPalette {
     throw new RangeError("brand color must be a valid #rrggbb hex string");
   }
 
-  // Light mode button primary: prefer crisp white text for saturated mid-tone brand colors
-  // (e.g. Alipay #1677ff at ~4.1:1 vs white) by nudging lightness slightly darker to hit >= 4.5:1,
-  // while keeping truly bright/pastel colors (yellow/lime/cream) on dark #111111 text.
-  let lightPrimary = source;
-  let lightFg: "#ffffff" | "#111111";
-  const whiteContrast = contrastRatio(source, "#ffffff");
-  if (whiteContrast >= 4.5) {
-    lightFg = "#ffffff";
-  } else if (whiteContrast >= 3.2) {
-    lightPrimary = adjustLightnessForContrast(source, "#ffffff", 4.5, "darken");
-    lightFg = contrastRatio(lightPrimary, "#ffffff") >= 4.5 ? "#ffffff" : pickReadableForeground(lightPrimary);
-  } else {
-    lightFg = pickReadableForeground(lightPrimary);
-    if (contrastRatio(lightPrimary, lightFg) < 4.5) {
-      lightPrimary =
-        lightFg === "#ffffff"
-          ? adjustLightnessForContrast(source, "#ffffff", 4.5, "darken")
-          : adjustLightnessForContrast(source, "#111111", 4.5, "lighten");
-      lightFg = pickReadableForeground(lightPrimary);
+  return { source, light: derivePaletteMode(source, "light"), dark: derivePaletteMode(source, "dark") };
+}
+
+function derivePaletteMode(source: string, mode: "light" | "dark"): DerivedBrandPaletteMode {
+  const dark = mode === "dark";
+  // Lift dark shades off the card first. For saturated mid-tones prefer white
+  // text, but only when darkening the button preserves its card contrast.
+  let primary = dark && contrastRatio(source, "#121214") < 2.8
+    ? adjustLightnessForContrast(source, "#121214", 3.4)
+    : source;
+  const accentText = dark
+    ? adjustLightnessForContrast(source, "#121214", 6)
+    : adjustLightnessForContrast(source, "#ffffff");
+  const whiteContrast = contrastRatio(primary, "#ffffff");
+  if (whiteContrast >= 3.2 && whiteContrast < 4.5) {
+    const candidate = dark ? adjustLightnessForContrast(primary, "#ffffff") : accentText;
+    if (!dark || (contrastRatio(candidate, "#ffffff") >= 4.5 && contrastRatio(candidate, "#121214") >= 2.8)) {
+      primary = candidate;
     }
   }
-  const lightAccentText = adjustLightnessForContrast(source, "#ffffff", 4.5, "darken");
+  let foreground: Foreground = contrastRatio(primary, "#ffffff") >= 4.5 ? "#ffffff" : pickReadableForeground(primary);
+  if (contrastRatio(primary, foreground) < 4.5) {
+    primary = adjustLightnessForContrast(primary, foreground);
+    foreground = pickReadableForeground(primary);
+  }
 
-  // Dark mode button primary: lift very dark shades so they stand out cleanly on #121214 cards,
-  // and prefer crisp white foreground for saturated mid-tone brand colors (e.g. Alipay #1677ff)
-  // whenever white achieves >= 4.5:1 while keeping >= 2.8:1 contrast against the dark card.
-  let darkPrimary = source;
-  if (contrastRatio(darkPrimary, "#121214") < 2.8) {
-    darkPrimary = adjustLightnessForContrast(source, "#121214", 3.4, "lighten");
-  }
-  let darkFg: "#ffffff" | "#111111";
-  const darkWhiteContrast = contrastRatio(darkPrimary, "#ffffff");
-  if (darkWhiteContrast >= 4.5) {
-    darkFg = "#ffffff";
-  } else if (darkWhiteContrast >= 3.2) {
-    const candidate = adjustLightnessForContrast(darkPrimary, "#ffffff", 4.5, "darken");
-    if (
-      contrastRatio(candidate, "#ffffff") >= 4.5 &&
-      contrastRatio(candidate, "#121214") >= 2.8
-    ) {
-      darkPrimary = candidate;
-      darkFg = "#ffffff";
-    } else {
-      darkFg = pickReadableForeground(darkPrimary);
-    }
-  } else {
-    darkFg = pickReadableForeground(darkPrimary);
-  }
-  if (contrastRatio(darkPrimary, darkFg) < 4.5) {
-    darkPrimary =
-      darkFg === "#ffffff"
-        ? adjustLightnessForContrast(darkPrimary, "#ffffff", 4.5, "darken")
-        : adjustLightnessForContrast(darkPrimary, "#111111", 4.5, "lighten");
-    darkFg = pickReadableForeground(darkPrimary);
-  }
-  // Target >= 6.0:1 in dark mode so accented amounts & badges look luminous on dark cards.
-  const darkAccentText = adjustLightnessForContrast(source, "#121214", 6.0, "lighten");
-
+  const { r, g, b } = hexToRgb(primary);
+  const rgba = (alpha: number) => `rgba(${r}, ${g}, ${b}, ${alpha})`;
   return {
-    source,
-    light: {
-      primary: lightPrimary,
-      primaryForeground: lightFg,
-      primaryContrast: Math.round(contrastRatio(lightPrimary, lightFg) * 10) / 10,
-      accentText: lightAccentText,
-      accentSoft: rgbaFromHex(lightPrimary, 0.1),
-      accentTint: rgbaFromHex(lightPrimary, 0.07),
-      accentBorder: rgbaFromHex(lightPrimary, 0.28),
-      gradientEnd: deriveGradientEnd(lightPrimary, "light", lightFg),
-    },
-    dark: {
-      primary: darkPrimary,
-      primaryForeground: darkFg,
-      primaryContrast: Math.round(contrastRatio(darkPrimary, darkFg) * 10) / 10,
-      accentText: darkAccentText,
-      accentSoft: rgbaFromHex(darkPrimary, 0.18),
-      accentTint: rgbaFromHex(darkPrimary, 0.14),
-      accentBorder: rgbaFromHex(darkPrimary, 0.38),
-      gradientEnd: deriveGradientEnd(darkPrimary, "dark", darkFg),
-    },
+    primary,
+    primaryForeground: foreground,
+    primaryContrast: Math.round(contrastRatio(primary, foreground) * 10) / 10,
+    accentText,
+    accentSoft: rgba(dark ? 0.18 : 0.1),
+    accentTint: rgba(dark ? 0.14 : 0.07),
+    accentBorder: rgba(dark ? 0.38 : 0.28),
+    gradientEnd: deriveGradientEnd(primary, mode, foreground),
   };
 }
 
@@ -350,11 +272,14 @@ function clampInt(value: number | null | undefined, min: number, max: number): n
 }
 
 function buildCanvasVars(canvasHex: string, mode: "light" | "dark"): readonly string[] {
-  const isLightCanvas = relativeLuminance(canvasHex) >= 0.35;
-  const hsl = rgbToHsl(hexToRgb(canvasHex));
-  const splitPanelHex = isLightCanvas
-    ? rgbToHex(hslToRgb({ h: hsl.h, s: Math.min(hsl.s, 0.45), l: Math.max(0.86, hsl.l - 0.04) }))
-    : rgbToHex(hslToRgb({ h: hsl.h, s: Math.min(hsl.s, 0.45), l: Math.min(0.24, hsl.l + 0.05) }));
+  const canvas = hexToRgb(canvasHex);
+  const isLightCanvas = luminance(canvas) >= 0.35;
+  const hsl = rgbToHsl(canvas);
+  const splitPanelHex = rgbToHex(hslToRgb({
+    h: hsl.h,
+    s: Math.min(hsl.s, 0.45),
+    l: isLightCanvas ? Math.max(0.86, hsl.l - 0.04) : Math.min(0.24, hsl.l + 0.05),
+  }));
   const cardHex = isLightCanvas
     ? "#ffffff"
     : rgbToHex(hslToRgb({ h: hsl.h, s: Math.min(hsl.s, 0.35), l: Math.min(0.18, Math.max(0.09, hsl.l + 0.03)) }));
@@ -370,9 +295,7 @@ function buildCanvasVars(canvasHex: string, mode: "light" | "dark"): readonly st
     `--checkout-surface-muted: ${mutedHex};`,
     `--border: ${borderHex};`,
   ];
-  if (mode === "light" && !isLightCanvas) {
-    lines.push(`--foreground: ${fgHex};`, `--muted-foreground: ${mutedHex};`, `--card-foreground: ${fgHex};`);
-  } else if (mode === "dark" && isLightCanvas) {
+  if ((mode === "light") !== isLightCanvas) {
     lines.push(`--foreground: ${fgHex};`, `--muted-foreground: ${mutedHex};`, `--card-foreground: ${fgHex};`);
   }
   return lines;
@@ -392,55 +315,39 @@ export function buildCheckoutCustomThemeCss(
   const blur = clampInt(input.bgBlur, 0, 24);
   const overlay = clampInt(input.bgOverlay, 0, 80);
 
+  const palette = brandHex ? deriveBrandColorPalette(brandHex) : null;
+  const secondary = !palette && secondaryHex ? deriveBrandColorPalette(secondaryHex) : null;
+
+  function declarations(mode: "light" | "dark", canvas: string | null | undefined): string {
+    if (!palette && !secondary && !canvas) return "";
+    const lines: string[] = [];
+    if (palette) {
+      const colors = palette[mode];
+      const gradient = secondaryHex
+        ? adjustLightnessForContrast(secondaryHex, colors.primaryForeground)
+        : colors.gradientEnd;
+      lines.push(
+        `--primary: ${colors.primary};`,
+        `--primary-foreground: ${colors.primaryForeground};`,
+        `--ring: ${colors.primary};`,
+        `--checkout-accent: ${colors.primary};`,
+        `--checkout-accent-fg: ${colors.primaryForeground};`,
+        `--checkout-accent-text: ${colors.accentText};`,
+        `--checkout-accent-soft: ${colors.accentSoft};`,
+        `--checkout-accent-tint: ${colors.accentTint};`,
+        `--checkout-accent-border: ${colors.accentBorder};`,
+        `--checkout-gradient-end: ${gradient};`,
+      );
+    } else if (secondary) {
+      lines.push(`--checkout-gradient-end: ${secondary[mode].primary};`);
+    }
+    if (canvas) lines.push(...buildCanvasVars(canvas, mode));
+    return lines.join(" ");
+  }
+
+  const lightDecls = declarations("light", bgLightHex);
+  const darkDecls = declarations("dark", bgDarkHex);
   const sharedDecls: string[] = [];
-  const lightDecls: string[] = [];
-  const darkDecls: string[] = [];
-
-  if (brandHex) {
-    const palette = deriveBrandColorPalette(brandHex);
-    const secondaryLight = secondaryHex
-      ? calibrateForForeground(secondaryHex, palette.light.primaryForeground, 4.5)
-      : palette.light.gradientEnd;
-    const secondaryDark = secondaryHex
-      ? calibrateForForeground(secondaryHex, palette.dark.primaryForeground, 4.5)
-      : palette.dark.gradientEnd;
-    lightDecls.push(
-      `--primary: ${palette.light.primary};`,
-      `--primary-foreground: ${palette.light.primaryForeground};`,
-      `--ring: ${palette.light.primary};`,
-      `--checkout-accent: ${palette.light.primary};`,
-      `--checkout-accent-fg: ${palette.light.primaryForeground};`,
-      `--checkout-accent-text: ${palette.light.accentText};`,
-      `--checkout-accent-soft: ${palette.light.accentSoft};`,
-      `--checkout-accent-tint: ${palette.light.accentTint};`,
-      `--checkout-accent-border: ${palette.light.accentBorder};`,
-      `--checkout-gradient-end: ${secondaryLight};`,
-    );
-    darkDecls.push(
-      `--primary: ${palette.dark.primary};`,
-      `--primary-foreground: ${palette.dark.primaryForeground};`,
-      `--ring: ${palette.dark.primary};`,
-      `--checkout-accent: ${palette.dark.primary};`,
-      `--checkout-accent-fg: ${palette.dark.primaryForeground};`,
-      `--checkout-accent-text: ${palette.dark.accentText};`,
-      `--checkout-accent-soft: ${palette.dark.accentSoft};`,
-      `--checkout-accent-tint: ${palette.dark.accentTint};`,
-      `--checkout-accent-border: ${palette.dark.accentBorder};`,
-      `--checkout-gradient-end: ${secondaryDark};`,
-    );
-  } else if (secondaryHex) {
-    const secondaryPalette = deriveBrandColorPalette(secondaryHex);
-    lightDecls.push(`--checkout-gradient-end: ${secondaryPalette.light.primary};`);
-    darkDecls.push(`--checkout-gradient-end: ${secondaryPalette.dark.primary};`);
-  }
-
-  if (bgLightHex) {
-    lightDecls.push(...buildCanvasVars(bgLightHex, "light"));
-  }
-  if (bgDarkHex) {
-    darkDecls.push(...buildCanvasVars(bgDarkHex, "dark"));
-  }
-
   if (blur !== null && blur > 0) {
     sharedDecls.push(`--checkout-bg-blur: ${blur}px;`);
   }
@@ -453,13 +360,13 @@ export function buildCheckoutCustomThemeCss(
   if (sharedDecls.length > 0) {
     rules.push(`.checkout-page, :root { ${sharedDecls.join(" ")} }`);
   }
-  if (lightDecls.length > 0) {
-    rules.push(`:root:not(.dark) .checkout-page, :root:not(.dark) { ${lightDecls.join(" ")} }`);
+  if (lightDecls) {
+    rules.push(`:root:not(.dark) .checkout-page, :root:not(.dark) { ${lightDecls} }`);
   }
-  if (darkDecls.length > 0) {
-    rules.push(`:root.dark .checkout-page, :root.dark { ${darkDecls.join(" ")} }`);
+  if (darkDecls) {
+    rules.push(`:root.dark .checkout-page, :root.dark { ${darkDecls} }`);
     rules.push(
-      `@media (prefers-color-scheme: dark) { :root:not([data-theme]) .checkout-page, :root:not([data-theme]) { ${darkDecls.join(" ")} } }`,
+      `@media (prefers-color-scheme: dark) { :root:not([data-theme]) .checkout-page, :root:not([data-theme]) { ${darkDecls} } }`,
     );
   } else if (bgLightHex) {
     // When only bgColorLight is customized, prevent light --card/#fff from overriding system dark mode before JS runs.
