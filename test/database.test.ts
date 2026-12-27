@@ -260,6 +260,48 @@ describe("AppDatabase", () => {
     }
   });
 
+  it("rolls back v55 and the checksum column when a migration record is silently skipped", async t => {
+    const directory = mkdtempSync(join(tmpdir(), "perpay-skipped-migration-"));
+    t.after(() => rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const path = join(directory, "database.sqlite3");
+    const { createV1Database } = await import("./v1-schema-fixture.ts");
+    const fixture = createV1Database(path, { schemaVersion: 54 });
+    fixture.connection.exec("ALTER TABLE schema_migrations DROP COLUMN checksum");
+    fixture.owner.close();
+
+    for (const action of ["INSERT", "UPDATE"]) {
+      const prepare = DatabaseSync.prototype.prepare;
+      const hook = t.mock.method(DatabaseSync.prototype, "prepare", function(this: DatabaseSync, sql: string) {
+        if (sql.trimStart().startsWith(action) && /^(?:INSERT INTO|UPDATE) schema_migrations/u.test(sql.trim())) {
+          this.exec(`CREATE TEMP TRIGGER skip_record BEFORE ${action} ON main.schema_migrations
+            BEGIN SELECT RAISE(IGNORE); END`);
+        }
+        return prepare.call(this, sql);
+      });
+      try {
+        await assert.rejects(() => AppDatabase.open(path), /database migration 55|migration checksum changed 0 rows/);
+      } finally {
+        hook.mock.restore();
+      }
+      const db = new DatabaseSync(path, { readOnly: true });
+      try {
+        assert.equal(db.prepare("SELECT MAX(version) AS version FROM schema_migrations").get()?.version, 54);
+        assert.equal(db.prepare("SELECT 1 FROM pragma_table_info('schema_migrations') WHERE name='checksum'").get(), undefined);
+        assert.equal(db.prepare("SELECT 1 FROM pragma_table_info('payment_orders') WHERE name='order_origin'").get(), undefined);
+        assert.equal(db.prepare("SELECT 1 FROM app_lease").get(), undefined);
+      } finally {
+        db.close();
+      }
+    }
+    const upgraded = await AppDatabase.open(path);
+    try {
+      assert.equal(upgraded.integrityCheck().ok, true);
+      assert.equal(upgraded.read(db => db.prepare("SELECT count(checksum) AS n FROM schema_migrations").get()?.n), 2n);
+    } finally {
+      upgraded.close();
+    }
+  });
+
   it("rolls back the v55 table rebuild on failure, leaving v54 reusable", async () => {
     const directory = mkdtempSync(join(tmpdir(), "perpay-atomic-migration-"));
     const databasePath = join(directory, "database.sqlite3");

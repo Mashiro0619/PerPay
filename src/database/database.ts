@@ -98,7 +98,8 @@ import {
   inspectStorageHeadroom,
 } from "../infrastructure/storage/capacity.ts";
 import { StartupLeaseHeartbeat } from "./startup-lease-heartbeat.ts";
-import { configureTemporaryStorage, openIntegrityDatabase, tableExists } from "./connection.ts";
+import { assertChangedOnce } from "./statement.ts";
+import { configureTemporaryStorage, immediateTransaction, openIntegrityDatabase, tableExists } from "./connection.ts";
 import {
   acquireLease, ensureLeaseTable, readLease, releaseLease, renewLease,
   LEASE_KEY, LEASE_TTL_MS, LeaseOwnershipChanged,
@@ -599,125 +600,83 @@ async function migrate(
   existed: boolean,
   renewStartupLease: () => void,
 ): Promise<void> {
-  const hasTable = tableExists(connection, "schema_migrations");
-  const before = hasTable ? readAppliedMigrations(connection, false) : [];
-  if (existed && (!hasTable || before.length === 0)) {
+  const history = tableExists(connection, "schema_migrations")
+    ? readAppliedMigrations(connection)
+    : { rows: [], hasChecksum: false };
+  const fresh = history.rows.length === 0;
+  if (fresh && existed) {
     throw new Error("existing SQLite database has no migration metadata; refusing unverified migration");
   }
-  const newestKnown = DATABASE_COMPATIBILITY.maximum;
-  const newestAppliedBeforeMigration = Math.max(0, ...before.map((row) => row.version));
-  if (newestAppliedBeforeMigration > newestKnown) {
+  const newest = history.rows.reduce((max, row) => Math.max(max, row.version), 0);
+  if (newest > DATABASE_COMPATIBILITY.maximum) {
     throw new Error("database schema is newer than this application; refusing startup");
   }
-  validateAppliedMigrationNames(before);
-  if (
-    newestAppliedBeforeMigration > 0 &&
-    newestAppliedBeforeMigration < DATABASE_COMPATIBILITY.minimum
-  ) {
-    throw unsupportedLegacyUpgradeError(newestAppliedBeforeMigration);
-  }
+  validateAppliedMigrationNames(history.rows);
+  if (newest > 0 && newest < DATABASE_COMPATIBILITY.minimum) throw unsupportedLegacyUpgradeError(newest);
 
-  // Brand-new empty database: apply consolidated v55 baseline in a single transaction.
-  if (!existed && before.length === 0) {
-    connection.exec(`
-      CREATE TABLE IF NOT EXISTS schema_migrations (
-        version INTEGER PRIMARY KEY,
-        name TEXT NOT NULL UNIQUE,
-        checksum TEXT,
-        applied_at TEXT NOT NULL
-      ) STRICT;
-    `);
-    const insert = connection.prepare(
-      "INSERT INTO schema_migrations(version, name, checksum, applied_at) VALUES (?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
-    );
-    connection.exec("BEGIN IMMEDIATE");
-    try {
-      try {
-        connection.exec(BASELINE_V55_MIGRATION.sql);
-        insert.run(BASELINE_V55_MIGRATION.version, BASELINE_V55_MIGRATION.name, BASELINE_CHECKSUMS.get(BASELINE_V55_MIGRATION.name)!);
-      } catch (error) {
-        throw new Error(
-          `database migration ${BASELINE_V55_MIGRATION.version} (${BASELINE_V55_MIGRATION.name}) failed`,
-          { cause: error },
-        );
-      }
-      renewStartupLease();
-      connection.exec("COMMIT");
-    } catch (error) {
-      if (connection.isTransaction) connection.exec("ROLLBACK");
-      throw error;
-    }
-    return;
-  }
-
-  const columns = connection.prepare("PRAGMA table_info(schema_migrations)").all() as Array<{ name: string }>;
-  const hasChecksum = columns.some((column) => column.name === "checksum");
-  const rows = readAppliedMigrations(connection, hasChecksum);
-  validateAppliedMigrationNames(rows);
-  for (const row of rows) {
+  const missing: Array<{ version: number; checksum: string }> = [];
+  for (const row of history.rows) {
     const expected = expectedChecksum(row);
     if (!expected) throw new Error(`database contains unknown migration ${row.version} ${row.name}`);
-    if (row.checksum && row.checksum !== expected) {
+    if (!row.checksum) missing.push({ version: row.version, checksum: expected });
+    else if (row.checksum !== expected) {
       throw new Error(`migration checksum mismatch for ${row.version} (${row.name})`);
     }
   }
-  const newestApplied = Math.max(0, ...rows.map((row) => row.version));
-  const pendingMigrations = UPGRADE_MIGRATIONS.filter((migration) => migration.version > newestApplied);
-  if (existed && pendingMigrations.length > 0) {
-    await createPreMigrationBackup(
-      connection,
-      databasePath,
-      newestApplied,
-      newestKnown,
-    );
+  const pending = fresh ? [BASELINE_V55_MIGRATION] : UPGRADE_MIGRATIONS.filter(step => step.version > newest);
+  if (!pending.length && !missing.length) return;
+  if (existed && pending.length) {
+    await createPreMigrationBackup(connection, databasePath, newest, DATABASE_COMPATIBILITY.maximum);
   }
-  if (!hasChecksum) connection.exec("ALTER TABLE schema_migrations ADD COLUMN checksum TEXT");
-  for (const row of rows) {
-    if (!row.checksum) {
-      connection.prepare("UPDATE schema_migrations SET checksum = ? WHERE version = ?").run(
-        expectedChecksum(row)!, row.version,
-      );
-    }
-  }
-  if (pendingMigrations.length > 0) {
-    const insert = connection.prepare(
-      "INSERT INTO schema_migrations(version, name, checksum, applied_at) VALUES (?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
-    );
-    // Rebuild parent tables inside one transaction and check every FK before committing.
-    const needsTableRebuild = pendingMigrations.some((migration) => migration.version === 55);
-    if (needsTableRebuild) connection.exec("PRAGMA foreign_keys = OFF;");
-    try {
-      // Commit all pending migrations atomically in a single transaction so a mid-upgrade
-      // failure in a later version never leaves an earlier migration committed on disk.
-      connection.exec("BEGIN IMMEDIATE");
-      try {
-        for (const migration of pendingMigrations) {
-          try {
-            connection.exec(migration.sql);
-            insert.run(migration.version, migration.name, migrationChecksum(migration));
-          } catch (error) {
-            throw new Error(`database migration ${migration.version} (${migration.name}) failed`, { cause: error });
-          }
-        }
-        if (needsTableRebuild) {
-          const fkViolations = connection.prepare("PRAGMA foreign_key_check").all();
-          if (fkViolations.length > 0) {
-            throw new Error(`database migration foreign key check failed (${fkViolations.length} violation(s))`);
-          }
-        }
-        // A long migration batch owns SQLite's write lock, so renew in that same
-        // transaction immediately before publishing the migrated schema.
-        renewStartupLease();
-        connection.exec("COMMIT");
-      } catch (error) {
-        if (connection.isTransaction) connection.exec("ROLLBACK");
-        throw error;
+
+  // Only the incremental v55 step rebuilds parent tables. Metadata repairs,
+  // all schema changes and the lease renewal must commit together.
+  const rebuild = !fresh && pending.some(step => step.version === 55);
+  if (rebuild) connection.exec("PRAGMA foreign_keys = OFF;");
+  try {
+    immediateTransaction(connection, () => {
+      if (fresh) {
+        connection.exec(`
+          CREATE TABLE IF NOT EXISTS schema_migrations (
+            version INTEGER PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE,
+            checksum TEXT,
+            applied_at TEXT NOT NULL
+          ) STRICT;
+        `);
+      } else if (!history.hasChecksum) {
+        connection.exec("ALTER TABLE schema_migrations ADD COLUMN checksum TEXT");
       }
-    } finally {
-      if (needsTableRebuild) {
-        connection.exec("PRAGMA foreign_keys = ON;");
-        assertPragmaNumber(connection, "foreign_keys", 1);
+      if (missing.length) {
+        const update = connection.prepare("UPDATE schema_migrations SET checksum = ? WHERE version = ?");
+        for (const row of missing) {
+          assertChangedOnce(update.run(row.checksum, row.version).changes, "migration checksum");
+        }
       }
+      for (const step of pending) {
+        try {
+          const insert = connection.prepare(
+            "INSERT INTO schema_migrations(version, name, checksum, applied_at) VALUES (?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+          );
+          connection.exec(step.sql);
+          const checksum = BASELINE_CHECKSUMS.get(step.name) ?? migrationChecksum(step);
+          assertChangedOnce(insert.run(step.version, step.name, checksum).changes, "migration record");
+        } catch (error) {
+          throw new Error(`database migration ${step.version} (${step.name}) failed`, { cause: error });
+        }
+      }
+      if (rebuild) {
+        const violations = connection.prepare("PRAGMA foreign_key_check").all();
+        if (violations.length) {
+          throw new Error(`database migration foreign key check failed (${violations.length} violation(s))`);
+        }
+      }
+      renewStartupLease();
+    });
+  } finally {
+    if (rebuild) {
+      connection.exec("PRAGMA foreign_keys = ON;");
+      assertPragmaNumber(connection, "foreign_keys", 1);
     }
   }
 }
@@ -771,16 +730,19 @@ function assertNoUnpublishedRestoreEvidence(directory: string, databaseName: str
   }
 }
 
-function readAppliedMigrations(connection: DatabaseSync, includeChecksum: boolean): AppliedMigration[] {
-  const sql = includeChecksum
+function readAppliedMigrations(connection: DatabaseSync) {
+  const hasChecksum = connection.prepare("PRAGMA table_info(schema_migrations)").all()
+    .some(column => column.name === "checksum");
+  const sql = hasChecksum
     ? "SELECT version, name, checksum FROM schema_migrations ORDER BY version"
     : "SELECT version, name FROM schema_migrations ORDER BY version";
-  const rows = connection.prepare(sql).all() as Array<{ version: bigint; name: string; checksum?: string | null }>;
-  return rows.map((row) => ({
+  const records = connection.prepare(sql).all() as Array<{ version: bigint; name: string; checksum?: string | null }>;
+  const rows: AppliedMigration[] = records.map(row => ({
     version: Number(row.version),
     name: row.name,
-    checksum: includeChecksum ? row.checksum ?? null : null,
+    checksum: row.checksum ?? null,
   }));
+  return { rows, hasChecksum };
 }
 
 function validateAppliedMigrationNames(rows: readonly AppliedMigration[]): void {
@@ -2392,9 +2354,7 @@ function validateSchema(
 ): boolean {
   if (!tableExists(connection, "schema_migrations") || !tableExists(connection, "system_metadata") || !tableExists(connection, "app_lease")) return false;
   try {
-    const migrationColumns = connection.prepare("PRAGMA table_info(schema_migrations)").all() as Array<{ name: string }>;
-    const hasChecksum = migrationColumns.some((column) => column.name === "checksum");
-    const applied = readAppliedMigrations(connection, hasChecksum);
+    const { rows: applied } = readAppliedMigrations(connection);
     validateAppliedMigrationNames(applied);
     const version = applied.at(-1)?.version;
     if (version === undefined || version < DATABASE_COMPATIBILITY.minimum || version > DATABASE_COMPATIBILITY.maximum) {
