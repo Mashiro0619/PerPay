@@ -193,7 +193,7 @@ export function createCheckoutController(initial: CheckoutInitial) {
       busy: false,
       feedback: "",
       qrAvailable: false,
-      message: navigator.onLine ? "" : copy().offline,
+      message: !navigator.onLine ? copy().offline : Date.now() < state.retryAt ? state.message : "",
     });
     visibility();
   }
@@ -416,6 +416,16 @@ export function createCheckoutController(initial: CheckoutInitial) {
     },
     start() {
       if (state.visual === "NOT_FOUND" || !initial.apiUrl) return () => {};
+      const owner = events ?? new AbortController();
+      const stop = () => {
+        if (events !== owner) return;
+        events = undefined;
+        owner.abort();
+        hide();
+      };
+      if (events) return stop;
+      events = owner;
+
       const navigation = performance.getEntriesByType?.("navigation")[0] as
         | PerformanceNavigationTiming
         | undefined;
@@ -423,8 +433,7 @@ export function createCheckoutController(initial: CheckoutInitial) {
       syncClock(Math.max(clock.server, initial.serverTime + elapsed));
       const cooldown = Math.min(60, initial.initialError?.retryAfterSeconds ?? 0) * 1000;
 
-      events = new AbortController();
-      const options = { signal: events.signal };
+      const options = { signal: owner.signal };
       document.addEventListener("visibilitychange", visibility, options);
       window.addEventListener("offline", () => {
         if (state.initialized) pause(copy().offline);
@@ -445,10 +454,7 @@ export function createCheckoutController(initial: CheckoutInitial) {
           ? Math.max(2500, cooldown)
           : state.visual === "UNPAID" ? 1500 : interval(),
       );
-      return () => {
-        events?.abort();
-        hide();
-      };
+      return stop;
     },
   };
 }

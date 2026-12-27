@@ -622,6 +622,42 @@ describe("checkout controller", () => {
     );
     unsubscribe();
   });
+  it("keeps a single polling lifetime and ignores disposal from an earlier mount", async () => {
+    const view = createCheckoutController(initial());
+    const first = view.start();
+    const stop = view.start();
+    stop();
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(view.getSnapshot().initialized).toBe(false);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+
+    cleanups.push(view.start());
+    first();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the rate limit notice and deadline while restoring a cached page", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(new Response("", {
+      status: 429,
+      headers: { "retry-after": "30" },
+    }));
+    const view = controller();
+    await view.refresh();
+    const { message, retryAt } = view.getSnapshot();
+    expect(message).toContain("过于频繁");
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.advanceTimersByTimeAsync(1000);
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    expect(view.getSnapshot()).toMatchObject({ message, retryAt, qrAvailable: false });
+    await vi.advanceTimersByTimeAsync(28_999);
+    expect(fetch).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(view.getSnapshot()).toMatchObject({ message: "", retryAt: 0, qrAvailable: true });
+  });
   it("slows recurring 429s on a shared connection and resumes normal polling after success", async () => {
     const limited = () => new Response("", { status: 429, headers: { "retry-after": "1" } });
     const fetch = vi.fn(async () => response())
