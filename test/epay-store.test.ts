@@ -118,6 +118,32 @@ test("failed epay credential rotation preserves configuration and existing secre
   } finally { f.close(); }
 });
 
+test("ignored EasyPay key and revision writes cannot leave a partial site or a success audit", async () => {
+  const f = await createSitePaymentFixture();
+  try {
+    const store = f.settings.epayStore()!;
+    const site = f.createSite("易支付事务");
+    const before = store.credentialsForSite(site.clientId)!;
+    const counts = () => f.database.read(db => db.prepare(`
+      SELECT (SELECT count(*) FROM sites) AS sites,
+             (SELECT count(*) FROM epay_credentials) AS credentials,
+             (SELECT count(*) FROM audit_events) AS audits
+    `).get());
+    const initial = counts();
+    for (const action of ["INSERT ON epay_credentials", "UPDATE ON epay_sites"]) {
+      f.database.write(db => db.exec(`CREATE TEMP TRIGGER skip_epay BEFORE ${action} BEGIN SELECT RAISE(IGNORE); END`));
+      assert.throws(() => store.rotate(site.clientId, "v1_key", before.revision, audit), /epay/i);
+      assert.throws(() => f.createSite("中断初始化"), /epay/i);
+      assert.deepEqual(store.credentialsForSite(site.clientId), before);
+      assert.deepEqual(counts(), initial);
+      f.database.write(db => db.exec("DROP TRIGGER temp.skip_epay"));
+    }
+    const rotated = store.rotate(site.clientId, "v1_key", before.revision, audit);
+    assert.equal(rotated.configuration.revision, before.revision + 1);
+    assert.equal(rotated.configuration.v1KeyVersion, before.v1KeyVersion + 1);
+  } finally { f.close(); }
+});
+
 test("compatibility metadata commits with the core order and is preserved in verified backups", async () => {
   const f = await createSitePaymentFixture();
   try {
@@ -145,6 +171,16 @@ test("compatibility metadata commits with the core order and is preserved in ver
     assert.throws(() => f.orders.forSite(site.clientId).create({ ...request, idempotency_key: "second", merchant_order_no: "USR2NOabc123" }, undefined, metadata), /metadata failed/);
     assert.equal(f.database.read(db => db.prepare("SELECT count(*) AS count FROM payment_orders").get()!.count), before);
     f.database.read(db => db.exec("DROP TRIGGER fail_epay_order"));
+    f.database.write(db => db.exec("CREATE TEMP TRIGGER ignore_epay BEFORE INSERT ON epay_orders BEGIN SELECT RAISE(IGNORE); END"));
+    const retry = { ...request, idempotency_key: "retry", merchant_order_no: "retry", amount_cents: 1234 };
+    const create = () => f.orders.forSite(site.clientId).create(retry, undefined, metadata);
+    assert.throws(create, /epay/i);
+    assert.equal(f.database.read(db => db.prepare("SELECT count(*) AS count FROM payment_orders").get()!.count), before);
+    f.database.write(db => db.exec("DROP TRIGGER temp.ignore_epay"));
+    const recovered = create();
+    assert.ok(recovered.created);
+    assert.equal(store.order(recovered.order.orderId)?.pid, config.pid);
+    assert.equal(create().created, false);
     assert.equal(f.database.integrityCheck().ok, true);
     const path = join(f.config.backupDir, "epay-verified.sqlite3");
     await f.database.backup(path);
