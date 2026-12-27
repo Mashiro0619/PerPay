@@ -32,6 +32,12 @@ export function subscribeRestoreSessionHold(listener: () => void): () => void {
 export function setRestoreSessionHold(operationId: string | null): void {
   if (restoreSessionHold === operationId) return;
   restoreSessionHold = operationId;
+  if (operationId !== null) {
+    // Ignore the pre-restore identity until the session observer is enabled again.
+    const filter = { queryKey: sessionKey, exact: true };
+    void queryClient.cancelQueries(filter);
+    void queryClient.invalidateQueries({ ...filter, refetchType: "none" });
+  }
   for (const listener of restoreSessionListeners) listener();
 }
 

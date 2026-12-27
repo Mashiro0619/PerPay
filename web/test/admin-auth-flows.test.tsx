@@ -3,7 +3,7 @@ import { act, render, renderHook, screen, waitFor } from "@testing-library/react
 import userEvent from "@testing-library/user-event";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { api, getSessionRequestGeneration, invalidateSessionRequests, queryClient, sessionKey } from "../src/api/client";
+import { api, getSessionRequestGeneration, invalidateSessionRequests, queryClient, sessionKey, setRestoreSessionHold } from "../src/api/client";
 import { AuthProvider, useAuth } from "../src/context/auth";
 import { App } from "../src/App";
 import { exportOrdersCsv } from "../src/lib/site-api";
@@ -91,6 +91,29 @@ describe("admin auth & first-run setup flows", () => {
     expect(getSessionRequestGeneration()).toBeGreaterThan(generation);
     if (status === 403) expect(result.current.sessionError).toMatchObject({ status });
     else expect(result.current.sessionError).toBeNull();
+  });
+
+  it("suspends a session check during restore and requires a fresh identity on release", async () => {
+    queryClient.setQueryData(sessionKey, { username: "admin" });
+    const pending = Promise.withResolvers<Response>();
+    const read = vi.fn(async () => new Response(null, { status: 401 })).mockReturnValueOnce(pending.promise);
+    vi.stubGlobal("fetch", read);
+    const { result } = renderAuth();
+    act(() => result.current.retrySession());
+    await waitFor(() => expect(read).toHaveBeenCalledOnce());
+    try {
+      act(() => { setRestoreSessionHold("operation-a"); });
+      await act(async () => {
+        pending.resolve(new Response(null, { status: 401 }));
+        await pending.promise;
+      });
+      expect(result.current.session?.username).toBe("admin");
+      expect(result.current.restoreHold).toBe("operation-a");
+    } finally {
+      act(() => { setRestoreSessionHold(null); });
+    }
+    await waitFor(() => expect(result.current.session).toBeNull());
+    expect(read).toHaveBeenCalledTimes(2);
   });
 
   it("releases all router listeners after StrictMode replay and basename changes", async () => {

@@ -19,6 +19,7 @@ import { cn } from "cn";
 import {
   ApiError,
   api,
+  getRestoreSessionHold,
   result,
   setRestoreSessionHold,
   type BackupFile,
@@ -105,6 +106,14 @@ function isInFlightJob(job: MaintenanceJob | null | undefined): boolean {
   return job?.status === "QUEUED" || job?.status === "RUNNING";
 }
 
+function needsIntervention(job: MaintenanceJob | null) {
+  return job?.stage === "recovery_required" || maintenanceJobRequiresLogin(job);
+}
+
+function releaseRestore(id: string) {
+  if (getRestoreSessionHold() === id) setRestoreSessionHold(null);
+}
+
 function toastError(title: string, err: unknown) {
   toast.add({
     title,
@@ -150,7 +159,7 @@ export function SystemPage() {
   const [trackedJobId, setTrackedJobId] = useState<string | null>(restoreHold);
   const [unknownJob, setUnknownJob] = useState<string | null>(null);
   const [trackedJob, setTrackedJob] = useState<MaintenanceJob | null>(null);
-  const prevServerActiveRef = useRef<MaintenanceJob | null>(null);
+  const prevServerActiveRef = useRef<string | undefined>(undefined);
   const [jobBusy, setJobBusy] = useState(false);
   const [downloadingBackup, setDownloadingBackup] = useState<string | null>(null);
   const [backupConfirmOpen, setBackupConfirmOpen] = useState(false);
@@ -160,8 +169,6 @@ export function SystemPage() {
   const [updateChannel, setUpdateChannel] = useState<"stable" | "prerelease">("stable");
   const [refreshingStatus, setRefreshingStatus] = useState(false);
 
-  const canMutateBackups = !demoReadOnly && !restoreHold;
-
   const invalidateMaintenanceData = (includeMaintenance = true) =>
     Promise.all([
       ...(includeMaintenance ? [queryClient.invalidateQueries({ queryKey: maintenanceKey })] : []),
@@ -170,7 +177,6 @@ export function SystemPage() {
     ]);
 
   const relogin = (notice: string) => {
-    setRestoreSessionHold(null);
     forceSignedOut(notice);
     void navigate("/login", { replace: true });
   };
@@ -198,92 +204,90 @@ export function SystemPage() {
 
   useEffect(() => {
     if (!trackedJobId) return;
-    let alive = true;
+    const controller = new AbortController();
+    const { signal } = controller;
     let failures = 0;
     let timer: number;
-    let activeController: AbortController | null = null;
-    const poll = async () => {
-      if (!alive) return;
-      activeController = new AbortController();
+
+    async function poll(id: string) {
       try {
-        const signal = activeController.signal;
-        const job = await getMaintenanceJob(trackedJobId, signal).catch(async (error: unknown) => {
+        const job = await getMaintenanceJob(id, signal).catch(async (error: unknown) => {
           if (!(error instanceof ApiError) || error.status !== 404) throw error;
-          const snapshot = await getMaintenanceState(signal);
-          if (!alive) return null;
-          queryClient.setQueryData(maintenanceKey, snapshot);
-          return [snapshot.active, snapshot.latest].find((item) => item?.id === trackedJobId) ?? null;
+          const state = await getMaintenanceState(signal);
+          signal.throwIfAborted();
+          queryClient.setQueryData(maintenanceKey, state);
+          return [state.active, state.latest].find((item) => item?.id === id);
         });
-        if (!alive) return;
+        if (signal.aborted) return;
         failures = 0;
         if (!job) {
           setTrackedJobId(null);
           setTrackedJob(null);
-          setUnknownJob(trackedJobId);
-          setRestoreSessionHold(null);
+          setUnknownJob(id);
+          releaseRestore(id);
           void invalidateMaintenanceData(false);
           return;
         }
-        setUnknownJob(null);
         setTrackedJob(job);
+        setUnknownJob(null);
         if (job.status === "SUCCEEDED" || job.status === "FAILED") {
           setTrackedJobId(null);
-          const kindLabel = MAINTENANCE_KIND_LABEL[job.kind] ?? job.kind;
-          notifyJobResult(job, `${kindLabel}已完成`, `${kindLabel}失败`);
-          if (!maintenanceJobRequiresLogin(job)) {
-            setRestoreSessionHold(null);
-            await invalidateMaintenanceData();
+          const label = MAINTENANCE_KIND_LABEL[job.kind] ?? job.kind;
+          notifyJobResult(job, `${label}已完成`, `${label}失败`);
+          if (!needsIntervention(job)) {
+            releaseRestore(id);
+            void invalidateMaintenanceData();
           }
           return;
         }
       } catch (error) {
-        if (!alive) return;
+        if (signal.aborted) return;
         if (error instanceof ApiError && error.status === 401) {
           setTrackedJobId(null);
-          setTrackedJob(null);
+          setTrackedJob((last) => needsIntervention(last) ? last : null);
           void queryClient.invalidateQueries({ queryKey: maintenanceKey });
           return;
         }
-        failures++;
-        if (failures >= 3) setUnknownJob(trackedJobId);
+        if (++failures >= 3) setUnknownJob(id);
       }
-      if (alive) timer = window.setTimeout(() => void poll(), Math.min(15_000, 1000 * 2 ** failures));
-    };
-    void poll();
+      timer = window.setTimeout(() => void poll(id), Math.min(15_000, 1000 * 2 ** failures));
+    }
+
+    void poll(trackedJobId);
     return () => {
-      alive = false;
-      activeController?.abort();
+      controller.abort();
       window.clearTimeout(timer);
     };
   }, [trackedJobId]);
 
-  const serverActiveJob = maintenanceQuery.data?.active ?? null;
-  const serverLatestJob = maintenanceQuery.data?.latest ?? null;
-
-  // When a pre-existing server maintenance job finishes (e.g. opened page mid-run), refresh caches.
+  const snapshot = maintenanceQuery.data;
+  const serverJob = snapshot?.active ?? snapshot?.latest ?? null;
   useEffect(() => {
-    const prev = prevServerActiveRef.current;
-    prevServerActiveRef.current = serverActiveJob;
-    if (!prev || serverActiveJob?.id === prev.id) return;
-    if (trackedJobId === prev.id) return;
-    if (serverLatestJob && maintenanceJobRequiresLogin(serverLatestJob)) return;
-    setRestoreSessionHold(null);
-    void invalidateMaintenanceData(false);
-  }, [serverActiveJob, serverLatestJob, trackedJobId]);
+    // Only a successful observation can end another tab's maintenance.
+    if (!snapshot) return;
+    const previous = prevServerActiveRef.current;
+    prevServerActiveRef.current = snapshot.active?.id;
+    if (serverJob?.kind === "RESTORE" && (snapshot.active || needsIntervention(serverJob))) {
+      if (trackedJob && snapshot.active?.id === trackedJob.id && !isInFlightJob(trackedJob)) return;
+      if (!getRestoreSessionHold()) setRestoreSessionHold(serverJob.id);
+      if (needsIntervention(serverJob)) setTrackedJob(serverJob);
+      return;
+    }
+    if (previous && previous !== snapshot.active?.id && previous !== trackedJobId && previous !== trackedJob?.id) {
+      releaseRestore(previous);
+      void invalidateMaintenanceData(false);
+    }
+  }, [snapshot]);
 
-  const activeJob =
-    (isInFlightJob(trackedJob) ? trackedJob : null) ??
-    serverActiveJob ??
-    (trackedJob &&
-    (!serverLatestJob ||
-      serverLatestJob.id === trackedJob.id ||
-      maintenanceJobRequiresLogin(trackedJob))
-      ? trackedJob
-      : serverLatestJob) ??
-    null;
-  const maintenanceRunning = isInFlightJob(activeJob);
-  const maintenanceActionBusy = jobBusy || maintenanceRunning || activeJob?.stage === "recovery_required";
+  // An earlier list response can still describe an active job after its receipt arrived.
+  const activeJob = trackedJob && (
+    needsIntervention(trackedJob) || isInFlightJob(trackedJob) || trackedJob.id === serverJob?.id
+  ) ? trackedJob : serverJob ?? trackedJob;
   const requiresRelogin = maintenanceJobRequiresLogin(activeJob);
+  const maintenanceActionBusy = jobBusy || isInFlightJob(activeJob) || needsIntervention(activeJob);
+  const showBackupActions = !demoReadOnly && (!restoreHold || (
+    isInFlightJob(activeJob) && activeJob?.id === restoreHold && trackedJobId !== restoreHold
+  ));
   const maintenanceUnauthorizedHold =
     restoreHold !== null &&
     maintenanceQuery.error instanceof ApiError &&
@@ -304,8 +308,9 @@ export function SystemPage() {
       const { data: job } = await result(api.startMaintenanceJob({ body, signal: new AbortController().signal }));
       getOpKey.reset();
       setTrackedJob(job);
+      setUnknownJob(null);
       if (kind === "RESTORE") {
-        setRestoreSessionHold(body.operation_id);
+        setRestoreSessionHold(job.id);
         setRestoreTarget(null);
       } else if (kind === "BACKUP") {
         setBackupConfirmOpen(false);
@@ -599,7 +604,7 @@ export function SystemPage() {
                       <CopyIcon aria-hidden="true" />
                       复制 SHA-256
                     </DropdownMenuItem>
-                    {canMutateBackups && (
+                    {showBackupActions && (
                       <DropdownMenuItem
                         disabled={maintenanceActionBusy || Boolean(restoreUnavailable(f))}
                         onClick={() => setRestoreTarget(f)}
@@ -609,7 +614,7 @@ export function SystemPage() {
                       </DropdownMenuItem>
                     )}
                   </DropdownMenuGroup>
-                  {canMutateBackups && (
+                  {showBackupActions && (
                     <>
                       <DropdownMenuSeparator />
                       <DropdownMenuGroup>
@@ -631,7 +636,7 @@ export function SystemPage() {
         ),
       },
     ],
-    [downloadingBackup, canMutateBackups, maintenanceActionBusy],
+    [downloadingBackup, showBackupActions, maintenanceActionBusy],
   );
 
   const backupItems = backupsQuery.data?.data.items ?? [];
@@ -733,7 +738,7 @@ export function SystemPage() {
           </AlertDescription>
         </Alert>
       )}
-      {maintenanceUnauthorizedHold && (
+      {maintenanceUnauthorizedHold && !requiresRelogin && (
         <Alert variant="destructive">
           <AlertTriangleIcon aria-hidden="true" />
           <AlertTitle>登录已失效，恢复结果待核对</AlertTitle>
@@ -939,7 +944,7 @@ export function SystemPage() {
         <SectionBlock
           title={backupsQuery.data ? `备份文件 · ${count(backupItems.length)}` : "备份文件"}
           action={
-            canMutateBackups ? (
+            showBackupActions ? (
               <Button
                 type="button"
                 variant="outline"
@@ -973,7 +978,7 @@ export function SystemPage() {
                 ) : undefined
               }
               emptyTitle={demoReadOnly ? "演示环境暂无备份" : "暂无备份文件"}
-              emptyDescription={canMutateBackups ? "点击「立即备份」创建第一份备份。" :
+              emptyDescription={showBackupActions ? "点击「立即备份」创建第一份备份。" :
                 restoreHold ? "恢复完成后可查看和创建备份。" : undefined}
               renderMobileCard={(f) => {
                 const unavailableReason = restoreUnavailable(f);
@@ -1005,7 +1010,7 @@ export function SystemPage() {
               renderMobileActions={(f) => (
                 <div className="flex flex-wrap items-center gap-1.5 px-3 pb-3">
                   {renderDownloadButton(f, "outline")}
-                  {canMutateBackups && (
+                  {showBackupActions && (
                     <>
                       <Button
                         type="button"
