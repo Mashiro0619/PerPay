@@ -161,19 +161,23 @@ export async function createLocalBackup(
   }
 }
 
+function backupNames(directory: string): string[] {
+  const names = readdirSync(directory)
+    .filter((name) => LOCAL_BACKUP_NAME_PATTERN.test(name));
+  if (names.length > MAXIMUM_BACKUPS) {
+    throw new Error(`backup directory contains more than ${MAXIMUM_BACKUPS} backups`);
+  }
+  return names;
+}
+
 export function listLocalBackups(
   backupDirectory: string,
   now: number = Date.now(),
 ): readonly LocalBackup[] {
   const clock = backupClock(now);
   const directory = ensureBackupDirectory(backupDirectory);
-  const names = readdirSync(directory)
-    .filter((name) => LOCAL_BACKUP_NAME_PATTERN.test(name));
-  if (names.length > MAXIMUM_BACKUPS) {
-    throw new Error(`backup directory contains more than ${MAXIMUM_BACKUPS} backups`);
-  }
   return Object.freeze(
-    names
+    backupNames(directory)
       .map((name) => inspectLocalBackup(directory, name, clock))
       .sort(compareBackupsNewestFirst),
   );
@@ -186,7 +190,7 @@ export function listLocalBackupArtifacts(
 ): readonly LocalBackupArtifact[] {
   const clock = backupClock(now);
   const directory = ensureBackupDirectory(backupDirectory);
-  const references = listLocalBackupReferences(directory, clock, true);
+  const references = listLocalBackupReferences(directory);
   return Object.freeze(references.map((reference) => {
     try {
       const { backup, initialized } = inspectLocalBackupWithIdentity(directory, reference.name, clock);
@@ -286,32 +290,11 @@ export function deleteLocalBackupArtifact(
   });
 }
 
-function listLocalBackupReferences(
-  backupDirectory: string,
-  now: number,
-  allowInvalidTimestamp = false,
-): readonly LocalBackupReference[] {
-  const directory = ensureBackupDirectory(backupDirectory);
-  const names = readdirSync(directory)
-    .filter((name) => LOCAL_BACKUP_NAME_PATTERN.test(name));
-  if (names.length > MAXIMUM_BACKUPS) {
-    throw new Error(`backup directory contains more than ${MAXIMUM_BACKUPS} backups`);
-  }
-  return Object.freeze(names.map((name) => {
-    const match = LOCAL_BACKUP_NAME_PATTERN.exec(name);
-    if (match === null || match[1] === undefined || basename(name) !== name) {
-      throw new TypeError("backup name is invalid");
-    }
-    if (allowInvalidTimestamp) {
-      const canonical = parseBackupFilenameTimestamp(match[1]);
-      return Object.freeze({ name, createdAt: canonical ?? match[1] });
-    }
-    const createdAt = parseFilenameTimestamp(match[1]);
-    if (createdAt > now) {
-      throw new Error("backup timestamp is ahead of the current clock");
-    }
-    return Object.freeze({ name, createdAt: new Date(createdAt).toISOString() });
-  }).sort(compareBackupsNewestFirst));
+// Invalid timestamps are still listed so operators can identify and remove damaged artifacts.
+function listLocalBackupReferences(directory: string): LocalBackupReference[] {
+  return backupNames(directory).map(name => Object.freeze({
+    name, createdAt: backupCreatedAtOrRaw(name),
+  })).sort(compareBackupsNewestFirst);
 }
 
 export function pruneLocalBackups(
@@ -344,38 +327,24 @@ export function pruneLocalBackups(
   // future-dated, changing, or foreign-instance files are preserved for exact
   // operator cleanup, but must never consume a slot that protects a verified
   // recovery point.
-  const backups = listLocalBackupReferences(directory, clock, true);
-  const protectedBackup = protectedBackupName === undefined
-    ? undefined
-    : backups.find((backup) => backup.name === protectedBackupName);
-  if (protectedBackupName !== undefined && protectedBackup === undefined) {
+  const backups = listLocalBackupReferences(directory);
+  if (protectedBackupName !== undefined && !backups.some(backup => backup.name === protectedBackupName)) {
     throw new Error("the state-referenced backup is missing from the backup directory");
   }
-  const verified: Array<Readonly<{
-    backup: LocalBackup;
-    identity: FileIdentity;
-  }>> = [];
+  const verified: ReturnType<typeof inspectLocalBackupWithIdentity>[] = [];
   const blocked: LocalBackupReference[] = [];
   let legacyCount = 0;
   for (const reference of backups) {
     try {
       const inspected = inspectLocalBackupWithIdentity(directory, reference.name, clock);
-      if (
-        expectedInstanceId !== undefined &&
-        inspected.backup.instanceId !== expectedInstanceId
-      ) {
-        blocked.push(reference);
-        continue;
-      }
-      if (
-        reference.name === protectedBackupName &&
-        ((expectedSha256 !== undefined && inspected.backup.sha256 !== expectedSha256) ||
-          (expectedSizeBytes !== undefined && inspected.backup.sizeBytes !== expectedSizeBytes))
-      ) {
-        blocked.push(reference);
-        continue;
-      }
-      verified.push(inspected);
+      const { backup } = inspected;
+      const foreign = expectedInstanceId !== undefined && backup.instanceId !== expectedInstanceId;
+      const replaced = reference.name === protectedBackupName && (
+        (expectedSha256 !== undefined && backup.sha256 !== expectedSha256) ||
+        (expectedSizeBytes !== undefined && backup.sizeBytes !== expectedSizeBytes)
+      );
+      if (foreign || replaced) blocked.push(reference);
+      else verified.push(inspected);
     } catch (error) {
       if (error instanceof LegacyBackupError && reference.name !== protectedBackupName) {
         // Keep old archives outside the current retention quota.
@@ -389,28 +358,31 @@ export function pruneLocalBackups(
     }
   }
 
-  const protectedVerified = protectedBackupName === undefined
-    ? undefined
-    : verified.find((entry) => entry.backup.name === protectedBackupName);
-  const safetyCopies = verified.filter(entry => existsSync(`${resolveBackupPath(directory, entry.backup.name)}${RESTORE_SAFETY_BACKUP_SUFFIX}`));
-  const safetyNames = new Set(safetyCopies.map(entry => entry.backup.name));
-  const initialKept = verified.filter(entry => !safetyNames.has(entry.backup.name)).slice(0, keepCount);
-  const keptEntries = protectedVerified === undefined ||
-      safetyNames.has(protectedVerified.backup.name) ||
-      initialKept.some((entry) => entry.backup.name === protectedVerified.backup.name)
-    ? initialKept
-    : [
-        ...initialKept.slice(0, Math.max(0, keepCount - 1)),
-        protectedVerified,
-      ].sort((left, right) => compareBackupsNewestFirst(left.backup, right.backup));
-  keptEntries.push(...safetyCopies);
-  keptEntries.sort((left, right) => compareBackupsNewestFirst(left.backup, right.backup));
-  const keptNames = new Set(keptEntries.map((entry) => entry.backup.name));
-  const verifiedForDeletion = verified.filter((entry) => !keptNames.has(entry.backup.name));
-  const kept = keptEntries.map((entry) => Object.freeze({
-    name: entry.backup.name,
-    createdAt: entry.backup.createdAt,
-  }));
+  // Safety copies live outside the quota. Reserve one slot for the recorded
+  // recovery point only if it was verified and is not already a safety copy.
+  const required = new Set<string>();
+  let remaining = keepCount;
+  for (const { backup } of verified) {
+    if (existsSync(resolveBackupPath(directory, backup.name) + RESTORE_SAFETY_BACKUP_SUFFIX)) {
+      required.add(backup.name);
+    } else if (backup.name === protectedBackupName) {
+      required.add(backup.name);
+      remaining--;
+    }
+  }
+  const kept: LocalBackupReference[] = [];
+  const verifiedForDeletion: typeof verified = [];
+  for (const entry of verified) {
+    const { name, createdAt } = entry.backup;
+    if (!required.has(name)) {
+      if (remaining === 0) {
+        verifiedForDeletion.push(entry);
+        continue;
+      }
+      remaining--;
+    }
+    kept.push(Object.freeze({ name, createdAt }));
+  }
 
   for (const entry of verifiedForDeletion) {
     const path = resolveBackupPath(directory, entry.backup.name);
@@ -667,7 +639,7 @@ function parseFilenameTimestamp(value: string): number {
 
 function backupCreatedAtOrRaw(name: string): string {
   const match = LOCAL_BACKUP_NAME_PATTERN.exec(name);
-  if (match === null || match[1] === undefined) {
+  if (match === null || match[1] === undefined || basename(name) !== name) {
     throw new TypeError("backup name is invalid");
   }
   return parseBackupFilenameTimestamp(match[1]) ?? match[1];
