@@ -814,6 +814,16 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     return checkoutImage(context, context.req.param("token"), kind);
   });
 
+  function requireSessionWrite(context: Context<AppEnvironment>) {
+    requireJsonContentType(context);
+    requireSameOrigin(context, dependencies.config.publicOrigin);
+    requireCsrf(context, dependencies.identity, dependencies.config.secureCookies);
+  }
+
+  function requireWritable() {
+    if (dependencies.demoMode) throw new HttpApiError(403, "demo_read_only", "当前操作不可用。");
+  }
+
   app.post("/api/admin/v1/setup", async (context) => {
     requireJsonContentType(context);
     requireSameOrigin(context, dependencies.config.publicOrigin);
@@ -821,7 +831,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       setupToken?.consume();
       throw new HttpApiError(409, "identity_already_initialized", "管理员身份已经初始化");
     }
-    const body = await readJson(context, dependencies.config.setupTokenEnabled ? tokenProtectedSetupSchema : setupSchema, MAX_JSON_BODY_BYTES);
+    const body = await readJson(context, dependencies.config.setupTokenEnabled ? tokenProtectedSetupSchema : setupSchema);
     if (dependencies.config.setupTokenEnabled && !setupToken?.matches(body.setup_token ?? "")) {
       throw new HttpApiError(403, "setup_token_invalid", "初始化口令无效或已失效，请从服务器最新启动日志重新获取。");
     }
@@ -836,7 +846,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   app.post("/api/admin/v1/session/login", async (context) => {
     requireJsonContentType(context);
     requireSameOrigin(context, dependencies.config.publicOrigin);
-    const body = await readJson(context, loginSchema, MAX_JSON_BODY_BYTES);
+    const body = await readJson(context, loginSchema);
     const result = await dependencies.identity.login(
       body.password,
       identityContext(context, dependencies.config.trustedProxy),
@@ -874,7 +884,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     requireSameOrigin(context, dependencies.config.publicOrigin);
     requireCsrf(context, dependencies.identity, dependencies.config.secureCookies);
     requireJsonContentType(context);
-    const request = await readJson(context, maintenanceRequestSchema, MAX_JSON_BODY_BYTES);
+    const request = await readJson(context, maintenanceRequestSchema);
     const session = requireCurrentSession(context, dependencies.identity);
     if (!dependencies.maintenance) throw new MaintenanceError(503, "maintenance_unavailable", "维护服务尚未启动");
     const job = dependencies.maintenance.start(request, { session, address: remoteAddress(context, dependencies.config.trustedProxy) });
@@ -899,13 +909,11 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       dependencies.activity?.flushPending();
     },
     exportGuard: async (context, next) => {
-      requireJsonContentType(context);
-      requireSameOrigin(context, dependencies.config.publicOrigin);
-      requireCsrf(context, dependencies.identity, dependencies.config.secureCookies);
+      requireSessionWrite(context);
       requireCurrentSession(context, dependencies.identity);
       await next();
     },
-    readExportBody: context => readJson(context, auditExportSchema, MAX_JSON_BODY_BYTES),
+    readExportBody: context => readJson(context, auditExportSchema),
     onExportGenerated: (context, summary) => {
       const session = requireCurrentSession(context, dependencies.identity);
       dependencies.database.write(connection => appendAuditEvent(connection, {
@@ -1012,14 +1020,12 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   });
 
   app.post("/api/admin/v1/system/ledger/scan", adminSession, async (context) => {
-    requireJsonContentType(context);
-    requireSameOrigin(context, dependencies.config.publicOrigin);
-    requireCsrf(context, dependencies.identity, dependencies.config.secureCookies);
-    const body = await readJson(context, z.object({ alipay_account_id: alipayAccountIdSchema.optional() }).strict(), MAX_JSON_BODY_BYTES);
+    requireSessionWrite(context);
+    const body = await readJson(context, z.object({ alipay_account_id: alipayAccountIdSchema.optional() }).strict());
     if (new URL(context.req.url).searchParams.size !== 0) {
       throw new HttpApiError(422, "validation_failed", "手动查账不接受查询参数");
     }
-    if (dependencies.demoMode) throw new HttpApiError(403, "demo_read_only", "当前操作不可用。");
+    requireWritable();
     const scan = body.alipay_account_id ? dependencies.ledgerManualScan?.(body.alipay_account_id) : currentLedgerManualScan(dependencies, dependencies.database.health().ok);
     if (!dependencies.database.health().ok || !scan?.available || !dependencies.requestLedgerScan) {
       throw new HttpApiError(503, "ledger_scan_unavailable", "当前无法发起手动查账，请稍后重试");
@@ -1107,10 +1113,8 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   });
 
   app.post("/api/admin/v1/session/logout", adminSession, async (context) => {
-    requireJsonContentType(context);
-    requireSameOrigin(context, dependencies.config.publicOrigin);
-    requireCsrf(context, dependencies.identity, dependencies.config.secureCookies);
-    await readJson(context, emptyObjectSchema, MAX_JSON_BODY_BYTES);
+    requireSessionWrite(context);
+    await readJson(context, emptyObjectSchema);
     dependencies.identity.logout(
       context.get("adminSession"),
       identityContext(context, dependencies.config.trustedProxy),
@@ -1120,10 +1124,8 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   });
 
   app.post("/api/admin/v1/sessions/revoke-all", adminSession, async (context) => {
-    requireJsonContentType(context);
-    requireSameOrigin(context, dependencies.config.publicOrigin);
-    requireCsrf(context, dependencies.identity, dependencies.config.secureCookies);
-    await readJson(context, emptyObjectSchema, MAX_JSON_BODY_BYTES);
+    requireSessionWrite(context);
+    await readJson(context, emptyObjectSchema);
     const revoked = dependencies.identity.revokeAllSessions(
       context.get("adminSession"),
       identityContext(context, dependencies.config.trustedProxy),
@@ -1133,11 +1135,9 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   });
 
   app.post("/api/admin/v1/sessions/revoke-others", adminSession, async (context) => {
-    requireJsonContentType(context);
-    requireSameOrigin(context, dependencies.config.publicOrigin);
-    requireCsrf(context, dependencies.identity, dependencies.config.secureCookies);
-    await readJson(context, emptyObjectSchema, MAX_JSON_BODY_BYTES);
-    if (dependencies.demoMode) throw new HttpApiError(403, "demo_read_only", "当前操作不可用。");
+    requireSessionWrite(context);
+    await readJson(context, emptyObjectSchema);
+    requireWritable();
     const revoked = dependencies.identity.revokeOtherSessions(
       context.get("adminSession"),
       identityContext(context, dependencies.config.trustedProxy),
@@ -1146,13 +1146,11 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   });
 
   app.post("/api/admin/v1/sessions/:session_id/revoke", adminSession, async (context) => {
-    requireJsonContentType(context);
-    requireSameOrigin(context, dependencies.config.publicOrigin);
-    requireCsrf(context, dependencies.identity, dependencies.config.secureCookies);
+    requireSessionWrite(context);
     const target = sessionIdSchema.safeParse(context.req.param("session_id"));
     if (!target.success) throw new HttpApiError(422, "validation_failed", "会话标识必须是有效的 UUID");
-    await readJson(context, emptyObjectSchema, MAX_JSON_BODY_BYTES);
-    if (dependencies.demoMode) throw new HttpApiError(403, "demo_read_only", "当前操作不可用。");
+    await readJson(context, emptyObjectSchema);
+    requireWritable();
     const session = context.get("adminSession");
     const targetSessionId = target.data.toLowerCase();
     dependencies.identity.revokeSession(
@@ -1167,10 +1165,8 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   });
 
   app.post("/api/admin/v1/password", adminSession, async (context) => {
-    requireJsonContentType(context);
-    requireSameOrigin(context, dependencies.config.publicOrigin);
-    requireCsrf(context, dependencies.identity, dependencies.config.secureCookies);
-    const body = await readJson(context, changePasswordSchema, MAX_JSON_BODY_BYTES);
+    requireSessionWrite(context);
+    const body = await readJson(context, changePasswordSchema);
     await dependencies.identity.changePassword(
       context.get("adminSession"),
       body.current_password,
@@ -1182,10 +1178,8 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   });
 
   app.post("/api/admin/v1/orders/export", adminSession, async (context) => {
-    requireJsonContentType(context);
-    requireSameOrigin(context, dependencies.config.publicOrigin);
-    requireCsrf(context, dependencies.identity, dependencies.config.secureCookies);
-    const input = await readJson(context, orderExportSchema, MAX_JSON_BODY_BYTES);
+    requireSessionWrite(context);
+    const input = await readJson(context, orderExportSchema);
     requireCurrentSession(context, dependencies.identity);
     const csv = await exportOrders(dependencies.database, input, dependencies.clock?.() ?? Date.now(), context.req.raw.signal);
     requireCurrentSession(context, dependencies.identity);
@@ -1309,12 +1303,17 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   });
   app.post("/api/admin/v1/tokens/:tokenId/actions/revoke", adminSession, financialWrite, async context => {
     const id = requireResourceId(context.req.param("tokenId"), "admin_token_not_found", "管理令牌不存在。");
-    await readJson(context, z.object({}).strict(), 1024);
+    await readJson(context, emptyObjectSchema, 1024);
     if (!adminTokens.revoke(id, adminAudit(context))) {
       throw new HttpApiError(404, "admin_token_not_found", "管理令牌不存在。");
     }
     return context.body(null, 204);
   });
+
+  function siteWrite(context: Context<AppEnvironment>) {
+    requireWritable();
+    return adminAudit(context);
+  }
 
   registerEpayRoutes(app, dependencies, {
     adminSession, financialWrite, readJson,
@@ -1328,10 +1327,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
         throw error;
       }
     },
-    audit: context => {
-      if (dependencies.demoMode) throw new HttpApiError(403, "demo_read_only", "当前操作不可用。");
-      return adminAudit(context);
-    },
+    audit: siteWrite,
     requireReady: () => requirePaymentDatabaseReady(dependencies),
     requireBackground: () => requirePaymentBackgroundReady(dependencies),
     rateLimit: async context => {
@@ -1352,10 +1348,6 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       const parsed = siteClientIdSchema.safeParse(context.req.param("clientId"));
       if (!parsed.success) throw new HttpApiError(404, "site_not_found", "业务网站不存在。");
       return parsed.data;
-    };
-    const siteWrite = (context: Context<AppEnvironment>) => {
-      if (dependencies.demoMode) throw new HttpApiError(403, "demo_read_only", "当前操作不可用。");
-      return adminAudit(context);
     };
     app.get("/api/admin/v1/sites", adminSession, context => {
       const after = context.req.query("after") ?? null;
@@ -1384,12 +1376,12 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     });
     app.post("/api/admin/v1/sites/:clientId/actions/change-client-id", adminSession, financialWrite, async context => {
       const clientId = siteId(context);
-      const body = await readJson(context, changeSiteClientIdInputSchema, MAX_JSON_BODY_BYTES);
+      const body = await readJson(context, changeSiteClientIdInputSchema);
       return context.json({ data: serializeSite(sites.changeClientId(clientId, body, siteWrite(context))) });
     });
     app.delete("/api/admin/v1/sites/:clientId", adminSession, financialWrite, async context => {
       const clientId = siteId(context);
-      const body = await readJson(context, z.object({ revision: z.number().int().nonnegative() }).strict(), 1024);
+      const body = await readJson(context, settingsRevisionSchema, 1024);
       sites.delete(clientId, body.revision, siteWrite(context));
       return context.body(null, 204);
     });
@@ -1402,7 +1394,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       const clientId = siteId(context);
       const body = await readJson(context, z.object({
         revision: z.number().int().nonnegative(), notify_url: z.string().min(1).max(4096),
-      }).strict(), MAX_JSON_BODY_BYTES);
+      }).strict());
       const audit = siteWrite(context);
       if (!dependencies.testSiteWebhook) throw new WebhookStoreError("webhook_unavailable", "通知测试服务未运行");
       const result = await dependencies.testSiteWebhook({
@@ -1434,7 +1426,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       });
       app.post(`/api/admin/v1/sites/:clientId/secrets/${purpose}/actions/view`, adminSession, financialWrite, async context => {
         const clientId = siteId(context);
-        await readJson(context, z.object({}).strict(), 1024);
+        await readJson(context, emptyObjectSchema, 1024);
         const secret = sites.revealSecret(clientId, purpose, siteWrite(context));
         return context.json({
           data: {
@@ -1455,7 +1447,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     return context.json({ data: checkoutThemes.list() });
   });
   app.post("/api/admin/v1/checkout-themes", adminSession, financialWrite, async (context) => {
-    if (dependencies.demoMode) throw new HttpApiError(403, "demo_read_only", "当前操作不可用。");
+    requireWritable();
     const body = await readJson(context, createCheckoutThemeInputSchema, MAX_SITE_JSON_BODY_BYTES);
     const created = checkoutThemes.create(body, adminAudit(context), dependencies.clock?.() ?? Date.now());
     return context.json({ data: created }, 201);
@@ -1466,7 +1458,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     return context.json({ data: theme });
   });
   app.put("/api/admin/v1/checkout-themes/:themeId", adminSession, financialWrite, async (context) => {
-    if (dependencies.demoMode) throw new HttpApiError(403, "demo_read_only", "当前操作不可用。");
+    requireWritable();
     const themeId = requireThemeId(context);
     const body = await readJson(context, updateCheckoutThemeInputSchema, MAX_SITE_JSON_BODY_BYTES);
     const result = checkoutThemes.update(themeId, body, adminAudit(context), dependencies.clock?.() ?? Date.now());
@@ -1476,14 +1468,14 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     return context.json({ data: checkoutThemes.previewSync(requireThemeId(context)) });
   });
   app.post("/api/admin/v1/checkout-themes/:themeId/sync", adminSession, financialWrite, async (context) => {
-    if (dependencies.demoMode) throw new HttpApiError(403, "demo_read_only", "当前操作不可用。");
+    requireWritable();
     const themeId = requireThemeId(context);
     const body = await readJson(context, syncCheckoutThemeInputSchema, 1024);
     const result = checkoutThemes.syncBoundSites(themeId, body, adminAudit(context), dependencies.clock?.() ?? Date.now());
     return context.json({ data: result });
   });
   app.delete("/api/admin/v1/checkout-themes/:themeId", adminSession, financialWrite, async (context) => {
-    if (dependencies.demoMode) throw new HttpApiError(403, "demo_read_only", "当前操作不可用。");
+    requireWritable();
     const themeId = requireThemeId(context);
     const body = await readJson(context, deleteCheckoutThemeInputSchema, 1024);
     const result = checkoutThemes.delete(themeId, body, adminAudit(context), dependencies.clock?.() ?? Date.now());
@@ -1504,7 +1496,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     if (access === "write") {
       requireSameOrigin(context, dependencies.config.publicOrigin);
       requireCsrf(context, dependencies.identity, dependencies.config.secureCookies);
-      if (dependencies.demoMode) throw new HttpApiError(403, "demo_read_only", "当前操作不可用。");
+      requireWritable();
     }
     const owner = assetOwner(context);
     const kind = context.req.param("kind");
@@ -1573,22 +1565,13 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     return context.body(null, 204);
   });
 
-  app.get("/api/admin/v1/settings/collection-policy", adminSession, context => context.json({ data: requireSettingsService(dependencies).collectionPolicy() }));
-  app.put("/api/admin/v1/settings/collection-policy", adminSession, financialWrite, async context => {
-    const body = await readJson(context, collectionPolicyInputSchema, MAX_JSON_BODY_BYTES);
-    if (dependencies.demoMode) throw new HttpApiError(403, "demo_read_only", "当前操作不可用。");
-    requireCurrentSession(context, dependencies.identity);
-    const data = await settingsOperation(() => requireSettingsService(dependencies).saveCollectionPolicy(body, adminAudit(context)));
-    return context.json({ data: data });
-  });
-
   app.post("/api/admin/v1/work-items/actions/ignore-all", adminSession, financialWrite, async (context) => {
-    const body = await readJson(context, ignoreAllWorkItemsSchema, MAX_JSON_BODY_BYTES);
+    const body = await readJson(context, ignoreAllWorkItemsSchema);
     return context.json({ data: ignoreAllAdminWorkItems(dependencies.database, body, adminAudit(context)) });
   });
 
   app.post("/api/admin/v1/work-items/actions/ignore-selected", adminSession, financialWrite, async (context) => {
-    const body = await readJson(context, ignoreSelectedWorkItemsSchema, MAX_JSON_BODY_BYTES);
+    const body = await readJson(context, ignoreSelectedWorkItemsSchema);
     return context.json({ data: ignoreSelectedAdminWorkItems(dependencies.database, body, adminAudit(context)) });
   });
 
@@ -1596,13 +1579,13 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     const type = context.req.param("type");
     if (type === "ALL" || !ADMIN_WORK_ITEM_TYPES.includes(type as AdminWorkItemType)) throw new HttpApiError(422, "validation_failed", "提醒类型无效");
     const resourceId = requireResourceId(context.req.param("resourceId"), "work_item_not_found", "提醒记录不存在");
-    const body = await readJson(context, restoreWorkItemSchema, MAX_JSON_BODY_BYTES);
+    const body = await readJson(context, restoreWorkItemSchema);
     return context.json({ data: restoreAdminWorkItem(dependencies.database, { ...body, type: type as AdminWorkItemKind, resource_id: resourceId }, adminAudit(context)) });
   });
 
   app.put("/api/admin/v1/orders/:orderId/refund-mark", adminSession, financialWrite, async (context) => {
     const orderId = requireOrderId(context.req.param("orderId"));
-    const { order_version, payment_match_id, ...body } = await readJson(context, reviewedRefundMarkRequestSchema, MAX_JSON_BODY_BYTES);
+    const { order_version, payment_match_id, ...body } = await readJson(context, reviewedRefundMarkRequestSchema);
     return context.json({ data: setAdminRefundMark(dependencies.database, orderId, body, adminAudit(context), {
       orderVersion: order_version, paymentMatchId: payment_match_id,
     }) });
@@ -1610,7 +1593,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
 
   app.post("/api/admin/v1/orders/:orderId/actions/close", adminSession, financialWrite, async (context) => {
     const orderId = requireOrderId(context.req.param("orderId"));
-    const body = await readJson(context, adminCloseOrderRequestSchema, MAX_JSON_BODY_BYTES);
+    const body = await readJson(context, adminCloseOrderRequestSchema);
     const closed = dependencies.orders.adminClose({
       ...adminAudit(context),
       orderId,
@@ -1624,9 +1607,26 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       },
     });
   });
+  function runtimeSettings(): RuntimeSettingsService {
+    if (!dependencies.settings) throw new HttpApiError(503, "settings_unavailable", "运行配置服务不可用");
+    return dependencies.settings;
+  }
+
+  app.get("/api/admin/v1/settings", adminSession, context => context.json({ data: runtimeSettings().publicView() }));
+
+  app.get("/api/admin/v1/settings/collection-policy", adminSession, context =>
+    context.json({ data: runtimeSettings().collectionPolicy() }));
+
+  app.put("/api/admin/v1/settings/collection-policy", adminSession, financialWrite, async context => {
+    const body = await readJson(context, collectionPolicyInputSchema);
+    requireWritable();
+    const audit = adminAudit(context);
+    const data = await settingsOperation(() => runtimeSettings().saveCollectionPolicy(body, audit));
+    return context.json({ data });
+  });
 
   app.get("/api/admin/v1/settings/admin-access", adminSession, context => {
-    const settings = requireSettingsService(dependencies).publicView();
+    const settings = runtimeSettings().publicView();
     const source = remoteAddress(context, dependencies.config.trustedProxy);
     return context.json({ data: {
       revision: settings.revision,
@@ -1634,20 +1634,32 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       current_ip: source === "unknown" ? null : source,
     } });
   });
+
   app.put("/api/admin/v1/settings/admin-access", adminSession, financialWrite, async context => {
-    const body = await readJson(context, adminAccessInputSchema, MAX_JSON_BODY_BYTES);
-    const data = await settingsOperation(() =>
-      requireSettingsService(dependencies).saveAdminAccess(
-        body,
-        remoteAddress(context, dependencies.config.trustedProxy),
-        adminAudit(context),
-      )
-    );
-    return context.json({ data: data });
+    const body = await readJson(context, adminAccessInputSchema);
+    const source = remoteAddress(context, dependencies.config.trustedProxy);
+    const data = await settingsOperation(() => runtimeSettings().saveAdminAccess(body, source, adminAudit(context)));
+    return context.json({ data });
   });
 
-  app.get("/api/admin/v1/settings", adminSession, (context) => {
-    return context.json({ data: requireSettingsService(dependencies).publicView() });
+  app.put("/api/admin/v1/settings/advanced", adminSession, financialWrite, async context => {
+    const body = await readJson(context, advancedSettingsInputSchema);
+    const data = await settingsOperation(() => runtimeSettings().saveAdvanced(body, adminAudit(context)));
+    return context.json({ data });
+  });
+
+  app.put("/api/admin/v1/settings/display", adminSession, financialWrite, async context => {
+    const body = await readJson(context, instanceDisplayInputSchema);
+    const audit = adminAudit(context);
+    const data = await settingsOperation(() => runtimeSettings().saveInstanceDisplay(body, audit));
+    return context.json({ data });
+  });
+
+  app.put("/api/admin/v1/settings/backup", adminSession, financialWrite, async context => {
+    const body = await readJson(context, backupSettingsInputSchema);
+    const data = await settingsOperation(() => runtimeSettings().saveBackup(body, adminAudit(context)));
+    dependencies.backupHealth?.invalidate?.();
+    return context.json({ data });
   });
 
   if (alipayAccounts) {
@@ -1666,38 +1678,38 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     });
     app.get("/api/admin/v1/alipay-accounts/:accountId", adminSession, context => context.json({ data: accountView(alipayAccounts.get(accountId(context))) }));
     app.post("/api/admin/v1/alipay-accounts", adminSession, financialWrite, async context => {
-      const body = await readJson(context, createAlipayAccountInputSchema, MAX_JSON_BODY_BYTES);
+      const body = await readJson(context, createAlipayAccountInputSchema);
       const data = await alipayAccounts.create(body, adminAudit(context));
       context.header("location", `/api/admin/v1/alipay-accounts/${encodeURIComponent(data.id)}`);
       return context.json({ data: accountView(data) }, 201);
     });
     app.put("/api/admin/v1/alipay-accounts/:accountId", adminSession, financialWrite, async context => {
-      const body = await readJson(context, updateAlipayAccountInputSchema, MAX_JSON_BODY_BYTES);
+      const body = await readJson(context, updateAlipayAccountInputSchema);
       return context.json({ data: accountView(await alipayAccounts.update(accountId(context), body, adminAudit(context))) });
     });
     app.delete("/api/admin/v1/alipay-accounts/:accountId", adminSession, financialWrite, async context => {
-      const body = await readJson(context, settingsRevisionSchema, MAX_JSON_BODY_BYTES);
+      const body = await readJson(context, settingsRevisionSchema);
       await alipayAccounts.remove(accountId(context), body, adminAudit(context));
       return context.body(null, 204);
     });
     app.post("/api/admin/v1/alipay-accounts/:accountId/check", adminSession, financialWrite, async context => {
-      await readJson(context, emptyObjectSchema, MAX_JSON_BODY_BYTES);
+      await readJson(context, emptyObjectSchema);
       return context.json({ data: await alipayAccounts.check(accountId(context), { signal: context.req.raw.signal }) });
     });
     app.post("/api/admin/v1/alipay-accounts/:accountId/application-key", adminSession, financialWrite, async context => {
-      const body = await readJson(context, settingsRevisionSchema, MAX_JSON_BODY_BYTES);
+      const body = await readJson(context, settingsRevisionSchema);
       return context.json({ data: accountView(await alipayAccounts.generateApplicationKey(accountId(context), body, adminAudit(context))) });
     });
     app.post("/api/admin/v1/alipay-accounts/:accountId/application-key/regenerate", adminSession, financialWrite, async context => {
-      const body = await readJson(context, regenerateProviderApplicationKeySchema, MAX_JSON_BODY_BYTES);
+      const body = await readJson(context, regenerateProviderApplicationKeySchema);
       return context.json({ data: accountView(await alipayAccounts.regenerateApplicationKey(accountId(context), body, adminAudit(context))) });
     });
     app.post("/api/admin/v1/alipay-accounts/:accountId/application-key/activate", adminSession, financialWrite, async context => {
-      const body = await readJson(context, activateProviderApplicationKeySchema, MAX_JSON_BODY_BYTES);
+      const body = await readJson(context, activateProviderApplicationKeySchema);
       return context.json({ data: accountView(await alipayAccounts.activateApplicationKey(accountId(context), body, adminAudit(context), { signal: context.req.raw.signal })) });
     });
     app.post("/api/admin/v1/alipay-accounts/:accountId/application-key/discard", adminSession, financialWrite, async context => {
-      const body = await readJson(context, applicationKeyChangeActionSchema, MAX_JSON_BODY_BYTES);
+      const body = await readJson(context, applicationKeyChangeActionSchema);
       return context.json({ data: accountView(await alipayAccounts.discardApplicationKey(accountId(context), body, adminAudit(context))) });
     });
   }
@@ -1708,7 +1720,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     financialWrite,
     async (context) => {
       requirePaymentDatabaseReady(dependencies);
-      const body = await readJson(context, testPaymentRequestSchema, MAX_JSON_BODY_BYTES);
+      const body = await readJson(context, testPaymentRequestSchema);
       requireCurrentSession(context, dependencies.identity);
       if (dependencies.sites && !body.api_client_id) throw new HttpApiError(422, "validation_failed", "请选择测试收款所属的业务网站");
       const testOrders = dependencies.sites ? dependencies.orders.forSite(body.api_client_id!) : dependencies.orders;
@@ -1724,56 +1736,6 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
       const data = { ...serializeOrder(result.order, dependencies.config.publicOrigin), alipay_account_id: identity?.alipay_account_id ?? null, alipay_account_name: identity?.alipay_account_name ?? null };
       context.header("location", administratorEndpoint(context, `/orders/${encodeURIComponent(result.order.orderId)}`));
       return context.json({ data }, result.created ? 201 : 200);
-    },
-  );
-
-  app.put(
-    "/api/admin/v1/settings/advanced",
-    adminSession,
-    financialWrite,
-    async (context) => {
-      const body = await readJson(context, advancedSettingsInputSchema, MAX_JSON_BODY_BYTES);
-      const data = await settingsOperation(() =>
-        requireSettingsService(dependencies).saveAdvanced(
-          body,
-          adminAudit(context),
-        )
-      );
-      return context.json({ data: data });
-    },
-  );
-
-  app.put(
-    "/api/admin/v1/settings/display",
-    adminSession,
-    financialWrite,
-    async (context) => {
-      const body = await readJson(context, instanceDisplayInputSchema, MAX_JSON_BODY_BYTES);
-      requireCurrentSession(context, dependencies.identity);
-      const data = await settingsOperation(() =>
-        requireSettingsService(dependencies).saveInstanceDisplay(
-          body,
-          adminAudit(context),
-        )
-      );
-      return context.json({ data });
-    },
-  );
-
-  app.put(
-    "/api/admin/v1/settings/backup",
-    adminSession,
-    financialWrite,
-    async (context) => {
-      const body = await readJson(context, backupSettingsInputSchema, MAX_JSON_BODY_BYTES);
-      const data = await settingsOperation(() =>
-        requireSettingsService(dependencies).saveBackup(
-          body,
-          adminAudit(context),
-        )
-      );
-      dependencies.backupHealth?.invalidate?.();
-      return context.json({ data: data });
     },
   );
 
@@ -1837,7 +1799,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
         "ledger_conflict_not_found",
         "账本冲突不存在",
       );
-      const body = await readJson(context, ledgerConflictResolutionSchema, MAX_JSON_BODY_BYTES);
+      const body = await readJson(context, ledgerConflictResolutionSchema);
       const session = requireCurrentSession(context, dependencies.identity);
       const result = requireLedgerStore(dependencies).resolveConflict({
         conflictOperationId: body.conflict_operation_id,
@@ -1995,7 +1957,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
         "match_not_found",
         "收款关联不存在",
       );
-      const body = await readJson(context, financialDecisionRequestSchema, MAX_JSON_BODY_BYTES);
+      const body = await readJson(context, financialDecisionRequestSchema);
       const session = requireCurrentSession(context, dependencies.identity);
       const result = requireReconciliationStore(dependencies).reverseSettlement({
         expectedClientId: context.get("adminSiteId"),
@@ -2014,11 +1976,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
     adminSession,
     financialWrite,
     async (context) => {
-      const body = await readJson(
-        context,
-        manualSettlementRequestSchema,
-        MAX_JSON_BODY_BYTES,
-      );
+      const body = await readJson(context, manualSettlementRequestSchema);
       const session = requireCurrentSession(context, dependencies.identity);
       const result = requireReconciliationStore(dependencies).settleManually({
         expectedClientId: context.get("adminSiteId"),
@@ -2110,7 +2068,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
 
   app.post(deliveries + "/:deliveryId/actions/redeliver", adminSession, financialWrite, async context => {
     const id = deliveryId(context);
-    const body = await readJson(context, webhookReplayRequestSchema, MAX_JSON_BODY_BYTES);
+    const body = await readJson(context, webhookReplayRequestSchema);
     const audit = replayContext(context, body.reason);
     const result = requireWebhookStore(dependencies).replay({
       ...audit,
@@ -2126,7 +2084,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
 
   app.post(deliveries + "/:deliveryId/actions/retry", adminSession, financialWrite, async context => {
     const id = deliveryId(context);
-    await readJson(context, webhookRetryRequestSchema, MAX_JSON_BODY_BYTES);
+    await readJson(context, webhookRetryRequestSchema);
     const input = { ...adminAudit(context), deliveryId: id };
     if (!dependencies.retryWebhookDelivery) {
       throw new HttpApiError(503, "webhook_unavailable", "通知投递服务未运行");
@@ -2136,7 +2094,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   });
 
   app.post(deliveries + "/actions/batch-retry", adminSession, financialWrite, async context => {
-    const body = await readJson(context, webhookBatchRetryRequestSchema, MAX_JSON_BODY_BYTES);
+    const body = await readJson(context, webhookBatchRetryRequestSchema);
     const input = { ...adminAudit(context), deliveryIds: body.delivery_ids };
     if (!dependencies.retryWebhookDeliveriesBatch) {
       throw new HttpApiError(503, "webhook_unavailable", "通知投递服务未运行");
@@ -2146,7 +2104,7 @@ export function createApp(dependencies: AppDependencies): Hono<AppEnvironment> {
   });
 
   app.post(deliveries + "/actions/batch-redeliver", adminSession, financialWrite, async context => {
-    const body = await readJson(context, webhookBatchRedeliverRequestSchema, MAX_JSON_BODY_BYTES);
+    const body = await readJson(context, webhookBatchRedeliverRequestSchema);
     const audit = replayContext(context, body.reason);
     const result = requireWebhookStore(dependencies).replayBatch({
       ...audit,
@@ -2381,13 +2339,6 @@ function publicDisplay(dependencies: AppDependencies) {
   } catch {
     return undefined;
   }
-}
-
-function requireSettingsService(dependencies: AppDependencies): RuntimeSettingsService {
-  if (!dependencies.settings) {
-    throw new HttpApiError(503, "settings_unavailable", "运行配置服务不可用");
-  }
-  return dependencies.settings;
 }
 
 function expectedAssetVersion(context: Context<AppEnvironment>): string | null {
@@ -2701,7 +2652,7 @@ function requireJsonContentType(context: Context<AppEnvironment>): void {
 async function readJson<T>(
   context: Context<AppEnvironment>,
   schema: z.ZodType<T>,
-  maximumBytes: number,
+  maximumBytes = MAX_JSON_BODY_BYTES,
 ): Promise<T> {
   const bytes = await readBodyLimited(context, maximumBytes);
   const parsed = parseJsonBytes(bytes, schema);
