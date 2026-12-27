@@ -529,6 +529,38 @@ describe("QR code beautifier scannability", () => {
 });
 
 describe("CheckoutThemeStore lifecycle, syncing, and site->theme asset fallback", () => {
+  it("does not lose a theme binding or its assets when a required write was ignored", async () => {
+    const f = await createSitePaymentFixture();
+    try {
+      const store = new CheckoutThemeStore(f.database);
+      const audit = { actorId: "admin" };
+      const theme = store.create({ name: "回滚检查", theme_config: DEFAULT_THEME_CONFIG }, audit);
+      const id = theme.theme_id;
+      const site = f.createSite("已绑定");
+      const configuration = structuredClone(site.configuration);
+      configuration.policy.display.checkout_theme_id = id;
+      const bound = f.sites.update(site.clientId, { revision: site.revision, configuration }, audit);
+      const asset = store.upsertAsset("theme", id, "banner", makePng(640, 220, 71), null, audit);
+      const remove = () => store.delete(id, { revision: theme.revision }, audit);
+      for (const action of ["UPDATE ON sites", "DELETE ON checkout_assets", "DELETE ON checkout_themes"]) {
+        f.database.write(db => db.exec(`CREATE TEMP TRIGGER skip BEFORE ${action} BEGIN SELECT RAISE(IGNORE); END`));
+        assert.throws(remove);
+        assert.deepEqual(f.sites.get(site.clientId), bound);
+        assert.equal(store.get(id)?.assets.banner_version, asset.version);
+        f.database.write(db => db.exec("DROP TRIGGER temp.skip"));
+      }
+      f.database.write(db => db.exec("CREATE TEMP TRIGGER skip BEFORE INSERT ON checkout_assets BEGIN SELECT RAISE(IGNORE); END"));
+      assert.throws(() => store.create({
+        name: "克隆检查", theme_config: DEFAULT_THEME_CONFIG,
+        clone_assets_from: { owner_type: "site", owner_id: site.clientId },
+      }, audit));
+      assert.equal(store.list().length, 1);
+      f.database.write(db => db.exec("DROP TRIGGER temp.skip"));
+      assert.equal(remove().unbound_site_count, 1);
+      assert.equal(f.sites.get(site.clientId)?.configuration.policy.display.checkout_theme_id, null);
+    } finally { f.close(); }
+  });
+
   it("supports theme CRUD, 409 revision checks, cloning assets, syncing bound sites without clobbering identity, and safe unbinding on delete", async () => {
     const f = await createSitePaymentFixture();
     try {

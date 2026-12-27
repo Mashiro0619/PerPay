@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { AppDatabase } from "../database/database.ts";
 import { appendAuditEvent } from "../database/identity-store.ts";
-import { statementFor } from "../database/statement.ts";
+import { assertChangedOnce, statementFor } from "../database/statement.ts";
 import { auditChanges, auditSiteContext } from "../audit/context.ts";
 import type { SettingsAuditContext } from "../settings/store.ts";
 import {
@@ -17,7 +17,7 @@ import {
   applyCheckoutThemeConfigToDisplay,
   type CheckoutThemeConfig,
 } from "../shared/checkout-display.ts";
-import { siteConfigurationSchema } from "../sites/model.ts";
+import { siteConfigurationSchema, type SiteConfiguration } from "../sites/model.ts";
 import {
   CHECKOUT_THEME_MAX_COUNT,
   checkoutAssetKindSchema,
@@ -89,7 +89,7 @@ interface AssetFullRow extends AssetMetaRow {
 }
 
 const assetVersions = statementFor(`
-  SELECT owner_type, asset_kind, substr(sha256, 1, 12) AS version
+  SELECT owner_type, owner_id, asset_kind, substr(sha256, 1, 12) AS version
   FROM checkout_assets
   WHERE (owner_type = ? AND owner_id = ?)
      OR (owner_type = 'theme' AND owner_id = ? AND asset_kind != 'support_qr')
@@ -107,6 +107,7 @@ function readAssetVersions(
 ) {
   const rows = assetVersions(connection).all(ownerType, ownerId, inheritedTheme || null) as Array<{
     owner_type: CheckoutAssetOwnerType;
+    owner_id: string;
     asset_kind: CheckoutAssetKind;
     version: string;
   }>;
@@ -114,10 +115,17 @@ function readAssetVersions(
   const effective = { ...own };
   for (const row of rows) {
     const key = `${row.asset_kind}_version` as const;
-    if (row.owner_type === ownerType) own[key] = row.version;
+    if (row.owner_type === ownerType && row.owner_id === ownerId) own[key] = row.version;
     effective[key] = own[key] ?? row.version;
   }
   return { own, effective };
+}
+
+export function deleteOwnerAssets(connection: DatabaseSync, type: "theme" | "site", id: string): void {
+  connection.prepare("DELETE FROM checkout_assets WHERE owner_type = ? AND owner_id = ?").run(type, id);
+  if (connection.prepare("SELECT 1 FROM checkout_assets WHERE owner_type = ? AND owner_id = ? LIMIT 1").get(type, id)) {
+    throw new Error("checkout assets were not removed");
+  }
 }
 
 function assertAssetVersion(
@@ -250,9 +258,10 @@ function adminAction(audit: SettingsAuditContext, occurredAt: number) {
   } as const;
 }
 
-const UPDATE_SITE = `
+const updateSite = statementFor(`
   UPDATE sites SET configuration = ?, revision = revision + 1, updated_at = ?
-   WHERE client_id = ? AND revision = ? AND deleted_at IS NULL`;
+   WHERE client_id = ? AND revision = ? AND deleted_at IS NULL
+`);
 
 function boundSites(connection: DatabaseSync, themeId: string, ordered: boolean) {
   return connection.prepare(
@@ -297,39 +306,32 @@ function planThemeSync(connection: DatabaseSync, theme: StoredTheme) {
   return { sites, preview: { revision, preview_token: token, sites: previewSites } };
 }
 
-function syncBoundSitesTx(
+function writeThemeBinding(
   connection: DatabaseSync,
   themeId: string,
-  sites: ReturnType<typeof planThemeSync>["sites"],
+  site: { client_id: string; revision: number | bigint },
+  configuration: SiteConfiguration,
   audit: SettingsAuditContext,
-  now: number,
-): number {
-  const update = connection.prepare(UPDATE_SITE);
-  let synced = 0;
-  for (const { preview, updatedAt, configuration } of sites) {
-    if (!configuration) continue;
-    const writtenAt = Math.max(now, updatedAt);
-    const updated = update.run(
-      JSON.stringify(configuration), writtenAt, preview.client_id, preview.revision,
-    );
-    if (Number(updated.changes) !== 1) {
-      throw new CheckoutThemeError("theme_revision_conflict", "网站已更新，请重新核对同步清单。");
-    }
-    synced += 1;
-    appendAuditEvent(connection, {
-      ...adminAction(audit, writtenAt),
-      action: "site.checkout_theme_synced",
-      subjectType: "website",
-      subjectId: preview.client_id,
-      details: {
-        theme_id: themeId,
-        revision: preview.revision + 1,
-        changed_fields: preview.changed_fields,
-      },
-      context: auditSiteContext(connection, preview.client_id),
-    });
+  writtenAt: number,
+  fields?: readonly string[],
+) {
+  const revision = Number(site.revision);
+  const result = updateSite(connection).run(JSON.stringify(configuration), writtenAt, site.client_id, revision);
+  if (Number(result.changes) !== 1) {
+    throw new CheckoutThemeError("theme_revision_conflict", "网站已更新，请重新核对同步清单。");
   }
-  return synced;
+  appendAuditEvent(connection, {
+    ...adminAction(audit, writtenAt),
+    action: fields ? "site.checkout_theme_synced" : "site.checkout_theme_unbound",
+    subjectType: "website",
+    subjectId: site.client_id,
+    details: {
+      theme_id: themeId,
+      revision: revision + 1,
+      ...(fields ? { changed_fields: fields } : { reason: "theme_deleted" }),
+    },
+    context: auditSiteContext(connection, site.client_id),
+  });
 }
 
 export class CheckoutThemeStore {
@@ -381,32 +383,17 @@ export class CheckoutThemeStore {
           `最多只能保存 ${CHECKOUT_THEME_MAX_COUNT} 套收银台主题，请删除闲置主题后再新建。`,
         );
       }
-
-      if (parsed.clone_assets_from) {
-        assertOwnerExists(
-          connection,
-          parsed.clone_assets_from.owner_type,
-          parsed.clone_assets_from.owner_id,
-        );
-      }
+      const source = parsed.clone_assets_from;
+      if (source) assertOwnerExists(connection, source.owner_type, source.owner_id);
 
       const themeId = generateCheckoutThemeId();
-      connection
-        .prepare(
-          `INSERT INTO checkout_themes(theme_id, name, description, revision, theme_config, created_at, updated_at)
-           VALUES (?, ?, ?, 0, ?, ?, ?)`,
-        )
-        .run(
-          themeId,
-          parsed.name,
-          parsed.description,
-          JSON.stringify(parsed.theme_config),
-          now,
-          now,
-        );
+      const createdTheme = connection.prepare(`
+        INSERT INTO checkout_themes(theme_id, name, description, revision, theme_config, created_at, updated_at)
+        VALUES (?, ?, ?, 0, ?, ?, ?)
+      `).run(themeId, parsed.name, parsed.description, JSON.stringify(parsed.theme_config), now, now);
+      assertChangedOnce(createdTheme.changes, "checkout theme creation");
 
-      if (parsed.clone_assets_from) {
-        const source = parsed.clone_assets_from;
+      if (source) {
         let inheritedId = source.inherit_theme_id;
         if (inheritedId === undefined && source.owner_type === "site") {
           const row = connection
@@ -424,11 +411,15 @@ export class CheckoutThemeStore {
              FROM checkout_assets
             WHERE owner_type = ? AND owner_id = ? AND asset_kind = ?`,
         );
-        for (const kind of ["banner", "background"]) {
-          const copied = copyAsset.run(randomUUID(), themeId, now, source.owner_type, source.owner_id, kind);
-          if (!copied.changes && inheritedId) {
-            copyAsset.run(randomUUID(), themeId, now, "theme", inheritedId, kind);
-          }
+        // A failed copy must never be mistaken for an absent site override.
+        const { own, effective } = readAssetVersions(connection, source.owner_type, source.owner_id, inheritedId);
+        for (const kind of ["banner", "background"] as const) {
+          const key = `${kind}_version` as const;
+          if (!effective[key]) continue;
+          const copied = own[key]
+            ? copyAsset.run(randomUUID(), themeId, now, source.owner_type, source.owner_id, kind)
+            : copyAsset.run(randomUUID(), themeId, now, "theme", inheritedId!, kind);
+          assertChangedOnce(copied.changes, "checkout asset copy");
         }
       }
 
@@ -547,13 +538,12 @@ export class CheckoutThemeStore {
           "绑定网站或网站设置已变化，请重新核对同步清单。",
         );
       }
-      const syncedSiteCount = syncBoundSitesTx(
-        connection,
-        themeId,
-        plan.sites,
-        audit,
-        now,
-      );
+      let syncedSiteCount = 0;
+      for (const { preview, updatedAt, configuration } of plan.sites) {
+        if (!configuration) continue;
+        writeThemeBinding(connection, themeId, preview, configuration, audit, Math.max(now, updatedAt), preview.changed_fields);
+        syncedSiteCount++;
+      }
       appendAuditEvent(connection, {
         ...adminAction(audit, now),
         action: "checkout_theme.synced",
@@ -584,43 +574,27 @@ export class CheckoutThemeStore {
         conflict: "收银台主题已更新，请刷新后再删除。",
       });
       const boundRows = boundSites(connection, themeId, false);
-      const update = connection.prepare(UPDATE_SITE);
-
-      let unboundCount = 0;
-      for (const row of boundRows) {
-        const config = siteConfigurationSchema.parse(JSON.parse(row.configuration));
+      for (const site of boundRows) {
+        const config = siteConfigurationSchema.parse(JSON.parse(site.configuration));
         config.policy.display.checkout_theme_id = null;
-        const rev = Number(row.revision);
-        const writtenAt = Math.max(now, Number(row.updated_at));
-        const res = update.run(JSON.stringify(config), writtenAt, row.client_id, rev);
-        if (Number(res.changes) === 1) {
-          unboundCount += 1;
-          appendAuditEvent(connection, {
-            ...adminAction(audit, writtenAt),
-            action: "site.checkout_theme_unbound",
-            subjectType: "website",
-            subjectId: row.client_id,
-            details: { theme_id: themeId, revision: rev + 1, reason: "theme_deleted" },
-            context: auditSiteContext(connection, row.client_id),
-          });
-        }
+        writeThemeBinding(connection, themeId, site, config, audit, Math.max(now, Number(site.updated_at)));
       }
+      const unboundCount = boundRows.length;
 
-      // Only detach the default if it still points at this theme. Leave every other field intact.
-      connection.prepare(
-        `UPDATE site_defaults
-            SET policy = json_set(policy, '$.display.checkout_theme_id', NULL),
-                revision = revision + 1,
-                updated_at = MAX(updated_at, ?)
-          WHERE singleton_key = 1 AND json_extract(policy, '$.display.checkout_theme_id') = ?`,
-      ).run(now, themeId);
-
-      connection
-        .prepare("DELETE FROM checkout_assets WHERE owner_type = 'theme' AND owner_id = ?")
-        .run(themeId);
-      connection
-        .prepare("DELETE FROM checkout_themes WHERE theme_id = ? AND revision = ?")
+      const boundDefault = "singleton_key = 1 AND json_extract(policy, '$.display.checkout_theme_id') = ?";
+      if (connection.prepare(`SELECT 1 FROM site_defaults WHERE ${boundDefault}`).get(themeId)) {
+        const reset = connection.prepare(`
+          UPDATE site_defaults
+             SET policy = json_set(policy, '$.display.checkout_theme_id', NULL),
+                 revision = revision + 1, updated_at = MAX(updated_at, ?)
+           WHERE ${boundDefault}
+        `).run(now, themeId);
+        assertChangedOnce(reset.changes, "default theme removal");
+      }
+      deleteOwnerAssets(connection, "theme", themeId);
+      const deleted = connection.prepare("DELETE FROM checkout_themes WHERE theme_id = ? AND revision = ?")
         .run(themeId, parsed.revision);
+      assertChangedOnce(deleted.changes, "checkout theme deletion");
 
       appendAuditEvent(connection, {
         ...adminAction(audit, now),
@@ -744,7 +718,8 @@ export class CheckoutThemeStore {
           verified.sha256,
           verified.bytes,
           now,
-        ) as unknown as AssetMetaRow;
+        ) as AssetMetaRow | undefined;
+      if (!saved) throw new Error("checkout asset was not saved");
 
       appendAuditEvent(connection, {
         ...adminAction(audit, now),
@@ -783,23 +758,20 @@ export class CheckoutThemeStore {
     return this.#database.write((connection) => {
       assertOwnerExists(connection, ownerType, ownerId);
       assertAssetVersion(connection, ownerType, ownerId, kind, expectedVersion);
-      const result = connection
-        .prepare(
-          "DELETE FROM checkout_assets WHERE owner_type = ? AND owner_id = ? AND asset_kind = ?",
-        )
-        .run(ownerType, ownerId, kind);
-      const deleted = Number(result.changes) > 0;
-      if (deleted) {
-        appendAuditEvent(connection, {
-          ...adminAction(audit, now),
-          action: "checkout_asset.deleted",
-          subjectType: ownerType === "site" ? "website" : "checkout_theme",
-          subjectId: ownerId,
-          details: { owner_type: ownerType, owner_id: ownerId, asset_kind: kind },
-          ...(ownerType === "site" ? { context: auditSiteContext(connection, ownerId) } : {}),
-        });
-      }
-      return deleted;
+      if (expectedVersion === null) return false;
+      const result = connection.prepare(
+        "DELETE FROM checkout_assets WHERE owner_type = ? AND owner_id = ? AND asset_kind = ?",
+      ).run(ownerType, ownerId, kind);
+      assertChangedOnce(result.changes, "checkout asset deletion");
+      appendAuditEvent(connection, {
+        ...adminAction(audit, now),
+        action: "checkout_asset.deleted",
+        subjectType: ownerType === "site" ? "website" : "checkout_theme",
+        subjectId: ownerId,
+        details: { owner_type: ownerType, owner_id: ownerId, asset_kind: kind },
+        ...(ownerType === "site" ? { context: auditSiteContext(connection, ownerId) } : {}),
+      });
+      return true;
     });
   }
 }

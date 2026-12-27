@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { EpayStore } from "../epay/store.ts";
+import { deleteOwnerAssets } from "../checkout-themes/store.ts";
 import { LIVE_NOTIFICATION_TARGET } from "../notifications/live-target.ts";
 import { prepareDispatchIndex } from "../notifications/dispatch-index.ts";
 import type { DatabaseSync } from "node:sqlite";
@@ -290,7 +291,7 @@ export class SiteStore {
       changed(connection.prepare("UPDATE site_api_client_ids SET retired_at = max(created_at, ?) WHERE client_id = ? AND is_current = 1 AND retired_at IS NULL")
         .run(now, clientId).changes);
       if (connection.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'checkout_assets'").get()) {
-        connection.prepare("DELETE FROM checkout_assets WHERE owner_type = 'site' AND owner_id = ?").run(clientId);
+        deleteOwnerAssets(connection, "site", clientId);
       }
       changed(connection.prepare("UPDATE sites SET deleted_at = max(updated_at, ?), updated_at = max(updated_at, ?), revision = revision + 1 WHERE client_id = ? AND revision = ? AND deleted_at IS NULL")
         .run(now, now, clientId, revision).changes);
