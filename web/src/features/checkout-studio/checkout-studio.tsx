@@ -158,7 +158,7 @@ import {
 import { CheckoutTemplateMenu } from "./checkout-template-menu";
 import {
   CheckoutThemeLibraryDialog,
-  checkoutThemesKey,
+  checkoutThemesQuery,
 } from "./checkout-theme-library-dialog";
 import { normalizeSiteDisplay } from "./normalize-display";
 import { StudioBlockComposer } from "./studio-block-composer";
@@ -956,46 +956,30 @@ export function CheckoutStudio({
       effectiveAssetOwner.ownerId,
       display.checkout_theme_id,
     ],
-    queryFn: async ({ signal }) => {
-      try {
-        return await result(
-          api.getAdminCheckoutAssetVersions({
-            path: {
-              ownerType: effectiveAssetOwner.ownerType,
-              ownerId: effectiveAssetOwner.ownerId,
-            },
-            signal,
-          }),
-        );
-      } catch {
-        return null;
-      }
-    },
+    queryFn: ({ signal }) => result(api.getAdminCheckoutAssetVersions({
+      path: effectiveAssetOwner,
+      signal,
+    })),
     retry: false,
   });
 
   const themesMetaQuery = useQuery({
-    queryKey: checkoutThemesKey,
+    ...checkoutThemesQuery,
     enabled: Boolean(display.checkout_theme_id),
-    queryFn: async ({ signal }) => {
-      try {
-        return await result(api.listCheckoutThemes({ signal }));
-      } catch {
-        return null;
-      }
-    },
     retry: false,
   });
 
+  const themes = themesMetaQuery.isError ? undefined : themesMetaQuery.data?.data;
   const boundTheme = useMemo(
-    () =>
-      display.checkout_theme_id
-        ? (themesMetaQuery.data?.data.find((t) => t.theme_id === display.checkout_theme_id) ?? null)
-        : null,
-    [themesMetaQuery.data, display.checkout_theme_id],
+    () => display.checkout_theme_id
+      ? themes?.find((theme) => theme.theme_id === display.checkout_theme_id)
+      : undefined,
+    [themes, display.checkout_theme_id],
   );
 
-  const ownAssets: CheckoutAssetVersions = assetsQuery.data?.data.own ?? {
+  // Do not let a stale version authorize changing an asset after a failed refetch.
+  const assets = assetsQuery.isError ? undefined : assetsQuery.data?.data;
+  const ownAssets: CheckoutAssetVersions = assets?.own ?? {
     banner_version: null,
     background_version: null,
     support_qr_version: null,
@@ -1196,7 +1180,7 @@ export function CheckoutStudio({
     void queryClient.invalidateQueries({ queryKey: ["checkout-assets"] });
   };
 
-  const assetUploaderDisabled = disabled || !assetsQuery.data || assetsQuery.isFetching;
+  const assetUploaderDisabled = disabled || !assets || assetsQuery.isFetching;
   const assetUploaderProps = (kind: CheckoutAssetKind) => ({
     ownerType: effectiveAssetOwner.ownerType,
     ownerId: effectiveAssetOwner.ownerId,
@@ -2169,7 +2153,7 @@ export function CheckoutStudio({
                           : "确认发布或移除图片后立即生效。"}
                         放弃草稿不会撤销图片变更。Logo 随草稿保存。
                       </p>
-                      {!assetsQuery.data && !assetsQuery.isFetching && (
+                      {!assets && !assetsQuery.isFetching && (
                         <div className="flex items-center gap-2 text-xs text-destructive" role="alert">
                           未能读取素材版本。
                           <Button type="button" variant="outline" size="xs" onClick={() => void assetsQuery.refetch()}>

@@ -66,6 +66,23 @@ describe("CheckoutStudio 1:1 workbench", () => {
     vi.restoreAllMocks();
   });
 
+  it("offers a retry when the bound theme lookup fails before opening the library", async () => {
+    const list = vi.mocked(api.listCheckoutThemes);
+    list.mockRejectedValue(new Error("temporary read failure"));
+    render(<StudioHarness initial={{ checkout_theme_id: "bound-theme" }} />);
+    await waitFor(() => expect(list).toHaveBeenCalledOnce());
+    await userEvent.click(screen.getByRole("button", { name: "主题库" }));
+    expect(await screen.findByText("加载收银台主题库失败，请重试。")).toBeVisible();
+    expect(screen.queryByText("暂无主题")).not.toBeInTheDocument();
+
+    list.mockResolvedValue({
+      data: { data: [] },
+      response: Response.json({ data: [] }),
+    } as never);
+    await userEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByText("暂无主题")).toBeVisible();
+  });
+
   it("previews the first available price under the site's current adjustment policy", () => {
     const orderPolicy = { order_ttl_seconds: 300, amount_offset_maximum_cents: 3,
       amount_reuse_cooldown_seconds: 600, pending_order_limit: null, amount_offset_mode: "DECREASE" as const };

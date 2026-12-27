@@ -1,5 +1,5 @@
 import { useId, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 import {
   CheckIcon,
   CopyIcon,
@@ -44,7 +44,10 @@ import {
 } from "../../../../src/shared/checkout-display";
 import type { CheckoutAssetOwnerType } from "../../../../src/shared/checkout-asset";
 
-export const checkoutThemesKey = ["checkout-themes"] as const;
+export const checkoutThemesQuery = queryOptions({
+  queryKey: ["checkout-themes"],
+  queryFn: ({ signal }) => result(api.listCheckoutThemes({ signal })),
+});
 
 function ThemeColorDot({ hex, accent }: { hex: string | null | undefined; accent: string }) {
   if (hex) {
@@ -85,11 +88,7 @@ export function CheckoutThemeLibraryDialog({
   onUnboundTheme?: (themeId: string) => void;
 }) {
   const idPrefix = useId();
-  const themesQuery = useQuery({
-    queryKey: checkoutThemesKey,
-    enabled: open,
-    queryFn: ({ signal }) => result(api.listCheckoutThemes({ signal })),
-  });
+  const themesQuery = useQuery({ ...checkoutThemesQuery, enabled: open });
   const themes = themesQuery.data?.data ?? [];
 
   const [createOpen, setCreateOpen] = useState(false);
@@ -112,7 +111,7 @@ export function CheckoutThemeLibraryDialog({
 
   const invalidateAll = () =>
     Promise.all([
-      queryClient.invalidateQueries({ queryKey: checkoutThemesKey }),
+      queryClient.invalidateQueries({ queryKey: checkoutThemesQuery.queryKey }),
       queryClient.invalidateQueries({ queryKey: sitesKey }),
       queryClient.invalidateQueries({ queryKey: ["site"] }),
       queryClient.invalidateQueries({ queryKey: ["checkout-assets"] }),
