@@ -13,8 +13,7 @@ export interface ReleaseVersion {
 }
 
 export function parseReleaseVersion(value: unknown): ReleaseVersion | null {
-  if (typeof value !== "string" || value.length > MAX_RELEASE_VERSION_LENGTH ||
-      value.trim() !== value || !releasePattern.test(value)) return null;
+  if (!isReleaseVersion(value)) return null;
   const separator = value.indexOf("-");
   const core = separator === -1 ? value : value.slice(0, separator);
   const prerelease = separator === -1 ? [] : value.slice(separator + 1).split(".");
@@ -22,21 +21,25 @@ export function parseReleaseVersion(value: unknown): ReleaseVersion | null {
 }
 
 export function isReleaseVersion(value: unknown): value is string {
-  return parseReleaseVersion(value) !== null;
+  return typeof value === "string" && value.length <= MAX_RELEASE_VERSION_LENGTH &&
+    value.trim() === value && releasePattern.test(value);
 }
 
 export function isStableReleaseVersion(value: unknown): value is string {
-  const parsed = parseReleaseVersion(value);
-  return parsed !== null && parsed.prerelease.length === 0;
+  return isReleaseVersion(value) && !value.includes("-");
 }
 
 export function isPrereleaseVersion(value: unknown): boolean {
-  return (parseReleaseVersion(value)?.prerelease.length ?? 0) > 0;
+  return isReleaseVersion(value) && value.includes("-");
 }
 
 export function compareReleaseVersions(left: string, right: string): -1 | 0 | 1 {
   const first = parseReleaseVersion(left), second = parseReleaseVersion(right);
   if (!first || !second) throw new Error("Invalid release version");
+  return compareParsedVersions(first, second);
+}
+
+export function compareParsedVersions(first: ReleaseVersion, second: ReleaseVersion): -1 | 0 | 1 {
   for (let index = 0; index < 3; index += 1) {
     if (first.core[index]! < second.core[index]!) return -1;
     if (first.core[index]! > second.core[index]!) return 1;

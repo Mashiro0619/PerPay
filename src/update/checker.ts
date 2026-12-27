@@ -1,7 +1,7 @@
 import { readLimitedBody } from "../infrastructure/network/limited-body.ts";
 import { APP_VERSION } from "../version.ts";
 import { releaseNotes, type ReleaseNotes } from "./release-notes.ts";
-import { compareReleaseVersions, parseReleaseVersion } from "../shared/release-version.ts";
+import { compareParsedVersions, parseReleaseVersion, type ReleaseVersion } from "../shared/release-version.ts";
 export { compareReleaseVersions } from "../shared/release-version.ts";
 
 const RELEASES_API = "https://api.github.com/repos/Mashiro0619/PerPay/releases";
@@ -36,8 +36,9 @@ export type OfficialUpdateResult = OfficialUpdate | OfficialUpdateDisabled;
 
 interface PublishedRelease {
   readonly version: string;
+  readonly parsed: ReleaseVersion;
   readonly url: string;
-  readonly publishedAt: string;
+  readonly publishedAt: number;
   readonly body: unknown;
   readonly name: unknown;
 }
@@ -66,17 +67,15 @@ export class UpdateCheckUnavailable extends Error {
 
 function publishedRelease(raw: unknown, includePrereleases: boolean): PublishedRelease | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const release = raw as Record<string, unknown>;
-  if (release.draft !== false || typeof release.prerelease !== "boolean" ||
-      typeof release.tag_name !== "string" || !release.tag_name.startsWith("v") ||
-      typeof release.published_at !== "string" || !Number.isFinite(Date.parse(release.published_at))) return null;
-  const version = release.tag_name.slice(1);
+  const { draft, tag_name, prerelease, published_at, html_url, name, body } = raw as Record<string, unknown>;
+  if (draft !== false || (!includePrereleases && prerelease) ||
+      typeof tag_name !== "string" || !tag_name.startsWith("v") || typeof published_at !== "string") return null;
+  const version = tag_name.slice(1);
   const parsed = parseReleaseVersion(version);
-  if (!parsed || release.prerelease !== (parsed.prerelease.length > 0) ||
-      (!includePrereleases && release.prerelease)) return null;
-  const url = RELEASE_PAGE + version;
-  if (release.html_url !== url) return null;
-  return { version, url, publishedAt: new Date(release.published_at).toISOString(), body: release.body, name: release.name };
+  const publishedAt = Date.parse(published_at);
+  if (!parsed || prerelease !== (parsed.prerelease.length > 0) ||
+      html_url !== RELEASE_PAGE + version || !Number.isFinite(publishedAt)) return null;
+  return { version, parsed, url: html_url, publishedAt, name, body };
 }
 
 /** Only public release metadata is fetched; never send instance data or credentials. */
@@ -112,7 +111,7 @@ export class OfficialUpdateChecker {
       const cached = cache && now >= cache.checkedAt && now < cache.expiresAt;
       if (cached && cache.result) return cache.result;
       this.#requireGitHubAvailable(now);
-      if (cached && !cache.result) {
+      if (cached) {
         throw new UpdateCheckUnavailable(Math.max(1, Math.ceil((cache.expiresAt - now) / 1_000)), cache.failureReason);
       }
     }
@@ -153,33 +152,25 @@ export class OfficialUpdateChecker {
       throw new UpdateCheckUnavailable(FAILURE_CACHE_MILLISECONDS / 1_000, signal.aborted ? "timeout" : "network");
     }
     const now = this.#clock();
-    const retryAt = retryAfterDeadline(response.headers.get("retry-after"), now);
-    const exhausted = response.headers.get("x-ratelimit-remaining")?.trim() === "0";
-    const resetAt = exhausted ? rateLimitResetDeadline(response.headers.get("x-ratelimit-reset"), now) : null;
-    const rateLimited = response.status === 429 || (response.status === 403 && (exhausted || retryAt !== null));
-    if (rateLimited || (exhausted && resetAt !== null)) {
+    const { status, headers } = response;
+    const retryAt = retryAfterDeadline(headers.get("retry-after"), now);
+    const exhausted = headers.get("x-ratelimit-remaining")?.trim() === "0";
+    const resetAt = exhausted ? rateLimitResetDeadline(headers.get("x-ratelimit-reset"), now) : null;
+    const rateLimited = status === 429 || (status === 403 && (exhausted || retryAt !== null));
+    const retryDeadline = Math.max(now + FAILURE_CACHE_MILLISECONDS, retryAt ?? 0);
+    if (rateLimited || resetAt !== null) {
       attempt.quotaExhausted = true;
-      const nextRetryAt = Math.max(this.#githubRetryAt, now + FAILURE_CACHE_MILLISECONDS, retryAt ?? 0, resetAt ?? 0);
-      if (nextRetryAt > this.#githubRetryAt) this.#githubRetryAt = nextRetryAt;
+      this.#githubRetryAt = Math.max(this.#githubRetryAt, retryDeadline, resetAt ?? 0);
       this.#githubRetrySequence += 1;
     }
-    if (rateLimited) {
-      await response.body?.cancel();
-      throw new UpdateCheckUnavailable(Math.ceil((this.#githubRetryAt - now) / 1_000), "rate_limited");
+    if (status === 200 && headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() === "application/json") {
+      return response;
     }
-    if (allowMissing && response.status === 404) {
-      await response.body?.cancel();
-      return null;
-    }
-    if (response.status !== 200) {
-      await response.body?.cancel();
-      throw new UpdateCheckUnavailable(Math.ceil((Math.max(now + FAILURE_CACHE_MILLISECONDS, retryAt ?? 0) - now) / 1_000));
-    }
-    if (response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json") {
-      await response.body?.cancel();
-      throw new UpdateCheckUnavailable(FAILURE_CACHE_MILLISECONDS / 1_000, "invalid_response");
-    }
-    return response;
+    await response.body?.cancel();
+    if (rateLimited) throw new UpdateCheckUnavailable(Math.ceil((this.#githubRetryAt - now) / 1_000), "rate_limited");
+    if (status === 404 && allowMissing) return null;
+    if (status === 200) throw new UpdateCheckUnavailable(FAILURE_CACHE_MILLISECONDS / 1_000, "invalid_response");
+    throw new UpdateCheckUnavailable(Math.ceil((retryDeadline - now) / 1_000));
   }
 
   async #latest(
@@ -204,7 +195,7 @@ export class OfficialUpdateChecker {
       for (const raw of releases) {
         const release = publishedRelease(raw, true);
         // Drafts and noncanonical/mislabeled releases are never update candidates.
-        if (release && (!latest || compareReleaseVersions(release.version, latest.version) > 0)) latest = release;
+        if (release && (!latest || compareParsedVersions(release.parsed, latest.parsed) > 0)) latest = release;
       }
       const hasNext = /;\s*rel="next"/i.test(response.headers.get("link") ?? "");
       if (releases.length < RELEASE_PAGE_SIZE && !hasNext) return latest;
@@ -218,11 +209,12 @@ export class OfficialUpdateChecker {
     const attempt = { manual, quotaExhausted: false };
     let signal: AbortSignal | undefined;
     try {
-      if (!parseReleaseVersion(this.#currentVersion)) throw new Error("Invalid current version");
+      const current = parseReleaseVersion(this.#currentVersion);
+      if (!current) throw new Error("Invalid current version");
       signal = AbortSignal.timeout(this.#timeoutMilliseconds);
       const release = await this.#latest(signal, channel === "prerelease", attempt);
       if (!release) throw new Error("No official release is available");
-      const comparison = compareReleaseVersions(this.#currentVersion, release.version);
+      const comparison = compareParsedVersions(current, release.parsed);
       signal.throwIfAborted();
       const checkedAt = this.#clock();
       const result: OfficialUpdate = Object.freeze({
@@ -231,15 +223,13 @@ export class OfficialUpdateChecker {
         latest_version: release.version,
         release_url: release.url,
         ...(comparison < 0 ? releaseNotes(release.body, release.name) : {}),
-        published_at: release.publishedAt,
+        published_at: new Date(release.publishedAt).toISOString(),
         checked_at: new Date(checkedAt).toISOString(),
       });
       if (manual && !attempt.quotaExhausted && this.#githubRetrySequence === retrySequenceAtStart) {
         this.#githubRetryAt = 0;
         for (const [cachedChannel, entry] of this.#cache) {
-          if (cachedChannel !== channel && entry.result === null && entry.failureReason === "rate_limited") {
-            this.#cache.delete(cachedChannel);
-          }
+          if (entry.failureReason === "rate_limited") this.#cache.delete(cachedChannel);
         }
       }
       this.#cache.set(channel, { checkedAt, expiresAt: checkedAt + SUCCESS_CACHE_MILLISECONDS, result });

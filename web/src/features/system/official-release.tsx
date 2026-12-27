@@ -11,7 +11,7 @@ import {
 import { Field, FieldLabel } from "@/components/ui/field";
 import upgradeScript from "@/lib/compose-upgrade.sh?raw";
 import { compactDateTime, dateTime } from "@/lib/format";
-import { compareReleaseVersions, parseReleaseVersion } from "../../../../src/shared/release-version";
+import { compareParsedVersions, parseReleaseVersion } from "../../../../src/shared/release-version";
 
 function UpgradeCommand({ version, confirm }: { version: string; confirm: boolean }) {
   const [acknowledged, setAcknowledged] = useState(false);
@@ -53,7 +53,7 @@ export function OfficialRelease({ release, canUpgrade }: { release: OfficialUpda
   const available = release.status === "update_available";
   if (!current || !latest ||
       release.release_url !== `https://github.com/Mashiro0619/PerPay/releases/tag/v${release.latest_version}` ||
-      (available && compareReleaseVersions(release.current_version, release.latest_version) >= 0)) {
+      (available && compareParsedVersions(current, latest) >= 0)) {
     return <p role="alert" className="text-xs text-destructive">版本信息无效，请重新检查更新。</p>;
   }
   const major = latest.core[0]! > current.core[0]!;
