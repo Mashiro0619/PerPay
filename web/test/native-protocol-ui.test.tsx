@@ -1,7 +1,6 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   api,
@@ -18,6 +17,8 @@ import { apiErrorMessage } from "../src/lib/api-errors";
 import * as downloads from "../src/lib/download";
 import { webhookErrorLabel } from "../src/lib/labels";
 import * as siteApi from "../src/lib/site-api";
+import { renderInRouter } from "./admin-render";
+import { apiOk, siteFields } from "./fixtures";
 
 vi.mock("../src/context/auth", () => ({
   useAuth: () => ({ demoReadOnly: false }),
@@ -44,47 +45,64 @@ vi.mock("../src/context/workspace", async (importOriginal) => {
 
 function makeSite(overrides?: Partial<Site>): Site {
   return {
-    client_id: "shop_demo",
-    api_client_id: "shop_demo",
-    revision: 5,
-    configuration: {
-      name: "示例商店",
+    ...siteFields("shop_demo", "示例商店", 5, {
       accepting_orders: true,
       notifications_enabled: true,
       notification_origin: "https://shop.example.com",
       return_origin: "https://shop.example.com",
-      collection: {
-        mode: "FIXED",
-        accounts: [{ account_id: "acc_1", weight: 1 }],
-      },
-      policy: {
-        orders: {
-          order_ttl_seconds: 300,
-          amount_offset_maximum_cents: 99,
-          amount_reuse_cooldown_seconds: 600,
-          pending_order_limit: null,
-        },
-        display: {
-          checkout_name: "示例商店",
-          checkout_help_url: null,
-          checkout_show_product_name: true,
-        },
-        notification_delivery: {
-          timeout_milliseconds: 5000,
-          maximum_attempts: 12,
-          retry_base_seconds: 5,
-          retry_maximum_seconds: 3600,
-        },
-      },
-    },
+    }),
     secrets: { api_secret: true, webhook_secret: true },
     api_key_id: "aaaaaaaa-1111-4111-8111-222222222222",
     webhook_key_id: "77777777-7777-4777-8777-777777777777",
-    created_at: "2026-09-01T00:00:00.000Z",
-    updated_at: "2026-09-01T00:00:00.000Z",
     deleted_at: null,
     ...overrides,
-  } as unknown as Site;
+  };
+}
+
+function nativeDelivery(
+  orderId: string,
+  delivery: Pick<WebhookDeliveryDetail["delivery"],
+    "delivery_id" | "target_id" | "event_id" | "status" | "attempt_count" |
+    "next_attempt_at" | "dead_lettered_at" | "last_error_code" | "updated_at"
+  >,
+  blocked: WebhookDeliveryDetail["redelivery_blocked_reason"],
+): WebhookDeliveryDetail {
+  const createdAt = "2026-09-01T00:00:00.000Z";
+  return {
+    is_latest: true,
+    latest_delivery_id: delivery.delivery_id,
+    redelivery_blocked_reason: blocked,
+    reminder_ignored: false,
+    delivery: {
+      ...delivery,
+      generation: 1,
+      predecessor_delivery_id: null,
+      requested_by_type: "SYSTEM",
+      requested_by_actor_id: null,
+      reason: null,
+      acknowledged_at: null,
+      created_at: createdAt,
+    },
+    event: {
+      event_id: delivery.event_id,
+      event_type: "PAYMENT_CONFIRMED",
+      order_id: orderId,
+      order_version: 2,
+      payload_fingerprint: "a".repeat(64),
+      created_at: createdAt,
+      payload: { event_type: "PAYMENT_CONFIRMED" },
+    },
+    target: {
+      target_id: delivery.target_id,
+      order_id: orderId,
+      api_client_id: "shop_demo",
+      format: "NATIVE_JSON_V2",
+      target_url: "https://shop.example.com/api/payments/perpay",
+      allowed_origin: "https://shop.example.com",
+      url_fingerprint: "b".repeat(64),
+      created_at: createdAt,
+    },
+  } as WebhookDeliveryDetail;
 }
 
 const epayConfig = {
@@ -99,14 +117,8 @@ const epayConfig = {
   public_origin: "https://pay.example.com",
 };
 
-function renderIntegration() {
-  render(
-    <QueryClientProvider client={appQueryClient}>
-      <MemoryRouter>
-        <SiteIntegrationPanel site={makeSite()} onSiteUpdated={() => {}} />
-      </MemoryRouter>
-    </QueryClientProvider>,
-  );
+function renderIntegration(site: Site = makeSite(), onSiteUpdated = () => {}) {
+  return renderInRouter(<SiteIntegrationPanel site={site} onSiteUpdated={onSiteUpdated} />);
 }
 
 describe("Native v2 admin UI", () => {
@@ -181,38 +193,24 @@ describe("Native v2 admin UI", () => {
 
   it("displays the API key ID, gateway origin, native endpoints, view/rotate modals, initial generation copy, and decoupled native export", async () => {
     const user = userEvent.setup();
-    vi.spyOn(api, "viewSiteWebhookSecret").mockResolvedValue({
-      data: {
-        data: {
-          secret: "synthetic-webhook-secret-value",
-          key_id: "77777777-7777-4777-8777-777777777777",
-        },
-      },
-      error: undefined,
-      response: Response.json({}),
-    } as never);
-    const rotateSpy = vi.spyOn(api, "rotateSiteWebhookSecret").mockResolvedValue({
-      data: {
-        data: {
-          secret: "rotated-webhook-secret-value",
-          key_id: "99999999-9999-4999-8999-999999999999",
-          site: makeSite({
-            revision: 6,
-            webhook_key_id: "99999999-9999-4999-8999-999999999999",
-          }),
-        },
-      },
-      error: undefined,
-      response: Response.json({}),
-    } as never);
-
-    const { rerender } = render(
-      <QueryClientProvider client={appQueryClient}>
-        <MemoryRouter>
-          <SiteIntegrationPanel site={makeSite()} onSiteUpdated={() => {}} />
-        </MemoryRouter>
-      </QueryClientProvider>,
+    vi.spyOn(api, "viewSiteWebhookSecret").mockResolvedValue(
+      apiOk({
+        secret: "synthetic-webhook-secret-value",
+        key_id: "77777777-7777-4777-8777-777777777777",
+      }),
     );
+    const rotateSpy = vi.spyOn(api, "rotateSiteWebhookSecret").mockResolvedValue(
+      apiOk({
+        secret: "rotated-webhook-secret-value",
+        key_id: "99999999-9999-4999-8999-999999999999",
+        site: makeSite({
+          revision: 6,
+          webhook_key_id: "99999999-9999-4999-8999-999999999999",
+        }),
+      }),
+    );
+
+    const { rerender } = renderIntegration();
 
     expect(screen.getByText("aaaaaaaa-1111-4111-8111-222222222222")).toBeInTheDocument();
     expect(screen.queryByText(/77777777/)).not.toBeInTheDocument();
@@ -245,32 +243,24 @@ describe("Native v2 admin UI", () => {
     await user.keyboard("{Escape}");
 
     // Re-render without api_secret or webhook_secret -> shows warning AND non-destructive "生成" dialog/result copy
-    const initialApiRotateSpy = vi.spyOn(api, "rotateSiteApiSecret").mockResolvedValue({
-      data: {
-        data: {
-          secret: "initial-api-secret-value",
-          site: makeSite({
-            revision: 7,
-            secrets: { api_secret: true, webhook_secret: false },
-            webhook_key_id: null,
-          }),
-        },
-      },
-      error: undefined,
-      response: Response.json({}),
-    } as never);
+    const initialApiRotateSpy = vi.spyOn(api, "rotateSiteApiSecret").mockResolvedValue(
+      apiOk({
+        secret: "initial-api-secret-value",
+        site: makeSite({
+          revision: 7,
+          secrets: { api_secret: true, webhook_secret: false },
+          webhook_key_id: null,
+        }),
+      }),
+    );
     rerender(
-      <QueryClientProvider client={appQueryClient}>
-        <MemoryRouter>
-          <SiteIntegrationPanel
-            site={makeSite({
-              secrets: { api_secret: false, webhook_secret: false },
-              webhook_key_id: null,
-            })}
-            onSiteUpdated={() => {}}
-          />
-        </MemoryRouter>
-      </QueryClientProvider>,
+      <SiteIntegrationPanel
+        site={makeSite({
+          secrets: { api_secret: false, webhook_secret: false },
+          webhook_key_id: null,
+        })}
+        onSiteUpdated={() => {}}
+      />,
     );
     expect(screen.getByText(/已开通知但尚未生成原生回调密钥/)).toBeInTheDocument();
     const generateButtons = screen.getAllByRole("button", { name: "生成" });
@@ -291,14 +281,19 @@ describe("Native v2 admin UI", () => {
     const user = userEvent.setup();
     const updated = vi.fn();
     const site = makeSite({ webhook_previous_expires_at: new Date(Date.now() + 3600_000).toISOString() });
-    const send = vi.spyOn(api, "testSiteWebhook").mockResolvedValue({
-      data: { data: { event_id: "aaaaaaaa-2222-4222-8222-333333333333", acknowledged: false, dns: "ok",
-        tls: "ok", http_status: 200, error_code: "ack_shape_invalid", elapsed_ms: 30 } }, response: Response.json({}),
-    } as never);
-    const revoke = vi.spyOn(api, "revokePreviousSiteWebhookSecret").mockResolvedValue({ data: { data: makeSite() }, response: Response.json({}) } as never);
-    render(<QueryClientProvider client={appQueryClient}>
-      <MemoryRouter><SiteIntegrationPanel site={site} onSiteUpdated={updated} /></MemoryRouter>
-    </QueryClientProvider>);
+    const send = vi.spyOn(api, "testSiteWebhook").mockResolvedValue(
+      apiOk({
+        event_id: "aaaaaaaa-2222-4222-8222-333333333333",
+        acknowledged: false,
+        dns: "ok",
+        tls: "ok",
+        http_status: 200,
+        error_code: "ack_shape_invalid",
+        elapsed_ms: 30,
+      }),
+    );
+    const revoke = vi.spyOn(api, "revokePreviousSiteWebhookSecret").mockResolvedValue(apiOk(makeSite()));
+    renderIntegration(site, updated);
     await user.click(screen.getByRole("button", { name: /测试通知/ }));
     const url = screen.getByRole("textbox", { name: "通知地址" });
     await user.clear(url);
@@ -413,86 +408,52 @@ describe("Native v2 admin UI", () => {
 
   it("displays latest attempt key_id, hides retry on revoked RETRY_WAIT confirmations, and translates 1.2.0 error codes", async () => {
     const user = userEvent.setup();
-    const detail: WebhookDeliveryDetail = {
-      is_latest: true,
-      latest_delivery_id: "33333333-3333-4333-8333-333333333333",
-      redelivery_blocked_reason: "payment_confirmation_revoked",
-      reminder_ignored: false,
-      delivery: {
+    const detail = nativeDelivery(
+      "11111111-1111-4111-8111-111111111111",
+      {
         delivery_id: "33333333-3333-4333-8333-333333333333",
         event_id: "44444444-4444-4444-8444-444444444444",
         target_id: "55555555-5555-4555-8555-555555555555",
-        generation: 1,
-        predecessor_delivery_id: null,
-        requested_by_type: "SYSTEM",
-        requested_by_actor_id: null,
-        reason: null,
         status: "RETRY_WAIT",
         attempt_count: 2,
         next_attempt_at: "2026-09-01T00:05:00.000Z",
-        acknowledged_at: null,
         dead_lettered_at: null,
         last_error_code: "transport_cancelled_before_send",
-        created_at: "2026-09-01T00:00:00.000Z",
         updated_at: "2026-09-01T00:00:02.000Z",
       },
-      event: {
-        event_id: "44444444-4444-4444-8444-444444444444",
-        event_type: "PAYMENT_CONFIRMED",
-        order_id: "11111111-1111-4111-8111-111111111111",
-        order_version: 2,
-        payload_fingerprint: "a".repeat(64),
-        created_at: "2026-09-01T00:00:00.000Z",
-        payload: { event_type: "PAYMENT_CONFIRMED" },
-      },
-      target: {
-        target_id: "55555555-5555-4555-8555-555555555555",
-        order_id: "11111111-1111-4111-8111-111111111111",
-        api_client_id: "shop_demo",
-        format: "NATIVE_JSON_V2",
-        target_url: "https://shop.example.com/api/payments/perpay",
-        allowed_origin: "https://shop.example.com",
-        url_fingerprint: "b".repeat(64),
-        created_at: "2026-09-01T00:00:00.000Z",
-      },
-    } as unknown as WebhookDeliveryDetail;
+      "payment_confirmation_revoked",
+    );
+    const firstAttempt = {
+      attempt_id: "66666666-6666-4666-8666-666666666661",
+      attempt_number: 1,
+      key_version: 1,
+      key_id: "11111111-1111-4111-8111-111111111111",
+      protocol: "native",
+      request_method: "POST",
+      request_url: "https://shop.example.com/api/payments/perpay",
+      request_fingerprint: "c".repeat(64),
+      request_timestamp: 1756684800000,
+      request_body_fingerprint: "d".repeat(64),
+      outcome: "RETRYABLE_FAILURE",
+      resolved_addresses_fingerprint: null,
+      connected_address: null,
+      http_status: 503,
+      response_bytes: 12,
+      response_fingerprint: "e".repeat(64),
+      ack_code: "http_status_not_ack",
+      error_code: "http_status_not_ack",
+      started_at: "2026-09-01T00:00:00.000Z",
+      finished_at: "2026-09-01T00:00:01.000Z",
+    } satisfies Omit<WebhookAttempt, "delivery_id">;
     const attempts = [
+      firstAttempt,
       {
-        attempt_id: "66666666-6666-4666-8666-666666666661",
-        attempt_number: 1,
-        key_version: 1,
-        key_id: "11111111-1111-4111-8111-111111111111",
-        protocol: "native",
-        request_method: "POST",
-        request_url: "https://shop.example.com/api/payments/perpay",
-        request_fingerprint: "c".repeat(64),
-        request_timestamp: 1756684800000,
-        request_body_fingerprint: "d".repeat(64),
-        outcome: "RETRYABLE_FAILURE",
-        resolved_addresses_fingerprint: null,
-        connected_address: null,
-        http_status: 503,
-        response_bytes: 12,
-        response_fingerprint: "e".repeat(64),
-        ack_code: "http_status_not_ack",
-        error_code: "http_status_not_ack",
-        started_at: "2026-09-01T00:00:00.000Z",
-        finished_at: "2026-09-01T00:00:01.000Z",
-      },
-      {
+        ...firstAttempt,
         attempt_id: "66666666-6666-4666-8666-666666666662",
         attempt_number: 2,
         key_version: 2,
         key_id: "88888888-8888-4888-8888-888888888888",
-        protocol: "native",
-        request_method: "POST",
-        request_url: "https://shop.example.com/api/payments/perpay",
-        request_fingerprint: "c".repeat(64),
         request_timestamp: 1756684801000,
-        request_body_fingerprint: "d".repeat(64),
-        outcome: "RETRYABLE_FAILURE",
-        resolved_addresses_fingerprint: null,
-        connected_address: null,
         http_status: null,
         response_bytes: null,
         response_fingerprint: null,
@@ -501,21 +462,17 @@ describe("Native v2 admin UI", () => {
         started_at: "2026-09-01T00:00:01.000Z",
         finished_at: "2026-09-01T00:00:02.000Z",
       },
-    ] as unknown as WebhookAttempt[];
+    ] as WebhookAttempt[];
 
     vi.spyOn(siteApi, "fetchWebhookDelivery").mockResolvedValue({ data: detail });
     vi.spyOn(siteApi, "fetchWebhookAttempts").mockResolvedValue({ data: attempts });
 
-    render(
-      <QueryClientProvider client={appQueryClient}>
-        <MemoryRouter>
-          <NotificationDetailView
-            deliveryId={detail.delivery.delivery_id}
-            siteId={null}
-            mode="page"
-          />
-        </MemoryRouter>
-      </QueryClientProvider>,
+    renderInRouter(
+      <NotificationDetailView
+        deliveryId={detail.delivery.delivery_id}
+        siteId={null}
+        mode="page"
+      />,
     );
 
     const technical = await screen.findByRole("button", { name: "第 2 次投递详情" });
@@ -546,63 +503,31 @@ describe("Native v2 admin UI", () => {
         },
       }),
     ];
-    const inactiveOriginDetail: WebhookDeliveryDetail = {
-      is_latest: true,
-      latest_delivery_id: "33333333-3333-4333-8333-333333333334",
-      redelivery_blocked_reason: null,
-      reminder_ignored: false,
-      delivery: {
+    const inactiveOriginDetail = nativeDelivery(
+      "11111111-1111-4111-8111-111111111112",
+      {
         delivery_id: "33333333-3333-4333-8333-333333333334",
         event_id: "44444444-4444-4444-8444-444444444445",
         target_id: "55555555-5555-4555-8555-555555555556",
-        generation: 1,
-        predecessor_delivery_id: null,
-        requested_by_type: "SYSTEM",
-        requested_by_actor_id: null,
-        reason: null,
         status: "DEAD_LETTER",
         attempt_count: 12,
         next_attempt_at: null,
-        acknowledged_at: null,
         dead_lettered_at: "2026-09-01T01:00:00.000Z",
         last_error_code: "http_status_not_ack",
-        created_at: "2026-09-01T00:00:00.000Z",
         updated_at: "2026-09-01T01:00:00.000Z",
       },
-      event: {
-        event_id: "44444444-4444-4444-8444-444444444445",
-        event_type: "PAYMENT_CONFIRMED",
-        order_id: "11111111-1111-4111-8111-111111111112",
-        order_version: 2,
-        payload_fingerprint: "a".repeat(64),
-        created_at: "2026-09-01T00:00:00.000Z",
-        payload: { event_type: "PAYMENT_CONFIRMED" },
-      },
-      target: {
-        target_id: "55555555-5555-4555-8555-555555555556",
-        order_id: "11111111-1111-4111-8111-111111111112",
-        api_client_id: "shop_demo",
-        format: "NATIVE_JSON_V2",
-        target_url: "https://shop.example.com/api/payments/perpay",
-        allowed_origin: "https://shop.example.com",
-        url_fingerprint: "b".repeat(64),
-        created_at: "2026-09-01T00:00:00.000Z",
-      },
-    } as unknown as WebhookDeliveryDetail;
+      null,
+    );
 
     vi.spyOn(siteApi, "fetchWebhookDelivery").mockResolvedValue({ data: inactiveOriginDetail });
     vi.spyOn(siteApi, "fetchWebhookAttempts").mockResolvedValue({ data: [] });
 
-    render(
-      <QueryClientProvider client={appQueryClient}>
-        <MemoryRouter>
-          <NotificationDetailView
-            deliveryId={inactiveOriginDetail.delivery.delivery_id}
-            siteId={null}
-            mode="page"
-          />
-        </MemoryRouter>
-      </QueryClientProvider>,
+    renderInRouter(
+      <NotificationDetailView
+        deliveryId={inactiveOriginDetail.delivery.delivery_id}
+        siteId={null}
+        mode="page"
+      />,
     );
 
     expect(await screen.findByText("https://shop.example.com/api/payments/perpay")).toBeInTheDocument();

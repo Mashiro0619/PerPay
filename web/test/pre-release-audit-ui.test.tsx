@@ -1,7 +1,8 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes } from "react-router";
+import type { ReactElement } from "react";
+import { Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   api,
@@ -28,50 +29,23 @@ import { SiteSettingsPage } from "../src/pages/site-settings-page";
 import * as epayApi from "../src/api/integration";
 import * as siteApi from "../src/lib/site-api";
 import type { CheckoutInitial, CheckoutViewOrder } from "../../src/shared/checkout-view";
-import { alipayAccount, order as baseOrder, settings as baseSettings } from "./fixtures";
+import { renderInRouter } from "./admin-render";
+import { checkoutFixture } from "./checkout-fixture";
+import { alipayAccount, apiOk, json, order as baseOrder, settings as baseSettings, siteFields } from "./fixtures";
 
 function makeSite(id: string, name: string, revision = 3, accepting = true): Site {
   return {
-    client_id: id,
-    api_client_id: id,
-    revision,
-    configuration: {
-      name,
+    ...siteFields(id, name, revision, {
       accepting_orders: accepting,
       notifications_enabled: false,
       notification_origin: null,
       return_origin: null,
-      collection: {
-        mode: "FIXED",
-        accounts: [{ account_id: "acc_1", weight: 1 }],
-      },
-      policy: {
-        orders: {
-          order_ttl_seconds: 300,
-          amount_offset_maximum_cents: 99,
-          amount_reuse_cooldown_seconds: 600,
-          pending_order_limit: null,
-        },
-        display: {
-          checkout_name: name,
-          checkout_help_url: null,
-          checkout_show_product_name: true,
-        },
-        notification_delivery: {
-          timeout_milliseconds: 5000,
-          maximum_attempts: 12,
-          retry_base_seconds: 5,
-          retry_maximum_seconds: 3600,
-        },
-      },
-    },
+    }),
     api_secret_configured: true,
     webhook_secret_configured: false,
     api_secret_fingerprint: null,
     webhook_secret_fingerprint: null,
     deletable: false,
-    created_at: "2026-09-01T00:00:00.000Z",
-    updated_at: "2026-09-01T00:00:00.000Z",
   } as unknown as Site;
 }
 
@@ -119,38 +93,85 @@ vi.mock("../src/context/drafts", () => ({
   useRegisterDraft: () => undefined,
 }));
 
-function makeCheckoutInitial(epoch: number, expiresOffsetMs = 60_000): CheckoutInitial {
+function createIsolatedQueryClient() {
+  return new QueryClient({ defaultOptions: { queries: { retry: false } } });
+}
+
+function delayedRead<T>() {
+  let finish: (value: T) => void;
   return {
-    serverTime: epoch,
-    apiUrl: "/api/public/v1/checkouts/pct1_reg",
-    qrUrl: "/api/public/v1/checkouts/pct1_reg/qr.svg",
-    qrAvailable: true,
-    initialError: null,
-    checkout: {
-      merchant_order_no: "reg-order-1",
-      product_name: "回归商品",
-      requested_amount_cents: 1000,
-      currency: "CNY",
-      return_url: "https://shop.example.com/return",
-      payment_instructions: { payable_amount_cents: 1001, currency: "CNY" },
-      checkout: {
-        status: "OPEN",
-        expires_at: new Date(epoch + expiresOffsetMs).toISOString(),
-        closed_at: null,
-      },
-      payment: { status: "UNPAID", basis: "NONE", received_amount_cents: null },
-      refund: { status: "NONE" },
-    },
+    read: () => new Promise<T>((resolve) => { finish = resolve; }),
+    resolve: (value: T) => finish(value),
   };
 }
 
-function makeOrderDetail(id: string, merchantOrderNo: string): AdminOrderDetail {
+function renderRoute(
+  path: string,
+  element: ReactElement,
+  options: { entry: string; client?: QueryClient },
+) {
+  return renderInRouter(
+    <Routes>
+      <Route path={path} element={element} />
+    </Routes>,
+    {
+      client: options.client,
+      initialEntries: [options.entry],
+    },
+  );
+}
+
+function makeCheckoutInitial(epoch: number, expiresInMs: number): CheckoutInitial {
+  return checkoutFixture(epoch, "pct1_reg", {
+    merchant_order_no: "reg-order-1",
+    product_name: "回归商品",
+    requested_amount_cents: 1000,
+    payable_amount_cents: 1001,
+    return_url: "https://shop.example.com/return",
+    expiresInMs,
+  });
+}
+
+function setCheckoutClock(epoch: number) {
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"],
+  });
+  vi.setSystemTime(epoch);
+}
+
+function stubPendingFetch() {
+  const requests: Array<{ url: string; method: string }> = [];
+  const pending = delayedRead<Response>();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const method = (init?.method ?? "GET").toUpperCase();
+      requests.push({ url, method });
+      return pending.read();
+    }),
+  );
+  return { requests, resolveLatest: pending.resolve };
+}
+
+function checkoutJsonResponse(checkout: CheckoutViewOrder | null, serverTimeMs: number): Response {
+  return json({ data: checkout }, 200, { date: new Date(serverTimeMs).toUTCString() });
+}
+
+function dispatchPersistedPageShow() {
+  const show = new Event("pageshow") as PageTransitionEvent;
+  Object.defineProperty(show, "persisted", { value: true });
+  window.dispatchEvent(show);
+}
+
+function makeOrderDetail(id: string, merchantOrderNo: string, overrides?: Partial<AdminOrderDetail>): AdminOrderDetail {
   return {
     ...baseOrder,
     order_id: id,
     merchant_order_no: merchantOrderNo,
     checkout: { status: "OPEN", expires_at: "2027-09-06T01:00:00.000Z", closed_at: null },
     payment: { status: "UNPAID", basis: "NONE", received_amount_cents: null },
+    ...overrides,
   };
 }
 
@@ -193,6 +214,21 @@ function makeDeliveryDetail(id: string, orderId: string): WebhookDeliveryDetail 
   } as unknown as WebhookDeliveryDetail;
 }
 
+function stubOrderDetailReads(detail: AdminOrderDetail) {
+  vi.spyOn(siteApi, "fetchOrderDetail").mockResolvedValue({ data: detail });
+  vi.spyOn(siteApi, "fetchOrderDeliveries").mockResolvedValue({ data: [], page: { next_cursor: null } });
+}
+
+function makeCreatedTestPayment() {
+  return {
+    ...baseOrder,
+    return_url: null,
+    checkout: { ...baseOrder.checkout, token: "test", state_url: "/test", checkout_url: "/checkout/test" },
+    alipay_account_id: "acc_1",
+    alipay_account_name: "测试账号",
+  };
+}
+
 describe("pre-release audit UI regressions", () => {
   beforeEach(() => {
     mockWorkspaceState.siteId = null;
@@ -209,20 +245,8 @@ describe("pre-release audit UI regressions", () => {
 
   it("hides stale QR during BFCache pageshow revalidation until fresh state confirms UNPAID", async () => {
     const epoch = Date.UTC(2026, 8, 16, 6);
-    vi.useFakeTimers({
-      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"],
-    });
-    vi.setSystemTime(epoch);
-    let resolveFetch!: (res: Response) => void;
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(
-        () =>
-          new Promise<Response>((resolve) => {
-            resolveFetch = resolve;
-          }),
-      ),
-    );
+    setCheckoutClock(epoch);
+    const pendingFetch = stubPendingFetch();
 
     const initial = makeCheckoutInitial(epoch, 60_000);
     const { container } = render(<CheckoutApp initial={initial} />);
@@ -231,9 +255,7 @@ describe("pre-release audit UI regressions", () => {
     // Enter BFCache and restore via pageshow(persisted=true): stale QR MUST be hidden while revalidating!
     act(() => {
       window.dispatchEvent(new Event("pagehide"));
-      const show = new Event("pageshow") as PageTransitionEvent;
-      Object.defineProperty(show, "persisted", { value: true });
-      window.dispatchEvent(show);
+      dispatchPersistedPageShow();
     });
     expect(container.querySelector("[data-qr-image]")).toBeNull();
 
@@ -243,11 +265,7 @@ describe("pre-release audit UI regressions", () => {
       checkout: { status: "CLOSED", expires_at: initial.checkout!.checkout.expires_at, closed_at: new Date(epoch + 1000).toISOString() },
     };
     await act(async () => {
-      resolveFetch(
-        new Response(JSON.stringify({ data: closedOrder }), {
-          headers: { "content-type": "application/json", date: new Date(epoch + 1000).toUTCString() },
-        }),
-      );
+      pendingFetch.resolveLatest(checkoutJsonResponse(closedOrder, epoch + 1000));
       await Promise.resolve();
     });
     expect(container.querySelector("[data-qr-image]")).toBeNull();
@@ -255,21 +273,8 @@ describe("pre-release audit UI regressions", () => {
 
   it("does not prematurely expire a valid checkout after a slow 9-second poll response", async () => {
     const epoch = Date.UTC(2026, 8, 16, 6);
-    vi.useFakeTimers({
-      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"],
-    });
-    vi.setSystemTime(epoch);
-
-    let finish!: (res: Response) => void;
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(
-        () =>
-          new Promise<Response>((resolve) => {
-            finish = resolve;
-          }),
-      ),
-    );
+    setCheckoutClock(epoch);
+    const pendingFetch = stubPendingFetch();
 
     // Expires 15 seconds after epoch.
     const initial = makeCheckoutInitial(epoch, 15_000);
@@ -279,14 +284,7 @@ describe("pre-release audit UI regressions", () => {
       const req = ctrl.refresh();
       // Simulate a slow 9-second round trip where server stamps Date at epoch + 9000 (6s left!).
       await vi.advanceTimersByTimeAsync(9_000);
-      finish(
-        new Response(JSON.stringify({ data: initial.checkout }), {
-          headers: {
-            "content-type": "application/json",
-            date: new Date(epoch + 9_000).toUTCString(),
-          },
-        }),
-      );
+      pendingFetch.resolveLatest(checkoutJsonResponse(initial.checkout, epoch + 9_000));
       await req;
       // Order still has ~5s remaining; must NOT be suspended!
       expect(ctrl.getSnapshot().suspended).toBe(false);
@@ -298,21 +296,13 @@ describe("pre-release audit UI regressions", () => {
   it.each([
     ["OPEN", "已停止收款"], ["CLOSED", "已关闭"], ["EXPIRED", "已过期"],
   ] as const)("keeps a confirmed historical order distinct from its %s checkout", async (status, label) => {
-    const order: AdminOrderDetail = {
-      ...makeOrderDetail(baseOrder.order_id, "legacy-" + "7".repeat(57)),
+    const order = makeOrderDetail(baseOrder.order_id, "legacy-" + "7".repeat(57), {
       order_origin: "UNATTRIBUTED",
       checkout: { ...baseOrder.checkout, status },
       payment: { status: "CONFIRMED", basis: "INFERRED", received_amount_cents: 100 },
-    };
-    vi.spyOn(siteApi, "fetchOrderDetail").mockResolvedValue({ data: order });
-    vi.spyOn(siteApi, "fetchOrderDeliveries").mockResolvedValue({ data: [], page: { next_cursor: null } });
-    render(
-      <QueryClientProvider client={appQueryClient}>
-        <MemoryRouter>
-          <OrderDetailView orderId={order.order_id} mode="sheet" />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    });
+    stubOrderDetailReads(order);
+    renderInRouter(<OrderDetailView orderId={order.order_id} mode="sheet" />);
     expect(await screen.findByText("历史订单，仅后台可查")).toBeVisible();
     expect(screen.getByText(order.merchant_order_no)).toBeVisible();
     await userEvent.setup().click(screen.getByText("更多时间与编号"));
@@ -322,8 +312,7 @@ describe("pre-release audit UI regressions", () => {
   });
 
   it("shows the dispute timestamp and its pending notification before a delivery exists", async () => {
-    const order: AdminOrderDetail = {
-      ...makeOrderDetail("ord_disputed", "ORD-DISPUTED"),
+    const order = makeOrderDetail("ord_disputed", "ORD-DISPUTED", {
       payment: { status: "DISPUTED", basis: "NONE", received_amount_cents: null },
       events: [
         { event_id: "a", sequence: 2, event_type: "PAYMENT_CONFIRMED", occurred_at: "2026-09-06T00:00:12Z", details: {} },
@@ -331,16 +320,9 @@ describe("pre-release audit UI regressions", () => {
       ],
       notification: { notify_url: "https://shop.example.com/webhooks/perpay" },
       latest_notification: { event_type: "PAYMENT_DISPUTED", status: "UNMATERIALIZED", completed_at: null },
-    };
-    vi.spyOn(siteApi, "fetchOrderDetail").mockResolvedValue({ data: order });
-    vi.spyOn(siteApi, "fetchOrderDeliveries").mockResolvedValue({ data: [], page: { next_cursor: null } });
-    render(
-      <QueryClientProvider client={appQueryClient}>
-        <MemoryRouter>
-          <OrderDetailView orderId={order.order_id} mode="sheet" />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    });
+    stubOrderDetailReads(order);
+    renderInRouter(<OrderDetailView orderId={order.order_id} mode="sheet" />);
     const progress = await screen.findByRole("list", { name: "订单生命周期进度" });
     expect(progress).toHaveTextContent(/有争议.*08:00:25.*争议通知无投递记录/);
     expect(progress).not.toHaveTextContent("08:00:12");
@@ -351,35 +333,21 @@ describe("pre-release audit UI regressions", () => {
 
   it("prevents OrderDetailView from closing order B while displaying placeholder data for order A", async () => {
     const user = userEvent.setup();
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    let resolveB!: (v: { data: AdminOrderDetail }) => void;
-    vi.spyOn(siteApi, "fetchOrderDetail").mockImplementation((_siteId, id) => {
-      if (id === "ord_A") return Promise.resolve({ data: makeOrderDetail("ord_A", "ORD-AAA") });
-      return new Promise((resolve) => {
-        resolveB = resolve;
-      });
-    });
+    const pendingB = delayedRead<{ data: AdminOrderDetail }>();
+    vi.spyOn(siteApi, "fetchOrderDetail").mockImplementation((_siteId, id) =>
+      id === "ord_A" ? Promise.resolve({ data: makeOrderDetail("ord_A", "ORD-AAA") }) : pendingB.read(),
+    );
     vi.spyOn(siteApi, "fetchOrderDeliveries").mockResolvedValue({ data: [], page: { next_cursor: null } });
     const closeSpy = vi.spyOn(siteApi, "closeOrder").mockResolvedValue({ data: makeOrderDetail("ord_A", "ORD-AAA") } as never);
 
-    const { rerender } = render(
-      <QueryClientProvider client={qc}>
-        <MemoryRouter>
-          <OrderDetailView orderId="ord_A" mode="sheet" />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    const { rerender } = renderInRouter(<OrderDetailView orderId="ord_A" mode="sheet" />, {
+      client: createIsolatedQueryClient(),
+    });
 
     await screen.findByText("ORD-AAA");
 
     // Switch drawer to ord_B while ord_B is still in flight (placeholderData still holds ord_A!).
-    rerender(
-      <QueryClientProvider client={qc}>
-        <MemoryRouter>
-          <OrderDetailView orderId="ord_B" mode="sheet" />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    rerender(<OrderDetailView orderId="ord_B" mode="sheet" />);
 
     // Open the actions dropdown: Close action MUST NOT be offered while stale placeholder data is shown!
     await user.click(screen.getByRole("button", { name: "更多操作" }));
@@ -387,7 +355,7 @@ describe("pre-release audit UI regressions", () => {
     expect(closeSpy).not.toHaveBeenCalled();
 
     // Cleanly settle pending promise.
-    resolveB({ data: makeOrderDetail("ord_B", "ORD-BBB") });
+    pendingB.resolve({ data: makeOrderDetail("ord_B", "ORD-BBB") });
     await screen.findByText("ORD-BBB");
   });
 
@@ -398,74 +366,46 @@ describe("pre-release audit UI regressions", () => {
       delivery: { ...detail.delivery, status: "DEAD_LETTER" },
     } });
     vi.spyOn(siteApi, "fetchWebhookAttempts").mockResolvedValue({ data: [] });
-    render(
-      <QueryClientProvider client={new QueryClient()}>
-        <MemoryRouter>
-          <NotificationDetailView deliveryId="del_A" mode="sheet" />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    renderInRouter(<NotificationDetailView deliveryId="del_A" mode="sheet" />, {
+      client: new QueryClient(),
+    });
     expect(await screen.findByText("查看最新投递")).toBeVisible();
     expect(screen.queryByRole("button", { name: "补发通知" })).not.toBeInTheDocument();
   });
 
   it("prevents NotificationDetailView from retrying delivery B while displaying placeholder data for delivery A", async () => {
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    let resolveB!: (v: { data: WebhookDeliveryDetail }) => void;
-    vi.spyOn(siteApi, "fetchWebhookDelivery").mockImplementation((_siteId, id) => {
-      if (id === "del_A") return Promise.resolve({ data: makeDeliveryDetail("del_A", "ord_A") });
-      return new Promise((resolve) => {
-        resolveB = resolve;
-      });
-    });
+    const pendingB = delayedRead<{ data: WebhookDeliveryDetail }>();
+    vi.spyOn(siteApi, "fetchWebhookDelivery").mockImplementation((_siteId, id) =>
+      id === "del_A" ? Promise.resolve({ data: makeDeliveryDetail("del_A", "ord_A") }) : pendingB.read(),
+    );
     vi.spyOn(siteApi, "fetchWebhookAttempts").mockResolvedValue({ data: [] });
     const retrySpy = vi.spyOn(siteApi, "retryWebhook").mockResolvedValue({} as never);
 
-    const { rerender } = render(
-      <QueryClientProvider client={qc}>
-        <MemoryRouter>
-          <NotificationDetailView deliveryId="del_A" mode="sheet" />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    const { rerender } = renderInRouter(<NotificationDetailView deliveryId="del_A" mode="sheet" />, {
+      client: createIsolatedQueryClient(),
+    });
 
     await screen.findByRole("button", { name: /立即重试/ });
 
     // Switch to del_B while del_B is pending (placeholderData holds del_A).
-    rerender(
-      <QueryClientProvider client={qc}>
-        <MemoryRouter>
-          <NotificationDetailView deliveryId="del_B" mode="sheet" />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    rerender(<NotificationDetailView deliveryId="del_B" mode="sheet" />);
 
     // Retry button must NOT be active for placeholder data.
     expect(screen.queryByRole("button", { name: /立即重试/ })).not.toBeInTheDocument();
     expect(retrySpy).not.toHaveBeenCalled();
 
-    resolveB({ data: makeDeliveryDetail("del_B", "ord_B") });
+    pendingB.resolve({ data: makeDeliveryDetail("del_B", "ord_B") });
     await screen.findByRole("button", { name: /立即重试/ });
   });
 
   it("returns to the invalid domain when saving from a different settings tab", async () => {
     const user = userEvent.setup();
-    vi.spyOn(api, "getSite").mockResolvedValue({
-      data: { data: makeSite("site_1", "站点") }, response: Response.json({}),
-    } as never);
-    vi.spyOn(api, "listAlipayAccounts").mockResolvedValue({
-      data: { data: [] }, response: Response.json({}),
-    } as never);
+    vi.spyOn(api, "getSite").mockResolvedValue(apiOk(makeSite("site_1", "站点")));
+    vi.spyOn(api, "listAlipayAccounts").mockResolvedValue(apiOk([]));
     const save = vi.spyOn(api, "updateSite");
-    render(
-      <QueryClientProvider client={appQueryClient}>
-        <MemoryRouter initialEntries={["/sites/site_1/settings"]}>
-          <Routes>
-            <Route path="/sites/:clientId/settings/:section?" element={<SiteSettingsPage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    renderRoute("/sites/:clientId/settings/:section?", <SiteSettingsPage />, {
+      entry: "/sites/site_1/settings",
+    });
     await user.type(await screen.findByLabelText("付款回跳域名"), "https://192.0.2.1");
     await user.click(screen.getByRole("tab", { name: "收款与策略" }));
     expect(screen.queryByLabelText("付款回跳域名")).toBeNull();
@@ -481,26 +421,12 @@ describe("pre-release audit UI regressions", () => {
     const initialSite = makeSite("site_1", "原始站点", 3, true);
     const updatedByOtherAdmin = makeSite("site_1", "原始站点", 4, false);
 
-    vi.spyOn(api, "getSite").mockResolvedValue({
-      data: { data: initialSite },
-      error: undefined,
-      response: Response.json({}),
-    } as never);
-    const updateSpy = vi.spyOn(api, "updateSite").mockResolvedValue({
-      data: { data: makeSite("site_1", "修改后的站点", 5, true) },
-      error: undefined,
-      response: Response.json({}),
-    } as never);
+    vi.spyOn(api, "getSite").mockResolvedValue(apiOk(initialSite));
+    const updateSpy = vi.spyOn(api, "updateSite").mockResolvedValue(apiOk(makeSite("site_1", "修改后的站点", 5, true)));
 
-    render(
-      <QueryClientProvider client={appQueryClient}>
-        <MemoryRouter initialEntries={["/sites/site_1/settings"]}>
-          <Routes>
-            <Route path="/sites/:clientId/settings" element={<SiteSettingsPage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    renderRoute("/sites/:clientId/settings", <SiteSettingsPage />, {
+      entry: "/sites/site_1/settings",
+    });
 
     const nameInput = (await screen.findByDisplayValue("原始站点")) as HTMLInputElement;
     await user.clear(nameInput);
@@ -518,7 +444,6 @@ describe("pre-release audit UI regressions", () => {
   });
 
   it("disables selection and batch retry on NotificationsPage while new site filter data is loading", async () => {
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const rowSite1 = {
       delivery_id: "del_site1_1",
       status: "RETRY_WAIT",
@@ -533,12 +458,10 @@ describe("pre-release audit UI regressions", () => {
       target: { format: "NATIVE_JSON_V2", target_url: "https://s1.example.com/webhooks/perpay" },
       order_summary: { merchant_order_no: "S1-ORD-1", api_client_id: "site_1", site_name: "站点一" },
     };
-    let resolveSite2!: (v: unknown) => void;
+    const pendingSite2 = delayedRead<unknown>();
     vi.spyOn(siteApi, "fetchWebhookDeliveries").mockImplementation((_siteId, params) => {
       if (params.api_client_id === "site_1,site_2") {
-        return new Promise((resolve) => {
-          resolveSite2 = resolve;
-        }) as never;
+        return pendingSite2.read() as never;
       }
       return Promise.resolve({
         data: [rowSite1],
@@ -547,15 +470,10 @@ describe("pre-release audit UI regressions", () => {
     });
 
     const user = userEvent.setup();
-    render(
-      <QueryClientProvider client={qc}>
-        <MemoryRouter initialEntries={["/notifications?site=site_1"]}>
-          <Routes>
-            <Route path="/notifications" element={<NotificationsPage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    renderRoute("/notifications", <NotificationsPage />, {
+      entry: "/notifications?site=site_1",
+      client: createIsolatedQueryClient(),
+    });
 
     expect((await screen.findAllByText("S1-ORD-1")).length).toBeGreaterThan(0);
     // While loaded for site_1, selection checkboxes exist.
@@ -575,7 +493,7 @@ describe("pre-release audit UI regressions", () => {
       }
     });
 
-    resolveSite2({ data: [], page: { next_cursor: null } });
+    pendingSite2.resolve({ data: [], page: { next_cursor: null } });
   });
 
   it("keeps test orders blocked while paused or unconfigured and accepts an alternate configured route", () => {
@@ -586,35 +504,25 @@ describe("pre-release audit UI regressions", () => {
       { ...alipayAccount, id: "acc_2" },
     ];
     const create = vi.spyOn(siteApi, "createTestPayment");
-    const form = () => (
-      <QueryClientProvider client={appQueryClient}>
-        <MemoryRouter><TestPaymentForm defaultSiteId="site_1" /></MemoryRouter>
-      </QueryClientProvider>
-    );
-    const view = render(form());
+    const view = renderInRouter(<TestPaymentForm defaultSiteId="site_1" />);
     const submit = screen.getByRole("button", { name: "创建测试订单" });
     expect(submit).toBeDisabled();
     expect(screen.getByText(/恢复接单/)).toBeVisible();
     site.configuration.accepting_orders = true;
-    view.rerender(form());
+    view.rerender(<TestPaymentForm defaultSiteId="site_1" />);
     expect(submit).toBeDisabled();
     expect(screen.getByRole("link", { name: "配置并启用收款账号" })).toHaveAttribute("href", "/accounts/acc_1");
     site.configuration.collection = { mode: "RANDOM", accounts: [{ account_id: "acc_1" }, { account_id: "acc_2" }] };
-    view.rerender(form());
+    view.rerender(<TestPaymentForm defaultSiteId="site_1" />);
     expect(submit).toBeEnabled();
     expect(create).not.toHaveBeenCalled();
   });
 
   it("preserves explicit target site #101+ via api.getSite instead of falling back to sites[0] in TestPaymentForm", async () => {
     const user = userEvent.setup();
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const site101 = makeSite("site_101", "第101个网站", 1, true);
 
-    vi.spyOn(api, "getSite").mockResolvedValue({
-      data: { data: site101 },
-      error: undefined,
-      response: Response.json({}),
-    } as never);
+    vi.spyOn(api, "getSite").mockResolvedValue(apiOk(site101));
     const createSpy = vi.spyOn(siteApi, "createTestPayment").mockResolvedValue({
       data: {
         ...baseOrder,
@@ -623,13 +531,9 @@ describe("pre-release audit UI regressions", () => {
       },
     } as never);
 
-    render(
-      <QueryClientProvider client={qc}>
-        <MemoryRouter>
-          <TestPaymentForm defaultSiteId="site_101" />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    renderInRouter(<TestPaymentForm defaultSiteId="site_101" />, {
+      client: createIsolatedQueryClient(),
+    });
 
     // Wait for site_101 to resolve and appear as the selected option.
     await screen.findByText("第101个网站");
@@ -641,15 +545,8 @@ describe("pre-release audit UI regressions", () => {
   });
 
   it("rejects another order's confirmation while refreshing a test payment", async () => {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     vi.spyOn(siteApi, "createTestPayment").mockResolvedValue({
-      data: {
-        ...baseOrder,
-        return_url: null,
-        checkout: { ...baseOrder.checkout, token: "test", state_url: "/test", checkout_url: "/checkout/test" },
-        alipay_account_id: "acc_1",
-        alipay_account_name: "测试账号",
-      },
+      data: makeCreatedTestPayment(),
     });
     vi.spyOn(siteApi, "fetchOrderDetail").mockResolvedValue({
       data: {
@@ -660,11 +557,9 @@ describe("pre-release audit UI regressions", () => {
         received_amount_cents: 101,
       },
     });
-    render(
-      <QueryClientProvider client={client}>
-        <MemoryRouter><TestPaymentForm defaultSiteId="site_1" /></MemoryRouter>
-      </QueryClientProvider>,
-    );
+    renderInRouter(<TestPaymentForm defaultSiteId="site_1" />, {
+      client: createIsolatedQueryClient(),
+    });
     await userEvent.click(screen.getByRole("button", { name: "创建测试订单" }));
     expect(await screen.findByText("暂时无法获取最新状态")).toBeVisible();
     expect(screen.queryByText("收款已自动确认")).not.toBeInTheDocument();
@@ -677,15 +572,8 @@ describe("pre-release audit UI regressions", () => {
     ["INFERRED", "收款已自动确认"],
   ] as const)("reports the actual confirmation basis for a %s test payment", async (basis, title) => {
     const user = userEvent.setup();
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     vi.spyOn(siteApi, "createTestPayment").mockResolvedValue({
-      data: {
-        ...baseOrder,
-        return_url: null,
-        checkout: { ...baseOrder.checkout, token: "test", state_url: "/test", checkout_url: "/checkout/test" },
-        alipay_account_id: "acc_1",
-        alipay_account_name: "测试账号",
-      },
+      data: makeCreatedTestPayment(),
     });
     vi.spyOn(siteApi, "fetchOrderDetail").mockResolvedValue({
       data: {
@@ -694,11 +582,9 @@ describe("pre-release audit UI regressions", () => {
         received_amount_cents: 101,
       },
     });
-    render(
-      <QueryClientProvider client={qc}>
-        <MemoryRouter><TestPaymentForm defaultSiteId="site_1" /></MemoryRouter>
-      </QueryClientProvider>,
-    );
+    renderInRouter(<TestPaymentForm defaultSiteId="site_1" />, {
+      client: createIsolatedQueryClient(),
+    });
     await user.click(screen.getByRole("button", { name: "创建测试订单" }));
     expect(await screen.findByText(title)).toBeInTheDocument();
     expect(screen.queryByText("打开收银台")).not.toBeInTheDocument();
@@ -706,17 +592,7 @@ describe("pre-release audit UI regressions", () => {
   });
 
   it("uses read-only GET (not POST /check) when manually refreshing during BFCache revalidation and shows offline notice when restoring offline", async () => {
-    const requests: Array<{ url: string; method: string }> = [];
-    let resolveRestore!: (res: Response) => void;
-    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-      const method = (init?.method ?? "GET").toUpperCase();
-      requests.push({ url, method });
-      return new Promise<Response>((resolve) => {
-        resolveRestore = resolve;
-      });
-    });
-    vi.stubGlobal("fetch", fetchMock);
+    const { requests, resolveLatest } = stubPendingFetch();
 
     const nowMs = Date.UTC(2026, 8, 6, 0, 0, 0);
     const initial = makeCheckoutInitial(nowMs, 300_000);
@@ -725,9 +601,7 @@ describe("pre-release audit UI regressions", () => {
     const controller = createCheckoutController(initial);
     const stop = controller.start();
     try {
-      const showEvent = new Event("pageshow") as PageTransitionEvent;
-      Object.defineProperty(showEvent, "persisted", { value: true });
-      window.dispatchEvent(showEvent);
+      dispatchPersistedPageShow();
       expect(controller.getSnapshot().revalidatingAfterRestore).toBe(true);
       expect(requests).toHaveLength(1);
       expect(requests[0]!.method).toBe("GET");
@@ -738,20 +612,13 @@ describe("pre-release audit UI regressions", () => {
       expect(requests[1]!.method).toBe("GET");
       expect(requests[1]!.url.endsWith("/check")).toBe(false);
 
-      resolveRestore(
-        Response.json(
-          { data: order },
-          { status: 200, headers: { date: new Date(nowMs + 500).toUTCString() } },
-        ),
-      );
+      resolveLatest(checkoutJsonResponse(order, nowMs + 500));
       await waitFor(() => expect(controller.getSnapshot().revalidatingAfterRestore).toBe(false));
 
       // Restoring from BFCache while offline MUST populate the offline message immediately.
       const onlineSpy = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
       try {
-        const offlineShow = new Event("pageshow") as PageTransitionEvent;
-        Object.defineProperty(offlineShow, "persisted", { value: true });
-        window.dispatchEvent(offlineShow);
+        dispatchPersistedPageShow();
         expect(controller.getSnapshot().revalidatingAfterRestore).toBe(true);
         expect(controller.getSnapshot().message).toBeTruthy();
       } finally {
@@ -763,7 +630,6 @@ describe("pre-release audit UI regressions", () => {
   });
 
   it("blocks OrderDetailView delivery actions while deliveriesQuery still holds placeholder rows from order A", async () => {
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const deliveryA: OrderWebhookDeliveryDetail = {
       delivery: {
         delivery_id: "del_order_A",
@@ -786,46 +652,34 @@ describe("pre-release audit UI regressions", () => {
       redelivery_blocked_reason: null,
     } as unknown as OrderWebhookDeliveryDetail;
 
-    let resolveDeliveriesB!: (v: { data: OrderWebhookDeliveryDetail[]; page: { next_cursor: null } }) => void;
+    const pendingDeliveriesB = delayedRead<{ data: OrderWebhookDeliveryDetail[]; page: { next_cursor: null } }>();
     vi.spyOn(siteApi, "fetchOrderDetail").mockImplementation((_siteId, id) =>
       Promise.resolve({ data: makeOrderDetail(id, id === "ord_A" ? "ORD-AAA" : "ORD-BBB") }),
     );
-    vi.spyOn(siteApi, "fetchOrderDeliveries").mockImplementation((_siteId, id) => {
-      if (id === "ord_A") return Promise.resolve({ data: [deliveryA], page: { next_cursor: null } });
-      return new Promise((resolve) => {
-        resolveDeliveriesB = resolve;
-      });
-    });
+    vi.spyOn(siteApi, "fetchOrderDeliveries").mockImplementation((_siteId, id) =>
+      id === "ord_A"
+        ? Promise.resolve({ data: [deliveryA], page: { next_cursor: null } })
+        : pendingDeliveriesB.read(),
+    );
     const retrySpy = vi.spyOn(siteApi, "retryWebhook").mockResolvedValue({ data: {} } as never);
 
-    const { rerender } = render(
-      <QueryClientProvider client={qc}>
-        <MemoryRouter>
-          <OrderDetailView orderId="ord_A" mode="sheet" />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    const { rerender } = renderInRouter(<OrderDetailView orderId="ord_A" mode="sheet" />, {
+      client: createIsolatedQueryClient(),
+    });
 
     await screen.findByRole("button", { name: /重试/ });
 
     // Switch to ord_B: detailQuery resolves immediately, but deliveriesQuery still holds ord_A's delivery!
-    rerender(
-      <QueryClientProvider client={qc}>
-        <MemoryRouter>
-          <OrderDetailView orderId="ord_B" mode="sheet" />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    rerender(<OrderDetailView orderId="ord_B" mode="sheet" />);
 
     await screen.findByText("ORD-BBB");
     expect(screen.queryByRole("button", { name: /重试/ })).not.toBeInTheDocument();
     expect(retrySpy).not.toHaveBeenCalled();
 
-    resolveDeliveriesB({ data: [], page: { next_cursor: null } });
+    pendingDeliveriesB.resolve({ data: [], page: { next_cursor: null } });
   });
 
   it("hides manual settlement action in LedgerDetailView while displaying placeholder data for entry A", async () => {
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const makeLedger = (id: string, ext: string): AdminLedgerDetail =>
       ({
         ledger_entry_id: id,
@@ -860,49 +714,29 @@ describe("pre-release audit UI regressions", () => {
         conflicts: [],
       }) as unknown as AdminLedgerDetail;
 
-    let resolveB!: (v: unknown) => void;
+    const pendingB = delayedRead<ReturnType<typeof apiOk<AdminLedgerDetail>>>();
     vi.spyOn(api, "getAdministratorLedgerEntry").mockImplementation((opts) => {
       const id = (opts as { path: { ledgerEntryId: string } }).path.ledgerEntryId;
       if (id === "led_A") {
-        return Promise.resolve({
-          data: { data: makeLedger("led_A", "EXT-AAA") },
-          error: undefined,
-          response: Response.json({}),
-        }) as never;
+        return Promise.resolve(apiOk(makeLedger("led_A", "EXT-AAA")));
       }
-      return new Promise((resolve) => {
-        resolveB = resolve;
-      }) as never;
+      return pendingB.read();
     });
 
-    const { rerender } = render(
-      <QueryClientProvider client={qc}>
-        <MemoryRouter>
-          <LedgerDetailView ledgerEntryId="led_A" mode="sheet" />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    const { rerender } = renderInRouter(<LedgerDetailView ledgerEntryId="led_A" mode="sheet" />, {
+      client: createIsolatedQueryClient(),
+    });
 
     await screen.findByRole("button", { name: /人工关联订单/ });
 
-    rerender(
-      <QueryClientProvider client={qc}>
-        <MemoryRouter>
-          <LedgerDetailView ledgerEntryId="led_B" mode="sheet" />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    rerender(<LedgerDetailView ledgerEntryId="led_B" mode="sheet" />);
 
     // While led_B loads, placeholder led_A must NOT expose manual settlement button!
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: /人工关联订单/ })).not.toBeInTheDocument();
     });
 
-    resolveB({
-      data: { data: makeLedger("led_B", "EXT-BBB") },
-      error: undefined,
-      response: Response.json({}),
-    });
+    pendingB.resolve(apiOk(makeLedger("led_B", "EXT-BBB")));
     await screen.findByRole("button", { name: /人工关联订单/ });
   });
 
@@ -914,28 +748,24 @@ describe("pre-release audit UI regressions", () => {
       revision: 1,
       display: { ...baseSettings.display, system_name: "品牌一" },
     };
-    const updateSpy = vi.spyOn(api, "updateDisplaySettings").mockResolvedValue({
-      data: {
-        data: {
-          ...baseSettings,
-          revision: 3,
-          display: { ...baseSettings.display, system_name: "品牌三" },
-        },
-      },
-      error: undefined,
-      response: Response.json({}),
-    } as never);
+    const updateSpy = vi.spyOn(api, "updateDisplaySettings").mockResolvedValue(
+      apiOk({
+        ...baseSettings,
+        revision: 3,
+        display: { ...baseSettings.display, system_name: "品牌三" },
+      }),
+    );
+
+    const renderSettingsRoute = () => (
+      <Routes>
+        <Route path="/settings/:section" element={<SettingsPage />} />
+      </Routes>
+    );
 
     try {
-      const { rerender } = render(
-        <QueryClientProvider client={appQueryClient}>
-          <MemoryRouter initialEntries={["/settings/general"]}>
-            <Routes>
-              <Route path="/settings/:section" element={<SettingsPage />} />
-            </Routes>
-          </MemoryRouter>
-        </QueryClientProvider>,
-      );
+      const { rerender } = renderInRouter(renderSettingsRoute(), {
+        initialEntries: ["/settings/general"],
+      });
 
       const input = (await screen.findByDisplayValue("品牌一")) as HTMLInputElement;
 
@@ -945,15 +775,7 @@ describe("pre-release audit UI regressions", () => {
         revision: 2,
         display: { ...baseSettings.display, system_name: "品牌二" },
       };
-      rerender(
-        <QueryClientProvider client={appQueryClient}>
-          <MemoryRouter initialEntries={["/settings/general"]}>
-            <Routes>
-              <Route path="/settings/:section" element={<SettingsPage />} />
-            </Routes>
-          </MemoryRouter>
-        </QueryClientProvider>,
-      );
+      rerender(renderSettingsRoute());
       await screen.findByDisplayValue("品牌二");
       expect(screen.queryByRole("button", { name: /保存更改/ })).not.toBeInTheDocument();
 
@@ -965,15 +787,7 @@ describe("pre-release audit UI regressions", () => {
         revision: 3,
         display: { ...baseSettings.display, system_name: "后台新版" },
       };
-      rerender(
-        <QueryClientProvider client={appQueryClient}>
-          <MemoryRouter initialEntries={["/settings/general"]}>
-            <Routes>
-              <Route path="/settings/:section" element={<SettingsPage />} />
-            </Routes>
-          </MemoryRouter>
-        </QueryClientProvider>,
-      );
+      rerender(renderSettingsRoute());
       await user.click(screen.getByRole("button", { name: /^放弃$/ }));
       await screen.findByDisplayValue("后台新版");
 
@@ -1009,21 +823,11 @@ describe("pre-release audit UI regressions", () => {
         updated_at: "2026-09-01T00:00:00.000Z",
       }) as unknown as AlipayAccount;
 
-    vi.spyOn(api, "getAlipayAccount").mockResolvedValue({
-      data: { data: makeAccount(1, "旧账号名") },
-      error: undefined,
-      response: Response.json({}),
-    } as never);
+    vi.spyOn(api, "getAlipayAccount").mockResolvedValue(apiOk(makeAccount(1, "旧账号名")));
 
-    render(
-      <QueryClientProvider client={appQueryClient}>
-        <MemoryRouter initialEntries={["/accounts/acc_sync_1"]}>
-          <Routes>
-            <Route path="/accounts/:accountId" element={<AccountDetailPage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    renderRoute("/accounts/:accountId", <AccountDetailPage />, {
+      entry: "/accounts/acc_sync_1",
+    });
 
     await screen.findByDisplayValue("旧账号名");
 
@@ -1063,7 +867,6 @@ describe("pre-release audit UI regressions", () => {
 
   it("updates selected target site in TestPaymentForm when defaultSiteId prop changes while mounted", async () => {
     const user = userEvent.setup();
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const createSpy = vi.spyOn(siteApi, "createTestPayment").mockResolvedValue({
       data: {
         ...baseOrder,
@@ -1072,23 +875,13 @@ describe("pre-release audit UI regressions", () => {
       },
     } as never);
 
-    const { rerender } = render(
-      <QueryClientProvider client={qc}>
-        <MemoryRouter>
-          <TestPaymentForm defaultSiteId="site_1" />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    const { rerender } = renderInRouter(<TestPaymentForm defaultSiteId="site_1" />, {
+      client: createIsolatedQueryClient(),
+    });
 
     await screen.findByText("站点一");
 
-    rerender(
-      <QueryClientProvider client={qc}>
-        <MemoryRouter>
-          <TestPaymentForm defaultSiteId="site_2" />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    rerender(<TestPaymentForm defaultSiteId="site_2" />);
 
     await screen.findByText("站点二");
     await user.click(screen.getByRole("button", { name: "创建测试订单" }));
@@ -1132,22 +925,12 @@ describe("pre-release audit UI regressions", () => {
         }],
       }) as unknown as AdminOrderDetail;
 
-    vi.spyOn(siteApi, "fetchOrderDetail").mockResolvedValue({ data: makeRefundableOrder(1) });
-    vi.spyOn(siteApi, "fetchOrderDeliveries").mockResolvedValue({
-      data: [],
-      page: { next_cursor: null },
-    });
+    stubOrderDetailReads(makeRefundableOrder(1));
     const saveRefundSpy = vi
       .spyOn(siteApi, "setOrderRefundMark")
       .mockResolvedValue({ data: makeRefundableOrder(2) } as never);
 
-    render(
-      <QueryClientProvider client={appQueryClient}>
-        <MemoryRouter>
-          <OrderDetailView orderId="ord_refund_lock" mode="sheet" />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    renderInRouter(<OrderDetailView orderId="ord_refund_lock" mode="sheet" />);
 
     await user.click(await screen.findByRole("button", { name: "更多操作" }));
     await user.click(await screen.findByRole("menuitem", { name: /标记.*退款|人工退款标记/ }));
@@ -1180,44 +963,29 @@ describe("pre-release audit UI regressions", () => {
       platform_key_version: 1,
       public_origin: "https://pay.example.com",
     } as never);
-    const rotateSpy = vi.spyOn(api, "rotateSiteApiSecret").mockResolvedValue({
-      data: { data: { site: makeSite("site_int_1", "集成站", 4), secret: "new-sec" } },
-      error: undefined,
-      response: Response.json({}),
-    } as never);
-    const renameSpy = vi.spyOn(api, "changeSiteClientId").mockResolvedValue({
-      data: { data: makeSite("site_int_1", "集成站", 5) },
-      error: undefined,
-      response: Response.json({}),
-    } as never);
+    const rotateSpy = vi
+      .spyOn(api, "rotateSiteApiSecret")
+      .mockResolvedValue(apiOk({ site: makeSite("site_int_1", "集成站", 4), secret: "new-sec" }));
+    const renameSpy = vi
+      .spyOn(api, "changeSiteClientId")
+      .mockResolvedValue(apiOk(makeSite("site_int_1", "集成站", 5)));
 
     const siteRev3 = {
       ...makeSite("site_int_1", "集成站", 3),
       secrets: { api_secret: true, webhook_secret: true },
-    } as unknown as Site;
+    };
     const siteRev4 = {
       ...makeSite("site_int_1", "集成站", 4),
       secrets: { api_secret: true, webhook_secret: true },
-    } as unknown as Site;
+    };
+    const siteRev5 = { ...siteRev4, revision: 5 };
 
-    const { rerender } = render(
-      <QueryClientProvider client={appQueryClient}>
-        <MemoryRouter>
-          <SiteIntegrationPanel site={siteRev3} onSiteUpdated={() => {}} />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    const { rerender } = renderInRouter(<SiteIntegrationPanel site={siteRev3} onSiteUpdated={() => {}} />);
 
     // 1. Open rotate dialog at rev 3, bump prop to rev 4, confirm -> MUST submit rev 3.
     const rotateButtons = await screen.findAllByRole("button", { name: "轮换" });
     await user.click(rotateButtons[0]!);
-    rerender(
-      <QueryClientProvider client={appQueryClient}>
-        <MemoryRouter>
-          <SiteIntegrationPanel site={siteRev4} onSiteUpdated={() => {}} />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    rerender(<SiteIntegrationPanel site={siteRev4} onSiteUpdated={() => {}} />);
     await user.click(await screen.findByRole("button", { name: "确认轮换" }));
     await waitFor(() => expect(rotateSpy).toHaveBeenCalledOnce());
     expect((rotateSpy.mock.calls[0]![0] as { body: { revision: number } }).body.revision).toBe(3);
@@ -1227,15 +995,8 @@ describe("pre-release audit UI regressions", () => {
     if (closeBtns.length > 0) await user.click(closeBtns[0]!);
 
     // 2. Open rename dialog at rev 4, bump prop to rev 5, submit -> MUST submit rev 4.
-    const siteRev5 = { ...siteRev4, revision: 5 } as unknown as Site;
     await user.click(screen.getByRole("button", { name: "修改 Client ID" }));
-    rerender(
-      <QueryClientProvider client={appQueryClient}>
-        <MemoryRouter>
-          <SiteIntegrationPanel site={siteRev5} onSiteUpdated={() => {}} />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    rerender(<SiteIntegrationPanel site={siteRev5} onSiteUpdated={() => {}} />);
     const input = await screen.findByLabelText(/新的公开 Client ID/i);
     await user.clear(input);
     await user.type(input, "shop-renamed-id");
@@ -1246,29 +1007,22 @@ describe("pre-release audit UI regressions", () => {
 
   it("snapshots revision on clean-form site deletion dialog despite background refetch", async () => {
     const user = userEvent.setup();
-    const deletableRev3 = { ...makeSite("site_del_1", "待删站", 3), deletable: true } as unknown as Site;
-    const deletableRev4 = { ...makeSite("site_del_1", "待删站", 4), deletable: true } as unknown as Site;
+    const deletableRev3 = { ...makeSite("site_del_1", "待删站", 3), deletable: true };
+    const deletableRev4 = { ...makeSite("site_del_1", "待删站", 4), deletable: true };
 
-    vi.spyOn(api, "getSite").mockResolvedValue({
-      data: { data: deletableRev3 },
-      error: undefined,
-      response: Response.json({}),
-    } as never);
+    vi.spyOn(api, "getSite").mockResolvedValue(apiOk(deletableRev3));
     const deleteSpy = vi.spyOn(api, "deleteSite").mockResolvedValue({
       data: undefined,
       error: undefined,
       response: new Response(null, { status: 204 }),
     } as never);
 
-    render(
-      <QueryClientProvider client={appQueryClient}>
-        <MemoryRouter initialEntries={["/sites/site_del_1/settings"]}>
-          <Routes>
-            <Route path="/sites/:clientId/settings" element={<SiteSettingsPage />} />
-            <Route path="/sites" element={<div>Sites List</div>} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
+    renderInRouter(
+      <Routes>
+        <Route path="/sites/:clientId/settings" element={<SiteSettingsPage />} />
+        <Route path="/sites" element={<div>Sites List</div>} />
+      </Routes>,
+      { initialEntries: ["/sites/site_del_1/settings"] },
     );
 
     await screen.findByDisplayValue("待删站");
@@ -1286,15 +1040,10 @@ describe("pre-release audit UI regressions", () => {
 
   it("hides stale amounts and blocks export and detail actions while a new order filter loads", async () => {
     const user = userEvent.setup();
-    let resolveSiteB!: (val: { data: typeof baseOrder[]; page: { next_cursor: string | null } }) => void;
-    const siteBPending = new Promise<{ data: typeof baseOrder[]; page: { next_cursor: string | null } }>(
-      (resolve) => {
-        resolveSiteB = resolve;
-      },
-    );
+    const pendingSiteB = Promise.withResolvers<{ data: typeof baseOrder[]; page: { next_cursor: string | null } }>();
 
     const fetchOrdersSpy = vi.spyOn(siteApi, "fetchOrders").mockImplementation((_siteId, query) => {
-      if (query?.api_client_id === "site_1,site_2") return siteBPending as never;
+      if (query?.api_client_id === "site_1,site_2") return pendingSiteB.promise as never;
       return Promise.resolve({
         data: [
           {
@@ -1315,15 +1064,9 @@ describe("pre-release audit UI regressions", () => {
       data: baseOrder as unknown as AdminOrderDetail,
     });
 
-    render(
-      <QueryClientProvider client={appQueryClient}>
-        <MemoryRouter initialEntries={["/orders?site=site_1"]}>
-          <Routes>
-            <Route path="/orders" element={<OrdersPage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    renderRoute("/orders", <OrdersPage />, {
+      entry: "/orders?site=site_1",
+    });
 
     const [siteARow] = await screen.findAllByText("站点一专属商品");
     expect(screen.getAllByText((_, element) => element?.textContent === "实收 ¥52.76")).toHaveLength(2);
@@ -1350,6 +1093,6 @@ describe("pre-release audit UI regressions", () => {
     }
     expect(detailSpy).not.toHaveBeenCalled();
 
-    resolveSiteB({ data: [], page: { next_cursor: null } });
+    pendingSiteB.resolve({ data: [], page: { next_cursor: null } });
   });
 });

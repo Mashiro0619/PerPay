@@ -1,4 +1,4 @@
-import type { AdminOrderDetail, AlipayAccount, ReconciliationLedgerEntry, RuntimeSettings } from "../src/api/client";
+import type { AdminOrderDetail, AlipayAccount, ReconciliationLedgerEntry, RuntimeSettings, Site } from "../src/api/client";
 
 export const alipayAccount: AlipayAccount = {
   id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", revision: 1, name: "默认收款账号", enabled: true,
@@ -60,4 +60,52 @@ export function withIdleMaintenance(fetcher: (request: Request) => Response | Pr
 
 export function apiError(code: string, message: string, status = 409): Response {
   return json({ error: { code, message, request_id: "test-request-id" } }, status);
+}
+
+export function apiOk<T>(data: T) {
+  return { data: { data }, error: undefined, response: Response.json({}) };
+}
+
+export function siteFields(
+  id: string,
+  name: string,
+  revision: number,
+  access: Pick<Site["configuration"],
+    "accepting_orders" | "notifications_enabled" | "notification_origin" | "return_origin"
+  >,
+) {
+  return {
+    client_id: id,
+    api_client_id: id,
+    revision,
+    configuration: {
+      name,
+      ...access,
+      collection: {
+        mode: "FIXED",
+        accounts: [{ account_id: "acc_1", weight: 1 }],
+      },
+      policy: {
+        orders: {
+          order_ttl_seconds: 300,
+          amount_offset_maximum_cents: 99,
+          amount_reuse_cooldown_seconds: 600,
+          pending_order_limit: null,
+        },
+        display: {
+          checkout_name: name,
+          checkout_help_url: null,
+          checkout_show_product_name: true,
+        },
+        notification_delivery: {
+          timeout_milliseconds: 5000,
+          maximum_attempts: 12,
+          retry_base_seconds: 5,
+          retry_maximum_seconds: 3600,
+        },
+      },
+    },
+    created_at: "2026-09-01T00:00:00.000Z",
+    updated_at: "2026-09-01T00:00:00.000Z",
+  } satisfies Partial<Site>;
 }
