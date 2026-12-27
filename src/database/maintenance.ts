@@ -339,7 +339,7 @@ export function listPreRestoreQuarantines(
   }
   return Object.freeze(
     names
-      .map((name) => inspectPreRestoreQuarantine(directory, name))
+      .map((name) => inspectPreRestoreQuarantine(directory, name, "list"))
       .sort(comparePreRestoreQuarantinesNewestFirst),
   );
 }
@@ -372,11 +372,11 @@ export function deletePreRestoreQuarantine(
     now,
   );
   try {
-    const inspected = inspectDeletablePreRestoreQuarantine(directory, options.quarantineName);
+    const inspected = inspectPreRestoreQuarantine(directory, options.quarantineName, "delete");
     if (inspected.sha256 !== options.expectedSha256) {
       throw new Error("restore quarantine SHA-256 does not match the expected value");
     }
-    unlinkPreRestoreQuarantine(directory, inspected, options.expectedSha256);
+    unlinkPreRestoreQuarantine(directory, inspected);
     return Object.freeze({ deleted: inspected });
   } finally {
     lock.release();
@@ -412,30 +412,27 @@ export function prunePreRestoreQuarantines(
     // Invalid quarantines are never part of count-based deletion.  Preserve
     // them for the exact name/digest cleanup path, and keep N independently
     // verified recovery points even when a newer invalid file exists.
-    const invalid = quarantines.filter((candidate) => candidate.status === "invalid");
-    const verified = quarantines.filter((candidate) => candidate.status === "verified");
-    const candidates = verified.slice(options.keepCount);
-    const kept = [...invalid, ...verified.slice(0, options.keepCount)]
-      .sort(comparePreRestoreQuarantinesNewestFirst);
-    // Preflight every deletion before unlinking the first file.  This keeps a
-    // race or unsafe artifact from producing a partially applied retention set.
-    const deletable = candidates.map((candidate) => {
+    const kept: PreRestoreQuarantine[] = [];
+    const deletable: PreRestoreQuarantine[] = [];
+    let remaining = options.keepCount;
+    // Verify the entire deletion set before removing the first file.
+    for (const candidate of quarantines) {
+      if (candidate.status === "invalid" || remaining > 0) {
+        kept.push(candidate);
+        if (candidate.status === "verified") remaining--;
+        continue;
+      }
       const expectedSha256 = candidate.sha256;
       if (expectedSha256 === null) {
         throw new Error(`restore quarantine ${candidate.name} cannot be verified for deletion`);
       }
-      const inspected = inspectDeletablePreRestoreQuarantine(directory, candidate.name);
+      const inspected = inspectPreRestoreQuarantine(directory, candidate.name, "delete");
       if (inspected.status !== "verified" || inspected.sha256 !== expectedSha256) {
         throw new Error("restore quarantine SHA-256 changed before retention deletion");
       }
-      return inspected;
-    });
-    for (const candidate of deletable) {
-      if (candidate.sha256 === null) {
-        throw new Error(`restore quarantine ${candidate.name} cannot be verified for deletion`);
-      }
-      unlinkPreRestoreQuarantine(directory, candidate, candidate.sha256);
+      deletable.push(inspected);
     }
+    for (const candidate of deletable) unlinkPreRestoreQuarantine(directory, candidate);
     return Object.freeze({
       kept: Object.freeze(kept),
       deleted: Object.freeze(deletable),
@@ -1245,16 +1242,23 @@ function moveUnreadableSqliteArtifacts(
 function inspectPreRestoreQuarantine(
   directory: string,
   name: string,
+  purpose: "list" | "delete",
 ): PreRestoreQuarantine {
   const parsed = PRE_RESTORE_QUARANTINE_NAME_PATTERN.exec(name);
   if (parsed === null || parsed[1] === undefined || basename(name) !== name) {
     throw new TypeError("restore quarantine name is invalid");
   }
-  parseFilenameTimestamp(parsed[1]);
+  if (purpose === "list") parseFilenameTimestamp(parsed[1]);
   const path = resolve(directory, name);
   if (dirname(path) !== directory) {
     throw new Error("restore quarantine escaped the data directory");
   }
+
+  const checkedDigest = (expected: FileIdentity) => {
+    const digest = sha256File(path);
+    assertFileIdentity(path, expected, "restore quarantine");
+    return digest;
+  };
 
   let identity: FileIdentity | null = null;
   let sizeBytes: number | null = null;
@@ -1268,101 +1272,43 @@ function inspectPreRestoreQuarantine(
     if (!Number.isSafeInteger(sizeBytes) || sizeBytes < 1) {
       throw new Error("restore quarantine size is outside the safe integer range");
     }
-    const modifiedAtMilliseconds = Number(identity.modifiedAtNanoseconds / 1_000_000n);
-    const modifiedDate = new Date(modifiedAtMilliseconds);
-    if (!Number.isSafeInteger(modifiedAtMilliseconds) || Number.isNaN(modifiedDate.getTime())) {
+    const milliseconds = Number(identity.modifiedAtNanoseconds / 1_000_000n);
+    const modifiedDate = new Date(milliseconds);
+    if (!Number.isSafeInteger(milliseconds) || Number.isNaN(modifiedDate.getTime())) {
       throw new Error("restore quarantine modification time is invalid");
     }
     modifiedAt = modifiedDate.toISOString();
     assertSelfContainedSqlite(path, "restore quarantine");
-    sha256 = sha256File(path);
-    assertFileIdentity(path, identity, "restore quarantine");
+    sha256 = checkedDigest(identity);
     schemaVersion = inspectQuarantine(path);
-    return Object.freeze({
-      name,
-      status: "verified",
-      schemaVersion,
-      sizeBytes,
-      modifiedAt,
-      sha256,
-      error: null,
-    });
   } catch (error) {
+    // Exact cleanup may delete a damaged payload, never an unverified file.
+    // Listing is best effort and does not authorize a subsequent unlink.
+    if (purpose === "delete" && sha256 === null) throw error;
     errors.push(formatArtifactError(error));
-  }
-
-  // A corrupt SQLite payload is still safely removable when it is an ordinary
-  // one-link file and its digest can be recorded.  Best-effort metadata keeps
-  // the cleanup command usable without weakening its deletion preflight.
-  if (identity !== null) {
-    try {
-      sha256 = sha256File(path);
-      assertFileIdentity(path, identity, "restore quarantine");
-    } catch (error) {
-      errors.push(formatArtifactError(error));
-      sha256 = null;
+    if (purpose === "list" && identity) {
+      try {
+        sha256 = checkedDigest(identity);
+      } catch (digestError) {
+        errors.push(formatArtifactError(digestError));
+        sha256 = null;
+      }
     }
   }
   return Object.freeze({
     name,
-    status: "invalid",
+    status: errors.length === 0 ? "verified" : "invalid",
     schemaVersion,
     sizeBytes,
     modifiedAt,
     sha256,
-    error: errors.join("; ").slice(0, MAXIMUM_ARTIFACT_ERROR_LENGTH),
-  });
-}
-
-function inspectDeletablePreRestoreQuarantine(
-  directory: string,
-  name: string,
-): PreRestoreQuarantine {
-  const parsed = PRE_RESTORE_QUARANTINE_NAME_PATTERN.exec(name);
-  if (parsed === null || parsed[1] === undefined || basename(name) !== name) {
-    throw new TypeError("restore quarantine name is invalid");
-  }
-  const path = resolve(directory, name);
-  if (dirname(path) !== directory) {
-    throw new Error("restore quarantine escaped the data directory");
-  }
-  const identity = inspectOrdinaryFile(path, "restore quarantine");
-  const sizeBytes = Number(identity.size);
-  if (!Number.isSafeInteger(sizeBytes) || sizeBytes < 1) {
-    throw new Error("restore quarantine size is outside the safe integer range");
-  }
-  const modifiedAtMilliseconds = Number(identity.modifiedAtNanoseconds / 1_000_000n);
-  const modifiedDate = new Date(modifiedAtMilliseconds);
-  if (!Number.isSafeInteger(modifiedAtMilliseconds) || Number.isNaN(modifiedDate.getTime())) {
-    throw new Error("restore quarantine modification time is invalid");
-  }
-  assertSelfContainedSqlite(path, "restore quarantine");
-  const sha256 = sha256File(path);
-  assertFileIdentity(path, identity, "restore quarantine");
-  let schemaVersion: number | null = null;
-  let status: "verified" | "invalid" = "verified";
-  let error: string | null = null;
-  try {
-    schemaVersion = inspectQuarantine(path);
-  } catch (inspectionError) {
-    status = "invalid";
-    error = formatArtifactError(inspectionError);
-  }
-  return Object.freeze({
-    name,
-    status,
-    schemaVersion,
-    sizeBytes,
-    modifiedAt: modifiedDate.toISOString(),
-    sha256,
-    error,
+    error: errors.length === 0 ? null : errors.join("; ").slice(0, MAXIMUM_ARTIFACT_ERROR_LENGTH),
   });
 }
 
 function unlinkPreRestoreQuarantine(
   directory: string,
   quarantine: PreRestoreQuarantine,
-  expectedSha256: string,
 ): void {
   const path = resolve(directory, quarantine.name);
   if (dirname(path) !== directory) {
@@ -1370,7 +1316,7 @@ function unlinkPreRestoreQuarantine(
   }
   const identity = inspectOrdinaryFile(path, "restore quarantine");
   assertSelfContainedSqlite(path, "restore quarantine");
-  if (sha256File(path) !== expectedSha256) {
+  if (quarantine.sha256 === null || sha256File(path) !== quarantine.sha256) {
     throw new Error("restore quarantine SHA-256 changed before deletion");
   }
   assertFileIdentity(path, identity, "restore quarantine");
