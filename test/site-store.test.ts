@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import crypto, { createHash, randomUUID } from "node:crypto";
 import { syncBuiltinESMExports } from "node:module";
+import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import { createSiteFixture } from "./site-fixture.ts";
-import { SiteError } from "../src/sites/store.ts";
+import { readSite, SiteError } from "../src/sites/store.ts";
+import { BASELINE_V54_SQL } from "../src/database/baseline-v54.ts";
+import { V55_SQL } from "../src/database/baseline-v55.ts";
 import { IdentityTransaction } from "../src/database/identity-store.ts";
 
 const audit = { actorId: "admin" };
@@ -13,6 +16,21 @@ function prepared() {
   return { ...f, store, input };
 }
 describe("website transactional store", () => {
+  it("forgets the uncommitted grace table after a v55 upgrade rolls back", () => {
+    const db = new DatabaseSync(":memory:");
+    try {
+      db.exec(BASELINE_V54_SQL);
+      assert.equal(readSite(db, "missing"), null);
+      db.exec("BEGIN IMMEDIATE");
+      db.exec(V55_SQL);
+      assert.equal(readSite(db, "missing"), null);
+      db.exec("ROLLBACK");
+      assert.equal(readSite(db, "missing"), null);
+      db.exec(V55_SQL);
+      assert.equal(readSite(db, "missing"), null);
+    } finally { db.close(); }
+  });
+
   it("retains legacy creation fingerprints and binds custom identities to their request", () => {
     const f = prepared();
     try {

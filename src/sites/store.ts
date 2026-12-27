@@ -144,12 +144,10 @@ export class SiteStore {
     if (afterClientId !== null) siteClientIdSchema.parse(afterClientId);
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new RangeError("website page limit is invalid");
     return this.#database.read(connection => {
-      return (connection.prepare(siteSelect(connection) +
-        ` WHERE site.deleted_at IS NULL AND (? IS NULL OR site.client_id > ?)
-          AND (? = '' OR instr(lower(site.client_id), lower(?)) > 0 OR instr(lower(public.api_client_id), lower(?)) > 0
-            OR instr(lower(json_extract(site.configuration, '$.name')), lower(?)) > 0)
-          ORDER BY site.client_id LIMIT ?`,
-      ).all(afterClientId, afterClientId, search, search, search, search, limit) as unknown as SiteRow[]).map(row => mapSite(row, connection));
+      const rows = sitePage(connection).all({
+        $after: afterClientId, $search: search, $limit: limit,
+      }) as unknown as SiteRow[];
+      return rows.map(row => mapSite(row, connection));
     });
   }
 
@@ -190,9 +188,7 @@ export class SiteStore {
         if (previous.request_fingerprint !== fingerprint) {
           throw new SiteError("site_operation_conflict", "创建请求已用于其他网站配置。");
         }
-        const row = connection.prepare(siteSelect(connection) + " WHERE site.client_id = ?").get(previous.client_id) as unknown as SiteRow | undefined;
-        if (!row) throw new Error("website creation record has no website");
-        return mapSite(row);
+        return recordedSite(connection, previous.client_id, "website creation record has no website");
       }
       const clientId = parsed.client_id ?? generateSiteClientId();
       requireUnusedClientId(connection, clientId);
@@ -226,9 +222,7 @@ export class SiteStore {
         if (previous.client_id !== clientId || previous.request_fingerprint !== fingerprint) {
           throw new SiteError("site_operation_conflict", "操作编号已用于其他客户端 ID 修改请求。");
         }
-        const row = connection.prepare(siteSelect(connection) + " WHERE site.client_id = ?").get(clientId) as unknown as SiteRow | undefined;
-        if (!row) throw new Error("client ID change record has no website");
-        return mapSite(row);
+        return recordedSite(connection, clientId, "client ID change record has no website");
       }
       const current = requiredSite(connection, clientId);
       checkRevision(current.revision, parsed.revision);
@@ -395,12 +389,9 @@ export class SiteStore {
   credential(apiClientId: string, keyId?: string, now = Date.now()) {
     if (!siteClientIdSchema.safeParse(apiClientId).success) return null;
     return this.#database.read(connection => {
-      const mapping = connection.prepare(
-        "SELECT client_id FROM site_api_client_ids WHERE api_client_id = ? AND retired_at IS NULL",
-      ).get(apiClientId) as { client_id: string } | undefined;
-      if (!mapping) return null;
-      const clientId = mapping.client_id;
-      if (!readSite(connection, clientId)) return null;
+      const site = siteByPublicId(connection, apiClientId);
+      if (!site) return null;
+      const { clientId } = site;
       const active = new IdentityTransaction(connection).activeApiClient(clientId);
       if (!active?.enabled) return null;
       if (keyId && apiKeyId(active.secretFingerprint) !== keyId) {
@@ -479,10 +470,13 @@ export class SiteStore {
   }
 }
 
-export function readSite(connection: DatabaseSync, clientId: string): SiteSnapshot | null {
-  const row = connection.prepare(siteSelect(connection) + " WHERE site.client_id = ? AND site.deleted_at IS NULL").get(clientId) as unknown as SiteRow | undefined;
-  return row ? mapSite(row, connection) : null;
+// Replaying a successful command must also find a site deleted since the command.
+function recordedSite(connection: DatabaseSync, clientId: string, message: string): SiteSnapshot {
+  const site = siteIncludingDeleted(connection, clientId);
+  if (!site) throw new Error(message);
+  return site;
 }
+
 export function assertSiteCanCreate(
   connection: DatabaseSync,
   clientId: string,
@@ -512,48 +506,28 @@ const parsedSiteConfigurationCache = new WeakMap<
   Map<string, { readonly revision: number; readonly raw: string; readonly configuration: SiteConfiguration }>
 >();
 
-function deepFreeze<T>(value: T): T {
-  if (value !== null && typeof value === "object") {
-    Object.freeze(value);
-    for (const child of Object.values(value as Record<string, unknown>)) {
-      deepFreeze(child);
-    }
-  }
-  return value;
-}
-
-function parseCachedSiteConfiguration(
-  connection: DatabaseSync | undefined,
-  clientId: string,
-  revision: number,
-  raw: string,
-): SiteConfiguration {
-  if (!connection) return siteConfigurationSchema.parse(JSON.parse(raw));
+function mapSite(row: SiteRow, connection: DatabaseSync): SiteSnapshot {
   let cache = parsedSiteConfigurationCache.get(connection);
   if (!cache) {
     cache = new Map();
     parsedSiteConfigurationCache.set(connection, cache);
   }
-  const existing = cache.get(clientId);
-  if (existing && existing.revision === revision && existing.raw === raw) {
-    return structuredClone(existing.configuration);
-  }
-  const parsed = deepFreeze(siteConfigurationSchema.parse(JSON.parse(raw)));
-  if (cache.size >= 512 && !cache.has(clientId)) {
-    const oldest = cache.keys().next().value;
-    if (oldest !== undefined) cache.delete(oldest);
-  }
-  cache.set(clientId, { revision, raw, configuration: parsed });
-  return structuredClone(parsed);
-}
-
-function mapSite(row: SiteRow, connection?: DatabaseSync): SiteSnapshot {
   const revision = integer(row.revision);
+  const apiClientId = siteClientIdSchema.parse(row.api_client_id);
+  const raw = row.configuration;
+  let entry = cache.get(row.client_id);
+  if (!entry || entry.revision !== revision || entry.raw !== raw) {
+    const configuration = siteConfigurationSchema.parse(JSON.parse(raw));
+    if (!entry && cache.size >= 512) cache.delete(cache.keys().next().value!);
+    entry = { revision, raw, configuration };
+    cache.set(row.client_id, entry);
+  }
   return {
     clientId: row.client_id,
-    apiClientId: siteClientIdSchema.parse(row.api_client_id),
+    apiClientId,
     revision,
-    configuration: parseCachedSiteConfiguration(connection, row.client_id, revision, row.configuration),
+    // Callers can edit returned drafts. Only this private cache owns the parsed value.
+    configuration: structuredClone(entry.configuration),
     secrets: { api_secret: Boolean(row.has_api_secret), webhook_secret: Boolean(row.has_webhook_secret) },
     webhookKeyId: typeof row.webhook_key_id === "string" ? row.webhook_key_id : null,
     apiKeyId: row.api_fingerprint ? apiKeyId(row.api_fingerprint) : null,
@@ -564,13 +538,9 @@ function mapSite(row: SiteRow, connection?: DatabaseSync): SiteSnapshot {
     deletedAt: row.deleted_at === null ? null : integer(row.deleted_at),
   };
 }
-// Grace periods first appeared in v55. Pre-upgrade snapshots do not have this table.
-const graceDatabases = new WeakSet<DatabaseSync>();
-function siteSelect(connection: DatabaseSync): string {
-  if (!graceDatabases.has(connection) && connection.prepare(
-    "SELECT 1 FROM sqlite_schema WHERE name='site_secret_grace' AND type='table'",
-  ).get()) graceDatabases.add(connection);
-  const grace = graceDatabases.has(connection)
+
+function siteSelect(withGrace: boolean) {
+  const grace = withGrace
     ? `(SELECT expires_at FROM site_secret_grace WHERE client_id=site.client_id AND secret_name='api_secret') AS api_previous_expiry,
        (SELECT expires_at FROM site_secret_grace WHERE client_id=site.client_id AND secret_name='webhook_secret') AS webhook_previous_expiry,`
     : "";
@@ -584,6 +554,45 @@ function siteSelect(connection: DatabaseSync): string {
     LEFT JOIN site_api_client_ids AS public ON public.client_id = site.client_id AND public.is_current = 1
     LEFT JOIN site_secrets AS api ON api.client_id = site.client_id AND api.secret_name = 'api_secret'`;
 }
+
+// Grace periods first appeared in v55. A legacy connection can still be upgraded.
+const graceSchema = new WeakMap<DatabaseSync, number | "committed">();
+const schemaVersion = statementFor("PRAGMA main.schema_version");
+const hasGrace = statementFor("SELECT 1 FROM sqlite_schema WHERE name='site_secret_grace' AND type='table'");
+function siteQuery(filter: string) {
+  const current = statementFor(`${siteSelect(true)} ${filter}`);
+  const legacy = statementFor(`${siteSelect(false)} ${filter}`);
+  return (db: DatabaseSync) => {
+    const known = graceSchema.get(db);
+    if (known !== "committed") {
+      // A v54 upgrade can still roll back while the new table is visible.
+      const version = Number(schemaVersion(db).get()!.schema_version);
+      if (known !== version && !hasGrace(db).get()) return legacy(db);
+      graceSchema.set(db, db.isTransaction ? version : "committed");
+    }
+    return current(db);
+  };
+}
+
+function siteLookup(condition: string) {
+  const query = siteQuery(`WHERE ${condition}`);
+  return (db: DatabaseSync, id: string): SiteSnapshot | null => {
+    const row = query(db).get(id) as unknown as SiteRow | undefined;
+    return row ? mapSite(row, db) : null;
+  };
+}
+
+export const readSite = siteLookup("site.client_id = ? AND site.deleted_at IS NULL");
+const siteIncludingDeleted = siteLookup("site.client_id = ?");
+const siteByPublicId = siteLookup("public.api_client_id = ? AND public.retired_at IS NULL AND site.deleted_at IS NULL");
+const sitePage = siteQuery(`
+  WHERE site.deleted_at IS NULL AND ($after IS NULL OR site.client_id > $after)
+    AND ($search = '' OR instr(lower(site.client_id), lower($search)) > 0
+      OR instr(lower(public.api_client_id), lower($search)) > 0
+      OR instr(lower(json_extract(site.configuration, '$.name')), lower($search)) > 0)
+  ORDER BY site.client_id LIMIT $limit
+`);
+
 function requireUnusedClientId(connection: DatabaseSync, clientId: string): void {
   const occupied = connection.prepare(`SELECT 1 FROM sites WHERE client_id = ?
     UNION ALL SELECT 1 FROM api_client_config WHERE client_id = ?
@@ -612,12 +621,15 @@ function readDefaults(connection: DatabaseSync): { revision: number; policy: Sit
   if (!row) throw new Error("website defaults are missing");
   return { revision: integer(row.revision), policy: sitePolicySchema.parse(JSON.parse(row.policy)) };
 }
+const currentSecret = statementFor("SELECT * FROM site_secrets WHERE client_id = ? AND secret_name = ?");
+const previousSecret = statementFor(`
+  SELECT * FROM site_secret_grace WHERE client_id = ? AND secret_name = ? AND expires_at > ?
+`);
 function readSecret(connection: DatabaseSync, clientId: string, purpose: SiteSecretPurpose): SecretRow | undefined {
-  return connection.prepare("SELECT * FROM site_secrets WHERE client_id = ? AND secret_name = ?").get(clientId, purpose) as unknown as SecretRow | undefined;
+  return currentSecret(connection).get(clientId, purpose) as unknown as SecretRow | undefined;
 }
 function readPrevious(connection: DatabaseSync, clientId: string, purpose: SiteSecretPurpose, now: number) {
-  return connection.prepare("SELECT * FROM site_secret_grace WHERE client_id=? AND secret_name=? AND expires_at > ?")
-    .get(clientId, purpose, now) as unknown as PreviousSecret | undefined;
+  return previousSecret(connection).get(clientId, purpose, now) as unknown as PreviousSecret | undefined;
 }
 function integer(value: number | bigint): number {
   const result = Number(value);
