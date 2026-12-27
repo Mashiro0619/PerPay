@@ -1,3 +1,4 @@
+import { checkedInteger, notifyObserver, schedulerClock } from "../infrastructure/scheduling.ts";
 import type { LedgerScanGate } from "./scan-gate.ts";
 import type { ActivityRecorder } from "../audit/activity.ts";
 import { currentAuditContext } from "../audit/context.ts";
@@ -35,10 +36,7 @@ const MAX_RETRY_MS = 24 * 60 * 60 * 1_000;
 const NON_RETRYABLE_MS = 15 * 60 * 1_000;
 
 function checkedInterval(value: number): number {
-  if (!Number.isSafeInteger(value) || value < 1_000 || value > 3_600_000) {
-    throw new RangeError("ledger scan interval is invalid");
-  }
-  return value;
+  return checkedInteger(value, 1_000, 3_600_000, "ledger scan interval");
 }
 
 // A persisted cooldown or a page confirmation has its own deadline.
@@ -102,12 +100,10 @@ export class LedgerIngestScheduler {
   constructor(options: LedgerIngestSchedulerOptions) {
     this.#options = { ...options };
     this.#resolvedIntervalMilliseconds = checkedInterval(options.intervalMilliseconds);
-    const minimum = options.minimumIntervalMilliseconds ?? 0;
-    if (!Number.isSafeInteger(minimum) || minimum < 0 || minimum > options.intervalMilliseconds) {
-      throw new RangeError("minimum scan interval is invalid");
-    }
-    this.#minimumIntervalMilliseconds = minimum;
-    this.#clock = options.clock ?? (() => Date.now());
+    this.#minimumIntervalMilliseconds = checkedInteger(
+      options.minimumIntervalMilliseconds ?? 0, 0, options.intervalMilliseconds, "minimum scan interval",
+    );
+    this.#clock = schedulerClock(options.clock, "ledger scheduler clock");
     this.#setTimeout = options.setTimeout ?? ((callback, delayMilliseconds) =>
       setTimeout(callback, delayMilliseconds));
     this.#clearTimeout = options.clearTimeout ?? ((timer) => clearTimeout(timer));
@@ -126,7 +122,7 @@ export class LedgerIngestScheduler {
     if (!this.#started || this.#stopped || this.#current || previous?.kind !== "normal") return;
     const interval = this.#readIntervalMilliseconds();
     if (interval === previous.interval) return;
-    const now = safeNow(this.#clock());
+    const now = this.#clock();
     const nextRunAt = interval < previous.interval
       ? Math.min(previous.nextRunAt, now + interval)
       : Math.max(now, (this.#lastCompletedAt ?? now) + interval);
@@ -147,7 +143,7 @@ export class LedgerIngestScheduler {
   }
 
   #trigger(reason: string): Promise<LedgerScanResult> {
-    const now = safeNow(this.#clock());
+    const now = this.#clock();
     if (this.#awaitingStorage(now)) {
       return Promise.reject(new Error("ledger schedule storage is awaiting retry"));
     }
@@ -179,7 +175,7 @@ export class LedgerIngestScheduler {
     // A manual trigger is an explicit operator action. Cancel a pending
     // automatic timer so it cannot race the requested scan.
     if (reason !== "scheduled") this.#clearTimer();
-    const attemptStartedAt = safeNow(this.#clock());
+    const attemptStartedAt = this.#clock();
     this.#lastAttemptAt = attemptStartedAt;
     const previousState = this.#state;
     this.#state = "running";
@@ -320,7 +316,7 @@ export class LedgerIngestScheduler {
     // Retry storage, not the provider. Explicit requests cannot hammer the store
     // or postpone an already scheduled recovery attempt.
     try {
-      const now = safeNow(this.#clock());
+      const now = this.#clock();
       if (!this.#awaitingStorage(now)) {
         this.#armSchedule({ nextRunAt: now + 5_000, interval: this.#resolvedIntervalMilliseconds, kind: "storage" });
       }
@@ -366,11 +362,7 @@ export class LedgerIngestScheduler {
   }
 
   #notifyUnexpected(error: unknown): void {
-    try {
-      this.#options.onUnexpectedError?.(error, this.health());
-    } catch {
-      // Operational observers cannot change scanner state or create rejections.
-    }
+    notifyObserver(this.#options.onUnexpectedError, error, this.health());
   }
 
   #readIntervalMilliseconds(): number {
@@ -397,7 +389,7 @@ export class LedgerIngestScheduler {
       this.#scheduled = null;
       if (kind === "normal") {
         const currentInterval = this.#readIntervalMilliseconds();
-        const now = safeNow(this.#clock());
+        const now = this.#clock();
         const dueAt = (this.#lastCompletedAt ?? now) + currentInterval;
         // Expiry, tail completion, and manual settlement may have happened without an event.
         if (currentInterval > interval && dueAt > now) {
@@ -406,14 +398,14 @@ export class LedgerIngestScheduler {
         }
       }
       void this.trigger("scheduled").catch(() => undefined);
-    }, Math.max(0, nextRunAt - safeNow(this.#clock())));
+    }, Math.max(0, nextRunAt - this.#clock()));
     this.#scheduled = { nextRunAt, interval, kind, timer };
     timer.unref?.();
   }
 
   #scheduleNext(result: LedgerScanResult | null): void {
     try {
-      const completedAt = safeNow(this.#clock());
+      const completedAt = this.#clock();
       this.#lastCompletedAt = completedAt;
       const interval = this.#readIntervalMilliseconds();
       let nextRunAt = completedAt + interval;
@@ -456,11 +448,4 @@ export class LedgerIngestScheduler {
 export function isUnchangedLedgerScan(result: LedgerScanResult): boolean {
   return result.status === "COMPLETED" && result.createdEntries === 0 && result.isolatedDetails === 0 &&
     result.conflicts === 0 && result.errorCode === null;
-}
-
-function safeNow(value: number): number {
-  if (!Number.isSafeInteger(value) || value < 0) {
-    throw new RangeError("ledger scheduler clock is invalid");
-  }
-  return value;
 }
