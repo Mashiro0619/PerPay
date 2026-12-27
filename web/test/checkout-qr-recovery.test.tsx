@@ -2,27 +2,17 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CheckoutApp } from "../src/checkout/CheckoutApp";
 import type { CheckoutInitial } from "../../src/shared/checkout-view";
+import { checkoutFixture } from "./checkout-fixture";
 
 const epoch = Date.UTC(2026, 10, 4, 2);
 function initial(): CheckoutInitial {
-  return {
-    serverTime: epoch,
-    apiUrl: "/api/public/v1/checkouts/qr-recovery",
-    qrUrl: "/api/public/v1/checkouts/qr-recovery/qr.svg",
-    qrAvailable: true,
-    initialError: null,
-    checkout: {
-      merchant_order_no: "qr-recovery",
-      product_name: "二维码重试",
-      requested_amount_cents: 1900,
-      currency: "CNY",
-      return_url: null,
-      payment_instructions: { payable_amount_cents: 1901, currency: "CNY" },
-      checkout: { status: "OPEN", expires_at: new Date(epoch + 60000).toISOString(), closed_at: null },
-      payment: { status: "UNPAID", basis: "NONE", received_amount_cents: null },
-      refund: { status: "NONE" },
-    },
-  };
+  return checkoutFixture(epoch, "qr-recovery", {
+    merchant_order_no: "qr-recovery",
+    product_name: "二维码重试",
+    requested_amount_cents: 1900,
+    payable_amount_cents: 1901,
+    return_url: null,
+  });
 }
 
 beforeEach(() => {

@@ -3,21 +3,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CheckoutApp } from "../src/checkout/CheckoutApp";
 import { createCheckoutController } from "../src/checkout/controller";
 import type { CheckoutInitial, CheckoutViewOrder } from "../../src/shared/checkout-view";
+import { checkoutFixture } from "./checkout-fixture";
 
 const epoch = Date.UTC(2026, 9, 8);
 const disposers: Array<() => void> = [];
 function initial(status: "OPEN" | "EXPIRED" | "CLOSED" = "OPEN"): CheckoutInitial {
-  return {
-    serverTime: epoch, apiUrl: "/api/public/v1/checkouts/pct1_observation",
-    qrUrl: "/api/public/v1/checkouts/pct1_observation/qr.svg", qrAvailable: true, initialError: null,
-    checkout: {
-      merchant_order_no: "timely-payment", product_name: "观察付款结果", requested_amount_cents: 1000,
-      currency: "CNY", return_url: null,
-      payment_instructions: status === "OPEN" ? { payable_amount_cents: 1001, currency: "CNY" } : null,
-      checkout: { status, expires_at: new Date(epoch + 60000).toISOString(), closed_at: status === "OPEN" ? null : new Date(epoch).toISOString() },
-      payment: { status: "UNPAID", basis: "NONE", received_amount_cents: null }, refund: { status: "NONE" },
-    },
-  };
+  return checkoutFixture(epoch, "pct1_observation", {
+    merchant_order_no: "timely-payment",
+    product_name: "观察付款结果",
+    requested_amount_cents: 1000,
+    payable_amount_cents: 1001,
+    return_url: null,
+    status,
+  });
 }
 function response(order: CheckoutViewOrder) { return Response.json({ data: order }); }
 function controller(value = initial()) {
